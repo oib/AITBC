@@ -37,6 +37,11 @@ contract AIPowerRentalSLA1113Test is Test {
         agreementId = rental.createRental(provider, consumer, DURATION, PRICE, "GPU", 1);
         vm.startPrank(consumer);
         token.approve(address(rental), DEPOSIT);
+        vm.stopPrank();
+        // #3070: provider consent is required before funding.
+        vm.prank(provider);
+        rental.acceptAgreement(agreementId);
+        vm.startPrank(consumer);
         rental.startRental(agreementId);
         vm.stopPrank();
     }

@@ -41,6 +41,51 @@ from ..provider_binding import same_address
 
 logger = get_logger(__name__)
 
+# #3070 CRIT-1: minimal ABI for the AIPowerRental readback that binds a
+# verified receipt to agreement terms. getRentalAgreement uses the same flat
+# (non-tuple) output layout the CLI relies on — the deployed struct head is
+# returned inline, which tuple-typed decoding cannot read (#2756 respin).
+_EVM_RENTAL_READBACK_ABI: list[dict[str, Any]] = [
+    {
+        "inputs": [{"name": "_agreementId", "type": "uint256"}],
+        "name": "getRentalAgreement",
+        "outputs": [
+            {"name": "agreementId", "type": "uint256"},
+            {"name": "provider", "type": "address"},
+            {"name": "consumer", "type": "address"},
+            {"name": "duration", "type": "uint256"},
+            {"name": "price", "type": "uint256"},
+            {"name": "startTime", "type": "uint256"},
+            {"name": "endTime", "type": "uint256"},
+            {"name": "platformFee", "type": "uint256"},
+            {"name": "status", "type": "uint8"},
+            {"name": "gpuModel", "type": "string"},
+            {"name": "computeUnits", "type": "uint256"},
+            {"name": "performanceProof", "type": "bytes32"},
+        ],
+        "stateMutability": "view",
+        "type": "function",
+    },
+    {
+        "inputs": [{"name": "_agreementId", "type": "uint256"}],
+        "name": "agreementQuoteDigest",
+        "outputs": [{"name": "", "type": "bytes32"}],
+        "stateMutability": "view",
+        "type": "function",
+    },
+]
+
+# RentalStatus values that prove the agreement was actually funded (the
+# receipt's AgreementStarted event comes from startRental). Created means the
+# receipt lied; Cancelled/Expired never reached funding. Disputed (3) is in
+# the live set on purpose: disputeRental requires Active, so a Disputed
+# agreement PROVES it was funded — a dispute filed between startRental and
+# the coordinator's readback must not fail a valid escrowed payment. Reading
+# at ``latest`` (not the receipt block) is safe for the same reason: the only
+# funded->unfunded transition is impossible, and Completed stays acceptable
+# because settlement may already have run.
+_EVM_AGREEMENT_LIVE_STATUSES = frozenset({1, 2, 3})
+
 # The JobPaymentCreate.amount validator rounds to 8 decimal places; the agreed
 # price stored on the job may carry more, so the payable amount is the agreed
 # price at the payment schema's own precision.
@@ -55,6 +100,69 @@ _PAYMENT_AMOUNT_QUANTUM = Decimal("0.00000001")
 # exists; this flag is the deliberate opt-in for operators running the lane
 # knowingly (e.g. against a patched contract).
 _EVM_RENTAL_ENABLED = os.getenv("COORDINATOR_EVM_RENTAL_ENABLED", "").strip().lower() in ("1", "true", "yes", "on")
+
+
+def _evm_agreement_mismatches(
+    agreement: Any,
+    onchain_digest: Any,
+    payment: JobPayment,
+    payment_data: JobPaymentCreate,
+    quote: EnergyQuote,
+) -> list[str] | None:
+    """#3070 CRIT-1: diff a read-back agreement against the signed quote.
+
+    Returns the list of mismatches (empty = bound), or None when the
+    readback tuple is malformed and cannot be interpreted at all.
+    """
+    mismatches: list[str] = []
+    try:
+        status = int(agreement[8])
+        if status not in _EVM_AGREEMENT_LIVE_STATUSES:
+            mismatches.append(f"agreement status {status} is not a funded rental")
+        # Respin #3070: well-formed operator-signed quotes always carry
+        # provider/buyer and the funding path always stamps
+        # ``energy_buyer_charge_units`` — an absent required field is a
+        # mismatch (fail-closed), never a silent skip.
+        if not quote.provider or not same_address(str(agreement[1]), quote.provider):
+            mismatches.append(f"agreement provider {agreement[1]} != quote provider {quote.provider!r}")
+        buyer = payment_data.buyer_address or quote.buyer
+        if not buyer or not same_address(str(agreement[2]), buyer):
+            mismatches.append(f"agreement consumer {agreement[2]} != buyer {buyer!r}")
+        if int(agreement[3]) != int(quote.duration_seconds):
+            mismatches.append(f"agreement duration {agreement[3]} != quote {quote.duration_seconds}")
+        if int(agreement[4]) != int(quote.principal_units):
+            mismatches.append(f"agreement price {agreement[4]} != quote principal {quote.principal_units}")
+        if str(agreement[9]) != str(quote.model_id):
+            mismatches.append(f"agreement model {agreement[9]!r} != quote model {quote.model_id!r}")
+        meta = payment.meta_data or {}
+        charge_mismatch = _evm_buyer_charge_mismatch(agreement, meta)
+        if charge_mismatch is not None:
+            mismatches.append(charge_mismatch)
+        digest_hex = (
+            onchain_digest.hex() if isinstance(onchain_digest, (bytes, bytearray)) else str(onchain_digest).removeprefix("0x")
+        )
+        if digest_hex.lower() != quote.digest_sha256().hex():
+            mismatches.append("agreement quoteDigest does not match this quote")
+    except (IndexError, TypeError, ValueError):
+        return None
+    return mismatches
+
+
+def _evm_buyer_charge_mismatch(agreement: Any, meta: dict[str, Any]) -> str | None:
+    """Bind the agreement's price+platformFee total to the recorded buyer charge.
+
+    Respin #3070: ``energy_buyer_charge_units`` is stamped by the funding path
+    for every protected payment — its absence is a mismatch (fail-closed),
+    not a skipped check. May raise ValueError/TypeError on malformed tuple
+    fields; the caller's try maps that to a pending (unreadable) outcome.
+    """
+    buyer_charge = meta.get("energy_buyer_charge_units")
+    total = int(agreement[4]) + int(agreement[7])
+    if buyer_charge is None:
+        return "payment meta lacks energy_buyer_charge_units"
+    if total != int(buyer_charge):
+        return f"agreement total {total} != quote buyer charge {buyer_charge}"
+    return None
 
 
 class PaymentFundingMixin(PaymentEscrowMixin):
@@ -591,7 +699,16 @@ class PaymentFundingMixin(PaymentEscrowMixin):
                     f"EVM transaction {evm_tx_hash} failed on-chain",
                 )
             expected_contract = _validate_evm_receipt_target(payment, quote, receipt)
-            _bind_evm_agreement_or_fail(payment, payment_data, quote, receipt, expected_contract)
+            agreement_id = _bind_evm_agreement_or_fail(payment, payment_data, quote, receipt, expected_contract)
+            if not self._confirm_evm_agreement_terms(
+                rpc,
+                payment,
+                payment_data,
+                quote,
+                expected_contract or (quote.evm_contract or ""),
+                agreement_id,
+            ):
+                return
             payment.status = "confirmed"
             logger.info("EVM protected payment %s confirmed for job %s", payment.id, payment.job_id)
         except HTTPException:
@@ -599,3 +716,77 @@ class PaymentFundingMixin(PaymentEscrowMixin):
         except _OPS_ERRORS as exc:
             logger.warning("EVM receipt verification failed for %s: %s", evm_tx_hash, exc)
             payment.status = "pending"
+
+    def _confirm_evm_agreement_terms(
+        self,
+        rpc: Any,
+        payment: JobPayment,
+        payment_data: JobPaymentCreate,
+        quote: EnergyQuote,
+        contract: str,
+        agreement_id: int,
+    ) -> bool:
+        """#3070 CRIT-1: read the funded agreement back and bind it to the quote.
+
+        The receipt only proves *some* startRental succeeded on the rental
+        contract. Before confirming, the agreement itself must match every
+        term the signed quote attests: provider, consumer, duration, principal,
+        total charge, model, live status — and the ``quoteDigest`` the
+        hardened contract stores at creation must equal this quote's digest.
+        A dust agreement naming the same provider can no longer pass.
+
+        Fail-closed both ways: a mismatch fails the payment (422); an
+        unreadable agreement (RPC error, pre-hardening contract without
+        ``agreementQuoteDigest``) leaves it ``pending`` — never ``confirmed``.
+        Returns True only when every binding check passed.
+        """
+        if not contract:
+            logger.warning("EVM payment %s: no rental contract to read agreement %s back from", payment.id, agreement_id)
+            payment.status = "pending"
+            return False
+        readback = self._read_evm_agreement(rpc, contract, agreement_id)
+        if readback is None:
+            payment.status = "pending"
+            return False
+        agreement, onchain_digest = readback
+
+        mismatches = _evm_agreement_mismatches(agreement, onchain_digest, payment, payment_data, quote)
+        if mismatches is None:
+            logger.warning(
+                "EVM payment %s: agreement %s readback malformed — leaving pending",
+                payment.id,
+                agreement_id,
+            )
+            payment.status = "pending"
+            return False
+        if mismatches:
+            _fail_evm_payment(
+                payment,
+                f"EVM agreement {agreement_id} does not match the signed quote: " + "; ".join(mismatches),
+            )
+        return True
+
+    @staticmethod
+    def _read_evm_agreement(
+        rpc: Any,
+        contract: str,
+        agreement_id: int,
+    ) -> tuple[Any, Any] | None:
+        """Fetch ``getRentalAgreement`` + ``agreementQuoteDigest``; None on RPC failure.
+
+        Reads at ``latest`` (no block_identifier — archive-node avoidance is
+        deliberate); safe because Disputed ∈ _EVM_AGREEMENT_LIVE_STATUSES, so
+        no funded status can regress to an unfunded one after the receipt.
+        """
+        try:
+            agreement = rpc.call_contract(contract, _EVM_RENTAL_READBACK_ABI, "getRentalAgreement", [agreement_id])
+            onchain_digest = rpc.call_contract(contract, _EVM_RENTAL_READBACK_ABI, "agreementQuoteDigest", [agreement_id])
+        except _OPS_ERRORS as exc:
+            logger.warning(
+                "EVM agreement %s readback from %s failed: %s",
+                agreement_id,
+                contract,
+                exc,
+            )
+            return None
+        return agreement, onchain_digest

@@ -7,7 +7,7 @@ import httpx
 from aitbc_shared import JobPayment
 from datetime import UTC, datetime
 from decimal import Decimal, InvalidOperation
-from typing import Any
+from typing import Any, NoReturn
 
 from fastapi import HTTPException, status
 from sqlalchemy.exc import SQLAlchemyError
@@ -346,7 +346,7 @@ def get_receipt_of_record(session: Session, job: Job | None) -> dict[str, Any] |
     return job.receipt if job.receipt else None
 
 
-def _fail_evm_payment(payment: JobPayment, detail: str) -> None:
+def _fail_evm_payment(payment: JobPayment, detail: str) -> NoReturn:
     payment.status = "failed"
     raise HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_ENTITY, detail=detail)
 
@@ -376,7 +376,12 @@ def _bind_evm_agreement_or_fail(
     quote: EnergyQuote,
     receipt: dict[str, Any],
     expected_contract: str,
-) -> None:
+) -> int:
+    """Check the receipt's AgreementStarted log against the claimed id.
+
+    Returns the agreement id observed on-chain so callers can read the
+    agreement back (#3070 CRIT-1).
+    """
     claimed_agreement = payment_data.evm_agreement_id
     if claimed_agreement is None:
         _fail_evm_payment(payment, "EVM protected payment requires evm_agreement_id to bind the receipt")
@@ -390,6 +395,7 @@ def _bind_evm_agreement_or_fail(
             payment,
             (f"EVM receipt agreementId {observed_agreement} does not match claimed evm_agreement_id {claimed_agreement}"),
         )
+    return int(observed_agreement)
 
 
 def _evm_tx_hash(payment: JobPayment) -> str | None:

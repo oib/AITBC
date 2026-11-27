@@ -118,3 +118,63 @@ def client(db_session):
     # lifespan (sweepers, redis, DB init) which this suite deliberately skips.
     yield TestClient(app)
     app.dependency_overrides.pop(get_session, None)
+
+
+@pytest.fixture
+def evm_rental_readback():
+    """#3070 CRIT-1: factory for the AIPowerRental agreement readback mock.
+
+    ``PaymentFundingMixin._confirm_evm_agreement_terms`` eth_calls
+    ``getRentalAgreement`` and ``agreementQuoteDigest`` on the rental
+    contract before an EVM payment may reach ``confirmed``. Tests that
+    expect confirmation must stub ``call_contract``; this factory returns a
+    ``unittest.mock.patch`` whose defaults describe the agreement the signed
+    quote under test would have produced on-chain. Override any field to
+    simulate a mismatched or dust agreement.
+    """
+    from unittest.mock import patch
+
+    def _make(
+        quote,
+        *,
+        agreement_id,
+        provider=None,
+        consumer=None,
+        duration=None,
+        price=None,
+        platform_fee=0,
+        status=1,
+        model=None,
+        digest=None,
+        compute_units=1,
+    ):
+        provider = quote.provider if provider is None else provider
+        consumer = quote.buyer if consumer is None else consumer
+        duration = quote.duration_seconds if duration is None else duration
+        price = quote.principal_units if price is None else price
+        model = quote.model_id if model is None else model
+        digest = quote.digest_sha256() if digest is None else digest
+
+        def _call(contract_address, abi, function_name, args=None, block_identifier=None):
+            if function_name == "getRentalAgreement":
+                return [
+                    agreement_id,
+                    provider,
+                    consumer,
+                    duration,
+                    price,
+                    0,
+                    0,
+                    platform_fee,
+                    status,
+                    model,
+                    compute_units,
+                    b"\x00" * 32,
+                ]
+            if function_name == "agreementQuoteDigest":
+                return digest
+            raise AssertionError(f"unexpected contract call: {function_name}")
+
+        return patch("aitbc.ethereum_rpc.EthereumRPCClient.call_contract", side_effect=_call)
+
+    return _make

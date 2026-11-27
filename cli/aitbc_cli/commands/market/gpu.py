@@ -623,6 +623,16 @@ def _buy_evm(
     if to_canonical(agreement[2]) != to_canonical(buyer_address):  # consumer field
         error(f"Agreement consumer {agreement[2]} does not match buyer {buyer_address}")
         sys.exit(1)
+    # #3070: startRental now requires the named provider's on-chain consent
+    # (acceptAgreement). Fail early with an actionable message instead of a
+    # reverted startRental tx.
+    if not evm.provider_accepted(agreement_id):
+        error(
+            f"Agreement {agreement_id} has not been accepted by its provider on-chain. "
+            "The provider must call AIPowerRental.acceptAgreement(agreementId) before "
+            "startRental can pull funds."
+        )
+        sys.exit(1)
 
     charge_ait = breakdown["buyer_charge_units"] / (10 ** evm.get_token_decimals())
     if not yes:
@@ -804,6 +814,11 @@ def agreement_create(
         info(f"TX hash: {result.tx_hash}")
         info(f"Provider: {provider_address}")
         info(f"Consumer: {consumer}")
+        # #3070: startRental requires the provider's on-chain consent first.
+        info(
+            f"Next: provider {provider_address} must call "
+            f"AIPowerRental.acceptAgreement({minted}) before the consumer can fund via startRental."
+        )
         info(f"Use with: aitbc dispute file --agreement-id {minted} ...")
 
 

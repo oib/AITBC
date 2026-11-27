@@ -45,6 +45,11 @@ contract DisputeResolution1108Test is Test {
         agreementId = rental.createRental(provider, consumer, 1 days, 100e18, "GPU", 1);
         vm.startPrank(consumer);
         token.approve(address(rental), 200e18);
+        vm.stopPrank();
+        // #3070: provider consent is required before funding.
+        vm.prank(provider);
+        rental.acceptAgreement(agreementId);
+        vm.startPrank(consumer);
         rental.startRental(agreementId);
         vm.stopPrank();
         vm.prank(provider);
@@ -90,6 +95,10 @@ contract DisputeResolution1108Test is Test {
         uint256 agreementId2 = rental.createRental(provider, consumer, 1 days, 100e18, "GPU", 1);
         vm.startPrank(consumer);
         token.approve(address(rental), 200e18);
+        vm.stopPrank();
+        vm.prank(provider);
+        rental.acceptAgreement(agreementId2);
+        vm.startPrank(consumer);
         rental.startRental(agreementId2);
         rental.disputeRental(agreementId2, "refund me");
         disputes_.fileDispute(agreementId2, provider, DisputeResolution.DisputeType.ServiceQuality, "refund me", keccak256("e2"));

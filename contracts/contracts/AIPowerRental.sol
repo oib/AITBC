@@ -31,6 +31,39 @@ contract AIPowerRental is Ownable, ReentrancyGuard, Pausable {
     /// createProtectedRental. Existing unprotected rentals are unaffected.
     bool public requireProtectedRentals;
 
+    /// @dev Bounds for the caller-supplied ``settlementUnitScale`` on
+    /// createProtectedRental (#3070 HIGH-2). The scale converts the energy
+    /// floor into payment-token atomic units, so it must be at least the
+    /// token's atomic units per whole token — 1e18 for the 18-decimal AITBC
+    /// ERC-20. A smaller scale (e.g. 1) collapses the "protected" floor to a
+    /// meaningless fraction of a token and lets a buyer fund below the real
+    /// energy cost. The ceiling mirrors DynamicPricing's
+    /// MAX_SETTLEMENT_UNIT_SCALE so an alternate IEnergyPricing implementation
+    /// cannot be handed an out-of-range scale either.
+    uint256 public constant MIN_SETTLEMENT_UNIT_SCALE = 1e18;
+    uint256 public constant MAX_SETTLEMENT_UNIT_SCALE = 1e36;
+
+    /// @dev Maximum age of a protected agreement between creation and
+    /// funding (#3070 stale-floor hardening). The floor is pinned at
+    /// creation; without a deadline a consumer could sit on an old agreement
+    /// and fund it against a market that has moved. One day comfortably
+    /// exceeds the coordinator quote lifetime while keeping the pin honest.
+    uint256 public constant MAX_FUNDING_DELAY = 1 days;
+
+    /// @dev Grace period after which an unresolved dispute no longer blocks
+    /// settlement (#3070 dispute-escape hardening). Owner arbitration has no
+    /// other timeout; without this a quiet owner key locks agreement funds
+    /// forever. After the timeout either party (or anyone) can settle the
+    /// agreement through the normal SLA path via expireDispute.
+    uint256 public constant DISPUTE_TIMEOUT = 30 days;
+
+    /// @dev Recipient of the platform fee at completion. Kept separate from
+    /// ``owner()`` so transferring ownership to an operational wrapper (e.g.
+    /// DisputeResolution, which has no token sweep) cannot trap accrued fees,
+    /// and so a renounced owner cannot brick settlement through a zero-address
+    /// ERC-20 transfer (#3070).
+    address public feeRecipient;
+
     /// @dev Basis points of `price` withheld from the provider when the
     /// rental completes without a proven withinSLA performance submission
     /// (#1113). The withheld share is refunded to the consumer.
@@ -60,6 +93,12 @@ contract AIPowerRental is Ownable, ReentrancyGuard, Pausable {
         string gpuModel;
         uint256 computeUnits;
         bytes32 performanceProof;
+        /// @dev Settlement economics frozen at creation (#3070): the owner can
+        /// still change slaPenaltyBps / performanceSubmissionWindow, but an
+        /// active agreement settles under the terms it was created with —
+        /// retroactive economics on live agreements are not possible.
+        uint256 slaPenaltyBpsSnapshot;
+        uint256 submissionWindowSnapshot;
     }
 
     struct PerformanceMetrics {
@@ -98,6 +137,15 @@ contract AIPowerRental is Ownable, ReentrancyGuard, Pausable {
         bool isProtected;
         uint256 createdAt;
         uint256 fundedAt;
+        /// @dev Digest of the signed energy quote this agreement was created
+        /// from (#3070 CRIT-1 chain side). The coordinator reads it back and
+        /// compares it against the quote digest it verified, binding the
+        /// on-chain agreement to one specific quote/job. bytes32(0) is
+        /// rejected at creation — an unbound protected agreement cannot exist.
+        bytes32 quoteDigest;
+        /// @dev Latest time startRental may pull payment (createdAt +
+        /// MAX_FUNDING_DELAY). Bounds how long the pinned floor can be stale.
+        uint256 fundingDeadline;
     }
 
     // Enums
@@ -124,6 +172,12 @@ contract AIPowerRental is Ownable, ReentrancyGuard, Pausable {
     mapping(address => uint256[]) public consumerAgreements;
     mapping(address => bool) public authorizedProviders;
     mapping(address => bool) public authorizedConsumers;
+    /// @dev Per-agreement provider consent (#3070): a consumer cannot name an
+    /// arbitrary authorized provider and have them bound to terms they never
+    /// saw. The named provider must call acceptAgreement before startRental
+    /// can pull funds. Providers can still cancelRental while status is
+    /// Created, so acceptance is not a one-way trap.
+    mapping(uint256 => bool) public providerAccepted;
 
     // Events
     event AgreementCreated(
@@ -195,6 +249,8 @@ contract AIPowerRental is Ownable, ReentrancyGuard, Pausable {
     event ProviderRevoked(address indexed provider);
     event ConsumerAuthorized(address indexed consumer);
     event ConsumerRevoked(address indexed consumer);
+    event AgreementAccepted(uint256 indexed agreementId, address indexed provider);
+    event DisputeExpired(uint256 indexed agreementId, uint256 settledAt);
 
     // Modifiers
     modifier onlyAuthorizedProvider() {
@@ -241,6 +297,7 @@ contract AIPowerRental is Ownable, ReentrancyGuard, Pausable {
         paymentToken = IERC20(_paymentToken);
         zkVerifier = ZKReceiptVerifier(_zkVerifier);
         groth16Verifier = Groth16Verifier(_groth16Verifier);
+        feeRecipient = msg.sender;
         agreementCounter = 0;
     }
 
@@ -292,7 +349,9 @@ contract AIPowerRental is Ownable, ReentrancyGuard, Pausable {
             }),
             gpuModel: _gpuModel,
             computeUnits: _computeUnits,
-            performanceProof: bytes32(0)
+            performanceProof: bytes32(0),
+            slaPenaltyBpsSnapshot: slaPenaltyBps,
+            submissionWindowSnapshot: performanceSubmissionWindow
         });
 
         providerAgreements[_provider].push(agreementId);
@@ -322,6 +381,8 @@ contract AIPowerRental is Ownable, ReentrancyGuard, Pausable {
      * @param _price Provider principal in AITBC tokens (must cover the floor)
      * @param _buyerMaxTotal Maximum total the buyer authorizes (principal + platform fee)
      * @param _settlementUnitScale Atomic units per settlement token (e.g. 1e18 for 18-decimal AITBC)
+     * @param _quoteDigest Digest of the signed energy quote this agreement funds (#3070 CRIT-1);
+     *        must be non-zero so every protected agreement is bound to exactly one quote
      */
     function createProtectedRental(
         address _provider,
@@ -332,7 +393,8 @@ contract AIPowerRental is Ownable, ReentrancyGuard, Pausable {
         uint256 _duration,
         uint256 _price,
         uint256 _buyerMaxTotal,
-        uint256 _settlementUnitScale
+        uint256 _settlementUnitScale,
+        bytes32 _quoteDigest
     ) external onlyAuthorizedConsumer nonReentrant whenNotPaused returns (uint256) {
         require(_duration >= minRentalDuration, "Duration too short");
         require(_duration <= maxRentalDuration, "Duration too long");
@@ -340,6 +402,21 @@ contract AIPowerRental is Ownable, ReentrancyGuard, Pausable {
         require(_consumer == msg.sender, "Consumer must be caller");
         require(authorizedProviders[_provider], "Provider not authorized");
         require(address(energyPricing) != address(0), "Energy pricing not configured");
+        // #3070 HIGH-2: the settlement scale denominates the energy floor in
+        // payment-token atomic units. A scale below the token's own
+        // atomic-per-token scale (1e18 for AITBC) collapses the floor to a
+        // meaningless fraction; DynamicPricing's ceiling is mirrored so no
+        // IEnergyPricing implementation can be handed an out-of-range value.
+        require(
+            _settlementUnitScale >= MIN_SETTLEMENT_UNIT_SCALE &&
+                _settlementUnitScale <= MAX_SETTLEMENT_UNIT_SCALE,
+            "Settlement unit scale out of range"
+        );
+        // #3070 CRIT-1 chain side: the agreement must carry the digest of the
+        // signed quote it funds so the coordinator can prove — by reading the
+        // agreement back — that this escrow backs THIS quote and job, not a
+        // dust agreement naming the same provider.
+        require(_quoteDigest != bytes32(0), "Quote digest required");
 
         IEnergyPricing.EnergyProfile memory profile = energyPricing.getEnergyProfile(_resourceId);
         require(profile.enabled, "Energy profile disabled");
@@ -387,7 +464,9 @@ contract AIPowerRental is Ownable, ReentrancyGuard, Pausable {
             }),
             gpuModel: _modelId,
             computeUnits: 0,
-            performanceProof: bytes32(0)
+            performanceProof: bytes32(0),
+            slaPenaltyBpsSnapshot: slaPenaltyBps,
+            submissionWindowSnapshot: performanceSubmissionWindow
         });
 
         rentalEnergyTerms[agreementId] = RentalEnergyTerms({
@@ -407,7 +486,9 @@ contract AIPowerRental is Ownable, ReentrancyGuard, Pausable {
             buyerMaxTotal: _buyerMaxTotal,
             isProtected: true,
             createdAt: block.timestamp,
-            fundedAt: 0
+            fundedAt: 0,
+            quoteDigest: _quoteDigest,
+            fundingDeadline: block.timestamp + MAX_FUNDING_DELAY
         });
 
         providerAgreements[_provider].push(agreementId);
@@ -439,6 +520,29 @@ contract AIPowerRental is Ownable, ReentrancyGuard, Pausable {
     }
 
     /**
+     * @dev Provider consent for a Created agreement (#3070). Without this a
+     * consumer could name any authorized provider and bind them to terms they
+     * never agreed to. Acceptance is required before startRental can pull
+     * funds; the provider may still cancelRental while the agreement is
+     * Created, so consent stays revocable until funding.
+     * @param _agreementId ID of the agreement to accept
+     */
+    function acceptAgreement(uint256 _agreementId)
+        external
+        agreementExists(_agreementId)
+        nonReentrant
+    {
+        RentalAgreement storage agreement = rentalAgreements[_agreementId];
+        require(agreement.status == RentalStatus.Created, "Agreement not awaiting acceptance");
+        require(msg.sender == agreement.provider, "Only agreement provider can accept");
+        require(authorizedProviders[msg.sender], "Provider not authorized");
+        require(!providerAccepted[_agreementId], "Provider already accepted");
+
+        providerAccepted[_agreementId] = true;
+        emit AgreementAccepted(_agreementId, msg.sender);
+    }
+
+    /**
      * @dev Starts a rental agreement and locks payment
      * @param _agreementId ID of the agreement to start
      */
@@ -452,12 +556,21 @@ contract AIPowerRental is Ownable, ReentrancyGuard, Pausable {
         RentalAgreement storage agreement = rentalAgreements[_agreementId];
 
         require(msg.sender == agreement.consumer, "Only consumer can start");
+        // #3070: funding requires the named provider's explicit consent and
+        // re-validates that both parties are still authorized — an agreement
+        // created before a revocation must not pull funds afterwards.
+        require(providerAccepted[_agreementId], "Provider has not accepted the agreement");
+        require(authorizedProviders[agreement.provider], "Provider authorization revoked");
+        require(authorizedConsumers[agreement.consumer], "Consumer authorization revoked");
 
         uint256 totalAmount = agreement.price + agreement.platformFee;
 
         RentalEnergyTerms storage terms = rentalEnergyTerms[_agreementId];
         if (terms.isProtected) {
             require(address(energyPricing) != address(0), "Energy pricing not configured");
+            // #3070 stale-floor hardening: the pinned floor may not be funded
+            // arbitrarily late — bound the creation-to-funding window.
+            require(block.timestamp <= terms.fundingDeadline, "Funding deadline passed");
 
             // §5.1: the floor was pinned at createProtectedRental time and
             // frozen in terms.netEnergyFloor. Re-computing from the live oracle
@@ -543,16 +656,28 @@ contract AIPowerRental is Ownable, ReentrancyGuard, Pausable {
         onlyParticipant(_agreementId)
         nonReentrant
     {
+        _settleCompletedAgreement(_agreementId);
+    }
+
+    /**
+     * @dev Settles an Active agreement past its end time: status -> Completed
+     * and the SLA-priced payout. Shared by completeRental (participant call)
+     * and expireDispute (owner-quiet escape). Settlement economics come from
+     * the per-agreement snapshots taken at creation (#3070), not the live
+     * owner-mutable parameters.
+     */
+    function _settleCompletedAgreement(uint256 _agreementId) internal {
         RentalAgreement storage agreement = rentalAgreements[_agreementId];
 
         require(block.timestamp >= agreement.endTime, "Rental period not ended");
 
         // #1113: a missing performance submission gets a grace window —
         // completing inside it would let the consumer cut off a provider
-        // who is still inside the submission period.
+        // who is still inside the submission period. The window length is the
+        // snapshot frozen at creation, not the live owner-mutable value.
         if (agreement.performance.lastUpdateTime == 0) {
             require(
-                block.timestamp >= agreement.endTime + performanceSubmissionWindow,
+                block.timestamp >= agreement.endTime + agreement.submissionWindowSnapshot,
                 "Performance submission window open"
             );
         }
@@ -562,13 +687,14 @@ contract AIPowerRental is Ownable, ReentrancyGuard, Pausable {
         // #1113: payment follows the SLA result. withinSLA pays the full
         // price; a proven-false or never-submitted SLA pays the provider
         // price*(10000-slaPenaltyBps)/10000 and refunds the withheld share
-        // to the consumer. The platform fee always goes to the owner.
+        // to the consumer. The platform fee always goes to feeRecipient.
+        // Both knobs are the creation-time snapshots (#3070).
         uint256 providerAmount;
         uint256 consumerRefund;
         if (agreement.performance.withinSLA) {
             providerAmount = agreement.price;
         } else {
-            providerAmount = (agreement.price * (10000 - slaPenaltyBps)) / 10000;
+            providerAmount = (agreement.price * (10000 - agreement.slaPenaltyBpsSnapshot)) / 10000;
             consumerRefund = agreement.price - providerAmount;
         }
         uint256 platformFeeAmount = agreement.platformFee;
@@ -584,7 +710,7 @@ contract AIPowerRental is Ownable, ReentrancyGuard, Pausable {
 
         if (platformFeeAmount > 0) {
             require(
-                paymentToken.transfer(owner(), platformFeeAmount),
+                paymentToken.transfer(feeRecipient, platformFeeAmount),
                 "Platform fee transfer failed"
             );
         }
@@ -598,6 +724,41 @@ contract AIPowerRental is Ownable, ReentrancyGuard, Pausable {
 
         emit PaymentProcessed(_agreementId, agreement.provider, providerAmount, platformFeeAmount);
         emit AgreementCompleted(_agreementId, block.timestamp, agreement.performance.withinSLA);
+    }
+
+    /**
+     * @dev Owner-quiet escape for stuck disputes (#3070). DisputeResolution
+     * arbitration is onlyOwner with no timeout: if the owner key goes quiet,
+     * agreement funds would lock forever. After DISPUTE_TIMEOUT the dispute
+     * is marked resolved-without-award and the agreement settles through the
+     * normal SLA path — identical economics to an undisputed completion.
+     * Permissionless: either party benefits from an unstickable settlement.
+     * @param _agreementId ID of the disputed agreement
+     */
+    function expireDispute(uint256 _agreementId)
+        external
+        agreementExists(_agreementId)
+        nonReentrant
+    {
+        DisputeInfo storage dispute = disputes[_agreementId];
+        require(dispute.exists, "No dispute exists");
+        require(!dispute.resolved, "Dispute already resolved");
+        require(
+            block.timestamp >= dispute.disputeTime + DISPUTE_TIMEOUT,
+            "Dispute timeout not reached"
+        );
+        require(
+            rentalAgreements[_agreementId].status == RentalStatus.Disputed,
+            "Agreement is not disputed"
+        );
+
+        dispute.resolved = true;
+        // Return to Active so the shared settle path applies unchanged; the
+        // SLA-priced payout is exactly what an undisputed completion pays.
+        rentalAgreements[_agreementId].status = RentalStatus.Active;
+
+        emit DisputeExpired(_agreementId, block.timestamp);
+        _settleCompletedAgreement(_agreementId);
     }
 
     /**
@@ -658,10 +819,22 @@ contract AIPowerRental is Ownable, ReentrancyGuard, Pausable {
         RentalAgreement storage agreement = rentalAgreements[_agreementId];
 
         require(agreement.status == RentalStatus.Active, "Agreement not active");
+        // #3070 HIGH-4: SLA is the named provider's attestation. Without this
+        // binding any authorized provider could submit — or overwrite — the
+        // performance record of a competitor's active rental, and the catch
+        // path wrote lastUpdateTime for garbage, waiving the missing-
+        // performance waiting period at completion.
+        require(msg.sender == agreement.provider, "Only agreement provider can submit performance");
 
-        // The performance-proof verifier reverts unconditionally (#1100) —
-        // catch it: the submission is recorded with withinSLA=false and no
-        // SLA credit instead of hard-reverting the call.
+        // #3070 HIGH-6: the deployed verifier reverts unconditionally
+        // (#1100), so withinSLA can never be true today — but the old code
+        // shape lied about the failure semantics: a verifier returning
+        // `false` reverted the whole submission via require(proofValid)
+        // while a revert recorded an unverified submission, and the
+        // distinction was accidental. Now every non-true outcome — revert,
+        // malformed returndata, or an explicit false — lands in the same
+        // unverified path: metrics recorded, withinSLA=false, no SLA credit.
+        bool proofValid = false;
         try zkVerifier.verifyPerformanceProof(
             _agreementId,
             _responseTime,
@@ -669,9 +842,13 @@ contract AIPowerRental is Ownable, ReentrancyGuard, Pausable {
             _availability,
             _computePower,
             _zkProof
-        ) returns (bool proofValid) {
-            require(proofValid, "Invalid performance proof");
+        ) returns (bool valid) {
+            proofValid = valid;
         } catch {
+            proofValid = false;
+        }
+
+        if (!proofValid) {
             agreement.performance = PerformanceMetrics({
                 responseTime: _responseTime,
                 accuracy: _accuracy,
@@ -829,6 +1006,29 @@ contract AIPowerRental is Ownable, ReentrancyGuard, Pausable {
     }
 
     /**
+     * @dev Ownership renunciation is disabled (#3070). ``renounceOwnership``
+     * is a supported OZ end state, but here it would silently kill every
+     * onlyOwner path — provider/consumer authorization, dispute arbitration,
+     * pause — while agreements are live, stranding deposits. Transfer
+     * ownership deliberately instead; it is visible on-chain.
+     */
+    function renounceOwnership() public view override onlyOwner {
+        revert("AIPowerRental: renounceOwnership disabled; transfer ownership instead");
+    }
+
+    /**
+     * @dev Sets the platform-fee recipient used by completeRental. Separate
+     * from owner() so ownership can move to an operational contract (e.g. a
+     * dispute panel) without trapping accrued fees, and so fee payout never
+     * depends on the owner key remaining non-zero.
+     * @param _feeRecipient New fee recipient (non-zero)
+     */
+    function setFeeRecipient(address _feeRecipient) external onlyOwner {
+        require(_feeRecipient != address(0), "Fee recipient cannot be zero address");
+        feeRecipient = _feeRecipient;
+    }
+
+    /**
      * @dev Updates platform fee percentage
      * @param _newFee New fee percentage in basis points
      */
@@ -952,6 +1152,21 @@ contract AIPowerRental is Ownable, ReentrancyGuard, Pausable {
         returns (RentalEnergyTerms memory)
     {
         return rentalEnergyTerms[_agreementId];
+    }
+
+    /**
+     * @dev The signed-quote digest bound to a protected agreement at creation
+     * (#3070 CRIT-1). Exposed as a flat view so integrators can verify the
+     * binding without decoding the full RentalEnergyTerms struct.
+     * @param _agreementId ID of the agreement
+     */
+    function agreementQuoteDigest(uint256 _agreementId)
+        external
+        view
+        agreementExists(_agreementId)
+        returns (bytes32)
+    {
+        return rentalEnergyTerms[_agreementId].quoteDigest;
     }
 
     /**

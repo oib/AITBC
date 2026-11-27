@@ -46,8 +46,12 @@ contract AIPowerRentalFuzzTest is Test {
         vm.startPrank(renter);
         uint256 agreementId = rental.createRental(provider, renter, duration, price, "GPU", 1);
         paymentToken.approve(address(rental), totalAmount);
-        rental.startRental(agreementId);
         vm.stopPrank();
+        // #3070: funding requires the named provider's consent first.
+        vm.prank(provider);
+        rental.acceptAgreement(agreementId);
+        vm.prank(renter);
+        rental.startRental(agreementId);
 
         (
             ,
@@ -132,9 +136,14 @@ contract AIPowerRentalProtectedTest is Test {
             3600,
             price,
             totalAmount,
-            1_000_000_000_000_000_000
+            1_000_000_000_000_000_000,
+            bytes32(uint256(1))
         );
         paymentToken.approve(address(rental), totalAmount);
+        vm.stopPrank();
+        vm.prank(provider);
+        rental.acceptAgreement(agreementId);
+        vm.startPrank(renter);
         rental.startRental(agreementId);
         vm.stopPrank();
 
@@ -192,7 +201,8 @@ contract AIPowerRentalProtectedTest is Test {
             3600,
             price,
             totalAmount,
-            1_000_000_000_000_000_000
+            1_000_000_000_000_000_000,
+            bytes32(uint256(1))
         );
         vm.stopPrank();
     }
@@ -227,9 +237,14 @@ contract AIPowerRentalProtectedTest is Test {
             3600,
             price,
             totalAmount,
-            1_000_000_000_000_000_000
+            1_000_000_000_000_000_000,
+            bytes32(uint256(1))
         );
         paymentToken.approve(address(rental), totalAmount);
+        vm.stopPrank();
+        vm.prank(provider);
+        rental.acceptAgreement(agreementId);
+        vm.startPrank(renter);
         vm.warp(block.timestamp + 301);
         vm.expectRevert();
         rental.startRental(agreementId);
@@ -420,7 +435,8 @@ contract AIPowerRentalPinnedFloorTest is Test {
             3600,
             price,
             totalAmount,
-            1_000_000_000_000_000_000
+            1_000_000_000_000_000_000,
+            bytes32(uint256(1))
         );
         vm.stopPrank();
 
@@ -434,6 +450,8 @@ contract AIPowerRentalPinnedFloorTest is Test {
 
         // startRental should still succeed because it uses the pinned floor
         // from creation, not the new (higher) recomputed floor.
+        vm.prank(provider);
+        rental.acceptAgreement(agreementId);
         vm.startPrank(renter);
         paymentToken.approve(address(rental), totalAmount);
         rental.startRental(agreementId);
@@ -475,9 +493,14 @@ contract AIPowerRentalPinnedFloorTest is Test {
             3600,
             price,
             totalAmount,
-            1_000_000_000_000_000_000
+            1_000_000_000_000_000_000,
+            bytes32(uint256(1))
         );
         paymentToken.approve(address(rental), totalAmount);
+        vm.stopPrank();
+        vm.prank(provider);
+        rental.acceptAgreement(agreementId);
+        vm.startPrank(renter);
         vm.expectRevert("Insufficient token balance");
         rental.startRental(agreementId);
         vm.stopPrank();
@@ -501,10 +524,15 @@ contract AIPowerRentalPinnedFloorTest is Test {
             3600,
             price,
             totalAmount,
-            1_000_000_000_000_000_000
+            1_000_000_000_000_000_000,
+            bytes32(uint256(1))
         );
         // Approve less than required
         paymentToken.approve(address(rental), totalAmount - 1);
+        vm.stopPrank();
+        vm.prank(provider);
+        rental.acceptAgreement(agreementId);
+        vm.startPrank(renter);
         vm.expectRevert("Insufficient token allowance");
         rental.startRental(agreementId);
         vm.stopPrank();
