@@ -2,7 +2,7 @@
 
 **Complete catalog of all documentation files and directories**
 
-**Last Updated**: 2026-11-27
+**Last Updated**: 2026-11-28
 
 ---
 
@@ -58,7 +58,7 @@ docs/
 ## Directory stats
 
 - **Top-level directories**: 35
-- **Markdown files under docs/**: 1507
+- **Markdown files under docs/**: 1508
 
 | Directory | Files | Description |
 |---|---|---|
@@ -74,7 +74,7 @@ docs/
 | [blockchain](blockchain/) | 16 | Blockchain node, consensus, networking |
 | [ci-cd](ci-cd/) | 1 | CI/CD pipeline and operations |
 | [cli](cli/) | 603 | Command-line interface reference |
-| [contracts](contracts/) | 13 | Smart contract and ZK verification docs |
+| [contracts](contracts/) | 14 | Smart contract and ZK verification docs |
 | [database](database/) | 1 | Database schema, RLS, and migration docs |
 | [decisions](decisions/) | 3 | Decision log — dated choices with recorded reasons |
 | [deployment](deployment/) | 30 | Deployment and infrastructure setup |
@@ -887,6 +887,7 @@ Inbound markdown links per document (top referrers).
 | [contracts/cross-chain-bridge-deployment.md](contracts/cross-chain-bridge-deployment.md) | [contracts/README.md](contracts/README.md), [security/bridge-custodian.md](security/bridge-custodian.md) |
 | [contracts/dispute-resolution.md](contracts/dispute-resolution.md) | [contracts/README.md](contracts/README.md) |
 | [contracts/escrow.md](contracts/escrow.md) | [contracts/README.md](contracts/README.md) |
+| [contracts/evm-rental-activation.md](contracts/evm-rental-activation.md) | [contracts/README.md](contracts/README.md) |
 | [contracts/guardian.md](contracts/guardian.md) | [contracts/README.md](contracts/README.md) |
 | [contracts/htlc.md](contracts/htlc.md) | [DESIGN_CYCLE.md](DESIGN_CYCLE.md), [contracts/README.md](contracts/README.md), [features/2-bridge-cross-chain.md](features/2-bridge-cross-chain.md) |
 | [contracts/upgrades.md](contracts/upgrades.md) | [contracts/README.md](contracts/README.md) |

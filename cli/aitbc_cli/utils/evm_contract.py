@@ -81,6 +81,7 @@ _AIPOWER_RENTAL_ABI: list[dict[str, Any]] = [
     {
         "inputs": [
             {"name": "_provider", "type": "address"},
+            {"name": "_consumer", "type": "address"},
             {"name": "_resourceId", "type": "string"},
             {"name": "_modelId", "type": "string"},
             {"name": "_gpuCount", "type": "uint256"},
@@ -88,10 +89,27 @@ _AIPOWER_RENTAL_ABI: list[dict[str, Any]] = [
             {"name": "_price", "type": "uint256"},
             {"name": "_buyerMaxTotal", "type": "uint256"},
             {"name": "_settlementUnitScale", "type": "uint256"},
+            # #3070: digest of the signed energy quote the agreement funds —
+            # required non-zero so every protected agreement binds one quote.
+            {"name": "_quoteDigest", "type": "bytes32"},
         ],
         "name": "createProtectedRental",
         "outputs": [{"name": "", "type": "uint256"}],
         "stateMutability": "nonpayable",
+        "type": "function",
+    },
+    {
+        "inputs": [{"name": "_agreementId", "type": "uint256"}],
+        "name": "providerAccepted",
+        "outputs": [{"name": "", "type": "bool"}],
+        "stateMutability": "view",
+        "type": "function",
+    },
+    {
+        "inputs": [{"name": "_agreementId", "type": "uint256"}],
+        "name": "agreementQuoteDigest",
+        "outputs": [{"name": "", "type": "bytes32"}],
+        "stateMutability": "view",
         "type": "function",
     },
     {
@@ -265,6 +283,10 @@ class EVMContractClient:
     def is_authorized_provider(self, address: str) -> bool:
         """Whether ``address`` is an authorized rental provider."""
         return bool(self._rental_view("authorizedProviders", [address]))
+
+    def provider_accepted(self, agreement_id: int) -> bool:
+        """Whether the agreement's provider consented (#3070)."""
+        return bool(self._rental_view("providerAccepted", [agreement_id]))
 
     def rental_duration_bounds(self) -> tuple[int, int]:
         """(minRentalDuration, maxRentalDuration) in seconds."""

@@ -101,6 +101,9 @@ def _evm_meta(quote: EnergyQuote, *, staged: bool = True, tx_hash: str = TX_HASH
         "energy_quote": quote.to_dict(include_signature=True),
         "energy_settlement_route": "evm",
         "energy_is_protected": True,
+        # Respin #3070: the readback binds agreement price+fee to this meta
+        # field — the create path always stamps it for protected payments.
+        "energy_buyer_charge_units": quote.principal_units,
     }
     if staged:
         meta.update(
@@ -187,7 +190,7 @@ def _patched_receipt(receipt):
 # ---------------------------------------------------------------------------
 
 
-def test_sweeper_recovers_unlinked_pending_evm_payment(db_engine) -> None:
+def test_sweeper_recovers_unlinked_pending_evm_payment(db_engine, evm_rental_readback) -> None:
     """The interrupted-attach row: job.payment_id was never written, so the
     old Job.payment_id join made it invisible. The payment's own job_id is
     the binding; on confirm the sweeper completes the attach."""
@@ -196,7 +199,11 @@ def test_sweeper_recovers_unlinked_pending_evm_payment(db_engine) -> None:
         _seed_payment(session)
     with Session(db_engine) as session:
         sweeper = EvmPaymentVerifySweeper(session_factory=lambda: session, min_age_seconds=0)
-        with _rpc_settings(), _patched_receipt(_confirmed_receipt()):
+        with (
+            _rpc_settings(),
+            _patched_receipt(_confirmed_receipt()),
+            evm_rental_readback(_minimal_quote("job-evm"), agreement_id=AGREEMENT_ID),
+        ):
             counts = asyncio.run(sweeper.run_once())
         assert counts["confirmed"] == 1
         job = session.get(Job, "job-evm")
@@ -230,14 +237,18 @@ def _service(session: Session) -> PaymentService:
     return PaymentService(session)
 
 
-def test_resume_confirms_and_attaches_unlinked_row(db_engine) -> None:
+def test_resume_confirms_and_attaches_unlinked_row(db_engine, evm_rental_readback) -> None:
     """Buyer retry hits live_payment_for_job → resume verifies the stored
     receipt and finishes the attach — no second payment row, no new spend."""
     with Session(db_engine) as session:
         _seed_job(session, payment_id=None)
         _seed_payment(session, staged=True)
         service = _service(session)
-        with _rpc_settings(), _patched_receipt(_confirmed_receipt()):
+        with (
+            _rpc_settings(),
+            _patched_receipt(_confirmed_receipt()),
+            evm_rental_readback(_minimal_quote("job-evm"), agreement_id=AGREEMENT_ID),
+        ):
             returned = asyncio.run(service.create_payment("client-1", "job-evm", _payment_data("job-evm")))
         assert returned.id == "pay-evm"
         rows = session.execute(select(JobPayment).where(JobPayment.job_id == "job-evm")).scalars().all()
@@ -250,7 +261,7 @@ def test_resume_confirms_and_attaches_unlinked_row(db_engine) -> None:
         assert job.energy_quote_snapshot is not None
 
 
-def test_resume_adopts_incoming_hash_on_pre_staging_orphan(db_engine) -> None:
+def test_resume_adopts_incoming_hash_on_pre_staging_orphan(db_engine, evm_rental_readback) -> None:
     """The exact stranded shape: the pending row committed before evm_*
     staging existed, so meta has the quote but no receipt hash. The buyer's
     retry resubmits the SAME tx hash — adopt it once, verify, attach."""
@@ -258,7 +269,11 @@ def test_resume_adopts_incoming_hash_on_pre_staging_orphan(db_engine) -> None:
         _seed_job(session, payment_id=None)
         _seed_payment(session, staged=False)
         service = _service(session)
-        with _rpc_settings(), _patched_receipt(_confirmed_receipt()):
+        with (
+            _rpc_settings(),
+            _patched_receipt(_confirmed_receipt()),
+            evm_rental_readback(_minimal_quote("job-evm"), agreement_id=AGREEMENT_ID),
+        ):
             returned = asyncio.run(service.create_payment("client-1", "job-evm", _payment_data("job-evm")))
         assert returned.id == "pay-evm"
         payment = session.get(JobPayment, "pay-evm")
@@ -270,7 +285,7 @@ def test_resume_adopts_incoming_hash_on_pre_staging_orphan(db_engine) -> None:
         assert job.payment_status == "confirmed"
 
 
-def test_resume_stored_hash_wins_over_different_incoming(db_engine) -> None:
+def test_resume_stored_hash_wins_over_different_incoming(db_engine, evm_rental_readback) -> None:
     """Arbitration binds the ORIGINAL receipt: a retry carrying a different
     evm_tx_hash must not rebind the stored row — verification runs against
     the stored hash."""
@@ -290,6 +305,7 @@ def test_resume_stored_hash_wins_over_different_incoming(db_engine) -> None:
                 "aitbc.ethereum_rpc.EthereumRPCClient.get_transaction_receipt",
                 side_effect=_receipt_for,
             ),
+            evm_rental_readback(_minimal_quote("job-evm"), agreement_id=AGREEMENT_ID),
         ):
             returned = asyncio.run(
                 service.create_payment("client-1", "job-evm", _payment_data("job-evm", tx_hash="0xother", agreement_id=999))

@@ -80,6 +80,7 @@ test with `forge test`) contains:
 ### Development and verification
 
 - [CrossChainBridge deployment runbook](cross-chain-bridge-deployment.md) — BR-1: deploy paused, hand ownership to the 2-of-3 Safe in the same run
+- [EVM rental lane activation requirements](evm-rental-activation.md) — #3070: what must be true before the dormant AIPowerRental EVM funding lane is enabled
 - [Bridge Sepolia rehearsal runbook](bridge-sepolia-rehearsal.md) — BR-9: scripted 2-of-3 Safe rehearsal with throwaway signers (Sepolia only)
 - [ZK Verification Guide](ZK-VERIFICATION.md) — off-chain proof generation and on-chain verification
 - [pnpm Setup](../archive/contracts/PNPM_SETUP.md) — **superseded**: `contracts/` uses npm (`npm ci`, `npx hardhat`); kept for historical reference

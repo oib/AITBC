@@ -1,0 +1,83 @@
+# EVM Rental Lane — Activation Status (#3070)
+
+**Status: DORMANT — do not enable `COORDINATOR_EVM_RENTAL_ENABLED` on a live
+coordinator until every item under "Remaining activation requirements" is
+closed.**
+
+The EVM rental lane lets a buyer fund an `AIPowerRental` agreement directly
+on-chain (`createProtectedRental` → provider `acceptAgreement` →
+`startRental`) while the coordinator verifies the receipt and binds it to a
+signed energy quote. The lane is gated off by default: the coordinator
+refuses new EVM-route funding with HTTP 422 unless
+`COORDINATOR_EVM_RENTAL_ENABLED` is set (`payments_funding._EVM_RENTAL_ENABLED`).
+
+## What #3070 hardened (code-complete, awaiting deployment)
+
+Contract (`contracts/contracts/AIPowerRental.sol`):
+
+- `createProtectedRental` takes a `_quoteDigest` (non-zero, stored in
+  `RentalEnergyTerms.quoteDigest`, readable via `agreementQuoteDigest`) —
+  the chain-side half of quote binding.
+- `settlementUnitScale` is bounded to `[1e18, 1e36]` — a scale of 1 can no
+  longer collapse the energy floor.
+- `submitPerformance` requires `msg.sender == agreement.provider`; verifier
+  revert / malformed returndata / explicit `false` all land in the same
+  unverified path (`withinSLA=false`), and only `true` reaches the SLA branch.
+- `acceptAgreement` + `providerAccepted` — the named provider must consent
+  before `startRental` pulls funds; `startRental` also re-validates that
+  provider and consumer are still authorized.
+- `startRental` enforces `fundingDeadline = createdAt + MAX_FUNDING_DELAY`
+  (1 day) for protected agreements — the pinned floor cannot be funded
+  arbitrarily late.
+- `slaPenaltyBps` / `performanceSubmissionWindow` are snapshotted per
+  agreement at creation; owner changes no longer re-price live agreements.
+- `feeRecipient` is separate from `owner()`; `renounceOwnership` reverts;
+  `expireDispute` settles a dispute stuck past `DISPUTE_TIMEOUT` (30 days)
+  through the normal SLA path.
+
+Coordinator (`payments_funding._confirm_evm_agreement_terms`): after the
+receipt binds tx → chain → contract → agreement id, the agreement is read
+back on-chain and must match the signed quote — provider, consumer, duration,
+principal, total charge, model, live status, and `quoteDigest ==
+sha256(quote.canonical_json())`. Mismatch → payment `failed`; unreadable →
+stays `pending` (fail closed).
+
+## Remaining activation requirements (NOT done — protocol work)
+
+1. **CRIT-2 settlement path (blocker).** Nothing in the coordinator calls
+   `completeRental`/`disputeRental`, and the native release/refund routes
+   only understand the native escrow RPC. A funded EVM rental therefore can
+   never settle through the coordinator: the job stays `confirmed`-but-
+   undispatchable (the dispatch gate refuses `confirmed`), and even a manual
+   on-chain `completeRental` is invisible to the coordinator's payment
+   state. Required: a coordinator→chain write path (or an explicit operator
+   runbook) that (a) lets the job dispatch on a `confirmed` EVM payment, and
+   (b) calls `completeRental`/`disputeRental` and syncs the outcome back to
+   `JobPayment`. Until then `COORDINATOR_EVM_RENTAL_ENABLED` must stay off.
+2. **Contract deployment.** None of the hardened functions exist on any
+   deployed `AIPowerRental`; the readback *requires* `agreementQuoteDigest`,
+   so an old contract leaves every payment `pending` forever (safe but
+   dead). Deploy the new contract, then set
+   `ENERGY_RENTAL_CONTRACT_ADDRESS` (quote `evm_contract`) and
+   `AIPOWER_RENTAL_CONTRACT_ADDRESS` consistently.
+3. **Quote digest convention.** The buyer must pass
+   `bytes32 = sha256hex(EnergyQuote.canonical_json())` — i.e.
+   `EnergyQuote.digest_sha256()` — as `_quoteDigest` when calling
+   `createProtectedRental`. The CLI has no protected-create builder yet;
+   `aitbc market gpu agreement-create` still uses legacy `createRental`,
+   which carries no digest (acceptable only while
+   `requireProtectedRentals` is off — protected-only mode makes it
+   unusable).
+4. **Provider accept flow.** Providers need a way to call
+   `acceptAgreement(agreementId)` (cast/wallet or a future CLI command)
+   between agreement creation and `startRental`; `_buy_evm` fails early
+   with guidance when `providerAccepted` is false.
+5. **DisputeResolution wrapper.** Still operationally incoherent under the
+   normal topology (it must own the rental for `resolveDispute`, which also
+   makes it `feeRecipient`-adjacent and `onlyOwner` for arbitration). With
+   `feeRecipient` split out, fees no longer trap in the wrapper, but the
+   ownership hand-off remains a deployment decision, not a code fix.
+6. **Performance verifier.** `ZKReceiptVerifier.verifyPerformanceProof`
+   still reverts unconditionally (#1100) — every submission settles at the
+   SLA penalty branch until a real circuit lands. The contract now handles
+   all failure shapes uniformly, but `withinSLA` can never be true.

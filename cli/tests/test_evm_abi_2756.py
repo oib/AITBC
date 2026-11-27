@@ -68,3 +68,23 @@ def test_get_rental_agreement_outputs_match_contract() -> None:
     )
     assert [(o["name"], o["type"]) for o in outputs] == _EXPECTED_OUTPUTS
     assert "performance" not in [o["name"] for o in outputs]
+
+
+def test_create_protected_rental_inputs_match_hardened_contract() -> None:
+    """#3070: the hardened createProtectedRental takes 10 args — the ABI must
+    carry ``_consumer`` (previously missing entirely) and the trailing
+    ``_quoteDigest`` bytes32 the coordinator readback verifies."""
+    fn = _func_abi("createProtectedRental")
+    inputs = [(i["name"], i["type"]) for i in fn["inputs"]]
+    assert inputs == [
+        ("_provider", "address"),
+        ("_consumer", "address"),
+        ("_resourceId", "string"),
+        ("_modelId", "string"),
+        ("_gpuCount", "uint256"),
+        ("_duration", "uint256"),
+        ("_price", "uint256"),
+        ("_buyerMaxTotal", "uint256"),
+        ("_settlementUnitScale", "uint256"),
+        ("_quoteDigest", "bytes32"),
+    ]

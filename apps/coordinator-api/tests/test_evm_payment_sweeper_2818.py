@@ -106,6 +106,8 @@ def _seed_evm_payment(
         "evm_agreement_id": AGREEMENT_ID,
         "energy_settlement_route": "evm",
         "energy_is_protected": True,
+        # Respin #3070: readback binds agreement price+fee to this meta field.
+        "energy_buyer_charge_units": quote.principal_units,
     }
     meta.update(meta_data or {})
     payment = JobPayment(
@@ -137,7 +139,7 @@ def _rpc_settings():
     )
 
 
-def test_confirmed_receipt_confirms_payment_and_job(sweep_session) -> None:
+def test_confirmed_receipt_confirms_payment_and_job(sweep_session, evm_rental_readback) -> None:
     _seed_evm_payment(sweep_session)
     receipt = {
         "status": 1,
@@ -146,7 +148,11 @@ def test_confirmed_receipt_confirms_payment_and_job(sweep_session) -> None:
         "log_entries": [_agreement_log(AGREEMENT_ID)],
     }
     sweeper = EvmPaymentVerifySweeper(session_factory=lambda: sweep_session, min_age_seconds=0)
-    with _rpc_settings(), _patched_receipt(receipt):
+    with (
+        _rpc_settings(),
+        _patched_receipt(receipt),
+        evm_rental_readback(_minimal_quote(), agreement_id=AGREEMENT_ID),
+    ):
         counts = asyncio.run(sweeper.run_once())
     assert counts["confirmed"] == 1
     assert sweep_session.get(JobPayment, "pay-evm").status == "confirmed"
