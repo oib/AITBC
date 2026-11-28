@@ -69,7 +69,10 @@ class ReceiptService:
         result_metrics = _normalize_result_metrics(result_metrics, units)
 
         payload = {  # not-money: ratio, threshold or configuration default — not an amount of money
-            "version": "1.0",
+            # Canonicalisation v2: None items inside lists are preserved in
+            # the signed bytes (aitbc_crypto.receipt._canon_v2). v1 receipts
+            # still verify — the canon is dispatched on this field.
+            "version": "2.0",
             "receipt_id": token_hex(16),
             "job_id": job.id,
             "provider": miner_id,

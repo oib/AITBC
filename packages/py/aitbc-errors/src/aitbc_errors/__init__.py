@@ -19,6 +19,7 @@ __all__ = [
     "RetryError",
     "CircuitBreakerOpenError",
     "RateLimitError",
+    "AmbiguousRequestError",
 ]
 
 
