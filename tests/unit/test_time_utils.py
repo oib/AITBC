@@ -275,3 +275,27 @@ class TestExponentialBackoff:
         assert backoff.attempts == 0
         assert backoff.next_delay() == 2.0
         assert backoff.current_delay() == 4.0
+
+    def test_next_delay_survives_attempts_past_float_overflow(self):
+        """#3109: factor**attempts raised OverflowError at attempt 1024
+        (2.0**1024), killing the hub subscription loop ~8.5h into an
+        outage. The delay is already pinned at max_delay there — the
+        pow must saturate, not raise."""
+        from aitbc.utils.time_utils import ExponentialBackoff
+
+        backoff = ExponentialBackoff(base_delay=5.0, max_delay=30.0, jitter=0.0)
+        backoff.attempts = 1024
+        assert backoff.next_delay() == 30.0
+        assert backoff.attempts == 1025
+        # and far past it — the loop keeps running indefinitely
+        backoff.attempts = 100_000
+        assert backoff.next_delay() == 30.0
+        assert backoff.current_delay() == 30.0
+
+    def test_next_delay_with_jitter_survives_overflow(self):
+        from aitbc.utils.time_utils import ExponentialBackoff
+
+        backoff = ExponentialBackoff(base_delay=1.0, max_delay=60.0, jitter=0.5)
+        backoff.attempts = 2000
+        delay = backoff.next_delay()
+        assert 30.0 <= delay <= 90.0  # max_delay jittered, never raises

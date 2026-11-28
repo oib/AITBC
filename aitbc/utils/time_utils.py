@@ -3,6 +3,7 @@ Time utilities for AITBC
 Provides timestamp helpers, duration helpers, timezone handling, and deadline calculations
 """
 
+import math
 import random
 import time
 from collections.abc import Callable
@@ -387,9 +388,22 @@ class ExponentialBackoff:
         self.jitter = jitter
         self.attempts = 0
 
+    def _raw_delay(self) -> float:
+        """``base_delay * factor**attempts`` before the max_delay cap.
+
+        ``factor ** attempts`` raises ``OverflowError`` once the exponent
+        outgrows the float range (factor=2 at attempt 1024) — long after
+        the delay is pinned at ``max_delay``, so saturating at ``inf``
+        keeps ``min(..., max_delay)`` exact (#3109).
+        """
+        try:
+            return self.base_delay * (self.factor**self.attempts)
+        except OverflowError:
+            return math.inf
+
     def next_delay(self) -> float:
         """Return the delay for the next retry and advance the attempt count."""
-        delay = min(self.base_delay * (self.factor**self.attempts), self.max_delay)
+        delay = min(self._raw_delay(), self.max_delay)
         self.attempts += 1
         if self.jitter > 0:
             delay *= random.uniform(1.0 - self.jitter, 1.0 + self.jitter)
@@ -401,7 +415,7 @@ class ExponentialBackoff:
 
     def current_delay(self) -> float:
         """Delay that ``next_delay()`` would return, without advancing."""
-        delay = min(self.base_delay * (self.factor**self.attempts), self.max_delay)
+        delay = min(self._raw_delay(), self.max_delay)
         if self.jitter > 0:
             delay *= random.uniform(1.0 - self.jitter, 1.0 + self.jitter)
         return max(0.0, delay)
