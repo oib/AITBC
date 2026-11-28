@@ -162,3 +162,51 @@ def test_network_stats_excludes_rejected_and_unsealed_rows(chain_db):
     result = asyncio.run(analytics.api_top_addresses())
     assert len(result["addresses"]) == 1
     assert result["addresses"][0]["volume"] == 1.0
+
+
+def test_top_addresses_is_cached_within_ttl(chain_db):
+    """#3122: repeated identical analytics reads must not rescan the table."""
+    first = asyncio.run(analytics.api_top_addresses())
+    conn = sqlite3.connect(chain_db)
+    conn.execute(
+        "INSERT INTO \"transaction\" (chain_id, tx_hash, block_height, sender, recipient, payload, value, type, status) VALUES (?, '0xnew1', 1, '0xnew', '0xr', '{}', 0, 'TRANSFER', 'confirmed')",
+        (_CHAIN,),
+    )
+    conn.commit()
+    conn.close()
+    second = asyncio.run(analytics.api_top_addresses())
+    assert second == first  # cached payload, not a fresh scan
+
+
+def test_top_addresses_cache_expires(chain_db, monkeypatch):
+    """After the TTL the endpoint rescans — new rows become visible."""
+    first = asyncio.run(analytics.api_top_addresses())
+    assert len(first["addresses"]) == 1
+
+    # Force every cached entry to be expired.
+    monkeypatch.setattr(analytics, "_ANALYTICS_TTL_SECONDS", -1.0)
+
+    conn = sqlite3.connect(chain_db)
+    conn.execute(
+        "INSERT INTO \"transaction\" (chain_id, tx_hash, block_height, sender, recipient, payload, value, type, status) VALUES (?, '0xnew3', 1, '0xnew2', '0xr', '{}', 0, 'TRANSFER', 'confirmed')",
+        (_CHAIN,),
+    )
+    conn.commit()
+    conn.close()
+    second = asyncio.run(analytics.api_top_addresses())
+    # the rescan sees the new sender; the cached answer would not
+    assert any(a["address"] == "0xnew2" for a in second["addresses"])
+
+
+def test_network_stats_is_cached_within_ttl(chain_db):
+    first = asyncio.run(analytics.api_network_stats())
+    conn = sqlite3.connect(chain_db)
+    conn.execute(
+        "INSERT INTO \"transaction\" (chain_id, tx_hash, block_height, sender, recipient, payload, value, type, status) VALUES (?, '0xnew2', 1, '0xnew', '0xr', '{}', 0, 'TRANSFER', 'confirmed')",
+        (_CHAIN,),
+    )
+    conn.commit()
+    conn.close()
+    second = asyncio.run(analytics.api_network_stats())
+    assert second == first
+    assert second["total_transactions"] == 5  # stale count proves the cache served it

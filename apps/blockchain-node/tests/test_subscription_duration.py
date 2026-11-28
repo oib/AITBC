@@ -93,3 +93,46 @@ async def test_heartbeat_rejects_bad_duration() -> None:
     with pytest.raises(HTTPException) as exc:
         await subscription_module.heartbeat({"node_id": "node-x", "duration": object()})
     assert exc.value.status_code == 400
+
+
+# --- #3122: chain_id is validated before it reaches Redis lease keys ---
+
+
+@pytest.mark.parametrize("bad", ["", "has space", "semi|colon", "x" * 200, "../escape", "null\x00byte"])
+def test_validated_chain_id_rejects_bad_values(bad: str) -> None:
+    with pytest.raises(HTTPException) as exc:
+        subscription_module._validated_chain_id(bad)
+    assert exc.value.status_code == 400
+
+
+@pytest.mark.parametrize("good", ["ait-chain", "bc-2", "chain_1.x", "A" * 128])
+def test_validated_chain_id_accepts_good_values(good: str) -> None:
+    assert subscription_module._validated_chain_id(good) == good
+
+
+@pytest.mark.asyncio
+async def test_register_subscription_rejects_bad_chain_id() -> None:
+    with pytest.raises(HTTPException) as exc:
+        await subscription_module.register_subscription({"node_id": "node-x", "chain_id": "bad|id"})
+    assert exc.value.status_code == 400
+
+
+@pytest.mark.asyncio
+async def test_heartbeat_rejects_bad_chain_id() -> None:
+    with pytest.raises(HTTPException) as exc:
+        await subscription_module.heartbeat({"node_id": "node-x", "chain_id": "bad id"})
+    assert exc.value.status_code == 400
+
+
+@pytest.mark.asyncio
+async def test_heartbeat_omitted_chain_id_still_extends_all(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Omitting chain_id keeps the extend-every-lease behaviour (#1966)."""
+    seen: dict[str, object] = {}
+
+    async def _fake_extend(node_id: str, duration: int | None = None, **kwargs: object) -> float:
+        seen.update(kwargs)
+        return 42.0
+
+    monkeypatch.setattr(subscription_module.lease_tracker, "extend_lease", _fake_extend)
+    await subscription_module.heartbeat({"node_id": "node-x"})
+    assert seen["chain_id"] is None

@@ -6,7 +6,7 @@ import os
 import re
 import time
 from collections import defaultdict
-from collections.abc import AsyncIterator, Callable
+from collections.abc import AsyncIterator, Callable, MutableMapping
 from contextlib import asynccontextmanager
 from pathlib import Path
 from typing import Any
@@ -87,6 +87,58 @@ def _sanitize_url(url: str) -> str:
     except (TypeError, ValueError):
         pass
     return url
+
+
+class WildcardWriteCORSGate:
+    """Deny cross-origin writes when CORS would answer with a wildcard origin.
+
+    ``CORSMiddleware`` emits ``Access-Control-Allow-Origin: *`` for every
+    origin when the deployment sets ``CORS_ORIGINS=*`` (the live Hub does).
+    Reads under that policy are fine — the amplification risk is a hostile
+    site driving visitors' browsers to POST mutations (/rpc/join key
+    mints, /rpc/transaction) and read the responses. Browsers gate both on
+    CORS: preflight for non-simple requests, and response readability for
+    everything else, so stripping the wildcard ACAO on unsafe methods and
+    on preflights that ask for an unsafe method closes the write path
+    while leaving reads untouched.
+
+    Only the literal ``*`` value is removed — an explicit origin
+    allowlist configured via ``CORS_ORIGINS`` is unaffected, so the gate
+    is safe to install unconditionally. Pure ASGI like the other
+    middleware here: no anyio task or contextvar copy per request.
+    """
+
+    _SAFE_METHODS = frozenset({"GET", "HEAD", "OPTIONS"})
+
+    def __init__(self, app: Any) -> None:
+        self.app = app
+
+    @staticmethod
+    def _is_unsafe(scope: Scope) -> bool:
+        method = scope.get("method", "").upper()
+        if method in ("GET", "HEAD"):
+            return False
+        if method == "OPTIONS":
+            # Preflight: unsafe only when the requested method is unsafe.
+            headers = dict(scope.get("headers") or [])
+            requested = headers.get(b"access-control-request-method", b"").decode("latin-1").upper()
+            return requested not in ("", "GET", "HEAD", "OPTIONS")
+        return True
+
+    async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
+        if scope["type"] != "http" or not self._is_unsafe(scope):
+            await self.app(scope, receive, send)
+            return
+
+        async def send_without_wildcard_acao(message: MutableMapping[str, Any]) -> None:
+            if message["type"] == "http.response.start":
+                headers = message.get("headers") or []
+                message["headers"] = [
+                    (k, v) for k, v in headers if not (k.lower() == b"access-control-allow-origin" and v.strip() == b"*")
+                ]
+            await send(message)
+
+        await self.app(scope, receive, send_without_wildcard_acao)
 
 
 class RateLimitMiddleware:
@@ -910,6 +962,9 @@ def create_app() -> FastAPI:
         allow_methods=["GET", "POST", "OPTIONS"],
         allow_headers=["Content-Type", "Authorization", "X-API-Key"],
     )
+    # #3122: wildcard ACAO is fine for reads; writes must not be drivable
+    # cross-origin from arbitrary origins (join-key minting, tx submission).
+    app.add_middleware(WildcardWriteCORSGate)
     # Added last so it wraps everything, including the websocket router: this is
     # the only app here serving /rpc/market/*, so it takes that alias too.
     app.add_middleware(LegacyPathRewriteMiddleware)

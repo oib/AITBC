@@ -82,6 +82,17 @@ def join_route(request: Request, body: dict[str, Any]) -> dict[str, Any]:
     node_id = str(body.get("node_id") or "").strip()
     contact = str(body.get("contact") or "").strip() or None
 
+    # #3122: contact is persisted verbatim in peer_keys — cap it so a
+    # self-serve join cannot store multi-MB rows (body cap is 10 MiB).
+    if contact is not None and len(contact) > peer_keys.MAX_CONTACT_LENGTH:
+        # Literal message (not an f-string): the OpenAPI drift extractor
+        # keeps f-string placeholders verbatim, which would publish
+        # "{peer_keys.MAX_CONTACT_LENGTH}" to clients. Keep in sync with
+        # peer_keys.MAX_CONTACT_LENGTH.
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="contact must be at most 256 characters",
+        )
     if not peer_keys.valid_node_id(node_id):
         raise HTTPException(
             status_code=status.HTTP_400_BAD_REQUEST,

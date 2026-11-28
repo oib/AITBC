@@ -30,6 +30,9 @@ _NODE_ID_RE = re.compile(r"^[a-zA-Z0-9][a-zA-Z0-9._-]{2,63}$")
 # cannot flood the store or squat every plausible node_id.
 MAX_KEYS_PER_IP_PER_DAY = 10
 MAX_TOTAL_KEYS = 5000
+# #3122: persisted contact strings are capped — the join body limit is 10 MiB
+# and per-IP/total key caps bound row count, not row size.
+MAX_CONTACT_LENGTH = 256
 
 
 def _db_path() -> Path:
