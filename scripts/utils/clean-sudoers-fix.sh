@@ -40,27 +40,55 @@ print_header() {
 # Write the sudoers candidate to a temp file (NOT into sudoers.d).
 write_sudoers_candidate() {
     tmp_sudoers="$(mktemp "${TMPDIR:-/tmp}/aitbc-sudoers.XXXXXX")"
-    chmod 440 "$tmp_sudoers"
 
-    cat > "$tmp_sudoers" << 'EOF'
+    # Explicit unit list, not a wildcard: in sudoers a '*' in argument
+    # position matches spaces too, so 'systemctl start aitbc-*' also
+    # matched 'systemctl start aitbc-x.service ssh.service' — start/stop of
+    # ANY unit as root, including debug-shell (#3195). Enumerating the
+    # host's aitbc units names each grant concretely; a unit installed
+    # later is simply not manageable until this re-runs (fail-closed).
+    local units
+    units="$(systemctl list-unit-files 'aitbc-*' --no-legend --no-pager 2>/dev/null \
+        | awk '{print $1}' \
+        | grep -E '^aitbc-[A-Za-z0-9_.-]+\.(service|timer)$' \
+        | sort -u || true)"
+
+    {
+        cat << 'EOF'
 # AITBC Development Sudoers Configuration
 # Argument-fixed commands only — anything broader is a root equivalent and
 # must go through a root shell, not a wildcard grant.
 
-# Service management (one alias per verb keeps the unit wildcard pinned to a
-# single argument position; it cannot smuggle a second command)
-oib ALL=(root) NOPASSWD: /usr/bin/systemctl start aitbc-*
-oib ALL=(root) NOPASSWD: /usr/bin/systemctl stop aitbc-*
-oib ALL=(root) NOPASSWD: /usr/bin/systemctl restart aitbc-*
-oib ALL=(root) NOPASSWD: /usr/bin/systemctl status aitbc-*
-oib ALL=(root) NOPASSWD: /usr/bin/systemctl is-active aitbc-*
-oib ALL=(root) NOPASSWD: /usr/bin/systemctl daemon-reload
-
-# Log access
-oib ALL=(root) NOPASSWD: /usr/bin/journalctl -u aitbc-*
-oib ALL=(root) NOPASSWD: /usr/bin/journalctl -u aitbc-* --no-pager
+# Service management — one concrete grant per installed aitbc unit per verb.
+# No wildcards: sudoers '*' matches spaces, so 'aitbc-*' would also match a
+# second unit smuggled into the same command line.
 EOF
+        if [ -n "$units" ]; then
+            local verb unit
+            for verb in start stop restart status is-active; do
+                while IFS= read -r unit; do
+                    [ -n "$unit" ] || continue
+                    printf 'oib ALL=(root) NOPASSWD: /usr/bin/systemctl %s %s\n' "$verb" "$unit"
+                done <<< "$units"
+            done
+            # journalctl keeps the two arg shapes the wildcard used to allow;
+            # trailing flags beyond these need a password (sudoers cannot pin
+            # "one -u arg plus arbitrary flags" without re-admitting the hole).
+            while IFS= read -r unit; do
+                [ -n "$unit" ] || continue
+                printf 'oib ALL=(root) NOPASSWD: /usr/bin/journalctl -u %s\n' "$unit"
+                printf 'oib ALL=(root) NOPASSWD: /usr/bin/journalctl -u %s --no-pager\n' "$unit"
+            done <<< "$units"
+        else
+            echo "# no aitbc-* units installed on this host — grants appear after install"
+        fi
+        cat << 'EOF'
+oib ALL=(root) NOPASSWD: /usr/bin/systemctl daemon-reload
+EOF
+    } > "$tmp_sudoers"
 
+    # chmod after the write: 440 before it would deny the owner's own write.
+    chmod 440 "$tmp_sudoers"
     printf '%s\n' "$tmp_sudoers"
 }
 
@@ -97,8 +125,8 @@ main() {
 
     if validate_and_install "$tmp_sudoers"; then
         print_header "Success"
-        echo "Grant list: systemctl {start,stop,restart,status,is-active} aitbc-*,"
-        echo "systemctl daemon-reload, journalctl -u aitbc-*"
+        echo "Grant list: systemctl {start,stop,restart,status,is-active} on each"
+        echo "installed aitbc unit, systemctl daemon-reload, journalctl -u <unit>"
         echo ""
         echo "For everything else (chown/chmod/git/pip/etc.) use a root shell —"
         echo "a wildcard grant is root anyway, minus the audit trail."
