@@ -36,6 +36,14 @@ class Settings(ServiceSettings):
     api_key: str | None = Field(default=None)
     auth_enabled: bool = Field(default=True)
 
+    # #3257: the fleet ran five unrelated governance DBs — one per host —
+    # so a vote cast on a follower landed in a database the canonical
+    # executor (hub) never reads. read_only=true turns every mutating route
+    # into a 503 while reads stay live, letting standby instances serve
+    # explorers/monitoring without forking DAO state. The canonical
+    # instance leaves it False.
+    read_only: bool = Field(default=False)
+
     # Blockchain integration (v0.7.3) — port 8202 is the canonical blockchain RPC port
     blockchain_rpc_url: str = Field(default=BLOCKCHAIN_RPC_URL)
     default_chain_id: str = Field(default="ait-hub")

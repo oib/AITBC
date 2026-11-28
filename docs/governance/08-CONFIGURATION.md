@@ -25,6 +25,7 @@ The Governance Service can be configured via environment variables, configuratio
 | GOVERNANCE_BIND_HOST | Bind host | 127.0.0.1 | No |
 | GOVERNANCE_API_KEY | `X-Api-Key` required on mutating routes (#1873); unset + auth enabled fails closed (501) | - | Yes for writes |
 | GOVERNANCE_AUTH_ENABLED | Enforce the write-surface API key | true | No |
+| GOVERNANCE_READ_ONLY | Serve reads only — every mutating route returns 503 and the proposal-expiry sweep is disabled (#3257). Set on standby instances so only the canonical executor (hub) accepts writes | false | No |
 | LOG_LEVEL | Logging level (DEBUG/INFO/WARNING/ERROR) | INFO | No |
 
 ### Blockchain Configuration

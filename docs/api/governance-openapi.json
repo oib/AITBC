@@ -251,6 +251,16 @@
                 }
               }
             }
+          },
+          "503": {
+            "description": "This governance instance is read-only (GOVERNANCE_READ_ONLY); writes go to the canonical instance.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
           }
         }
       }
@@ -450,6 +460,16 @@
                 }
               }
             }
+          },
+          "503": {
+            "description": "This governance instance is read-only (GOVERNANCE_READ_ONLY); writes go to the canonical instance.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
           }
         }
       }
@@ -638,6 +658,16 @@
           },
           "429": {
             "description": "Rate limit exceeded",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "This governance instance is read-only (GOVERNANCE_READ_ONLY); writes go to the canonical instance.",
             "content": {
               "application/json": {
                 "schema": {
@@ -858,6 +888,16 @@
                 }
               }
             }
+          },
+          "503": {
+            "description": "This governance instance is read-only (GOVERNANCE_READ_ONLY); writes go to the canonical instance.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
           }
         }
       },
@@ -1063,6 +1103,16 @@
                 }
               }
             }
+          },
+          "503": {
+            "description": "This governance instance is read-only (GOVERNANCE_READ_ONLY); writes go to the canonical instance.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
           }
         }
       }
@@ -1203,6 +1253,16 @@
                 }
               }
             }
+          },
+          "503": {
+            "description": "This governance instance is read-only (GOVERNANCE_READ_ONLY); writes go to the canonical instance.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
           }
         }
       }
@@ -1306,6 +1366,16 @@
                       "title": "Error"
                     }
                   }
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "This governance instance is read-only (GOVERNANCE_READ_ONLY); writes go to the canonical instance.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
                 }
               }
             }
@@ -1440,6 +1510,16 @@
                 }
               }
             }
+          },
+          "503": {
+            "description": "This governance instance is read-only (GOVERNANCE_READ_ONLY); writes go to the canonical instance.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
           }
         }
       }
@@ -1542,6 +1622,16 @@
                 }
               }
             }
+          },
+          "503": {
+            "description": "This governance instance is read-only (GOVERNANCE_READ_ONLY); writes go to the canonical instance.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
           }
         }
       }
@@ -1604,6 +1694,16 @@
           },
           "429": {
             "description": "Rate limit exceeded",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "This governance instance is read-only (GOVERNANCE_READ_ONLY); writes go to the canonical instance.",
             "content": {
               "application/json": {
                 "schema": {
@@ -1713,6 +1813,16 @@
           },
           "429": {
             "description": "Rate limit exceeded",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "This governance instance is read-only (GOVERNANCE_READ_ONLY); writes go to the canonical instance.",
             "content": {
               "application/json": {
                 "schema": {
