@@ -350,7 +350,12 @@ async def create_proposal(proposal_data: dict[str, Any], svc: Annotated[Governan
     await _check_fresh(unsigned_proposal, proposal_data.get("signature"))
     proposal_data = unsigned_proposal
     proposal_data["proposer_id"] = actor
-    return await svc.create_proposal(proposal_data)
+    try:
+        return await svc.create_proposal(proposal_data)
+    except ValueError as e:
+        # Caller-fixable input errors (bad window, unparseable fields) are
+        # 400s — same mapping the relay dispatch and sibling routes use.
+        return JSONResponse(status_code=400, content={"error": str(e)})
 
 
 @app.get("/v1/governance/votes")

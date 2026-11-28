@@ -416,6 +416,21 @@
               }
             }
           },
+          "400": {
+            "description": "Bad Request",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "error": {
+                      "title": "Error"
+                    }
+                  }
+                }
+              }
+            }
+          },
           "403": {
             "description": "{field} does not match the signing address / caller signature required / signed timestamp required / invalid signed timestamp / \u2026",
             "content": {
