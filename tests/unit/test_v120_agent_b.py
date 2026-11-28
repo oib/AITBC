@@ -14,6 +14,8 @@ from unittest.mock import MagicMock, patch
 from types import ModuleType
 from typing import Any
 
+import pytest
+
 
 _COORD_SRC = Path(__file__).resolve().parent.parent.parent / "apps" / "coordinator-api" / "src"
 _MINER_SRC = Path(__file__).resolve().parent.parent.parent / "apps" / "miner"
@@ -24,11 +26,20 @@ if str(_MINER_SRC) not in sys.path:
 
 
 def _import_module(module_path: str) -> ModuleType:
-    """Import a module, skipping the test if the source tree is unavailable."""
+    """Import a module, skipping the test if the source tree is unavailable.
+
+    Returns ``None`` on ImportError used to surface later as AttributeError
+    (#3210) — skip explicitly when the requested module itself is absent,
+    but let an ImportError raised *inside* an existing module fail the test,
+    since that is a real breakage, not a missing tree.
+    """
     try:
         return __import__(module_path, fromlist=["__name__"])
-    except ImportError:  # pragma: no cover - defensive
-        pass
+    except ModuleNotFoundError as e:
+        top = module_path.split(".")[0]
+        if e.name in (top, module_path):
+            pytest.skip(f"{module_path} unavailable: {e}")
+        raise
 
 
 def _import_coordinator(module_path: str) -> ModuleType:
@@ -161,25 +172,6 @@ def test_economics_propose_invocation() -> None:
 # ---------------------------------------------------------------------------
 # B4 — Economic eventing & audit
 # ---------------------------------------------------------------------------
-
-
-def test_reconcile_agent_wallets_finds_mismatch() -> None:
-    """The reconciliation script reports budget/expected mismatches."""
-
-    scripts_audit = Path(__file__).resolve().parent.parent.parent / "scripts" / "audit"
-    if scripts_audit not in [Path(p) for p in sys.path]:
-        sys.path.insert(0, str(scripts_audit))
-
-    reconcile = _import_module("reconcile_agent_wallets")
-    budget = __import__("aitbc.agent_economics", fromlist=["Budget"]).Budget(
-        budget_id="agent-1",
-        agent_id="agent-1",
-        chain_id="ait-hub",
-        token="AITBC",
-        total=Decimal("100"),
-    )
-    ok, messages = reconcile.reconcile([budget], {"agent-1": "200"})
-    assert not ok
-    assert any("expected 200, got 100" in m for m in messages)
-    ok, messages = reconcile.reconcile([budget], {"agent-1": "100"})
-    assert ok
+# test_reconcile_agent_wallets_finds_mismatch moved to aitbc-ops with the
+# script it exercised (scripts/audit/test_reconcile_agent_wallets.py) — the
+# carve-out took scripts/audit/ out of this repo (#3210).
