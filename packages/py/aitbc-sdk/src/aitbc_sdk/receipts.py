@@ -31,12 +31,11 @@ class ReceiptVerification:
             return False
         if not self.miner_signature.valid:
             return False
-        # A self-signed receipt with no coordinator attestation must not
-        # verify — all([]) is True, which is exactly the gap a forged
-        # receipt exploited.
-        if not self.coordinator_attestations:
-            return False
-        return all(att.valid for att in self.coordinator_attestations)
+        # At least one coordinator attestation must validate — the
+        # docstring contract. Requiring ALL (the old behaviour) let an
+        # extra untrusted or malformed attestation sink an otherwise good
+        # receipt; endorsements are additive, not conjunctive.
+        return any(att.valid for att in self.coordinator_attestations)
 
     def failure_reasons(self) -> list[str]:
         reasons: list[str] = list(self.policy_reasons)
@@ -291,7 +290,9 @@ def _verify_signature(
     except (ValueError, TypeError, KeyError, AttributeError) as exc:  # verifier/key-decoding surface on malformed payloads
         valid = False
         reason = str(exc) or "signature verification error"
-    algorithm = signature.get("algorithm") or "Ed25519"
+    # ReceiptSigner writes "alg"; "algorithm" is accepted for signatures
+    # produced by other tooling.
+    algorithm = signature.get("alg") or signature.get("algorithm") or "Ed25519"
     return SignatureValidation(key_id=key_id, valid=valid, algorithm=algorithm, reason=reason)
 
 

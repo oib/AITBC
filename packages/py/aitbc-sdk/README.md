@@ -78,8 +78,19 @@ summary = client.get_grant_summary("grant-123")  # GrantSummary
 
 ### Wallet Operations
 
-**Served by the wallet daemon (`apps/wallet`), not coordinator-api.** Point the client at
-the daemon's base URL for these; a coordinator-api base URL has no `/v1/wallets` routes.
+**Served by the wallet daemon (`apps/wallet`), not coordinator-api.** A
+coordinator-api base URL has no `/v1/wallets` routes — bind the wallet
+sub-client to the daemon with `wallet_url` (and `wallet_api_key`, which
+defaults to `api_key`):
+
+```python
+client = AITBCClient(
+    base_url="https://coordinator.aitbc.example.net",
+    api_key="<COORDINATOR_API_KEY>",
+    wallet_url="https://wallet.aitbc.example.net",
+    wallet_api_key="<WALLET_API_KEY>",
+)
+```
 
 ```python
 balance = client.wallet.get_balance("wallet-123")          # WalletBalance
@@ -95,7 +106,7 @@ client.wallet.send_payment(
 )
 ```
 
-`send_payment` is admin-guarded — construct the client with the daemon's `WALLET_API_KEY`.
+`send_payment` is admin-guarded — pass the daemon's `WALLET_API_KEY` as `wallet_api_key`.
 
 ### Registry Operations
 
