@@ -9,7 +9,7 @@ from decimal import Decimal
 import logging
 from typing import Any, cast
 
-from sqlalchemy import func, text, update
+from sqlalchemy import func, or_, text, update
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlmodel import col, select
 
@@ -1020,6 +1020,10 @@ class GovernanceService(_VotesMixin, _ExecutionMixin):
         if not votes:
             return
         remaining: dict[str, Decimal] = {}
+        # #3252: backed/delegation lookups are cached across the whole pass —
+        # a delegate-heavy tally would otherwise re-query the chain once per
+        # incoming delegation per voter.
+        power_cache: dict[tuple[str, str], Decimal] = {}
         yes = no = abstain = Decimal("0")
         for vote in votes:
             # voter_address is the address the weight was computed from
@@ -1028,7 +1032,7 @@ class GovernanceService(_VotesMixin, _ExecutionMixin):
             address = str(vote.voter_address or vote.voter_id or "")
             key = address.lower()
             if key not in remaining:
-                remaining[key] = await self._current_backed_power(address)
+                remaining[key] = await self._current_backed_power(address, _cache=power_cache)
             effective = min(Decimal(vote.voting_power_used or 0), remaining[key])
             remaining[key] -= effective
             vote.voting_power_used = effective
@@ -1222,29 +1226,102 @@ class GovernanceService(_VotesMixin, _ExecutionMixin):
             logger.warning("voting power fails closed for %s: %s", address, e)
             return Decimal("0")
 
-    async def _current_backed_power(self, address: str) -> Decimal:
-        """Stake-backed power at this instant; raises ``_OPS_ERRORS`` when
-        the chain cannot be queried so each caller picks its failure mode.
+    async def _active_delegations(self, *, delegator: str | None = None, delegate: str | None = None) -> list[Delegation]:
+        """Active delegation rows: ``is_active`` and not past ``expires_at``.
 
-        #3062: power is stake-backed only. Only stakes whose ``unstakes_at``
-        has not passed count (there is no unstake path that decrements
-        ``staked_tokens``, so the live set is the unexpired ``token_stakes``
-        rows), capped by the wallet's *current* on-chain balance — re-verified
-        here on every call so tokens moved after staking stop counting. The
-        chain reports compute units; stakes are AIT.
+        Nothing ever set ``expires_at`` before #3252, but the column exists —
+        honor it so an expiring delegation stops moving power on schedule.
         """
+        now = datetime.now(UTC).replace(tzinfo=None)
+        stmt = select(Delegation).where(
+            col(Delegation.is_active).is_(True),
+            or_(col(Delegation.expires_at).is_(None), col(Delegation.expires_at) > now),
+        )
+        if delegator is not None:
+            stmt = stmt.where(col(Delegation.delegator_address) == delegator)
+        if delegate is not None:
+            stmt = stmt.where(col(Delegation.delegate_address) == delegate)
+        result = await self.session.execute(stmt)
+        return list(result.scalars().all())
+
+    async def _own_backed_power(self, address: str, *, _cache: dict[tuple[str, str], Decimal] | None = None) -> Decimal:
+        """The address's OWN stake-backed power — no delegation flows.
+
+        This is the body ``_current_backed_power`` had before #3252 and the
+        quantity delegation may draw on: received delegations cannot be
+        re-delegated, so amplification chains cannot form.
+        """
+        key = ("own", address.lower())
+        if _cache is not None and key in _cache:
+            return _cache[key]
         token_record = await self._get_token_record(address)
         if not token_record:
-            return Decimal("0")
+            power = Decimal("0")
+        else:
+            base_power = Decimal(token_record.token_balance or 0)
+            staked = await self._active_staked_tokens(address)
+            if staked <= 0:
+                power = base_power
+            else:
+                balance_units = await self._blockchain.get_voting_power(address)
+                backed = min(staked, units_to_ait(Decimal(str(balance_units or 0))))
+                # Formula: balance + (staked * 2)
+                power = base_power + backed * 2
+        if _cache is not None:
+            _cache[key] = power
+        return power
 
-        base_power = Decimal(token_record.token_balance or 0)
-        staked = await self._active_staked_tokens(address)
-        if staked <= 0:
-            return base_power
-        balance_units = await self._blockchain.get_voting_power(address)
-        backed = min(staked, units_to_ait(Decimal(str(balance_units or 0))))
-        # Formula: balance + (staked * 2)
-        return base_power + backed * 2
+    async def _delegated_out_total(self, address: str, *, _cache: dict[tuple[str, str], Decimal] | None = None) -> Decimal:
+        """Sum of the address's active outgoing delegation amounts (raw)."""
+        key = ("out", address.lower())
+        if _cache is not None and key in _cache:
+            return _cache[key]
+        rows = await self._active_delegations(delegator=address)
+        total = sum((Decimal(d.voting_power or 0) for d in rows), Decimal("0"))
+        if _cache is not None:
+            _cache[key] = total
+        return total
+
+    async def _current_backed_power(self, address: str, *, _cache: dict[tuple[str, str], Decimal] | None = None) -> Decimal:
+        """Effective voting power at this instant; raises ``_OPS_ERRORS``
+        when the chain cannot be queried so each caller picks its failure mode.
+
+        #3062: own power is stake-backed only — unexpired ``token_stakes``
+        capped by the wallet's *current* on-chain balance. #3252: active
+        ``delegations`` rows now actually move power:
+
+        - outgoing: the delegator keeps ``own - delegated``; if the stored
+          sum exceeds current backing (balance moved after delegating),
+          outgoing is clamped proportionally so total delegated-out never
+          exceeds the delegator's own power;
+        - incoming: each delegation contributes ``amount * scale`` where
+          ``scale = min(1, delegator_own / delegator_total_out)`` — the same
+          proportional clamp applied from the receiving side, so a
+          delegator's backing is split fairly across its delegates and can
+          never be counted twice.
+
+        Received delegations are NOT re-delegatable (delegation draws on
+        ``_own_backed_power`` only), which keeps the flow acyclic.
+        """
+        own = await self._own_backed_power(address, _cache=_cache)
+        out_total = await self._delegated_out_total(address, _cache=_cache)
+        keep = max(Decimal("0"), own - min(out_total, own))
+
+        incoming = Decimal("0")
+        for d in await self._active_delegations(delegate=address):
+            delegator = str(d.delegator_address or "")
+            if not delegator:
+                continue
+            d_own = await self._own_backed_power(delegator, _cache=_cache)
+            d_out = await self._delegated_out_total(delegator, _cache=_cache)
+            if d_out <= 0:
+                continue
+            scale = min(Decimal("1"), d_own / d_out)
+            incoming += Decimal(d.voting_power or 0) * scale
+        power = keep + incoming
+        if _cache is not None:
+            _cache[("eff", address.lower())] = power
+        return power
 
     async def _active_staked_tokens(self, address: str) -> Decimal:
         """Sum of the address's stake amounts whose lock has not expired."""
@@ -1284,16 +1361,29 @@ class GovernanceService(_VotesMixin, _ExecutionMixin):
     # Delegation Methods
     async def delegate_voting_power(self, delegator_address: str, delegate_address: str, amount: Decimal) -> Delegation:
         """Delegate voting power to another address"""
-        # Verify delegator has enough power
-        delegator_power = await self.calculate_voting_power(delegator_address)
+        # #3252: the bound is the delegator's OWN backed power minus what it
+        # already delegated out — received delegations are not re-delegatable
+        # (that would let power amplify through chains), and the SUM over
+        # active outgoing rows must stay within backing, not just each row.
+        # The chain read fails closed: an unverifiable balance refuses the
+        # delegation rather than storing an unbacked row.
+        try:
+            own_power = await self._own_backed_power(delegator_address)
+        except _OPS_ERRORS as e:
+            raise ValueError(f"cannot verify backing for {delegator_address}: {e}") from e
         amount_dec = Decimal(str(amount))
         # #1644: the power check only rejects amount > power — a zero or
         # negative amount slipped through and stored a meaningless (or
         # tally-subtracting) delegation row.
         if amount_dec <= 0:
             raise ValueError(f"Delegation amount must be positive, got {amount_dec}")
-        if delegator_power < amount_dec:
-            raise ValueError(f"Insufficient voting power: {delegator_power} < {amount_dec}")
+        already_out = await self._delegated_out_total(delegator_address)
+        delegatable = max(Decimal("0"), own_power - already_out)
+        if amount_dec > delegatable:
+            raise ValueError(
+                f"Insufficient own backing for delegation: own {own_power}, "
+                f"already delegated {already_out}, requested {amount_dec}"
+            )
 
         delegation = Delegation(
             delegator_address=delegator_address,
