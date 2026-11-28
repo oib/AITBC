@@ -98,13 +98,21 @@ def _ensure_all_columns_sync(conn) -> None:
 
 
 async def init_db() -> None:
-    """Initialize database tables and ensure existing tables match the current model."""
+    """Post-migration column heal; table creation is Alembic's job (#3230).
+
+    The unit's ``ExecStartPre`` runs ``alembic upgrade head`` before this
+    process starts, and the baseline revision ``create_all``s every
+    ``gpu_metadata`` table — so ``create_all`` here only ever built
+    alembic-owned tables outside migration tracking, the pool-hub #3213
+    wedge pattern. ``_ensure_all_columns_sync`` stays: it runs *after*
+    migrations and only adds columns no revision covers; every gpu
+    revision is column-guarded, so it cannot pre-empt one.
+    """
 
     async with engine.begin() as conn:
-        await conn.run_sync(gpu_metadata.create_all)
         await conn.run_sync(_ensure_all_columns_sync)
 
-    logger.info("GPU service database initialized")
+    logger.info("GPU service database initialized (schema managed by Alembic)")
 
 
 @asynccontextmanager

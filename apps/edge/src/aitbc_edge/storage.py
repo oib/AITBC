@@ -5,7 +5,6 @@ from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
 
 from sqlalchemy.ext.asyncio import AsyncSession, create_async_engine
-from sqlmodel import SQLModel
 
 from aitbc.aitbc_logging import get_logger
 
@@ -35,10 +34,16 @@ engine = create_async_engine(DATABASE_URL, echo=False, pool_size=10, max_overflo
 
 
 async def init_db() -> None:
-    """Initialize database tables"""
-    async with engine.begin() as conn:
-        await conn.run_sync(SQLModel.metadata.create_all)
-    logger.info("Edge API database initialized")
+    """Schema is Alembic's job — the unit's ``ExecStartPre`` runs
+    ``alembic upgrade head`` before this process starts (#3230).
+
+    ``create_all`` here used to build every model table outside migration
+    tracking — the same wedge hazard as pool-hub #3213 if a start ever
+    preceded the migration run. The baseline revision
+    (``0001b2c3d4e5``) ``create_all``s the same metadata, so Alembic alone
+    produces the full schema.
+    """
+    logger.info("Edge API database initialized (schema managed by Alembic)")
 
 
 @asynccontextmanager

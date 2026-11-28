@@ -8,7 +8,7 @@ from aitbc_chain import database  # noqa: F401  -- imports every model, register
 from aitbc_chain.config import settings
 from aitbc_chain.metadata import chain_metadata
 from alembic import context
-from sqlalchemy import engine_from_config, pool
+from sqlalchemy import engine_from_config, inspect, pool
 
 # this is the Alembic Config object, which provides
 # access to the values within the .ini file in use.
@@ -80,6 +80,24 @@ def run_migrations_offline() -> None:
         context.run_migrations()
 
 
+def _refuse_create_all_managed_db(connection) -> None:
+    """Live chain databases are schema-managed by ``create_all`` +
+    ``_migrate_existing_columns`` in ``aitbc_chain.database`` — they carry no
+    ``alembic_version`` (#3230). This chain's baseline issues unguarded
+    ``CREATE TABLE``s, so ``upgrade head`` against such a database fails at
+    ``e31f486f1484`` and leaves it wedged. Refuse up front instead; an empty
+    database (no ``block`` table) and a database already under Alembic
+    (``alembic_version`` present) both pass.
+    """
+    tables = set(inspect(connection).get_table_names())
+    if "block" in tables and "alembic_version" not in tables:
+        raise RuntimeError(
+            "refusing to migrate: target database has chain tables but no "
+            "alembic_version — it is managed by create_all/_migrate_existing_columns, "
+            "not by this Alembic chain (#3230)"
+        )
+
+
 def run_migrations_online() -> None:
     """Run migrations in 'online' mode.
 
@@ -94,6 +112,7 @@ def run_migrations_online() -> None:
     )
 
     with connectable.connect() as connection:
+        _refuse_create_all_managed_db(connection)
         context.configure(connection=connection, target_metadata=target_metadata)
 
         with context.begin_transaction():
