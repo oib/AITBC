@@ -163,7 +163,18 @@ class Agent:
                 )
                 self.contract_integration.set_agent_address(identity.address)
                 logger.info("Contract integration initialized for agent")
-            except (AITBCError, ImportError, ValueError, TypeError, KeyError, AttributeError, OSError) as e:
+            except (
+                AITBCError,
+                ImportError,
+                ValueError,
+                TypeError,
+                KeyError,
+                AttributeError,
+                OSError,
+                NotImplementedError,
+            ) as e:
+                # NotImplementedError: contract integration is a stub until real
+                # ABIs ship (contract_integration._load_contracts) — run without it.
                 logger.warning("Failed to initialize contract integration: %s", e)
 
     def _track_task(self, coro: Coroutine[Any, Any, Any]) -> asyncio.Task[Any]:
