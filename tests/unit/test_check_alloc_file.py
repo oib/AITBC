@@ -372,3 +372,26 @@ def test_proof_verify_accepts_legacy_bc2(monkeypatch):
     assert rec2 == claimed and not problems
     bad = caf._recover_proof_signer(claimed, "wrong challenge", signed.signature.hex(), problems, "bc-3")
     assert bad is None and problems
+
+
+def test_fmt_half_ait_is_not_eight_decimals():
+    """#3194: UNITS_PER_AIT is not a power of ten — the old ``{rem:08d}``
+    printed 18,000,000 units as ``0.18000000 AIT``; the true value is 0.5."""
+    assert caf._fmt(18_000_000) == "18000000 units (0.5 AIT)"
+
+
+def test_fmt_whole_and_odd_units():
+    assert caf._fmt(caf.UNITS_PER_AIT) == f"{caf.UNITS_PER_AIT} units (1 AIT)"
+    assert caf._fmt(0) == "0 units (0 AIT)"
+    one = caf._fmt(1)
+    assert one.startswith("1 units (") and one.endswith(" AIT)")
+    # Exact fraction to context precision, not a truncated/rounded guess.
+    from decimal import Decimal
+
+    expected = format((Decimal(1) / Decimal(caf.UNITS_PER_AIT)).normalize(), "f")
+    assert one == f"1 units ({expected} AIT)"
+
+
+def test_fmt_non_integer_passthrough():
+    assert caf._fmt("oops") == "'oops'"
+    assert caf._fmt(None) == "None"
