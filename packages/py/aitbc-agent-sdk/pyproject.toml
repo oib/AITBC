@@ -6,10 +6,11 @@ authors = [
     {name = "AITBC Team", email = "team@aitbc.dev"}
 ]
 readme = "README.md"
-requires-python = "==3.13.5"
+requires-python = ">=3.13"
 dependencies = [
-    "requests>=2.32.4",
-    "pydantic>=2.11.0"
+    "aitbc>=0.30.0",
+    "cryptography>=41.0.0",
+    "httpx>=0.28.1"
 ]
 
 [build-system]
@@ -20,3 +21,9 @@ build-backend = "poetry.core.masonry.api"
 packages = [
     { include = "aitbc_agent", from = "src" }
 ]
+
+# `aitbc` is the repo-root package (pyproject.toml at the repository
+# root), not published to PyPI. The [project] table above declares the
+# version constraint; poetry needs to be told where to actually find it.
+[tool.poetry.dependencies]
+aitbc = { path = "../../..", develop = true }
