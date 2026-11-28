@@ -366,14 +366,24 @@ async def _mirror_trade_state(cfg: ExchangeCfg, ref_id: str, target: str, row: d
 
     A 409 means the mirror missed intermediate states — replay the missing
     path in order. Any divergence (mirror ahead, off-lane) is logged; the
-    ledger never blocks on the mirror (user's C5 rule).
+    ledger never blocks on the mirror (user's C5 rule). #3376: the mirror
+    read itself is contained too — an exchange.db fault must not propagate
+    into the release-failure resolver and park a healthy release.
 
     Returns True when the mirror is confirmed at ``target`` (already there
     or every replay post accepted); False when it could not be brought
     there this pass — ``_mirror_pass`` uses that to decide whether the
     row's sync mark may be written (#3373)."""
     trade_id = int(ref_id)
-    mirror = _ro_one(cfg, "SELECT settlement_state FROM trades WHERE id = ?", (trade_id,))
+    try:
+        mirror = _ro_one(cfg, "SELECT settlement_state FROM trades WHERE id = ?", (trade_id,))
+    except Exception as e:  # noqa: BLE001 - mirror read failure is logged, never raised
+        logger.error(
+            "Settlement mirror read for trade %s failed: %s — mirror stays behind; next poll retries",
+            trade_id,
+            e,
+        )
+        return False
     if mirror is None:
         # #3373: the trade is gone from exchange.db (written off or pruned)
         # — the settlement ledger is meant to outlive it. Replaying from
