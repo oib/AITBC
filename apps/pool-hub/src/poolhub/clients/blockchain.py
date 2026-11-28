@@ -24,7 +24,7 @@ import os
 from datetime import UTC, datetime, timedelta
 from typing import Any
 
-from sqlalchemy import select
+from sqlalchemy import func, select
 from sqlalchemy.exc import IntegrityError, SQLAlchemyError
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -660,6 +660,11 @@ class PoolHubBlockchainClient:
             # reason as the claim itself: durable before money moves.
             claim.tx_hash = self._expected_tx_hash(tx_data)
             claim.recipient = wallet_address
+            # #3220: stamp the submit attempt BEFORE the chain call, in the
+            # same durable commit as tx_hash/recipient — the reconcile
+            # in-flight guard measures min-age from this, so a resubmitted
+            # payout is not re-examined until the window passes again.
+            claim.last_submitted_at = datetime.now(UTC)
             await session.commit()
             result = await self._submit_signed_tx(tx_data, miner_address=wallet_address, amount=claim.amount, job_id=job_id)
             if not isinstance(result, dict) or result.get("success") is False:
@@ -863,8 +868,12 @@ class PoolHubBlockchainClient:
         submit-resolution leaves a ``pending``/``failed`` row whose UNIQUE
         (miner, chain, epoch) slot would otherwise wedge forever.
 
-        For every ``pending``/``failed``/``retry`` row older than
-        ``min_age_seconds`` (so in-flight submits are never raced):
+        For every ``pending``/``failed``/``retry`` row whose last submit
+        attempt is older than ``min_age_seconds`` (so in-flight submits are
+        never raced). Age is measured from ``last_submitted_at`` — stamped
+        before every submit — falling back to ``created_at`` for rows that
+        never reached a submit (#3220: resubmits and reclaims must restart
+        the guard window, not inherit the first claim's age):
 
         - a sealed chain tx matching the payout's unique job_id marks the
           row ``paid`` with its tx_hash;
@@ -886,7 +895,11 @@ class PoolHubBlockchainClient:
                     select(RewardPayout).where(
                         RewardPayout.chain_id == self._chain_id,
                         RewardPayout.status.in_(("pending", "failed", "retry")),
-                        RewardPayout.created_at < cutoff,
+                        # In-flight guard on the LAST submit, not first
+                        # claim: created_at never resets on resubmit/reclaim,
+                        # so a freshly resubmitted row used to be re-examined
+                        # on the very next sweep (#3220).
+                        func.coalesce(RewardPayout.last_submitted_at, RewardPayout.created_at) < cutoff,
                         # #3221: voided rows belong to a deleted registration
                         # — never resubmit them to a re-registered wallet.
                         RewardPayout.voided.is_(False),

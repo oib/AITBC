@@ -279,6 +279,13 @@ class RewardPayout(Base):
     reconcile_attempts: Mapped[int] = mapped_column(Integer, default=0, server_default="0")
     created_at: Mapped[dt.datetime] = mapped_column(DateTime(timezone=True), default=_utcnow)
     paid_at: Mapped[dt.datetime | None] = mapped_column(DateTime(timezone=True))
+    # #3220: stamped immediately before EVERY chain submit (first attempt and
+    # each resubmit, via _pay_claim). The reconcile in-flight guard measures
+    # age from THIS, not created_at — a resubmitted payout must wait out the
+    # min-age window again instead of being re-examined on the next cycle.
+    # NULL on rows that have never reached a submit; the sweep falls back to
+    # created_at for those.
+    last_submitted_at: Mapped[dt.datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
 
 
 class RewardShare(Base):

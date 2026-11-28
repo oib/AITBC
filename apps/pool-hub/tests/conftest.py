@@ -135,12 +135,21 @@ class FakeSession:
                     status_params.add(value)
         if status_params:
             chain_id = _param(params, "chain_id")
-            cutoff = next((v for k, v in params.items() if k.startswith("created_at")), None)
+            # The in-flight guard binds COALESCE(last_submitted_at,
+            # created_at) < cutoff (#3220) — the param name no longer
+            # starts with "created_at". The cutoff is the only datetime
+            # bound in the sweep select; single-row lookups carry none.
+            import datetime as _dt
+
+            cutoff = next((v for v in params.values() if isinstance(v, _dt.datetime)), None)
             rows = []
             for p in self.payouts:
                 if p.chain_id != chain_id or p.status not in status_params:
                     continue
-                if cutoff is not None and not (p.created_at < cutoff):
+                effective = getattr(p, "last_submitted_at", None) or p.created_at
+                if cutoff is not None and not (effective < cutoff):
+                    continue
+                if getattr(p, "voided", False):
                     continue
                 rows.append(p)
             return _ScalarResult(rows)
