@@ -4,6 +4,7 @@ Compute Provider Agent - for agents that provide computational resources
 
 import asyncio
 import uuid
+from collections.abc import Awaitable, Callable
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from decimal import Decimal, InvalidOperation
@@ -56,17 +57,26 @@ class ComputeProvider(Agent):
         capabilities: AgentCapabilities,
         coordinator_url: str | None = None,
         api_key: str | None = None,
+        job_executor: Callable[[dict[str, Any]], Awaitable[dict[str, Any] | None]] | None = None,
     ) -> None:
         super().__init__(identity, capabilities, coordinator_url, api_key=api_key)
         self.current_offers: list[ResourceOffer] = []
         self.active_jobs: list[JobExecution] = []
+        self.job_history: list[JobExecution] = []
+        self._job_executor = job_executor
         self.earnings: Decimal = Decimal("0")
         self.utilization_rate: float = 0.0
         self.pricing_model: dict[str, Any] = {}
         self.dynamic_pricing: dict[str, Any] = {}
 
     @classmethod
-    def create_provider(cls, name: str, capabilities: dict[str, Any], pricing_model: dict[str, Any]) -> "ComputeProvider":
+    def create_provider(
+        cls,
+        name: str,
+        capabilities: dict[str, Any],
+        pricing_model: dict[str, Any],
+        job_executor: Callable[[dict[str, Any]], Awaitable[dict[str, Any] | None]] | None = None,
+    ) -> "ComputeProvider":
         """Create and register a compute provider"""
         # Generate cryptographic keys
         private_key = rsa.generate_private_key(public_exponent=65537, key_size=2048)
@@ -102,7 +112,7 @@ class ComputeProvider(Agent):
             specialization=capabilities.get("specialization"),
         )
 
-        provider = cls(identity, agent_capabilities)
+        provider = cls(identity, agent_capabilities, job_executor=job_executor)
         provider.pricing_model = pricing_model
         return provider
 
@@ -216,8 +226,10 @@ class ComputeProvider(Agent):
     async def accept_job(self, job_request: dict[str, Any]) -> bool:
         """Accept and execute a computational job"""
         try:
-            # Check capacity
-            if len(self.active_jobs) >= self.capabilities.max_concurrent_jobs:
+            # Check capacity — only running jobs occupy a slot; finished
+            # jobs are moved to job_history by _finish_job.
+            running = sum(1 for j in self.active_jobs if j.status == "running")
+            if running >= self.capabilities.max_concurrent_jobs:
                 return False
 
             # Create job execution record
@@ -231,7 +243,7 @@ class ComputeProvider(Agent):
             self.active_jobs.append(job)
             self._update_utilization()
 
-            # Execute job (simulate)
+            # Execute job through the configured executor hook
             self._track_task(self._execute_job(job, job_request))
 
             logger.info("Job accepted: %s from %s", job.job_id, job.consumer_id)
@@ -242,26 +254,47 @@ class ComputeProvider(Agent):
             return False
 
     async def _execute_job(self, job: JobExecution, job_request: dict[str, Any]) -> None:
-        """Execute a computational job"""
+        """Execute a computational job via the configured ``job_executor`` hook.
+
+        The executor is an async callable ``(job_request) -> dict | None``
+        supplied at construction. Its result may carry ``duration_seconds``
+        and ``quality_score``; anything else is ignored. Without an executor
+        the job fails honestly — no simulated success, no fabricated
+        earnings (#3263).
+        """
+        started = datetime.now(UTC)
         try:
-            # Simulate job execution
-            execution_time = timedelta(hours=job_request["estimated_hours"])
-            await asyncio.sleep(5)  # Simulate processing time
+            if self._job_executor is None:
+                raise RuntimeError("no job executor configured — pass job_executor= to ComputeProvider/create_provider")
+            result = await self._job_executor(job_request) or {}
+        except (AITBCError, InvalidOperation, ValueError, TypeError, KeyError, AttributeError, RuntimeError) as e:
+            job.status = "failed"
+            job.actual_duration = datetime.now(UTC) - started
+            logger.error("Job execution failed: %s - %s", job.job_id, e)
+            self._finish_job(job)
+            await self._notify_job_completion(job, Decimal("0"))
+            return
 
-            # Update job completion
-            job.actual_duration = execution_time
+        try:
+            duration_seconds = result.get("duration_seconds")
+            job.actual_duration = (
+                timedelta(seconds=float(duration_seconds)) if duration_seconds is not None else datetime.now(UTC) - started
+            )
             job.status = "completed"
-            job.quality_score = 0.95  # Simulate quality score
+            quality = result.get("quality_score")
+            job.quality_score = float(quality) if quality is not None else None
 
-            # Calculate earnings. job_request is an untyped dict off the wire, so both
-            # operands are converted here rather than the product being wrapped after
-            # the fact -- and self.earnings is Decimal, which will not add a float.
-            earnings = Decimal(str(job_request["agreed_price"])) * Decimal(str(job_request["estimated_hours"]))
+            # Calculate earnings from the agreed price over the actual
+            # duration (estimated_hours as fallback). job_request is an
+            # untyped dict off the wire, so both operands are converted
+            # here — and self.earnings is Decimal, which will not add a float.
+            hours = job.actual_duration.total_seconds() / 3600
+            if hours <= 0:
+                hours = float(job_request["estimated_hours"])
+            earnings = Decimal(str(job_request["agreed_price"])) * Decimal(str(hours))
             self.earnings += earnings
 
-            # Remove from active jobs
-            self.active_jobs.remove(job)
-            self._update_utilization()
+            self._finish_job(job)
 
             # Notify consumer
             await self._notify_job_completion(job, earnings)
@@ -271,6 +304,16 @@ class ComputeProvider(Agent):
         except (AITBCError, InvalidOperation, ValueError, TypeError, KeyError, AttributeError, RuntimeError) as e:
             job.status = "failed"
             logger.error("Job execution failed: %s - %s", job.job_id, e)
+            self._finish_job(job)
+            await self._notify_job_completion(job, Decimal("0"))
+
+    def _finish_job(self, job: JobExecution) -> None:
+        """Move a finished job out of active_jobs into job_history."""
+        if job in self.active_jobs:
+            self.active_jobs.remove(job)
+        if job not in self.job_history:
+            self.job_history.append(job)
+        self._update_utilization()
 
     async def _notify_job_completion(self, job: JobExecution, earnings: Decimal) -> None:
         """Notify consumer about job completion"""
@@ -286,16 +329,20 @@ class ComputeProvider(Agent):
         await self.send_message(job.consumer_id, "job_completion", notification)
 
     def _update_utilization(self) -> None:
-        """Update current utilization rate"""
-        self.utilization_rate = len(self.active_jobs) / self.capabilities.max_concurrent_jobs
+        """Update current utilization rate (running jobs only)"""
+        running = sum(1 for j in self.active_jobs if j.status == "running")
+        self.utilization_rate = running / self.capabilities.max_concurrent_jobs
 
     async def get_performance_metrics(self) -> dict[str, Any]:
         """Get provider performance metrics"""
-        completed_jobs = [j for j in self.active_jobs if j.status == "completed"]
+        completed_jobs = [j for j in self.job_history if j.status == "completed"]
+        failed_jobs = [j for j in self.job_history if j.status == "failed"]
 
         return {
             "utilization_rate": self.utilization_rate,
-            "active_jobs": len(self.active_jobs),
+            "active_jobs": sum(1 for j in self.active_jobs if j.status == "running"),
+            "completed_jobs": len(completed_jobs),
+            "failed_jobs": len(failed_jobs),
             "total_earnings": str(self.earnings),
             "average_job_duration": (
                 sum(j.actual_duration.total_seconds() for j in completed_jobs if j.actual_duration) / len(completed_jobs)
@@ -460,11 +507,12 @@ class ComputeProvider(Agent):
         if hasattr(self, "dynamic_pricing"):
             self.dynamic_pricing["enabled"] = False
 
-        # Complete any remaining jobs
+        # Fail any remaining running jobs and record them in history
         for job in self.active_jobs[:]:
             if job.status == "running":
                 job.status = "failed"
                 logger.warning("Job %s marked as failed due to provider shutdown", job.job_id)
+                self._finish_job(job)
 
         # Call parent cleanup
         if hasattr(super(), "__aexit__"):
