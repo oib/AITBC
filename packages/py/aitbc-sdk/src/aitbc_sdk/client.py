@@ -25,6 +25,31 @@ def _decimal(value: Any) -> Decimal:
     return Decimal(str(value))
 
 
+def _mapped_get(http: AITBCHTTPClient, path: str, params: dict[str, Any] | None = None) -> dict[str, Any]:
+    """GET through the SDK error mapping (RateLimit/Network -> SDK types)."""
+    try:
+        return http.get(path, params=params)
+    except RateLimitError as exc:
+        raise AITBCRateLimitError(str(exc)) from exc
+    except NetworkError as exc:
+        raise AITBCConnectionError(str(exc)) from exc
+
+
+def _mapped_post(
+    http: AITBCHTTPClient,
+    path: str,
+    json: dict[str, Any] | None = None,
+    idempotency_key: str | None = None,
+) -> dict[str, Any]:
+    """POST through the SDK error mapping (RateLimit/Network -> SDK types)."""
+    try:
+        return http.post(path, json=json, idempotency_key=idempotency_key)
+    except RateLimitError as exc:
+        raise AITBCRateLimitError(str(exc)) from exc
+    except NetworkError as exc:
+        raise AITBCConnectionError(str(exc)) from exc
+
+
 class _BaseClient:
     """Shared HTTP helpers for SDK clients."""
 
@@ -32,12 +57,7 @@ class _BaseClient:
         self._http = http
 
     def _get(self, path: str, params: dict[str, Any] | None = None) -> dict[str, Any]:
-        try:
-            return self._http.get(path, params=params)
-        except RateLimitError as exc:
-            raise AITBCRateLimitError(str(exc)) from exc
-        except NetworkError as exc:
-            raise AITBCConnectionError(str(exc)) from exc
+        return _mapped_get(self._http, path, params=params)
 
     def _post(
         self,
@@ -45,12 +65,7 @@ class _BaseClient:
         json: dict[str, Any] | None = None,
         idempotency_key: str | None = None,
     ) -> dict[str, Any]:
-        try:
-            return self._http.post(path, json=json, idempotency_key=idempotency_key)
-        except RateLimitError as exc:
-            raise AITBCRateLimitError(str(exc)) from exc
-        except NetworkError as exc:
-            raise AITBCConnectionError(str(exc)) from exc
+        return _mapped_post(self._http, path, json=json, idempotency_key=idempotency_key)
 
 
 class WalletClient(_BaseClient):
@@ -194,25 +209,46 @@ class CoordinatorAPIClient:
         api_key: str = "",
         timeout: float = 30.0,
         max_retries: int = 3,
+        wallet_url: str | None = None,
+        wallet_api_key: str | None = None,
     ) -> None:
+        headers = {"X-Api-Key": api_key} if api_key else {}
         http = AITBCHTTPClient(
             base_url=base_url,
             timeout=timeout,
-            headers={"X-Api-Key": api_key} if api_key else {},
+            headers=headers,
             max_retries=max_retries,
         )
-        self.wallet = WalletClient(http)
+        # Wallet routes are served by the wallet daemon, a different
+        # service than coordinator-api — binding them to base_url sent
+        # every wallet call to a URL that has no /v1/wallets routes.
+        # wallet_url gives the sub-client its own base URL (and
+        # wallet_api_key its own credential, defaulting to api_key).
+        if wallet_url:
+            wallet_headers = {"X-Api-Key": wallet_api_key if wallet_api_key is not None else api_key}
+            wallet_http = AITBCHTTPClient(
+                base_url=wallet_url,
+                timeout=timeout,
+                headers=wallet_headers if wallet_headers["X-Api-Key"] else {},
+                max_retries=max_retries,
+            )
+        else:
+            wallet_http = http
+        self.wallet = WalletClient(wallet_http)
         self.registry = RegistryClient(http)
         self._http = http
+        self._wallet_http = wallet_http
 
     def close(self) -> None:
-        """Release the underlying HTTP connection pool.
+        """Release the underlying HTTP connection pool(s).
 
         The client owns an AITBCHTTPClient and hands it to the wallet and registry
         sub-clients, but exposed no way to release it, so callers had no correct way to
-        shut one down.
+        shut one down. A separately-bound wallet client is closed too.
         """
         self._http.close()
+        if self._wallet_http is not self._http:
+            self._wallet_http.close()
 
     def __enter__(self) -> CoordinatorAPIClient:
         return self
@@ -230,7 +266,7 @@ class CoordinatorAPIClient:
 
     def get_grant_summary(self, grant_id: str) -> GrantSummary:
         """Fetch a grant summary."""
-        payload = self._http.get(f"/v1/grants/{grant_id}")
+        payload = _mapped_get(self._http, f"/v1/grants/{grant_id}")
         return GrantSummary(
             grant_id=_str(payload.get("grant_id") or payload.get("id")),
             title=_str(payload.get("title")),
