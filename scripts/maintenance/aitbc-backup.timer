@@ -1,6 +1,9 @@
 [Unit]
 Description=AITBC Daily Backup Timer
-Requires=aitbc-backup.service
+# No Requires=/Wants= on aitbc-backup.service (#3192): a dependency on the
+# timer queues a start job for the service whenever the timer starts — at
+# boot via timers.target and on install — running an unscheduled backup in
+# the boot storm. The timer's implicit Unit=aitbc-backup.service is enough.
 
 [Timer]
 OnCalendar=*-*-* 01:00:00

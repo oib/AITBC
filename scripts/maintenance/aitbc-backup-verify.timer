@@ -1,6 +1,8 @@
 [Unit]
 Description=AITBC nightly backup restore-verification timer
-Requires=aitbc-backup-verify.service
+# No Requires=/Wants= on aitbc-backup-verify.service (#3192): same boot-storm
+# start-job semantics as aitbc-backup.timer — the timer's implicit
+# Unit=aitbc-backup-verify.service is enough.
 
 [Timer]
 # After the 01:00 backup (+300s splay) completes and before the 02:30
