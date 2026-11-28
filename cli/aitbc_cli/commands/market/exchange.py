@@ -582,7 +582,7 @@ def withdraw_eth(ctx, amount: Decimal | None, address: str | None, tx_hash: str 
 
 
 def _execute_eth_withdrawal(config, amount: Decimal, address: str) -> None:
-    """Send the ETH withdrawal via web3.py and record it in the exchange service."""
+    """Send the ETH withdrawal via web3.py; the printed tx hash is the only record (#3240)."""
     try:
         import os
 
@@ -634,7 +634,10 @@ def _execute_eth_withdrawal(config, amount: Decimal, address: str) -> None:
 
         # The hash is the only handle on a broadcast whose receipt wait fails
         # — print it before waiting so the operator can re-check (#2580).
+        # #3240: no service records withdrawals — the printed hash is the
+        # only record; there is no POST to make or warn about.
         info(f"Transaction broadcast: {tx_hash_hex}")
+        info("The transaction hash is the only record of this withdrawal")
 
         # Wait for confirmation. A timeout/RPC error here does NOT mean the
         # payout failed — the tx may still land; report it as submitted,
@@ -643,15 +646,12 @@ def _execute_eth_withdrawal(config, amount: Decimal, address: str) -> None:
             receipt = w3.eth.wait_for_transaction_receipt(tx_hash, timeout=120)
         except Exception as wait_e:
             warning(f"Withdrawal submitted but not yet confirmed: {tx_hash_hex} ({wait_e})")
-            _record_withdrawal(config, amount, address, tx_hash_hex, status="pending")
             info(f"Re-check with: aitbc market exchange withdraw-eth --tx-hash {tx_hash_hex}")
             raise click.exceptions.Exit(2) from wait_e
 
         if getattr(receipt, "status", 0) == 1:
             success(f"Withdrew {amount} ETH to {address}")
             info(f"Transaction hash: {tx_hash_hex}")
-
-            _record_withdrawal(config, amount, address, tx_hash_hex)
         else:
             error("Transaction failed")
             raise click.Abort()
@@ -667,7 +667,7 @@ def _execute_eth_withdrawal(config, amount: Decimal, address: str) -> None:
 
 
 def _recheck_eth_withdrawal(ctx, config, tx_hash: str) -> None:
-    """Re-check a broadcast withdrawal's receipt; records it once confirmed."""
+    """Re-check a broadcast withdrawal's receipt (#3240: no service-side record exists)."""
     try:
         import os
 
@@ -708,28 +708,7 @@ def _recheck_eth_withdrawal(ctx, config, tx_hash: str) -> None:
     wei_amount = w3.from_wei(value_int, "ether")
     amount = Decimal(str(wei_amount if wei_amount is not None else 0))
     success(f"Withdrawal {tx_hash} confirmed: {amount} ETH to {to}")
-    _record_withdrawal(config, amount, str(to or ""), tx_hash, status="completed")
-
-
-def _record_withdrawal(config, amount: Decimal, address: str, tx_hash, status: str = "completed") -> None:
-    """Record the withdrawal in the exchange service (best effort)."""
-    import httpx
-
-    try:
-        exchange_url = getattr(config, "exchange_url", "http://localhost:8106")
-        record_response = httpx.post(
-            f"{exchange_url}/v1/exchange/withdrawals",
-            json={
-                "amount": str(amount),
-                "to_address": address,
-                "tx_hash": tx_hash if isinstance(tx_hash, str) else tx_hash.hex(),
-                "status": status,
-            },
-        )
-        if record_response.status_code != 200:
-            warning("Withdrawal completed but failed to record in exchange service")
-    except (httpx.HTTPError, OSError, ValueError, TypeError, AttributeError, RuntimeError) as record_e:
-        warning(f"Withdrawal completed but failed to record: {record_e}")
+    info("The transaction hash is the only record of this withdrawal")
 
 
 @exchange.command(

@@ -1,7 +1,7 @@
 """#2580: ``market exchange withdraw-eth`` must print the tx hash right after
-the broadcast and treat a receipt timeout as submitted-unconfirmed (pending
-record + distinct exit + --tx-hash re-check), never a plain failure that
-invites a double payout."""
+the broadcast and treat a receipt timeout as submitted-unconfirmed (distinct
+exit + --tx-hash re-check, no service-side record since #3240), never a
+plain failure that invites a double payout."""
 
 from __future__ import annotations
 
@@ -132,7 +132,7 @@ def _invoke(runner, args, w3_eth, posted, monkeypatch):
         _FakeW3.eth_impl = None
 
 
-def test_receipt_timeout_reports_unconfirmed_and_records_pending(runner, posted, monkeypatch):
+def test_receipt_timeout_reports_unconfirmed_no_record_call(runner, posted, monkeypatch):
     eth = _FakeEth(receipt_exc=RuntimeError("Transaction is not in the chain after 120 seconds"))
     calls, _ = posted
     result = _invoke(runner, ["--amount", "0.1", "--address", TO_ADDR], eth, posted, monkeypatch)
@@ -140,20 +140,22 @@ def test_receipt_timeout_reports_unconfirmed_and_records_pending(runner, posted,
     out = result.output
     assert f"Transaction broadcast: {TX_HASH}" in out
     assert "submitted but not yet confirmed" in out
+    assert "only record" in out
     assert f"--tx-hash {TX_HASH}" in out
     assert "Withdrew" not in out
     assert len(eth.sent) == 1  # exactly one broadcast — no silent retry
-    assert calls and calls[0][1]["status"] == "pending"
-    assert calls[0][1]["tx_hash"] == TX_HASH
+    # #3240: no service-side withdrawal record exists — no POST is made.
+    assert calls == []
 
 
-def test_confirmed_withdrawal_records_completed(runner, posted, monkeypatch):
+def test_confirmed_withdrawal_makes_no_record_call(runner, posted, monkeypatch):
     eth = _FakeEth(receipt=SimpleNamespace(status=1))
     calls, _ = posted
     result = _invoke(runner, ["--amount", "0.1", "--address", TO_ADDR], eth, posted, monkeypatch)
     assert result.exit_code == 0, result.output
     assert "Withdrew 0.1 ETH" in result.output
-    assert calls and calls[0][1]["status"] == "completed"
+    assert "only record" in result.output
+    assert calls == []
 
 
 def test_reverted_receipt_is_a_failure(runner, posted, monkeypatch):
@@ -170,7 +172,7 @@ def test_recheck_pending_exits_2(runner, posted, monkeypatch):
     assert "still unconfirmed" in result.output
 
 
-def test_recheck_confirmed_records_completed(runner, posted, monkeypatch):
+def test_recheck_confirmed_makes_no_record_call(runner, posted, monkeypatch):
     eth = _FakeEth(
         receipt=SimpleNamespace(status=1),
         tx={"to": TO_ADDR, "value": 10**17},
@@ -179,8 +181,8 @@ def test_recheck_confirmed_records_completed(runner, posted, monkeypatch):
     result = _invoke(runner, ["--tx-hash", TX_HASH], eth, posted, monkeypatch)
     assert result.exit_code == 0, result.output
     assert "confirmed" in result.output
-    assert calls and calls[0][1]["status"] == "completed"
-    assert calls[0][1]["to_address"] == TO_ADDR
+    assert "only record" in result.output
+    assert calls == []
 
 
 def test_broadcast_failure_is_plain_error(runner, posted, monkeypatch):
