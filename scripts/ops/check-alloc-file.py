@@ -61,6 +61,7 @@ import argparse
 import json
 import os
 import sys
+from decimal import Decimal
 from pathlib import Path
 from typing import Any
 
@@ -242,11 +243,18 @@ def _manifest_addresses(classes: dict[str, Any], problems: list[str]) -> dict[st
 
 
 def _fmt(units: Any) -> str:
-    """units -> ``N units (M AIT)``; never prints anything but amounts."""
+    """units -> ``N units (M AIT)``; never prints anything but amounts.
+
+    UNITS_PER_AIT (36,000,000) is not a power of ten, so the remainder of a
+    divmod is NOT a decimal fraction — ``{rem:08d}`` printed 18,000,000
+    units as ``0.18000000 AIT`` instead of ``0.5 AIT`` (#3194). Decimal
+    division is exact to context precision and ``:f`` never emits
+    exponent notation.
+    """
     if not isinstance(units, int):
         return repr(units)
-    whole, rem = divmod(units, UNITS_PER_AIT)
-    return f"{units} units ({whole}.{rem:08d} AIT)" if rem else f"{units} units ({whole} AIT)"
+    ait = (Decimal(units) / Decimal(UNITS_PER_AIT)).normalize()
+    return f"{units} units ({ait:f} AIT)"
 
 
 def _check_independent(rows: dict[str, dict[str, Any]], problems: list[str], table: list[list[str]]) -> None:
