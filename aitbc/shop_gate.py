@@ -100,13 +100,36 @@ async def _verify(access_key: str, access_secret: str) -> dict[str, Any] | None:
             status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
             detail="access-token verification unavailable",
         ) from None
-    if resp.status_code != 200:
+    except UnicodeEncodeError:
+        # httpx encodes header values as ASCII, so a non-ASCII secret raises
+        # here before any request is sent. That is a bad credential, not a
+        # server fault — require_job_access rejects it earlier with 401; this
+        # keeps a direct caller from turning it into a 500 (#3091).
         return None
+    if resp.status_code != 200:
+        if 400 <= resp.status_code < 500:
+            # The verifier rejected the credential — the gate reports it as
+            # an auth failure. Anything else non-200 (5xx, redirects) is a
+            # verifier-side fault and must surface as 503, never 401 (#3091):
+            # a verifier outage masquerading as "invalid access token" makes
+            # clients retry with fresh credentials and hides the real fault.
+            return None
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail="access-token verification unavailable",
+        )
     try:
         data: Any = resp.json()
     except ValueError:
-        return None
-    return data if isinstance(data, dict) else None
+        data = None
+    if not isinstance(data, dict):
+        # A 200 that is not the verifier's job dict violates its contract —
+        # a verifier fault, not a credential rejection.
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail="access-token verification unavailable",
+        )
+    return data
 
 
 def _wallet_dir() -> Path:
@@ -273,7 +296,11 @@ async def require_job_access(request: Request) -> dict[str, Any]:
     job_id = request.headers.get("X-Job-Id")
     if not access_key or not access_secret:
         raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="access token required")
-    if not _ACCESS_KEY_RE.fullmatch(access_key):
+    if not _ACCESS_KEY_RE.fullmatch(access_key) or not access_secret.isascii():
+        # The key must be a single safe path segment and the secret must be
+        # ASCII — both ride as header values, and a non-ASCII header raises
+        # UnicodeEncodeError in httpx (a 500) instead of a clean rejection
+        # (#3091). X-Access-Key is already ASCII-only via the regex.
         raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="invalid access token")
     if not job_id:
         raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="X-Job-Id required")
