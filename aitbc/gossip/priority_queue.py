@@ -5,6 +5,10 @@ import threading
 from dataclasses import dataclass, field
 from typing import Any
 
+from aitbc.aitbc_logging import get_logger
+
+logger = get_logger(__name__)
+
 
 @dataclass(order=True)
 class PrioritizedMessage:
@@ -49,8 +53,23 @@ class PriorityMessageQueue:
         Returns True if the message was added, False if the queue is full.
         """
         with self._lock:
-            if len(self._heap) >= self._max_size:
+            if self._max_size <= 0:
                 return False
+            if len(self._heap) >= self._max_size:
+                # Evict the lowest-priority message (largest priority value;
+                # newest sequence on tie) so a full queue never silently
+                # drops the incoming one — the node broker records the
+                # dedup id before put(), so a False return lost the message
+                # AND suppressed its republish for the dedup TTL (#3104).
+                worst = max(range(len(self._heap)), key=lambda i: (self._heap[i].priority, self._heap[i].sequence))
+                evicted = self._heap.pop(worst)
+                heapq.heapify(self._heap)
+                logger.debug(
+                    "priority queue full (max_size=%d): evicted %s priority=%d to admit new message",
+                    self._max_size,
+                    evicted.topic,
+                    evicted.priority,
+                )
             self._sequence += 1
             msg = PrioritizedMessage(
                 priority=priority,
