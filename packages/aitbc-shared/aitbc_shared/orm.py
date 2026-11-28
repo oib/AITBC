@@ -9,20 +9,34 @@ from contextlib import contextmanager
 from sqlmodel import Session, SQLModel, create_engine
 from sqlalchemy import event
 
-DEFAULT_DATABASE_URL = "sqlite:///aitbc.db"
+from .models import JobPayment, MarketOffer, PaymentEscrow  # noqa: F401  (registers tables)
 
 # Engines are cached per URL. A single module-level `_engine` meant the first caller won:
 # every later call returned that engine regardless of the database_url passed, so a
 # consumer asking for a different database silently read and wrote the first one.
 _engines: dict[str, object] = {}
 
+# SQLModel.metadata is global — every SQLModel imported anywhere in the
+# process registers on it. init_db scopes create_all to this package's own
+# tables so it cannot materialize unrelated apps' tables in the target DB.
+_OWN_TABLES = [
+    SQLModel.metadata.tables["marketplaceoffer"],
+    SQLModel.metadata.tables["job_payments"],
+    SQLModel.metadata.tables["payment_escrows"],
+]
 
-def get_engine(database_url: str | None = None):
+
+def get_engine(database_url: str):
     """Get or create the engine for ``database_url``.
+
+    The URL is required: there is deliberately no default — a silent
+    CWD-relative ``sqlite:///aitbc.db`` fallback once meant any caller
+    that forgot the argument created a stray database in whatever
+    directory the process happened to run from.
 
     Caching is keyed by URL, so asking for a different database gets a different engine.
     """
-    url = database_url or DEFAULT_DATABASE_URL
+    url = database_url
     if url not in _engines:
         engine = create_engine(url, echo=False)
         if engine.dialect.name == "sqlite":
@@ -53,7 +67,7 @@ def dispose_engines() -> None:
     _engines.clear()
 
 
-def get_session(database_url: str | None = None) -> Iterator[Session]:
+def get_session(database_url: str) -> Iterator[Session]:
     """Yield a database session. Intended for FastAPI's ``Depends()``.
 
     This is a bare generator, which FastAPI's dependency system drives correctly but which
@@ -66,7 +80,7 @@ def get_session(database_url: str | None = None) -> Iterator[Session]:
 
 
 @contextmanager
-def session_scope(database_url: str | None = None) -> Iterator[Session]:
+def session_scope(database_url: str) -> Iterator[Session]:
     """Session as a context manager, for use outside FastAPI.
 
     ``get_session`` is a plain generator and only works through ``Depends()``; this
@@ -78,8 +92,13 @@ def session_scope(database_url: str | None = None) -> Iterator[Session]:
         yield session
 
 
-def init_db(database_url: str | None = None):
-    """Initialize the database with all shared models"""
+def init_db(database_url: str):
+    """Create this package's model tables — and only those.
+
+    ``SQLModel.metadata.create_all`` unscoped would create every table
+    registered on the global metadata, including models belonging to
+    unrelated apps imported into the same process.
+    """
 
     engine = get_engine(database_url)
-    SQLModel.metadata.create_all(engine)
+    SQLModel.metadata.create_all(engine, tables=_OWN_TABLES)
