@@ -227,7 +227,18 @@ def test_requeue_refuses_non_gated_status(ledger):
     assert rc == 1
 
 
-def test_write_off_only_pre_release(ledger):
+def _lock_state(monkeypatch, state):
+    """Stub the driver's inbound-lock proof for write-off tests (#3366)."""
+    from wallet_app.bridge import exchange_settlement_driver as drv
+
+    async def _fake(tx_hash):
+        return state, {"tx_hash": tx_hash} if state == "ok" else None
+
+    monkeypatch.setattr(drv, "_inbound_lock_state", _fake)
+
+
+def test_write_off_only_pre_release(ledger, monkeypatch):
+    _lock_state(monkeypatch, "reorged")
     sid = _insert()
     rc = asyncio.run(admin._cmd_write_off(bridge_db, _args(ref=sid, confirm=True)))
     assert rc == 0
@@ -240,11 +251,42 @@ def test_write_off_only_pre_release(ledger):
     assert _by_id(sid2)["status"] == "released"
 
 
-def test_write_off_refuses_parked_row(ledger):
+def test_write_off_refuses_parked_row(ledger, monkeypatch):
+    _lock_state(monkeypatch, "reorged")
     sid = _parked_row()
     rc = asyncio.run(admin._cmd_write_off(bridge_db, _args(ref=sid, confirm=True)))
     assert rc == 1
     assert _by_id(sid)["status"] == "needs_review_sweep"
+
+
+def test_write_off_refuses_order_refund_kind(ledger, monkeypatch):
+    """#3366: an order_refund row IS the owed leg — write-off would
+    abandon a refund the sender is still owed."""
+    _lock_state(monkeypatch, "reorged")
+    sid = _insert(kind="order_refund", ref_id=-5)
+    rc = asyncio.run(admin._cmd_write_off(bridge_db, _args(ref=sid, confirm=True)))
+    assert rc == 1
+    assert _by_id(sid)["status"] == "locked"
+
+
+def test_write_off_requires_proven_gone_lock(ledger, monkeypatch):
+    """#3366: a still-sealed or unverifiable inbound lock means escrowed
+    AIT is owed a refund — the abandon must refuse."""
+    sid = _insert()
+    for state in ("ok", "wait"):
+        _lock_state(monkeypatch, state)
+        rc = asyncio.run(admin._cmd_write_off(bridge_db, _args(ref=sid, confirm=True)))
+        assert rc == 1, state
+        assert _by_id(sid)["status"] == "locked"
+
+
+def test_write_off_refuses_missing_lock_anchor(ledger, monkeypatch):
+    """#3366: no lock_tx_hash — the inbound lock cannot be proven gone."""
+    _lock_state(monkeypatch, "reorged")
+    sid = _insert(lock_tx_hash=None)
+    rc = asyncio.run(admin._cmd_write_off(bridge_db, _args(ref=sid, confirm=True)))
+    assert rc == 1
+    assert _by_id(sid)["status"] == "locked"
 
 
 def test_confirm_swept_verifies_then_requeues_lane(ledger):

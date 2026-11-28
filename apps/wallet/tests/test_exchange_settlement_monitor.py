@@ -371,6 +371,12 @@ class TestHelpers:
         assert esm._mirror_path("locked", "locked") == []
         assert esm._mirror_path("settled", "refunded") is None  # terminal — no path
         assert esm._mirror_path("released", "releasing") is None  # backwards — no path
+        # #3366: 'failed' (write-off) is a direct edge from the
+        # pre-release states only — never from past the release decision.
+        assert esm._mirror_path("locked", "failed") == ["failed"]
+        assert esm._mirror_path("queued_reserve", "failed") == ["failed"]
+        assert esm._mirror_path("releasing", "failed") is None
+        assert esm._mirror_path("needs_review", "failed") is None
 
     def test_mirror_map_parity(self):
         """The wallet-side replay map must match the endpoint's forward map
@@ -1373,10 +1379,11 @@ class TestBackingScan:
 
 class TestCommittedUnsettledEth:
     def test_non_terminal_states_sum_terminal_do_not(self, exchange_env):
-        """Every settlement_state that is not 'settled'/'refunded' still
-        owes buyer ETH — locked, in-flight, refund lane, and 'failed'
-        (committed_eth is only released on 'refunded'). NULL-state trades
-        never entered the settlement machine and owe nothing here."""
+        """Every settlement_state whose commitment is still held owes buyer
+        ETH — locked, in-flight, and the refund lane. 'failed' is terminal
+        like 'refunded' post-#3366 (the mirror releases committed_eth).
+        NULL-state trades never entered the settlement machine and owe
+        nothing here."""
         _insert_trade(exchange_env, total="0.10", settlement_state="locked")
         _insert_trade(exchange_env, total="0.20", settlement_state="released")
         _insert_trade(exchange_env, total="0.30", settlement_state="refunding")
@@ -1385,7 +1392,7 @@ class TestCommittedUnsettledEth:
         _insert_trade(exchange_env, total="0.60", settlement_state="settled")
         _insert_trade(exchange_env, total="0.70", settlement_state="refunded")
         _insert_trade(exchange_env, total="0.80", settlement_state=None)
-        assert esm.exchange_committed_unsettled_eth() == Decimal("1.50")
+        assert esm.exchange_committed_unsettled_eth() == Decimal("1.00")
 
     def test_unlinked_trade_still_reserves(self, exchange_env):
         """A trade with NULL order links can never get a settlement row

@@ -127,8 +127,8 @@ def _trade_state_apply(cursor, *, trade_id, state, data):
     """``trade_state`` transaction body — extracted for the C901 ratchet.
 
     Forward-only mirror of the wallet ledger's settlement state; a
-    'refunded' transition releases the trade's committed ETH back to the
-    buyer's prepaid debit."""
+    'refunded'/'failed' transition releases the trade's committed ETH
+    back to the buyer's prepaid debit."""
     row = cursor.execute("SELECT settlement_state, buy_order_id, total FROM trades WHERE id = ?", (trade_id,)).fetchone()
     if row is None:
         return 404, {"error": "Trade not found"}
@@ -153,7 +153,11 @@ def _trade_state_apply(cursor, *, trade_id, state, data):
         ),
     )
     released = None
-    if state == "refunded" and row[1] is not None:
+    # #3366: 'failed' (operator write-off of a pre-release row) abandons
+    # the trade the same way a refund does for the buyer — the committed
+    # ETH returns to spendable. The seller's AIT leg is the wallet
+    # ledger's problem, not this mirror's.
+    if state in ("refunded", "failed") and row[1] is not None:
         deb = cursor.execute(
             "SELECT COALESCE(committed_eth, '0') FROM prepaid_debits WHERE order_id = ?", (row[1],)
         ).fetchone()
