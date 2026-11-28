@@ -113,10 +113,14 @@ def admin_env(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
             "block_hash": row.get("lock_block_hash"),
         }
 
+    async def _height() -> int:
+        return int(state.get("chain_height", 1000))
+
     monkeypatch.setattr(sellmon, "_account_view", _account_view)
     monkeypatch.setattr(sellmon, "_fetch_transfers", _transfers)
     monkeypatch.setattr(sellmon, "_fetch_tx_by_hash", _fetch_tx)
     monkeypatch.setattr(sellmon, "_broadcast_ait_tx", _broadcast)
+    monkeypatch.setattr(sellmon, "_chain_height", _height)
     monkeypatch.setattr(sellmon, "_db_initialized", False)
 
     with patch("wallet_app.bridge.bridge_db.DB_PATH", str(db_path)):
@@ -432,6 +436,36 @@ class TestConfirmSwept:
         rc = _run(admin_env, ["confirm-swept", LOCK_HASH, "--tx", "0x" + "99" * 32, "--confirm", "--note", "n"])
         assert rc == 1
         assert "does not equal" in capsys.readouterr().out
+        assert get_sell_lock_by_ait_tx_hash(LOCK_HASH)["status"] == "needs_review_sweep"
+
+    def test_refuse_shallow_canonical_outflow(self, admin_env, capsys):
+        """#3345/#2891: the match ran on the depth-0 view — a canonical tx
+        confirmed but not yet buried SELL_SEAL_DEPTH blocks refuses; the
+        terminal write waits for the same gate the monitor applies."""
+        _sweep_review_lock()
+        admin_env["transfers"] = [_sealed_sweep_tx(LOCK_HASH, TEST_TREASURY, Decimal("10"), 5)]
+        admin_env["canonical_txs"] = {
+            SEALED_HASH: {
+                "tx_hash": SEALED_HASH,
+                "status": "confirmed",
+                "block_height": 999,  # head 1000 - 999 = 1 < SELL_SEAL_DEPTH 3
+                "block_hash": None,
+            }
+        }
+        rc = _run(admin_env, ["confirm-swept", LOCK_HASH, "--tx", SEALED_HASH, "--confirm", "--note", "n"])
+        assert rc == 1
+        assert "not canonically sealed yet" in capsys.readouterr().out
+        assert get_sell_lock_by_ait_tx_hash(LOCK_HASH)["status"] == "needs_review_sweep"
+
+    def test_refuse_reorged_outflow(self, admin_env, capsys):
+        """#3345: canonical chain no longer seals the matched outflow —
+        the depth-0 hit was a phantom; refuse, never write terminal."""
+        _sweep_review_lock()
+        admin_env["transfers"] = [_sealed_sweep_tx(LOCK_HASH, TEST_TREASURY, Decimal("10"), 5)]
+        admin_env["canonical_txs"] = {SEALED_HASH: None}  # reorged out
+        rc = _run(admin_env, ["confirm-swept", LOCK_HASH, "--tx", SEALED_HASH, "--confirm", "--note", "n"])
+        assert rc == 1
+        assert "not provably sealed" in capsys.readouterr().out
         assert get_sell_lock_by_ait_tx_hash(LOCK_HASH)["status"] == "needs_review_sweep"
 
     def test_refuse_already_settled(self, admin_env, capsys):

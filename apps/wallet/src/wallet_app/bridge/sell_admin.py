@@ -18,7 +18,8 @@ Commands:
     confirm-swept <ait_tx_hash> --tx H    resolve a 'needs_review_sweep' row whose
                                           outflow DID seal: H is re-verified on-chain
                                           with the monitor's own match rule (nonce +
-                                          recipient + amount + payload.sell_ref) before
+                                          recipient + amount + payload.sell_ref) AND the
+                                          #2891 canonical seal-depth gate before
                                           the row goes 'settled'/'refunded'
     requeue <ait_tx_hash>                 return a 'needs_review_sweep' row to the in-flight
                                           status its intent was in ('settling' for a settle,
@@ -294,6 +295,41 @@ async def _cmd_inspect(db: Any, sellmon: Any, ait_tx_hash: str) -> int:
     return 0
 
 
+async def _verify_confirm_swept(
+    sellmon: Any, cfg: Any, row: dict[str, Any], nonce: int, supplied_tx: str
+) -> tuple[str, str] | None:
+    """Re-verify the row's sealed outflow against the monitor's own match
+    rule + the #2891 canonical seal-depth gate, then check --tx equals the
+    found hash. Prints the refusal and returns (lane, sealed_hash) or None."""
+    matched = await _match_sealed_outflow(sellmon, cfg, row, nonce)
+    if matched is None:
+        click.echo(
+            f"refusing: no sealed escrow outflow at nonce {nonce} matches this row's intent "
+            "(recipient + amount + payload.sell_ref all required)"
+        )
+        return None
+    lane, outflow = matched
+    # #3345/#2891: the match ran on the depth-0 transfers view — a 'sealed'
+    # hit there can still reorg out. The terminal write requires the same
+    # canonical seal + seal_depth gate the monitor's resolver applies;
+    # anything short of "sealed" refuses (wait → retry later, gone → the
+    # match was phantom, requeue is the exit).
+    gate = await sellmon._outflow_terminal_gate(cfg.sell_seal_depth, outflow)
+    if gate == "wait":
+        click.echo("refusing: outflow match is depth-0 — not canonically sealed yet; retry after confirmations")
+        return None
+    if gate != "sealed":
+        click.echo(f"refusing: outflow gate returned {gate!r} — not provably sealed")
+        return None
+    sealed_hash = str(outflow.get("tx_hash") or outflow.get("hash") or "")
+    if sealed_hash.lower() != str(supplied_tx).lower():
+        click.echo(
+            f"refusing: supplied hash {supplied_tx} does not equal the sealed outflow {sealed_hash} found by the match rule"
+        )
+        return None
+    return lane, sealed_hash
+
+
 async def _cmd_confirm_swept(db: Any, sellmon: Any, args: argparse.Namespace) -> int:
     ait_tx_hash = args.ait_tx_hash
     row = _review_row_or_refuse(db, ait_tx_hash)
@@ -307,20 +343,10 @@ async def _cmd_confirm_swept(db: Any, sellmon: Any, args: argparse.Namespace) ->
     if cfg is None:
         return 1
 
-    matched = await _match_sealed_outflow(sellmon, cfg, row, nonce)
-    if matched is None:
-        click.echo(
-            f"refusing: no sealed escrow outflow at nonce {nonce} matches this row's intent "
-            "(recipient + amount + payload.sell_ref all required)"
-        )
+    verified = await _verify_confirm_swept(sellmon, cfg, row, nonce, args.tx)
+    if verified is None:
         return 1
-    lane, outflow = matched
-    sealed_hash = str(outflow.get("tx_hash") or outflow.get("hash") or "")
-    if sealed_hash.lower() != str(args.tx).lower():
-        click.echo(
-            f"refusing: supplied hash {args.tx} does not equal the sealed outflow {sealed_hash} found by the match rule"
-        )
-        return 1
+    lane, sealed_hash = verified
 
     final_status = _LANE_FINAL_STATUS[lane]
     hash_field = _LANE_HASH_FIELD[lane]
