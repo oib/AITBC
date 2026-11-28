@@ -1160,6 +1160,24 @@ async def _release_receipt_outcome(eth_tx_hash: str) -> str | None:
     return None
 
 
+# #3332: rows the resume pass cannot resolve (e.g. 'nonce_consumed' on a
+# 'needs_review' row) must not ERROR every poll — report once per
+# (row, reason) per process, then stay at debug until the row resolves
+# or the service restarts. The set is in-memory on purpose: a restart
+# re-earns one report, never suppresses a fresh incident silently.
+_UNRESOLVABLE_LOGGED: set[tuple[str, str]] = set()
+
+
+def _log_unresolvable(ait_tx_hash: Any, reason: str, msg: str, *args: Any) -> None:
+    """ERROR once per (row, reason), DEBUG on repeats — see above."""
+    key = (str(ait_tx_hash), reason)
+    if key in _UNRESOLVABLE_LOGGED:
+        logger.debug(msg, *args)
+        return
+    _UNRESOLVABLE_LOGGED.add(key)
+    logger.error(msg, *args)
+
+
 async def _release_nonce_outcome(row: dict[str, Any]) -> tuple[str | None, str | None]:
     """(outcome, reason) from the recorded nonce, or (None, None) when the
     nonce view cannot decide.
@@ -1177,7 +1195,9 @@ async def _release_nonce_outcome(row: dict[str, Any]) -> tuple[str | None, str |
     latest = int(await _eth_rpc("eth_getTransactionCount", [ETH_WALLET_ADDRESS, "latest"]), 16)
     pending = int(await _eth_rpc("eth_getTransactionCount", [ETH_WALLET_ADDRESS, "pending"]), 16)
     if latest > nonce:
-        logger.error(
+        _log_unresolvable(
+            row.get("ait_tx_hash"),
+            "nonce_consumed",
             "Withdrawal %s: release nonce %d consumed but no qualifying receipt for recorded hash %s (latest=%d, pending=%d)",
             row.get("ait_tx_hash"),
             nonce,
@@ -1414,7 +1434,9 @@ async def _resume_unfinished_releases() -> dict[str, int]:
                         ETH_RELEASE_ABSENCE_GRACE_SECONDS,
                     )
                 else:
-                    logger.error(
+                    _log_unresolvable(
+                        row["ait_tx_hash"],
+                        f"resume:{reason or 'unknown'}",
                         "Withdrawal %s (%s) still unverifiable — needs review (reason=%s, age=%s)",
                         row["ait_tx_hash"],
                         row["status"],
