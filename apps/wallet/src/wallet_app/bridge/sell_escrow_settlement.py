@@ -341,6 +341,15 @@ async def _find_escrow_outflow(
     return None
 
 
+# #3347: a single 404 from /rpc/transaction is not proof of a reorg — the
+# canonical view can lag a re-seal or the node can be mid-sync. 'reorged'
+# is terminal (no worklist revisits it), so absence must repeat across
+# polls before it is trusted. A failed-sealed canonical tx stays
+# immediately terminal — that is chain data, not absence.
+_INBOUND_ABSENT_POLLS = 3
+_inbound_absent_counts: dict[str, int] = {}
+
+
 async def _check_inbound_lock(row: dict[str, Any]) -> tuple[str, dict[str, Any] | None]:
     """Canonical recheck of the inbound lock tx before any spend (#2889).
 
@@ -348,10 +357,10 @@ async def _check_inbound_lock(row: dict[str, Any]) -> tuple[str, dict[str, Any] 
     removed the lock tx after the row was recorded. Before ETH is released
     or escrowed AIT is swept out, the tx must still be canonically sealed
     ``confirmed``. Returns ``("ok", tx)`` when it is, ``("wait", tx|None)``
-    for a transient view (RPC error, or the tx back in the mempool after a
-    reorg — recheck next poll), and ``("reorged", tx|None)`` when the chain
-    no longer seals it confirmed — the AIT never arrived, so nothing may be
-    paid out against it.
+    for a transient view (RPC error, the tx back in the mempool after a
+    reorg, or a not-yet-repeated 404 — #3347), and ``("reorged", tx|None)``
+    when the chain no longer seals it confirmed — the AIT never arrived,
+    so nothing may be paid out against it.
     """
     try:
         tx = await _fetch_tx_by_hash(str(row["ait_tx_hash"]))
@@ -359,7 +368,20 @@ async def _check_inbound_lock(row: dict[str, Any]) -> tuple[str, dict[str, Any] 
         logger.error("Canonical recheck of sell lock %s failed: %s", row["ait_tx_hash"], e)
         return "wait", None
     if tx is None:
+        lock_hash = str(row["ait_tx_hash"])
+        seen = _inbound_absent_counts.get(lock_hash, 0) + 1
+        _inbound_absent_counts[lock_hash] = seen
+        if seen < _INBOUND_ABSENT_POLLS:
+            logger.warning(
+                "Sell lock %s: canonical tx absent (%s/%s polls) — waiting before the reorg verdict",
+                lock_hash,
+                seen,
+                _INBOUND_ABSENT_POLLS,
+            )
+            return "wait", None
+        _inbound_absent_counts.pop(lock_hash, None)
         return "reorged", None
+    _inbound_absent_counts.pop(str(row["ait_tx_hash"]), None)
     if wdm.tx_sealed_confirmed(tx):
         return "ok", tx
     # Present but not sealed-confirmed: mempool-pending means a reorg

@@ -68,6 +68,7 @@ from .sell_escrow_settlement import (
     _FEE_FLOAT_DEFICIT_MARK as _FEE_FLOAT_DEFICIT_MARK,
     _SELL_BINDING_STATUSES as _SELL_BINDING_STATUSES,
     _SELL_STATUS_HANDLERS as _SELL_STATUS_HANDLERS,
+    _check_inbound_lock as _check_inbound_lock,
     _eth_for_lock_at_quote as _eth_for_lock_at_quote,
     _escrow_sweep as _escrow_sweep,
     _exchange_inflight_sweep as _exchange_inflight_sweep,

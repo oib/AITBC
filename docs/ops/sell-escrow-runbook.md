@@ -297,6 +297,7 @@ PYTHONPATH=/opt/aitbc/apps/wallet/src:/opt/aitbc/packages/py/aitbc-sdk/src:/opt/
 | `resweep <ait_tx_hash> [--lane settle\|refund]` | `needs_review_sweep` | the dead-intent exit (#3346): rows with a missing nonce/blob, or a nonce a foreign tx consumed, where `confirm-swept`/`requeue` cannot run. Proves absence on-chain first — no escrow outflow may carry the lock's `sell_ref` (failed txs don't count) and every recorded nonce must be consumed — then returns the row to `released`/`refund_pending` for a **fresh** sweep at a new nonce. `--lane` declares the leg when the blob is unreadable; a `--lane` conflicting with the blob refuses. Refuses while another sweep is in flight |
 | `write-off <ait_tx_hash> --reason "…"` | any open, non-in-flight row | terminal `written_off`; the ETH leg stays recorded, the AIT leg is marked abandoned. Refuses `releasing`/`settling`/`refunding`/`needs_review_sweep` — a live send or unresolved AIT leg owns those rows |
 | `sweep-now <ait_tx_hash>` | `queued_fee_settle`/`queued_fee_refund` | runs the monitor's own `_escrow_sweep` once, synchronously — same fee-float check, so a still-short escrow re-parks identically. An accelerator for "I just funded the escrow", not an override |
+| `revive <ait_tx_hash> --to STATUS` | `reorged`/`below_fee` | the only exit for the two machine-terminal statuses — re-proves the inbound lock canonically sealed `confirmed` first (a genuinely absent lock refuses: nothing to re-drive), then writes `locked`, `released` or `refund_pending` per `--to`. `--to locked` refuses once the ETH leg already left. The monitor's own gates decide what happens next — it signs and broadcasts nothing itself |
 
 Rules, mirroring the monitor's own invariants: the module runs **on hub
 as root only** — it refuses when euid ≠ 0 or `BLOCKCHAIN_MODE` ≠ `hub` in
@@ -336,6 +337,25 @@ venv/bin/python -m wallet_app.bridge.sell_admin inspect <ait_tx_hash>
 # 3d. unrecoverable → write-off refuses needs_review_sweep by design;
 #     resweep is the exit, write-off is for pre-release rows only.
 ```
+
+`reorged` and `below_fee` rows are terminal for the machine — no poll
+revisits them — so `revive` is their only way back onto a worklist:
+
+- `reorged`: the inbound lock left the canonical view. Since #3347 the
+  verdict needs **repeated** absence (3 consecutive polls) or a
+  canonically sealed-but-failed tx — a single 404 or a lagging node view
+  only waits. Before reviving, confirm on-chain that the lock tx really
+  is sealed `confirmed` again (it re-sealed after a reorg); `revive`
+  re-checks this itself and refuses while the lock is absent. Pick `--to`
+  by which leg is owed: `locked` (ETH release still owed — refused if the
+  ETH leg already left), `released` (ETH sent, AIT settle owed) or
+  `refund_pending` (refund owed).
+- `below_fee`: a refund whose amount cannot cover the sweep fee parked for
+  operator review. `revive --to refund_pending` re-enters the refund lane
+  (it re-parks while the amount stays at/below the fee — the bound is a
+  fixed constant); `--to locked` re-runs release admission for
+  quote-bound rows. Treat these as dust: the honest resolution is usually
+  leaving the row parked.
 
 ## First live run (shop side, e.g. node2)
 
