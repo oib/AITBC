@@ -66,8 +66,14 @@ info "Installing dependencies"
 if command -v uv &>/dev/null; then
     uv sync --dev
 else
-    ./venv/bin/pip install -e ".[dev]" 2>/dev/null || ./venv/bin/pip install -e .
+    ./venv/bin/pip install -e .
 fi
+# Dev tools (pytest, ruff, mypy, pre-commit) are a poetry *group*, not a
+# [project.optional-dependencies] extra — `pip install -e ".[dev]"` always
+# failed (stderr discarded) and `uv sync --dev` does not read poetry groups
+# either, so a fresh dev env had none of them (#3207).
+# requirements-dev.txt is the lockfile-generated export of that group.
+./venv/bin/pip install -r requirements-dev.txt
 ok "Dependencies installed"
 
 # 2b. Install the repo-local path packages.
