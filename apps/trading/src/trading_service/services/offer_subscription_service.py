@@ -205,6 +205,15 @@ class OfferSubscriptionService:
         for chain_id in list(self._subscription_tasks):
             await self.stop_chain(chain_id)
 
+    def is_chain_subscribed(self, chain_id: str) -> bool:
+        """True while a subscription/reconnect task pair exists for chain_id."""
+        return chain_id in self._subscription_tasks
+
+    @property
+    def subscribed_chain_count(self) -> int:
+        """Number of chains with a live subscription task."""
+        return len(self._subscription_tasks)
+
     # -- B19: Lease management ------------------------------------------------
 
     async def register_lease(self, node_id: str, chain_id: str, lease_token: str | None = None) -> float:

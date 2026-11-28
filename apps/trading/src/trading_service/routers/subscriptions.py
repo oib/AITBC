@@ -4,6 +4,7 @@ from decimal import Decimal, InvalidOperation
 import asyncio
 import hmac
 import json
+import re
 import secrets
 import time
 from typing import Any
@@ -89,6 +90,47 @@ def _validated_price_filters(filters: dict[str, Any]) -> tuple[Decimal | None, D
 # by node_id and shared by all of a node's connections, so the lease is
 # revoked only when the node's last connection closes.
 _ws_connections_by_node: dict[str, int] = {}
+
+# #3282: active WebSocket subscribers per chain_id. Every distinct chain_id
+# used to spawn an offer-sub/reconnect task pair plus a dedicated gossip
+# Redis connection that survived the socket forever — unbounded task/FD/Redis
+# growth for any holder of the shared TRADING_API_KEY. Sockets now carry a
+# per-chain refcount and the last close stops the chain feed.
+_CHAIN_ID_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$")
+_MAX_SUBSCRIBED_CHAINS = 32
+_ws_chain_subscribers: dict[str, int] = {}
+
+
+def _ws_chain_id_error(chain_id: Any, sub_svc: Any) -> str | None:
+    """#3282: reject unusable chain ids before any feed side effects.
+
+    ``chain_id`` selects which offer-sub/reconnect task pair and gossip
+    Redis connection to spawn, so it must be a string in the chain-id
+    alphabet and the number of concurrently subscribed chains is capped.
+    Returns the error message, or ``None`` when the id may proceed.
+    """
+    if not isinstance(chain_id, str) or not _CHAIN_ID_RE.fullmatch(chain_id):
+        return "chain_id must match ^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$"
+    if not sub_svc.is_chain_subscribed(chain_id) and sub_svc.subscribed_chain_count >= _MAX_SUBSCRIBED_CHAINS:
+        return "too many subscribed chains"
+    return None
+
+
+async def _ws_chain_release(sub_svc: Any, conn: dict[str, Any]) -> None:
+    """#3282: drop this socket's chain refcount; stop the feed on last leave."""
+    chain_id = conn.get("chain_id")
+    if chain_id is None:
+        return
+    remaining = _ws_chain_subscribers.get(chain_id, 0) - 1
+    if remaining > 0:
+        _ws_chain_subscribers[chain_id] = remaining
+        return
+    _ws_chain_subscribers.pop(chain_id, None)
+    try:
+        await sub_svc.stop_chain(chain_id)
+    except _OPS_ERRORS as e:
+        logger.debug("Chain subscription stop failed for %s: %s", chain_id, e)
+
 
 # #3028: TRADING_API_KEY is a single shared service key, so node_id in the
 # request body/first WS frame is self-asserted. Leases therefore carry a
@@ -315,6 +357,11 @@ async def _offer_ws_setup(
         await websocket.send_json({"error": "node_id is required"})
         await websocket.close(code=1008)
         return False
+    chain_error = _ws_chain_id_error(chain_id, sub_svc)
+    if chain_error is not None:
+        await websocket.send_json({"error": chain_error})
+        await websocket.close(code=1008)
+        return False
     if not isinstance(filters, dict):
         await websocket.send_json({"error": "filters must be an object"})
         await websocket.close(code=1008)
@@ -363,6 +410,11 @@ async def _offer_ws_setup(
             logger.debug("Notification send failed for %s: %s", subscriber_id, e)
 
     await notif_svc.register_subscriber(subscriber_id, subscription, _notify)
+
+    # #3282: count this socket against the chain feed; the endpoint's
+    # finally decrements and stops the chain when the last socket leaves.
+    _ws_chain_subscribers[chain_id] = _ws_chain_subscribers.get(chain_id, 0) + 1
+    conn["chain_id"] = chain_id
 
     # Start chain subscription if not already running
     await sub_svc.start_chain(chain_id)
@@ -494,6 +546,9 @@ async def offer_subscription_websocket(websocket: WebSocket):
                     await sub_svc.revoke_lease(node_id)
                 except _OPS_ERRORS as e:
                     logger.debug("Lease revocation failed for %s: %s", node_id, e)
+        # #3282: last socket off a chain stops its feed — no immortal
+        # offer-sub/reconnect tasks or gossip Redis connections.
+        await _ws_chain_release(sub_svc, conn)
         try:
             await websocket.close()
         except _OPS_ERRORS as e:
