@@ -4,7 +4,7 @@ import asyncio
 import base64
 import os
 import sqlite3
-from typing import Annotated, Any, cast
+from typing import Annotated, Any
 
 import httpx
 from fastapi import APIRouter, Depends, HTTPException, Request, status
@@ -16,10 +16,10 @@ from aitbc.crypto.signature_recovery import canonical_address
 from aitbc.utils import format_ait
 
 from aitbc.utils.validation import validate_address
-from eth_typing import ChecksumAddress
 from eth_utils import to_checksum_address
 
 from .deps import get_keystore, get_ledger, get_receipt_service, require_admin_api_key
+from .rpc_parse import parse_account_balance
 from .settings import settings
 from .keystore.persistent_service import PersistentKeystoreService
 from .ledger_mock import SQLiteLedgerAdapter
@@ -218,58 +218,81 @@ async def create_wallet(
     return WalletCreateResponse(wallet=wallet)
 
 
+def _fetch_account_balance(address: str, chain_id: str) -> tuple[int, str]:
+    """Chain balance for ``address``; raises 502 on any RPC failure so an
+    outage never reads as zero (#3295). 404/204 is a genuine zero — the
+    account was never created on-chain."""
+    import httpx as _httpx
+
+    from .settings import settings as _settings
+
+    try:
+        resp = _httpx.get(f"{_settings.blockchain_rpc_url}/rpc/account/{address}", timeout=5)
+    except _OPS_ERRORS as exc:
+        raise HTTPException(
+            status_code=status.HTTP_502_BAD_GATEWAY,
+            detail={"reason": "chain_rpc_unreachable", "message": str(exc)},
+        ) from exc
+
+    if resp.status_code == 200:
+        try:
+            data = resp.json()
+        except _OPS_ERRORS as exc:
+            raise HTTPException(
+                status_code=status.HTTP_502_BAD_GATEWAY,
+                detail={"reason": "chain_rpc_malformed", "message": str(exc)},
+            ) from exc
+        balance = parse_account_balance(data)
+        if balance is None:
+            raise HTTPException(
+                status_code=status.HTTP_502_BAD_GATEWAY,
+                detail={"reason": "chain_rpc_malformed", "message": "account response carried no valid balance"},
+            )
+        return balance, str(data.get("chain_id", chain_id))
+    if resp.status_code in (404, 204):
+        return 0, chain_id
+    raise HTTPException(
+        status_code=status.HTTP_502_BAD_GATEWAY,
+        detail={"reason": "chain_rpc_status", "status": resp.status_code},
+    )
+
+
 @router.get("/wallets/{wallet_id}/balance", summary="Get wallet balance from blockchain")
 def get_wallet_balance(
     wallet_id: str,
     keystore: Annotated[PersistentKeystoreService, Depends(get_keystore)],
     _admin: Annotated[None, Depends(require_admin_api_key)],
 ) -> dict[str, Any]:
-    import httpx as _httpx
-
-    from .settings import settings as _settings
-
     record = keystore.get_wallet(wallet_id)
     if not record:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Wallet not found")
 
-    # Address is stored in metadata
+    # #3295: the balance must be the key's derived address — the address
+    # /send spends from. metadata.address is caller-supplied display data
+    # that can disagree with the key (#1453); it is reported, never queried.
     meta = record.metadata if isinstance(record.metadata, dict) else {}
-    raw_address = meta.get("address") or meta.get("original_address") or record.public_key
+    meta_address = meta.get("address") or meta.get("original_address")
+    chain_id = meta.get("chain_id", os.getenv("CHAIN_ID", ""))
 
     # Canonicalise legacy ait1/aitbc1 prefixes, then convert 0x addresses to
     # EIP-55 checksum form so ``validate_address`` accepts lowercase 0x inputs.
     try:
-        canonical_hex = canonical_address(raw_address)
-        address = to_checksum_address(canonical_hex)
-    except _OPS_ERRORS:
-        address = cast(ChecksumAddress, raw_address)
-
-    balance = 0
-    chain_id = meta.get("chain_id", os.getenv("CHAIN_ID", ""))
-    if not validate_address(address):
-        return {
-            "wallet_id": wallet_id,
-            "address": address,
-            "balance": balance,
-            "balance_ait": format_ait(balance),
-            "chain_id": chain_id,
-            "error": "Invalid address format",
-        }
-    error_msg: str | None = None
-    try:
-        rpc_url = _settings.blockchain_rpc_url
-        resp = _httpx.get(f"{rpc_url}/rpc/account/{address}", timeout=5)
-        if resp.status_code == 200:
-            data = resp.json()
-            balance = data.get("balance", 0)
-            chain_id = data.get("chain_id", chain_id)
-        elif resp.status_code in (404, 204):
-            # Account has not been created on-chain yet; balance is zero.
-            balance = 0
-        else:
-            error_msg = f"RPC returned {resp.status_code}"
+        address = to_checksum_address(canonical_address(record.public_key))
     except _OPS_ERRORS as exc:
-        error_msg = str(exc)
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail={"reason": "no_derived_address", "message": f"wallet public key is not a chain address: {exc}"},
+        ) from exc
+
+    if not validate_address(address):
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail={"reason": "no_derived_address", "message": "wallet public key is not a valid chain address"},
+        )
+
+    # An RPC outage must not read as a zero balance — the CLI and the
+    # coordinator portfolio sum this field (#3295).
+    balance, chain_id = _fetch_account_balance(address, chain_id)
 
     result: dict[str, Any] = {
         "wallet_id": wallet_id,
@@ -278,8 +301,14 @@ def get_wallet_balance(
         "balance_ait": format_ait(balance),
         "chain_id": chain_id,
     }
-    if error_msg:
-        result["error"] = error_msg
+    if meta_address:
+        result["metadata_address"] = str(meta_address)
+        try:
+            meta_canonical = to_checksum_address(canonical_address(str(meta_address)))
+        except _OPS_ERRORS:
+            meta_canonical = None
+        if meta_canonical != address:
+            result["address_mismatch"] = True
     return result
 
 
