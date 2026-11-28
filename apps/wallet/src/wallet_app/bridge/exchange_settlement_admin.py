@@ -181,7 +181,7 @@ def _host_gates() -> int:
     """Root on the hub host only — same rule as sell_admin: the command
     exists to operate on hub's live ledger."""
     if os.geteuid() != 0:
-        click.echo("refusing: exchange_settlement_admin must run as root — the ledger and env files are root-owned")
+        click.echo("refusing: exchange_settlement_admin must run as root on the hub host")
         return 2
     if os.environ.get("BLOCKCHAIN_MODE") != "hub":
         click.echo("refusing: exchange_settlement_admin runs on the hub only (BLOCKCHAIN_MODE=hub in the loaded env set)")
@@ -257,8 +257,16 @@ def _load_exchange_config(mon: Any) -> Any | None:
 async def _cmd_list(db: Any, args: argparse.Namespace) -> int:
     statuses = tuple(args.status) if args.status else tuple(db._EXCHANGE_SETTLEMENT_OPEN_STATUSES)
     rows: list[dict[str, Any]] = []
+    truncated = False
     for st in statuses:
-        rows.extend(db.list_exchange_settlements(status=st, limit=500))
+        # One extra row is the truncation probe: 501 fetched means the
+        # status had more than the 500 shown — say so instead of silently
+        # truncating (#3380).
+        fetched = db.list_exchange_settlements(status=st, limit=501)
+        if len(fetched) > 500:
+            truncated = True
+            fetched = fetched[:500]
+        rows.extend(fetched)
     if not rows:
         click.echo("no exchange settlements match")
         return 0
@@ -269,7 +277,9 @@ async def _cmd_list(db: Any, args: argparse.Namespace) -> int:
         )
         if r.get("error"):
             click.echo(f"    error: {r['error']}")
-    click.echo(f"{len(rows)} row(s)")
+    click.echo(
+        f"{len(rows)} row(s)" + (" — TRUNCATED: a status hit the 500-row cap; narrow with --status" if truncated else "")
+    )
     return 0
 
 
@@ -538,7 +548,11 @@ def main(argv: list[str] | None = None) -> int:
         return 2
     if args.db:
         db.DB_PATH = args.db
-    db.init_db()
+    # #3380: init_db runs DDL/migrations — read-only verbs (list/inspect)
+    # must not issue it as root against the live ledger. Only the mutating
+    # verbs keep it (they are the ones that could need a missing table).
+    if args.command in {"confirm-swept", "requeue", "write-off"}:
+        db.init_db()
 
     handlers = {
         "list": lambda: _cmd_list(db, args),

@@ -998,17 +998,14 @@ def start_exchange_settlement_monitoring() -> asyncio.Task[None] | None:
         logger.error("Exchange settlement monitor refused to start: %s", e)
         return None
     try:
-        task = create_task_with_logging(exchange_settlement_loop(), name="exchange_settlement_monitor")
-        return task
+        return create_task_with_logging(exchange_settlement_loop(), name="exchange_settlement_monitor")
     except RuntimeError:
-        logger.debug("No event loop running; starting exchange settlement monitor in a thread", exc_info=True)
-        import threading
-
-        def _run_sync() -> None:
-            asyncio.run(exchange_settlement_loop())
-
-        monitor_thread = threading.Thread(target=_run_sync, daemon=True)
-        monitor_thread.start()
+        # #3380: no fallback thread — the lane's module asyncio locks
+        # (AIT_ESCROW_SWEEP_LOCK et al.) are loop-bound, so a second loop
+        # in a spawned thread would split their exclusion. The only caller
+        # is the app lifespan, which always has a running loop; anything
+        # else is a wiring bug and must be loud, not silently degraded.
+        logger.error("No running event loop — exchange settlement monitor not started")
         return None
 
 

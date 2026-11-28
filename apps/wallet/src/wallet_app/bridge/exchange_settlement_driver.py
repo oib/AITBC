@@ -256,6 +256,12 @@ async def _set_status_and_mirror(cfg: ExchangeCfg, row: dict[str, Any], status: 
     unrelated trade, so they never mirror. Returns the ledger write's CAS
     result so a caller can skip follow-on work (refund sweep, next leg)
     when the row moved on (#1918)."""
+    # #3380: a row that reaches a clean terminal state ('settled' /
+    # 'refunded') has no error — clear the stale one (sweep verdict,
+    # operator note, transient failure) so list/inspect stop showing it.
+    # 'failed' keeps its reason; every other status keeps COALESCE semantics.
+    if status in ("settled", "refunded") and "error" not in fields:
+        fields = {**fields, "clear_error": True}
     persisted = await _update_with_retry(str(row["id"]), status, **fields)
     if not persisted:
         # CAS lost (#1918): the row moved on since the snapshot — the mirror
