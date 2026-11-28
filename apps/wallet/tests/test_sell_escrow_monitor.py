@@ -28,6 +28,7 @@ from wallet_app.bridge import sell_escrow_monitor as sellmon
 from wallet_app.bridge import sell_escrow_settlement as ses
 from wallet_app.bridge.bridge_db import (
     _SELL_OPEN_STATUSES,
+    count_open_sell_quotes,
     get_sell_eth_committed_since,
     get_sell_lock_by_ait_tx_hash,
     get_sell_lock_by_quote_id,
@@ -36,7 +37,9 @@ from wallet_app.bridge.bridge_db import (
     insert_monitor_mark,
     insert_sell_lock,
     insert_sell_quote,
+    insert_sell_quote_capped,
     update_sell_lock_status,
+    update_sell_quote_status,
 )
 
 # Throwaway test keys — generated constants, never real material.
@@ -399,7 +402,7 @@ class TestSellRouteGateHardening:
         )
         with caplog.at_level(logging.WARNING, logger="wallet_app.bridge.bridge_routes"):
             with pytest.raises(HTTPException) as excinfo:
-                await bridge_routes.bridge_sell_quote({}, None)
+                await bridge_routes.bridge_sell_quote({}, None, None)
         assert excinfo.value.status_code == 503
         assert excinfo.value.detail == "Sell escrow disabled"
         assert "AIT_SELL_ESCROW" not in excinfo.value.detail
@@ -1726,6 +1729,127 @@ class TestSellRoutes:
         )
         assert resp.status_code == 503
         assert "disabled" in resp.json()["detail"].lower()
+
+    def test_expired_quotes_do_not_hold_cap_slots(self, sell_env, client, monkeypatch):
+        """#3348: 'expired' quotes still admit late locks but hold no cap
+        slot — nothing ever leaves 'expired', so counting them let a few
+        quotes lock a shop out permanently."""
+        monkeypatch.setenv("SELL_MAX_OPEN_QUOTES_PER_SHOP", "1")
+        monkeypatch.setenv("SELL_QUOTE_MIN_INTERVAL_SECONDS", "0")
+        victim = "0x" + "99" * 20
+        for _ in range(3):
+            qid = _insert_quote()
+            update_sell_quote_status(qid, "expired")
+        # All three quotes belong to SHOP_AIT; rewrite them onto the victim
+        # is unnecessary — the cap keys on shop_ait_address, so use the
+        # victim directly via the capped insert for a precise pin instead.
+        conn_qid, reject = insert_sell_quote_capped(
+            shop_ait_address=victim,
+            shop_eth_address=SHOP_ETH,
+            ait_amount=Decimal("10"),
+            rate_eth_usd=Decimal("3000"),
+            ait_usd=Decimal("0.28"),
+            fee_ait=Decimal("0.05"),
+            eth_amount=Decimal("0.0009"),
+            expires_at="2999-01-01T00:00:00+00:00",
+            feed_age_seconds=None,
+            max_open=1,
+            min_interval_seconds=0,
+        )
+        assert reject is None and conn_qid
+        # One live 'quoted' quote now fills the victim's single slot.
+        _qid2, reject2 = insert_sell_quote_capped(
+            shop_ait_address=victim,
+            shop_eth_address=SHOP_ETH,
+            ait_amount=Decimal("10"),
+            rate_eth_usd=Decimal("3000"),
+            ait_usd=Decimal("0.28"),
+            fee_ait=Decimal("0.05"),
+            eth_amount=Decimal("0.0009"),
+            expires_at="2999-01-01T00:00:00+00:00",
+            feed_age_seconds=None,
+            max_open=1,
+            min_interval_seconds=0,
+        )
+        assert reject2 == "open_cap"
+        # Expire the live quote — the slot frees even though 'expired'
+        # rows still exist for the shop.
+        update_sell_quote_status(conn_qid, "expired")
+        qid3, reject3 = insert_sell_quote_capped(
+            shop_ait_address=victim,
+            shop_eth_address=SHOP_ETH,
+            ait_amount=Decimal("10"),
+            rate_eth_usd=Decimal("3000"),
+            ait_usd=Decimal("0.28"),
+            fee_ait=Decimal("0.05"),
+            eth_amount=Decimal("0.0009"),
+            expires_at="2999-01-01T00:00:00+00:00",
+            feed_age_seconds=None,
+            max_open=1,
+            min_interval_seconds=0,
+        )
+        assert reject3 is None and qid3
+        # And the count helper agrees: only 'quoted' rows count.
+        assert count_open_sell_quotes(victim) == 1
+        update_sell_quote_status(qid3, "expired")
+        assert count_open_sell_quotes(victim) == 0
+
+    def test_capped_insert_rejects_interval_atomically(self, sell_env):
+        """#3348: the min-interval check inside the IMMEDIATE transaction
+        rejects a too-soon second quote without inserting a row."""
+        victim = "0x" + "88" * 20
+        before = count_open_sell_quotes(victim)
+        qid, reject = insert_sell_quote_capped(
+            shop_ait_address=victim,
+            shop_eth_address=SHOP_ETH,
+            ait_amount=Decimal("10"),
+            rate_eth_usd=Decimal("3000"),
+            ait_usd=Decimal("0.28"),
+            fee_ait=Decimal("0.05"),
+            eth_amount=Decimal("0.0009"),
+            expires_at="2999-01-01T00:00:00+00:00",
+            feed_age_seconds=None,
+            max_open=5,
+            min_interval_seconds=3600,
+        )
+        assert reject is None and qid
+        _qid2, reject2 = insert_sell_quote_capped(
+            shop_ait_address=victim,
+            shop_eth_address=SHOP_ETH,
+            ait_amount=Decimal("10"),
+            rate_eth_usd=Decimal("3000"),
+            ait_usd=Decimal("0.28"),
+            fee_ait=Decimal("0.05"),
+            eth_amount=Decimal("0.0009"),
+            expires_at="2999-01-01T00:00:00+00:00",
+            feed_age_seconds=None,
+            max_open=5,
+            min_interval_seconds=3600,
+        )
+        assert reject2 == "interval"
+        assert count_open_sell_quotes(victim) == before + 1
+
+    def test_client_keyed_limit_cannot_be_spoofed_per_shop(self, client, monkeypatch):
+        """#3348: rotating ait_address does not mint fresh buckets — the
+        caller-keyed quota binds the client IP, not the claimed shop."""
+        monkeypatch.setenv("SELL_QUOTE_MAX_PER_CLIENT_HOUR", "2")
+        monkeypatch.setenv("SELL_MAX_OPEN_QUOTES_PER_SHOP", "50")
+        monkeypatch.setenv("SELL_QUOTE_MIN_INTERVAL_SECONDS", "0")
+        codes = []
+        for i in range(3):
+            # Each quote names a DIFFERENT shop — per-shop limits never bind.
+            resp = client.post(
+                "/v1/bridge/sell/quote",
+                json={
+                    "ait_amount": "10",
+                    "eth_address": SHOP_ETH,
+                    "ait_address": "0x" + f"{i:040x}",
+                },
+            )
+            codes.append(resp.status_code)
+        assert codes[:2] == [200, 200]
+        assert codes[2] == 429
+        assert "client" in resp.json()["detail"].lower()
 
 
 class TestStatusHandlerDispatch:

@@ -809,6 +809,7 @@ _NAME_TO_MODULE = {
     "_SELL_ETH_PROVEN_ABSENT_STATUSES": "bridge_db_sell",
     "_SELL_OPEN_STATUSES": "bridge_db_sell",
     "insert_sell_quote": "bridge_db_sell",
+    "insert_sell_quote_capped": "bridge_db_sell",
     "get_sell_quote": "bridge_db_sell",
     "get_all_sell_quotes": "bridge_db_sell",
     "count_open_sell_quotes": "bridge_db_sell",

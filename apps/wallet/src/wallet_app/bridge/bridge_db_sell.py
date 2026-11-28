@@ -12,7 +12,7 @@ from collections.abc import Collection
 from decimal import Decimal
 from typing import Any
 
-from wallet_app.utc_time import utc_now_iso
+from wallet_app.utc_time import parse_stored, utc_now, utc_now_iso
 
 from .bridge_db import _connect_db, _money_str
 
@@ -134,7 +134,9 @@ _SELL_OPEN_STATUSES = (
 )
 
 
-def insert_sell_quote(
+def _insert_sell_quote_row(
+    cursor: Any,
+    quote_id: str,
     shop_ait_address: str,
     shop_eth_address: str,
     ait_amount: Decimal,
@@ -143,14 +145,8 @@ def insert_sell_quote(
     fee_ait: Decimal,
     eth_amount: Decimal,
     expires_at: str,
-    feed_age_seconds: Decimal | None = None,
-) -> str:
-    """Record a new sell quote and return its id."""
-    import uuid
-
-    quote_id = f"sellq_{uuid.uuid4().hex[:12]}"
-    conn = _connect_db()
-    cursor = conn.cursor()
+    feed_age_seconds: Decimal | None,
+) -> None:
     cursor.execute(
         """
         INSERT INTO bridge_sell_quotes (
@@ -173,9 +169,114 @@ def insert_sell_quote(
             utc_now_iso(),
         ),
     )
+
+
+def insert_sell_quote(
+    shop_ait_address: str,
+    shop_eth_address: str,
+    ait_amount: Decimal,
+    rate_eth_usd: Decimal,
+    ait_usd: Decimal,
+    fee_ait: Decimal,
+    eth_amount: Decimal,
+    expires_at: str,
+    feed_age_seconds: Decimal | None = None,
+) -> str:
+    """Record a new sell quote and return its id."""
+    import uuid
+
+    quote_id = f"sellq_{uuid.uuid4().hex[:12]}"
+    conn = _connect_db()
+    cursor = conn.cursor()
+    _insert_sell_quote_row(
+        cursor,
+        quote_id,
+        shop_ait_address,
+        shop_eth_address,
+        ait_amount,
+        rate_eth_usd,
+        ait_usd,
+        fee_ait,
+        eth_amount,
+        expires_at,
+        feed_age_seconds,
+    )
     conn.commit()
     conn.close()
     return quote_id
+
+
+def insert_sell_quote_capped(
+    shop_ait_address: str,
+    shop_eth_address: str,
+    ait_amount: Decimal,
+    rate_eth_usd: Decimal,
+    ait_usd: Decimal,
+    fee_ait: Decimal,
+    eth_amount: Decimal,
+    expires_at: str,
+    feed_age_seconds: Decimal | None,
+    *,
+    max_open: int,
+    min_interval_seconds: int,
+) -> tuple[str | None, str | None]:
+    """Atomically enforce the per-shop quote limits and insert (#3348).
+
+    The cap count, the min-interval read and the INSERT run inside one
+    ``BEGIN IMMEDIATE`` transaction — the old check-then-insert let a
+    concurrent burst overshoot ``SELL_MAX_OPEN_QUOTES_PER_SHOP``. Only
+    live ``'quoted'`` rows hold a slot: ``'expired'`` quotes still admit
+    late locks (re-quoted at the live rate) but no longer count against
+    the cap forever — nothing ever leaves 'expired'.
+
+    Returns ``(quote_id, None)`` on success or ``(None, reason)`` with
+    reason ``"open_cap"`` or ``"interval"``.
+    """
+    import uuid
+
+    quote_id = f"sellq_{uuid.uuid4().hex[:12]}"
+    conn = _connect_db()
+    conn.isolation_level = None  # explicit transaction control below
+    try:
+        conn.execute("BEGIN IMMEDIATE")
+        cursor = conn.cursor()
+        cursor.execute(
+            "SELECT COUNT(*) FROM bridge_sell_quotes WHERE LOWER(shop_ait_address) = LOWER(?) AND status = 'quoted'",
+            (shop_ait_address,),
+        )
+        if int(cursor.fetchone()[0]) >= max_open:
+            conn.execute("ROLLBACK")
+            return None, "open_cap"
+        cursor.execute(
+            "SELECT created_at FROM bridge_sell_quotes WHERE LOWER(shop_ait_address) = LOWER(?) ORDER BY created_at DESC LIMIT 1",
+            (shop_ait_address,),
+        )
+        latest_row = cursor.fetchone()
+        if latest_row and latest_row[0]:
+            try:
+                waited = (utc_now() - parse_stored(latest_row[0])).total_seconds()
+            except (TypeError, ValueError):
+                waited = min_interval_seconds
+            if waited < min_interval_seconds:
+                conn.execute("ROLLBACK")
+                return None, "interval"
+        _insert_sell_quote_row(
+            cursor,
+            quote_id,
+            shop_ait_address,
+            shop_eth_address,
+            ait_amount,
+            rate_eth_usd,
+            ait_usd,
+            fee_ait,
+            eth_amount,
+            expires_at,
+            feed_age_seconds,
+        )
+        conn.execute("COMMIT")
+        return quote_id, None
+    finally:
+        conn.close()
 
 
 def get_sell_quote(quote_id: str) -> dict[str, Any] | None:
@@ -209,11 +310,17 @@ def get_all_sell_quotes(limit: int = 50, offset: int = 0) -> list[dict[str, Any]
 
 
 def count_open_sell_quotes(shop_ait_address: str) -> int:
-    """Live ('quoted'/'expired') quotes a shop holds — the per-shop cap input."""
+    """Live 'quoted' quotes a shop holds — the per-shop cap input (#3348).
+
+    'expired' quotes no longer count: they still admit a late lock (the
+    settlement lane re-quotes at the live rate) but they hold no slot —
+    nothing ever transitions *out* of 'expired', so counting them let a
+    handful of quotes lock a shop out of quoting permanently.
+    """
     conn = _connect_db()
     cursor = conn.cursor()
     cursor.execute(
-        "SELECT COUNT(*) FROM bridge_sell_quotes WHERE LOWER(shop_ait_address) = LOWER(?) AND status IN ('quoted', 'expired')",
+        "SELECT COUNT(*) FROM bridge_sell_quotes WHERE LOWER(shop_ait_address) = LOWER(?) AND status = 'quoted'",
         (shop_ait_address,),
     )
     count = int(cursor.fetchone()[0])
