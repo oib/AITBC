@@ -6,7 +6,7 @@
 
 ## Description
 
-AITBC Trade Exchange service — order matching, price discovery, treasury balance, market, and bridge endpoints. Uses FastAPI with SQLite (TEXT-stored Decimal columns for exact monetary arithmetic).
+AITBC Trade Exchange service — order matching, price discovery, treasury balance, market, and bridge endpoints. FastAPI app (`simple_exchange/main.py`) adapting requests onto the `ExchangeAPIHandler` mixin stack; SQLite store with TEXT-stored Decimal columns for exact monetary arithmetic. `/health` and `/ready` are native FastAPI routes that bypass the blocking handler pool (#3239).
 
 ## Node Type
 
@@ -18,7 +18,7 @@ no
 
 ## Service
 
-1 systemd service: `aitbc-exchange.service` (port 8106)
+1 systemd service: `aitbc-exchange.service` (port 8106, loopback via `EXCHANGE_HOST=127.0.0.1`)
 
 ## Core Service
 
@@ -26,17 +26,28 @@ no
 
 ## Source
 
-`simple_exchange/` — stdlib HTTP server with handler mixins:
-- `simple_exchange/server.py` — entry point
+`simple_exchange/` — FastAPI wrapper + handler mixins:
+- `simple_exchange/server.py` — CLI entry point (argparse → uvicorn, `--host` defaults to `127.0.0.1`)
+- `simple_exchange/main.py` — FastAPI app; request adapter onto `ExchangeAPIHandler`
 - `simple_exchange/db.py` — SQLite schema (TEXT monetary columns) + auto-migration
-- `simple_exchange/handlers/exchange.py` — trading, order matching (B1/B2/B3 fixed)
-- `simple_exchange/handlers/market.py` — market offers/orders
-- `simple_exchange/handlers/bridge.py` — bridge price/status/deposit/withdraw
-- `simple_exchange/handlers/wallet.py` — wallet balance/connect
+- `simple_exchange/config.py` — bridge/runtime config from env (no secrets)
+- `simple_exchange/handlers/` — dispatch, auth, orders/matching, market, bridge, wallet, nodes, settlement mixins
+
+## Configuration
+
+`simple_exchange/.env.example` documents the bridge variables — copy it to
+`/etc/aitbc/aitbc-exchange.env` (the systemd unit loads it via
+`EnvironmentFile=/etc/aitbc/%N.env`; `config.py` reads the same path as the
+`BRIDGE_ENV_FILE` default). Do not put exchange variables in the shared
+`blockchain.env`. The blockchain RPC endpoint is read from
+`BLOCKCHAIN_RPC_BASE_URL`, falling back to the fleet-wide
+`BLOCKCHAIN_RPC_URL` (#3238).
 
 ## Tests
 
-`tests/test_simple_exchange_b1_b2_b3.py` — 14 tests covering Decimal arithmetic, schema migration, order matching atomicity, and connection cleanup.
+`tests/` — pytest suite covering Decimal arithmetic, schema migration,
+order matching atomicity, the FastAPI wire contract, signed-order envelopes,
+readiness probes, and oracle price guards (32 modules).
 
 ## Database
 
@@ -44,4 +55,4 @@ SQLite at `/var/lib/aitbc/data/exchange/exchange.db` (configurable via `EXCHANGE
 
 ---
 
-*Last updated: 2026-07-05*
+*Last updated: 2026-11-28*

@@ -343,8 +343,12 @@ class ExchangeQueriesMixin:
             ):
                 ait_eur_price = (ait_usd_p * eth_eur_p) / eth_usd_p
 
-            # Calculate ETH/AIT rate — denominator must be a positive finite price
-            eth_ait_rate = (eth_usd_p / ait_usd_p) if eth_usd_p is not None and ait_usd_p is not None and ait_usd_p > 0 else 0
+            # Calculate ETH/AIT rate — denominator must be a positive finite
+            # price; None (not 0) when unpriceable — a numeric 0 reads as a
+            # real rate (#3238).
+            eth_ait_rate = (
+                (eth_usd_p / ait_usd_p) if eth_usd_p is not None and ait_usd_p is not None and ait_usd_p > 0 else None
+            )
 
             self.send_json_response(  # type: ignore[attr-defined]
                 {

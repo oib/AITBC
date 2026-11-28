@@ -14,7 +14,9 @@ logger = get_logger(__name__)
 def main():
     parser = argparse.ArgumentParser(description="AITBC Exchange API Server")
     parser.add_argument("--port", type=int, default=8106, help="Port to run the server on")
-    parser.add_argument("--host", type=str, default="0.0.0.0", help="Host to bind the server to")
+    # #3238: loopback by default — the systemd unit binds via EXCHANGE_HOST,
+    # and a bare manual run must not expose the exchange on every interface.
+    parser.add_argument("--host", type=str, default="127.0.0.1", help="Host to bind the server to")
     args = parser.parse_args()
 
     logger.info("Starting AITBC Exchange API Server on %s:%s", args.host, args.port)

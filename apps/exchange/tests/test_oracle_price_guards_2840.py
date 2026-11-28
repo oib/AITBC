@@ -52,7 +52,19 @@ class TestExchangeHistory:
         body = _responded(handler)
         assert body["success"] is True
         assert body["current"]["ait_eur"] is None
+        # eth_usd=0 / ait_usd=0.5 is a real computed zero, not the fallback.
         assert body["current"]["eth_ait_rate_usd"] == 0
+
+    def test_missing_prices_give_null_rate_not_fabricated_zero(self):
+        """#3238: when the oracle returns no usable prices the rate field is
+        null — a literal 0 reads as a real exchange rate."""
+        prices = {("ETH", "USD"): None, ("ETH", "EUR"): None, ("AIT", "USD"): None, ("AIT", "EUR"): None}
+        handler, oracle = _handler(prices)
+        with patch("aitbc.oracles.price_oracle.get_price_oracle", return_value=oracle):
+            handler.handle_exchange_history(None)
+        body = _responded(handler)
+        assert body["success"] is True
+        assert body["current"]["eth_ait_rate_usd"] is None
 
     def test_nan_prices_do_not_500_or_serialize_nan(self):
         prices = {**GOOD, ("AIT", "USD"): _result("nan"), ("ETH", "USD"): _result("nan")}

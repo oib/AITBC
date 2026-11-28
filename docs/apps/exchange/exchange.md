@@ -15,7 +15,7 @@ AITBC Trade Exchange — order matching, price discovery, treasury balance, mark
 - Python 3.13+
 - The repo virtualenv (`/opt/aitbc/venv`) — there is **no** `requirements.txt` under `apps/exchange`; dependencies come from the repo environment, with `PYTHONPATH=/opt/aitbc` so `aitbc.*` and `apps.*` imports resolve
 - SQLite (built-in; no external database server)
-- Access to the blockchain RPC endpoint (`BLOCKCHAIN_RPC_URL`, default `http://localhost:8202`)
+- Access to the blockchain RPC endpoint (`BLOCKCHAIN_RPC_URL`, default `http://localhost:8202`; an exchange-specific `BLOCKCHAIN_RPC_BASE_URL` takes precedence when set — #3238)
 
 ### Configuration
 
@@ -26,10 +26,10 @@ Key variables:
 - `EXCHANGE_API_KEY` — required for write endpoints (`POST`/`DELETE`); a missing key fails auth rather than allowing writes
 - `EXCHANGE_INTERNAL_API_KEY` — optional dedicated credential for `POST /api/internal/exchange-settlement` (#3048). When set, the settlement endpoint accepts only this key and the wallet settlement monitor sends it preferentially; unset, the shared `EXCHANGE_API_KEY` still authenticates both sides (zero-downtime migration)
 - `EXCHANGE_DATABASE_URL` — SQLite location (default `/var/lib/aitbc/data/exchange/exchange.db`)
-- `BLOCKCHAIN_RPC_URL` — blockchain RPC base URL
+- `BLOCKCHAIN_RPC_BASE_URL` / `BLOCKCHAIN_RPC_URL` — blockchain RPC base URL (the service-specific name wins; the fleet-wide `BLOCKCHAIN_RPC_URL` is the fallback)
 - `EXCHANGE_HOST` — bind host (systemd sets `127.0.0.1`)
 - Bridge: `BRIDGE_ETH_ADDRESS`, `BRIDGE_CONTRACT_ADDRESS`, `BRIDGE_FEE_RATE`, `BRIDGE_DEPOSIT_ENABLED`, `BRIDGE_WITHDRAW_ENABLED`, `BRIDGE_MULTISIG_*`, `BRIDGE_SAFE_ADDRESS`, `ETH_NETWORK`, `MIN_ETH_DEPOSIT`
-- Settlement (phase 3, all inert unless `EXCHANGE_SETTLEMENT_ENABLED=true`): `AIT_SELL_ESCROW` and `BRIDGE_ETH_ADDRESS` — both **must be EIP-55 checksummed**; placement refuses 503 when the order's side has an unset/malformed destination, and `/readyz` reports `settlement_envs` while they are. `EXCHANGE_FEE_PCT` (default `0` — the treasury leg is skipped when it floors to zero chain units), `EXCHANGE_PRICE_BAND_PCT`, `EXCHANGE_CANCEL_RATIO`, `EXCHANGE_WATCHLIST_*`, `EXCHANGE_TRUSTED_PROXIES`, `EXCHANGE_CHAIN_ID`. The wallet-side settlement monitor additionally reads `EXCHANGE_INTERNAL_URL` (default `http://127.0.0.1:8106`) for its event posts.
+- Settlement (phase 3, all inert unless `EXCHANGE_SETTLEMENT_ENABLED=true`): `AIT_SELL_ESCROW` and `BRIDGE_ETH_ADDRESS` — both **must be EIP-55 checksummed**; placement refuses 503 when the order's side has an unset/malformed destination, and `/ready` reports `settlement_envs` while they are. `EXCHANGE_FEE_PCT` (default `0` — the treasury leg is skipped when it floors to zero chain units), `EXCHANGE_PRICE_BAND_PCT`, `EXCHANGE_CANCEL_RATIO`, `EXCHANGE_WATCHLIST_*`, `EXCHANGE_TRUSTED_PROXIES`, `EXCHANGE_CHAIN_ID`. The wallet-side settlement monitor additionally reads `EXCHANGE_INTERNAL_URL` (default `http://127.0.0.1:8106`) for its event posts.
 
 ### Running the Service
 
@@ -42,7 +42,7 @@ cd /opt/aitbc
 PYTHONPATH=/opt/aitbc venv/bin/python -m apps.exchange.simple_exchange.server --host 127.0.0.1 --port 8106
 ```
 
-`server.py` accepts `--host` (default `0.0.0.0`) and `--port` (default `8106`). There is no `deploy_real_exchange.sh` — the systemd unit is the production launcher.
+`server.py` accepts `--host` (default `127.0.0.1` — loopback unless overridden) and `--port` (default `8106`). There is no `deploy_real_exchange.sh` — the systemd unit is the production launcher.
 
 ## Developer Guide
 
@@ -64,11 +64,8 @@ apps/exchange/
 │       ├── market.py    # market offers/orders/book
 │       ├── bridge.py         # bridge price/status/deposit/withdraw/estimate
 │       └── wallet.py         # wallet balance/connect
-└── tests/
-    ├── test_simple_exchange_b1_b2_b3.py
-    ├── test_bridge_withdraw.py
-    ├── test_http_contract.py
-    └── test_main.py
+└── tests/                   # pytest suite — wire contract, signed orders,
+                             # readiness, oracle guards, matching, bridge
 ```
 
 ### Testing
@@ -90,7 +87,9 @@ POST /api/orders                    # place order — signed envelope when enfor
 GET  /api/trades/recent             # recent trades (buyer/seller node labels + fee_ait)
 GET  /api/total-supply              # total supply
 GET  /api/treasury-balance          # treasury balance (auth)
-GET  /v1/exchange/history           # exchange history
+GET  /v1/exchange/history           # current prices only — `history` is always []
+                                    # (no price-history store exists); unpriceable
+                                    # fields are null, never a fabricated 0 (#3238)
 GET  /exchange/price.json           # current price JSON
 ```
 
@@ -203,8 +202,8 @@ never grab the same pending nonce.
 **Misconfiguration surfaces early.** Placement under the flag refuses 503
 when the side's destination env (`BRIDGE_ETH_ADDRESS` for BUY,
 `AIT_SELL_ESCROW` for SELL) is unset, empty, malformed, or not EIP-55
-checksummed — refused orders burn no `account_nonce` — and `/readyz` reports
-a `settlement_envs` failure while either env is missing. `/readyz` also
+checksummed — refused orders burn no `account_nonce` — and `/ready` reports
+a `settlement_envs` failure while either env is missing. `/ready` also
 verifies the bridge monitor's `eth_deposits` table under `bridge_storage`
 when bridge deposits/withdrawals are enabled.
 
