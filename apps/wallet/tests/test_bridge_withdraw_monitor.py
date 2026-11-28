@@ -674,6 +674,16 @@ def _patch_rpc(monitor_env, monkeypatch, responses: dict):
     monkeypatch.setattr(monitor_env, "_eth_rpc", _fake_rpc)
 
 
+def _patch_absence_confirmed(monitor_env, monkeypatch, confirmed: bool = True):
+    """#3333: stub the second-endpoint absence proof — tests that exercise
+    the proven-absent refund path confirm it explicitly."""
+
+    async def _confirm(row):
+        return confirmed
+
+    monkeypatch.setattr(monitor_env, "_confirm_release_absence", _confirm)
+
+
 def _patch_release_path(monitor_env, monkeypatch, broadcast_error=None):
     async def _coro(value):
         return value
@@ -834,6 +844,7 @@ class TestDuplicateReleaseSafety:
         # The absence grace covers young rows only — backdate past it so
         # the proven-absent refund path is what this test exercises.
         _backdate_release(seed_withdrawal, monitor_env.ETH_RELEASE_ABSENCE_GRACE_SECONDS + 60)
+        _patch_absence_confirmed(monitor_env, monkeypatch)
         await monitor_env._resolve_release_failure(
             seed_withdrawal,
             "0x1111111111111111111111111111111111111111",
@@ -872,6 +883,7 @@ class TestDuplicateReleaseSafety:
                 "w1", seed_withdrawal, "0x2222222222222222222222222222222222222222", Decimal("0.001")
             )
         _backdate_release(seed_withdrawal, monitor_env.ETH_RELEASE_ABSENCE_GRACE_SECONDS + 60)
+        _patch_absence_confirmed(monitor_env, monkeypatch)
         await monitor_env._resolve_release_failure(
             seed_withdrawal,
             "0x1111111111111111111111111111111111111111",
@@ -919,6 +931,7 @@ class TestDuplicateReleaseSafety:
         # A crash-recovery row is naturally older than the absence grace —
         # absence-only 'not_sent' resolves exactly as before.
         _backdate_release("0x" + "ef" * 32, monitor_env.ETH_RELEASE_ABSENCE_GRACE_SECONDS + 60)
+        _patch_absence_confirmed(monitor_env, monkeypatch)
         _patch_rpc(
             monitor_env,
             monkeypatch,
@@ -1335,11 +1348,40 @@ class TestAbsenceGrace:
         assert get_withdrawal_by_ait_tx_hash(ait)["status"] == "releasing"
 
     @pytest.mark.asyncio
-    async def test_old_absent_release_reports_not_sent_refunds(self, monitor_env, monkeypatch):
+    async def test_old_absent_release_needs_second_endpoint_to_refund(self, monitor_env, monkeypatch):
+        """#3333: past the grace window a single endpoint's absence is NOT
+        'not_sent' — the signed blob stays valid at a still-free nonce and
+        a copy in another txpool could seal on top of the refund. Without
+        ETH_VERIFY_RPC_URL agreement the row stays open, never refunded."""
         ait = "0x" + "e2" * 32
         _seed_releasing(ait)
         _backdate_release(ait, monitor_env.ETH_RELEASE_ABSENCE_GRACE_SECONDS + 60)
         _patch_rpc(monitor_env, monkeypatch, dict(self._ABSENT_RPC))
+        monkeypatch.setattr(monitor_env, "ETH_VERIFY_RPC_URL", "")
+
+        refunded = []
+
+        async def _refund(recipient, amount):
+            refunded.append((recipient, amount))
+            return "0xait_refund"
+
+        monkeypatch.setattr(monitor_env, "_submit_bridge_refund", _refund)
+
+        result = await monitor_env._resume_unfinished_releases()
+        assert result["still_open"] == 1
+        assert result["failed"] == 0
+        assert refunded == []
+        assert get_withdrawal_by_ait_tx_hash(ait)["status"] == "releasing"
+
+    @pytest.mark.asyncio
+    async def test_old_absent_release_refunds_when_second_endpoint_confirms(self, monitor_env, monkeypatch):
+        """#3333: both endpoints agreeing the release is absent earns
+        'not_sent' — the refund runs exactly as before."""
+        ait = "0x" + "e6" * 32
+        _seed_releasing(ait)
+        _backdate_release(ait, monitor_env.ETH_RELEASE_ABSENCE_GRACE_SECONDS + 60)
+        _patch_rpc(monitor_env, monkeypatch, dict(self._ABSENT_RPC))
+        _patch_absence_confirmed(monitor_env, monkeypatch)
 
         refunded = []
 
@@ -1411,6 +1453,7 @@ class TestAbsenceGrace:
         ait = "0x" + "e5" * 32
         _seed_releasing(ait, nonce=8, status="releasing_retry")
         _backdate_release(ait, monitor_env.ETH_RELEASE_ABSENCE_GRACE_SECONDS + 60)
+        _patch_absence_confirmed(monitor_env, monkeypatch)
         _patch_rpc(
             monitor_env,
             monkeypatch,
@@ -2857,3 +2900,60 @@ class TestUnresolvableLogOnce:
             monitor_env._log_unresolvable("0xh2", "nonce_consumed", "other row %s", "x")
         errors = [r for r in caplog.records if r.levelno >= logging.ERROR]
         assert len(errors) == 3  # first, new reason, new row — the repeat stayed debug
+class TestConfirmReleaseAbsence:
+    """#3333: the second-endpoint absence proof behind absent_expired."""
+
+    _ROW = {"ait_tx_hash": "0xh", "eth_tx_hash": "0x" + "ab" * 32, "release_nonce": 7}
+
+    @pytest.mark.asyncio
+    async def test_unset_verify_url_confirms_nothing(self, monitor_env, monkeypatch):
+        monkeypatch.setattr(monitor_env, "ETH_VERIFY_RPC_URL", "")
+        assert await monitor_env._confirm_release_absence(self._ROW) is False
+
+    @pytest.mark.asyncio
+    async def test_agreeing_absence_confirms(self, monitor_env, monkeypatch):
+        monkeypatch.setattr(monitor_env, "ETH_VERIFY_RPC_URL", "http://verify.test")
+
+        async def _rpc_url(url, method, params):
+            if method == "eth_getTransactionCount":
+                return hex(7)  # nonce 7 still free on both tags
+            return None  # no receipt, no tx
+
+        monkeypatch.setattr(monitor_env, "_eth_rpc_url", _rpc_url)
+        assert await monitor_env._confirm_release_absence(self._ROW) is True
+
+    @pytest.mark.asyncio
+    async def test_visible_tx_on_second_endpoint_refuses(self, monitor_env, monkeypatch):
+        monkeypatch.setattr(monitor_env, "ETH_VERIFY_RPC_URL", "http://verify.test")
+
+        async def _rpc_url(url, method, params):
+            if method == "eth_getTransactionByHash":
+                return {"hash": self._ROW["eth_tx_hash"]}
+            if method == "eth_getTransactionCount":
+                return hex(7)
+            return None
+
+        monkeypatch.setattr(monitor_env, "_eth_rpc_url", _rpc_url)
+        assert await monitor_env._confirm_release_absence(self._ROW) is False
+
+    @pytest.mark.asyncio
+    async def test_consumed_nonce_on_second_endpoint_refuses(self, monitor_env, monkeypatch):
+        monkeypatch.setattr(monitor_env, "ETH_VERIFY_RPC_URL", "http://verify.test")
+
+        async def _rpc_url(url, method, params):
+            if method == "eth_getTransactionCount":
+                return hex(9)  # latest=9 > recorded nonce 7
+            return None
+
+        monkeypatch.setattr(monitor_env, "_eth_rpc_url", _rpc_url)
+        assert await monitor_env._confirm_release_absence(self._ROW) is False
+
+    @pytest.mark.asyncio
+    async def test_rpc_error_confirms_nothing(self, monitor_env, monkeypatch):
+        monkeypatch.setattr(monitor_env, "ETH_VERIFY_RPC_URL", "http://verify.test")
+
+        async def _rpc_url(url, method, params):
+            raise RuntimeError("endpoint down")
+
+        monkeypatch.setattr(monitor_env, "_eth_rpc_url", _rpc_url)
+        assert await monitor_env._confirm_release_absence(self._ROW) is False
