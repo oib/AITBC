@@ -12,10 +12,11 @@ import os
 from collections.abc import AsyncIterator
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import asynccontextmanager
+from datetime import UTC, datetime
 from typing import Any, cast
 
 from fastapi import FastAPI, Request
-from fastapi.responses import Response
+from fastapi.responses import JSONResponse, Response
 
 from aitbc.aitbc_logging import configure_logging, get_logger
 from aitbc.middleware import register_request_validation_error_handler
@@ -159,6 +160,37 @@ app = FastAPI(
 )
 # #1676: literal NaN/Infinity JSON must answer a serializable 422, not 500.
 register_request_validation_error_handler(app)
+
+# #3239: /health and /ready must NOT go through _dispatch/_HANDLER_POOL.
+# Every handler — including price.json, which can block ~10s per CoinGecko
+# or RPC call — shares the same 8-thread pool, so a few concurrent slow
+# requests used to stall the liveness/readiness probes with them. These
+# routes are registered BEFORE the /{full_path:path} catch-alls below, so
+# they win the match and answer on the event loop. /ready runs only local
+# checks (sqlite, filesystem, env) — see exchange_readiness().
+_PROBE_CORS_HEADERS = {
+    "Access-Control-Allow-Origin": "*",
+    "Access-Control-Allow-Methods": "GET, POST, OPTIONS",
+    "Access-Control-Allow-Headers": "Content-Type",
+}
+
+
+@app.get("/health")
+@app.get("/api/health")
+async def health() -> JSONResponse:
+    """Liveness probe — pool-independent (was ExchangeAPIHandler.health_check)."""
+    return JSONResponse({"status": "ok", "timestamp": datetime.now(UTC).isoformat()}, headers=_PROBE_CORS_HEADERS)
+
+
+@app.get("/ready")
+@app.get("/api/ready")
+async def ready() -> JSONResponse:
+    """Readiness probe — same checks as ExchangeAPIHandler.ready_check,
+    answered without occupying a handler-pool thread."""
+    from .handlers.exchange import exchange_readiness
+
+    status_code, payload = exchange_readiness()
+    return JSONResponse(status_code=status_code, content=payload, headers=_PROBE_CORS_HEADERS)
 
 
 @app.api_route("/{full_path:path}", methods=["GET", "HEAD", "OPTIONS"])
