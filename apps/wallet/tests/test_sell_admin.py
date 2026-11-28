@@ -617,6 +617,96 @@ class TestRequeue:
         assert not admin_env["ait_sends"]
 
 
+class TestResweep:
+    """#3346: the exit for needs_review_sweep rows whose recorded intent is
+    dead — missing nonce/blob, or a nonce a foreign tx consumed. resweep
+    proves absence on-chain first, then returns the row to a fresh sweep."""
+
+    def test_settle_lane_dead_nonce_resweeps_to_released(self, admin_env):
+        """Blob+nonce recorded but the account nonce moved past it (foreign
+        tx took the slot) and no sell_ref outflow exists — the intent is
+        dead; the row gets a fresh settle sweep."""
+        _sweep_review_lock()  # settle lane, recorded nonce 5
+        admin_env["escrow_nonce"] = 6  # nonce 5 consumed by something else
+        rc = _run(admin_env, ["resweep", LOCK_HASH, "--confirm", "--note", "foreign top-up took nonce 5"])
+        assert rc == 0
+        row = get_sell_lock_by_ait_tx_hash(LOCK_HASH)
+        assert row["status"] == "released"
+        assert row["error"] == "operator:resweep"
+        assert row["sweep_rebroadcasts"] == 0
+        assert row["operator_note"] == "foreign top-up took nonce 5"
+
+    def test_missing_nonce_and_blob_needs_lane_flag(self, admin_env, capsys):
+        """No recorded intent at all — the lane cannot be derived; the
+        operator declares it."""
+        _seed_lock("needs_review_sweep")
+        rc = _run(admin_env, ["resweep", LOCK_HASH, "--confirm", "--note", "n"])
+        assert rc == 1
+        assert "--lane" in capsys.readouterr().out
+        assert get_sell_lock_by_ait_tx_hash(LOCK_HASH)["status"] == "needs_review_sweep"
+
+        rc = _run(admin_env, ["resweep", LOCK_HASH, "--lane", "refund", "--confirm", "--note", "n"])
+        assert rc == 0
+        row = get_sell_lock_by_ait_tx_hash(LOCK_HASH)
+        assert row["status"] == "refund_pending"
+        assert row["error"] == "operator:resweep"
+
+    def test_refuse_when_sell_ref_outflow_exists(self, admin_env, capsys):
+        """A sealed outflow already carries this lock's sell_ref — the
+        intent may have landed; resweep must never double-pay."""
+        _sweep_review_lock()
+        admin_env["escrow_nonce"] = 6
+        admin_env["transfers"] = [_sealed_sweep_tx(LOCK_HASH, TEST_TREASURY, Decimal("10"), 5)]
+        rc = _run(admin_env, ["resweep", LOCK_HASH, "--confirm", "--note", "n"])
+        assert rc == 1
+        assert "sell_ref" in capsys.readouterr().out
+        assert get_sell_lock_by_ait_tx_hash(LOCK_HASH)["status"] == "needs_review_sweep"
+
+    def test_failed_sell_ref_outflow_does_not_block(self, admin_env):
+        """A failed sweep moved no value — it cannot be the payment, so
+        absence is still proven."""
+        _sweep_review_lock()
+        admin_env["escrow_nonce"] = 6
+        failed = _sealed_sweep_tx(LOCK_HASH, TEST_TREASURY, Decimal("10"), 5, tx_hash="0x" + "99" * 32)
+        failed["status"] = "failed"
+        admin_env["transfers"] = [failed]
+        rc = _run(admin_env, ["resweep", LOCK_HASH, "--confirm", "--note", "n"])
+        assert rc == 0
+        assert get_sell_lock_by_ait_tx_hash(LOCK_HASH)["status"] == "released"
+
+    def test_refuse_when_recorded_nonce_still_free(self, admin_env, capsys):
+        """Nonce unconsumed means the stored blob can still seal — resweep
+        would double-pay; requeue is the exit."""
+        _sweep_review_lock()  # nonce 5, account nonce still 0
+        rc = _run(admin_env, ["resweep", LOCK_HASH, "--confirm", "--note", "n"])
+        assert rc == 1
+        out = capsys.readouterr().out
+        assert "still unconsumed" in out
+        assert "requeue" in out
+        assert get_sell_lock_by_ait_tx_hash(LOCK_HASH)["status"] == "needs_review_sweep"
+
+    def test_refuse_lane_conflict_with_blob(self, admin_env, capsys):
+        _sweep_review_lock()  # settle-lane blob
+        admin_env["escrow_nonce"] = 6
+        rc = _run(admin_env, ["resweep", LOCK_HASH, "--lane", "refund", "--confirm", "--note", "n"])
+        assert rc == 1
+        assert "conflicts" in capsys.readouterr().out
+
+    def test_dry_run_writes_nothing(self, admin_env, capsys):
+        _sweep_review_lock()
+        admin_env["escrow_nonce"] = 6
+        rc = _run(admin_env, ["resweep", LOCK_HASH])
+        assert rc == 0
+        assert "dry-run" in capsys.readouterr().out
+        assert get_sell_lock_by_ait_tx_hash(LOCK_HASH)["status"] == "needs_review_sweep"
+
+    def test_resweep_requires_note(self, admin_env):
+        _sweep_review_lock()
+        admin_env["escrow_nonce"] = 6
+        rc = _run(admin_env, ["resweep", LOCK_HASH, "--confirm"])
+        assert rc == 2
+
+
 class TestWriteOff:
     def test_dry_run(self, admin_env, capsys):
         _seed_lock("locked")

@@ -293,8 +293,9 @@ PYTHONPATH=/opt/aitbc/apps/wallet/src:/opt/aitbc/packages/py/aitbc-sdk/src:/opt/
 | `list [--status S]…` | read-only | lock rows (default: all open statuses) |
 | `inspect <ait_tx_hash>` | read-only | full row, quote, parsed sweep intent (the signed blob is never printed), escrow nonce/balance |
 | `confirm-swept <hash> --tx <sealed_hash>` | `needs_review_sweep` | re-verifies `--tx` on-chain with the monitor's own match rule (nonce + recipient + amount + `payload.sell_ref`) **and** the #2891 canonical seal-depth gate (depth-0 matches that are shallow or reorged out refuse), then writes `settled`/`refunded` with the real hash — no hash or mismatch ⇒ refuse |
-| `requeue <ait_tx_hash>` | `needs_review_sweep` | returns the row to the in-flight status its intent was in — `settling` for a settle, `refunding` for a refund; the monitor's resolver re-drives the **stored** nonce+blob next poll (re-broadcast at the same nonce — never a fresh sweep, so a late-sealing old blob cannot double-pay), and resets the bounded re-broadcast budget. Refuses while another sweep is in flight, and when the intent blob is unreadable (lane indeterminate) |
-| `write-off <ait_tx_hash> --reason "…"` | any open, non-in-flight row | terminal `written_off`; the ETH leg stays recorded, the AIT leg is marked abandoned. Refuses `releasing`/`settling`/`refunding` — a live send owns those rows |
+| `requeue <ait_tx_hash>` | `needs_review_sweep` | returns the row to the in-flight status its intent was in — `settling` for a settle, `refunding` for a refund; the monitor's resolver re-drives the **stored** nonce+blob next poll (re-broadcast at the same nonce — never a fresh sweep, so a late-sealing old blob cannot double-pay), and resets the bounded re-broadcast budget. Refuses while another sweep is in flight, and when the intent blob is unreadable (lane indeterminate — use `resweep --lane` if the intent is dead) |
+| `resweep <ait_tx_hash> [--lane settle\|refund]` | `needs_review_sweep` | the dead-intent exit (#3346): rows with a missing nonce/blob, or a nonce a foreign tx consumed, where `confirm-swept`/`requeue` cannot run. Proves absence on-chain first — no escrow outflow may carry the lock's `sell_ref` (failed txs don't count) and every recorded nonce must be consumed — then returns the row to `released`/`refund_pending` for a **fresh** sweep at a new nonce. `--lane` declares the leg when the blob is unreadable; a `--lane` conflicting with the blob refuses. Refuses while another sweep is in flight |
+| `write-off <ait_tx_hash> --reason "…"` | any open, non-in-flight row | terminal `written_off`; the ETH leg stays recorded, the AIT leg is marked abandoned. Refuses `releasing`/`settling`/`refunding`/`needs_review_sweep` — a live send or unresolved AIT leg owns those rows |
 | `sweep-now <ait_tx_hash>` | `queued_fee_settle`/`queued_fee_refund` | runs the monitor's own `_escrow_sweep` once, synchronously — same fee-float check, so a still-short escrow re-parks identically. An accelerator for "I just funded the escrow", not an override |
 
 Rules, mirroring the monitor's own invariants: the module runs **on hub
@@ -326,10 +327,14 @@ venv/bin/python -m wallet_app.bridge.sell_admin inspect <ait_tx_hash>
 #    (chain explorer or /rpc/transactions?address=<escrow>)
 # 3a. it sealed → venv/bin/python -m wallet_app.bridge.sell_admin \
 #       confirm-swept <ait_tx_hash> --tx 0x<sealed> --confirm --note "…"
-# 3b. nothing sealed → venv/bin/python -m wallet_app.bridge.sell_admin \
+# 3b. nothing sealed + recorded nonce still free → requeue re-drives the
+#     stored blob at the same nonce:
 #       requeue <ait_tx_hash> --confirm --note "…"
-# 3c. unrecoverable → venv/bin/python -m wallet_app.bridge.sell_admin \
-#       write-off <ait_tx_hash> --reason "…" --confirm --note "…"
+# 3c. intent dead (nonce/blob missing, or nonce consumed by a foreign tx
+#     and no sell_ref outflow exists) → fresh sweep:
+#       resweep <ait_tx_hash> [--lane settle|refund] --confirm --note "…"
+# 3d. unrecoverable → write-off refuses needs_review_sweep by design;
+#     resweep is the exit, write-off is for pre-release rows only.
 ```
 
 ## First live run (shop side, e.g. node2)
