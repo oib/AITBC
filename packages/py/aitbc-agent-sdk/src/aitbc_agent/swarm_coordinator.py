@@ -197,90 +197,23 @@ class SwarmCoordinator(Agent):
         except (TypeError, ValueError, KeyError, AttributeError, RuntimeError, OSError) as e:
             logger.error("Failed to contribute swarm data: %s", e)
 
-    async def _get_load_balancing_data(self) -> dict[str, Any]:
-        """Get actual load balancing metrics from coordinator"""
-        try:
-            async with httpx.AsyncClient() as client:
-                response = await client.get(f"{self.coordinator_url}/v1/load-balancing/metrics", timeout=10)
-                if response.status_code == 200:
-                    return response.json()
-                else:
-                    logger.warning("Failed to get load balancing metrics: %s", response.status_code)
-                    return self._get_default_load_balancing_data()
-        except (httpx.HTTPError, ValueError, TypeError, AttributeError, RuntimeError, OSError) as e:
-            logger.error("Error fetching load balancing data: %s", e)
-            return self._get_default_load_balancing_data()
+    @staticmethod
+    def _no_data_source(kind: str) -> dict[str, Any]:
+        """Explicit unavailable result — the coordinator serves no endpoint
+        for this data, so nothing real can be contributed (#3262)."""
+        return {"available": False, "error": f"no {kind} data source on the coordinator"}
 
-    def _get_default_load_balancing_data(self) -> dict[str, Any]:
-        """Default load balancing data when API is unavailable"""
-        return {
-            "resource_type": "gpu_memory",
-            "availability": 0.75,
-            "location": "us-west-2",
-            "pricing_trend": "stable",
-            "current_load": 0.6,
-            "capacity_utilization": 0.8,
-        }
+    async def _get_load_balancing_data(self) -> dict[str, Any]:
+        return self._no_data_source("load-balancing")
 
     async def _get_pricing_data(self) -> dict[str, Any]:
-        """Get actual pricing data from coordinator market API"""
-        try:
-            async with httpx.AsyncClient() as client:
-                response = await client.get(f"{self.coordinator_url}/v1/market/pricing/trends", timeout=10)
-                if response.status_code == 200:
-                    return response.json()
-                else:
-                    logger.warning("Failed to get pricing data: %s", response.status_code)
-                    return self._get_default_pricing_data()
-        except (httpx.HTTPError, ValueError, TypeError, AttributeError, RuntimeError, OSError) as e:
-            logger.error("Error fetching pricing data: %s", e)
-            return self._get_default_pricing_data()
-
-    def _get_default_pricing_data(self) -> dict[str, Any]:
-        """Default pricing data when API is unavailable"""
-        return {
-            "current_demand": "high",
-            "price_trends": "increasing",
-            "resource_constraints": "gpu_memory",
-            "competitive_landscape": "moderate",
-            "market_volatility": 0.15,
-        }
+        return self._no_data_source("pricing-trends")
 
     async def _get_security_data(self) -> dict[str, Any]:
-        """Get actual security metrics from coordinator security API"""
-        try:
-            async with httpx.AsyncClient() as client:
-                response = await client.get(f"{self.coordinator_url}/v1/security/metrics", timeout=10)
-                if response.status_code == 200:
-                    return response.json()
-                else:
-                    logger.warning("Failed to get security metrics: %s", response.status_code)
-                    return self._get_default_security_data()
-        except (httpx.HTTPError, ValueError, TypeError, AttributeError, RuntimeError, OSError) as e:
-            logger.error("Error fetching security data: %s", e)
-            return self._get_default_security_data()
-
-    def _get_default_security_data(self) -> dict[str, Any]:
-        """Default security data when API is unavailable"""
-        return {
-            "threat_level": "low",
-            "anomaly_count": 2,
-            "verification_success_rate": 0.98,
-            "network_health": "good",
-            "security_events": [],
-        }
+        return self._no_data_source("security-metrics")
 
     async def _get_general_data(self) -> dict[str, Any]:
-        """Get general performance data for swarm contribution"""
-        return {
-            "performance_metrics": {
-                "response_time": 30.5,
-                "success_rate": 0.95,
-                "quality_score": 0.92,
-            },
-            "network_status": "healthy",
-            "agent_status": "active",
-        }
+        return self._no_data_source("general-performance")
 
     async def coordinate_task(self, task: str, collaborators: int) -> dict[str, Any]:
         """Coordinate a collaborative task with other agents"""
@@ -329,16 +262,9 @@ class SwarmCoordinator(Agent):
 
                 await self.broadcast_to_swarm(intel_request)
 
-                # Wait for intelligence response (simulate)
-                await asyncio.sleep(2)
-
-                return {
-                    "demand_forecast": "increasing",
-                    "price_trends": "stable_to_rising",
-                    "competition_analysis": "moderate",
-                    "opportunity_areas": ["specialized_models", "batch_processing"],
-                    "risk_factors": ["gpu_shortages", "price_volatility"],
-                }
+                # No swarm backend exists to answer intelligence requests —
+                # report unavailable rather than fabricating a forecast (#3262).
+                return {"available": False, "error": "market intelligence unavailable: swarm backend not implemented"}
             else:
                 return {"error": "Not joined to pricing swarm"}
 
