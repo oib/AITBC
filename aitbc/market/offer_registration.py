@@ -18,8 +18,9 @@ from __future__ import annotations
 
 import hashlib
 import json
+import math
 import time
-from typing import Any
+from typing import Any, cast
 
 from aitbc.crypto.crypto import recover_signer
 from aitbc.crypto.signature_recovery import canonical_address
@@ -60,6 +61,19 @@ def registration_message(
     }
 
 
+def _issued_at_error(issued_at: int | float | None, required: str) -> str | None:
+    """Shared issued_at gate (#3095): type, finiteness, integrality —
+    returns the refusal text or None. ``int()`` is only reached on finite
+    values so inf/nan/huge inputs refuse instead of raising."""
+    if isinstance(issued_at, bool) or not isinstance(issued_at, (int, float)):
+        return required
+    if isinstance(issued_at, float) and not math.isfinite(issued_at):
+        return "issued_at must be a finite number of epoch seconds"
+    if int(issued_at) != issued_at:
+        return "issued_at must be an integer number of epoch seconds"
+    return None
+
+
 def verify_offer_registration(
     data: dict[str, Any],
     expected_chain_id: str,
@@ -92,12 +106,14 @@ def verify_offer_registration(
         return ("chain_id is required for offer registration", None)
     if expected_chain_id and chain_id != expected_chain_id:
         return (f"chain_id '{chain_id}' does not match this market's chain '{expected_chain_id}'", None)
-    if isinstance(issued_at, bool) or not isinstance(issued_at, (int, float)):
-        return ("issued_at (epoch seconds) is required for offer registration", None)
-    if int(issued_at) != issued_at:
-        return ("issued_at must be an integer number of epoch seconds", None)
+    issued_at_err = _issued_at_error(issued_at, "issued_at (epoch seconds) is required for offer registration")
+    if issued_at_err is not None:
+        return (issued_at_err, None)
+    issued_at = cast("int | float", issued_at)  # _issued_at_error refused None/bool/non-numeric
     now = time.time() if now is None else now
-    if abs(now - issued_at) > max_age_seconds:
+    # Compare without subtracting first: now - huge_int overflows float
+    # conversion; int/float ordering comparisons stay exact (#3095).
+    if issued_at > now + max_age_seconds or issued_at < now - max_age_seconds:
         return ("issued_at is outside the accepted clock window", None)
     if not signature:
         return ("signature is required for offer registration", None)
