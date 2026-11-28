@@ -334,12 +334,20 @@ class PaymentEscrow:
     def expire_stale(
         self,
         refund_submitter_for: Callable[[EscrowEntry], EscrowCallback | None] | None = None,
+        *,
+        skip_task_ids: set[str] | frozenset[str] | None = None,
     ) -> list[EscrowEntry]:
         """Expire and refund all escrows that have passed their timeout.
 
         ``refund_submitter_for`` optionally supplies a per-entry refund
         callback so on-chain escrows are refunded through the caller's
         transaction path while bookkeeping-only escrows stay off-chain.
+
+        ``skip_task_ids`` defers expired entries whose task id is listed:
+        they stay LOCKED (never refunded) so the caller can retry a pending
+        settlement — used by the #3085 attestation pass so a sealed buyer
+        attestation (or an attestation probe that could not answer) can
+        never converge to a buyer refund in the same sweep.
 
         Returns list of expired/refunded entries.
         """
@@ -348,6 +356,8 @@ class PaymentEscrow:
         with self._lock:
             for entry in list(self._escrows.values()):
                 if entry.status == EscrowStatus.LOCKED and entry.expires_at and now > entry.expires_at:
+                    if skip_task_ids and entry.task_id in skip_task_ids:
+                        continue
                     try:
                         submitter = refund_submitter_for(entry) if refund_submitter_for else None
                         self.refund(entry.escrow_id, submitter=submitter)

@@ -29,6 +29,15 @@ from .chain_escrow import ChainEscrowClient
 logger = get_logger(__name__)
 
 
+class AttestationProbeError(RuntimeError):
+    """The attestation chain probe failed — the answer is unknown, never "no attestation".
+
+    ``find_sealed_attestation`` raises this (and only this means "could not
+    tell") so money paths can defer a refund/release decision one sweep
+    instead of acting on an unreadable chain answer.
+    """
+
+
 def attestation_payload(info: dict[str, Any]) -> dict[str, Any]:
     """Decode the transaction payload, tolerating a JSON string or junk."""
     payload = info.get("payload")
@@ -117,10 +126,11 @@ def find_sealed_attestation(
     enforces. When several valid records exist (a buyer re-attesting), the
     newest sealed one wins — it is the buyer's latest word on the result.
 
-    Returns ``None`` when no usable attestation exists OR the chain probe
-    failed — callers must not read ``None`` as proof of absence for money
-    decisions it did not verify; the release path re-verifies the chosen
-    hash through ``transaction_status`` semantics anyway via the chain's own
+    Returns ``None`` only when the probe succeeded and no usable attestation
+    exists — a proven absence a refund decision may act on. A failed probe
+    raises :class:`AttestationProbeError` so callers can tell "unknown"
+    from "absent"; the release path re-verifies the chosen hash through
+    ``transaction_status`` semantics anyway via the chain's own
     ``_verify_job_tx_proof`` at settle time.
     """
     from aitbc.crypto.signature_recovery import canonical_address
@@ -134,8 +144,8 @@ def find_sealed_attestation(
         limit=50,
     )
     if rows is None:
-        logger.debug("Attestation probe for task %s failed — treated as no attestation this pass", task_id)
-        return None
+        logger.debug("Attestation probe for task %s failed — unknown, not absent", task_id)
+        raise AttestationProbeError(f"attestation probe failed for task {task_id}")
     best: SealedAttestation | None = None
     best_key: tuple[int, int] | None = None
     for row in rows:

@@ -140,9 +140,9 @@ class TestServerSideAttestationRelease:
         rpc.rows = [_attestation_row("t-att")]
         entry = _locked(escrow, "t-att")
 
-        found = _attestation_release_pass(escrow)
+        result = _attestation_release_pass(escrow)
 
-        assert found == {"t-att": JOB_TX}
+        assert result.attested == {"t-att": JOB_TX}
         assert len(rpc.release_calls) == 1
         call = rpc.release_calls[0]
         assert call["job_tx_hash"] == JOB_TX
@@ -186,9 +186,9 @@ class TestServerSideAttestationRelease:
         entry = escrow.create_escrow(task_id="t-book", chain_id=CHAIN_ID, requester=BUYER, agent=PROVIDER, amount=100)
         escrow.lock(entry.escrow_id)
 
-        found = _attestation_release_pass(escrow)
+        result = _attestation_release_pass(escrow)
 
-        assert found == {}
+        assert result.attested == {}
         assert rpc.release_calls == []
 
     def test_disabled_setting_skips_pass(self, env, monkeypatch):
@@ -197,7 +197,7 @@ class TestServerSideAttestationRelease:
         rpc.rows = [_attestation_row("t-off")]
         _locked(escrow, "t-off")
 
-        assert _attestation_release_pass(escrow) == {}
+        assert _attestation_release_pass(escrow).attested == {}
         assert rpc.release_calls == []
 
 
@@ -223,21 +223,48 @@ class TestAttestationBinding:
         rpc.rows = [row]
         entry = _locked(escrow, "t-bind")
 
-        found = _attestation_release_pass(escrow)
+        result = _attestation_release_pass(escrow)
 
-        assert found == {}
+        assert result.attested == {}
         assert rpc.release_calls == []
         assert entry.status == EscrowStatus.LOCKED
 
     def test_probe_failure_is_not_death(self, env):
         """An unreadable chain answer is 'unknown', never 'no attestation'
-        acted on — and never a release."""
+        acted on — reported via ``probe_failed`` so the expire path defers
+        the refund, and never a release."""
         escrow, rpc = env
         rpc.probe_fails = True
         entry = _locked(escrow, "t-probe")
 
-        assert _attestation_release_pass(escrow) == {}
+        result = _attestation_release_pass(escrow)
+
+        assert result.attested == {}
+        assert result.probe_failed == frozenset({"t-probe"})
         assert entry.status == EscrowStatus.LOCKED
+
+    def test_probe_failure_defers_expired_refund(self, env):
+        """F3: a probe that fails while the refund POST would succeed must
+        not refund — the expired entry stays LOCKED for the next sweep's
+        re-probe instead of converging to a buyer refund on an unknown."""
+        escrow, rpc = env
+        rpc.probe_fails = True
+        entry = _locked(escrow, "t-probe-exp", expires_in=-10)
+        entry.metadata["result_delivered_at"] = time.time() - 100
+        escrow.persist_entry(entry)
+
+        expired = _escrow_sweep_once(escrow)
+
+        assert expired == []
+        assert entry.status == EscrowStatus.LOCKED
+        assert rpc.refund_calls == []
+        # Once the probe answers again with no attestation, the ordinary
+        # never-attested expiry path applies.
+        rpc.probe_fails = False
+        expired = _escrow_sweep_once(escrow)
+        assert [e.escrow_id for e in expired] == [entry.escrow_id]
+        assert entry.status == EscrowStatus.REFUNDED
+        assert entry.metadata["unpaid_work_review"] == "expired_without_attestation"
 
 
 class TestExpireOrdering:
@@ -284,6 +311,23 @@ class TestExpireOrdering:
         assert rpc.refund_calls and rpc.refund_calls[0]["reason"] == "expired"
         assert entry.metadata["unpaid_work_review"] == "expired_without_attestation"
 
+    def test_forged_attest_claim_does_not_suppress_flag(self, env):
+        """F2: a buyer POSTing task_attest with any string stamps only
+        ``attestation_claimed_*`` — the never-attested expiry still refunds
+        AND still flags unpaid_work_review."""
+        escrow, rpc = env
+        entry = _locked(escrow, "t-forge", expires_in=-10)
+        entry.metadata["result_delivered_at"] = time.time() - 100
+        # What _note_task_escrow_evidence now stamps for an unverified claim:
+        entry.metadata["attestation_claimed_job_tx_hash"] = "0x" + "ff" * 32
+        escrow.persist_entry(entry)
+
+        expired = _escrow_sweep_once(escrow)
+
+        assert [e.escrow_id for e in expired] == [entry.escrow_id]
+        assert entry.status == EscrowStatus.REFUNDED
+        assert entry.metadata["unpaid_work_review"] == "expired_without_attestation"
+
     def test_undelivered_expiry_refunds_unflagged(self, env):
         """No delivery evidence → ordinary timeout refund, no review flag."""
         escrow, rpc = env
@@ -295,9 +339,12 @@ class TestExpireOrdering:
         assert entry.status == EscrowStatus.REFUNDED
         assert "unpaid_work_review" not in entry.metadata
 
-    def test_attested_but_release_failed_is_not_flagged_unpaid(self, env, monkeypatch):
-        """An attestation that exists but whose release failed this pass is
-        NOT the never-attest shape — no unpaid_work flag."""
+    def test_attested_but_release_failed_stays_locked_never_refunds(self, env, monkeypatch):
+        """F1: an attestation that exists but whose release failed this pass
+        must NOT converge to a buyer refund in the same sweep — the escrow
+        stays LOCKED and the next sweep retries the release. Repeated
+        failures are flagged ``unpaid_work_review`` for the operator path
+        instead of silently refunding attested work."""
         escrow, rpc = env
         rpc.rows = [_attestation_row("t-attfail")]
 
@@ -311,12 +358,59 @@ class TestExpireOrdering:
 
         expired = _escrow_sweep_once(escrow)
 
-        # Release failed → expire refunds (funds must not strand), but the
-        # row is not flagged as never-attested.
-        assert len(expired) == 1
-        assert entry.status == EscrowStatus.REFUNDED
+        # Release failed → the attested task_id is skipped by expire_stale:
+        # no refund, no expiry, the row stays LOCKED for the next retry.
+        assert expired == []
+        assert entry.status == EscrowStatus.LOCKED
+        assert rpc.refund_calls == []
         assert "unpaid_work_review" not in entry.metadata
         assert entry.metadata["attestation_job_tx_hash"] == JOB_TX
+        assert entry.metadata["attestation_release_error"]
+        assert entry.metadata["attestation_release_attempts"] == 1
+
+        # The sweep keeps retrying the release on every pass — the buyer
+        # can never win a refund against a sealed attestation.
+        for _ in range(2):
+            assert _escrow_sweep_once(escrow) == []
+            assert entry.status == EscrowStatus.LOCKED
+        assert rpc.refund_calls == []
+        assert entry.metadata["attestation_release_attempts"] == 3
+        assert "unpaid_work_review" not in entry.metadata
+
+        # Past the retry bound the stuck release is flagged for operator
+        # review — still LOCKED, still never refunded.
+        for _ in range(3):
+            assert _escrow_sweep_once(escrow) == []
+        assert entry.status == EscrowStatus.LOCKED
+        assert rpc.refund_calls == []
+        assert entry.metadata["unpaid_work_review"] == "attested_release_failing"
+        assert entry.metadata["unpaid_work_flagged_at"]
+
+    def test_attested_release_recovers_after_transient_failure(self, env, monkeypatch):
+        """A transient release failure retries cleanly: once the chain
+        answers, the attested escrow releases and the error stamps clear."""
+        escrow, rpc = env
+        rpc.rows = [_attestation_row("t-attrec")]
+        entry = _locked(escrow, "t-attrec", expires_in=-10)
+        orig_release = rpc.release
+
+        def _boom(job_id, **kwargs):
+            raise RuntimeError("chain unreachable")
+
+        monkeypatch.setattr(rpc, "release", _boom)
+        assert _escrow_sweep_once(escrow) == []
+        assert entry.status == EscrowStatus.LOCKED
+        assert entry.metadata["attestation_release_attempts"] == 1
+
+        # Restore a working release — the next sweep settles the escrow.
+        monkeypatch.setattr(rpc, "release", orig_release)
+        expired = _escrow_sweep_once(escrow)
+
+        assert expired == []
+        assert entry.status == EscrowStatus.RELEASED
+        assert "attestation_release_error" not in entry.metadata
+        assert "attestation_release_attempts" not in entry.metadata
+        assert rpc.refund_calls == []
 
     def test_sweep_is_idempotent(self, env):
         escrow, rpc = env
@@ -354,7 +448,11 @@ class TestEscrowEvidenceStamping:
 
         assert "result_delivered_at" not in entry.metadata
 
-    def test_task_attest_stamps_attestation(self, env):
+    def test_task_attest_stamps_unverified_claim(self, env):
+        """A task_attest message stamps ``attestation_claimed_*`` — audit
+        evidence only. The verified ``attestation_job_tx_hash`` key (which
+        suppresses the unpaid-work flag) is never written from message
+        content, so a forged attest cannot hide unpaid work."""
         escrow, _rpc = env
         entry = _locked(escrow, "t-evatt")
 
@@ -362,8 +460,9 @@ class TestEscrowEvidenceStamping:
             self._req("task_attest", {"task_id": "t-evatt", "job_tx_hash": JOB_TX, "result_hash": "0xrh"}), "m3"
         )
 
-        assert entry.metadata["attestation_job_tx_hash"] == JOB_TX
-        assert entry.metadata["attestation_result_hash"] == "0xrh"
+        assert entry.metadata["attestation_claimed_job_tx_hash"] == JOB_TX
+        assert entry.metadata["attestation_claimed_result_hash"] == "0xrh"
+        assert "attestation_job_tx_hash" not in entry.metadata
 
     def test_terminal_entry_not_stamped(self, env):
         escrow, _rpc = env

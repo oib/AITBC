@@ -343,9 +343,13 @@ def _note_task_escrow_evidence(req: SendMessageRequest, message_id: str) -> None
     observes ``task_result``/``task_attest`` envelopes even after the
     provider executor's volatile quote state is pruned. ``result_delivered_at``
     feeds the never-attest unpaid-work flag when the escrow expires;
-    ``attestation_*`` records the buyer's claimed ``job_tx_hash`` for audit —
-    every release path re-verifies it on-chain regardless, so a forged
-    message can only ever fail verification, never move funds. Best-effort:
+    ``attestation_claimed_*`` records the buyer's *unverified* claim of a
+    ``job_tx_hash`` for audit only — message content is never proof, so these
+    keys deliberately do NOT share the ``attestation_job_tx_hash`` name that
+    only on-chain-verified paths (the release sweep, the admin settle
+    endpoint) stamp. Every release path re-verifies the hash on-chain
+    regardless, so a forged message can only ever fail verification, never
+    move funds — and can never suppress the unpaid-work flag. Best-effort:
     never fails the send.
     """
     if req.message_type not in ("task_result", "task_attest"):
@@ -370,11 +374,11 @@ def _note_task_escrow_evidence(req: SendMessageRequest, message_id: str) -> None
         else:
             job_tx_hash = content.get("job_tx_hash")
             if isinstance(job_tx_hash, str) and job_tx_hash:
-                entry.metadata["attestation_job_tx_hash"] = job_tx_hash
-                entry.metadata["attested_at"] = now
+                entry.metadata["attestation_claimed_job_tx_hash"] = job_tx_hash
+                entry.metadata["attestation_claimed_at"] = now
                 attested_result_hash = content.get("result_hash")
                 if attested_result_hash:
-                    entry.metadata["attestation_result_hash"] = str(attested_result_hash)
+                    entry.metadata["attestation_claimed_result_hash"] = str(attested_result_hash)
         state.payment_escrow.persist_entry(entry)
     except Exception:  # noqa: BLE001 - evidence stamping is best-effort, never fails the send
         logger.debug("Could not stamp escrow evidence for task %s", task_id, exc_info=True)

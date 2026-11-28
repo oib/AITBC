@@ -3,6 +3,7 @@ import os
 import time
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
+from dataclasses import dataclass
 from datetime import UTC, datetime
 from typing import Any
 
@@ -126,7 +127,33 @@ def _escrow_refund_submitter(entry: Any) -> Any:
     return make_refund_submitter(state.escrow_rpc, entry.task_id, reason="expired")
 
 
-def _attestation_release_pass(mgr: Any, *, only_entries: list[Any] | None = None) -> dict[str, str]:
+# #3085: an attested escrow whose release keeps failing is deferred from the
+# expire refund (it stays LOCKED and the sweep retries), but it is NOT
+# silently stranded — after this many failed release attempts the row is
+# flagged ``unpaid_work_review`` so the operator path sees it.
+_ATTESTATION_RELEASE_FLAG_AFTER = 5
+
+
+@dataclass(frozen=True)
+class AttestationPassResult:
+    """Outcome of one attestation release pass (#3085).
+
+    ``attested`` maps ``task_id -> job_tx_hash`` for every candidate where a
+    usable sealed attestation was verified this pass — released or not — so
+    the expire path can tell "never attested" from "attested but the release
+    failed this pass" and never refund either shape.
+
+    ``probe_failed`` holds ``task_id``s whose chain probe could not answer
+    (unknown, never "no attestation") — the expire path defers their refund
+    one sweep so an unreadable ``/rpc/transactions`` cannot coincide with a
+    successful refund POST in the same pass.
+    """
+
+    attested: dict[str, str]
+    probe_failed: frozenset[str]
+
+
+def _attestation_release_pass(mgr: Any, *, only_entries: list[Any] | None = None) -> AttestationPassResult:
     """Release LOCKED on-chain escrows that carry a sealed buyer attestation (#3085).
 
     Post-#3080 an escrow releases only on the buyer's ``software_job``
@@ -139,9 +166,12 @@ def _attestation_release_pass(mgr: Any, *, only_entries: list[Any] | None = None
     same sweep so an attested escrow can never converge to a buyer refund
     (the #3049 demote path lands rows back on LOCKED and is covered here).
 
-    Returns ``{task_id: job_tx_hash}`` for every candidate where a usable
-    attestation was found — released or not — so the expire path can tell
-    "never attested" from "attested but the release failed this pass".
+    Returns an :class:`AttestationPassResult`: ``attested`` maps every
+    candidate with a verified sealed attestation (released or not) to its
+    ``job_tx_hash``, and ``probe_failed`` lists candidates whose chain probe
+    could not answer. The expire path defers both sets — an attested escrow
+    is retried for release next sweep, never refunded; a probe-failed one is
+    re-probed next sweep, never refunded on an unknown answer.
     """
     from aitbc.crypto.payment_escrow import EscrowStatus
 
@@ -151,9 +181,10 @@ def _attestation_release_pass(mgr: Any, *, only_entries: list[Any] | None = None
     from .routers.tasks import _record_reinvest_outcome, _settle_load_balancer_assignment
 
     found: dict[str, str] = {}
+    probe_failed: set[str] = set()
     client = state.escrow_rpc
     if client is None or mgr is None or not _settings.task_payment_attest_release_enabled:
-        return found
+        return AttestationPassResult(attested=found, probe_failed=frozenset())
     if only_entries is not None:
         candidates = list(only_entries)
     else:
@@ -177,38 +208,66 @@ def _attestation_release_pass(mgr: Any, *, only_entries: list[Any] | None = None
                 buyer=entry.requester,
                 provider=entry.agent,
             )
-        except Exception:  # noqa: BLE001 - per-entry containment: a probe failure retries next pass
+        except Exception:  # noqa: BLE001 - per-entry containment: a probe failure defers the refund one pass and retries next
+            probe_failed.add(entry.task_id)
             logger.debug("Attestation probe failed for escrow %s", entry.escrow_id, exc_info=True)
             continue
         if attestation is None:
+            # Probed successfully, nothing usable — a proven absence the
+            # expire path may refund on.
             continue
         found[entry.task_id] = attestation.tx_hash
         billed_units = min(attestation.attested_units, entry.amount)
         if billed_units <= 0:
             continue
-        auto_reinvest_pct = entry.metadata.get("auto_reinvest_pct")
-        submitter = make_release_submitter(
-            client,
-            entry.task_id,
-            job_tx_hash=attestation.tx_hash,
-            amount_units=billed_units,
-            auto_reinvest_pct=float(auto_reinvest_pct) if auto_reinvest_pct is not None else None,
-        )
         try:
+            # The whole release-attempt span stays inside per-entry
+            # containment: a corrupt metadata value or a submitter-build
+            # failure must not kill the sweep before expire_stale runs.
+            auto_reinvest_pct = entry.metadata.get("auto_reinvest_pct")
+            submitter = make_release_submitter(
+                client,
+                entry.task_id,
+                job_tx_hash=attestation.tx_hash,
+                amount_units=billed_units,
+                auto_reinvest_pct=float(auto_reinvest_pct) if auto_reinvest_pct is not None else None,
+            )
             released = mgr.release(entry.escrow_id, submitter=submitter)
-        except Exception as e:  # noqa: BLE001 - per-entry containment: a failed release retries next pass
+        except Exception as e:  # noqa: BLE001 - per-entry containment: a failed release retries next pass, never refunds
             entry.metadata["attestation_job_tx_hash"] = attestation.tx_hash
             entry.metadata["attestation_release_error"] = str(e)[:300]
+            try:
+                attempts = int(entry.metadata.get("attestation_release_attempts") or 0) + 1
+            except (TypeError, ValueError):
+                attempts = 1
+            entry.metadata["attestation_release_attempts"] = attempts
+            if attempts >= _ATTESTATION_RELEASE_FLAG_AFTER:
+                # Repeated failure is not silently stranded: the verified
+                # attestation keeps the escrow out of the refund path, and
+                # the operator review flag makes the stuck release visible.
+                entry.metadata["unpaid_work_review"] = "attested_release_failing"
+                entry.metadata["unpaid_work_flagged_at"] = time.time()
+                logger.error(
+                    "UNPAID-WORK-RISK: attested escrow %s (task %s) release has failed %d times "
+                    "— funds stay locked pending operator review (#3085): %s",
+                    entry.escrow_id,
+                    entry.task_id,
+                    attempts,
+                    e,
+                )
             mgr.persist_entry(entry)
             logger.warning(
-                "Attestation release failed for escrow %s (task %s): %s",
+                "Attestation release failed for escrow %s (task %s, attempt %d): %s",
                 entry.escrow_id,
                 entry.task_id,
+                attempts,
                 e,
             )
             continue
         entry.metadata["attestation_job_tx_hash"] = attestation.tx_hash
         entry.metadata["released_via"] = "attestation_sweep"
+        entry.metadata.pop("attestation_release_error", None)
+        entry.metadata.pop("attestation_release_attempts", None)
         _record_reinvest_outcome(mgr, released, submitter)
         mgr.persist_entry(released)
         _settle_load_balancer_assignment(entry.task_id, success=True)
@@ -219,20 +278,23 @@ def _attestation_release_pass(mgr: Any, *, only_entries: list[Any] | None = None
             attestation.tx_hash,
             billed_units,
         )
-    return found
+    return AttestationPassResult(attested=found, probe_failed=frozenset(probe_failed))
 
 
 def _flag_unattested_expiries(mgr: Any, expired: list[Any], attested: dict[str, str]) -> None:
     """Stamp the never-attest unpaid-work shape on refunded escrows (#3085).
 
     An escrow that expired with a *delivered* result (the coordinator saw
-    the provider's ``task_result``) and no buyer attestation anywhere —
-    neither a ``task_attest`` message nor a sealed on-chain record this
-    pass — is the residual HIGH-1 shape: work delivered, buyer refunded by
-    timeout, provider unpaid by construction. The refund still stands (no
-    attestation means no proof of acceptance), but the row is flagged
-    ``unpaid_work_review`` and logged at ERROR so the operator-review /
-    evidence path has a durable marker instead of a silent refund.
+    the provider's ``task_result``) and no verified buyer attestation —
+    neither a sealed on-chain record found this pass nor a
+    ``attestation_job_tx_hash`` stamped by a path that verified it — is the
+    residual HIGH-1 shape: work delivered, buyer refunded by timeout,
+    provider unpaid by construction. (A ``task_attest`` *message* stamps
+    only ``attestation_claimed_*`` keys — unverified claims never suppress
+    this flag.) The refund still stands (no attestation means no proof of
+    acceptance), but the row is flagged ``unpaid_work_review`` and logged
+    at ERROR so the operator-review / evidence path has a durable marker
+    instead of a silent refund.
     """
     for entry in expired:
         meta = entry.metadata
@@ -294,10 +356,15 @@ def _escrow_sweep_once(mgr: Any) -> list[Any]:
     # #3085: settle attested escrows BEFORE the expire refund — a sealed
     # buyer attestation is proof of acceptance and must release, never
     # refund. This also covers rows the terminal-settle sweeper demoted
-    # back to LOCKED (#3049 convergence).
-    attested = _attestation_release_pass(mgr)
-    expired: list[Any] = mgr.expire_stale(refund_submitter_for=_escrow_refund_submitter)
-    _flag_unattested_expiries(mgr, expired, attested)
+    # back to LOCKED (#3049 convergence). ``skip_task_ids`` keeps every
+    # attested (release retried next sweep) and probe-unknown (re-probed
+    # next sweep) expired entry out of the refund path in this pass.
+    pass_result = _attestation_release_pass(mgr)
+    expired: list[Any] = mgr.expire_stale(
+        refund_submitter_for=_escrow_refund_submitter,
+        skip_task_ids=set(pass_result.attested) | set(pass_result.probe_failed),
+    )
+    _flag_unattested_expiries(mgr, expired, pass_result.attested)
     return expired
 
 
