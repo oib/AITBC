@@ -65,3 +65,31 @@ def test_format_ait_accepts_what_ait_to_units_accepts() -> None:
     # smallest units must be visible, not rounded to "0.0000 AIT"
     assert format_ait(360000) == "0.01 AIT"
     assert format_ait(1) == "0.00000003 AIT"
+
+
+@pytest.mark.unit
+@pytest.mark.parametrize("amount", ["1e500000", "1e999999", "-1e500000", 1e20, "9e15"])
+def test_ait_to_units_rejects_out_of_range_magnitude(amount) -> None:
+    """#3110: an authenticated amount like '1e500000' used to reach int()
+    and stall the event loop for seconds (or die on the int->str digit
+    limit) before callers' amount caps ran. The Decimal-side magnitude
+    bound fires first."""
+    with pytest.raises(ValueError, match="out of range"):
+        ait_to_units(amount)
+
+
+@pytest.mark.unit
+@pytest.mark.parametrize("amount", ["inf", "-inf", "nan", float("inf"), float("nan")])
+def test_ait_to_units_rejects_non_finite(amount) -> None:
+    """#3110: non-finite input now raises a clean ValueError instead of
+    OverflowError/InvalidOperation surfacing from int()."""
+    with pytest.raises(ValueError, match="non-finite"):
+        ait_to_units(amount)
+
+
+@pytest.mark.unit
+def test_ait_to_units_accepts_large_but_legitimate_amounts() -> None:
+    """The cap is ~10^10 x the biggest configured money cap (staking
+    1e5 AIT) — legitimate fleet-scale amounts are unaffected."""
+    assert ait_to_units("100000") == 3_600_000_000_000
+    assert ait_to_units("999999999999999") == 35_999_999_999_999_964_000_000

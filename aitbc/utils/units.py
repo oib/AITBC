@@ -15,6 +15,13 @@ from decimal import Decimal
 
 UNITS_PER_AIT = 36_000_000
 
+# Largest |AIT| ait_to_units accepts. ~10^10 x the biggest configured money
+# cap (staking max 1e5 AIT), so no legitimate amount reaches it — while
+# '1e500000' used to reach int() and stall the event loop for seconds
+# (or die on the int->str digit limit) before callers' amount caps ran
+# (#3110). Checked on the Decimal, before the int() conversion.
+MAX_AIT = Decimal("1e15")
+
 DEFAULT_TX_FEE_AIT = Decimal("0.01")
 DEFAULT_TX_FEE_UNITS = int(Decimal(str(DEFAULT_TX_FEE_AIT)) * UNITS_PER_AIT)
 
@@ -50,7 +57,12 @@ def ait_to_units(ait: Decimal | float | int | str) -> int:
     """
     from decimal import ROUND_HALF_UP
 
-    return int((Decimal(str(ait)) * UNITS_PER_AIT).to_integral_value(rounding=ROUND_HALF_UP))
+    ait_dec = Decimal(str(ait))
+    if not ait_dec.is_finite():
+        raise ValueError(f"non-finite AIT amount: {ait!r}")
+    if ait_dec.copy_abs() > MAX_AIT:
+        raise ValueError(f"AIT amount out of range: {ait!r}")
+    return int((ait_dec * UNITS_PER_AIT).to_integral_value(rounding=ROUND_HALF_UP))
 
 
 def format_ait(units: Decimal | float | int | str) -> str:
