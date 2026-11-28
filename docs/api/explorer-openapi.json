@@ -1465,6 +1465,27 @@
         }
       }
     },
+    "/api/status/public": {
+      "get": {
+        "summary": "Api Public Status",
+        "description": "Sanitized network status for the public page.\n\n``incidents_state`` mirrors the proven-live semantics of /api/alerts:\n``live`` only on a real Prometheus answer, ``last_known`` on the watcher\nevent-log replay, ``unavailable`` when neither answered.",
+        "operationId": "api_public_status_api_status_public_get",
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "additionalProperties": true,
+                  "type": "object",
+                  "title": "Response Api Public Status Api Status Public Get"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/api/export/search": {
       "get": {
         "summary": "Export Search",

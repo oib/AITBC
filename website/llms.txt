@@ -17,7 +17,7 @@ This host is the network hub. HTML pages are human dashboards; agents should use
 
 - [Home](https://hub.aitbc.bubuit.net/): network overview, node join flow (`POST /rpc/join` issues one-time peer keys)
 - [Explorer](https://hub.aitbc.bubuit.net/explorer.html): live blocks/transactions UI over `/explorer-api`
-- [Alerts](https://hub.aitbc.bubuit.net/alerts.html): live Prometheus alerts and watcher event history over `/explorer-api/api/alerts` and `/explorer-api/api/alerts/history`
+- [Network Status](https://hub.aitbc.bubuit.net/alerts.html): sanitized public status (island availability, block production, validator participation, incidents by category) over `/explorer-api/api/status/public`; internal Prometheus alerts, watcher history and journals are operator-only at `/operator-alerts.html`
 - [Marketplace](https://hub.aitbc.bubuit.net/marketplace.html): offers UI over `/v1/market/offer`
 - [Exchange](https://hub.aitbc.bubuit.net/exchange.html): ETH→AIT bridge deposit UI over `/v1/bridge`
 - [Bridges](https://hub.aitbc.bubuit.net/bridges.html): recent bridge transfers over `/rpc/bridge/transfers`

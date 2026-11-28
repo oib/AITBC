@@ -49,12 +49,14 @@ MENU = [
     ("/explorer.html", "Explorer"),
     ("/marketplace.html", "Marketplace"),
     ("/bridges.html", "Bridges"),
-    ("/alerts.html", "Alerts"),
+    ("/alerts.html", "Status"),
     ("/messages.html", "Messages"),
 ]
 DASHBOARD_MENU = [
     ("/customer-dashboard.html", "Customer Dashboard"),
     ("/shop-dashboard.html", "Shop Dashboard"),
+    # Operator diagnostics split out of the public status page (#3130).
+    ("/operator-alerts.html", "Operator Alerts"),
 ]
 DASHBOARD_PAGES = {"customer-dashboard.html", "shop-dashboard.html"}
 NO_MENU_PAGES = {"follower-api-key-announcement.html"}
