@@ -7,6 +7,8 @@ import importlib.util
 from decimal import Decimal
 from typing import TYPE_CHECKING, Any, cast
 
+from aitbc.url_redact import redact_text, redact_url
+
 if TYPE_CHECKING:
     from web3 import Web3
     from web3.middleware.proof_of_authority import (
@@ -48,6 +50,19 @@ def _prefixed_hex(value: Any) -> str:
         return "0x" + bytes(value).hex()
     text = str(value)
     return text if text.startswith("0x") else "0x" + text
+def _exception_text(exc: BaseException, rpc_url: str | None = None) -> str:
+    """Exception text safe to embed in a raised error or log line.
+
+    ``web3``/httpx errors can echo the request URL — including provider
+    keys carried in userinfo, query params, or the path (#3107) — so every
+    http(s) URL is reduced to ``scheme://host[:port]`` and the exact
+    configured URL is replaced outright (covers non-http schemes such as
+    ``ws://`` that ``redact_text`` does not match).
+    """
+    text = str(exc)
+    if rpc_url:
+        text = text.replace(rpc_url, redact_url(rpc_url))
+    return redact_text(text)
 
 
 class Web3Client:
@@ -66,9 +81,11 @@ class Web3Client:
             self.w3.middleware_onion.inject(geth_poa_middleware, layer=0)
 
             if not self.w3.is_connected():
-                raise ConnectionError(f"Failed to connect to RPC URL: {rpc_url}")
+                raise ConnectionError(f"Failed to connect to RPC endpoint: {redact_url(rpc_url)}")
         except Exception as e:
-            raise ConnectionError(f"Failed to initialize Web3 client: {e}") from e
+            # The chained exception can embed the raw URL (provider keys in
+            # userinfo/query/path) — redact before it reaches logs/Sentry.
+            raise ConnectionError(f"Failed to initialize Web3 client: {_exception_text(e, rpc_url)}") from e
 
     def get_eth_balance(self, address: str) -> str:
         """Get ETH balance in wei"""
@@ -76,7 +93,7 @@ class Web3Client:
             balance_wei = self.w3.eth.get_balance(cast("Any", address))
             return str(balance_wei)
         except Exception as e:
-            raise ValueError(f"Failed to get ETH balance: {e}") from e
+            raise ValueError(f"Failed to get ETH balance: {_exception_text(e)}") from e
 
     def get_token_balance(self, address: str, token_address: str) -> dict[str, Any]:
         """Get ERC-20 token balance"""
@@ -107,7 +124,7 @@ class Web3Client:
 
             return {"balance": str(balance), "decimals": decimals, "symbol": symbol}
         except Exception as e:
-            raise ValueError(f"Failed to get token balance: {e}") from e
+            raise ValueError(f"Failed to get token balance: {_exception_text(e)}") from e
 
     def get_gas_price(self) -> int:
         """Get current gas price in wei"""
@@ -115,7 +132,7 @@ class Web3Client:
             gas_price = self.w3.eth.gas_price
             return gas_price
         except Exception as e:
-            raise ValueError(f"Failed to get gas price: {e}") from e
+            raise ValueError(f"Failed to get gas price: {_exception_text(e)}") from e
 
     def get_gas_price_gwei(self) -> Decimal:
         """Get current gas price in Gwei"""
@@ -123,7 +140,7 @@ class Web3Client:
             gas_price_wei = self.get_gas_price()
             return Decimal(gas_price_wei) / Decimal(10**9)
         except Exception as e:
-            raise ValueError(f"Failed to get gas price in Gwei: {e}") from e
+            raise ValueError(f"Failed to get gas price in Gwei: {_exception_text(e)}") from e
 
     def get_nonce(self, address: str) -> int:
         """Get transaction nonce for address"""
@@ -131,7 +148,7 @@ class Web3Client:
             nonce = self.w3.eth.get_transaction_count(cast("Any", address))
             return nonce
         except Exception as e:
-            raise ValueError(f"Failed to get nonce: {e}") from e
+            raise ValueError(f"Failed to get nonce: {_exception_text(e)}") from e
 
     def send_raw_transaction(self, signed_transaction: str) -> str:
         """Send raw transaction to blockchain"""
@@ -139,7 +156,7 @@ class Web3Client:
             tx_hash = self.w3.eth.send_raw_transaction(cast("HexStr", signed_transaction))
             return _prefixed_hex(tx_hash)
         except Exception as e:
-            raise ValueError(f"Failed to send raw transaction: {e}") from e
+            raise ValueError(f"Failed to send raw transaction: {_exception_text(e)}") from e
 
     def get_transaction_receipt(self, tx_hash: str) -> dict[str, Any] | None:
         """Get transaction receipt"""
@@ -157,7 +174,7 @@ class Web3Client:
                 "logs": receipt["logs"],
             }
         except Exception as e:
-            raise ValueError(f"Failed to get transaction receipt: {e}") from e
+            raise ValueError(f"Failed to get transaction receipt: {_exception_text(e)}") from e
 
     def get_transaction_by_hash(self, tx_hash: str) -> dict[str, Any]:
         """Get transaction by hash"""
@@ -174,7 +191,7 @@ class Web3Client:
                 "blockNumber": hex(tx["blockNumber"]) if tx["blockNumber"] else None,
             }
         except Exception as e:
-            raise ValueError(f"Failed to get transaction by hash: {e}") from e
+            raise ValueError(f"Failed to get transaction by hash: {_exception_text(e)}") from e
 
     def estimate_gas(self, transaction: dict[str, Any]) -> int:
         """Estimate gas for transaction"""
@@ -182,14 +199,14 @@ class Web3Client:
             gas_estimate = self.w3.eth.estimate_gas(cast("TxParams", transaction))
             return gas_estimate
         except Exception as e:
-            raise ValueError(f"Failed to estimate gas: {e}") from e
+            raise ValueError(f"Failed to estimate gas: {_exception_text(e)}") from e
 
     def get_block_number(self) -> int:
         """Get current block number"""
         try:
             return self.w3.eth.block_number
         except Exception as e:
-            raise ValueError(f"Failed to get block number: {e}") from e
+            raise ValueError(f"Failed to get block number: {_exception_text(e)}") from e
 
     def get_wallet_transactions(self, address: str, limit: int = 100) -> list[dict[str, Any]]:
         """Get wallet transactions (simplified implementation)"""
@@ -231,7 +248,7 @@ class Web3Client:
 
             return transactions
         except Exception as e:
-            raise ValueError(f"Failed to get wallet transactions: {e}") from e
+            raise ValueError(f"Failed to get wallet transactions: {_exception_text(e)}") from e
 
 
 def create_web3_client(rpc_url: str, timeout: int = 30) -> Web3Client:
