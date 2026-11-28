@@ -163,7 +163,12 @@ class GovernanceService(_VotesMixin, _ExecutionMixin):
         dropped = sorted(set(profile_data) - _PROFILE_CALLER_FIELDS)
         if dropped:
             logger.info("create_profile ignoring non-caller fields: %s", ", ".join(dropped))
-        profile = GovernanceProfile(**{k: v for k, v in profile_data.items() if k in _PROFILE_CALLER_FIELDS})
+        fields = {k: v for k, v in profile_data.items() if k in _PROFILE_CALLER_FIELDS}
+        # #3251: profile_id IS the user key — _ensure_governance_profile and
+        # the proposer_id/voter_id FKs all key on the actor address. A
+        # generated gov_* id here meant the next propose/vote missed the
+        # profile lookup and hit the user_id unique constraint (500).
+        profile = GovernanceProfile(profile_id=fields["user_id"], **fields)
         self.session.add(profile)
         await self.session.commit()
         await self.session.refresh(profile)
@@ -566,6 +571,20 @@ class GovernanceService(_VotesMixin, _ExecutionMixin):
         """Auto-create a governance profile for a user if one does not
         already exist (fresh databases start with an empty profile table)."""
         existing_profile = await self.get_profile(user_id)
+        if existing_profile is None:
+            # #3251: profiles created before profile_id==user_id carry a
+            # generated gov_* id — match on the unique user_id column too,
+            # or the INSERT below hits the user_id constraint (500).
+            stmt = select(GovernanceProfile).where(GovernanceProfile.user_id == user_id)
+            result = await self.session.execute(stmt)
+            existing_profile = result.scalars().first()
+            if existing_profile is not None and existing_profile.profile_id != user_id:
+                # Re-key the legacy id to the address. No vote/proposal can
+                # reference the gov_* id — every write path 500'd on the
+                # user_id conflict before this fix — so the PK update is safe.
+                existing_profile.profile_id = user_id
+                self.session.add(existing_profile)
+                await self.session.commit()
         if existing_profile:
             return
         await self.session.execute(
@@ -573,7 +592,7 @@ class GovernanceService(_VotesMixin, _ExecutionMixin):
                 """INSERT INTO governance_profiles
                 (profile_id, user_id, role, voting_power, delegated_power, total_votes_cast, proposals_created, proposals_passed, delegate_to, joined_at, last_voted_at)
                 VALUES (:profile_id, :user_id, 'MEMBER', 0, 0, 0, 0, 0, NULL, CURRENT_TIMESTAMP, NULL)
-                ON CONFLICT (profile_id) DO NOTHING"""
+                ON CONFLICT DO NOTHING"""
             ),
             {"profile_id": user_id, "user_id": user_id},
         )
