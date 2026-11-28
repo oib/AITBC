@@ -9,7 +9,7 @@ from typing import Any
 import httpx
 
 from ..aitbc_logging import get_logger
-from ..exceptions import CircuitBreakerOpenError, NetworkError, RateLimitError, RetryError
+from ..exceptions import AmbiguousRequestError, CircuitBreakerOpenError, NetworkError, RateLimitError, RetryError
 from ._client_base import _check_api_key_target, _detail_suffix, _response_json
 from .cache_layer import CacheLayer
 from .circuit_breaker import CircuitBreaker, record_breaker_outcome
@@ -192,6 +192,13 @@ class AsyncAITBCHTTPClient:
             return result
         except (RateLimitError, CircuitBreakerOpenError):
             raise
+        except AmbiguousRequestError as e:
+            # Post-send ambiguous failure (5xx/timeout, no idempotency
+            # key): the upstream may be down, so it counts against the
+            # breaker like RetryError. Without this the half-open probe
+            # outcome went unrecorded and wedged the breaker (#3102).
+            record_breaker_outcome(self.circuit_breaker, f"GET {url}", e)
+            raise
         except RetryError as e:
             record_breaker_outcome(self.circuit_breaker, f"GET {url}", e)
             raise NetworkError(f"GET request failed: {e}{_detail_suffix(e)}") from e
@@ -258,6 +265,13 @@ class AsyncAITBCHTTPClient:
             return expect_object(result, url)
         except (RateLimitError, CircuitBreakerOpenError):
             raise
+        except AmbiguousRequestError as e:
+            # Post-send ambiguous failure (5xx/timeout, no idempotency
+            # key): the upstream may be down, so it counts against the
+            # breaker like RetryError. Without this the half-open probe
+            # outcome went unrecorded and wedged the breaker (#3102).
+            record_breaker_outcome(self.circuit_breaker, f"POST {url}", e)
+            raise
         except RetryError as e:
             record_breaker_outcome(self.circuit_breaker, f"POST {url}", e)
             raise NetworkError(f"POST request failed: {e}{_detail_suffix(e)}") from e
@@ -319,6 +333,13 @@ class AsyncAITBCHTTPClient:
                 self.logger.info("PUT %s succeeded in %ss", url, elapsed)
             return expect_object(result, url)
         except (RateLimitError, CircuitBreakerOpenError):
+            raise
+        except AmbiguousRequestError as e:
+            # Post-send ambiguous failure (5xx/timeout, no idempotency
+            # key): the upstream may be down, so it counts against the
+            # breaker like RetryError. Without this the half-open probe
+            # outcome went unrecorded and wedged the breaker (#3102).
+            record_breaker_outcome(self.circuit_breaker, f"PUT {url}", e)
             raise
         except RetryError as e:
             record_breaker_outcome(self.circuit_breaker, f"PUT {url}", e)
@@ -382,6 +403,13 @@ class AsyncAITBCHTTPClient:
             return expect_object(result, url)
         except (RateLimitError, CircuitBreakerOpenError):
             raise
+        except AmbiguousRequestError as e:
+            # Post-send ambiguous failure (5xx/timeout, no idempotency
+            # key): the upstream may be down, so it counts against the
+            # breaker like RetryError. Without this the half-open probe
+            # outcome went unrecorded and wedged the breaker (#3102).
+            record_breaker_outcome(self.circuit_breaker, f"PATCH {url}", e)
+            raise
         except RetryError as e:
             record_breaker_outcome(self.circuit_breaker, f"PATCH {url}", e)
             raise NetworkError(f"PATCH request failed: {e}{_detail_suffix(e)}") from e
@@ -441,6 +469,13 @@ class AsyncAITBCHTTPClient:
                 self.logger.info("DELETE %s succeeded in %ss", url, elapsed)
             return expect_object(result, url)
         except (RateLimitError, CircuitBreakerOpenError):
+            raise
+        except AmbiguousRequestError as e:
+            # Post-send ambiguous failure (5xx/timeout, no idempotency
+            # key): the upstream may be down, so it counts against the
+            # breaker like RetryError. Without this the half-open probe
+            # outcome went unrecorded and wedged the breaker (#3102).
+            record_breaker_outcome(self.circuit_breaker, f"DELETE {url}", e)
             raise
         except RetryError as e:
             record_breaker_outcome(self.circuit_breaker, f"DELETE {url}", e)
