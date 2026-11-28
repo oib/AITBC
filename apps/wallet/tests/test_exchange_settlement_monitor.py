@@ -300,6 +300,11 @@ def _trade_row(ref_id: int = 1, **over) -> dict[str, Any]:
     insert_kwargs.setdefault("amount_ait", Decimal("10"))
     insert_kwargs.setdefault("eth_amount", Decimal("0.001"))
     insert_kwargs.setdefault("fee_ait", Decimal("0.05"))
+    # #3379: real trade rows carry the inbound lock anchor — the canonical
+    # recheck stub seals any hash deep enough, so the default keeps the
+    # anchor-present path (the common case) under test. Anchor-less rows
+    # are pinned separately in test_exchange_missing_lock_anchor_3379.
+    insert_kwargs.setdefault("lock_tx_hash", "0x" + "00" * 32)
     status = over.pop("status", "locked")
     update_kwargs = {k: over.pop(k) for k in list(over) if k in _TRADE_UPDATE_KEYS}
     sid = insert_exchange_settlement("trade", ref_id, **insert_kwargs)

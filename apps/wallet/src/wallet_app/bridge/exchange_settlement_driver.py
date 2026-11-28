@@ -86,6 +86,23 @@ async def _post_event(cfg: ExchangeCfg, payload: dict[str, Any]) -> tuple[int, d
 
 _FEE_AIT = Decimal(str(DEFAULT_TX_FEE_AIT))
 
+# #3379/#2888: the lock_tx_hash anchor column shipped with #2888
+# (commit 7f63a4be67, 2026-11-24). Rows created before it existed cannot
+# carry the anchor and keep the legacy pass; anything newer without it
+# fails closed — new rows CAN be born anchor-less (sell order pruned or
+# NULL backing_tx_hash at first sight) and must never skip the
+# canonical/seal-depth lock checks.
+_LOCK_ANCHOR_COLUMN_SINCE = "2026-11-24"
+
+
+def _legacy_anchorless(row: dict[str, Any]) -> bool:
+    """True only for rows created before the lock_tx_hash column existed —
+    the sole class allowed to skip the canonical/seal-depth lock checks.
+    A missing/unparseable created_at fails CLOSED (non-legacy)."""
+    created = str(row.get("created_at") or "")
+    return bool(created) and created < _LOCK_ANCHOR_COLUMN_SINCE
+
+
 # The mirror's forward map — the wallet-side copy. A drift test pins it to
 # the exchange handler's _TRADE_STATE_FORWARD; the ledger's own transitions
 # are driven by the monitor, the map exists only for mirror replay.
@@ -614,6 +631,19 @@ async def _escrow_sweep(
         # canonical chain no longer seals — that pays out AIT that never
         # arrived (settle legs) or "refunds" AIT that was never escrowed.
         lock_tx_hash = row.get("lock_tx_hash")
+        if not lock_tx_hash and not _legacy_anchorless(row):
+            # #3379: anchor-less non-legacy row — same fail-closed park as
+            # a reorged lock. No escrow outflow without proof the inbound
+            # lock is canonical and deep enough.
+            await _set_status_and_mirror(
+                cfg,
+                row,
+                "needs_review_sweep",
+                error="settlement row has no lock_tx_hash anchor — refusing unverified escrow outflow",
+                expected_statuses={prior_status},
+            )
+            logger.error("Settlement %s: no lock anchor — escrow sweep refused", row["id"])
+            return "reorged"
         if lock_tx_hash:
             state, _canonical_tx = await _inbound_lock_state(str(lock_tx_hash))
             if state == "reorged":
@@ -924,10 +954,23 @@ async def _release_admission_gate(cfg: ExchangeCfg, row: dict[str, Any]) -> bool
     Legacy rows without ``lock_tx_hash`` pass (pre-column residual).
     A reorged/failed-sealed lock fails closed: the row keeps its status,
     the reason lands on ``error``, and the ERROR log repeats each poll
-    until the tx re-seals or an operator resolves it."""
+    until the tx re-seals or an operator resolves it. #3379: only rows
+    created before the anchor column existed pass anchor-less; newer rows
+    without ``lock_tx_hash`` park at needs_review — they can be born
+    anchor-less (pruned sell order / NULL backing_tx_hash) and must never
+    release ETH or sweep escrow unverified."""
     lock_tx_hash = row.get("lock_tx_hash")
     if not lock_tx_hash:
-        return True
+        if _legacy_anchorless(row):
+            return True
+        await _update_with_retry(
+            str(row["id"]),
+            "needs_review",
+            error="settlement row has no lock_tx_hash anchor — ETH release refused",
+            expected_statuses={str(row["status"])},
+        )
+        logger.error("Settlement %s: no lock anchor — ETH release refused", row["id"])
+        return False
     state, tx = await _inbound_lock_state(str(lock_tx_hash))
     if state == "wait":
         return False
