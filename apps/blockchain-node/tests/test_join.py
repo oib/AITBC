@@ -55,6 +55,21 @@ class TestJoinIssuance:
     def test_join_rejects_missing_node_id(self, client: TestClient) -> None:
         assert client.post("/rpc/join", json={}).status_code == 400
 
+    def test_join_rejects_oversized_contact(self, client: TestClient) -> None:
+        """#3122: contact is persisted verbatim — it must be length-capped."""
+        from aitbc_chain.rpc import peer_keys
+
+        ok = client.post(
+            "/rpc/join",
+            json={"node_id": "follower-contact-ok.example.net", "contact": "x" * peer_keys.MAX_CONTACT_LENGTH},
+        )
+        assert ok.status_code == 200
+        too_long = client.post(
+            "/rpc/join",
+            json={"node_id": "follower-contact-long.example.net", "contact": "x" * (peer_keys.MAX_CONTACT_LENGTH + 1)},
+        )
+        assert too_long.status_code == 400
+
     def test_a_taken_node_id_cannot_be_reclaimed(self, client: TestClient) -> None:
         _join(client, "follower-two.example.net")
 

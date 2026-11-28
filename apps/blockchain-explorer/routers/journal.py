@@ -26,6 +26,7 @@ import json
 import re
 import socket
 import subprocess
+import time
 from datetime import UTC, datetime
 from typing import Any
 
@@ -65,6 +66,13 @@ _SCAN_LIMIT = 2000
 # AITBCJournalScanStale's 10-minute threshold in aitbc_rules.yml.
 _COUNT_WINDOW_MINUTES = 15
 _STALE_SECONDS = 600.0
+# #3122: /api/journal/recent spawned up to two journalctl subprocesses (plus a
+# reachability probe) per anonymous request. A short TTL cache collapses
+# bursts — the alerts page polls on load — while staying fresh enough for
+# incident triage. Only successful payloads are cached; errors still 503.
+_RECENT_TTL_SECONDS = 30.0
+_RECENT_CACHE_MAX = 64
+_recent_cache: dict[tuple[Any, ...], tuple[float, dict[str, Any]]] = {}
 
 
 def _is_aitbc_unit(name: str) -> bool:
@@ -210,16 +218,26 @@ def api_journal_recent(
             raise HTTPException(status_code=400, detail="unit must name an aitbc-* unit")
         unit_arg = normalized
 
+    cache_key = (unit_arg, priority, limit, since_minutes)
+    now = time.monotonic()
+    hit = _recent_cache.get(cache_key)
+    if hit is not None and now - hit[0] < _RECENT_TTL_SECONDS:
+        return hit[1]
+
     records = _run_journalctl(priority, since_minutes, _SCAN_LIMIT, unit_arg)
     entries = [_present(r) for r in records if _is_aitbc_unit(_entry_unit(r))]
     entries.sort(key=lambda e: e.get("timestamp_unix") or 0, reverse=True)
-    return {
+    payload = {
         "entries": entries[:limit],
         "count": len(entries[:limit]),
         "unit": unit_arg,
         "priority": priority,
         "journal_access": _journald_reachable(),
     }
+    if len(_recent_cache) >= _RECENT_CACHE_MAX:
+        _recent_cache.clear()
+    _recent_cache[cache_key] = (now, payload)
+    return payload
 
 
 def _vector(data: dict[str, Any] | None) -> list[dict[str, Any]]:
@@ -267,7 +285,7 @@ async def api_journal_counts() -> dict[str, Any]:
     def node_for(name: str) -> dict[str, Any]:
         return nodes.setdefault(
             name,
-            {"node": name, "errors": 0, "warnings": 0, "units": {}, "scan_age_seconds": None, "stale": True},
+            {"node": name, "errors": 0, "warnings": 0, "scan_age_seconds": None, "stale": True},
         )
 
     def accumulate(rows: list[dict[str, Any]], field: str) -> None:
@@ -277,9 +295,7 @@ async def api_journal_counts() -> dict[str, Any]:
             if count <= 0:
                 continue
             node = node_for(node_name(metric))
-            unit = str(metric.get("unit") or "unknown")
             node[field] += count
-            node["units"].setdefault(unit, {"errors": 0, "warnings": 0})[field] += count
 
     accumulate(_vector(errors), "errors")
     accumulate(_vector(warnings), "warnings")

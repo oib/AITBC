@@ -1,5 +1,6 @@
 """Subscription RPC endpoints for lease-based block push system."""
 
+import re
 from typing import Any
 
 from fastapi import HTTPException
@@ -9,6 +10,23 @@ from ..lease_tracker import lease_tracker
 from ..logger import get_logger
 
 logger = get_logger(__name__)
+
+# #3122: chain_id is written into Redis lease keys/hashes — an unvalidated
+# value lets an anonymously-mintable key grow arbitrary key namespaces.
+# Charset mirrors the ops-side convention and excludes the "|" member
+# separator used by composite lease members.
+_CHAIN_ID_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$")
+
+
+def _validated_chain_id(value: Any) -> str:
+    """Return ``value`` as a bounded chain id or raise 400."""
+    chain_id = str(value)
+    if not _CHAIN_ID_RE.match(chain_id):
+        raise HTTPException(
+            status_code=400,
+            detail="chain_id must match ^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$",
+        )
+    return chain_id
 
 
 def _bounded_lease_duration(duration: Any) -> int | None:
@@ -52,7 +70,7 @@ async def register_subscription(request: dict[str, Any]) -> dict[str, Any]:
     """
     node_id = request.get("node_id")
     transport = request.get("transport", "websocket")
-    chain_id = request.get("chain_id", settings.chain_id)
+    chain_id = _validated_chain_id(request.get("chain_id") or settings.chain_id)
     duration = _bounded_lease_duration(request.get("duration"))
     client_ip = request.get("_client_ip", "unknown")
     if not node_id:
@@ -96,7 +114,8 @@ async def heartbeat(request: dict[str, Any]) -> dict[str, Any]:
         lease_duration: int - Duration added
     """
     node_id = request.get("node_id")
-    chain_id = request.get("chain_id")
+    raw_chain_id = request.get("chain_id")
+    chain_id = _validated_chain_id(raw_chain_id) if raw_chain_id is not None else None
     duration = _bounded_lease_duration(request.get("duration"))
     client_ip = request.get("_client_ip", "unknown")
     if not node_id:

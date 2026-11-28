@@ -16,6 +16,15 @@ def client():
     return TestClient(app)
 
 
+@pytest.fixture(autouse=True)
+def _clear_recent_cache():
+    # #3122: /api/journal/recent is TTL-cached; tests must not leak payloads
+    # across monkeypatched journalctl fakes.
+    journal_mod._recent_cache.clear()
+    yield
+    journal_mod._recent_cache.clear()
+
+
 def _record(unit: str, message: str = "boom", priority: int = 3, ts_us: int = 1_700_000_000_000_000) -> dict:
     return {
         "_SYSTEMD_UNIT": unit,
@@ -218,8 +227,9 @@ def test_journal_counts_aggregates_per_node(client, monkeypatch):
     node1, local = body["nodes"][0], body["nodes"][1]
     assert node1["node"] == "node1"  # sorted errors-first
     assert (node1["errors"], node1["warnings"]) == (2, 6)
-    assert node1["units"]["aitbc-x.service"] == {"errors": 2, "warnings": 5}
-    assert node1["units"]["aitbc-y.service"] == {"errors": 0, "warnings": 1}
+    # #3122: the per-unit breakdown was dropped — it disclosed which aitbc-*
+    # units exist on each node and the public page never rendered it.
+    assert "units" not in node1
     assert node1["scan_age_seconds"] == 20.0
     assert node1["stale"] is False
     # the series without a `node` label is this host's own scrape
@@ -249,6 +259,37 @@ def test_journal_counts_node_without_scan_is_stale(client, monkeypatch):
     assert node["node"] == "ghost"
     assert node["stale"] is True
     assert node["scan_age_seconds"] is None
+
+
+def test_journal_recent_is_cached_within_ttl(client, monkeypatch):
+    """#3122: repeated identical requests must not respawn journalctl."""
+    calls = []
+
+    def fake(priority, since_minutes, limit, unit):
+        calls.append((priority, since_minutes, limit, unit))
+        return [_record("aitbc-x.service")]
+
+    monkeypatch.setattr(journal_mod, "_run_journalctl", fake)
+    monkeypatch.setattr(journal_mod, "_journald_reachable", lambda: True)
+    first = client.get("/api/journal/recent").json()
+    second = client.get("/api/journal/recent").json()
+    assert first == second
+    assert len(calls) == 1
+
+
+def test_journal_recent_cache_key_includes_params(client, monkeypatch):
+    calls = []
+
+    def fake(priority, since_minutes, limit, unit):
+        calls.append(unit)
+        return []
+
+    monkeypatch.setattr(journal_mod, "_run_journalctl", fake)
+    monkeypatch.setattr(journal_mod, "_journald_reachable", lambda: True)
+    client.get("/api/journal/recent?unit=aitbc-x")
+    client.get("/api/journal/recent?unit=aitbc-y")
+    client.get("/api/journal/recent?priority=err")
+    assert calls == ["aitbc-x.service", "aitbc-y.service", None]
 
 
 def test_journal_counts_prometheus_down(client, monkeypatch):

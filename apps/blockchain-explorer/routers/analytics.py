@@ -1,6 +1,7 @@
 """Analytics routes — activity timeline, network stats, top addresses, provider reputation, overview."""
 
 import hashlib
+import time
 from datetime import UTC, datetime
 from typing import Any
 
@@ -33,6 +34,16 @@ router = APIRouter()
 # senders, volume and activity. Same predicate the mempool uses for
 # sealed-on-chain lookups (#1300).
 _SEALED_TX_PREDICATE = "status = 'confirmed' AND block_height IS NOT NULL"
+
+# #3122: the analytics aggregates scan the full transaction/account tables
+# before LIMIT applies — anonymous callers could amplify CPU. Chain data
+# only changes on block seal, so a short TTL cache is honest freshness for
+# a public dashboard. Keyed by (db path, chain, params); only successful
+# payloads are stored.
+_ANALYTICS_TTL_SECONDS = 60.0
+_TOP_ADDRESSES_CACHE_MAX = 32
+_top_addresses_cache: dict[tuple[str, str, int], tuple[float, dict[str, Any]]] = {}
+_network_stats_cache: dict[tuple[str, str], tuple[float, dict[str, Any]]] = {}
 
 
 def _activity_type_color(tx_type: str) -> str:
@@ -137,6 +148,11 @@ async def api_network_stats(chain_id: str | None = None) -> dict[str, Any]:
         db_path = chain_db_path()
         if db_path is None:
             raise HTTPException(status_code=503, detail="chain database unavailable")
+        stats_key = (str(db_path), cid)
+        now = time.monotonic()
+        hit = _network_stats_cache.get(stats_key)
+        if hit is not None and now - hit[0] < _ANALYTICS_TTL_SECONDS:
+            return hit[1]
         async with chain_db_connect(db_path) as conn:
             cursor = await conn.cursor()
 
@@ -238,7 +254,7 @@ async def api_network_stats(chain_id: str | None = None) -> dict[str, Any]:
             row = await cursor.fetchone()
             total_transactions = (row[0] if row else 0) or 0
 
-        return {
+        stats_payload = {
             "total_ait": round(total_ait, 2),
             "transfer_volume_ait": round(transfer_volume, 2),
             "anchored_offers": anchored_offers,
@@ -251,6 +267,10 @@ async def api_network_stats(chain_id: str | None = None) -> dict[str, Any]:
             "unique_providers": unique_providers,
             "total_transactions": total_transactions,
         }
+        if len(_network_stats_cache) >= _TOP_ADDRESSES_CACHE_MAX:
+            _network_stats_cache.clear()
+        _network_stats_cache[stats_key] = (time.monotonic(), stats_payload)
+        return stats_payload
     except HTTPException:
         raise
     except Exception as e:
@@ -270,6 +290,12 @@ async def api_top_addresses(
         db_path = chain_db_path()
         if db_path is None:
             return {"addresses": []}
+
+        cache_key = (str(db_path), cid, limit)
+        now = time.monotonic()
+        hit = _top_addresses_cache.get(cache_key)
+        if hit is not None and now - hit[0] < _ANALYTICS_TTL_SECONDS:
+            return hit[1]
 
         async with chain_db_connect(db_path) as conn:
             cursor = await conn.cursor()
@@ -311,7 +337,11 @@ async def api_top_addresses(
                     }
                 )
 
-        return {"addresses": addresses}
+        payload = {"addresses": addresses}
+        if len(_top_addresses_cache) >= _TOP_ADDRESSES_CACHE_MAX:
+            _top_addresses_cache.clear()
+        _top_addresses_cache[cache_key] = (time.monotonic(), payload)
+        return payload
     except Exception:
         logger.exception("Error getting top addresses")
         return {"addresses": []}
