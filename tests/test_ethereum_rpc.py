@@ -4,6 +4,7 @@ from decimal import Decimal
 import logging
 import sys
 import types
+from types import SimpleNamespace
 from unittest.mock import MagicMock, patch
 
 import pytest
@@ -340,3 +341,73 @@ class TestEncodeFunctionCall:
         with patch.object(client, "_get_web3", return_value=_W3()):
             # HexBytes.hex() has no 0x prefix — same shape the old code produced.
             assert client.encode_function_call(self._ABI, "f") == "1234"
+
+
+class TestChainIdNetworkMapping3096:
+    """#3096: consumers pass str(chain_id); '1' must get mainnet endpoints
+    and the connected chain_id must be verified after connect."""
+
+    def test_chain_id_one_gets_mainnet_urls(self):
+        config = EthereumConfig(network="1")
+        urls = config.get_rpc_urls()
+        assert "https://ethereum.publicnode.com" in urls
+        assert not any("sepolia" in u for u in urls)
+
+    def test_chain_id_sepolia_gets_sepolia_urls(self):
+        config = EthereumConfig(network="11155111")
+        urls = config.get_rpc_urls()
+        assert "https://ethereum-sepolia.publicnode.com" in urls
+        assert not any(u == "https://ethereum.publicnode.com" for u in urls)
+
+    def test_infura_uses_resolved_network_name(self):
+        config = EthereumConfig(network="1", infura_key="k")
+        assert "https://mainnet.infura.io/v3/k" in config.get_rpc_urls()
+
+    @staticmethod
+    def _fake_web3_chain_id(chain_id_for_url):
+        mod = types.ModuleType("web3")
+
+        class FakeWeb3:
+            @staticmethod
+            def HTTPProvider(url, request_kwargs=None):
+                return url
+
+            def __init__(self, provider):
+                self.provider = provider
+                self.eth = SimpleNamespace(chain_id=chain_id_for_url(provider))
+
+            def is_connected(self):
+                return True
+
+        mod.Web3 = FakeWeb3
+        return mod
+
+    def test_mismatched_chain_id_endpoint_skipped(self, monkeypatch):
+        """Every endpoint serving the wrong chain → ConnectionError, not a
+        silent connect to the wrong network."""
+        config = EthereumConfig(network="1", rpc_url="https://sepolia-only.example")
+        client = EthereumRPCClient(config=config)
+        monkeypatch.setitem(sys.modules, "web3", self._fake_web3_chain_id(lambda url: 11155111))
+        with pytest.raises(ConnectionError):
+            client._get_web3()
+
+    def test_matching_chain_id_connects(self, monkeypatch):
+        config = EthereumConfig(network="1", rpc_url="https://mainnet.example")
+        client = EthereumRPCClient(config=config)
+        monkeypatch.setitem(sys.modules, "web3", self._fake_web3_chain_id(lambda url: 1))
+        assert client._get_web3() is not None
+        assert client._connected_url == "https://mainnet.example"
+
+    def test_mixed_endpoints_pick_matching_chain(self, monkeypatch):
+        """First endpoint serves Sepolia, second mainnet: network='1' must
+        skip the first and connect to the second."""
+        config = EthereumConfig(network="1", rpc_url="https://sepolia.example")
+        client = EthereumRPCClient(config=config)
+
+        def chain_id_for(url: str) -> int:
+            return 11155111 if "sepolia" in url else 1
+
+        monkeypatch.setitem(sys.modules, "web3", self._fake_web3_chain_id(chain_id_for))
+        client._get_web3()
+        assert client._connected_url is not None
+        assert "sepolia" not in client._connected_url
