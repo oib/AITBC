@@ -156,10 +156,16 @@ class IPFSOperations:
         offer_id_or_plugin_id: str,
         cid_or_file: str,
         days: int = 1,
-        wallet: str = "genesis",
+        wallet: str | None = None,
         pin: bool = True,
     ) -> dict:
-        """Host IPFS content through a market offer."""
+        """Host IPFS content through a market offer.
+
+        ``wallet`` is required: the caller must name the wallet that pays
+        for the hosting — there is no safe default identity to fall back to.
+        """
+        if not wallet:
+            raise ValueError("wallet is required: name the wallet that pays for hosting")
         args = [
             "--offer-id-or-plugin-id",
             offer_id_or_plugin_id,
@@ -242,10 +248,12 @@ class IPFSOperations:
         offer_id_or_plugin_id: str,
         cid_or_file: str,
         days: int = 1,
-        wallet: str = "genesis",
+        wallet: str | None = None,
         pin: bool = True,
     ) -> dict:
-        """Async version of host_market_ipfs."""
+        """Async version of host_market_ipfs. ``wallet`` is required — see the sync variant."""
+        if not wallet:
+            raise ValueError("wallet is required: name the wallet that pays for hosting")
         args = [
             "--offer-id-or-plugin-id",
             offer_id_or_plugin_id,
