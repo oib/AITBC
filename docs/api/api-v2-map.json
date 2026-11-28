@@ -7666,6 +7666,28 @@
           ]
         },
         {
+          "public": "/api/v2/trading/v1/trading/negotiations",
+          "upstream": "/v1/trading/negotiations",
+          "methods": [
+            "GET",
+            "POST"
+          ]
+        },
+        {
+          "public": "/api/v2/trading/v1/trading/negotiations/{negotiation_id}",
+          "upstream": "/v1/trading/negotiations/{negotiation_id}",
+          "methods": [
+            "GET"
+          ]
+        },
+        {
+          "public": "/api/v2/trading/v1/trading/negotiations/{negotiation_id}/accept",
+          "upstream": "/v1/trading/negotiations/{negotiation_id}/accept",
+          "methods": [
+            "POST"
+          ]
+        },
+        {
           "public": "/api/v2/trading/v1/trading/offers/cache",
           "upstream": "/v1/trading/offers/cache",
           "methods": [

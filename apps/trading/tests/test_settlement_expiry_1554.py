@@ -39,10 +39,35 @@ async def db_session():
 
 
 class TestSettlementExpiry:
+    @staticmethod
+    def _seed_agreement(db_session: AsyncSession, agreement_id: str) -> None:
+        """#3287: create_settlement rejects dangling agreement_id refs."""
+        from trading_service.domain.trading import (
+            SettlementType,
+            TradeAgreement,
+            TradeStatus,
+            TradeType,
+        )
+
+        db_session.add(
+            TradeAgreement(
+                agreement_id=agreement_id,
+                negotiation_id="neg_seed",
+                buyer_agent_id="buyer",
+                seller_agent_id="seller",
+                trade_type=TradeType.AI_POWER,
+                title="t",
+                settlement_type=SettlementType.IMMEDIATE,
+                status=TradeStatus.AGREED,
+            )
+        )
+
     @pytest.mark.asyncio
     async def test_settlement_gets_expires_at(self, db_session: AsyncSession):
         from trading_service.services.trading_service import TradingService
 
+        self._seed_agreement(db_session, "agree-1")
+        await db_session.commit()
         svc = TradingService(db_session)
         settlement = await svc.create_settlement(
             {
@@ -62,6 +87,9 @@ class TestSettlementExpiry:
         from trading_service.services.trading_service import TradingService
 
         svc = TradingService(db_session)
+        self._seed_agreement(db_session, "agree-old")
+        self._seed_agreement(db_session, "agree-new")
+        await db_session.commit()
         stale = await svc.create_settlement(
             {
                 "agreement_id": "agree-old",

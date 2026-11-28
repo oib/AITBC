@@ -106,6 +106,25 @@ _SETTLEMENT_SERVER_FIELDS = frozenset(
     }
 )
 
+_NEGOTIATION_SERVER_FIELDS = frozenset(
+    {
+        "id",
+        "status",
+        "negotiation_round",
+        "concession_count",
+        "counter_offer_count",
+        "agreement_score",
+        "created_at",
+        "updated_at",
+        "started_at",
+        "completed_at",
+        "expires_at",
+        "last_offer_at",
+        "negotiation_history",
+        "ai_recommendations",
+    }
+)
+
 # #1562/#1608: legacy P2P rows carried expires_at columns with zero readers.
 # The sweep runs lazily on every legacy read path (and once per /v1/transactions
 # fetch) — there is no background sweeper in this service. Rows predating the
@@ -249,6 +268,10 @@ def _validate_settlement_data(data: dict[str, Any]) -> None:
         _optional_decimal(data, key)
 
 
+def _validate_negotiation_data(data: dict[str, Any]) -> None:
+    _require_str(data, "match_id")
+
+
 class TradingService:
     def __init__(self, session: AsyncSession):
         self.session = session
@@ -257,6 +280,21 @@ class TradingService:
         stmt = select(model).where(getattr(model, id_field) == value)
         result = await self.session.execute(stmt)
         return result.scalars().first()
+
+    async def _require_legacy_ref(self, model: type, id_field: str, value: str) -> Any:
+        """#3287: the legacy FK chain (request→match→negotiation→agreement→
+        settlement) was unenforced on SQLite — creates accepted orphans.
+        Reject a dangling reference before insert; on PostgreSQL the same
+        check turns the guaranteed FK IntegrityError into a clean 422."""
+        row = await self._find_legacy_by_id(model, id_field, value)
+        if row is None:
+            raise ValueError(f"{id_field} '{value}' does not reference an existing row")
+        return row
+
+    @staticmethod
+    def _legacy_order_by(model: type):
+        """Deterministic ordering for offset-paginated legacy lists (#3287)."""
+        return (col(model.created_at).desc(), col(model.id).desc())
 
     def _legacy_payload_snapshot(self, row: Any, data: dict[str, Any], id_field: str) -> dict[str, Any]:
         """Caller-supplied field values off the freshly built model.
@@ -383,6 +421,7 @@ class TradingService:
             stmt = stmt.where(TradeRequest.buyer_agent_id == buyer_agent_id)
         if trade_type:
             stmt = stmt.where(TradeRequest.trade_type == trade_type)
+        stmt = stmt.order_by(*self._legacy_order_by(TradeRequest))
         result = await self.session.execute(stmt.limit(limit).offset(offset))
         return list(result.scalars().all())
 
@@ -420,6 +459,7 @@ class TradingService:
             stmt = stmt.where(TradeMatch.buyer_agent_id == buyer_agent_id)
         if seller_agent_id:
             stmt = stmt.where(TradeMatch.seller_agent_id == seller_agent_id)
+        stmt = stmt.order_by(*self._legacy_order_by(TradeMatch))
         result = await self.session.execute(stmt.limit(limit).offset(offset))
         return list(result.scalars().all())
 
@@ -429,6 +469,7 @@ class TradingService:
         caller_id = data.get("match_id")
         data.setdefault("match_id", f"match_{uuid4().hex}")
         _validate_match_data(data)
+        await self._require_legacy_ref(TradeRequest, "request_id", data["request_id"])
         match = _model_or_value_error(TradeMatch, data)
         match.status = TradeStatus.MATCHING
         return await self._insert_legacy(match, TradeMatch, data, "match_id", caller_id)
@@ -449,6 +490,7 @@ class TradingService:
             stmt = stmt.where(TradeAgreement.buyer_agent_id == buyer_agent_id)
         if seller_agent_id:
             stmt = stmt.where(TradeAgreement.seller_agent_id == seller_agent_id)
+        stmt = stmt.order_by(*self._legacy_order_by(TradeAgreement))
         result = await self.session.execute(stmt.limit(limit).offset(offset))
         return list(result.scalars().all())
 
@@ -458,6 +500,7 @@ class TradingService:
         caller_id = data.get("agreement_id")
         data.setdefault("agreement_id", f"agree_{uuid4().hex}")
         _validate_agreement_data(data)
+        await self._require_legacy_ref(TradeNegotiation, "negotiation_id", data["negotiation_id"])
         agreement = _model_or_value_error(TradeAgreement, data)
         agreement.status = TradeStatus.AGREED
         return await self._insert_legacy(agreement, TradeAgreement, data, "agreement_id", caller_id)
@@ -475,6 +518,7 @@ class TradingService:
         caller_id = data.get("settlement_id")
         data.setdefault("settlement_id", f"settle_{uuid4().hex}")
         _validate_settlement_data(data)
+        await self._require_legacy_ref(TradeAgreement, "agreement_id", data["agreement_id"])
         settlement = _model_or_value_error(TradeSettlement, data)
         settlement.status = TradeStatus.SETTLING
         settlement.expires_at = _utcnow() + _settlement_ttl()
@@ -502,19 +546,114 @@ class TradingService:
             await self.session.commit()
         return expired
 
-    async def get_analytics(self, period_type: str = "daily") -> dict[str, Any]:
+    async def list_negotiations(
+        self,
+        status: str | None = None,
+        match_id: str | None = None,
+        buyer_agent_id: str | None = None,
+        seller_agent_id: str | None = None,
+        limit: int = 100,
+        offset: int = 0,
+    ) -> list[TradeNegotiation]:
+        """List trade negotiations (#3287 — the chain's middle link)."""
+        await self.expire_stale_legacy()
+        stmt = select(TradeNegotiation)
+        if status:
+            stmt = stmt.where(TradeNegotiation.status == status)
+        if match_id:
+            stmt = stmt.where(TradeNegotiation.match_id == match_id)
+        if buyer_agent_id:
+            stmt = stmt.where(TradeNegotiation.buyer_agent_id == buyer_agent_id)
+        if seller_agent_id:
+            stmt = stmt.where(TradeNegotiation.seller_agent_id == seller_agent_id)
+        stmt = stmt.order_by(*self._legacy_order_by(TradeNegotiation))
+        result = await self.session.execute(stmt.limit(limit).offset(offset))
+        return list(result.scalars().all())
+
+    async def get_negotiation(self, negotiation_id: str) -> TradeNegotiation | None:
+        """Get a specific trade negotiation"""
+        await self.expire_stale_legacy()
+        return await self._find_legacy_by_id(TradeNegotiation, "negotiation_id", negotiation_id)
+
+    async def create_negotiation(self, negotiation_data: dict[str, Any]) -> TradeNegotiation:
+        """Create a trade negotiation on an existing match (#3287).
+
+        Nothing else in the service wrote ``trade_negotiations``, so the
+        request→match→negotiation→agreement chain could never complete —
+        and since agreements now require a live negotiation_id, this is the
+        missing middle link. Buyer/seller default to (and must equal) the
+        match's parties.
+        """
+        data = {k: v for k, v in negotiation_data.items() if k not in _NEGOTIATION_SERVER_FIELDS}
+        caller_id = data.get("negotiation_id")
+        data.setdefault("negotiation_id", f"neg_{uuid4().hex}")
+        _validate_negotiation_data(data)
+        match = await self._require_legacy_ref(TradeMatch, "match_id", data["match_id"])
+        data.setdefault("buyer_agent_id", match.buyer_agent_id)
+        data.setdefault("seller_agent_id", match.seller_agent_id)
+        if data["buyer_agent_id"] != match.buyer_agent_id or data["seller_agent_id"] != match.seller_agent_id:
+            raise ValueError("negotiation parties must match the referenced trade match")
+        negotiation = _model_or_value_error(TradeNegotiation, data)
+        negotiation.status = NegotiationStatus.PENDING
+        replayed = caller_id is not None and (
+            await self._find_legacy_by_id(TradeNegotiation, "negotiation_id", caller_id) is not None
+        )
+        negotiation = await self._insert_legacy(negotiation, TradeNegotiation, data, "negotiation_id", caller_id)
+        if not replayed:
+            match.negotiation_initiated = True
+            match.updated_at = _utcnow()
+            request = await self._find_legacy_by_id(TradeRequest, "request_id", match.request_id)
+            if request is not None:
+                request.negotiation_count = (request.negotiation_count or 0) + 1
+                request.updated_at = _utcnow()
+            await self.session.commit()
+        return negotiation
+
+    async def accept_negotiation(self, negotiation_id: str) -> TradeNegotiation | None:
+        """Accept a pending/active/countered negotiation (#3287)."""
+        await self.expire_stale_legacy()
+        negotiation = await self._find_legacy_by_id(TradeNegotiation, "negotiation_id", negotiation_id)
+        if negotiation is None:
+            return None
+        if negotiation.status in _LEGACY_EXPIRABLE_NEGOTIATION_STATUSES:
+            negotiation.status = NegotiationStatus.ACCEPTED
+            negotiation.completed_at = _utcnow()
+            negotiation.updated_at = _utcnow()
+            await self.session.commit()
+            await self.session.refresh(negotiation)
+        return negotiation
+
+    # #3287: period_type was echoed but never applied. Windows are trailing
+    # (daily=24h, weekly=7d, monthly=30d); "all" reports all-time counts.
+    _ANALYTICS_PERIODS = {
+        "daily": timedelta(days=1),
+        "weekly": timedelta(weeks=1),
+        "monthly": timedelta(days=30),
+        "all": None,
+    }
+
+    async def get_analytics(self, period_type: str | None = "daily") -> dict[str, Any]:
         """Get trading analytics"""
         await self.expire_stale_legacy()
+        period = (period_type or "daily").lower()
+        if period not in self._ANALYTICS_PERIODS:
+            raise ValueError(f"period_type must be one of {sorted(self._ANALYTICS_PERIODS)}")
+        window = self._ANALYTICS_PERIODS[period]
+        cutoff = None if window is None else _utcnow() - window
+
+        def _in_window(model: type):
+            return () if cutoff is None else (col(model.created_at) >= cutoff,)
+
         # Counts
-        req_count_stmt = select(func.count()).select_from(TradeRequest)
+        req_count_stmt = select(func.count()).select_from(TradeRequest).where(*_in_window(TradeRequest))
         req_count_result = await self.session.execute(req_count_stmt)
         total_requests = req_count_result.scalar() or 0
 
-        match_count_stmt = select(func.count()).select_from(TradeMatch)
+        match_count_stmt = select(func.count()).select_from(TradeMatch).where(*_in_window(TradeMatch))
         match_count_result = await self.session.execute(match_count_stmt)
         total_matches = match_count_result.scalar() or 0
 
-        agree_count_stmt = select(func.count()).select_from(TradeAgreement)
+        agree_count_stmt = select(func.count()).select_from(TradeAgreement).where(*_in_window(TradeAgreement))
         agree_count_result = await self.session.execute(agree_count_stmt)
         total_agreements = agree_count_result.scalar() or 0
 
@@ -523,12 +662,16 @@ class TradingService:
             select(func.coalesce(func.sum(TradeAgreement.total_price), Decimal("0")))
             .select_from(TradeAgreement)
             .where(TradeAgreement.status == TradeStatus.COMPLETED)
+            .where(*_in_window(TradeAgreement))
         )
         completed_volume_result = await self.session.execute(completed_volume_stmt)
         completed_volume = completed_volume_result.scalar() or Decimal("0")
 
         completed_count_stmt = (
-            select(func.count()).select_from(TradeAgreement).where(TradeAgreement.status == TradeStatus.COMPLETED)
+            select(func.count())
+            .select_from(TradeAgreement)
+            .where(TradeAgreement.status == TradeStatus.COMPLETED)
+            .where(*_in_window(TradeAgreement))
         )
         completed_count_result = await self.session.execute(completed_count_stmt)
         completed_count = completed_count_result.scalar() or 0
@@ -538,11 +681,12 @@ class TradingService:
             average_trade_value = completed_volume / completed_count
 
         return {
-            "period_type": period_type,
+            "period_type": period,
             "total_requests": total_requests,
             "total_matches": total_matches,
             "total_agreements": total_agreements,
-            "total_trades": total_matches,
+            # #3287: a "trade" is a concluded agreement, not a match candidate.
+            "total_trades": total_agreements,
             "completed_trades": completed_count,
             # str(Decimal), not float(): these are monetary aggregates on a
             # public reporting endpoint — float() loses precision (#1635).
