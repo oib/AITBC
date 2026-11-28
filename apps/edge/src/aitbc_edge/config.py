@@ -29,15 +29,15 @@ class Settings(ServiceSettings):
 
     # Database — uses shared adapter logic with edge-specific filename.
     #
-    # V23-47: the environment variables are ADAPTER and URL, not DATABASE_ADAPTER and
-    # DATABASE_URL as this comment used to say. DatabaseConfig is a BaseSettings with no
-    # env_prefix, so its fields map to the bare names. Setting DATABASE_URL has no effect at
-    # all and the service silently keeps its default file, which is how an Alembic run aimed
-    # at a scratch copy landed on the deployed database instead. `URL` is a dangerously
-    # generic name for this; renaming it means an env_prefix on the shared DatabaseConfig and
-    # a coordinated change across every service that uses it, so it is documented here rather
-    # than changed unilaterally.
-    database: EdgeDatabaseConfig = EdgeDatabaseConfig()
+    # #3271: DatabaseConfig now has env_prefix="DATABASE_", so the pair that
+    # works is DATABASE_ADAPTER + DATABASE_URL (the URL must match the
+    # adapter's base scheme; driver qualifiers like +asyncpg are kept).
+    # The old bare names URL/ADAPTER and any CWD .env no longer apply —
+    # setting URL=... silently did nothing before and now does nothing
+    # either, but for a different reason. For alembic against a scratch
+    # copy: DATABASE_ADAPTER=sqlite DATABASE_URL=sqlite:///path/copy.db
+    # alembic upgrade head (see apps/edge/alembic/env.py).
+    database: EdgeDatabaseConfig = Field(default_factory=EdgeDatabaseConfig)
 
     # Blockchain node RPC settings
     blockchain_rpc_host: str = "localhost"
