@@ -169,11 +169,13 @@ async def cancel_inter_chain_trade(
     trade_id: str,
     svc: Annotated[InterChainTradeService, Depends(get_inter_chain_service)],
 ):
-    """Cancel a pending inter-chain trade.
+    """Cancel an inter-chain trade.
 
-    Only ``pending`` trades can be cancelled (#1562); matched trades are
-    refused because settlement may already be in flight — the response
-    carries the trade's current status either way.
+    ``pending`` trades always cancel; ``matched`` trades cancel while no
+    settlement exists (``settlement_phase == 'none'``, no ``escrow_id``) —
+    since #2385 retired settlement no matched trade can acquire one, so
+    every matched trade is exitable (#3286). The response carries the
+    trade's current status either way.
     """
     trade = await svc.cancel_trade(trade_id)
     if not trade:

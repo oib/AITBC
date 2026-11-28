@@ -137,22 +137,38 @@ class InterChainTradeService:
         Runs on the read paths (list/get/history) — there is no background
         sweeper in this service. Rows predating the column (NULL expires_at)
         fall back to created_at + TTL. Returns the number of rows expired.
+
+        #3286: since #2385 retired settlement (lock-escrow/settle answer
+        410), a ``matched`` trade can never leave that state — settlement
+        can never be in flight. Matched trades past expires_at with no
+        escrow and ``settlement_phase == 'none'`` expire to 'cancelled' on
+        the same sweep so they cannot sit as permanent zombies. Rows that
+        do carry an escrow or a settlement phase keep their state: a real
+        escrow lifecycle owns them.
         """
         now = _utcnow_naive()
         # Rows predating the expires_at column (NULL) fall back to
         # created_at + TTL so legacy pending trades still expire.
         cutoff = now - _trade_ttl()
+        stale = or_(  # type: ignore[operator]
+            InterChainTrade.expires_at < now,  # type: ignore[operator]
+            and_(  # type: ignore[operator]
+                InterChainTrade.expires_at.is_(None),  # type: ignore[union-attr]
+                InterChainTrade.created_at < cutoff,  # type: ignore[operator]
+            ),
+        )
         result = await self.session.execute(
             update(InterChainTrade)
             .where(
-                InterChainTrade.status == "pending",  # type: ignore[arg-type]
                 or_(  # type: ignore[operator]
-                    InterChainTrade.expires_at < now,  # type: ignore[operator]
+                    InterChainTrade.status == "pending",  # type: ignore[arg-type]
                     and_(  # type: ignore[operator]
-                        InterChainTrade.expires_at.is_(None),  # type: ignore[union-attr]
-                        InterChainTrade.created_at < cutoff,  # type: ignore[operator]
+                        InterChainTrade.status == "matched",  # type: ignore[arg-type]
+                        InterChainTrade.settlement_phase == "none",
+                        InterChainTrade.escrow_id.is_(None),  # type: ignore[union-attr]
                     ),
                 ),
+                stale,
             )
             .values(status="cancelled", updated_at=now)
         )
@@ -249,17 +265,23 @@ class InterChainTradeService:
         return trade
 
     async def cancel_trade(self, trade_id: str) -> InterChainTrade | None:
-        """Cancel a pending inter-chain trade (#1562).
+        """Cancel an inter-chain trade (#1562, #3286).
 
-        Only ``pending`` trades may be cancelled here: a ``matched`` trade may
-        already have an escrow/settlement in flight on the counterparty side,
-        so cancelling it locally would strand the pair — that path needs the
-        settlement lifecycle's own cancel/refund transitions (residual).
+        ``pending`` trades always cancel. ``matched`` trades cancel only
+        while no settlement exists — ``settlement_phase == 'none'`` and no
+        ``escrow_id``. Since #2385 retired settlement (lock-escrow/settle
+        answer 410) no matched trade can acquire an escrow through these
+        routes, so every matched trade is exitable; a row that does carry
+        an escrow or settlement phase belongs to a real escrow lifecycle
+        and keeps the refusal.
         """
         trade = await self.get_trade(trade_id)
         if not trade:
             return None
-        if trade.status != InterChainTradeStatus.PENDING.value:
+        cancellable = trade.status == InterChainTradeStatus.PENDING.value or (
+            trade.status == "matched" and trade.settlement_phase == "none" and trade.escrow_id is None
+        )
+        if not cancellable:
             logger.warning("cancel_trade: refusing to cancel trade %s in status %r", trade_id, trade.status)
             return trade
         trade.status = InterChainTradeStatus.CANCELLED.value

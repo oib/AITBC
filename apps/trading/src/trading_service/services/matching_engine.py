@@ -33,6 +33,12 @@ logger = logging.getLogger(__name__)
 
 _DEFAULT_TRADE_TTL_SECONDS = 7 * 24 * 3600
 
+# #3286: match_all_pending must not walk an unbounded pending set — each
+# candidate runs the full match query, so one call's cost grows with table
+# size. A batch cap bounds the work per call; unmatched trades stay pending
+# and are retried on the next call (oldest-first ordering keeps progress).
+_MATCH_ALL_BATCH = 100
+
 
 async def _expire_stale_pending(session: AsyncSession) -> None:
     """#1562: pending trades past expires_at must not match — flip them to
@@ -104,6 +110,14 @@ class MatchingEngine:
         # the same two parties — either mirrored (its sender is our recipient
         # and vice versa) or identical ordering. Without this, unrelated
         # trades between the same chains with equal amount get matched.
+        # #3286: the identical-ordering branch is deliberate, not a self-
+        # trade bug — sender/recipient denote the trade's originator and
+        # beneficiary on each leg, and one operator may legitimately
+        # originate both legs of a corridor (e.g. inventory rebalancing
+        # where the same entity fronts both sides). Matched pairs carry no
+        # funds by themselves; since #2385 retired settlement they are
+        # bookkeeping only, and #3286 gives them a cancel/expiry exit, so a
+        # same-party match can no longer wedge either trade.
         party_match = or_(
             and_(
                 InterChainTrade.sender == trade.recipient,
@@ -195,7 +209,12 @@ class MatchingEngine:
 
         Returns a list of match results for each pending trade.
         """
-        stmt = select(InterChainTrade).where(InterChainTrade.status == "pending").order_by(InterChainTrade.created_at.asc())  # type: ignore[attr-defined]
+        stmt = (
+            select(InterChainTrade)
+            .where(InterChainTrade.status == "pending")
+            .order_by(InterChainTrade.created_at.asc())  # type: ignore[attr-defined]
+            .limit(_MATCH_ALL_BATCH)
+        )
         result = await self.session.execute(stmt)
         pending = list(result.scalars().all())
 
