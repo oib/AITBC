@@ -2,6 +2,7 @@
 Compute Consumer Agent - for agents that consume computational resources
 """
 
+import os
 import uuid
 from dataclasses import dataclass
 from decimal import Decimal
@@ -12,6 +13,7 @@ from cryptography.hazmat.primitives import serialization
 from cryptography.hazmat.primitives.asymmetric import rsa
 
 from aitbc.aitbc_logging import get_logger
+from aitbc.constants import COORDINATOR_API_PORT
 
 from .agent import Agent, AgentCapabilities, AgentIdentity, generate_agent_address
 
@@ -27,7 +29,8 @@ class JobRequest:
     model_id: str | None = None
     input_data: dict[str, Any] | None = None
     requirements: dict[str, Any] | None = None
-    max_price_per_hour: Decimal = Decimal("0")
+    # Total AIT cap sent as JobCreate.payment_amount — not a per-hour rate.
+    max_price: Decimal = Decimal("0")
     priority: str = "normal"
     deadline: str | None = None
     job_id: str | None = None
@@ -55,9 +58,18 @@ class ComputeConsumer(Agent):
         capabilities: AgentCapabilities,
         coordinator_url: str | None = None,
         auth_token: str | None = None,
+        coordinator_api_url: str | None = None,
+        api_key: str | None = None,
     ) -> None:
-        super().__init__(identity, capabilities, coordinator_url)
+        super().__init__(identity, capabilities, coordinator_url, api_key=api_key)
         self.auth_token = auth_token
+        # Job submit/status/cancel live on coordinator-api (/v1/jobs*), a
+        # different service from the agent registry at coordinator_url
+        # (agent-coordinator, /v1/agents/*). Default matches agent.py's
+        # COORDINATOR_API_URL convention.
+        self.coordinator_api_url = (
+            coordinator_api_url or os.getenv("COORDINATOR_API_URL") or f"http://127.0.0.1:{COORDINATOR_API_PORT}"
+        ).rstrip("/")
         self.pending_jobs: list[JobRequest] = []
         self.completed_jobs: list[JobResult] = []
         self.total_spent: Decimal = Decimal("0")
@@ -70,6 +82,8 @@ class ComputeConsumer(Agent):
         capabilities: dict[str, Any],
         coordinator_url: str | None = None,
         auth_token: str | None = None,
+        coordinator_api_url: str | None = None,
+        api_key: str | None = None,
     ) -> "ComputeConsumer":
         """Create a new ComputeConsumer agent"""
         # Generate cryptographic keys
@@ -106,7 +120,14 @@ class ComputeConsumer(Agent):
             specialization=capabilities.get("specialization"),
         )
 
-        return cls(identity, agent_capabilities, coordinator_url=coordinator_url, auth_token=auth_token)
+        return cls(
+            identity,
+            agent_capabilities,
+            coordinator_url=coordinator_url,
+            auth_token=auth_token,
+            coordinator_api_url=coordinator_api_url,
+            api_key=api_key,
+        )
 
     async def submit_job(
         self,
@@ -123,7 +144,7 @@ class ComputeConsumer(Agent):
             job_type=job_type,
             input_data=input_data,
             requirements=requirements or {},
-            max_price_per_hour=max_price,
+            max_price=max_price,
         )
         logger.info("Job submitted: %s by %s", job_type, self.identity.id)
 
@@ -142,7 +163,7 @@ class ComputeConsumer(Agent):
             # synthetic job_ id while the job never left pending_jobs (#1635).
             # The coordinator's JobCreate.payment_amount is Decimal|None and
             # parses the string exactly.
-            "payment_amount": str(job.max_price_per_hour),
+            "payment_amount": str(job.max_price),
             "payment_currency": "AIT",
             "ttl_seconds": 900,
         }
@@ -158,7 +179,7 @@ class ComputeConsumer(Agent):
         try:
             async with httpx.AsyncClient() as client:
                 response = await client.post(
-                    f"{self.coordinator_url}/v1/jobs",
+                    f"{self.coordinator_api_url}/v1/jobs",
                     json=payload,
                     headers=headers,
                     timeout=30,
@@ -187,7 +208,7 @@ class ComputeConsumer(Agent):
         try:
             async with httpx.AsyncClient() as client:
                 response = await client.get(
-                    f"{self.coordinator_url}/v1/jobs/{job_id}",
+                    f"{self.coordinator_api_url}/v1/jobs/{job_id}",
                     headers=headers,
                     timeout=30,
                 )
@@ -200,9 +221,36 @@ class ComputeConsumer(Agent):
             return {"job_id": job_id, "status": "error", "error": str(e)}
 
     async def cancel_job(self, job_id: str) -> bool:
-        """Cancel a pending job"""
-        logger.info("Job cancelled: %s", job_id)
-        return True
+        """Cancel a job via coordinator-api's ``POST /v1/jobs/{id}/cancel``.
+
+        Returns True only when the coordinator accepts the cancel (HTTP 200);
+        404 (unknown job) and 409 (not cancelable) return False, as do
+        transport errors — a False means the job may still be running and
+        billed, which callers must not mistake for success.
+        """
+        headers = {}
+        if self.auth_token:
+            headers["Authorization"] = f"Bearer {self.auth_token}"
+
+        try:
+            async with httpx.AsyncClient() as client:
+                response = await client.post(
+                    f"{self.coordinator_api_url}/v1/jobs/{job_id}/cancel",
+                    headers=headers,
+                    timeout=30,
+                )
+            if response.status_code == 200:
+                logger.info("Job cancelled: %s", job_id)
+                self.pending_jobs = [j for j in self.pending_jobs if j.job_id != job_id]
+                return True
+            if response.status_code in (404, 409):
+                logger.info("Job %s not cancelable: HTTP %s", job_id, response.status_code)
+            else:
+                logger.error("Failed to cancel job %s: %s %s", job_id, response.status_code, response.text)
+            return False
+        except (httpx.HTTPError, ValueError, TypeError, AttributeError, RuntimeError, OSError) as e:
+            logger.error("Error cancelling job %s: %s", job_id, e)
+            return False
 
     def get_spending_summary(self) -> dict[str, Any]:
         """Get spending summary"""
@@ -218,10 +266,11 @@ class ComputeConsumer(Agent):
         return self
 
     async def __aexit__(self, exc_type, exc_val, exc_tb) -> None:
-        """Async context manager exit - cleanup consumer resources"""
-        # Cancel any pending jobs
+        """Async context manager exit - cancel pending jobs and close the client"""
         for job in self.pending_jobs[:]:
-            await self.cancel_job(job.job_id if hasattr(job, "job_id") else str(job))
+            if job.job_id:
+                await self.cancel_job(job.job_id)
+        await self.http_client.close()
 
         if exc_type is not None:
             logger.error("Consumer %s exiting with exception: %s", self.identity.id, exc_val)

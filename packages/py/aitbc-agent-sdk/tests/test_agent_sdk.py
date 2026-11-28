@@ -150,11 +150,11 @@ class TestComputeConsumer:
             job_type="training",
             model_id="resnet50",
             input_data={"dataset": "imagenet"},
-            max_price_per_hour=Decimal("100"),
+            max_price=Decimal("100"),
         )
         assert job.consumer_id == "consumer-1"
         assert job.job_type == "training"
-        assert job.max_price_per_hour == Decimal("100")
+        assert job.max_price == Decimal("100")
 
     def test_job_result_creation(self):
         """Test JobResult dataclass"""
