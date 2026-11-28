@@ -214,6 +214,8 @@ configure_environment() {
     # Setup node.env if it doesn't exist
     if [[ ! -f "$AITBC_ETC_DIR/node.env" ]] && [[ -f "$REPO_ROOT/examples/node.env.example" ]]; then
         cp "$REPO_ROOT/examples/node.env.example" "$AITBC_ETC_DIR/node.env"
+        # #3190: env files can carry secrets — owner-only, never 0644.
+        chmod 600 "$AITBC_ETC_DIR/node.env"
         warning "Created $AITBC_ETC_DIR/node.env from template. Please edit with node-specific values"
     fi
 
@@ -250,11 +252,14 @@ PROPOSER_ID=ait1<unique-proposer-id>
 SUBSCRIPTION_ENABLED=true
 EOF
         fi
+        # #3190: env files can carry secrets — owner-only, never 0644.
+        chmod 600 "$AITBC_ETC_DIR/blockchain.env"
     fi
 
     # Setup secrets directory
     mkdir -p "$AITBC_SECRETS_DIR"
     touch "$AITBC_SECRETS_DIR/.env"
+    chmod 600 "$AITBC_SECRETS_DIR/.env"
 
     success "Environment configuration completed"
 }
