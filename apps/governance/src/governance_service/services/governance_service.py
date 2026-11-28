@@ -40,6 +40,18 @@ from .governance_service_common import (
 from .governance_service_execution import _ExecutionMixin
 from .governance_service_votes import _VotesMixin
 
+
+def _voting_window(blocks: int) -> timedelta:
+    """#3248: wall-clock voting window for a block count.
+
+    Converts at the configured fleet cadence (``block_time_seconds``) —
+    the old hardcoded 2 s assumed a cadence bc-2 does not have, so the
+    service-derived ``voting_ends`` closed votes ~40× earlier than the
+    sealed ``voting_ends_block`` window the CLI signs.
+    """
+    return timedelta(seconds=blocks * settings.block_time_seconds)
+
+
 logger = logging.getLogger(__name__)
 
 # Caller-settable fields on POST /v1/governance/proposals (and the transaction
@@ -428,7 +440,7 @@ class GovernanceService(_VotesMixin, _ExecutionMixin):
         if abs(starts - now) > skew:
             raise ValueError(f"voting_starts must be within {int(skew.total_seconds())}s of now, got {starts.isoformat()}")
         window = ends - starts
-        min_seconds = settings.min_voting_window_seconds or settings.voting_period_blocks * 2
+        min_seconds = settings.min_voting_window_seconds or settings.voting_period_blocks * settings.block_time_seconds
         max_seconds = settings.max_voting_window_seconds
         if window.total_seconds() < min_seconds:
             raise ValueError(f"voting window {int(window.total_seconds())}s is below the minimum {min_seconds}s")
@@ -458,9 +470,7 @@ class GovernanceService(_VotesMixin, _ExecutionMixin):
         made emergencies *easier* than normal proposals.
         """
         proposal.voting_starts = now
-        proposal.voting_ends = now + timedelta(
-            seconds=settings.emergency_voting_period_blocks * 2  # ~2s block time
-        )
+        proposal.voting_ends = now + _voting_window(settings.emergency_voting_period_blocks)
         proposal.passing_threshold = settings.emergency_approval_percent / 100.0
         # Store emergency metadata
         proposal.proposal_metadata = {
@@ -730,7 +740,7 @@ class GovernanceService(_VotesMixin, _ExecutionMixin):
         # Proposal(**data); mirror the defaults applied below.
         now = datetime.now(UTC)
         proposal_data.setdefault("voting_starts", now)
-        proposal_data.setdefault("voting_ends", now + timedelta(seconds=settings.voting_period_blocks * 2))
+        proposal_data.setdefault("voting_ends", now + _voting_window(settings.voting_period_blocks))
 
         # Auto-create a governance profile for the proposer if one does not
         # already exist. The CLI passes the node/agent ID as the proposer, and
@@ -750,9 +760,7 @@ class GovernanceService(_VotesMixin, _ExecutionMixin):
         if not proposal.voting_starts:
             proposal.voting_starts = now
         if not proposal.voting_ends:
-            proposal.voting_ends = now + timedelta(
-                seconds=settings.voting_period_blocks * 2  # ~2s block time
-            )
+            proposal.voting_ends = now + _voting_window(settings.voting_period_blocks)
 
         # v0.7.4: Emergency proposal fast-track (+ #3246 window bounds)
         is_emergency = proposal.proposal_type == "emergency"
