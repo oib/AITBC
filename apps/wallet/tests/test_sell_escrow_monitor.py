@@ -2688,3 +2688,71 @@ class TestSellFloatSumsAndQuotePurge3363:
         self._age_quote(q, "expired", old)
         sellmon._expire_stale_quotes(cfg)
         assert get_sell_quote(q) is None
+
+
+class TestSellLockStatusVocabulary3359:
+    """#3359: update_sell_lock_status wrote any status string — a typo
+    dropped the row from every worklist and reserve sum silently — and
+    COALESCE writes could never clear a stale error that later becomes
+    the on-chain refund reason."""
+
+    def test_unknown_status_rejected_on_update(self, sell_env):
+        txh = "0x" + "a9" * 32
+        insert_sell_lock(ait_tx_hash=txh, shop_ait_address=SHOP_AIT, amount_ait=Decimal("10"))
+        with pytest.raises(ValueError, match="unknown sell lock status"):
+            update_sell_lock_status(txh, "relasing")  # typo'd status
+        row = get_sell_lock_by_ait_tx_hash(txh)
+        assert row["status"] == "locked"  # untouched — still on the worklist
+
+    def test_unknown_status_rejected_on_insert(self, sell_env):
+        with pytest.raises(ValueError, match="unknown sell lock status"):
+            insert_sell_lock(
+                ait_tx_hash="0x" + "b9" * 32,
+                shop_ait_address=SHOP_AIT,
+                amount_ait=Decimal("10"),
+                status="qued",
+            )
+
+    def test_clear_error_nulls_stale_reason(self, sell_env):
+        txh = "0x" + "c9" * 32
+        insert_sell_lock(ait_tx_hash=txh, shop_ait_address=SHOP_AIT, amount_ait=Decimal("10"))
+        assert update_sell_lock_status(txh, "needs_review", error="rpc timeout")
+        row = get_sell_lock_by_ait_tx_hash(txh)
+        assert row["error"] == "rpc timeout"
+        # Requeue clears the stale error — it must not become the refund reason.
+        assert update_sell_lock_status(txh, "refund_pending", clear_error=True)
+        row = get_sell_lock_by_ait_tx_hash(txh)
+        assert row["status"] == "refund_pending"
+        assert row["error"] is None
+
+    def test_clear_error_wins_over_passed_value(self, sell_env):
+        txh = "0x" + "d9" * 32
+        insert_sell_lock(ait_tx_hash=txh, shop_ait_address=SHOP_AIT, amount_ait=Decimal("10"))
+        assert update_sell_lock_status(txh, "needs_review", error="stale")
+        assert update_sell_lock_status(txh, "needs_review", error="new", clear_error=True)
+        assert get_sell_lock_by_ait_tx_hash(txh)["error"] is None
+
+    def test_clear_escrow_intent_nulls_sweep_fields(self, sell_env):
+        txh = "0x" + "e9" * 32
+        insert_sell_lock(ait_tx_hash=txh, shop_ait_address=SHOP_AIT, amount_ait=Decimal("10"))
+        assert update_sell_lock_status(txh, "settling", escrow_out_nonce=7, escrow_out_tx="0x" + "ee" * 32)
+        row = get_sell_lock_by_ait_tx_hash(txh)
+        assert row["escrow_out_nonce"] == 7
+        assert update_sell_lock_status(txh, "settling", clear_escrow_intent=True)
+        row = get_sell_lock_by_ait_tx_hash(txh)
+        assert row["escrow_out_nonce"] is None
+        assert row["escrow_out_tx"] is None
+
+    def test_vocabulary_covers_handlers_and_partitions(self):
+        from wallet_app.bridge import bridge_db as db
+        from wallet_app.bridge import sell_escrow_settlement as settlement
+
+        vocab = db._SELL_LOCK_STATUSES
+        assert set(db._SELL_OPEN_STATUSES).isdisjoint(db._SELL_TERMINAL_STATUSES)
+        assert vocab == set(db._SELL_OPEN_STATUSES) | set(db._SELL_TERMINAL_STATUSES)
+        # Every poll worklist status has a handler; every handler status is in vocab.
+        for status in db._SELL_OPEN_STATUSES:
+            if status != "needs_review_sweep":
+                assert status in settlement._SELL_STATUS_HANDLERS
+        for status in settlement._SELL_STATUS_HANDLERS:
+            assert status in vocab

@@ -134,6 +134,13 @@ _SELL_OPEN_STATUSES = (
     "orphaned",
 )
 
+# #3359: the sell-lock status vocabulary as data, not call-site literals.
+# Terminal rows leave every worklist — a typo'd status would silently drop
+# a lock from the poll AND every reserve/cap sum. update_sell_lock_status
+# and insert_sell_lock validate against this set.
+_SELL_TERMINAL_STATUSES = frozenset({"settled", "refunded", "reorged", "written_off", "below_fee", "failed"})
+_SELL_LOCK_STATUSES = frozenset(_SELL_OPEN_STATUSES) | _SELL_TERMINAL_STATUSES
+
 
 def _insert_sell_quote_row(
     cursor: Any,
@@ -405,6 +412,11 @@ def insert_sell_lock(
     ait_tx_hash was already recorded (dedupe — INSERT OR IGNORE)."""
     import uuid
 
+    if status not in _SELL_LOCK_STATUSES:
+        raise ValueError(f"unknown sell lock status {status!r} — not in _SELL_LOCK_STATUSES")
+    # full-hex id kept: the branch's hex[:8] truncation (32 bits) would risk
+    # INSERT OR IGNORE silently dropping a legitimate lock on collision —
+    # not part of the row's stated intent.
     lock_id = f"sell_{uuid.uuid4().hex}"
     conn = _connect_db()
     cursor = conn.cursor()
@@ -642,6 +654,8 @@ def update_sell_lock_status(
     sweep_last_height: int | None = None,
     error: str | None = None,
     expected_statuses: Collection[str] | None = None,
+    clear_error: bool = False,
+    clear_escrow_intent: bool = False,
 ) -> bool:
     """Update a sell lock's status and optional lifecycle fields.
 
@@ -649,7 +663,17 @@ def update_sell_lock_status(
     update_deposit_status (#1796): when given, the UPDATE only lands while
     the row still sits in one of those statuses, so a stale writer cannot
     overwrite a state that has already moved on. rowcount 0 -> False.
+
+    #3359: ``status`` is validated against ``_SELL_LOCK_STATUSES`` — an
+    unknown value would drop the row from every worklist and reserve sum
+    silently. Field writes stay COALESCE (None = keep), except the two
+    explicit clears: ``clear_error`` NULLs ``error`` (a stale error later
+    becomes the on-chain refund reason via ``_refund_pending_lock``), and
+    ``clear_escrow_intent`` NULLs ``escrow_out_nonce``/``escrow_out_tx``
+    (same shape as the exchange lane's clear_escrow_intent, #3365).
     """
+    if status not in _SELL_LOCK_STATUSES:
+        raise ValueError(f"unknown sell lock status {status!r} — not in _SELL_LOCK_STATUSES")
     conn = _connect_db()
     cursor = conn.cursor()
 
@@ -661,102 +685,59 @@ def update_sell_lock_status(
     elif status == "refunded":
         timestamp_field = "refunded_at"
 
+    sets = ["status = ?"]
+    params: list[Any] = [status]
     if timestamp_field:
         # timestamp_field is a hardcoded literal above, never caller input.
         # #3352: lifecycle stamps are first-write-wins — a same-status
         # rewrite ('released' after 'releasing', an operator audit stamp,
         # a re-driven lane) must not re-stamp released_at, or the 24h
         # committed-since window would restart on every touch.
-        query = f"""
-            UPDATE bridge_sell_locks
-            SET status = ?, {timestamp_field} = COALESCE({timestamp_field}, ?),
-                quote_id = COALESCE(?, quote_id),
-                shop_eth_address = COALESCE(?, shop_eth_address),
-                eth_amount = COALESCE(?, eth_amount),
-                requoted = COALESCE(?, requoted),
-                eth_tx_hash = COALESCE(?, eth_tx_hash),
-                release_nonce = COALESCE(?, release_nonce),
-                settle_tx_hash = COALESCE(?, settle_tx_hash),
-                refund_tx_hash = COALESCE(?, refund_tx_hash),
-                escrow_out_nonce = COALESCE(?, escrow_out_nonce),
-                escrow_out_tx = COALESCE(?, escrow_out_tx),
-                resolved_by = COALESCE(?, resolved_by),
-                resolved_at = COALESCE(?, resolved_at),
-                operator_note = COALESCE(?, operator_note),
-                sweep_rebroadcasts = COALESCE(?, sweep_rebroadcasts),
-                sweep_last_height = COALESCE(?, sweep_last_height),
-                error = COALESCE(?, error)
-            WHERE ait_tx_hash = ?
-        """  # nosec
-        params: tuple = (
-            status,
-            utc_now_iso(),
-            quote_id,
-            shop_eth_address,
-            None if eth_amount is None else _money_str(eth_amount),
-            requoted,
-            eth_tx_hash,
-            release_nonce,
-            settle_tx_hash,
-            refund_tx_hash,
-            escrow_out_nonce,
-            escrow_out_tx,
-            resolved_by,
-            resolved_at,
-            operator_note,
-            sweep_rebroadcasts,
-            sweep_last_height,
-            error,
-            ait_tx_hash,
-        )
+        sets.append(f"{timestamp_field} = COALESCE({timestamp_field}, ?)")
+        params.append(utc_now_iso())
+    coalesce_fields = [
+        ("quote_id", quote_id),
+        ("shop_eth_address", shop_eth_address),
+        ("eth_amount", None if eth_amount is None else _money_str(eth_amount)),
+        ("requoted", requoted),
+        ("eth_tx_hash", eth_tx_hash),
+        ("release_nonce", release_nonce),
+        ("settle_tx_hash", settle_tx_hash),
+        ("refund_tx_hash", refund_tx_hash),
+        ("resolved_by", resolved_by),
+        ("resolved_at", resolved_at),
+        ("operator_note", operator_note),
+        ("sweep_rebroadcasts", sweep_rebroadcasts),
+        ("sweep_last_height", sweep_last_height),
+    ]
+    for column, value in coalesce_fields:
+        # column names are hardcoded literals above, never caller input
+        sets.append(f"{column} = COALESCE(?, {column})")
+        params.append(value)
+    if clear_escrow_intent:
+        sets.append("escrow_out_nonce = NULL")
+        sets.append("escrow_out_tx = NULL")
     else:
-        query = """
-            UPDATE bridge_sell_locks
-            SET status = ?,
-                quote_id = COALESCE(?, quote_id),
-                shop_eth_address = COALESCE(?, shop_eth_address),
-                eth_amount = COALESCE(?, eth_amount),
-                requoted = COALESCE(?, requoted),
-                eth_tx_hash = COALESCE(?, eth_tx_hash),
-                release_nonce = COALESCE(?, release_nonce),
-                settle_tx_hash = COALESCE(?, settle_tx_hash),
-                refund_tx_hash = COALESCE(?, refund_tx_hash),
-                escrow_out_nonce = COALESCE(?, escrow_out_nonce),
-                escrow_out_tx = COALESCE(?, escrow_out_tx),
-                resolved_by = COALESCE(?, resolved_by),
-                resolved_at = COALESCE(?, resolved_at),
-                operator_note = COALESCE(?, operator_note),
-                sweep_rebroadcasts = COALESCE(?, sweep_rebroadcasts),
-                sweep_last_height = COALESCE(?, sweep_last_height),
-                error = COALESCE(?, error)
-            WHERE ait_tx_hash = ?
-        """
-        params = (
-            status,
-            quote_id,
-            shop_eth_address,
-            None if eth_amount is None else _money_str(eth_amount),
-            requoted,
-            eth_tx_hash,
-            release_nonce,
-            settle_tx_hash,
-            refund_tx_hash,
-            escrow_out_nonce,
-            escrow_out_tx,
-            resolved_by,
-            resolved_at,
-            operator_note,
-            sweep_rebroadcasts,
-            sweep_last_height,
-            error,
-            ait_tx_hash,
-        )
+        sets.append("escrow_out_nonce = COALESCE(?, escrow_out_nonce)")
+        params.append(escrow_out_nonce)
+        sets.append("escrow_out_tx = COALESCE(?, escrow_out_tx)")
+        params.append(escrow_out_tx)
+    if clear_error:
+        sets.append("error = NULL")
+    else:
+        sets.append("error = COALESCE(?, error)")
+        params.append(error)
+
+    # every identifier in `sets` is a hardcoded literal above — column names
+    # and the timestamp_field choice are never caller input; all values bound
+    query = "UPDATE bridge_sell_locks SET " + ", ".join(sets) + " WHERE ait_tx_hash = ?"  # nosec
+    params.append(ait_tx_hash)
     if expected_statuses:
-        # Both query variants end `WHERE ait_tx_hash = ?`; the CAS clause
-        # appends after it. Placeholders are literal '?' per expected value.
+        # The WHERE clause ends `ait_tx_hash = ?`; the CAS clause appends
+        # after it. Placeholders are literal '?' per expected value.
         expected = tuple(expected_statuses)
         query += f" AND status IN ({', '.join('?' for _ in expected)})"
-        params = (*params, *expected)
+        params.extend(expected)
     cursor.execute(query, params)
     conn.commit()
     rows_affected = cursor.rowcount
