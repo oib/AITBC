@@ -76,3 +76,29 @@ async def test_track_prunes_done_tasks(monkeypatch: pytest.MonkeyPatch) -> None:
     assert not any(n.startswith("done-") for n in registry._tasks)
     live.cancel()
     blocker.set()
+
+
+async def test_track_same_name_tasks_all_reach_cancel_all_3111() -> None:
+    """#3111: concurrent same-name runners (execute_workflow_async) must all
+    be tracked — the second live task used to be left untracked and
+    survived shutdown."""
+    registry = TaskRegistry()
+    blocker = asyncio.Event()
+
+    async def runner() -> None:
+        await blocker.wait()
+
+    t1 = asyncio.create_task(runner(), name="execute_workflow_async")
+    t2 = asyncio.create_task(runner(), name="execute_workflow_async")
+    registry.track(t1, name="execute_workflow_async")
+    registry.track(t2, name="execute_workflow_async")
+    try:
+        assert registry.get_status()["execute_workflow_async"] == "running"
+        assert len(registry._tasks["execute_workflow_async"]) == 2
+        await registry.cancel_all(timeout=1)
+        assert t1.done() and t2.done()
+    finally:
+        blocker.set()
+        for t in (t1, t2):
+            if not t.done():
+                t.cancel()
