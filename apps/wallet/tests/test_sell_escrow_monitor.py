@@ -2463,3 +2463,96 @@ class TestPreIntentReleaseRetry:
         row = get_sell_lock_by_ait_tx_hash("0x" + "aa" * 32)
         assert row["status"] == "releasing"
         assert len(sell_env["eth_sends"]) == 1
+
+
+class TestSellStatusImpostorLock3361:
+    """#3361: /sell/status/<quote_id> ran get_sell_lock_by_quote_id
+    unfiltered — quote ids are listable via /sell/list, so a stranger
+    paying into the escrow naming a live quote minted an orphan lock
+    that won the earliest-created ordering over the shop's real lock."""
+
+    STRANGER = "0x6666666666666666666666666666666666666666"
+
+    def _impostor_then_real(self):
+        quote_id = _insert_quote()
+        # Stranger's payment naming the live quote id — recorded first,
+        # so it wins plain created_at ordering.
+        insert_sell_lock(
+            ait_tx_hash="0x" + "e1" * 32,
+            shop_ait_address=self.STRANGER,
+            amount_ait=Decimal("10"),
+            quote_id=quote_id,
+            status="orphaned",
+            error="lock sender does not match quote's shop_ait_address",
+        )
+        insert_sell_lock(
+            ait_tx_hash="0x" + "e2" * 32,
+            shop_ait_address=SHOP_AIT,
+            amount_ait=Decimal("10"),
+            quote_id=quote_id,
+            status="locked",
+        )
+        return quote_id
+
+    def test_db_lookup_filters_to_quote_shop(self, sell_env):
+        quote_id = self._impostor_then_real()
+        # Orphan-last ordering means even the unfiltered call surfaces the
+        # bound lock — but the shop filter is what makes an impostor-only
+        # quote show lock=None instead of a stranger's row.
+        assert get_sell_lock_by_quote_id(quote_id)["status"] == "locked"
+        scoped = get_sell_lock_by_quote_id(quote_id, shop_ait_address=SHOP_AIT)
+        assert scoped["ait_tx_hash"] == "0x" + "e2" * 32
+        assert scoped["status"] == "locked"
+
+    def test_impostor_only_quote_scopes_to_none(self, sell_env):
+        quote_id = _insert_quote()
+        insert_sell_lock(
+            ait_tx_hash="0x" + "e5" * 32,
+            shop_ait_address=self.STRANGER,
+            amount_ait=Decimal("10"),
+            quote_id=quote_id,
+            status="orphaned",
+            error="lock sender does not match quote's shop_ait_address",
+        )
+        # Unfiltered still finds the orphan (admin/debug visibility);
+        # the shop-scoped status lookup must not surface it.
+        assert get_sell_lock_by_quote_id(quote_id) is not None
+        assert get_sell_lock_by_quote_id(quote_id, shop_ait_address=SHOP_AIT) is None
+
+    def test_non_orphan_preferred_within_shop(self, sell_env):
+        quote_id = _insert_quote()
+        # Same-shop orphan first (e.g. paid before the quote row was
+        # visible to the scan), bound lock second — the bound row wins.
+        insert_sell_lock(
+            ait_tx_hash="0x" + "e3" * 32,
+            shop_ait_address=SHOP_AIT,
+            amount_ait=Decimal("10"),
+            quote_id=quote_id,
+            status="orphaned",
+        )
+        insert_sell_lock(
+            ait_tx_hash="0x" + "e4" * 32,
+            shop_ait_address=SHOP_AIT,
+            amount_ait=Decimal("10"),
+            quote_id=quote_id,
+            status="locked",
+        )
+        lock = get_sell_lock_by_quote_id(quote_id, shop_ait_address=SHOP_AIT)
+        assert lock["ait_tx_hash"] == "0x" + "e4" * 32
+
+    def test_status_route_returns_shop_lock_not_impostor(self, sell_env):
+        from fastapi import FastAPI
+        from fastapi.testclient import TestClient
+
+        from wallet_app.bridge.bridge_routes import bridge_router
+
+        quote_id = self._impostor_then_real()
+        app = FastAPI()
+        app.include_router(bridge_router)
+        client = TestClient(app)
+        resp = client.get(f"/v1/bridge/sell/status/{quote_id}")
+        assert resp.status_code == 200
+        body = resp.json()
+        assert body["kind"] == "quote"
+        assert body["lock"]["shop_ait_address"] == SHOP_AIT
+        assert body["lock"]["status"] == "locked"

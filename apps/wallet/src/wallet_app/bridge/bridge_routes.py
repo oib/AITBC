@@ -962,8 +962,10 @@ def bridge_sell_status(identifier: str) -> dict[str, Any]:
     quote = get_sell_quote(identifier)
     if quote:
         # The escrow address is env-config, not a quote column — the lock CLI
-        # needs it to build the lock TRANSFER.
-        lock = get_sell_lock_by_quote_id(identifier)
+        # needs it to build the lock TRANSFER. #3361: scope to the quote's
+        # shop — quote ids are listable, so an unfiltered earliest-created
+        # lookup can surface a stranger's orphan lock naming the same quote.
+        lock = get_sell_lock_by_quote_id(identifier, shop_ait_address=quote.get("shop_ait_address"))
         return {
             "kind": "quote",
             "escrow_address": os.getenv("AIT_SELL_ESCROW", ""),

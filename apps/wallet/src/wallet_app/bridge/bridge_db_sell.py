@@ -444,11 +444,20 @@ def get_sell_lock_by_quote_id(
     exclude_ait_tx_hash: str | None = None,
     statuses: tuple[str, ...] | None = None,
     before_created_at: str | None = None,
+    shop_ait_address: str | None = None,
 ) -> dict[str, Any] | None:
     """The lock bound to a quote, if any — a quote admits exactly one lock.
     ``statuses`` narrows which sibling rows count (terminal siblings do not
     consume the quote); ``before_created_at`` restricts to siblings recorded
-    before a timestamp, so the earliest lock wins the quote."""
+    before a timestamp, so the earliest lock wins the quote.
+
+    #3361: ``shop_ait_address`` scopes the lookup to locks paid by the
+    quote's shop — quote ids are listable via /sell/list, so a stranger
+    can pay into the escrow naming a live quote and mint an orphan lock
+    that would otherwise win the earliest-created ordering on the public
+    /sell/status/<quote_id> lookup. Non-orphaned (quote-bound) locks sort
+    before orphans so a same-shop re-lock after an orphaned attempt still
+    surfaces the bound row."""
     conn = _connect_db()
     cursor = conn.cursor()
     # _SELL_LOCK_KEYS is a module constant; every value is bound via ?
@@ -463,7 +472,11 @@ def get_sell_lock_by_quote_id(
     if before_created_at:
         query += " AND created_at < ?"
         params.append(before_created_at)
-    cursor.execute(query + " ORDER BY created_at ASC LIMIT 1", params)
+    if shop_ait_address:
+        query += " AND LOWER(shop_ait_address) = LOWER(?)"
+        params.append(shop_ait_address)
+    query += " ORDER BY (status = 'orphaned'), created_at ASC LIMIT 1"
+    cursor.execute(query, params)
     row = cursor.fetchone()
     conn.close()
     if not row:
