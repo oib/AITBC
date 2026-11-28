@@ -462,32 +462,58 @@ async def submit_transaction(
     await _check_fresh(unsigned_tx, transaction_data.get("signature"))
     transaction_data = unsigned_tx
     try:
-        if action == "propose":
-            proposal = await svc.create_proposal(transaction_data)
-            return {"status": "success", "transaction_id": proposal.proposal_id}
-        if action == "vote":
-            vote = await svc.create_vote(transaction_data)
-            return {"status": "success", "transaction_id": vote.vote_id}
-        if action == "execute":
-            proposal_id = transaction_data.get("proposal_id")
-            executor_address = transaction_data.get("executor_address", "")
-            if not proposal_id:
-                return JSONResponse(status_code=400, content={"error": "proposal_id is required for execute"})
-            executed_proposal = await svc.execute_proposal(proposal_id, executor_address)
-            if executed_proposal is None:
-                return JSONResponse(status_code=404, content={"error": "Proposal not found"})
-            return {
-                "status": "success",
-                "transaction_id": executed_proposal.proposal_id,
-                "tx_hash": executed_proposal.execution_tx_hash,
-            }
-        return JSONResponse(
-            status_code=400,
-            content={"error": f"Invalid action: {action}. Only 'propose', 'vote', and 'execute' are supported"},
-        )
+        return await _dispatch_relayed_action(svc, transaction_data, action, caller)
+    except ValueError as e:
+        # Caller-fixable service errors (bad amount, closed proposal, …) are
+        # 400s, not 500s — same mapping the dedicated routes use.
+        return JSONResponse(status_code=400, content={"error": str(e)})
     except Exception:
         logger.exception("Transaction submission error")
         return JSONResponse(status_code=500, content={"error": "Internal server error"})
+
+
+async def _dispatch_relayed_action(
+    svc: GovernanceService,
+    transaction_data: dict[str, Any],
+    action: Any,
+    caller: str,
+) -> dict[str, Any] | JSONResponse:
+    """Run a signed relay action against the service.
+
+    #3253: ``_bind_actor`` only rejects a *mismatching* actor field — a body
+    that omits ``proposer_id``/``voter_id`` passed the gate and then failed
+    on the NOT NULL column. The dedicated routes stamp the signing caller as
+    the actor unconditionally; do the same here so the relay cannot
+    attribute a write to nobody. Extracted from the route for the c901
+    complexity ratchet.
+    """
+    if action == "propose":
+        transaction_data["proposer_id"] = caller
+    elif action == "vote":
+        transaction_data["voter_id"] = caller
+    if action == "propose":
+        proposal = await svc.create_proposal(transaction_data)
+        return {"status": "success", "transaction_id": proposal.proposal_id}
+    if action == "vote":
+        vote = await svc.create_vote(transaction_data)
+        return {"status": "success", "transaction_id": vote.vote_id}
+    if action == "execute":
+        proposal_id = transaction_data.get("proposal_id")
+        executor_address = transaction_data.get("executor_address", "")
+        if not proposal_id:
+            return JSONResponse(status_code=400, content={"error": "proposal_id is required for execute"})
+        executed_proposal = await svc.execute_proposal(proposal_id, executor_address)
+        if executed_proposal is None:
+            return JSONResponse(status_code=404, content={"error": "Proposal not found"})
+        return {
+            "status": "success",
+            "transaction_id": executed_proposal.proposal_id,
+            "tx_hash": executed_proposal.execution_tx_hash,
+        }
+    return JSONResponse(
+        status_code=400,
+        content={"error": f"Invalid action: {action}. Only 'propose', 'vote', and 'execute' are supported"},
+    )
 
 
 @app.get("/v1/transactions")
