@@ -214,18 +214,20 @@ async def get_sla_status(db: Annotated[AsyncSession, Depends(get_db)]) -> dict[s
     """Get overall SLA status"""
     try:
         sla_collector = SLACollector(db)
-        active_violations = await sla_collector.get_sla_violations(resolved=False)
-        recent_metrics = await sla_collector.get_sla_metrics(hours=1)
-        if any(v.severity == "critical" for v in active_violations):
+        # #3225: COUNT queries — the old code materialized every open
+        # violation and every last-hour metric row just to len() them.
+        severity_counts = await sla_collector.count_open_violations_by_severity()
+        recent_metrics_count = await sla_collector.count_sla_metrics_since(hours=1)
+        if severity_counts.get("critical"):
             status = "critical"
-        elif any(v.severity == "high" for v in active_violations):
+        elif severity_counts.get("high"):
             status = "degraded"
         else:
             status = "healthy"
         return {
             "status": status,
-            "active_violations": len(active_violations),
-            "recent_metrics_count": len(recent_metrics),
+            "active_violations": sum(severity_counts.values()),
+            "recent_metrics_count": recent_metrics_count,
             "timestamp": datetime.now(UTC).isoformat(),
         }
     except Exception as e:

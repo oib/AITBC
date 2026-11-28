@@ -190,6 +190,16 @@ class Settings(ServiceSettings):
     # again. 24h is far beyond the 15s heartbeat cadence, so only genuinely
     # gone miners cross it.
     sla_silent_retirement_hours: int = Field(default=24, ge=1)
+    # #3225: retention for the SLA tables — without a sweep sla_metrics,
+    # sla_violations and capacity_snapshots grow forever (21k+ metric rows on
+    # hub). Violations are purged only once resolved; an open violation is
+    # live state, never garbage. sla_retention_batch_size bounds each DELETE
+    # so a first sweep over a large backlog does not hold one giant
+    # transaction.
+    sla_metrics_retention_days: int = Field(default=30, ge=1)
+    sla_resolved_violations_retention_days: int = Field(default=90, ge=1)
+    capacity_snapshots_retention_days: int = Field(default=30, ge=1)
+    sla_retention_batch_size: int = Field(default=5000, ge=1)
 
     # Rate limiting (#1544): per-client-IP limit on mutating endpoints, applied
     # by RateLimitMiddleware in app/main.py. Read methods are not counted.

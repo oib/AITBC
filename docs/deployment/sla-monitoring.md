@@ -101,6 +101,13 @@ POOLHUB_SLA_COLLECTION_INTERVAL_SECONDS=300
 # for this long are excluded from SLA scoring and capacity counts, and
 # their open violations resolve as retired.
 # POOLHUB_SLA_SILENT_RETIREMENT_HOURS=24
+# Retention (#3225): every collection pass also purges rows past these
+# windows, in batches of POOLHUB_SLA_RETENTION_BATCH_SIZE. sla_violations
+# are only purged once resolved — an open violation is live state.
+# POOLHUB_SLA_METRICS_RETENTION_DAYS=30
+# POOLHUB_SLA_RESOLVED_VIOLATIONS_RETENTION_DAYS=90
+# POOLHUB_CAPACITY_SNAPSHOTS_RETENTION_DAYS=30
+# POOLHUB_SLA_RETENTION_BATCH_SIZE=5000
 ```
 
 ### Settings File
@@ -405,6 +412,25 @@ later). Miners silent beyond `POOLHUB_SLA_SILENT_RETIREMENT_HOURS`
 
 `collect_all_miner_metrics()` reports the split as
 `miners_excluded_silent` / `silent_miners`.
+### Retention sweep
+
+`sla_metrics`, `sla_violations`, and `capacity_snapshots` have no natural
+bound — without a sweep they grow forever. Every call to
+`SLACollector.collect_all_miner_metrics()` (the scheduler's per-pass work,
+and `POST /v1/sla/metrics/collect`) first runs `purge_expired_sla_data()`,
+which deletes rows older than the configured windows:
+
+| Setting | Default | Window |
+|---|---|---|
+| `POOLHUB_SLA_METRICS_RETENTION_DAYS` | 30 | `sla_metrics.timestamp` |
+| `POOLHUB_SLA_RESOLVED_VIOLATIONS_RETENTION_DAYS` | 90 | resolved `sla_violations.created_at` |
+| `POOLHUB_CAPACITY_SNAPSHOTS_RETENTION_DAYS` | 30 | `capacity_snapshots.timestamp` |
+| `POOLHUB_SLA_RETENTION_BATCH_SIZE` | 5000 | max rows per DELETE |
+
+Open violations are never purged — they are live state, not history. Deletes
+run in batches so a first sweep over a large backlog does not hold one giant
+transaction. `/v1/sla/status` itself uses COUNT queries, so it stays cheap
+regardless of table size.
 
 ## Monitoring and Alerting
 
