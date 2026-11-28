@@ -6,13 +6,19 @@ failures — ambiguous outcomes go ``uncertain`` for operator resolution rather
 than re-signing a second transaction.
 """
 
+import os
+import sqlite3
+import stat
 from unittest.mock import MagicMock
 
 import pytest
 from fastapi.testclient import TestClient
 
+from aitbc.operations import request_hash
+
 from wallet_app.api_rest import router
 from wallet_app.deps import get_keystore, get_ledger, require_admin_api_key
+from wallet_app.models import WalletTransactionRequest
 from fastapi import FastAPI
 
 import wallet_app.api_rest as api_rest
@@ -22,6 +28,10 @@ import wallet_app.api_rest as api_rest
 def client(tmp_path, monkeypatch):
     monkeypatch.setenv("WALLET_OPERATIONS_DB", str(tmp_path / "ops.db"))
     api_rest._operations_ledger = None  # reset the module singleton
+    # /send is rate-limited process-wide; tests share the 'testclient' bucket.
+    from aitbc.rate_limiting import reset_rate_limit
+
+    reset_rate_limit("testclient")
 
     keystore = MagicMock()
     keystore.sign_and_submit_transaction.return_value = {
@@ -61,6 +71,55 @@ def test_send_key_conflict_on_different_body(client):
     tc.post("/v1/wallets/w1/send", json=BODY, headers={"Idempotency-Key": "k2"})
     r = tc.post("/v1/wallets/w1/send", json={**BODY, "amount": 9}, headers={"Idempotency-Key": "k2"})
     assert r.status_code == 409
+
+
+def test_send_replays_across_password_change(client):
+    """#3292: the idempotency hash excludes the password — the same key +
+    same tx fields replay even when the password differs, and the stored
+    request_hash carries no password material."""
+    tc, keystore = client
+    r1 = tc.post("/v1/wallets/w1/send", json=BODY, headers={"Idempotency-Key": "k5"})
+    assert r1.status_code == 200
+    r2 = tc.post(
+        "/v1/wallets/w1/send",
+        json={**BODY, "password": "different-pw"},
+        headers={"Idempotency-Key": "k5"},
+    )
+    assert r2.status_code == 200
+    assert r2.json()["tx_hash"] == "0xdeadbeef"
+    assert keystore.sign_and_submit_transaction.call_count == 1
+
+    conn = sqlite3.connect(os.environ["WALLET_OPERATIONS_DB"])
+    (stored_hash,) = conn.execute("SELECT request_hash FROM operations").fetchone()
+    conn.close()
+    expected = request_hash(
+        {
+            "wallet_id": "w1",
+            "body": WalletTransactionRequest(**BODY).model_dump(exclude={"password"}),
+        }
+    )
+    assert stored_hash == expected
+    # And the old oracle is gone: the hash of the password-inclusive body
+    # must NOT match what was stored.
+    assert stored_hash != request_hash({"wallet_id": "w1", "body": WalletTransactionRequest(**BODY).model_dump()})
+
+
+def test_operations_db_is_owner_only(client, tmp_path):
+    """#3292: wallet_operations.db is created 0600, not the unit's 0644."""
+    tc, _ = client
+    tc.post("/v1/wallets/w1/send", json=BODY, headers={"Idempotency-Key": "k6"})
+    db = tmp_path / "ops.db"
+    assert stat.S_IMODE(os.stat(db).st_mode) == 0o600
+
+
+def test_wallet_ledger_db_is_owner_only(tmp_path):
+    """#3292: wallet_ledger.db gets the same owner-only treatment as
+    keystore.db — it was 0644 on a traversable data dir."""
+    from wallet_app.ledger_mock.sqlite_adapter import SQLiteLedgerAdapter
+
+    db = tmp_path / "wallet_ledger.db"
+    SQLiteLedgerAdapter(db)
+    assert stat.S_IMODE(os.stat(db).st_mode) == 0o600
 
 
 def test_send_failure_marks_uncertain_not_retryable(client):
