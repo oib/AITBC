@@ -21,7 +21,7 @@ class TaskRegistry:
     """
 
     def __init__(self) -> None:
-        self._tasks: dict[str, asyncio.Task[Any]] = {}
+        self._tasks: dict[str, list[asyncio.Task[Any]]] = {}
         self._lock = Lock()
 
     def create_task(
@@ -60,28 +60,30 @@ class TaskRegistry:
                     await asyncio.sleep(restart_delay)
 
         with self._lock:
-            if name in self._tasks and not self._tasks[name].done():
+            live = [t for t in self._tasks.get(name, []) if not t.done()]
+            if live:
                 logger.warning("Task %s already running, skipping", name)
-                return self._tasks[name]
+                return live[0]
 
             task = asyncio.create_task(_wrapped(), name=name)
-            self._tasks[name] = task
+            self._tasks.setdefault(name, []).append(task)
             logger.info("Started background task: %s", name)
             return task
 
     async def cancel(self, name: str, timeout: float = 5.0) -> None:
-        """Cancel a specific task and wait for it to finish."""
+        """Cancel every live task registered under ``name``."""
         with self._lock:
-            task = self._tasks.get(name)
-        if task is None or task.done():
-            return
-        task.cancel()
-        try:
-            await asyncio.wait_for(task, timeout=timeout)
-        except asyncio.CancelledError:
-            pass
-        except TimeoutError:
-            logger.warning("Task %s did not cancel within %s seconds", name, timeout)
+            tasks = list(self._tasks.get(name, []))
+        for task in tasks:
+            if task.done():
+                continue
+            task.cancel()
+            try:
+                await asyncio.wait_for(task, timeout=timeout)
+            except asyncio.CancelledError:
+                pass
+            except TimeoutError:
+                logger.warning("Task %s did not cancel within %s seconds", name, timeout)
 
     async def cancel_all(self, timeout: float = 5.0) -> None:
         """Cancel all tracked tasks."""
@@ -100,35 +102,37 @@ class TaskRegistry:
         object). Without this, those tasks were invisible to shutdown
         cancellation (#1602). Done tasks are pruned once the registry grows
         past ``_TRACK_PRUNE_THRESHOLD`` so high-frequency per-request spawns
-        cannot grow it without bound. If a live task is already registered
-        under ``name``, the new task is left untracked rather than evicting
-        the cancellable one.
+        cannot grow it without bound. Multiple live tasks may share ``name``
+        (concurrent workflow runners are all named
+        ``execute_workflow_async``): every one is tracked under the name so
+        ``cancel_all`` reaches them all (#3111).
         """
         with self._lock:
             if len(self._tasks) > _TRACK_PRUNE_THRESHOLD:
-                self._tasks = {n: t for n, t in self._tasks.items() if not t.done()}
-            existing = self._tasks.get(name)
-            if existing is not None and not existing.done():
-                logger.debug("Task %s already tracked; new task left untracked", name)
-                return task
-            self._tasks[name] = task
+                self._tasks = {n: ts for n, ts in self._tasks.items() if any(not t.done() for t in ts)}
+                self._tasks = {n: ts for n, ts in self._tasks.items() if ts}
+            self._tasks.setdefault(name, []).append(task)
         return task
 
     def get_status(self) -> dict[str, str]:
         """Get status of all tracked tasks."""
         with self._lock:
             status: dict[str, str] = {}
-            for name, task in self._tasks.items():
-                if task.done():
-                    if task.cancelled():
-                        status[name] = "cancelled"
-                    elif task.exception():
-                        exc = task.exception()
-                        status[name] = f"error: {type(exc).__name__}" if exc else "error"
-                    else:
-                        status[name] = "completed"
-                else:
+            for name, tasks in self._tasks.items():
+                live = [t for t in tasks if not t.done()]
+                if live:
                     status[name] = "running"
+                    continue
+                done = tasks[-1] if tasks else None
+                if done is None:
+                    continue
+                if done.cancelled():
+                    status[name] = "cancelled"
+                elif done.exception():
+                    exc = done.exception()
+                    status[name] = f"error: {type(exc).__name__}" if exc else "error"
+                else:
+                    status[name] = "completed"
             return status
 
 
