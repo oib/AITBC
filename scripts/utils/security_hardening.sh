@@ -197,40 +197,12 @@ EOF
     fi
 }
 
-# Setup log rotation
-setup_log_rotation() {
-    log "Configuring log rotation..."
-
-    cat > /etc/logrotate.d/aitbc << 'EOF'
-# Top-level aitbc logs: open-per-write monitor scripts plus alerts.log, which
-# the prometheus --watch writer holds open — copytruncate keeps appends on the
-# live file and preserves each file's existing owner/mode (secrets-audit.log
-# stays 0600). Service subdirectories self-rotate via TimedRotatingFileHandler
-# and must not be listed here.
-/var/log/aitbc/*.log {
-    daily
-    missingok
-    rotate 14
-    compress
-    delaycompress
-    notifempty
-    copytruncate
-}
-
-# Event logs written open-per-write by 37_contract_event_monitoring.sh.
-/var/log/aitbc/events/*.log {
-    daily
-    missingok
-    rotate 14
-    compress
-    delaycompress
-    notifempty
-    create 0640 aitbc adm
-}
-EOF
-
-    success "Log rotation configured"
-}
+# Log rotation is deliberately NOT configured here: the canonical
+# scripts/deployment/aitbc-logrotate.conf is installed by setup.sh and
+# reasserted by update.sh, and its wildcard stanza is size-triggered
+# (20M) precisely so a daily pass cannot truncate the live alerts.log the
+# explorer history endpoint reads (#3193). Writing a second, daily config
+# here would silently undo that on every documented hardening run.
 
 # Setup monitoring alerts
 setup_monitoring() {
@@ -298,7 +270,6 @@ main() {
     generate_api_keys
     update_production_env
     setup_security_headers
-    setup_log_rotation
     setup_monitoring
     security_audit
 
@@ -310,7 +281,6 @@ main() {
     echo "   ✅ Secure API keys generated"
     echo "   ✅ Production environment configured"
     echo "   ✅ Nginx security headers installed"
-    echo "   ✅ Log rotation configured"
     echo "   ✅ Health monitoring setup"
     echo
     echo "📋 NEXT STEPS:"
@@ -319,14 +289,13 @@ main() {
     echo "   3. Run production tests"
     echo "   4. Monitor system performance"
     echo
-    echo "🔑 API Keys Location: $API_KEYS_FILE"
+    echo "🔑 API Keys Location: $API_KEYS_FILE (mode 600 — read it there, never from scrollback)"
     echo "📊 Health Logs: /var/log/aitbc/health_check_cron.log"
     echo "🔒 Security Log: $LOG_FILE"
     echo
-    echo "🔑 Generated keys (shown once — also in $API_KEYS_FILE):"
-    echo "   CLIENT_API_KEY=$CLIENT_KEY"
-    echo "   MINER_API_KEY=$MINER_KEY"
-    echo "   ADMIN_API_KEY=$ADMIN_KEY"
+    # Keys are never echoed: they already landed in $API_KEYS_FILE (0600) and
+    # printing them here puts the admin key in terminal scrollback and any
+    # captured install log (#3193).
 }
 
 # Run main function only when executed, not when sourced by tests.
