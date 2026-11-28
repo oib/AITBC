@@ -1,12 +1,11 @@
 from __future__ import annotations
 import os
-from aitbc.config.hub import hub_agent_url
 from aitbc.constants import BLOCKCHAIN_RPC_URL
 
 from functools import lru_cache
 from typing import Any
 
-from pydantic import AnyHttpUrl, BaseModel, Field, model_validator
+from pydantic import BaseModel, Field
 from pydantic_settings import SettingsConfigDict
 
 from aitbc_shared import DatabaseConfig, ServiceSettings
@@ -30,11 +29,8 @@ class Settings(ServiceSettings):
     model_config = SettingsConfigDict(env_prefix="poolhub_", env_file=".env", case_sensitive=False, extra="allow")
 
     app_name: str = "AITBC Pool Hub"
-    bind_host: str = Field(default="127.0.0.1")
-    # 8210 is the port aitbc-pool-hub.service binds and the one the port table in
-    # docs/getting-started/setup-service-selection.md publishes.  This defaulted to
-    # 8203, which is coordinator-api's port (V23-96).
-    bind_port: int = Field(default=8210)
+    # Bind address/port live in aitbc-pool-hub.service's uvicorn flags
+    # (--host 127.0.0.1 --port 8210); POOLHUB_BIND_* settings had no reader (#3223).
 
     coordinator_shared_secret: str = Field(
         default="",
@@ -89,10 +85,6 @@ class Settings(ServiceSettings):
     score_reference_price_ait: float = Field(default=0.01, gt=0)
     score_reference_latency_ms: float = Field(default=500.0, gt=0)
 
-    allowed_origins: list[AnyHttpUrl] = Field(default_factory=list)
-
-    prometheus_namespace: str = Field(default="poolhub")
-
     # Legacy coordinator URL kept for config compatibility. Service validation
     # uses the pool-hub-local catalogue (#3228); nothing reads this for registry
     # lookups anymore.
@@ -103,18 +95,6 @@ class Settings(ServiceSettings):
     blockchain_rpc_api_key: str | None = Field(default=None, alias="BLOCKCHAIN_RPC_API_KEY")
     default_chain_id: str = Field(default="ait-hub")
 
-    # Agent coordinator is hub-only (V23-92). Empty means resolve from
-    # HUB_AGENT_URL / HUB_DISCOVERY_URL in the node's env files.
-    agent_coordinator_url: str = Field(default="")
-
-    @model_validator(mode="after")
-    def _resolve_hub_agent_url(self) -> Settings:
-        if not self.agent_coordinator_url:
-            resolved = hub_agent_url()
-            if resolved:
-                self.agent_coordinator_url = resolved
-        return self
-
     # Reward distribution (v0.6.7)
     # #3058 (AUDIT-POOLHUB-REWARD-PIPELINE-1): this flag was never read — the
     # pipeline was dead scaffold and flipping it would have shipped nonce
@@ -124,10 +104,9 @@ class Settings(ServiceSettings):
     # set AND reward_enablement_blockers() is empty (signer env present,
     # finality sane, node pin honoured). Default stays off.
     enable_reward_distribution: bool = Field(default=False)  # feature-flagged
-    reward_sync_interval_blocks: int = Field(default=100)
     # Seconds between reward pipeline cycles (height probe → reconcile →
-    # distribute). Named _seconds because that is what it is — the legacy
-    # reward_sync_interval_blocks above is blocks, a different unit.
+    # distribute). The legacy POOLHUB_REWARD_SYNC_INTERVAL_BLOCKS field had
+    # no reader and was removed (#3223).
     reward_poll_interval_seconds: int = Field(default=60)
     # Blocks past an epoch's end before it becomes payable (reorg safety).
     reward_finality_blocks: int = Field(default=3)
@@ -161,10 +140,6 @@ class Settings(ServiceSettings):
             "capacity_availability_pct": 80.0,
         }
     )
-
-    # Capacity Planning Configuration
-    capacity_forecast_hours: int = Field(default=168)
-    capacity_alert_threshold_pct: float = Field(default=80.0)
 
     # SLA Collection Configuration
     sla_collection_interval_seconds: int = Field(default=300)
