@@ -407,6 +407,48 @@ class GovernanceService(_VotesMixin, _ExecutionMixin):
         return sealed_at
 
     @staticmethod
+    def _validate_voting_window(proposal: Proposal, now: datetime) -> None:
+        """#3246: bound a caller-chosen voting window.
+
+        ``voting_starts`` must sit within a small skew of now (a far-future
+        start hides the window; a far-past one corrupts the window math),
+        and ``voting_ends - voting_starts`` must be at least the configured
+        period's wall-clock equivalent and at most the configured maximum.
+        Raises ValueError — the routes map it to 400.
+        """
+        starts = proposal.voting_starts
+        ends = proposal.voting_ends
+        if starts is None or ends is None:
+            raise ValueError("voting_starts and voting_ends must both be set")
+        if starts.tzinfo is None:
+            starts = starts.replace(tzinfo=UTC)
+        if ends.tzinfo is None:
+            ends = ends.replace(tzinfo=UTC)
+        skew = timedelta(seconds=settings.voting_window_start_skew_seconds)
+        if abs(starts - now) > skew:
+            raise ValueError(f"voting_starts must be within {int(skew.total_seconds())}s of now, got {starts.isoformat()}")
+        window = ends - starts
+        min_seconds = settings.min_voting_window_seconds or settings.voting_period_blocks * 2
+        max_seconds = settings.max_voting_window_seconds
+        if window.total_seconds() < min_seconds:
+            raise ValueError(f"voting window {int(window.total_seconds())}s is below the minimum {min_seconds}s")
+        if window.total_seconds() > max_seconds:
+            raise ValueError(f"voting window {int(window.total_seconds())}s exceeds the maximum {max_seconds}s")
+
+    @staticmethod
+    def _apply_voting_window_rules(proposal: Proposal, now: datetime, *, caller_set_window: bool, is_emergency: bool) -> None:
+        """Dispatch the voting-window rules for a new proposal.
+
+        Emergency windows are server-overridden unconditionally; a normal
+        proposal only gets bounded when the caller actually chose the window
+        (#3246) — server-derived windows are trusted by construction.
+        """
+        if is_emergency:
+            GovernanceService._apply_emergency_overrides(proposal, now)
+        elif caller_set_window:
+            GovernanceService._validate_voting_window(proposal, now)
+
+    @staticmethod
     def _apply_emergency_overrides(proposal: Proposal, now: datetime) -> None:
         """v0.7.4: accelerated timelock/voting window for emergency proposals.
 
@@ -680,6 +722,10 @@ class GovernanceService(_VotesMixin, _ExecutionMixin):
         if dropped:
             logger.info("create_proposal ignoring non-caller fields: %s", ", ".join(dropped))
         proposal_data = {k: v for k, v in proposal_data.items() if k in _PROPOSAL_CALLER_FIELDS}
+        # #3246: remember whether the caller chose the voting window — only
+        # then is it bounded; server-derived windows are trusted by
+        # construction. Captured before setdefault fills the missing side.
+        caller_set_window = bool({"voting_starts", "voting_ends"} & set(proposal_data))
         # Required model fields with no default must exist before
         # Proposal(**data); mirror the defaults applied below.
         now = datetime.now(UTC)
@@ -708,10 +754,9 @@ class GovernanceService(_VotesMixin, _ExecutionMixin):
                 seconds=settings.voting_period_blocks * 2  # ~2s block time
             )
 
-        # v0.7.4: Emergency proposal fast-track
+        # v0.7.4: Emergency proposal fast-track (+ #3246 window bounds)
         is_emergency = proposal.proposal_type == "emergency"
-        if is_emergency:
-            self._apply_emergency_overrides(proposal, now)
+        self._apply_voting_window_rules(proposal, now, caller_set_window=caller_set_window, is_emergency=is_emergency)
         # #3062: quorum is a supply fraction for both classes — set after the
         # emergency overrides so nothing can leave the inverted defaults.
         await self._set_quorum_from_supply(proposal, is_emergency)

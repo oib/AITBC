@@ -45,6 +45,15 @@ class Settings(ServiceSettings):
     # as defaults-only. Live bc-2 overrides voting via env; timelock default
     # matches the live value (#758).
     voting_period_blocks: int = Field(default=7200)  # ~4h at a hypothetical 2s cadence; ~5 days at bc-2's ~67s/block
+    # #3246: caller-supplied voting windows are bounded. A seconds-long
+    # window lets a quorum-sized holder close a proposal before opponents
+    # can vote; an unbounded one keeps it ACTIVE forever. The minimum
+    # defaults to the configured period's wall-clock equivalent
+    # (voting_period_blocks * 2s); set min_voting_window_seconds > 0 to
+    # override, 0 derives. The maximum is a hard ceiling in seconds.
+    min_voting_window_seconds: int = Field(default=0)
+    max_voting_window_seconds: int = Field(default=2592000)  # 30 days
+    voting_window_start_skew_seconds: int = Field(default=3600)
     quorum_percent: float = Field(default=30.0)
     approval_percent: float = Field(default=50.0)
     timelock_blocks: int = Field(
