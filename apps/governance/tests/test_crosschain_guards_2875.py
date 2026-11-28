@@ -133,30 +133,58 @@ def _succeeded_proposal(client: TestClient, test_database_path, target_chains: l
     return pid
 
 
+def _exec_signed_tx(proposal_id: str, chain_id: str, addr: str, execution_payload: dict) -> dict[str, Any]:
+    """#3255: execute-cross-chain now relays client-signed txs — the payload
+    must carry the sealed execution_payload and the proposer as executor."""
+    return {
+        "from": addr,
+        "to": addr,
+        "amount": 0,
+        "fee": 1,
+        "nonce": 0,
+        "type": "GOVERNANCE_EXECUTE",
+        "chain_id": chain_id,
+        "payload": {
+            "proposal_id": proposal_id,
+            "executor": addr,
+            "chain_id": chain_id,
+            "execution_payload": execution_payload,
+        },
+        "signature": "0x" + "ab" * 65,
+    }
+
+
 def test_execute_cross_chain_is_idempotent_per_chain(client: TestClient, test_database_path, monkeypatch) -> None:
     from governance_service.clients.blockchain import BlockchainClient
 
+    addr = _address(PRIVKEY)
+    sealed_payload = {"param": "value"}
     pid = _succeeded_proposal(client, test_database_path, ["ait-side-1", "ait-side-2"])
 
     async def _head(self, chain_id=None):
         return 10**9
 
+    async def _sealed(self, proposal_id, chain_id=None):
+        return {"execution_payload": sealed_payload}
+
     submitted: list[str] = []
 
-    async def _submit(self, tx_data):
-        submitted.append(tx_data["chain_id"])
-        return {"tx_hash": f"0x{tx_data['chain_id']}"}
+    async def _submit_signed(self, signed_tx):
+        submitted.append(signed_tx["chain_id"])
+        return {"tx_hash": f"0x{signed_tx['chain_id']}"}
 
     monkeypatch.setattr(BlockchainClient, "get_block_height", _head)
-    monkeypatch.setattr(BlockchainClient, "submit_transaction", _submit)
+    monkeypatch.setattr(BlockchainClient, "get_sealed_governance_proposal", _sealed)
+    monkeypatch.setattr(BlockchainClient, "submit_signed_governance_tx", _submit_signed)
 
-    r1 = client.post(f"/v1/governance/proposals/{pid}/execute-cross-chain", json=_signed({}))
+    signed_txs = {c: _exec_signed_tx(pid, c, addr, sealed_payload) for c in ("ait-side-1", "ait-side-2")}
+    r1 = client.post(f"/v1/governance/proposals/{pid}/execute-cross-chain", json=_signed({"signed_txs": signed_txs}))
     assert r1.status_code == 200, r1.text
     assert sorted(r1.json()["executed_on"]) == ["ait-side-1", "ait-side-2"]
     assert sorted(submitted) == ["ait-side-1", "ait-side-2"]
 
     # Second call: both chains already recorded — no resubmission.
-    r2 = client.post(f"/v1/governance/proposals/{pid}/execute-cross-chain", json=_signed({}))
+    r2 = client.post(f"/v1/governance/proposals/{pid}/execute-cross-chain", json=_signed({"signed_txs": signed_txs}))
     assert r2.status_code == 200, r2.text
     assert r2.json()["executed_on"] == []
     assert sorted(r2.json()["skipped_already_executed"]) == ["ait-side-1", "ait-side-2"]

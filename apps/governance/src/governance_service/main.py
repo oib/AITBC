@@ -817,6 +817,11 @@ class PropagateRequest(BaseModel):
     """Request body for cross-chain proposal propagation."""
 
     target_chains: list[str]
+    # #3255: per-chain client-signed txs — ``{chain_id: signed_tx}``. The
+    # cross-chain tx claims ``from = proposal.proposer_id``, so each target
+    # chain needs a tx signed by the proposer's key (the caller, bound by
+    # _bind_actor). Relaying an unsigned tx just collects a node-side 403.
+    signed_txs: dict[str, dict[str, Any]] | None = None
     # PI-API-002 (#1178): caller signature fields — optional on the model so
     # construction stays compatible, enforced by the route handler.
     caller_address: str | None = None
@@ -830,10 +835,15 @@ class SignedCallRequest(BaseModel):
     caller_address: str | None = None
     signature: str | None = None
     timestamp: float | None = None
+    # #3255: per-chain client-signed txs for execute-cross-chain.
+    signed_txs: dict[str, dict[str, Any]] | None = None
 
 
 def _signed_call_body(request: BaseModel | None) -> dict[str, Any]:
-    return request.model_dump() if request is not None else {}
+    # exclude_unset: the caller signs the JSON it actually sent — dumping
+    # defaults (e.g. a None signed_txs the client never sent) would break
+    # signature verification (#3255).
+    return request.model_dump(exclude_unset=True) if request is not None else {}
 
 
 # #2875: cross-chain fan-out is caller-influenced (PropagateRequest bodies and
@@ -860,6 +870,45 @@ def _cross_chain_targets(raw: Any) -> list[str] | None:
     return out
 
 
+def _verify_cross_chain_payload(signed_tx: dict[str, Any], expected: dict[str, Any]) -> None:
+    """#3255: a client-signed cross-chain tx must carry the proposal's own
+    payload fields — ``_verify_client_signed_tx`` only binds
+    proposal_id/proposer/executor/chain_id, so without this a signer could
+    attach a valid signature to altered title/description/parameters and
+    propagate a different proposal to the target chain. Dict values compare
+    by equality; everything else by string form."""
+    payload = signed_tx.get("payload") or {}
+    for key, want in expected.items():
+        got = payload.get(key)
+        if isinstance(want, dict):
+            if got != want:
+                raise ValueError(f"signed_tx.payload.{key} does not match the proposal")
+        elif str(got if got is not None else "") != str(want if want is not None else ""):
+            raise ValueError(f"signed_tx.payload.{key} does not match the proposal")
+
+
+async def _submit_signed_cross_chain_tx(
+    svc: GovernanceService,
+    signed_tx: Any,
+    tx_type: str,
+    signer: str,
+    binding: dict[str, Any],
+    payload_check: dict[str, Any],
+) -> dict[str, Any]:
+    """#3255: verify + relay one client-signed cross-chain governance tx.
+
+    Replaces the old ``signature: ""`` relay that the node always rejected
+    with 403 — every target used to land in ``failed[]`` looking like a
+    per-chain outage. Raises ValueError on a missing/mismatched tx; callers
+    catch it per-chain like any other submit error.
+    """
+    if not isinstance(signed_tx, dict):
+        raise ValueError("no client-signed tx supplied for this chain")
+    svc._verify_client_signed_tx(signed_tx, tx_type, signer, binding)
+    _verify_cross_chain_payload(signed_tx, payload_check)
+    return await svc._blockchain.submit_signed_governance_tx(signed_tx)
+
+
 async def _require_cross_chain_signature(body: dict[str, Any]) -> str:
     """PI-API-002 (#1178): propagate / aggregate-votes / execute-cross-chain
     used to accept any caller — the submitted on-chain tx claims
@@ -881,9 +930,10 @@ async def propagate_proposal(
 ) -> dict[str, Any]:
     """Propagate a proposal to one or more target chains (v0.7.4 §B2).
 
-    Submits a GOVERNANCE_PROPOSE transaction for the proposal on each
-    target chain via the blockchain node's bridge RPC. The proposal must
-    already exist on the hub chain.
+    Relays a client-signed GOVERNANCE_PROPOSE transaction per target chain
+    via ``request.signed_txs`` (#3255 — unsigned relays were always rejected
+    by the node). The proposal must already exist on the hub chain, and the
+    caller must be the proposer.
     """
     from .config import settings
 
@@ -915,11 +965,15 @@ async def propagate_proposal(
     propagated_to: list[str] = []
     failed: list[str] = []
     tx_hashes: dict[str, str] = {}
+    signed_txs = request.signed_txs or {}
 
     for chain_id in target_chains:
         try:
-            payload = {
-                "type": "GOVERNANCE_PROPOSE",
+            # #3255: the tx claims from = proposal.proposer_id, so it must be
+            # signed by the proposer's key — supplied per-chain by the caller
+            # (who _bind_actor already proved IS the proposer). The payload
+            # must carry this proposal's own fields verbatim.
+            expected_payload = {
                 "proposal_id": proposal_id,
                 "proposer": proposal.proposer_id,
                 "title": proposal.title,
@@ -928,16 +982,14 @@ async def propagate_proposal(
                 "parameters": proposal.proposal_value,
                 "chain_id": chain_id,
             }
-            tx_data = {
-                "chain_id": chain_id,
-                "from": proposal.proposer_id,
-                "to": proposal.proposer_id,
-                "amount": 0,
-                "type": "GOVERNANCE_PROPOSE",
-                "payload": payload,
-                "signature": "",
-            }
-            result = await svc._blockchain.submit_transaction(tx_data)
+            result = await _submit_signed_cross_chain_tx(
+                svc,
+                signed_txs.get(chain_id),
+                "GOVERNANCE_PROPOSE",
+                proposal.proposer_id,
+                {"proposal_id": proposal_id, "proposer": proposal.proposer_id, "chain_id": chain_id},
+                expected_payload,
+            )
             tx_hash = result.get("tx_hash", "")
             tx_hashes[chain_id] = tx_hash
             propagated_to.append(chain_id)
@@ -996,11 +1048,12 @@ async def aggregate_votes(
     svc: Annotated[GovernanceService, Depends(get_governance_service)],
     request: SignedCallRequest | None = None,
 ) -> dict[str, Any]:
-    """Aggregate votes for a proposal from all chains (v0.7.4 §B2).
+    """Aggregate votes for a proposal (v0.7.4 §B2).
 
-    Queries the local vote tally for the proposal. In a multi-chain
-    deployment, this would also query each registered chain for votes
-    cast on this proposal and merge them into the hub chain's tally.
+    #3255: reads ONLY the local vote tally — there is no cross-chain vote
+    ``chains_aggregated`` fan-out; the field names this service's own RPC
+    URL so callers can see the tally is single-chain. Multi-chain tally
+    merging is not implemented.
 
     #1649: ``total_for``/``total_against``/``total_abstain`` are
     token-weighted sums of ``voting_power_used`` (previously raw vote-row
@@ -1040,9 +1093,10 @@ async def execute_cross_chain(
 ) -> dict[str, Any]:
     """Execute a proposal on all chains after approval (v0.7.4 §B2).
 
-    Submits a GOVERNANCE_EXECUTE transaction to each target chain via
-    the blockchain node's bridge RPC. The proposal must have passed
-    voting and the timelock must have expired on the hub chain.
+    Relays a client-signed GOVERNANCE_EXECUTE transaction per pending target
+    chain via ``request.signed_txs`` (#3255). Each tx's payload must carry
+    the ``execution_payload`` sealed at PROPOSE on that chain (v13 binding);
+    chains without one fail locally rather than relaying a rejection.
     """
     from .config import settings
 
@@ -1091,25 +1145,36 @@ async def execute_cross_chain(
     skipped: list[str] = [c for c in target_chains if c in executions]
     failed: list[str] = []
     tx_hashes: dict[str, str] = {c: executions[c].get("tx_hash", "") for c in skipped}
+    signed_txs = request.signed_txs if request is not None else None
+    signed_txs = signed_txs or {}
 
     for chain_id in pending:
         try:
-            payload = {
-                "type": "GOVERNANCE_EXECUTE",
-                "proposal_id": proposal_id,
-                "executor": proposal.proposer_id,
-                "chain_id": chain_id,
-            }
-            tx_data = {
-                "chain_id": chain_id,
-                "from": proposal.proposer_id,
-                "to": proposal.proposer_id,
-                "amount": 0,
-                "type": "GOVERNANCE_EXECUTE",
-                "payload": payload,
-                "signature": "",
-            }
-            result = await svc._blockchain.submit_transaction(tx_data)
+            # #3255: same client-signed requirement as propagate — the EXECUTE
+            # tx claims executor = proposal.proposer_id. The v13 binding also
+            # needs the execution_payload sealed at PROPOSE on the target
+            # chain; without it the node rejects the tx, so fail the chain
+            # locally instead of relaying a guaranteed rejection.
+            sealed = await svc._blockchain.get_sealed_governance_proposal(proposal_id, chain_id)
+            sealed_payload = (sealed or {}).get("execution_payload")
+            if not isinstance(sealed_payload, dict):
+                raise ValueError(
+                    f"no sealed execution_payload for proposal {proposal_id} on {chain_id} — "
+                    "propagate the proposal to that chain first"
+                )
+            result = await _submit_signed_cross_chain_tx(
+                svc,
+                signed_txs.get(chain_id),
+                "GOVERNANCE_EXECUTE",
+                proposal.proposer_id,
+                {"proposal_id": proposal_id, "executor": proposal.proposer_id, "chain_id": chain_id},
+                {
+                    "proposal_id": proposal_id,
+                    "executor": proposal.proposer_id,
+                    "chain_id": chain_id,
+                    "execution_payload": sealed_payload,
+                },
+            )
             tx_hash = result.get("tx_hash", "")
             tx_hashes[chain_id] = tx_hash
             executed_on.append(chain_id)
