@@ -1195,14 +1195,34 @@ async def _handle_inflight(cfg: ExchangeCfg, row: dict[str, Any]) -> None:
             await _set_status_and_mirror(
                 cfg, row, "needs_review", error="release outcome unverifiable", expected_statuses={row["status"]}
             )
+        age = wdm._release_intent_age_seconds(row)
+        age_txt = f"{int(age)}s" if age != float("inf") else "unknown"
         if reason == "absent_in_grace":
             logger.warning(
                 "Settlement %s (%s) not yet visible on-chain — inside absence grace; parked",
                 row["id"],
                 row["status"],
             )
+        elif reason in ("chain_view", "nonce_pending") and age < wdm.ETH_RELEASE_ABSENCE_GRACE_SECONDS:
+            # ETH-18 port: a pending/below-depth view on a just-broadcast
+            # release is a normal delay, not an incident — WARNING like
+            # the sell lane; verify_error and a consumed nonce keep ERROR.
+            logger.warning(
+                "Settlement %s (%s) not yet confirmed on-chain — reason=%s, age=%s (grace %ds); parked needs_review",
+                row["id"],
+                row["status"],
+                reason,
+                age_txt,
+                wdm.ETH_RELEASE_ABSENCE_GRACE_SECONDS,
+            )
         else:
-            logger.error("Settlement %s (%s) still unverifiable — needs review", row["id"], row["status"])
+            logger.error(
+                "Settlement %s (%s) still unverifiable — needs review (reason=%s, age=%s)",
+                row["id"],
+                row["status"],
+                reason,
+                age_txt,
+            )
 
 
 async def _handle_released(cfg: ExchangeCfg, row: dict[str, Any]) -> None:
