@@ -7,6 +7,7 @@ miner that stopped heartbeating stayed matchable forever.
 from __future__ import annotations
 
 import datetime as dt
+import hashlib
 from decimal import Decimal
 
 import pytest
@@ -40,7 +41,8 @@ async def db_session():
 def _miner(miner_id: str, **overrides) -> Miner:
     kwargs = {
         "miner_id": miner_id,
-        "api_key_hash": "h" * 64,
+        # #3227: api_key_hash is unique — derive a distinct hash per miner_id.
+        "api_key_hash": hashlib.sha256(miner_id.encode()).hexdigest(),
         "addr": "/ip4/127.0.0.1/tcp/9000",
         "proto": "tcp",
         "gpu_vram_gb": 24.0,

@@ -42,14 +42,23 @@ def registration_key(monkeypatch: pytest.MonkeyPatch) -> None:
 
 
 class _Session:
-    def __init__(self, existing: object | None) -> None:
+    def __init__(self, existing: object | None, api_key_owner: str | None = None) -> None:
         self._existing = existing
+        self._api_key_owner = api_key_owner
         self.commit = AsyncMock()
         self.refresh = AsyncMock()
         self.delete = MagicMock()
 
     async def get(self, model: object, pk: str) -> object | None:
         return self._existing
+
+    async def execute(self, stmt: Any) -> Any:
+        """Stand-in for the #3227 api_key_hash ownership lookup."""
+        scalars = MagicMock()
+        scalars.first.return_value = self._api_key_owner
+        result = MagicMock()
+        result.scalars.return_value = scalars
+        return result
 
 
 def _request(miner_id: str = "m-1", api_key: str = "key-1", registration_key: str | None = None) -> MinerRegisterRequest:
@@ -182,6 +191,35 @@ async def test_first_registration_fails_closed_when_unconfigured(
         with pytest.raises(HTTPException) as exc:
             await register_miner(_request(registration_key="anything"), session, MagicMock())  # type: ignore[arg-type]
     assert exc.value.status_code == 503
+    repo.register_miner.assert_not_awaited()
+
+
+# ------------------------------------------------- #3227 api-key-uniqueness pins
+
+
+@pytest.mark.asyncio
+async def test_new_miner_id_with_registered_api_key_is_409(registration_key: None) -> None:
+    """#3227: api_key_hash is unique — a second miner_id presenting an
+    already-registered key must get a readable 409, not a commit-time 500."""
+    session = _Session(None, api_key_owner="other-miner")
+    repo = _repo_mock()
+    with patch("poolhub.app.routers.miners.MinerRepository", return_value=repo):
+        with pytest.raises(HTTPException) as exc:
+            await register_miner(_request(registration_key=_REG_KEY), session, MagicMock())  # type: ignore[arg-type]
+    assert exc.value.status_code == 409
+    repo.register_miner.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_api_key_collision_is_reported_before_registration_gate() -> None:
+    """The 409 names the real problem even when no registration_key was sent —
+    the ownership check runs before the first-registration gate."""
+    session = _Session(None, api_key_owner="other-miner")
+    repo = _repo_mock()
+    with patch("poolhub.app.routers.miners.MinerRepository", return_value=repo):
+        with pytest.raises(HTTPException) as exc:
+            await register_miner(_request(), session, MagicMock())  # type: ignore[arg-type]
+    assert exc.value.status_code == 409
     repo.register_miner.assert_not_awaited()
 
 

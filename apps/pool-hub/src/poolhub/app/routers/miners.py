@@ -13,6 +13,7 @@ from aitbc.auth import APIKeyAuthenticator
 from fastapi import APIRouter, Depends, HTTPException, status
 from pydantic import BaseModel, Field, field_validator
 from redis.asyncio import Redis
+from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from ...models import Miner
@@ -38,20 +39,24 @@ _operator_auth = APIKeyAuthenticator(
 
 
 class MinerRegisterRequest(BaseModel):
-    miner_id: str
-    api_key: str
-    addr: str = "localhost"
-    proto: str = "http"
+    # #3227: every bound below matches the miners column it lands in — an
+    # over-length string or out-of-range int used to reach Postgres and 500
+    # (String(64) miner_id, Integer max_parallel), and an empty api_key used
+    # to hash to a usable credential.
+    miner_id: str = Field(min_length=1, max_length=64)
+    api_key: str = Field(min_length=1, max_length=512)
+    addr: str = Field(default="localhost", max_length=256)
+    proto: str = Field(default="http", max_length=32)
     gpu_vram_gb: float = 0.0
-    gpu_name: str | None = None
-    cpu_cores: int = 1
+    gpu_name: str | None = Field(default=None, max_length=128)
+    cpu_cores: int = Field(default=1, ge=0, le=4096)
     ram_gb: float = 0.0
-    max_parallel: int = 1
+    max_parallel: int = Field(default=1, ge=1, le=1024)
     base_price: str = "0.01"
-    tags: dict[str, Any] = Field(default_factory=dict)
-    capabilities: list[str] = Field(default_factory=list)
-    region: str | None = "localhost"
-    chain_id: str = "ait-hub"
+    tags: dict[str, Any] = Field(default_factory=dict, max_length=64)
+    capabilities: list[Annotated[str, Field(max_length=128)]] = Field(default_factory=list, max_length=64)
+    region: str | None = Field(default="localhost", max_length=64)
+    chain_id: str = Field(default="ait-hub", max_length=64)
     wallet_address: str | None = None
     # #3059: operator-issued shared secret (POOLHUB_MINER_REGISTRATION_KEY),
     # required only when no miner row exists yet for miner_id. Ignored on
@@ -70,6 +75,26 @@ class MinerRegisterRequest(BaseModel):
             raise ValueError("base_price must be a decimal number") from exc
         if not price.is_finite() or price < 0 or price > Decimal("999999999999.99999999"):
             raise ValueError("base_price must be a finite Decimal in [0, 999999999999.99999999]")
+        return v
+
+    @field_validator("api_key")
+    @classmethod
+    def _nonblank_api_key(cls, v: str) -> str:
+        # #3227: min_length=1 still admits "   " — a whitespace credential is
+        # not a key.
+        if not v.strip():
+            raise ValueError("api_key must not be blank")
+        return v
+
+    @field_validator("tags")
+    @classmethod
+    def _bounded_tags(cls, v: dict[str, Any]) -> dict[str, Any]:
+        # #3227: tags land in a JSONB column unbounded — cap key count (Field)
+        # and per-entry size so a registration payload cannot smuggle a
+        # megabyte blob into every miner row.
+        for key, value in v.items():
+            if len(key) > 64 or len(str(value)) > 256:
+                raise ValueError("tags keys must be <=64 chars and values <=256 chars")
         return v
 
     @field_validator("gpu_vram_gb", "ram_gb")
@@ -158,6 +183,16 @@ async def register_miner(
         if existing.api_key_hash != api_key_hash:
             raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="miner_id already registered")
     else:
+        # #3227: api_key_hash is unique — a new miner_id presenting an
+        # already-registered key would collide at commit. Reject it here with
+        # a readable 409 instead of a 500, and before the registration-key
+        # gate so the error names the real problem.
+        key_owner = await session.execute(select(Miner.miner_id).where(Miner.api_key_hash == api_key_hash))
+        if key_owner.scalars().first() is not None:
+            raise HTTPException(
+                status_code=status.HTTP_409_CONFLICT,
+                detail="api_key is already registered to another miner",
+            )
         _require_first_registration_key(data.registration_key)
 
     miner = await repo.register_miner(

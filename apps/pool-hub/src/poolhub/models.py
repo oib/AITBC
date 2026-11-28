@@ -68,6 +68,13 @@ class Miner(Base):
     chain_id: Mapped[str] = mapped_column(String(64), default="ait-hub", index=True)
     wallet_address: Mapped[str | None] = mapped_column(String(128), nullable=True)
 
+    # #3227: api_key_hash is the bearer credential itself — two miners sharing
+    # a key made get_miner_from_token resolve whichever row the DB returned
+    # first. The constraint makes the credential single-owner; existing DBs
+    # get it from the alembic revision (which refuses to run over duplicate
+    # hashes rather than silently picking a survivor).
+    __table_args__ = (UniqueConstraint("api_key_hash", name="uq_miners_api_key_hash"),)
+
     status: Mapped[MinerStatus] = relationship(back_populates="miner", cascade="all, delete-orphan", uselist=False)
     feedback: Mapped[list[Feedback]] = relationship(back_populates="miner", cascade="all, delete-orphan")
     # #3214: these three children previously reached Miner only through a

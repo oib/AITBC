@@ -974,6 +974,16 @@
               }
             }
           },
+          "409": {
+            "description": "api_key is already registered to another miner",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
           "503": {
             "description": "first-time miner registration is not configured on this pool hub",
             "content": {
@@ -2410,19 +2420,25 @@
         "properties": {
           "miner_id": {
             "type": "string",
+            "maxLength": 64,
+            "minLength": 1,
             "title": "Miner Id"
           },
           "api_key": {
             "type": "string",
+            "maxLength": 512,
+            "minLength": 1,
             "title": "Api Key"
           },
           "addr": {
             "type": "string",
+            "maxLength": 256,
             "title": "Addr",
             "default": "localhost"
           },
           "proto": {
             "type": "string",
+            "maxLength": 32,
             "title": "Proto",
             "default": "http"
           },
@@ -2434,7 +2450,8 @@
           "gpu_name": {
             "anyOf": [
               {
-                "type": "string"
+                "type": "string",
+                "maxLength": 128
               },
               {
                 "type": "null"
@@ -2444,6 +2461,8 @@
           },
           "cpu_cores": {
             "type": "integer",
+            "maximum": 4096.0,
+            "minimum": 0.0,
             "title": "Cpu Cores",
             "default": 1
           },
@@ -2454,6 +2473,8 @@
           },
           "max_parallel": {
             "type": "integer",
+            "maximum": 1024.0,
+            "minimum": 1.0,
             "title": "Max Parallel",
             "default": 1
           },
@@ -2465,19 +2486,23 @@
           "tags": {
             "additionalProperties": true,
             "type": "object",
+            "maxProperties": 64,
             "title": "Tags"
           },
           "capabilities": {
             "items": {
-              "type": "string"
+              "type": "string",
+              "maxLength": 128
             },
             "type": "array",
+            "maxItems": 64,
             "title": "Capabilities"
           },
           "region": {
             "anyOf": [
               {
-                "type": "string"
+                "type": "string",
+                "maxLength": 64
               },
               {
                 "type": "null"
@@ -2488,6 +2513,7 @@
           },
           "chain_id": {
             "type": "string",
+            "maxLength": 64,
             "title": "Chain Id",
             "default": "ait-hub"
           },
