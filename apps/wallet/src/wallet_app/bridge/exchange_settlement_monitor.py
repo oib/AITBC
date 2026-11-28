@@ -251,8 +251,19 @@ def exchange_prepaid_float_liability() -> Decimal:
     fault condition, not an unprovisioned node.)
     """
     path = _exchange_db_path()
-    if not os.path.exists(path):
+    # #3086: os.path.exists cannot discriminate — it swallows PermissionError
+    # on the file or any parent directory and reports False, which would
+    # misclassify permission drift (a fault this fix targets) as
+    # unprovisioned-zero and let payouts proceed blind. Probe with a real
+    # open instead: FileNotFoundError is the only legitimate zero; every
+    # other OSError propagates so _pending_eth_reserve classifies the read
+    # as unknown and fails the payout lanes closed.
+    try:
+        probe_fd = os.open(path, os.O_RDONLY)
+    except FileNotFoundError:
         return Decimal("0")
+    else:
+        os.close(probe_fd)
     conn = sqlite3.connect(f"file:{path}?mode=ro", uri=True, timeout=10)
     try:
         deposits = Decimal("0")

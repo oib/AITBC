@@ -150,6 +150,37 @@ class TestPrepaidFloatLiability:
         with pytest.raises(sqlite3.Error):
             esm.exchange_prepaid_float_liability()
 
+    def test_permission_denied_parent_is_unknown_not_zero(self, tmp_path, monkeypatch):
+        """#3086: os.path.exists swallows PermissionError on the file or any
+        parent directory and reports False — permission drift (a fault #3072
+        explicitly targets) was misclassified as unprovisioned-zero and
+        payouts proceeded blind. The discriminating open must let
+        PermissionError propagate so the reserve fails closed."""
+        restricted = tmp_path / "locked"
+        restricted.mkdir()
+        db = restricted / "exchange.db"
+        db.write_bytes(b"")
+        restricted.chmod(0)
+        try:
+            monkeypatch.setenv("EXCHANGE_DATABASE_URL", f"sqlite:///{db}")
+            with pytest.raises(PermissionError):
+                esm.exchange_prepaid_float_liability()
+        finally:
+            restricted.chmod(0o700)
+
+    def test_permission_denied_file_is_unknown_not_zero(self, tmp_path, monkeypatch):
+        """#3086: same boundary on the file itself — an unreadable
+        exchange.db is unknown liability, never the unprovisioned zero."""
+        db = tmp_path / "exchange.db"
+        db.write_bytes(b"")
+        db.chmod(0)
+        try:
+            monkeypatch.setenv("EXCHANGE_DATABASE_URL", f"sqlite:///{db}")
+            with pytest.raises(PermissionError):
+                esm.exchange_prepaid_float_liability()
+        finally:
+            db.chmod(0o600)
+
     def test_exchange_db_without_prepaid_tables_is_unknown(self, tmp_path, monkeypatch):
         """#3072: an exchange.db that exists but lacks the prepaid tables is
         a schema mismatch — unknown, not the unprovisioned-node zero."""
