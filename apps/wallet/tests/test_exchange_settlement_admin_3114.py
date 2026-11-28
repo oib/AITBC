@@ -299,3 +299,155 @@ def test_confirm_swept_refuses_unsealed_gate(ledger):
     rc = asyncio.run(admin._cmd_confirm_swept(bridge_db, fake_mon, fake_drv, fake_sellmon, _args(ref=sid, confirm=True)))
     assert rc == 1
     assert _by_id(sid)["status"] == "needs_review_sweep"
+
+
+# --- redrive (#3365): dead-intent proof + fresh-intent recovery ------------
+
+
+def _cfg_ns():
+    return SimpleNamespace(escrow=SimpleNamespace(treasury_address=TREASURY, escrow_address="0x" + "55" * 20), seal_depth=3)
+
+
+def _fake_drv(find=None):
+    drv = SimpleNamespace()
+
+    async def _find(cfg, nonce, to, amount, ref):
+        return await find(cfg, nonce, to, amount, ref) if find else None
+
+    drv._find_escrow_outflow = _find
+    return drv
+
+
+def _fake_sellmon(account_nonce):
+    sellmon = SimpleNamespace()
+
+    async def _view(address):
+        return account_nonce, Decimal("10")
+
+    sellmon._account_view = _view
+    return sellmon
+
+
+def _parked_blobless(**over):
+    """needs_review_sweep with NO recorded intent — the pre-intent
+    reorg/anchor refusal shape (#3365)."""
+    sid = _insert(**over)
+    bridge_db.update_exchange_settlement(sid, "needs_review_sweep", error="parked", expected_statuses={"locked"})
+    return sid
+
+
+def test_clear_escrow_intent_nulls_fields(ledger):
+    sid = _parked_row()
+    ok = bridge_db.update_exchange_settlement(
+        sid, "settling", clear_escrow_intent=True, sweep_rebroadcasts=0, expected_statuses={"needs_review_sweep"}
+    )
+    assert ok
+    row = _by_id(sid)
+    assert row["escrow_out_nonce"] is None and row["escrow_out_tx"] is None
+    assert row["sweep_rebroadcasts"] == 0
+    with pytest.raises(ValueError):
+        bridge_db.update_exchange_settlement(sid, "settling", clear_escrow_intent=True, escrow_out_nonce=3)
+
+
+def test_redrive_consumed_nonce_clears_and_refreshes(ledger):
+    """The audit repro: nonce consumed by a foreign tx + exhausted counter —
+    redrive proves the intent dead, clears escrow_out_*, fresh budget."""
+    sid = _parked_row()
+    bridge_db.update_exchange_settlement(
+        sid, "needs_review_sweep", sweep_rebroadcasts=20, expected_statuses={"needs_review_sweep"}
+    )
+    fake_mon = SimpleNamespace(_exchange_config=_cfg_ns)
+    rc = asyncio.run(admin._cmd_redrive(bridge_db, fake_mon, _fake_drv(), _fake_sellmon(8), _args(ref=sid, confirm=True)))
+    assert rc == 0
+    row = _by_id(sid)
+    assert row["status"] == "settling"
+    assert row["escrow_out_nonce"] is None and row["escrow_out_tx"] is None
+    assert row["sweep_rebroadcasts"] == 0
+    assert "operator:redrive" in (row["error"] or "")
+
+
+def test_redrive_refuses_live_blob_free_nonce(ledger):
+    """Nonce still free + blob present — the old intent may still seal;
+    requeue (same-nonce rebroadcast) is the exit, not a fresh sign."""
+    sid = _parked_row()
+    fake_mon = SimpleNamespace(_exchange_config=_cfg_ns)
+    rc = asyncio.run(admin._cmd_redrive(bridge_db, fake_mon, _fake_drv(), _fake_sellmon(7), _args(ref=sid, confirm=True)))
+    assert rc == 1
+    row = _by_id(sid)
+    assert row["status"] == "needs_review_sweep" and row["escrow_out_nonce"] == 7
+
+
+def test_redrive_refuses_sealed_outflow(ledger):
+    """A matching sealed outflow means the intent DID land — confirm-swept
+    territory, never a fresh sign (double-pay)."""
+    sid = _parked_row()
+    fake_mon = SimpleNamespace(_exchange_config=_cfg_ns)
+
+    async def _find(cfg, nonce, to, amount, ref):
+        return {"tx_hash": "0x" + "77" * 32, "nonce": nonce}
+
+    rc = asyncio.run(admin._cmd_redrive(bridge_db, fake_mon, _fake_drv(_find), _fake_sellmon(8), _args(ref=sid, confirm=True)))
+    assert rc == 1
+    assert _by_id(sid)["status"] == "needs_review_sweep"
+
+
+def test_redrive_blobless_order_refund(ledger):
+    """Blob-less park on an order_refund row — refund lane inferred from
+    kind, no chain probes needed (no recorded nonce)."""
+    sid = _parked_blobless(kind="order_refund", ref_id=-9)
+    fake_mon = SimpleNamespace(_exchange_config=_cfg_ns)
+    rc = asyncio.run(admin._cmd_redrive(bridge_db, fake_mon, _fake_drv(), _fake_sellmon(0), _args(ref=sid, confirm=True)))
+    assert rc == 0
+    row = _by_id(sid)
+    assert row["status"] == "refunding"
+
+
+def test_redrive_blobless_settle_hash_lane(ledger):
+    """Blob-less trade park with a recorded settle leg hash → settle lane."""
+    sid = _insert()
+    bridge_db.update_exchange_settlement(
+        sid,
+        "needs_review_sweep",
+        settle_ait_tx_hash="0x" + "aa" * 32,
+        error="parked",
+        expected_statuses={"locked"},
+    )
+    fake_mon = SimpleNamespace(_exchange_config=_cfg_ns)
+    rc = asyncio.run(admin._cmd_redrive(bridge_db, fake_mon, _fake_drv(), _fake_sellmon(0), _args(ref=sid, confirm=True)))
+    assert rc == 0
+    assert _by_id(sid)["status"] == "settling"
+
+
+def test_redrive_blobless_requires_lane_assertion(ledger):
+    """No blob, no settle hash — the lane is underdetermined; --lane is
+    the operator's assertion."""
+    sid = _parked_blobless()
+    fake_mon = SimpleNamespace(_exchange_config=_cfg_ns)
+    rc = asyncio.run(admin._cmd_redrive(bridge_db, fake_mon, _fake_drv(), _fake_sellmon(0), _args(ref=sid, confirm=True)))
+    assert rc == 1
+    assert _by_id(sid)["status"] == "needs_review_sweep"
+
+    rc = asyncio.run(
+        admin._cmd_redrive(bridge_db, fake_mon, _fake_drv(), _fake_sellmon(0), _args(ref=sid, lane="refund", confirm=True))
+    )
+    assert rc == 0
+    assert _by_id(sid)["status"] == "refunding"
+
+
+def test_redrive_rejects_wrong_lane_on_order_refund(ledger):
+    sid = _parked_blobless(kind="order_refund", ref_id=-10)
+    fake_mon = SimpleNamespace(_exchange_config=_cfg_ns)
+    rc = asyncio.run(
+        admin._cmd_redrive(bridge_db, fake_mon, _fake_drv(), _fake_sellmon(0), _args(ref=sid, lane="settle", confirm=True))
+    )
+    assert rc == 1
+    assert _by_id(sid)["status"] == "needs_review_sweep"
+
+
+def test_redrive_dry_run_writes_nothing(ledger):
+    sid = _parked_row()
+    fake_mon = SimpleNamespace(_exchange_config=_cfg_ns)
+    rc = asyncio.run(admin._cmd_redrive(bridge_db, fake_mon, _fake_drv(), _fake_sellmon(8), _args(ref=sid)))
+    assert rc == 0
+    row = _by_id(sid)
+    assert row["status"] == "needs_review_sweep" and row["escrow_out_nonce"] == 7
