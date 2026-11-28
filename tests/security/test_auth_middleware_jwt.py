@@ -173,6 +173,42 @@ class TestAuthMiddlewareBearer:
         assert resp.status_code == 401
         assert resp.json() == {"detail": "Authentication required"}
 
+    @pytest.mark.parametrize("scheme", ["bearer", "BEARER", "Bearer", "bEaReR"])
+    def test_bearer_scheme_case_insensitive(self, monkeypatch, scheme):
+        """RFC 7235: the auth scheme is case-insensitive — every casing of
+        ``bearer`` must reach the JWT path identically, matching
+        ``HTTPBearerOrApiKey`` and ``users.py::_extract_token`` (#3119)."""
+        seen: list[str] = []
+
+        def _fake(token: str, required_role: str | None = None):
+            seen.append(token)
+            return {"sub": "admin-1", "user_id": "legacy-1", "role": "admin"}
+
+        monkeypatch.setattr(jwt_mod, "verify_access_token", _fake)
+        client = TestClient(_make_app())
+        resp = client.get("/v1/admin/dashboard", headers={"Authorization": f"{scheme} tok-1"})
+        assert resp.status_code == 200
+        assert resp.json()["uid"] == "admin-1"
+        assert seen == ["tok-1"]  # token extraction unchanged
+
+    @pytest.mark.parametrize("header", ["BearerX tok-1", "bearerx tok-1", "Basic dXNlcjpwYXNz", "Bearer", "Bearer   "])
+    def test_non_bearer_or_missing_token_rejected(self, monkeypatch, header):
+        """A scheme that merely starts with/contains 'bearer' is not the Bearer
+        scheme; a bare 'Bearer' with no token must not reach the JWT path."""
+        called = False
+
+        def _fake(token: str, required_role: str | None = None):
+            nonlocal called
+            called = True
+            return {"sub": "admin-1", "role": "admin"}
+
+        monkeypatch.setattr(jwt_mod, "verify_access_token", _fake)
+        client = TestClient(_make_app())
+        resp = client.get("/v1/admin/dashboard", headers={"Authorization": header})
+        assert resp.status_code == 401
+        assert resp.json() == {"detail": "Authentication required"}
+        assert called is False
+
 
 class _MemoryRateLimiter:
     """Hermetic RateLimiter: force the in-memory fallback regardless of redis."""
