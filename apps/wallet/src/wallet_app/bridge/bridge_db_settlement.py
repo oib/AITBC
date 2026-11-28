@@ -680,6 +680,19 @@ def insert_monitor_mark(mark: str, detail: str | None = None, outcome: str | Non
     return inserted
 
 
+def delete_monitor_mark(mark: str) -> bool:
+    """Remove a monitor mark so the owning scan re-processes the artifact
+    on its next poll (#3369 admin redrive). Returns True when a row was
+    deleted."""
+    conn = _connect_db()
+    cursor = conn.cursor()
+    cursor.execute("DELETE FROM exchange_monitor_marks WHERE mark = ?", (mark,))
+    conn.commit()
+    deleted = cursor.rowcount > 0
+    conn.close()
+    return deleted
+
+
 def update_monitor_mark(mark: str, outcome: str) -> None:
     conn = _connect_db()
     conn.execute("UPDATE exchange_monitor_marks SET outcome = ? WHERE mark = ?", (outcome, mark))

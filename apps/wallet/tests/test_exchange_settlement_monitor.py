@@ -1088,6 +1088,68 @@ class TestPrepayScan:
         assert len([p for p in exchange_env["posts"] if p["event"] == "prepaid_credit"]) == 1
 
     @pytest.mark.asyncio
+    @pytest.mark.parametrize("node_status", ["seeded", "suspended"])
+    async def test_409_ineligible_node_retries_until_registered(self, exchange_env, node_status):
+        """#3369: the endpoint 409s for EVERY non-'registered' node — a
+        seeded/suspended node is temporarily ineligible, not unattributable.
+        No terminal mark: the deposit retries each poll and credits once the
+        node registers."""
+        from aitbc.crypto.signature_recovery import canonical_address
+
+        cfg = _cfg(exchange_env)
+        exchange_env["post_responses"]["prepaid_credit"] = (409, {"error": "node not registered"})
+        node = canonical_address(SELLER_AIT, strict=True)
+        conn = _exdb(exchange_env)
+        conn.execute(
+            "INSERT INTO node_registry (address, label, status) VALUES (?, ?, ?)",
+            (node, "node-under-test", node_status),
+        )
+        conn.commit()
+        conn.close()
+        insert_exchange_prepay_deposit("0xdepI", "0xfrom", Decimal("0.01"), SELLER_AIT)
+
+        stats = await esm._scan_prepay_credits(cfg, head=1000)
+        assert stats["ineligible"] == 1 and stats["unattributable"] == 0
+        assert monitor_mark("credit:0xdepI") is None
+        # Still unmarked on the next poll — the endpoint keeps refusing.
+        stats = await esm._scan_prepay_credits(cfg, head=1000)
+        assert stats["ineligible"] == 1
+        assert len([p for p in exchange_env["posts"] if p["event"] == "prepaid_credit"]) == 2
+
+        # The node registers — the same deposit credits on the next poll.
+        conn = _exdb(exchange_env)
+        conn.execute("UPDATE node_registry SET status = 'registered' WHERE address = ?", (node,))
+        conn.commit()
+        conn.close()
+        exchange_env["post_responses"].pop("prepaid_credit")
+        stats = await esm._scan_prepay_credits(cfg, head=1000)
+        assert stats["credited"] == 1
+        assert monitor_mark("credit:0xdepI")["outcome"] == "credited"
+
+    @pytest.mark.asyncio
+    async def test_409_registered_race_still_retries(self, exchange_env):
+        """#3369: the registry read happens after the endpoint's — a node
+        that registered in between reads 'registered' here, which must
+        retry (never terminal-mark) so the next poll credits it."""
+        from aitbc.crypto.signature_recovery import canonical_address
+
+        cfg = _cfg(exchange_env)
+        exchange_env["post_responses"]["prepaid_credit"] = (409, {"error": "node not registered"})
+        node = canonical_address(SELLER_AIT, strict=True)
+        conn = _exdb(exchange_env)
+        conn.execute(
+            "INSERT INTO node_registry (address, label, status) VALUES (?, ?, 'registered')",
+            (node, "node-raced"),
+        )
+        conn.commit()
+        conn.close()
+        insert_exchange_prepay_deposit("0xdepR", "0xfrom", Decimal("0.01"), SELLER_AIT)
+
+        stats = await esm._scan_prepay_credits(cfg, head=1000)
+        assert stats["ineligible"] == 1 and stats["unattributable"] == 0
+        assert monitor_mark("credit:0xdepR") is None
+
+    @pytest.mark.asyncio
     async def test_400_marked_rejected_not_retried(self, exchange_env):
         cfg = _cfg(exchange_env)
         exchange_env["post_responses"]["prepaid_credit"] = (400, {"error": "bad address"})
@@ -1879,6 +1941,26 @@ class TestLedgerAdditions:
         assert mark["detail"] == "0xs" and mark["outcome"] == "funded"
         bridge_db.update_monitor_mark("lock:0x1", "ignored")
         assert bridge_db.monitor_mark("lock:0x1")["outcome"] == "ignored"
+
+    def test_prepay_reserve_counts_only_uncredited(self, exchange_env):
+        """#3369: uncredited exchange_prepay deposits reserve their ETH in
+        the shared float; a 'credited' mark hands the liability to the
+        exchange_prepaid term (no double count); terminal-but-unresolved
+        marks (unattributable) keep reserving until an operator resolves
+        the deposit; a status-flipped row leaves the term."""
+        insert_exchange_prepay_deposit("0xres1", "0xfrom", Decimal("0.5"), SELLER_AIT)
+        insert_exchange_prepay_deposit("0xres2", "0xfrom", Decimal("0.25"), SELLER_AIT)
+        insert_monitor_mark("credit:0xres2", detail=SELLER_AIT, outcome="credited")
+        insert_exchange_prepay_deposit("0xres3", "0xfrom", Decimal("0.125"), SELLER_AIT)
+        insert_monitor_mark("credit:0xres3", detail=SELLER_AIT, outcome="unattributable")
+        insert_exchange_prepay_deposit("0xres4", "0xfrom", Decimal("9"), SELLER_AIT)
+        dep4 = bridge_db.get_deposit_by_tx_hash("0xres4")
+        assert dep4 is not None
+        assert bridge_db.update_deposit_status(dep4["id"], "rejected", expected_statuses={"exchange_prepay"})
+
+        assert bridge_db.get_exchange_prepay_eth_reserve() == Decimal("0.625")
+        # The reserve term itself sees the same sum — no other lane holds rows here.
+        assert wdm._pending_eth_reserve() == Decimal("0.625")
 
     def test_exchange_prepay_deposit_stays_out_of_payout_lane(self, exchange_env):
         did = insert_exchange_prepay_deposit("0xpre", "0xfrom", Decimal("0.01"), "0xN0DE")
