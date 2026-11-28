@@ -73,6 +73,7 @@ from .bridge_db import (
     insert_monitor_mark,
     insert_order_refund_with_lock_mark,
     monitor_mark,
+    monitor_marks_with_prefix,
     update_exchange_settlement,
 )
 from .exchange_settlement_driver import (
@@ -696,8 +697,6 @@ async def _scan_prepay_credits(cfg: ExchangeCfg, head: int | None) -> dict[str, 
     stats = {"scanned": 0, "credited": 0, "unattributable": 0, "rejected": 0}
     for tx_hash, node_address, amount_eth in conn_rows:
         stats["scanned"] += 1
-        if monitor_mark(f"credit:{tx_hash}") is not None:
-            continue
         if not node_address:
             # Tag carried no address at all — nothing to credit ever.
             insert_monitor_mark(f"credit:{tx_hash}", detail="", outcome="malformed_tag")
@@ -754,8 +753,18 @@ def _bridge_db_prepay_rows() -> list[tuple[str, str, str]]:
     our own ledger DB."""
     conn = _connect_bridge_db()
     try:
+        # #3373: anti-join the monitor marks in SQL — a deposit whose
+        # ``credit:<tx_hash>`` mark exists (credited/unattributable/
+        # rejected/malformed_tag — every terminal outcome) is never
+        # returned, so the per-poll scan touches only rows still owed a
+        # decision instead of re-reading all history every 30s. Unmarked
+        # rows (401/5xx/post failure) still come back for retry.
         rows = conn.execute(
-            "SELECT tx_hash, recipient, amount_eth FROM eth_deposits WHERE status = 'exchange_prepay'"
+            "SELECT d.tx_hash, d.recipient, d.amount_eth FROM eth_deposits d "
+            "WHERE d.status = 'exchange_prepay' "
+            "AND NOT EXISTS ("
+            "  SELECT 1 FROM exchange_monitor_marks m WHERE m.mark = 'credit:' || d.tx_hash"
+            ")"
         ).fetchall()
     finally:
         conn.close()
@@ -816,11 +825,29 @@ async def _refund_stranded_debits(cfg: ExchangeCfg, stats: dict[str, int]) -> No
             logger.error("debit_refund post failed for order %s: %s", row["order_id"], e)
 
 
+def _straylock_resolved_orders() -> set[int]:
+    """Order ids whose lock remainder was already resolved — one bulk
+    read of the ``straylock:`` marks instead of a per-order probe (#3373)."""
+    resolved: set[int] = set()
+    for mark in monitor_marks_with_prefix("straylock:"):
+        ref = mark.split(":", 1)[1]
+        if ref.isdigit():
+            resolved.add(int(ref))
+    return resolved
+
+
 async def _refund_stranded_locks(cfg: ExchangeCfg, stats: dict[str, int]) -> None:
     """Funded SELL orders that closed without spending their whole lock. The
     remainder is locked_ait − Σ(trade draws); every trade consumes exactly
     its amount+fee from the lock regardless of outcome, so a live trade
-    still owes its draw — refund only once none remain open."""
+    still owes its draw — refund only once none remain open.
+
+    #3373: the remainder only ever shrinks (draws are immutable, the lock
+    is fixed), so every terminal determination is marked ``straylock:<id>``
+    and skipped — resolved orders stop paying the per-order exchange.db
+    trade queries every poll. Orders with live trades stay unmarked: they
+    must be re-checked until the last draw lands."""
+    resolved = _straylock_resolved_orders()
     for row in _ro_all(
         cfg,
         "SELECT id, user_address, locked_ticks, backing_tx_hash, funded_state, status FROM orders "
@@ -828,7 +855,10 @@ async def _refund_stranded_locks(cfg: ExchangeCfg, stats: dict[str, int]) -> Non
         "AND (status IN ('expired', 'cancelled', 'filled') OR funded_state = 'backing_expired')",
     ):
         order_id = int(row["id"])
+        if order_id in resolved:
+            continue
         if get_exchange_settlement("order_refund", order_id) is not None:
+            insert_monitor_mark(f"straylock:{order_id}", outcome="already_refunded")
             continue
         # Trade amounts are TEXT decimals — sum in Python for exactness.
         draws_rows = _ro_all(
@@ -849,10 +879,12 @@ async def _refund_stranded_locks(cfg: ExchangeCfg, stats: dict[str, int]) -> Non
             continue  # live settlements still owe their draw from the lock
         remaining_ait = Decimal(int(row["locked_ticks"])) / Decimal(_TICKS_PER_UNIT) - draw_ait
         if remaining_ait <= 0:
+            insert_monitor_mark(f"straylock:{order_id}", outcome="no_remainder")
             continue
         if remaining_ait <= _sweep_fee_ait():
             # Dust: cumulative-difference fees can leave a remainder that
             # costs more in sweep fee than it returns — leave it in escrow.
+            insert_monitor_mark(f"straylock:{order_id}", outcome="dust")
             logger.info(
                 "Order %s lock remainder %s AIT is at/below the %s AIT sweep fee — no order_refund",
                 row["id"],
@@ -864,6 +896,14 @@ async def _refund_stranded_locks(cfg: ExchangeCfg, stats: dict[str, int]) -> Non
         outcome = await _ensure_order_refund(
             cfg, order_id, sender or str(row["user_address"]), remaining_ait, str(row["backing_tx_hash"]), remainder=True
         )
+        if outcome in ("refunding", "no_sender", "duplicate"):
+            # Every _ensure_order_refund outcome is terminal for this scan:
+            # 'refunding' created the +order_id row; 'no_sender'/'duplicate'
+            # left an operator-parked or already-held row — and the parked
+            # row keys on a lock-derived ref_id the order_refund probe
+            # above cannot see, so without the mark these orders rescan
+            # (and re-park-dedupe) forever.
+            insert_monitor_mark(f"straylock:{order_id}", outcome=outcome)
         if outcome == "refunding":
             stats["refunds"] += 1
 

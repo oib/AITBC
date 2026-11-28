@@ -76,8 +76,10 @@ if TYPE_CHECKING:
         insert_order_refund_with_lock_mark,
         list_exchange_settlements,
         monitor_mark,
+        monitor_marks_with_prefix,
         update_exchange_settlement,
         update_monitor_mark,
+        upsert_monitor_mark,
     )
     from .bridge_db_withdrawals import (
         _WITHDRAWAL_ETH_COMMITTED_STATUSES as _WITHDRAWAL_ETH_COMMITTED_STATUSES,
@@ -852,7 +854,9 @@ _NAME_TO_MODULE = {
     "update_exchange_settlement": "bridge_db_settlement",
     "insert_monitor_mark": "bridge_db_settlement",
     "update_monitor_mark": "bridge_db_settlement",
+    "upsert_monitor_mark": "bridge_db_settlement",
     "monitor_mark": "bridge_db_settlement",
+    "monitor_marks_with_prefix": "bridge_db_settlement",
 }
 
 # Public surface for ``from wallet_app.bridge.bridge_db import *`` — core
@@ -925,7 +929,9 @@ __all__ = [
     "update_exchange_settlement",
     "insert_monitor_mark",
     "update_monitor_mark",
+    "upsert_monitor_mark",
     "monitor_mark",
+    "monitor_marks_with_prefix",
 ]
 
 _PACKAGE = __name__.rpartition(".")[0] or "wallet_app.bridge"

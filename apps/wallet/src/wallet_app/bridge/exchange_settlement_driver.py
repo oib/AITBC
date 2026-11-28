@@ -44,6 +44,7 @@ from .bridge_db import (
     insert_monitor_mark,
     monitor_mark,
     update_exchange_settlement,
+    upsert_monitor_mark,
 )
 
 if TYPE_CHECKING:
@@ -360,17 +361,33 @@ def _mirror_path(current: str, target: str) -> list[str] | None:
     return None
 
 
-async def _mirror_trade_state(cfg: ExchangeCfg, ref_id: str, target: str, row: dict[str, Any]) -> None:
+async def _mirror_trade_state(cfg: ExchangeCfg, ref_id: str, target: str, row: dict[str, Any]) -> bool:
     """Replay the mirror to the ledger's current state.
 
     A 409 means the mirror missed intermediate states — replay the missing
     path in order. Any divergence (mirror ahead, off-lane) is logged; the
-    ledger never blocks on the mirror (user's C5 rule)."""
+    ledger never blocks on the mirror (user's C5 rule).
+
+    Returns True when the mirror is confirmed at ``target`` (already there
+    or every replay post accepted); False when it could not be brought
+    there this pass — ``_mirror_pass`` uses that to decide whether the
+    row's sync mark may be written (#3373)."""
     trade_id = int(ref_id)
     mirror = _ro_one(cfg, "SELECT settlement_state FROM trades WHERE id = ?", (trade_id,))
-    current = str(mirror["settlement_state"]) if mirror and mirror["settlement_state"] else "locked"
+    if mirror is None:
+        # #3373: the trade is gone from exchange.db (written off or pruned)
+        # — the settlement ledger is meant to outlive it. Replaying from
+        # 'locked' would 404-post every poll forever; mark it absent once
+        # (one ERROR line ever) and stay quiet.
+        if insert_monitor_mark(f"mirror_absent:{trade_id}", detail=target):
+            logger.error(
+                "Settlement mirror: trade %s missing from exchange.db — treating as terminal-unknown; no replay",
+                trade_id,
+            )
+        return False
+    current = str(mirror["settlement_state"]) if mirror["settlement_state"] else "locked"
     if current == target:
-        return
+        return True
     path = _mirror_path(current, target)
     if not path:
         logger.error(
@@ -379,7 +396,14 @@ async def _mirror_trade_state(cfg: ExchangeCfg, ref_id: str, target: str, row: d
             current,
             target,
         )
-        return
+        return False
+    hashes = _mirror_hash_fields(row)
+    return await _replay_mirror_path(cfg, trade_id, path, hashes)
+
+
+def _mirror_hash_fields(row: dict[str, Any]) -> dict[str, Any]:
+    """Ledger hash columns -> mirror event fields (last writer wins for
+    the AIT slot: settle leg, then refund leg)."""
     hashes: dict[str, Any] = {}
     if row.get("eth_tx_hash"):
         hashes["eth_tx_hash"] = row["eth_tx_hash"]
@@ -389,6 +413,13 @@ async def _mirror_trade_state(cfg: ExchangeCfg, ref_id: str, target: str, row: d
         hashes["fee_tx_hash"] = row["settle_fee_tx_hash"]
     if row.get("refund_tx_hash"):
         hashes["ait_tx_hash"] = row["refund_tx_hash"]
+    return hashes
+
+
+async def _replay_mirror_path(cfg: ExchangeCfg, trade_id: int, path: list[str], hashes: dict[str, Any]) -> bool:
+    """Post each missing mirror state in order; False stops the replay on
+    the first transport failure or non-200 — the next pass re-derives the
+    remaining path from the mirror's actual position."""
     for state in path:
         try:
             status_code, body = await _post_event(
@@ -397,12 +428,11 @@ async def _mirror_trade_state(cfg: ExchangeCfg, ref_id: str, target: str, row: d
             )
         except Exception as e:  # noqa: BLE001 - mirror post failure stops this replay only
             logger.error("Mirror post for trade %s -> %s failed: %s", trade_id, state, e)
-            return
+            return False
         if status_code != 200:
-            # A refused step stops this replay; the next poll re-derives the
-            # remaining path from the mirror's actual position.
             logger.error("Mirror post for trade %s -> %s refused %s: %s", trade_id, state, status_code, body)
-            return
+            return False
+    return True
 
 
 # --- ETH release (buyer's owed ETH → seller payout) --------------------------
@@ -941,9 +971,21 @@ async def _mirror_pass(cfg: ExchangeCfg) -> int:
     tape behind forever once the row leaves the open worklist."""
     conn = _connect_bridge_db()
     try:
+        # #3373: the pass used to re-read exchange.db for EVERY trade row
+        # ever — O(all history) exchange.db opens + mirror posts per poll.
+        # Rows whose mirror is already confirmed at the ledger status
+        # (``mirror:<ref>`` mark detail == status) or whose trade is gone
+        # from exchange.db (``mirror_absent:<ref>`` mark) are filtered out
+        # in SQL; only rows that actually need a replay are returned.
         rows = conn.execute(
-            "SELECT id, kind, ref_id, status, eth_tx_hash, settle_ait_tx_hash, settle_fee_tx_hash, refund_tx_hash "
-            "FROM exchange_settlements WHERE kind = 'trade'"
+            "SELECT s.id, s.kind, s.ref_id, s.status, s.eth_tx_hash, s.settle_ait_tx_hash, "
+            "s.settle_fee_tx_hash, s.refund_tx_hash "
+            "FROM exchange_settlements s WHERE s.kind = 'trade' "
+            "AND NOT EXISTS ("
+            "  SELECT 1 FROM exchange_monitor_marks m "
+            "  WHERE (m.mark = 'mirror:' || s.ref_id AND m.detail = s.status) "
+            "     OR m.mark = 'mirror_absent:' || s.ref_id"
+            ")"
         ).fetchall()
     finally:
         conn.close()  # noqa: unawaited-async
@@ -959,7 +1001,14 @@ async def _mirror_pass(cfg: ExchangeCfg) -> int:
             "settle_fee_tx_hash": r[6],
             "refund_tx_hash": r[7],
         }
-        await _mirror_trade_state(cfg, str(row["ref_id"]), str(row["status"]), row)
+        ref_id = int(row["ref_id"])
+        status = str(row["status"])
+        if await _mirror_trade_state(cfg, str(ref_id), status, row):
+            # Confirmed at target — record which status was synced so the
+            # next poll skips the exchange.db read entirely. Upsert (not
+            # insert) because the detail legitimately changes as the
+            # ledger status advances.
+            upsert_monitor_mark(f"mirror:{ref_id}", detail=status, outcome="synced")
         mirrored += 1
     return mirrored
 
