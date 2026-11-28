@@ -1,5 +1,5 @@
 [Unit]
-Description=AITBC Wallet Daemon with Multi-Chain Support
+Description=AITBC Wallet Daemon
 After=network.target aitbc-blockchain-node.service
 Wants=aitbc-blockchain-node.service
 # StartLimit* belong in [Unit] — in [Service] systemd ignores them, so the
