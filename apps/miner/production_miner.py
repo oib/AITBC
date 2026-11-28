@@ -20,6 +20,7 @@ from aitbc.exceptions import NetworkError
 from aitbc.media_guard import ffmpeg_input_guard
 from aitbc.network import AITBCHTTPClient
 from aitbc.utils.env import subprocess_env
+from aitbc.utils.time_utils import ExponentialBackoff
 
 import agent_task_executor
 import ipfs_pinning_sweeper
@@ -99,6 +100,12 @@ POLL_FAILURE_WARN_EVERY = 10
 _poll_failures = 0
 MAX_RETRIES = 10
 RETRY_DELAY = 30
+# #3118: total budget for coordinator registration retries at startup. A
+# coordinator restart window (~15s of 5xx every 15-30min) previously killed the
+# miner on the first failed attempt; Restart=on-failure then rate-limited and
+# the fleet's GPU lane stayed down until manual intervention.
+MINER_REGISTER_TIMEOUT_SECONDS = float(os.environ.get("MINER_REGISTER_TIMEOUT_SECONDS", "900") or 900)
+MINER_REGISTER_BACKOFF_MAX_SECONDS = 60.0
 # In-memory set of job IDs currently running in worker threads. Used to report
 # accurate inflight counts to the coordinator and to respect max_concurrent_jobs.
 ACTIVE_JOB_IDS: set[str] = set()
@@ -515,7 +522,7 @@ async def wait_for_coordinator():
     return False
 
 
-def register_miner():
+def register_miner() -> str | None:
     """Register the miner with the coordinator"""
     capabilities = build_gpu_capabilities()
     register_data = {
@@ -533,7 +540,7 @@ def register_miner():
         response = client.post("/v1/miners/register", json=register_data)
         if response:
             logger.info("Successfully registered miner: %s", response)
-            token = response.get("session_token")
+            token: str | None = response.get("session_token")
             if not token:
                 logger.error("Registration succeeded but no session_token returned by coordinator")
                 return None
@@ -544,6 +551,38 @@ def register_miner():
     except NetworkError as e:
         logger.error("Registration error: %s", e)
         return None
+
+
+async def register_miner_with_retry() -> str | None:
+    """Register with capped backoff until the token arrives or the budget is spent.
+
+    #3118: ``register_miner`` makes a single attempt; a transient failure
+    (coordinator mid-restart, 502) used to end the process, and systemd's
+    Restart=on-failure rate limit then kept the miner down. Retrying inside
+    the process rides out the window; only a sustained outage still exits —
+    and it exits once, after minutes of backoff, not in a quick crash loop.
+    """
+    deadline = time.monotonic() + MINER_REGISTER_TIMEOUT_SECONDS
+    backoff = ExponentialBackoff(base_delay=2.0, max_delay=MINER_REGISTER_BACKOFF_MAX_SECONDS)
+    attempt = 0
+    while True:
+        attempt += 1
+        token = register_miner()
+        if token:
+            if attempt > 1:
+                logger.info("Miner registered on attempt %s", attempt)
+            return token
+        remaining = deadline - time.monotonic()
+        if remaining <= 0:
+            logger.error(
+                "Miner registration failed after %s attempts (%.0fs budget exhausted)",
+                attempt,
+                MINER_REGISTER_TIMEOUT_SECONDS,
+            )
+            return None
+        delay = min(backoff.next_delay(), remaining)
+        logger.warning("Miner registration attempt %s failed; retrying in %.1fs", attempt, delay)
+        await asyncio.sleep(delay)
 
 
 def register_market_gpu() -> str | None:
@@ -983,7 +1022,7 @@ async def _initialize() -> tuple[list, int] | None:
     if not await wait_for_coordinator():
         logger.error("Coordinator not available")
         return None
-    session_token = register_miner()
+    session_token = await register_miner_with_retry()
     if not session_token:
         logger.error("Failed to register, exiting")
         return None
