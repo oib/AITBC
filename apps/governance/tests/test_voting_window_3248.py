@@ -109,7 +109,12 @@ async def test_emergency_window_uses_configured_block_time() -> None:
 
 @pytest.mark.asyncio
 async def test_explicit_voting_ends_respected() -> None:
-    explicit = datetime.now(UTC) + timedelta(days=3)
+    # 8 days: inside the merged #3246 bounds — the minimum is the sealed
+    # block window's wall-clock equivalent (7200 blocks x 81s = 6.75 days),
+    # because voting_ends_block always seals block_height + voting_period
+    # regardless of the caller's wall-clock choice. A shorter window would
+    # close wall-clock voting while chain enforcement still runs.
+    explicit = datetime.now(UTC) + timedelta(days=8)
     async with _svc() as svc:
         p = await _create(svc, voting_ends=explicit.replace(tzinfo=None))
     end = p.voting_ends.replace(tzinfo=UTC)
