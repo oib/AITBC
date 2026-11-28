@@ -10,6 +10,7 @@ for advanced search with relevance ranking.
 
 from __future__ import annotations
 
+import asyncio
 from decimal import Decimal
 import logging
 import time
@@ -65,6 +66,14 @@ class OfferSearchService:
         self._backend = settings.offer_search_index_backend
         self._client: Any | None = None
         self._index_name = "offers"
+        # #3288: documents are keyed by the composite ``search_key``
+        # (``chain_id:offer_id``) — the same offer_id on two chains must not
+        # overwrite itself. ``search_key`` is stripped from hits before
+        # ``SyncedOffer.from_dict`` so it never leaks into ``attributes``.
+        self._primary_key = "search_key"
+        # Strong refs for fire-and-forget to_thread tasks so the loop
+        # cannot GC them mid-flight.
+        self._pending_meili: set[asyncio.Task[Any]] = set()
         # Keyed ``{chain_id}:{offer_id}`` (#2470): the OfferCache namespaces
         # offers per chain, so two chains can legitimately carry the same
         # offer_id — a bare-offer_id dict silently kept only the last one.
@@ -90,7 +99,7 @@ class OfferSearchService:
                     try:
                         self._client.get_index(self._index_name)
                     except _OPS_ERRORS:
-                        self._client.create_index(self._index_name)
+                        self._client.create_index(self._index_name, {"primaryKey": self._primary_key})
                     logger.info("Meilisearch connected at %s", self._backend_url)
                 except ImportError:
                     logger.warning("meilisearch package not installed, falling back to in-memory search")
@@ -109,6 +118,40 @@ class OfferSearchService:
     @staticmethod
     def _memory_key(offer: SyncedOffer) -> str:
         return f"{offer.chain_id}:{offer.offer_id}"
+
+    @staticmethod
+    def _search_key(chain_id: str, offer_id: str) -> str:
+        return f"{chain_id}:{offer_id}"
+
+    @staticmethod
+    def _meili_quote(value: str) -> str:
+        """Quote a string for a Meilisearch filter expression (#3288).
+
+        Filter values are interpolated into the expression string, so a
+        ``"`` or ``\\`` in chain_id/service_type would break out of the
+        clause. Meilisearch's string escaping is ``\\`` → ``\\\\`` and
+        ``"`` → ``\\"`` inside double quotes.
+        """
+        return '"' + value.replace("\\", "\\\\").replace('"', '\\"') + '"'
+
+    def _run_meili_bg(self, fn: Any) -> None:
+        """Run a blocking meilisearch call without stalling the event loop.
+
+        ``index_offer``/``delete_offer`` are called from async event
+        handlers, where a synchronous HTTP call would block the loop.
+        With a running loop the call is offloaded via ``asyncio.to_thread``;
+        without one (sync route threadpool, tests, startup) it runs inline —
+        the caller is already off the event loop. Indexing is best-effort,
+        so the offloaded call is fire-and-forget.
+        """
+        try:
+            loop = asyncio.get_running_loop()
+        except RuntimeError:
+            fn()
+            return
+        task = loop.create_task(asyncio.to_thread(fn))
+        self._pending_meili.add(task)
+        task.add_done_callback(self._pending_meili.discard)
 
     @staticmethod
     def _index_ttl_seconds() -> float:
@@ -134,33 +177,51 @@ class OfferSearchService:
             self._in_memory_offers.pop(oldest, None)
             self._indexed_at.pop(oldest, None)
 
+    def _remember(self, offer: SyncedOffer) -> None:
+        self._in_memory_offers[self._memory_key(offer)] = offer
+        self._indexed_at[self._memory_key(offer)] = time.monotonic()
+        self._enforce_cap()
+
     def index_offer(self, offer: SyncedOffer) -> None:
         """Add or update an offer in the search index."""
         if self._enabled and self._client is not None:
-            try:
-                self._client.index(self._index_name).add_documents([offer.to_dict()], "offer_id")
-            except _OPS_ERRORS as e:
-                logger.warning("Search index error for offer %s: %s", offer.offer_id, e)
-                self._in_memory_offers[self._memory_key(offer)] = offer
-                self._indexed_at[self._memory_key(offer)] = time.monotonic()
-                self._enforce_cap()
+
+            def _add() -> None:
+                try:
+                    doc = offer.to_dict()
+                    doc[self._primary_key] = self._search_key(offer.chain_id, offer.offer_id)
+                    self._client.index(self._index_name).add_documents([doc], self._primary_key)
+                except _OPS_ERRORS as e:
+                    logger.warning("Search index error for offer %s: %s", offer.offer_id, e)
+                    self._remember(offer)
+
+            self._run_meili_bg(_add)
         else:
-            self._in_memory_offers[self._memory_key(offer)] = offer
-            self._indexed_at[self._memory_key(offer)] = time.monotonic()
-            self._enforce_cap()
+            self._remember(offer)
 
     def delete_offer(self, offer_id: str, chain_id: str | None = None) -> None:
         """Remove an offer from the search index.
 
-        ``chain_id`` disambiguates the namespaced memory key; without it
-        every chain's entry for the id is dropped (the external backend
-        keys documents by bare offer_id, so it can only ever hold one).
+        ``chain_id`` disambiguates the namespaced memory key and the
+        composite external document key (``chain_id:offer_id``, #3288).
+        Without it every chain's entry for the id is dropped.
         """
         if self._enabled and self._client is not None:
-            try:
-                self._client.index(self._index_name).delete_document(offer_id)
-            except _OPS_ERRORS as e:
-                logger.warning("Search delete error for offer %s: %s", offer_id, e)
+
+            def _delete() -> None:
+                try:
+                    if chain_id is not None:
+                        self._client.index(self._index_name).delete_document(self._search_key(chain_id, offer_id))
+                    else:
+                        # No chain scope: delete every chain's document for
+                        # this offer_id via a filter delete.
+                        self._client.index(self._index_name).delete_documents(
+                            {"filter": f"offer_id = {self._meili_quote(offer_id)}"}
+                        )
+                except _OPS_ERRORS as e:
+                    logger.warning("Search delete error for offer %s: %s", offer_id, e)
+
+            self._run_meili_bg(_delete)
         if chain_id is not None:
             self._in_memory_offers.pop(f"{chain_id}:{offer_id}", None)
             self._indexed_at.pop(f"{chain_id}:{offer_id}", None)
@@ -218,9 +279,9 @@ class OfferSearchService:
             try:
                 filter_expr: list[str] = []
                 if chain_id:
-                    filter_expr.append(f'chain_id = "{chain_id}"')
+                    filter_expr.append(f"chain_id = {self._meili_quote(chain_id)}")
                 if service_type:
-                    filter_expr.append(f'service_type = "{service_type}"')
+                    filter_expr.append(f"service_type = {self._meili_quote(service_type)}")
                 if min_price is not None:
                     filter_expr.append(f"price >= {min_price}")
                 if max_price is not None:
@@ -231,7 +292,12 @@ class OfferSearchService:
                     {"limit": limit, "filter": " AND ".join(filter_expr) if filter_expr else None},
                 )
                 hits = results.get("hits", []) if isinstance(results, dict) else []
-                return [SyncedOffer.from_dict(hit) for hit in hits]
+                offers = []
+                for hit in hits:
+                    doc = dict(hit)
+                    doc.pop(self._primary_key, None)
+                    offers.append(SyncedOffer.from_dict(doc))
+                return offers
             except _OPS_ERRORS as e:
                 logger.warning("Search query error: %s, falling back to in-memory", e)
 
@@ -272,6 +338,9 @@ class OfferSearchService:
 
     def close(self) -> None:
         """Clean up resources."""
+        for task in self._pending_meili:
+            task.cancel()
+        self._pending_meili.clear()
         self._in_memory_offers.clear()
         self._indexed_at.clear()
         self._client = None
