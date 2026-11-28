@@ -15,7 +15,7 @@ from typing import Any
 
 from cryptography.exceptions import InvalidSignature
 from cryptography.hazmat.primitives import hashes, serialization
-from cryptography.hazmat.primitives.asymmetric import ed25519, padding, rsa
+from cryptography.hazmat.primitives.asymmetric import padding, rsa
 
 from aitbc.aitbc_logging import get_logger
 from aitbc.exceptions import AITBCError, NetworkError
@@ -387,21 +387,23 @@ class Agent:
             return False
 
     async def _fetch_sender_public_key(self, sender_id: str) -> str | None:
-        """Fetch sender's public key from coordinator API"""
+        """Fetch sender's PEM public key from the agent-coordinator registry.
+
+        ``Agent.register`` publishes ``identity.public_key`` inside the
+        registration ``metadata``; ``GET /v1/agents/{id}`` returns it back
+        under ``agent.metadata.public_key``. This is the same service
+        ``http_client`` is bound to — coordinator-api has no such route.
+        """
         try:
-            coordinator_url = os.getenv("COORDINATOR_API_URL", "http://127.0.0.1:8203")
-            client = AsyncAITBCHTTPClient(base_url=coordinator_url, timeout=5.0)
+            response = await self.http_client.get(f"/v1/agents/{sender_id}")
 
-            try:
-                response = await client.get(f"/v1/agent-identity/{sender_id}")
-            finally:
-                await client.close()
-
-            if response and "public_key" in response:
-                return response["public_key"]
-            else:
-                logger.warning("No public key found for agent %s", sender_id)
-                return None
+            agent = (response or {}).get("agent") or {}
+            metadata = agent.get("metadata") or {}
+            public_key = metadata.get("public_key") or agent.get("public_key")
+            if public_key:
+                return public_key
+            logger.warning("No public key found for agent %s", sender_id)
+            return None
         except NetworkError as e:
             logger.error("Failed to fetch public key for %s: %s", sender_id, e)
             return None
@@ -424,19 +426,26 @@ class Agent:
         message_to_verify = message.copy()
         message_to_verify.pop("signature", None)
 
-        # Fetch sender's public key from coordinator API
-        public_key_hex = await self._fetch_sender_public_key(sender_id)
-        if not public_key_hex:
+        # Fetch sender's PEM public key from the agent registry
+        public_key_pem = await self._fetch_sender_public_key(sender_id)
+        if not public_key_pem:
             logger.error("Failed to fetch public key for %s, rejecting message", sender_id)
             return False
 
-        # Verify signature using ed25519
+        # Verify with the same RSA-PSS scheme send_message signed under —
+        # AgentIdentity.sign_message/verify_signature are the single source
+        # of truth for the agent-message signature format.
         try:
-            public_key_bytes = bytes.fromhex(public_key_hex)
-            public_key = ed25519.Ed25519PublicKey.from_public_bytes(public_key_bytes)
-
-            message_bytes = json.dumps(message_to_verify, sort_keys=True).encode("utf-8")
-            public_key.verify(signature, message_bytes)
+            verifier = AgentIdentity(
+                id=str(sender_id),
+                name="",
+                address="",
+                public_key=public_key_pem,
+                private_key="",
+            )
+            if not verifier.verify_signature(message_to_verify, signature):
+                logger.error("Signature verification failed for %s", sender_id)
+                return False
 
             logger.info("Received message from %s: %s (signature verified)", sender_id, message.get("type"))
             return True
