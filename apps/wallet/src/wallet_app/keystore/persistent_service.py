@@ -51,6 +51,20 @@ _OPS_ERRORS = (
 
 _DEFAULT_DB = settings.ledger_db_path.parent / "keystore.db"
 
+# #3293: per-sender nonce locks must live at module scope — get_keystore()
+# builds a new service instance per request, so an instance lock serializes
+# nothing. The lock covers nonce read → sign → submit: two concurrent /send
+# calls from one wallet otherwise sign the same nonce, and a higher-fee
+# second send evicts an already-acknowledged first from the mempool.
+_SENDER_NONCE_LOCKS: dict[str, threading.Lock] = {}
+_SENDER_NONCE_LOCKS_GUARD = threading.Lock()
+
+
+def _sender_nonce_lock(address: str) -> threading.Lock:
+    with _SENDER_NONCE_LOCKS_GUARD:
+        return _SENDER_NONCE_LOCKS.setdefault(address, threading.Lock())
+
+
 # #1858: domain tag separating /sign digests from transaction digests. Must
 # not start with "{" — canonical tx JSON always does, which makes the two
 # digest domains disjoint.
@@ -497,25 +511,22 @@ class PersistentKeystoreService:
             # Unlock wallet to get signing key — the returned bytearray is the
             # buffer wipe_buffer zeroes; copying it would leave plaintext live.
             secret_bytes = self.unlock_wallet(wallet_id, password, ip_address)
+            nonce_lock = _sender_nonce_lock(sender_address)
+            nonce_lock_acquired = False
             try:
+                # #3293: hold the per-sender lock across nonce read → sign →
+                # submit so concurrent sends cannot sign the same slot.
+                nonce_lock.acquire()
+                nonce_lock_acquired = True
+
                 from eth_keys import keys as _eth_keys
 
                 signing_key = _eth_keys.PrivateKey(bytes(secret_bytes))
 
-                # Fetch nonce from blockchain if not provided
-                if nonce is None:
-                    nonce = self._get_account_nonce(sender_address)
-                else:
-                    # #1859: a caller-supplied nonce below the confirmed
-                    # account nonce is a guaranteed node rejection — refuse
-                    # locally instead of signing a doomed transaction. Gaps
-                    # and future nonces remain the caller's choice.
-                    account_nonce = self._get_account_nonce(sender_address)
-                    if nonce < account_nonce:
-                        raise ValueError(f"nonce {nonce} is below the account nonce {account_nonce}")
-
                 # Ensure chain_id: explicit argument or the service's configured
                 # chain — never a hard-coded default on the signing path.
+                # Resolved before the nonce read: the mempool probe is
+                # chain-scoped when the node supports it.
                 if chain_id is None:
                     chain_id = os.getenv("CHAIN_ID")
                 if not chain_id:
@@ -523,6 +534,9 @@ class PersistentKeystoreService:
                         "chain_id is required: pass it explicitly or set CHAIN_ID "
                         "for this service; refusing to sign a transaction for a guessed chain"
                     )
+
+                # Fetch nonce from blockchain if not provided
+                nonce = self._resolve_send_nonce(sender_address, nonce, chain_id)
 
                 # Normalize addresses — keep the EIP-55 checksum on the
                 # sender: lowercasing it fails validate_address and the
@@ -611,6 +625,8 @@ class PersistentKeystoreService:
 
             finally:
                 wipe_buffer(secret_bytes)
+                if nonce_lock_acquired:
+                    nonce_lock.release()
 
         except _OPS_ERRORS as e:
             self._log_access(wallet_id, "transaction_failed", False, ip_address)
@@ -643,6 +659,61 @@ class PersistentKeystoreService:
         response.raise_for_status()
         data = response.json()
         return require_account_nonce(data, context=address)
+
+    def _resolve_send_nonce(self, sender_address: str, nonce: int | None, chain_id: str) -> int:
+        """Nonce for a /send: auto-floored past pending mempool entries when
+        the caller gave none (#3293); a caller-supplied nonce is only
+        floor-checked."""
+        if nonce is None:
+            return self._next_send_nonce(sender_address, chain_id)
+        # #1859: a caller-supplied nonce below the confirmed account nonce
+        # is a guaranteed node rejection — refuse locally instead of
+        # signing a doomed transaction. Gaps and future nonces remain the
+        # caller's choice.
+        account_nonce = self._get_account_nonce(sender_address)
+        if nonce < account_nonce:
+            raise ValueError(f"nonce {nonce} is below the account nonce {account_nonce}")
+        return nonce
+
+    def _next_send_nonce(self, address: str, chain_id: str | None) -> int:
+        """Auto-nonce for /send: the sealed nonce advanced past the sender's
+        pending mempool entries (#3293 — the CLI's #2546/#2745 pending-floor
+        model). A mempool probe failure falls back to the sealed nonce, the
+        same availability choice ordinary CLI sends make; the per-sender
+        lock still serializes in-process submits."""
+        sealed = self._get_account_nonce(address)
+        floor = self._pending_nonce_floor(address, sealed, chain_id)
+        return floor if floor is not None else sealed
+
+    def _pending_nonce_floor(self, address: str, sealed_nonce: int, chain_id: str | None) -> int | None:
+        """Lowest signable nonce at or above ``sealed_nonce`` that no pending
+        mempool transaction from ``address`` occupies. Returns None when the
+        probe itself fails — distinct from a readable mempool with nothing
+        pending, which returns ``sealed_nonce``."""
+        try:
+            query = "limit=500&nonce_view=true"
+            if chain_id:
+                query += f"&chain_id={chain_id}"
+            response = httpx.get(f"{settings.blockchain_rpc_url}/rpc/mempool?{query}", timeout=5.0)
+            response.raise_for_status()
+            data = response.json()
+            transactions = data.get("transactions") if isinstance(data, dict) else None
+            if not isinstance(transactions, list):
+                return None
+            occupied: set[int] = set()
+            for tx in transactions:
+                if not isinstance(tx, dict):
+                    continue
+                tx_nonce = tx.get("nonce")
+                tx_sender = str(tx.get("from") or tx.get("sender") or "")
+                if type(tx_nonce) is int and tx_nonce >= 0 and tx_sender.lower() == address.lower():
+                    occupied.add(tx_nonce)
+            nonce = sealed_nonce
+            while nonce in occupied:
+                nonce += 1
+            return nonce
+        except _OPS_ERRORS:
+            return None
 
     def _submit_transaction_to_chain(self, tx_data: dict[str, Any], signature: str) -> dict[str, Any]:
         """Submit signed transaction to blockchain RPC"""
