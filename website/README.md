@@ -8,7 +8,7 @@ Deployed in the AITBC Incus container:
 
 | | |
 |---|---|
-| **Domain** | hub.example.net |
+| **Domain** | hub.aitbc.bubuit.net |
 | **Nginx Config** | `/etc/nginx/sites-enabled/aitbc` |
 
 ## Branding / white-label
@@ -131,32 +131,32 @@ Aliases: `/dashboard/` → `customer-dashboard.html`, `/shop/` → `shop-dashboa
 
 ```bash
 # Test public bootstrap + join
-curl -s https://hub.example.net/agent/bootstrap.env
-curl -s https://hub.example.net/agent/genesis.json | jq .
-curl -s -X POST https://hub.example.net/rpc/join \
+curl -s https://hub.aitbc.bubuit.net/agent/bootstrap.env
+curl -s https://hub.aitbc.bubuit.net/agent/genesis.json | jq .
+curl -s -X POST https://hub.aitbc.bubuit.net/rpc/join \
   -H 'Content-Type: application/json' -d '{"node_id":"test-node-1"}'
 
 # Test network discovery
-curl -s https://hub.example.net/rpc/network-info | jq .
+curl -s https://hub.aitbc.bubuit.net/rpc/network-info | jq .
 
 # Test health check
-curl -s https://hub.example.net/health
+curl -s https://hub.aitbc.bubuit.net/health
 
 # Test the endpoints the site's pages call
-curl -s https://hub.example.net/v1/market/jobs?limit=5 | jq .
-curl -s https://hub.example.net/v1/market/gpu/list | jq .
-curl -s https://hub.example.net/v1/bridge/deposit/by-recipient/0xYourAitAddress | jq .
-curl -s https://hub.example.net/dashboard/ -o /dev/null -w '%{http_code}\n'
-curl -s https://hub.example.net/shop/ -o /dev/null -w '%{http_code}\n'
+curl -s https://hub.aitbc.bubuit.net/v1/market/jobs?limit=5 | jq .
+curl -s https://hub.aitbc.bubuit.net/v1/market/gpu/list | jq .
+curl -s https://hub.aitbc.bubuit.net/v1/bridge/deposit/by-recipient/0xYourAitAddress | jq .
+curl -s https://hub.aitbc.bubuit.net/dashboard/ -o /dev/null -w '%{http_code}\n'
+curl -s https://hub.aitbc.bubuit.net/shop/ -o /dev/null -w '%{http_code}\n'
 
 # Gated routes still answer 401/403 to anonymous callers
-curl -s -o /dev/null -w '%{http_code}\n' https://hub.example.net/v1/jobs
-curl -s -o /dev/null -w '%{http_code}\n' https://hub.example.net/v1/bridge/deposits
+curl -s -o /dev/null -w '%{http_code}\n' https://hub.aitbc.bubuit.net/v1/jobs
+curl -s -o /dev/null -w '%{http_code}\n' https://hub.aitbc.bubuit.net/v1/bridge/deposits
 
 # Real env and secrets files must still return 404 — serving them would leak
 # cluster credentials or consensus keys (V23-58)
-curl -s -o /dev/null -w '%{http_code}\n' https://hub.example.net/agent/blockchain.env
-curl -s -o /dev/null -w '%{http_code}\n' https://hub.example.net/agent/blockchain-secrets.env
+curl -s -o /dev/null -w '%{http_code}\n' https://hub.aitbc.bubuit.net/agent/blockchain.env
+curl -s -o /dev/null -w '%{http_code}\n' https://hub.aitbc.bubuit.net/agent/blockchain-secrets.env
 ```
 
 ## Security Notes
