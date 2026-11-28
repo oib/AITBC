@@ -121,7 +121,11 @@ class BridgeConfig(BaseModel):
     # Merkle proof verification — multi-sig is an additional layer, not a
     # replacement for the fence.
     bridge_multisig_enabled: bool = False  # require multi-sig for confirm (production fleet: true)
-    bridge_multisig_threshold: int = 3  # M-of-N minimum signatures (production fleet: 2)
+    # ge=1 (#3100): a threshold of 0 or negative makes ``signers >= required``
+    # true with zero signatures — M-of-N silently becomes no-signature
+    # acceptance. Refused at settings load so a mis-set env fails loudly at
+    # service start instead of arming the bridge release path.
+    bridge_multisig_threshold: int = Field(default=3, ge=1)  # M-of-N minimum signatures (production fleet: 2)
     bridge_multisig_validators: int = 5  # N total validators (production fleet: 2)
     bridge_multisig_timeout: int = 3600  # seconds to collect signatures
     bridge_validator_set_grace_period: int = 7200  # seconds — old epoch valid during rotation
@@ -154,8 +158,11 @@ class BridgeConfig(BaseModel):
     # "oracle" is rejected at startup (unimplemented — it silently skipped
     # in-process verification, #3078). Only "in_process" is valid.
     bridge_verification_mode: str = "in_process"
-    bridge_min_confirmations: int = 3  # minimum confirmations for any transfer
-    bridge_finality_blocks: int = 6  # full finality threshold
+    # ge=1 (#3100): same <=0 hole as the multisig threshold — a 0 here makes
+    # ``confirmation_count >= required`` trivially true, so finality (and the
+    # bridge release path gated on it) is satisfied by any header.
+    bridge_min_confirmations: int = Field(default=3, ge=1)  # minimum confirmations for any transfer
+    bridge_finality_blocks: int = Field(default=6, ge=1)  # full finality threshold
     # Confirmations stop being counted at this depth (never below bridge_finality_blocks or
     # bridge_min_confirmations). Every new header used to bump every earlier header's count, a full
     # rewrite of bridge_block_header per block (22k rows, 12.5 MiB, ~3,200 WAL frames per block per node

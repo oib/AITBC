@@ -361,6 +361,31 @@ def test_check_finality_exact_threshold() -> None:
     assert required == 6  # exactly at threshold → full finality
 
 
+def test_check_finality_zero_required_fails_closed() -> None:
+    """#3100: required <= 0 made ``confirmation_count >= 0`` trivially true."""
+    header = _block_header(confirmation_count=0)
+    config = FinalityConfig(min_confirmations=0, finality_blocks=6)
+    has_finality, required = check_finality(header, config, transfer_amount=5000)
+    assert has_finality is False
+    assert required == 0
+
+
+def test_check_finality_negative_required_fails_closed() -> None:
+    header = _block_header(confirmation_count=0)
+    config = FinalityConfig(min_confirmations=3, finality_blocks=-1, large_transfer_threshold=0)
+    has_finality, _required = check_finality(header, config, transfer_amount=50000)
+    assert has_finality is False
+
+
+def test_oracle_check_finality_internal_zero_required_fails_closed() -> None:
+    """The oracle's in-process path shares the same <=0 hole — guarded too."""
+    header = _block_header(confirmation_count=0)
+    config = FinalityConfig(min_confirmations=0, finality_blocks=6)
+    has_finality, required = InProcessVerifier._check_finality_internal(header, config, 5000)
+    assert has_finality is False
+    assert required == 0
+
+
 # ---------------------------------------------------------------------------
 # A4 — BridgeClient block header + oracle status RPC methods
 # ---------------------------------------------------------------------------
