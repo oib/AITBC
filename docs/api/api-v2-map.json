@@ -298,6 +298,20 @@
           ]
         },
         {
+          "public": "/api/v2/agent-coordinator/health/live",
+          "upstream": "/health/live",
+          "methods": [
+            "GET"
+          ]
+        },
+        {
+          "public": "/api/v2/agent-coordinator/health/ready",
+          "upstream": "/health/ready",
+          "methods": [
+            "GET"
+          ]
+        },
+        {
           "public": "/api/v2/agent-coordinator/v1/advanced-features/status",
           "upstream": "/v1/advanced-features/status",
           "methods": [
