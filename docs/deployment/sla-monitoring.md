@@ -83,8 +83,9 @@ Add to pool-hub `.env`:
 # The SLA scheduler defaults OFF.
 POOLHUB_ENABLE_SLA_COLLECTION=false
 
-# Coordinator API (registry lookups)
-POOLHUB_COORDINATOR_BILLING_URL=http://localhost:8203
+# Optional legacy coordinator URL — service validation uses the pool-hub-local
+# catalogue (#3228), so this is kept only for config compatibility.
+# POOLHUB_COORDINATOR_BILLING_URL=http://localhost:8203
 
 # SLA thresholds are configured via POOLHUB_SLA_THRESHOLDS (JSON dict), e.g.
 # POOLHUB_SLA_THRESHOLDS='{"uptime":95.0,"response_time":1000.0,
@@ -103,7 +104,7 @@ Configuration can also be set in `poolhub/settings.py`:
 
 ```python
 class Settings(BaseSettings):
-    # Coordinator API (registry lookups)
+    # Optional legacy coordinator URL (service validation uses the local catalogue)
     coordinator_billing_url: str = Field(default="http://localhost:8203")
 
     # SLA Configuration
@@ -475,12 +476,12 @@ pytest --cov=poolhub.services.sla_collector tests/test_sla_collector.py
 
 ### Coordinator-API Integration
 
-Pool-hub reads coordinator service-registry data over HTTP for validation
-(`services/validation.py`, via `POOLHUB_COORDINATOR_BILLING_URL`). The former
-usage-billing integration was removed in #3077: it posted to
-`/api/billing/usage`, a route coordinator-api does not serve, so every event
-was dropped while looking recorded. Any future billing export needs a real
-coordinator-api route first.
+Pool-hub validates service configurations against its local service catalogue
+(`services/service_catalog.py`, exposed at `GET /v1/services/catalog`) rather
+than a coordinator registry (#3228). The former usage-billing integration was
+removed in #3077: it posted to `/api/billing/usage`, a route coordinator-api
+does not serve, so every event was dropped while looking recorded. Any future
+billing export needs a real coordinator-api route first.
 
 1. **Capacity Planning**: Pool-hub provides capacity data to coordinator-api's capacity planning system
 
