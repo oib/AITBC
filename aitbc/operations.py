@@ -261,7 +261,11 @@ class OperationLedger:
         mutations it needs.
         """
         state, stored_hash, stored_adopt, attempt, lease_expires, result_json, resp_status = row
-        if stored_hash != req_hash and state in ("completed", "failed"):
+        # The key binds the request body in EVERY state, not only the terminal
+        # ones (#3097): a different body must fail closed before any adopt,
+        # IN_PROGRESS or UNCERTAIN answer — otherwise a mutated retry could
+        # drive a new execution under a key whose lease belonged to the old body.
+        if stored_hash != req_hash:
             return BeginResult(BeginStatus.CONFLICT)
 
         if state == "completed":

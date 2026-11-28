@@ -94,6 +94,35 @@ class TestBegin:
         assert ledger.begin("k1", "op", "h1").status is BeginStatus.UNCERTAIN
         assert ledger.get("k1").state == "uncertain"
 
+    def test_pending_live_lease_different_hash_conflicts(self, ledger):
+        ledger.begin("k1", "op", "h1")
+        assert ledger.begin("k1", "op", "h2").status is BeginStatus.CONFLICT
+
+    def test_expired_pending_adopt_different_hash_conflicts(self, ledger, db):
+        """#3097: adopting an expired lease must not execute a mutated body."""
+        ledger.begin("k1", "op", "h1")
+        _force_expired(db, "k1")
+        r = ledger.begin("k1", "op", "h2")
+        assert r.status is BeginStatus.CONFLICT
+        # The conflict must not poison the row: the original body's retry
+        # still adopts the expired lease and executes.
+        r2 = ledger.begin("k1", "op", "h1")
+        assert r2.status is BeginStatus.EXECUTE
+        assert r2.attempt == 2
+
+    def test_expired_pending_nonadoptable_different_hash_conflicts(self, ledger, db):
+        ledger.begin("k1", "op", "h1", allow_adopt=False)
+        _force_expired(db, "k1")
+        assert ledger.begin("k1", "op", "h2").status is BeginStatus.CONFLICT
+        # Same body still quarantines to uncertain — unchanged.
+        assert ledger.begin("k1", "op", "h1").status is BeginStatus.UNCERTAIN
+
+    def test_uncertain_different_hash_conflicts(self, ledger):
+        b = ledger.begin("k1", "op", "h1", allow_adopt=False)
+        ledger.fail("k1", b.attempt, "ambiguous", terminal=True)
+        assert ledger.begin("k1", "op", "h2").status is BeginStatus.CONFLICT
+        assert ledger.begin("k1", "op", "h1").status is BeginStatus.UNCERTAIN
+
     def test_attempt_guard_blocks_stale_completion(self, ledger, db):
         ledger.begin("k1", "op", "h1")
         _force_expired(db, "k1")
