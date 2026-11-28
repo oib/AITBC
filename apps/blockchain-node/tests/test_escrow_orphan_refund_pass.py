@@ -69,17 +69,19 @@ def _lock(
     at: datetime = OLD,
     sender: str = BUYER,
     provider: str | None = PROVIDER,
+    status: str = "confirmed",
 ) -> Transaction:
     payload = {"action": "escrow_lock", "job_id": job_id}
     if provider is not None:
         payload["provider"] = provider
     tx = Transaction(
         chain_id=CHAIN,
-        tx_hash=f"0xlock-{job_id}-{value}-{height}",
+        tx_hash=f"0xlock-{job_id}-{value}-{height}-{status}",
         sender=sender,
         recipient=CUSTODY,
         type="ESCROW_LOCK",
         value=value,
+        status=status,
         block_height=height,
         created_at=at,
         payload=payload,
@@ -89,14 +91,15 @@ def _lock(
     return tx
 
 
-def _leg(session, tx_type: str, job_id: str = JOB, *, value: int = LOCK_VALUE) -> Transaction:
+def _leg(session, tx_type: str, job_id: str = JOB, *, value: int = LOCK_VALUE, status: str = "confirmed") -> Transaction:
     tx = Transaction(
         chain_id=CHAIN,
-        tx_hash=f"0x{tx_type}-{job_id}",
+        tx_hash=f"0x{tx_type}-{job_id}-{status}",
         sender=AUTHORITY,
         recipient=PROVIDER,
         type=tx_type,
         value=value,
+        status=status,
         block_height=FLOOR + 20,
         created_at=OLD,
         payload={"action": tx_type.lower(), "job_id": job_id},
@@ -191,6 +194,23 @@ def test_multi_lock_same_job_skipped(session):
     candidates, stats, _ = _candidates(session)
     assert candidates == []
     assert stats["multi_lock"] == 1
+
+
+def test_failed_lock_is_never_a_candidate(session):
+    """#3156: a failed ESCROW_LOCK moved no funds — it must not qualify the
+    job for an orphan refund (that would pay out custody never locked)."""
+    _lock(session, status="failed")
+    candidates, stats, _ = _candidates(session)
+    assert candidates == []
+
+
+def test_failed_release_does_not_suppress_orphan_refund(session):
+    """#3156: a failed release leg is not a settlement — the lock is still
+    orphaned and refundable."""
+    _lock(session)
+    _leg(session, "ESCROW_RELEASE", status="failed")
+    candidates, stats, _ = _candidates(session)
+    assert [c.job_id for c in candidates] == [JOB]
 
 
 def test_ring_rotates_through_orphans(session):
