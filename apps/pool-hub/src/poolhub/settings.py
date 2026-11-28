@@ -179,6 +179,18 @@ class Settings(ServiceSettings):
         description="Start SLACollectorScheduler at app startup (POOLHUB_ENABLE_SLA_COLLECTION=true)",
     )
 
+    # #3224: SLA collection used to score every Miner row ever registered.
+    # A miner that stopped heartbeating to THIS pool-hub (it may heartbeat
+    # another one) decayed to uptime 0% and held a permanent critical
+    # violation, and capacity snapshots counted never-seen miners as
+    # available. Miners whose most recent contact (registration,
+    # last_seen_at, or heartbeat) is older than this window are excluded
+    # from SLA scoring and capacity counts, and their open violations are
+    # resolved as retired — they reopen if the miner returns and breaches
+    # again. 24h is far beyond the 15s heartbeat cadence, so only genuinely
+    # gone miners cross it.
+    sla_silent_retirement_hours: int = Field(default=24, ge=1)
+
     # Rate limiting (#1544): per-client-IP limit on mutating endpoints, applied
     # by RateLimitMiddleware in app/main.py. Read methods are not counted.
     # rate_limit_anonymous_requests is the tighter budget for the two write

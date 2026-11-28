@@ -6,7 +6,7 @@ Collects and tracks SLA metrics for miners including uptime, response time, job 
 import asyncio
 import contextlib
 import math
-from collections.abc import Iterable
+from collections.abc import Iterable, Sequence
 from datetime import UTC, datetime, timedelta
 from typing import Any
 
@@ -18,6 +18,7 @@ from aitbc.aitbc_logging import get_logger
 from aitbc.async_tasks import create_task_with_logging
 
 from ..models import CapacitySnapshot, Feedback, MatchResult, Miner, MinerStatus, SLAMetric, SLAViolation
+from ..settings import settings
 
 logger = get_logger(__name__)
 
@@ -58,6 +59,27 @@ def _uptime_from_heartbeat_age(age_seconds: float) -> float:
         return 0.0
     span = _HEARTBEAT_DEAD_SECONDS - _HEARTBEAT_GRACE_SECONDS
     return max(0.0, min(100.0, (_HEARTBEAT_DEAD_SECONDS - age_seconds) / span * 100.0))
+
+
+def _last_contact_at(miner: Miner, status: MinerStatus | None) -> datetime | None:
+    """Most recent contact this pool-hub saw from a miner (#3224).
+
+    Registration stamps ``Miner.last_seen_at``; heartbeats and status updates
+    move it (and ``MinerStatus.last_heartbeat_at``) forward. A miner that
+    heartbeats only a *different* pool-hub has both fields frozen at whatever
+    this hub last saw — which is exactly the stale-row case the audit hit.
+    """
+    latest: datetime | None = None
+    candidates = [miner.last_seen_at]
+    if status is not None:
+        candidates.append(status.last_heartbeat_at)
+    for value in candidates:
+        if value is None:
+            continue
+        aware = _as_utc(value)
+        if latest is None or aware > latest:
+            latest = aware
+    return latest
 
 
 # #1402 (POOLHUB-SLA-1), operator ruling Option B — server-side sanity bounds
@@ -205,19 +227,29 @@ class SLACollector:
         return completion_rate
 
     async def collect_capacity_availability(self) -> dict[str, Any]:
-        """Collect capacity availability metrics across all miners"""
-        stmt = select(MinerStatus)
-        miner_statuses = (await self.db.execute(stmt)).scalars().all()
-        if not miner_statuses:
+        """Collect capacity availability metrics across all miners.
+
+        #3224: only miners with recent contact count. Registration creates a
+        MinerStatus row for every miner ever registered, so the old query
+        counted never-seen and long-silent miners as available capacity —
+        and summed max_parallel over ALL Miner rows regardless of status.
+        """
+        stmt = select(MinerStatus, Miner).join(Miner, Miner.miner_id == MinerStatus.miner_id)
+        rows = (await self.db.execute(stmt)).all()
+        if not rows:
             return {"total_miners": 0, "active_miners": 0, "capacity_availability_pct": 0.0}
-        total_miners = len(miner_statuses)
-        active_miners = sum(1 for ms in miner_statuses if not ms.busy)
+        retire_before = datetime.now(UTC) - timedelta(hours=settings.sla_silent_retirement_hours)
+        fresh = [(ms, m) for ms, m in rows if (c := _last_contact_at(m, ms)) is not None and c >= retire_before]
+        if not fresh:
+            return {"total_miners": 0, "active_miners": 0, "capacity_availability_pct": 0.0}
+        total_miners = len(fresh)
+        active_miners = sum(1 for ms, _m in fresh if not ms.busy)
         capacity_availability_pct = active_miners / total_miners * 100.0
         snapshot = CapacitySnapshot(
             total_miners=total_miners,
             active_miners=active_miners,
-            total_parallel_capacity=sum(m.max_parallel for m in (await self.db.execute(select(Miner))).scalars().all()),
-            total_queue_length=sum(ms.queue_len for ms in miner_statuses),
+            total_parallel_capacity=sum(m.max_parallel for _ms, m in fresh),
+            total_queue_length=sum(ms.queue_len for ms, _m in fresh),
             capacity_utilization_pct=100.0 - capacity_availability_pct,
             # #1395 residual: there is no forecast engine — the previous
             # hardcoded forecast_capacity=total_miners / "stable" /
@@ -271,12 +303,21 @@ class SLACollector:
             for ms in (await self.db.execute(select(MinerStatus).where(MinerStatus.miner_id.in_(miner_ids)))).scalars().all()
         }
 
+        # #3224: split scored miners from silent ones — a miner whose most
+        # recent contact is older than sla_silent_retirement_hours (or that
+        # this hub never saw heartbeat) cannot be meaningfully scored.
+        retire_before = now - timedelta(hours=settings.sla_silent_retirement_hours)
+        active_ids, silent_ids = self._split_active_silent(miners, status_map, retire_before)
+        results["miners_excluded_silent"] = len(silent_ids)
+        if silent_ids:
+            results["silent_miners"] = silent_ids
+
         # Batch 2: recent match results for all miners (for response time)
         match_results = (
             (
                 await self.db.execute(
                     select(MatchResult)
-                    .where(MatchResult.miner_id.in_(miner_ids))
+                    .where(MatchResult.miner_id.in_(active_ids))
                     .where(MatchResult.created_at >= week_ago)
                     .order_by(desc(MatchResult.created_at))
                 )
@@ -296,7 +337,7 @@ class SLACollector:
             (
                 await self.db.execute(
                     select(Feedback)
-                    .where(Feedback.miner_id.in_(miner_ids))
+                    .where(Feedback.miner_id.in_(active_ids))
                     .where(Feedback.created_at >= week_ago)
                     .order_by(Feedback.created_at.desc())
                 )
@@ -321,7 +362,7 @@ class SLACollector:
         violation_counts = {"opened": 0, "resolved": 0}
 
         # Aggregate in Python (no further DB round trips)
-        for miner_id in miner_ids:
+        for miner_id in active_ids:
             try:
                 entry = self._collect_one_miner(
                     miner_id, now, status_map, match_by_miner, feedback_by_miner, open_violations, violation_counts
@@ -330,6 +371,10 @@ class SLACollector:
                 results["miners_processed"] += 1
             except _OPS_ERRORS as e:
                 logger.error("Failed to collect metrics for miner %s: %s", miner_id, e)
+
+        # #3224: silent miners get no new metrics, so their open violations
+        # would otherwise stay open forever — the permanent-'critical' bug.
+        self._resolve_silent_violations(silent_ids, open_violations, now, violation_counts)
 
         # Single commit for uptime updates, metric rows, and violation changes
         await self.db.commit()
@@ -345,6 +390,45 @@ class SLACollector:
             violation_counts["resolved"],
         )
         return results
+
+    @staticmethod
+    def _split_active_silent(
+        miners: Sequence[Miner],
+        status_map: dict[str, MinerStatus],
+        retire_before: datetime,
+    ) -> tuple[list[str], list[str]]:
+        """Partition miner ids into (recently-contacted, silent) at
+        ``retire_before`` — #3224."""
+        active_ids: list[str] = []
+        silent_ids: list[str] = []
+        for m in miners:
+            contact = _last_contact_at(m, status_map.get(m.miner_id))
+            if contact is not None and contact >= retire_before:
+                active_ids.append(m.miner_id)
+            else:
+                silent_ids.append(m.miner_id)
+        return active_ids, silent_ids
+
+    @staticmethod
+    def _resolve_silent_violations(
+        silent_ids: list[str],
+        open_violations: dict[tuple[str, str], SLAViolation],
+        now: datetime,
+        violation_counts: dict[str, int],
+    ) -> None:
+        """Resolve open violations belonging to silent miners (#3224).
+
+        Silent miners get no new metrics, so their violations would stay
+        open forever — the permanent-'critical' bug. They are marked
+        ``resolved_reason=miner_silent_retirement``; a returning miner that
+        breaches again opens a fresh violation on its next scored pass.
+        """
+        silent_set = set(silent_ids)
+        for (mid, _vtype), violation in open_violations.items():
+            if mid in silent_set and violation.resolved_at is None:
+                violation.resolved_at = now
+                violation.meta_data = {**(violation.meta_data or {}), "resolved_reason": "miner_silent_retirement"}
+                violation_counts["resolved"] += 1
 
     def _collect_one_miner(
         self,
