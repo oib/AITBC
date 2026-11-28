@@ -40,6 +40,7 @@ CANONICAL_MENU = [
     ("/", "Home"),
     ("/exchange.html", "Exchange"),
     ("/explorer.html", "Explorer"),
+    ("/topology.html", "Topology"),
     ("/marketplace.html", "Marketplace"),
     ("/bridges.html", "Bridges"),
     ("/agents.html", "Agents"),
@@ -214,6 +215,7 @@ class TestWebsiteMenuConsistency(unittest.TestCase):
 SITEMAP_PAGES = {
     "index.html": "https://hub.aitbc.bubuit.net/",
     "explorer.html": "https://hub.aitbc.bubuit.net/explorer.html",
+    "topology.html": "https://hub.aitbc.bubuit.net/topology.html",
     "blocks.html": "https://hub.aitbc.bubuit.net/blocks.html",
     "marketplace.html": "https://hub.aitbc.bubuit.net/marketplace.html",
     "exchange.html": "https://hub.aitbc.bubuit.net/exchange.html",
@@ -460,7 +462,7 @@ class TestStatusStripAndFooter(unittest.TestCase):
 
     def test_status_js_deferred_on_menu_pages(self) -> None:
         for name, p in self.parsed.items():
-            status = [s for s in p.scripts if s["src"].split("?")[0].endswith("status.js")]
+            status = [s for s in p.scripts if s["src"].split("?")[0].split("/")[-1] == "status.js"]
             if name in NO_MENU_PAGES:
                 self.assertEqual([], status, f"{name}: menu-less page must not load status.js")
                 continue

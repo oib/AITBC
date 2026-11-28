@@ -1,0 +1,156 @@
+/* Network topology page (#3132 HUB2-TOPO-1) */
+
+.topo-canvas {
+    width: 100%;
+    overflow-x: auto;
+}
+
+.topo-svg {
+    display: block;
+    min-width: 720px;
+    width: 100%;
+    height: auto;
+    font-family: inherit;
+}
+
+.topo-edge {
+    stroke: #8b949e;
+    stroke-width: 1.5;
+    fill: none;
+}
+
+.topo-edge.island-link {
+    stroke: #58a6ff;
+    stroke-width: 2;
+}
+
+.topo-edge.registry-link {
+    stroke: #d29922;
+    stroke-width: 1.5;
+    stroke-dasharray: 6 4;
+    opacity: 0.8;
+}
+
+.topo-edge.validator-link {
+    stroke: #3fb950;
+    stroke-width: 1;
+    stroke-dasharray: 4 3;
+    opacity: 0.7;
+}
+
+.topo-node {
+    cursor: pointer;
+}
+
+.topo-node.island .topo-node-circle {
+    fill: #1f6feb;
+    stroke: #58a6ff;
+    stroke-width: 2;
+}
+
+.topo-node.island.selected .topo-node-circle {
+    stroke: #f0f6fc;
+    stroke-width: 3;
+}
+
+.topo-node.hub .topo-node-circle {
+    fill: #8957e5;
+    stroke: #bc8cff;
+    stroke-width: 2;
+}
+
+.topo-node.validator .topo-node-circle {
+    fill: #238636;
+    stroke: #3fb950;
+    stroke-width: 1.5;
+}
+
+.topo-node.dim .topo-node-circle {
+    opacity: 0.35;
+}
+
+.topo-node-label {
+    fill: #e6edf3;
+    font-size: 12px;
+    text-anchor: middle;
+    pointer-events: none;
+}
+
+.topo-node-sub {
+    fill: #8b949e;
+    font-size: 10px;
+    text-anchor: middle;
+    pointer-events: none;
+}
+
+.topo-node:hover .topo-node-circle {
+    stroke-width: 3;
+}
+
+.topo-legend {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 1rem;
+    margin: 0.75rem 0 0;
+    font-size: 0.85rem;
+    color: #8b949e;
+}
+
+.topo-legend-item {
+    display: inline-flex;
+    align-items: center;
+    gap: 0.4rem;
+}
+
+.topo-legend-swatch {
+    width: 12px;
+    height: 12px;
+    border-radius: 50%;
+    display: inline-block;
+}
+
+.topo-detail-grid {
+    display: grid;
+    grid-template-columns: repeat(auto-fit, minmax(180px, 1fr));
+    gap: 0.75rem 1.5rem;
+}
+
+.topo-detail-grid dt {
+    font-weight: 600;
+    color: #8b949e;
+    font-size: 0.8rem;
+    text-transform: uppercase;
+    letter-spacing: 0.04em;
+}
+
+.topo-detail-grid dd {
+    margin: 0.15rem 0 0;
+}
+
+.topo-cap-bars {
+    display: flex;
+    flex-direction: column;
+    gap: 0.3rem;
+    margin-top: 0.5rem;
+}
+
+.topo-cap-row {
+    display: grid;
+    grid-template-columns: 110px 1fr 40px;
+    align-items: center;
+    gap: 0.5rem;
+    font-size: 0.85rem;
+}
+
+.topo-cap-bar {
+    height: 8px;
+    background: #21262d;
+    border-radius: 4px;
+    overflow: hidden;
+}
+
+.topo-cap-fill {
+    height: 100%;
+    background: #58a6ff;
+    border-radius: 4px;
+}
