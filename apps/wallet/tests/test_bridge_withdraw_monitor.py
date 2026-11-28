@@ -2026,6 +2026,7 @@ class TestShallowRevertedReceipt:
         assert len(refunded) == 1
         assert get_withdrawal_by_ait_tx_hash("0x" + "b8" * 32)["status"] == "refunded"
 
+
 class TestMempoolPendingCanonical:
     """#2920: the canonical re-check treated a mempool-pending view
     (``state: "pending"``, no sealed status) the same as a failed leg —
@@ -2090,3 +2091,163 @@ class TestMempoolPendingCanonical:
         await monitor_env._drain_awaiting_depth(200)
         assert len(released) == 1
         assert get_withdrawal_by_ait_tx_hash(ait)["status"] == "releasing"
+
+
+class TestRejectedThenSealed:
+    """#3326/AUDIT-WALLET-WITHDRAW-REJECTED-THEN-SEALED-ORPHANED-1: an
+    apply-rejected listing (status 'rejected', no block_height — documented
+    non-terminal) was ledgered 'orphaned' for good; when the identical tx
+    later sealed (#2745 flips the chain row to confirmed) the scan deduped
+    it 'duplicate' — the burned AIT was never paid out or refunded."""
+
+    def _unsealed_tx(self, tx_id: int, status: str) -> dict:
+        return {
+            "transaction_id": tx_id,
+            "tx_hash": f"0x{tx_id:064x}",
+            "hash": f"0x{tx_id:064x}",
+            "block_height": None,
+            "block_hash": None,
+            "status": status,
+            "sender": "0x" + "11" * 20,
+            "from": "0x" + "11" * 20,
+            "payload": {"eth_address": "0x" + "22" * 20},
+            "value": 10**18,
+            "type": "BRIDGE_WITHDRAW",
+        }
+
+    @pytest.mark.parametrize("bad_status", ["rejected", "pending", None])
+    @pytest.mark.asyncio
+    async def test_unsealed_nonconfirmed_listing_not_ledgered(self, monitor_env, bad_status):
+        """An unsealed non-confirmed listing is skipped entirely — no
+        ledger row, so the next scan re-evaluates it. 'rejected' is
+        documented non-terminal; 'pending'/missing-status unsealed rows
+        are the same class."""
+        tx = self._unsealed_tx(1, bad_status)
+        outcome = await monitor_env._process_withdrawal(tx, head_height=200)
+        assert outcome == "awaiting_seal"
+        assert get_withdrawal_by_ait_tx_hash(tx["tx_hash"]) is None
+
+    @pytest.mark.asyncio
+    async def test_sealed_nonconfirmed_still_orphans(self, monitor_env):
+        """The orphan rule narrows, it does not disappear: a SEALED
+        non-confirmed row ('failed' carries a block_height — terminal)
+        still ledgers 'orphaned' with no refund."""
+        tx = self._unsealed_tx(2, "failed")
+        tx["block_height"] = 100
+        tx["block_hash"] = "0x" + "ab" * 32
+        outcome = await monitor_env._process_withdrawal(tx, head_height=200)
+        assert outcome == "orphaned"
+        assert get_withdrawal_by_ait_tx_hash(tx["tx_hash"])["status"] == "orphaned"
+
+    @pytest.mark.asyncio
+    async def test_rejected_canonical_view_parks_awaiting_depth(self, monitor_env, monkeypatch):
+        """canonical_recheck_verdict treats 'rejected' like 'pending': the
+        apply-rejected canonical view is unsealed, not a dead burn — the
+        row waits for re-seal instead of orphaning."""
+        monkeypatch.setattr(monitor_env, "WITHDRAW_SEAL_DEPTH", 3)
+        tx = TestWithdrawSealDepth()._tx(3, 50)
+
+        async def _rejected(h):
+            return {"tx_hash": tx["tx_hash"], "status": "rejected"}
+
+        monkeypatch.setattr(monitor_env, "_fetch_withdraw_tx", _rejected)
+        outcome = await monitor_env._process_withdrawal(tx, head_height=100)
+        assert outcome == "awaiting_depth"
+        row = get_withdrawal_by_ait_tx_hash(tx["tx_hash"])
+        assert row["status"] == "awaiting_depth"
+
+    @pytest.mark.asyncio
+    async def test_drain_keeps_rejected_canonical_row_waiting(self, monitor_env, monkeypatch):
+        """An awaiting_depth row whose canonical view reads 'rejected'
+        stays put — never orphaned while the tx may still seal."""
+        released = TestWithdrawSealDepth()._wire_poll(monitor_env, monkeypatch, head=200)
+        ait = f"0x{8:064x}"
+        insert_withdrawal(
+            ait_tx_hash=ait,
+            from_address="0x" + "11" * 20,
+            eth_address="0x" + "22" * 20,
+            amount_ait=Decimal("1"),
+            fee_ait=Decimal("0"),
+            net_ait=Decimal("1"),
+            amount_eth=Decimal("0"),
+            status="awaiting_depth",
+            ait_block_height=190,
+            ait_block_hash="0x" + "ab" * 32,
+        )
+
+        async def _rejected(h):
+            return {"tx_hash": ait, "status": "rejected"}
+
+        async def _fetch(before_id=None):
+            return []
+
+        monkeypatch.setattr(monitor_env, "_fetch_withdraw_tx", _rejected)
+        monkeypatch.setattr(monitor_env, "get_bridge_withdraw_transactions", _fetch)
+
+        drained = await monitor_env._drain_awaiting_depth(200)
+        assert drained["still_waiting"] == 1
+        assert drained["orphaned"] == 0
+        assert get_withdrawal_by_ait_tx_hash(ait)["status"] == "awaiting_depth"
+        assert released == []
+
+    @pytest.mark.asyncio
+    async def test_confirmed_row_supersedes_orphaned(self, monitor_env, monkeypatch):
+        """The audit's core: a row orphaned on the rejected listing is
+        corrected in place when the identical tx seals confirmed — it
+        re-enters awaiting_depth and releases through the normal path."""
+        released = TestWithdrawSealDepth()._wire_poll(monitor_env, monkeypatch, head=100)
+        tx = TestWithdrawSealDepth()._tx(4, 50)
+        # The stale row the old code left behind.
+        insert_withdrawal(
+            ait_tx_hash=tx["tx_hash"],
+            from_address=tx["sender"],
+            eth_address="0x" + "22" * 20,
+            amount_ait=Decimal("1"),
+            fee_ait=Decimal("0"),
+            net_ait=Decimal("1"),
+            amount_eth=Decimal("0"),
+            status="orphaned",
+            error="AIT leg sealed with status 'rejected' — no value moved, nothing owed",
+            ait_block_height=None,
+            ait_block_hash=None,
+        )
+
+        async def _canonical(h):
+            return {"block_height": 50, "block_hash": tx["block_hash"], "status": "confirmed"}
+
+        monkeypatch.setattr(monitor_env, "_fetch_withdraw_tx", _canonical)
+        outcome = await monitor_env._process_withdrawal(tx, head_height=100)
+        assert outcome == "awaiting_depth"
+        row = get_withdrawal_by_ait_tx_hash(tx["tx_hash"])
+        assert row["status"] == "awaiting_depth"
+        assert row["ait_block_height"] == 50
+        assert "superseded" in (row["error"] or "")
+
+        # The drain promotes and releases it — the payout is no longer lost.
+        async def _fetch(before_id=None):
+            return []
+
+        monkeypatch.setattr(monitor_env, "get_bridge_withdraw_transactions", _fetch)
+        await monitor_env.poll_withdrawals_once()
+        assert len(released) == 1
+        assert get_withdrawal_by_ait_tx_hash(tx["tx_hash"])["status"] == "releasing"
+
+    @pytest.mark.asyncio
+    async def test_orphaned_row_not_superseded_by_unconfirmed_tx(self, monitor_env):
+        """Supersede is confirmed-only: an orphaned row meeting a still-
+        unconfirmed listing stays 'duplicate' — terminal stays terminal
+        until the chain proves the burn."""
+        tx = self._unsealed_tx(5, "rejected")
+        insert_withdrawal(
+            ait_tx_hash=tx["tx_hash"],
+            from_address=tx["sender"],
+            eth_address="0x" + "22" * 20,
+            amount_ait=Decimal("1"),
+            fee_ait=Decimal("0"),
+            net_ait=Decimal("1"),
+            amount_eth=Decimal("0"),
+            status="orphaned",
+        )
+        outcome = await monitor_env._process_withdrawal(tx, head_height=200)
+        assert outcome == "duplicate"
+        assert get_withdrawal_by_ait_tx_hash(tx["tx_hash"])["status"] == "orphaned"
