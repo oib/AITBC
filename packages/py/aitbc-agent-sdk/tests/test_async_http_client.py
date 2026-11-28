@@ -133,29 +133,29 @@ class TestAgentCallPaths:
 class TestComputeProviderCallPaths:
     def test_submit_to_market_returns_offer_id(self):
         provider = _provider()
-        provider.http_client.post = AsyncMock(return_value={"offer_id": "offer-9"})
+        provider.market_client.post = AsyncMock(return_value={"id": "offer-9"})
         assert asyncio.run(provider._submit_to_market(_offer())) == "offer-9"
 
     def test_submit_to_market_network_error_raises(self):
         provider = _provider()
-        provider.http_client.post = AsyncMock(side_effect=NetworkError("down"))
+        provider.market_client.post = AsyncMock(side_effect=NetworkError("down"))
         with pytest.raises(NetworkError):
             asyncio.run(provider._submit_to_market(_offer()))
 
     def test_submit_to_market_empty_response_raises(self):
         provider = _provider()
-        provider.http_client.post = AsyncMock(return_value={})
+        provider.market_client.post = AsyncMock(return_value={})
         with pytest.raises(NetworkError):
             asyncio.run(provider._submit_to_market(_offer()))
 
     def test_update_market_offer_completes(self):
         provider = _provider()
-        provider.http_client.put = AsyncMock(return_value={})
+        provider.market_client.post = AsyncMock(return_value={"id": "offer-10"})
         asyncio.run(provider._update_market_offer(_offer()))
-        provider.http_client.put.assert_awaited_once()
+        provider.market_client.post.assert_awaited_once()
 
     def test_update_market_offer_network_error_raises(self):
         provider = _provider()
-        provider.http_client.put = AsyncMock(side_effect=NetworkError("down"))
+        provider.market_client.post = AsyncMock(side_effect=NetworkError("down"))
         with pytest.raises(NetworkError):
             asyncio.run(provider._update_market_offer(_offer()))

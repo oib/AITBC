@@ -3,6 +3,8 @@ Compute Provider Agent - for agents that provide computational resources
 """
 
 import asyncio
+import os
+import re
 import uuid
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass
@@ -14,11 +16,34 @@ from cryptography.hazmat.primitives import serialization
 from cryptography.hazmat.primitives.asymmetric import rsa
 
 from aitbc.aitbc_logging import get_logger
+from aitbc.constants import MARKET_PORT
 from aitbc.exceptions import AITBCError, NetworkError
+from aitbc.network import AsyncAITBCHTTPClient
 
 from .agent import Agent, AgentCapabilities, AgentIdentity, generate_agent_address
 
 logger = get_logger(__name__)
+
+_FREQUENCY_UNITS = {
+    "s": 1,
+    "sec": 1,
+    "secs": 1,
+    "second": 1,
+    "seconds": 1,
+    "m": 60,
+    "min": 60,
+    "mins": 60,
+    "minute": 60,
+    "minutes": 60,
+    "h": 3600,
+    "hr": 3600,
+    "hrs": 3600,
+    "hour": 3600,
+    "hours": 3600,
+    "d": 86400,
+    "day": 86400,
+    "days": 86400,
+}
 
 
 @dataclass
@@ -33,6 +58,7 @@ class ResourceOffer:
     availability_schedule: dict[str, Any]
     max_concurrent_jobs: int
     quality_guarantee: float = 0.95
+    offer_id: str | None = None
 
 
 @dataclass
@@ -58,8 +84,14 @@ class ComputeProvider(Agent):
         coordinator_url: str | None = None,
         api_key: str | None = None,
         job_executor: Callable[[dict[str, Any]], Awaitable[dict[str, Any] | None]] | None = None,
+        market_url: str | None = None,
     ) -> None:
         super().__init__(identity, capabilities, coordinator_url, api_key=api_key)
+        market_key = api_key or os.getenv("MARKET_API_KEY") or os.getenv("AITBC_API_KEY")
+        self.market_client = AsyncAITBCHTTPClient(
+            base_url=market_url or os.getenv("MARKET_SERVICE_URL") or f"http://127.0.0.1:{MARKET_PORT}",
+            api_key=market_key,
+        )
         self.current_offers: list[ResourceOffer] = []
         self.active_jobs: list[JobExecution] = []
         self.job_history: list[JobExecution] = []
@@ -68,6 +100,7 @@ class ComputeProvider(Agent):
         self.utilization_rate: float = 0.0
         self.pricing_model: dict[str, Any] = {}
         self.dynamic_pricing: dict[str, Any] = {}
+        self._pricing_task: asyncio.Task[None] | None = None
 
     @classmethod
     def create_provider(
@@ -76,6 +109,7 @@ class ComputeProvider(Agent):
         capabilities: dict[str, Any],
         pricing_model: dict[str, Any],
         job_executor: Callable[[dict[str, Any]], Awaitable[dict[str, Any] | None]] | None = None,
+        market_url: str | None = None,
     ) -> "ComputeProvider":
         """Create and register a compute provider"""
         # Generate cryptographic keys
@@ -112,7 +146,7 @@ class ComputeProvider(Agent):
             specialization=capabilities.get("specialization"),
         )
 
-        provider = cls(identity, agent_capabilities, job_executor=job_executor)
+        provider = cls(identity, agent_capabilities, job_executor=job_executor, market_url=market_url)
         provider.pricing_model = pricing_model
         return provider
 
@@ -134,8 +168,9 @@ class ComputeProvider(Agent):
                 max_concurrent_jobs=max_concurrent_jobs,
             )
 
-            # Submit to market
-            await self._submit_to_market(offer)
+            # Submit to market and keep the id the market assigned — updates
+            # and cancels address the offer by it, not by provider identity.
+            offer.offer_id = await self._submit_to_market(offer)
             self.current_offers.append(offer)
 
             logger.info("Resource offer submitted: %s AITBC/hour", price_per_hour)
@@ -169,16 +204,22 @@ class ComputeProvider(Agent):
     ) -> bool:
         """Enable dynamic pricing based on market demand"""
         try:
+            adjustment_seconds = self._frequency_seconds(adjustment_frequency)
             self.dynamic_pricing = {
                 "base_rate": base_rate,
                 "demand_threshold": demand_threshold,
                 "max_multiplier": max_multiplier,
                 "adjustment_frequency": adjustment_frequency,
+                "adjustment_seconds": adjustment_seconds,
                 "enabled": True,
             }
 
-            # Start dynamic pricing task
-            self._track_task(self._dynamic_pricing_loop())
+            # Start dynamic pricing task — a second enable only updates the
+            # configuration; it must not spawn a duplicate loop.
+            if self._pricing_task is None or self._pricing_task.done():
+                self._pricing_task = self._track_task(self._dynamic_pricing_loop())
+            else:
+                logger.info("Dynamic pricing already running; configuration updated")
 
             logger.info("Dynamic pricing enabled")
             return True
@@ -221,7 +262,7 @@ class ComputeProvider(Agent):
                 logger.error("Dynamic pricing error: %s", e)
 
             # Wait for next adjustment
-            await asyncio.sleep(900)  # 15 minutes
+            await asyncio.sleep(self.dynamic_pricing.get("adjustment_seconds", 900))
 
     async def accept_job(self, job_request: dict[str, Any]) -> bool:
         """Accept and execute a computational job"""
@@ -357,23 +398,51 @@ class ComputeProvider(Agent):
             "current_offers": len(self.current_offers),
         }
 
-    async def _submit_to_market(self, offer: ResourceOffer) -> str:
-        """Submit resource offer to market"""
-        try:
-            offer_data = {
+    @staticmethod
+    def _frequency_seconds(value: str) -> int:
+        """Parse an adjustment frequency like ``"15min"``/``"2h"`` into seconds.
+
+        A bare number is seconds. Raises ValueError on anything unparseable.
+        """
+        match = re.fullmatch(r"\s*(\d+)\s*([A-Za-z]+)?\s*", str(value))
+        if match is None:
+            raise ValueError(f"Unparseable adjustment_frequency: {value!r}")
+        amount = int(match.group(1))
+        unit = (match.group(2) or "s").lower()
+        if unit not in _FREQUENCY_UNITS:
+            raise ValueError(f"Unknown adjustment_frequency unit in {value!r}")
+        return amount * _FREQUENCY_UNITS[unit]
+
+    @staticmethod
+    def _offer_payload(offer: ResourceOffer) -> dict[str, Any]:
+        """Map a ResourceOffer onto the market service's MarketOffer schema.
+
+        The market model has no compute_type/gpu_memory columns — those ride
+        in ``attributes``; ``provider``/``capacity``/``price`` are the fields
+        booking and payment actually read.
+        """
+        return {
+            "provider": offer.provider_id,
+            "capacity": offer.max_concurrent_jobs,
+            "price": str(offer.price_per_hour),
+            "price_per_hour": str(offer.price_per_hour),
+            "attributes": {
                 "provider_id": offer.provider_id,
                 "compute_type": offer.compute_type,
                 "gpu_memory": offer.gpu_memory,
                 "supported_models": offer.supported_models,
-                "price_per_hour": str(offer.price_per_hour),
                 "availability_schedule": offer.availability_schedule,
                 "max_concurrent_jobs": offer.max_concurrent_jobs,
                 "quality_guarantee": offer.quality_guarantee,
-            }
+            },
+        }
 
-            result = await self.http_client.post("/v1/market/offers", json=offer_data)
+    async def _submit_to_market(self, offer: ResourceOffer) -> str:
+        """Submit resource offer to the market service; return its offer id."""
+        try:
+            result = await self.market_client.post("/v1/market/offers", json=self._offer_payload(offer))
 
-            offer_id = result.get("offer_id") if result else None
+            offer_id = (result.get("id") or result.get("offer_id")) if result else None
             if offer_id:
                 logger.info("Offer submitted successfully: %s", offer_id)
                 return offer_id
@@ -386,21 +455,19 @@ class ComputeProvider(Agent):
             raise
 
     async def _update_market_offer(self, offer: ResourceOffer) -> None:
-        """Update existing market offer"""
+        """Update an offer. The market has no PUT route, so this cancels the
+        existing offer and re-lists it, keeping the new id on the offer."""
         try:
-            offer_data = {
-                "provider_id": offer.provider_id,
-                "compute_type": offer.compute_type,
-                "gpu_memory": offer.gpu_memory,
-                "supported_models": offer.supported_models,
-                "price_per_hour": str(offer.price_per_hour),
-                "availability_schedule": offer.availability_schedule,
-                "max_concurrent_jobs": offer.max_concurrent_jobs,
-                "quality_guarantee": offer.quality_guarantee,
-            }
-
-            await self.http_client.put(f"/v1/market/offers/{offer.provider_id}", json=offer_data)
-            logger.info("Offer updated successfully: %s", offer.provider_id)
+            if offer.offer_id:
+                try:
+                    await self.market_client.post(f"/v1/market/offers/{offer.offer_id}/cancel")
+                except NetworkError as e:
+                    # A booked/in-use offer refuses cancellation; do not list a
+                    # duplicate alongside it.
+                    logger.warning("Could not cancel offer %s for update: %s", offer.offer_id, e)
+                    return
+            offer.offer_id = await self._submit_to_market(offer)
+            logger.info("Offer updated successfully: %s", offer.offer_id)
         except NetworkError:
             raise
         except (AITBCError, ValueError, TypeError, KeyError, AttributeError) as e:
@@ -435,8 +502,6 @@ class ComputeProvider(Agent):
 
     @classmethod
     def _apply_gpu_capabilities(cls, capabilities: dict[str, Any], gpu_lines: list[str]) -> None:
-        import re
-
         total_memory = 0
         for line in gpu_lines:
             parts = line.split(", ")
@@ -496,9 +561,9 @@ class ComputeProvider(Agent):
     async def __aenter__(self) -> "ComputeProvider":
         """Async context manager entry - register provider and start services"""
         await super().__aenter__() if hasattr(super(), "__aenter__") else self.register()
-        # Start dynamic pricing if enabled
-        if self.dynamic_pricing.get("enabled", False):
-            self._track_task(self._dynamic_pricing_loop())
+        # Start dynamic pricing if enabled and no loop is already running
+        if self.dynamic_pricing.get("enabled", False) and (self._pricing_task is None or self._pricing_task.done()):
+            self._pricing_task = self._track_task(self._dynamic_pricing_loop())
         return self
 
     async def __aexit__(self, exc_type, exc_val, exc_tb) -> None:
@@ -506,6 +571,10 @@ class ComputeProvider(Agent):
         # Stop dynamic pricing
         if hasattr(self, "dynamic_pricing"):
             self.dynamic_pricing["enabled"] = False
+        if self._pricing_task is not None:
+            self._pricing_task.cancel()
+            self._pricing_task = None
+        await self.market_client.close()
 
         # Fail any remaining running jobs and record them in history
         for job in self.active_jobs[:]:
