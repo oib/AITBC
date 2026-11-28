@@ -3,7 +3,7 @@ Service configuration router for pool hub
 """
 
 from datetime import UTC, datetime
-from typing import Annotated, Any
+from typing import Annotated, Any, cast
 
 from fastapi import APIRouter, Depends, HTTPException, status
 from sqlalchemy import select
@@ -13,10 +13,17 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from ..deps import get_db, get_miner_id
 from ...models import Miner, ServiceConfig, ServiceType
 from ..schemas import ServiceConfigCreate, ServiceConfigResponse, ServiceConfigUpdate
+from ...services import service_catalog
 
 from .parameters import _governance_auth
 
 router = APIRouter(prefix="/services", tags=["services"])
+
+
+@router.get("/catalog")
+def list_service_catalog(_: Annotated[str, Depends(get_miner_id)]) -> list[dict[str, Any]]:
+    """List the pool-hub-local service catalogue (#3228)."""
+    return service_catalog.list_services()
 
 
 @router.get("/", response_model=list[ServiceConfigResponse])
@@ -180,68 +187,11 @@ async def delete_service_config(
 @router.get("/templates/{service_type}")
 def get_service_template(service_type: str) -> dict[str, Any]:
     """Get default configuration template for a service"""
-    templates = {
-        "whisper": {
-            "config": {
-                "models": ["tiny", "base", "small", "medium", "large"],
-                "default_model": "base",
-                "max_file_size_mb": 500,
-                "supported_formats": ["mp3", "wav", "m4a", "flac"],
-            },
-            "pricing": {"per_minute": 0.001, "min_charge": 0.01},
-            "capabilities": ["transcribe", "translate"],
-            "max_concurrent": 2,
-        },
-        "stable_diffusion": {
-            "config": {
-                "models": ["stable-diffusion-1.5", "stable-diffusion-2.1", "sdxl"],
-                "default_model": "stable-diffusion-1.5",
-                "max_resolution": "1024x1024",
-                "max_images_per_request": 4,
-            },
-            "pricing": {"per_image": 0.01, "per_step": 0.001},
-            "capabilities": ["txt2img", "img2img"],
-            "max_concurrent": 1,
-        },
-        "llm_inference": {
-            "config": {
-                "models": ["llama-7b", "llama-13b", "mistral-7b", "mixtral-8x7b"],
-                "default_model": "llama-7b",
-                "max_tokens": 4096,
-                "context_length": 4096,
-            },
-            "pricing": {"per_1k_tokens": 0.001, "min_charge": 0.01},
-            "capabilities": ["generate", "stream"],
-            "max_concurrent": 2,
-        },
-        "ffmpeg": {
-            "config": {
-                "supported_codecs": ["h264", "h265", "vp9"],
-                "max_resolution": "4K",
-                "max_file_size_gb": 10,
-                "gpu_acceleration": True,
-            },
-            "pricing": {"per_minute": 0.005, "per_gb": 0.01},
-            "capabilities": ["transcode", "resize", "compress"],
-            "max_concurrent": 1,
-        },
-        "blender": {
-            "config": {
-                "engines": ["cycles", "eevee"],
-                "default_engine": "cycles",
-                "max_samples": 4096,
-                "max_resolution": "4K",
-            },
-            "pricing": {"per_frame": 0.01, "per_hour": 0.5},
-            "capabilities": ["render", "animation"],
-            "max_concurrent": 1,
-        },
-    }
-
-    if service_type not in templates:
+    service = service_catalog.get_service(service_type)
+    if service is None:
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=f"Unknown service type: {service_type}")
 
-    return templates[service_type]
+    return cast(dict[str, Any], service["template"])
 
 
 @router.post("/validate/{service_type}")

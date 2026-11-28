@@ -82,7 +82,9 @@ class Settings(ServiceSettings):
 
     prometheus_namespace: str = Field(default="poolhub")
 
-    # Coordinator API (registry lookups in services/validation.py)
+    # Legacy coordinator URL kept for config compatibility. Service validation
+    # uses the pool-hub-local catalogue (#3228); nothing reads this for registry
+    # lookups anymore.
     coordinator_billing_url: str = Field(default="http://127.0.0.1:8203")
 
     # Blockchain integration (v0.6.7)

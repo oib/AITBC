@@ -7311,6 +7311,13 @@
           ]
         },
         {
+          "public": "/api/v2/pool-hub/v1/services/catalog",
+          "upstream": "/v1/services/catalog",
+          "methods": [
+            "GET"
+          ]
+        },
+        {
           "public": "/api/v2/pool-hub/v1/services/templates/{service_type}",
           "upstream": "/v1/services/templates/{service_type}",
           "methods": [

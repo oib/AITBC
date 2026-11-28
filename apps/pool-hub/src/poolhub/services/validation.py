@@ -2,22 +2,15 @@
 Hardware validation service for service configurations
 """
 
-import asyncio
 from typing import Any
 
-import logging
-
-import requests
-
 from ..models import Miner
-from ..settings import settings
+from . import service_catalog
 
-logger = logging.getLogger(__name__)
-
-# Expected operational failure surface: registry HTTP calls plus the
-# data-shape errors validation arithmetic/dict access can raise.
+# Expected failure surface: data-shape errors validation arithmetic/dict
+# access can raise. Service definitions are local (#3228), so there is no
+# registry HTTP error to catch here.
 _OPS_ERRORS = (
-    requests.exceptions.RequestException,
     TypeError,
     ValueError,
     KeyError,
@@ -103,21 +96,28 @@ class ValidationResult:
 class HardwareValidator:
     """Validates service configurations against miner hardware"""
 
-    def __init__(self) -> None:
-        self.registry_url = f"{settings.coordinator_billing_url}/v1/registry"
-
     async def validate_service_for_miner(self, miner: Miner, service_id: str, config: dict[str, Any]) -> ValidationResult:
         """Validate if a miner can run a specific service"""
         result = ValidationResult()
 
-        try:
-            # Get service definition from registry
-            service = await self._get_service_definition(service_id)
-            if not service:
-                result.valid = False
-                result.errors.append(f"Service {service_id} not found")
-                return result
+        # Get service definition from the pool-hub-local catalogue
+        service = await self._get_service_definition(service_id)
+        if not service:
+            result.valid = False
+            result.errors.append(f"Service {service_id} not found")
+            return result
 
+        return self._validate_service_definition(miner, service, config)
+
+    async def _get_service_definition(self, service_id: str) -> dict[str, Any] | None:
+        """Fetch service definition from the local catalogue"""
+        return service_catalog.get_service(service_id)
+
+    def _validate_service_definition(self, miner: Miner, service: dict[str, Any], config: dict[str, Any]) -> ValidationResult:
+        """Validate hardware/configuration for an already-resolved service."""
+        result = ValidationResult()
+
+        try:
             # Check hardware requirements
             hw_result = self._check_hardware_requirements(miner, service)
             result.errors.extend(hw_result.errors)
@@ -141,16 +141,6 @@ class HardwareValidator:
             result.errors.append(f"Validation error: {str(e)}")
 
         return result
-
-    async def _get_service_definition(self, service_id: str) -> dict[str, Any] | None:
-        """Fetch service definition from registry"""
-        try:
-            response = await asyncio.to_thread(requests.get, f"{self.registry_url}/services/{service_id}", timeout=30)
-            if response.status_code == 200:
-                return response.json()  # type: ignore
-            return None
-        except _OPS_ERRORS:
-            return None
 
     def _check_hardware_requirements(self, miner: Miner, service: dict[str, Any]) -> ValidationResult:
         """Check if miner meets hardware requirements"""
@@ -294,28 +284,18 @@ class HardwareValidator:
 
     async def get_compatible_services(self, miner: Miner) -> list[tuple[str, int]]:
         """Get list of services compatible with miner hardware"""
-        try:
-            # Get all services from registry
-            response = await asyncio.to_thread(requests.get, f"{self.registry_url}/services", timeout=30)
-            if response.status_code != 200:
-                return []
+        compatible = []
 
-            services = response.json()
-            compatible = []
+        for service in service_catalog.list_services():
+            service_id = service.get("id")
+            if not service_id:
+                continue
+            # Quick validation without config — catalogue parameters are all
+            # optional, so this ranks hardware fit rather than draft configs.
+            result = self._validate_service_definition(miner, service, {})
+            if result.valid:
+                compatible.append((service_id, result.score))
 
-            for service in services:
-                service_id = service["id"]
-                # Quick validation without config
-                result = await self.validate_service_for_miner(miner, service_id, {})
-                if result.valid:
-                    compatible.append((service_id, result.score))
-
-            # Sort by score (best match first)
-            compatible.sort(key=lambda x: x[1], reverse=True)
-            return compatible
-
-        except _OPS_ERRORS as exc:
-            # #1374: an empty list is indistinguishable from "no compatible
-            # services" — log the failure so matching outages are visible.
-            logger.warning("Service compatibility check failed: %s", exc)
-            return []
+        # Sort by score (best match first)
+        compatible.sort(key=lambda x: x[1], reverse=True)
+        return compatible

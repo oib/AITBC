@@ -376,15 +376,27 @@
     <div class="notification" id="notification"></div>
 
     <script>
-        const API_BASE = '/v1';
+        // Derive the API prefix from the page path so the UI works both at
+        // /services (direct) and /pool-hub/services (nginx prefix proxy).
+        const API_BASE = `${window.location.pathname.replace(/\/services\/?$/, '')}/v1`;
         let SERVICES = [];
         let serviceConfigs = {};
+
+        function escapeHtml(value) {
+            return String(value ?? '').replace(/[&<>"']/g, ch => ({
+                '&': '&amp;',
+                '<': '&lt;',
+                '>': '&gt;',
+                '"': '&quot;',
+                "'": '&#39;'
+            }[ch]));
+        }
 
         // Initialize the app
         async function init() {
             showLoading(true);
             try {
-                await loadServicesFromRegistry();
+                await loadServices();
                 await loadServiceConfigs();
                 renderServices();
             } catch (error) {
@@ -394,18 +406,18 @@
             }
         }
 
-        // Load services from registry
-        async function loadServicesFromRegistry() {
-            const response = await fetch(`${API_BASE}/registry/services`, {
+        // Load services from the pool-hub-local catalogue
+        async function loadServices() {
+            const response = await fetch(`${API_BASE}/services/catalog`, {
                 headers: getAuthHeaders()
             });
 
             if (!response.ok) {
-                throw new Error('Failed to fetch service registry');
+                throw new Error('Failed to fetch service catalogue');
             }
 
-            const registry = await response.json();
-            SERVICES = registry.map(service => ({
+            const services = await response.json();
+            SERVICES = services.map(service => ({
                 type: service.id,
                 name: service.name,
                 description: service.description,
@@ -432,19 +444,25 @@
 
         // Extract default pricing from service definition
         function extractDefaultPricing(service) {
-            if (!service.pricing || service.pricing.length === 0) {
+            if (!service.pricing) {
                 return { per_unit: 0.01, min_charge: 0.01 };
             }
 
-            const pricing = {};
-            service.pricing.forEach(tier => {
-                pricing[tier.name] = tier.unit_price;
-                if (tier.min_charge) {
-                    pricing.min_charge = tier.min_charge;
+            if (Array.isArray(service.pricing)) {
+                if (service.pricing.length === 0) {
+                    return { per_unit: 0.01, min_charge: 0.01 };
                 }
-            });
+                const pricing = {};
+                service.pricing.forEach(tier => {
+                    pricing[tier.name] = tier.unit_price;
+                    if (tier.min_charge) {
+                        pricing.min_charge = tier.min_charge;
+                    }
+                });
+                return pricing;
+            }
 
-            return pricing;
+            return { ...service.pricing };
         }
 
         // Load existing service configurations
@@ -500,13 +518,13 @@
             card.setAttribute('data-service', service.type);
             card.innerHTML = `
                 <div class="service-header">
-                    <div class="service-icon">${service.icon}</div>
-                    <h3 class="service-title">${service.name}</h3>
+                    <div class="service-icon">${escapeHtml(service.icon)}</div>
+                    <h3 class="service-title">${escapeHtml(service.name)}</h3>
                     <div class="compatibility-score" id="score-${service.type}" style="display: none;">
                         Score: <span>0</span>/100
                     </div>
                 </div>
-                <p class="service-description">${service.description}</p>
+                <p class="service-description">${escapeHtml(service.description)}</p>
 
                 <label class="toggle-switch">
                     <input type="checkbox" ${config.enabled ? 'checked' : ''}
@@ -534,7 +552,7 @@
 
                     <div class="form-group">
                         <label>Max Concurrent Jobs</label>
-                        <input type="number" min="1" max="10" value="${config.max_concurrent}"
+                        <input type="number" min="1" max="10" value="${escapeHtml(config.max_concurrent)}"
                                onchange="updateConfig('${service.type}', 'max_concurrent', parseInt(this.value)); validateOnChange('${service.type}')">
                     </div>
 
@@ -544,7 +562,7 @@
 
                     <div class="capabilities-list">
                         ${config.capabilities.map(cap =>
-                            `<span class="capability-tag">${cap}</span>`
+                            `<span class="capability-tag">${escapeHtml(cap)}</span>`
                         ).join('')}
                     </div>
                 </div>
@@ -906,7 +924,7 @@
                     <div class="validation-errors">
                         <strong>❌ Configuration Issues:</strong>
                         <ul>
-                            ${validationResult.errors.map(e => `<li>${e}</li>`).join('')}
+                            ${validationResult.errors.map(e => `<li>${escapeHtml(e)}</li>`).join('')}
                         </ul>
                     </div>
                 `;
@@ -916,7 +934,7 @@
                     <div class="validation-warnings">
                         <strong>⚠️ Warnings:</strong>
                         <ul>
-                            ${validationResult.warnings.map(w => `<li>${w}</li>`).join('')}
+                            ${validationResult.warnings.map(w => `<li>${escapeHtml(w)}</li>`).join('')}
                         </ul>
                     </div>
                 `;

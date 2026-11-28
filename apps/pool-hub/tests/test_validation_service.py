@@ -1,18 +1,20 @@
-"""HardwareValidator tests — registry access is mocked, no network.
+"""HardwareValidator tests — service definitions come from the local catalogue.
 
 Covers services/validation.py: hardware requirement checks, configuration
 parameter validation, score computation, performance-impact estimation, and
-compatible-service ranking.
+compatible-service ranking. No network access (#3228).
 """
 
 from __future__ import annotations
 
 from decimal import Decimal
+from pathlib import Path
 from unittest.mock import AsyncMock
 
 import pytest
 
-from poolhub.models import Miner
+from poolhub.models import Miner, ServiceType
+from poolhub.services import validation as validation_module
 from poolhub.services.validation import HardwareValidator
 
 
@@ -66,6 +68,26 @@ class TestServiceLookup:
         result = await validator.validate_service_for_miner(_miner(), "nope", {})
         assert result.valid is False
         assert any("not found" in e for e in result.errors)
+
+    async def test_resolves_service_from_local_catalogue(self, validator, monkeypatch):
+        """#3228: definitions come from poolhub.services.service_catalog — no registry HTTP."""
+        calls: list[str] = []
+
+        def fake_get(service_id: str):
+            calls.append(service_id)
+            return {"id": service_id, "requirements": [], "input_parameters": []}
+
+        monkeypatch.setattr(validation_module.service_catalog, "get_service", fake_get)
+        result = await validator.validate_service_for_miner(_miner(), "whisper", {})
+        assert calls == ["whisper"]
+        assert result.valid is True
+
+    def test_no_registry_http_dependency(self):
+        """#3228: validation must not import requests or read coordinator_billing_url."""
+        assert not hasattr(validation_module, "requests")
+        source = Path(validation_module.__file__).read_text()
+        assert "coordinator_billing_url" not in source
+        assert "/v1/registry" not in source
 
 
 class TestHardwareRequirements:
@@ -220,38 +242,25 @@ class TestPerformanceImpact:
 
 
 class TestCompatibleServices:
-    async def test_incompatible_service_is_excluded(self, validator, monkeypatch):
+    async def test_ranks_local_catalogue_services(self, validator, monkeypatch):
         miner = _miner(gpu_vram_gb=4.0)
         services = [
-            {"id": "gpu_hungry", "requirements": [{"component": "vram", "min_value": 16}], "input_parameters": []},
-            {"id": "cheap_service", "requirements": [{"component": "vram", "min_value": 2}], "input_parameters": []},
+            {
+                "id": "gpu_hungry",
+                "requirements": [{"component": "vram", "min_value": 16, "unit": "GB"}],
+                "input_parameters": [],
+            },
+            {
+                "id": "cheap_service",
+                "requirements": [{"component": "vram", "min_value": 2, "unit": "GB"}],
+                "input_parameters": [],
+            },
         ]
-
-        class _Resp:
-            status_code = 200
-
-            def __init__(self, payload):
-                self._payload = payload
-
-            def json(self):
-                return self._payload
-
-        def fake_get(url, timeout=0):
-            if url.endswith("/services"):
-                return _Resp(services)
-            sid = url.rsplit("/", 1)[-1]
-            return _Resp(next(s for s in services if s["id"] == sid))
-
-        monkeypatch.setattr("poolhub.services.validation.requests.get", fake_get)
+        monkeypatch.setattr(validation_module.service_catalog, "list_services", lambda: services)
         compatible = await validator.get_compatible_services(miner)
         assert [sid for sid, _ in compatible] == ["cheap_service"]
 
-    async def test_registry_failure_returns_empty_list(self, validator, monkeypatch):
-        class _Resp:
-            status_code = 500
-
-            def json(self):
-                return {}
-
-        monkeypatch.setattr("poolhub.services.validation.requests.get", lambda *a, **k: _Resp())
-        assert await validator.get_compatible_services(_miner()) == []
+    async def test_real_catalogue_covers_every_service_type(self, validator):
+        """#3228: the local catalogue backs get_compatible_services end to end."""
+        compatible = await validator.get_compatible_services(_miner())
+        assert {sid for sid, _ in compatible} == {member.value for member in ServiceType}
