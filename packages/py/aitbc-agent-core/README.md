@@ -17,6 +17,7 @@ The package defines abstract protocols (interfaces) for all dependencies:
 - **Orchestration Protocol**: `IAgentOrchestrator` - Workflow orchestration interface
 - **ZK Proof Protocol**: `IZKProofService` - Zero-knowledge proof generation/verification
 - **Database Protocol**: `ISessionProvider` - Database session management
+- **Market Protocols**: `IPricingAPI`, `IResourceDiscovery` - Pricing and resource-discovery interfaces used by white-label SDK integrations
 
 ### Core Service
 
@@ -84,7 +85,7 @@ poetry add aitbc-agent-core
 ### Running Tests
 
 ```bash
-poetry install --with test
+poetry install --with dev
 poetry run pytest
 ```
 

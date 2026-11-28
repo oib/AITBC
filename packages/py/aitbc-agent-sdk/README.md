@@ -288,16 +288,29 @@ print(f"Daily average: {earnings['daily_average']} AITBC")
 
 ### Coordinator URL
 
-By default, agents connect to `http://localhost:8107`. Customize this:
+Agents connect to `http://localhost:8107` by default. The URL is bound
+when the agent is constructed — `http_client` is built in `__init__`,
+so assigning `agent.coordinator_url` after creation changes the
+attribute but does **not** redirect calls made through `http_client`
+(`register()`, `get_reputation()`, messaging, etc.).
+
+`ComputeConsumer.create` accepts the URL at construction:
 
 ```python
-agent = Agent.create(
-    name="MyAgent",
-    agent_type="provider",
-    capabilities={"compute_type": "inference"}
+from aitbc_agent import ComputeConsumer
+
+agent = ComputeConsumer.create(
+    name="MyConsumer",
+    agent_type="consumer",
+    capabilities={"compute_type": "inference"},
+    coordinator_url="http://custom-coordinator:8107",
 )
-agent.coordinator_url = "http://custom-coordinator:8107"
 ```
+
+For the other classes, pass `coordinator_url=` to the constructor
+(`Agent(identity, capabilities, coordinator_url=...)`) — the
+`Agent.create` and `ComputeProvider.create_provider` factories do not
+expose it.
 
 ### Custom Capabilities
 
