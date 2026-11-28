@@ -707,6 +707,21 @@
                 }
               }
             }
+          },
+          "400": {
+            "description": "Bad Request",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "error": {
+                      "title": "Error"
+                    }
+                  }
+                }
+              }
+            }
           }
         }
       }
@@ -714,7 +729,7 @@
     "/v1/governance/params": {
       "get": {
         "summary": "Get Governance Params",
-        "description": "Get governance parameters (migrated from Coordinator API)",
+        "description": "Get governance parameters \u2014 the same settings ``/v1/governance/status`` reports.\n\nThe previous hardcoded 2 June constants (604800 s period, 0.5 quorum,\n1000-token deposit, \u2026) contradicted the enforced settings and described\nlimits nothing enforces, so only backed values are served. Block-based\nfields match ``/status``; seconds-based names from the old contract are\ngone \u2014 no caller consumed them.",
         "operationId": "get_governance_params_v1_governance_params_get",
         "responses": {
           "200": {
@@ -1120,6 +1135,21 @@
               "application/json": {
                 "schema": {
                   "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Bad Request",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "error": {
+                      "title": "Error"
+                    }
+                  }
                 }
               }
             }

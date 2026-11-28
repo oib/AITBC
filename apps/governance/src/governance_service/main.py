@@ -411,25 +411,46 @@ async def get_treasury(svc: Annotated[GovernanceService, Depends(get_governance_
 @app.get("/v1/governance/analytics")
 async def get_analytics(svc: Annotated[GovernanceService, Depends(get_governance_service)], period: str | None = None):
     """Get governance analytics"""
-    return await svc.get_analytics(period=period or "monthly")
+    try:
+        return await svc.get_analytics(period=period or "monthly")
+    except ValueError as e:
+        return JSONResponse(status_code=400, content={"error": str(e)})
 
 
 @app.get("/v1/governance/params")
 def get_governance_params():
-    """Get governance parameters (migrated from Coordinator API)"""
-    params = {
-        "voting_period": 604800,
-        "execution_delay": 86400,
-        "quorum_threshold": 0.5,
-        "approval_threshold": 0.6,
-        "min_proposal_deposit": 1000,
-        "max_proposals_per_period": 10,
-        "emergency_quorum_threshold": 0.8,
-        "voting_power_calculation": "token_weighted",
-        "proposal_categories": ["parameter_change", "spending", "contract_upgrade", "emergency", "other"],
-        "last_updated": "2026-06-02",
+    """Get governance parameters — the same settings ``/v1/governance/status`` reports.
+
+    The previous hardcoded 2 June constants (604800 s period, 0.5 quorum,
+    1000-token deposit, …) contradicted the enforced settings and described
+    limits nothing enforces, so only backed values are served. Block-based
+    fields match ``/status``; seconds-based names from the old contract are
+    gone — no caller consumed them.
+    """
+    from .config import settings
+
+    return {
+        "voting_period_blocks": settings.voting_period_blocks,
+        "emergency_voting_period_blocks": settings.emergency_voting_period_blocks,
+        "quorum_percent": settings.quorum_percent,
+        "approval_percent": settings.approval_percent,
+        "timelock_blocks": settings.timelock_blocks,
+        "emergency_timelock_blocks": settings.emergency_timelock_blocks,
+        "emergency_quorum_percent": settings.emergency_quorum_percent,
+        "emergency_approval_percent": settings.emergency_approval_percent,
+        "snapshot_delay_blocks": settings.snapshot_delay_blocks,
+        "voting_power_calculation": "stake_backed_capped_by_onchain_balance",
+        "proposal_categories": [
+            "market_rule",
+            "fee_structure",
+            "service_approval",
+            "protocol_upgrade",
+            "dispute_resolution",
+            "parameter_change",
+            "emergency",
+            "general",
+        ],
     }
-    return params
 
 
 @app.post("/v1/transactions", dependencies=[Depends(require_governance_write_access)])
@@ -668,6 +689,10 @@ async def delegate_voting_power(
             "voting_power": amount,
             "created_at": delegation.created_at.isoformat() if delegation.created_at else None,
         }
+    except ValueError as e:
+        # #1644 raised these for the caller to fix (non-positive amount,
+        # insufficient power) — a 400, not a 500.
+        return JSONResponse(status_code=400, content={"error": str(e)})
     except Exception:
         logger.exception("Delegation error")
         return JSONResponse(status_code=500, content={"error": "Internal server error"})
