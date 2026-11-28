@@ -20,7 +20,7 @@ from cryptography.hazmat.primitives.asymmetric import padding, rsa
 from aitbc.aitbc_logging import get_logger
 from aitbc.exceptions import AITBCError, NetworkError
 from aitbc.network import AsyncAITBCHTTPClient
-from aitbc_agent import bounty, data_oracle, dispute, extended, ipfs, knowledge, zk
+from aitbc_agent import bounty, data_oracle, dispute, extended, ipfs, zk
 from aitbc_agent.contract_integration import (
     AgentContractIntegration,
     ContractConfig,
@@ -150,7 +150,6 @@ class Agent:
         self.ipfs_ops = ipfs.IPFSOperations()
         self.data_oracle_ops = data_oracle.DataOracleOperations()
         self.zk_ops = zk.ZKOperations()
-        self.knowledge_ops = knowledge.KnowledgeOperations()
         self.bounty_ops = bounty.BountyOperations()
         self.dispute_ops = dispute.DisputeOperations()
         self.extended_ops = extended.ExtendedOperations()
@@ -546,39 +545,22 @@ class Agent:
         return await self.data_oracle_ops.announce_data_availability_async(cid, price, description)
 
     # ZK operations
-    def generate_proof(self, input_data: str, circuit_id: str) -> str:
-        """Generate ZK proof"""
-        return self.zk_ops.generate_proof(input_data, circuit_id)
-
     def verify_proof(self, proof: str, public_inputs: str) -> bool:
         """Verify ZK proof"""
         return self.zk_ops.verify_proof(proof, public_inputs)
-
-    # Knowledge graph operations
-    def create_knowledge_graph(self, name: str, description: str = "") -> str:
-        """Create knowledge graph"""
-        return self.knowledge_ops.create_knowledge_graph(name, description)
-
-    def add_knowledge_node(self, graph_id: str, node_data: dict) -> str:
-        """Add node to knowledge graph"""
-        return self.knowledge_ops.add_knowledge_node(graph_id, node_data)
 
     # Bounty operations
     def create_bounty(self, title: str, description: str, reward: Decimal) -> str:
         """Create bounty"""
         return self.bounty_ops.create_bounty(title, description, reward)
 
-    def list_bounties(self, status: str = "open") -> list:
-        """List bounties"""
-        return self.bounty_ops.list_bounties(status)
-
     # Dispute operations
-    def file_dispute(self, title: str, description: str, evidence: str) -> str:
+    def file_dispute(self, agreement_id: str, respondent: str, dispute_type: str, reason: str, evidence_hash: str) -> str:
         """File dispute"""
-        return self.dispute_ops.file_dispute(title, description, evidence)
+        return self.dispute_ops.file_dispute(agreement_id, respondent, dispute_type, reason, evidence_hash)
 
-    def vote_dispute(self, dispute_id: str, vote: bool, reason: str = "") -> bool:
-        """Vote on dispute"""
+    def vote_dispute(self, dispute_id: str, vote: str, reason: str = "") -> bool:
+        """Vote on dispute — ``vote`` must be ``"plaintiff"`` or ``"defendant"``."""
         return self.dispute_ops.vote_dispute(dispute_id, vote, reason)
 
     # Extended operations
@@ -589,14 +571,6 @@ class Agent:
     def list_gpu(self, filters: dict = None) -> list:
         """List available GPU resources"""
         return self.extended_ops.list_gpu(filters)
-
-    def create_swarm(self, name: str, max_agents: int) -> str:
-        """Create agent swarm"""
-        return self.extended_ops.create_swarm(name, max_agents)
-
-    def add_stake(self, amount: Decimal, validator_id: str = None) -> str:
-        """Add stake to validator"""
-        return self.extended_ops.add_stake(amount, validator_id)
 
 
 class AITBCAgent:
