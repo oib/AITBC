@@ -131,6 +131,8 @@ def _create_proposal(client: TestClient, privkey: str = PRIVKEY) -> str:
         "description": "d",
         "proposal_type": "parameter_change",
         "category": "general",
+        # #3249: parameter_change proposals must name an appliable target.
+        "proposal_value": {"target_service": "market", "parameter_name": "p", "new_value": 1},
         "proposer_address": addr,
         "caller_address": addr,
         "timestamp": time.time(),

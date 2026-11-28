@@ -284,6 +284,32 @@ class GovernanceService(_VotesMixin, _ExecutionMixin):
                 return True
         return False
 
+    async def _has_successful_parameter_apply(self, proposal_id: str) -> bool:
+        """True when an execution log records ``parameter_automation.applied``.
+
+        #3249: the chain's sealed-EXECUTE verdict proves a tx exists, not
+        that the parameter change landed — pre-fix executes relayed the tx
+        before applying, so a failed apply still sealed an EXECUTE. The
+        reconcile stamp must not promote such a row to EXECUTED.
+        """
+        logs = await self.session.execute(select(ProposalExecutionLog).where(ProposalExecutionLog.proposal_id == proposal_id))
+        for log in logs.scalars():
+            automation = (log.result or {}).get("parameter_automation")
+            if isinstance(automation, dict) and automation.get("applied"):
+                return True
+        return False
+
+    async def _reconcile_stamp_blocked(self, proposal: Proposal) -> bool:
+        """True when a sealed EXECUTE must NOT promote this row to EXECUTED.
+
+        #3249: only parameter_change proposals with a real proposal_value
+        # need apply evidence — degenerate rows without one keep the old
+        # sealed-tx semantics.
+        """
+        if proposal.proposal_type != "parameter_change" or not proposal.proposal_value:
+            return False
+        return not await self._has_successful_parameter_apply(proposal.proposal_id)
+
     async def _stamp_executed_from_chain(self, proposal: Proposal, sealed: dict[str, Any]) -> Proposal:
         """Apply the chain's sealed-EXECUTE verdict to the row and log it.
 
@@ -293,6 +319,16 @@ class GovernanceService(_VotesMixin, _ExecutionMixin):
         loser just refreshes its view. A plain ORM assignment let both write
         and double the audit trail (GOV-LIST-RECONCILE-COST-1).
         """
+        if await self._reconcile_stamp_blocked(proposal):
+            # Sealed EXECUTE but no recorded apply — the change never landed.
+            # Leave the row retryable (SUCCEEDED/ACTIVE/…) instead of stamping
+            # a false EXECUTED; the honest failure stays visible.
+            logger.warning(
+                "chain execute reconcile skipped for %s: sealed EXECUTE but no successful parameter apply",
+                proposal.proposal_id,
+            )
+            await self.session.refresh(proposal)
+            return proposal
         height = sealed.get("execute_block_height")
         sealed_at = await self._sealing_block_time(proposal, int(height)) if height is not None else None
         metadata = (
@@ -709,6 +745,21 @@ class GovernanceService(_VotesMixin, _ExecutionMixin):
 
             logging.getLogger(__name__).warning("On-chain GOVERNANCE_VOTE submission failed: %s", e)
 
+    @staticmethod
+    def _validate_parameter_change_target(proposal_data: dict[str, Any]) -> None:
+        """#3249: a parameter_change can only execute through the target
+        service's apply API — poolhub/market. "blockchain" (manual config)
+        and unknown targets can never apply, so the proposal could only
+        ever end as a sealed EXECUTE with no effect; reject at creation.
+        """
+        if proposal_data.get("proposal_type") != "parameter_change":
+            return
+        target = (proposal_data.get("proposal_value") or {}).get("target_service")
+        if target not in ("poolhub", "market"):
+            raise ValueError(
+                f"parameter_change requires proposal_value.target_service in ('poolhub', 'market'); got {target!r}"
+            )
+
     async def create_proposal(self, proposal_data: dict[str, Any]) -> Proposal:
         """Create a new proposal.
 
@@ -732,6 +783,7 @@ class GovernanceService(_VotesMixin, _ExecutionMixin):
         if dropped:
             logger.info("create_proposal ignoring non-caller fields: %s", ", ".join(dropped))
         proposal_data = {k: v for k, v in proposal_data.items() if k in _PROPOSAL_CALLER_FIELDS}
+        self._validate_parameter_change_target(proposal_data)
         # #3246: remember whether the caller chose the voting window — only
         # then is it bounded; server-derived windows are trusted by
         # construction. Captured before setdefault fills the missing side.

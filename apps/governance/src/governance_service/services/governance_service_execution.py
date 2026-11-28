@@ -125,6 +125,20 @@ class _ExecutionMixin:
             # (enable_onchain_submission=False) executed proposals with no timelock at all.
             await self._enforce_execution_timelock(proposal)
 
+            # #3249: the parameter apply runs BEFORE the EXECUTE relay. The
+            # old order relayed GOVERNANCE_EXECUTE first, so a failed apply
+            # left a sealed on-chain EXECUTE that reconcile later stamped
+            # EXECUTED — "executed" on chain and in the explorer while the
+            # parameter never changed, with retry impossible (EXECUTED is
+            # terminal). Applying first means the chain only ever sees an
+            # EXECUTE for a change that actually landed; a failed apply
+            # relays nothing and stays retryable in SUCCEEDED.
+            automation_result = None
+            if proposal.proposal_type == "parameter_change" and proposal.proposal_value:
+                automation_result = await self._apply_parameter_change(proposal)
+                if not automation_result.get("applied"):
+                    raise ValueError(f"parameter apply failed: {automation_result}")
+
             if settings.enable_onchain_submission and signed_tx is not None:
                 self._verify_client_signed_tx(
                     signed_tx,
@@ -137,15 +151,6 @@ class _ExecutionMixin:
                 block_height = result.get("block_height")
             elif settings.enable_onchain_submission and settings.proposer_private_key:
                 tx_hash, block_height = await self._submit_service_signed_execute(proposal, proposal_id, executor_address)
-
-            # v0.10.1: Parameter automation must apply BEFORE the proposal is marked
-            # executed — a failed apply used to leave an "executed" proposal whose
-            # change never landed.
-            automation_result = None
-            if proposal.proposal_type == "parameter_change" and proposal.proposal_value:
-                automation_result = await self._apply_parameter_change(proposal)
-                if not automation_result.get("applied"):
-                    raise ValueError(f"parameter apply failed: {automation_result}")
 
             return await self._stamp_executed_after_execute(
                 proposal_id,
