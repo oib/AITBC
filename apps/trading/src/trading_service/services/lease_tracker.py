@@ -177,16 +177,19 @@ class OfferLeaseTracker:
             await self.start()
         if self._redis is not None:
             key = f"{LEASE_PREFIX}{node_id}"
-            try:
-                expiry_str, token_hash = await self._redis.hmget(key, "expiry", "token_hash")
-                if not expiry_str:
-                    return False, None
-                if float(expiry_str) < time.time():
-                    await self.revoke_lease(node_id)
-                    return False, None
-                return True, (token_hash or None)
-            except _OPS_ERRORS as e:
-                logger.warning("Redis lease-token read failed for %s, using in-memory: %s", node_id, e)
+            # #3283: when Redis is configured its read errors must propagate.
+            # Falling back to _mem_leases answers (False, None) from an empty
+            # map — every lease lives in Redis — which let the router's
+            # fail-closed 503 guard see a normal "no lease" and re-issue a
+            # token over the victim's binding. In-memory state is only
+            # authoritative in the no-Redis mode chosen at start().
+            expiry_str, token_hash = await self._redis.hmget(key, "expiry", "token_hash")
+            if not expiry_str:
+                return False, None
+            if float(expiry_str) < time.time():
+                await self.revoke_lease(node_id)
+                return False, None
+            return True, (token_hash or None)
         expiry = self._mem_leases.get(node_id)
         if expiry is None:
             return False, None
@@ -236,18 +239,17 @@ class OfferLeaseTracker:
             await self.start()
         if self._redis is not None:
             key = f"{LEASE_PREFIX}{node_id}"
-            try:
-                expiry_str = await self._redis.hget(key, "expiry")
-                if not expiry_str:
-                    return False
-                expiry = float(expiry_str)
-                if expiry < time.time():
-                    await self.revoke_lease(node_id)
-                    return False
-                return True
-            except _OPS_ERRORS as e:
-                logger.warning("Redis validate failed for %s, using in-memory: %s", node_id, e)
-                return self._mem_validate(node_id)
+            # #3283: same fail-closed rule as lease_token_state — a Redis
+            # read error must not be answered from the empty in-memory map,
+            # which would report every live lease as invalid.
+            expiry_str = await self._redis.hget(key, "expiry")
+            if not expiry_str:
+                return False
+            expiry = float(expiry_str)
+            if expiry < time.time():
+                await self.revoke_lease(node_id)
+                return False
+            return True
         return self._mem_validate(node_id)
 
     def _mem_validate(self, node_id: str) -> bool:

@@ -295,7 +295,8 @@ async def _offer_ws_lease_gate(
     except _OPS_ERRORS as e:
         logger.warning("WebSocket lease token check failed for %s: %s", node_id, e)
         await websocket.send_json({"error": "lease store unavailable"})
-        await websocket.close(code=1011)
+        # 1013 try-again-later: the store may recover; the client can retry.
+        await websocket.close(code=1013)
         return None
     if active and (stored_hash is None or not _lease_token_ok(presented_token, stored_hash)):
         await websocket.send_json({"error": "lease_token missing or does not match the active lease for node_id"})
