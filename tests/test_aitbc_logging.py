@@ -54,6 +54,27 @@ class TestStructuredFormatter:
         assert log_entry["line"] == 42
         assert "timestamp" in log_entry
 
+    def test_timestamp_is_parseable_iso_3113(self):
+        """#3113: timestamp must be a single ISO-8601 instant — offset OR
+        'Z' suffix, never '+00:00Z' which fromisoformat/log parsers reject."""
+        from datetime import datetime
+
+        formatter = StructuredFormatter()
+        record = logging.LogRecord(
+            name="t",
+            level=logging.INFO,
+            pathname="/p.py",
+            lineno=1,
+            msg="m",
+            args=(),
+            exc_info=None,
+        )
+        ts = json.loads(formatter.format(record))["timestamp"]
+        assert "+00:00Z" not in ts
+        assert ts.endswith("Z")
+        parsed = datetime.fromisoformat(ts.replace("Z", "+00:00"))
+        assert parsed.tzinfo is not None
+
     def test_structured_formatter_with_exception(self):
         """Test formatting log record with exception"""
         formatter = StructuredFormatter()
