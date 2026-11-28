@@ -46,7 +46,7 @@
             }
           },
           "503": {
-            "description": "readiness check failed",
+            "description": "schema migration pending / readiness check failed",
             "content": {
               "application/json": {
                 "schema": {

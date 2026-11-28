@@ -5,7 +5,10 @@ Database session management for Governance service
 import os
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
+from pathlib import Path
 
+from sqlalchemy import text
+from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.ext.asyncio import AsyncEngine, AsyncSession, create_async_engine
 
 from aitbc.aitbc_logging import get_logger
@@ -64,6 +67,53 @@ async def init_db() -> None:
             await conn.run_sync(governance_metadata.create_all)
 
     logger.info("Governance service database initialized")
+
+
+def _alembic_head_revision() -> str | None:
+    """Head revision of this service's alembic tree, without a DB connection."""
+    try:
+        from alembic.config import Config
+        from alembic.script import ScriptDirectory
+        from alembic.util.exc import CommandError
+
+        app_dir = Path(__file__).resolve().parents[2]
+        cfg = Config(str(app_dir / "alembic.ini"))
+        cfg.set_main_option("script_location", str(app_dir / "alembic"))
+        return ScriptDirectory.from_config(cfg).get_current_head()
+    except (CommandError, OSError, ValueError, KeyError, AttributeError, ImportError):
+        logger.warning("Could not resolve the alembic script head", exc_info=True)
+        return None
+
+
+async def schema_drift() -> str | None:
+    """#3247: reason the schema is behind the code's alembic head, else None.
+
+    ``init_db`` never migrates — only ``run-migrations.sh`` does — so a
+    fast-forward deploy leaves ``alembic_version`` behind and every query
+    touching a migrated column 500s while /health stays green (#3247:
+    votes.voter_address missing on node0/node1/node2). The check:
+
+    - ``alembic_version`` present → every recorded revision must include
+      the script head;
+    - table absent on SQLite → ``create_all`` built the current-model
+      schema, which is head-equivalent — not drift;
+    - table absent on PostgreSQL → never migrated — drift.
+    """
+    head = _alembic_head_revision()
+    if head is None:
+        return None  # cannot determine — do not block readiness on it
+    dialect = engine.url.get_backend_name()
+    async with engine.connect() as conn:
+        try:
+            rows = (await conn.execute(text("SELECT version_num FROM alembic_version"))).all()
+        except SQLAlchemyError:
+            if dialect == "sqlite":
+                return None
+            return f"alembic_version table missing on {dialect} (schema never migrated)"
+    revisions = {row[0] for row in rows}
+    if head not in revisions:
+        return f"schema migration pending: alembic_version={sorted(revisions)} head={head}"
+    return None
 
 
 @asynccontextmanager
