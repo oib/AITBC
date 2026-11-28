@@ -77,7 +77,11 @@ trap cleanup_local EXIT
 git -C "$SRC" update-ref "$TMP_REF" "$SHA"
 git -C "$SRC" bundle create -q "$BUNDLE_LOCAL" "$TMP_REF"
 
-BUNDLE_REMOTE="/tmp/aitbc-ci-$SHA.bundle"
+# Remote bundle path must be unpredictable too: a fixed /tmp name let another
+# user on the runner host pre-create the path (or swap the bundle between
+# scp and clone) (#3205). mktemp on the remote gives a unique 0600 file that
+# scp then overwrites; the remote driver rm -f's it as before.
+BUNDLE_REMOTE="$(ssh "$HOST" 'mktemp /tmp/aitbc-ci-XXXXXXXX.bundle')"
 SCRATCH_NAME="aitbc-ci-$(date +%s)-$$"
 OUT_REMOTE="/tmp/$SCRATCH_NAME-out"
 
@@ -301,7 +305,7 @@ scp -qr "$HOST:/tmp/$SCRATCH_NAME-out/." "$OUT_DIR/"
 if [ "$KEEP_SCRATCH" -eq 1 ]; then
   echo "scratch kept: $HOST:/tmp/$SCRATCH_NAME"
 else
-  ssh "$HOST" "rm -rf /tmp/$SCRATCH_NAME /tmp/$SCRATCH_NAME-out /tmp/aitbc-ci-$SHA.bundle"
+  ssh "$HOST" "rm -rf /tmp/$SCRATCH_NAME /tmp/$SCRATCH_NAME-out '$BUNDLE_REMOTE'"
 fi
 LEFT=$(ssh "$HOST" 'find /tmp -maxdepth 1 -name "aitbc-ci-*" | wc -l')
 
