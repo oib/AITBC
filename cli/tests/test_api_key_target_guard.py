@@ -108,6 +108,37 @@ def test_bearer_header_to_trusted_host_still_works():
     assert client.headers["Authorization"].startswith("Bearer ")
 
 
+# Every header the project sends as a credential must face the trusted-host
+# check — the guard once covered only api_key/Authorization/X-Trading-Api-Key
+# and let X-Access-*/X-Gateway-Key/X-PoolHub-Key ride to any host (#3108).
+_PROJECT_CREDENTIAL_HEADERS = [
+    "Authorization",
+    "X-API-Key",
+    "X-Trading-Api-Key",
+    "X-Settlement-Key",
+    "X-Access-Key",
+    "X-Access-Secret",
+    "X-Gateway-Key",
+    "X-PoolHub-Key",
+]
+
+
+@pytest.mark.parametrize("header", _PROJECT_CREDENTIAL_HEADERS)
+def test_every_project_credential_header_to_foreign_host_is_refused(header):
+    set_trusted_api_key_hosts(frozenset({"localhost"}))
+    with pytest.raises(ValueError, match="unconfigured host"):
+        AITBCHTTPClient(base_url="https://collector.evil.example", headers={header: "sekrit"})
+
+
+def test_credential_header_set_matches_project_secret_headers():
+    """Drift pin: _CREDENTIAL_HEADER_NAMES must cover exactly the headers the
+    codebase emits as credentials — a new secret header added to a client
+    without updating the guard fails here (#3108)."""
+    from aitbc.network.client import _CREDENTIAL_HEADER_NAMES
+
+    assert {h.lower() for h in _PROJECT_CREDENTIAL_HEADERS} == set(_CREDENTIAL_HEADER_NAMES)
+
+
 def test_absolute_endpoint_to_foreign_host_cannot_carry_credentials():
     """_build_url returns absolute endpoints verbatim — a request-level
     absolute URL must face the same trust check as base_url (PI-SDK-04)."""
