@@ -93,25 +93,23 @@ function updateHeroPrice(data) {
     // Reference value: 1 AIT = refEur (compute-backed, from reference.json)
     const REF_EUR = refEur;
     const ethEur = c.eth_eur != null ? Number(c.eth_eur) : null;
-    const ethUsd = c.eth_usd != null ? Number(c.eth_usd) : null;
 
     // Derive USD and ETH from the €0.25 reference using live ETH prices
-    const aitUsd = (ethEur && ethUsd) ? REF_EUR * ethUsd / ethEur : null;
     const aitEth = ethEur ? REF_EUR / ethEur : null;
 
     // Update hero card: ETH equivalent of the €0.25 reference value
     const heroEth = document.getElementById('hero-eth-equivalent');
     if (heroEth && aitEth != null) {
-        heroEth.dataset.lastGood = `≈ ${aitEth.toFixed(6)} ETH`;
+        heroEth.dataset.lastGood = `≈ ${aitEth.toFixed(6)} ETH · reference-derived`;
         heroEth.textContent = heroEth.dataset.lastGood;
         heroEth.removeAttribute('aria-busy');
     }
 
-    // And the inverse: how many AIT 1 ETH buys (eth_eur / 0.25)
+    // And the inverse exchange rate: how many AIT 1 ETH buys (eth_eur / 0.25)
     const heroRate = document.getElementById('hero-eth-rate');
     if (heroRate && ethEur) {
         const aitPerEth = ethEur / REF_EUR;
-        heroRate.dataset.lastGood = `1 ETH ≈ ${Math.round(aitPerEth).toLocaleString('en-US')} AIT`;
+        heroRate.dataset.lastGood = `1 ETH ≈ ${Math.round(aitPerEth).toLocaleString('en-US')} AIT · exchange rate (reference-derived)`;
         heroRate.textContent = heroRate.dataset.lastGood;
         heroRate.removeAttribute('aria-busy');
     }
@@ -132,8 +130,15 @@ async function updatePriceTicker() {
         const eur = data.price_eur != null ? `&euro;${Number(data.price_eur).toFixed(2)}` : null;
         const eth = data.price_eth != null ? `${Number(data.price_eth).toFixed(6)} ETH` : null;
         const parts = [eur, usd, eth].filter(p => p !== null);
-        ticker.dataset.lastGood = parts.join(' | ');
-        ticker.innerHTML = parts.join(' &nbsp;|&nbsp; ');
+        // AIT oracle sources reference/fixed_eur/fixed/derived all anchor at
+        // the compute reference value — never a market quote. Anything else
+        // (chainlink/coingecko/cached) names its feed instead.
+        const ORACLE_REFERENCE_SOURCES = new Set(['reference', 'fixed_eur', 'fixed', 'derived']);
+        const srcLabel = ORACLE_REFERENCE_SOURCES.has(String(data.source))
+            ? 'oracle · reference-derived (not a market quote)'
+            : `oracle · ${data.source || 'unknown source'}`;
+        ticker.dataset.lastGood = `${srcLabel} — ${parts.join(' | ')}`;
+        ticker.innerHTML = escapeHtml(srcLabel) + ' &nbsp;—&nbsp; ' + parts.join(' &nbsp;|&nbsp; ');
         tickerLastGoodAt = Date.now();
     } catch (error) {
         console.error('Error fetching price ticker:', error);
@@ -235,7 +240,7 @@ async function fetchBridgeStatus() {
         const msg = data.message || 'The bridge reports deposits are disabled.';
         renderBridgeBanner('off', msg);
         if (el) el.textContent = `${data.status || 'unknown'} — ${data.message || ''}`;
-        setDepositFormEnabled(false, 'The bridge reports deposits are disabled.');
+        setDepositFormEnabled(false, `${msg} This page rechecks every 60 s.`);
     } else {
         const reason = !resp
             ? 'network request failed'
@@ -357,6 +362,14 @@ async function calculateDeposit() {
             document.getElementById('net-eth').textContent = data.estimate.net_eth || '-';
             document.getElementById('eth-usd').textContent = data.estimate.eth_usd_price || '-';
             document.getElementById('ait-usd').textContent = data.estimate.ait_usd_price || '-';
+            const ethUsdP = Number(data.estimate.eth_usd_price);
+            const aitUsdP = Number(data.estimate.ait_usd_price);
+            const rateEl = document.getElementById('est-rate');
+            if (rateEl) {
+                rateEl.textContent = (isFinite(ethUsdP) && isFinite(aitUsdP) && aitUsdP > 0)
+                    ? (ethUsdP / aitUsdP).toLocaleString('en-US', { maximumFractionDigits: 2 })
+                    : '-';
+            }
 
             // Show buy button if wallet connected, otherwise manual instructions
             if (window.ethereum && connectedAccount) {

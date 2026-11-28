@@ -335,11 +335,12 @@ def get_bridge_v1_status() -> dict[str, Any]:
     """Get bridge service status."""
     import os
 
+    enabled = os.getenv("BRIDGE_ENABLED", "false").lower() == "true"
     return {
         "status": "ready",
-        "message": "Bridge active",
+        "message": ("Bridge deposits are enabled." if enabled else "Bridge deposits are disabled (BRIDGE_ENABLED=false)."),
         "deposit_address": os.getenv("ETH_WALLET_ADDRESS", ""),
-        "enabled": os.getenv("BRIDGE_ENABLED", "false").lower() == "true",
+        "enabled": enabled,
         "network": os.getenv("ETH_NETWORK", "sepolia"),
         "rpc_url": _public_rpc_url(),
         "poll_interval": int(os.getenv("BRIDGE_POLL_INTERVAL", "30")),

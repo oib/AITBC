@@ -452,6 +452,20 @@ class TestBridgeStatusRoute:
         resp = client.get("/v1/bridge/status")
         assert resp.json()["rpc_url"] == ""
 
+    def test_message_reflects_enabled_state(self, client, monkeypatch):
+        """#3129: the exchange page shows `message` as the outage reason — it
+        must not claim 'Bridge active' while deposits are disabled."""
+        monkeypatch.setenv("BRIDGE_ENABLED", "false")
+        resp = client.get("/v1/bridge/status")
+        assert resp.json()["enabled"] is False
+        assert "disabled" in resp.json()["message"].lower()
+        assert "active" not in resp.json()["message"].lower()
+
+        monkeypatch.setenv("BRIDGE_ENABLED", "true")
+        resp = client.get("/v1/bridge/status")
+        assert resp.json()["enabled"] is True
+        assert "disabled" not in resp.json()["message"].lower()
+
 
 class TestPollRequestRoute:
     """POST /v1/bridge/poll-request — public kick for the crediting monitor."""

@@ -13,16 +13,16 @@
     <meta name="twitter:card" content="summary">
     <link rel="canonical" href="https://hub.aitbc.bubuit.net/exchange.html">
     <meta name="robots" content="index, follow">
-    <link rel="icon" type="image/svg+xml" href="/favicon.svg?v=9068c3174ccaca0c">
+    <link rel="icon" type="image/svg+xml" href="/favicon.svg?v=076b4cd63289077a">
 
     <!-- Stylesheet -->
-    <link rel="stylesheet" href="/style.css?v=9068c3174ccaca0c">
-    <script src="config.js?v=9068c3174ccaca0c" defer></script>
-    <script src="copy.js?v=9068c3174ccaca0c" defer></script>
-    <script src="exchange.js?v=9068c3174ccaca0c" defer></script>
-    <script src="exchange-book.js?v=9068c3174ccaca0c" defer></script>
-    <script src="nav.js?v=9068c3174ccaca0c" defer></script>
-    <script src="status.js?v=9068c3174ccaca0c" defer></script>
+    <link rel="stylesheet" href="/style.css?v=076b4cd63289077a">
+    <script src="config.js?v=076b4cd63289077a" defer></script>
+    <script src="copy.js?v=076b4cd63289077a" defer></script>
+    <script src="exchange.js?v=076b4cd63289077a" defer></script>
+    <script src="exchange-book.js?v=076b4cd63289077a" defer></script>
+    <script src="nav.js?v=076b4cd63289077a" defer></script>
+    <script src="status.js?v=076b4cd63289077a" defer></script>
 </head>
 <body>
     <!-- aitbc-skip:start -->
@@ -64,14 +64,14 @@
         <div class="exchange-grid">
         <!-- ═══ Reference price ═══ -->
         <div class="card value-card grid-price">
-            <h2>Reference price</h2>
+            <h2>Compute reference value</h2>
             <p class="value-label">1 AIT &asymp; 1 Compute Hour</p>
             <p class="value-price" id="hero-eur-value">&asymp; &euro;0.25</p>
             <p class="value-eth" id="hero-eth-equivalent" aria-busy="true">Checking&hellip;</p>
             <p class="value-eth" id="hero-eth-rate" aria-busy="true">Checking&hellip;</p>
             <p class="price-ticker" id="price-ticker">loading...</p>
             <p class="endpoint-note" id="ref-source">source: reference.json · read —</p>
-            <p class="value-note">EUR serves only as a pricing reference.<br>AIT represents compute, not fiat currency.</p>
+            <p class="value-note">Compute reference value — not a market price; AIT has no market listing.<br>EUR serves only as a pricing reference.<br>AIT represents compute, not fiat currency.<br>Derivation breakdown: "How AIT Is Valued" below.</p>
         </div>
 
         <!-- ═══ Buy AIT with ETH (Bridge) ═══ -->
@@ -118,8 +118,9 @@
                     <p><strong>ETH sent:</strong> <span id="est-eth">-</span></p>
                     <p><strong>Bridge fee (0.5%):</strong> <span id="fee-eth">-</span> ETH</p>
                     <p><strong>Net ETH:</strong> <span id="net-eth">-</span> ETH</p>
-                    <p><strong>ETH/USD:</strong> $<span id="eth-usd">-</span></p>
-                    <p><strong>AIT/USD:</strong> $<span id="ait-usd">-</span></p>
+                    <p><strong>ETH/USD:</strong> $<span id="eth-usd">-</span> (market feed)</p>
+                    <p><strong>AIT/USD:</strong> $<span id="ait-usd">-</span> (oracle, reference-derived)</p>
+                    <p><strong>Exchange rate:</strong> 1 ETH &asymp; <span id="est-rate">-</span> AIT (reference-derived)</p>
                 </div>
                 <!-- Buy button (shown when wallet is connected) -->
                 <button id="buy-with-eth-btn" class="btn-primary w-full mt-1" hidden>Buy AIT with ETH</button>
@@ -176,7 +177,7 @@
         <!-- ═══ Order book and trades (read-only market view) ═══ -->
         <div class="card">
             <h2>Order book and trades · AIT/ETH</h2>
-            <p class="endpoint-note">Display only: nothing here settles yet ·
+            <p class="endpoint-note">Display only: nothing here settles yet · prices are Sepolia testnet order quotes, not market prices ·
                 <span id="ob-updated">updated —</span></p>
             <div class="ob-stats">
                 <span>last: <strong id="ob-last">—</strong></span>
