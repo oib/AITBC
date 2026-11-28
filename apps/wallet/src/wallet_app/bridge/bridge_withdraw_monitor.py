@@ -79,6 +79,11 @@ _OPS_ERRORS = (
 
 # Configuration
 ETH_RPC_URL = os.getenv("ETH_RPC_URL", "https://eth.llamarpc.com")
+# #3333: second independent ETH endpoint — an 'absent_expired' release may
+# only resolve 'not_sent' (→ refund) when THIS endpoint also reports the
+# release absent with the nonce unspent. Unset means absence never
+# earns 'not_sent' — rows park for the operator instead.
+ETH_VERIFY_RPC_URL = os.getenv("ETH_VERIFY_RPC_URL", "")
 ETH_NETWORK = os.getenv("ETH_NETWORK", "sepolia")
 ETH_WALLET_ADDRESS = os.getenv("ETH_WALLET_ADDRESS", "")
 ETH_WALLET_PRIVATE_KEY = os.getenv("ETH_WALLET_PRIVATE_KEY", "")
@@ -250,17 +255,20 @@ def _is_valid_eth_address(address: str) -> bool:
     return normalized.startswith("0x") and len(normalized) == 42
 
 
-async def _post_eth_rpc(payload: Any, timeout: float) -> httpx.Response:
-    """POST to ETH_RPC_URL, retrying briefly on transient transport errors.
+async def _post_eth_rpc(payload: Any, timeout: float, *, url: str | None = None) -> httpx.Response:
+    """POST to an Ethereum RPC endpoint, retrying briefly on transient
+    transport errors.
 
     Mirrors bridge_monitor._post_eth_rpc -- Sepolia/Infura occasionally drops
     a single connection attempt that succeeds again a moment later.
+    ``url`` defaults to ETH_RPC_URL; the #3333 second-endpoint absence
+    proof passes ETH_VERIFY_RPC_URL.
     """
     delays = (0.5, 1.5)
     last_exc: httpx.TransportError | None = None
     for attempt in range(len(delays) + 1):
         try:
-            return await SharedHttpClient.post(ETH_RPC_URL, json=payload, timeout=timeout)
+            return await SharedHttpClient.post(url or ETH_RPC_URL, json=payload, timeout=timeout)
         except httpx.TransportError as e:
             last_exc = e
             if attempt < len(delays):
@@ -270,11 +278,12 @@ async def _post_eth_rpc(payload: Any, timeout: float) -> httpx.Response:
     raise last_exc
 
 
-async def _eth_rpc(method: str, params: list[Any]) -> Any:
-    """Call the Ethereum RPC and return the ``result`` field."""
+async def _eth_rpc_url(url: str, method: str, params: list[Any]) -> Any:
+    """_eth_rpc against an explicit endpoint — the #3333 second-endpoint
+    absence proof must not share the primary's view."""
     payload = {"jsonrpc": "2.0", "method": method, "params": params, "id": 1}
     try:
-        response = await _post_eth_rpc(payload, timeout=10.0)
+        response = await _post_eth_rpc(payload, timeout=10.0, url=url)
         response.raise_for_status()
     except httpx.HTTPError as e:
         # httpx error text embeds the full request URL — redact it (ETH-15).
@@ -283,6 +292,11 @@ async def _eth_rpc(method: str, params: list[Any]) -> Any:
     if "error" in data:
         raise RuntimeError(f"{method} error: {data['error']}")
     return data.get("result")
+
+
+async def _eth_rpc(method: str, params: list[Any]) -> Any:
+    """Call the Ethereum RPC and return the ``result`` field."""
+    return await _eth_rpc_url(ETH_RPC_URL, method, params)
 
 
 async def _eth_balance(address: str) -> Decimal:
@@ -1230,6 +1244,39 @@ def _release_intent_age_seconds(row: dict[str, Any]) -> float:
         return float("inf")
 
 
+async def _confirm_release_absence(row: dict[str, Any]) -> bool:
+    """#3333: does the SECOND endpoint independently report this release
+    absent — no receipt, no mempool tx, nonce still unspent?
+
+    One endpoint's absence view can miss a signed blob still floating in
+    another txpool; refunding on it pays the ETH on top of the AIT
+    refund. Requires ETH_VERIFY_RPC_URL — unset, unreadable, or
+    disagreeing all return False (never refund on a maybe-blob).
+    """
+    url = ETH_VERIFY_RPC_URL
+    if not url:
+        return False
+    try:
+        eth_tx_hash = row.get("eth_tx_hash")
+        if eth_tx_hash:
+            receipt = await _eth_rpc_url(url, "eth_getTransactionReceipt", [eth_tx_hash])
+            if receipt is not None:
+                return False
+            tx = await _eth_rpc_url(url, "eth_getTransactionByHash", [eth_tx_hash])
+            if tx is not None:
+                return False
+        nonce = row.get("release_nonce")
+        if nonce is not None:
+            latest = int(await _eth_rpc_url(url, "eth_getTransactionCount", [ETH_WALLET_ADDRESS, "latest"]), 16)
+            pending = int(await _eth_rpc_url(url, "eth_getTransactionCount", [ETH_WALLET_ADDRESS, "pending"]), 16)
+            if latest > int(nonce) or pending > int(nonce):
+                return False
+        return True
+    except Exception as e:  # noqa: BLE001 - an unreadable second endpoint confirms nothing
+        logger.warning("Second-endpoint absence check failed for %s: %s", row.get("ait_tx_hash"), redact_text(str(e)))
+        return False
+
+
 async def _compose_release_outcome_detail(row: dict[str, Any]) -> tuple[str, str]:
     """(outcome, reason) — the _compose_release_outcome contract plus *why*
     'unknown' was returned, so a caller can log an in-grace absence quietly
@@ -1255,6 +1302,14 @@ async def _compose_release_outcome_detail(row: dict[str, Any]) -> tuple[str, str
         # a refund trigger (a proven revert above already returned).
         if _release_intent_age_seconds(row) < ETH_RELEASE_ABSENCE_GRACE_SECONDS:
             return "unknown", "absent_in_grace"
+        # #3333: past grace, absence on ONE endpoint is still not proof —
+        # the signed blob stays valid at a still-free nonce and a copy in
+        # another txpool can seal later on top of the refund. 'not_sent'
+        # now requires a second independent endpoint to confirm the same
+        # absence; a row with no recorded intent never broadcast, so its
+        # absence is proof by construction.
+        if (row.get("eth_tx_hash") or row.get("release_nonce") is not None) and not await _confirm_release_absence(row):
+            return "unknown", "absent_expired"
         return "not_sent", "absent_expired"
     except Exception as e:  # noqa: BLE001 - verify containment — an unverifiable outcome is unknown, never guessed
         logger.error("Release outcome verification failed for %s: %s", row.get("ait_tx_hash"), e)

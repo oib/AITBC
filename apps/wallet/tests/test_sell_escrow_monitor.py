@@ -275,6 +275,16 @@ def _backdate_lock_release(ait_tx_hash: str, seconds: int) -> None:
     conn.close()
 
 
+def _patch_absence_confirmed(monkeypatch: pytest.MonkeyPatch, confirmed: bool = True) -> None:
+    """#3333: stub the shared second-endpoint absence proof — tests that
+    exercise the proven-absent refund path confirm it explicitly."""
+
+    async def _confirm(row):
+        return confirmed
+
+    monkeypatch.setattr(wdm, "_confirm_release_absence", _confirm)
+
+
 def _sealed_sweep_tx(
     sell_ref: str,
     to: str,
@@ -876,6 +886,7 @@ class TestReleaseOutcomeAndResume:
         # needs_review; the proven-unsent refund runs once the row is old.
         assert row["status"] == "needs_review"
         _backdate_lock_release("0x" + "aa" * 32, wdm.ETH_RELEASE_ABSENCE_GRACE_SECONDS + 60)
+        _patch_absence_confirmed(monkeypatch)
         await sellmon.poll_sells_once()
 
         row = get_sell_lock_by_ait_tx_hash("0x" + "aa" * 32)
@@ -920,6 +931,7 @@ class TestReleaseOutcomeAndResume:
         # needs_review; aging it past the window reaches the refund path.
         assert row["status"] == "needs_review"
         _backdate_lock_release("0x" + "aa" * 32, wdm.ETH_RELEASE_ABSENCE_GRACE_SECONDS + 60)
+        _patch_absence_confirmed(monkeypatch)
         await sellmon.poll_sells_once()
 
         row = get_sell_lock_by_ait_tx_hash("0x" + "aa" * 32)
@@ -982,6 +994,7 @@ class TestReleaseOutcomeAndResume:
 
         # Past the grace window the same absence proves not_sent.
         _backdate_lock_release("0x" + "aa" * 32, wdm.ETH_RELEASE_ABSENCE_GRACE_SECONDS + 60)
+        _patch_absence_confirmed(monkeypatch)
         await sellmon.poll_sells_once()
         row = get_sell_lock_by_ait_tx_hash("0x" + "aa" * 32)
         assert row["status"] in ("refund_pending", "refunding")
@@ -1076,6 +1089,7 @@ class TestGraceLogLevel:
 
         sell_env["transfers"] = []
         _backdate_lock_release("0x" + "aa" * 32, wdm.ETH_RELEASE_ABSENCE_GRACE_SECONDS + 60)
+        _patch_absence_confirmed(monkeypatch)
         monkeypatch.setattr(
             wdm,
             "_eth_rpc",
