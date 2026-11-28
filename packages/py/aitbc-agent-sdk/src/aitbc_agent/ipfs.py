@@ -52,7 +52,7 @@ class IPFSOperations:
     def retrieve_ipfs(self, cid: str, output_path: str | None = None) -> bytes:
         """Retrieve data from IPFS"""
         try:
-            args = ["download", cid]
+            args = ["download", "--cid", cid]
             if output_path:
                 args.extend(["--output", output_path])
 
@@ -78,7 +78,7 @@ class IPFSOperations:
     def pin_ipfs(self, cid: str) -> bool:
         """Pin content on IPFS"""
         try:
-            result = self.executor.execute_command("ipfs", ["pin", cid])
+            result = self.executor.execute_command("ipfs", ["pin", "--cid", cid])
             if result["success"]:
                 return cast(bool, result["data"].get("pinned", False))
             else:
@@ -132,7 +132,7 @@ class IPFSOperations:
 
     async def retrieve_ipfs_async(self, cid: str, output_path: str | None = None) -> bytes:
         """Async version of retrieve_ipfs"""
-        args = ["download", cid]
+        args = ["download", "--cid", cid]
         if output_path:
             args.extend(["--output", output_path])
 
@@ -170,6 +170,7 @@ class IPFSOperations:
         ]
         if not pin:
             args.append("--no-pin")
+        args.extend(["--format", "json"])
         result = self.executor.execute_command(["market", "--wallet", wallet, "host"], args)
         if result["success"]:
             return result["data"]
@@ -195,7 +196,8 @@ class IPFSOperations:
         if access_secret:
             args.extend(["--access-secret", access_secret])
         if output_path:
-            args.extend(["--output", output_path])
+            args.extend(["--output-path", output_path])
+        args.extend(["--format", "json"])
 
         result = self.executor.execute_command("market", args)
         if not result["success"]:
@@ -216,6 +218,7 @@ class IPFSOperations:
             args.extend(["--service-type", service_type])
         if state:
             args.extend(["--state", state])
+        args.extend(["--format", "json"])
 
         result = self.executor.execute_command("market", args)
         if result["success"]:
@@ -227,7 +230,7 @@ class IPFSOperations:
         """Cancel a market IPFS job and request a refund."""
         result = self.executor.execute_command(
             "market",
-            ["cancel", "--job-id", job_id, "--reason", reason],
+            ["cancel", "--job-id", job_id, "--reason", reason, "--format", "json"],
         )
         if result["success"]:
             return result["data"]
@@ -253,6 +256,7 @@ class IPFSOperations:
         ]
         if not pin:
             args.append("--no-pin")
+        args.extend(["--format", "json"])
         result = await self.executor.execute_command_async(["market", "--wallet", wallet, "host"], args)
         if result["success"]:
             return result["data"]
@@ -278,7 +282,8 @@ class IPFSOperations:
         if access_secret:
             args.extend(["--access-secret", access_secret])
         if output_path:
-            args.extend(["--output", output_path])
+            args.extend(["--output-path", output_path])
+        args.extend(["--format", "json"])
 
         result = await self.executor.execute_command_async("market", args)
         if not result["success"]:
@@ -299,6 +304,7 @@ class IPFSOperations:
             args.extend(["--service-type", service_type])
         if state:
             args.extend(["--state", state])
+        args.extend(["--format", "json"])
 
         result = await self.executor.execute_command_async("market", args)
         if result["success"]:
@@ -310,7 +316,7 @@ class IPFSOperations:
         """Async version of cancel_market_ipfs_job."""
         result = await self.executor.execute_command_async(
             "market",
-            ["cancel", "--job-id", job_id, "--reason", reason],
+            ["cancel", "--job-id", job_id, "--reason", reason, "--format", "json"],
         )
         if result["success"]:
             return result["data"]
