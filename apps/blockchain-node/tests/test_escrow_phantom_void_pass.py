@@ -73,7 +73,7 @@ def _escrow_row(session, *, job_id=JOB, status="locked", lock_hash=LOCK_HASH, at
     return row
 
 
-def _sealed_lock_tx(session, tx_hash=LOCK_HASH, chain_id=CHAIN):
+def _sealed_lock_tx(session, tx_hash=LOCK_HASH, chain_id=CHAIN, status="confirmed"):
     tx = Transaction(
         chain_id=chain_id,
         tx_hash=tx_hash,
@@ -81,6 +81,7 @@ def _sealed_lock_tx(session, tx_hash=LOCK_HASH, chain_id=CHAIN):
         recipient=PROVIDER,
         type="ESCROW_LOCK",
         value=360000,
+        status=status,
         block_height=33000,
         created_at=OLD,
         payload={"action": "escrow_lock", "job_id": JOB},
@@ -157,6 +158,21 @@ async def test_sealed_lock_stays_locked(wire_session, monkeypatch):
     assert stats["alive"] == 1
     assert stats["voided"] == 0
     assert session.get(Escrow, JOB).status == "locked"
+
+
+@pytest.mark.asyncio
+async def test_failed_lock_tx_does_not_keep_row_locked(wire_session, monkeypatch):
+    """#3156: a failed lock tx carries a block_height but moved no funds —
+    it is not 'sealed', so the phantom row voids like a missing hash."""
+    session = wire_session
+    _escrow_row(session)
+    _sealed_lock_tx(session, status="failed")
+    monkeypatch.setattr(ess, "_proposer_pending_hashes", AsyncMock(return_value=set()))
+
+    stats = await ess._phantom_void_pass_once(NOW)
+
+    assert stats["voided"] == 1
+    assert session.get(Escrow, JOB).status == "void"
 
 
 @pytest.mark.asyncio

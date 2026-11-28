@@ -51,7 +51,15 @@ def session():
         yield open_session
 
 
-def _tx(session, tx_type: str, tx_hash: str, at: datetime = SEALED_AT, job_id: str = JOB) -> Transaction:
+def _tx(
+    session,
+    tx_type: str,
+    tx_hash: str,
+    at: datetime = SEALED_AT,
+    job_id: str = JOB,
+    status: str = "confirmed",
+    height: int | None = 100,
+) -> Transaction:
     tx = Transaction(
         chain_id=CHAIN,
         tx_hash=tx_hash,
@@ -59,7 +67,8 @@ def _tx(session, tx_type: str, tx_hash: str, at: datetime = SEALED_AT, job_id: s
         recipient=PROVIDER,
         type=tx_type,
         value=100,
-        status="confirmed",
+        status=status,
+        block_height=height,
         created_at=at,
         payload={"action": "settle", "job_id": job_id},
     )
@@ -797,4 +806,55 @@ def test_dead_hash_with_no_sealed_leg_still_demotes(session):
     row = _refresh(session, session.get(Escrow, JOB))
     assert stats["hash_adopted"] == 0 and stats["demoted"] == 1
     assert row.release_tx_hash == "0xdead-envelope"
+    assert row.status == "settlement_failed"
+
+
+# ------------------------------------------------- #3156 failed/rejected rows
+
+
+def test_failed_tx_with_height_is_not_landed(session):
+    """#3156: a ``failed`` transaction row carries a ``block_height`` (it
+    sealed and the apply reverted) but moved no value — a stored claim hash
+    resolving to it must NOT verify the leg; the stale mark demotes."""
+    _tx(session, "ESCROW_RELEASE", "0xfailed-release", status="failed", height=100)
+    _row(session, status="released", released_at=OLD_MARK, release_tx_hash="0xfailed-release")
+    stats = ess.sweep_once(session, NOW, set())
+    row = _refresh(session, session.get(Escrow, JOB))
+    assert stats["verified"] == 0 and stats["demoted"] == 1
+    assert row.released_at is None
+    assert row.status == "settlement_failed"
+    assert row.release_tx_hash == "0xfailed-release"  # kept: detector still flags it
+
+
+def test_rejected_tx_is_not_landed(session):
+    """#3156: a ``rejected`` row is a durable dead letter — same treatment:
+    the claim demotes instead of verifying."""
+    _tx(session, "ESCROW_RELEASE", "0xrejected-release", status="rejected", height=None)
+    _row(session, status="released", released_at=OLD_MARK, release_tx_hash="0xrejected-release")
+    stats = ess.sweep_once(session, NOW, set())
+    row = _refresh(session, session.get(Escrow, JOB))
+    assert stats["verified"] == 0 and stats["demoted"] == 1
+    assert row.status == "settlement_failed"
+
+
+def test_failed_job_leg_is_not_remarked(session):
+    """#3156: the by-job probe must not resolve a leg to a failed row either —
+    a settlement_failed row stays failed when only a failed tx exists."""
+    _tx(session, "ESCROW_RELEASE", "0xfailed-late", status="failed", height=100)
+    _row(session, status="settlement_failed", released_at=None, release_tx_hash="0xfailed-late")
+    stats = ess.sweep_once(session, NOW, set())
+    row = _refresh(session, session.get(Escrow, JOB))
+    assert stats["remarked"] == 0 and stats["demoted"] == 0
+    assert row.status == "settlement_failed"
+    assert row.released_at is None
+
+
+def test_confirmed_tx_without_height_is_not_landed(session):
+    """#3156 edge: ``tx_sealed_for_money`` needs BOTH confirmed status and a
+    block_height — a confirmed row with no height is not proof of landing."""
+    _tx(session, "ESCROW_RELEASE", "0xno-height", status="confirmed", height=None)
+    _row(session, status="released", released_at=OLD_MARK, release_tx_hash="0xno-height")
+    stats = ess.sweep_once(session, NOW, set())
+    row = _refresh(session, session.get(Escrow, JOB))
+    assert stats["verified"] == 0 and stats["demoted"] == 1
     assert row.status == "settlement_failed"
