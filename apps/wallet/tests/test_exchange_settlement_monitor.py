@@ -19,6 +19,7 @@ import pytest
 
 from wallet_app.bridge import bridge_db
 from wallet_app.bridge import bridge_withdraw_monitor as wdm
+from wallet_app.bridge import exchange_settlement_driver as esd
 from wallet_app.bridge import exchange_settlement_monitor as esm
 from wallet_app.bridge import sell_escrow_monitor as sellmon
 from wallet_app.bridge.bridge_db import (
@@ -1461,6 +1462,47 @@ class TestDriver:
         # The refund leg: amount+fee back to the seller (AIT address).
         sent = exchange_env["ait_sends"][0]
         assert sent["payload"]["exs_ref"] == row["id"]
+
+    @pytest.mark.asyncio
+    async def test_young_pending_release_logs_warning_not_error(self, exchange_env, monkeypatch, caplog):
+        """#3375 (ETH-18 port): a just-broadcast release still unverifiable
+        on chain is a routine delay — WARNING, never ERROR."""
+        import logging
+
+        cfg = _cfg(exchange_env)
+        tid = _insert_trade(exchange_env, settlement_state="locked")
+        row = _trade_row(tid, status="releasing", eth_tx_hash="0xeth1", release_nonce=7)
+
+        async def _unknown(_row: dict[str, Any]) -> tuple[str, str]:
+            return ("unknown", "chain_view")
+
+        monkeypatch.setattr(esd, "_verify_settlement_release_outcome", _unknown)
+        with caplog.at_level(logging.WARNING, logger="wallet_app.bridge.exchange_settlement_monitor"):
+            await esm._handle_inflight(cfg, row)
+        assert get_exchange_settlement("trade", tid)["status"] == "needs_review"
+        msgs = [(r.levelno, r.getMessage()) for r in caplog.records]
+        assert any(lvl == logging.WARNING and "reason=chain_view" in m and "age=" in m for lvl, m in msgs)
+        assert not any(lvl >= logging.ERROR for lvl, m in msgs)
+
+    @pytest.mark.asyncio
+    async def test_old_pending_release_still_logs_error(self, exchange_env, monkeypatch, caplog):
+        """#3375: the same pending view past the grace window is genuinely
+        unverifiable — stays ERROR with reason and age named."""
+        import logging
+
+        cfg = _cfg(exchange_env)
+        tid = _insert_trade(exchange_env, settlement_state="locked")
+        row = _trade_row(tid, status="releasing", eth_tx_hash="0xeth1", release_nonce=7)
+
+        async def _unknown(_row: dict[str, Any]) -> tuple[str, str]:
+            return ("unknown", "chain_view")
+
+        monkeypatch.setattr(esd, "_verify_settlement_release_outcome", _unknown)
+        monkeypatch.setattr(wdm, "_release_intent_age_seconds", lambda _r: 7000.0)
+        with caplog.at_level(logging.WARNING, logger="wallet_app.bridge.exchange_settlement_monitor"):
+            await esm._handle_inflight(cfg, row)
+        msgs = [(r.levelno, r.getMessage()) for r in caplog.records]
+        assert any(lvl >= logging.ERROR and "unverifiable" in m and "reason=chain_view" in m for lvl, m in msgs)
 
     @pytest.mark.asyncio
     async def test_released_starts_settle_leg1(self, exchange_env):
