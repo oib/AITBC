@@ -1527,7 +1527,7 @@
     "/v1/governance/proposals/{proposal_id}/propagate": {
       "post": {
         "summary": "Propagate Proposal",
-        "description": "Propagate a proposal to one or more target chains (v0.7.4 \u00a7B2).\n\nSubmits a GOVERNANCE_PROPOSE transaction for the proposal on each\ntarget chain via the blockchain node's bridge RPC. The proposal must\nalready exist on the hub chain.",
+        "description": "Propagate a proposal to one or more target chains (v0.7.4 \u00a7B2).\n\nRelays a client-signed GOVERNANCE_PROPOSE transaction per target chain\nvia ``request.signed_txs`` (#3255 \u2014 unsigned relays were always rejected\nby the node). The proposal must already exist on the hub chain, and the\ncaller must be the proposer.",
         "operationId": "propagate_proposal_v1_governance_proposals__proposal_id__propagate_post",
         "parameters": [
           {
@@ -1639,7 +1639,7 @@
     "/v1/governance/proposals/{proposal_id}/aggregate-votes": {
       "post": {
         "summary": "Aggregate Votes",
-        "description": "Aggregate votes for a proposal from all chains (v0.7.4 \u00a7B2).\n\nQueries the local vote tally for the proposal. In a multi-chain\ndeployment, this would also query each registered chain for votes\ncast on this proposal and merge them into the hub chain's tally.\n\n#1649: ``total_for``/``total_against``/``total_abstain`` are\ntoken-weighted sums of ``voting_power_used`` (previously raw vote-row\ncounts), and ``votes`` carries a curated public field set \u2014 signature\nand ORM internals are not exposed.",
+        "description": "Aggregate votes for a proposal (v0.7.4 \u00a7B2).\n\n#3255: reads ONLY the local vote tally \u2014 there is no cross-chain vote\n``chains_aggregated`` fan-out; the field names this service's own RPC\nURL so callers can see the tally is single-chain. Multi-chain tally\nmerging is not implemented.\n\n#1649: ``total_for``/``total_against``/``total_abstain`` are\ntoken-weighted sums of ``voting_power_used`` (previously raw vote-row\ncounts), and ``votes`` carries a curated public field set \u2014 signature\nand ORM internals are not exposed.",
         "operationId": "aggregate_votes_v1_governance_proposals__proposal_id__aggregate_votes_post",
         "parameters": [
           {
@@ -1718,7 +1718,7 @@
     "/v1/governance/proposals/{proposal_id}/execute-cross-chain": {
       "post": {
         "summary": "Execute Cross Chain",
-        "description": "Execute a proposal on all chains after approval (v0.7.4 \u00a7B2).\n\nSubmits a GOVERNANCE_EXECUTE transaction to each target chain via\nthe blockchain node's bridge RPC. The proposal must have passed\nvoting and the timelock must have expired on the hub chain.",
+        "description": "Execute a proposal on all chains after approval (v0.7.4 \u00a7B2).\n\nRelays a client-signed GOVERNANCE_EXECUTE transaction per pending target\nchain via ``request.signed_txs`` (#3255). Each tx's payload must carry\nthe ``execution_payload`` sealed at PROPOSE on that chain (v13 binding);\nchains without one fail locally rather than relaying a rejection.",
         "operationId": "execute_cross_chain_v1_governance_proposals__proposal_id__execute_cross_chain_post",
         "parameters": [
           {
@@ -1943,6 +1943,21 @@
             "type": "array",
             "title": "Target Chains"
           },
+          "signed_txs": {
+            "anyOf": [
+              {
+                "additionalProperties": {
+                  "additionalProperties": true,
+                  "type": "object"
+                },
+                "type": "object"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Signed Txs"
+          },
           "caller_address": {
             "anyOf": [
               {
@@ -2018,6 +2033,21 @@
               }
             ],
             "title": "Timestamp"
+          },
+          "signed_txs": {
+            "anyOf": [
+              {
+                "additionalProperties": {
+                  "additionalProperties": true,
+                  "type": "object"
+                },
+                "type": "object"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Signed Txs"
           }
         },
         "type": "object",
