@@ -16,6 +16,7 @@ from .exchange_helpers import (
     _apply_exchange_fee,
     _close_buy_debit,
     _commit_trade_cost,
+    _env_decimal,
     _settlement_enabled,
     get_db_path,
 )
@@ -337,6 +338,13 @@ def _fill_from_match(
         if qty_ticks % SETTLE_GRID_TICKS:
             return None
     trade_total = trade_qty * match_price
+    if settlement and trade_total > _env_decimal("EXCHANGE_SETTLEMENT_MAX_ETH_PER_TX", "0.05"):
+        # #3368: the wallet's ETH release caps each settlement payout at
+        # EXCHANGE_SETTLEMENT_MAX_ETH_PER_TX (default 0.05) — a trade above
+        # it parks queued_reserve forever. Never write a trade the lane
+        # cannot pay: skip this fill so the order stays open for a smaller
+        # counterparty (or expires) instead of stranding both sides' funds.
+        return None
     fee_ait = _match_fee_ait(order, match_filled, trade_qty, new_type, settlement)
     buyer_addr = order.get("user_address") if new_type == "BUY" else match_row[9]
     seller_addr = match_row[9] if new_type == "BUY" else order.get("user_address")

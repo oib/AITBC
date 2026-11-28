@@ -1647,6 +1647,57 @@ class TestDriver:
         assert get_exchange_settlement("trade", 1)["status"] == "needs_review"
 
     @pytest.mark.asyncio
+    async def test_release_deadline_refunds_stuck_pre_release_row(self, exchange_env):
+        """#3368: a 'locked' row older than EXCHANGE_SETTLEMENT_RELEASE_DEADLINE refunds
+        instead of parking forever — over-cap, dead-reserve and reorged-lock
+        rows all funnel here. The refund sweep runs the normal AIT leg."""
+        cfg = _cfg(exchange_env)
+        row = _trade_row(status="queued_reserve", error="0.5 ETH exceeds EXCHANGE_SETTLEMENT_MAX_ETH_PER_TX=0.05")
+        conn = bridge_db._connect_db()
+        conn.execute(
+            "UPDATE exchange_settlements SET created_at = ? WHERE id = ?",
+            ("2020-01-01 00:00:00", row["id"]),
+        )
+        conn.commit()
+        conn.close()
+
+        await esm._handle_locked(cfg, get_exchange_settlement("trade", 1))
+
+        fresh = get_exchange_settlement("trade", 1)
+        assert fresh["status"] == "refunding"
+        assert fresh["escrow_out_nonce"] == 0
+        assert len(exchange_env["ait_sends"]) == 1
+        assert exchange_env["eth_sends"] == []
+        # The mirror saw the canonical refund-lane replay.
+        states = [p["state"] for p in exchange_env["posts"] if p["event"] == "trade_state"]
+        assert "refund_pending" in states
+
+    @pytest.mark.asyncio
+    async def test_release_deadline_leaves_fresh_rows_alone(self, exchange_env):
+        """#3368: the deadline keys on row age — a fresh 'locked' row still
+        takes the normal release path."""
+        cfg = _cfg(exchange_env)
+        _trade_row()
+        await esm._handle_locked(cfg, get_exchange_settlement("trade", 1))
+        assert get_exchange_settlement("trade", 1)["status"] == "releasing"
+        assert len(exchange_env["eth_sends"]) == 1
+
+    @pytest.mark.asyncio
+    async def test_over_cap_park_logs_warning(self, exchange_env, monkeypatch, caplog):
+        """#3368: the per-tx-cap park never self-recovers — it must not be
+        silent until the release deadline."""
+        monkeypatch.setenv("EXCHANGE_SETTLEMENT_MAX_ETH_PER_TX", "0.0005")
+        cfg = _cfg(exchange_env)
+        _trade_row()
+        with caplog.at_level(logging.WARNING, logger="wallet_app.bridge.exchange_settlement_driver"):
+            await esm._handle_locked(cfg, get_exchange_settlement("trade", 1))
+        fresh = get_exchange_settlement("trade", 1)
+        assert fresh["status"] == "queued_reserve"
+        assert "MAX_ETH_PER_TX" in str(fresh["error"])
+        assert any("exceeds EXCHANGE_SETTLEMENT_MAX_ETH_PER_TX" in r.message for r in caplog.records)
+        assert exchange_env["eth_sends"] == []
+
+    @pytest.mark.asyncio
     async def test_releasing_confirmed_receipt_releases(self, exchange_env):
         cfg = _cfg(exchange_env)
         exchange_env["receipts"]["0xeth1"] = {"status": "0x1", "blockNumber": "0x100"}
