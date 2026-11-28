@@ -48,29 +48,60 @@ class MatchRepository:
         await self._session.commit()
 
         if enqueue:
-            payload = {
-                "request_id": str(request.id),
-                "job_id": request.job_id,
-                "requirements": request.requirements,
-                "hints": request.hints,
-                "top_k": request.top_k,
-            }
-            key = RedisKeys.match_requests()
-            await self._redis.rpush(key, json.dumps(payload))
-            # rpush appends at the tail; keep the newest _MATCH_REQUESTS_MAX
-            # entries and drop the oldest from the head.
-            await self._redis.ltrim(key, -_MATCH_REQUESTS_MAX, -1)
+            await self._enqueue_request(request)
         return request
 
-    async def add_results(
+    async def create_request_with_results(
         self,
         *,
-        request_id: UUID,
+        job_id: str,
+        requirements: dict[str, Any],
+        hints: dict[str, Any] | None = None,
+        top_k: int = 1,
         candidates: Sequence[dict[str, Any]],
-        publish: bool = True,
-    ) -> list[MatchResult]:
-        results: list[MatchResult] = []
+    ) -> MatchRequest:
+        """#3218: request + result rows in ONE commit.
+
+        The /v1/match route validates requirements and selects candidates
+        before calling this, so a failure can no longer burn job_id behind
+        a committed MatchRequest — and a crash mid-write cannot leave a
+        request row whose replay path returns candidates but writes no
+        MatchResult rows."""
+        request = MatchRequest(
+            job_id=job_id,
+            requirements=requirements,
+            hints=hints or {},
+            top_k=top_k,
+            created_at=dt.datetime.now(dt.UTC),
+        )
+        self._session.add(request)
+        await self._session.flush()
+        results = self._build_results(request.id, candidates)
+        for result in results:
+            self._session.add(result)
+        await self._session.commit()
+
+        await self._enqueue_request(request)
+        await self._publish_results(request, results)
+        return request
+
+    async def _enqueue_request(self, request: MatchRequest) -> None:
+        payload = {
+            "request_id": str(request.id),
+            "job_id": request.job_id,
+            "requirements": request.requirements,
+            "hints": request.hints,
+            "top_k": request.top_k,
+        }
+        key = RedisKeys.match_requests()
+        await self._redis.rpush(key, json.dumps(payload))
+        # rpush appends at the tail; keep the newest _MATCH_REQUESTS_MAX
+        # entries and drop the oldest from the head.
+        await self._redis.ltrim(key, -_MATCH_REQUESTS_MAX, -1)
+
+    def _build_results(self, request_id: UUID, candidates: Sequence[dict[str, Any]]) -> list[MatchResult]:
         created_at = dt.datetime.now(dt.UTC)
+        results: list[MatchResult] = []
         for candidate in candidates:
             result = MatchResult(
                 request_id=request_id,
@@ -81,23 +112,37 @@ class MatchRepository:
                 price=candidate.get("price"),
                 created_at=created_at,
             )
-            self._session.add(result)
             results.append(result)
+        return results
+
+    async def _publish_results(self, request: MatchRequest, results: list[MatchResult]) -> None:
+        redis_key = RedisKeys.match_results(request.job_id)
+        await self._redis.delete(redis_key)
+        if results:
+            payloads = [json.dumps(self._result_payload(result)) for result in results]
+            await self._redis.rpush(redis_key, *payloads)
+            await self._redis.expire(redis_key, 300)
+            channel = RedisKeys.match_results_channel(request.job_id)
+            for payload in payloads:
+                await self._redis.publish(channel, payload)
+
+    async def add_results(
+        self,
+        *,
+        request_id: UUID,
+        candidates: Sequence[dict[str, Any]],
+        publish: bool = True,
+    ) -> list[MatchResult]:
+        results = self._build_results(request_id, candidates)
+        for result in results:
+            self._session.add(result)
         await self._session.flush()
         await self._session.commit()
 
         if publish:
             request = await self._session.get(MatchRequest, request_id)
             if request:
-                redis_key = RedisKeys.match_results(request.job_id)
-                await self._redis.delete(redis_key)
-                if results:
-                    payloads = [json.dumps(self._result_payload(result)) for result in results]
-                    await self._redis.rpush(redis_key, *payloads)
-                    await self._redis.expire(redis_key, 300)
-                    channel = RedisKeys.match_results_channel(request.job_id)
-                    for payload in payloads:
-                        await self._redis.publish(channel, payload)
+                await self._publish_results(request, results)
         return results
 
     async def get_request_by_job_id(self, job_id: str) -> MatchRequest | None:
