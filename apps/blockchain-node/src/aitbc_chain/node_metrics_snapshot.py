@@ -48,13 +48,41 @@ def snapshot_path() -> Path:
     return Path(DATA_DIR) / "node_metrics.prom"
 
 
+def _sweep_stale_tmps(target: Path) -> None:
+    """Remove pid-unique tmps left behind by writers that died mid-write (#3123).
+
+    Only files older than the snapshot staleness bound are touched, so a
+    concurrent live writer's fresh tmp is never removed.
+    """
+    try:
+        interval = float(getattr(settings, "node_metrics_snapshot_interval_seconds", 5.0))
+        cutoff = time.time() - interval * _STALE_INTERVALS
+        for stale in target.parent.glob(f"{target.name}.*.tmp"):
+            try:
+                if stale.stat().st_mtime < cutoff:
+                    stale.unlink()
+            except OSError:
+                pass
+    except OSError:
+        pass
+
+
 def write_snapshot(path: Path | None = None) -> None:
-    """Atomically write this process's rendered registry."""
+    """Atomically write this process's rendered registry.
+
+    The tmp name carries the pid (#3123): during a restart the old and
+    new node processes overlap, and a shared ``*.tmp`` name let one's
+    ``os.replace`` consume the other's tmp mid-write.
+    """
     target = path or snapshot_path()
+    _sweep_stale_tmps(target)
     body = f"{_PID_PREFIX}{os.getpid()} ts={time.time():.0f}\n{metrics_registry.render_prometheus()}"
-    tmp = target.with_name(target.name + ".tmp")
-    tmp.write_text(body, encoding="utf-8")
-    os.replace(tmp, target)
+    tmp = target.with_name(f"{target.name}.{os.getpid()}.tmp")
+    try:
+        tmp.write_text(body, encoding="utf-8")
+        os.replace(tmp, target)
+    finally:
+        tmp.unlink(missing_ok=True)
 
 
 def read_snapshot(path: Path | None = None, max_age: float | None = None) -> str:
