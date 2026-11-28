@@ -23,7 +23,9 @@ except ImportError as exc:  # pragma: no cover
     raise SystemExit("PyYAML is required to run the Phase 4 gate checker") from exc
 
 
-DEFAULT_GATE_FILE = Path(__file__).resolve().parents[2] / "docs" / "releases" / "v0.11" / "v0.11.0_phase4_gates.yml"
+DEFAULT_GATE_FILE = (
+    Path(__file__).resolve().parents[2] / "docs" / "releases" / "2026" / "versions" / "v0.11" / "v0.11.0_phase4_gates.yml"
+)
 
 
 def _to_decimal(value: Any) -> Decimal | None:
