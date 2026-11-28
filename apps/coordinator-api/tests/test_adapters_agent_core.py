@@ -6,6 +6,8 @@ from typing import Any
 
 import pytest
 
+from aitbc_agent_core import AgentIntegrationService
+
 from coordinator_api.adapters.agent_core_adapters import (
     AgentAuditorAdapter,
     AgentExecutionAdapter,
@@ -321,6 +323,66 @@ class TestZKProofServiceAdapter:
 
         with pytest.raises(RuntimeError):
             await adapter.verify_proof("p")
+
+
+class _FakeZKProofService:
+    async def generate_zk_proof(self, circuit_name: str, inputs: dict[str, Any]) -> dict[str, Any]:
+        return {"proof_id": "proof_fake", "circuit_name": circuit_name, "inputs": inputs}
+
+    async def verify_proof(self, proof_id: str) -> dict[str, Any]:
+        return {"verified": True, "proof_id": proof_id}
+
+
+def _integration_service(
+    auditor: Any,
+    db_session: Session,
+) -> AgentIntegrationService:
+    return AgentIntegrationService(
+        session_provider=SessionProviderAdapter(lambda: db_session),
+        security_manager=AgentSecurityManagerAdapter(_RecordingManager()),
+        auditor=AgentAuditorAdapter(auditor),
+        orchestrator=AgentOrchestratorAdapter(_FakeOrchestrator()),
+        zk_proof_service=_FakeZKProofService(),  # type: ignore[arg-type]
+    )
+
+
+class TestAgentIntegrationServiceWithCoordinatorAdapters:
+    """#3268: the shared service must call the IAuditor protocol method
+    (log_audit) — audit_event is not on the protocol and raised
+    AttributeError after the workflow/proof already ran."""
+
+    async def test_deploy_agent_audits_via_log_audit(self, db_session: Session) -> None:
+        auditor = _RecordingAuditor()
+        service = _integration_service(auditor, db_session)
+
+        result = await service.deploy_agent("wf_1", {"x": 1})
+
+        assert result["status"] == "completed"
+        assert [c[0] for c in auditor.log_audit_calls] == ["agent_deployed"]
+        assert auditor.audit_event_calls == []
+
+    async def test_proof_lifecycle_audits_via_log_audit(self, db_session: Session) -> None:
+        auditor = _RecordingAuditor()
+        service = _integration_service(auditor, db_session)
+
+        await service.generate_verification_proof("exec_1", "circuit", {"in": 1})
+        await service.verify_execution_proof("proof_fake")
+
+        assert [c[0] for c in auditor.log_audit_calls] == ["proof_generated", "proof_verified"]
+
+    async def test_audited_calls_do_not_raise_with_real_agent_auditor(self, db_session: Session) -> None:
+        # AgentAuditor exposes log_event only; the adapter's log_audit is a
+        # documented silent no-op for it — the contract is 'must not raise'.
+        service = _integration_service(AgentAuditor(db_session), db_session)
+
+        result = await service.deploy_agent("wf_1", {"x": 1})
+        assert result["status"] == "completed"
+
+        proof = await service.generate_verification_proof("exec_1", "circuit", {"in": 1})
+        assert proof["proof_id"] == "proof_fake"
+
+        verification = await service.verify_execution_proof("proof_fake")
+        assert verification["verified"] is True
 
 
 class TestSessionProviderAdapter:

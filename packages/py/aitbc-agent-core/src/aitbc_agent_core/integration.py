@@ -70,7 +70,7 @@ class AgentIntegrationService:
         result = await self._orchestrator.execute_workflow(workflow_id, deployment_config)
 
         # Audit the deployment
-        await self._auditor.audit_event(
+        await self._auditor.log_audit(
             "agent_deployed",
             {
                 "workflow_id": workflow_id,
@@ -103,7 +103,7 @@ class AgentIntegrationService:
 
         proof = await self._zk_proof_service.generate_zk_proof(circuit_name, inputs)
 
-        await self._auditor.audit_event(
+        await self._auditor.log_audit(
             "proof_generated",
             {
                 "execution_id": execution_id,
@@ -132,7 +132,7 @@ class AgentIntegrationService:
 
         verification = await self._zk_proof_service.verify_proof(proof_id)
 
-        await self._auditor.audit_event(
+        await self._auditor.log_audit(
             "proof_verified",
             {
                 "proof_id": proof_id,
