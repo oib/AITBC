@@ -1,6 +1,8 @@
 # AITBC Crypto
 
-Cryptographic utilities for AITBC including digital signatures, zero-knowledge proofs, and receipt verification.
+Cryptographic helpers for AITBC compute-job receipts: canonical JSON
+serialization, receipt hashing, and Ed25519 receipt signing and
+verification (via [PyNaCl](https://pynacl.readthedocs.io/)).
 
 ## Installation
 
@@ -8,177 +10,139 @@ Cryptographic utilities for AITBC including digital signatures, zero-knowledge p
 pip install aitbc-crypto
 ```
 
+Requires Python 3.13.
+
 ## Quick Start
 
 ```python
-from aitbc_crypto import KeyPair, sign_message, verify_signature
+from nacl.signing import SigningKey
 
-# Generate a new key pair
-key_pair = KeyPair.generate()
+from aitbc_crypto import ReceiptSigner, ReceiptVerifier, canonical_json, receipt_hash
 
-# Sign a message
-message = b"Hello, AITBC!"
-signature = key_pair.sign(message)
+receipt = {
+    "version": "1",
+    "receipt_id": "rcpt-001",
+    "job_id": "job-123",
+    "provider": "miner-1",
+    "client": "client-1",
+    "units": 12.5,
+    "unit_type": "gpu_hour",
+    "started_at": 1700000000,
+    "completed_at": 1700003600,
+}
 
-# Verify signature
-is_valid = verify_signature(message, signature, key_pair.public_key)
-print(f"Signature valid: {is_valid}")
+# The canonical form is what gets hashed and signed.
+canonical = canonical_json(receipt)
+digest = receipt_hash(receipt)
+
+# Sign and verify with Ed25519.
+signing_key = SigningKey.generate()
+signer = ReceiptSigner(signing_key.encode())
+verifier = ReceiptVerifier(signing_key.verify_key.encode())
+
+signature = signer.sign(receipt)
+print(verifier.verify(receipt, signature))                    # True
+print(verifier.verify({**receipt, "units": 99}, signature))   # False — tampered
 ```
 
-## Features
+## API
 
-- **Digital Signatures**: Ed25519-based signing and verification
-- **Key Management**: Secure key generation, storage, and retrieval
-- **Zero-Knowledge Proofs**: Integration with Circom circuits
-- **Receipt Verification**: Cryptographic receipt validation
-- **Hash Utilities**: SHA-256 and other cryptographic hash functions
+### `canonical_json(receipt: dict) -> str`
 
-## API Reference
+Serializes a receipt dict to a canonical byte-stable form: sorted keys,
+compact separators, and `None` fields dropped. This exact string is what
+`receipt_hash` hashes and what `ReceiptSigner`/`ReceiptVerifier` sign —
+changing the serialization invalidates every receipt already issued.
 
-### Key Management
+### `receipt_hash(receipt: dict) -> bytes`
 
-```python
-from aitbc_crypto import KeyPair
+SHA-256 digest of `canonical_json(receipt)`.
 
-# Generate new key pair
-key_pair = KeyPair.generate()
+### `Receipt`
 
-# Create from existing keys
-key_pair = KeyPair.from_seed(b"your-seed-here")
-key_pair = KeyPair.from_private_hex("your-private-key-hex")
-
-# Export keys
-private_hex = key_pair.private_key_hex()
-public_hex = key_pair.public_key_hex()
-```
-
-### Digital Signatures
+Pydantic model for a compute-job receipt. Required fields: `version`,
+`receipt_id`, `job_id`, `provider`, `client`, `units`, `unit_type`,
+`started_at`, `completed_at`. Optional: `price`, `model`,
+`prompt_hash`, `duration_ms`, `artifact_hash`, `coordinator_id`,
+`nonce`, `chain_id`, `metadata`.
 
 ```python
-from aitbc_crypto import sign_message, verify_signature
+from aitbc_crypto.receipt import Receipt
 
-# Sign a message
-message = b"Important data"
-signature = sign_message(message, private_key)
-
-# Verify signature
-is_valid = verify_signature(message, signature, public_key)
-```
-
-### Zero-Knowledge Proofs
-
-```python
-from aitbc_crypto.zk import generate_proof, verify_proof
-
-# Generate ZK proof
-proof = generate_proof(
-    circuit_path="path/to/circuit.r1cs",
-    witness={"input1": 42, "input2": 13},
-    proving_key_path="path/to/proving_key.zkey"
-)
-
-# Verify ZK proof
-is_valid = verify_proof(
-    proof,
-    public_inputs=[42, 13],
-    verification_key_path="path/to/verification_key.json"
-)
-```
-
-### Receipt Verification
-
-```python
-from aitbc_crypto.receipts import Receipt, verify_receipt
-
-# Create receipt
 receipt = Receipt(
+    version="1",
+    receipt_id="rcpt-001",
     job_id="job-123",
-    miner_id="miner-456",
-    coordinator_id="coordinator-789",
-    output="Computation result",
-    timestamp=1640995200,
-    proof_data={"hash": "0x..."}
+    provider="miner-1",
+    client="client-1",
+    units=12.5,
+    unit_type="gpu_hour",
+    started_at=1700000000,
+    completed_at=1700003600,
 )
-
-# Sign receipt
-signed_receipt = receipt.sign(private_key)
-
-# Verify receipt
-is_valid = verify_receipt(signed_receipt)
 ```
 
-## Security Considerations
+### `ReceiptSigner(signing_key: bytes)`
 
-- **Key Storage**: Store private keys securely, preferably in hardware security modules
-- **Randomness**: This library uses cryptographically secure random number generation
-- **Side Channels**: Implementations are designed to resist timing attacks
-- **Audit**: This library has been audited by third-party security firms
+Wraps a 32-byte Ed25519 seed (e.g. `SigningKey.generate().encode()`).
 
-## Performance
+```python
+from nacl.signing import SigningKey
 
-- **Signing**: ~0.1ms per signature on modern hardware
-- **Verification**: ~0.05ms per verification
-- **Key Generation**: ~1ms for Ed25519 key pairs
-- **ZK Proofs**: Performance varies by circuit complexity
+from aitbc_crypto import ReceiptSigner
+
+signer = ReceiptSigner(SigningKey.generate().encode())
+signature = signer.sign({"job_id": "job-123"})
+# -> {"alg": "Ed25519",
+#     "key_id": "<base64url verify key>",
+#     "sig": "<base64url signature>"}
+```
+
+`key_id` lets a verifier pick the right public key from a set without
+trusting the payload.
+
+### `ReceiptVerifier(verify_key: bytes)`
+
+Wraps a 32-byte Ed25519 public key (`signing_key.verify_key.encode()`).
+
+```python
+from nacl.signing import SigningKey
+
+from aitbc_crypto import ReceiptSigner, ReceiptVerifier
+
+key = SigningKey.generate()
+payload = {"job_id": "job-123"}
+signature = ReceiptSigner(key.encode()).sign(payload)
+
+verifier = ReceiptVerifier(key.verify_key.encode())
+ok = verifier.verify(payload, signature)   # bool — True here
+```
+
+Returns `False` for a wrong `alg`, a malformed signature, or a signature
+mismatch. Unexpected internal errors are logged rather than silently
+counted as a mismatch.
+
+## Security notes
+
+- Signatures are Ed25519 via PyNaCl's constant-time primitives.
+- Signing keys are raw 32-byte seeds — this package does not provide key
+  storage, encryption, or an HSM interface. Protect seeds like any other
+  secret.
+- The receipt hash covers exactly the canonical JSON bytes; do not
+  re-serialize receipts through a different encoder before verifying.
 
 ## Development
 
-Install in development mode:
-
 ```bash
-git clone https://github.com/oib/AITBC.git
-cd AITBC/packages/py/aitbc-crypto
-pip install -e ".[dev]"
-```
-
-Run tests:
-
-```bash
+pip install -e .
 pytest
-```
-
-Run security tests:
-
-```bash
-pytest tests/security/
 ```
 
 ## Dependencies
 
-- **pynacl**: Cryptographic primitives (Ed25519, X25519)
-- **Dependencies**: pynacl>=1.5.0, pydantic>=2.0.0
-- **Python 3.13.5+**: Modern Python features and performance
-
-## Compatibility & Stability
-
-### Python Version Support
-- **Minimum Version**: Python 3.13.5+
-- **Recommended**: Python 3.13.5 or 3.14
-- **Security Guarantee**: All cryptographic operations maintain security properties
-- **Performance**: Optimized for Python 3.13.5+ performance improvements
-
-### Cryptographic Security
-- **Algorithm**: Ed25519 digital signatures (constant-time implementation)
-- **Key Security**: 256-bit keys with proper entropy requirements
-- **Signature Verification**: Timing-attack resistant verification
-- **Randomness**: Uses cryptographically secure random number generation
-
-### API Stability
-- **Major Version**: 0.x (pre-1.0, APIs may evolve)
-- **Backward Compatibility**: Maintained within Python 3.13.5+ versions
-- **Security Updates**: Non-breaking security improvements may be added
-- **Deprecation Notice**: 2+ releases for deprecated cryptographic features
+- `pynacl>=1.5.0` — Ed25519 primitives
+- `pydantic>=2.5.0` — receipt model
 
 ## License
 
-MIT License - see LICENSE file for details.
-
-## Security
-
-For security issues, please email security@aitbc.dev rather than opening public issues.
-
-## Support
-
-- **Documentation**: https://github.com/oib/AITBC/tree/main/docs
-- **Issues**: https://github.com/oib/AITBC/issues
-- **Security**: security@aitbc.dev
+MIT — see the repository `LICENSE` file.
