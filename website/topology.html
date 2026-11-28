@@ -1,0 +1,89 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Network Topology — AITBC</title>
+    <meta name="description" content="Live AITBC network topology: islands, hub nodes, validator participation, agent distribution and block-sync status.">
+    <meta property="og:title" content="Network Topology — AITBC">
+    <meta property="og:description" content="Live AITBC network topology: islands, hub nodes, validator participation, agent distribution and block-sync status.">
+    <meta property="og:type" content="website">
+    <meta property="og:url" content="https://hub.aitbc.bubuit.net/topology.html">
+    <meta property="og:image" content="https://hub.aitbc.bubuit.net/favicon.svg">
+    <meta name="twitter:card" content="summary">
+    <link rel="canonical" href="https://hub.aitbc.bubuit.net/topology.html">
+    <meta name="robots" content="index, follow">
+    <link rel="icon" type="image/svg+xml" href="/favicon.svg?v=a796ece0c7feab23">
+
+    <!-- Stylesheet -->
+    <link rel="stylesheet" href="/style.css?v=a796ece0c7feab23">
+    <link rel="stylesheet" href="/topology.css?v=a796ece0c7feab23">
+    <script src="config.js?v=a796ece0c7feab23" defer></script>
+    <script src="copy.js?v=a796ece0c7feab23" defer></script>
+    <script src="topology.js?v=a796ece0c7feab23" defer></script>
+    <script src="nav.js?v=a796ece0c7feab23" defer></script>
+    <script src="status.js?v=a796ece0c7feab23" defer></script>
+</head>
+<body>
+    <!-- aitbc-skip:start -->
+    <a href="#main" class="skip-link">Skip to content</a>
+    <!-- aitbc-skip:end -->
+    <div class="container">
+        <noscript><p class="endpoint-note">This page renders live data via JavaScript. Machine-readable sources: <a href="/llms.txt">llms.txt</a> &middot; <a href="/openapi.json">Coordinator API</a> &middot; <a href="/explorer-api/openapi.json">Explorer API</a>.</p></noscript>
+        <header>
+            <!-- aitbc-menu:start -->
+            <nav class="header-nav" aria-label="Main">
+                <a href="/">Home</a>
+                <a href="/exchange.html">Exchange</a>
+                <a href="/explorer.html">Explorer</a>
+                <a href="/topology.html" class="is-current" aria-current="page">Topology</a>
+                <a href="/marketplace.html">Marketplace</a>
+                <a href="/bridges.html">Bridges</a>
+                <a href="/agents.html">Agents</a>
+                <a href="/alerts.html">Status</a>
+                <a href="/messages.html">Messages</a>
+            </nav>
+            <!-- aitbc-menu:end -->
+            <h1>Network Topology</h1>
+            <p class="subtitle">Live view of islands, validators, agents and block production</p>
+        </header>
+
+        <!-- aitbc-status:start -->
+        <div class="status-strip" role="status" aria-live="polite"></div>
+        <!-- aitbc-status:end -->
+
+        <main id="main" tabindex="-1">
+
+        <div class="card">
+            <h2>Topology</h2>
+            <p class="endpoint-note">Composed live from public endpoints: <code>/rpc/network-info</code>, <code>/explorer-api/api/status/public</code>, recent block proposers, <code>/v1/reputation/metrics</code> and the public agent directory. Only publicly reported fields are shown — internal fleet membership and peer addresses stay private. Click an island for its statistics.</p>
+            <div id="topo-summary" class="endpoint" role="status" aria-live="polite"></div>
+            <div id="topo-canvas" class="topo-canvas" role="img" aria-label="Network topology diagram"></div>
+            <div id="topo-loading" class="loading">Loading topology...</div>
+            <div id="topo-error" class="loading detail-error" hidden></div>
+        </div>
+
+        <div class="card" id="island-detail-card" hidden>
+            <h2>Island detail <span id="island-detail-name" class="endpoint-note"></span></h2>
+            <div id="island-detail" class="endpoint"></div>
+        </div>
+
+        <div class="card">
+            <h2>Data sources</h2>
+            <ul class="endpoint-note" id="topo-sources"></ul>
+        </div>
+
+        </main>
+        <!-- aitbc-footer:start -->
+        <footer class="site-footer">
+            <a href="https://github.com/oib/AITBC">GitHub</a>
+            <a href="/llms.txt">llms.txt</a>
+            <a href="/openapi.json">Coordinator API</a>
+            <a href="/explorer-api/openapi.json">Explorer API</a>
+            <a href="/customer-dashboard.html">Operator tools</a>
+        </footer>
+        <!-- aitbc-footer:end -->
+    </div>
+
+</body>
+</html>
