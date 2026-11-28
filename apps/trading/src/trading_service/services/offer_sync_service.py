@@ -75,6 +75,41 @@ _SYNC_PAGE_LIMIT = 500
 _MAX_TRACKED_CHAINS = 256
 
 
+def _map_node_gpu_offer(offer_data: dict[str, Any]) -> dict[str, Any]:
+    """Map one ``GET /rpc/gpus`` row onto the fields ``SyncedOffer`` consumes.
+
+    #3280: the node emits the gpu_resources.py schema — ``price_per_hour``,
+    ``miner_id``/``registered_by``, ``active_allocations`` — never the
+    invented ``price``/``provider``/``capacity`` keys the sync used to read,
+    so every GPU was cached as free, anonymous and available. ``price``/
+    ``provider``/``capacity`` remain as fallbacks for non-node producers.
+    A GPU with open allocations is ``reserved``, not ``available`` (#1566).
+    """
+    try:
+        allocations = int(offer_data.get("active_allocations") or 0)
+    except (TypeError, ValueError):
+        allocations = 0
+    status = str(offer_data.get("status", "available"))
+    if allocations > 0 and status in ("available", "active"):
+        status = "reserved"
+    try:
+        quantity = int(offer_data.get("capacity", offer_data.get("quantity", 1)))
+    except (TypeError, ValueError):
+        quantity = 1
+    return {
+        "price_raw": offer_data.get("price_per_hour", offer_data.get("price", 0)),
+        "provider": str(
+            offer_data.get("miner_id")
+            or offer_data.get("registered_by")
+            or offer_data.get("provider")
+            or offer_data.get("owner")
+            or ""
+        ),
+        "quantity": quantity,
+        "status": status,
+    }
+
+
 class OfferSyncService:
     """Service for synchronizing offers across AITBC chains."""
 
@@ -223,31 +258,32 @@ class OfferSyncService:
                 # "source-chain-wins" skip is gone (it would have let chain
                 # A's entry suppress chain B's legit offer_id forever).
 
+                mapped = _map_node_gpu_offer(offer_data)
                 # #2835: a NaN/Infinity/negative price from a buggy or
                 # malicious RPC must never reach the cache — it would crash
                 # every sort/filter on offer.price and leak to clients as a
                 # real quote. Skip the offer, keep the sync alive.
                 try:
                     price = parse_offer_price(
-                        offer_data.get("price", 0)
+                        mapped["price_raw"]
                     )  # not-money: validation boundary — parses to Decimal, rejects non-finite/negative
                 except ValueError:
                     logger.warning(
                         "Skipping offer %s on chain %s: invalid price %r",
                         offer_id,
                         chain_id,
-                        offer_data.get("price"),
+                        mapped["price_raw"],
                     )
                     continue
 
                 synced = SyncedOffer(  # not-money: ratio, threshold or configuration default — not an amount of money
                     offer_id=offer_id,
                     chain_id=chain_id,
-                    provider=str(offer_data.get("provider", offer_data.get("owner", ""))),
+                    provider=mapped["provider"],
                     service_type="gpu_market",
                     price=price,
-                    quantity=int(offer_data.get("capacity", offer_data.get("quantity", 1))),
-                    status=str(offer_data.get("status", "available")),
+                    quantity=mapped["quantity"],
+                    status=mapped["status"],
                     attributes={
                         k: v
                         for k, v in offer_data.items()
