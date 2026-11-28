@@ -28,6 +28,41 @@ def get_monitor_state(key: str) -> str | None:
         conn.close()
 
 
+# #3311: the embedded deposit watcher's block cursor, persisted in the
+# shared bridge_monitor_state channel so a restart or outage cannot make
+# the in-memory _LAST_SCANNED_BLOCK forget blocks it never scanned. The
+# key is wallet-namespaced — aitbc-bridge-monitor keeps its own
+# 'last_processed_block' cursor in the same table.
+_DEPOSIT_SCAN_CURSOR_KEY = "wallet_deposit_last_scanned_block"
+
+
+def get_deposit_scan_cursor() -> int | None:
+    """Highest ETH block the deposit watcher fully scanned, or None."""
+    raw = get_monitor_state(_DEPOSIT_SCAN_CURSOR_KEY)
+    if raw is None:
+        return None
+    try:
+        return int(raw)
+    except ValueError:
+        return None
+
+
+def set_deposit_scan_cursor(block: int | None) -> None:
+    """Persist (or clear, on None) the deposit watcher's scanned-block cursor."""
+    conn = _connect_db()
+    try:
+        if block is None:
+            conn.execute("DELETE FROM bridge_monitor_state WHERE key = ?", (_DEPOSIT_SCAN_CURSOR_KEY,))
+        else:
+            conn.execute(
+                "INSERT OR REPLACE INTO bridge_monitor_state (key, value) VALUES (?, ?)",
+                (_DEPOSIT_SCAN_CURSOR_KEY, str(block)),
+            )
+        conn.commit()
+    finally:
+        conn.close()
+
+
 def insert_deposit(
     tx_hash: str,
     from_address: str,
@@ -35,12 +70,22 @@ def insert_deposit(
     amount_ait: Decimal,
     recipient: str | None = None,
     deposit_address: str | None = None,
+    status: str = "pending",
+    error_message: str | None = None,
 ) -> str:
     """Insert a new deposit record. ``tx_hash`` is stored canonicalized —
-    see _canon_tx_hash (issue #668)."""
+    see _canon_tx_hash (issue #668).
+
+    ``status``/``error_message`` (#3311) let the watcher ledger a deposit
+    it saw but could not process (e.g. unresolvable recipient) as 'failed'
+    instead of dropping it silently; the default keeps the 'pending'
+    insert every existing caller relies on.
+    """
     import uuid
 
     tx_hash = _canon_tx_hash(tx_hash)
+    if status not in _ETH_DEPOSIT_STATUSES:
+        raise ValueError(f"unknown deposit status: {status!r}")
 
     deposit_id = f"deposit_{uuid.uuid4().hex[:8]}"
 
@@ -55,8 +100,8 @@ def insert_deposit(
         # the two watchers from paying one deposit twice.
         cursor.execute(
             """
-            INSERT INTO eth_deposits (id, tx_hash, from_address, recipient, amount_eth, amount_ait, status, created_at, deposit_address, owner)
-            VALUES (?, ?, ?, ?, ?, ?, 'pending', ?, ?, 'wallet')
+            INSERT INTO eth_deposits (id, tx_hash, from_address, recipient, amount_eth, amount_ait, status, created_at, deposit_address, owner, error_message)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 'wallet', ?)
             """,
             (
                 deposit_id,
@@ -65,8 +110,10 @@ def insert_deposit(
                 recipient,
                 amount_eth,
                 amount_ait,
+                status,
                 utc_now_iso(),
                 deposit_address,
+                error_message,
             ),
         )
         conn.commit()

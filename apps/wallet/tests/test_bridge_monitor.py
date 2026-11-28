@@ -67,6 +67,13 @@ def monitor_env(tmp_path, monkeypatch):
     monkeypatch.setattr(monitor, "ETH_RPC_URL", "http://test-rpc")
     monkeypatch.setattr(monitor, "SharedHttpClient", FakeClient)
 
+    # #3311: the watcher now persists its block cursor in the bridge DB —
+    # point it at a scratch DB so tests never touch the default ledger.
+    from wallet_app.bridge import bridge_db
+
+    monkeypatch.setattr(bridge_db, "DB_PATH", str(tmp_path / "bridge_deposits.db"))
+    bridge_db.init_db()
+
     yield monitor
 
 
@@ -184,7 +191,10 @@ class TestGetEthTransactions:
         assert monitor._LAST_SCANNED_BLOCK is None
 
     @pytest.mark.asyncio
-    async def test_uses_lookback_when_falling_behind(self, monitor_env, monkeypatch):
+    async def test_falling_behind_scans_every_owed_block_no_clamp(self, monitor_env, monkeypatch):
+        """#3311: the lookback clamp is gone — after falling behind, every
+        block newer than the cursor is owed (bounded per-poll by
+        BRIDGE_ETH_MAX_BLOCKS_PER_POLL, not by lookback)."""
         monitor = monitor_env
         calls: list[Any] = []
 
@@ -203,15 +213,16 @@ class TestGetEthTransactions:
 
         monkeypatch.setattr(FakeClient, "post", staticmethod(fake_post))  # type: ignore[arg-type]
 
-        # Last scanned was block 60, but the node is now at 110. The monitor must
-        # not scan 50 blocks, only the configured lookback of 5.
+        # Last scanned was block 60, node now at 110: start = 60-2+1 = 59,
+        # scan_end = min(110, 59+500-1) = 110 -> the whole owed range.
         monitor._LAST_SCANNED_BLOCK = 60
 
         await monitor.get_eth_transactions(BRIDGE_ADDRESS)
 
         batch = calls[1]
         assert isinstance(batch, list)
-        assert [p["id"] for p in batch] == [106, 107, 108, 109, 110]
+        assert [p["id"] for p in batch] == list(range(59, 111))
+        assert monitor._LAST_SCANNED_BLOCK == 110
 
 
 class TestConfirmationDepthGate:
@@ -310,3 +321,269 @@ class TestConfirmationDepthGate:
         # The deposit at block 99 is now 4 deep — admitted.
         assert [t["hash"] for t in txs] == [DEPOSIT_TX["hash"]]
         assert monitor._LAST_SCANNED_BLOCK == 100
+
+
+class TestDepositCursorPersistence:
+    """#3311: the scan cursor is persisted, missing/null batch results hold
+    it, and backlog is chunked instead of clamped away."""
+
+    @pytest.mark.asyncio
+    async def test_persisted_cursor_used_on_cold_start(self, monitor_env, monkeypatch):
+        """A restart (_LAST_SCANNED_BLOCK=None) resumes from the persisted
+        cursor — blocks below it are not rescanned, blocks above are owed."""
+        from wallet_app.bridge import bridge_db
+
+        monitor = monitor_env
+        bridge_db.set_deposit_scan_cursor(60)
+        calls: list[Any] = []
+
+        async def fake_post(url: str, **kwargs: Any) -> FakeResponse:
+            request = kwargs.get("json")
+            calls.append(request)
+            if isinstance(request, dict) and request.get("method") == "eth_blockNumber":
+                return FakeResponse({"jsonrpc": "2.0", "id": 0, "result": "0x6e"})
+            if isinstance(request, list):
+                return FakeResponse([{"jsonrpc": "2.0", "id": p["id"], "result": _block_for_number(p["id"])} for p in request])
+            return FakeResponse({})
+
+        monkeypatch.setattr(FakeClient, "post", staticmethod(fake_post))  # type: ignore[arg-type]
+
+        await monitor.get_eth_transactions(BRIDGE_ADDRESS)
+
+        batch = calls[1]
+        assert isinstance(batch, list)
+        # persisted 60 - margin 2 + 1 = 59 .. confirmed head 110
+        assert [p["id"] for p in batch] == list(range(59, 111))
+        assert monitor._LAST_SCANNED_BLOCK == 110
+        assert bridge_db.get_deposit_scan_cursor() == 110
+
+    @pytest.mark.asyncio
+    async def test_null_block_result_holds_cursor(self, monitor_env, monkeypatch):
+        """result:null is an error, not an empty block — the cursor must
+        not advance past a block the node failed to produce."""
+        from wallet_app.bridge import bridge_db
+
+        monitor = monitor_env
+
+        async def fake_post(url: str, **kwargs: Any) -> FakeResponse:
+            request = kwargs.get("json")
+            if isinstance(request, dict) and request.get("method") == "eth_blockNumber":
+                return FakeResponse({"jsonrpc": "2.0", "id": 0, "result": "0x64"})
+            if isinstance(request, list):
+                return FakeResponse(
+                    [
+                        {"jsonrpc": "2.0", "id": p["id"], "result": None if p["id"] == 98 else _block_for_number(p["id"])}
+                        for p in request
+                    ]
+                )
+            return FakeResponse({})
+
+        monkeypatch.setattr(FakeClient, "post", staticmethod(fake_post))  # type: ignore[arg-type]
+
+        txs = await monitor.get_eth_transactions(BRIDGE_ADDRESS)
+        assert txs == []
+        assert monitor._LAST_SCANNED_BLOCK is None
+        assert bridge_db.get_deposit_scan_cursor() is None
+
+    @pytest.mark.asyncio
+    async def test_missing_batch_item_holds_cursor(self, monitor_env, monkeypatch):
+        """A block absent from the batch reply is an error too."""
+        from wallet_app.bridge import bridge_db
+
+        monitor = monitor_env
+
+        async def fake_post(url: str, **kwargs: Any) -> FakeResponse:
+            request = kwargs.get("json")
+            if isinstance(request, dict) and request.get("method") == "eth_blockNumber":
+                return FakeResponse({"jsonrpc": "2.0", "id": 0, "result": "0x64"})
+            if isinstance(request, list):
+                # Drop block 98's response entirely.
+                return FakeResponse(
+                    [{"jsonrpc": "2.0", "id": p["id"], "result": _block_for_number(p["id"])} for p in request if p["id"] != 98]
+                )
+            return FakeResponse({})
+
+        monkeypatch.setattr(FakeClient, "post", staticmethod(fake_post))  # type: ignore[arg-type]
+
+        txs = await monitor.get_eth_transactions(BRIDGE_ADDRESS)
+        assert txs == []
+        assert monitor._LAST_SCANNED_BLOCK is None
+        assert bridge_db.get_deposit_scan_cursor() is None
+
+    @pytest.mark.asyncio
+    async def test_backlog_chunked_oldest_first(self, monitor_env, monkeypatch):
+        """A backlog deeper than the per-poll cap scans the OLDEST chunk
+        and advances the cursor only that far — nothing is skipped."""
+        from wallet_app.bridge import bridge_db
+
+        monitor = monitor_env
+        monkeypatch.setenv("BRIDGE_ETH_MAX_BLOCKS_PER_POLL", "5")
+        calls: list[Any] = []
+
+        async def fake_post(url: str, **kwargs: Any) -> FakeResponse:
+            request = kwargs.get("json")
+            calls.append(request)
+            if isinstance(request, dict) and request.get("method") == "eth_blockNumber":
+                return FakeResponse({"jsonrpc": "2.0", "id": 0, "result": "0x6e"})
+            if isinstance(request, list):
+                return FakeResponse([{"jsonrpc": "2.0", "id": p["id"], "result": _block_for_number(p["id"])} for p in request])
+            return FakeResponse({})
+
+        monkeypatch.setattr(FakeClient, "post", staticmethod(fake_post))  # type: ignore[arg-type]
+
+        monitor._LAST_SCANNED_BLOCK = 50
+        await monitor.get_eth_transactions(BRIDGE_ADDRESS)
+
+        batch = calls[1]
+        assert isinstance(batch, list)
+        # start = 50-2+1 = 49; cap 5 -> scan_end = 53 -> ids 49..53 only.
+        assert [p["id"] for p in batch] == [49, 50, 51, 52, 53]
+        assert monitor._LAST_SCANNED_BLOCK == 53
+        assert bridge_db.get_deposit_scan_cursor() == 53
+
+        # Next poll resumes at 53 - 2 + 1 = 52 — the margin overlap rescan.
+        await monitor.get_eth_transactions(BRIDGE_ADDRESS)
+        batch2 = calls[3]
+        assert isinstance(batch2, list)
+        assert [p["id"] for p in batch2] == [52, 53, 54, 55, 56]
+        assert monitor._LAST_SCANNED_BLOCK == 56
+
+
+class TestProcessTransactionOutcomes:
+    """#3311: every seen deposit ends recorded, failed, or retried — never
+    silently dropped past the cursor."""
+
+    DEPOSIT_VALUE = "0x38d7ea4c68000"  # 0.01 ETH — above MIN_ETH_DEPOSIT
+
+    def _tx(self, tx_hash: str, **over):
+        tx = dict(DEPOSIT_TX)
+        tx["hash"] = tx_hash
+        tx["value"] = self.DEPOSIT_VALUE
+        tx.update(over)
+        return tx
+
+    def _wire_poll(self, monitor_env, monkeypatch):
+        monitor = monitor_env
+        monkeypatch.setattr(monitor, "BRIDGE_ENABLED", True)
+        monkeypatch.setattr(monitor, "DEPOSIT_MONITOR_ENABLED", True)
+        monkeypatch.setattr(monitor, "ETH_WALLET_ADDRESS", BRIDGE_ADDRESS)
+        return monitor
+
+    @pytest.mark.asyncio
+    async def test_price_failure_holds_cursor_no_row(self, monitor_env, monkeypatch):
+        """calculate_ait_amount -> None is transient: no row, 'error'
+        outcome, and poll_once rolls the cursor back to rescan next poll."""
+        from wallet_app.bridge import bridge_db
+
+        monitor = self._wire_poll(monitor_env, monkeypatch)
+        monitor._LAST_SCANNED_BLOCK = 100
+        bridge_db.set_deposit_scan_cursor(100)
+        tx = self._tx("0x" + "e" * 64)
+
+        async def _scan(address):
+            # Simulate the scan having advanced the cursor.
+            monitor._LAST_SCANNED_BLOCK = 200
+            bridge_db.set_deposit_scan_cursor(200)
+            return [tx]
+
+        async def _no_price(amount_eth):
+            return None
+
+        monkeypatch.setattr(monitor, "get_eth_transactions", _scan)
+        monkeypatch.setattr(monitor, "calculate_ait_amount", _no_price)
+
+        # Keep auto-mint inert — it is never reached on this path.
+        async def _no_mint(*a, **kw):
+            return None
+
+        monkeypatch.setattr(monitor, "_maybe_auto_mint", _no_mint)
+
+        summary = await monitor.poll_once()
+
+        assert summary["cursor_held"] is True
+        assert summary["recorded"] == 0
+        assert monitor._LAST_SCANNED_BLOCK == 100
+        assert bridge_db.get_deposit_scan_cursor() == 100
+        assert bridge_db.get_deposit_by_tx_hash(tx["hash"]) is None
+
+    @pytest.mark.asyncio
+    async def test_unresolvable_recipient_records_failed_row(self, monitor_env, monkeypatch):
+        """No tagged recipient and no WALLET_ADDRESS: the deposit is
+        ledgered 'failed' — visible for reconcile — and the cursor
+        advances (nothing is owed a retry)."""
+        from wallet_app.bridge import bridge_db
+
+        monitor = self._wire_poll(monitor_env, monkeypatch)
+        monitor._LAST_SCANNED_BLOCK = 100
+        bridge_db.set_deposit_scan_cursor(100)
+        tx = self._tx("0x" + "f" * 64, input="0x")
+        monkeypatch.setattr(monitor, "DEFAULT_RECIPIENT", "")
+
+        async def _scan(address):
+            monitor._LAST_SCANNED_BLOCK = 200
+            bridge_db.set_deposit_scan_cursor(200)
+            return [tx]
+
+        async def _price(amount_eth):
+            from decimal import Decimal as D
+
+            return D("100")
+
+        monkeypatch.setattr(monitor, "get_eth_transactions", _scan)
+        monkeypatch.setattr(monitor, "calculate_ait_amount", _price)
+
+        summary = await monitor.poll_once()
+
+        assert summary["cursor_held"] is False
+        row = bridge_db.get_deposit_by_tx_hash(tx["hash"])
+        assert row is not None
+        assert row["status"] == "failed"
+        conn = bridge_db._connect_db()
+        try:
+            err = conn.execute("SELECT error_message FROM eth_deposits WHERE tx_hash = ?", (tx["hash"],)).fetchone()
+        finally:
+            conn.close()
+        assert err is not None and "recipient" in err[0]
+        # Cursor stays advanced — the failed row dedupes on rescan.
+        assert monitor._LAST_SCANNED_BLOCK == 200
+        assert bridge_db.get_deposit_scan_cursor() == 200
+
+    @pytest.mark.asyncio
+    async def test_recorded_deposit_keeps_cursor_advanced(self, monitor_env, monkeypatch):
+        """Happy path control: a recorded deposit lets the cursor advance."""
+        from wallet_app.bridge import bridge_db
+
+        monitor = self._wire_poll(monitor_env, monkeypatch)
+        monitor._LAST_SCANNED_BLOCK = 100
+        bridge_db.set_deposit_scan_cursor(100)
+        tx = self._tx("0x" + "1" * 64, input="0x")
+        monkeypatch.setattr(monitor, "DEFAULT_RECIPIENT", "0x" + "22" * 20)
+
+        minted = []
+
+        async def _scan(address):
+            monitor._LAST_SCANNED_BLOCK = 200
+            bridge_db.set_deposit_scan_cursor(200)
+            return [tx]
+
+        async def _price(amount_eth):
+            from decimal import Decimal as D
+
+            return D("100")
+
+        async def _mint(deposit_id, recipient, amount_ait):
+            minted.append(deposit_id)
+
+        monkeypatch.setattr(monitor, "get_eth_transactions", _scan)
+        monkeypatch.setattr(monitor, "calculate_ait_amount", _price)
+        monkeypatch.setattr(monitor, "_maybe_auto_mint", _mint)
+
+        summary = await monitor.poll_once()
+
+        assert summary["cursor_held"] is False
+        assert summary["recorded"] == 1
+        row = bridge_db.get_deposit_by_tx_hash(tx["hash"])
+        assert row is not None
+        assert row["status"] == "pending"
+        assert len(minted) == 1
+        assert monitor._LAST_SCANNED_BLOCK == 200
