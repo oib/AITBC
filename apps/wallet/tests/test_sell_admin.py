@@ -16,6 +16,7 @@ import pytest
 from aitbc.utils import ait_to_units
 from wallet_app.bridge import sell_admin as admin
 from wallet_app.bridge import sell_escrow_monitor as sellmon
+from wallet_app.bridge import sell_escrow_settlement as ses
 from wallet_app.bridge.bridge_db import (
     get_sell_eth_committed_since,
     get_sell_lock_by_ait_tx_hash,
@@ -122,6 +123,9 @@ def admin_env(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
     monkeypatch.setattr(sellmon, "_broadcast_ait_tx", _broadcast)
     monkeypatch.setattr(sellmon, "_chain_height", _height)
     monkeypatch.setattr(sellmon, "_db_initialized", False)
+    # #3347: revive's canonical recheck shares the repeated-absence
+    # counter — a verdict earned in one test must not leak into the next.
+    ses._inbound_absent_counts.clear()
 
     with patch("wallet_app.bridge.bridge_db.DB_PATH", str(db_path)):
         init_db()
@@ -846,6 +850,86 @@ class TestSweepNow:
     def test_confirm_requires_note(self, admin_env, capsys):
         _seed_lock("queued_fee_settle", tx=LOCK_HASH)
         rc = _run(admin_env, ["sweep-now", LOCK_HASH, "--confirm"])
+        assert rc == 2
+        assert "requires --note" in capsys.readouterr().out
+
+
+class TestRevive:
+    """#3347: 'reorged'/'below_fee' are machine-terminal — no worklist
+    revisits them, so their escrowed AIT (or an already-released ETH leg)
+    had no owner. revive is the only exit: it re-proves the inbound lock
+    canonically sealed, then returns the row to the monitor status the
+    operator picks — the monitor's own gates decide what happens next."""
+
+    def test_dry_run(self, admin_env, capsys):
+        _seed_lock("reorged")
+        rc = _run(admin_env, ["revive", LOCK_HASH, "--to", "refund_pending"])
+        assert rc == 0
+        assert "dry-run" in capsys.readouterr().out
+        assert get_sell_lock_by_ait_tx_hash(LOCK_HASH)["status"] == "reorged"
+
+    def test_confirm_redrives_with_audit(self, admin_env):
+        _seed_lock("reorged")
+        rc = _run(
+            admin_env,
+            ["revive", LOCK_HASH, "--to", "released", "--confirm", "--note", "lock re-sealed", "--operator", "opsbot"],
+        )
+        assert rc == 0
+        row = get_sell_lock_by_ait_tx_hash(LOCK_HASH)
+        assert row["status"] == "released"
+        assert row["resolved_by"] == "opsbot"
+        assert row["operator_note"] == "lock re-sealed"
+        assert "operator:revive" in row["error"]
+        assert row["sweep_rebroadcasts"] == 0
+
+    def test_below_fee_redrives(self, admin_env):
+        _seed_lock("below_fee", error="orphan lock — 0.005 AIT at/below the 0.01 AIT refund sweep fee")
+        rc = _run(admin_env, ["revive", LOCK_HASH, "--to", "refund_pending", "--confirm", "--note", "n"])
+        assert rc == 0
+        assert get_sell_lock_by_ait_tx_hash(LOCK_HASH)["status"] == "refund_pending"
+
+    def test_refuse_while_lock_absent(self, admin_env, capsys):
+        """A genuinely absent inbound lock has nothing to re-drive — revive
+        refuses instead of re-arming a payout on a reorged-out AIT leg."""
+        _seed_lock("reorged")
+        admin_env["canonical_txs"] = {LOCK_HASH: None}
+        rc = _run(admin_env, ["revive", LOCK_HASH, "--to", "released", "--confirm", "--note", "n"])
+        assert rc == 1
+        assert "not canonically sealed" in capsys.readouterr().out
+        assert get_sell_lock_by_ait_tx_hash(LOCK_HASH)["status"] == "reorged"
+
+    def test_refuse_wrong_status(self, admin_env, capsys):
+        _seed_lock("locked")
+        rc = _run(admin_env, ["revive", LOCK_HASH, "--to", "released", "--confirm", "--note", "n"])
+        assert rc == 1
+        assert "revive only accepts" in capsys.readouterr().out
+        assert get_sell_lock_by_ait_tx_hash(LOCK_HASH)["status"] == "locked"
+
+    def test_refuse_locked_after_eth_leg(self, admin_env, capsys):
+        """--to locked re-runs the ETH release path — refused once the ETH
+        leg already left (double-release guard); the settle/refund lanes
+        stay available."""
+        _seed_lock("reorged")
+        update_sell_lock_status(LOCK_HASH, "reorged", eth_tx_hash="0x" + "ee" * 32)
+        rc = _run(admin_env, ["revive", LOCK_HASH, "--to", "locked", "--confirm", "--note", "n"])
+        assert rc == 1
+        assert "ETH leg already" in capsys.readouterr().out
+        assert get_sell_lock_by_ait_tx_hash(LOCK_HASH)["status"] == "reorged"
+        rc = _run(admin_env, ["revive", LOCK_HASH, "--to", "released", "--confirm", "--note", "n"])
+        assert rc == 0
+        assert get_sell_lock_by_ait_tx_hash(LOCK_HASH)["status"] == "released"
+
+    def test_refuse_inflight(self, admin_env, capsys):
+        _seed_lock("reorged")
+        _seed_lock("settling", tx="0x" + "cd" * 32, nonce=6, blob=_intent_blob("0x" + "cd" * 32, nonce=6))
+        rc = _run(admin_env, ["revive", LOCK_HASH, "--to", "released", "--confirm", "--note", "n"])
+        assert rc == 1
+        assert "already in flight" in capsys.readouterr().out
+        assert get_sell_lock_by_ait_tx_hash(LOCK_HASH)["status"] == "reorged"
+
+    def test_confirm_requires_note(self, admin_env, capsys):
+        _seed_lock("reorged")
+        rc = _run(admin_env, ["revive", LOCK_HASH, "--to", "released", "--confirm"])
         assert rc == 2
         assert "requires --note" in capsys.readouterr().out
 

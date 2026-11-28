@@ -25,6 +25,7 @@ from fastapi import HTTPException
 
 from wallet_app.bridge import bridge_routes, bridge_withdraw_monitor as wdm
 from wallet_app.bridge import sell_escrow_monitor as sellmon
+from wallet_app.bridge import sell_escrow_settlement as ses
 from wallet_app.bridge.bridge_db import (
     _SELL_OPEN_STATUSES,
     get_sell_eth_committed_since,
@@ -206,6 +207,9 @@ def sell_env(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
     # #3350: loop-liveness state is process-global — each test starts
     # unknown so a dead loop in one test cannot leak a 503 into the gate.
     sellmon._sell_monitor_state.update({"alive": None, "last_poll_at": None})
+    # #3347: the repeated-absence counter is module state — a verdict
+    # earned in one test must not leak into the next.
+    ses._inbound_absent_counts.clear()
 
     with patch("wallet_app.bridge.bridge_db.DB_PATH", str(db_path)):
         init_db()
@@ -1891,6 +1895,16 @@ class TestCanonicalRecheck:
 
         await sellmon.poll_sells_once()
         row = get_sell_lock_by_ait_tx_hash("0x" + "aa" * 32)
+        # #3347: one 404 is not proof — the row waits for repeated absence.
+        assert row["status"] != "reorged"
+        assert sell_env["eth_sends"] == []
+        assert sell_env["ait_sends"] == []
+
+        for _ in range(ses._INBOUND_ABSENT_POLLS):
+            await sellmon.poll_sells_once()
+            if get_sell_lock_by_ait_tx_hash("0x" + "aa" * 32)["status"] == "reorged":
+                break
+        row = get_sell_lock_by_ait_tx_hash("0x" + "aa" * 32)
         assert row["status"] == "reorged"
         assert sell_env["eth_sends"] == []
         assert sell_env["ait_sends"] == []
@@ -1940,7 +1954,10 @@ class TestCanonicalRecheck:
         # The lock reorged out before the orphan window even elapsed — the
         # refund sweep must refuse to pay out AIT that never arrived.
         sell_env["canonical_txs"] = {"0x" + "bb" * 32: None}
-        await sellmon.poll_sells_once()
+        for _ in range(ses._INBOUND_ABSENT_POLLS + 1):
+            await sellmon.poll_sells_once()
+            if get_sell_lock_by_ait_tx_hash("0x" + "bb" * 32)["status"] == "reorged":
+                break
         row = get_sell_lock_by_ait_tx_hash("0x" + "bb" * 32)
         assert row["status"] == "reorged"
         assert sell_env["ait_sends"] == []
@@ -1958,11 +1975,58 @@ class TestCanonicalRecheck:
         )
         sell_env["canonical_txs"] = {"0x" + "f5" * 32: None}
         cfg = sellmon._sell_config()
-        row = get_sell_lock_by_ait_tx_hash("0x" + "f5" * 32)
-        await sellmon._settle_lock(cfg, row)
+        for _ in range(ses._INBOUND_ABSENT_POLLS):
+            await sellmon._settle_lock(cfg, get_sell_lock_by_ait_tx_hash("0x" + "f5" * 32))
+            if get_sell_lock_by_ait_tx_hash("0x" + "f5" * 32)["status"] == "reorged":
+                break
         row = get_sell_lock_by_ait_tx_hash("0x" + "f5" * 32)
         assert row["status"] == "reorged"
         assert sell_env["ait_sends"] == []
+
+    @pytest.mark.asyncio
+    async def test_flapping_absence_never_reorgs(self, sell_env):
+        """#3347: the absence count is consecutive-only — a canonical view
+        that flaps (404, sealed, 404) must never accumulate to the
+        'reorged' verdict."""
+        lock_hash = "0x" + "d4" * 32
+        insert_sell_lock(
+            ait_tx_hash=lock_hash,
+            shop_ait_address=SHOP_AIT,
+            shop_eth_address=SHOP_ETH,
+            amount_ait=Decimal("10"),
+            eth_amount=Decimal("0.0009"),
+            status="released",
+            locked_height=900,
+        )
+        row = {"ait_tx_hash": lock_hash}
+
+        sell_env["canonical_txs"] = {lock_hash: None}
+        assert (await ses._check_inbound_lock(row))[0] == "wait"
+        sell_env["canonical_txs"] = {}  # sealed 'confirmed' again — resets
+        assert (await ses._check_inbound_lock(row))[0] == "ok"
+        # Two more absences — still short of the threshold, never reorged.
+        sell_env["canonical_txs"] = {lock_hash: None}
+        assert (await ses._check_inbound_lock(row))[0] == "wait"
+        assert (await ses._check_inbound_lock(row))[0] == "wait"
+        assert (await ses._check_inbound_lock(row))[0] == "reorged"
+
+    @pytest.mark.asyncio
+    async def test_failed_sealed_lock_reorgs_without_grace(self, sell_env):
+        """#3347: a canonically sealed-but-failed inbound tx is chain data,
+        not absence — it stays immediately terminal, no repeated polls."""
+        lock_hash = "0x" + "e5" * 32
+        insert_sell_lock(
+            ait_tx_hash=lock_hash,
+            shop_ait_address=SHOP_AIT,
+            shop_eth_address=SHOP_ETH,
+            amount_ait=Decimal("10"),
+            eth_amount=Decimal("0.0009"),
+            status="released",
+            locked_height=900,
+        )
+        row = {"ait_tx_hash": lock_hash}
+        sell_env["canonical_txs"] = {lock_hash: {"status": "failed", "block_height": 500, "block_hash": None}}
+        assert (await ses._check_inbound_lock(row))[0] == "reorged"
 
 
 class TestOutflowSealDepthGate:
