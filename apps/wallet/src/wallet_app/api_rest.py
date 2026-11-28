@@ -43,7 +43,12 @@ from .models import (
     WalletUnlockResponse,
     from_validation_result,
 )
-from .receipts.service import ReceiptValidationResult, ReceiptVerifierService
+from .receipts.service import (
+    ReceiptTrustNotConfigured,
+    ReceiptUpstreamError,
+    ReceiptValidationResult,
+    ReceiptVerifierService,
+)
 
 # Temporarily disable multi-chain imports to match deps.py
 # from .chain.manager import ChainManager, chain_manager
@@ -106,7 +111,12 @@ def verify_latest_receipt(
     job_id: str,
     service: Annotated[ReceiptVerifierService, Depends(get_receipt_service)],
 ) -> ReceiptVerifyResponse:
-    result = service.verify_latest(job_id)
+    try:
+        result = service.verify_latest(job_id)
+    except ReceiptTrustNotConfigured as exc:
+        raise HTTPException(status_code=status.HTTP_503_SERVICE_UNAVAILABLE, detail=str(exc)) from exc
+    except ReceiptUpstreamError as exc:
+        raise HTTPException(status_code=status.HTTP_502_BAD_GATEWAY, detail="receipt service unavailable") from exc
     if result is None:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="receipt not found")
     return _result_to_response(result)
@@ -123,7 +133,12 @@ def verify_receipt_history(
     job_id: str,
     service: Annotated[ReceiptVerifierService, Depends(get_receipt_service)],
 ) -> ReceiptVerificationListResponse:
-    results = service.verify_history(job_id)
+    try:
+        results = service.verify_history(job_id)
+    except ReceiptTrustNotConfigured as exc:
+        raise HTTPException(status_code=status.HTTP_503_SERVICE_UNAVAILABLE, detail=str(exc)) from exc
+    except ReceiptUpstreamError as exc:
+        raise HTTPException(status_code=status.HTTP_502_BAD_GATEWAY, detail="receipt service unavailable") from exc
     items = [from_validation_result(result) for result in results]
     return ReceiptVerificationListResponse(items=items)
 

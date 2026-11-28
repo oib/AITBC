@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+from collections.abc import Iterator
 from typing import Annotated, Any
 
 from fastapi import Depends, Request
@@ -41,12 +42,18 @@ async def require_admin_api_key(
     return await authenticator(request)
 
 
-def get_receipt_service(config: Annotated[Settings, Depends(get_settings)]) -> ReceiptVerifierService:
-    return ReceiptVerifierService(
+def get_receipt_service(
+    config: Annotated[Settings, Depends(get_settings)],
+) -> Iterator[ReceiptVerifierService]:
+    service = ReceiptVerifierService(
         coordinator_url=config.coordinator_base_url,
         api_key=config.coordinator_api_key,
         trusted_key_ids=config.trusted_receipt_key_id_set,
     )
+    try:
+        yield service
+    finally:
+        service.close()
 
 
 def get_keystore(config: Annotated[Settings, Depends(get_settings)]) -> PersistentKeystoreService:
