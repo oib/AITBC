@@ -1075,7 +1075,7 @@
           "miners"
         ],
         "summary": "Deregister Miner",
-        "description": "Operator recovery path for a squatted or stale miner_id (#3059).\n\nDeletes the miner row so the legitimate operator can re-register the id\nas a first-time registration (which requires ``registration_key``).\nChild rows cascade (miner_status, service_configs, feedback, SLA\nmetrics/violations); RewardPayout and MatchResult carry no FK and are\nretained as history. Gated by the pool-hub operator key\n(``X-PoolHub-Key`` = POOLHUB_COORDINATOR_SHARED_SECRET), the same\ncredential class as ``/v1/parameters/apply``.",
+        "description": "Operator recovery path for a squatted or stale miner_id (#3059).\n\nDeletes the miner row so the legitimate operator can re-register the id\nas a first-time registration (which requires ``registration_key``).\nChild rows cascade (miner_status, service_configs, feedback, SLA\nmetrics/violations); RewardPayout and MatchResult carry no FK and are\nretained as history \u2014 but their unpaid value is voided in the same\ntransaction (#3221): reward_shares stop counting toward payouts and\npending/failed/retry reward_payouts become terminal for the reconcile\nsweep, so whoever re-registers the id cannot collect what the deleted\nregistration earned. Gated by the pool-hub operator key\n(``X-PoolHub-Key`` = POOLHUB_COORDINATOR_SHARED_SECRET), the same\ncredential class as ``/v1/parameters/apply``.",
         "operationId": "deregister_miner_v1_miners__miner_id__delete",
         "parameters": [
           {

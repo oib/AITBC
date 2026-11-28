@@ -260,8 +260,16 @@ class RewardPayout(Base):
     # payout into a "proven absent" resubmit (double payment).
     recipient: Mapped[str | None] = mapped_column(String(128), nullable=True)
     # pending, paid, failed, retry (payable-again, attempts remain),
-    # exhausted (attempt cap spent — terminal, operator-only).
+    # exhausted (attempt cap spent — terminal, operator-only),
+    # voided (registration deleted — never payable again, #3221).
     status: Mapped[str] = mapped_column(String(32), default="pending")
+    # #3221: set when the miner_id is deregistered. Payout rows are keyed by
+    # the bare miner_id, so without this a re-registered id would inherit
+    # the deleted registration's retry/resubmit obligations and pay them to
+    # the NEW wallet. The reconcile sweep and claim-resurrection paths
+    # filter on this flag; 'paid' rows keep it set as audit that the
+    # registration ended.
+    voided: Mapped[bool] = mapped_column(Boolean, default=False, server_default="0")
     # #3058: bounded reconciliation retries. 'retry' marks a payout whose
     # chain lookup proved the reward tx never landed; each reconcile pass
     # or claim-reclaim that resubmits it increments this — reclaim consumes
@@ -299,6 +307,10 @@ class RewardShare(Base):
     source: Mapped[str] = mapped_column(String(64), default="verified_chain")
     evidence_tx_hash: Mapped[str] = mapped_column(String(128))
     verified: Mapped[bool] = mapped_column(Boolean, default=True)
+    # #3221: set when the miner_id is deregistered — unpaid shares belong
+    # to the registration that earned them; a re-registered id must not
+    # collect them. The payout share query filters on this flag.
+    voided: Mapped[bool] = mapped_column(Boolean, default=False, server_default="0")
     created_at: Mapped[dt.datetime] = mapped_column(DateTime(timezone=True), default=_utcnow)
     updated_at: Mapped[dt.datetime] = mapped_column(DateTime(timezone=True), default=_utcnow, onupdate=_utcnow)
 
