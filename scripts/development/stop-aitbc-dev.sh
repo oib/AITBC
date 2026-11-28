@@ -76,9 +76,11 @@ force_stop_service() {
                 fi
                 ;;
             3)
-                # Third attempt: force kill all processes
+                # Third attempt: SIGKILL every process in the unit's cgroup.
+                # Never pkill -f here: -f matches the full command line of
+                # unrelated processes (journalctl -u aitbc-…, editors with
+                # the unit file open) (#3209).
                 print_status "Force killing all processes for $service_name"
-                sudo pkill -f "$service_name" 2>/dev/null || true
                 sudo systemctl kill -s SIGKILL "$service_name" 2>/dev/null || true
                 ;;
         esac
