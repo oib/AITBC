@@ -253,7 +253,9 @@ def exchange_prepaid_float_liability() -> Decimal:
     spendable balance never yet debited to an order.
 
     Read ``mode=ro`` like every other exchange.db access here. A missing
-    database (exchange not provisioned on this node) is zero liability.
+    database is zero liability only while the exchange lane is disabled —
+    with ``EXCHANGE_SETTLEMENT_ENABLED`` on, a missing file means the
+    reserve cannot see custodied prepaid and fails closed (#3377).
 
     #3072: a read failure must NOT coerce to zero — the reserve is the
     float gate, and a fault that hides custodied liabilities converts an
@@ -274,7 +276,7 @@ def exchange_prepaid_float_liability() -> Decimal:
     try:
         probe_fd = os.open(path, os.O_RDONLY)
     except FileNotFoundError:
-        return Decimal("0")
+        return _missing_exchange_db_liability(path)
     else:
         os.close(probe_fd)
     conn = sqlite3.connect(f"file:{path}?mode=ro", uri=True, timeout=10)
@@ -313,14 +315,14 @@ def exchange_committed_unsettled_eth(exclude_trade_id: int | None = None) -> Dec
     ``exclude_settlement``.
 
     Read ``mode=ro`` with the same probe/error contract as
-    ``exchange_prepaid_float_liability``: a missing exchange.db is zero
-    liability, every other read fault propagates so the payout lanes
-    fail closed."""
+    ``exchange_prepaid_float_liability`` — including the #3377 missing-db
+    rule: zero liability only while the exchange lane is disabled,
+    fail-closed via ``ReserveUnknownError`` when it is enabled."""
     path = _exchange_db_path()
     try:
         probe_fd = os.open(path, os.O_RDONLY)
     except FileNotFoundError:
-        return Decimal("0")
+        return _missing_exchange_db_liability(path)
     else:
         os.close(probe_fd)
     covered = exchange_trade_ids_in_eth_reserve()
@@ -339,6 +341,33 @@ def exchange_committed_unsettled_eth(exclude_trade_id: int | None = None) -> Dec
     finally:
         conn.close()
     return total
+
+
+_exchange_db_unprovisioned_logged = False
+
+
+def _missing_exchange_db_liability(path: str) -> Decimal:
+    """#3377: a missing exchange.db is zero liability ONLY while the
+    exchange lane is off. With ``EXCHANGE_SETTLEMENT_ENABLED`` on, the
+    lane is live and the file must exist — a miss means the wallet's
+    ``EXCHANGE_DATABASE_URL`` (in the dedicated ``aitbc-wallet.env``)
+    diverged from the exchange service's ``aitbc-exchange.env``, so the
+    prepaid liability is UNKNOWN and the reserve fails closed via
+    ``ReserveUnknownError``. The unprovisioned case is logged once per
+    process — ``_pending_eth_reserve`` evaluates this on every payout
+    check."""
+    global _exchange_db_unprovisioned_logged
+    if exchange_feature_enabled():
+        raise wdm.ReserveUnknownError(
+            f"exchange settlement lane enabled but exchange.db missing at {path} — prepaid liability unknown"
+        )
+    if not _exchange_db_unprovisioned_logged:
+        _exchange_db_unprovisioned_logged = True
+        logger.warning(
+            "exchange.db not found at %s and the exchange settlement lane is disabled — prepaid liability treated as zero",
+            path,
+        )
+    return Decimal("0")
 
 
 async def _post_event(cfg: ExchangeCfg, payload: dict[str, Any]) -> tuple[int, dict[str, Any]]:
