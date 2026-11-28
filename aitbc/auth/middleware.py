@@ -170,9 +170,15 @@ class AuthMiddleware:
     ) -> bool:
         """Authenticate via Bearer JWT. Returns True when the request was fully handled."""
         authorization = request.headers.get("Authorization")
-        if not authorization or not authorization.startswith("Bearer "):
+        if not authorization:
             return False
-        token = authorization[7:]
+        # RFC 7235: the auth scheme is case-insensitive — partition on the
+        # first space and compare the scheme token, mirroring
+        # ``HTTPBearerOrApiKey`` and ``users.py::_extract_token`` (#3119).
+        scheme, _, token = authorization.strip().partition(" ")
+        if scheme.lower() != "bearer" or not token.strip():
+            return False
+        token = token.strip()
         try:
             from .jwt import verify_access_token
 
