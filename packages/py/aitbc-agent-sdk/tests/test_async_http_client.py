@@ -67,12 +67,16 @@ class TestAgentCallPaths:
         assert result["overall_score"] == 4.2
         assert agent.reputation_score == 4.2
 
-    def test_get_reputation_network_error_falls_back(self):
+    def test_get_reputation_network_error_reports_unavailable(self):
+        # #3262: backend failure must not surface fabricated metrics.
         agent = _agent()
         agent.reputation_score = 3.3
         agent.http_client.get = AsyncMock(side_effect=NetworkError("down"))
         result = asyncio.run(agent.get_reputation())
-        assert result["overall_score"] == 3.3
+        assert result["available"] is False
+        assert "reputation unavailable" in result["error"]
+        assert "job_success_rate" not in result
+        assert agent.reputation_score == 3.3
 
     def test_get_earnings_updates_total(self):
         agent = _agent()
@@ -81,12 +85,16 @@ class TestAgentCallPaths:
         assert result["total"] == 42.0
         assert agent.earnings == 42.0
 
-    def test_get_earnings_network_error_falls_back(self):
+    def test_get_earnings_network_error_reports_unavailable(self):
+        # #3262: backend failure must not surface fabricated metrics.
         agent = _agent()
         agent.earnings = 10.0
         agent.http_client.get = AsyncMock(side_effect=NetworkError("down"))
         result = asyncio.run(agent.get_earnings())
-        assert result["total"] == 10.0
+        assert result["available"] is False
+        assert "earnings unavailable" in result["error"]
+        assert "daily_average" not in result
+        assert agent.earnings == 10.0
 
     def test_send_message_true_on_success(self):
         agent = _agent()

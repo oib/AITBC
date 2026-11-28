@@ -279,37 +279,34 @@ class Agent:
             logger.error("Registration failed: %s", e)
             return False
 
-    async def get_reputation(self) -> dict[str, float]:
-        """Get agent reputation metrics"""
+    @staticmethod
+    def _unavailable(what: str, error: str) -> dict[str, Any]:
+        """Explicit unavailable result — never fabricated metrics (#3262)."""
+        return {"available": False, "error": f"{what} unavailable: {error}"}
+
+    async def get_reputation(self) -> dict[str, Any]:
+        """Get agent reputation metrics from the coordinator reputation service."""
         try:
-            result = await self.http_client.get(f"/v1/agents/{self.identity.id}/reputation")
+            result = await self.http_client.get(f"/v1/reputation/profile/{self.identity.id}")
 
             if result:
-                self.reputation_score = result.get("overall_score", self.reputation_score)
+                # Profile trust_score is 0-1000; an explicit overall_score is
+                # used verbatim when a backend returns one.
+                score = result.get("overall_score")
+                if score is None:
+                    trust = result.get("trust_score")
+                    if isinstance(trust, int | float):
+                        score = trust / 1000
+                if isinstance(score, int | float):
+                    self.reputation_score = float(score)
                 return result
-            logger.warning("Empty reputation response, using local score")
-            return {
-                "overall_score": self.reputation_score,
-                "job_success_rate": 0.95,
-                "avg_response_time": 30.5,
-                "client_satisfaction": 4.7,
-            }
-        except NetworkError:
-            logger.warning("Network error fetching reputation, using local score")
-            return {
-                "overall_score": self.reputation_score,
-                "job_success_rate": 0.95,
-                "avg_response_time": 30.5,
-                "client_satisfaction": 4.7,
-            }
+            return self._unavailable("reputation", "empty profile response")
+        except NetworkError as e:
+            logger.warning("Network error fetching reputation: %s", e)
+            return self._unavailable("reputation", str(e))
         except (AITBCError, TypeError, ValueError, KeyError, AttributeError) as e:
             logger.error("Error fetching reputation: %s", e)
-            return {
-                "overall_score": self.reputation_score,
-                "job_success_rate": 0.95,
-                "avg_response_time": 30.5,
-                "client_satisfaction": 4.7,
-            }
+            return self._unavailable("reputation", str(e))
 
     async def update_reputation(self, new_score: float) -> None:
         """Update agent reputation score"""
@@ -317,36 +314,23 @@ class Agent:
         logger.info("Reputation updated to %s", new_score)
 
     async def get_earnings(self, period: str = "30d") -> dict[str, Any]:
-        """Get agent earnings information"""
+        """Get agent earnings from the coordinator rewards service."""
         try:
-            result = await self.http_client.get(f"/v1/agents/{self.identity.id}/earnings", params={"period": period})
+            result = await self.http_client.get(f"/v1/rewards/profile/{self.identity.id}")
 
             if result:
-                self.earnings = result.get("total", self.earnings)
+                total = result.get("total_earnings", result.get("total"))
+                if total is not None:
+                    self.earnings = total  # not-money: tracked score field, matches 0.0 init
+                result.setdefault("period", period)
                 return result
-            logger.warning("Empty earnings response, using local earnings")
-            return {
-                "total": self.earnings,
-                "daily_average": self.earnings / 30,
-                "period": period,
-                "currency": "AITBC",
-            }
-        except NetworkError:
-            logger.warning("Network error fetching earnings, using local earnings")
-            return {
-                "total": self.earnings,
-                "daily_average": self.earnings / 30,
-                "period": period,
-                "currency": "AITBC",
-            }
+            return self._unavailable("earnings", "empty reward profile response")
+        except NetworkError as e:
+            logger.warning("Network error fetching earnings: %s", e)
+            return self._unavailable("earnings", str(e))
         except (AITBCError, TypeError, ValueError, KeyError, AttributeError) as e:
             logger.error("Error fetching earnings: %s", e)
-            return {
-                "total": self.earnings,
-                "daily_average": self.earnings / 30,
-                "period": period,
-                "currency": "AITBC",
-            }
+            return self._unavailable("earnings", str(e))
 
     async def send_message(self, recipient_id: str, message_type: str, payload: dict[str, Any]) -> bool:
         """Send a message to another agent"""
