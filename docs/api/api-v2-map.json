@@ -7482,13 +7482,6 @@
           ]
         },
         {
-          "public": "/api/v2/trading/v1/blocks/{block_id}",
-          "upstream": "/v1/blocks/{block_id}",
-          "methods": [
-            "GET"
-          ]
-        },
-        {
           "public": "/api/v2/trading/v1/exchange/confirm-payment/{payment_id}",
           "upstream": "/v1/exchange/confirm-payment/{payment_id}",
           "methods": [
@@ -7540,27 +7533,6 @@
         {
           "public": "/api/v2/trading/v1/explorer/blocks",
           "upstream": "/v1/explorer/blocks",
-          "methods": [
-            "GET"
-          ]
-        },
-        {
-          "public": "/api/v2/trading/v1/explorer/receipts",
-          "upstream": "/v1/explorer/receipts",
-          "methods": [
-            "GET"
-          ]
-        },
-        {
-          "public": "/api/v2/trading/v1/explorer/transactions/{tx_hash}",
-          "upstream": "/v1/explorer/transactions/{tx_hash}",
-          "methods": [
-            "GET"
-          ]
-        },
-        {
-          "public": "/api/v2/trading/v1/receipts",
-          "upstream": "/v1/receipts",
           "methods": [
             "GET"
           ]
@@ -7792,13 +7764,6 @@
           "methods": [
             "GET",
             "POST"
-          ]
-        },
-        {
-          "public": "/api/v2/trading/v1/transactions/{tx_hash}",
-          "upstream": "/v1/transactions/{tx_hash}",
-          "methods": [
-            "GET"
           ]
         }
       ]

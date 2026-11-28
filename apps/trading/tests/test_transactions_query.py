@@ -60,11 +60,14 @@ def test_transaction_type_filter_applies(client):
     assert f"req-done-{suffix}" not in ids
 
 
-def test_invalid_filter_values_return_empty(client):
+def test_invalid_filter_values_return_422(client):
     _seed()
     resp = client.get("/v1/transactions", params={"action": "request", "status": "not-a-status"})
-    assert resp.status_code == 200
-    assert resp.json() == []
+    assert resp.status_code == 422
+    resp = client.get("/v1/transactions", params={"action": "request", "transaction_type": "not-a-type"})
+    assert resp.status_code == 422
+    resp = client.get("/v1/transactions", params={"action": "bogus"})
+    assert resp.status_code == 422
 
 
 def test_limit_and_offset(client):

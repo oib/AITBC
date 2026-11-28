@@ -147,8 +147,8 @@ async def get_transactions(
     try:
         status_enum = TradeStatus(status) if status else None
         type_enum = TradeType(transaction_type) if transaction_type else None
-    except ValueError:
-        return []
+    except ValueError as exc:
+        return JSONResponse(status_code=422, content={"error": f"Invalid filter value: {exc}"})
 
     fetchers = {
         "request": lambda cap=None: _filtered_rows(session, TradeRequest, status_enum, type_enum, cap),
@@ -156,6 +156,9 @@ async def get_transactions(
         "agreement": lambda cap=None: _filtered_rows(session, TradeAgreement, status_enum, type_enum, cap),
     }
     serializers = {"request": _serialize_request, "match": _serialize_match, "agreement": _serialize_agreement}
+
+    if action is not None and action not in fetchers:
+        return JSONResponse(status_code=422, content={"error": f"Invalid action: {action}"})
 
     try:
         # #1562: legacy P2P rows expire lazily on read paths; /v1/transactions
@@ -253,42 +256,7 @@ async def _fetch_blocks_from_chain(limit: int | None, chain_id: str | None) -> d
         }
 
 
-@router.get("/v1/blocks/{block_id}")
-def get_block(block_id: str, session: Annotated[AsyncSession, Depends(get_session_dep)]):
-    """Get block details."""
-    return {"block_id": block_id, "error": "Block not found"}
-
-
-@router.get("/v1/receipts")
-def get_receipts(
-    session: Annotated[AsyncSession, Depends(get_session_dep)],
-    limit: int | None = None,
-):
-    """List job receipts."""
-    return {"receipts": [], "limit": limit, "total": 0}
-
-
-@router.get("/v1/explorer/receipts")
-def get_receipts_v1(
-    session: Annotated[AsyncSession, Depends(get_session_dep)],
-    limit: int | None = None,
-    job_id: str | None = None,
-):
-    """List job receipts (v1/explorer path for CLI compatibility)."""
-    return {"receipts": [], "limit": limit, "job_id": job_id, "total": 0}
-
-
-@router.get("/v1/transactions/{tx_hash}")
-def get_transaction(tx_hash: str, session: Annotated[AsyncSession, Depends(get_session_dep)]):
-    """Get transaction details by hash."""
-    return {"tx_hash": tx_hash, "error": "Transaction not found"}
-
-
-@router.get("/v1/explorer/transactions/{tx_hash}")
-def get_transaction_explorer(
-    tx_hash: str,
-    session: Annotated[AsyncSession, Depends(get_session_dep)],
-    chain_id: str | None = None,
-):
-    """Get transaction details by hash (explorer path for CLI compatibility)."""
-    return {"tx_hash": tx_hash, "chain_id": chain_id or os.getenv("CHAIN_ID", ""), "error": "Transaction not found"}
+# Block-by-id, transaction-by-hash and receipt-list routes were removed
+# (#3289): they answered 200 with fabricated "not found"/empty payloads for
+# any input. Real chain data is served by the blockchain node RPC and the
+# coordinator-api explorer — clients should use those, not this service.
