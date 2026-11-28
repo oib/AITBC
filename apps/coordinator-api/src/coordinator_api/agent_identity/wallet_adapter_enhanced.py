@@ -3,6 +3,7 @@ Enhanced Multi-Chain Wallet Adapter
 Production-ready wallet adapter for cross-chain operations with advanced security and management
 """
 
+import asyncio
 import hashlib
 import json
 import os
@@ -416,7 +417,7 @@ class EthereumWalletAdapter(EnhancedWalletAdapter):
                     "value": int(tx.get("value", "0x0"), 16),
                     "block_number": tx.get("blockNumber"),
                     "timestamp": tx.get("timestamp"),
-                    "gas_used": int(tx.get("gasUsed", "0x0"), 16),
+                    "gas_used": int(tx.get("gasUsed") or "0x0", 16),
                     "status": TransactionStatus.COMPLETED.value,
                 }
                 formatted_transactions.append(formatted_tx)
@@ -571,7 +572,9 @@ class EthereumWalletAdapter(EnhancedWalletAdapter):
     ) -> list[dict[str, Any]]:
         """Get wallet transactions"""
         try:
-            return self._web3_client.get_wallet_transactions(address, limit)
+            # The scan walks up to 1000 blocks with a sync RPC call each —
+            # run it off the event loop (#3106).
+            return await asyncio.to_thread(self._web3_client.get_wallet_transactions, address, limit)
         except Exception as e:
             logger.error("Failed to get wallet transactions: %s", e)
             raise

@@ -273,3 +273,65 @@ class TestWeb3ClientFragmentRedaction:
         with pytest.raises(ValueError) as excinfo:
             client.get_eth_balance("0x" + "0" * 40)
         assert "/eth_call reverted" in str(excinfo.value)
+
+
+
+class TestWalletTransactionsGasUsed3106:
+    """#3106: gasUsed must come from the receipt, malformed blocks must be
+    surfaced, and the field must not silently carry the gas limit."""
+
+    @staticmethod
+    def _eth_with(blocks, receipts=None):
+        receipts = receipts or {}
+        return SimpleNamespace(
+            block_number=max(blocks) if blocks else 0,
+            get_block=lambda n, full_transactions=False: blocks[n],
+            get_transaction_receipt=lambda h: receipts.get(h),
+        )
+
+    @staticmethod
+    def _tx(**over):
+        tx = {
+            "hash": HexBytes(b"\x42" * 32),
+            "from": "0xFrom",
+            "to": "0xto",
+            "value": 1,
+            "blockNumber": 9,
+            "gas": 50000,  # gas LIMIT — must not be reported as gasUsed
+        }
+        tx.update(over)
+        return tx
+
+    def test_gasused_from_receipt_not_gas_limit(self):
+        block = {"timestamp": 1, "transactions": [self._tx()]}
+        receipt = {
+            "status": 1,
+            "blockNumber": 9,
+            "blockHash": HexBytes(b"\x00" * 32),
+            "gasUsed": 21000,
+            "effectiveGasPrice": 1,
+            "logs": [],
+        }
+        eth = self._eth_with({9: block}, {"0x" + "42" * 32: receipt})
+        out = _client_with(eth).get_wallet_transactions("0xfrom")
+        assert out[0]["gasUsed"] == "0x5208"  # 21000 from the receipt
+        assert out[0]["gas"] == hex(50000)  # limit kept under its own name
+
+    def test_gasused_none_when_receipt_missing(self):
+        block = {"timestamp": 1, "transactions": [self._tx()]}
+        eth = self._eth_with({9: block}, {})
+        out = _client_with(eth).get_wallet_transactions("0xfrom")
+        assert out[0]["gasUsed"] is None
+
+    def test_malformed_block_is_surfaced(self, caplog):
+        import logging as _logging
+
+        good = {"timestamp": 1, "transactions": []}
+        eth = SimpleNamespace(
+            block_number=11,
+            get_block=lambda n, full_transactions=False: (_ for _ in ()).throw(KeyError("x")) if n == 10 else good,
+            get_transaction_receipt=lambda h: None,
+        )
+        with caplog.at_level(_logging.WARNING, logger="aitbc.network.web3_utils"):
+            _client_with(eth).get_wallet_transactions("0xfrom")
+        assert any("skipped" in r.message and "10" in r.message for r in caplog.records)
