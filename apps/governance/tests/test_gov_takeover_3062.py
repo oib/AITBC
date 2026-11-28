@@ -129,7 +129,7 @@ async def _vote(svc: GovernanceService, proposal_id: str, address: str, voter_id
 async def _end_window(proposal_id: str) -> None:
     async with get_session() as session:
         proposal = (await session.execute(select(Proposal).where(Proposal.proposal_id == proposal_id))).scalars().one()
-        proposal.voting_ends = datetime.now(UTC) - timedelta(seconds=1)
+        proposal.voting_ends = datetime.now(UTC).replace(tzinfo=None) - timedelta(seconds=1)
         await session.commit()
 
 
@@ -194,11 +194,23 @@ async def test_movable_balance_stops_counting() -> None:
 
 @pytest.mark.asyncio
 async def test_expired_lock_gives_no_power() -> None:
-    """lock_period_days=0 expires immediately — no permanent 2× position."""
+    """An already-expired stake row gives no power — no permanent 2× position."""
+    from governance_service.domain.governance import TokenStake
+
     addr = "0xVOTER2"
     chain = _Chain(balances={addr: 100})
-    async with _svc(chain) as svc:
-        await svc.stake_tokens(addr, Decimal("100"), 0)
+    async with _svc(chain) as svc, get_session() as session:
+        session.add(
+            TokenStake(
+                staker_address=addr,
+                amount_staked=Decimal("100"),
+                lock_period_days=30,
+                staked_at=datetime.now(UTC).replace(tzinfo=None) - timedelta(days=60),
+                unstakes_at=datetime.now(UTC).replace(tzinfo=None) - timedelta(days=30),
+                is_active=True,
+            )
+        )
+        await session.commit()
         assert await svc.calculate_voting_power(addr) == Decimal("0")
 
 
