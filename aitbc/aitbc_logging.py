@@ -114,7 +114,7 @@ class StructuredFormatter(logging.Formatter):
 
         # Only include timestamp if configured (avoid duplicate with systemd journal)
         if self.include_timestamp:
-            log_entry["timestamp"] = f"{datetime.now(UTC).isoformat()}Z"
+            log_entry["timestamp"] = f"{datetime.now(UTC).isoformat().replace('+00:00', 'Z')}"
 
         # Add standard fields
         for f in self.BLOCKCHAIN_FIELDS:
