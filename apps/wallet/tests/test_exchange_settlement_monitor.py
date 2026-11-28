@@ -27,6 +27,7 @@ from wallet_app.bridge.bridge_db import (
     init_db,
     insert_exchange_prepay_deposit,
     insert_exchange_settlement,
+    insert_sell_lock,
     monitor_mark,
     update_exchange_settlement,
 )
@@ -484,6 +485,32 @@ class TestLockScan:
         # Neither namespace may hold a row for the victim order.
         assert get_exchange_settlement("order_refund", victim) is None
         assert get_exchange_settlement("order_refund", -victim) is None
+
+    @pytest.mark.asyncio
+    async def test_sell_ledgered_lock_is_never_processed(self, exchange_env):
+        """#3343 reverse direction: a lock the sell lane already ledgered
+        (claimed while EXCHANGE_SETTLEMENT_ENABLED was off) is skipped —
+        first durable claim wins; the exchange lane must not fund or
+        refund AIT the sell lane owns."""
+        cfg = _cfg(exchange_env)
+        oid = _insert_order(exchange_env, order_type="SELL", funded_state="unfunded")
+        lock = _lock_tx(oid, "0xsellclaimed", SELLER_AIT, 3_636_000_000)
+        lock["recipient"] = exchange_env["escrow"]
+        exchange_env["transfers"].append(lock)
+        insert_sell_lock(
+            ait_tx_hash="0xsellclaimed",
+            shop_ait_address=SELLER_AIT,
+            amount_ait=Decimal("101"),
+            status="locked",
+            locked_height=600,
+        )
+
+        stats = await esm._scan_order_locks(cfg, head=1000)
+
+        assert stats["scanned"] == 0 and stats["funded"] == 0 and stats["refunds"] == 0
+        assert not exchange_env["posts"]
+        # The exchange lane must not even mark it — the sell row is the claim.
+        assert monitor_mark("lock:0xsellclaimed") is None
 
     @pytest.mark.asyncio
     async def test_sellq_locks_are_ignored(self, exchange_env):
