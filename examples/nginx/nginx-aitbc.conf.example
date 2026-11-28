@@ -1163,8 +1163,22 @@ server {
         proxy_set_header Authorization "";
     }
 
+    # #3239: price.json can block ~10s upstream per CoinGecko/RPC call and
+    # had NO edge rate limit or cache — a few concurrent requests could
+    # occupy every exchange handler worker and stall /health with them.
+    # Same zone + cache as the /exchange-api/* board endpoints (the
+    # aitbc-exchange-api.conf http-context include shown at the bottom).
     location /exchange/price.json {
+        limit_req zone=exchange_api burst=10 nodelay;
+        limit_req_status 429;
         proxy_pass http://exchange_service/exchange/price.json;
+        proxy_cache exchange_api_cache;
+        proxy_cache_valid 200 30s;
+        proxy_cache_use_stale error timeout updating http_500 http_502 http_503 http_504;
+        proxy_cache_key $scheme$host$uri;    # no cookies/auth in the key
+        proxy_hide_header Set-Cookie;
+        add_header Cache-Control "public, max-age=30" always;
+        add_header X-Cache-Status $upstream_cache_status always;
         proxy_set_header Host $host;
         proxy_set_header X-Real-IP $remote_addr;
         proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;

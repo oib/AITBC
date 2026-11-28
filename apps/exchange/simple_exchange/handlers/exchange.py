@@ -21,6 +21,7 @@ import urllib.request  # noqa: F401 - import parity with the pre-split module
 from datetime import UTC, datetime
 from decimal import Decimal as Decimal, InvalidOperation
 from pathlib import Path
+from typing import Any
 
 # File-relative repo root — kept for import parity; consumers moved to
 # exchange_queries.py which defines its own copy.
@@ -149,24 +150,8 @@ class ExchangeMixin(
         bridge should set BRIDGE_DEPOSIT_ENABLED=false rather than be reported
         ready with dead endpoints.
         """
-        from aitbc.health_checks import run_readiness_checks
-
-        from ..config import bridge_config
-
-        checks = {"database": _check_exchange_db}
-        if bridge_config.deposit_enabled or bridge_config.withdraw_enabled:
-            checks["bridge_storage"] = _check_bridge_storage
-        if _settlement_enabled():
-            checks["settlement_envs"] = _check_settlement_envs
-        failed = run_readiness_checks(checks)
-        if failed:
-            self.send_json_response(  # type: ignore[attr-defined]
-                {"status": "not_ready", "error": "readiness check failed", "failed": failed}, status=503
-            )
-            return
-        self.send_json_response(  # type: ignore[attr-defined]
-            {"status": "ready", "checks": sorted(checks), "timestamp": datetime.now(UTC).isoformat()}
-        )
+        status, payload = exchange_readiness()
+        self.send_json_response(payload, status=status)  # type: ignore[attr-defined]
 
     def handle_metrics(self):
         """Prometheus metrics endpoint"""
@@ -180,6 +165,29 @@ class ExchangeMixin(
             self.wfile.write(output)  # type: ignore[attr-defined]
         except _OPS_ERRORS:
             self.send_error(500, "Internal server error")  # type: ignore[attr-defined]
+
+
+def exchange_readiness() -> tuple[int, dict[str, Any]]:
+    """Shared readiness evaluation (#3239).
+
+    Used by both the legacy ``ready_check`` handler path and the native
+    FastAPI ``/ready`` route, which must answer probes without occupying a
+    ``_HANDLER_POOL`` thread. All checks are local (sqlite, filesystem,
+    env) — safe to run on the event loop.
+    """
+    from aitbc.health_checks import run_readiness_checks
+
+    from ..config import bridge_config
+
+    checks = {"database": _check_exchange_db}
+    if bridge_config.deposit_enabled or bridge_config.withdraw_enabled:
+        checks["bridge_storage"] = _check_bridge_storage
+    if _settlement_enabled():
+        checks["settlement_envs"] = _check_settlement_envs
+    failed = run_readiness_checks(checks)
+    if failed:
+        return 503, {"status": "not_ready", "error": "readiness check failed", "failed": failed}
+    return 200, {"status": "ready", "checks": sorted(checks), "timestamp": datetime.now(UTC).isoformat()}
 
 
 def _check_exchange_db() -> None:
