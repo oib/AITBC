@@ -11,11 +11,20 @@ readme = "README.md"
 # Matches the rest of the monorepo. This was >=3.10 while every sibling package and the
 # repo's own toolchain target py313, which let this package accept syntax the rest of the
 # CI matrix would reject -- or miss syntax the rest already uses.
-requires-python = "==3.13.5"
+requires-python = ">=3.13"
 dependencies = [
     "sqlmodel>=0.0.22",
     "sqlalchemy>=2.0.0",
+    "pydantic>=2.5.0",
+    "pydantic-settings>=2.0.0",
+    "aitbc>=0.30.0",
 ]
+
+# `aitbc` is the repo-root package (pyproject.toml at the repository
+# root), not published to PyPI. The [project] table above declares the
+# version constraint; poetry needs to be told where to actually find it.
+[tool.poetry.dependencies]
+aitbc = { path = "../..", develop = true }
 
 [tool.setuptools.packages.find]
 where = ["."]

@@ -6,14 +6,20 @@ authors = [
     {name = "AITBC Team", email = "team@aitbc.dev"}
 ]
 readme = "README.md"
-requires-python = "==3.13.5"
+requires-python = ">=3.13"
 dependencies = [
-    "pydantic>=2.5.0",
     "httpx>=0.28.1",
-    "pynacl>=1.5.0",
     "aitbc-crypto>=0.1.0",
-    "aitbc-errors>=0.1.0"
+    "aitbc-errors>=0.1.0",
+    "aitbc>=0.30.0"
 ]
+
+# Wallet-messaging helpers in aitbc_sdk.messaging optionally shell out to
+# the repo's `aitbc` CLI (`aitbc_cli`) for wallet/keystore operations;
+# every call site degrades gracefully when it is absent, so it is an
+# extra, not a hard dependency.
+[project.optional-dependencies]
+cli = ["aitbc-cli>=0.10.0"]
 
 [build-system]
 requires = ["poetry-core"]
@@ -27,7 +33,13 @@ packages = [
 # aitbc-crypto is a sibling package in this repo, not published to PyPI. The
 # [project] table above declares the version constraint; poetry needs to be
 # told where to actually find it, or `poetry lock` fails with "depends on
-# aitbc-crypto (>=0.1.0) which doesn't match any versions".
+# aitbc-crypto (>=0.1.0) which doesn't match any versions". Same for the
+# repo-root `aitbc` package and the optional `aitbc-cli` extra.
 [tool.poetry.dependencies]
 aitbc-crypto = { path = "../aitbc-crypto", develop = true }
 aitbc-errors = { path = "../aitbc-errors", develop = true }
+aitbc = { path = "../../..", develop = true }
+aitbc-cli = { path = "../../../cli", develop = true, optional = true }
+
+[tool.poetry.extras]
+cli = ["aitbc-cli"]
