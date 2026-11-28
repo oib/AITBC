@@ -15,7 +15,7 @@ from .models import (
     _MAX_SECRET_KEY_B64_LEN,
     from_validation_result,
 )
-from .receipts.service import ReceiptVerifierService
+from .receipts.service import ReceiptTrustNotConfigured, ReceiptUpstreamError, ReceiptVerifierService
 from .security import wipe_buffer
 
 # Expected failure surface for the request-shape fallbacks below: base64
@@ -105,11 +105,21 @@ def handle_jsonrpc(
     return _response(error={"code": -32601, "message": "Method not found"}, request_id=request_id)
 
 
+def _rpc_verify_error(exc: ReceiptTrustNotConfigured | ReceiptUpstreamError, request_id: Any) -> dict[str, Any]:
+    """Map receipt-service failures to JSON-RPC errors (#3296) — same
+    semantics as the REST routes (unconfigured vs upstream-unavailable)."""
+    message = str(exc) if isinstance(exc, ReceiptTrustNotConfigured) else "receipt service unavailable"
+    return _response(error={"code": -32000, "message": message}, request_id=request_id)
+
+
 def _rpc_verify_latest(service: ReceiptVerifierService, params: dict[str, Any], request_id: Any) -> dict[str, Any]:
     job_id = params.get("job_id")
     if not job_id:
         return _response(error={"code": -32602, "message": "job_id required"}, request_id=request_id)
-    result = service.verify_latest(str(job_id))
+    try:
+        result = service.verify_latest(str(job_id))
+    except (ReceiptTrustNotConfigured, ReceiptUpstreamError) as exc:
+        return _rpc_verify_error(exc, request_id)
     if result is None:
         return _response(error={"code": -32004, "message": "receipt not found"}, request_id=request_id)
     model = from_validation_result(result)
@@ -120,8 +130,12 @@ def _rpc_verify_history(service: ReceiptVerifierService, params: dict[str, Any],
     job_id = params.get("job_id")
     if not job_id:
         return _response(error={"code": -32602, "message": "job_id required"}, request_id=request_id)
-    results = [from_validation_result(item).model_dump() for item in service.verify_history(str(job_id))]
-    return _response(result={"items": results}, request_id=request_id)
+    try:
+        results = service.verify_history(str(job_id))
+    except (ReceiptTrustNotConfigured, ReceiptUpstreamError) as exc:
+        return _rpc_verify_error(exc, request_id)
+    items = [from_validation_result(item).model_dump() for item in results]
+    return _response(result={"items": items}, request_id=request_id)
 
 
 def _rpc_wallet_list(keystore: PersistentKeystoreService, ledger: SQLiteLedgerAdapter, request_id: Any) -> dict[str, Any]:
