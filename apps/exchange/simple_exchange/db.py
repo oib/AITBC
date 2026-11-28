@@ -512,6 +512,8 @@ def _seed_node_registry(cursor) -> int:
     Best-effort: a deployment without the CLI tree on sys.path skips seeding
     (registration then starts from an empty board) rather than failing init.
     """
+    import logging
+
     try:
         import sys
         from pathlib import Path
@@ -526,13 +528,52 @@ def _seed_node_registry(cursor) -> int:
         logging.getLogger(__name__).warning("node_registry seed skipped (DEFAULT_WALLETS unavailable): %s", e)
         return 0
 
+    # #3237: reconcile per label, not blind INSERT OR IGNORE. The UNIQUE
+    # label constraint silently dropped a rotated fleet address — the new
+    # address was never seeded and the node could not register, with no
+    # log line. A still-'seeded' row follows the rotation (the claim was
+    # never exercised); a 'registered'/'suspended' row is a live identity
+    # decision and is left for the operator with a warning.
     seeded = 0
+    mismatches = 0
+    log = logging.getLogger(__name__)
     for label, address in DEFAULT_WALLETS:
-        cursor.execute(
-            "INSERT OR IGNORE INTO node_registry (address, label, status) VALUES (?, ?, 'seeded')",
-            (address, label),
-        )
+        row = cursor.execute("SELECT address, status FROM node_registry WHERE label = ?", (label,)).fetchone()
+        if row is None:
+            cursor.execute(
+                "INSERT OR IGNORE INTO node_registry (address, label, status) VALUES (?, ?, 'seeded')",
+                (address, label),
+            )
+            seeded += cursor.rowcount
+            continue
+        existing_address, status = row
+        if existing_address == address:
+            continue
+        mismatches += 1
+        if status != "seeded":
+            log.warning(
+                "node_registry label %r holds %s (%s) but DEFAULT_WALLETS now says %s — "
+                "left unchanged; reconcile manually if the rotation is intended",
+                label,
+                existing_address,
+                status,
+                address,
+            )
+            continue
+        clash = cursor.execute("SELECT label FROM node_registry WHERE address = ?", (address,)).fetchone()
+        if clash is not None:
+            log.warning(
+                "node_registry label %r rotation to %s skipped — that address is already row label %r",
+                label,
+                address,
+                clash[0],
+            )
+            continue
+        cursor.execute("UPDATE node_registry SET address = ? WHERE label = ?", (address, label))
         seeded += cursor.rowcount
+        log.info("node_registry label %r reseeded to rotated address %s", label, address)
+    if mismatches:
+        log.warning("node_registry seed: %d label/address mismatch(es) against DEFAULT_WALLETS", mismatches)
     return seeded
 
 
