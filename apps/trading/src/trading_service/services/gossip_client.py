@@ -129,14 +129,34 @@ class GossipSubscription:
     ``close()`` to unsubscribe and stop the background Redis listener.
     """
 
-    def __init__(self, topic: str, queue: asyncio.Queue[Any], close_fn: Any) -> None:
+    def __init__(
+        self,
+        topic: str,
+        queue: asyncio.Queue[Any],
+        close_fn: Any,
+        listener_task: asyncio.Task[None] | None = None,
+    ) -> None:
         self.topic = topic
         self._queue = queue
         self._close_fn = close_fn
+        # #3281: the Redis listener task (None for in-memory subs). A dead
+        # listener still hands out a live-looking queue — callers must check
+        # this before treating the subscription as connected.
+        self._listener_task = listener_task
 
     @property
     def queue(self) -> asyncio.Queue[Any]:
         return self._queue
+
+    @property
+    def listener_task(self) -> asyncio.Task[None] | None:
+        """Background Redis listener task; ``None`` for in-memory subs."""
+        return self._listener_task
+
+    @property
+    def alive(self) -> bool:
+        """False once the Redis listener task has ended (#3281)."""
+        return self._listener_task is None or not self._listener_task.done()
 
     async def get(self, timeout: float | None = None) -> Any:
         """Get the next message, optionally with a timeout."""
@@ -208,6 +228,29 @@ class GossipClient:
                     self._redis = None
             self._started = True
 
+    async def retry_backend(self) -> None:
+        """Re-attempt the Redis connection after a failed start (#3281).
+
+        ``start()`` marks the client started even when Redis was down, so
+        without this the in-memory fallback would be permanent for the
+        process lifetime. Safe to call repeatedly — a no-op while Redis is
+        connected or the backend isn't Redis.
+        """
+        if self._redis is not None or self._backend not in {"broadcast", "redis"}:
+            return
+        async with self._start_lock:
+            if self._redis is not None:
+                return
+            try:
+                import redis.asyncio as aioredis
+
+                candidate = aioredis.Redis.from_url(self._redis_url, socket_timeout=5, socket_connect_timeout=5)
+                pong = await candidate.ping()
+                self._redis = candidate
+                logger.info("GossipClient Redis reconnected (%s): ping=%s", _sanitize_url(self._redis_url), pong)
+            except _OPS_ERRORS as e:
+                logger.debug("GossipClient Redis retry failed (%s): %s", _sanitize_url(self._redis_url), e)
+
     async def stop(self) -> None:
         """Stop the gossip client and release resources."""
         self._started = False
@@ -249,7 +292,7 @@ class GossipClient:
                 stop_event.set()
                 task.cancel()
 
-            return GossipSubscription(topic=topic, queue=queue, close_fn=_close)
+            return GossipSubscription(topic=topic, queue=queue, close_fn=_close, listener_task=task)
 
         # In-memory fallback
         async with self._mem_lock:
