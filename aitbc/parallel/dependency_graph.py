@@ -64,14 +64,30 @@ class DependencyGraph:
         return bool(write_a & write_b or read_a & write_b or write_a & read_b)
 
     def _build_groups(self) -> None:
-        """Build conflict-free groups using greedy first-fit assignment."""
+        """Build conflict-free groups using greedy first-fit assignment.
+
+        Groups execute in list order, so a transaction that conflicts with
+        an earlier-index transaction must land in a group positioned AFTER
+        the last group holding that predecessor — plain first-fit could
+        place a later tx in an earlier group than a conflicting predecessor,
+        reordering conflicting txs vs block order (#3103).
+        """
         self._groups = []
         # Process transactions in index order for determinism
         sorted_txs = sorted(self._transactions.items(), key=lambda item: item[1][2])
 
         for tx_id, (read_set, write_set, index) in sorted_txs:
+            # Earliest allowed group position: one past the last group that
+            # holds a conflicting predecessor (all existing members precede
+            # this tx in index order).
+            earliest = 0
+            for pos, group in enumerate(self._groups):
+                for _, (g_read, g_write, g_index) in group.items():
+                    if g_index < index and self._conflicts(read_set, write_set, g_read, g_write):
+                        earliest = max(earliest, pos + 1)
+                        break
             assigned = False
-            for group in self._groups:
+            for group in self._groups[earliest:]:
                 # Check if this tx conflicts with any member of the group
                 has_conflict = False
                 for _, (g_read, g_write, _) in group.items():
