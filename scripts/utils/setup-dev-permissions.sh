@@ -110,19 +110,42 @@ setup_sudoers() {
     sudoers_file="/etc/sudoers.d/aitbc-dev"
     tmp_sudoers="$(mktemp)"
 
+    # Explicit unit grants, not wildcards: a sudoers '*' in argument position
+    # matches spaces too, so 'systemctl start aitbc-*' also matched
+    # 'systemctl start aitbc-x.service ssh.service' — any unit as root
+    # (#3195, same fix as clean-sudoers-fix.sh). Enumerate the host's aitbc
+    # units; a unit installed later is not manageable until this re-runs.
+    local aitbc_units aitbc_grants
+    aitbc_units="$(systemctl list-unit-files 'aitbc-*' --no-legend --no-pager 2>/dev/null \
+        | awk '{print $1}' \
+        | grep -E '^aitbc-[A-Za-z0-9_.-]+\.(service|timer)$' \
+        | sort -u || true)"
+    aitbc_grants="# no aitbc-* units installed on this host — grants appear after install"
+    if [ -n "$aitbc_units" ]; then
+        aitbc_grants=""
+        local verb unit
+        for verb in start stop restart status; do
+            while IFS= read -r unit; do
+                [ -n "$unit" ] || continue
+                aitbc_grants+="$(printf '%s ALL=(root) NOPASSWD: /usr/bin/systemctl %s %s\n' "$DEV_USER" "$verb" "$unit")"
+            done <<< "$aitbc_units"
+        done
+        while IFS= read -r unit; do
+            [ -n "$unit" ] || continue
+            aitbc_grants+="$(printf '%s ALL=(root) NOPASSWD: /usr/bin/journalctl -u %s\n' "$DEV_USER" "$unit")"
+        done <<< "$aitbc_units"
+    fi
+
     cat > "$tmp_sudoers" << EOF
 # AITBC Development Sudoers Configuration
 # Allows development user to manage AITBC services without password
 
-# Service management (no password)
-$DEV_USER ALL=(root) NOPASSWD: /usr/bin/systemctl start aitbc-*
-$DEV_USER ALL=(root) NOPASSWD: /usr/bin/systemctl stop aitbc-*
-$DEV_USER ALL=(root) NOPASSWD: /usr/bin/systemctl restart aitbc-*
-$DEV_USER ALL=(root) NOPASSWD: /usr/bin/systemctl status aitbc-*
+# Service management (no password) — one concrete grant per installed aitbc
+# unit per verb; no wildcards (sudoers '*' matches spaces, #3195)
+$aitbc_grants
 
 # Log access (no password)
 $DEV_USER ALL=(root) NOPASSWD: /usr/bin/tail -f /opt/aitbc/logs/*
-$DEV_USER ALL=(root) NOPASSWD: /usr/bin/journalctl -u aitbc-*
 
 # File permissions — argument-pinned (no wildcard grants: sudoers * matches
 # spaces and slashes, so the old recursive-wildcard grants were root-equivalent)
