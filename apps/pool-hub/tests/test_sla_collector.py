@@ -133,9 +133,16 @@ async def test_recovered_heartbeat_resolves_violation(session_factory):
 
 @pytest.mark.asyncio
 async def test_miner_without_status_records_zero_uptime(session_factory):
-    """A registered miner with no heartbeat row still gets an uptime metric (0%)."""
+    """A registered miner with no heartbeat row still gets an uptime metric (0%).
+
+    #3224: scoring requires recent contact — registration stamps
+    ``last_seen_at``, so a freshly-registered miner is still scored; only
+    miners silent beyond ``sla_silent_retirement_hours`` are excluded.
+    """
     async with session_factory() as s:
-        s.add(_miner("miner-silent"))
+        miner = _miner("miner-silent")
+        miner.last_seen_at = datetime.now(UTC)
+        s.add(miner)
         await s.commit()
 
     async with session_factory() as s:

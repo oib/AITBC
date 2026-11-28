@@ -96,6 +96,11 @@ POOLHUB_CAPACITY_FORECAST_HOURS=168
 
 # SLA Collection
 POOLHUB_SLA_COLLECTION_INTERVAL_SECONDS=300
+
+# #3224: miners with no contact (registration, heartbeat, or status update)
+# for this long are excluded from SLA scoring and capacity counts, and
+# their open violations resolve as retired.
+# POOLHUB_SLA_SILENT_RETIREMENT_HOURS=24
 ```
 
 ### Settings File
@@ -379,6 +384,27 @@ await sla.start(collection_interval_seconds=300)   # every 5 minutes
 # a task parked in a sleep of up to a full interval.
 await sla.stop()
 ```
+
+### Silent-miner retirement (#3224)
+
+Miner rows never expire, and a miner can heartbeat a *different* pool-hub
+while this one keeps its stale row. Without a cutoff, such a miner scored
+uptime 0% forever — a permanent `critical` SLA status — and capacity
+snapshots counted never-seen miners as available.
+
+Every collection pass splits miners by their most recent contact
+(`Miner.last_seen_at` or `MinerStatus.last_heartbeat_at`, whichever is
+later). Miners silent beyond `POOLHUB_SLA_SILENT_RETIREMENT_HOURS`
+(default 24h — far beyond the 15s heartbeat cadence) are:
+
+- skipped for metric collection and violation scoring,
+- have their open violations resolved with
+  `meta_data.resolved_reason = "miner_silent_retirement"` (they reopen if
+  the miner returns and breaches again),
+- excluded from capacity snapshots, including `total_parallel_capacity`.
+
+`collect_all_miner_metrics()` reports the split as
+`miners_excluded_silent` / `silent_miners`.
 
 ## Monitoring and Alerting
 
