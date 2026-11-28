@@ -236,5 +236,100 @@ async def test_touch_heartbeat_creates_missing_status_row(session_factory):
     assert status.last_heartbeat_at is not None
 
 
+class TestRecentPerMinerCap3217:
+    """#3217: the 100-per-miner cap runs in SQL — anonymous /v1/match grows
+    match_results without bound, so the week-window scan must not
+    materialise every row as ORM objects."""
+
+    @pytest.mark.asyncio
+    async def test_sql_cap_returns_only_newest_100_per_miner(self, session_factory):
+        async with session_factory() as s:
+            now = datetime.now(UTC)
+            for mid in ("miner-a", "miner-b"):
+                req = MatchRequest(job_id=f"job-{mid}", requirements={})
+                s.add(req)
+                await s.flush()
+                for i in range(150):
+                    s.add(
+                        MatchResult(
+                            request_id=req.id,
+                            miner_id=mid,
+                            score=0.5,
+                            eta_ms=i,
+                            created_at=now - timedelta(minutes=150 - i),
+                        )
+                    )
+            await s.commit()
+
+        async with session_factory() as s:
+            rows = await SLACollector(s)._recent_per_miner(
+                MatchResult,
+                MatchResult.miner_id,
+                MatchResult.created_at,
+                ["miner-a", "miner-b"],
+                now - timedelta(days=7),
+            )
+
+        by_miner: dict[str, list[int]] = {}
+        for r in rows:
+            by_miner.setdefault(r.miner_id, []).append(r.eta_ms)
+        assert set(by_miner) == {"miner-a", "miner-b"}
+        # 300 rows in the window, 200 returned — the cap is in the query.
+        assert all(len(v) == 100 for v in by_miner.values())
+        # Newest 100 per miner = eta_ms 50..149 (i indexes oldest→newest).
+        assert sorted(by_miner["miner-a"]) == list(range(50, 150))
+
+    @pytest.mark.asyncio
+    async def test_feedback_capped_in_sql_too(self, session_factory):
+        async with session_factory() as s:
+            now = datetime.now(UTC)
+            for i in range(120):
+                s.add(
+                    Feedback(
+                        job_id=f"job-{i}",
+                        miner_id="miner-a",
+                        outcome="success",
+                        created_at=now - timedelta(minutes=120 - i),
+                    )
+                )
+            await s.commit()
+
+        async with session_factory() as s:
+            rows = await SLACollector(s)._recent_per_miner(
+                Feedback,
+                Feedback.miner_id,
+                Feedback.created_at,
+                ["miner-a"],
+                now - timedelta(days=7),
+            )
+        assert len(rows) == 100
+
+
+@pytest.mark.asyncio
+async def test_match_tables_purged_past_retention(session_factory):
+    """#3217: match_requests/match_results age out on the same sweep —
+    anonymous /v1/match traffic must not grow them forever."""
+    async with session_factory() as s:
+        now = datetime.now(UTC)
+        old_req = MatchRequest(job_id="old", requirements={}, created_at=now - timedelta(days=10))
+        s.add(old_req)
+        await s.flush()
+        s.add(MatchResult(request_id=old_req.id, miner_id="m", score=0.1, created_at=now - timedelta(days=10)))
+        new_req = MatchRequest(job_id="new", requirements={}, created_at=now - timedelta(days=1))
+        s.add(new_req)
+        await s.flush()
+        s.add(MatchResult(request_id=new_req.id, miner_id="m", score=0.2, created_at=now - timedelta(days=1)))
+        await s.commit()
+
+    async with session_factory() as s:
+        deleted = await SLACollector(s).purge_expired_sla_data()
+
+    assert deleted["match_results"] == 1
+    assert deleted["match_requests"] == 1
+    async with session_factory() as s:
+        assert (await s.execute(select(func.count()).select_from(MatchResult))).scalar_one() == 1
+        assert (await s.execute(select(func.count()).select_from(MatchRequest))).scalar_one() == 1
+
+
 if __name__ == "__main__":
     pytest.main([__file__, "-v"])
