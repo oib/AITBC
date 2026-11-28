@@ -529,3 +529,28 @@ class TestValidateGovernancePayload:
             tx["vote_type"] = vc.value
             errors = validate_governance_payload(GovernanceTxType.VOTE, tx)
             assert errors == [], f"vote_type={vc.value} should be valid"
+
+    # #3101: unhashable / wrong-typed enum fields must be rejected via the
+    # error list — never raise TypeError out of the validator.
+    @pytest.mark.parametrize("bad", [["general"], {"t": "general"}, 42, None])
+    def test_unhashable_or_wrong_type_proposal_type_rejected(self, bad) -> None:
+        tx = build_proposal_tx(_sample_proposal_data())
+        tx["proposal_type"] = bad
+        errors = validate_governance_payload(GovernanceTxType.PROPOSE, tx)
+        if bad is None:
+            assert any("missing required field: proposal_type" in e for e in errors)
+        else:
+            assert any("invalid proposal_type" in e for e in errors)
+
+    @pytest.mark.parametrize("bad", [["for"], {"v": "for"}, 42])
+    def test_unhashable_or_wrong_type_vote_type_rejected(self, bad) -> None:
+        tx = build_vote_tx(_sample_vote_data())
+        tx["vote_type"] = bad
+        errors = validate_governance_payload(GovernanceTxType.VOTE, tx)
+        assert any("invalid vote_type" in e for e in errors)
+
+    @pytest.mark.parametrize("bad", ["not json{", 42, ["a"], None])
+    def test_non_dict_payload_rejected(self, bad) -> None:
+        errors = validate_governance_payload(GovernanceTxType.PROPOSE, bad)
+        assert errors
+        assert any("JSON object" in e for e in errors)

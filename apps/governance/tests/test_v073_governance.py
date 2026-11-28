@@ -292,6 +292,80 @@ class TestGovernancePayloadValidation:
         assert any("empty required field: description" in e for e in errors)
         assert any("missing required field: proposal_type" in e for e in errors)
 
+    # #3101: an SDK-validator exception on a malformed payload must reject the
+    # payload — it must NOT silently downgrade to the weaker inline checks.
+    def test_sdk_validator_exception_rejects_not_downgrades(self, monkeypatch):
+        import aitbc.governance.onchain as gov_onchain
+        from aitbc_chain.consensus.poa import _validate_governance_payload
+
+        def _boom(tx_type, payload):
+            raise TypeError("unhashable type 'list'")
+
+        monkeypatch.setattr(gov_onchain, "validate_governance_payload", _boom)
+        # All fields the weaker inline path checks are present and truthy —
+        # under the old bare-except fallback this payload validated clean.
+        payload = {
+            "proposal_id": "prop_1",
+            "title": "T",
+            "proposer": "0xabc",
+            "description": "d",
+            "proposal_type": ["general"],
+        }
+        errors = _validate_governance_payload("GOVERNANCE_PROPOSE", payload)
+        assert errors
+        assert any("SDK validator" in e for e in errors)
+
+    def test_sdk_unavailable_still_uses_inline_fallback(self, monkeypatch):
+        import sys
+
+        from aitbc_chain.consensus.poa import _validate_governance_payload
+
+        monkeypatch.setitem(sys.modules, "aitbc.governance.onchain", None)
+        errors = _validate_governance_payload("GOVERNANCE_PROPOSE", {"proposal_id": "p"})
+        assert any("title" in e for e in errors)
+
+    def test_unhashable_proposal_type_rejected_via_sdk(self):
+        """End-to-end through the node validator: list/dict proposal_type is
+        rejected by the SDK path, not a TypeError crash."""
+        from aitbc_chain.consensus.poa import _validate_governance_payload
+
+        for bad in (["general"], {"t": "general"}):
+            payload = {
+                "proposal_id": "prop_1",
+                "title": "T",
+                "proposer": "0xabc",
+                "description": "d",
+                "proposal_type": bad,
+            }
+            errors = _validate_governance_payload("GOVERNANCE_PROPOSE", payload)
+            assert any("invalid proposal_type" in e for e in errors)
+
+    def test_non_dict_governance_payload_rejected(self):
+        import json as _json
+
+        from aitbc_chain.consensus.poa import _validate_governance_payload
+
+        for bad in (42, ["a"]):
+            errors = _validate_governance_payload("GOVERNANCE_PROPOSE", bad)
+            assert any("JSON object" in e for e in errors)
+        # A JSON-encoded object string still validates.
+        ok = _validate_governance_payload(
+            "GOVERNANCE_PROPOSE",
+            _json.dumps(
+                {
+                    "proposal_id": "p",
+                    "title": "t",
+                    "proposer": "0x1",
+                    "description": "d",
+                    "proposal_type": "general",
+                }
+            ),
+        )
+        assert ok == []
+        # An unparseable string decodes to {} and is rejected on missing fields.
+        bad_str = _validate_governance_payload("GOVERNANCE_PROPOSE", "not-a-dict")
+        assert bad_str
+
 
 # ============================================================================
 # B8: CLI Governance Commands

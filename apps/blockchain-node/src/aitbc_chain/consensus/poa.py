@@ -115,23 +115,28 @@ _GOV_REQUIRED_FIELDS: dict[str, tuple[str, ...]] = {
 }
 
 
-def _validate_governance_payload(tx_type: str, payload: dict[str, Any]) -> list[str]:
+def _validate_governance_payload(tx_type: str, payload: dict[str, Any] | str) -> list[str]:
     """Validate a governance transaction payload. Returns list of error messages (empty if valid).
 
     Checks that the payload contains all required fields for the given governance tx type.
     Uses ``aitbc.governance.onchain.validate_governance_payload`` when available (Agent A's
     shared SDK), falling back to inline validation for resilience.
-    """
-    # Try to use the shared SDK validation (Agent A's A3) when available
-    errors: list[str] | None = None
-    try:
-        from aitbc.governance.onchain import validate_governance_payload as sdk_validate
-        from aitbc.governance.types import GovernanceTxType
 
-        gov_type = GovernanceTxType(tx_type)
-        errors = list(sdk_validate(gov_type, payload))
-    except Exception:  # noqa: BLE001,S110 - SDK optional; inline validation is the fallback
-        pass  # SDK not available — use inline validation
+    The fallback exists only for SDK *availability* failures (import error, unknown
+    tx type). An exception raised by the SDK validator itself on this payload is a
+    rejection, never a reason to downgrade to the weaker inline checks (#3101).
+    """
+    # Payloads may arrive as a JSON string — same decode idiom as
+    # ``_escrow_addresses_from_txs``; a non-object payload is malformed.
+    if isinstance(payload, str):
+        try:
+            payload = json.loads(payload)
+        except (RecursionError, TypeError, ValueError):  # malformed payload JSON decodes to the empty/default branch
+            payload = {}
+    if not isinstance(payload, dict):
+        return [f"governance payload must be a JSON object, got {type(payload).__name__}"]
+
+    errors = _sdk_governance_errors(tx_type, payload)
 
     if errors is None:
         if _GOV_REQUIRED_FIELDS.get(tx_type) is None:
@@ -152,6 +157,32 @@ def _validate_governance_payload(tx_type: str, payload: dict[str, Any]) -> list[
             errors.append("parameter_change missing 'value' key")
 
     return errors
+
+
+def _sdk_governance_errors(tx_type: str, payload: dict[str, Any]) -> list[str] | None:
+    """Run the shared SDK governance validator (Agent A's A3).
+
+    Returns ``None`` when the SDK cannot be used — import failure or a tx
+    type that is not a ``GovernanceTxType`` — so the caller falls back to
+    inline validation. An exception raised by the SDK validator *itself* on
+    this payload is a rejection (a one-element error list), never a reason
+    to downgrade to the weaker inline checks (#3101).
+    """
+    try:
+        from aitbc.governance.onchain import validate_governance_payload as sdk_validate
+        from aitbc.governance.types import GovernanceTxType
+    except Exception:  # noqa: BLE001,S110 - SDK optional; inline validation is the fallback
+        return None  # SDK not importable — use inline validation
+    try:
+        gov_type = GovernanceTxType(tx_type)
+    except ValueError:
+        return None  # not a governance tx type — the inline path reports it
+    try:
+        return list(sdk_validate(gov_type, payload))
+    except Exception as exc:  # noqa: BLE001 - a crash inside the SDK validator
+        # on this payload is a rejection, NOT a reason to fall back to the
+        # weaker inline checks (#3101).
+        return [f"governance payload rejected by SDK validator ({type(exc).__name__}): {exc}"]
 
 
 def _inline_governance_errors(tx_type: str, payload: dict[str, Any]) -> list[str]:
