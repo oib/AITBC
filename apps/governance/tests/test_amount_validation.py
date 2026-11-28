@@ -68,7 +68,7 @@ async def test_stake_rejects_zero_amount():
 @pytest.mark.asyncio
 async def test_stake_rejects_negative_lock_period():
     svc = GovernanceService(session=_Session())  # type: ignore[arg-type]
-    with pytest.raises(ValueError, match="non-negative"):
+    with pytest.raises(ValueError, match="lock_period_days"):
         await svc.stake_tokens("0xabc", 10, -1)
 
 

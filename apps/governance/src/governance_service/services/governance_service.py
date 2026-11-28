@@ -520,6 +520,9 @@ class GovernanceService(_VotesMixin, _ExecutionMixin):
     # the supply snapshot cannot be read so a proposal can never pass on an
     # unverifiable quorum (#3062).
     _QUORUM_UNREACHABLE = Decimal("999999999999")
+    # #3250: bounds the lock so unstake_at can never overflow timedelta and
+    # a zero-length lock (instant expiry, zero power) is refused outright.
+    _MAX_LOCK_PERIOD_DAYS = 3650
 
     async def _set_quorum_from_supply(self, proposal: Proposal, is_emergency: bool) -> None:
         """#3062: quorum is a fraction of circulating supply — the same
@@ -1146,8 +1149,8 @@ class GovernanceService(_VotesMixin, _ExecutionMixin):
         amount = Decimal(str(amount))
         if amount <= 0:
             raise ValueError(f"Stake amount must be positive, got {amount}")
-        if lock_period_days < 0:
-            raise ValueError(f"lock_period_days must be non-negative, got {lock_period_days}")
+        if lock_period_days < 1 or lock_period_days > self._MAX_LOCK_PERIOD_DAYS:
+            raise ValueError(f"lock_period_days must be between 1 and {self._MAX_LOCK_PERIOD_DAYS}, got {lock_period_days}")
 
         token_record = await self._get_or_create_token_record(staker_address)
 
@@ -1164,10 +1167,14 @@ class GovernanceService(_VotesMixin, _ExecutionMixin):
         # stakes are denominated in AIT — compare like with like or the cap
         # is off by 36,000,000× and never binds.
         backing = units_to_ait(Decimal(str(backing_units or 0)))
-        if token_record.staked_tokens + amount > backing:
+        # #3250: cap against the ACTIVE (unexpired) stake sum, not the
+        # lifetime staked_tokens counter which is never decremented —
+        # otherwise an address whose past stakes add up to its balance can
+        # never stake again even after every lock has expired.
+        active_staked = await self._active_staked_tokens(staker_address)
+        if active_staked + amount > backing:
             raise ValueError(
-                f"stake amount {amount} exceeds on-chain backing "
-                f"(already staked {token_record.staked_tokens}, balance {backing})"
+                f"stake amount {amount} exceeds on-chain backing (active staked {active_staked}, balance {backing})"
             )
 
         stake = TokenStake(
