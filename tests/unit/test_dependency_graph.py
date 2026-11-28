@@ -189,3 +189,33 @@ class TestExecutionOrder:
         dg.add_transaction("tx2", frozenset({"B"}), frozenset({"B"}), index=1)
 
         assert dg.get_execution_order() == dg.get_conflict_groups()
+
+
+class TestConflictOrderPreserved3103:
+    def test_later_tx_never_precedes_conflicting_predecessor(self) -> None:
+        """#3103: first-fit could place a later tx in an earlier group than an
+        earlier tx it conflicts with. tx1(reads A, writes B) conflicts with
+        tx2(writes B) but not tx0(writes A): tx2 must not land in tx0's
+        earlier group."""
+        dg = DependencyGraph()
+        dg.add_transaction("tx0", frozenset(), frozenset({"A"}), index=0)
+        dg.add_transaction("tx1", frozenset({"A"}), frozenset({"B"}), index=1)
+        dg.add_transaction("tx2", frozenset(), frozenset({"B"}), index=2)
+
+        groups = dg.get_conflict_groups()
+        pos = {tx: i for i, g in enumerate(groups) for tx in g}
+        assert pos["tx1"] < pos["tx2"], f"conflicting tx1 must execute before tx2: {groups}"
+
+    def test_conflict_chain_stays_in_index_order(self) -> None:
+        """A conflict chain tx0→tx1→tx2 must keep block order across groups."""
+        dg = DependencyGraph()
+        dg.add_transaction("tx0", frozenset(), frozenset({"A"}), index=0)
+        dg.add_transaction("tx1", frozenset({"A"}), frozenset({"B"}), index=1)
+        dg.add_transaction("tx2", frozenset({"B"}), frozenset({"C"}), index=2)
+        dg.add_transaction("tx3", frozenset(), frozenset({"D"}), index=3)
+
+        groups = dg.get_conflict_groups()
+        pos = {tx: i for i, g in enumerate(groups) for tx in g}
+        assert pos["tx0"] < pos["tx1"] < pos["tx2"]
+        # tx3 conflicts with nothing — free to share the earliest group.
+        assert pos["tx3"] == 0
