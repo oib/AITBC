@@ -124,14 +124,12 @@ class SLACollector:
     # V23-46: annotated AsyncSession, not Session. Every call site passes one
     # (app/routers/sla.py, tests/conftest.py) and every use here is `await`ed --
     # the sync annotation is what forced the `# type: ignore[misc]` on each of them.
-    def __init__(self, db: AsyncSession):
+    def __init__(self, db: AsyncSession, sla_thresholds: dict[str, float] | None = None):
         self.db = db
-        self.sla_thresholds = {
-            "uptime_pct": 95.0,
-            "response_time_ms": 1000.0,
-            "completion_rate_pct": 90.0,
-            "capacity_availability_pct": 80.0,
-        }
+        # #3223: thresholds come from Settings.sla_thresholds
+        # (POOLHUB_SLA_THRESHOLDS) — this used to be a second hard-coded copy
+        # the env var could never reach.
+        self.sla_thresholds = dict(sla_thresholds) if sla_thresholds is not None else dict(settings.sla_thresholds)
 
     async def record_sla_metric(
         self, miner_id: str, metric_type: str, metric_value: float, metadata: dict[str, str] | None = None

@@ -87,12 +87,10 @@ POOLHUB_ENABLE_SLA_COLLECTION=false
 # catalogue (#3228), so this is kept only for config compatibility.
 # POOLHUB_COORDINATOR_BILLING_URL=http://localhost:8203
 
-# SLA thresholds are configured via POOLHUB_SLA_THRESHOLDS (JSON dict), e.g.
-# POOLHUB_SLA_THRESHOLDS='{"uptime":95.0,"response_time":1000.0,
-#   "completion_rate":90.0,"capacity":80.0}'
-
-# Capacity Planning
-POOLHUB_CAPACITY_FORECAST_HOURS=168
+# SLA thresholds are configured via POOLHUB_SLA_THRESHOLDS (JSON dict) and
+# are read by SLACollector (#3223), e.g.
+# POOLHUB_SLA_THRESHOLDS='{"uptime_pct":95.0,"response_time_ms":1000.0,
+#   "completion_rate_pct":90.0,"capacity_availability_pct":80.0}'
 
 # SLA Collection
 POOLHUB_SLA_COLLECTION_INTERVAL_SECONDS=300

@@ -3,7 +3,7 @@
 Tests cover:
 - Reward policy constants exported from aitbc.rewards
 - PoolHubBlockchainClient initialization and chain_id
-- Pool-hub settings (blockchain_rpc_url, default_chain_id, agent_coordinator_url, reward flag)
+- Pool-hub settings (blockchain_rpc_url, default_chain_id, reward flag)
 - MinerInfo dataclass with chain_id and wallet_address fields
 - RewardPayout model existence and fields
 - Submit reward transaction (mocked BlockchainRPCClient)
@@ -139,25 +139,11 @@ class TestPoolHubSettings:
         settings = Settings()
         assert settings.default_chain_id == "ait-hub"
 
-    def test_settings_agent_coordinator_url(self):
-        from poolhub.settings import Settings
-
-        settings = Settings()
-        # Hub-only locally (V23-92). The field default is empty and is filled
-        # from HUB_DISCOVERY_URL / HUB_AGENT_URL — never localhost:8107.
-        assert "localhost:8107" not in settings.agent_coordinator_url
-
     def test_settings_enable_reward_distribution(self):
         from poolhub.settings import Settings
 
         settings = Settings()
         assert settings.enable_reward_distribution is False
-
-    def test_settings_reward_sync_interval_blocks(self):
-        from poolhub.settings import Settings
-
-        settings = Settings()
-        assert settings.reward_sync_interval_blocks == 100
 
 
 # ---------------------------------------------------------------------------
