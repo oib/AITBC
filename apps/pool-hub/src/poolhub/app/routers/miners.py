@@ -13,10 +13,10 @@ from aitbc.auth import APIKeyAuthenticator
 from fastapi import APIRouter, Depends, HTTPException, status
 from pydantic import BaseModel, Field, field_validator
 from redis.asyncio import Redis
-from sqlalchemy import select
+from sqlalchemy import select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from ...models import Miner
+from ...models import Miner, RewardPayout, RewardShare
 from ...repositories.miner_repository import MinerRepository
 from ...settings import settings
 from ...storage.redis_keys import RedisKeys
@@ -262,7 +262,11 @@ async def deregister_miner(
     as a first-time registration (which requires ``registration_key``).
     Child rows cascade (miner_status, service_configs, feedback, SLA
     metrics/violations); RewardPayout and MatchResult carry no FK and are
-    retained as history. Gated by the pool-hub operator key
+    retained as history — but their unpaid value is voided in the same
+    transaction (#3221): reward_shares stop counting toward payouts and
+    pending/failed/retry reward_payouts become terminal for the reconcile
+    sweep, so whoever re-registers the id cannot collect what the deleted
+    registration earned. Gated by the pool-hub operator key
     (``X-PoolHub-Key`` = POOLHUB_COORDINATOR_SHARED_SECRET), the same
     credential class as ``/v1/parameters/apply``.
     """
@@ -270,6 +274,8 @@ async def deregister_miner(
     if miner is None:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="miner not found")
     region = miner.region
+    await session.execute(update(RewardShare).where(RewardShare.miner_id == miner_id).values(voided=True))
+    await session.execute(update(RewardPayout).where(RewardPayout.miner_id == miner_id).values(voided=True))
     await session.delete(miner)
     await session.commit()
     # Drop the Redis ranking/hash copies immediately instead of waiting out

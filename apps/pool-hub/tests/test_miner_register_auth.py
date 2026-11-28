@@ -238,6 +238,11 @@ class _DeleteSession:
     async def get(self, model: object, pk: str) -> object | None:
         return self._miner
 
+    async def execute(self, stmt: object) -> None:
+        # deregister_miner issues two UPDATEs (void reward rows, #3221);
+        # this fake only tracks the miner delete.
+        return None
+
     async def commit(self) -> None:
         self.commits += 1
 

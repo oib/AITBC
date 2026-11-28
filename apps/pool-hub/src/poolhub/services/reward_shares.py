@@ -36,7 +36,7 @@ from sqlalchemy import select
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from ..models import RewardShare, RewardShareEvidence
+from ..models import Miner, RewardShare, RewardShareEvidence
 
 logger = logging.getLogger(__name__)
 
@@ -224,6 +224,18 @@ async def record_verified_share(
             existing.evidence_tx_hash = evidence_hash
             row = existing
         else:
+            # #3221: shares are payable only while a registration exists.
+            # A feed write landing after deregistration (late or replayed
+            # evidence) must not mint payable rows for whoever re-registers
+            # the id — born-voided rows stay as audit.
+            registered = (
+                await session.execute(
+                    select(Miner.miner_id).where(
+                        Miner.miner_id == miner_id,
+                        Miner.chain_id == chain_id,
+                    )
+                )
+            ).scalar_one_or_none()
             row = RewardShare(
                 miner_id=miner_id,
                 chain_id=chain_id,
@@ -233,6 +245,7 @@ async def record_verified_share(
                 source=source,
                 evidence_tx_hash=evidence_hash,
                 verified=True,
+                voided=registered is None,
             )
             session.add(row)
         try:

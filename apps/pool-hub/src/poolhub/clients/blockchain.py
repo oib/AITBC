@@ -535,6 +535,10 @@ class PoolHubBlockchainClient:
                         # (or a future caller) could mint payout-eligible
                         # rows under an unvetted source.
                         RewardShare.source == VERIFIED_CHAIN_SOURCE,
+                        # #3221: shares voided at deregistration belong to
+                        # the deleted registration — a re-registered id
+                        # must not collect them.
+                        RewardShare.voided.is_(False),
                     )
                 )
             )
@@ -744,6 +748,7 @@ class PoolHubBlockchainClient:
             if (
                 existing is None
                 or existing.status != "retry"
+                or existing.voided
                 or (existing.reconcile_attempts or 0) >= self._max_reconcile_attempts
             ):
                 return None
@@ -805,6 +810,9 @@ class PoolHubBlockchainClient:
                         RewardPayout.chain_id == self._chain_id,
                         RewardPayout.status.in_(("pending", "failed", "retry")),
                         RewardPayout.created_at < cutoff,
+                        # #3221: voided rows belong to a deleted registration
+                        # — never resubmit them to a re-registered wallet.
+                        RewardPayout.voided.is_(False),
                     )
                 )
             )
@@ -889,7 +897,20 @@ class PoolHubBlockchainClient:
                 row.status = "exhausted"
                 await session.commit()
             return "exhausted", False
-        wallet_address = expected_to
+        return await self._resubmit_absent_payout(
+            session, row, job_id=job_id, wallet_address=expected_to, resubmit_allowed=resubmit_allowed
+        )
+
+    async def _resubmit_absent_payout(
+        self,
+        session: AsyncSession,
+        row: RewardPayout,
+        *,
+        job_id: str,
+        wallet_address: str | None,
+        resubmit_allowed: bool,
+    ) -> tuple[str, bool]:
+        """Resubmit a proven-absent payout, or park/exhaust it (#3058, #3221)."""
         if not wallet_address:
             # No payable destination — resubmitting cannot succeed. Park the
             # row as 'retry' (NOT exhausted): it stays reclaimable so a
@@ -901,6 +922,14 @@ class PoolHubBlockchainClient:
                 await session.commit()
             return "exhausted", False
         if not resubmit_allowed:
+            return "deferred", False
+        # #3221: the sweep selected this row before a concurrent deregister
+        # may have committed — re-read the flag so a stale row cannot be
+        # resubmitted to a re-registered wallet.
+        fresh_voided = (
+            await session.execute(select(RewardPayout.voided).where(RewardPayout.id == row.id))
+        ).scalar_one_or_none()
+        if fresh_voided:
             return "deferred", False
         row.status = "pending"
         row.reconcile_attempts = (row.reconcile_attempts or 0) + 1
