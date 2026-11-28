@@ -118,6 +118,18 @@ def check_threshold(
         if key not in seen:
             seen.add(key)
             deduped.append(signer)
+    # Fail closed on a nonsensical requirement (#3100): ``len(deduped) >= 0``
+    # is true with ZERO signers, so a mis-set threshold of 0 or negative would
+    # turn M-of-N into no-signature acceptance on the bridge release path.
+    # A non-integer requirement is refused for the same reason — it is a
+    # misconfiguration, not a threshold.
+    if not isinstance(required, int) or required < 1:
+        logger.error(
+            "check_threshold refusing required=%r (not an integer >= 1); %d valid signer(s) present",
+            required,
+            len(deduped),
+        )
+        return False, len(deduped), deduped
     return len(deduped) >= required, len(deduped), deduped
 
 

@@ -486,6 +486,12 @@ class BridgeFinalityMixin(BridgeBase):
         large_threshold = ait_to_units(getattr(settings, "bridge_large_transfer_threshold", 10000))
 
         required = finality_blocks if amount >= large_threshold else min_confirmations
+        # Fail closed on a nonsensical requirement (#3100): settings bounds
+        # refuse <=0 at load, but a post-construction patch can still inject
+        # one — and ``confirmation_count >= 0`` is trivially true.
+        if not isinstance(required, int) or required < 1:
+            logger.warning("Refusing bridge finality check with required=%r", required)
+            return False
         if header.confirmation_count < required:
             logger.warning(
                 "Insufficient finality: %d/%d confirmations (amount=%s, threshold=%s)",

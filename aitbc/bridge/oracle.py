@@ -229,6 +229,11 @@ class InProcessVerifier(OracleClient):
         Returns (has_finality, required_confirmations).
         """
         required = config.finality_blocks if transfer_amount >= config.large_transfer_threshold else config.min_confirmations
+        # Fail closed on a nonsensical requirement (#3100): confirmation_count
+        # >= 0 is trivially true, so a mis-set 0/negative threshold would
+        # report finality for any header.
+        if required < 1:
+            return False, required
         return block_header.confirmation_count >= required, required
 
 

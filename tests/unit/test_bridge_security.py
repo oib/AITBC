@@ -326,6 +326,44 @@ def test_check_threshold_filters_non_members() -> None:
     assert "0xF" not in addrs
 
 
+def test_check_threshold_zero_required_fails_closed() -> None:
+    """#3100: required=0 made ``0 >= 0`` true — zero signers accepted."""
+    vset = _validator_set(["0xA", "0xB", "0xC"], threshold=3)
+    meets, count, addrs = check_threshold([], vset, threshold=0)
+    assert meets is False
+    assert count == 0
+    assert addrs == []
+
+
+def test_check_threshold_negative_required_fails_closed() -> None:
+    vset = _validator_set(["0xA", "0xB", "0xC"], threshold=3)
+    meets, count, _addrs = check_threshold(["0xA"], vset, threshold=-2)
+    assert meets is False
+    assert count == 1
+
+
+def test_check_threshold_non_integer_required_fails_closed() -> None:
+    vset = _validator_set(["0xA", "0xB", "0xC"], threshold=3)
+    meets, _count, _addrs = check_threshold(["0xA", "0xB", "0xC"], vset, threshold="2")  # type: ignore[arg-type]
+    assert meets is False
+
+
+def test_check_threshold_validator_set_threshold_zero_fails_closed() -> None:
+    """The default path (``threshold=None`` → ``validator_set.threshold``) is guarded too."""
+    vset = _validator_set(["0xA", "0xB", "0xC"], threshold=0)
+    meets, count, _addrs = check_threshold([], vset)
+    assert meets is False
+    assert count == 0
+
+
+def test_check_threshold_one_still_works() -> None:
+    """Boundary: required=1 remains a valid single-signer threshold."""
+    vset = _validator_set(["0xA", "0xB", "0xC"], threshold=3)
+    meets, count, _addrs = check_threshold(["0xA"], vset, threshold=1)
+    assert meets is True
+    assert count == 1
+
+
 def test_verify_threshold_signatures_valid() -> None:
     vset = _validator_set(["0xA", "0xB", "0xC", "0xD", "0xE"], threshold=3)
     proof = _threshold_proof(
