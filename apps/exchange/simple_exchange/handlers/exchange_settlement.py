@@ -72,14 +72,21 @@ def _order_funded_apply(cursor, *, order_id, locked, backing, head_height, match
     ``match_orders`` is the handler's bound ``_match_orders_in_txn``; the
     funding flip and the re-match commit in the same transaction."""
     row = cursor.execute(
-        "SELECT order_type, status, funded_state, price, remaining, filled, user_address, expiry_height "
+        "SELECT order_type, status, funded_state, price, remaining, filled, user_address, expiry_height, backing_tx_hash "
         "FROM orders WHERE id = ?",
         (order_id,),
     ).fetchone()
     if row is None:
         return 404, {"error": "Order not found"}
     if row[1] != "open" or row[2] != "unfunded":
-        return {"ok": True, "order_id": order_id, "funded_state": row[2], "unchanged": True}
+        # #3231: 200-unchanged is only a true idempotent retry — the stored
+        # backing hash must equal the posted one. A cancel, expiry flip or
+        # a different lock's funding must read as 409 so the settlement
+        # monitor takes its lock-refund path instead of marking the order
+        # "funded" and stranding the escrow.
+        if row[8] is not None and row[8] == backing:
+            return {"ok": True, "order_id": order_id, "funded_state": row[2], "unchanged": True}
+        return 409, {"error": f"Order not fundable ({row[1]}/{row[2]})"}
     if row[0] != "SELL":
         return 400, {"error": "order_funded applies to SELL orders (escrow lock)"}
     # #3047: the backing window bounds funding too — a lock landing
