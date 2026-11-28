@@ -9,5 +9,10 @@ description = "Headless AITBC core for white-label integrations"
 requires-python = ">=3.13"
 dependencies = []
 
+# #3270: where=["aitbc_core"] made setuptools treat the package *contents* as
+# the distribution root, installing top-level `manifest`/`plugins` modules
+# that shadow any same-named package in the venv. Discover from the project
+# root and keep only the aitbc_core namespace.
 [tool.setuptools.packages.find]
-where = ["aitbc_core"]
+where = ["."]
+include = ["aitbc_core*"]
