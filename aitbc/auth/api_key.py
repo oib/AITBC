@@ -101,33 +101,39 @@ class APIKeyManager:
     def _load_keys(self) -> dict[str, Any]:
         """Load API keys from persistent storage, migrating legacy plaintext keys."""
         try:
-            if os.path.exists(self.storage_path):
-                with open(self.storage_path) as f:
-                    data: dict[str, Any] = json.load(f)
-                migrated: dict[str, Any] = {}
-                needs_save = False
-                for key, key_data in data.items():
-                    if self._looks_like_digest(key):
-                        migrated[key] = key_data
-                    else:
-                        migrated[self._hash_key(key)] = key_data
-                        needs_save = True
-                if needs_save:
-                    self.api_keys = migrated
-                    if not self._save_keys():
-                        # The plaintext->digest migration did not persist;
-                        # surface it rather than leaving legacy plaintext keys
-                        # on disk while callers believe the store is migrated.
-                        raise OSError(f"failed to persist migrated API key store at {self.storage_path}")
-                return migrated
+            # No os.path.exists() pre-check: exists() swallows OSError into
+            # False, so a transient stat failure (ESTALE/FUSE/dangling-symlink
+            # parent) would read as "absent" and the next _save_keys would
+            # wipe the store — the exact #3088 defect. open() alone is the
+            # empty-store signal: FileNotFoundError means genuinely absent
+            # (first run, or deleted before the open), every other OSError
+            # surfaces.
+            with open(self.storage_path) as f:
+                data: dict[str, Any] = json.load(f)
+            migrated: dict[str, Any] = {}
+            needs_save = False
+            for key, key_data in data.items():
+                if self._looks_like_digest(key):
+                    migrated[key] = key_data
+                else:
+                    migrated[self._hash_key(key)] = key_data
+                    needs_save = True
+            if needs_save:
+                self.api_keys = migrated
+                if not self._save_keys():
+                    # The plaintext->digest migration did not persist;
+                    # surface it rather than leaving legacy plaintext keys
+                    # on disk while callers believe the store is migrated.
+                    raise OSError(f"failed to persist migrated API key store at {self.storage_path}")
+            return migrated
         except json.JSONDecodeError as e:
             self._quarantine_corrupt_file(e)
             raise CorruptKeyStoreError(f"{self.storage_path} is not readable JSON") from e
         except FileNotFoundError:
-            # The store is genuinely absent (first run, or deleted between the
-            # exists() check and the open) — that is the only legitimate empty
-            # store. Every other OSError below must surface: returning {} here
-            # would let the next _save_keys wipe every persisted key (#3088).
+            # The store is genuinely absent (first run, or removed before the
+            # open) — that is the only legitimate empty store. Every other
+            # OSError below must surface: returning {} here would let the next
+            # _save_keys wipe every persisted key (#3088).
             return {}
         except OSError as e:
             logger.error("Error loading API keys from %s: %s", self.storage_path, e)
