@@ -559,3 +559,98 @@ def test_quote_to_profile_and_rate(base_profile: EnergyProfile, base_rate: Energ
     assert result.approved is True
     assert result.breakdown is not None
     assert result.breakdown.net_units == quote.net_energy_floor_units
+
+
+def test_funding_breakdown_provider_deducted_floor_binds_credit() -> None:
+    # #3093: principal == floor passes the old principal check, but the
+    # provider credit is principal minus the fee — below the floor. The
+    # floor must bind the credit so such a quote can never fund.
+    with pytest.raises(EnergyPricingError) as exc:
+        compute_funding_breakdown(
+            principal_units=10_000,
+            fee_basis_points=250,
+            fee_model=FeeModel.PROVIDER_DEDUCTED,
+            net_energy_floor_units=10_000,
+        )
+    assert exc.value.code == RefusalCode.BELOW_FLOOR.value
+    assert "provider_credit_units" in str(exc.value)
+
+
+def test_funding_breakdown_buyer_pays_on_top_floor_still_binds_principal() -> None:
+    # BUYER_PAYS_ON_TOP credits the provider the full principal, so the
+    # floor behaviour is unchanged: principal == floor is acceptable.
+    breakdown = compute_funding_breakdown(
+        principal_units=10_000,
+        fee_basis_points=250,
+        fee_model=FeeModel.BUYER_PAYS_ON_TOP,
+        net_energy_floor_units=10_000,
+    )
+    assert breakdown.provider_credit_units == 10_000
+    assert breakdown.buyer_charge_units == 10_250
+
+
+def test_evaluate_quote_provider_deducted_credit_below_floor(base_profile: EnergyProfile, base_rate: EnergyRate) -> None:
+    # A quote built by build_minimum_quote is grossed up so credit >= floor.
+    # Rewinding principal to exactly the floor (what a hand-built or
+    # pre-fix quote can carry) must now refuse at funding time — before the
+    # fix this passed evaluate and 422'd every release.
+    quote = build_minimum_quote(
+        profile=base_profile,
+        rate=base_rate,
+        buyer="0xBuyerAddress",
+        job_id="job-3093",
+        quote_id="quote-3093",
+        domain="aitbc-energy-quote-v1",
+        chain_id="ait-testchain.local",
+        settlement_asset="AIT",
+        settlement_unit_scale=36_000_000,
+        settlement_route=SettlementRoute.NATIVE,
+        gpu_count=1,
+        duration_seconds=3600,
+        now=1_700_000_100,
+    )
+    floor = quote.net_energy_floor_units
+    assert quote.principal_units > floor
+    assert quote.principal_units - (quote.principal_units * quote.fee_basis_points) // 10_000 >= floor
+
+    underfunded = replace(quote, principal_units=floor)
+    result = evaluate_quote(
+        quote=underfunded,
+        profile=base_profile,
+        rate=base_rate,
+        now=1_700_000_110,
+    )
+    assert result.approved is False
+    assert result.refusal_code == RefusalCode.BELOW_FLOOR
+    assert "provider_credit_units" in (result.refusal_reason or "")
+
+
+def test_evaluate_quote_provider_deducted_minimum_principal_still_approved(
+    base_profile: EnergyProfile, base_rate: EnergyRate
+) -> None:
+    # Guard against over-tightening: the grossed-up minimum principal must
+    # still approve — credit lands at or above the floor.
+    quote = build_minimum_quote(
+        profile=base_profile,
+        rate=base_rate,
+        buyer="0xBuyerAddress",
+        job_id="job-3093b",
+        quote_id="quote-3093b",
+        domain="aitbc-energy-quote-v1",
+        chain_id="ait-testchain.local",
+        settlement_asset="AIT",
+        settlement_unit_scale=36_000_000,
+        settlement_route=SettlementRoute.NATIVE,
+        gpu_count=1,
+        duration_seconds=3600,
+        now=1_700_000_100,
+    )
+    result = evaluate_quote(
+        quote=quote,
+        profile=base_profile,
+        rate=base_rate,
+        now=1_700_000_110,
+    )
+    assert result.approved is True
+    assert result.breakdown is not None
+    assert result.breakdown.provider_credit_units >= quote.net_energy_floor_units
