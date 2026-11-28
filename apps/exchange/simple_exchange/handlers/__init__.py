@@ -108,7 +108,9 @@ class ExchangeAPIHandler(BaseHandler, MarketMixin, ExchangeMixin, BridgeMixin):
             self.handle_set_payout()
         elif path == "/api/internal/exchange-settlement":
             # ETH-8 phase 3 (dark): the wallet bridge's only write path into
-            # exchange.db — loopback raw peer + EXCHANGE_API_KEY, flag-gated.
+            # exchange.db — loopback raw peer + EXCHANGE_API_KEY, flag-gated
+            # (503 when off so the monitor retries rather than reading it as
+            # a missing order).
             self.handle_internal_settlement()
         elif path == "/api/wallet/connect":
             self.handle_wallet_connect()

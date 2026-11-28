@@ -28,9 +28,14 @@ _OPS_ERRORS = (
 MAX_BODY_BYTES = 2 * 1024 * 1024  # 2 MB
 RPC_TIMEOUT = 10  # seconds
 
-RPC_BASE_URL = os.getenv("BLOCKCHAIN_RPC_BASE_URL", "http://localhost:8202").rstrip("/")
+# #3238: the fleet-wide name is BLOCKCHAIN_RPC_URL (every other service and
+# the systemd unit set it); this service historically read only
+# BLOCKCHAIN_RPC_BASE_URL, so a fleet RPC override silently never reached
+# the exchange. Read the specific override first, then the fleet name.
+_rpc_env = os.getenv("BLOCKCHAIN_RPC_BASE_URL") or os.getenv("BLOCKCHAIN_RPC_URL") or "http://localhost:8202"
+RPC_BASE_URL = _rpc_env.rstrip("/")
 if not RPC_BASE_URL.startswith(("http://", "https://")):
-    raise RuntimeError(f"BLOCKCHAIN_RPC_BASE_URL must start with http:// or https://, got: {RPC_BASE_URL}")
+    raise RuntimeError(f"BLOCKCHAIN_RPC_BASE_URL/BLOCKCHAIN_RPC_URL must start with http:// or https://, got: {RPC_BASE_URL}")
 
 
 def _idempotency_key(handler) -> str:

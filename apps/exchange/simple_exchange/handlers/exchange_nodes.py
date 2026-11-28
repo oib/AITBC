@@ -312,10 +312,12 @@ class ExchangeNodesMixin:
     # ── ETH-8 phase 3 (dark): internal settlement endpoint ───────────────
     # The wallet bridge's settlement monitor is the ONLY non-exchange writer
     # of exchange.db — and it writes through this endpoint, never SQL. Raw
-    # peer must be loopback (the service binds 0.0.0.0 and nginx does not
-    # proxy this path, so a leaked network path still fails closed), plus
-    # the existing EXCHANGE_API_KEY. Flag unset → 404 like any unknown
-    # route. Every event applies inside its own BEGIN IMMEDIATE and is
+    # peer must be loopback (the service binds 127.0.0.1 by default and
+    # nginx does not proxy this path; the wire-peer check stays as
+    # defense in depth for a future non-loopback bind), plus the existing
+    # EXCHANGE_API_KEY. Flag unset → 503 retryable, never 404 — a 404 is
+    # indistinguishable from a missing order and the monitor would refund
+    # the lock. Every event applies inside its own BEGIN IMMEDIATE and is
     # idempotent: re-posting a known fact is a no-op, never an error.
 
     def _raw_peer_ip(self) -> str:
