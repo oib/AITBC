@@ -38,7 +38,7 @@ from aitbc.trading.offer_types import OfferEventType
 from aitbc.trading.subscription_types import OfferEvent, SubscriptionStatus
 
 from ..config import settings
-from .gossip_client import GossipClient
+from .gossip_client import GossipClient, GossipSubscription
 from .lease_tracker import OfferLeaseTracker, hash_lease_token
 
 logger = logging.getLogger(__name__)
@@ -269,7 +269,10 @@ class OfferSubscriptionService:
 
         try:
             while self._running:
-                await self._gossip_iteration(chain_id, queue, silent_threshold)
+                # #3281: read the CURRENT subscription each iteration — a
+                # successful reconnect swaps _gossip_subscriptions[chain_id]
+                # for a fresh queue the captured `queue` would never see.
+                await self._gossip_iteration(chain_id, self._current_queue(chain_id, queue), silent_threshold)
         except asyncio.CancelledError:
             pass
         except _OPS_ERRORS as e:
@@ -282,6 +285,20 @@ class OfferSubscriptionService:
                     subscription.close()  # noqa: unawaited-async
                 except _OPS_ERRORS:
                     logger.debug("Gossip subscription close failed for chain %s", chain_id, exc_info=True)
+
+    def _current_queue(self, chain_id: str, fallback: asyncio.Queue[Any]) -> asyncio.Queue[Any]:
+        """Queue of the chain's current gossip subscription (#3281).
+
+        ``_attempt_reconnect`` replaces ``_gossip_subscriptions[chain_id]``
+        on success; resolving per iteration keeps the loop reading the live
+        queue instead of the one captured at loop start. Entries may be a
+        ``GossipSubscription`` (``.queue``), a bare ``asyncio.Queue``
+        (in-memory fallback), or absent.
+        """
+        sub = self._gossip_subscriptions.get(chain_id)
+        if sub is None:
+            return fallback
+        return sub.queue if hasattr(sub, "queue") else sub
 
     async def _open_gossip_subscription(self, chain_id: str, client: Any, topic: str) -> tuple[Any, asyncio.Queue[Any]]:
         """Subscribe to the gossip topic, falling back to a bare in-memory
@@ -413,18 +430,14 @@ class OfferSubscriptionService:
         """Attempt to re-establish the gossip subscription for a chain (B20)."""
         topic = f"offers.{chain_id}"
         client = self._get_gossip_client()
-        if not client.started:
-            try:
-                await client.start()
-            except _OPS_ERRORS:
-                return
+        if not await self._ensure_gossip_backend(client):
+            return
 
-        # If we already have an active Redis subscription, nothing to do
-        if client.using_redis and chain_id in self._gossip_subscriptions:
-            sub = self._gossip_subscriptions[chain_id]
-            if hasattr(sub, "queue") and not isinstance(sub, asyncio.Queue):
-                # Active GossipSubscription — still connected
-                return
+        # If we already have a LIVE Redis subscription, nothing to do. A dead
+        # listener still looks connected (its queue never errors) — check the
+        # listener task, not just the entry's shape (#3281).
+        if client.using_redis and self._has_live_redis_subscription(chain_id):
+            return
 
         try:
             new_sub = await client.subscribe(topic, max_queue_size=100)
@@ -445,6 +458,47 @@ class OfferSubscriptionService:
                 logger.info("Chain %s gossip subscription re-established", chain_id)
         except _OPS_ERRORS as e:
             logger.debug("Reconnect attempt failed for chain %s: %s", chain_id, e)
+
+    async def _ensure_gossip_backend(self, client: Any) -> bool:
+        """Start the gossip client and retry a failed Redis backend (#3281).
+
+        ``start()`` marks the client started even when Redis was down, so a
+        recovered Redis would never be picked up without ``retry_backend``.
+        Returns False when the client could not be started at all.
+        """
+        if not client.started:
+            try:
+                await client.start()
+            except _OPS_ERRORS:
+                return False
+        retry = getattr(client, "retry_backend", None)
+        if retry is not None:
+            try:
+                await retry()
+            except _OPS_ERRORS:
+                pass
+        return True
+
+    def _has_live_redis_subscription(self, chain_id: str) -> bool:
+        """True when the chain's gossip entry is a live Redis listener (#3281).
+
+        A dead ``_redis_listen`` task leaves a ``GossipSubscription`` that
+        still hands out its queue — only the listener task tells the truth.
+        Mem-backed subs (``listener_task=None``), bare in-memory fallback
+        queues, and foreign subscription-like objects are all replaceable.
+        """
+        existing = self._gossip_subscriptions.get(chain_id)
+        if isinstance(existing, GossipSubscription):
+            task = existing.listener_task
+            if task is not None and not task.done():
+                return True
+            logger.info("Chain %s gossip listener is dead — resubscribing", chain_id)
+            return False
+        if existing is not None and not isinstance(existing, asyncio.Queue) and hasattr(existing, "queue"):
+            # Foreign subscription-like object: keep the old liveness
+            # heuristic for non-GossipSubscription entries.
+            return True
+        return False
 
     _LAST_EVENT_MAX = 10000
 
