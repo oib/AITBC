@@ -247,7 +247,17 @@ def test_the_specs_do_not_depend_on_the_environment_they_are_generated_in(tmp_pa
     full suite and none when run alone.
     """
     baseline = _files_in(tmp_path / "clean", env={})
-    hostile = _files_in(tmp_path / "hostile", env={"DEBUG": "true", "TEST_MODE": "true"})
+    hostile = _files_in(
+        tmp_path / "hostile",
+        env={
+            "DEBUG": "true",
+            "TEST_MODE": "true",
+            # #3204: api-gateway folds BLOCKCHAIN_RPC_URL into the chain
+            # qualifier's base_url in api-v2-map.json — a caller-exported
+            # internal URL must not reach the committed map.
+            "BLOCKCHAIN_RPC_URL": "http://internal.example.invalid:9999",
+        },
+    )
     differing = sorted(name for name in baseline if baseline[name] != hostile.get(name))
     assert not differing, f"these specs change with the ambient environment: {differing}"
 

@@ -67,7 +67,12 @@ for _tmpdir in (_wallet_dir, api_keys_dir, _openapi_db_dir):
     atexit.register(shutil.rmtree, _tmpdir, ignore_errors=True)
 os.environ.setdefault("KEYSTORE_PASSWORD", "test-password")
 os.environ.setdefault("WALLET_IMPORT_PASSWORD", "test-import-password")
-os.environ.setdefault("BLOCKCHAIN_RPC_URL", "http://127.0.0.1:8202")
+# BLOCKCHAIN_RPC_URL is deliberately NOT set here: every reader falls back to
+# aitbc.constants.BLOCKCHAIN_RPC_URL (http://127.0.0.1:8202), and a
+# `setdefault` would still let a caller-exported value through — api-gateway
+# reads it into the chain qualifier's base_url, so a committer's env landed
+# in the committed api-v2-map.json (#3204). It is popped with the service
+# URLs below instead.
 # agent-coordinator refuses to start without these; the values are irrelevant to the
 # generated schema and never leave this process.
 # Both must be at least 32 characters or the apps refuse to construct their settings.
@@ -89,6 +94,7 @@ os.environ["DEBUG"] = "false"
 # or friends would publish that host's topology into the committed file. Pop
 # them so the map always records the deployment-agnostic defaults.
 for _service_url_env in (
+    "BLOCKCHAIN_RPC_URL",
     "MARKET_SERVICE_URL",
     "MARKETPLACE_SERVICE_URL",
     "COORDINATOR_URL",
