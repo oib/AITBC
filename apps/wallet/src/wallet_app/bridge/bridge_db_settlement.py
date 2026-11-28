@@ -42,7 +42,6 @@ _EXCHANGE_SETTLEMENT_STATUSES = frozenset(
         "queued_fee_settle",
         "queued_fee_refund",
         "needs_review",
-        "needs_review_release",
         "needs_review_sweep",
         "settled",
         "refunded",
@@ -64,7 +63,6 @@ _EXCHANGE_SETTLEMENT_OPEN_STATUSES = (
     "queued_fee_settle",
     "queued_fee_refund",
     "needs_review",
-    "needs_review_release",
     "needs_review_sweep",
 )
 
@@ -79,7 +77,6 @@ _EXCHANGE_SETTLEMENT_RESERVE_STATUSES = (
     "locked",
     "releasing",
     "needs_review",
-    "needs_review_release",
     "queued_reserve",
 )
 

@@ -43,8 +43,8 @@ Safety rules (mirror sell_admin, ETH-13):
   BLOCKCHAIN_MODE != 'hub' in the loaded env set. Refuses when the ledger
   DB does not exist rather than let init_db create an empty one elsewhere.
 - 'needs_review_sweep' is the only operator-gated status: confirm-swept and
-  requeue refuse any other row; plain 'needs_review'/'needs_review_release'
-  stay machine-owned — the monitor still auto-resumes them.
+  requeue refuse any other row; plain 'needs_review' stays machine-owned —
+  the monitor still auto-resumes it.
 - Every status change goes through bridge_db.update_exchange_settlement —
   the same write path the monitor uses, with expected_statuses CAS. Nothing
   here writes raw SQL.
@@ -85,8 +85,8 @@ from .url_redact import redact_text
 from .withdraw_admin import _DEFAULT_ENV_FILES, _load_env_files, _sync_wdm_env
 import click
 
-# The only status an operator action may move. Plain 'needs_review' and
-# 'needs_review_release' (the ETH-release path) stay machine-owned.
+# The only status an operator action may move. Plain 'needs_review' (the
+# ETH-release path) stays machine-owned.
 _OPERATOR_GATED_STATUS = "needs_review_sweep"
 
 # write-off is allowed only before the release decision — same boundary as
@@ -96,11 +96,19 @@ _OPERATOR_GATED_STATUS = "needs_review_sweep"
 # every worklist.
 _WRITE_OFF_STATUSES = ("locked", "queued_reserve")
 
+
 # Lane vocabulary for the persisted sweep intent. payload.reason records
 # the row's status when the blob was signed; the recipient fallback covers
-# blobs written before the reason field was meaningful.
-_SETTLE_REASONS = frozenset({"released", "settling", "queued_fee_settle"})
-_REFUND_REASONS = frozenset({"refund_pending", "refunding", "queued_fee_refund", "locked"})
+# blobs written before the reason field was meaningful. The sets are the
+# driver's own write vocabulary (#3372) — 'released'/'refund_pending'/
+# 'locked' were listed here but never written, and 'settle_fee' (leg 2 →
+# treasury) was missing, so leg-2 rows refused requeue with a misleading
+# 'blob missing/unreadable' whenever config was unusable.
+def _sweep_reasons() -> tuple[frozenset[str], frozenset[str]]:
+    from . import exchange_settlement_driver as drv
+
+    return drv._SWEEP_REASON_SETTLE, drv._SWEEP_REASON_REFUND
+
 
 _LANE_TARGET = {"settle": "settling", "refund": "refunding"}
 
@@ -143,9 +151,10 @@ def _sweep_lane(row: dict[str, Any], cfg: Any | None = None) -> str | None:
     if not isinstance(payload, dict):
         payload = {}
     reason = str(payload.get("reason") or "")
-    if reason in _SETTLE_REASONS:
+    settle_reasons, refund_reasons = _sweep_reasons()
+    if reason in settle_reasons:
         return "settle"
-    if reason in _REFUND_REASONS:
+    if reason in refund_reasons:
         return "refund"
     to = str(meta.get("to") or "").lower()
     buyer = str(row.get("buyer_address") or "").lower()

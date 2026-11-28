@@ -109,7 +109,7 @@ def _legacy_anchorless(row: dict[str, Any]) -> bool:
 _MIRROR_FORWARD: dict[str, frozenset[str]] = {
     "locked": frozenset({"releasing", "queued_reserve", "needs_review"}),
     "queued_reserve": frozenset({"releasing", "needs_review"}),
-    "releasing": frozenset({"released", "needs_review", "needs_review_release", "refund_pending"}),
+    "releasing": frozenset({"released", "needs_review", "refund_pending"}),
     "released": frozenset({"settling", "queued_fee_settle", "needs_review_sweep", "refund_pending"}),
     "queued_fee_settle": frozenset({"settling", "needs_review_sweep"}),
     "settling": frozenset({"settled", "needs_review_sweep"}),
@@ -117,7 +117,6 @@ _MIRROR_FORWARD: dict[str, frozenset[str]] = {
     "queued_fee_refund": frozenset({"refunding", "needs_review_sweep"}),
     "refunding": frozenset({"refunded", "needs_review_sweep"}),
     "needs_review": frozenset({"releasing", "refund_pending"}),
-    "needs_review_release": frozenset({"released", "refund_pending"}),
     # #3048 parity with the endpoint's _TRADE_STATE_FORWARD: the sweep
     # state resumes along the sweep lanes only — terminal states are
     # reached through settling/refunding, never jumped to directly.
@@ -287,7 +286,6 @@ _NEXT_SETTLE = {
     "queued_reserve": "releasing",
     "needs_review": "releasing",
     "releasing": "released",
-    "needs_review_release": "released",
     "released": "settling",
     "queued_fee_settle": "settling",
     "needs_review_sweep": "settling",
@@ -299,7 +297,6 @@ _NEXT_REFUND = {
     "needs_review": "releasing",
     "releasing": "refund_pending",
     "released": "refund_pending",
-    "needs_review_release": "refund_pending",
     "refund_pending": "refunding",
     "queued_fee_refund": "refunding",
     "needs_review_sweep": "refunding",
@@ -308,13 +305,20 @@ _NEXT_REFUND = {
 # Off-spine targets: the canonical spine state that can step onto them.
 _REVIEW_PARENTS = {
     "needs_review": ("locked", "releasing"),
-    "needs_review_release": ("releasing",),
     "queued_reserve": ("locked",),
     "queued_fee_settle": ("released",),
     "queued_fee_refund": ("refund_pending",),
     "needs_review_sweep": ("released", "settling", "refunding", "queued_fee_settle", "queued_fee_refund"),
 }
 _REFUND_TARGETS = frozenset({"refund_pending", "queued_fee_refund", "refunding", "refunded"})
+# payload.reason values the escrow-sweep blobs carry (#3372): the row's
+# status at sign time — 'settling'/'queued_fee_settle' for settle legs,
+# 'refunding'/'queued_fee_refund' for refund legs — plus the literal
+# leg-2 marker 'settle_fee' (fee → treasury). The admin's sweep-lane
+# classifier derives its reason sets from these; drift misroutes
+# operator requeues.
+_SWEEP_REASON_SETTLE = frozenset({"settling", "queued_fee_settle", "settle_fee"})
+_SWEEP_REASON_REFUND = frozenset({"refunding", "queued_fee_refund"})
 # #2893: the only ledger statuses an ETH release may CAS-predicate on —
 # the statuses _handle_locked serves. Anything else (written_off,
 # released, settling, …) means the release already resolved or was
@@ -1124,7 +1128,7 @@ async def _resolve_release_failure(cfg: ExchangeCfg, row: dict[str, Any], exc: E
 
 
 async def _handle_inflight(cfg: ExchangeCfg, row: dict[str, Any]) -> None:
-    """'releasing'/'needs_review'/'needs_review_release': the ETH-9b resume
+    """'releasing'/'needs_review': the ETH-9b resume
     check — sent → released, proven unsent → refund path, unknown → stays
     (needs_review rows park but keep re-verifying every poll)."""
     outcome, reason = await _verify_settlement_release_outcome(row)
@@ -1138,7 +1142,7 @@ async def _handle_inflight(cfg: ExchangeCfg, row: dict[str, Any]) -> None:
         if persisted:
             await _start_refund(cfg, row, "release never reached the chain", from_status="refund_pending")
     else:
-        if row["status"] not in ("needs_review", "needs_review_release"):
+        if row["status"] != "needs_review":
             await _set_status_and_mirror(
                 cfg, row, "needs_review", error="release outcome unverifiable", expected_statuses={row["status"]}
             )
@@ -1214,7 +1218,6 @@ _TRADE_STATUS_HANDLERS: dict[str, Callable[[ExchangeCfg, dict[str, Any]], Awaita
     "queued_reserve": _handle_locked,
     "releasing": _handle_inflight,
     "needs_review": _handle_inflight,
-    "needs_review_release": _handle_inflight,
     "released": _handle_released,
     "settling": _resolve_sweep,
     "refunding": _resolve_sweep,
