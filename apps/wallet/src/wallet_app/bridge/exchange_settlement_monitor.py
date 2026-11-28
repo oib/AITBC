@@ -16,8 +16,9 @@ others:
 1. Escrow lock scan — sealed TRANSFERs to ``AIT_SELL_ESCROW`` whose
    ``payload.sell_quote`` is an order id (``sellq_*`` belongs to the ETH-7
    sell lane) are posted as ``order_funded``. Locks on orders that cannot
-   take them (unknown, already funded by another tx, closed) get a
-   ``order_refund`` settlement row that sweeps the lock back to its sender.
+   take them (unknown, already funded by another tx, closed, non-SELL —
+   #3370) get an ``order_refund`` settlement row that sweeps the lock back
+   to its sender.
 2. Prepay scan — ``eth_deposits`` rows at status ``exchange_prepay``,
    written by the deposit monitor when an inbound ETH transfer carries an
    ``EXCHANGE_DEPOSIT:<addr>`` input tag, are posted as ``prepaid_credit``;
@@ -392,7 +393,7 @@ async def _scan_order_lock_tx(cfg: ExchangeCfg, tx: dict[str, Any], head: int | 
         sender = tx.get("sender") or tx.get("from") or ""
         order = _ro_one(
             cfg,
-            "SELECT status, funded_state, backing_tx_hash, user_address FROM orders WHERE id = ?",
+            "SELECT status, funded_state, backing_tx_hash, user_address, order_type FROM orders WHERE id = ?",
             (order_id,),
         )
         try:
@@ -471,7 +472,12 @@ async def _order_lock_outcome(
     if _norm_tx_hash(order["backing_tx_hash"]) == _norm_tx_hash(tx_hash):
         return "recorded"
     owner_lock = _sender_owns_order(sender, order["user_address"])
-    if order["status"] == "open" and order["funded_state"] == "unfunded" and owner_lock:
+    # #3370: order_funded only ever applies to SELL orders — a lock naming
+    # the owner's own open, unfunded BUY order passes every local check but
+    # the exchange answers a deterministic 400 forever. Non-SELL orders go
+    # straight to the lock-refund path; the AIT returns to its sender
+    # instead of being re-posted every poll.
+    if order["status"] == "open" and order["funded_state"] == "unfunded" and owner_lock and order["order_type"] == "SELL":
         event: dict[str, Any] = {
             "event": "order_funded",
             "order_id": order_id,
@@ -484,8 +490,10 @@ async def _order_lock_outcome(
         if status_code == 200:
             stats["funded"] += 1
             return "funded"
-        if status_code in (404, 409):
-            # Order gone or lock can't cover it — the AIT goes back.
+        if status_code in (400, 404, 409):
+            # Order gone, lock can't cover it, or a deterministic refusal
+            # (e.g. "order_funded applies to SELL orders" — #3370) — the
+            # answer cannot change on retry, so the AIT goes back.
             return await _lock_refund(cfg, order_id, sender, lock_ait, tx_hash, stats, owner_lock=True)
         # Any other refusal (5xx, 401/403, the flag-off 503) is transient or a
         # misconfiguration — marking it would drop the lock from the scan
