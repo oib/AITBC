@@ -720,6 +720,14 @@ class GovernanceService(_VotesMixin, _ExecutionMixin):
         if proposal.status == ProposalStatus.DRAFT:
             proposal.status = ProposalStatus.ACTIVE
 
+        # #3245: _PROPOSAL_CALLER_FIELDS drops ``proposer_address``, but the
+        # on-chain submission needs the acting address — with it filtered out,
+        # both the client-signed verify and the service-signed sender check
+        # saw "" and every on-chain PROPOSE failed while the proposal was
+        # still stored ACTIVE with no block height (unexecutable under
+        # require_execution_timelock). Both routes bind ``proposer_id`` to
+        # the request-signing caller, so it is the actor address here.
+        proposal_data["proposer_address"] = proposal.proposer_id or ""
         submission_failed = await self._submit_proposal_onchain(proposal, proposal_data, signed_tx, is_emergency)
 
         # V23-18 off-chain fallback: the mempool-admission response carries no
