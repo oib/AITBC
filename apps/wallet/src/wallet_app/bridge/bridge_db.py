@@ -32,7 +32,9 @@ if TYPE_CHECKING:
     from .bridge_db_sell import (
         _SELL_ETH_PROVEN_ABSENT_STATUSES as _SELL_ETH_PROVEN_ABSENT_STATUSES,
         _SELL_LOCK_KEYS as _SELL_LOCK_KEYS,
+        _SELL_LOCK_STATUSES as _SELL_LOCK_STATUSES,
         _SELL_OPEN_STATUSES as _SELL_OPEN_STATUSES,
+        _SELL_TERMINAL_STATUSES as _SELL_TERMINAL_STATUSES,
         _SELL_QUOTE_KEYS as _SELL_QUOTE_KEYS,
         _SELL_RESERVE_STATUSES as _SELL_RESERVE_STATUSES,
         count_open_sell_quotes,
@@ -828,6 +830,8 @@ _NAME_TO_MODULE = {
     "_SELL_RESERVE_STATUSES": "bridge_db_sell",
     "_SELL_ETH_PROVEN_ABSENT_STATUSES": "bridge_db_sell",
     "_SELL_OPEN_STATUSES": "bridge_db_sell",
+    "_SELL_LOCK_STATUSES": "bridge_db_sell",
+    "_SELL_TERMINAL_STATUSES": "bridge_db_sell",
     "insert_sell_quote": "bridge_db_sell",
     "insert_sell_quote_capped": "bridge_db_sell",
     "purge_old_sell_quotes": "bridge_db_sell",
