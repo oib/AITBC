@@ -328,12 +328,20 @@ def find_exchange_settlements(ref: str) -> list[dict[str, Any]]:
     """Settlement rows matching an operator-facing reference — the row id
     (``exs_…``) or the inbound ``lock_tx_hash`` anchor (#3114). More than
     one hit means the caller must disambiguate; the admin refuses."""
+    # #3380: the lock_tx_hash anchor is matched case-insensitively and
+    # tolerant of the 0x prefix — trade rows store the exchange's lowercase
+    # spelling while order_refund rows carry the RPC wire form, and an
+    # operator pasting either spelling must find the row.
+    ref = ref.strip()
+    bare = ref[2:] if ref[:2].lower() == "0x" else f"0x{ref}"
+    hash_candidates = {ref.lower(), bare.lower()}
     conn = _connect_db()
     cursor = conn.cursor()
     cursor.execute(
         # column list is a hardcoded constant; values bound
-        f"SELECT {', '.join(_SETTLEMENT_SELECT_COLS)} FROM exchange_settlements WHERE id = ? OR lock_tx_hash = ?",  # nosec
-        (ref, ref),
+        f"SELECT {', '.join(_SETTLEMENT_SELECT_COLS)} FROM exchange_settlements "  # nosec
+        f"WHERE id = ? OR LOWER(lock_tx_hash) IN ({', '.join('?' for _ in hash_candidates)})",
+        (ref, *sorted(hash_candidates)),
     )
     rows = cursor.fetchall()
     conn.close()
@@ -357,6 +365,7 @@ def update_exchange_settlement(
     resolved_at: str | None = None,
     operator_note: str | None = None,
     expected_statuses: Collection[str] | None = None,
+    clear_error: bool = False,
 ) -> bool:
     """Update a settlement row's status and optional lifecycle fields.
 
@@ -372,9 +381,19 @@ def update_exchange_settlement(
     ``expected_statuses`` is the CAS predicate (#1918), same shape as
     update_deposit_status (#1796): when given, the UPDATE only lands while
     the row still sits in one of those statuses. rowcount 0 -> False.
+    An EMPTY collection is a caller bug, not "no CAS" — it raises
+    ValueError rather than silently disabling the guard (#3380).
+
+    ``clear_error`` (#3380) is the explicit clear COALESCE cannot express:
+    a recovered/settled row must not keep its last error forever. It is
+    mutually exclusive with ``error`` — pass one or the other.
     """
     if status not in _EXCHANGE_SETTLEMENT_STATUSES:
         raise ValueError(f"unknown settlement status: {status!r}")
+    if clear_error and error is not None:
+        raise ValueError("clear_error and error are mutually exclusive")
+    if expected_statuses is not None and not expected_statuses:
+        raise ValueError("expected_statuses must be non-empty when given — an empty set would disable the CAS")
     conn = _connect_db()
     cursor = conn.cursor()
 
@@ -399,7 +418,7 @@ def update_exchange_settlement(
                 escrow_out_nonce = COALESCE(?, escrow_out_nonce),
                 escrow_out_tx = COALESCE(?, escrow_out_tx),
                 sweep_rebroadcasts = COALESCE(?, sweep_rebroadcasts),
-                error = COALESCE(?, error),
+                error = CASE WHEN ? THEN NULL ELSE COALESCE(?, error) END,
                 resolved_by = COALESCE(?, resolved_by),
                 resolved_at = COALESCE(?, resolved_at),
                 operator_note = COALESCE(?, operator_note)
@@ -416,6 +435,7 @@ def update_exchange_settlement(
             escrow_out_nonce,
             escrow_out_tx,
             sweep_rebroadcasts,
+            1 if clear_error else 0,
             error,
             resolved_by,
             resolved_at,
@@ -434,7 +454,7 @@ def update_exchange_settlement(
                 escrow_out_nonce = COALESCE(?, escrow_out_nonce),
                 escrow_out_tx = COALESCE(?, escrow_out_tx),
                 sweep_rebroadcasts = COALESCE(?, sweep_rebroadcasts),
-                error = COALESCE(?, error),
+                error = CASE WHEN ? THEN NULL ELSE COALESCE(?, error) END,
                 resolved_by = COALESCE(?, resolved_by),
                 resolved_at = COALESCE(?, resolved_at),
                 operator_note = COALESCE(?, operator_note)
@@ -450,13 +470,14 @@ def update_exchange_settlement(
             escrow_out_nonce,
             escrow_out_tx,
             sweep_rebroadcasts,
+            1 if clear_error else 0,
             error,
             resolved_by,
             resolved_at,
             operator_note,
             settlement_id,
         )
-    if expected_statuses:
+    if expected_statuses is not None:
         # Both query variants end `WHERE id = ?`; the CAS clause appends
         # after it. Placeholders are literal '?' per expected value.
         expected = tuple(expected_statuses)
