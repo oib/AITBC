@@ -114,12 +114,25 @@ class APIKeyManager:
                         needs_save = True
                 if needs_save:
                     self.api_keys = migrated
-                    self._save_keys()
+                    if not self._save_keys():
+                        # The plaintext->digest migration did not persist;
+                        # surface it rather than leaving legacy plaintext keys
+                        # on disk while callers believe the store is migrated.
+                        raise OSError(f"failed to persist migrated API key store at {self.storage_path}")
                 return migrated
         except json.JSONDecodeError as e:
             self._quarantine_corrupt_file(e)
             raise CorruptKeyStoreError(f"{self.storage_path} is not readable JSON") from e
-        except (OSError, KeyError, TypeError) as e:
+        except FileNotFoundError:
+            # The store is genuinely absent (first run, or deleted between the
+            # exists() check and the open) — that is the only legitimate empty
+            # store. Every other OSError below must surface: returning {} here
+            # would let the next _save_keys wipe every persisted key (#3088).
+            return {}
+        except OSError as e:
+            logger.error("Error loading API keys from %s: %s", self.storage_path, e)
+            raise
+        except (KeyError, TypeError) as e:
             logger.error("Error loading API keys: %s", e)
         return {}
 
@@ -156,7 +169,9 @@ class APIKeyManager:
         or the new one, never a truncated mix. The temp file is created mode
         0600 (mkstemp default, chmod'ed explicitly before the replace) in the
         store's own directory so os.replace is same-filesystem atomic.
-        Returns False on a logged write failure.
+        Returns False on a logged write failure — mutating callers
+        (generate/revoke) MUST check the result and roll back, or they will
+        report a persistence that never happened (#3088).
 
         This is the unguarded write helper; callers must hold ``self._lock``.
         """
@@ -223,7 +238,11 @@ class APIKeyManager:
                     "usage_count": 0,
                 }
                 self.api_keys[key_hash] = key_data
-                self._save_keys()
+                if not self._save_keys():
+                    # Write failed — do not report success for a key that was
+                    # never persisted; roll back the in-memory insert too.
+                    del self.api_keys[key_hash]
+                    return {"status": "error", "message": "API key generation failed"}
                 return {
                     "status": "success",
                     "api_key": api_key,
@@ -301,7 +320,11 @@ class APIKeyManager:
                 matched_key, key_data = self._find_key_data(api_key)
                 if key_data is not None:
                     del self.api_keys[matched_key]
-                    self._save_keys()
+                    if not self._save_keys():
+                        # Write failed — the revocation never persisted; put
+                        # the key back so memory matches disk.
+                        self.api_keys[matched_key] = key_data
+                        return {"status": "error", "message": "API key revocation failed"}
                     return {"status": "success", "message": "API key revoked"}
                 else:
                     return {"status": "error", "message": "API key not found"}

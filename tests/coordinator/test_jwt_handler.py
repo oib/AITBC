@@ -599,6 +599,90 @@ class TestAPIKeyStoreAtomicity:
         assert result["valid"] is False
 
 
+class TestAPIKeyStoreFailurePropagation:
+    """AUDIT-LIB-API-KEY-STORE-WRITE-FAILURE-REPORTED-SUCCESS-AND-READ-ERROR-WIPES-STORE-1
+    (#3088): a failed _save_keys must surface as an error (never reported
+    success), and a transient _load_keys OSError must raise instead of
+    returning {} — the empty dict would be persisted by the next generate
+    and wipe the whole store."""
+
+    def _manager(self, tmp_path):
+        return APIKeyManager(storage_path=str(tmp_path / "api_keys.json"))
+
+    def test_generate_reports_error_when_save_fails(self, tmp_path, monkeypatch):
+        manager = self._manager(tmp_path)
+
+        def boom_replace(src, dst):
+            raise OSError("simulated write failure")
+
+        monkeypatch.setattr("aitbc.auth.api_key.os.replace", boom_replace)
+        result = manager.generate_api_key("user1")
+
+        assert result["status"] == "error"
+        # rolled back: the unpersisted key is not left in memory either
+        assert manager.api_keys == {}
+        assert not (tmp_path / "api_keys.json").exists()
+
+    def test_revoke_reports_error_when_save_fails_and_key_stays_valid(self, tmp_path, monkeypatch):
+        manager = self._manager(tmp_path)
+        key = manager.generate_api_key("user1")["api_key"]
+
+        def boom_replace(src, dst):
+            raise OSError("simulated write failure")
+
+        monkeypatch.setattr("aitbc.auth.api_key.os.replace", boom_replace)
+        result = manager.revoke_api_key(key)
+
+        assert result["status"] == "error"
+        # in-memory state rolled back to match the still-persisted store
+        assert manager.validate_api_key(key)["valid"] is True
+
+    def test_load_oserror_raises_and_generate_does_not_wipe_store(self, tmp_path, monkeypatch):
+        store = tmp_path / "api_keys.json"
+        manager = self._manager(tmp_path)
+        key = manager.generate_api_key("user1")["api_key"]
+        original_bytes = store.read_bytes()
+
+        real_open = open
+
+        def denied_open(path, *args, **kwargs):
+            if str(path) == str(store):
+                raise PermissionError(13, "Permission denied", str(path))
+            return real_open(path, *args, **kwargs)
+
+        monkeypatch.setattr("builtins.open", denied_open)
+
+        # a fresh manager must not construct on an unreadable store
+        with pytest.raises(PermissionError):
+            APIKeyManager(storage_path=str(store))
+
+        # and a mutating call on a live manager must fail, not wipe: the
+        # pre-fix behaviour read {} and persisted it, erasing every key.
+        result = manager.generate_api_key("user2")
+        assert result["status"] == "error"
+        assert store.read_bytes() == original_bytes
+        import json
+
+        data = json.loads(store.read_text())
+        assert APIKeyManager._hash_key(key) in data
+
+    def test_missing_store_file_is_empty_store(self, tmp_path):
+        manager = APIKeyManager(storage_path=str(tmp_path / "absent.json"))
+        assert manager.api_keys == {}
+        # first mutation creates the store (parent dir exists here)
+        assert manager.generate_api_key("user1")["status"] == "success"
+
+    def test_revoke_persists_across_reload(self, tmp_path):
+        store = tmp_path / "api_keys.json"
+        manager = self._manager(tmp_path)
+        key = manager.generate_api_key("user1")["api_key"]
+
+        assert manager.revoke_api_key(key)["status"] == "success"
+
+        reloaded = APIKeyManager(storage_path=str(store))
+        assert reloaded.validate_api_key(key)["valid"] is False
+
+
 class TestJWTIssAudBinding:
     """R12-HARDEN-1 (#1233): iss/aud claims — minted always, enforced only
     when JWT_ENFORCE_ISS_AUD is set (dormant until #1185 lands)."""
