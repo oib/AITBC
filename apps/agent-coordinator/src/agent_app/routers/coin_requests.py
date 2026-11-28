@@ -246,6 +246,21 @@ class RemoteExecuteRequest(BaseModel):
     approved_by: str = "cli"
 
 
+def _genesis_balance(tx_service: TransactionService) -> int:
+    """Balance probe that fails closed: a failed probe is not a zero
+    balance (#3092)."""
+    address = tx_service.genesis_address
+    if not address:
+        raise HTTPException(
+            status_code=503,
+            detail="FAUCET_ADDRESS or GENESIS_ADDRESS not configured on this node",
+        )
+    try:
+        return tx_service.get_balance(address)
+    except (AITBCError, OSError, ValueError, KeyError, TypeError, AttributeError) as e:
+        raise HTTPException(status_code=503, detail="genesis balance probe failed") from e
+
+
 def _warn_on_mismatch(req: RemoteExecuteRequest, stored_amount: int, stored_address: str) -> None:
     """Log a body that disagrees with the stored request; it is ignored either way."""
     if req.amount is not None and req.amount != stored_amount:
@@ -426,7 +441,7 @@ def remote_execute_coin_request(
             detail="FAUCET_ADDRESS or GENESIS_ADDRESS not configured on this node",
         )
 
-    balance = tx_service.get_balance(tx_service.genesis_address)
+    balance = _genesis_balance(tx_service)
     total_required = amount + TRANSACTION_FEE
     if balance < total_required:
         raise HTTPException(status_code=400, detail=f"Insufficient genesis balance: {balance} < {total_required}")

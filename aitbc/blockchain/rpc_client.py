@@ -157,18 +157,22 @@ class BlockchainClient:
         return cast(dict[str, Any], resp.json())
 
     async def _get_nonce(self, address: str, chain_id: str | None = None) -> int:
-        """Get the current nonce for an address."""
+        """Get the current nonce for an address.
+
+        A missing account (404) truthfully has nonce 0; every other probe
+        failure or a malformed nonce raises — callers must never sign with
+        a fabricated nonce (#3092).
+        """
         params: dict[str, Any] = {}
         if chain_id:
             params["chain_id"] = chain_id
-        try:
-            client = self._ensure_client()
-            resp = await client.get(f"{self._rpc_url}/rpc/account/{address}", params=params)
-            if resp.status_code == 404:
-                return 0
-            resp.raise_for_status()
-            data = cast(dict[str, Any], resp.json())
-            return int(data.get("nonce", 0))
-        except (httpx.HTTPError, ValueError, TypeError, RuntimeError, OSError) as e:
-            logger.warning("Failed to get nonce for %s: %s — defaulting to 0", address, e)
+        client = self._ensure_client()
+        resp = await client.get(f"{self._rpc_url}/rpc/account/{address}", params=params)
+        if resp.status_code == 404:
             return 0
+        resp.raise_for_status()
+        data = cast(dict[str, Any], resp.json())
+        nonce = data["nonce"]
+        if isinstance(nonce, bool) or not isinstance(nonce, int) or nonce < 0:
+            raise ValueError(f"malformed nonce in account response for {address}: {nonce!r}")
+        return nonce
