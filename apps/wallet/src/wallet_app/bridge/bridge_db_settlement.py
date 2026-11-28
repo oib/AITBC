@@ -9,6 +9,7 @@ dedupe table. Connection handling, ``DB_PATH`` and the schema live in
 """
 
 import json
+import sqlite3
 from collections.abc import Collection
 from decimal import Decimal
 from typing import Any
@@ -301,16 +302,25 @@ def get_open_exchange_settlements() -> list[dict[str, Any]]:
     return [s for r in rows if (s := _row_to_settlement(r, _SETTLEMENT_SELECT_COLS)) is not None]
 
 
-def get_exchange_inflight_sweep() -> dict[str, Any] | None:
-    """The single in-flight exchange escrow sweep (settling/refunding), if any."""
+def get_exchange_inflight_sweep(exclude_id: str | None = None) -> dict[str, Any] | None:
+    """The single in-flight exchange escrow sweep (settling/refunding), if any.
+
+    ``exclude_id`` (#3371) skips one row *in SQL* — the old caller-side
+    ``LIMIT 1`` + compare could return the excluded row itself and mask a
+    SECOND in-flight settlement (the leg-2 residual the audit noted)."""
     conn = _connect_db()
     cursor = conn.cursor()
     placeholders = ", ".join("?" for _ in _EXCHANGE_SETTLEMENT_INFLIGHT_SWEEP_STATUSES)
-    cursor.execute(
-        # same literal-placeholder pattern
-        f"SELECT {', '.join(_SETTLEMENT_SELECT_COLS)} FROM exchange_settlements WHERE status IN ({placeholders}) LIMIT 1",  # nosec
-        _EXCHANGE_SETTLEMENT_INFLIGHT_SWEEP_STATUSES,
+    sql = (
+        f"SELECT {', '.join(_SETTLEMENT_SELECT_COLS)} FROM exchange_settlements "  # nosec
+        f"WHERE status IN ({placeholders})"
     )
+    params: list[Any] = list(_EXCHANGE_SETTLEMENT_INFLIGHT_SWEEP_STATUSES)
+    if exclude_id is not None:
+        sql += " AND id != ?"
+        params.append(exclude_id)
+    sql += " LIMIT 1"
+    cursor.execute(sql, params)
     row = cursor.fetchone()
     conn.close()
     return _row_to_settlement(row, _SETTLEMENT_SELECT_COLS)
@@ -557,8 +567,64 @@ def update_exchange_settlement(
     if expected_statuses is not None and not expected_statuses:
         raise ValueError("expected_statuses must be non-empty when given — an empty set would disable the CAS")
     conn = _connect_db()
-    cursor = conn.cursor()
+    try:
+        rows_affected = _apply_exchange_settlement_update(
+            conn,
+            settlement_id,
+            status,
+            eth_tx_hash=eth_tx_hash,
+            release_nonce=release_nonce,
+            settle_ait_tx_hash=settle_ait_tx_hash,
+            settle_fee_tx_hash=settle_fee_tx_hash,
+            refund_tx_hash=refund_tx_hash,
+            escrow_out_nonce=escrow_out_nonce,
+            escrow_out_tx=escrow_out_tx,
+            sweep_rebroadcasts=sweep_rebroadcasts,
+            sweep_last_height=sweep_last_height,
+            error=error,
+            resolved_by=resolved_by,
+            resolved_at=resolved_at,
+            operator_note=operator_note,
+            expected_statuses=expected_statuses,
+            clear_error=clear_error,
+            clear_escrow_intent=clear_escrow_intent,
+        )
+        conn.commit()
+        return rows_affected > 0
+    finally:
+        conn.close()
 
+
+def _apply_exchange_settlement_update(
+    conn: sqlite3.Connection,
+    settlement_id: str,
+    status: str,
+    *,
+    eth_tx_hash: str | None = None,
+    release_nonce: int | None = None,
+    settle_ait_tx_hash: str | None = None,
+    settle_fee_tx_hash: str | None = None,
+    refund_tx_hash: str | None = None,
+    escrow_out_nonce: int | None = None,
+    escrow_out_tx: str | None = None,
+    sweep_rebroadcasts: int | None = None,
+    sweep_last_height: int | None = None,
+    error: str | None = None,
+    resolved_by: str | None = None,
+    resolved_at: str | None = None,
+    operator_note: str | None = None,
+    expected_statuses: Collection[str] | None = None,
+    clear_error: bool = False,
+    clear_escrow_intent: bool = False,
+) -> int:
+    """The UPDATE half of update_exchange_settlement on an already-open
+    connection — the caller owns the transaction boundary so a guarded
+    resolve can run the inflight check and the write atomically (#3371).
+    Returns cursor.rowcount."""
+    if clear_error and error is not None:
+        raise ValueError("clear_error and error are mutually exclusive")
+    if clear_escrow_intent and (escrow_out_nonce is not None or escrow_out_tx is not None):
+        raise ValueError("clear_escrow_intent cannot be combined with escrow_out_nonce/escrow_out_tx")
     timestamp_field = None
     if status in ("releasing", "released"):
         timestamp_field = "released_at"
@@ -656,11 +722,110 @@ def update_exchange_settlement(
         expected = tuple(expected_statuses)
         query += f" AND status IN ({', '.join('?' for _ in expected)})"
         params = (*params, *expected)
-    cursor.execute(query, params)
-    conn.commit()
-    rows_affected = cursor.rowcount
-    conn.close()
-    return rows_affected > 0
+    cursor = conn.execute(query, params)
+    return cursor.rowcount
+
+
+def _escrow_inflight_blocker(conn: sqlite3.Connection, exclude_settlement_id: str | None = None) -> dict[str, Any] | None:
+    """First in-flight escrow sweep across BOTH tables — exchange
+    settling/refunding rows plus bridge_sell_locks settling/refunding —
+    or None (#3371). Both tables live in this DB file and draw nonces
+    from the same escrow account, so the union is the monitor's
+    serialization domain; ``exclude_settlement_id`` skips the row being
+    resolved (it may itself sit in an in-flight status)."""
+    statuses = _EXCHANGE_SETTLEMENT_INFLIGHT_SWEEP_STATUSES
+    placeholders = ", ".join("?" for _ in statuses)
+    sql = (
+        f"SELECT 'exchange' AS lane, id AS ref, status FROM exchange_settlements "  # nosec
+        f"WHERE status IN ({placeholders})"
+    )
+    params: list[Any] = list(statuses)
+    if exclude_settlement_id is not None:
+        sql += " AND id != ?"
+        params.append(exclude_settlement_id)
+    sql += " LIMIT 1"
+    row = conn.execute(sql, params).fetchone()
+    if row is not None:
+        return {"lane": row[0], "id": row[1], "status": row[2]}
+    # bridge_sell_locks shares the settling/refunding inflight vocabulary —
+    # same statuses, different table (get_sell_inflight_sweep's domain).
+    row = conn.execute(
+        f"SELECT 'sell' AS lane, ait_tx_hash AS ref, status FROM bridge_sell_locks "  # nosec
+        f"WHERE status IN ({placeholders}) LIMIT 1",
+        statuses,
+    ).fetchone()
+    if row is not None:
+        return {"lane": row[0], "id": row[1], "status": row[2]}
+    return None
+
+
+def exchange_escrow_inflight_blocker(exclude_settlement_id: str | None = None) -> dict[str, Any] | None:
+    """Read-only two-table inflight union for admin dry-runs (#3371) —
+    the same domain the monitor's ``_inflight_sweep`` serializes on."""
+    conn = _connect_db()
+    try:
+        return _escrow_inflight_blocker(conn, exclude_settlement_id)
+    finally:
+        conn.close()
+
+
+def resolve_exchange_settlement_guarded(
+    settlement_id: str,
+    status: str,
+    *,
+    expected_statuses: Collection[str],
+    sweep_rebroadcasts: int | None = None,
+    clear_escrow_intent: bool = False,
+    error: str | None = None,
+    resolved_by: str | None = None,
+    resolved_at: str | None = None,
+    operator_note: str | None = None,
+) -> tuple[str, dict[str, Any] | None]:
+    """Atomic operator resolve into an in-flight sweep status (#3371).
+
+    ``BEGIN IMMEDIATE`` serializes against every other bridge.db writer —
+    the monitor's status writes included — so the inflight check and the
+    CAS write cannot interleave with a sweep starting on either lane.
+    Inside the transaction the two-table union (the monitor's
+    serialization domain) is checked; the write lands only when no
+    escrow sweep is in flight.
+
+    Returns ``("ok", None)`` on write, ``("inflight", blocker)`` when
+    another sweep holds the lane (blocker carries lane/id/status for the
+    refusal message), ``("cas_lost", None)`` when the row moved."""
+    if status not in _EXCHANGE_SETTLEMENT_STATUSES:
+        raise ValueError(f"unknown settlement status: {status!r}")
+    if not expected_statuses:
+        raise ValueError("expected_statuses must be non-empty — an empty set would disable the CAS")
+    conn = _connect_db()
+    try:
+        conn.execute("BEGIN IMMEDIATE")
+        blocker = _escrow_inflight_blocker(conn, settlement_id)
+        if blocker is not None:
+            conn.rollback()
+            return "inflight", blocker
+        rowcount = _apply_exchange_settlement_update(
+            conn,
+            settlement_id,
+            status,
+            sweep_rebroadcasts=sweep_rebroadcasts,
+            clear_escrow_intent=clear_escrow_intent,
+            error=error,
+            resolved_by=resolved_by,
+            resolved_at=resolved_at,
+            operator_note=operator_note,
+            expected_statuses=expected_statuses,
+        )
+        if rowcount == 0:
+            conn.rollback()
+            return "cas_lost", None
+        conn.commit()
+        return "ok", None
+    except Exception:
+        conn.rollback()
+        raise
+    finally:
+        conn.close()
 
 
 def insert_monitor_mark(mark: str, detail: str | None = None, outcome: str | None = None) -> bool:
