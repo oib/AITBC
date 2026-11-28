@@ -1404,6 +1404,9 @@ API_KEY_HASH_SECRET=$(cat ${AITBC_ETC_DIR}/credentials/api_hash_secret)
 REDIS_URL=redis://localhost:6379/0
 EOF
     fi
+    # #3190: this file carries JWT_SECRET/API_KEY_HASH_SECRET — owner-only
+    # regardless of the ambient umask or a pre-existing 0644 file.
+    chmod 600 "$COORD_ENV"
     log "Wrote JWT_SECRET and API_KEY_HASH_SECRET to $COORD_ENV"
 
     # Create agent-coordinator env file (service references EnvironmentFile without '-' prefix,
@@ -1444,6 +1447,9 @@ EOF
     else
         log "Preserving existing $AGENT_COORD_ENV"
     fi
+    # #3190: tier passwords live in this file — owner-only on create AND on
+    # the preserve path (a pre-existing 0644 file must be tightened too).
+    chmod 600 "$AGENT_COORD_ENV"
 
     # Generate runtime secrets file for systemd services
     log "Generating runtime secrets file..."
@@ -1707,6 +1713,22 @@ ensure_service_env_files() {
         else
             chmod o-rwx "$common" 2>/dev/null || true
         fi
+    done
+
+    # #3190: the unit loop above only covers env files of LINKED units —
+    # on follower/customer roles the coordinator-api/exchange/wallet/p2p
+    # env files written by setup_postgresql_databases.sh (DATABASE_URL DB
+    # passwords) and the JWT_SECRET appended by setup_credentials have no
+    # linked unit and stayed 0644 world-readable. Sweep EVERY
+    # ${AITBC_ETC_DIR}/*.env so no env file keeps other-class access.
+    # bootstrap.env is the documented exception: it is the PUBLIC follower
+    # bootstrap rendered by scripts/ops/render-bootstrap-env.sh and served
+    # at /agent/bootstrap.env — it must stay world-readable.
+    local env_f
+    for env_f in "${AITBC_ETC_DIR}"/*.env; do
+        [ -e "$env_f" ] || continue
+        [ "$(basename "$env_f")" = "bootstrap.env" ] && continue
+        chmod o-rwx "$env_f" 2>/dev/null || true
     done
 
     success "Per-service environment files verified"

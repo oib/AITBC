@@ -777,6 +777,21 @@ ensure_env_files() {
             chmod o-rwx "$common" 2>/dev/null || true
         fi
     done
+
+    # #3190: the unit loop above only covers env files of ACTIVE/linked
+    # units — env files written for units this node does not run
+    # (coordinator-api/exchange/wallet/p2p on follower/customer roles)
+    # escaped it and stayed world-readable with DB passwords/JWT_SECRET.
+    # Sweep EVERY $AITBC_ETC_DIR/*.env so no env file keeps other-class
+    # access. bootstrap.env is the documented exception: the PUBLIC
+    # follower bootstrap served at /agent/bootstrap.env must stay
+    # world-readable.
+    local env_f
+    for env_f in "$AITBC_ETC_DIR"/*.env; do
+        [ -e "$env_f" ] || continue
+        [ "$(basename "$env_f")" = "bootstrap.env" ] && continue
+        chmod o-rwx "$env_f" 2>/dev/null || true
+    done
     success "Environment files verified"
 }
 
