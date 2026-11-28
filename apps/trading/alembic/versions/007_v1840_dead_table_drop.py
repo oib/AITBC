@@ -2,8 +2,10 @@
 
 The #1603 dead-table inventory flagged both as write-only/dead mirrors —
 models existed and 003_v023 created them, but nothing in
-apps/trading/src selects, inserts or updates them. Live-DB census
-(pg_stat_user_tables, all 5 nodes) confirmed both empty.
+apps/trading/src selects, inserts or updates them. The fleet runs SQLite
+(no DB_TYPE/DATABASE_URL override on any host), so there is no
+pg_stat_user_tables census to cite; the check was a code-level audit of
+all readers/writers plus the empty-table state on the live databases.
 
 ``trade_settlements`` is deliberately NOT dropped — the orphan-pair
 design decision is still open (#1840 HOLD).
