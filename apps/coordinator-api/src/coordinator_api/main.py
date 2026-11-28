@@ -894,30 +894,21 @@ def _register_error_handlers(app: FastAPI) -> None:
 def _register_health_endpoints(app: FastAPI) -> None:
     """Health, liveness, and readiness probes."""
 
+    # #3127: probe bodies are public — operational state only. ``env``
+    # disclosed the deployment environment (internal config) and the
+    # interpreter version is diagnostics, not probe state; neither belongs
+    # on an unauthenticated surface.
     @app.get("/health", tags=["health"], summary="Service healthcheck")
     async def health() -> dict[str, str]:
-        import sys
-
-        return {
-            "status": "ok",
-            "env": settings.environment,
-            "python_version": f"{sys.version_info.major}.{sys.version_info.minor}.{sys.version_info.micro}",
-        }
+        return {"status": "ok", "service": "coordinator-api"}
 
     @app.get("/health/live", tags=["health"], summary="Liveness probe")
     async def liveness() -> dict[str, str]:
-        import sys
-
-        return {
-            "status": "alive",
-            "python_version": f"{sys.version_info.major}.{sys.version_info.minor}.{sys.version_info.micro}",
-        }
+        return {"status": "alive", "service": "coordinator-api"}
 
     @app.get("/health/ready", tags=["health"], summary="Readiness probe")
     async def readiness() -> Response:
         try:
-            import sys
-
             from sqlalchemy import text
 
             from .storage import get_session
@@ -927,15 +918,16 @@ def _register_health_endpoints(app: FastAPI) -> None:
                 break
             return JSONResponse(
                 status_code=200,
-                content={
-                    "status": "ready",
-                    "database": "connected",
-                    "python_version": f"{sys.version_info.major}.{sys.version_info.minor}.{sys.version_info.micro}",
-                },
+                content={"status": "ready", "service": "coordinator-api", "database": "connected"},
             )
         except _OPS_ERRORS as e:
+            # The exception text can carry the DSN — host, port, credentials —
+            # so it goes to the log only; /health/ready is unauthenticated.
             logger.error("Readiness check failed", extra={"exc": str(e)})
-            return JSONResponse(status_code=503, content={"status": "not ready", "error": "Service not ready"})
+            return JSONResponse(
+                status_code=503,
+                content={"status": "not_ready", "service": "coordinator-api", "error": "readiness check failed"},
+            )
 
 
 def _check_duplicate_routes(app: FastAPI) -> None:
