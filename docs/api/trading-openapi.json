@@ -2174,7 +2174,7 @@
           "inter-chain"
         ],
         "summary": "Cancel Inter Chain Trade",
-        "description": "Cancel a pending inter-chain trade.\n\nOnly ``pending`` trades can be cancelled (#1562); matched trades are\nrefused because settlement may already be in flight \u2014 the response\ncarries the trade's current status either way.",
+        "description": "Cancel an inter-chain trade.\n\n``pending`` trades always cancel; ``matched`` trades cancel while no\nsettlement exists (``settlement_phase == 'none'``, no ``escrow_id``) \u2014\nsince #2385 retired settlement no matched trade can acquire one, so\nevery matched trade is exitable (#3286). The response carries the\ntrade's current status either way.",
         "operationId": "cancel_inter_chain_trade_v1_trading_inter_chain__trade_id__cancel_post",
         "parameters": [
           {
