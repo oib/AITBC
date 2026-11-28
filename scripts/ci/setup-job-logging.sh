@@ -27,7 +27,16 @@ INDEX_FILE="$LOG_DIR/index.tsv"
 LATEST_FILE="$LOG_DIR/latest.log"
 WORKFLOW_LATEST_FILE="$LOG_DIR/latest-${SAFE_WORKFLOW}.log"
 JOB_LATEST_FILE="$LOG_DIR/latest-${SAFE_WORKFLOW}-${SAFE_JOB}.log"
-ENV_FILE="/tmp/aitbc-ci-log-${RUN_ID}-${SAFE_JOB}.env"
+# BASH_ENV is sourced by every later bash step of the job, so this file must
+# be unpredictable and private: a fixed /tmp name let another local user
+# pre-create the path (or a symlink at it) and get code executed inside the
+# CI job, tokens included (#3205). mktemp gives a unique 0600 file in a
+# private dir; RUNNER_TEMP is the runner's per-job scratch, $HOME the
+# fallback for local runs.
+ENV_DIR="${RUNNER_TEMP:-${AITBC_CI_LOG_ENV_DIR:-${HOME:-/tmp}}}"
+mkdir -p "$ENV_DIR"
+ENV_FILE="$(mktemp "$ENV_DIR/aitbc-ci-log.XXXXXX")"
+chmod 600 "$ENV_FILE"
 
 : > "$LOG_FILE"
 touch "$INDEX_FILE"
