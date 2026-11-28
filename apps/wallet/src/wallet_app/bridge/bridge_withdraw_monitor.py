@@ -1561,6 +1561,24 @@ async def _awaiting_row_pricing_and_gate(
     return cast(Decimal, amount_eth)
 
 
+def _release_intent_recorded(ait_tx_hash: str) -> bool:
+    """True when the withdrawal row carries a persisted release intent —
+    ``release_nonce`` or the deterministic ``eth_tx_hash`` written before
+    broadcast (#3327).
+
+    Only then may a drain failure reach ``_resolve_release_failure``:
+    with no intent, 'absent_expired' proves nothing (nothing was ever
+    sent), and resolving would refund a burn that may still be shallow
+    or reorgable — a double credit once the burn confirms. An unreadable
+    row cannot prove an intent either, so it answers False: leaving the
+    row for the next poll is always the safe side."""
+    try:
+        row = get_withdrawal_by_ait_tx_hash(ait_tx_hash)
+    except sqlite3.Error:
+        return False
+    return bool(row and (row.get("release_nonce") is not None or row.get("eth_tx_hash")))
+
+
 async def _drain_awaiting_depth(head_height: int) -> dict[str, int]:
     """Re-check 'awaiting_depth' rows against the canonical chain.
 
@@ -1612,6 +1630,14 @@ async def _drain_awaiting_depth(head_height: int) -> dict[str, int]:
         except _OPS_ERRORS as e:
             drained["still_waiting"] += 1
             logger.error("Awaiting-depth drain failed for withdrawal %s: %s", ait_tx_hash, e)
+            if not _release_intent_recorded(ait_tx_hash):
+                # #3327: the failure happened before any release intent
+                # persisted — a transient RPC/price/DB fault, not a
+                # release outcome. Resolving would read 'no intent' as
+                # proven not_sent and refund a burn that may still be
+                # shallow or reorgable. Leave the row; the next poll
+                # re-runs the whole gate.
+                continue
             try:
                 await _resolve_release_failure(ait_tx_hash, row["from_address"], Decimal(str(row["amount_ait"])), e)
             except Exception as e2:  # noqa: BLE001 - containment: a failed drain row must not kill the pass
@@ -1652,6 +1678,11 @@ async def _drain_pending_releases() -> dict[str, int]:
         except _OPS_ERRORS as e:
             drained["still_waiting"] += 1
             logger.error("Pending-release drain failed for withdrawal %s: %s", row["ait_tx_hash"], e)
+            if not _release_intent_recorded(row["ait_tx_hash"]):
+                # #3327: same pre-intent guard as the awaiting-depth drain
+                # — a transient fault before the intent persisted is not
+                # a release outcome; the row stays 'pending' for retry.
+                continue
             try:
                 await _resolve_release_failure(row["ait_tx_hash"], row["from_address"], Decimal(str(row["amount_ait"])), e)
             except Exception as e2:  # noqa: BLE001 - containment: a failed drain row must not kill the pass

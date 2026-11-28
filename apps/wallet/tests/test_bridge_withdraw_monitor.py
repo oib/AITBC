@@ -2251,3 +2251,176 @@ class TestRejectedThenSealed:
         outcome = await monitor_env._process_withdrawal(tx, head_height=200)
         assert outcome == "duplicate"
         assert get_withdrawal_by_ait_tx_hash(tx["tx_hash"])["status"] == "orphaned"
+
+
+class TestAwaitingDepthPreIntentFailures:
+    """#3327: a transient failure BEFORE any release intent persists must
+    leave the row for the next poll — never reach _resolve_release_failure,
+    which reads 'no intent recorded' as proven not_sent and refunds a burn
+    that may still be shallow or reorgable (the double credit)."""
+
+    @staticmethod
+    def _awaiting_row(ait: str) -> None:
+        insert_withdrawal(
+            ait_tx_hash=ait,
+            from_address="0x" + "11" * 20,
+            eth_address="0x" + "22" * 20,
+            amount_ait=Decimal("1"),
+            fee_ait=Decimal("0"),
+            net_ait=Decimal("1"),
+            amount_eth=Decimal("0"),
+            status="awaiting_depth",
+            ait_block_height=100,
+            ait_block_hash="0x" + "ab" * 32,
+        )
+
+    @staticmethod
+    def _confirmed(h):
+        async def _c(h_):
+            return {"block_height": 100, "block_hash": "0x" + "ab" * 32, "status": "confirmed"}
+
+        return _c
+
+    @pytest.mark.asyncio
+    async def test_connect_error_leaves_row_and_never_resolves(self, monitor_env, monkeypatch):
+        """The audit pin: ConnectError inside _fetch_withdraw_tx — the row
+        stays awaiting_depth, the resolver is never invoked, and the next
+        healthy poll releases normally."""
+        import httpx
+        from unittest.mock import AsyncMock
+
+        from wallet_app.bridge.bridge_db import update_withdrawal_status
+
+        ait = "0x" + "f" * 64
+        self._awaiting_row(ait)
+        resolve = AsyncMock()
+        monkeypatch.setattr(monitor_env, "_resolve_release_failure", resolve)
+
+        async def _down(h):
+            raise httpx.ConnectError("rpc down", request=httpx.Request("GET", "http://localhost:0/rpc"))
+
+        released = []
+
+        async def _release(wid, h, addr, amt, **kw):
+            released.append(h)
+            update_withdrawal_status(h, "releasing", eth_tx_hash="0x" + "cc" * 32, release_nonce=7)
+            return "0x" + "cc" * 32
+
+        monkeypatch.setattr(monitor_env, "_fetch_withdraw_tx", _down)
+        monkeypatch.setattr(monitor_env, "_release_eth_for_withdrawal", _release)
+
+        async def _price(gross):
+            return {"amount_eth": Decimal("0.001"), "fee_ait": Decimal("0.05"), "net_ait": gross - Decimal("0.05")}
+
+        monkeypatch.setattr(monitor_env, "calculate_eth_amount", _price)
+
+        drained = await monitor_env._drain_awaiting_depth(200)
+        assert drained["still_waiting"] == 1
+        assert drained["orphaned"] == 0
+        row = get_withdrawal_by_ait_tx_hash(ait)
+        assert row["status"] == "awaiting_depth"
+        resolve.assert_not_awaited()
+        assert released == []
+
+        # RPC recovers — the next drain promotes and releases the same row.
+        monkeypatch.setattr(monitor_env, "_fetch_withdraw_tx", self._confirmed(200))
+        await monitor_env._drain_awaiting_depth(200)
+        assert get_withdrawal_by_ait_tx_hash(ait)["status"] == "releasing"
+        assert released == [ait]
+
+    @pytest.mark.asyncio
+    async def test_pricing_fault_leaves_awaiting_depth_row(self, monitor_env, monkeypatch):
+        """A price-oracle fault inside the gate is pre-intent too — the
+        row keeps waiting instead of being failed+refunded."""
+        from unittest.mock import AsyncMock
+
+        ait = "0x" + "e" * 64
+        self._awaiting_row(ait)
+        resolve = AsyncMock()
+        monkeypatch.setattr(monitor_env, "_resolve_release_failure", resolve)
+        monkeypatch.setattr(monitor_env, "_fetch_withdraw_tx", self._confirmed(200))
+
+        async def _price_boom(gross):
+            raise RuntimeError("price oracle down")
+
+        monkeypatch.setattr(monitor_env, "calculate_eth_amount", _price_boom)
+
+        drained = await monitor_env._drain_awaiting_depth(200)
+        assert drained["still_waiting"] == 1
+        assert get_withdrawal_by_ait_tx_hash(ait)["status"] == "awaiting_depth"
+        resolve.assert_not_awaited()
+
+    @pytest.mark.asyncio
+    async def test_pre_intent_release_fault_leaves_pending_row(self, monitor_env, monkeypatch):
+        """The gate CAS'd the row to 'pending', then the release attempt
+        died before persisting an intent (gas oracle down) — the row must
+        stay 'pending' for the pending-release drain, not fail+refund."""
+        from unittest.mock import AsyncMock
+
+        from wallet_app.bridge.bridge_db import update_withdrawal_status
+
+        ait = "0x" + "d" * 64
+        self._awaiting_row(ait)
+        resolve = AsyncMock()
+        monkeypatch.setattr(monitor_env, "_resolve_release_failure", resolve)
+        monkeypatch.setattr(monitor_env, "_fetch_withdraw_tx", self._confirmed(200))
+
+        async def _price(gross):
+            return {"amount_eth": Decimal("0.001"), "fee_ait": Decimal("0.05"), "net_ait": gross - Decimal("0.05")}
+
+        monkeypatch.setattr(monitor_env, "calculate_eth_amount", _price)
+
+        async def _release_no_intent(wid, h, addr, amt, **kw):
+            raise RuntimeError("gas oracle down")
+
+        monkeypatch.setattr(monitor_env, "_release_eth_for_withdrawal", _release_no_intent)
+
+        drained = await monitor_env._drain_awaiting_depth(200)
+        assert drained["still_waiting"] == 1
+        row = get_withdrawal_by_ait_tx_hash(ait)
+        assert row["status"] == "pending"  # priced + CAS'd, awaiting retry
+        assert row["release_nonce"] is None and not row["eth_tx_hash"]
+        resolve.assert_not_awaited()
+
+        # The pending-release drain owns the retry once the fault clears.
+        released = []
+
+        async def _release_ok(wid, h, addr, amt, **kw):
+            released.append(h)
+            update_withdrawal_status(h, "releasing", eth_tx_hash="0x" + "cc" * 32, release_nonce=7)
+            return "0x" + "cc" * 32
+
+        monkeypatch.setattr(monitor_env, "_release_eth_for_withdrawal", _release_ok)
+        await monitor_env._drain_pending_releases()
+        assert released == [ait]
+
+    @pytest.mark.asyncio
+    async def test_post_intent_failure_still_reaches_resolver(self, monitor_env, monkeypatch):
+        """Control: once the intent persisted (nonce + deterministic hash),
+        a broadcast failure legitimately reaches _resolve_release_failure —
+        the on-chain verifier owns the outcome from there."""
+        from unittest.mock import AsyncMock
+
+        from wallet_app.bridge.bridge_db import update_withdrawal_status
+
+        ait = "0x" + "c" * 64
+        self._awaiting_row(ait)
+        resolve = AsyncMock()
+        monkeypatch.setattr(monitor_env, "_resolve_release_failure", resolve)
+        monkeypatch.setattr(monitor_env, "_fetch_withdraw_tx", self._confirmed(200))
+
+        async def _price(gross):
+            return {"amount_eth": Decimal("0.001"), "fee_ait": Decimal("0.05"), "net_ait": gross - Decimal("0.05")}
+
+        monkeypatch.setattr(monitor_env, "calculate_eth_amount", _price)
+
+        async def _release_post_intent(wid, h, addr, amt, **kw):
+            update_withdrawal_status(h, "releasing", eth_tx_hash="0x" + "cc" * 32, release_nonce=7)
+            raise RuntimeError("broadcast dropped")
+
+        monkeypatch.setattr(monitor_env, "_release_eth_for_withdrawal", _release_post_intent)
+
+        drained = await monitor_env._drain_awaiting_depth(200)
+        assert drained["still_waiting"] == 1
+        resolve.assert_awaited_once()
+        assert resolve.await_args.args[0] == ait
