@@ -2,7 +2,6 @@ from __future__ import annotations
 
 import math
 import time
-import uuid
 from typing import Annotated, Any
 
 from fastapi import APIRouter, Depends, HTTPException, status
@@ -90,23 +89,23 @@ async def match_endpoint(
         if await match_repo.get_request_by_job_id(payload.job_id) is not None:
             return await _respond_without_writes()
 
+        # #3218: validate requirements and select candidates BEFORE the
+        # first write — a 400 (or any later failure) must not burn job_id
+        # behind a committed MatchRequest whose replay path then returns
+        # candidates while no MatchResult row is ever written.
+        candidates = await _candidates_for()
+
         try:
-            request = await match_repo.create_request(
+            await match_repo.create_request_with_results(
                 job_id=payload.job_id,
                 requirements=requirements,
                 hints=payload.hints,
                 top_k=top_k,
+                candidates=candidates,
             )
         except IntegrityError:
             await session.rollback()
             return await _respond_without_writes()
-
-        candidates = await _candidates_for()
-
-        await match_repo.add_results(
-            request_id=uuid.UUID(str(request.id)),
-            candidates=candidates,
-        )
 
         match_candidates_returned.inc(len(candidates))
         duration = time.perf_counter() - start
