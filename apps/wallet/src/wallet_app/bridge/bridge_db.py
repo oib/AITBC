@@ -52,6 +52,7 @@ if TYPE_CHECKING:
         get_sell_quotes_by_status,
         insert_sell_lock,
         insert_sell_quote,
+        purge_old_sell_quotes,
         update_sell_lock_status,
         update_sell_lock_block,
         update_sell_quote_status,
@@ -535,6 +536,13 @@ def init_db() -> None:
     _add_column_if_not_exists(conn, "bridge_sell_locks", "operator_note", "TEXT")
 
     conn.execute("CREATE INDEX IF NOT EXISTS idx_bridge_sell_locks_status ON bridge_sell_locks(status)")
+    # #3363: the per-shop quote lookups filter LOWER(shop_ait_address) —
+    # an expression index keeps them off a full table scan; the plain
+    # status index serves the poll's get_sell_quotes_by_status worklist.
+    conn.execute(
+        "CREATE INDEX IF NOT EXISTS idx_bridge_sell_quotes_shop_status ON bridge_sell_quotes(LOWER(shop_ait_address), status)"
+    )
+    conn.execute("CREATE INDEX IF NOT EXISTS idx_bridge_sell_quotes_status ON bridge_sell_quotes(status)")
 
     # ETH-8 phase 3 (dark): trade settlement ledger. The authoritative state
     # machine for exchange trades — the exchange service only ever *mirrors*
@@ -814,6 +822,7 @@ _NAME_TO_MODULE = {
     "_SELL_OPEN_STATUSES": "bridge_db_sell",
     "insert_sell_quote": "bridge_db_sell",
     "insert_sell_quote_capped": "bridge_db_sell",
+    "purge_old_sell_quotes": "bridge_db_sell",
     "get_sell_quote": "bridge_db_sell",
     "get_all_sell_quotes": "bridge_db_sell",
     "count_open_sell_quotes": "bridge_db_sell",
@@ -897,6 +906,7 @@ __all__ = [
     "update_release_attempt",
     "get_release_attempts",
     "insert_sell_quote",
+    "purge_old_sell_quotes",
     "get_sell_quote",
     "get_all_sell_quotes",
     "count_open_sell_quotes",
