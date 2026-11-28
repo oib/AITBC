@@ -100,23 +100,28 @@ def insert_exchange_settlement(
     """Record a settlement for a trade (or an order refund). Returns the new
     row id, or None when (kind, ref_id) already exists — the UNIQUE pair
     makes a second settlement row for one trade structurally impossible.
-    kind is validated in Python: INSERT OR IGNORE would otherwise swallow a
-    CHECK violation and make a caller bug look like a dedupe."""
+    The id is a full uuid4: the old 8-hex prefix made a primary-key
+    collision birthday-reachable (~1% by ~9k rows) and OR IGNORE reported
+    it as a dedupe, parking a false operator-refund row ahead of the real
+    one (#3378). ON CONFLICT names the (kind, ref_id) arbiter explicitly —
+    a PK/NOT NULL/CHECK violation raises instead of looking like a dedupe.
+    kind is still validated in Python so a caller bug fails before the DB."""
     if kind not in ("trade", "order_refund"):
         raise ValueError(f"unknown settlement kind: {kind!r}")
     import uuid
 
-    settlement_id = f"exs_{uuid.uuid4().hex[:8]}"
+    settlement_id = f"exs_{uuid.uuid4().hex}"
     conn = _connect_db()
     cursor = conn.cursor()
     cursor.execute(
         """
-        INSERT OR IGNORE INTO exchange_settlements (
+        INSERT INTO exchange_settlements (
             id, kind, ref_id, buy_order_id, sell_order_id,
             buyer_address, seller_address, seller_eth_address,
             amount_ait, eth_amount, fee_ait, status, created_at, lock_tx_hash
         )
         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'locked', ?, ?)
+        ON CONFLICT(kind, ref_id) DO NOTHING
         """,
         (
             settlement_id,
