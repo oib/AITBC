@@ -265,6 +265,7 @@ def sell_status_document() -> dict[str, Any]:
     doc: dict[str, Any] = {
         "enabled": enabled,
         "reason": reason,
+        "auto_poll": is_sell_polling_enabled(),
         "feature_enabled": sell_feature_enabled(),
         "flags": {
             "bridge_enabled": bool(wdm.BRIDGE_ENABLED),
@@ -807,7 +808,7 @@ def _handle_escrow_lock_tx(cfg: SellConfig, tx: dict[str, Any], funding: set[str
         quote = None
         error = "lock sender does not match quote's shop_ait_address"
     status = "locked" if quote else "orphaned"
-    insert_sell_lock(
+    lock_id = insert_sell_lock(
         ait_tx_hash=ait_tx_hash,
         shop_ait_address=sender,
         shop_eth_address=(quote or {}).get("shop_eth_address"),
@@ -818,6 +819,10 @@ def _handle_escrow_lock_tx(cfg: SellConfig, tx: dict[str, Any], funding: set[str
         lock_block_hash=tx.get("block_hash"),
         error=error,
     )
+    if lock_id is None:
+        # ait_tx_hash dedupe or PK collision handled inside insert_sell_lock —
+        # still a scanned candidate, just not a new record (#3362).
+        return True, False
     logger.info(
         "Recorded sell lock %s: %s AIT from %s (quote %s)",
         ait_tx_hash,
@@ -1004,18 +1009,20 @@ def start_sell_monitoring() -> asyncio.Task[None] | None:
         return None
 
     try:
-        task = create_task_with_logging(sell_monitor_loop(), name="sell_escrow_monitor")
-        return task
+        return create_task_with_logging(sell_monitor_loop(), name="sell_escrow_monitor")
     except RuntimeError:
-        logger.debug("No event loop running; starting sell monitor in a thread", exc_info=True)
-        import threading
-
-        def _run_sync() -> None:
-            asyncio.run(sell_monitor_loop())
-
-        monitor_thread = threading.Thread(target=_run_sync, daemon=True)
-        monitor_thread.start()
+        # #3362: no fallback thread — the lane shares AIT_ESCROW_SWEEP_LOCK
+        # with the exchange settlement lane and that asyncio.Lock is
+        # loop-bound; a second loop in a spawned thread would split its
+        # exclusion. The only caller is the app lifespan, which always has
+        # a running loop; anything else is a wiring bug and must be loud.
+        logger.error("No running event loop — sell escrow monitor not started")
         return None
+
+
+def is_sell_polling_enabled() -> bool:
+    """Return whether the sell escrow auto-poll loop is enabled."""
+    return _sell_polling_enabled
 
 
 def set_sell_polling_enabled(enabled: bool) -> None:

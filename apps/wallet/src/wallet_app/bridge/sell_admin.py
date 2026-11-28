@@ -593,8 +593,6 @@ async def _cmd_write_off(db: Any, args: argparse.Namespace) -> int:
         return 1
 
     click.echo(f"planned write: status=written_off reason={args.reason}")
-    if row.get("eth_tx_hash") or row.get("released_at"):
-        click.echo("note: the ETH leg already left — the write-off records the AIT leg as abandoned")
     if not args.confirm:
         click.echo("dry-run: no write. Re-run with --confirm --note '…' to write off.")
         return 0

@@ -1107,6 +1107,11 @@ def start_exchange_settlement_monitoring() -> asyncio.Task[None] | None:
         return None
 
 
+def is_exchange_polling_enabled() -> bool:
+    """Return whether the exchange settlement auto-poll loop is enabled."""
+    return _exchange_polling_enabled
+
+
 def set_exchange_polling_enabled(enabled: bool) -> None:
     global _exchange_polling_enabled
     _exchange_polling_enabled = enabled
