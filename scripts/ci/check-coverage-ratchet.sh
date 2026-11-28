@@ -54,6 +54,15 @@
 # A nonzero pytest exit does NOT by itself fail this gate — test redness is
 # gated by the suite runs; coverage floors are the delta this ratchet owns.
 # But if pytest dies before writing the JSON report the script fails closed.
+#
+# Gate semantics live in scripts/ci/coverage_ratchet_gate.py (#3197):
+#   - a floored file dropping below its floor FAILS (unchanged),
+#   - a baseline floor whose file is no longer measured (STALE) FAILS —
+#     floors must not expire silently,
+#   - a measured file inside the money/consensus scope with NO floor FAILS —
+#     the c901/module-size splits shipped measured modules with no enforced
+#     coverage while the ratchet only warned,
+#   - a measured file outside the scope still only warns.
 set -euo pipefail
 REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
 cd "$REPO_ROOT"
@@ -75,6 +84,23 @@ fi
 COV_PKGS="aitbc_chain.consensus aitbc_chain.cross_chain aitbc_chain.state aitbc_chain.contracts.escrow aitbc_chain.rpc.escrow_routes"
 COV_ARGS=()
 for pkg in $COV_PKGS; do COV_ARGS+=(--cov="$pkg"); done
+
+# Money/consensus scope for the gate (#3197): every measured file under one
+# of these repo-relative prefixes (or exactly equal to a non-'/' entry, for
+# --cov targets that name a single module) MUST carry a floor in
+# coverage-baseline.txt; a measured file outside the scope only warns.
+# Kept in sync with COV_PKGS by hand — a --cov target added without a scope
+# entry degrades to warn-only, never to a silent pass.
+NODE_SRC="apps/blockchain-node/src"
+COORD_SRC="apps/coordinator-api/src"
+COV_SCOPE_PREFIXES=(
+  "$NODE_SRC/aitbc_chain/consensus/"
+  "$NODE_SRC/aitbc_chain/cross_chain/"
+  "$NODE_SRC/aitbc_chain/state/"
+  "$NODE_SRC/aitbc_chain/contracts/escrow.py"
+  "$NODE_SRC/aitbc_chain/rpc/escrow_routes.py"
+  "$COORD_SRC/coordinator_api/contexts/payments/"
+)
 
 WORK="$(mktemp -d)"
 REPORT="$WORK/coverage.json"
@@ -104,68 +130,15 @@ if [ ! -s "$REPORT" ]; then
   exit 1
 fi
 
+GATE=("$PYTHON" "$REPO_ROOT/scripts/ci/coverage_ratchet_gate.py"
+  --report "$REPORT" --baseline "$BASELINE")
+for prefix in "${COV_SCOPE_PREFIXES[@]}"; do
+  GATE+=(--scope-prefix "$prefix")
+done
+
 if [ "${1:-}" = "--update" ]; then
-  "$PYTHON" - "$REPORT" "$BASELINE" <<'PYEOF'
-import json, math, sys
-report, baseline = sys.argv[1], sys.argv[2]
-d = json.load(open(report))
-rows = []
-for f, s in sorted(d['files'].items()):
-    rows.append(f"{math.floor(s['summary']['percent_covered']):3d} {f}")
-head = [
-    '# Coverage floors for the money/consensus ratchet (#1860).',
-    '# Format: <floor_pct> <repo-relative path>. Floors are the measured',
-    '# percent_covered rounded DOWN to the integer, so sub-percent noise cannot',
-    '# trip the gate. Regenerate ONLY via scripts/ci/check-coverage-ratchet.sh --update.',
-    '#',
-]
-open(baseline, 'w').write('\n'.join(head + rows) + '\n')
-print(f'coverage baseline updated: {len(rows)} files')
-PYEOF
+  "${GATE[@]}" --update
   exit 0
 fi
 
-"$PYTHON" - "$REPORT" "$BASELINE" <<'PYEOF'
-import json, sys
-report, baseline = sys.argv[1], sys.argv[2]
-
-base = {}
-for line in open(baseline):
-    line = line.strip()
-    if not line or line.startswith('#'):
-        continue
-    floor, _, path = line.partition(' ')
-    base[path.strip()] = int(floor)
-
-d = json.load(open(report))
-measured = {f: s['summary']['percent_covered'] for f, s in d['files'].items()}
-
-status = 0
-for path, floor in sorted(base.items()):
-    if path not in measured:
-        print(f'coverage ratchet: STALE floor {path} (no longer measured — module moved or --cov target dropped); run --update')
-        continue
-    pct = measured[path]
-    if pct < floor:
-        print(f'coverage regression: {path} is {pct:.2f}% (floor {floor}%)')
-        status = 1
-    elif pct >= floor + 1:
-        print(f'coverage improvement: {path} is {pct:.2f}% (floor {floor}%) — run scripts/ci/check-coverage-ratchet.sh --update')
-
-new_files = sorted(set(measured) - set(base))
-for path in new_files:
-    print(f'coverage ratchet: WARNING {path} is measured ({measured[path]:.2f}%) but has no floor — run --update to pin it')
-
-if status == 0:
-    print(f'coverage ratchet: no coverage drop across {len(base)} floored files (total {d["totals"]["percent_covered"]:.2f}%)')
-else:
-    print('''
-A money/consensus path lost coverage. Add or fix tests that exercise the
-dropped lines — do NOT regenerate the baseline to hide the loss. Re-run
-with --update only after coverage legitimately improved or the measured
-set intentionally changed:
-
-    scripts/ci/check-coverage-ratchet.sh --update
-''', file=sys.stderr)
-sys.exit(status)
-PYEOF
+"${GATE[@]}"
