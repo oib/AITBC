@@ -2,6 +2,7 @@ from __future__ import annotations
 
 from typing import Annotated
 
+from aitbc.aitbc_logging import get_logger
 from fastapi import APIRouter, Depends, Response, status
 from redis.asyncio import Redis
 from redis.exceptions import RedisError
@@ -14,6 +15,8 @@ from poolhub.repositories.miner_repository import MinerRepository
 from ..deps import db_session_dep, redis_dep
 from ..prometheus import miners_online_gauge
 from ..schemas import HealthResponse
+
+logger = get_logger(__name__)
 
 # Health probes must degrade to ok=False, never raise: DB driver errors,
 # redis driver errors, and transport-level timeouts are the expected surface.
@@ -38,6 +41,9 @@ async def health_endpoint(
 ) -> HealthResponse:
     db_ok = True
     redis_ok = True
+    # #3226: this endpoint is unauthenticated and proxied publicly — driver
+    # exceptions carry host/port/database/role names, so the public body gets
+    # a short code and the detail goes to the log only.
     db_error: str | None = None
     redis_error: str | None = None
 
@@ -45,13 +51,15 @@ async def health_endpoint(
         await session.execute(text("SELECT 1"))
     except _OPS_ERRORS as exc:
         db_ok = False
-        db_error = str(exc)
+        db_error = "db_unreachable"
+        logger.warning("health db probe failed: %s", exc)
 
     try:
         await redis.ping()
     except _OPS_ERRORS as exc:
         redis_ok = False
-        redis_error = str(exc)
+        redis_error = "redis_unreachable"
+        logger.warning("health redis probe failed: %s", exc)
 
     # This is another query against the same session, so it fails whenever the
     # SELECT 1 above failed.  Guarding it is the whole point: unguarded, the
@@ -62,7 +70,8 @@ async def health_endpoint(
     try:
         active_miners = await MinerRepository(session, redis).list_active_miners()
     except _OPS_ERRORS as exc:
-        miners_error = str(exc)
+        miners_error = "miners_query_failed"
+        logger.warning("health miners probe failed: %s", exc)
     else:
         miners_online = len(active_miners)
         # Only on success: setting the gauge to 0 on failure is indistinguishable
