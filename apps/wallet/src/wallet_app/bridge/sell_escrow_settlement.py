@@ -811,6 +811,21 @@ async def _release_eth_for_lock(cfg: SellConfig, row: dict[str, Any], amount_eth
     )
 
 
+async def _resolve_release_failure_guarded(cfg: SellConfig, row: dict[str, Any], exc: Exception) -> None:
+    """#3328: route a release failure to the not-sent resolver only when a
+    persisted intent exists. A pre-intent failure — gas/estimate RPC,
+    balance read, release key, flock — left nothing on chain; the row
+    keeps its release-admissible status and the next poll retries."""
+    if not _sell_release_intent_recorded(row["ait_tx_hash"]):
+        logger.warning(
+            "Sell lock %s: pre-intent release failure — row stays %s for retry",
+            row["ait_tx_hash"],
+            row["status"],
+        )
+        return
+    await _resolve_lock_release_failure(cfg, row, exc)
+
+
 async def _resolve_lock_release_failure(cfg: SellConfig, row: dict[str, Any], exc: Exception) -> None:
     """Same rule as withdrawals: refund only on positive proof of no send."""
     # The snapshot status is stale by now: the 'releasing' intent write
@@ -977,6 +992,24 @@ async def _admission_precheck(cfg: SellConfig, row: dict[str, Any]) -> bool:
     return await _release_canonical_gate(row)
 
 
+def _sell_release_intent_recorded(ait_tx_hash: str) -> bool:
+    """#3328: True when the lock carries a persisted release intent.
+
+    The 'releasing' intent write (``eth_tx_hash`` + ``release_nonce``)
+    lands before broadcast; only a failure AFTER it may reach the
+    not-sent resolver. A pre-intent failure left nothing on chain, so
+    the row must stay open for retry, never be refunded as 'not_sent'.
+    An unreadable row answers False — leaving it is always the safe side.
+    """
+    try:
+        fresh = get_sell_lock_by_ait_tx_hash(ait_tx_hash)
+    except Exception:  # noqa: BLE001 - unreadable row: do not resolve blind
+        return False
+    if not fresh:
+        return False
+    return bool(fresh.get("eth_tx_hash") or fresh.get("release_nonce") is not None)
+
+
 async def _handle_locked(cfg: SellConfig, row: dict[str, Any]) -> None:
     """Admission path for a recorded lock: quote match → deadline →
     expiry/requote → feed freshness → caps → release."""
@@ -1043,7 +1076,7 @@ async def _handle_locked(cfg: SellConfig, row: dict[str, Any]) -> None:
         raise
     except Exception as e:  # noqa: BLE001 - release failure resolved in-place, never raised into the poll
         logger.error("ETH release failed for sell lock %s: %s", row["ait_tx_hash"], e)
-        await _resolve_lock_release_failure(cfg, row, e)
+        await _resolve_release_failure_guarded(cfg, row, e)
 
 
 async def _handle_orphaned(cfg: SellConfig, row: dict[str, Any]) -> None:

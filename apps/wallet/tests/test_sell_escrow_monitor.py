@@ -2200,3 +2200,40 @@ class TestConfigEnvValidation:
         monkeypatch.delenv("SELL_SEAL_DEPTH", raising=False)
         monkeypatch.delenv("BRIDGE_CONFIRMATIONS", raising=False)
         assert sellmon._sell_config().sell_seal_depth == 3
+
+
+class TestPreIntentReleaseRetry:
+    """#3328: a transient pre-intent release failure (gas/estimate RPC,
+    balance read, release key, flock) must never reach the not-sent
+    resolver — the lock stays 'locked' and a later poll retries."""
+
+    @pytest.mark.asyncio
+    async def test_transient_gas_rpc_leaves_lock_for_retry(self, sell_env, monkeypatch):
+        import httpx
+
+        quote_id = _insert_quote()
+        sell_env["transfers"] = [_lock_tx(quote_id)]
+
+        async def _gas_down():
+            raise httpx.ConnectError("rpc down")
+
+        monkeypatch.setattr(wdm, "_eth_gas_price", _gas_down)
+        await sellmon.poll_sells_once()
+
+        row = get_sell_lock_by_ait_tx_hash("0x" + "aa" * 32)
+        # Pre-intent failure: still 'locked', no intent, no refund unwind.
+        assert row["status"] == "locked"
+        assert not row["eth_tx_hash"] and row["release_nonce"] is None
+        assert sell_env["eth_sends"] == []
+        assert sell_env["ait_sends"] == []
+
+        # RPC heals — the next poll releases normally.
+        async def _coro(value):
+            return value
+
+        monkeypatch.setattr(wdm, "_eth_gas_price", lambda: _coro(1_000_000_000))
+        sell_env["transfers"] = []
+        await sellmon.poll_sells_once()
+        row = get_sell_lock_by_ait_tx_hash("0x" + "aa" * 32)
+        assert row["status"] == "releasing"
+        assert len(sell_env["eth_sends"]) == 1

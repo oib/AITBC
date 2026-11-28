@@ -698,6 +698,11 @@ async def poll_sells_once() -> dict[str, Any]:
     key_error = _validate_escrow_key(cfg)
     if key_error:
         return {"scanned": 0, "recorded": 0, "processed": 0, "skipped": True, "reason": key_error}
+    # #3328: the ETH release key is preflighted too — a bad/missing key
+    # must park the whole lane, not fail row-by-row into the refund path.
+    release_key, release_key_error = wdm._validate_release_key()
+    if not release_key:
+        return {"scanned": 0, "recorded": 0, "processed": 0, "skipped": True, "reason": release_key_error}
     if not wdm.ETH_WALLET_ADDRESS:
         return {"scanned": 0, "recorded": 0, "processed": 0, "skipped": True, "reason": "ETH_WALLET_ADDRESS not set"}
 

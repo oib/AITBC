@@ -258,6 +258,8 @@ def get_pending_release_withdrawals() -> list[dict[str, Any]]:
     but nothing re-drove it, so it would sit forever. The monitor's
     pending-release drain retries these every poll; 'failed'/'releasing'/
     'needs_review' rows are owned by other passes and are excluded.
+    #3328: 'insufficient_reserve' rows (low float at release time) join
+    the same drain — the float recovers, the release re-drives.
     """
     conn = _connect_db()
     cursor = conn.cursor()
@@ -267,7 +269,7 @@ def get_pending_release_withdrawals() -> list[dict[str, Any]]:
             id, ait_tx_hash, from_address, eth_address, amount_ait, amount_eth,
             status, created_at
         FROM eth_withdrawals
-        WHERE status = 'pending'
+        WHERE status IN ('pending', 'insufficient_reserve')
         ORDER BY created_at ASC
         """,
     )

@@ -2284,3 +2284,38 @@ def test_config_prefers_internal_api_key(exchange_env, monkeypatch):
     assert _cfg(exchange_env).api_key == "internal-secret"
     monkeypatch.delenv("EXCHANGE_INTERNAL_API_KEY")
     assert _cfg(exchange_env).api_key == "test-internal-key"
+
+
+class TestPreIntentReleaseRetry:
+    """#3328: a transient pre-intent release failure must never reach the
+    not-sent resolver — the settlement stays 'locked' and retries."""
+
+    @pytest.mark.asyncio
+    async def test_transient_gas_rpc_leaves_settlement_for_retry(self, exchange_env, monkeypatch):
+        import httpx
+
+        cfg = _cfg(exchange_env)
+        row = _trade_row()
+
+        async def _gas_down():
+            raise httpx.ConnectError("rpc down")
+
+        monkeypatch.setattr(wdm, "_eth_gas_price", _gas_down)
+        await esm._handle_locked(cfg, row)
+
+        fresh = get_exchange_settlement("trade", 1)
+        # Pre-intent failure: still 'locked', no intent, no refund leg.
+        assert fresh["status"] == "locked"
+        assert not fresh["eth_tx_hash"] and fresh["release_nonce"] is None
+        assert exchange_env["eth_sends"] == []
+        assert exchange_env["ait_sends"] == []
+
+        # RPC heals — the next admission releases.
+        async def _coro(value):
+            return value
+
+        monkeypatch.setattr(wdm, "_eth_gas_price", lambda: _coro(1_000_000_000))
+        await esm._handle_locked(cfg, get_exchange_settlement("trade", 1))
+        fresh = get_exchange_settlement("trade", 1)
+        assert fresh["status"] == "releasing"
+        assert len(exchange_env["eth_sends"]) == 1

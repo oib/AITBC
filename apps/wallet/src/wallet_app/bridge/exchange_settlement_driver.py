@@ -1004,6 +1004,24 @@ async def _release_admission_gate(cfg: ExchangeCfg, row: dict[str, Any]) -> bool
     return True
 
 
+def _settlement_release_intent_recorded(row: dict[str, Any]) -> bool:
+    """#3328: True when the settlement carries a persisted release intent.
+
+    The 'releasing' intent write (``eth_tx_hash`` + ``release_nonce``)
+    lands before broadcast; only a failure AFTER it may reach the
+    not-sent resolver. A pre-intent failure left nothing on chain, so
+    the row must stay open for retry, never be refunded as 'not_sent'.
+    An unreadable row answers False — leaving it is always the safe side.
+    """
+    try:
+        fresh = get_exchange_settlement(str(row["kind"]), int(row["ref_id"]))
+    except Exception:  # noqa: BLE001 - unreadable row: do not resolve blind
+        return False
+    if not fresh:
+        return False
+    return bool(fresh.get("eth_tx_hash") or fresh.get("release_nonce") is not None)
+
+
 async def _handle_locked(cfg: ExchangeCfg, row: dict[str, Any]) -> None:
     """'locked'/'queued_reserve': admit the trade to the ETH release —
     valid payout address, caps, shared-float reserve, then intent-before-
@@ -1020,6 +1038,18 @@ async def _handle_locked(cfg: ExchangeCfg, row: dict[str, Any]) -> None:
         raise
     except Exception as e:  # noqa: BLE001 - release failure resolved in-place, never raised into the poll
         logger.error("ETH release failed for settlement %s: %s", row["id"], e)
+        # #3328: only a persisted release intent ('releasing' + nonce +
+        # hash, written before broadcast) may reach the not-sent resolver.
+        # A pre-intent failure — gas/estimate RPC, balance read, release
+        # key, flock — left nothing on chain; the row keeps 'locked'/
+        # 'queued_reserve' and the next poll retries.
+        if not _settlement_release_intent_recorded(row):
+            logger.warning(
+                "Settlement %s: pre-intent release failure — row stays %s for retry",
+                row["id"],
+                row["status"],
+            )
+            return
         await _resolve_release_failure(cfg, row, e)
 
 

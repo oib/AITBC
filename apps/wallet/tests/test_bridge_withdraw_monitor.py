@@ -224,9 +224,10 @@ class TestReleaseEthForWithdrawal:
             )
 
         record = get_withdrawal_by_ait_tx_hash(seed_withdrawal)
-        # The release function currently raises before updating status; the caller
-        # (process_withdrawal) is expected to retry and eventually mark failed.
-        assert record["status"] == "pending"
+        # #3328: a low float parks the row in 'insufficient_reserve' —
+        # reserve-counted and re-driven by the pending-release drain —
+        # never resolved as a release failure.
+        assert record["status"] == "insufficient_reserve"
 
     @pytest.mark.asyncio
     async def test_reserve_guard_accounts_for_pending_withdrawals(self, monitor_env, monkeypatch):
@@ -2424,3 +2425,141 @@ class TestAwaitingDepthPreIntentFailures:
         assert drained["still_waiting"] == 1
         resolve.assert_awaited_once()
         assert resolve.await_args.args[0] == ait
+
+
+class TestPreIntentReleaseFailures:
+    """#3328: a transient pre-intent failure (gas/estimate RPC, balance
+    read, release key, flock) must never reach the not-sent resolver —
+    the row stays open and a later poll retries the release."""
+
+    def _wire_real_release(self, monitor_env, monkeypatch, head=100):
+        """Poll wiring like TestWithdrawSealDepth._wire_poll but keeps the
+        REAL _release_eth_for_withdrawal — the failure under test lives
+        inside it."""
+        monkeypatch.setattr(monitor_env, "BRIDGE_ENABLED", True)
+        monkeypatch.setattr(monitor_env, "WITHDRAW_ENABLED", True)
+        monkeypatch.setattr(monitor_env, "WITHDRAW_SEAL_DEPTH", 3)
+
+        async def _resume():
+            return {"completed": 0, "failed": 0, "parked": 0, "still_open": 0}
+
+        async def _head():
+            return head
+
+        monkeypatch.setattr(monitor_env, "_resume_unfinished_releases", _resume)
+        monkeypatch.setattr(monitor_env, "_fetch_chain_head_height", _head)
+
+        async def _price(gross):
+            return {"amount_eth": Decimal("0.001"), "fee_ait": Decimal("0.05"), "net_ait": gross - Decimal("0.05")}
+
+        monkeypatch.setattr(monitor_env, "calculate_eth_amount", _price)
+
+        async def _canonical(h):
+            return {"block_height": 50, "block_hash": "0x" + "ab" * 32, "status": "confirmed"}
+
+        monkeypatch.setattr(monitor_env, "_fetch_withdraw_tx", _canonical)
+
+        async def _fetch(before_id=None):
+            if before_id is None:
+                return [
+                    {
+                        "transaction_id": 1,
+                        "tx_hash": "0x" + "01" * 32,
+                        "hash": "0x" + "01" * 32,
+                        "block_height": 50,
+                        "block_hash": "0x" + "ab" * 32,
+                        "status": "confirmed",
+                        "sender": "0x" + "11" * 20,
+                        "from": "0x" + "11" * 20,
+                        "payload": {"eth_address": "0x" + "22" * 20},
+                        "value": 10**18,
+                        "type": "BRIDGE_WITHDRAW",
+                    }
+                ]
+            return []
+
+        monkeypatch.setattr(monitor_env, "get_bridge_withdraw_transactions", _fetch)
+
+    @pytest.mark.asyncio
+    async def test_transient_gas_rpc_leaves_row_pending_for_retry(self, monitor_env, monkeypatch):
+        import httpx
+
+        self._wire_real_release(monitor_env, monkeypatch)
+
+        async def _coro(value):
+            return value
+
+        monkeypatch.setattr(monitor_env, "_eth_balance", lambda address: asyncio.ensure_future(_coro(Decimal("0.1"))))
+
+        async def _gas_down():
+            raise httpx.ConnectError("rpc down")
+
+        monkeypatch.setattr(monitor_env, "_eth_gas_price", _gas_down)
+
+        resolved = []
+
+        async def _resolve_spy(*args, **kwargs):
+            resolved.append(args)
+
+        monkeypatch.setattr(monitor_env, "_resolve_release_failure", _resolve_spy)
+
+        await monitor_env.poll_withdrawals_once()
+        row = get_withdrawal_by_ait_tx_hash("0x" + "01" * 32)
+        # Pre-intent failure: the row stays 'pending' — ledgered, never
+        # refunded, never resolved as not_sent.
+        assert row["status"] == "pending"
+        assert not row["eth_tx_hash"] and row["release_nonce"] is None
+        assert not row["refund_tx_hash"]
+        assert resolved == []
+
+        # RPC heals — the pending-release drain retries and releases.
+        monkeypatch.setattr(monitor_env, "_eth_gas_price", lambda: asyncio.ensure_future(_coro(1_000_000_000)))
+
+        async def _nonce(address):
+            return 7
+
+        async def _broadcast(raw):
+            return "0x" + "ee" * 32
+
+        monkeypatch.setattr(monitor_env, "_eth_nonce", _nonce)
+        monkeypatch.setattr(monitor_env, "_broadcast_release_tx", _broadcast)
+
+        await monitor_env.poll_withdrawals_once()
+        row = get_withdrawal_by_ait_tx_hash("0x" + "01" * 32)
+        assert row["status"] == "releasing"
+        assert row["eth_tx_hash"]
+
+    @pytest.mark.asyncio
+    async def test_low_float_parks_insufficient_reserve_and_drains(self, monitor_env, monkeypatch):
+        self._wire_real_release(monitor_env, monkeypatch)
+
+        async def _coro(value):
+            return value
+
+        # Float covers gas but not amount+gas+reserve floor semantics:
+        # required = 0.001 + gas; balance 0.0005 < required.
+        monkeypatch.setattr(monitor_env, "_eth_balance", lambda address: asyncio.ensure_future(_coro(Decimal("0.0005"))))
+        monkeypatch.setattr(monitor_env, "_eth_gas_price", lambda: asyncio.ensure_future(_coro(1_000_000_000)))
+
+        await monitor_env.poll_withdrawals_once()
+        row = get_withdrawal_by_ait_tx_hash("0x" + "01" * 32)
+        assert row["status"] == "insufficient_reserve"
+        assert "insufficient ETH reserve" in (row["error"] or "")
+
+        # The pending-release drain picks the parked row up once the
+        # float recovers.
+        monkeypatch.setattr(monitor_env, "_eth_balance", lambda address: asyncio.ensure_future(_coro(Decimal("0.1"))))
+
+        async def _nonce(address):
+            return 7
+
+        async def _broadcast(raw):
+            return "0x" + "ee" * 32
+
+        monkeypatch.setattr(monitor_env, "_eth_nonce", _nonce)
+        monkeypatch.setattr(monitor_env, "_broadcast_release_tx", _broadcast)
+
+        await monitor_env.poll_withdrawals_once()
+        row = get_withdrawal_by_ait_tx_hash("0x" + "01" * 32)
+        assert row["status"] == "releasing"
+        assert row["eth_tx_hash"]
