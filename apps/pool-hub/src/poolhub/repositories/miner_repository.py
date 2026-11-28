@@ -221,16 +221,45 @@ class MinerRepository:
         await self._redis.zadd(ranking_key, {miner_id: score})
         await self._redis.expire(ranking_key, settings.session_ttl_seconds + settings.heartbeat_grace_seconds)
 
+    @staticmethod
+    def _saturation_factor(value: float, reference: float) -> float:
+        """``reference / (reference + value)`` ∈ (0, 1]: 1.0 at value ≤ 0,
+        0.5 at value = reference, →0 as value → ∞.
+
+        #3222: replaces ``min(1, 1/price)``, which saturated at 1.0 for every
+        price ≤ 1 AIT — cheap and mid-priced miners ranked identically.
+        """
+        if value <= 0:
+            return 1.0
+        return reference / (reference + value)
+
     def _compute_score(self, miner: Miner, status: MinerStatus | None) -> float:
+        weights = settings.default_score_weights
         load_factor = 1.0
         if status and miner.max_parallel:
             utilization = min(max(status.queue_len / max(miner.max_parallel, 1), 0.0), 1.0)
             load_factor = 1.0 - utilization
-        price_factor = 1.0 if miner.base_price <= 0 else min(1.0, 1.0 / float(miner.base_price))
-        trust_factor = max(miner.trust_score, 0.0)
+        price_factor = self._saturation_factor(float(miner.base_price), settings.score_reference_price_ait)
+        # #3222: heartbeat-reported latency is the only signal pool-hub has —
+        # it never times miner RPCs itself. Missing data scores neutral
+        # (the reference value → factor 0.5), not perfect.
+        latency_ms = getattr(status, "avg_latency_ms", None) if status else None
+        latency_factor = self._saturation_factor(
+            float(latency_ms) if latency_ms is not None else settings.score_reference_latency_ms,
+            settings.score_reference_latency_ms,
+        )
+        trust_factor = min(max(float(miner.trust_score), 0.0), 1.0)
+        # #3222: the capability weight was a constant 1.0 for every miner —
+        # now a hardware blend vs the configured reference specs.
+        capability_factor = (
+            0.5 * min(float(getattr(miner, "gpu_vram_gb", 0) or 0) / settings.score_reference_vram_gb, 1.0)
+            + 0.3 * min(float(getattr(miner, "ram_gb", 0) or 0) / settings.score_reference_ram_gb, 1.0)
+            + 0.2 * min(float(getattr(miner, "cpu_cores", 0) or 0) / settings.score_reference_cpu_cores, 1.0)
+        )
         return (
-            (settings.default_score_weights.capability * 1.0)
-            + (settings.default_score_weights.price * price_factor)
-            + (settings.default_score_weights.load * load_factor)
-            + (settings.default_score_weights.trust * trust_factor)
+            (weights.capability * capability_factor)
+            + (weights.price * price_factor)
+            + (weights.latency * latency_factor)
+            + (weights.load * load_factor)
+            + (weights.trust * trust_factor)
         )

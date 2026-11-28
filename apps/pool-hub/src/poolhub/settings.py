@@ -78,6 +78,17 @@ class Settings(ServiceSettings):
 
     default_score_weights: ScoreWeights = Field(default_factory=ScoreWeights)
 
+    # #3222: reference points for the match-score factors. Each factor is
+    # ref/(ref+x) ∈ (0,1] — 1.0 at x=0, 0.5 at x=ref, →0 as x→∞ — so every
+    # realistic input distinguishes instead of saturating. The old
+    # min(1, 1/price) scored every price ≤ 1 AIT identically and the
+    # latency weight was never applied at all.
+    score_reference_vram_gb: float = Field(default=24.0, gt=0)
+    score_reference_ram_gb: float = Field(default=64.0, gt=0)
+    score_reference_cpu_cores: float = Field(default=16.0, gt=0)
+    score_reference_price_ait: float = Field(default=0.01, gt=0)
+    score_reference_latency_ms: float = Field(default=500.0, gt=0)
+
     allowed_origins: list[AnyHttpUrl] = Field(default_factory=list)
 
     prometheus_namespace: str = Field(default="poolhub")

@@ -163,6 +163,10 @@ class TestComputeScore:
             "max_parallel": 4,
             "base_price": Decimal("0.01"),
             "trust_score": 0.5,
+            # #3222: reference-spec hardware → capability_factor = 1.0
+            "gpu_vram_gb": 24.0,
+            "ram_gb": 64.0,
+            "cpu_cores": 16,
         }
         base.update(overrides)
         return SimpleNamespace(**base)
@@ -170,7 +174,9 @@ class TestComputeScore:
     def test_idle_miner_scores_high(self, repo):
         score = repo._compute_score(self._miner_ns(), SimpleNamespace(queue_len=0))
         w = settings.default_score_weights
-        expected = w.capability + w.price + w.load + w.trust * 0.5
+        # capability=1.0 (reference specs), price=0.5 (price==reference),
+        # latency=0.5 (no reported latency → neutral), load=1.0, trust=0.5.
+        expected = w.capability + w.price * 0.5 + w.latency * 0.5 + w.load + w.trust * 0.5
         assert score == pytest.approx(expected)
 
     def test_fully_loaded_miner_scores_lower(self, repo):
@@ -185,7 +191,7 @@ class TestComputeScore:
     def test_negative_queue_len_cannot_inflate_score(self, repo):
         """Weights sum to 1.0, so no legitimate state may exceed this bound."""
         w = settings.default_score_weights
-        max_legit = w.capability + w.price + w.load + w.trust  # trust_score<=1
+        max_legit = w.capability + w.price + w.latency + w.load + w.trust  # every factor <= 1
         miner = self._miner_ns(trust_score=1.0)
         score = repo._compute_score(miner, SimpleNamespace(queue_len=-10))
         assert score <= max_legit
