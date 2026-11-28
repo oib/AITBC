@@ -19,7 +19,6 @@ from __future__ import annotations
 
 import inspect
 import os
-import re
 import sqlite3
 import subprocess
 import sys
@@ -70,10 +69,30 @@ def test_alembic_head_creates_every_model_table(tmp_path: Path) -> None:
 
 
 def test_lifespan_does_not_call_create_all() -> None:
-    """Startup schema creation is what pre-empted alembic on hub/hub1."""
+    """Startup schema creation is what pre-empted alembic on hub/hub1.
+
+    The original defect passed ``Base.metadata.create_all`` to ``run_sync``
+    as a bound-method *reference*, so a ``create_all\\s*\\(`` regex could
+    never match it — the pin was vacuous. Scan the function's AST instead:
+    any ``create_all`` symbol use (attribute, name, or string constant for
+    the ``getattr`` form) fails, while the explanatory comment that names
+    the banned call does not.
+    """
+    import ast
+
     from poolhub.app import main
 
-    source = inspect.getsource(main.lifespan)
-    assert not re.search(r"create_all\s*\(", source), (
-        "pool-hub lifespan must not call Base.metadata.create_all — schema is Alembic's job (#3213)"
+    tree = ast.parse(inspect.getsource(main.lifespan))
+    uses = [
+        node.lineno
+        for node in ast.walk(tree)
+        if (
+            (isinstance(node, ast.Attribute) and node.attr == "create_all")
+            or (isinstance(node, ast.Name) and node.id == "create_all")
+            or (isinstance(node, ast.Constant) and node.value == "create_all")
+        )
+    ]
+    assert not uses, (
+        "pool-hub lifespan must not use Base.metadata.create_all — schema is "
+        f"Alembic's job (#3213); symbol referenced at line(s) {uses}"
     )

@@ -44,7 +44,14 @@ DENY_RES = {
 
 # 0x+40-hex allowlist (value<TAB>reason). Public, documented constants only —
 # never a wallet the operator controls unless already published as such.
-HEX_ALLOWLIST: dict[str, str] = {}
+HEX_ALLOWLIST: dict[str, str] = {
+    # bridges.html payout-account display: the public on-chain sender of every
+    # ETH→AIT bridge payout (BRIDGE_PAYOUT_ADDRESS), documented in
+    # docs/security/bridge-custodian.md and deliberately published via
+    # website/config.js so bridges.js can list payouts through the public
+    # explorer — not a leaked secret.
+    "0x356ddE1ced333D7F4d40308fef824260ADbA7c4A": "public bridge payout account (BRIDGE_PAYOUT_ADDRESS)",
+}
 
 SKIP_SCHEMES = ("mailto:", "javascript:", "data:", "tel:")
 
