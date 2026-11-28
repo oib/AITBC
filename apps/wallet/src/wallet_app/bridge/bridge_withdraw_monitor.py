@@ -1600,12 +1600,52 @@ async def _scan_withdraw_page(
         except _OPS_ERRORS as e:
             outcome = "error"
             logger.error("Error processing withdrawal tx %s: %s", tx.get("tx_hash", ""), e)
+        if outcome == "error":
+            _ledger_error_withdrawal(tx)
         outcomes[outcome] = outcomes.get(outcome, 0) + 1
         if outcome in ("released", "awaiting_depth", "rejected", "orphaned"):
             recorded += 1
         if outcome != "duplicate":
             all_known = False
     return all_known, recorded
+
+
+def _ledger_error_withdrawal(tx: dict[str, Any]) -> None:
+    """#3335: an 'error' outcome must still leave a resumable ledger row.
+
+    Without one the scan cursor forgets the tx — once newer withdrawals
+    fill page 1 it is never fetched again and the burned AIT has no row,
+    no release and no refund. The row lands 'awaiting_depth' with no
+    priced ETH so the awaiting-depth drain owns the retry: it re-checks
+    the canonical seal, re-prices, and releases — or orphans the row if
+    the AIT leg truly vanished. An existing row (e.g. a 'pending' row
+    whose release raised mid-flight) is left authoritative.
+    """
+    ait_tx_hash = tx.get("tx_hash") or tx.get("hash") or ""
+    if not ait_tx_hash or get_withdrawal_by_ait_tx_hash(ait_tx_hash):
+        return
+    try:
+        sender = tx.get("sender") or tx.get("from") or ""
+        payload = tx.get("payload") or {}
+        eth_address = payload.get("eth_address") or ""
+        gross_ait = units_to_ait(int(tx.get("value", 0) or 0))
+        block_height = tx.get("block_height")
+        insert_withdrawal(
+            ait_tx_hash=ait_tx_hash,
+            from_address=sender,
+            eth_address=canonical_address(eth_address) if _is_valid_eth_address(eth_address) else eth_address,
+            amount_ait=gross_ait,
+            fee_ait=Decimal("0"),
+            net_ait=gross_ait,
+            amount_eth=Decimal("0"),
+            status="awaiting_depth",
+            error="scan processing error — awaiting-depth drain will retry",
+            ait_block_height=int(block_height) if block_height is not None else None,
+            ait_block_hash=tx.get("block_hash"),
+        )
+        logger.warning("Ledgered errored withdrawal %s as awaiting_depth for drain retry", ait_tx_hash)
+    except Exception as e:  # noqa: BLE001 - best-effort: the scan outcome is already 'error'
+        logger.warning("Could not ledger errored withdrawal %s: %s", ait_tx_hash, e)
 
 
 async def withdrawal_monitor_loop() -> None:
