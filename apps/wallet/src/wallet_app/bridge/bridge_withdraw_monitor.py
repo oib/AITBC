@@ -339,6 +339,16 @@ class ReserveUnknownError(RuntimeError):
     closed. An unknown reserve is an operator page, not a zero."""
 
 
+class InsufficientReserveError(RuntimeError):
+    """#3328: the shared float cannot cover this release right now.
+
+    A low float is retry-later, not a proven no-send: the release was
+    never attempted, so refunding the AIT would abandon a payable
+    withdrawal. The row parks in 'insufficient_reserve' (reserve-counted,
+    re-driven by the pending-release drain) until the float recovers.
+    """
+
+
 def _reserve_unknown(term: str, exc: BaseException) -> None:
     logger.critical(
         "ETH float reserve term %r UNKNOWN (%s: %s) — outgoing ETH payouts fail closed this pass",
@@ -671,6 +681,25 @@ async def _update_status_with_retry(
     raise RuntimeError(f"could not persist withdrawal {ait_tx_hash} status {status}: {last_exc}")
 
 
+def _withdrawal_release_intent_recorded(ait_tx_hash: str) -> bool:
+    """#3327/#3328: True when the row carries a persisted release intent.
+
+    The intent write (``eth_tx_hash`` + ``release_nonce``) lands before
+    broadcast; only a failure AFTER it may reach the not-sent resolver.
+    A pre-intent failure — gas/estimate RPC, balance read, low float,
+    release-key or flock fault — left nothing on chain, so the row must
+    stay open for retry, never be refunded as 'not_sent'. An unreadable
+    row answers False: leaving it is always the safe side.
+    """
+    try:
+        row = get_withdrawal_by_ait_tx_hash(ait_tx_hash)
+    except Exception:  # noqa: BLE001 - unreadable row: do not resolve blind
+        return False
+    if not row:
+        return False
+    return bool(row.get("eth_tx_hash") or row.get("release_nonce") is not None)
+
+
 async def _release_eth_for_withdrawal(
     withdrawal_id: str,
     ait_tx_hash: str,
@@ -703,7 +732,19 @@ async def _release_eth_for_withdrawal(
     required = amount_eth + estimated_gas_cost_eth
     available = await _eth_balance(ETH_WALLET_ADDRESS) - _pending_eth_reserve()
     if available < required:
-        raise RuntimeError(f"Insufficient ETH reserve: {available} < {required}")
+        # #3328: a low float is retry-later, not a release failure — park
+        # the row in 'insufficient_reserve' (reserve-counted; the
+        # pending-release drain re-drives it once the float recovers)
+        # instead of letting the caller resolve 'not_sent' and refund a
+        # payable withdrawal.
+        deficit = required - available
+        await _update_status_with_retry(
+            ait_tx_hash,
+            "insufficient_reserve",
+            error=f"insufficient ETH reserve: deficit {deficit} — need {required}, have {available}",
+            expected_statuses=expected_statuses,
+        )
+        raise InsufficientReserveError(f"Insufficient ETH reserve: {available} < {required}")
 
     key, error = _validate_release_key()
     if not key:
@@ -1160,8 +1201,19 @@ async def _price_record_and_release(
         # temporary store fault; the row stays 'pending' and the
         # pending-release drain retries it once reads recover.
         raise
+    except InsufficientReserveError:
+        # #3328: low float — the row was parked in 'insufficient_reserve'
+        # inside the release attempt; the pending-release drain retries.
+        return "pending"
     except _OPS_ERRORS as e:
         logger.error("ETH release failed for withdrawal %s: %s", ait_tx_hash, e)
+        # #3328: a pre-intent failure (gas/estimate RPC, balance read,
+        # release key, flock) left nothing on chain — the row stays
+        # 'pending' for the drain; only a persisted intent may reach the
+        # not-sent resolver.
+        if not _withdrawal_release_intent_recorded(ait_tx_hash):
+            logger.warning("Withdrawal %s: pre-intent release failure — row stays pending for retry", ait_tx_hash)
+            return "pending"
         # Never refund blind: a DB error after the broadcast can land us here
         # with the ETH already gone. Verify against the chain first.
         await _resolve_release_failure(ait_tx_hash, sender, gross_ait, e)
@@ -1561,24 +1613,6 @@ async def _awaiting_row_pricing_and_gate(
     return cast(Decimal, amount_eth)
 
 
-def _release_intent_recorded(ait_tx_hash: str) -> bool:
-    """True when the withdrawal row carries a persisted release intent —
-    ``release_nonce`` or the deterministic ``eth_tx_hash`` written before
-    broadcast (#3327).
-
-    Only then may a drain failure reach ``_resolve_release_failure``:
-    with no intent, 'absent_expired' proves nothing (nothing was ever
-    sent), and resolving would refund a burn that may still be shallow
-    or reorgable — a double credit once the burn confirms. An unreadable
-    row cannot prove an intent either, so it answers False: leaving the
-    row for the next poll is always the safe side."""
-    try:
-        row = get_withdrawal_by_ait_tx_hash(ait_tx_hash)
-    except sqlite3.Error:
-        return False
-    return bool(row and (row.get("release_nonce") is not None or row.get("eth_tx_hash")))
-
-
 async def _drain_awaiting_depth(head_height: int) -> dict[str, int]:
     """Re-check 'awaiting_depth' rows against the canonical chain.
 
@@ -1627,16 +1661,21 @@ async def _drain_awaiting_depth(head_height: int) -> dict[str, int]:
             # stop the pass rather than erroring row by row.
             drained["still_waiting"] += 1
             break
+        except InsufficientReserveError:
+            # #3328: low float — the release attempt parked the row in
+            # 'insufficient_reserve'; the pending-release drain retries
+            # it. Per-row amounts differ, so smaller rows may still fit.
+            drained["still_waiting"] += 1
+            continue
         except _OPS_ERRORS as e:
             drained["still_waiting"] += 1
             logger.error("Awaiting-depth drain failed for withdrawal %s: %s", ait_tx_hash, e)
-            if not _release_intent_recorded(ait_tx_hash):
-                # #3327: the failure happened before any release intent
-                # persisted — a transient RPC/price/DB fault, not a
-                # release outcome. Resolving would read 'no intent' as
-                # proven not_sent and refund a burn that may still be
-                # shallow or reorgable. Leave the row; the next poll
-                # re-runs the whole gate.
+            # #3327/#3328: the failure happened before any release intent
+            # persisted — a transient RPC/price/DB fault, not a release
+            # outcome. Resolving would read 'no intent' as proven not_sent
+            # and refund a burn that may still be shallow or reorgable.
+            # Leave the row; the next poll re-runs the whole gate.
+            if not _withdrawal_release_intent_recorded(ait_tx_hash):
                 continue
             try:
                 await _resolve_release_failure(ait_tx_hash, row["from_address"], Decimal(str(row["amount_ait"])), e)
@@ -1667,7 +1706,9 @@ async def _drain_pending_releases() -> dict[str, int]:
                 row["ait_tx_hash"],
                 row["eth_address"],
                 amount_eth,
-                expected_statuses={"pending"},
+                # #3328: 'insufficient_reserve' rows re-drive here too —
+                # the CAS must predicate on the status the row holds.
+                expected_statuses={row["status"]},
             )
             drained["released"] += 1
         except ReserveUnknownError:
@@ -1675,13 +1716,20 @@ async def _drain_pending_releases() -> dict[str, int]:
             # closed; the critical log already fired in _reserve_unknown.
             drained["still_waiting"] += 1
             break
+        except InsufficientReserveError:
+            # #3328: still-low float — the row stays 'insufficient_reserve'
+            # (or re-parked there) for a later poll; per-row amounts
+            # differ, so smaller rows may still fit.
+            drained["still_waiting"] += 1
+            continue
         except _OPS_ERRORS as e:
             drained["still_waiting"] += 1
             logger.error("Pending-release drain failed for withdrawal %s: %s", row["ait_tx_hash"], e)
-            if not _release_intent_recorded(row["ait_tx_hash"]):
-                # #3327: same pre-intent guard as the awaiting-depth drain
-                # — a transient fault before the intent persisted is not
-                # a release outcome; the row stays 'pending' for retry.
+            # #3327/#3328: same pre-intent guard as the awaiting-depth
+            # drain — a transient fault before the intent persisted is not
+            # a release outcome; the row stays 'pending'/'insufficient_reserve'
+            # for retry.
+            if not _withdrawal_release_intent_recorded(row["ait_tx_hash"]):
                 continue
             try:
                 await _resolve_release_failure(row["ait_tx_hash"], row["from_address"], Decimal(str(row["amount_ait"])), e)
