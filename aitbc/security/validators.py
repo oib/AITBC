@@ -245,6 +245,11 @@ class SecurityValidator:
         except ValueError:
             return False
 
+    # Largest magnitude validate_amount accepts. Finite but absurd values
+    # (1e300 and friends) pass a finiteness check yet are still nonsense as
+    # prices/amounts; the cap keeps every accepted value in a sane range.
+    MAX_AMOUNT = Decimal("1e15")
+
     @staticmethod
     def validate_amount(amount: str | int | float | Decimal) -> bool:
         """
@@ -258,6 +263,8 @@ class SecurityValidator:
         """
         try:
             amount_dec = Decimal(str(amount))
-            return amount_dec >= 0
         except (ValueError, TypeError, ArithmeticError):
             return False
+        # is_finite first: comparisons against NaN raise InvalidOperation,
+        # and Decimal('Infinity') >= 0 is True — both used to pass.
+        return amount_dec.is_finite() and 0 <= amount_dec <= SecurityValidator.MAX_AMOUNT

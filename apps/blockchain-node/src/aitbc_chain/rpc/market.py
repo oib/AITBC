@@ -7,6 +7,7 @@ from pathlib import Path
 from typing import Any
 
 import itertools
+import math
 
 from fastapi import APIRouter, HTTPException, Request
 from pydantic import BaseModel, Field
@@ -281,7 +282,20 @@ async def market_create(request: MarketCreateRequest, req: Request) -> dict[str,
             )
             raise HTTPException(status_code=429, detail="seller listing capacity reached")
 
-        # Security validation: validate amount
+        # Security validation: the listing price must be finite before it
+        # reaches validate_amount — Decimal(str(inf)) used to pass and a
+        # stored inf/nan then broke /market/listings JSON serialisation for
+        # the listing's whole TTL (#3087).
+        if not math.isfinite(request.price):
+            security_auditor.log_event(
+                action="market_create_nonfinite_price",
+                details={"price": str(request.price)},
+                severity="WARNING",
+            )
+            raise HTTPException(status_code=400, detail="Invalid price: must be a finite number")
+
+        # validate_amount also caps the magnitude (SecurityValidator.MAX_AMOUNT)
+        # — the node-side bound on the stored price.
         if not SecurityValidator.validate_amount(request.price):
             security_auditor.log_event(
                 action="market_create_invalid_amount", details={"price": request.price}, severity="WARNING"

@@ -25524,7 +25524,7 @@
             }
           },
           "400": {
-            "description": "Invalid price: must be a non-negative number",
+            "description": "Invalid price: must be a finite number / Invalid price: must be a non-negative number",
             "content": {
               "application/json": {
                 "schema": {
