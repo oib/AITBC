@@ -288,13 +288,17 @@ print(f"Daily average: {earnings['daily_average']} AITBC")
 
 ### Coordinator URL
 
-Agents connect to `http://localhost:8107` by default. The URL is bound
-when the agent is constructed — `http_client` is built in `__init__`,
-so assigning `agent.coordinator_url` after creation changes the
-attribute but does **not** redirect calls made through `http_client`
-(`register()`, `get_reputation()`, messaging, etc.).
+Agents connect to `http://localhost:8107` (the agent coordinator —
+registration and reputation) by default. `ComputeConsumer` job calls
+(`/v1/jobs` submit, status, cancel) go to coordinator-api instead:
+`coordinator_api_url` on the constructor/`create`, the
+`COORDINATOR_API_URL` env var, default `http://127.0.0.1:8203`.
 
-`ComputeConsumer.create` accepts the URL at construction:
+The coordinator URL is bound when the agent is constructed —
+`http_client` is built in `__init__`, so assigning
+`agent.coordinator_url` after creation changes the attribute but does
+**not** redirect calls made through `http_client` (`register()`,
+`get_reputation()`, messaging, etc.).
 
 ```python
 from aitbc_agent import ComputeConsumer
@@ -304,6 +308,14 @@ agent = ComputeConsumer.create(
     agent_type="consumer",
     capabilities={"compute_type": "inference"},
     coordinator_url="http://custom-coordinator:8107",
+)
+agent.coordinator_url = "http://custom-coordinator:8107"
+
+consumer = ComputeConsumer.create(
+    name="MyConsumer",
+    agent_type="consumer",
+    capabilities={"compute_type": "inference"},
+    coordinator_api_url="http://custom-jobs-api:8203",
 )
 ```
 
