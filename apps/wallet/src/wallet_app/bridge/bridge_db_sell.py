@@ -357,6 +357,37 @@ def update_sell_quote_status(quote_id: str, status: str) -> bool:
     return rows_affected > 0
 
 
+def purge_old_sell_quotes(cutoff_iso: str) -> int:
+    """Delete dead sell quotes older than ``cutoff_iso`` — #3363: the table
+    was never purged, so every per-shop quote request and poll full-scanned
+    an ever-growing history.
+
+    Only statuses that can no longer start anything are eligible:
+    'expired' and 'locked' (a bound quote is pure history once its lock is
+    done). 'quoted' rows stay — the poll's expiry pass owns them. A quote
+    still referenced by a NON-TERMINAL lock also stays: the settlement
+    path re-reads it for admission/requote, so deleting it mid-flight
+    would orphan a live lock into a refund. Returns rows deleted."""
+    conn = _connect_db()
+    cursor = conn.cursor()
+    open_placeholders = ", ".join("?" for _ in _SELL_OPEN_STATUSES)
+    cursor.execute(
+        f"""DELETE FROM bridge_sell_quotes
+            WHERE created_at < ?
+              AND status IN ('expired', 'locked')
+              AND NOT EXISTS (
+                SELECT 1 FROM bridge_sell_locks l
+                WHERE l.quote_id = bridge_sell_quotes.id
+                  AND l.status IN ({open_placeholders})
+              )""",  # nosec
+        (cutoff_iso, *_SELL_OPEN_STATUSES),
+    )
+    deleted = cursor.rowcount
+    conn.commit()
+    conn.close()
+    return deleted
+
+
 def insert_sell_lock(
     ait_tx_hash: str,
     shop_ait_address: str,
@@ -754,22 +785,26 @@ def get_sell_pending_eth_reserve(exclude_ait_tx_hash: str | None = None) -> Deci
     row: the row's eth_amount is already inside ``required`` for the
     payment being checked, so counting it in the reserve double-charges
     it and a max-size release can never clear the available-balance gate.
+
+    #3363: eth_amount is a TEXT column — SQL SUM() would coerce every
+    row through binary float before Decimal(str()) ever saw it. Sum in
+    Python like get_exchange_pending_eth_reserve.
     """
     conn = _connect_db()
     cursor = conn.cursor()
     placeholders = ", ".join("?" for _ in _SELL_RESERVE_STATUSES)
     sql = (
         # placeholders are literal '?' generated from _SELL_RESERVE_STATUSES; all values bound
-        f"SELECT COALESCE(SUM(eth_amount), 0) FROM bridge_sell_locks WHERE status IN ({placeholders})"  # nosec
+        f"SELECT eth_amount FROM bridge_sell_locks WHERE status IN ({placeholders})"  # nosec
     )
     params: tuple = _SELL_RESERVE_STATUSES
     if exclude_ait_tx_hash is not None:
         sql += " AND ait_tx_hash != ?"
         params = (*params, exclude_ait_tx_hash)
     cursor.execute(sql, params)
-    total = cursor.fetchone()[0]
+    total = _sum_decimal_rows(cursor.fetchall())
     conn.close()
-    return Decimal(str(total)) if total is not None else Decimal("0")
+    return total
 
 
 def get_sell_eth_committed_since(since_iso: str) -> Decimal:
@@ -810,4 +845,14 @@ def get_sell_eth_committed_since(since_iso: str) -> Decimal:
         if amount is not None:
             total += amount if isinstance(amount, Decimal) else Decimal(str(amount))
     conn.close()
+    return total
+
+
+def _sum_decimal_rows(rows: list[tuple[Any, ...]]) -> Decimal:
+    """Sum a single-column eth_amount result set as Decimal — the TEXT
+    column must never pass through SQL SUM()'s binary float (#3363)."""
+    total = Decimal(0)
+    for (amount,) in rows:
+        if amount is not None:
+            total += amount if isinstance(amount, Decimal) else Decimal(str(amount))
     return total

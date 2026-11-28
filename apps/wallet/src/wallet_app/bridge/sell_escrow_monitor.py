@@ -32,6 +32,7 @@ import asyncio
 import json
 import os
 from dataclasses import dataclass
+from datetime import timedelta
 
 from wallet_app.rpc_parse import require_account_view
 from wallet_app.utc_time import parse_stored, utc_now
@@ -56,6 +57,7 @@ from .bridge_db import (
     init_db,
     insert_sell_lock,
     monitor_mark,
+    purge_old_sell_quotes,
     update_sell_lock_status as update_sell_lock_status,
     update_sell_quote_status,
 )
@@ -150,6 +152,7 @@ class SellConfig:
     orphan_blocks: int
     sell_seal_depth: int
     quote_expiry_seconds: int
+    quote_retention_seconds: int
     poll_interval: int
 
 
@@ -229,6 +232,10 @@ def _sell_config() -> SellConfig:
         # SELL_SEAL_DEPTH=0/-1, silently disabling the reorg gate.
         sell_seal_depth=_positive_int_env("SELL_SEAL_DEPTH", os.getenv("BRIDGE_CONFIRMATIONS", "3")),
         quote_expiry_seconds=_positive_int_env("SELL_QUOTE_EXPIRY_SECONDS", "900"),
+        # #3363: dead quotes ('expired'/'locked', unreferenced by an open
+        # lock) are purged past this age — the table was never pruned, so
+        # every per-shop quote request and poll full-scanned history.
+        quote_retention_seconds=_positive_int_env("SELL_QUOTE_RETENTION_SECONDS", "604800"),
         poll_interval=_positive_int_env("SELL_POLL_INTERVAL", "30"),
     )
 
@@ -289,6 +296,7 @@ def sell_status_document() -> dict[str, Any]:
         "release_deadline_seconds": cfg.release_deadline_seconds,
         "orphan_blocks": cfg.orphan_blocks,
         "quote_expiry_seconds": cfg.quote_expiry_seconds,
+        "quote_retention_seconds": cfg.quote_retention_seconds,
         "poll_interval": cfg.poll_interval,
         "escrow_wallet_configured": bool(cfg.escrow_wallet_path),
         "escrow_credential_configured": bool(cfg.escrow_credential_file and cfg.escrow_credential_name),
@@ -858,8 +866,9 @@ def _lock_age_seconds(row: dict[str, Any]) -> float:
         return 0.0
 
 
-def _expire_stale_quotes() -> int:
-    """Mark 'quoted' rows past their expiry 'expired' — bookkeeping only."""
+def _expire_stale_quotes(cfg: SellConfig) -> int:
+    """Mark 'quoted' rows past their expiry 'expired' — bookkeeping only —
+    then purge dead quotes past the retention horizon (#3363)."""
     expired = 0
     for quote in get_sell_quotes_by_status(("quoted",)):
         try:
@@ -868,6 +877,11 @@ def _expire_stale_quotes() -> int:
                 expired += 1
         except Exception:  # noqa: BLE001 - bad quote row skipped — expired count stays accurate
             continue
+    cutoff = (utc_now() - timedelta(seconds=cfg.quote_retention_seconds)).isoformat()
+    try:
+        purge_old_sell_quotes(cutoff)
+    except Exception as e:  # noqa: BLE001 - purge failure must not kill the poll
+        logger.warning("Sell quote purge failed — skipping this cycle: %s", e)
     return expired
 
 
@@ -894,7 +908,7 @@ async def poll_sells_once() -> dict[str, Any]:
         return {"scanned": 0, "recorded": 0, "processed": 0, "skipped": True, "reason": "ETH_WALLET_ADDRESS not set"}
 
     _ensure_db()
-    _expire_stale_quotes()
+    _expire_stale_quotes(cfg)
 
     try:
         scanned = await _scan_escrow_locks(cfg)

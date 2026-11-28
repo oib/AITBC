@@ -32,12 +32,14 @@ from wallet_app.bridge.bridge_db import (
     get_sell_eth_committed_since,
     get_sell_lock_by_ait_tx_hash,
     get_sell_lock_by_quote_id,
+    get_sell_pending_eth_reserve,
     get_sell_quote,
     init_db,
     insert_monitor_mark,
     insert_sell_lock,
     insert_sell_quote,
     insert_sell_quote_capped,
+    purge_old_sell_quotes,
     update_sell_lock_status,
     update_sell_quote_status,
 )
@@ -2556,3 +2558,124 @@ class TestSellStatusImpostorLock3361:
         assert body["kind"] == "quote"
         assert body["lock"]["shop_ait_address"] == SHOP_AIT
         assert body["lock"]["status"] == "locked"
+
+
+class TestSellFloatSumsAndQuotePurge3363:
+    """#3363: sell-lane float sums ran SQL SUM() over TEXT eth_amount
+    (binary-float rounding before Decimal ever saw it), and
+    bridge_sell_quotes was never purged — every per-shop quote request
+    and poll full-scanned an ever-growing history."""
+
+    def test_pending_reserve_sums_as_exact_decimal(self, sell_env):
+        # 0.1 + 0.2 is 0.30000000000000004 through binary float — the
+        # reserve must come back as exact Decimal.
+        insert_sell_lock(
+            ait_tx_hash="0x" + "a1" * 32,
+            shop_ait_address=SHOP_AIT,
+            amount_ait=Decimal("10"),
+            eth_amount=Decimal("0.1"),
+            status="locked",
+        )
+        insert_sell_lock(
+            ait_tx_hash="0x" + "a2" * 32,
+            shop_ait_address=SHOP_AIT,
+            amount_ait=Decimal("10"),
+            eth_amount=Decimal("0.2"),
+            status="queued_reserve",
+        )
+        assert get_sell_pending_eth_reserve() == Decimal("0.3")
+
+    def test_committed_since_sums_as_exact_decimal(self, sell_env):
+        for i, amt in enumerate(("0.1", "0.2")):
+            txh = "0x" + f"b{i}" * 32
+            insert_sell_lock(
+                ait_tx_hash=txh,
+                shop_ait_address=SHOP_AIT,
+                amount_ait=Decimal("10"),
+                eth_amount=Decimal(amt),
+                status="locked",
+            )
+            # 'released' stamps released_at — the committed-since filter
+            # key. #3352: the count keys on a recorded release hash — a
+            # real 'released' row always carries one.
+            assert update_sell_lock_status(txh, "released", eth_tx_hash="0x" + f"c{i}" * 32)
+        assert get_sell_eth_committed_since("2000-01-01T00:00:00+00:00") == Decimal("0.3")
+
+    def _age_quote(self, quote_id: str, status: str, created_at: str) -> None:
+        from wallet_app.bridge import bridge_db as db
+
+        conn = db._connect_db()
+        conn.execute(
+            "UPDATE bridge_sell_quotes SET status = ?, created_at = ? WHERE id = ?",
+            (status, created_at, quote_id),
+        )
+        conn.commit()
+        conn.close()
+
+    def test_purge_drops_dead_quotes_keeps_live_references(self, sell_env):
+        old = (datetime.now(UTC) - timedelta(days=30)).isoformat()
+        recent = (datetime.now(UTC) - timedelta(hours=1)).isoformat()
+
+        q_expired_old = _insert_quote()
+        self._age_quote(q_expired_old, "expired", old)
+        q_locked_old = _insert_quote()
+        self._age_quote(q_locked_old, "locked", old)
+        q_quoted_old = _insert_quote()
+        self._age_quote(q_quoted_old, "quoted", old)  # poll's expiry pass owns 'quoted'
+        q_recent = _insert_quote()
+        self._age_quote(q_recent, "expired", recent)
+
+        # An old 'locked' quote still bound to an OPEN lock must survive —
+        # the settlement path re-reads it for admission/requote.
+        q_bound_open = _insert_quote()
+        self._age_quote(q_bound_open, "locked", old)
+        insert_sell_lock(
+            ait_tx_hash="0x" + "c1" * 32,
+            shop_ait_address=SHOP_AIT,
+            amount_ait=Decimal("10"),
+            quote_id=q_bound_open,
+            status="locked",
+        )
+        # Same for a quote bound to a TERMINAL lock — dead history, purge it.
+        q_bound_done = _insert_quote()
+        self._age_quote(q_bound_done, "locked", old)
+        insert_sell_lock(
+            ait_tx_hash="0x" + "c2" * 32,
+            shop_ait_address=SHOP_AIT,
+            amount_ait=Decimal("10"),
+            quote_id=q_bound_done,
+            status="refunded",
+        )
+
+        cutoff = (datetime.now(UTC) - timedelta(days=7)).isoformat()
+        deleted = purge_old_sell_quotes(cutoff)
+        assert deleted == 3  # expired_old, locked_old, locked+terminal-lock
+
+        assert get_sell_quote(q_expired_old) is None
+        assert get_sell_quote(q_locked_old) is None
+        assert get_sell_quote(q_bound_done) is None
+        assert get_sell_quote(q_quoted_old) is not None
+        assert get_sell_quote(q_recent) is not None
+        assert get_sell_quote(q_bound_open) is not None
+
+    def test_shop_status_index_exists(self, sell_env):
+        from wallet_app.bridge import bridge_db as db
+
+        conn = db._connect_db()
+        names = {
+            r[0]
+            for r in conn.execute("SELECT name FROM sqlite_master WHERE type = 'index' AND tbl_name = 'bridge_sell_quotes'")
+        }
+        conn.close()
+        assert "idx_bridge_sell_quotes_shop_status" in names
+        assert "idx_bridge_sell_quotes_status" in names
+
+    def test_expire_pass_purges_past_retention(self, sell_env, monkeypatch):
+        monkeypatch.setenv("SELL_QUOTE_RETENTION_SECONDS", "60")
+        cfg = sellmon._sell_config()
+        old = (datetime.now(UTC) - timedelta(days=30)).isoformat()
+        q = _insert_quote()
+        update_sell_quote_status(q, "expired")
+        self._age_quote(q, "expired", old)
+        sellmon._expire_stale_quotes(cfg)
+        assert get_sell_quote(q) is None
