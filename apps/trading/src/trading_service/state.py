@@ -173,6 +173,12 @@ def get_search_service() -> OfferSearchService:
 async def shutdown() -> None:
     """Stop global gossip client and lease tracker (called from lifespan)."""
     global _gossip_client, _lease_tracker
+    # #3282: stop offer-chain feeds before the gossip client they draw on.
+    if _subscription_service is not None:
+        try:
+            await _subscription_service.stop_all()
+        except _OPS_ERRORS:
+            logger.debug("Subscription service stop failed during shutdown", exc_info=True)
     if _gossip_client is not None:
         try:
             await _gossip_client.stop()
