@@ -40,17 +40,18 @@ def _sync_database_url() -> str:
     pointed at different databases. ``storage`` itself is not imported because it builds an
     async engine at module scope.
 
-    **This does not read ``DATABASE_URL``.** The URL comes from the edge settings object
-    (``EdgeSettings.database``, an ``aitbc_shared.DatabaseConfig``), so exporting
-    ``DATABASE_URL=sqlite:///somewhere-else.db`` before ``alembic upgrade`` changes nothing
-    and the migration runs against the deployed database.
+    **A lone ``DATABASE_URL`` does not redirect anything.** ``DatabaseConfig``
+    honors it only as a pair with ``DATABASE_ADAPTER`` whose base scheme
+    matches, so exporting ``DATABASE_URL=sqlite:///somewhere-else.db`` alone
+    leaves the migration on the deployed database.
 
-    The variable that does work is **``URL``** -- ``DatabaseConfig`` is a ``BaseSettings``
-    with no ``env_prefix``, so its ``url`` field maps to the bare name. To run against a copy::
+    To run against a copy, export the pair::
 
-        URL=sqlite:///path/to/copy.db alembic upgrade head
+        DATABASE_ADAPTER=sqlite DATABASE_URL=sqlite:///path/to/copy.db alembic upgrade head
 
-    and check the target line this function prints before it does anything.
+    The bare ``URL``/``ADAPTER`` names this used to document stopped binding
+    when ``DatabaseConfig`` gained ``env_prefix="DATABASE_"`` (#3271). Check
+    the target line this function prints before it does anything.
     """
     from aitbc_edge.config import settings
 

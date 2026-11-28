@@ -1,5 +1,6 @@
 """Configuration for the memory service."""
 
+from pydantic import Field
 from pydantic_settings import SettingsConfigDict
 
 from aitbc_shared import DatabaseConfig, ServiceSettings
@@ -22,7 +23,7 @@ class Settings(ServiceSettings):
     app_port: int = 8112
     api_prefix: str = "/v1"
 
-    database: MemoryDatabaseConfig = MemoryDatabaseConfig()
+    database: MemoryDatabaseConfig = Field(default_factory=MemoryDatabaseConfig)
 
     # Encryption-at-rest master key. If unset, data is stored plaintext with a warning.
     memory_master_key: str | None = None
