@@ -335,12 +335,35 @@ class ExchangeOrdersMixin:
         ):
             return cached[1]
         rate = self._ait_eth_rate()
-        if rate is None or rate <= 0:
+        # #3233: a non-finite rate (NaN pin/oracle) makes `rate <= 0` raise
+        # InvalidOperation — refuse the band (503) instead of a 500.
+        if rate is None or not rate.is_finite() or rate <= 0:
             return None
         band = (rate * (Decimal(1) - band_pct), rate * (Decimal(1) + band_pct))
         _band_cache["band"] = (band_pct, band)
         _band_cache["t"] = now
         return band
+
+    @staticmethod
+    def _fixed_pin_rate(numerator: str, denominator: str) -> Decimal | None:
+        """ETH-per-AIT from a pinned pair; None when either pin is unusable.
+
+        #3233: pins must parse to finite, strictly positive decimals — a
+        "nan"/"0"/negative pin used to propagate a NaN rate into the band,
+        where comparisons raised InvalidOperation (500 on book + placements).
+        """
+        try:
+            num = Decimal(numerator)
+            den = Decimal(denominator)
+        except InvalidOperation:
+            return None
+        if not num.is_finite() or not den.is_finite() or num <= 0 or den <= 0:
+            return None
+        try:
+            rate = num / den
+        except InvalidOperation:
+            return None
+        return rate if rate.is_finite() and rate > 0 else None
 
     def _ait_eth_rate(self) -> Decimal | None:
         """The ETH-per-AIT reference rate, or None when no fresh source exists."""
@@ -348,34 +371,32 @@ class ExchangeOrdersMixin:
         ait_eur_pin = os.getenv("AIT_EUR_FIXED_PRICE")
         eth_usd_pin = os.getenv("ETH_USD_FIXED_PRICE")
         eth_eur_pin = os.getenv("ETH_EUR_FIXED_PRICE")
-        if ait_usd_pin and eth_usd_pin:
-            try:
-                return Decimal(ait_usd_pin) / Decimal(eth_usd_pin)
-            except (InvalidOperation, ZeroDivisionError):
-                return None
-        if ait_eur_pin and eth_eur_pin:
-            try:
-                return Decimal(ait_eur_pin) / Decimal(eth_eur_pin)
-            except (InvalidOperation, ZeroDivisionError):
-                return None
+        for ait_pin, eth_pin in ((ait_usd_pin, eth_usd_pin), (ait_eur_pin, eth_eur_pin)):
+            if ait_pin and eth_pin:
+                rate = self._fixed_pin_rate(ait_pin, eth_pin)
+                if rate is None:
+                    logger.warning("Invalid FIXED_PRICE pin pair — refusing to price the order band")
+                    return None
+                return rate
         try:
             from aitbc.oracles.price_oracle import get_price_oracle
 
             oracle = get_price_oracle()
+            # #3233: only AIT/ETH feeds the band — requiring fresh ETH/USD
+            # and ETH/EUR too refused pricing whenever those unrelated
+            # feeds were stale.
             ait_eth = oracle.get_price("AIT", "ETH")
-            eth_usd = oracle.get_price("ETH", "USD")
-            eth_eur = oracle.get_price("ETH", "EUR")
         except (ImportError, AttributeError, RuntimeError, ValueError, TypeError):
             logger.exception("Price oracle call failed")
             return None
-        if not (ait_eth and eth_usd and eth_eur):
+        if not ait_eth:
             return None
         max_age = _env_decimal("BRIDGE_PRICE_MAX_AGE", "7200")
-        oldest = min(res.timestamp for res in (ait_eth, eth_usd, eth_eur))
-        if Decimal(str(time.time() - oldest)) > max_age:
+        if Decimal(str(time.time() - ait_eth.timestamp)) > max_age:
             logger.warning("Exchange price feed stale — refusing to price the order band")
             return None
-        return Decimal(str(ait_eth.price))
+        rate = Decimal(str(ait_eth.price))
+        return rate if rate.is_finite() and rate > 0 else None
 
     def _verify_signed_body(self, data: dict, fields: frozenset):
         """Parse + verify ``{envelope, signature, user_address}``; deny and None on failure.

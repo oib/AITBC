@@ -304,7 +304,14 @@ def _apply_exchange_fee(gross_ait: Decimal) -> tuple[Decimal, Decimal]:
     DECIDED 14 Oct: fee rides the AIT leg to the seller, default 0 on
     testnet. Phase 2 moves no funds; the value is recorded on the trade row.
     """
-    fee = (gross_ait * _env_decimal("EXCHANGE_FEE_PCT", "0")).quantize(Decimal("0.000001"))
+    # #3233: a fee pct >= 1 charges more than the gross — net goes negative
+    # (pct=2 on a 10 AIT fill records fee 20, net -10). The env clamp tops
+    # out at 1e15, so bound the fraction domain here: invalid -> 0.
+    fee_pct = _env_decimal("EXCHANGE_FEE_PCT", "0")
+    if fee_pct >= 1:
+        logger.warning("EXCHANGE_FEE_PCT %s >= 1 — falling back to 0", fee_pct)
+        fee_pct = Decimal("0")
+    fee = (gross_ait * fee_pct).quantize(Decimal("0.000001"))
     return fee, gross_ait - fee
 
 
