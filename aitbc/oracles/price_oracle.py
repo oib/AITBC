@@ -14,6 +14,7 @@ from __future__ import annotations
 
 import http.client
 import json
+import math
 from decimal import Decimal, InvalidOperation
 import os
 import time
@@ -85,6 +86,10 @@ _COINGECKO_BASE = "https://api.coingecko.com/api/v3"
 # website/reference.json. See docs/getting-started/ait-value-model.md.
 AIT_REFERENCE_PRICE_EUR = Decimal("0.25")
 
+# Timestamps this far in the future are not "fresh" — they indicate a broken
+# or adversarial feed. Small positive skew is tolerated for clock drift.
+_MAX_FUTURE_SKEW_SECONDS = 300
+
 
 @dataclass
 class PriceResult:
@@ -122,16 +127,26 @@ class ChainlinkOracle:
             client = get_ethereum_client()
             decimals = client.call_contract(feed_addr, _CHAINLINK_ABI, "decimals")
             round_data = client.call_contract(feed_addr, _CHAINLINK_ABI, "latestRoundData")
-            answer = round_data[1]
-            updated_at = round_data[3]
+            answer = int(round_data[1])
+            updated_at = int(round_data[3])
+            # #3099: a non-positive feed answer is never a valid price —
+            # paying out on zero/negative is worse than retrying later.
+            if answer <= 0:
+                logger.warning(
+                    "Chainlink %s answer non-positive (%s) — treating feed as unavailable",
+                    pair,
+                    answer,
+                )
+                return None
             # Treat a stale feed answer as unavailable — paying out on an old
             # price is worse than retrying later. Sepolia feeds are sparse
-            # test data, so the default is generous (3 days).
+            # test data, so the default is generous (3 days). A timestamp far
+            # in the future is equally untrustworthy (#3099).
             max_age = int(os.getenv("CHAINLINK_MAX_AGE_SECONDS", "259200"))
-            age = time.time() - int(updated_at)
-            if age > max_age:
+            age = time.time() - updated_at
+            if age < -_MAX_FUTURE_SKEW_SECONDS or age > max_age:
                 logger.warning(
-                    "Chainlink %s answer stale (age %.0fs > %ss) — treating feed as unavailable",
+                    "Chainlink %s answer unusable (age %.0fs, max_age %ss) — treating feed as unavailable",
                     pair,
                     age,
                     max_age,
@@ -186,15 +201,32 @@ class CoinGeckoOracle:
         if not entry:
             return None
         cached_ts = entry.get("timestamp", 0)
+        cached_price_raw = entry.get("price", 0)
+        # #3099: never serve a non-finite or non-positive cached price, and a
+        # missing/garbage/future timestamp cannot be trusted as fresh. JSON
+        # cache entries carry int/float timestamps; anything else (bool,
+        # string, null) is unusable. float() is banned in this file
+        # (no-float-money), so numeric types are accepted as-is.
+        if isinstance(cached_ts, bool) or not isinstance(cached_ts, (int, float)):
+            logger.warning("Ignoring unusable disk cache entry for %s", cache_key)
+            return None
+        try:
+            cached_price = Decimal(str(cached_price_raw))
+        except (TypeError, ValueError, InvalidOperation):
+            logger.warning("Ignoring unusable disk cache entry for %s", cache_key)
+            return None
+        if not cached_price.is_finite() or cached_price <= 0 or not math.isfinite(cached_ts):
+            logger.warning("Ignoring unusable disk cache entry for %s", cache_key)
+            return None
         age = time.time() - cached_ts
-        if age > self._disk_cache_max_age:
+        if age > self._disk_cache_max_age or age < -_MAX_FUTURE_SKEW_SECONDS:
             logger.debug("Disk cache for %s is stale (%.0fs > %ss)", cache_key, age, self._disk_cache_max_age)
             return None
         logger.warning("Serving cached price for %s (age %.0fs, source: cached)", cache_key, age)
         return PriceResult(
             base=entry.get("base", ""),
             quote=entry.get("quote", ""),
-            price=Decimal(str(entry.get("price", 0))),
+            price=cached_price,
             source="cached",
             timestamp=cached_ts,
             raw={"cached_at": entry.get("cached_at", "")},
@@ -245,18 +277,16 @@ class CoinGeckoOracle:
                 return None
 
             entry = data[coin_id]
-            price = entry.get(vs_currency)
-            if price is None:
+            raw_price = entry.get(vs_currency)
+            if raw_price is None:
                 return None
 
-            result = PriceResult(
-                base=base.upper(),
-                quote=quote.upper(),
-                price=Decimal(str(price)),
-                source="coingecko",
-                timestamp=entry.get("last_updated_at", time.time()),
-                raw=entry,
-            )
+            result = self._entry_to_result(base, quote, entry, raw_price, cache_key)
+            if result is None:
+                # Unusable entry (#3099): same path as a stale answer —
+                # nothing is cached or persisted, and only the (itself
+                # age- and positivity-bounded) disk fallback may answer.
+                return self._get_cached_from_disk(cache_key)
             # #1769: a successful response can still carry an old
             # last_updated_at (thin/delisted market). Paying out on it is worse
             # than retrying, so an answer older than the bound is treated like
@@ -293,6 +323,66 @@ class CoinGeckoOracle:
                 return disk_cached
             return None
 
+    def _entry_to_result(
+        self,
+        base: str,
+        quote: str,
+        entry: dict[str, Any],
+        raw_price: Any,
+        cache_key: str,
+    ) -> PriceResult | None:
+        """Validate a CoinGecko simple/price entry into a PriceResult (#3099).
+
+        Returns None — meaning "source unavailable" — when the price is not a
+        finite positive Decimal, or when ``last_updated_at`` is missing,
+        unparseable, non-positive, NaN/inf, or far in the future. In
+        particular a missing timestamp is never stamped "now": that would
+        defeat the #1769 staleness bound. The caller decides the fallback.
+        """
+        try:
+            price_value = Decimal(str(raw_price))
+        except (TypeError, ValueError, InvalidOperation) as e:
+            logger.warning(
+                "CoinGecko %s entry unusable (%s) — treating source as unavailable",
+                cache_key,
+                e,
+            )
+            return None
+        # last_updated_at must be a real JSON number — a missing key, null,
+        # bool, or string is unusable (#3099). float() is banned in this
+        # file (no-float-money), so int/float are accepted as-is.
+        updated_ts_raw = entry.get("last_updated_at")
+        if updated_ts_raw is None or isinstance(updated_ts_raw, bool) or not isinstance(updated_ts_raw, (int, float)):
+            logger.warning(
+                "CoinGecko %s entry missing/unusable last_updated_at — treating source as unavailable",
+                cache_key,
+            )
+            return None
+        updated_ts = updated_ts_raw
+        age = time.time() - updated_ts
+        if (
+            not price_value.is_finite()
+            or price_value <= 0
+            or not math.isfinite(updated_ts)
+            or updated_ts <= 0
+            or age < -_MAX_FUTURE_SKEW_SECONDS
+        ):
+            logger.warning(
+                "CoinGecko %s answer invalid (price=%s, last_updated_at=%s) — treating source as unavailable",
+                cache_key,
+                raw_price,
+                entry.get("last_updated_at"),
+            )
+            return None
+        return PriceResult(
+            base=base.upper(),
+            quote=quote.upper(),
+            price=price_value,
+            source="coingecko",
+            timestamp=updated_ts,
+            raw=entry,
+        )
+
 
 class PriceOracle:
     """
@@ -310,13 +400,23 @@ class PriceOracle:
         EUR answers directly; USD and ETH are derived via live ETH oracle
         prices. Returns None when derivation is impossible.
         """
+        # #3099: a non-positive anchor or derivation input must never produce
+        # a served price.
+        if not ait_eur.is_finite() or ait_eur <= 0:
+            logger.warning("Refusing AIT derived price from non-positive anchor: %s", ait_eur)
+            return None
         if quote.upper() == "EUR":
             return PriceResult("AIT", quote, ait_eur, eur_source, time.time(), {"source": eur_source})
 
         eth_usd = self._coingecko.get_price("ETH", "USD")
         eth_eur = self._coingecko.get_price("ETH", "EUR")
-        if not (eth_usd and eth_eur and eth_eur.price > 0):
+        if eth_usd is None or eth_eur is None:
             logger.warning("Cannot derive AIT/%s from EUR anchor — ETH oracle unavailable", quote)
+            return None
+        # #3099: derivation inputs must be finite and positive too.
+        eth_prices_ok = all(r.price.is_finite() and r.price > 0 for r in (eth_usd, eth_eur))
+        if not eth_prices_ok:
+            logger.warning("Cannot derive AIT/%s from EUR anchor — ETH oracle price invalid", quote)
             return None
         if quote.upper() == "USD":
             derived = ait_eur * eth_usd.price / eth_eur.price
@@ -381,8 +481,11 @@ class PriceOracle:
         if usd_fixed and quote.upper() == "USD":
             try:
                 price = Decimal(usd_fixed)
-                logger.debug("Using fixed AIT/USD price: %s", price)
-                return PriceResult(base, quote, price, "fixed", time.time(), {"source": "fixed_price"})
+                if not price.is_finite() or price <= 0:
+                    logger.warning("Refusing non-positive AIT_USD_FIXED_PRICE: %s", usd_fixed)
+                else:
+                    logger.debug("Using fixed AIT/USD price: %s", price)
+                    return PriceResult(base, quote, price, "fixed", time.time(), {"source": "fixed_price"})
             except (ValueError, InvalidOperation):
                 logger.warning("Invalid AIT_USD_FIXED_PRICE: %s", usd_fixed)
 

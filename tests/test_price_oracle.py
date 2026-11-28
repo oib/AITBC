@@ -183,10 +183,10 @@ class _FakeResp:
         return None
 
 
-def _gecko(monkeypatch, tmp_path, updated_at):
+def _gecko(monkeypatch, tmp_path, updated_at, price=3000.0):
     import urllib.request
 
-    entry = {"usd": 3000.0}
+    entry = {"usd": price}
     if updated_at is not None:
         entry["last_updated_at"] = updated_at
     monkeypatch.setattr(urllib.request, "urlopen", lambda *a, **k: _FakeResp({"ethereum": entry}))
@@ -205,13 +205,76 @@ def test_coingecko_rejects_stale_last_updated_at_1769(tmp_path, monkeypatch):
     assert not (tmp_path / "price_cache.json").exists()  # stale answer never persisted
 
 
-def test_coingecko_accepts_fresh_and_missing_timestamp_1769(tmp_path, monkeypatch):
+def test_coingecko_accepts_fresh_timestamp_1769(tmp_path, monkeypatch):
     import time
 
     fresh = _gecko(monkeypatch, tmp_path, time.time() - 30).get_price("ETH", "USD")
     assert fresh is not None and fresh.price == Decimal("3000.0")
-    CoinGeckoOracle._cache.clear()
-    assert _gecko(monkeypatch, tmp_path, None).get_price("ETH", "USD") is not None
+
+
+def test_coingecko_missing_last_updated_at_unavailable_3099(tmp_path, monkeypatch):
+    """#3099: a missing last_updated_at must NOT be stamped 'now' — the answer
+    is unavailable, nothing is cached or persisted, and the #1769 bound holds."""
+    oracle = _gecko(monkeypatch, tmp_path, None)
+    assert oracle.get_price("ETH", "USD") is None
+    assert CoinGeckoOracle._cache == {}
+    assert not (tmp_path / "price_cache.json").exists()
+
+
+def test_coingecko_nonpositive_price_unavailable_3099(tmp_path, monkeypatch):
+    """#3099: zero/negative CoinGecko prices are refused like a failed fetch."""
+    import time
+
+    for bad in (0, -1, -0.5):
+        CoinGeckoOracle._cache.clear()
+        oracle = _gecko(monkeypatch, tmp_path, time.time() - 30, price=bad)
+        assert oracle.get_price("ETH", "USD") is None, f"price={bad} must be refused"
+    assert CoinGeckoOracle._cache == {}
+    assert not (tmp_path / "price_cache.json").exists()
+
+
+def test_coingecko_unparseable_or_nonnumeric_price_unavailable_3099(tmp_path, monkeypatch):
+    """#3099: a price that cannot be parsed to a finite positive Decimal is refused."""
+    import time
+
+    for bad in ("not-a-number", float("nan"), float("inf"), True):
+        CoinGeckoOracle._cache.clear()
+        oracle = _gecko(monkeypatch, tmp_path, time.time() - 30, price=bad)
+        assert oracle.get_price("ETH", "USD") is None, f"price={bad!r} must be refused"
+
+
+def test_coingecko_timestamp_edge_cases_unavailable_3099(tmp_path, monkeypatch):
+    """#3099: timestamp=0, unparseable, and far-future timestamps are not fresh."""
+    import time
+
+    for bad_ts in (0, -1, "garbage", None, time.time() + 3600, float("nan"), float("inf")):
+        CoinGeckoOracle._cache.clear()
+        oracle = _gecko(monkeypatch, tmp_path, bad_ts)
+        assert oracle.get_price("ETH", "USD") is None, f"last_updated_at={bad_ts!r} must be refused"
+
+
+def test_coingecko_missing_timestamp_falls_back_to_fresh_disk_cache_3099(tmp_path, monkeypatch):
+    """Unavailable semantics: an unusable entry falls back to the bounded
+    disk cache rather than hard-failing the source."""
+    import time
+
+    oracle = _gecko(monkeypatch, tmp_path, None)
+    oracle._store_to_disk(
+        "ETH/USD", PriceResult(base="ETH", quote="USD", price=Decimal("2900"), source="coingecko", timestamp=time.time() - 120)
+    )
+    served = oracle.get_price("ETH", "USD")
+    assert served is not None and served.source == "cached" and served.price == Decimal("2900")
+
+
+def test_coingecko_disk_cache_refuses_nonpositive_price_3099(tmp_path, monkeypatch):
+    """#3099: the cached fallback applies the same positivity bound."""
+    import time
+
+    oracle = _gecko(monkeypatch, tmp_path, time.time() - 6 * 3600)
+    oracle._store_to_disk(
+        "ETH/USD", PriceResult(base="ETH", quote="USD", price=Decimal("0"), source="coingecko", timestamp=time.time() - 120)
+    )
+    assert oracle.get_price("ETH", "USD") is None
 
 
 def test_coingecko_max_age_env_override_and_bad_value_1769(tmp_path, monkeypatch):
@@ -233,3 +296,96 @@ def test_coingecko_stale_answer_falls_back_to_fresh_disk_cache_1769(tmp_path, mo
     )
     served = oracle.get_price("ETH", "USD")
     assert served is not None and served.source == "cached" and served.price == Decimal("2900")
+
+
+class _FakeChainlinkClient:
+    """Minimal stand-in for EthereumRPCClient.call_contract."""
+
+    def __init__(self, answer, updated_at, decimals=8):
+        self._answer = answer
+        self._updated_at = updated_at
+        self._decimals = decimals
+
+    def call_contract(self, contract_address, abi, function_name, args=None, block_identifier=None):
+        if function_name == "decimals":
+            return self._decimals
+        if function_name == "latestRoundData":
+            return (1, self._answer, 0, self._updated_at, 1)
+        raise AssertionError(f"unexpected contract call: {function_name}")
+
+
+def _chainlink(monkeypatch, answer, updated_at):
+    import time
+
+    client = _FakeChainlinkClient(answer, int(updated_at if updated_at is not None else time.time()))
+    monkeypatch.setattr("aitbc.ethereum_rpc.get_ethereum_client", lambda: client)
+    return ChainlinkOracle()
+
+
+def test_chainlink_rejects_zero_and_negative_answer_3099(monkeypatch):
+    """#3099: a Chainlink answer <= 0 is never a valid price — the feed is
+    unavailable and the composite oracle falls through to the next source."""
+    import time
+
+    now = time.time()
+    for bad in (0, -1, -(10**18)):
+        oracle = _chainlink(monkeypatch, bad, now)
+        assert oracle.get_price("ETH", "USD") is None, f"answer={bad} must be refused"
+
+
+def test_chainlink_accepts_positive_answer_3099(monkeypatch):
+    """Valid Chainlink answers are unaffected."""
+    import time
+
+    now = int(time.time())
+    oracle = _chainlink(monkeypatch, 3000 * 10**8, now)
+    result = oracle.get_price("ETH", "USD")
+    assert result is not None
+    assert result.price == Decimal("3000")
+    assert result.source == "chainlink"
+    assert result.timestamp == now
+
+
+def test_chainlink_timestamp_edge_cases_unavailable_3099(monkeypatch):
+    """#3099: updatedAt=0 (never updated) and far-future timestamps are not fresh."""
+    import time
+
+    now = time.time()
+    for bad_ts in (0, -1, now + 3600):
+        oracle = _chainlink(monkeypatch, 3000 * 10**8, bad_ts)
+        assert oracle.get_price("ETH", "USD") is None, f"updated_at={bad_ts} must be refused"
+
+
+def test_chainlink_small_future_skew_tolerated_3099(monkeypatch):
+    """A timestamp a few seconds in the future (clock skew) is still fresh."""
+    import time
+
+    oracle = _chainlink(monkeypatch, 3000 * 10**8, time.time() + 30)
+    assert oracle.get_price("ETH", "USD") is not None
+
+
+def test_price_oracle_falls_through_on_unusable_chainlink_3099(monkeypatch):
+    """Composite semantics: an unusable Chainlink answer returns None so the
+    oracle falls through to CoinGecko rather than serving a bad price."""
+    import time
+
+    oracle = PriceOracle()
+    cg = PriceResult(base="ETH", quote="USD", price=Decimal("3000"), source="coingecko", timestamp=time.time())
+    cl = _chainlink(monkeypatch, 0, time.time())
+    with patch.object(oracle, "_chainlink", cl):
+        with patch.object(oracle._coingecko, "get_price", return_value=cg):
+            result = oracle.get_price("ETH", "USD")
+    assert result is cg
+
+
+def test_ait_fixed_nonpositive_price_rejected_3099(monkeypatch):
+    """#3099: non-positive fixed AIT prices are refused, not served."""
+    oracle = PriceOracle()
+    with patch.dict(os.environ, {"AIT_USD_FIXED_PRICE": "-1"}):
+        with patch.object(oracle._chainlink, "get_price", return_value=None):
+            with patch.object(oracle._coingecko, "get_price", return_value=None):
+                assert oracle.get_price("AIT", "USD") is None
+    with patch.dict(os.environ, {"AIT_EUR_FIXED_PRICE": "0"}):
+        with patch.object(oracle._chainlink, "get_price", return_value=None):
+            with patch.object(oracle._coingecko, "get_price", return_value=None):
+                assert oracle.get_price("AIT", "EUR") is None
