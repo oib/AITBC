@@ -65,10 +65,20 @@ class PrometheusMetricsMiddleware:
             duration = time.perf_counter() - start_time
 
             method = request.method
-            # Use route path template if available, otherwise use raw path
-            endpoint = request.url.path
+            # Label by the matched route *template*, never the raw path:
+            # /v1/jobs/<id> style URLs made every distinct id a new series
+            # and any unauthenticated 404 URL grew the cardinality without
+            # bound (#3089). FastAPI puts the APIRoute in scope["route"];
+            # scope["state"].route_path remains honoured for apps that set
+            # it themselves. Anything unrouted collapses to "unmatched".
+            endpoint = "unmatched"
             if hasattr(request.state, "route_path"):
                 endpoint = request.state.route_path
+            else:
+                route = scope.get("route")
+                route_path = getattr(route, "path", None) or getattr(route, "path_format", None)
+                if route_path:
+                    endpoint = route_path
             status_code = str(status)
 
             REQUEST_COUNT.labels(
