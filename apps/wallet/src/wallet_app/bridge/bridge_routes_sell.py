@@ -13,6 +13,9 @@ import os
 from typing import Any
 
 from fastapi import HTTPException
+from starlette.requests import Request
+
+from aitbc.rate_limiting import client_ip_for_rate_limit, get_rate_limiter
 
 from wallet_app.utc_time import parse_stored, utc_now
 
@@ -84,21 +87,57 @@ def _sell_gate() -> None:
         raise HTTPException(status_code=503, detail="Sell escrow monitor is not running")
 
 
-def _check_sell_quote_rate_limit(ait_address: str) -> None:
-    """Per-shop limits: open-quote cap and a minimum interval between quotes."""
+def _sell_quote_limits() -> tuple[int, int]:
+    """``(max_open, min_interval_seconds)`` from the sell-quote env knobs,
+    with the same fallbacks ``_check_sell_quote_rate_limit`` has always
+    used. Shared with ``insert_sell_quote_capped`` so the advisory check
+    and the atomic insert can never disagree on the limits."""
     try:
         max_open = int(os.getenv("SELL_MAX_OPEN_QUOTES_PER_SHOP", "5"))
     except (TypeError, ValueError):
         max_open = 5
+    try:
+        min_interval = int(os.getenv("SELL_QUOTE_MIN_INTERVAL_SECONDS", "30"))
+    except (TypeError, ValueError):
+        min_interval = 30
+    return max_open, min_interval
+
+
+def _check_sell_quote_client_limit(request: Request | None) -> None:
+    """Per-caller quote quota keyed on the trusted-proxy-aware client IP
+    (#3348).
+
+    The per-shop cap keys on ``ait_address`` — a body field any caller can
+    set to a victim's address — so it cannot stop someone filling a
+    shop's slots. This second limit binds the *caller*: nginx-fronted
+    traffic keys on ``X-Real-IP`` (honoured only from
+    ``AITBC_TRUSTED_PROXIES`` peers) and a direct bind keys on the TCP
+    peer, so the bucket cannot be minted per-request. ``request=None``
+    (direct unit calls) shares the 'unknown' bucket.
+    """
+    try:
+        max_per_client = int(os.getenv("SELL_QUOTE_MAX_PER_CLIENT_HOUR", "30"))
+    except (TypeError, ValueError):
+        max_per_client = 30
+    if max_per_client <= 0:
+        return
+    limiter = get_rate_limiter(f"sell_quote_client_{max_per_client}", rate=max_per_client, per=3600)
+    key = client_ip_for_rate_limit(request) if request is not None else "unknown"
+    if not limiter.is_allowed(key):
+        raise HTTPException(
+            status_code=429,
+            detail=f"Too many sell quotes from this client (max {max_per_client}/hour)",
+        )
+
+
+def _check_sell_quote_rate_limit(ait_address: str) -> None:
+    """Per-shop limits: open-quote cap and a minimum interval between quotes."""
+    max_open, min_interval = _sell_quote_limits()
     if count_open_sell_quotes(ait_address) >= max_open:
         raise HTTPException(
             status_code=429,
             detail=f"Too many open sell quotes for this shop (max {max_open}) — let one expire or lock first",
         )
-    try:
-        min_interval = int(os.getenv("SELL_QUOTE_MIN_INTERVAL_SECONDS", "30"))
-    except (TypeError, ValueError):
-        min_interval = 30
     latest = get_latest_sell_quote_by_shop(ait_address)
     if latest and latest.get("created_at"):
         try:

@@ -1943,8 +1943,18 @@
               }
             }
           },
+          "409": {
+            "description": "Sell quote insert rejected",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
           "429": {
-            "description": "Too many open sell quotes for this shop (max {max_open}) \u2014 let one expire or lock first / Quote rate limit: wait {int(min_interval - waited) + 1}s between quotes",
+            "description": "Too many sell quotes from this client (max {max_per_client}/hour) / Too many open sell quotes for this shop (max {max_open}) \u2014 let one expire or lock first / Quote rate limit: wait {int(min_interval - waited) + 1}s between quotes / Quote rate limit: wait {min_interval}s between quotes",
             "content": {
               "application/json": {
                 "schema": {

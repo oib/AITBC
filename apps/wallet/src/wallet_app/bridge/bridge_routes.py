@@ -68,7 +68,7 @@ from .bridge_db import (
     get_sell_quote,
     get_withdrawal_by_ait_tx_hash,
     get_withdrawals_by_status,
-    insert_sell_quote,
+    insert_sell_quote_capped,
     update_deposit_status,
     update_deposit_tx_hash,
 )
@@ -858,10 +858,12 @@ def _normalize_withdrawal(withdrawal: dict[str, Any]) -> dict[str, Any]:
 # names through this module's globals, so monkeypatches on
 # wallet_app.bridge.bridge_routes keep intercepting them.
 from .bridge_routes_sell import (
+    _check_sell_quote_client_limit,
     _check_sell_quote_rate_limit,
     _normalize_sell_lock,
     _normalize_sell_quote,
     _sell_gate,
+    _sell_quote_limits,
 )
 
 
@@ -895,6 +897,7 @@ def _validate_sell_quote_params(body: dict[str, Any]) -> tuple[Decimal, str, str
 @bridge_router.post("/sell/quote")
 async def bridge_sell_quote(
     body: dict[str, Any],
+    request: Request,
     _admin: Annotated[None, Depends(require_admin_api_key)],
 ) -> dict[str, Any]:
     """Issue a quote for selling AIT for ETH via the hub escrow."""
@@ -909,6 +912,9 @@ async def bridge_sell_quote(
         logger.warning("Sell escrow disabled: %s", redact_text(str(exc)))
         raise HTTPException(status_code=503, detail="Sell escrow disabled") from exc
 
+    # #3348: the caller-keyed quota runs before the shop-keyed checks —
+    # ait_address is a body field anyone can set to a victim's address.
+    _check_sell_quote_client_limit(request)
     _check_sell_quote_rate_limit(ait_address)
 
     computed = await compute_sell_quote(ait_amount)
@@ -922,8 +928,12 @@ async def bridge_sell_quote(
         )
 
     expires_at = (utc_now() + timedelta(seconds=cfg.quote_expiry_seconds)).isoformat()
+    max_open, min_interval = _sell_quote_limits()
 
-    quote_id = insert_sell_quote(
+    # #3348: cap check + INSERT in one IMMEDIATE transaction — a concurrent
+    # burst cannot overshoot the per-shop open-quote cap between the
+    # advisory check above and this write.
+    quote_id, reject = insert_sell_quote_capped(
         shop_ait_address=ait_address,
         shop_eth_address=eth_address,
         ait_amount=ait_amount,
@@ -933,7 +943,21 @@ async def bridge_sell_quote(
         eth_amount=computed["eth_amount"],
         expires_at=expires_at,
         feed_age_seconds=computed["feed_age_seconds"],
+        max_open=max_open,
+        min_interval_seconds=min_interval,
     )
+    if reject == "open_cap":
+        raise HTTPException(
+            status_code=429,
+            detail=f"Too many open sell quotes for this shop (max {max_open}) — let one expire or lock first",
+        )
+    if reject == "interval":
+        raise HTTPException(
+            status_code=429,
+            detail=f"Quote rate limit: wait {min_interval}s between quotes",
+        )
+    if quote_id is None:
+        raise HTTPException(status_code=409, detail="Sell quote insert rejected")
 
     return {
         "quote_id": quote_id,
