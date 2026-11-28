@@ -6,7 +6,6 @@ Provides the same interface as ContractClient but uses CLI commands
 import asyncio
 import json
 import logging
-import os
 import subprocess
 
 logger = logging.getLogger(__name__)
@@ -20,9 +19,8 @@ def set_logger(log):
 class CLIContractClient:
     """Contract client that uses AITBC CLI instead of Web3"""
 
-    def __init__(self, config, private_key: str | None = None):
+    def __init__(self, config):
         self.config = config
-        self.private_key = private_key
         self.contracts: dict[str, str] = {}  # Store addresses, not Web3 contracts
         self._load_contract_addresses()
         if logger:
@@ -62,11 +60,6 @@ class CLIContractClient:
             "--params",
             params_json,
         ]
-
-        # Add password file if available
-        password_file = "/var/lib/aitbc/keystore/.genesis_password"
-        if os.path.exists(password_file):
-            cmd.extend(["--password-file", password_file])
         return cmd
 
     async def send_transaction(self, contract_name: str, method_name: str, *args, **kwargs) -> str:

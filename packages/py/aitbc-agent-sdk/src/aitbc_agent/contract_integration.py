@@ -454,7 +454,9 @@ def create_agent_contract_integration(config: ContractConfig, private_key: str |
     """
     if config.use_cli and CLI_AVAILABLE and CLIContractClient is not None:
         logger.info("Using CLI-based contract client (no Web3 needed)")
-        contract_client = CLIContractClient(config, private_key)
+        # The CLI path issues read-only contract calls and cannot sign —
+        # private_key only applies to the Web3 ContractClient below.
+        contract_client = CLIContractClient(config)
     else:
         logger.info("Using Web3-based contract client")
         contract_client = ContractClient(config, private_key)
