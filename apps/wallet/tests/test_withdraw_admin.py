@@ -910,7 +910,7 @@ class TestRefundRetry:
 
         sent = []
 
-        async def _submit(recipient, amount_ait):
+        async def _submit(recipient, amount_ait, **kwargs):
             sent.append((recipient, amount_ait))
             return "0x" + "ff" * 32
 
@@ -920,6 +920,7 @@ class TestRefundRetry:
     def _genesis_env(self, monkeypatch):
         monkeypatch.setenv("GENESIS_WALLET_ADDRESS", TEST_ETH_ADDRESS)
         monkeypatch.setenv("GENESIS_WALLET_PRIVATE_KEY", TEST_ETH_PRIVATE_KEY)
+        monkeypatch.setenv("CHAIN_ID", "ait-testnet")
 
     def test_dry_run_makes_no_refund(self, admin_env, monkeypatch):
         state, env_path, db_path = admin_env
@@ -940,13 +941,122 @@ class TestRefundRetry:
         rc = _run(["--env-file", str(env_path), "--db", str(db_path), "refund-retry", AIT_HASH])
         assert rc == 1
 
-    def test_refuses_when_refund_recorded(self, admin_env):
+    class _ProbeResp:
+        def __init__(self, payload, status_code=200):
+            self._payload = payload
+            self.status_code = status_code
+
+        def json(self):
+            return self._payload
+
+        def raise_for_status(self):
+            if self.status_code >= 400:
+                import httpx
+
+                raise httpx.HTTPStatusError("err", request=None, response=None)
+
+    class _ProbeClient:
+        """Minimal httpx.AsyncClient stand-in for _find_existing_refund's
+        mempool + transaction GETs."""
+
+        def __init__(self, routes):
+            self.routes = routes
+            self.calls = []
+
+        async def __aenter__(self):
+            return self
+
+        async def __aexit__(self, *args):
+            return False
+
+        async def get(self, url, params=None):
+            self.calls.append(url)
+            for match, resp in self.routes.items():
+                if match in url:
+                    return resp() if callable(resp) else resp
+            raise AssertionError(f"unexpected GET {url}")
+
+    def _probe_routes(self, transactions, tx_lookup=None):
+        return {
+            "/mempool": self._ProbeResp({"transactions": transactions}),
+            "/rpc/transaction/": tx_lookup if tx_lookup is not None else self._ProbeResp({}, status_code=404),
+        }
+
+    def _stub_probe_http(self, monkeypatch, routes):
+        import httpx
+
+        client = self._ProbeClient(routes)
+        monkeypatch.setattr(httpx, "AsyncClient", lambda *a, **k: client)
+        return client
+
+    def test_failed_row_with_dead_intent_hash_refunds(self, admin_env, monkeypatch):
+        """#3330: 'failed' + recorded refund_tx_hash is a persisted INTENT,
+        not proof of payment — when the chain shows no matching refund the
+        dead envelope is replaced, not refused forever."""
         state, env_path, db_path = admin_env
         _seed_failed_row()
         update_withdrawal_status(AIT_HASH, "failed", refund_tx_hash="0x" + "cc" * 32)
+        self._genesis_env(monkeypatch)
+        sent = self._stub_refund_submit(monkeypatch)
+        self._stub_probe_http(monkeypatch, self._probe_routes([]))
 
-        rc = _run(["--env-file", str(env_path), "--db", str(db_path), "refund-retry", AIT_HASH])
-        assert rc == 1
+        rc = _run(
+            [
+                "--env-file",
+                str(env_path),
+                "--db",
+                str(db_path),
+                "refund-retry",
+                AIT_HASH,
+                "--confirm",
+                "--note",
+                "dead intent envelope",
+            ]
+        )
+        assert rc == 0
+        assert len(sent) == 1
+        row = get_withdrawal_by_ait_tx_hash(AIT_HASH)
+        assert row["status"] == "refunded"
+        assert row["refund_tx_hash"] == "0x" + "ff" * 32
+
+    def test_failed_row_adopts_onchain_refund(self, admin_env, monkeypatch):
+        """#3330: a matching refund TRANSFER already in the mempool (the
+        timeout-after-acceptance case) adopts as 'refunded' — no second
+        refund is signed."""
+        import wallet_app.bridge.bridge_withdraw_monitor as wdm
+
+        state, env_path, db_path = admin_env
+        _seed_failed_row()
+        self._genesis_env(monkeypatch)
+        sent = self._stub_refund_submit(monkeypatch)
+
+        matching = {
+            "tx_hash": "0x" + "77" * 32,
+            "from": TEST_ETH_ADDRESS,
+            "to": "0x1111111111111111111111111111111111111111",
+            "amount": wdm.ait_to_units(Decimal("10")),
+            "payload": {"reason": "bridge_withdrawal_failed", "amount": wdm.ait_to_units(Decimal("10"))},
+        }
+        self._stub_probe_http(monkeypatch, self._probe_routes([matching]))
+
+        rc = _run(
+            [
+                "--env-file",
+                str(env_path),
+                "--db",
+                str(db_path),
+                "refund-retry",
+                AIT_HASH,
+                "--confirm",
+                "--note",
+                "verify existing refund",
+            ]
+        )
+        assert rc == 0
+        assert sent == []
+        row = get_withdrawal_by_ait_tx_hash(AIT_HASH)
+        assert row["status"] == "refunded"
+        assert row["refund_tx_hash"] == "0x" + "77" * 32
 
     def test_confirm_requires_note(self, admin_env, monkeypatch):
         state, env_path, db_path = admin_env
@@ -975,6 +1085,7 @@ class TestRefundRetry:
         _seed_failed_row()
         self._genesis_env(monkeypatch)
         sent = self._stub_refund_submit(monkeypatch)
+        self._stub_probe_http(monkeypatch, self._probe_routes([]))
 
         rc = _run(
             [

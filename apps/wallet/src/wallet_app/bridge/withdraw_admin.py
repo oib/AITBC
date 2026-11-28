@@ -734,6 +734,68 @@ async def _cmd_mark_review(wdm: Any, db: Any, args: argparse.Namespace) -> int:
     return 0
 
 
+def _mempool_refund_match(wdm: Any, txs: list[Any], sender: str, want_to: str, want_amount: int) -> str | None:
+    """First pending TRANSFER matching the refund shape, or None."""
+    for tx in txs:
+        if not isinstance(tx, dict):
+            continue
+        if str(tx.get("from") or tx.get("sender") or "").lower() != sender:
+            continue
+        payload = tx.get("payload")
+        if not isinstance(payload, dict) or payload.get("reason") != "bridge_withdrawal_failed":
+            continue
+        if str(tx.get("to") or "").lower() != want_to:
+            continue
+        amount_raw = tx.get("amount")
+        if amount_raw is None:
+            continue
+        try:
+            if int(amount_raw) != want_amount:
+                continue
+        except (TypeError, ValueError):
+            continue
+        found = tx.get("tx_hash") or tx.get("transaction_hash")
+        if not found:
+            # Mempool entries may omit the hash — recompute over the
+            # admitted body minus response-only decoration (#2741).
+            found = wdm._compute_tx_hash({k: v for k, v in tx.items() if k != "state"})
+        return str(found)
+    return None
+
+
+async def _find_existing_refund(wdm: Any, db: Any, ait_tx_hash: str) -> str | None:
+    """#3330: prove an AIT refund for this row already exists on chain.
+
+    Scans the refund sender's pending mempool for a TRANSFER carrying
+    reason 'bridge_withdrawal_failed' to the recorded recipient for the
+    recorded amount, then falls back to the row's recorded refund_tx_hash
+    via the canonical tx endpoint. Returns the matching tx hash, or None
+    when absence is proven. Raises on probe failure — absence must be
+    proven, never assumed, before a second refund may be signed."""
+    fresh = db.get_withdrawal_by_ait_tx_hash(ait_tx_hash)
+    if not fresh:
+        return None
+    sender = (wdm.GENESIS_WALLET_ADDRESS or "").lower()
+    want_to = wdm.canonical_address(str(fresh["from_address"])).lower()
+    want_amount = wdm.ait_to_units(Decimal(str(fresh["amount_ait"])))
+    async with httpx.AsyncClient(timeout=10.0) as client:
+        resp = await client.get(
+            f"{wdm.BLOCKCHAIN_RPC_URL}/mempool",
+            params={"chain_id": wdm.resolve_chain_id(), "limit": wdm._REFUND_MEMPOOL_LIMIT},
+        )
+        resp.raise_for_status()
+        txs = resp.json().get("transactions") or []
+    found = _mempool_refund_match(wdm, txs, sender, want_to, want_amount)
+    if found:
+        return found
+    recorded = fresh.get("refund_tx_hash")
+    if recorded:
+        sealed = await wdm._fetch_withdraw_tx(str(recorded))
+        if sealed:
+            return str(recorded)
+    return None
+
+
 async def _cmd_refund_retry(wdm: Any, db: Any, args: argparse.Namespace) -> int:
     """Re-issue the AIT refund for a 'failed' withdrawal row (#2917).
 
@@ -749,8 +811,8 @@ async def _cmd_refund_retry(wdm: Any, db: Any, args: argparse.Namespace) -> int:
         return 1
     _print_row(row)
 
-    if row.get("refund_tx_hash"):
-        _emit("refusing: refund already recorded — a retry would double-pay")
+    if row["status"] == "refunded":
+        _emit("refusing: already refunded — a retry would double-pay")
         return 1
     if row["status"] != "failed":
         _emit(f"refusing: status={row['status']} — refund-retry only drives 'failed' rows")
@@ -772,12 +834,18 @@ async def _cmd_refund_retry(wdm: Any, db: Any, args: argparse.Namespace) -> int:
         return 1
 
     reason = f"operator refund-retry ({args.operator or getpass.getuser()}): {args.note.strip()}"
+    # #3330: the probe runs inside _refund_withdrawal's release flock —
+    # serialized against any monitor refund in flight. A matching
+    # TRANSFER already on chain (mempool, or the recorded hash sealed)
+    # adopts as 'refunded' instead of paying a second time; a recorded
+    # hash that proves absent is a dead envelope and is replaced.
     await wdm._refund_withdrawal(
         ait_tx_hash,
         recipient,
         amount_ait,
         reason,
         expected_statuses={"failed"},
+        chain_probe=lambda: _find_existing_refund(wdm, db, ait_tx_hash),
     )
     after = db.get_withdrawal_by_ait_tx_hash(ait_tx_hash)
     _emit(f"row status now: {after['status'] if after else 'missing'}")
