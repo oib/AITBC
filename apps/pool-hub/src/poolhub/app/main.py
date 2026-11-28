@@ -30,20 +30,27 @@ logger = get_logger(__name__)
 async def lifespan(_: FastAPI) -> AsyncIterator[None]:
     create_engine()
     create_redis()
-    # Create tables on startup (idempotent — safe for existing DBs)
+    # Schema is Alembic's job — do NOT call Base.metadata.create_all here
+    # (#3213). Startup create_all built every model table, so a restart ahead
+    # of `alembic upgrade head` created alembic-owned tables outside migration
+    # tracking: hub and hub1 got a `reward_shares` table the g7h8i9j0k1l2
+    # revision then failed to create, wedging both databases at a7f2c9d1e4b6
+    # and leaving reward_payouts without its #3058 columns. Migrations run via
+    # update.sh/run-migrations.sh before services restart (same idiom as
+    # coordinator-api and trading). h8i9j0k1l2m3 moved the last
+    # create_all-only table (service_configs) into the migration chain, so
+    # alembic now owns the whole schema. Only the optional citext extension
+    # stays here — no revision owns it.
     from sqlalchemy import text
-
-    from ..models import Base
 
     engine = get_engine()
     async with engine.begin() as conn:
-        await conn.run_sync(Base.metadata.create_all)
         # Enable citext extension if available (optional, ignore errors)
         try:
             await conn.execute(text("CREATE EXTENSION IF NOT EXISTS citext"))
         except SQLAlchemyError:
             pass  # Extension not available — not required
-    logger.info("Database tables ensured")
+    logger.info("Database engine ready (schema managed by Alembic)")
 
     # V23-101: the scheduler was defined with start()/stop() and a loop, and
     # constructed nowhere -- so SLA metrics were only ever collected when someone
