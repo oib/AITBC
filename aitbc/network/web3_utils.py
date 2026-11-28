@@ -37,6 +37,19 @@ def _ensure_web3() -> None:
     globals()["geth_poa_middleware"] = ExtraDataToPOAMiddleware
 
 
+def _prefixed_hex(value: Any) -> str:
+    """Return ``value`` as 0x-prefixed hex.
+
+    hexbytes 2.x ``.hex()`` returns bare hex (no ``0x``) and ``str()`` on a
+    HexBytes yields a bytes repr, so neither is safe for hashes/data fields
+    (#3105).
+    """
+    if isinstance(value, (bytes, bytearray)):
+        return "0x" + bytes(value).hex()
+    text = str(value)
+    return text if text.startswith("0x") else "0x" + text
+
+
 class Web3Client:
     """Web3 client wrapper for blockchain operations"""
 
@@ -87,7 +100,7 @@ class Web3Client:
             try:
                 symbol_signature = "0x95d89b41"
                 symbol_result = self.w3.eth.call({"to": token_address, "data": cast("HexStr", symbol_signature)})
-                symbol_bytes = bytes.fromhex(symbol_result.hex()[2:])
+                symbol_bytes = bytes(symbol_result)
                 symbol = symbol_bytes.rstrip(b"\x00").decode("utf-8")
             except (UnicodeDecodeError, ValueError):
                 symbol = "TOKEN"
@@ -124,7 +137,7 @@ class Web3Client:
         """Send raw transaction to blockchain"""
         try:
             tx_hash = self.w3.eth.send_raw_transaction(cast("HexStr", signed_transaction))
-            return tx_hash.hex()
+            return _prefixed_hex(tx_hash)
         except Exception as e:
             raise ValueError(f"Failed to send raw transaction: {e}") from e
 
@@ -138,7 +151,7 @@ class Web3Client:
             return {
                 "status": receipt["status"],
                 "blockNumber": hex(receipt["blockNumber"]),
-                "blockHash": receipt["blockHash"].hex(),
+                "blockHash": _prefixed_hex(receipt["blockHash"]),
                 "gasUsed": hex(receipt["gasUsed"]),
                 "effectiveGasPrice": hex(receipt["effectiveGasPrice"]),
                 "logs": receipt["logs"],
@@ -154,7 +167,7 @@ class Web3Client:
                 "from": tx["from"],
                 "to": tx["to"],
                 "value": hex(tx["value"]),
-                "data": tx["input"].hex() if hasattr(tx["input"], "hex") else tx["input"],
+                "data": _prefixed_hex(tx["input"]) if hasattr(tx["input"], "hex") else tx["input"],
                 "nonce": tx["nonce"],
                 "gas": tx["gas"],
                 "gasPrice": hex(tx["gasPrice"]),
@@ -202,7 +215,7 @@ class Web3Client:
                         if tx_from.lower() == address.lower() or (tx_to and str(tx_to).lower() == address.lower()):
                             transactions.append(
                                 {
-                                    "hash": str(tx["hash"]),
+                                    "hash": _prefixed_hex(tx["hash"]),
                                     "from": tx_from,
                                     "to": str(tx_to) if tx_to else None,
                                     "value": hex(tx["value"]),
