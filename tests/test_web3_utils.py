@@ -18,7 +18,6 @@ class TestWeb3Client:
 
 # --- #3105: hexbytes 2.x .hex() is bare; hashes/symbols must not lose bytes ---
 
-from types import SimpleNamespace
 
 from hexbytes import HexBytes
 
@@ -28,6 +27,10 @@ from aitbc.network.web3_utils import _prefixed_hex
 def _client_with(fake_eth) -> Web3Client:
     client = Web3Client.__new__(Web3Client)
     client.w3 = SimpleNamespace(eth=fake_eth)
+    # #3107 added self.rpc_url references on every error path — the
+    # __init__-bypassing fixture must carry it or error wrapping itself
+    # raises AttributeError (which the tx scan reads as a malformed block).
+    client.rpc_url = "https://rpc.example.com/"
     return client
 
 
@@ -113,6 +116,8 @@ class TestHashAndSymbolEncoding:
         )
         out = _client_with(eth).get_wallet_transactions("0xfrom")
         assert out[0]["hash"] == "0x" + "42" * 32
+
+
 class _FakeProvider:
     def __init__(self, endpoint: str, **kwargs):
         self.endpoint = endpoint
@@ -273,7 +278,6 @@ class TestWeb3ClientFragmentRedaction:
         with pytest.raises(ValueError) as excinfo:
             client.get_eth_balance("0x" + "0" * 40)
         assert "/eth_call reverted" in str(excinfo.value)
-
 
 
 class TestWalletTransactionsGasUsed3106:
