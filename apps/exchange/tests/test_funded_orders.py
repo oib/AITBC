@@ -422,6 +422,26 @@ def test_funded_match_writes_links_and_commits_cost(exchange_db, settlement_on):
     assert _debit_row(exchange_db, doc["id"]) == ("0.01", "0.01", "consumed")
 
 
+def test_over_cap_fill_never_matches(exchange_db, settlement_on, monkeypatch):
+    """#3368: a fill whose ETH total exceeds EXCHANGE_SETTLEMENT_MAX_ETH_PER_TX
+    is refused at match time — the wallet's release lane could never pay it,
+    so the trade must never exist (it used to park queued_reserve forever).
+    A smaller fill against the same resting order still matches."""
+    monkeypatch.setenv("EXCHANGE_SETTLEMENT_MAX_ETH_PER_TX", "0.005")
+    _resting_funded_sell(exchange_db, amount=10, price="0.001")  # 10*0.001 = 0.01 > cap
+    buyer = Account.create()
+    _register(exchange_db, buyer.address, buyer.key.hex(), "n-buycap")
+    _prepay(exchange_db, buyer.address, "0.05")
+    h = _handler()
+    _place(exchange_db, h, _order_body(buyer.address, buyer.key.hex(), side="BUY", amount=10, price="0.001", nonce=1))
+    assert _last_json(h)["status"] == "open"
+    assert _trade_rows(exchange_db) == []
+    # 4*0.001 = 0.004 <= cap — the cap bounds the trade, not the order.
+    _place(exchange_db, h, _order_body(buyer.address, buyer.key.hex(), side="BUY", amount=4, price="0.001", nonce=2))
+    assert _last_json(h)["status"] == "filled"
+    assert len(_trade_rows(exchange_db)) == 1
+
+
 def test_split_fill_fee_and_commit_math(exchange_db, settlement_on, monkeypatch):
     """Two partial buys against one locked sell: each trade's fee is its own
     qty*pct, each buy's commit is its own total — never the whole lock."""

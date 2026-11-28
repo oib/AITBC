@@ -26,7 +26,7 @@ from datetime import timedelta
 from decimal import Decimal
 from typing import TYPE_CHECKING, Any
 
-from wallet_app.utc_time import utc_now
+from wallet_app.utc_time import parse_stored, utc_now
 
 from aitbc.aitbc_logging import get_logger
 from aitbc.crypto.signature_recovery import canonical_address
@@ -514,6 +514,16 @@ async def _release_eth_for_settlement(cfg: ExchangeCfg, row: dict[str, Any]) -> 
             # lanes.
             fraction_cap = available * cfg.max_payout_fraction
             if amount_eth > cfg.max_eth_per_tx:
+                # #3368: this park never self-recovers (unlike the daily/
+                # fraction/reserve queues) — say so once per transition
+                # instead of leaving the row silent until the release
+                # deadline refunds it.
+                logger.warning(
+                    "Settlement %s: %s ETH exceeds EXCHANGE_SETTLEMENT_MAX_ETH_PER_TX=%s — parked queued_reserve until the release deadline",
+                    row["id"],
+                    amount_eth,
+                    cfg.max_eth_per_tx,
+                )
                 await _update_with_retry(
                     str(row["id"]),
                     "queued_reserve",
@@ -1145,10 +1155,39 @@ def _settlement_release_intent_recorded(row: dict[str, Any]) -> bool:
     return bool(fresh.get("eth_tx_hash") or fresh.get("release_nonce") is not None)
 
 
+def _settlement_age_seconds(row: dict[str, Any]) -> float:
+    """Seconds since the settlement row was created; 0.0 on an
+    unparseable/missing timestamp — the deadline must never fire on a row
+    whose age cannot be proven (#3368, same fail-safe as the sell lane's
+    ``_lock_age_seconds``)."""
+    try:
+        return (utc_now() - parse_stored(row.get("created_at"))).total_seconds()
+    except (TypeError, ValueError):
+        return 0.0
+
+
 async def _handle_locked(cfg: ExchangeCfg, row: dict[str, Any]) -> None:
     """'locked'/'queued_reserve': admit the trade to the ETH release —
     valid payout address, caps, shared-float reserve, then intent-before-
     broadcast release."""
+    if _settlement_age_seconds(row) > cfg.release_deadline_seconds:
+        # #3368: a pre-release row that can never pay — over the per-tx
+        # cap, a dead reserve, a reorged lock — must not sit here
+        # reserving its ETH forever (the sell lane's SELL_RELEASE_DEADLINE
+        # equivalent, EXCHANGE_SETTLEMENT_RELEASE_DEADLINE here). The
+        # refund lane replays the canonical mirror path
+        # (locked→releasing→refund_pending→refunding→refunded), so the
+        # tape sees the same states a release failure would produce.
+        persisted = await _set_status_and_mirror(
+            cfg,
+            row,
+            "refund_pending",
+            error=f"release deadline passed ({int(cfg.release_deadline_seconds)}s) — refunding lock",
+            expected_statuses={str(row["status"])},
+        )
+        if persisted:
+            await _start_refund(cfg, row, "release deadline passed", from_status="refund_pending")
+        return
     if not await _release_admission_gate(cfg, row):
         return
     try:

@@ -136,6 +136,7 @@ class ExchangeCfg:
     poll_interval: int
     max_eth_per_tx: Decimal
     max_eth_per_day: Decimal
+    release_deadline_seconds: int
     seal_depth: int
     min_reserve_eth: Decimal
     max_payout_fraction: Decimal
@@ -170,6 +171,9 @@ def _exchange_config() -> ExchangeCfg:
         poll_interval=sellmon._positive_int_env("EXCHANGE_SETTLEMENT_POLL_INTERVAL", "30"),
         max_eth_per_tx=sellmon._decimal_env("EXCHANGE_SETTLEMENT_MAX_ETH_PER_TX", "0.05"),
         max_eth_per_day=sellmon._decimal_env("EXCHANGE_SETTLEMENT_MAX_ETH_PER_DAY", "0.5"),
+        # #3368: pre-release rows older than this refund instead of parking
+        # forever — the sell lane's SELL_RELEASE_DEADLINE equivalent.
+        release_deadline_seconds=sellmon._positive_int_env("EXCHANGE_SETTLEMENT_RELEASE_DEADLINE", "3600"),
         # #2895: same positivity gate as the sell lane — 0/negative
         # silently disabled the canonical-depth recheck.
         seal_depth=sellmon._positive_int_env("EXCHANGE_SETTLEMENT_SEAL_DEPTH", os.getenv("BRIDGE_CONFIRMATIONS", "3")),
