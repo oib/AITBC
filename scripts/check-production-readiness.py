@@ -100,7 +100,10 @@ def check_secrets() -> bool:
     /etc/aitbc/*.env — assignment lines whose value is a known placeholder.
     """
     env_dir = Path(os.environ.get("AITBC_ENV_DIR", "/etc/aitbc"))
-    placeholder_values = {"change-me", "changeme", "replace_with_secret", "placeholder"}
+    # Substring patterns, not exact membership: `change-me-in-production`,
+    # `your_secret_here` and `your_api_key_here` all slipped past the old
+    # four-value set (#3201).
+    placeholder_re = re.compile(r"change.?me|replace|placeholder|your_.*_here", re.IGNORECASE)
 
     all_ok = True
     for env_file in sorted(env_dir.glob("*.env")):
@@ -110,11 +113,15 @@ def check_secrets() -> bool:
                 if not stripped or stripped.startswith("#") or "=" not in stripped:
                     continue
                 _, value = stripped.split("=", 1)
-                if value.strip().strip('"').strip("'").lower() in placeholder_values:
+                if placeholder_re.search(value.strip().strip('"').strip("'")):
                     print(f"❌ Placeholder secret in {env_file}:{lineno}")
                     all_ok = False
-        except (OSError, ValueError):
-            continue
+        except (OSError, ValueError) as e:
+            # An env file we cannot read is itself a readiness failure —
+            # silently skipping it let the summary certify a host whose
+            # secrets were never inspected (#3201).
+            print(f"❌ Cannot read {env_file}: {e}")
+            all_ok = False
 
     if all_ok:
         print("✅ No placeholder secrets found in env files")
