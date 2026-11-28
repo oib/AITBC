@@ -44,13 +44,22 @@ class Settings(ServiceSettings):
     # fleet's real cadence — ~67s/block on bc-2, so read the estimates below
     # as defaults-only. Live bc-2 overrides voting via env; timelock default
     # matches the live value (#758).
-    voting_period_blocks: int = Field(default=7200)  # ~4h at a hypothetical 2s cadence; ~5 days at bc-2's ~67s/block
+    # #3248: seconds-per-block used to convert voting_period_blocks into the
+    # wall-clock voting_ends. Was hardcoded 2 s ("~2s block time"), which made
+    # a default proposal accept votes for ~4 h while the sealed block window
+    # (and the CLI's voting_ends_block) spans ~6.8 days at bc-2's ~81 s/block.
+    # Size this to the fleet's measured cadence; GOVERNANCE_BLOCK_TIME_SECONDS
+    # overrides per deployment.
+    block_time_seconds: float = Field(default=81.0)
+
+    voting_period_blocks: int = Field(default=7200)  # ~6.8 days at bc-2's ~81s/block (#3248)
     # #3246: caller-supplied voting windows are bounded. A seconds-long
     # window lets a quorum-sized holder close a proposal before opponents
     # can vote; an unbounded one keeps it ACTIVE forever. The minimum
-    # defaults to the configured period's wall-clock equivalent
-    # (voting_period_blocks * 2s); set min_voting_window_seconds > 0 to
-    # override, 0 derives. The maximum is a hard ceiling in seconds.
+    # derives from the configured period's wall-clock equivalent
+    # (voting_period_blocks * block_time_seconds); set
+    # min_voting_window_seconds > 0 to override, 0 derives. The maximum is a
+    # hard ceiling in seconds.
     min_voting_window_seconds: int = Field(default=0)
     max_voting_window_seconds: int = Field(default=2592000)  # 30 days
     voting_window_start_skew_seconds: int = Field(default=3600)
