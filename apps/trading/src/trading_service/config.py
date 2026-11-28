@@ -41,6 +41,11 @@ class Settings(ServiceSettings):
     bridge_rpc_url: str = Field(default=BLOCKCHAIN_RPC_URL)  # bridge is on blockchain node
     default_chain_id: str = Field(default="bc-2")
 
+    # Exchange deposit treasury address (#3284, same contract as the
+    # coordinator-api copy from #2709): create-payment answers 501 while
+    # this is unset, blank, or the zero address — never a burn address.
+    exchange_deposit_address: str = Field(default="")
+
     # Inter-chain trading parameters
     matching_enabled: bool = Field(default=True)
     execution_timeout: int = Field(default=300)  # seconds
