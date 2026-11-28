@@ -9,7 +9,7 @@ from decimal import Decimal
 import logging
 from typing import Any, cast
 
-from sqlalchemy import text, update
+from sqlalchemy import func, text, update
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlmodel import col, select
 
@@ -937,14 +937,49 @@ class GovernanceService(_VotesMixin, _ExecutionMixin):
         result = await self.session.execute(stmt)
         return result.scalars().first()
 
+    _ANALYTICS_PERIODS = {
+        "daily": timedelta(days=1),
+        "weekly": timedelta(weeks=1),
+        "monthly": timedelta(days=30),
+        "yearly": timedelta(days=365),
+    }
+
     async def get_analytics(self, period: str = "monthly") -> dict[str, Any]:
-        """Get governance analytics"""
+        """Get governance analytics for proposals created and votes cast in ``period``.
+
+        Counts come from the ``proposals``/``votes`` tables — the previous
+        hardcoded-zero stub reported fiction. ``all-time`` (and ``all``)
+        lifts the window; any other unknown period raises ``ValueError``
+        so the route can answer 400 instead of silently mis-scoping.
+        """
+        key = (period or "monthly").strip().lower()
+        if key in ("all", "all-time", "all_time", "total"):
+            since = None
+        elif key in self._ANALYTICS_PERIODS:
+            since = datetime.now(UTC) - self._ANALYTICS_PERIODS[key]
+        else:
+            raise ValueError(f"Unknown analytics period: {period}")
+
+        proposal_filters = [col(Proposal.created_at) >= since] if since is not None else []
+        vote_filters = [col(Vote.created_at) >= since] if since is not None else []
+
+        async def _count(model: Any, filters: list[Any], extra: list[Any] | None = None) -> int:
+            stmt = select(func.count()).select_from(model)
+            for f in [*filters, *(extra or [])]:
+                stmt = stmt.where(f)
+            result = await self.session.execute(stmt)
+            return int(result.scalar_one())
+
         return {
             "period": period,
-            "total_proposals": 0,
-            "active_proposals": 0,
-            "passed_proposals": 0,
-            "total_votes": 0,
+            "total_proposals": await _count(Proposal, proposal_filters),
+            "active_proposals": await _count(Proposal, proposal_filters, [col(Proposal.status) == ProposalStatus.ACTIVE]),
+            "passed_proposals": await _count(
+                Proposal,
+                proposal_filters,
+                [col(Proposal.status).in_([ProposalStatus.SUCCEEDED, ProposalStatus.EXECUTING, ProposalStatus.EXECUTED])],
+            ),
+            "total_votes": await _count(Vote, vote_filters),
         }
 
     async def update_proposal_status(self, proposal_id: str, status: str) -> Proposal | None:

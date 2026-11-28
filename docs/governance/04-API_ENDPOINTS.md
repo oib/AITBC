@@ -488,7 +488,9 @@ Get governance analytics.
 
 **Query Parameters:**
 
-- `period` (optional): Time period (default: monthly)
+- `period` (optional): `daily`, `weekly`, `monthly` (default), `yearly`, or
+  `all-time`. Counts cover proposals *created* and votes *cast* inside the
+  window; an unknown period returns `400`.
 
 **Response:**
 
