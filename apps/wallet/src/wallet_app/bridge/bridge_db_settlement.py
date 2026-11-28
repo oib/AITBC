@@ -146,6 +146,88 @@ def insert_exchange_settlement(
     return settlement_id if inserted else None
 
 
+def insert_order_refund_with_lock_mark(
+    ref_id: int,
+    *,
+    seller_address: str | None,
+    amount_ait: Decimal,
+    fee_ait: Decimal,
+    lock_tx_hash: str,
+    mark: str,
+    mark_detail: str | None = None,
+) -> str | None:
+    """Insert an ``order_refund`` settlement row AND its ``lock:<hash>``
+    monitor mark in ONE transaction (#3364).
+
+    The exchange scan's per-lock dedupe mark used to commit separately
+    after the refund row — a failed mark write (busy timeout, I/O error,
+    kill between commits) made the next scan insert a SECOND order_refund
+    row for the same owner lock via the lock-keyed fallback, and the
+    driver refunded both. Row+mark now commit atomically; the caller's
+    later ``insert_monitor_mark`` is an INSERT OR IGNORE no-op. Returns
+    the settlement id, or None on a (kind, ref_id) dedupe."""
+    import uuid
+
+    settlement_id = f"exs_{uuid.uuid4().hex}"
+    conn = _connect_db()
+    cursor = conn.cursor()
+    try:
+        cursor.execute(
+            """
+            INSERT INTO exchange_settlements (
+                id, kind, ref_id, buy_order_id, sell_order_id,
+                buyer_address, seller_address, seller_eth_address,
+                amount_ait, eth_amount, fee_ait, status, created_at, lock_tx_hash
+            )
+            VALUES (?, 'order_refund', ?, NULL, NULL, NULL, ?, NULL, ?, NULL, ?, 'locked', ?, ?)
+            ON CONFLICT(kind, ref_id) DO NOTHING
+            """,
+            (
+                settlement_id,
+                ref_id,
+                seller_address,
+                amount_ait,
+                fee_ait,
+                utc_now_iso(),
+                lock_tx_hash,
+            ),
+        )
+        if cursor.rowcount == 0:
+            conn.rollback()
+            return None
+        cursor.execute(
+            "INSERT OR IGNORE INTO exchange_monitor_marks (mark, detail, outcome) VALUES (?, ?, ?)",
+            (mark, mark_detail, "refunding"),
+        )
+        conn.commit()
+        return settlement_id
+    finally:
+        conn.close()
+
+
+def find_order_refund_by_lock_tx_hash(tx_hash: str) -> dict[str, Any] | None:
+    """The ``order_refund`` settlement anchored on this lock, if any.
+
+    The lock_tx_hash match is normalized — case- and 0x-insensitive —
+    because trade rows store the exchange's lowercase spelling while
+    order_refund rows carry the RPC wire form (#3364)."""
+    ref = str(tx_hash).strip()
+    bare = ref[2:] if ref[:2].lower() == "0x" else f"0x{ref}"
+    hash_candidates = sorted({ref.lower(), bare.lower()})
+    conn = _connect_db()
+    cursor = conn.cursor()
+    cursor.execute(
+        # column list is a hardcoded constant; values bound
+        f"SELECT {', '.join(_SETTLEMENT_SELECT_COLS)} FROM exchange_settlements "  # nosec
+        f"WHERE kind = 'order_refund' AND LOWER(lock_tx_hash) IN ({', '.join('?' for _ in hash_candidates)}) "
+        "ORDER BY created_at LIMIT 1",
+        hash_candidates,
+    )
+    row = cursor.fetchone()
+    conn.close()
+    return _row_to_settlement(row, _SETTLEMENT_SELECT_COLS)
+
+
 def _row_to_settlement(row: tuple | None, columns: list[str]) -> dict[str, Any] | None:
     if row is None:
         return None

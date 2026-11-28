@@ -834,6 +834,89 @@ class TestLockScan:
         await esm._scan_order_locks(cfg, head=1000)
         assert not [r for r in caplog.records if r.levelno >= logging.WARNING]
 
+    @pytest.mark.asyncio
+    async def test_failed_outer_mark_write_still_commits_row_and_mark(self, exchange_env, monkeypatch):
+        """#3364: the order_refund row and its ``lock:<hash>`` mark commit in
+        ONE transaction — when the scan's separate mark write fails after
+        the outcome, both are already durable, so the rescan sees the mark
+        and never re-enters the refund path."""
+        cfg = _cfg(exchange_env)
+        oid = _insert_order(exchange_env, order_type="SELL", funded_state="unfunded")
+        lock = _lock_tx(oid, "0xatomic1", SELLER_AIT, 72_000_000)
+        lock["recipient"] = exchange_env["escrow"]
+        exchange_env["transfers"].append(lock)
+        exchange_env["post_responses"]["order_funded"] = (409, {"error": "lock under cover"})
+
+        real_mark = esm.insert_monitor_mark
+        calls = {"n": 0}
+
+        def _flaky_mark(*args: Any, **kwargs: Any):
+            calls["n"] += 1
+            if calls["n"] == 1:
+                raise RuntimeError("simulated mark-write failure")
+            return real_mark(*args, **kwargs)
+
+        monkeypatch.setattr(esm, "insert_monitor_mark", _flaky_mark)
+        # Main's scan contains a failed outer mark write (logs and moves
+        # on — the row containment except added with the scan cursor) —
+        # the point stands either way: row AND mark already committed
+        # inside the settlement transaction before this write ran.
+        await esm._scan_order_locks(cfg, head=1000)
+        # Row AND mark both committed with the settlement insert.
+        assert get_exchange_settlement("order_refund", -oid) is not None
+        assert monitor_mark("lock:0xatomic1")["outcome"] == "refunding"
+        # Rescan: the mark short-circuits before any outcome work.
+        stats = await esm._scan_order_locks(cfg, head=1000)
+        assert stats["refunds"] == 0
+        conn = bridge_db._connect_db()
+        assert conn.execute("SELECT COUNT(*) FROM exchange_settlements").fetchone()[0] == 1
+        conn.close()
+
+    @pytest.mark.asyncio
+    async def test_markless_refund_row_dedupes_rescan_on_normalized_hash(self, exchange_env):
+        """#3364: a pre-fix order_refund row whose mark write failed (row
+        durable, mark absent) must NOT let the rescan take the owner
+        lock-keyed fallback for a SECOND refund of the same lock — the
+        normalized lock_tx_hash lookup dedupes first, whatever ref_id slot
+        the surviving row took and whatever spelling it stored."""
+        cfg = _cfg(exchange_env)
+        oid = _insert_order(exchange_env, order_type="SELL", funded_state="unfunded")
+        # Hold -order_id so an un-deduped rescan would take the fallback.
+        insert_exchange_settlement(
+            "order_refund",
+            -oid,
+            seller_address="0x6666666666666666666666666666666666666666",
+            amount_ait=Decimal("1"),
+            fee_ait=Decimal(0),
+        )
+        # The surviving refund row: lock-keyed ref_id, MIXED-CASE hash —
+        # the wire spelling the RPC used when it first committed.
+        survivor_ref = esm._lock_refund_ref_id("0x0bb2")
+        assert survivor_ref is not None and survivor_ref < -(1 << 59)
+        insert_exchange_settlement(
+            "order_refund",
+            survivor_ref,
+            seller_address=SELLER_AIT,
+            amount_ait=Decimal("2"),
+            fee_ait=Decimal(0),
+            lock_tx_hash="0x0BB2",
+        )
+        # Rescan observes the same lock lowercase — mark absent (the
+        # pre-fix failure window), hash spelling differs.
+        lock = _lock_tx(oid, "0x0bb2", SELLER_AIT, 72_000_000)
+        lock["recipient"] = exchange_env["escrow"]
+        exchange_env["transfers"].append(lock)
+        exchange_env["post_responses"]["order_funded"] = (409, {"error": "lock under cover"})
+        stats = await esm._scan_order_locks(cfg, head=1000)
+        assert stats["refunds"] == 0
+        conn = bridge_db._connect_db()
+        rows = conn.execute("SELECT ref_id FROM exchange_settlements WHERE kind = 'order_refund' ORDER BY ref_id").fetchall()
+        conn.close()
+        # Only the two pre-existing rows — no second refund for 0x0bb2.
+        assert [r[0] for r in rows] == sorted([-oid, survivor_ref])
+        # The rescan still marks the lock terminal so it is not re-evaluated.
+        assert monitor_mark("lock:0x0bb2")["outcome"] == "duplicate"
+
 
 # ---------------------------------------------------------------------------
 # Lane 2 — prepay deposit scan

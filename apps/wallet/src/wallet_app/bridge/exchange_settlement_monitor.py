@@ -63,12 +63,14 @@ from aitbc.utils import units_to_ait
 from . import bridge_withdraw_monitor as wdm
 from . import sell_escrow_monitor as sellmon
 from .bridge_db import (
+    find_order_refund_by_lock_tx_hash,
     get_exchange_settlement,
     get_open_exchange_settlements,
     get_sell_lock_by_ait_tx_hash,
     init_db,
     insert_exchange_settlement,
     insert_monitor_mark,
+    insert_order_refund_with_lock_mark,
     monitor_mark,
     update_exchange_settlement,
 )
@@ -436,7 +438,9 @@ async def _lock_refund(
             _sweep_fee_ait(),
         )
         return "below_fee"
-    outcome = await _ensure_order_refund(cfg, order_id, sender, lock_ait, tx_hash, remainder=False, owner_lock=owner_lock)
+    outcome = await _ensure_order_refund(
+        cfg, order_id, sender, lock_ait, tx_hash, remainder=False, owner_lock=owner_lock, lock_mark=True
+    )
     if outcome == "refunding":
         stats["refunds"] += 1
     return outcome
@@ -517,6 +521,7 @@ async def _ensure_order_refund(
     *,
     remainder: bool,
     owner_lock: bool = False,
+    lock_mark: bool = False,
 ) -> str:
     """Create the order_refund row returning this lock to its sender.
 
@@ -532,20 +537,43 @@ async def _ensure_order_refund(
     an *owner*-sender lock (same sender check as crediting) still gets its
     refund — the row falls back to a lock-hash-derived ref_id below −2**59,
     disjoint from every order/trade id and deterministic per lock, so a
-    re-scan dedupes onto it. A stranger's lock never gets the fallback."""
+    re-scan dedupes onto it. A stranger's lock never gets the fallback.
+
+    #3364: one refund per lock, whatever ref_id slot it took — a second
+    order_refund row anchored on the same normalized ``lock_tx_hash``
+    would be refunded alongside the first (the mark-failure rescan path).
+    And when ``lock_mark`` is set the ``lock:<hash>`` dedupe mark commits
+    in the SAME transaction as the refund row, so a failed mark write can
+    never reopen the insert window."""
     if not sender:
         logger.error("Lock %s on order %s has no sender — cannot refund", tx_hash, order_id)
         _park_stranded_lock_refund(order_id, "", amount_ait, tx_hash, "lock tx carried no sender")
         return "no_sender"
+    if find_order_refund_by_lock_tx_hash(tx_hash) is not None:
+        return "duplicate"
+
+    def _insert(ref_id: int) -> str | None:
+        if lock_mark:
+            return insert_order_refund_with_lock_mark(
+                ref_id,
+                seller_address=canonical_address(sender),
+                amount_ait=amount_ait,
+                fee_ait=Decimal(0),
+                lock_tx_hash=tx_hash,
+                mark=f"lock:{tx_hash}",
+                mark_detail=sender,
+            )
+        return insert_exchange_settlement(
+            "order_refund",
+            ref_id,
+            seller_address=canonical_address(sender),
+            amount_ait=amount_ait,
+            fee_ait=Decimal(0),
+            lock_tx_hash=tx_hash,
+        )
+
     ref_id = order_id if remainder else -order_id
-    row_id = insert_exchange_settlement(
-        "order_refund",
-        ref_id,
-        seller_address=canonical_address(sender),
-        amount_ait=amount_ait,
-        fee_ait=Decimal(0),
-        lock_tx_hash=tx_hash,
-    )
+    row_id = _insert(ref_id)
     lock_keyed = False
     if row_id is None and not remainder and owner_lock:
         lock_ref = _lock_refund_ref_id(tx_hash)
@@ -557,14 +585,7 @@ async def _ensure_order_refund(
             )
             return "duplicate"
         ref_id = lock_ref
-        row_id = insert_exchange_settlement(
-            "order_refund",
-            ref_id,
-            seller_address=canonical_address(sender),
-            amount_ait=amount_ait,
-            fee_ait=Decimal(0),
-            lock_tx_hash=tx_hash,
-        )
+        row_id = _insert(ref_id)
         lock_keyed = row_id is not None
     if row_id is None:
         logger.error(
