@@ -68,6 +68,7 @@ def _pending_eth_reserve(
     exclude_sell_lock: str | None = None,
     exclude_settlement: str | None = None,
     exclude_withdrawal: str | None = None,
+    exclude_trade_id: int | None = None,
 ) -> Decimal:
     """Sum of ETH currently allocated to live withdrawal obligations.
 
@@ -75,9 +76,11 @@ def _pending_eth_reserve(
     rows carrying their #3338 reserve estimate; 'failed' rows are excluded
     (ETH proven unsent — only the AIT refund remains, which draws on the
     AIT side). Also includes pending sell-escrow locks (ETH-10), open
-    exchange settlements (ETH-8 phase 3), and uncommitted exchange prepaid
-    deposits (#3045): all lanes draw from the same bridge-wallet float,
-    so each side's reserve check must see the others' claims.
+    exchange settlements (ETH-8 phase 3), uncommitted exchange prepaid
+    deposits (#3045), and buyer ETH committed to matched trades that have
+    not settled or been refunded (#3367): all lanes draw from the same
+    bridge-wallet float, so each side's reserve check must see the others'
+    claims.
 
     ``exclude_sell_lock``/``exclude_settlement`` (#2894) let a release
     pass discount the row it is about to pay — that row's eth_amount is
@@ -86,6 +89,9 @@ def _pending_eth_reserve(
     available-balance gate. ``exclude_withdrawal`` (#3329) is the same
     discount for the withdrawals term: the row being released is 'pending'
     and its amount_eth sits in both ``required`` and this sum.
+    ``exclude_trade_id`` extends the same discount to the committed-trades
+    term: the excluded settlement's trade would otherwise still be summed
+    from the exchange mirror.
 
     #3072: every term is three-state — unprovisioned (zero), healthy
     (value), unknown (read failure). Unknown raises
@@ -126,11 +132,26 @@ def _pending_eth_reserve(
     # module, so a top-level import would cycle. missing_table_zero=False:
     # an exchange.db that exists but lacks the prepaid tables is a schema
     # mismatch — unknown, not unprovisioned.
-    from .exchange_settlement_monitor import exchange_prepaid_float_liability
+    from .exchange_settlement_monitor import (
+        exchange_committed_unsettled_eth,
+        exchange_prepaid_float_liability,
+    )
 
     prepaid_sum = _reserve_term(
         "exchange_prepaid",
         exchange_prepaid_float_liability,
         missing_table_zero=False,
     )
-    return withdraw_sum + sell_sum + exchange_sum + prepaid_sum
+    # #3367: buyer ETH committed to matched trades is owed even while no
+    # settlement row exists yet (no payout address, unlinked trade,
+    # match-to-row window) and while the row sits outside the reserve
+    # statuses (refund lane, 'failed'). The exchange-side trades sum
+    # covers every non-terminal settlement_state; trades already inside
+    # the row reserve are skipped there so nothing counts twice.
+    committed_sum = _reserve_term(
+        "exchange_committed_trades",
+        exchange_committed_unsettled_eth,
+        exclude_trade_id=exclude_trade_id,
+        missing_table_zero=False,
+    )
+    return withdraw_sum + sell_sum + exchange_sum + prepaid_sum + committed_sum

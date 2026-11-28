@@ -64,6 +64,7 @@ from aitbc.utils import units_to_ait
 from . import bridge_withdraw_monitor as wdm
 from . import sell_escrow_monitor as sellmon
 from .bridge_db import (
+    exchange_trade_ids_in_eth_reserve,
     find_order_refund_by_lock_tx_hash,
     get_exchange_settlement,
     get_open_exchange_settlements,
@@ -283,6 +284,57 @@ def exchange_prepaid_float_liability() -> Decimal:
     finally:
         conn.close()
     return max(Decimal("0"), deposits - committed)
+
+
+def exchange_committed_unsettled_eth(exclude_trade_id: int | None = None) -> Decimal:
+    """Buyer ETH still committed to matched trades that have not settled
+    or been refunded — the exchange-side reserve term #3367 adds to
+    ``_pending_eth_reserve``.
+
+    ``exchange_settlements`` rows only exist once ``_ensure_trade_rows``
+    can derive them — a seller with no payout address, an unlinked trade,
+    or the match-to-row window leaves committed buyer ETH invisible to
+    the row-based reserve, and refund-lane/'failed' rows sit outside the
+    reserve statuses while ``prepaid_debits.committed_eth`` still holds
+    the cost. ``trades.total`` for every non-terminal ``settlement_state``
+    is the authoritative committed-but-unsettled amount: 'settled' paid
+    the ETH out and 'refunded' released the debit; everything else —
+    including 'failed' — is still owed to seller or buyer and must stay
+    reserved against withdrawals and sell releases.
+
+    Trades already covered by a reserve-status settlement row are skipped
+    (``exchange_trade_ids_in_eth_reserve``) so the same ETH is not
+    reserved twice; ``exclude_trade_id`` lets a release pass discount the
+    trade it is about to pay — same #2894 rationale as
+    ``exclude_settlement``.
+
+    Read ``mode=ro`` with the same probe/error contract as
+    ``exchange_prepaid_float_liability``: a missing exchange.db is zero
+    liability, every other read fault propagates so the payout lanes
+    fail closed."""
+    path = _exchange_db_path()
+    try:
+        probe_fd = os.open(path, os.O_RDONLY)
+    except FileNotFoundError:
+        return Decimal("0")
+    else:
+        os.close(probe_fd)
+    covered = exchange_trade_ids_in_eth_reserve()
+    if exclude_trade_id is not None:
+        covered = covered | {exclude_trade_id}
+    conn = sqlite3.connect(f"file:{path}?mode=ro", uri=True, timeout=10)
+    try:
+        total = Decimal("0")
+        for trade_id, amount in conn.execute(
+            "SELECT id, total FROM trades WHERE settlement_state IS NOT NULL "
+            "AND settlement_state NOT IN ('settled', 'refunded')"
+        ):
+            if int(trade_id) in covered:
+                continue
+            total += Decimal(str(amount))
+    finally:
+        conn.close()
+    return total
 
 
 async def _post_event(cfg: ExchangeCfg, payload: dict[str, Any]) -> tuple[int, dict[str, Any]]:

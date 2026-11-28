@@ -484,7 +484,6 @@ async def _release_eth_for_settlement(cfg: ExchangeCfg, row: dict[str, Any]) -> 
     gas_limit = await wdm._release_gas_limit(seller_eth, amount_eth)
     gas_cost = Decimal(gas_price * gas_limit) / Decimal(10**18)
     required = amount_eth + gas_cost
-
     from eth_account import Account as EthAccount
 
     key, error = wdm._validate_release_key()
@@ -502,7 +501,13 @@ async def _release_eth_for_settlement(cfg: ExchangeCfg, row: dict[str, Any]) -> 
             balance = await wdm._eth_balance(wdm.ETH_WALLET_ADDRESS)
             # #2894: exclude this settlement's own eth_amount — same
             # double-count as the sell lane; it is already inside `required`.
-            available = balance - wdm._pending_eth_reserve(exclude_settlement=str(row["id"]))
+            # #3367: the committed-trades term must skip the same trade or
+            # the release would reserve against itself through the exchange
+            # mirror.
+            available = balance - wdm._pending_eth_reserve(
+                exclude_settlement=str(row["id"]),
+                exclude_trade_id=int(row["ref_id"]) if row["kind"] == "trade" else None,
+            )
             # #3353: the fraction binds on AVAILABLE float (balance minus the
             # pending reserve), not the gross balance — sizing against the
             # gross lets a release claim float already committed to other
