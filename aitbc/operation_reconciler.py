@@ -20,6 +20,12 @@ from .operations import OperationLedger
 
 logger = get_logger(__name__)
 
+# Sane floors (#3098): a zero/negative retention makes purge() delete every
+# terminal idempotency row; a zero/negative interval makes the sweeper a
+# busy loop. Both env values and explicit constructor args are clamped.
+_MIN_SWEEP_INTERVAL_SECONDS = 5
+_MIN_RETENTION_SECONDS = 3600
+
 
 def _env_int(name: str, default: int) -> int:
     try:
@@ -27,6 +33,13 @@ def _env_int(name: str, default: int) -> int:
     except (TypeError, ValueError):
         logger.warning("Invalid %s; falling back to %s", name, default)
         return default
+
+
+def _clamped_at_least(name: str, value: int, minimum: int) -> int:
+    if value < minimum:
+        logger.warning("%s=%d below minimum %d; clamping", name, value, minimum)
+        return minimum
+    return value
 
 
 class OperationReconciler:
@@ -41,8 +54,12 @@ class OperationReconciler:
         env_prefix: str = "OPS",
     ) -> None:
         self._ledger_factory = ledger_factory
-        self.interval_seconds = interval_seconds or _env_int(f"{env_prefix}_SWEEP_INTERVAL_SECONDS", 300)
-        self.retention_seconds = retention_seconds or _env_int(f"{env_prefix}_RETENTION_SECONDS", 7 * 86400)
+        interval = interval_seconds if interval_seconds is not None else _env_int(f"{env_prefix}_SWEEP_INTERVAL_SECONDS", 300)
+        retention = (
+            retention_seconds if retention_seconds is not None else _env_int(f"{env_prefix}_RETENTION_SECONDS", 7 * 86400)
+        )
+        self.interval_seconds = _clamped_at_least("sweep_interval_seconds", interval, _MIN_SWEEP_INTERVAL_SECONDS)
+        self.retention_seconds = _clamped_at_least("retention_seconds", retention, _MIN_RETENTION_SECONDS)
         self._task: asyncio.Task[None] | None = None
 
     async def start(self) -> None:
