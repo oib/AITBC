@@ -9,7 +9,7 @@ import os
 import secrets
 import uuid
 from collections.abc import Coroutine
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from typing import Any
 
@@ -74,7 +74,12 @@ class AgentIdentity:
     name: str
     address: str
     public_key: str
-    private_key: str
+    # #3277: the unencrypted RSA private-key PEM must never appear in the
+    # default repr — logging or printing an identity (or an Agent holding
+    # one) would otherwise write the key to scrollback, journals, and log
+    # aggregation. Serialization is unaffected: Agent.to_dict already
+    # whitelists fields and never includes private_key.
+    private_key: str = field(repr=False)
 
     def sign_message(self, message: dict[str, Any]) -> str:
         """Sign a message with agent's private key"""
