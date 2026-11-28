@@ -6902,6 +6902,62 @@
         }
       }
     },
+    "/health/live": {
+      "get": {
+        "summary": "Liveness",
+        "description": "Process is alive \u2014 no dependency probes.",
+        "operationId": "liveness_health_live_get",
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "additionalProperties": true,
+                  "type": "object",
+                  "title": "Response Liveness Health Live Get"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/health/ready": {
+      "get": {
+        "summary": "Readiness",
+        "description": "Service can handle requests \u2014 the registry Redis must answer.\n\nRedis carries the agent registry: every register/unregister/identity\nmutator persists through it, so a dead Redis breaks the service's core\nwrites while the process stays up. 503 tells the orchestrator to stop\nrouting traffic; ``/health/live`` stays 200 so the pod is not killed\nfor a dependency outage.",
+        "operationId": "readiness_health_ready_get",
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            }
+          },
+          "503": {
+            "description": "Service Unavailable",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "service": {
+                      "title": "Service"
+                    },
+                    "status": {
+                      "title": "Status"
+                    }
+                  }
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/": {
       "get": {
         "summary": "Root",

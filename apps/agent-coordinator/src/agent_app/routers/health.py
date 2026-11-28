@@ -1,6 +1,8 @@
+from datetime import UTC, datetime
 from typing import Annotated, Any
 
 from fastapi import APIRouter, Depends, Request, Response
+from fastapi.responses import JSONResponse
 
 from aitbc.aitbc_logging import get_logger
 from aitbc.health_checks import HealthStatus, create_basic_health_check
@@ -58,22 +60,17 @@ async def health_check(request: Request, response: Response, principal: Optional
     # Preserve the version field expected by callers
     result["version"] = "1.0.0"
 
-    registry = state.agent_registry
-    redis_client = getattr(registry, "redis_client", None) if registry is not None else None
-    if redis_client is not None:
-        try:
-            await redis_client.ping()
-        except _OPS_ERRORS:
-            logger.warning("Health check: agent registry Redis ping failed")
-            result["status"] = HealthStatus.UNHEALTHY
-            result["message"] = "Unhealthy: redis"
-            details = dict(result.get("details") or {})
-            details["redis"] = {
-                "status": HealthStatus.UNHEALTHY.value,
-                "message": "Redis ping failed",
-                "details": None,
-            }
-            result["details"] = details
+    if not await _registry_redis_ok():
+        logger.warning("Health check: agent registry Redis ping failed")
+        result["status"] = HealthStatus.UNHEALTHY
+        result["message"] = "Unhealthy: redis"
+        details = dict(result.get("details") or {})
+        details["redis"] = {
+            "status": HealthStatus.UNHEALTHY.value,
+            "message": "Redis ping failed",
+            "details": None,
+        }
+        result["details"] = details
 
     if result.get("status") == HealthStatus.UNHEALTHY:
         response.status_code = 503
@@ -85,6 +82,72 @@ async def health_check(request: Request, response: Response, principal: Optional
             "timestamp": result.get("timestamp"),
         }
     return result
+
+
+def _registry_redis_client() -> Any:
+    """The live registry Redis client, or None when the app has no lifespan."""
+    registry = state.agent_registry
+    return getattr(registry, "redis_client", None) if registry is not None else None
+
+
+async def _registry_redis_ok() -> bool:
+    """Ping the registry Redis; True when there is no client to probe.
+
+    An app built without the lifespan (tests) has no client and the check
+    is skipped — same convention as the overall ``/health`` probe.
+    """
+    redis_client = _registry_redis_client()
+    if redis_client is None:
+        return True
+    try:
+        await redis_client.ping()
+    except _OPS_ERRORS:
+        return False
+    return True
+
+
+# Liveness/readiness split (HUB2-HEALTH-2, #3127): process liveness, the
+# ability to serve requests, and overall health are different signals. A
+# single ``/health`` that folds dependency state into one status cannot
+# tell a wedged dependency apart from a dead process — orchestrators need
+# ``/health/live`` to stay 200 while ``/health/ready`` degrades, or they
+# restart-loop a service that is merely waiting on Redis. Both probes are
+# anonymous and expose operational state only — no version, memory, disk
+# or host detail (review §7: public diagnostics stay minimal).
+@router.head("/health/live", include_in_schema=False)
+@router.get("/health/live")
+@rate_limit(rate=1000, per=60)
+def liveness(request: Request) -> dict[str, Any]:
+    """Process is alive — no dependency probes."""
+    return {
+        "service": "agent-coordinator",
+        "status": "alive",
+        "timestamp": datetime.now(UTC).isoformat(),
+    }
+
+
+@router.head("/health/ready", include_in_schema=False)
+@router.get("/health/ready")
+@rate_limit(rate=1000, per=60)
+async def readiness(request: Request) -> Response:
+    """Service can handle requests — the registry Redis must answer.
+
+    Redis carries the agent registry: every register/unregister/identity
+    mutator persists through it, so a dead Redis breaks the service's core
+    writes while the process stays up. 503 tells the orchestrator to stop
+    routing traffic; ``/health/live`` stays 200 so the pod is not killed
+    for a dependency outage.
+    """
+    if await _registry_redis_ok():
+        return JSONResponse(
+            status_code=200,
+            content={
+                "service": "agent-coordinator",
+                "status": "ready",
+                "timestamp": datetime.now(UTC).isoformat(),
+            },
+        )
+    return JSONResponse(status_code=503, content={"service": "agent-coordinator", "status": "not ready"})
 
 
 # Root endpoint
