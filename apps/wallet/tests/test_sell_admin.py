@@ -488,24 +488,28 @@ class TestRequeue:
         _sweep_review_lock()
         rc = _run(admin_env, ["requeue", LOCK_HASH])
         assert rc == 0
-        assert "status=released" in capsys.readouterr().out
+        assert "status=settling" in capsys.readouterr().out
         assert get_sell_lock_by_ait_tx_hash(LOCK_HASH)["status"] == "needs_review_sweep"
 
-    def test_settle_lane_requeues_to_released(self, admin_env):
+    def test_settle_lane_requeues_to_settling(self, admin_env):
+        """#3344: the row returns to the IN-FLIGHT status so the monitor's
+        resolver re-drives the stored nonce+blob — never a fresh sweep."""
         _sweep_review_lock()
         rc = _run(admin_env, ["requeue", LOCK_HASH, "--confirm", "--note", "foreign tx was a funding top-up"])
         assert rc == 0
         row = get_sell_lock_by_ait_tx_hash(LOCK_HASH)
-        assert row["status"] == "released"
+        assert row["status"] == "settling"
         assert row["resolved_by"]
         assert row["operator_note"] == "foreign tx was a funding top-up"
         assert "operator:requeue" in row["error"]
+        # Requeue grants a fresh bounded re-broadcast budget for the blob.
+        assert row["sweep_rebroadcasts"] == 0
 
-    def test_refund_lane_requeues_to_refund_pending(self, admin_env):
+    def test_refund_lane_requeues_to_refunding(self, admin_env):
         _sweep_review_lock(lane="refund")
         rc = _run(admin_env, ["requeue", LOCK_HASH, "--confirm", "--note", "n"])
         assert rc == 0
-        assert get_sell_lock_by_ait_tx_hash(LOCK_HASH)["status"] == "refund_pending"
+        assert get_sell_lock_by_ait_tx_hash(LOCK_HASH)["status"] == "refunding"
 
     def test_refuse_while_sweep_in_flight(self, admin_env, capsys):
         _sweep_review_lock()
@@ -528,29 +532,55 @@ class TestRequeue:
         assert rc == 1
         assert "not operator-gated" in capsys.readouterr().out
 
-    def test_requeued_row_sweeps_once_under_monitor(self, admin_env):
-        """Serialization across a manual requeue: the monitor's own sweep
-        path sends exactly once and its in-flight gate defers a concurrent
-        sweep — a requeued row can never be swept twice."""
-        _sweep_review_lock()
+    def test_requeued_row_redrives_stored_blob_same_nonce(self, admin_env, monkeypatch):
+        """#3344: the requeued row is resolved by _resolve_escrow_sweep —
+        the recorded nonce is still free, so the STORED signed blob is
+        re-broadcast at the SAME nonce (chain-deduped: the old blob sealing
+        late can never pay twice). A fresh _escrow_sweep at a new nonce —
+        the pre-fix behavior — would double-pay."""
+        _sweep_review_lock()  # settle lane, recorded nonce 5
         assert _run(admin_env, ["requeue", LOCK_HASH, "--confirm", "--note", "n"]) == 0
         row = get_sell_lock_by_ait_tx_hash(LOCK_HASH)
-        assert row["status"] == "released"
+        assert row["status"] == "settling"
+
+        async def _height() -> int:
+            return 1000
+
+        monkeypatch.setattr(sellmon, "_chain_height", _height)
+        cfg = sellmon._sell_config()
+        asyncio.run(sellmon._resolve_escrow_sweep(cfg, row))
+
+        # The stored blob went out verbatim — same nonce, same signature.
+        assert len(admin_env["ait_sends"]) == 1
+        sent = admin_env["ait_sends"][0]
+        assert sent["nonce"] == 5
+        assert sent["signature"] == _SIG
+        row = get_sell_lock_by_ait_tx_hash(LOCK_HASH)
+        assert row["status"] == "settling"
+        assert row["escrow_out_nonce"] == 5
+
+        # The old blob sealing late resolves the row — exactly one payment.
+        admin_env["transfers"] = [_sealed_sweep_tx(LOCK_HASH, TEST_TREASURY, Decimal("10"), 5, tx_hash=SEALED_HASH)]
+        asyncio.run(sellmon._resolve_escrow_sweep(cfg, get_sell_lock_by_ait_tx_hash(LOCK_HASH)))
+        row = get_sell_lock_by_ait_tx_hash(LOCK_HASH)
+        assert row["status"] == "settled"
+        assert row["settle_tx_hash"] == SEALED_HASH
+        assert len(admin_env["ait_sends"]) == 1
+
+    def test_requeued_row_bounces_back_on_foreign_nonce(self, admin_env):
+        """#3344 fail-closed leg: if the recorded nonce was consumed by a
+        foreign tx the resolver returns the row to needs_review_sweep —
+        requeue never produces a blind second sweep."""
+        _sweep_review_lock()
+        assert _run(admin_env, ["requeue", LOCK_HASH, "--confirm", "--note", "n"]) == 0
+        admin_env["escrow_nonce"] = 6  # nonce 5 consumed by something else
 
         cfg = sellmon._sell_config()
-        outcome = asyncio.run(
-            sellmon._escrow_sweep(cfg, row, cfg.treasury_address, "sell_settle", "settling", "queued_fee_settle")
-        )
-        assert outcome == "sent"
-        assert len(admin_env["ait_sends"]) == 1
-        in_flight = get_sell_lock_by_ait_tx_hash(LOCK_HASH)
-        assert in_flight["status"] == "settling"
-
-        second = asyncio.run(
-            sellmon._escrow_sweep(cfg, in_flight, cfg.treasury_address, "sell_settle", "settling", "queued_fee_settle")
-        )
-        assert second == "deferred"
-        assert len(admin_env["ait_sends"]) == 1
+        asyncio.run(sellmon._resolve_escrow_sweep(cfg, get_sell_lock_by_ait_tx_hash(LOCK_HASH)))
+        row = get_sell_lock_by_ait_tx_hash(LOCK_HASH)
+        assert row["status"] == "needs_review_sweep"
+        assert "consumed by an unmatched" in (row["error"] or "")
+        assert not admin_env["ait_sends"]
 
 
 class TestWriteOff:
