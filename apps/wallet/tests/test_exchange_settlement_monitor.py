@@ -558,10 +558,11 @@ class TestLockScan:
         assert monitor_mark("lock:0xhttpfail")["outcome"] == "funded"
 
     @pytest.mark.asyncio
-    @pytest.mark.parametrize("status_code", [404, 409])
+    @pytest.mark.parametrize("status_code", [400, 404, 409])
     async def test_terminal_refusal_still_refunds_and_marks(self, exchange_env, status_code):
-        """404 (order gone) / 409 (lock under cover) stay terminal: the lock
-        is refunded to its sender (ref_id −oid) and marked."""
+        """400 (deterministic refusal — #3370) / 404 (order gone) / 409 (lock
+        under cover) stay terminal: the lock is refunded to its sender
+        (ref_id −oid) and marked."""
         cfg = _cfg(exchange_env)
         oid = _insert_order(exchange_env, order_type="SELL", funded_state="unfunded")
         lock = _lock_tx(oid, f"0xgone{status_code}", SELLER_AIT, 72_000_000)
@@ -573,6 +574,58 @@ class TestLockScan:
         assert monitor_mark(f"lock:0xgone{status_code}")["outcome"] == "refunding"
         row = get_exchange_settlement("order_refund", -oid)
         assert row is not None and row["seller_address"] == SELLER_AIT
+
+    @pytest.mark.asyncio
+    async def test_buy_order_lock_refunds_without_posting(self, exchange_env):
+        """#3370: a lock naming the owner's own open, unfunded BUY order
+        passes the open+unfunded+owner check but order_funded only applies
+        to SELL orders — the exchange's deterministic 400 was treated as
+        transient, so the lock was never refunded, never ledgered, and
+        re-posted every poll. Non-SELL orders now go straight to the
+        lock-refund path: no post, an order_refund row, a terminal mark."""
+        cfg = _cfg(exchange_env)
+        oid = _insert_order(exchange_env, order_type="BUY", funded_state="unfunded")
+        lock = _lock_tx(oid, "0xbuylock", SELLER_AIT, 72_000_000)
+        lock["recipient"] = exchange_env["escrow"]
+        exchange_env["transfers"].append(lock)
+
+        stats = await esm._scan_order_locks(cfg, head=1000)
+
+        assert stats["refunds"] == 1 and stats["funded"] == 0 and stats["http_refused"] == 0
+        assert not any(p["event"] == "order_funded" for p in exchange_env["posts"])
+        assert monitor_mark("lock:0xbuylock")["outcome"] == "refunding"
+        row = get_exchange_settlement("order_refund", -oid)
+        assert row is not None and row["seller_address"] == SELLER_AIT
+        assert Decimal(str(row["amount_ait"])) == Decimal("2")
+
+        # Marked terminal — a re-poll posts nothing and writes no rows.
+        conn = bridge_db._connect_db()
+        n_rows = conn.execute("SELECT COUNT(*) FROM exchange_settlements").fetchone()[0]
+        conn.close()
+        stats = await esm._scan_order_locks(cfg, head=1000)
+        assert stats["refunds"] == 0 and stats["funded"] == 0 and stats["http_refused"] == 0
+        conn = bridge_db._connect_db()
+        assert conn.execute("SELECT COUNT(*) FROM exchange_settlements").fetchone()[0] == n_rows
+        conn.close()
+
+    @pytest.mark.asyncio
+    async def test_buy_order_stranger_lock_refunds_to_sender(self, exchange_env):
+        """#3370: the non-SELL refund path is not owner-gated — a stranger's
+        lock on a BUY order refunds to its sender like any other stray."""
+        cfg = _cfg(exchange_env)
+        stranger = "0x6666666666666666666666666666666666666666"
+        oid = _insert_order(exchange_env, order_type="BUY", funded_state="unfunded")
+        lock = _lock_tx(oid, "0xbuystray", stranger, 72_000_000)
+        lock["recipient"] = exchange_env["escrow"]
+        exchange_env["transfers"].append(lock)
+
+        stats = await esm._scan_order_locks(cfg, head=1000)
+
+        assert stats["refunds"] == 1 and stats["funded"] == 0
+        assert not any(p["event"] == "order_funded" for p in exchange_env["posts"])
+        row = get_exchange_settlement("order_refund", -oid)
+        assert row is not None and row["seller_address"] == stranger
+        assert monitor_mark("lock:0xbuystray")["outcome"] == "refunding"
 
     @pytest.mark.asyncio
     async def test_recorded_reobserve_normalizes_hash_spelling(self, exchange_env):
