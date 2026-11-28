@@ -503,36 +503,6 @@ class TestChainDiscoveryService:
         entry = await svc.get_chain("chain-a")
         assert entry.status == "unreachable"
 
-    async def test_sync_island_registry_mixed_results(self, db_session, monkeypatch):
-        from trading_service.domain.inter_chain import IslandRegistryEntry
-
-        svc = _discovery(db_session)
-        await svc.register_chain("chain-ok", "http://ok")
-        db_session.add(IslandRegistryEntry(chain_id="chain-bad", endpoint="http://bad", status="active"))
-        await db_session.commit()
-
-        heights = {"chain-ok": 777}
-
-        class _FakeClient:
-            def __init__(self, rpc_url: str, timeout: float) -> None:
-                self._chain = rpc_url
-
-            async def get_block_height(self, chain_id: str) -> int:
-                if "bad" in self._chain:
-                    raise ConnectionError("down")
-                return heights[chain_id]
-
-        monkeypatch.setattr("trading_service.services.chain_discovery.BlockchainClient", _FakeClient)
-
-        results = await svc.sync_island_registry()
-        assert results == {"synced": 1, "unreachable": 1, "total": 2}
-
-        ok = await svc.get_chain("chain-ok")
-        bad = await svc.get_chain("chain-bad")
-        assert ok.status == "active"
-        assert ok.block_height == 777
-        assert bad.status == "unreachable"
-
 
 # ---------------------------------------------------------------------------
 # Post-commit expiry regression (production sessions use expire_on_commit=True;

@@ -39,22 +39,15 @@ class TestOfferSyncConfig:
         from trading_service.config import Settings
 
         s = Settings()
-        assert s.offer_sync_enabled is True
-        assert s.offer_sync_interval_seconds == 60
         assert s.offer_staleness_threshold_seconds == 300
         assert s.offer_cache_ttl_seconds == 300
-        assert s.offer_sync_max_bandwidth_kbps == 100
         assert s.offer_per_chain_staleness == {}
 
     def test_offer_sync_env_override(self, monkeypatch):
         from trading_service.config import Settings
 
-        monkeypatch.setenv("TRADING_OFFER_SYNC_ENABLED", "false")
-        monkeypatch.setenv("TRADING_OFFER_SYNC_INTERVAL_SECONDS", "120")
         monkeypatch.setenv("TRADING_OFFER_STALENESS_THRESHOLD_SECONDS", "600")
         s = Settings()
-        assert s.offer_sync_enabled is False
-        assert s.offer_sync_interval_seconds == 120
         assert s.offer_staleness_threshold_seconds == 600
 
 

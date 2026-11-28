@@ -157,29 +157,3 @@ class ChainDiscoveryService:
                 "error": str(e),
                 "last_sync": now.isoformat(),
             }
-
-    async def sync_island_registry(self) -> dict[str, Any]:
-        """Sync all registered chains' health status.
-
-        Polls each registered chain's blockchain node RPC and updates
-        block_height + status. Called periodically by the sync loop.
-        """
-        chains = await self.list_chains()
-        results: dict[str, Any] = {"synced": 0, "unreachable": 0, "total": len(chains)}
-
-        for chain in chains:
-            try:
-                client = BlockchainClient(rpc_url=chain.endpoint, timeout=settings.http_timeout)
-                block_height = await client.get_block_height(chain.chain_id)
-                chain.block_height = block_height
-                chain.status = "active"
-                chain.last_sync = utcnow_naive()
-                results["synced"] += 1
-            except _OPS_ERRORS as e:
-                logger.warning("Failed to sync chain %s: %s", chain.chain_id, e)
-                chain.status = "unreachable"
-                chain.last_sync = utcnow_naive()
-                results["unreachable"] += 1
-
-        await self.session.commit()
-        return results
