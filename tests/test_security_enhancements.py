@@ -260,7 +260,7 @@ class TestBlockchainValidation:
 
     def test_validate_amount_invalid(self):
         """Test invalid amount validation"""
-        invalid_amounts = [-1, "-1", -100.5, "abc", ""]
+        invalid_amounts = [-1, "-1", -100.5, "abc", "", float("inf"), float("nan"), "Infinity", 1e20]
 
         for amount in invalid_amounts:
             assert not SecurityValidator.validate_amount(amount)
