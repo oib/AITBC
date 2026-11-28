@@ -625,7 +625,11 @@ def get_escrow_status(
             # unpaid-work shape, flagged for operator review.
             "unpaid_work_review": entry.metadata.get("unpaid_work_review"),
             "result_delivered_at": entry.metadata.get("result_delivered_at"),
+            # Verified attestation (sweep/admin paths only) vs the buyer's
+            # unverified task_attest message claim — kept distinct so a
+            # forged message can never masquerade as proof (#3085 review).
             "attestation_job_tx_hash": entry.metadata.get("attestation_job_tx_hash"),
+            "attestation_claimed_job_tx_hash": entry.metadata.get("attestation_claimed_job_tx_hash"),
         },
         "timestamp": datetime.now(UTC).isoformat(),
     }
@@ -1283,6 +1287,7 @@ def get_task_escrow(
             "unpaid_work_review": entry.metadata.get("unpaid_work_review"),
             "result_delivered_at": entry.metadata.get("result_delivered_at"),
             "attestation_job_tx_hash": entry.metadata.get("attestation_job_tx_hash"),
+            "attestation_claimed_job_tx_hash": entry.metadata.get("attestation_claimed_job_tx_hash"),
         },
         "timestamp": datetime.now(UTC).isoformat(),
     }
