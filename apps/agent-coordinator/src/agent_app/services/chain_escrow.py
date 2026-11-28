@@ -265,6 +265,43 @@ class ChainEscrowClient:
             return None
         return data if isinstance(data, dict) else None
 
+    def list_transactions(
+        self,
+        *,
+        transaction_type: str,
+        job_id: str,
+        chain_id: str | None = None,
+        limit: int = 50,
+    ) -> list[dict[str, Any]] | None:
+        """Query sealed transactions filtered by type + ``payload.job_id`` (#3085).
+
+        The attestation release sweep discovers a buyer's sealed
+        ``software_job`` record by job id — the same index the chain's own
+        escrow dedupe lookups use — instead of depending on the provider
+        executor's volatile quote state or a delivered ``task_attest``
+        message. Returns the row list, or ``None`` when the probe itself
+        failed (transport error, non-200, non-list answer): unknown is
+        never "no attestation".
+        """
+        params: dict[str, Any] = {
+            "transaction_type": transaction_type,
+            "job_id": job_id,
+            "limit": limit,
+        }
+        if chain_id:
+            params["chain_id"] = chain_id
+        try:
+            response = self._client.get("/rpc/transactions", params=params, timeout=10.0)
+        except httpx.HTTPError:
+            return None
+        if response.status_code != 200:
+            return None
+        try:
+            data = response.json()
+        except ValueError:
+            return None
+        return data if isinstance(data, list) else None
+
     def node_wallet(self) -> str | None:
         """Return the settlement node's wallet address (escrow custodian).
 

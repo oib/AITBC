@@ -1336,6 +1336,200 @@
         }
       }
     },
+    "/v1/tasks/escrow/{escrow_id}/release": {
+      "post": {
+        "summary": "Admin Release Escrow",
+        "description": "Operator release of a LOCKED task escrow (#3085).\n\nPhase C admin/operator-only. When ``job_tx_hash`` is supplied the buyer\nattestation is verified exactly like ``/complete`` (sealed, bound to this\nescrow, cost-capped); omitting it is the deliberate override for cases\nlike never-attested delivered work \u2014 ``reason`` is required and recorded.",
+        "operationId": "admin_release_escrow_v1_tasks_escrow__escrow_id__release_post",
+        "parameters": [
+          {
+            "name": "escrow_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Escrow Id"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/EscrowAdminSettleRequest"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "additionalProperties": true,
+                  "title": "Response Admin Release Escrow V1 Tasks Escrow  Escrow Id  Release Post"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "job_tx_hash must be a 0x-prefixed 32-byte hex hash / amount_units must be in (0, {entry.amount}]",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Escrow not found",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "Escrow is not locked (status={entry.status.value}) / Buyer attestation required: complete an on-chain escrow with job_tx_hash \u2014 the hash of the buyer-signed software_job completion record for this task / Buyer attestation transaction is not sealed on-chain yet; retry / job_tx_hash is not a sealed buyer-signed software_job completion bound to this escrow / \u2026",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "502": {
+            "description": "On-chain escrow release failed; the payment was not released",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "Payment escrow not available / Cannot verify buyer attestation: escrow RPC unavailable / Buyer attestation could not be verified right now; retry",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/v1/tasks/escrow/{escrow_id}/refund": {
+      "post": {
+        "summary": "Admin Refund Escrow",
+        "description": "Operator refund of a LOCKED task escrow (#3085).\n\nPhase C admin/operator-only \u2014 the deliberate early refund for cases the\ntimeout sweep would only reach at expiry (e.g. abandoned work with no\nattestation and no delivery evidence). ``reason`` is required and\nrecorded; ``job_tx_hash``/``amount_units`` are accepted for shape\ncompatibility but ignored \u2014 a refund never bills.",
+        "operationId": "admin_refund_escrow_v1_tasks_escrow__escrow_id__refund_post",
+        "parameters": [
+          {
+            "name": "escrow_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Escrow Id"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/EscrowAdminSettleRequest"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "additionalProperties": true,
+                  "title": "Response Admin Refund Escrow V1 Tasks Escrow  Escrow Id  Refund Post"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Escrow not found",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "Escrow is not locked (status={entry.status.value})",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "502": {
+            "description": "On-chain escrow refund failed; the payment was not refunded",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "Payment escrow not available",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/api/v1/agent/messages/send": {
       "post": {
         "tags": [
@@ -7058,6 +7252,47 @@
         ],
         "title": "CreateWorkflowRequest",
         "description": "Request to create a workflow"
+      },
+      "EscrowAdminSettleRequest": {
+        "properties": {
+          "reason": {
+            "type": "string",
+            "maxLength": 500,
+            "minLength": 1,
+            "title": "Reason",
+            "description": "Operator justification, stamped on the escrow row"
+          },
+          "job_tx_hash": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Job Tx Hash",
+            "description": "Optional buyer attestation hash \u2014 verified exactly like /complete when supplied"
+          },
+          "amount_units": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Amount Units",
+            "description": "Optional partial bill in compute-units (release only; capped at the lock)"
+          }
+        },
+        "type": "object",
+        "required": [
+          "reason"
+        ],
+        "title": "EscrowAdminSettleRequest",
+        "description": "Body for the operator escrow settle endpoints (#3085)."
       },
       "ExecuteWorkflowRequest": {
         "properties": {

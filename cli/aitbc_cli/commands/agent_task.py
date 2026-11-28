@@ -805,7 +805,12 @@ def _attest_task_result(
         signing=signing,
     )
     if sent is None:
-        warning(f"task_attest for {task_id} was not delivered — the provider cannot release the escrow")
+        # #3085: the sealed record alone is enough — the coordinator's
+        # attestation sweep discovers it on-chain and releases the escrow
+        # even when this message never reaches the provider.
+        info(
+            f"task_attest for {task_id} was not delivered — the coordinator attestation sweep still releases on the sealed record"
+        )
     return sent is not None
 
 

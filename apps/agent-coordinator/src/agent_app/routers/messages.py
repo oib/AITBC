@@ -1,4 +1,5 @@
 import json
+import time
 import uuid
 from datetime import UTC, datetime
 from typing import Annotated, Any
@@ -335,6 +336,50 @@ async def _verify_and_gate_signature(req: SendMessageRequest, message_id: str) -
     return signature_status
 
 
+def _note_task_escrow_evidence(req: SendMessageRequest, message_id: str) -> None:
+    """#3085: stamp delivery/attestation evidence on the task's escrow row.
+
+    The paid-delegation protocol transits this endpoint, so the coordinator
+    observes ``task_result``/``task_attest`` envelopes even after the
+    provider executor's volatile quote state is pruned. ``result_delivered_at``
+    feeds the never-attest unpaid-work flag when the escrow expires;
+    ``attestation_*`` records the buyer's claimed ``job_tx_hash`` for audit —
+    every release path re-verifies it on-chain regardless, so a forged
+    message can only ever fail verification, never move funds. Best-effort:
+    never fails the send.
+    """
+    if req.message_type not in ("task_result", "task_attest"):
+        return
+    if state.payment_escrow is None:
+        return
+    content = req.content if isinstance(req.content, dict) else {}
+    task_id = content.get("task_id")
+    if not isinstance(task_id, str) or not task_id:
+        return
+    try:
+        from aitbc.crypto.payment_escrow import EscrowStatus
+
+        entry = state.payment_escrow.get_escrow_for_task(task_id)
+        if entry is None or entry.status != EscrowStatus.LOCKED:
+            return
+        now = time.time()
+        if req.message_type == "task_result":
+            if content.get("status") == "success":
+                entry.metadata.setdefault("result_delivered_at", now)
+                entry.metadata["result_delivered_message_id"] = message_id
+        else:
+            job_tx_hash = content.get("job_tx_hash")
+            if isinstance(job_tx_hash, str) and job_tx_hash:
+                entry.metadata["attestation_job_tx_hash"] = job_tx_hash
+                entry.metadata["attested_at"] = now
+                attested_result_hash = content.get("result_hash")
+                if attested_result_hash:
+                    entry.metadata["attestation_result_hash"] = str(attested_result_hash)
+        state.payment_escrow.persist_entry(entry)
+    except Exception:  # noqa: BLE001 - evidence stamping is best-effort, never fails the send
+        logger.debug("Could not stamp escrow evidence for task %s", task_id, exc_info=True)
+
+
 def _prepare_message_data(req: SendMessageRequest, signature_status: str | None) -> dict[str, Any]:
     """Build the stored/delivered payload: encrypt when asked, then stamp
     the index/forwarding keys and envelope signature fields."""
@@ -420,6 +465,8 @@ async def send_encrypted_message(request: Request, req: SendMessageRequest) -> d
             # Update to delivered explicitly so the record reflects the actual outcome.
             if ws_delivered:
                 await state.message_storage.update_message_status(message_id, "delivered")
+
+        _note_task_escrow_evidence(req, message_id)
 
         return {
             "status": "success",

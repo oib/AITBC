@@ -613,6 +613,20 @@
           ]
         },
         {
+          "public": "/api/v2/agent-coordinator/v1/tasks/escrow/{escrow_id}/refund",
+          "upstream": "/v1/tasks/escrow/{escrow_id}/refund",
+          "methods": [
+            "POST"
+          ]
+        },
+        {
+          "public": "/api/v2/agent-coordinator/v1/tasks/escrow/{escrow_id}/release",
+          "upstream": "/v1/tasks/escrow/{escrow_id}/release",
+          "methods": [
+            "POST"
+          ]
+        },
+        {
           "public": "/api/v2/agent-coordinator/v1/tasks/queues",
           "upstream": "/v1/tasks/queues",
           "methods": [

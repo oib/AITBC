@@ -10,6 +10,7 @@ from typing import Annotated, Any
 import requests
 from fastapi import APIRouter, BackgroundTasks, Depends, HTTPException, Request
 from fastapi.responses import StreamingResponse
+from pydantic import BaseModel, Field
 
 from aitbc.aitbc_logging import get_logger
 from aitbc.crypto.payment_escrow import EscrowStatus
@@ -619,6 +620,12 @@ def get_escrow_status(
             "reinvest_status": entry.metadata.get("reinvest_status"),
             "reinvest_stake_id": entry.metadata.get("reinvest_stake_id"),
             "reinvest_amount": entry.metadata.get("reinvest_amount"),
+            # #3085: set when an expired escrow refunded although a result was
+            # delivered and the buyer never attested — the never-attest
+            # unpaid-work shape, flagged for operator review.
+            "unpaid_work_review": entry.metadata.get("unpaid_work_review"),
+            "result_delivered_at": entry.metadata.get("result_delivered_at"),
+            "attestation_job_tx_hash": entry.metadata.get("attestation_job_tx_hash"),
         },
         "timestamp": datetime.now(UTC).isoformat(),
     }
@@ -918,45 +925,6 @@ def _record_reinvest_outcome(escrow_mgr: Any, entry: Any, submitter: Any) -> Non
 _JOB_TX_HASH_RE = re.compile(r"0x[0-9a-fA-F]{64}")
 
 
-def _attestation_payload(info: dict[str, Any]) -> dict[str, Any]:
-    """Decode the transaction payload, tolerating a JSON string or junk."""
-    payload = info.get("payload")
-    if isinstance(payload, str):
-        try:
-            payload = json.loads(payload)
-        except ValueError:
-            payload = {}
-    return payload if isinstance(payload, dict) else {}
-
-
-def _attestation_record_matches(
-    info: dict[str, Any], payload: dict[str, Any], task_id: str, buyer: str, provider: str
-) -> bool:
-    """True when the tx is the buyer-signed software_job record for this escrow."""
-    from aitbc.crypto.signature_recovery import canonical_address
-
-    return (
-        info.get("type") == "GPU_MARKET"
-        and payload.get("action") == "software_job"
-        and payload.get("status") == "completed"
-        and payload.get("job_id") == task_id
-        and bool(payload.get("result_hash"))
-        and canonical_address(str(payload.get("buyer_address") or "")) == buyer
-        and canonical_address(str(payload.get("provider_address") or "")) == provider
-        and canonical_address(str(info.get("sender") or "")) == buyer
-    )
-
-
-def _attestation_sealed(info: dict[str, Any]) -> bool:
-    """True only when the attestation tx is confirmed in a sealed block."""
-    return info.get("status") == "confirmed" and info.get("block_height") is not None and info.get("state") != "pending"
-
-
-def _attested_result_matches(payload: dict[str, Any], claimed_result_hash: Any) -> bool:
-    """An asserted result_hash must equal the buyer-attested one (or be absent)."""
-    return claimed_result_hash is None or str(claimed_result_hash).lower() == str(payload.get("result_hash")).lower()
-
-
 async def _verify_buyer_attestation(
     entry: Any, task_id: str, job_tx_hash: str | None, amount_units: int | None, body: dict[str, Any]
 ) -> None:
@@ -982,7 +950,14 @@ async def _verify_buyer_attestation(
     Raises HTTPException; returns None on success.
     """
     from aitbc.crypto.signature_recovery import canonical_address
-    from aitbc.utils.units import ait_to_units
+
+    from ..services.attestation import (
+        attested_cost_units,
+        attested_result_matches,
+        attestation_payload,
+        attestation_record_matches,
+        attestation_sealed,
+    )
 
     if not entry.tx_hash_lock:
         return
@@ -1001,15 +976,15 @@ async def _verify_buyer_attestation(
     info = await asyncio.to_thread(state.escrow_rpc.transaction_status, job_tx_hash, entry.chain_id)
     if info is None:
         raise HTTPException(status_code=503, detail="Buyer attestation could not be verified right now; retry")
-    if not _attestation_sealed(info):
+    if not attestation_sealed(info):
         raise HTTPException(
             status_code=409,
             detail="Buyer attestation transaction is not sealed on-chain yet; retry",
         )
-    payload = _attestation_payload(info)
+    payload = attestation_payload(info)
     buyer = canonical_address(entry.requester or "")
     provider = canonical_address(entry.agent or "")
-    if not _attestation_record_matches(info, payload, task_id, buyer, provider):
+    if not attestation_record_matches(info, payload, task_id, buyer, provider):
         raise HTTPException(
             status_code=409,
             detail="job_tx_hash is not a sealed buyer-signed software_job completion bound to this escrow",
@@ -1017,13 +992,12 @@ async def _verify_buyer_attestation(
     # HIGH-2: the buyer-attested cost is the billing ceiling. A record
     # without a parseable actual_cost cannot bind an amount — refuse rather
     # than release unbounded.
-    try:
-        attested_units = ait_to_units(str(payload.get("actual_cost")))
-    except (ArithmeticError, TypeError, ValueError):
+    attested_units = attested_cost_units(payload)
+    if attested_units is None:
         raise HTTPException(
             status_code=409,
             detail="Buyer attestation carries no usable actual_cost — cannot bind a billed amount",
-        ) from None
+        )
     billed_units = amount_units if amount_units is not None else entry.amount
     if billed_units > attested_units:
         raise HTTPException(
@@ -1035,7 +1009,7 @@ async def _verify_buyer_attestation(
         )
     # Result binding: when the caller asserts the result hash it completed
     # against, it must be the hash the buyer attested.
-    if not _attested_result_matches(payload, body.get("result_hash")):
+    if not attested_result_matches(payload, body.get("result_hash")):
         raise HTTPException(
             status_code=409,
             detail="result_hash does not match the buyer-attested result hash",
@@ -1306,6 +1280,9 @@ def get_task_escrow(
             "reinvest_status": entry.metadata.get("reinvest_status"),
             "reinvest_stake_id": entry.metadata.get("reinvest_stake_id"),
             "reinvest_amount": entry.metadata.get("reinvest_amount"),
+            "unpaid_work_review": entry.metadata.get("unpaid_work_review"),
+            "result_delivered_at": entry.metadata.get("result_delivered_at"),
+            "attestation_job_tx_hash": entry.metadata.get("attestation_job_tx_hash"),
         },
         "timestamp": datetime.now(UTC).isoformat(),
     }
@@ -1361,4 +1338,169 @@ def expire_stale_escrows(request: Request, principal: OptionalAgent) -> dict[str
         "expired_count": len(expired),
         "escrow_ids": [e.escrow_id for e in expired],
         "timestamp": datetime.now(UTC).isoformat(),
+    }
+
+
+# ---------------------------------------------------------------------------
+# #3085: operator settlement override
+#
+# Post-#3080 an on-chain escrow releases only on the buyer's sealed
+# attestation — which is correct for the automated paths, but leaves the
+# never-attest case (delivered work, buyer walks away) with no terminal
+# provider remedy: the timeout sweep refunds the buyer by design. These
+# admin endpoints are the deliberate operator review path: an operator who
+# has reviewed the evidence (delivered result_ref, task transcript, buyer
+# conduct) can release the escrow anyway — optionally still binding a
+# job_tx_hash through the same verification /complete uses — or refund it
+# early. ``reason`` is mandatory and stamped on the entry for audit; no
+# penalty mechanism is invented here.
+# ---------------------------------------------------------------------------
+
+
+class EscrowAdminSettleRequest(BaseModel):
+    """Body for the operator escrow settle endpoints (#3085)."""
+
+    reason: str = Field(..., min_length=1, max_length=500, description="Operator justification, stamped on the escrow row")
+    job_tx_hash: str | None = Field(
+        default=None, description="Optional buyer attestation hash — verified exactly like /complete when supplied"
+    )
+    amount_units: int | None = Field(
+        default=None, description="Optional partial bill in compute-units (release only; capped at the lock)"
+    )
+
+
+def _admin_settle_entry(escrow_id: str, action: str) -> Any:
+    """Resolve a LOCKED escrow entry for an operator settle call."""
+    if state.payment_escrow is None:
+        raise HTTPException(status_code=503, detail="Payment escrow not available")
+    entry = state.payment_escrow.get_escrow(escrow_id)
+    if entry is None:
+        raise HTTPException(status_code=404, detail="Escrow not found")
+    if entry.status != EscrowStatus.LOCKED:
+        raise HTTPException(status_code=409, detail=f"Escrow is not locked (status={entry.status.value})")
+    return entry
+
+
+def _validate_admin_settle_body(body: EscrowAdminSettleRequest, entry: Any) -> str | None:
+    """Validate the optional attestation/amount fields; returns job_tx_hash."""
+    job_tx_hash = body.job_tx_hash
+    if job_tx_hash is not None:
+        if not isinstance(job_tx_hash, str) or not _JOB_TX_HASH_RE.fullmatch(job_tx_hash):
+            raise HTTPException(status_code=400, detail="job_tx_hash must be a 0x-prefixed 32-byte hex hash")
+    if body.amount_units is not None:
+        if body.amount_units <= 0 or body.amount_units > entry.amount:
+            raise HTTPException(status_code=400, detail=f"amount_units must be in (0, {entry.amount}]")
+    return job_tx_hash
+
+
+@router.post("/tasks/escrow/{escrow_id}/release")
+@rate_limit(rate=10, per=60)
+async def admin_release_escrow(
+    request: Request, escrow_id: str, body: EscrowAdminSettleRequest, principal: OptionalAgent
+) -> dict[str, Any]:
+    """Operator release of a LOCKED task escrow (#3085).
+
+    Phase C admin/operator-only. When ``job_tx_hash`` is supplied the buyer
+    attestation is verified exactly like ``/complete`` (sealed, bound to this
+    escrow, cost-capped); omitting it is the deliberate override for cases
+    like never-attested delivered work — ``reason`` is required and recorded.
+    """
+    authorize_admin_scope(principal, "escrow_admin_release")
+    escrow_mgr = state.payment_escrow
+    if escrow_mgr is None:  # pragma: no cover - _admin_settle_entry raises first
+        raise HTTPException(status_code=503, detail="Payment escrow not available")
+    entry = _admin_settle_entry(escrow_id, "release")
+    job_tx_hash = _validate_admin_settle_body(body, entry)
+    if job_tx_hash is not None:
+        await _verify_buyer_attestation(entry, entry.task_id, job_tx_hash, body.amount_units, {})
+    submitter = None
+    if state.escrow_rpc and entry.tx_hash_lock:
+        from ..services.chain_escrow import make_release_submitter
+
+        auto_reinvest_pct = entry.metadata.get("auto_reinvest_pct")
+        submitter = make_release_submitter(
+            state.escrow_rpc,
+            entry.task_id,
+            job_tx_hash=job_tx_hash,
+            amount_units=body.amount_units,
+            auto_reinvest_pct=float(auto_reinvest_pct) if auto_reinvest_pct is not None else None,
+        )
+    try:
+        # #1750: the release submitter is synchronous httpx — off the loop.
+        entry = await asyncio.to_thread(escrow_mgr.release, entry.escrow_id, submitter=submitter)
+        _record_reinvest_outcome(escrow_mgr, entry, submitter)
+    except ValueError as e:
+        raise HTTPException(status_code=409, detail=str(e)) from None
+    except Exception:
+        logger.exception("Operator escrow release failed for %s", escrow_id)
+        raise HTTPException(status_code=502, detail="On-chain escrow release failed; the payment was not released") from None
+    entry.metadata["operator_release_reason"] = body.reason
+    entry.metadata["operator_release_at"] = time.time()
+    if job_tx_hash:
+        entry.metadata["attestation_job_tx_hash"] = job_tx_hash
+    escrow_mgr.persist_entry(entry)
+    _settle_load_balancer_assignment(entry.task_id, success=True)
+    logger.warning(
+        "Operator released escrow %s (task %s) without provider /complete: %s",
+        escrow_id,
+        entry.task_id,
+        body.reason,
+    )
+    return {
+        "status": "success",
+        "message": f"Escrow {escrow_id} released by operator",
+        "escrow_id": entry.escrow_id,
+        "task_id": entry.task_id,
+        "tx_hash_release": entry.tx_hash_release,
+        "released_at": datetime.now(UTC).isoformat(),
+    }
+
+
+@router.post("/tasks/escrow/{escrow_id}/refund")
+@rate_limit(rate=10, per=60)
+async def admin_refund_escrow(
+    request: Request, escrow_id: str, body: EscrowAdminSettleRequest, principal: OptionalAgent
+) -> dict[str, Any]:
+    """Operator refund of a LOCKED task escrow (#3085).
+
+    Phase C admin/operator-only — the deliberate early refund for cases the
+    timeout sweep would only reach at expiry (e.g. abandoned work with no
+    attestation and no delivery evidence). ``reason`` is required and
+    recorded; ``job_tx_hash``/``amount_units`` are accepted for shape
+    compatibility but ignored — a refund never bills.
+    """
+    authorize_admin_scope(principal, "escrow_admin_refund")
+    escrow_mgr = state.payment_escrow
+    if escrow_mgr is None:  # pragma: no cover - _admin_settle_entry raises first
+        raise HTTPException(status_code=503, detail="Payment escrow not available")
+    entry = _admin_settle_entry(escrow_id, "refund")
+    submitter = None
+    if state.escrow_rpc and entry.tx_hash_lock:
+        from ..services.chain_escrow import make_refund_submitter
+
+        submitter = make_refund_submitter(state.escrow_rpc, entry.task_id, reason="operator_refund")
+    try:
+        entry = await asyncio.to_thread(escrow_mgr.refund, entry.escrow_id, submitter=submitter)
+    except ValueError as e:
+        raise HTTPException(status_code=409, detail=str(e)) from None
+    except Exception:
+        logger.exception("Operator escrow refund failed for %s", escrow_id)
+        raise HTTPException(status_code=502, detail="On-chain escrow refund failed; the payment was not refunded") from None
+    entry.metadata["operator_refund_reason"] = body.reason
+    entry.metadata["operator_refund_at"] = time.time()
+    escrow_mgr.persist_entry(entry)
+    _settle_load_balancer_assignment(entry.task_id, success=False, error_message="operator_refund")
+    logger.warning(
+        "Operator refunded escrow %s (task %s): %s",
+        escrow_id,
+        entry.task_id,
+        body.reason,
+    )
+    return {
+        "status": "success",
+        "message": f"Escrow {escrow_id} refunded by operator",
+        "escrow_id": entry.escrow_id,
+        "task_id": entry.task_id,
+        "tx_hash_refund": entry.tx_hash_refund,
+        "refunded_at": datetime.now(UTC).isoformat(),
     }
