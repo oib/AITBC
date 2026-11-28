@@ -3,12 +3,11 @@ CLI-based contract client for AITBC
 Provides the same interface as ContractClient but uses CLI commands
 """
 
-import asyncio
-import json
-import logging
-import subprocess
+from typing import Any
 
-logger = logging.getLogger(__name__)
+from aitbc.aitbc_logging import get_logger
+
+logger = get_logger(__name__)
 
 
 def set_logger(log):
@@ -17,88 +16,39 @@ def set_logger(log):
 
 
 class CLIContractClient:
-    """Contract client that uses AITBC CLI instead of Web3"""
+    """Contract client that uses AITBC CLI instead of Web3.
+
+    Refuses at construction (#3260). The previous implementation ran
+    ``python3 /opt/aitbc/cli/unified_cli.py contract call`` — a script that
+    exists on no host — with flags the real ``aitbc contract call`` does
+    not accept, built non-JSON params, returned a synthesized
+    ``cli-<method>-<time>`` "tx hash", and ``wait_for_transaction``
+    reported ``status: success`` for any hash without checking anything.
+    Every on-chain operation through this client therefore appeared to
+    succeed while never reaching the chain.
+
+    There is still no honest path to implement: the installed CLI's
+    ``contract call`` only reads the node-local contract registry
+    (``cli/aitbc_cli/commands/contract.py``) and no RPC route submits
+    arbitrary contract method calls — the same reason ``ContractClient``
+    refuses until real ABIs ship. ``agent.py`` catches
+    :class:`NotImplementedError` and runs without contract integration.
+    """
+
+    _REFUSAL = (
+        "CLI-based contract calls are not implemented: the aitbc CLI exposes "
+        "no contract-write path ('aitbc contract call' reads the node-local "
+        "registry only) and no RPC route submits arbitrary contract calls. "
+        "Use ContractClient once real contract ABIs ship."
+    )
 
     def __init__(self, config):
-        self.config = config
-        self.contracts: dict[str, str] = {}  # Store addresses, not Web3 contracts
-        self._load_contract_addresses()
-        if logger:
-            logger.info("CLIContractClient initialized")
+        raise NotImplementedError(self._REFUSAL)
 
-    def _load_contract_addresses(self) -> None:
-        """Load contract addresses from config"""
-        # Store contract addresses by name
-        if hasattr(self.config, "cross_chain_atomic_swap") and self.config.cross_chain_atomic_swap:
-            self.contracts["cross_chain_atomic_swap"] = self.config.cross_chain_atomic_swap
-        if hasattr(self.config, "payment_processor") and self.config.payment_processor:
-            self.contracts["payment_processor"] = self.config.payment_processor
-        if hasattr(self.config, "agent_market") and self.config.agent_market:
-            self.contracts["agent_marketplace"] = self.config.agent_market
-        if hasattr(self.config, "staking_contract") and self.config.staking_contract:
-            self.contracts["staking_contract"] = self.config.staking_contract
+    async def send_transaction(self, contract_name: str, method_name: str, *args: Any, **kwargs: Any) -> str:
+        """Send transaction via CLI — refused, see class docstring."""
+        raise NotImplementedError(self._REFUSAL)
 
-    @staticmethod
-    def _serialize_param(arg) -> str:
-        if isinstance(arg, bytes):
-            return f"0x{arg.hex()}"
-        if isinstance(arg, (int, str)):
-            return str(arg)
-        return json.dumps(arg)
-
-    @staticmethod
-    def _build_cli_command(contract_address: str, method_name: str, params_json: str) -> list[str]:
-        cmd = [
-            "python3",
-            "/opt/aitbc/cli/unified_cli.py",
-            "contract",
-            "call",
-            "--address",
-            contract_address,
-            "--method",
-            method_name,
-            "--params",
-            params_json,
-        ]
-        return cmd
-
-    async def send_transaction(self, contract_name: str, method_name: str, *args, **kwargs) -> str:
-        """Send transaction via CLI"""
-        contract_address = self.contracts.get(contract_name)
-        if not contract_address:
-            raise ValueError(f"Contract {contract_name} not found")
-
-        params_json = "[" + ", ".join(self._serialize_param(arg) for arg in args) + "]"
-        cmd = self._build_cli_command(contract_address, method_name, params_json)
-
-        try:
-            if logger:
-                logger.info("Calling CLI: %s on %s", method_name, contract_name)
-
-            result = await asyncio.to_thread(subprocess.run, cmd, capture_output=True, text=True, timeout=30)
-
-            if result.returncode != 0:
-                raise Exception(f"CLI call failed: {result.stderr}")
-
-            if logger:
-                logger.info("CLI call successful: %s", method_name)
-
-            # Return pseudo tx hash
-            return f"cli-{method_name}-{int(asyncio.get_event_loop().time())}"
-
-        except Exception as e:
-            if logger:
-                logger.error("CLI transaction failed: %s", e)
-            raise
-
-    async def wait_for_transaction(self, tx_hash: str, timeout: int = 120) -> dict:
-        """Wait for transaction (CLI version - returns immediately)"""
-        if logger:
-            logger.info("Transaction %s completed (CLI mode)", tx_hash)
-        return {
-            "status": "success",
-            "block_number": 0,
-            "gas_used": 0,
-            "transaction_hash": tx_hash,
-            "note": "CLI-based transaction",
-        }
+    async def wait_for_transaction(self, tx_hash: str, timeout: int = 120) -> dict[str, Any]:
+        """Wait for transaction — refused, see class docstring."""
+        raise NotImplementedError(self._REFUSAL)
