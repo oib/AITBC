@@ -96,8 +96,8 @@ class ContractClient:
 
         There are no real ABIs to load — ``_load_abi`` returned the same fabricated
         ``getBalance`` stub for every contract, which would have sent wrong-interface
-        calls at configured addresses. Refuse instead: ``agent.py`` catches this and
-        runs without contract integration.
+        calls at configured addresses. Refuse instead: ``agent.py`` catches
+        ``NotImplementedError`` and runs without contract integration.
         """
         raise NotImplementedError(
             "Contract integration is not implemented: no real ABIs are shipped. "
