@@ -12,7 +12,7 @@ from __future__ import annotations
 
 import asyncio
 from decimal import Decimal
-from unittest.mock import AsyncMock, Mock, patch
+from unittest.mock import AsyncMock
 
 import pytest
 from aitbc.exceptions import NetworkError
@@ -100,13 +100,15 @@ class TestAgentCallPaths:
 
     def test_fetch_sender_public_key(self):
         agent = _agent()
-        client = Mock()
-        client.get = AsyncMock(return_value={"public_key": "PUBKEY"})
-        client.close = AsyncMock()
-        with patch("aitbc_agent.agent.AsyncAITBCHTTPClient", return_value=client):
-            result = asyncio.run(agent._fetch_sender_public_key("sender-1"))
-        assert result == "PUBKEY"
-        client.close.assert_awaited_once()
+        agent.http_client.get = AsyncMock(
+            return_value={
+                "status": "success",
+                "agent": {"agent_id": "sender-1", "metadata": {"public_key": "PEM-DATA"}},
+            }
+        )
+        result = asyncio.run(agent._fetch_sender_public_key("sender-1"))
+        assert result == "PEM-DATA"
+        agent.http_client.get.assert_awaited_once_with("/v1/agents/sender-1")
 
     def test_aexit_closes_client(self):
         agent = _agent()
