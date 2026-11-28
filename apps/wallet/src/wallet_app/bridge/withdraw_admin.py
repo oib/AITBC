@@ -49,9 +49,10 @@ Safety rules (ETH-14):
   broadcast never sealed, the recorded hash absent AND its nonce still free.
 - The AIT leg must read 'confirmed' on the hub chain RPC before any send.
 - The retry resends exactly the recorded amount_eth to the recorded
-  eth_address at the CURRENT account nonce (a provably free nonce is
-  reused, so a still-floating earlier blob can never double-pay: two
-  transactions at one nonce are mutually exclusive).
+  eth_address at the CURRENT account nonce — and only when every endpoint
+  agrees 'latest' == 'pending' == that nonce (#3334): 'latest' alone
+  misses a pooled tx holding the slot, so an unproven-free nonce refuses
+  the send rather than signing into a collision.
 - Eligible rows: 'completed' with a failed recorded release, or
   'needs_review_release' (a parked earlier retry). Rows owned by the
   monitor ('releasing'/'needs_review') and rows with a recorded refund are
@@ -256,6 +257,11 @@ async def _release_verdict(wdm: Any, rpc_url: str, row: dict[str, Any]) -> dict[
             out["verdict"] = "ambiguous"
             out["detail"] = "recorded release nonce not consumed despite a sealed revert"
             return out
+        # #3334: 'latest' counts only mined txs — a pooled tx can hold the
+        # retry's target nonce while the count says it is free. The retry
+        # signs at latest_nonce, so the pending view must agree it is free.
+        pending_nonce = int(await _rpc_call(rpc_url, "eth_getTransactionCount", [wdm.ETH_WALLET_ADDRESS, "pending"]), 16)
+        out["pending_nonce"] = pending_nonce
         out["verdict"] = "reverted"
         return out
 
@@ -548,11 +554,20 @@ def _proofs_allow_retry(verdicts: list[dict[str, Any]]) -> bool:
 
 
 def _proofs_share_nonce(verdicts: list[dict[str, Any]]) -> int | None:
-    nonces = {v.get("latest_nonce") for v in verdicts}
-    if len(nonces) != 1:
+    """#3334: the retry signs at the shared account nonce — provably free
+    only when EVERY endpoint agrees on 'latest' AND 'pending' and the two
+    counts are equal. 'latest' alone misses a pooled tx holding the slot;
+    'pending' alone misses a just-mined one. Disagreement or a pending
+    count above latest refuses the send."""
+    latest = {v.get("latest_nonce") for v in verdicts}
+    pending = {v.get("pending_nonce") for v in verdicts}
+    if len(latest) != 1 or len(pending) != 1:
         return None
-    shared = nonces.pop()
-    return int(shared) if shared is not None else None
+    shared_latest = latest.pop()
+    shared_pending = pending.pop()
+    if shared_latest is None or shared_pending is None or int(shared_latest) != int(shared_pending):
+        return None
+    return int(shared_latest)
 
 
 def _release_environment_ok(wdm: Any) -> bool:
@@ -645,7 +660,7 @@ async def _release_retry_preflight(wdm: Any, row: dict[str, Any], verify_rpc: st
     click.echo("planned retry:")
     click.echo(f"  to: {to_address}")
     click.echo(f"  amount_eth: {amount_eth}  (recorded value, never re-quoted)")
-    click.echo(f"  nonce: {nonce}  (current account nonce; reuses the free slot when a prior send never sealed)")
+    click.echo(f"  nonce: {nonce}  (current account nonce; latest==pending on every endpoint proves the slot free)")
     click.echo(f"  gas_limit: {gas_limit}")
     click.echo(f"  gas_price: {gas_price} wei  (~{Decimal(gas_limit * gas_price) / Decimal(10**18)} ETH worst case)")
     return nonce, gas_limit, gas_price
