@@ -55,6 +55,7 @@ from .bridge_db import (
     get_sell_quotes_by_status,
     init_db,
     insert_sell_lock,
+    monitor_mark,
     update_sell_lock_status as update_sell_lock_status,
     update_sell_quote_status,
 )
@@ -552,15 +553,26 @@ def exchange_order_id(payload_value: Any) -> int | None:
     return None
 
 
-def _exchange_lock_lane(quote_value: Any) -> bool:
+def _exchange_lock_lane(quote_value: Any, ait_tx_hash: str | None = None) -> bool:
     """True when ``payload.sell_quote`` names an exchange order — decided
     by the *same* ``exchange_order_id`` rule the settlement lane's intake
     applies, so the two lanes can never disagree about ownership (#3050).
-    Only applies while the exchange settlement flag is on; flag-off the
-    value falls through to the quote lookup like before."""
-    if os.getenv("EXCHANGE_SETTLEMENT_ENABLED", "false").lower() != "true":
+
+    #3343: ownership is durable data, not the env flag. With the flag on,
+    every positive order id belongs to the exchange lane (its scan marks
+    each processed lock in ``exchange_monitor_marks``). With the flag off
+    the lane still yields any lock the exchange side already ledgered —
+    an ``exchange_monitor_marks`` ``lock:<tx_hash>`` row — because those
+    locks were settled or refunded by the exchange lane and an orphan
+    refund here would pay the same AIT twice. A positive order id with no
+    exchange mark and the flag off falls through to the quote lookup like
+    before (the exchange lane never claimed it; the orphan path returns
+    the sender's funds)."""
+    if exchange_order_id(quote_value) is None:
         return False
-    return exchange_order_id(quote_value) is not None
+    if os.getenv("EXCHANGE_SETTLEMENT_ENABLED", "false").lower() == "true":
+        return True
+    return ait_tx_hash is not None and monitor_mark(f"lock:{ait_tx_hash}") is not None
 
 
 async def _scan_escrow_locks(cfg: SellConfig) -> dict[str, int]:
@@ -597,7 +609,7 @@ async def _scan_escrow_locks(cfg: SellConfig) -> dict[str, int]:
             # regardless of sender (complements the funding-source allowlist).
             continue
         quote_id = payload.get("sell_quote")
-        if _exchange_lock_lane(quote_id):
+        if _exchange_lock_lane(quote_id, ait_tx_hash):
             # A positive order id in sell_quote belongs to the exchange
             # settlement lane (ETH-8 phase 3) — this lane owns everything
             # else, including non-positive digit-ish values the exchange

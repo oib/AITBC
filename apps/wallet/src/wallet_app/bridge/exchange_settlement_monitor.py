@@ -65,6 +65,7 @@ from . import sell_escrow_monitor as sellmon
 from .bridge_db import (
     get_exchange_settlement,
     get_open_exchange_settlements,
+    get_sell_lock_by_ait_tx_hash,
     init_db,
     insert_exchange_settlement,
     insert_monitor_mark,
@@ -365,6 +366,12 @@ async def _scan_order_locks(cfg: ExchangeCfg, head: int | None) -> dict[str, int
             continue
         tx_hash = tx.get("tx_hash") or tx.get("hash") or ""
         if not tx_hash:
+            continue
+        # #3343: first durable claim wins. If the sell lane already ledgered
+        # this lock (claimed while EXCHANGE_SETTLEMENT_ENABLED was off), the
+        # exchange lane must not fund or refund it — that would spend the
+        # same escrowed AIT twice.
+        if get_sell_lock_by_ait_tx_hash(tx_hash) is not None:
             continue
         stats["scanned"] += 1
         if monitor_mark(f"lock:{tx_hash}") is not None:

@@ -32,6 +32,7 @@ from wallet_app.bridge.bridge_db import (
     get_sell_lock_by_quote_id,
     get_sell_quote,
     init_db,
+    insert_monitor_mark,
     insert_sell_lock,
     insert_sell_quote,
     update_sell_lock_status,
@@ -622,6 +623,58 @@ class TestQuoteAndLockMatching:
 
         await _prove_release_sent(sell_env, "0x" + "aa" * 32)
         assert get_sell_lock_by_ait_tx_hash("0x" + "aa" * 32)["status"] == "released"
+
+    @pytest.mark.asyncio
+    async def test_flag_off_marked_exchange_lock_is_never_orphaned(self, sell_env, monkeypatch):
+        """#3343: with EXCHANGE_SETTLEMENT_ENABLED off the sell lane must
+        still skip a lock the exchange lane ledgered — the durable
+        exchange_monitor_marks row, not the env flag, decides ownership.
+        Without the mark check the orphan-refund path pays the same
+        escrowed AIT the exchange lane already settled."""
+        monkeypatch.setenv("EXCHANGE_SETTLEMENT_ENABLED", "false")
+        tx_hash = "0x" + "dd" * 32
+        insert_monitor_mark(f"lock:{tx_hash}", detail=SHOP_AIT, outcome="funded")
+        sell_env["transfers"] = [_lock_tx(42, tx_hash=tx_hash, height=100)]
+        sell_env["chain_height"] = 100
+
+        await sellmon.poll_sells_once()
+        assert get_sell_lock_by_ait_tx_hash(tx_hash) is None
+        assert not sell_env["ait_sends"]
+
+        # Past the orphan window the lock still produces nothing — the
+        # mark is durable, not a one-poll suppression.
+        sell_env["transfers"] = []
+        sell_env["chain_height"] = 300
+        await sellmon.poll_sells_once()
+        assert get_sell_lock_by_ait_tx_hash(tx_hash) is None
+        assert not sell_env["ait_sends"]
+
+    @pytest.mark.asyncio
+    async def test_flag_off_unmarked_order_lock_falls_to_orphan_path(self, sell_env, monkeypatch):
+        """#3343 guard: flag-off + positive order id + NO exchange mark means
+        the exchange lane never claimed the lock — the existing orphan
+        path still applies; the fix narrows the skip, it strands nothing."""
+        monkeypatch.setenv("EXCHANGE_SETTLEMENT_ENABLED", "false")
+        tx_hash = "0x" + "de" * 32
+        sell_env["transfers"] = [_lock_tx(42, tx_hash=tx_hash, height=100)]
+        sell_env["chain_height"] = 100
+
+        await sellmon.poll_sells_once()
+        row = get_sell_lock_by_ait_tx_hash(tx_hash)
+        assert row is not None and row["status"] == "orphaned"
+
+    @pytest.mark.asyncio
+    async def test_flag_on_still_skips_unmarked_order_lock(self, sell_env, monkeypatch):
+        """#3050 behavior preserved: flag on, every positive order id is
+        ceded to the exchange lane whether or not a mark exists yet."""
+        monkeypatch.setenv("EXCHANGE_SETTLEMENT_ENABLED", "true")
+        tx_hash = "0x" + "df" * 32
+        sell_env["transfers"] = [_lock_tx(42, tx_hash=tx_hash, height=100)]
+        sell_env["chain_height"] = 300
+
+        await sellmon.poll_sells_once()
+        assert get_sell_lock_by_ait_tx_hash(tx_hash) is None
+        assert not sell_env["ait_sends"]
 
     @pytest.mark.asyncio
     async def test_failed_sealed_lock_is_never_recorded(self, sell_env):
