@@ -8,11 +8,18 @@ the nightly run reports it.
 
 Safety contract:
 
-* Mutates exactly one file at a time, restores original bytes in ``finally``
-  and verifies the SHA-256 matches afterwards.
-* Refuses to run if the ``old`` string is absent or ambiguous — a drifted
-  source file is reported as SKIP, not silently patched around.
-* Never runs against anything but the checkout this script lives in.
+* Spots run against a throwaway ``git worktree`` of this checkout at HEAD
+  (#3191), never against the live tree: weakened security code can never sit
+  in ``/opt/aitbc`` while a pin runs, and a crash mid-window leaves nothing
+  behind but an orphaned scratch checkout that ``git worktree prune`` reaps.
+* Mutates exactly one file at a time inside the scratch copy, restores
+  original bytes in ``finally`` and verifies the SHA-256 matches afterwards.
+* SIGTERM/SIGINT/SIGHUP raise ``KeyboardInterrupt`` so the ``finally``
+  cleanup (file restore + scratch removal) still runs; a second line of
+  defence is an ``atexit`` hook that removes the scratch copy even if the
+  interpreter exits abnormally.
+* Refuses to run a spot if the ``old`` string is absent or ambiguous — a
+  drifted source file is reported as SKIP, not silently patched around.
 
 Run from anywhere inside the repo checkout::
 
@@ -21,18 +28,25 @@ Run from anywhere inside the repo checkout::
 
 Exit 0 = every executed spot produced the expected pin failure (or SKIP).
 Exit 1 = a pin passed under mutation (coverage hole) or infra error.
+Exit 2 = scratch-copy setup/teardown failure or bad filter.
 """
 
 from __future__ import annotations
 
+import atexit
 import hashlib
 import os
+import shutil
+import signal
 import subprocess
 import sys
+import tempfile
 from dataclasses import dataclass
 from pathlib import Path
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
+
+_SCRATCH_ROOT: Path | None = None
 
 
 @dataclass(frozen=True)
@@ -64,7 +78,7 @@ SPOTS: tuple[MutationSpot, ...] = (
     ),
     MutationSpot(
         name="hop_by_hop_te_forwarded",
-        file="apps/api-gateway/src/api_gateway/main.py",
+        file="apps/api-gateway/src/api_gateway/proxy_route.py",
         old='        "te",\n',
         new="",
         pin="tests/security/unit/test_gateway_hop_by_hop.py",
@@ -82,6 +96,12 @@ SPOTS: tuple[MutationSpot, ...] = (
 
 
 def _python() -> str:
+    """Interpreter for the pin runs.
+
+    The scratch worktree has no ``venv/`` of its own, so the venv candidate
+    stays anchored at ``REPO_ROOT`` (the live checkout the script lives in) —
+    on fleet nodes that is the real venv with all deps installed.
+    """
     for candidate in (
         os.environ.get("PYTHON"),
         str(REPO_ROOT / "venv" / "bin" / "python"),
@@ -96,9 +116,83 @@ def _sha(data: bytes) -> str:
     return hashlib.sha256(data).hexdigest()
 
 
-def run_spot(spot: MutationSpot, python: str) -> str:
-    """Returns PASS (pin failed as required), FAIL (pin passed = hole), or SKIP."""
-    target = REPO_ROOT / spot.file
+def _make_scratch_copy() -> Path:
+    """Create a throwaway ``git worktree`` of REPO_ROOT at HEAD.
+
+    Returns the scratch checkout path. Raises ``RuntimeError`` on failure —
+    running the spots in-place is exactly the defect #3191 removes, so there
+    is deliberately no in-place fallback.
+    """
+    scratch = Path(tempfile.mkdtemp(prefix="aitbc-mutation-spots-"))
+    try:
+        proc = subprocess.run(
+            ["git", "-C", str(REPO_ROOT), "worktree", "add", "--detach", str(scratch), "HEAD"],
+            capture_output=True,
+            text=True,
+            timeout=300,
+        )
+    except BaseException:
+        # Includes KeyboardInterrupt from a signal mid-checkout — never leave
+        # a half-populated scratch dir behind.
+        shutil.rmtree(scratch, ignore_errors=True)
+        raise
+    if proc.returncode != 0:
+        shutil.rmtree(scratch, ignore_errors=True)
+        raise RuntimeError(f"git worktree add failed: {proc.stderr.strip()}")
+    return scratch
+
+
+def _remove_scratch(scratch: Path) -> None:
+    """Remove the scratch worktree; idempotent and interrupt-safe.
+
+    ``git worktree remove`` clears both the directory and the admin entry
+    under ``.git/worktrees``; if it fails (or is itself interrupted by a
+    second signal) the plain ``rmtree`` still guarantees the directory is
+    gone — a stale admin entry is reaped later by ``git worktree prune``.
+    """
+    global _SCRATCH_ROOT
+    if _SCRATCH_ROOT is None:
+        return
+    try:
+        proc = subprocess.run(
+            ["git", "-C", str(REPO_ROOT), "worktree", "remove", "--force", str(scratch)],
+            capture_output=True,
+            text=True,
+            timeout=120,
+        )
+        if proc.returncode != 0:
+            print(f"warning: git worktree remove failed: {proc.stderr.strip()}", file=sys.stderr)
+    finally:
+        # Runs even if the git call itself is interrupted — the directory
+        # must not linger; a stale admin entry is reaped by `git worktree prune`.
+        _SCRATCH_ROOT = None
+        shutil.rmtree(scratch, ignore_errors=True)
+
+
+def _install_signal_handlers() -> None:
+    """Turn fatal signals into KeyboardInterrupt so ``finally`` cleanup runs.
+
+    Without this, a SIGTERM (systemd stop, operator kill, OOM-adjacent
+    reaper) terminates the interpreter instantly — no ``finally``, no
+    atexit — which is how a mutation used to be left on disk permanently.
+    """
+
+    def _raise(signum: int, _frame: object) -> None:
+        raise KeyboardInterrupt(f"received signal {signum}")
+
+    for sig in (signal.SIGINT, signal.SIGTERM, signal.SIGHUP):
+        try:
+            signal.signal(sig, _raise)
+        except (ValueError, OSError, RuntimeError):
+            pass  # not the main thread — nothing we can do here
+
+
+def run_spot(spot: MutationSpot, python: str, root: Path) -> str:
+    """Returns PASS (pin failed as required), FAIL (pin passed = hole), or SKIP.
+
+    ``root`` is the scratch checkout the mutation lands in — never REPO_ROOT.
+    """
+    target = root / spot.file
     original = target.read_bytes()
     text = original.decode()
     count = text.count(spot.old)
@@ -110,7 +204,7 @@ def run_spot(spot: MutationSpot, python: str) -> str:
     try:
         proc = subprocess.run(
             [python, "-m", "pytest", spot.pin, "-x", "-q", "--no-header"],
-            cwd=REPO_ROOT,
+            cwd=root,
             capture_output=True,
             text=True,
             timeout=600,
@@ -130,20 +224,38 @@ def run_spot(spot: MutationSpot, python: str) -> str:
 
 
 def main() -> int:
+    global _SCRATCH_ROOT
     flt = sys.argv[1] if len(sys.argv) > 1 else ""
     python = _python()
-    print(f"mutation spots against {REPO_ROOT} (pytest via {python})")
+    _install_signal_handlers()
+
+    try:
+        scratch = _make_scratch_copy()
+    except RuntimeError as exc:
+        print(f"mutation spots: cannot create scratch worktree: {exc}", file=sys.stderr)
+        return 2
+    _SCRATCH_ROOT = scratch
+    atexit.register(_remove_scratch, scratch)
+    print(f"mutation spots against scratch worktree {scratch} of {REPO_ROOT} (pytest via {python})")
+
     failures = 0
     ran = 0
-    for spot in SPOTS:
-        if flt and flt not in spot.name:
-            continue
-        ran += 1
-        result = run_spot(spot, python)
-        status = result.split(" ", 1)[0] if result.startswith(("PASS", "FAIL", "SKIP")) else "FAIL"
-        print(f"  [{status:4}] {spot.name}: {result}")
-        if status == "FAIL":
-            failures += 1
+    try:
+        for spot in SPOTS:
+            if flt and flt not in spot.name:
+                continue
+            ran += 1
+            result = run_spot(spot, python, scratch)
+            status = result.split(" ", 1)[0] if result.startswith(("PASS", "FAIL", "SKIP")) else "FAIL"
+            print(f"  [{status:4}] {spot.name}: {result}")
+            if status == "FAIL":
+                failures += 1
+    except KeyboardInterrupt:
+        print("interrupted — scratch copy cleanup in progress", file=sys.stderr)
+        return 130
+    finally:
+        _remove_scratch(scratch)
+
     if ran == 0:
         print(f"  no spots matched filter {flt!r}")
         return 2
