@@ -6656,6 +6656,13 @@
           ]
         },
         {
+          "public": "/api/v2/explorer/api/status/public",
+          "upstream": "/api/status/public",
+          "methods": [
+            "GET"
+          ]
+        },
+        {
           "public": "/api/v2/explorer/api/transactions/by-hash/{hash}",
           "upstream": "/api/transactions/by-hash/{hash}",
           "methods": [

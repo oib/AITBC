@@ -1,0 +1,143 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Operator Alerts — AITBC</title>
+    <meta name="description" content="Internal operator diagnostics: Prometheus alerts firing across the AITBC fleet, watcher event history, and service journals">
+    <meta property="og:title" content="Operator Alerts — AITBC">
+    <meta property="og:description" content="Internal operator diagnostics: Prometheus alerts firing across the AITBC fleet, watcher event history, and service journals">
+    <meta property="og:type" content="website">
+    <meta property="og:url" content="https://hub.aitbc.bubuit.net/operator-alerts.html">
+    <meta property="og:image" content="https://hub.aitbc.bubuit.net/favicon.svg">
+    <meta name="twitter:card" content="summary">
+    <link rel="canonical" href="https://hub.aitbc.bubuit.net/operator-alerts.html">
+    <meta name="robots" content="noindex, nofollow">
+    <link rel="icon" type="image/svg+xml" href="/favicon.svg?v=c8995b210d9243c3">
+
+    <!-- Stylesheet -->
+    <link rel="stylesheet" href="/style.css?v=c8995b210d9243c3">
+
+    <!-- External libraries -->
+    <script src="config.js?v=c8995b210d9243c3" defer></script>
+    <script src="alerts.js?v=c8995b210d9243c3" defer></script>
+    <script src="nav.js?v=c8995b210d9243c3" defer></script>
+    <script src="status.js?v=c8995b210d9243c3" defer></script>
+</head>
+<body>
+    <!-- aitbc-skip:start -->
+    <a href="#main" class="skip-link">Skip to content</a>
+    <!-- aitbc-skip:end -->
+    <div class="container">
+        <noscript><p class="endpoint-note">This page renders live data via JavaScript. Machine-readable sources: <a href="/explorer-api/api/alerts">Alerts API</a> &middot; <a href="/explorer-api/api/alerts/history">event history</a> &middot; <a href="/llms.txt">llms.txt</a>.</p></noscript>
+        <header>
+            <!-- aitbc-menu:start -->
+            <nav class="header-nav" aria-label="Main">
+                <a href="/">Home</a>
+                <a href="/exchange.html">Exchange</a>
+                <a href="/explorer.html">Explorer</a>
+                <a href="/marketplace.html">Marketplace</a>
+                <a href="/bridges.html">Bridges</a>
+                <a href="/alerts.html">Status</a>
+                <a href="/messages.html">Messages</a>
+            </nav>
+            <!-- aitbc-menu:end -->
+            <h1>Operator Alerts</h1>
+            <p class="subtitle">Internal diagnostics — Prometheus alerts, watcher event log, and service journals. Public summary: <a href="/alerts.html">Network Status</a>.</p>
+        </header>
+
+        <!-- aitbc-status:start -->
+        <div class="status-strip" role="status" aria-live="polite"></div>
+        <!-- aitbc-status:end -->
+
+        <main id="main" tabindex="-1">
+            <span id="sr-announcer" class="visually-hidden" role="status" aria-live="polite"></span>
+
+        <div id="alerts-summary" class="alerts-summary is-loading" role="status" aria-live="polite">
+            <span class="alerts-summary-dot" aria-hidden="true"></span>
+            <span class="alerts-summary-title">Checking alerts...</span>
+            <span class="alerts-summary-detail"></span>
+        </div>
+
+        <!-- Firing Now -->
+        <div class="card">
+            <h2>Firing Now</h2>
+            <div id="firing-container">
+                <p class="loading">Loading alerts...</p>
+            </div>
+            <div id="pending-container" hidden>
+                <h3 class="alerts-subtitle">Pending (firing soon)</h3>
+                <div id="pending-list"></div>
+            </div>
+        </div>
+
+        <!-- Service Health -->
+        <div class="card">
+            <h2>Service Health</h2>
+            <div class="health-grid" id="health-grid">
+                <div class="health-item" aria-busy="true" data-service="marketplace">
+                    <div class="health-status loading"></div>
+                    <div class="health-name">Marketplace API</div>
+                    <div class="health-latency">Checking&hellip;</div>
+                </div>
+                <div class="health-item" aria-busy="true" data-service="explorer">
+                    <div class="health-status loading"></div>
+                    <div class="health-name">Explorer API</div>
+                    <div class="health-latency">Checking&hellip;</div>
+                </div>
+                <div class="health-item" aria-busy="true" data-service="coordinator">
+                    <div class="health-status loading"></div>
+                    <div class="health-name">Coordinator API</div>
+                    <div class="health-latency">Checking&hellip;</div>
+                </div>
+                <div class="health-item" aria-busy="true" data-service="prometheus">
+                    <div class="health-status loading"></div>
+                    <div class="health-name">Prometheus</div>
+                    <div class="health-latency">Checking&hellip;</div>
+                </div>
+                <div class="health-item" aria-busy="true" data-service="watcher">
+                    <div class="health-status loading"></div>
+                    <div class="health-name">Alert Watcher</div>
+                    <div class="health-latency">Checking&hellip;</div>
+                </div>
+            </div>
+        </div>
+
+        <div class="card">
+            <h2>Alert Event History</h2>
+            <div id="events-container">
+                <p class="loading">Loading event history...</p>
+            </div>
+            <p class="alerts-updated" id="updated-note"></p>
+        </div>
+
+        <div class="card" id="journal">
+            <div class="journal-head">
+                <h2>Service Journal</h2>
+                <div class="journal-controls">
+                    <select id="journal-unit" aria-label="Filter journal by service unit"><option value="">all aitbc units</option></select>
+                    <select id="journal-priority" aria-label="Filter journal by minimum priority">
+                        <option value="warning">warning+</option>
+                        <option value="err">err+</option>
+                    </select>
+                </div>
+            </div>
+            <p class="endpoint-note">fleet-wide counts from the collector (rolling window); the entry list below is this host only</p>
+            <div id="journal-nodes" class="journal-nodes"></div>
+            <div id="journal-container">
+                <p class="loading">Loading journal...</p>
+            </div>
+        </div>
+        </main>
+        <!-- aitbc-footer:start -->
+        <footer class="site-footer">
+            <a href="https://github.com/oib/AITBC">GitHub</a>
+            <a href="/llms.txt">llms.txt</a>
+            <a href="/openapi.json">Coordinator API</a>
+            <a href="/explorer-api/openapi.json">Explorer API</a>
+            <a href="/customer-dashboard.html">Operator tools</a>
+        </footer>
+        <!-- aitbc-footer:end -->
+    </div>
+</body>
+</html>
