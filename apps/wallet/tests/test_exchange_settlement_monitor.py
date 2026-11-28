@@ -1609,6 +1609,41 @@ class TestTradeRows:
         fresh = get_exchange_settlement("trade", tid)
         assert fresh["status"] == "settled" and fresh["settle_ait_tx_hash"] == "0xait1"
 
+    @pytest.mark.asyncio
+    async def test_mirror_read_failure_never_raises(self, exchange_env, monkeypatch):
+        """#3376: an exchange.db read error inside _mirror_trade_state is
+        logged and swallowed — after a successful ETH broadcast it used to
+        propagate into _resolve_release_failure and park a normal release
+        as needs_review."""
+        cfg = _cfg(exchange_env)
+        tid = _insert_trade(exchange_env, settlement_state="locked")
+        row = _trade_row(tid, status="releasing")
+
+        def _boom(_cfg_arg: Any, _sql: str, _params: tuple = ()) -> None:
+            raise sqlite3.OperationalError("database is locked")
+
+        monkeypatch.setattr(esm, "_ro_one", _boom)
+        # Must not raise; the ledger row is untouched by the failed mirror.
+        await esm._mirror_trade_state(cfg, str(tid), "released", row)
+        assert get_exchange_settlement("trade", tid)["status"] == "releasing"
+
+    @pytest.mark.asyncio
+    async def test_set_status_mirror_read_failure_still_persists(self, exchange_env, monkeypatch):
+        """#3376 end-to-end: the ledger transition completes even when the
+        mirror's exchange.db read faults — the mirror is best-effort."""
+        cfg = _cfg(exchange_env)
+        tid = _insert_trade(exchange_env, settlement_state="settling")
+        row = _trade_row(tid, status="settling")
+
+        def _boom(_cfg_arg: Any, _sql: str, _params: tuple = ()) -> None:
+            raise sqlite3.OperationalError("database is locked")
+
+        monkeypatch.setattr(esm, "_ro_one", _boom)
+        persisted = await esm._set_status_and_mirror(cfg, row, "settled", settle_ait_tx_hash="0xait1")
+        assert persisted is True
+        fresh = get_exchange_settlement("trade", tid)
+        assert fresh["status"] == "settled" and fresh["settle_ait_tx_hash"] == "0xait1"
+
 
 # ---------------------------------------------------------------------------
 # Trade driver — status handlers
