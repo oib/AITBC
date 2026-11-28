@@ -66,6 +66,7 @@ if TYPE_CHECKING:
         _EXCHANGE_SETTLEMENT_STATUSES as _EXCHANGE_SETTLEMENT_STATUSES,
         _SETTLEMENT_SELECT_COLS as _SETTLEMENT_SELECT_COLS,
         _row_to_settlement as _row_to_settlement,
+        find_exchange_settlements,
         get_exchange_eth_committed_since,
         get_exchange_inflight_sweep,
         get_exchange_pending_eth_reserve,
@@ -498,12 +499,20 @@ def init_db() -> None:
             settled_at TIMESTAMP,
             refunded_at TIMESTAMP,
             lock_tx_hash TEXT,
+            resolved_by TEXT,
+            resolved_at TIMESTAMP,
+            operator_note TEXT,
             UNIQUE(kind, ref_id)
         )
     """)
     # #2888: the inbound escrow lock tx this settlement settles/refunds —
     # the canonical recheck anchor (same role as sell locks' ait_tx_hash).
     _add_column_if_not_exists(conn, "exchange_settlements", "lock_tx_hash", "TEXT")
+    # #3114: operator-resolution audit columns — same triple the sell locks
+    # carry, so exchange-settlement admin verbs can stamp who/when/why.
+    _add_column_if_not_exists(conn, "exchange_settlements", "resolved_by", "TEXT")
+    _add_column_if_not_exists(conn, "exchange_settlements", "resolved_at", "TIMESTAMP")
+    _add_column_if_not_exists(conn, "exchange_settlements", "operator_note", "TEXT")
     # #3043: re-broadcast budget for the current sweep intent — same
     # escalation bound as the sell lane's column above.
     _add_column_if_not_exists(conn, "exchange_settlements", "sweep_rebroadcasts", "INTEGER NOT NULL DEFAULT 0")
@@ -699,6 +708,7 @@ _NAME_TO_MODULE = {
     "_row_to_settlement": "bridge_db_settlement",
     "_SETTLEMENT_SELECT_COLS": "bridge_db_settlement",
     "get_exchange_settlement": "bridge_db_settlement",
+    "find_exchange_settlements": "bridge_db_settlement",
     "get_open_exchange_settlements": "bridge_db_settlement",
     "get_exchange_inflight_sweep": "bridge_db_settlement",
     "get_exchange_pending_eth_reserve": "bridge_db_settlement",
@@ -768,6 +778,7 @@ __all__ = [
     "get_sell_eth_committed_since",
     "insert_exchange_settlement",
     "get_exchange_settlement",
+    "find_exchange_settlements",
     "get_open_exchange_settlements",
     "get_exchange_inflight_sweep",
     "get_exchange_pending_eth_reserve",

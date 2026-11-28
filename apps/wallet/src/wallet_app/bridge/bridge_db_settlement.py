@@ -173,6 +173,9 @@ _SETTLEMENT_SELECT_COLS = [
     "refunded_at",
     "lock_tx_hash",
     "sweep_rebroadcasts",
+    "resolved_by",
+    "resolved_at",
+    "operator_note",
 ]
 
 
@@ -316,6 +319,22 @@ def list_exchange_settlements(
     return [s for r in rows if (s := _row_to_settlement(r, _SETTLEMENT_SELECT_COLS)) is not None]
 
 
+def find_exchange_settlements(ref: str) -> list[dict[str, Any]]:
+    """Settlement rows matching an operator-facing reference — the row id
+    (``exs_…``) or the inbound ``lock_tx_hash`` anchor (#3114). More than
+    one hit means the caller must disambiguate; the admin refuses."""
+    conn = _connect_db()
+    cursor = conn.cursor()
+    cursor.execute(
+        # column list is a hardcoded constant; values bound
+        f"SELECT {', '.join(_SETTLEMENT_SELECT_COLS)} FROM exchange_settlements WHERE id = ? OR lock_tx_hash = ?",  # nosec
+        (ref, ref),
+    )
+    rows = cursor.fetchall()
+    conn.close()
+    return [s for r in rows if (s := _row_to_settlement(r, _SETTLEMENT_SELECT_COLS)) is not None]
+
+
 def update_exchange_settlement(
     settlement_id: str,
     status: str,
@@ -329,6 +348,9 @@ def update_exchange_settlement(
     escrow_out_tx: str | None = None,
     sweep_rebroadcasts: int | None = None,
     error: str | None = None,
+    resolved_by: str | None = None,
+    resolved_at: str | None = None,
+    operator_note: str | None = None,
     expected_statuses: Collection[str] | None = None,
 ) -> bool:
     """Update a settlement row's status and optional lifecycle fields.
@@ -372,7 +394,10 @@ def update_exchange_settlement(
                 escrow_out_nonce = COALESCE(?, escrow_out_nonce),
                 escrow_out_tx = COALESCE(?, escrow_out_tx),
                 sweep_rebroadcasts = COALESCE(?, sweep_rebroadcasts),
-                error = COALESCE(?, error)
+                error = COALESCE(?, error),
+                resolved_by = COALESCE(?, resolved_by),
+                resolved_at = COALESCE(?, resolved_at),
+                operator_note = COALESCE(?, operator_note)
             WHERE id = ?
         """  # nosec
         params: tuple = (
@@ -387,6 +412,9 @@ def update_exchange_settlement(
             escrow_out_tx,
             sweep_rebroadcasts,
             error,
+            resolved_by,
+            resolved_at,
+            operator_note,
             settlement_id,
         )
     else:
@@ -401,7 +429,10 @@ def update_exchange_settlement(
                 escrow_out_nonce = COALESCE(?, escrow_out_nonce),
                 escrow_out_tx = COALESCE(?, escrow_out_tx),
                 sweep_rebroadcasts = COALESCE(?, sweep_rebroadcasts),
-                error = COALESCE(?, error)
+                error = COALESCE(?, error),
+                resolved_by = COALESCE(?, resolved_by),
+                resolved_at = COALESCE(?, resolved_at),
+                operator_note = COALESCE(?, operator_note)
             WHERE id = ?
         """
         params = (
@@ -415,6 +446,9 @@ def update_exchange_settlement(
             escrow_out_tx,
             sweep_rebroadcasts,
             error,
+            resolved_by,
+            resolved_at,
+            operator_note,
             settlement_id,
         )
     if expected_statuses:

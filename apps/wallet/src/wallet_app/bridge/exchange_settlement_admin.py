@@ -1,0 +1,557 @@
+#!/usr/bin/env python3
+"""Operator commands for exchange trade settlements parked in needs_review_sweep.
+
+Run on hub inside the wallet environment — the same env files the
+aitbc-wallet unit loads::
+
+    cd /opt/aitbc
+    PYTHONPATH=/opt/aitbc/apps/wallet/src:/opt/aitbc/packages/py/aitbc-sdk/src:/opt/aitbc/packages/py/aitbc-crypto/src \
+        venv/bin/python -m wallet_app.bridge.exchange_settlement_admin <command> [args]
+
+Commands:
+    status                                exchange settlement lane enablement +
+                                          non-secret config (env-only)
+    list [--status S]...                  settlement rows (default: every open status)
+    inspect <ref>                         full row + parsed sweep intent (never the
+                                          signed blob) + escrow account view
+    confirm-swept <ref> --tx H            resolve a 'needs_review_sweep' row whose
+                                          outflow DID seal: H is re-verified on-chain
+                                          with the driver's own match rule (nonce +
+                                          recipient + amount + payload.exs_ref) and
+                                          canonical seal gate, then the row re-enters
+                                          its sweep lane ('settling'/'refunding') so
+                                          the monitor's normal resolve path advances it
+    requeue <ref>                         return a 'needs_review_sweep' row to the lane
+                                          its persisted intent was in — the monitor
+                                          re-runs its normal sweep path next poll
+    write-off <ref> --reason …            terminal abandon; pre-release rows only
+                                          ('locked'/'queued_reserve' -> 'failed'),
+                                          same boundary as the sell lane's write-off
+
+Row selector: the settlement id (``exs_…``) or the inbound ``lock_tx_hash``.
+
+Safety rules (mirror sell_admin, ETH-13):
+- Root on the hub host only: refuses when euid != 0 and when
+  BLOCKCHAIN_MODE != 'hub' in the loaded env set. Refuses when the ledger
+  DB does not exist rather than let init_db create an empty one elsewhere.
+- 'needs_review_sweep' is the only operator-gated status: confirm-swept and
+  requeue refuse any other row; plain 'needs_review'/'needs_review_release'
+  stay machine-owned — the monitor still auto-resumes them.
+- Every status change goes through bridge_db.update_exchange_settlement —
+  the same write path the monitor uses, with expected_statuses CAS. Nothing
+  here writes raw SQL.
+- Nothing here signs or broadcasts: 'confirm-swept' verifies, 'requeue'
+  returns the row to the monitor; the monitor signs.
+- Serialization holds: requeue/confirm-swept refuse while a
+  'settling'/'refunding' row is in flight — the one-sweep rule applies to
+  manual actions too.
+- write-off is a pre-release abandon only: it refuses every status past the
+  release decision — released/settling/refunding/queued_*/needs_review*
+  rows already spent ETH or still owe an AIT leg. Abandoning those strands
+  money with no sweep owner; resolve the open leg instead.
+- Every mutating verb is a dry-run by default; --confirm requires a
+  non-empty --note. Resolutions stamp resolved_by/resolved_at/operator_note
+  and carry 'operator:<verb>' in the row's error field.
+- Output never prints the stored signed blob, key material, or an RPC URL
+  with path/query — endpoint text is redacted to scheme://host.
+"""
+
+from __future__ import annotations
+
+import argparse
+import asyncio
+import getpass
+import json
+import os
+import sys
+from wallet_app.utc_time import utc_now_iso
+from typing import Any
+
+from .url_redact import redact_text
+from .withdraw_admin import _DEFAULT_ENV_FILES, _load_env_files, _sync_wdm_env
+import click
+
+# The only status an operator action may move. Plain 'needs_review' and
+# 'needs_review_release' (the ETH-release path) stay machine-owned.
+_OPERATOR_GATED_STATUS = "needs_review_sweep"
+
+# write-off is allowed only before the release decision — same boundary as
+# the sell lane's _WRITE_OFF_STATUSES: nothing has left and no AIT leg is
+# owed yet. Every later status either already spent ETH or still owes a
+# settle/refund leg; terminally abandoning it strands the money outside
+# every worklist.
+_WRITE_OFF_STATUSES = ("locked", "queued_reserve")
+
+# Lane vocabulary for the persisted sweep intent. payload.reason records
+# the row's status when the blob was signed; the recipient fallback covers
+# blobs written before the reason field was meaningful.
+_SETTLE_REASONS = frozenset({"released", "settling", "queued_fee_settle"})
+_REFUND_REASONS = frozenset({"refund_pending", "refunding", "queued_fee_refund", "locked"})
+
+_LANE_TARGET = {"settle": "settling", "refund": "refunding"}
+
+
+def _intent_metadata(row: dict[str, Any]) -> dict[str, Any] | None:
+    """Log-safe view of the persisted sweep intent — parsed fields only,
+    never the signed blob or its signature."""
+    raw = row.get("escrow_out_tx")
+    if not raw:
+        return None
+    try:
+        tx = json.loads(str(raw))
+    except (RecursionError, ValueError):
+        return {"unparseable": True}
+    if not isinstance(tx, dict):
+        return {"unparseable": True}
+    return {
+        "to": tx.get("to"),
+        "amount": tx.get("amount"),
+        "fee": tx.get("fee"),
+        "nonce": tx.get("nonce"),
+        "payload": tx.get("payload"),
+        "signature": "<present>" if tx.get("signature") else None,
+    }
+
+
+def _sweep_lane(row: dict[str, Any], cfg: Any | None = None) -> str | None:
+    """Which lane the row's persisted sweep intent was in — 'settle' or
+    'refund', or None when the intent blob is missing/unreadable.
+
+    By the time an operator touches it the status is 'needs_review_sweep'
+    either way, so the lane cannot be read from status. The stored blob's
+    payload.reason is authoritative; the intent recipient is the fallback —
+    settle legs pay buyer (leg1) or treasury (leg2), refunds pay the seller.
+    """
+    meta = _intent_metadata(row)
+    if not meta or meta.get("unparseable"):
+        return None
+    payload = meta.get("payload") or {}
+    if not isinstance(payload, dict):
+        payload = {}
+    reason = str(payload.get("reason") or "")
+    if reason in _SETTLE_REASONS:
+        return "settle"
+    if reason in _REFUND_REASONS:
+        return "refund"
+    to = str(meta.get("to") or "").lower()
+    buyer = str(row.get("buyer_address") or "").lower()
+    seller = str(row.get("seller_address") or "").lower()
+    if buyer and to == buyer:
+        return "settle"
+    if seller and to == seller:
+        return "refund"
+    if cfg is not None:
+        treasury = str(getattr(cfg.escrow, "treasury_address", "") or "").lower()
+        if treasury and to == treasury:
+            return "settle"
+    return None
+
+
+def _expected_for_lane(cfg: Any, row: dict[str, Any], lane: str) -> tuple[str, int, str]:
+    """(recipient, amount_units, exs_ref) the row's in-flight escrow outflow
+    must match for the given lane — the driver's own leg math, evaluated
+    against a synthetic status so needs_review_sweep rows probe both legs."""
+    from . import exchange_settlement_driver as drv
+
+    probe = dict(row)
+    if lane == "settle":
+        probe["status"] = "queued_fee_settle" if row.get("settle_ait_tx_hash") else "settling"
+    else:
+        probe["status"] = "refunding"
+    # _expected_sweep only branches on status membership; hand it the probe.
+    to_address, amount_units, exs_ref = drv._expected_sweep(cfg, probe)
+    return str(to_address), int(amount_units), str(exs_ref)
+
+
+def _print_row(row: dict[str, Any]) -> None:
+    for key, val in row.items():
+        if key == "escrow_out_tx":
+            continue
+        click.echo(f"  {key}: {val}")
+    blob = row.get("escrow_out_tx")
+    click.echo(f"  escrow_out_tx: {'<signed blob withheld>' if blob else None}")
+    meta = _intent_metadata(row)
+    if meta:
+        click.echo("  sweep intent (parsed):")
+        for key, val in meta.items():
+            click.echo(f"    {key}: {val}")
+
+
+def _host_gates() -> int:
+    """Root on the hub host only — same rule as sell_admin: the command
+    exists to operate on hub's live ledger."""
+    if os.geteuid() != 0:
+        click.echo("refusing: exchange_settlement_admin must run as root — the ledger and env files are root-owned")
+        return 2
+    if os.environ.get("BLOCKCHAIN_MODE") != "hub":
+        click.echo("refusing: exchange_settlement_admin runs on the hub only (BLOCKCHAIN_MODE=hub in the loaded env set)")
+        return 2
+    return 0
+
+
+def _audit_fields(args: argparse.Namespace) -> dict[str, Any]:
+    return {
+        "resolved_by": args.operator or getpass.getuser(),
+        "resolved_at": utc_now_iso(),
+        "operator_note": args.note.strip(),
+    }
+
+
+def _require_note(args: argparse.Namespace) -> str | None:
+    note = (args.note or "").strip()
+    if not note:
+        click.echo("refusing: --confirm requires --note (a written justification is mandatory)")
+        return None
+    return note
+
+
+def _resolve_row(db: Any, ref: str) -> dict[str, Any] | None:
+    """The row gate shared by the mutating verbs: exists (unambiguously),
+    and for confirm-swept/requeue sits in the one operator-gated status.
+    Prints the refusal and returns None."""
+    rows: list[dict[str, Any]] = db.find_exchange_settlements(ref)
+    if not rows:
+        click.echo(f"no exchange settlement matching {ref}")
+        return None
+    if len(rows) > 1:
+        click.echo(f"refusing: {ref} matches {len(rows)} settlements — pass the row id")
+        for r in rows:
+            click.echo(f"  {r['id']} kind={r['kind']} ref_id={r['ref_id']} status={r['status']}")
+        return None
+    row = rows[0]
+    _print_row(row)
+    return row
+
+
+def _review_row_or_refuse(db: Any, ref: str) -> dict[str, Any] | None:
+    row = _resolve_row(db, ref)
+    if row is None:
+        return None
+    if row["status"] != _OPERATOR_GATED_STATUS:
+        click.echo(f"refusing: status={row['status']} is not operator-gated (only {_OPERATOR_GATED_STATUS} resolves here)")
+        return None
+    return row
+
+
+def _inflight_refusal(db: Any) -> bool:
+    """The in-flight sweep blocking a manual action."""
+    other = db.get_exchange_inflight_sweep()
+    if other:
+        click.echo(
+            f"refusing: sweep already in flight ({other['id']} status={other['status']}) "
+            "— sweep serialization holds across manual actions"
+        )
+        return True
+    return False
+
+
+def _load_exchange_config(mon: Any) -> Any | None:
+    """The exchange config for chain-touching verbs; refusal printed."""
+    try:
+        return mon._exchange_config()
+    except ValueError as e:
+        click.echo(f"refusing: exchange settlement config unusable: {e}")
+        return None
+
+
+async def _cmd_list(db: Any, args: argparse.Namespace) -> int:
+    statuses = tuple(args.status) if args.status else tuple(db._EXCHANGE_SETTLEMENT_OPEN_STATUSES)
+    rows: list[dict[str, Any]] = []
+    for st in statuses:
+        rows.extend(db.list_exchange_settlements(status=st, limit=500))
+    if not rows:
+        click.echo("no exchange settlements match")
+        return 0
+    for r in rows:
+        click.echo(
+            f"{r['id']}  {r['kind']}:{r['ref_id']}  {r['status']}  "
+            f"{r['amount_ait']} AIT  buyer={r['buyer_address']}  lock={r.get('lock_tx_hash')}"
+        )
+        if r.get("error"):
+            click.echo(f"    error: {r['error']}")
+    click.echo(f"{len(rows)} row(s)")
+    return 0
+
+
+async def _cmd_inspect(db: Any, mon: Any, ref: str) -> int:
+    rows = db.find_exchange_settlements(ref)
+    if not rows:
+        click.echo(f"no exchange settlement matching {ref}")
+        return 1
+    if len(rows) > 1:
+        click.echo(f"refusing: {ref} matches {len(rows)} settlements — pass the row id")
+        return 1
+    row = rows[0]
+    _print_row(row)
+    cfg = _load_exchange_config(mon)
+    if cfg is None:
+        return 0
+    lane = _sweep_lane(row, cfg)
+    if lane:
+        click.echo(f"  sweep lane: {lane}")
+    try:
+        nonce, balance = await mon.sellmon._account_view(cfg.escrow.escrow_address)
+        click.echo(f"escrow chain view: address={cfg.escrow.escrow_address} nonce={nonce} balance={balance} AIT")
+    except Exception as e:  # noqa: BLE001 - admin display probe — unavailable prints, never raises
+        click.echo(f"escrow chain view unavailable: {redact_text(str(e))}")
+    return 0
+
+
+async def _verify_sealed_outflow(
+    mon: Any, drv: Any, sellmon: Any, row: dict[str, Any], args: argparse.Namespace
+) -> tuple[str, dict[str, Any], str] | None:
+    """Re-verify the row's sealed outflow against the driver's own match
+    rule + canonical seal gate, then check --tx equals the found hash.
+    Prints the refusal and returns None on any failure."""
+    nonce = row.get("escrow_out_nonce")
+    if nonce is None:
+        click.echo("refusing: no recorded sweep nonce — the match rule cannot run; use requeue or escalate")
+        return None
+    cfg = _load_exchange_config(mon)
+    if cfg is None:
+        return None
+
+    lane = _sweep_lane(row, cfg)
+    probes = [lane] if lane else ["settle", "refund"]
+    matched: tuple[str, dict[str, Any]] | None = None
+    for probe in probes:
+        to_address, amount_units, exs_ref = _expected_for_lane(cfg, row, probe)
+        outflow = await drv._find_escrow_outflow(cfg, int(nonce), to_address, amount_units, exs_ref)
+        if outflow is not None:
+            matched = (probe, outflow)
+            break
+    if matched is None:
+        click.echo(
+            f"refusing: no sealed escrow outflow at nonce {nonce} matches this row's intent "
+            "(recipient + amount + payload.exs_ref all required)"
+        )
+        return None
+    lane, outflow = matched
+    gate = await sellmon._outflow_terminal_gate(cfg.seal_depth, outflow)
+    if gate == "wait":
+        click.echo("refusing: outflow match is depth-0 — not canonically sealed yet; retry after confirmations")
+        return None
+    if gate != "sealed":
+        click.echo(f"refusing: outflow gate returned {gate!r} — not provably sealed")
+        return None
+    sealed_hash = str(outflow.get("tx_hash") or outflow.get("hash") or "")
+
+    if sealed_hash.lower() != str(args.tx).lower():
+        click.echo(
+            f"refusing: supplied hash {args.tx} does not equal the sealed outflow {sealed_hash} found by the match rule"
+        )
+        return None
+    return lane, outflow, sealed_hash
+
+
+async def _cmd_confirm_swept(db: Any, mon: Any, drv: Any, sellmon: Any, args: argparse.Namespace) -> int:
+    ref = args.ref
+    row = _review_row_or_refuse(db, ref)
+    if row is None:
+        return 1
+    verified = await _verify_sealed_outflow(mon, drv, sellmon, row, args)
+    if verified is None:
+        return 1
+    lane, _outflow, sealed_hash = verified
+    nonce = row["escrow_out_nonce"]
+    target = _LANE_TARGET[lane]
+    click.echo(f"verification: sealed {lane} outflow {sealed_hash} at escrow nonce {nonce} — matches intent")
+    click.echo(f"planned write: status={target} — the monitor's next poll runs _resolve_sweep and advances the legs")
+    if _inflight_refusal(db):
+        return 1
+    if not args.confirm:
+        click.echo("dry-run: no write. Re-run with --confirm --note '…' to resolve.")
+        return 0
+    note = _require_note(args)
+    if note is None:
+        return 2
+    ok = db.update_exchange_settlement(
+        str(row["id"]),
+        target,
+        error=f"operator:confirm-swept {note}",
+        expected_statuses={row["status"]},
+        **_audit_fields(args),
+    )
+    if not ok:
+        click.echo("refusing: ledger write touched no row")
+        return 1
+    click.echo(f"row → {target}; the monitor advances the sealed leg on its next poll")
+    return 0
+
+
+async def _cmd_requeue(db: Any, mon: Any, drv: Any, args: argparse.Namespace) -> int:
+    ref = args.ref
+    row = _review_row_or_refuse(db, ref)
+    if row is None:
+        return 1
+
+    cfg = _load_exchange_config(mon)
+    lane = _sweep_lane(row, cfg)
+    if lane is None:
+        click.echo(
+            "refusing: sweep intent blob missing/unreadable — cannot tell which lane the row was in "
+            "(settle→settling, refund→refunding). Escalate manually."
+        )
+        return 1
+    if _inflight_refusal(db):
+        return 1
+
+    target = _LANE_TARGET[lane]
+    click.echo(f"planned write: status={target} ({lane} lane) — the monitor's next poll re-runs the sweep path")
+    if not args.confirm:
+        click.echo("dry-run: no write. Re-run with --confirm --note '…' to requeue.")
+        return 0
+    note = _require_note(args)
+    if note is None:
+        return 2
+    ok = db.update_exchange_settlement(
+        str(row["id"]),
+        target,
+        error=f"operator:requeue {note}",
+        expected_statuses={row["status"]},
+        **_audit_fields(args),
+    )
+    if not ok:
+        click.echo("refusing: ledger write touched no row")
+        return 1
+    click.echo(f"row → {target}; the monitor re-drives the sweep path at its next poll")
+    return 0
+
+
+async def _cmd_write_off(db: Any, args: argparse.Namespace) -> int:
+    ref = args.ref
+    rows = db.find_exchange_settlements(ref)
+    if not rows:
+        click.echo(f"no exchange settlement matching {ref}")
+        return 1
+    if len(rows) > 1:
+        click.echo(f"refusing: {ref} matches {len(rows)} settlements — pass the row id")
+        return 1
+    row = rows[0]
+    _print_row(row)
+    if row["status"] not in db._EXCHANGE_SETTLEMENT_OPEN_STATUSES and row["status"] != "failed":
+        click.echo(f"refusing: status={row['status']} is already terminal")
+        return 1
+    if row["status"] == "failed":
+        click.echo("refusing: status=failed is already terminal")
+        return 1
+    if row["status"] not in _WRITE_OFF_STATUSES:
+        click.echo(
+            f"refusing: status={row['status']} is past the release decision — "
+            "write-off abandons pre-release rows only; resolve the open leg "
+            "(confirm-swept / requeue) or let the monitor decide"
+        )
+        return 1
+
+    click.echo(f"planned write: status=failed reason={args.reason}")
+    click.echo(
+        "note: 'failed' is terminal for the machine; the mirror may keep the trade's last state — reconcile on the exchange side"
+    )
+    if not args.confirm:
+        click.echo("dry-run: no write. Re-run with --confirm --note '…' to write off.")
+        return 0
+    note = _require_note(args)
+    if note is None:
+        return 2
+    ok = db.update_exchange_settlement(
+        str(row["id"]),
+        "failed",
+        error=f"operator:write-off {args.reason}",
+        expected_statuses={row["status"]},
+        **_audit_fields(args),
+    )
+    if not ok:
+        click.echo("refusing: ledger write touched no row")
+        return 1
+    click.echo("row → failed (terminal; the monitor will never touch it again)")
+    return 0
+
+
+def _build_parser() -> argparse.ArgumentParser:
+    parser = argparse.ArgumentParser(
+        prog="exchange_settlement_admin",
+        description="Operator commands for exchange settlements parked in needs_review_sweep (see module docstring).",
+    )
+    parser.add_argument(
+        "--env-file",
+        action="append",
+        default=None,
+        help="EnvironmentFile to load (repeatable; default: the aitbc-wallet unit's set)",
+    )
+    parser.add_argument("--db", default=None, help="bridge sqlite path (default: the service's DB_PATH)")
+    sub = parser.add_subparsers(dest="command", required=True)
+
+    sub.add_parser("status", help="exchange settlement lane enablement + config (read-only)")
+
+    p_list = sub.add_parser("list", help="list settlements (default: all open statuses)")
+    p_list.add_argument("--status", action="append", default=None, help="status filter (repeatable)")
+
+    p_inspect = sub.add_parser("inspect", help="full row + intent metadata + escrow chain view")
+    p_inspect.add_argument("ref")
+
+    p_confirm = sub.add_parser(
+        "confirm-swept", help="resolve needs_review_sweep after re-verifying the sealed outflow (dry-run default)"
+    )
+    p_confirm.add_argument("ref")
+    p_confirm.add_argument("--tx", required=True, help="the sealed escrow outflow tx hash — verified on-chain")
+    p_confirm.add_argument("--note", default=None, help="written justification — mandatory with --confirm")
+    p_confirm.add_argument("--operator", default=None, help="recorded operator name (default: current user)")
+    p_confirm.add_argument("--confirm", action="store_true", help="perform the status write")
+
+    p_requeue = sub.add_parser("requeue", help="return a needs_review_sweep row to its sweep lane (dry-run default)")
+    p_requeue.add_argument("ref")
+    p_requeue.add_argument("--note", default=None, help="written justification — mandatory with --confirm")
+    p_requeue.add_argument("--operator", default=None, help="recorded operator name (default: current user)")
+    p_requeue.add_argument("--confirm", action="store_true", help="perform the status write")
+
+    p_off = sub.add_parser("write-off", help="terminal abandon of a pre-release settlement (dry-run default)")
+    p_off.add_argument("ref")
+    p_off.add_argument("--reason", required=True, help="abandon reason — recorded in the row's error field")
+    p_off.add_argument("--note", default=None, help="written justification — mandatory with --confirm")
+    p_off.add_argument("--operator", default=None, help="recorded operator name (default: current user)")
+    p_off.add_argument("--confirm", action="store_true", help="perform the status write")
+    return parser
+
+
+def main(argv: list[str] | None = None) -> int:
+    args = _build_parser().parse_args(argv)
+    _load_env_files(args.env_file or _DEFAULT_ENV_FILES)
+    if _host_gates():
+        return 2
+
+    from . import bridge_db as db
+    from . import bridge_withdraw_monitor as wdm
+    from . import exchange_settlement_driver as drv
+    from . import exchange_settlement_monitor as mon
+    from . import sell_escrow_monitor as sellmon
+
+    _sync_wdm_env(wdm)
+    if args.command == "status":
+        # Env-only: readable even where no ledger exists yet.
+        enabled, reason = mon.exchange_config_status()
+        click.echo(json.dumps({"enabled": enabled, "reason": reason}, indent=2, default=str))
+        return 0
+
+    db_target = args.db or db.DB_PATH
+    if not os.path.exists(db_target):
+        click.echo(f"refusing: no bridge ledger at {db_target} — the command runs where the ledger exists")
+        return 2
+    if args.db:
+        db.DB_PATH = args.db
+    db.init_db()
+
+    handlers = {
+        "list": lambda: _cmd_list(db, args),
+        "inspect": lambda: _cmd_inspect(db, mon, args.ref),
+        "confirm-swept": lambda: _cmd_confirm_swept(db, mon, drv, sellmon, args),
+        "requeue": lambda: _cmd_requeue(db, mon, drv, args),
+        "write-off": lambda: _cmd_write_off(db, args),
+    }
+    handler = handlers.get(args.command)
+    if handler is None:
+        return 2
+    return asyncio.run(handler())
+
+
+if __name__ == "__main__":
+    sys.exit(main())
