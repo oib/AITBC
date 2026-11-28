@@ -5,6 +5,8 @@ Provides Ethereum blockchain interaction utilities using web3.py
 
 import importlib.util
 from decimal import Decimal
+
+from aitbc.aitbc_logging import get_logger
 from typing import TYPE_CHECKING, Any, cast
 from urllib.parse import urlsplit
 
@@ -22,6 +24,8 @@ if TYPE_CHECKING:
 # pays ~0.5 s / ~30 MB for web3+eth_account on services that never touch
 # an EVM chain. Kept a plain bool: callers and tests read it directly.
 WEB3_AVAILABLE = importlib.util.find_spec("web3") is not None
+
+logger = get_logger(__name__)
 
 
 def _ensure_web3() -> None:
@@ -242,6 +246,33 @@ class Web3Client:
         except Exception as e:
             raise ValueError(f"Failed to get block number: {_exception_text(e, self.rpc_url)}") from e
 
+    def _wallet_tx_entry(self, tx: dict[str, Any], block: dict[str, Any], address: str) -> dict[str, Any] | None:
+        """One scanned transaction in wallet-history shape, or None when the
+        tx does not touch ``address``. ``gasUsed`` comes from the receipt —
+        ``tx["gas"]`` is the gas LIMIT, kept separately as ``gas`` (#3106)."""
+        tx_from = str(tx["from"])
+        tx_to = tx["to"]
+        addr = address.lower()
+        if tx_from.lower() != addr and not (tx_to and str(tx_to).lower() == addr):
+            return None
+        gas_used: str | None = None
+        try:
+            receipt = self.get_transaction_receipt(_prefixed_hex(tx["hash"]))
+            if receipt is not None:
+                gas_used = receipt.get("gasUsed")
+        except ValueError:
+            gas_used = None
+        return {
+            "hash": _prefixed_hex(tx["hash"]),
+            "from": tx_from,
+            "to": str(tx_to) if tx_to else None,
+            "value": hex(tx["value"]),
+            "blockNumber": hex(tx["blockNumber"]),
+            "timestamp": block["timestamp"],
+            "gasUsed": gas_used,
+            "gas": hex(tx["gas"]),
+        }
+
     def get_wallet_transactions(self, address: str, limit: int = 100) -> list[dict[str, Any]]:
         """Get wallet transactions (simplified implementation)"""
         try:
@@ -252,6 +283,7 @@ class Web3Client:
 
             # Look back at recent blocks for transactions from/to this address
             start_block = max(0, current_block - 1000)
+            skipped_blocks: list[int] = []
 
             for block_num in range(current_block, start_block, -1):
                 if len(transactions) >= limit:
@@ -261,24 +293,23 @@ class Web3Client:
                     block = self.w3.eth.get_block(block_num, full_transactions=True)
                     block_txs: list[dict[str, Any]] = cast("list[dict[str, Any]]", block["transactions"])
                     for tx in block_txs:
-                        tx_from = str(tx["from"])
-                        tx_to = tx["to"]
-                        if tx_from.lower() == address.lower() or (tx_to and str(tx_to).lower() == address.lower()):
-                            transactions.append(
-                                {
-                                    "hash": _prefixed_hex(tx["hash"]),
-                                    "from": tx_from,
-                                    "to": str(tx_to) if tx_to else None,
-                                    "value": hex(tx["value"]),
-                                    "blockNumber": hex(tx["blockNumber"]),
-                                    "timestamp": block["timestamp"],
-                                    "gasUsed": hex(tx["gas"]),
-                                }
-                            )
+                        entry = self._wallet_tx_entry(tx, cast("dict[str, Any]", block), address)
+                        if entry is not None:
+                            transactions.append(entry)
                             if len(transactions) >= limit:
                                 break
                 except (KeyError, ValueError, AttributeError):
+                    skipped_blocks.append(block_num)
                     continue
+
+            if skipped_blocks:
+                shown = skipped_blocks[:20]
+                logger.warning(
+                    "get_wallet_transactions skipped %d malformed block(s): %s%s",
+                    len(skipped_blocks),
+                    shown,
+                    "…" if len(skipped_blocks) > len(shown) else "",
+                )
 
             return transactions
         except Exception as e:
