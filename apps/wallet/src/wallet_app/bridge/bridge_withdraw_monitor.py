@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import asyncio
 import math
+from datetime import timedelta
 import os
 import sqlite3
 import time
@@ -37,6 +38,7 @@ from .bridge_db import (
     get_resumable_withdrawals,
     get_withdraw_scan_cursor,
     get_withdrawal_by_ait_tx_hash,
+    get_withdrawal_eth_committed_since,
     init_db,
     insert_withdrawal,
     release_eth_release_lock,
@@ -111,6 +113,13 @@ _ETH_GAS_FLOOR = 21_000
 # returning 'not_sent' at any age.
 ETH_RELEASE_ABSENCE_GRACE_SECONDS = int(os.getenv("ETH_RELEASE_ABSENCE_GRACE_SECONDS", "600"))
 ETH_WITHDRAW_MIN_RESERVE = Decimal(os.getenv("ETH_WITHDRAW_MIN_RESERVE", "0.005"))
+# #3331: withdraw-lane payout caps — the permissionless AIT->ETH lane had
+# none while sell/exchange/deposit all cap. Over-cap rows park in
+# 'insufficient_reserve' (reserve-counted, retried by the pending-release
+# drain) — queued, never refunded. Defaults mirror the exchange lane.
+WITHDRAW_MAX_ETH_PER_TX = Decimal(os.getenv("BRIDGE_WITHDRAW_MAX_ETH_PER_TX", "0.05"))
+WITHDRAW_MAX_ETH_PER_DAY = Decimal(os.getenv("BRIDGE_WITHDRAW_MAX_ETH_PER_DAY", "0.5"))
+WITHDRAW_MAX_PAYOUT_FRACTION = Decimal(os.getenv("BRIDGE_MAX_PAYOUT_FRACTION", "0.5"))
 # ETH nonce serialization across the three release lanes (withdraw, sell
 # escrow, exchange settlement): the nonce comes from
 # eth_getTransactionCount(pending), so two lanes racing fetch→sign→broadcast
@@ -339,14 +348,11 @@ class ReserveUnknownError(RuntimeError):
     closed. An unknown reserve is an operator page, not a zero."""
 
 
-class InsufficientReserveError(RuntimeError):
-    """#3328: the shared float cannot cover this release right now.
-
-    A low float is retry-later, not a proven no-send: the release was
-    never attempted, so refunding the AIT would abandon a payable
-    withdrawal. The row parks in 'insufficient_reserve' (reserve-counted,
-    re-driven by the pending-release drain) until the float recovers.
-    """
+class ReserveQueuedError(RuntimeError):
+    """#3331: a reserve/cap gate refused the release — the row was parked
+    in 'insufficient_reserve' and must be retried later, never resolved
+    as a release failure. Supersedes #3328's InsufficientReserveError:
+    same park-and-retry mechanism, now covering the whole cap family."""
 
 
 def _reserve_unknown(term: str, exc: BaseException) -> None:
@@ -602,24 +608,48 @@ async def _release_eth_for_withdrawal(
     gas_limit = await _release_gas_limit(eth_address, amount_eth)
     estimated_gas_cost_eth = Decimal(gas_price * gas_limit) / Decimal(10**18)
     required = amount_eth + estimated_gas_cost_eth
+    balance = await _eth_balance(ETH_WALLET_ADDRESS)
     # #3329: exclude this withdrawal's own amount_eth — it is already
     # inside `required`; counting it in the reserve double-charges the
     # row and anything above ~half the float fails the gate.
-    available = await _eth_balance(ETH_WALLET_ADDRESS) - _pending_eth_reserve(exclude_withdrawal=ait_tx_hash)
-    if available < required:
-        # #3328: a low float is retry-later, not a release failure — park
-        # the row in 'insufficient_reserve' (reserve-counted; the
-        # pending-release drain re-drives it once the float recovers)
-        # instead of letting the caller resolve 'not_sent' and refund a
-        # payable withdrawal.
-        deficit = required - available
+    available = balance - _pending_eth_reserve(exclude_withdrawal=ait_tx_hash)
+
+    async def _queue_reserve(reason: str) -> None:
+        """#3331: park the row in 'insufficient_reserve' — reserve-counted
+        and re-driven by the pending-release drain — then raise so no
+        caller resolves it as a release failure."""
         await _update_status_with_retry(
             ait_tx_hash,
             "insufficient_reserve",
-            error=f"insufficient ETH reserve: deficit {deficit} — need {required}, have {available}",
+            error=reason,
             expected_statuses=expected_statuses,
         )
-        raise InsufficientReserveError(f"Insufficient ETH reserve: {available} < {required}")
+        raise ReserveQueuedError(reason)
+
+    # #3331: the same cap family the sell/exchange lanes enforce — a
+    # permissionless withdraw must not take the whole unreserved float.
+    # Over-cap queues (never refunds); the drain retries when the window
+    # or the float recovers.
+    if amount_eth > WITHDRAW_MAX_ETH_PER_TX:
+        await _queue_reserve(f"{amount_eth} ETH exceeds BRIDGE_WITHDRAW_MAX_ETH_PER_TX={WITHDRAW_MAX_ETH_PER_TX}")
+    since = (utc_now() - timedelta(hours=24)).isoformat()
+    if get_withdrawal_eth_committed_since(since) + amount_eth > WITHDRAW_MAX_ETH_PER_DAY:
+        await _queue_reserve(
+            f"{amount_eth} ETH exceeds BRIDGE_WITHDRAW_MAX_ETH_PER_DAY={WITHDRAW_MAX_ETH_PER_DAY} "
+            f"(committed {get_withdrawal_eth_committed_since(since)} ETH in 24h)"
+        )
+    if amount_eth > balance * WITHDRAW_MAX_PAYOUT_FRACTION:
+        await _queue_reserve(
+            f"{amount_eth} ETH exceeds BRIDGE_MAX_PAYOUT_FRACTION={WITHDRAW_MAX_PAYOUT_FRACTION} of float {balance}"
+        )
+    # ETH_WITHDRAW_MIN_RESERVE was parsed but never enforced on this lane —
+    # the release must leave that much unreserved float behind.
+    if available - required < ETH_WITHDRAW_MIN_RESERVE:
+        deficit = required + ETH_WITHDRAW_MIN_RESERVE - available
+        await _queue_reserve(
+            f"insufficient ETH reserve: deficit {deficit} — need {required} + "
+            f"{ETH_WITHDRAW_MIN_RESERVE} reserve, have {available}"
+        )
 
     key, error = _validate_release_key()
     if not key:
@@ -1076,9 +1106,10 @@ async def _price_record_and_release(
         # temporary store fault; the row stays 'pending' and the
         # pending-release drain retries it once reads recover.
         raise
-    except InsufficientReserveError:
-        # #3328: low float — the row was parked in 'insufficient_reserve'
-        # inside the release attempt; the pending-release drain retries.
+    except ReserveQueuedError as e:
+        # #3331: cap/reserve gate parked the row 'insufficient_reserve' —
+        # queued for the pending-release drain, never a release failure.
+        logger.info("Withdrawal %s queued by reserve gate: %s", ait_tx_hash, e)
         return "pending"
     except _OPS_ERRORS as e:
         logger.error("ETH release failed for withdrawal %s: %s", ait_tx_hash, e)
@@ -1536,10 +1567,10 @@ async def _drain_awaiting_depth(head_height: int) -> dict[str, int]:
             # stop the pass rather than erroring row by row.
             drained["still_waiting"] += 1
             break
-        except InsufficientReserveError:
-            # #3328: low float — the release attempt parked the row in
-            # 'insufficient_reserve'; the pending-release drain retries
-            # it. Per-row amounts differ, so smaller rows may still fit.
+        except ReserveQueuedError:
+            # #3331: cap/reserve gate parked the row 'insufficient_reserve'
+            # — the pending-release drain owns it from here. Per-row
+            # amounts differ, so smaller rows may still fit.
             drained["still_waiting"] += 1
             continue
         except _OPS_ERRORS as e:
@@ -1591,8 +1622,8 @@ async def _drain_pending_releases() -> dict[str, int]:
             # closed; the critical log already fired in _reserve_unknown.
             drained["still_waiting"] += 1
             break
-        except InsufficientReserveError:
-            # #3328: still-low float — the row stays 'insufficient_reserve'
+        except ReserveQueuedError:
+            # #3331: still over a cap/window — stays 'insufficient_reserve'
             # (or re-parked there) for a later poll; per-row amounts
             # differ, so smaller rows may still fit.
             drained["still_waiting"] += 1

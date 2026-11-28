@@ -251,7 +251,8 @@ def get_awaiting_depth_withdrawals() -> list[dict[str, Any]]:
 
 
 def get_pending_release_withdrawals() -> list[dict[str, Any]]:
-    """Priced 'pending' withdrawals whose ETH release never ran.
+    """Priced 'pending'/'insufficient_reserve' withdrawals whose ETH
+    release never ran (or was parked by a #3331 cap/reserve gate).
 
     #3072: a ReserveUnknownError (or a crash between the priced insert and
     the release) leaves the row 'pending' — ledgered and reserve-counted,

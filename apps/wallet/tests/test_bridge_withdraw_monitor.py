@@ -200,14 +200,17 @@ class TestReleaseEthForWithdrawal:
 
     @pytest.mark.asyncio
     async def test_release_fails_when_reserve_insufficient(self, monitor_env, seed_withdrawal, monkeypatch):
-        # balance 0.00015 ETH, gas price 1 gwei -> required 0.0002 ETH
+        # #3331: balance 0.002 ETH clears the payout-fraction cap (0.001 <=
+        # 0.5*0.002) but required 0.0011 + min reserve 0.005 cannot be met —
+        # the row parks 'insufficient_reserve' instead of raising a bare
+        # RuntimeError that the caller would resolve as a release failure.
         async def _coro(value):
             return value
 
         monkeypatch.setattr(
             monitor_env,
             "_eth_balance",
-            lambda address: asyncio.ensure_future(_coro(Decimal("0.00015"))),
+            lambda address: asyncio.ensure_future(_coro(Decimal("0.002"))),
         )
         monkeypatch.setattr(
             monitor_env,
@@ -215,7 +218,7 @@ class TestReleaseEthForWithdrawal:
             lambda: asyncio.ensure_future(_coro(1_000_000_000)),
         )
 
-        with pytest.raises(RuntimeError, match="Insufficient ETH reserve"):
+        with pytest.raises(monitor_env.ReserveQueuedError):
             await monitor_env._release_eth_for_withdrawal(
                 withdrawal_id="withdrawal_abc",
                 ait_tx_hash=seed_withdrawal,
@@ -232,8 +235,10 @@ class TestReleaseEthForWithdrawal:
     @pytest.mark.asyncio
     async def test_release_does_not_double_count_own_row(self, monitor_env, seed_withdrawal, monkeypatch):
         """#3329: the row being released must be excluded from the reserve —
-        its amount_eth is already inside `required`. Balance 0.002 covers
-        required 0.0011 but not required + own-row 0.001."""
+        its amount_eth is already inside `required`. Post-#3331 the gate
+        also requires ETH_WITHDRAW_MIN_RESERVE headroom: balance 0.0065
+        gives available 0.0065 >= required 0.0011 + reserve 0.005, while
+        counting the own row drops available to 0.0055 < 0.0061."""
 
         async def _coro(value):
             return value
@@ -241,7 +246,7 @@ class TestReleaseEthForWithdrawal:
         monkeypatch.setattr(
             monitor_env,
             "_eth_balance",
-            lambda address: asyncio.ensure_future(_coro(Decimal("0.002"))),
+            lambda address: asyncio.ensure_future(_coro(Decimal("0.0065"))),
         )
         monkeypatch.setattr(
             monitor_env,
@@ -250,7 +255,7 @@ class TestReleaseEthForWithdrawal:
         )
         # ETH_WITHDRAW_GAS=100000 -> gas 0.0001; required = 0.001 + 0.0001.
         # Without the exclude the reserve adds the row's own 0.001:
-        # available = 0.002 - 0.001 = 0.001 < 0.0011 -> release refused.
+        # available = 0.0065 - 0.001 = 0.0055 < 0.0011 + 0.005 reserve -> refused.
 
         async def _nonce(address):
             return 7
@@ -311,13 +316,137 @@ class TestReleaseEthForWithdrawal:
             amount_eth=Decimal("0.001"),
         )
 
-        with pytest.raises(RuntimeError, match="Insufficient ETH reserve"):
+        with pytest.raises(monitor_env.ReserveQueuedError):
             await monitor_env._release_eth_for_withdrawal(
                 withdrawal_id="withdrawal_abc",
                 ait_tx_hash="0xa" * 64,
                 eth_address="0x2222222222222222222222222222222222222222",
                 amount_eth=Decimal("0.001"),
             )
+
+        record = get_withdrawal_by_ait_tx_hash("0xa" * 64)
+        assert record["status"] == "insufficient_reserve"
+
+
+class TestWithdrawPayoutCaps:
+    """#3331: per-tx / per-day / payout-fraction caps + min-reserve enforcement
+    on the permissionless withdraw lane — over-cap parks 'insufficient_reserve',
+    never refunds; the pending-release drain retries."""
+
+    def _stub_chain(self, monitor_env, monkeypatch, balance=Decimal("0.1")):
+        async def _coro(value):
+            return value
+
+        monkeypatch.setattr(monitor_env, "_eth_balance", lambda a: asyncio.ensure_future(_coro(balance)))
+        monkeypatch.setattr(monitor_env, "_eth_gas_price", lambda: asyncio.ensure_future(_coro(1_000_000_000)))
+
+    @pytest.mark.asyncio
+    async def test_per_tx_cap_parks_row(self, monitor_env, seed_withdrawal, monkeypatch):
+        self._stub_chain(monitor_env, monkeypatch)
+        monkeypatch.setattr(monitor_env, "WITHDRAW_MAX_ETH_PER_TX", Decimal("0.0005"))
+        monkeypatch.setattr(monitor_env, "WITHDRAW_MAX_ETH_PER_DAY", Decimal("10"))
+        monkeypatch.setattr(monitor_env, "WITHDRAW_MAX_PAYOUT_FRACTION", Decimal("1"))
+
+        with pytest.raises(monitor_env.ReserveQueuedError, match="MAX_ETH_PER_TX"):
+            await monitor_env._release_eth_for_withdrawal(
+                withdrawal_id="withdrawal_abc",
+                ait_tx_hash=seed_withdrawal,
+                eth_address="0x2222222222222222222222222222222222222222",
+                amount_eth=Decimal("0.001"),
+            )
+        assert get_withdrawal_by_ait_tx_hash(seed_withdrawal)["status"] == "insufficient_reserve"
+
+    @pytest.mark.asyncio
+    async def test_daily_cap_parks_row(self, monitor_env, seed_withdrawal, monkeypatch):
+        self._stub_chain(monitor_env, monkeypatch)
+        monkeypatch.setattr(monitor_env, "WITHDRAW_MAX_ETH_PER_TX", Decimal("10"))
+        monkeypatch.setattr(monitor_env, "WITHDRAW_MAX_ETH_PER_DAY", Decimal("0.0015"))
+        monkeypatch.setattr(monitor_env, "WITHDRAW_MAX_PAYOUT_FRACTION", Decimal("1"))
+        monkeypatch.setattr(
+            monitor_env,
+            "get_withdrawal_eth_committed_since",
+            lambda since: Decimal("0.001"),
+        )
+
+        with pytest.raises(monitor_env.ReserveQueuedError, match="MAX_ETH_PER_DAY"):
+            await monitor_env._release_eth_for_withdrawal(
+                withdrawal_id="withdrawal_abc",
+                ait_tx_hash=seed_withdrawal,
+                eth_address="0x2222222222222222222222222222222222222222",
+                amount_eth=Decimal("0.001"),
+            )
+        assert get_withdrawal_by_ait_tx_hash(seed_withdrawal)["status"] == "insufficient_reserve"
+
+    @pytest.mark.asyncio
+    async def test_fraction_cap_parks_row(self, monitor_env, seed_withdrawal, monkeypatch):
+        # balance 0.0015 -> fraction cap 0.00075 < amount 0.001
+        self._stub_chain(monitor_env, monkeypatch, balance=Decimal("0.0015"))
+        monkeypatch.setattr(monitor_env, "WITHDRAW_MAX_ETH_PER_TX", Decimal("10"))
+        monkeypatch.setattr(monitor_env, "WITHDRAW_MAX_ETH_PER_DAY", Decimal("10"))
+
+        with pytest.raises(monitor_env.ReserveQueuedError, match="PAYOUT_FRACTION"):
+            await monitor_env._release_eth_for_withdrawal(
+                withdrawal_id="withdrawal_abc",
+                ait_tx_hash=seed_withdrawal,
+                eth_address="0x2222222222222222222222222222222222222222",
+                amount_eth=Decimal("0.001"),
+            )
+        assert get_withdrawal_by_ait_tx_hash(seed_withdrawal)["status"] == "insufficient_reserve"
+
+    @pytest.mark.asyncio
+    async def test_parked_row_released_by_drain_when_window_clears(self, monitor_env, monkeypatch):
+        insert_withdrawal(
+            ait_tx_hash="0xc" * 64,
+            from_address="0x1111111111111111111111111111111111111111",
+            eth_address="0x2222222222222222222222222222222222222222",
+            amount_ait=Decimal("10"),
+            fee_ait=Decimal("0.05"),
+            net_ait=Decimal("9.95"),
+            amount_eth=Decimal("0.001"),
+            status="insufficient_reserve",
+        )
+        self._stub_chain(monitor_env, monkeypatch)
+
+        sent = []
+
+        async def _nonce(address):
+            return 3
+
+        async def _broadcast(raw: str) -> str:
+            sent.append(raw)
+            return "0xeth_release_tx"
+
+        monkeypatch.setattr(monitor_env, "_eth_nonce", _nonce)
+        monkeypatch.setattr(monitor_env, "_broadcast_release_tx", _broadcast)
+
+        drained = await monitor_env._drain_pending_releases()
+        assert drained["released"] == 1
+        assert len(sent) == 1
+        record = get_withdrawal_by_ait_tx_hash("0xc" * 64)
+        assert record["status"] == "releasing"
+
+    @pytest.mark.asyncio
+    async def test_parked_row_stays_queued_while_cap_held(self, monitor_env, monkeypatch):
+        insert_withdrawal(
+            ait_tx_hash="0xd" * 64,
+            from_address="0x1111111111111111111111111111111111111111",
+            eth_address="0x2222222222222222222222222222222222222222",
+            amount_ait=Decimal("10"),
+            fee_ait=Decimal("0.05"),
+            net_ait=Decimal("9.95"),
+            amount_eth=Decimal("0.001"),
+            status="insufficient_reserve",
+        )
+        self._stub_chain(monitor_env, monkeypatch)
+        monkeypatch.setattr(monitor_env, "WITHDRAW_MAX_ETH_PER_TX", Decimal("0.0005"))
+        monkeypatch.setattr(monitor_env, "WITHDRAW_MAX_ETH_PER_DAY", Decimal("10"))
+        monkeypatch.setattr(monitor_env, "WITHDRAW_MAX_PAYOUT_FRACTION", Decimal("1"))
+
+        drained = await monitor_env._drain_pending_releases()
+        assert drained["released"] == 0
+        assert drained["still_waiting"] == 1
+        record = get_withdrawal_by_ait_tx_hash("0xd" * 64)
+        assert record["status"] == "insufficient_reserve"
 
 
 class TestRefundWithdrawal:
@@ -2579,9 +2708,10 @@ class TestPreIntentReleaseFailures:
         async def _coro(value):
             return value
 
-        # Float covers gas but not amount+gas+reserve floor semantics:
-        # required = 0.001 + gas; balance 0.0005 < required.
-        monkeypatch.setattr(monitor_env, "_eth_balance", lambda address: asyncio.ensure_future(_coro(Decimal("0.0005"))))
+        # Float passes the payout-fraction cap (0.001 <= 0.004*0.5) but not
+        # the reserve floor: required = 0.001 + gas ~= 0.0011 and
+        # available - required = 0.0029 < ETH_WITHDRAW_MIN_RESERVE 0.005.
+        monkeypatch.setattr(monitor_env, "_eth_balance", lambda address: asyncio.ensure_future(_coro(Decimal("0.004"))))
         monkeypatch.setattr(monitor_env, "_eth_gas_price", lambda: asyncio.ensure_future(_coro(1_000_000_000)))
 
         await monitor_env.poll_withdrawals_once()
@@ -2606,6 +2736,8 @@ class TestPreIntentReleaseFailures:
         row = get_withdrawal_by_ait_tx_hash("0x" + "01" * 32)
         assert row["status"] == "releasing"
         assert row["eth_tx_hash"]
+
+
 class TestRefundIntentPersist:
     """#3330: the deterministic refund envelope hash persists BEFORE
     broadcast; a chain_probe adopts an existing refund instead of
