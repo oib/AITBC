@@ -16,6 +16,10 @@ EnvironmentFile=/etc/aitbc/%N.env
 Environment=GPU_BIND_HOST=127.0.0.1
 RuntimeDirectory=aitbc
 RuntimeDirectoryPreserve=yes
+# Schema before service: run alembic on every start so a required migration can
+# never be skipped (same pattern as aitbc-edge.service). init_db no longer
+# calls create_all — schema is Alembic's job (#3230).
+ExecStartPre=/bin/sh -c 'cd /opt/aitbc/apps/gpu && PP="/opt/aitbc:/opt/aitbc/apps/gpu/src"; for d in /opt/aitbc/packages/py/*/src; do [ -d "$d" ] && PP="$PP:$d"; done; PYTHONPATH="$PP" exec /opt/aitbc/venv/bin/alembic upgrade head'
 ExecStart=/opt/aitbc/venv/bin/python -m gpu_service.main
 Restart=on-failure
 RestartSec=10
