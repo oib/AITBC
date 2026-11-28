@@ -823,3 +823,71 @@ def test_the_severity_floor_applies_in_ntfy_mode(watch, monkeypatch, notify_list
     payloads = _ntfy_payloads(captured)
     # Below-floor alert is suppressed; only the lifecycle event is pushed.
     assert [p["message"] for p in payloads] == ["watch started"]
+
+
+# --- journal log levels (OPS-PROMWATCH-LOGLEVEL-1 / #3124) ---------------------
+#
+# The journal-errors textfile scanner counts WARNING+ journal lines as unit
+# warnings. An alert firing/resolving is the alert signal doing its job, not a
+# service fault, so every watch event must land at INFO; only genuine watch,
+# poll and notify failures may log WARNING+.
+
+
+def _watch_log_records(caplog) -> list[logging.LogRecord]:
+    return [r for r in caplog.records if r.name == "aitbc_cli.commands.prometheus"]
+
+
+def _watch_log_events(caplog) -> list[dict[str, Any]]:
+    return [json.loads(r.getMessage()) for r in _watch_log_records(caplog) if r.getMessage().startswith("{")]
+
+
+def test_alert_transitions_log_at_info_not_warning(watch, caplog) -> None:
+    """Firing and resolved transitions must not raise the unit's journal-warning count."""
+    caplog.set_level(logging.INFO, logger="aitbc_cli.commands.prometheus")
+    watch([[_alert()], []])
+    events = _watch_log_events(caplog)
+    assert [e["event"] for e in events] == [
+        "prometheus_watch_started",
+        "prometheus_alert_firing",
+        "prometheus_alert_resolved",
+    ]
+    assert all(r.levelno == logging.INFO for r in _watch_log_records(caplog))
+    assert not any(r.levelno >= logging.WARNING for r in caplog.records)
+
+
+def test_still_firing_reminders_log_at_info(watch, caplog, monkeypatch) -> None:
+    ticks = itertools.count(step=120)
+    monkeypatch.setattr(prom.time, "monotonic", lambda: float(next(ticks)))
+    caplog.set_level(logging.INFO, logger="aitbc_cli.commands.prometheus")
+    watch([[_alert()], [_alert()], [_alert()]], "--remind-interval", "60")
+    events = _watch_log_events(caplog)
+    assert [e["event"] for e in events] == [
+        "prometheus_watch_started",
+        "prometheus_alert_firing",
+        "prometheus_alert_still_firing",
+        "prometheus_alert_still_firing",
+    ]
+    assert all(r.levelno == logging.INFO for r in _watch_log_records(caplog))
+
+
+def test_watch_failures_still_log_at_warning(watch, caplog) -> None:
+    """An unanswered poll is a real fault signal and must stay at WARNING."""
+    caplog.set_level(logging.INFO, logger="aitbc_cli.commands.prometheus")
+    watch([None, [_alert()]])
+    warnings = [r for r in _watch_log_records(caplog) if r.levelno >= logging.WARNING]
+    assert any("Prometheus did not answer" in r.getMessage() for r in warnings)
+
+
+def test_notify_failures_still_log_at_warning(watch, caplog, monkeypatch) -> None:
+    """A failed webhook delivery is a real fault and must stay at WARNING."""
+    monkeypatch.setenv("AITBC_WATCH_NOTIFY_TOKEN", "tk_TESTONLY")
+    caplog.set_level(logging.INFO, logger="aitbc_cli.commands.prometheus")
+    _capture_notify(monkeypatch, fail_urls={"http://ops-a/hook"})
+    watch(
+        [[_alert()]],
+        "--notify-url",
+        "http://ops-a/hook",
+        alert_log=None,
+    )
+    warnings = [r.getMessage() for r in _watch_log_records(caplog) if r.levelno >= logging.WARNING]
+    assert any("notify POST to http://ops-a/hook failed" in m for m in warnings)
