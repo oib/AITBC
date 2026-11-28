@@ -29,10 +29,15 @@ logger = get_logger(__name__)
 # for) the job. ``create_payment`` returns the existing row instead of opening
 # a second escrow when one of these is present; terminal states
 # (``failed`` / ``refunded`` / ``skipped``) still allow a fresh payment.
+# ``confirmed`` counts: the EVM rental lane sets it once the buyer's on-chain
+# agreement is verified funded (#3070) — that is committed money, and a retry
+# must return the funded row, not open a second external payment.
 # ``pending`` only counts while fresh — a request that dies between the
 # pending-row commit and ``_route_escrow`` leaves an orphan that must not
 # wedge every later payment attempt (#2812).
-_LIVE_PAYMENT_STATUSES = frozenset({"pending", "escrowed", "released", PENDING_ACCEPTANCE, DISPUTED, SETTLEMENT_FAILED})
+_LIVE_PAYMENT_STATUSES = frozenset(
+    {"pending", "escrowed", "released", "confirmed", PENDING_ACCEPTANCE, DISPUTED, SETTLEMENT_FAILED}
+)
 _PENDING_LIVE_WINDOW = timedelta(minutes=15)
 
 

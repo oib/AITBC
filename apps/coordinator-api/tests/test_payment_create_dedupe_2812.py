@@ -84,6 +84,28 @@ def test_second_create_returns_existing_live_payment(payment_session):
     assert len(_payments(payment_session, job.id)) == 1
 
 
+def test_confirmed_evm_payment_blocks_duplicate(payment_session):
+    """#3070: a ``confirmed`` EVM payment holds the job's funded money — a
+    retry must return that row, not open a second external payment."""
+    job = _job(payment_session)
+    confirmed = JobPayment(
+        job_id=job.id,
+        amount=Decimal("0.1"),
+        status="confirmed",
+        payment_method="evm",
+    )
+    payment_session.add(confirmed)
+    payment_session.commit()
+
+    service = _service(payment_session)
+    service._route_escrow = AsyncMock(side_effect=AssertionError("must not escrow"))
+    returned = asyncio.run(service.create_payment("client-1", job.id, _payment_data(job.id)))
+
+    assert returned.id == confirmed.id
+    service._route_escrow.assert_not_called()
+    assert len(_payments(payment_session, job.id)) == 1
+
+
 def test_create_after_failed_payment_is_allowed(payment_session):
     job = _job(payment_session)
     dead = JobPayment(job_id=job.id, amount=Decimal("0.1"), status="failed")
