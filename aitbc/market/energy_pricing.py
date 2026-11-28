@@ -544,11 +544,6 @@ def compute_funding_breakdown(
     _require_positive_int(principal_units, "principal_units")
     if not 0 <= fee_basis_points <= MAX_FEE_BASIS_POINTS:
         raise EnergyPricingError("fee_basis_points out of range")
-    if net_energy_floor_units is not None and principal_units < net_energy_floor_units:
-        raise EnergyPricingError(
-            f"principal_units {principal_units} below net floor {net_energy_floor_units}",
-            code=RefusalCode.BELOW_FLOOR.value,
-        )
 
     if fee_model == FeeModel.PROVIDER_DEDUCTED:
         if fee_basis_points >= BASIS_POINTS:
@@ -564,6 +559,16 @@ def compute_funding_breakdown(
         evm_principal = principal_units
     else:
         raise EnergyPricingError(f"invalid fee_model: {fee_model}")
+
+    # The floor binds the provider's *credit*, not the principal: under
+    # PROVIDER_DEDUCTED the platform fee comes out of the provider side,
+    # so principal >= floor with credit < floor used to fund a quote whose
+    # every release then answered 422 (#3093).
+    if net_energy_floor_units is not None and provider_credit < net_energy_floor_units:
+        raise EnergyPricingError(
+            f"provider_credit_units {provider_credit} below net floor {net_energy_floor_units}",
+            code=RefusalCode.BELOW_FLOOR.value,
+        )
 
     return FundingBreakdown(
         net_units=net_energy_floor_units if net_energy_floor_units is not None else 0,
@@ -808,11 +813,20 @@ def _floor_principal_refusal(
             "quote net_energy_floor_units does not match recomputed floor",
         )
 
-    if quote.principal_units < floor:
+    # The floor binds the provider credit, not the principal: under
+    # PROVIDER_DEDUCTED the fee comes out of the provider side, so
+    # principal >= floor with credit < floor used to pass here and then
+    # 422 every release (#3093). Same arithmetic as
+    # compute_funding_breakdown.
+    if quote.fee_model == FeeModel.PROVIDER_DEDUCTED:
+        provider_credit = quote.principal_units - (quote.principal_units * quote.fee_basis_points) // BASIS_POINTS
+    else:
+        provider_credit = quote.principal_units
+    if provider_credit < floor:
         return _refusal(
             quote,
             RefusalCode.BELOW_FLOOR,
-            f"principal_units {quote.principal_units} below floor {floor}",
+            f"provider_credit_units {provider_credit} below floor {floor}",
         )
     return None
 
