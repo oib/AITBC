@@ -160,7 +160,7 @@ def _reverted_rpc(latest_nonce: int = 1) -> dict:
         "eth_getTransactionByHash": {OLD_ETH_TX: {"hash": OLD_ETH_TX}},
         "eth_blockNumber": hex(0xB5C200),
         "eth_getBalance": hex(0),
-        "eth_getTransactionCount": {"latest": hex(latest_nonce)},
+        "eth_getTransactionCount": {"latest": hex(latest_nonce), "pending": hex(latest_nonce)},
     }
 
 
@@ -233,6 +233,24 @@ class TestReleaseRetry:
         rc = _run(["--env-file", str(single_env), "--db", str(db_path), "release-retry", AIT_HASH])
         assert rc == 1
         assert state["sent"] == []
+
+    def test_refuses_when_pending_nonce_held(self, admin_env):
+        """#3334: 'latest' says nonce 2 is free but 'pending' counts 3 — a
+        pooled tx holds the slot the retry would sign into. Refuse."""
+        state, env_path, db_path = admin_env
+        _seed_completed_row()
+        held_a = _reverted_rpc(latest_nonce=2)
+        held_a["eth_getTransactionCount"]["pending"] = hex(3)
+        held_b = _reverted_rpc(latest_nonce=2)
+        held_b["eth_getTransactionCount"]["pending"] = hex(3)
+        state["rpc"][RPC_A] = held_a
+        state["rpc"][RPC_B] = held_b
+
+        rc = _run(["--env-file", str(env_path), "--db", str(db_path), "release-retry", AIT_HASH])
+        assert rc == 1
+        assert state["sent"] == []
+        row = get_withdrawal_by_ait_tx_hash(AIT_HASH)
+        assert row["status"] == "completed"  # untouched
 
     def test_refuses_when_receipt_sent(self, admin_env):
         state, env_path, db_path = admin_env
