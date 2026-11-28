@@ -113,6 +113,12 @@ def _load_bridge_config() -> BridgeConfig:
     signers = _env_list("BRIDGE_SIGNERS", "")
     if not signers and os.getenv("BRIDGE_MULTISIG_SIGNERS"):
         signers = _env_list("BRIDGE_MULTISIG_SIGNERS", "")
+    if not signers and os.getenv("BRIDGE_MULTISIG_VALIDATORS"):
+        # #3235: hub's blockchain.env names the validator list
+        # BRIDGE_MULTISIG_VALIDATORS — the exchange never read it, so the
+        # intended signer set silently resolved to empty (threshold 2, 0
+        # signers). Read it as a fallback until the env is renamed.
+        signers = _env_list("BRIDGE_MULTISIG_VALIDATORS", "")
 
     # #3078: BRIDGE_MULTISIG_ENABLED / BRIDGE_CUSTODIAN_MODE removed — they
     # only fed status dicts; withdrawal verification keys off threshold +

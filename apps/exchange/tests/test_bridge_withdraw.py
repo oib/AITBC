@@ -7,6 +7,7 @@ import pytest
 
 from apps.exchange.simple_exchange.config import BridgeConfig
 from apps.exchange.simple_exchange.handlers import bridge as bridge_module
+from apps.exchange.simple_exchange.handlers.bridge import _withdraw_message
 
 
 class _BridgeHandler(bridge_module.BridgeMixin):
@@ -49,7 +50,7 @@ def test_withdraw_without_signers_is_refused_when_no_policy(handler):
     """#1086: an empty signer list fails closed — never approves a withdrawal."""
     with _patch_bridge_config((), 2):
         ok, count = handler._verify_bridge_withdrawal_signatures(
-            "0x0000000000000000000000000000000000000000", Decimal("1.0"), [], 2000
+            "0x0000000000000000000000000000000000000000", Decimal("1.0"), [], 2000, "n1", "ait-test"
         )
     assert ok is False
     assert count == 0
@@ -58,7 +59,7 @@ def test_withdraw_without_signers_is_refused_when_no_policy(handler):
 def test_withdraw_requires_threshold_signatures(handler, signer_pair):
     private, public = signer_pair
     signer_address = public.to_address()
-    message = f"BRIDGE_WITHDRAW:{signer_address}:1.0:2000".encode()
+    message = _withdraw_message(signer_address, Decimal("1.0"), 2000, "n1", "ait-test")
     signature = private.sign_msg(message)
 
     with _patch_bridge_config((signer_address,), 1):
@@ -67,6 +68,8 @@ def test_withdraw_requires_threshold_signatures(handler, signer_pair):
             Decimal("1.0"),
             [{"signature": signature.to_hex()}],
             2000,
+            "n1",
+            "ait-test",
         )
     assert ok is True
     assert count == 1
@@ -83,7 +86,7 @@ def test_withdraw_rejects_forbidden_signatures(handler, signer_pair):
         pytest.skip(f"eth_keys not installed: {e}")
     # Use a different private key that is not in the configured signer set.
     other_private = keys.PrivateKey(b"\x02" * 32)
-    message = f"BRIDGE_WITHDRAW:{other_address}:1.0:2000".encode()
+    message = _withdraw_message(other_address, Decimal("1.0"), 2000, "n1", "ait-test")
     signature = other_private.sign_msg(message)
 
     with _patch_bridge_config((signer_address,), 1):
@@ -92,6 +95,8 @@ def test_withdraw_rejects_forbidden_signatures(handler, signer_pair):
             Decimal("1.0"),
             [{"signature": signature.to_hex()}],
             2000,
+            "n1",
+            "ait-test",
         )
     assert ok is False
     assert count == 0
@@ -100,7 +105,7 @@ def test_withdraw_rejects_forbidden_signatures(handler, signer_pair):
 def test_withdraw_requires_configured_threshold(handler, signer_pair):
     private, public = signer_pair
     signer_address = public.to_address()
-    message = f"BRIDGE_WITHDRAW:{signer_address}:1.0:2000".encode()
+    message = _withdraw_message(signer_address, Decimal("1.0"), 2000, "n1", "ait-test")
     signature = private.sign_msg(message)
 
     with _patch_bridge_config((signer_address,), 2):
@@ -109,6 +114,8 @@ def test_withdraw_requires_configured_threshold(handler, signer_pair):
             Decimal("1.0"),
             [{"signature": signature.to_hex()}],
             2000,
+            "n1",
+            "ait-test",
         )
     assert ok is False
     assert count == 1

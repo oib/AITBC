@@ -1,14 +1,18 @@
 """Bridge deposit, status, price, and estimate handlers."""
 
+import sqlite3
 import urllib.parse
 from decimal import Decimal, InvalidOperation
 from pathlib import Path
 
 from aitbc.aitbc_logging import get_logger
+from aitbc.utils.chain_id import ChainIdNotConfigured
 from aitbc.utils.decimal import to_decimal as _to_decimal
 
 from ..config import bridge_config
+from ..db import connect_db, get_db_path
 from .base import _env_int, mutating_rate_limit_reached
+from .exchange_helpers import _exchange_chain_id
 
 logger = get_logger(__name__)
 
@@ -41,13 +45,58 @@ _BRIDGE_MONITOR_SRC = str(Path(_REPO_ROOT) / "apps" / "bridge-monitor" / "src")
 _MAX_WITHDRAW_SIGNATURES = 32
 
 
-def _withdraw_claim_error(signatures, expiry_height) -> tuple[int, str] | None:
-    """(status, message) for an unacceptable withdraw claim, else None (#2845)."""
+def _withdraw_claim_error(signatures, expiry_height, nonce) -> tuple[int, str] | None:
+    """(status, message) for an unacceptable withdraw claim, else None (#2845, #3235)."""
     if not isinstance(signatures, list) or len(signatures) > _MAX_WITHDRAW_SIGNATURES:
         return 400, f"signatures must be a list of at most {_MAX_WITHDRAW_SIGNATURES} entries"
     if not isinstance(expiry_height, int) or isinstance(expiry_height, bool):
         return 400, "expiry_height (int) required"
+    # #3235: a one-time nonce is what makes a verified quorum non-replayable.
+    if not isinstance(nonce, str) or not (0 < len(nonce) <= 128):
+        return 400, "nonce (string, 1-128 chars) required"
     return None
+
+
+def _withdraw_message(eth_address: str, ait_amount: Decimal, expiry_height: int, nonce: str, chain_id: str) -> bytes:
+    """Canonical signed message for a bridge-withdraw quorum (#3235).
+
+    ``BRIDGE_WITHDRAW:{chain_id}:{eth}:{ait}:{expiry_height}:{nonce}`` —
+    chain-bound so a quorum captured on one deployment cannot verify on
+    another sharing the signer keys, nonce-bound so it cannot be replayed,
+    and the amount is normalized (``10`` and ``10.0`` sign identically).
+    """
+    amount = format(ait_amount.normalize(), "f")
+    return f"BRIDGE_WITHDRAW:{chain_id}:{eth_address}:{amount}:{expiry_height}:{nonce}".encode()
+
+
+def _claim_withdraw_nonce(nonce: str, *, eth_address: str, ait_amount: Decimal, expiry_height: int, chain_id: str) -> bool:
+    """Spend a withdraw nonce — False when it was already used (#3235).
+
+    The route is dormant today, but the moment it is enabled a captured
+    quorum must not be replayable: every verified claim burns its nonce in
+    ``bridge_withdraw_nonces`` before any response is sent.
+    """
+    conn = connect_db(get_db_path(), timeout=30)
+    try:
+        conn.execute(
+            "CREATE TABLE IF NOT EXISTS bridge_withdraw_nonces ("
+            "nonce TEXT PRIMARY KEY, eth_address TEXT NOT NULL, ait_amount TEXT NOT NULL, "
+            "expiry_height INTEGER NOT NULL, chain_id TEXT NOT NULL, "
+            "used_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP)"
+        )
+        conn.execute("BEGIN IMMEDIATE")
+        conn.execute(
+            "INSERT INTO bridge_withdraw_nonces (nonce, eth_address, ait_amount, expiry_height, chain_id) "
+            "VALUES (?, ?, ?, ?, ?)",
+            (nonce, eth_address, str(ait_amount), expiry_height, chain_id),
+        )
+        conn.commit()
+        return True
+    except sqlite3.IntegrityError:
+        conn.rollback()
+        return False
+    finally:
+        conn.close()
 
 
 def _withdraw_expiry_error(expiry_height: int, head: int | None) -> tuple[int, str] | None:
@@ -209,13 +258,22 @@ class BridgeMixin:
             self.send_json_response({"error": "Deposit initiation failed"}, status=500)  # type: ignore[attr-defined]
 
     def _verify_bridge_withdrawal_signatures(
-        self, eth_address: str, ait_amount: Decimal, signatures: list[dict[str, str]], expiry_height: int
+        self,
+        eth_address: str,
+        ait_amount: Decimal,
+        signatures: list[dict[str, str]],
+        expiry_height: int,
+        nonce: str,
+        chain_id: str,
     ) -> tuple[bool, int]:
         """Verify 2-of-n multi-sig signatures for an AIT→ETH bridge withdrawal.
 
-        ``expiry_height`` is part of the signed message — signers must sign
-        ``BRIDGE_WITHDRAW:{eth}:{ait}:{expiry_height}`` so a captured quorum
-        dies at the bound height instead of replaying indefinitely (#2845).
+        ``expiry_height`` bounds the claim's life and ``nonce`` makes it
+        one-time (#3235): signers must sign
+        ``BRIDGE_WITHDRAW:{chain_id}:{eth}:{ait}:{expiry_height}:{nonce}`` —
+        a captured quorum dies at the bound height, cannot verify on a
+        deployment with a different chain id, and cannot be replayed once
+        the nonce is spent.
         """
         signers = {s.strip().lower() for s in bridge_config.signers}
         threshold = bridge_config.multisig_threshold
@@ -232,7 +290,7 @@ class BridgeMixin:
             # secp256k1 dependencies not available; cannot verify signatures
             return (False, 0)
 
-        message = f"BRIDGE_WITHDRAW:{eth_address}:{ait_amount}:{expiry_height}".encode()
+        message = _withdraw_message(eth_address, ait_amount, expiry_height, nonce, chain_id)
         valid = set()
         for sig in signatures:
             try:
@@ -246,6 +304,55 @@ class BridgeMixin:
                 continue
 
         return (len(valid) >= threshold, len(valid))
+
+    def _withdraw_quorum_gate(self, *, eth_address, ait_amount, signatures, expiry_height, nonce):
+        """Claim-shape checks + signature verify + nonce spend (#2845/#3235).
+
+        Sends the refusal response itself and returns ``None``; on success
+        returns ``(chain_id, valid_count)`` — the caller still owns the
+        disabled/501 branches so the nonce is burned before either answer.
+        """
+        claim_err = _withdraw_claim_error(signatures, expiry_height, nonce)
+        if claim_err is not None:
+            status, message = claim_err
+            self.send_json_response({"error": message}, status=status)  # type: ignore[attr-defined]
+            return None
+        head = self._chain_head_height()  # type: ignore[attr-defined]
+        exp_err = _withdraw_expiry_error(expiry_height, head)
+        if exp_err is not None:
+            status, message = exp_err
+            self.send_json_response({"error": message}, status=status)  # type: ignore[attr-defined]
+            return None
+        try:
+            chain_id = _exchange_chain_id()
+        except ChainIdNotConfigured:
+            self.send_json_response({"error": "Chain id not configured"}, status=503)  # type: ignore[attr-defined]
+            return None
+
+        # P1.3: require multi-sig threshold before any withdrawal can proceed
+        ok, valid_count = self._verify_bridge_withdrawal_signatures(
+            eth_address, ait_amount, signatures, expiry_height, nonce, chain_id
+        )
+        if not ok:
+            self.send_json_response(  # type: ignore[attr-defined]
+                {
+                    "status": "forbidden",
+                    "message": f"Bridge withdrawal requires {bridge_config.multisig_threshold} valid signer signatures; got {valid_count}.",
+                    "required_signatures": bridge_config.multisig_threshold,
+                    "valid_signatures": valid_count,
+                },
+                status=403,
+            )
+            return None
+
+        # #3235: a verified quorum burns its nonce — replaying the same
+        # signed claim is refused even while the route stays disabled.
+        if not _claim_withdraw_nonce(
+            nonce, eth_address=eth_address, ait_amount=ait_amount, expiry_height=expiry_height, chain_id=chain_id
+        ):
+            self.send_json_response({"error": "Withdrawal nonce already used"}, status=409)  # type: ignore[attr-defined]
+            return None
+        return chain_id, valid_count
 
     def handle_bridge_withdraw(self):
         """POST /v1/bridge/withdraw — initiate AIT→ETH bridge withdrawal (DISABLED).
@@ -273,35 +380,21 @@ class BridgeMixin:
             eth_address = body.get("eth_address", "")
             signatures = body.get("signatures", [])
             expiry_height = body.get("expiry_height")
+            nonce = body.get("nonce")
 
             if ait_amount <= 0 or not eth_address:
                 self.send_json_response({"error": "ait_amount and eth_address required"}, status=400)  # type: ignore[attr-defined]
                 return
-            claim_err = _withdraw_claim_error(signatures, expiry_height)
-            if claim_err is not None:
-                status, message = claim_err
-                self.send_json_response({"error": message}, status=status)  # type: ignore[attr-defined]
+            verified = self._withdraw_quorum_gate(
+                eth_address=eth_address,
+                ait_amount=ait_amount,
+                signatures=signatures,
+                expiry_height=expiry_height,
+                nonce=nonce,
+            )
+            if verified is None:
                 return
-            head = self._chain_head_height()  # type: ignore[attr-defined]
-            exp_err = _withdraw_expiry_error(expiry_height, head)
-            if exp_err is not None:
-                status, message = exp_err
-                self.send_json_response({"error": message}, status=status)  # type: ignore[attr-defined]
-                return
-
-            # P1.3: require multi-sig threshold before any withdrawal can proceed
-            ok, valid_count = self._verify_bridge_withdrawal_signatures(eth_address, ait_amount, signatures, expiry_height)
-            if not ok:
-                self.send_json_response(  # type: ignore[attr-defined]
-                    {
-                        "status": "forbidden",
-                        "message": f"Bridge withdrawal requires {bridge_config.multisig_threshold} valid signer signatures; got {valid_count}.",
-                        "required_signatures": bridge_config.multisig_threshold,
-                        "valid_signatures": valid_count,
-                    },
-                    status=403,
-                )
-                return
+            chain_id, valid_count = verified
 
             if not bridge_config.withdraw_enabled:
                 self.send_json_response(  # type: ignore[attr-defined]
