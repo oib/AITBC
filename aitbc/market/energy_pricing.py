@@ -323,15 +323,24 @@ class EnergyQuote:
 
     @classmethod
     def from_dict(cls, data: dict[str, Any]) -> EnergyQuote:
-        """Reconstruct a quote from its JSON/database representation."""
-        payload = dict(data)
-        for key in ("operator_signature", "buyer_signature"):
-            sig = payload.get(key)
-            if isinstance(sig, str):
-                payload[key] = bytes.fromhex(sig)
-            elif sig is None:
-                payload[key] = None
-        return cls(**payload)
+        """Reconstruct a quote from its JSON/database representation.
+
+        Malformed input surfaces as ``EnergyPricingError`` — the error type
+        every consumer already catches — instead of raw TypeError/ValueError
+        escaping to a 500/503 (#3094)."""
+        try:
+            payload = dict(data)
+            for key in ("operator_signature", "buyer_signature"):
+                sig = payload.get(key)
+                if isinstance(sig, str):
+                    payload[key] = bytes.fromhex(sig)
+                elif sig is None:
+                    payload[key] = None
+            return cls(**payload)
+        except EnergyPricingError:
+            raise
+        except (TypeError, ValueError) as exc:
+            raise EnergyPricingError(f"malformed energy quote: {exc}") from exc
 
     def digest_sha256(self) -> bytes:
         """Stable 32-byte digest of the canonical quote.
