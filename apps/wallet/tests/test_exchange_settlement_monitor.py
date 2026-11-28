@@ -1847,6 +1847,33 @@ class TestDriver:
         assert get_exchange_settlement("trade", 1)["status"] == "refunding"
 
     @pytest.mark.asyncio
+    async def test_rebroadcast_defers_while_other_sweep_inflight(self, exchange_env):
+        """#3371: the resolver's re-broadcast re-enters serialization — a
+        sell-lane sweep in flight defers it (no broadcast, budget
+        untouched) instead of putting two escrow sweeps in flight."""
+        from wallet_app.bridge.bridge_db import insert_sell_lock, update_sell_lock_status
+
+        insert_sell_lock(
+            ait_tx_hash="0xsellblk",
+            shop_ait_address="0xsender",
+            amount_ait=Decimal("1"),
+            quote_id="sq_blk",
+        )
+        update_sell_lock_status("0xsellblk", "settling", escrow_out_nonce=1, escrow_out_tx="{}")
+        cfg = _cfg(exchange_env)
+        blob = {"signed": "yes"}
+        row = _trade_row(status="refunding", escrow_out_nonce=3, escrow_out_tx=json.dumps(blob))
+        await esm._resolve_sweep(cfg, row)
+        assert exchange_env["ait_sends"] == []
+        fresh = get_exchange_settlement("trade", 1)
+        assert fresh["status"] == "refunding" and not fresh["sweep_rebroadcasts"]
+        # Once the sell sweep resolves, the next poll re-broadcasts.
+        update_sell_lock_status("0xsellblk", "refunded")
+        await esm._resolve_sweep(cfg, row)
+        assert exchange_env["ait_sends"][-1] == blob
+        assert get_exchange_settlement("trade", 1)["sweep_rebroadcasts"] == 1
+
+    @pytest.mark.asyncio
     async def test_needs_review_sweep_is_parked(self, exchange_env):
         cfg = _cfg(exchange_env)
         row = _trade_row(status="needs_review_sweep")

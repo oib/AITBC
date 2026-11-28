@@ -60,9 +60,10 @@ Safety rules (mirror sell_admin, ETH-13):
   here writes raw SQL.
 - Nothing here signs or broadcasts: 'confirm-swept' verifies, 'requeue'
   returns the row to the monitor; the monitor signs.
-- Serialization holds: requeue/confirm-swept refuse while a
-  'settling'/'refunding' row is in flight — the one-sweep rule applies to
-  manual actions too.
+- Serialization holds: requeue/confirm-swept/redrive refuse while ANY
+  escrow sweep is in flight — the two-table union (exchange settlements
+  AND sell locks, one shared escrow nonce space) checked inside the same
+  BEGIN IMMEDIATE transaction as the status write (#3371).
 - write-off is a pre-release abandon only: it refuses every status past the
   release decision — released/settling/refunding/queued_*/needs_review*
   rows already spent ETH or still owe an AIT leg. Abandoning those strands
@@ -268,15 +269,53 @@ def _review_row_or_refuse(db: Any, ref: str) -> dict[str, Any] | None:
 
 
 def _inflight_refusal(db: Any) -> bool:
-    """The in-flight sweep blocking a manual action."""
-    other = db.get_exchange_inflight_sweep()
+    """The in-flight sweep blocking a manual action — the same two-table
+    union the monitor serializes on (#3371): an exchange settling/
+    refunding row OR a sell lock settling/refunding, since both draw
+    nonces from the one escrow account."""
+    other = db.exchange_escrow_inflight_blocker()
     if other:
         click.echo(
-            f"refusing: sweep already in flight ({other['id']} status={other['status']}) "
+            f"refusing: sweep already in flight ({other['lane']}:{other['id']} status={other['status']}) "
             "— sweep serialization holds across manual actions"
         )
         return True
     return False
+
+
+def _guarded_resolve(
+    db: Any,
+    row: dict[str, Any],
+    target: str,
+    args: argparse.Namespace,
+    verb: str,
+    note: str,
+    *,
+    sweep_rebroadcasts: int | None = None,
+    clear_escrow_intent: bool = False,
+) -> int:
+    """The confirm write, atomic with the inflight union check (#3371) —
+    BEGIN IMMEDIATE on bridge.db serializes against the monitor's status
+    writes, so a sweep cannot start between the check and the CAS."""
+    outcome, blocker = db.resolve_exchange_settlement_guarded(
+        str(row["id"]),
+        target,
+        expected_statuses={row["status"]},
+        sweep_rebroadcasts=sweep_rebroadcasts,
+        clear_escrow_intent=clear_escrow_intent,
+        error=f"operator:{verb} {note}",
+        **_audit_fields(args),
+    )
+    if outcome == "inflight":
+        click.echo(
+            f"refusing: sweep already in flight ({blocker['lane']}:{blocker['id']} status={blocker['status']}) "
+            "— sweep serialization holds across manual actions"
+        )
+        return 1
+    if outcome == "cas_lost":
+        click.echo("refusing: ledger write touched no row")
+        return 1
+    return 0
 
 
 def _load_exchange_config(mon: Any) -> Any | None:
@@ -409,16 +448,9 @@ async def _cmd_confirm_swept(db: Any, mon: Any, drv: Any, sellmon: Any, args: ar
     note = _require_note(args)
     if note is None:
         return 2
-    ok = db.update_exchange_settlement(
-        str(row["id"]),
-        target,
-        error=f"operator:confirm-swept {note}",
-        expected_statuses={row["status"]},
-        **_audit_fields(args),
-    )
-    if not ok:
-        click.echo("refusing: ledger write touched no row")
-        return 1
+    rc = _guarded_resolve(db, row, target, args, "confirm-swept", note)
+    if rc != 0:
+        return rc
     click.echo(f"row → {target}; the monitor advances the sealed leg on its next poll")
     return 0
 
@@ -448,22 +480,15 @@ async def _cmd_requeue(db: Any, mon: Any, drv: Any, args: argparse.Namespace) ->
     note = _require_note(args)
     if note is None:
         return 2
-    ok = db.update_exchange_settlement(
-        str(row["id"]),
-        target,
-        # Fresh bounded re-broadcast budget for the stored blob — an
-        # exhausted counter would bounce the row straight back to
-        # needs_review_sweep, making requeue useless for the unlandable-
-        # blob case it exists for (sell_admin parity, #3365). Re-broadcasts
-        # of the identical blob cannot double-pay (same nonce).
-        sweep_rebroadcasts=0,
-        error=f"operator:requeue {note}",
-        expected_statuses={row["status"]},
-        **_audit_fields(args),
-    )
-    if not ok:
-        click.echo("refusing: ledger write touched no row")
-        return 1
+    # Fresh bounded re-broadcast budget for the stored blob — an exhausted
+    # counter would bounce the row straight back to needs_review_sweep,
+    # making requeue useless for the unlandable-blob case it exists for
+    # (sell_admin parity, #3365). Re-broadcasts of the identical blob cannot
+    # double-pay (same nonce). The reset rides inside the same atomic
+    # inflight-guarded write as the status transition (#3371).
+    rc = _guarded_resolve(db, row, target, args, "requeue", note, sweep_rebroadcasts=0)
+    if rc != 0:
+        return rc
     click.echo(f"row → {target}; the monitor re-drives the sweep path at its next poll")
     return 0
 
@@ -555,18 +580,12 @@ async def _cmd_redrive(db: Any, mon: Any, drv: Any, sellmon: Any, args: argparse
     note = _require_note(args)
     if note is None:
         return 2
-    ok = db.update_exchange_settlement(
-        str(row["id"]),
-        target,
-        sweep_rebroadcasts=0,
-        clear_escrow_intent=True,
-        error=f"operator:redrive {note}",
-        expected_statuses={row["status"]},
-        **_audit_fields(args),
-    )
-    if not ok:
-        click.echo("refusing: ledger write touched no row")
-        return 1
+    # Redrive is another write into an in-flight sweep status, so it uses
+    # the same atomic union guard as requeue/confirm-swept (#3371); the
+    # #3365 intent-clear and fresh rebroadcast budget ride in that write.
+    rc = _guarded_resolve(db, row, target, args, "redrive", note, sweep_rebroadcasts=0, clear_escrow_intent=True)
+    if rc != 0:
+        return rc
     click.echo(f"row → {target} with cleared intent; the monitor signs a fresh sweep next poll")
     return 0
 

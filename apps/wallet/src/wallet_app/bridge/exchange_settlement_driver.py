@@ -618,9 +618,10 @@ def _sweep_fee_ait() -> Decimal:
 def _inflight_sweep(exclude_id: str | None = None) -> bool:
     """Any unsealed escrow outflow — union of both tables sharing the
     escrow's nonce space. ``exclude_id`` lets a row continue to its next
-    leg right after proving its own intent sealed."""
-    other = get_exchange_inflight_sweep()
-    if other is not None and str(other["id"]) != exclude_id:
+    leg right after proving its own intent sealed; it is applied inside
+    the query (#3371) so a second in-flight settlement can never hide
+    behind the excluded row's ``LIMIT 1`` slot."""
+    if get_exchange_inflight_sweep(exclude_id=exclude_id) is not None:
         return True
     return get_sell_inflight_sweep() is not None
 
@@ -865,7 +866,20 @@ async def _resolve_sweep(cfg: ExchangeCfg, row: dict[str, Any]) -> None:
         )
         logger.error("Settlement %s: escrow nonce %d sealed to an unmatched tx — needs review", row_id, nonce)
         return
-    await _rebroadcast_stored_blob(row, row_id, status)
+    # #3371: the resolver used to re-broadcast the stored blob with no
+    # serialization re-check — an operator requeue/confirm-swept (or any
+    # second in-flight row) could put two escrow sweeps in flight at
+    # once. Re-enter the sweep lock and re-check the two-table union
+    # (self excluded — this row IS the in-flight one) before broadcasting;
+    # a blocked row simply retries next poll.
+    async with sellmon.AIT_ESCROW_SWEEP_LOCK:
+        if _inflight_sweep(exclude_id=row_id):
+            logger.info(
+                "Settlement %s: sweep re-broadcast deferred — another escrow sweep is in flight",
+                row_id,
+            )
+            return
+        await _rebroadcast_stored_blob(row, row_id, status)
 
 
 async def _rebroadcast_stored_blob(row: dict[str, Any], row_id: str, status: str) -> None:
