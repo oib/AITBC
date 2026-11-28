@@ -533,6 +533,32 @@ def _mint_preflight_ok(deposit_id: str, genesis_address: str | None) -> bool:
     return True
 
 
+def _persist_mint_tx_hash(deposit_id: str, tx_hash: str, expected_statuses: set[str]) -> None:
+    """#3310: best-effort ``ait_tx_hash`` write for the auto-mint lane.
+
+    A failed write must never abort the caller's state machine — the
+    completed-path write retries, and the payload ``deposit_id`` tag
+    still binds the transfer on-chain for the CLI resume guard.
+    """
+    try:
+        if not update_deposit_tx_hash(deposit_id, tx_hash, expected_statuses=expected_statuses):
+            logger.error(
+                "Auto-mint tx hash %s not recorded on deposit %s (statuses %s) — "
+                "a later write will retry; deposit_id tag still binds the transfer",
+                tx_hash,
+                deposit_id,
+                sorted(expected_statuses),
+            )
+    except _OPS_ERRORS as e:
+        logger.error(
+            "Auto-mint tx-hash persist failed for deposit %s (%s: %s) — "
+            "a later write will retry; deposit_id tag still binds the transfer",
+            deposit_id,
+            type(e).__name__,
+            e,
+        )
+
+
 async def _mint_deposit(deposit_id: str, recipient: str, amount_ait: Decimal) -> None:
     """Verify, sign, submit AIT transfer, and mark deposit completed."""
     genesis_address = _canonical_address(GENESIS_WALLET_ADDRESS)
@@ -587,7 +613,12 @@ async def _mint_deposit(deposit_id: str, recipient: str, amount_ait: Decimal) ->
             "amount": amount_seconds,
             "fee": fee_seconds,
             "nonce": nonce,
-            "payload": {"amount": amount_seconds},
+            # #3310: deposit_id binds the transfer to its deposit on-chain —
+            # the CLI mint-ait resume guard (_mint_tx_queries) finds sealed
+            # AND mempool-pending matches by this tag, so a row left
+            # 'verified' by a stop between submit and the completed write
+            # is adopted, never paid twice.
+            "payload": {"amount": amount_seconds, "deposit_id": deposit_id},
         }
 
         unsigned = {k: v for k, v in tx_payload.items() if k != "signature"}
@@ -626,6 +657,13 @@ async def _mint_deposit(deposit_id: str, recipient: str, amount_ait: Decimal) ->
                 )
             return
         submitted_tx_hash = tx_hash
+
+        # #3310: record the mint hash while the row is still 'verified',
+        # BEFORE the completed CAS — a stop in that window must not leave
+        # a paid deposit with no recorded hash. The CLI resume guard reads
+        # deposit.ait_tx_hash first, so this alone closes the double-pay;
+        # the deposit_id payload tag covers the chain-side lookup too.
+        _persist_mint_tx_hash(deposit_id, tx_hash, {"verified"})
 
         # 5. Complete — CAS returns checked (#1839): a lost completed-write
         # means the tx already hit the chain but the row moved on (admin
@@ -675,7 +713,8 @@ def _resolve_mint_failure(deposit_id: str, submitted_tx_hash: str | None, exc: B
         exc,
     )
     try:
-        if not update_deposit_status(deposit_id, "failed", expected_statuses={"pending", "verified"}):
+        failed_parked = update_deposit_status(deposit_id, "failed", expected_statuses={"pending", "verified"})
+        if not failed_parked:
             logger.error(
                 "Auto-mint post-submit 'failed' write lost CAS for deposit %s — "
                 "row moved on (possibly 'completed' with the tx hash recorded); "
@@ -690,6 +729,10 @@ def _resolve_mint_failure(deposit_id: str, submitted_tx_hash: str | None, exc: B
             type(inner).__name__,
             inner,
         )
+        return
+    # #3310: keep the submitted hash on the row whatever state it landed
+    # in — reconcile and any resume guard can adopt it.
+    _persist_mint_tx_hash(deposit_id, submitted_tx_hash, {"failed", "verified", "completed"})
 
 
 async def poll_once() -> dict[str, Any]:
