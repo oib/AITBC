@@ -285,6 +285,33 @@ class TestGetCurrentUser:
         assert user["permissions"] == ["read", "write"]
         allowed.assert_awaited_once_with("u-1", "admin")
 
+    @pytest.mark.parametrize("scheme", ["bearer", "BEARER", "Bearer", "bEaReR"])
+    async def test_bearer_scheme_case_insensitive(self, monkeypatch, scheme):
+        """RFC 7235: the auth scheme is case-insensitive — every casing of
+        ``bearer`` must authenticate identically, matching the case-insensitive
+        accept in ``HTTPBearerOrApiKey`` (#3090)."""
+        handler = _FakeJWTHandler({"valid": True, "payload": {"sub": "u-1", "role": "admin"}})
+        monkeypatch.setattr(mw, "get_jwt_handler", lambda: handler)
+        allowed = AsyncMock(return_value={"allowed": True, "remaining": 9, "reset_time": time.time() + 60})
+        monkeypatch.setattr(mw.rate_limiter, "is_allowed", allowed)
+
+        user = await get_current_user(_creds(scheme, "tok-1"))
+        assert user["auth_type"] == "jwt"
+        assert user["sub"] == "u-1"
+        assert handler.seen == ["tok-1"]  # token extraction unchanged
+
+    @pytest.mark.parametrize("scheme", ["BearerX", "bearerx", "", "Basic"])
+    async def test_non_bearer_schemes_rejected(self, monkeypatch, scheme):
+        """A scheme that merely starts with or contains 'bearer' is not the
+        Bearer scheme; unknown/empty schemes get the same 401 as before."""
+        handler = _FakeJWTHandler({"valid": True, "payload": {"sub": "u-1", "role": "admin"}})
+        monkeypatch.setattr(mw, "get_jwt_handler", lambda: handler)
+        with pytest.raises(HTTPException) as exc:
+            await get_current_user(_creds(scheme, "tok-1"))
+        assert exc.value.status_code == 401
+        assert exc.value.detail == "Authentication required"
+        assert handler.seen == []  # JWT path never ran
+
     async def test_jwt_payload_without_identity_401(self, monkeypatch):
         handler = _FakeJWTHandler({"valid": True, "payload": {"role": "admin"}})
         monkeypatch.setattr(mw, "get_jwt_handler", lambda: handler)
