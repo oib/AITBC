@@ -111,6 +111,13 @@ async def _chain_height() -> int:
     return await _sem._chain_height()
 
 
+async def _fetch_block_by_height(height: int) -> dict[str, Any] | None:
+    """Deferred delegate to ``sell_escrow_monitor._fetch_block_by_height``."""
+    from . import sell_escrow_monitor as _sem
+
+    return await _sem._fetch_block_by_height(height)
+
+
 def _lock_age_seconds(row: dict[str, Any]) -> float:
     """Deferred delegate to ``sell_escrow_monitor._lock_age_seconds``."""
     from . import sell_escrow_monitor as _sem
@@ -962,6 +969,36 @@ def _quote_admits_lock(row: dict[str, Any], quote: dict[str, Any]) -> bool:
     return quote_ok
 
 
+async def _lock_seal_time(row: dict[str, Any]) -> Any | None:
+    """Timestamp of the block that sealed the inbound lock — the
+    quote-expiry reference (#3360). Quote expiry is judged at *seal* time,
+    not processing time: a lock sealed before ``expires_at`` honors the
+    quoted rate even when seal-depth waits, poll lag, or prechecks delay
+    processing past it.
+
+    Returns None when the height is unrecorded, the block read fails, the
+    recorded ``lock_block_hash`` no longer matches the canonical block at
+    that height (re-seal in flight — the re-anchor path owns it), or the
+    timestamp is unparseable. Callers keep the processing-time judgment
+    on None — the pre-#3360 behavior, never a fabricated seal time."""
+    height = row.get("locked_height")
+    if height is None:
+        return None
+    try:
+        block = await _fetch_block_by_height(int(height))
+    except Exception:  # noqa: BLE001 - unproven seal time -> processing-time fallback
+        return None
+    if not block:
+        return None
+    recorded_hash = row.get("lock_block_hash")
+    if recorded_hash and block.get("hash") and block["hash"] != recorded_hash:
+        return None
+    try:
+        return parse_stored(block.get("timestamp"))
+    except (TypeError, ValueError):
+        return None
+
+
 async def _price_lock_eth_amount(cfg: SellConfig, row: dict[str, Any], quote: dict[str, Any], quote_id: str) -> Decimal | None:
     """Persist the lock's ETH amount — quote rate or live re-quote for an
     expired quote. Returns ``None`` when the row was parked (stale feed)."""
@@ -969,10 +1006,18 @@ async def _price_lock_eth_amount(cfg: SellConfig, row: dict[str, Any], quote: di
     if eth_amount is not None:
         return Decimal(str(eth_amount))
     expired = True
+    expires_at = None
     try:
-        expired = utc_now() > parse_stored(quote.get("expires_at") or "")
+        expires_at = parse_stored(quote.get("expires_at") or "")
     except (TypeError, ValueError):
         pass
+    if expires_at is not None:
+        # #3360: expiry is judged at the lock's seal time, not processing
+        # time — a lock sealed while the quote was live keeps the quoted
+        # rate however long seal-depth/poll lag delayed the hub. Seal time
+        # unprovable -> the processing clock stands (pre-#3360 behavior).
+        reference = await _lock_seal_time(row) or utc_now()
+        expired = reference > expires_at
     if expired:
         # Late lock on an expired quote: re-quote at the live feed.
         recomputed = await compute_sell_quote(Decimal(str(row["amount_ait"])))
