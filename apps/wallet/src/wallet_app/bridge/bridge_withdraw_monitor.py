@@ -844,13 +844,15 @@ def canonical_recheck_verdict(canonical: dict[str, Any] | None) -> tuple[str, st
     """#2920: classify the canonical re-check view before release.
 
     Returns ``("orphaned", reason)`` when the tx provably left the chain or
-    its AIT leg failed, ``("pending", None)`` for the mempool-pending view
-    (``state == 'pending'``, no sealed status — pooled but unsealed, a
-    reorged-out withdraw awaiting re-seal), and ``("confirmed", None)``
-    when the sealed canonical row may proceed to the depth check."""
+    its AIT leg failed, ``("pending", None)`` for the unsealed views —
+    ``state == 'pending'`` (pooled but unsealed, a reorged-out withdraw
+    awaiting re-seal) and ``status == 'rejected'`` (apply-rejected, a
+    documented NON-terminal listing: the identical tx can still seal,
+    #2745/#3326) — and ``("confirmed", None)`` when the sealed canonical
+    row may proceed to the depth check."""
     if canonical is None:
         return "orphaned", "withdraw tx no longer sealed in the canonical chain — the reorg un-burned the AIT"
-    if canonical.get("state") == "pending" or (canonical.get("status") or "") == "pending":
+    if canonical.get("state") == "pending" or (canonical.get("status") or "") in ("pending", "rejected"):
         return "pending", None
     if (canonical.get("status") or "") != "confirmed":
         return "orphaned", f"canonical AIT leg status {canonical.get('status')!r} — the burn never applied"
@@ -868,6 +870,97 @@ async def _fetch_withdraw_tx(ait_tx_hash: str) -> dict[str, Any] | None:
         return cast(dict[str, Any], data) if isinstance(data, dict) else None
 
 
+async def _supersede_orphaned_withdrawal(tx: dict[str, Any]) -> str:
+    """#3326: CAS an 'orphaned' ledger row back to 'awaiting_depth' at the
+    sealed position after the identical tx re-appeared confirmed.
+
+    The row's UNIQUE ait_tx_hash means the pipeline cannot insert a second
+    row — the orphan is corrected in place. 'awaiting_depth' is the honest
+    re-entry: the drain re-verifies the canonical view, restarts the depth
+    wait on the recorded position, and runs the normal price+release path.
+    An orphaned row never sent ETH and never refunded, so nothing can
+    double-pay. CAS on 'orphaned' — a row that moved on since the read
+    reports 'duplicate' instead."""
+    ait_tx_hash = str(tx.get("tx_hash") or tx.get("hash") or "")
+    moved = update_withdrawal_status(
+        ait_tx_hash,
+        "awaiting_depth",
+        error="orphaned verdict superseded — tx sealed confirmed; depth wait restarted (#3326)",
+        expected_statuses={"orphaned"},
+    )
+    if not moved:
+        return "duplicate"
+    update_withdrawal_block(ait_tx_hash, int(tx["block_height"]), tx.get("block_hash"))
+    logger.warning(
+        "Withdrawal %s: orphaned row superseded — tx sealed confirmed at height %s",
+        ait_tx_hash,
+        tx.get("block_height"),
+    )
+    return "awaiting_depth"
+
+
+async def _ledger_dedupe_outcome(tx: dict[str, Any], ait_tx_hash: str) -> str | None:
+    """Existing-row gate for ``_process_withdrawal``: ``None`` when no
+    ledger row exists (continue processing), else the outcome to return.
+
+    'duplicate' for a known hash — except an 'orphaned' row meeting a
+    sealed-confirmed scan row, which is superseded (#3326): the earlier
+    verdict was wrong and the burn did apply."""
+    existing = get_withdrawal_by_ait_tx_hash(ait_tx_hash)
+    if existing is None:
+        return None
+    if existing.get("status") == "orphaned" and tx_sealed_confirmed(tx):
+        return await _supersede_orphaned_withdrawal(tx)
+    return "duplicate"
+
+
+async def _nonconfirmed_listed_outcome(
+    tx: dict[str, Any],
+    *,
+    sender: str,
+    eth_address: str,
+    gross_ait: Decimal,
+    block_height: Any,
+    block_hash: str | None,
+) -> str | None:
+    """Outcome for a listed tx whose status is not 'confirmed'; ``None``
+    when the tx IS confirmed (continue processing).
+
+    #1916: a failed-sealed tx carries block_height but moved no AIT — it is
+    not a withdrawal at all, and this check MUST precede every
+    _record_rejected_withdrawal call: those refund the sender, and a failed
+    leg has no burned AIT to refund — paying it out would mint unbacked
+    value. Ledger it 'orphaned' (terminal, no refund).
+    #3326: only SEALED non-confirmed rows orphan here — an unsealed listing
+    ('rejected' apply-rejected is documented non-terminal: the identical tx
+    can seal later, #2745; 'pending' likewise) is skipped entirely so the
+    next scan re-evaluates it instead of stranding a live burn behind a
+    terminal 'orphaned' row."""
+    if (tx.get("status") or "") == "confirmed":
+        return None
+    if block_height is None:
+        return "awaiting_seal"
+    insert_withdrawal(
+        ait_tx_hash=str(tx.get("tx_hash") or tx.get("hash") or ""),
+        from_address=sender,
+        eth_address=canonical_address(eth_address) if _is_valid_eth_address(eth_address) else eth_address,
+        amount_ait=gross_ait,
+        fee_ait=Decimal("0"),
+        net_ait=gross_ait,
+        amount_eth=Decimal("0"),
+        status="orphaned",
+        error=f"AIT leg sealed with status {tx.get('status')!r} — no value moved, nothing owed",
+        ait_block_height=int(block_height),
+        ait_block_hash=block_hash,
+    )
+    logger.error(
+        "Withdrawal %s orphaned: AIT leg status %r — no ETH sent, no refund",
+        tx.get("tx_hash") or tx.get("hash"),
+        tx.get("status"),
+    )
+    return "orphaned"
+
+
 async def _process_withdrawal(tx: dict[str, Any], head_height: int) -> str:
     """Process a single BRIDGE_WITHDRAW transaction.
 
@@ -880,8 +973,9 @@ async def _process_withdrawal(tx: dict[str, Any], head_height: int) -> str:
         logger.error("ALERT: BRIDGE_WITHDRAW row with no tx hash cannot be ledgered: %s", tx)
         return "unprocessable"
 
-    if get_withdrawal_by_ait_tx_hash(ait_tx_hash):
-        return "duplicate"
+    dedupe = await _ledger_dedupe_outcome(tx, ait_tx_hash)
+    if dedupe is not None:
+        return dedupe
 
     sender = tx.get("sender") or tx.get("from", "")
     payload = tx.get("payload") or {}
@@ -891,27 +985,16 @@ async def _process_withdrawal(tx: dict[str, Any], head_height: int) -> str:
     block_hash = tx.get("block_hash")
     gross_ait = units_to_ait(value)
 
-    # #1916: a failed-sealed tx carries block_height but moved no AIT — it is
-    # not a withdrawal at all. This check MUST precede every
-    # _record_rejected_withdrawal call below: those refund the sender, and a
-    # failed leg has no burned AIT to refund — paying it out would mint
-    # unbacked value. Ledger it 'orphaned' (terminal, no refund).
-    if (tx.get("status") or "") != "confirmed":
-        insert_withdrawal(
-            ait_tx_hash=ait_tx_hash,
-            from_address=sender,
-            eth_address=canonical_address(eth_address) if _is_valid_eth_address(eth_address) else eth_address,
-            amount_ait=gross_ait,
-            fee_ait=Decimal("0"),
-            net_ait=gross_ait,
-            amount_eth=Decimal("0"),
-            status="orphaned",
-            error=f"AIT leg sealed with status {tx.get('status')!r} — no value moved, nothing owed",
-            ait_block_height=int(block_height) if block_height is not None else None,
-            ait_block_hash=block_hash,
-        )
-        logger.error("Withdrawal %s orphaned: AIT leg status %r — no ETH sent, no refund", ait_tx_hash, tx.get("status"))
-        return "orphaned"
+    nonconfirmed = await _nonconfirmed_listed_outcome(
+        tx,
+        sender=sender,
+        eth_address=eth_address,
+        gross_ait=gross_ait,
+        block_height=block_height,
+        block_hash=block_hash,
+    )
+    if nonconfirmed is not None:
+        return nonconfirmed
 
     if not _is_valid_eth_address(eth_address):
         await _record_rejected_withdrawal(
