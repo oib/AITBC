@@ -20,10 +20,11 @@ Commands:
                                           with the monitor's own match rule (nonce +
                                           recipient + amount + payload.sell_ref) before
                                           the row goes 'settled'/'refunded'
-    requeue <ait_tx_hash>                 return a 'needs_review_sweep' row to the lane
-                                          its intent was in ('released' for a settle,
-                                          'refund_pending' for a refund) — the monitor
-                                          re-runs its normal sweep path next poll
+    requeue <ait_tx_hash>                 return a 'needs_review_sweep' row to the in-flight
+                                          status its intent was in ('settling' for a settle,
+                                          'refunding' for a refund) — the monitor re-drives
+                                          the STORED nonce+blob next poll, never a fresh
+                                          sweep at a new nonce
     write-off <ait_tx_hash> --reason …    terminal abandon; the ETH leg stays recorded,
                                           the AIT leg is marked abandoned
     sweep-now <ait_tx_hash>               queued_fee_settle/queued_fee_refund only: run
@@ -43,8 +44,9 @@ Safety rules (ETH-13):
   same write path the monitor uses. Nothing here writes raw SQL.
 - Nothing here signs or broadcasts except 'sweep-now', which runs the
   monitor's own _escrow_sweep — the one place nonce+blob are persisted
-  before broadcast. 'requeue' only returns the row to the monitor; the
-  monitor signs. 'confirm-swept' verifies, it never sends.
+  before broadcast. 'requeue' only returns the row to the monitor's
+  in-flight resolver, which re-broadcasts the stored blob; the monitor
+  signs nothing new. 'confirm-swept' verifies, it never sends.
 - Serialization holds: 'requeue' and 'sweep-now' refuse while a
   'settling'/'refunding' row is in flight — the one-sweep rule applies to
   manual actions too.
@@ -96,9 +98,15 @@ _FEE_QUEUED_STATUSES = ("queued_fee_settle", "queued_fee_refund")
 # the money outside every worklist (#2923).
 _WRITE_OFF_STATUSES = ("locked", "stale_price", "queued_reserve")
 
-# Literal requeue targets (decided 14 Oct): the row returns to the lane it
-# was in and the monitor's normal path runs — no quote/cap re-check.
-_LANE_REQUEUE_TARGET = {"settle": "released", "refund": "refund_pending"}
+# Literal requeue targets (decided 14 Oct, corrected #3344): the row returns
+# to the IN-FLIGHT status its intent was in — 'settling'/'refunding' — so the
+# monitor's _resolve_escrow_sweep re-drives the persisted nonce+blob. The
+# stored blob is re-broadcast at the SAME nonce (chain-deduped — it can never
+# pay twice), a late-sealing old blob resolves the row, and a nonce consumed
+# by a foreign tx bounces back to needs_review_sweep. Returning to
+# 'released'/'refund_pending' instead would run a fresh _escrow_sweep at a
+# NEW nonce — the old blob could still seal later and pay the same AIT twice.
+_LANE_REQUEUE_TARGET = {"settle": "settling", "refund": "refunding"}
 _LANE_FINAL_STATUS = {"settle": "settled", "refund": "refunded"}
 _LANE_HASH_FIELD = {"settle": "settle_tx_hash", "refund": "refund_tx_hash"}
 
@@ -360,7 +368,10 @@ async def _cmd_requeue(db: Any, sellmon: Any, args: argparse.Namespace) -> int:
         return 1
 
     target = _LANE_REQUEUE_TARGET[lane]
-    click.echo(f"planned write: status={target} ({lane} lane) — the monitor's next poll re-runs the sweep path")
+    click.echo(
+        f"planned write: status={target} ({lane} lane) — the monitor's resolver re-drives "
+        "the stored nonce+blob next poll (re-broadcast at the same nonce; never a fresh sweep)"
+    )
     if not args.confirm:
         click.echo("dry-run: no write. Re-run with --confirm --note '…' to requeue.")
         return 0
@@ -370,6 +381,12 @@ async def _cmd_requeue(db: Any, sellmon: Any, args: argparse.Namespace) -> int:
     ok = db.update_sell_lock_status(
         ait_tx_hash,
         target,
+        # Fresh bounded re-broadcast budget for the stored blob — an
+        # exhausted counter would bounce the row straight back to
+        # needs_review_sweep, making requeue useless for the unlandable-
+        # blob case it exists for. Re-broadcasts of the identical blob
+        # cannot double-pay (same nonce, chain dedups).
+        sweep_rebroadcasts=0,
         error=f"operator:requeue {note}",
         expected_statuses={row["status"]},
         **_audit_fields(args),
@@ -377,7 +394,7 @@ async def _cmd_requeue(db: Any, sellmon: Any, args: argparse.Namespace) -> int:
     if not ok:
         click.echo("refusing: ledger write touched no row")
         return 1
-    click.echo(f"row → {target}; the monitor re-sweeps at a fresh nonce on its next poll")
+    click.echo(f"row → {target}; the monitor re-drives the stored sweep intent at its next poll")
     return 0
 
 
