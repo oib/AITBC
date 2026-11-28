@@ -375,7 +375,9 @@ rate_limiter = RateLimiter()
 
 
 async def _user_from_bearer_credentials(credentials: HTTPAuthorizationCredentials) -> dict[str, Any] | None:
-    if credentials.scheme != "Bearer":
+    # RFC 7235: the auth scheme is case-insensitive — match
+    # HTTPBearerOrApiKey, which already accepts any case of "bearer" (#3090).
+    if credentials.scheme.lower() != "bearer":
         return None
     validation = get_jwt_handler().validate_token(credentials.credentials)
     if not validation["valid"]:
