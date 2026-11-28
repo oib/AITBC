@@ -2,6 +2,8 @@
 
 import React, { createContext, useContext, useEffect, useState } from "react";
 
+import { readStoredPreference } from "./no-fouc";
+
 export type ThemeMode = "system" | "light" | "dark" | "high-contrast";
 
 export interface ThemePreference {
@@ -36,29 +38,25 @@ function writePreference(pref: ThemePreference): void {
 }
 
 // Media queries are only meaningful in a browser. resolveMode above already guards on
-// `typeof window`; readPreference did not, so its fallback branch would throw during any
-// server render. It is safe today only because its sole call site is inside a useEffect —
-// a latent crash waiting for the first non-effect caller (Next.js/RSC).
+// `typeof window`; readPreference's fallbacks do too, so the lazy useState initializer
+// is safe during a server render (it just yields the defaults there).
 function prefersMedia(query: string): boolean {
   if (typeof window === "undefined" || typeof window.matchMedia !== "function") return false;
   return window.matchMedia(query).matches;
 }
 
-function readPreference(): ThemePreference {
-  try {
-    if (typeof localStorage !== "undefined") {
-      const raw = localStorage.getItem(STORAGE_KEY);
-      if (raw) {
-        const parsed = JSON.parse(raw);
-        return {
-          mode: parsed.mode ?? "system",
-          reducedMotion: Boolean(parsed.reducedMotion),
-          highContrast: Boolean(parsed.highContrast),
-        };
-      }
-    }
-  } catch {
-    // ignore parse errors
+export function readPreference(): ThemePreference {
+  // #3278: the stored mode is validated against the allowed set by
+  // readStoredPreference — a corrupt value used to flow straight into
+  // data-aitbc-theme. Flags the store does not carry fall back to the OS
+  // media queries, same as the nothing-stored case.
+  const stored = readStoredPreference();
+  if (stored) {
+    return {
+      mode: stored.mode,
+      reducedMotion: stored.reducedMotion ?? prefersMedia("(prefers-reduced-motion: reduce)"),
+      highContrast: stored.highContrast ?? prefersMedia("(prefers-contrast: more)"),
+    };
   }
   return {
     mode: "system",
@@ -68,15 +66,13 @@ function readPreference(): ThemePreference {
 }
 
 export function ThemeProvider({ children }: { children: React.ReactNode }) {
-  const [preference, setPreference] = useState<ThemePreference>({
-    mode: "system",
-    reducedMotion: false,
-    highContrast: false,
-  });
-
-  useEffect(() => {
-    setPreference(readPreference());
-  }, []);
+  // Lazy initializer: the stored preference is the *initial* state, so the
+  // first effect pass applies it to the DOM instead of the hardcoded
+  // defaults. Previously a mount effect read storage after first paint —
+  // the apply effect ran once with the defaults, overwriting the no-FOUC
+  // script's attributes for a frame (and writing the defaults back to
+  // localStorage in between).
+  const [preference, setPreference] = useState<ThemePreference>(readPreference);
 
   useEffect(() => {
     const resolved = resolveMode(preference.mode);
