@@ -682,6 +682,42 @@ class TestAPIKeyStoreFailurePropagation:
         reloaded = APIKeyManager(storage_path=str(store))
         assert reloaded.validate_api_key(key)["valid"] is False
 
+    def test_stat_fault_on_store_does_not_read_as_empty(self, tmp_path, monkeypatch):
+        """Residual #3088 vector: os.path.exists() swallows OSError into
+        False, so a transient stat fault (ESTALE/FUSE/dangling parent) on a
+        healthy store used to read as "absent" — the next generate then
+        persisted {}+new key and wiped every key. _load_keys must be
+        governed by open() alone: stat fails, open still reads the file."""
+        import os
+
+        store = tmp_path / "api_keys.json"
+        manager = self._manager(tmp_path)
+        key = manager.generate_api_key("user1")["api_key"]
+        original_bytes = store.read_bytes()
+
+        real_stat = os.stat
+
+        def flaky_stat(path, *args, **kwargs):
+            if str(path) == str(store):
+                raise OSError(116, "Stale file handle")  # ESTALE
+            return real_stat(path, *args, **kwargs)
+
+        monkeypatch.setattr(os, "stat", flaky_stat)
+
+        # exists() now reports False for the store (stat fault swallowed),
+        # but the read path must not consult it — open() still succeeds.
+        reloaded = APIKeyManager(storage_path=str(store))
+        assert reloaded.validate_api_key(key)["valid"] is True
+
+        # a generate on a live manager must neither fail nor wipe the store
+        result = manager.generate_api_key("user2")
+        assert result["status"] == "success"
+        import json
+
+        data = json.loads(store.read_text())
+        assert APIKeyManager._hash_key(key) in data
+        assert store.read_bytes() != original_bytes  # new key was persisted
+
 
 class TestJWTIssAudBinding:
     """R12-HARDEN-1 (#1233): iss/aud claims — minted always, enforced only
