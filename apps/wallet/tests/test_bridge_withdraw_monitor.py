@@ -2822,3 +2822,38 @@ class TestRefundIntentPersist:
         with pytest.raises(RuntimeError, match="intent"):
             await monitor_env._submit_bridge_refund("0x" + "22" * 20, Decimal("1"), on_intent=lambda h: False)
         assert posts == []
+class TestUnresolvableLogOnce:
+    """#3332: an unresolvable row reports ERROR once per process, then
+    stays at debug — the resume pass must not spam every poll."""
+
+    @pytest.mark.asyncio
+    async def test_nonce_consumed_errors_once_then_quiet(self, monitor_env, monkeypatch, caplog):
+        row = {
+            "ait_tx_hash": "0x" + "77" * 32,
+            "eth_tx_hash": "0x" + "88" * 32,
+            "release_nonce": 5,
+        }
+
+        async def _rpc(method: str, params: list):
+            return hex(9)  # latest=9 > nonce=5 -> consumed, every call
+
+        monkeypatch.setattr(monitor_env, "_eth_rpc", _rpc)
+        monitor_env._UNRESOLVABLE_LOGGED.clear()
+
+        with caplog.at_level(logging.DEBUG, logger="wallet_app.bridge.bridge_withdraw_monitor"):
+            for _ in range(3):
+                outcome, reason = await monitor_env._release_nonce_outcome(row)
+        assert (outcome, reason) == ("unknown", "nonce_consumed")
+        errors = [r for r in caplog.records if r.levelno >= logging.ERROR]
+        assert len(errors) == 1
+        assert "nonce 5 consumed" in errors[0].getMessage()
+
+    def test_log_unresolvable_dedupes_per_row_and_reason(self, monitor_env, caplog):
+        monitor_env._UNRESOLVABLE_LOGGED.clear()
+        with caplog.at_level(logging.DEBUG, logger="wallet_app.bridge.bridge_withdraw_monitor"):
+            monitor_env._log_unresolvable("0xh1", "nonce_consumed", "first %s", "x")
+            monitor_env._log_unresolvable("0xh1", "nonce_consumed", "repeat %s", "x")
+            monitor_env._log_unresolvable("0xh1", "verify_error", "other reason %s", "x")
+            monitor_env._log_unresolvable("0xh2", "nonce_consumed", "other row %s", "x")
+        errors = [r for r in caplog.records if r.levelno >= logging.ERROR]
+        assert len(errors) == 3  # first, new reason, new row — the repeat stayed debug

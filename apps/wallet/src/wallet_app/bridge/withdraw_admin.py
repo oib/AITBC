@@ -27,6 +27,18 @@ Commands:
                                         by default; --confirm signs and submits
                                         through the same pending-aware nonce
                                         lane the monitor uses.
+    resolve-review <ait_tx_hash>         prove-and-resolve a 'needs_review' row
+                                        (#3332) — the exit for a parked release
+                                        whose outcome the monitor cannot
+                                        re-verify (e.g. nonce consumed by a
+                                        foreign tx). On two independent
+                                        endpoints: 'completed' when the recorded
+                                        release or a matching transfer to the
+                                        recorded address/amount sealed, 'failed'
+                                        + AIT refund when the recorded nonce was
+                                        consumed and no matching transfer exists
+                                        in the scan window. Dry-run by default;
+                                        --confirm applies.
 
 Safety rules (ETH-14):
 - release-retry refuses unless the recorded release is proven failed on TWO
@@ -274,6 +286,169 @@ async def _release_verdict(wdm: Any, rpc_url: str, row: dict[str, Any]) -> dict[
     return out
 
 
+# #3332: how far back resolve-review scans blocks for the release's
+# payment / nonce-consuming tx. Bounded — an older intent reports
+# 'ambiguous' rather than scanning forever.
+_REVIEW_SCAN_BLOCKS = int(os.getenv("WITHDRAW_REVIEW_SCAN_BLOCKS", "5000"))
+
+
+def _classify_scan_txs(
+    txs: Any,
+    *,
+    wallet: str,
+    dest: str,
+    want_value: int,
+    want_nonce: int | None,
+    slot_taker: str | None,
+    payments: list[str],
+) -> str | None:
+    """Classify one block's transactions for _scan_release_window —
+    collects matching payments and the recorded-nonce taker."""
+    for tx in txs or []:
+        if str(tx.get("from") or "").lower() != wallet:
+            continue
+        if want_nonce is not None and slot_taker is None:
+            try:
+                if int(tx.get("nonce") or "0x0", 16) == want_nonce:
+                    slot_taker = str(tx.get("hash") or "") or None
+            except (TypeError, ValueError):
+                pass
+        if str(tx.get("to") or "").lower() == dest and want_value >= 0:
+            try:
+                if int(tx.get("value") or "0x0", 16) == want_value:
+                    payments.append(str(tx.get("hash")))
+            except (TypeError, ValueError):
+                continue
+    return slot_taker
+
+
+async def _scan_release_window(wdm: Any, rpc_url: str, row: dict[str, Any], head: int) -> dict[str, Any]:
+    """Scan blocks head..head-_REVIEW_SCAN_BLOCKS for the withdrawal's ETH.
+
+    Two things prove the release's fate when the recorded hash is dead
+    (nonce consumed by another tx):
+
+    - a *matching transfer*: any sealed tx from ETH_WALLET_ADDRESS to the
+      recorded eth_address carrying exactly amount_eth — a replacement or
+      re-sent payout still paid the user ('sent').
+    - the *nonce taker*: the sealed tx sitting at the recorded
+      release_nonce — its existence proves the slot was consumed; with no
+      matching transfer in the window the ETH provably never left
+      ('unpaid').
+
+    Anything short of both is 'ambiguous' — never guessed.
+    """
+    out: dict[str, Any] = {"scan_blocks": 0}
+    wallet = str(wdm.ETH_WALLET_ADDRESS or "").lower()
+    dest = str(row.get("eth_address") or "").lower()
+    try:
+        want_value = int(Decimal(str(row.get("amount_eth") or "0")) * Decimal(10**18))
+    except InvalidOperation:
+        want_value = -1
+    nonce = row.get("release_nonce")
+    want_nonce = int(nonce) if nonce is not None else None
+    lo = max(0, head - _REVIEW_SCAN_BLOCKS + 1)
+
+    slot_taker: str | None = None
+    pending_payments: list[str] = []
+    scanned = 0
+    for num in range(head, lo - 1, -1):
+        block = await _rpc_call(rpc_url, "eth_getBlockByNumber", [hex(num), True])
+        scanned += 1
+        if block:
+            slot_taker = _classify_scan_txs(
+                block.get("transactions"),
+                wallet=wallet,
+                dest=dest,
+                want_value=want_value,
+                want_nonce=want_nonce,
+                slot_taker=slot_taker,
+                payments=pending_payments,
+            )
+        # A sealed status-1 receipt proves payment — stop scanning.
+        for ph in pending_payments:
+            r = await _rpc_call(rpc_url, "eth_getTransactionReceipt", [ph])
+            if r is not None and wdm._receipt_status(r) == 1:
+                out.update(
+                    {
+                        "verdict": "sent",
+                        "detail": f"matching transfer {ph} sealed successful",
+                        "scan_blocks": scanned,
+                        "payment_tx": ph,
+                    }
+                )
+                return out
+        pending_payments.clear()
+
+    out["scan_blocks"] = scanned
+    if slot_taker is not None:
+        out.update(
+            {
+                "verdict": "unpaid",
+                "detail": (
+                    f"recorded nonce consumed by sealed tx {slot_taker}; no matching transfer in the last {scanned} blocks"
+                ),
+                "nonce_taker": slot_taker,
+            }
+        )
+    else:
+        out.update(
+            {
+                "verdict": "ambiguous",
+                "detail": (
+                    f"no matching transfer and no nonce-consuming tx found in the last "
+                    f"{scanned} blocks (window {_REVIEW_SCAN_BLOCKS})"
+                ),
+            }
+        )
+    return out
+
+
+async def _review_verdict(wdm: Any, rpc_url: str, row: dict[str, Any]) -> dict[str, Any]:
+    """Prove a 'needs_review' row's release fate on ONE endpoint (#3332).
+
+    verdict: 'sent' | 'unpaid' | 'ambiguous'. 'sent' — the recorded
+    release sealed successful, or a matching transfer paid inside the
+    scan window. 'unpaid' — the recorded nonce was consumed by a sealed
+    tx and no matching transfer exists in the window. Anything else is
+    'ambiguous' and the row stays for the operator.
+    """
+    out: dict[str, Any] = {"rpc": redact_url(rpc_url)}
+    eth_tx_hash = str(row.get("eth_tx_hash") or "")
+    if not eth_tx_hash:
+        out["verdict"] = "ambiguous"
+        out["detail"] = "row has no recorded eth_tx_hash"
+        return out
+
+    receipt = await _rpc_call(rpc_url, "eth_getTransactionReceipt", [eth_tx_hash])
+    head = int(await _rpc_call(rpc_url, "eth_blockNumber", []), 16)
+    if receipt is not None:
+        status = wdm._receipt_status(receipt)
+        block = int(receipt.get("blockNumber") or "0x0", 16)
+        depth = head - block + 1 if block else 0
+        out.update({"block": block, "receipt_status": status, "depth": depth})
+        if status == 1:
+            if depth >= wdm.ETH_RELEASE_CONFIRMATIONS:
+                out["verdict"] = "sent"
+                out["detail"] = "recorded release sealed successful"
+                return out
+            out["verdict"] = "ambiguous"
+            out["detail"] = f"successful receipt below confirmation depth ({depth})"
+            return out
+        # status 0: the recorded send reverted — it cannot have paid, but
+        # a replacement may still have; fall through to the window scan.
+    else:
+        tx = await _rpc_call(rpc_url, "eth_getTransactionByHash", [eth_tx_hash])
+        if tx is not None:
+            out["verdict"] = "ambiguous"
+            out["detail"] = "recorded hash known to the node but unmined — it may still seal"
+            return out
+
+    scan = await _scan_release_window(wdm, rpc_url, row, head)
+    out.update(scan)
+    return out
+
+
 async def _ait_rpc_get(url: str) -> Any:
     """GET a hub chain-rpc endpoint (seam for tests)."""
     try:
@@ -331,7 +506,12 @@ def _print_verdicts(verdicts: list[dict[str, Any]]) -> None:
 
 
 async def _gather_proofs(
-    wdm: Any, row: dict[str, Any], verify_rpc: str | None, *, require_pair: bool = True
+    wdm: Any,
+    row: dict[str, Any],
+    verify_rpc: str | None,
+    *,
+    require_pair: bool = True,
+    verdict_fn: Any = None,
 ) -> list[dict[str, Any]] | None:
     """Run the release-verdict bundle on ETH_RPC_URL plus a second endpoint.
 
@@ -339,8 +519,11 @@ async def _gather_proofs(
     missing (caller prints). For mutating commands two *independent*
     endpoints are mandatory — a single-RPC verdict is never enough to
     move money. ``status`` passes ``require_pair=False`` and accepts
-    whatever endpoints are configured.
+    whatever endpoints are configured. ``verdict_fn`` swaps the per-endpoint
+    prover (default ``_release_verdict``; ``resolve-review`` uses
+    ``_review_verdict``).
     """
+    fn = verdict_fn or _release_verdict
     urls = [u for u in (wdm.ETH_RPC_URL, verify_rpc) if u]
     if require_pair and len(set(urls)) < 2:
         click.echo("refusing: two independent Ethereum RPC endpoints are required")
@@ -349,7 +532,7 @@ async def _gather_proofs(
     verdicts = []
     for url in dict.fromkeys(urls):
         try:
-            verdicts.append(await _release_verdict(wdm, url, row))
+            verdicts.append(await fn(wdm, url, row))
         except Exception as e:  # noqa: BLE001 - verdict probe — an unreadable endpoint reports rpc error, never raises
             detail = f"rpc error: {redact_text(str(e))}"
             if "historical state" in detail or "-32000" in detail:
@@ -852,6 +1035,81 @@ async def _cmd_refund_retry(wdm: Any, db: Any, args: argparse.Namespace) -> int:
     return 0 if after and after["status"] == "refunded" else 1
 
 
+async def _cmd_resolve_review(wdm: Any, db: Any, args: argparse.Namespace) -> int:
+    """#3332: prove-and-resolve a 'needs_review' withdrawal — the exit the
+    row never had. 'sent' on every endpoint completes the row; 'unpaid'
+    on every endpoint fails it and refunds the AIT; anything else
+    refuses and the row stays parked."""
+    ait_tx_hash = args.ait_tx_hash
+    row = db.get_withdrawal_by_ait_tx_hash(ait_tx_hash)
+    if not row:
+        _emit(f"no withdrawal row {ait_tx_hash}")
+        return 1
+    _print_row(row)
+
+    if row.get("refund_tx_hash"):
+        _emit("refusing: refund already recorded")
+        return 1
+    if row["status"] != "needs_review":
+        _emit(f"refusing: status={row['status']} — resolve-review only drives 'needs_review' rows")
+        return 1
+    if not args.note or not args.note.strip():
+        _emit("refusing: --note is required (the reason lands in the row's error field)")
+        return 2
+
+    verdicts = await _gather_proofs(wdm, row, args.verify_rpc, verdict_fn=_review_verdict)
+    if verdicts is None:
+        return 1
+    _print_verdicts(verdicts)
+    all_sent = all(v.get("verdict") == "sent" for v in verdicts)
+    all_unpaid = all(v.get("verdict") == "unpaid" for v in verdicts)
+    if not (all_sent or all_unpaid):
+        _emit("refusing: endpoints do not agree — need 'sent' or 'unpaid' on every endpoint")
+        return 1
+
+    if not args.confirm:
+        if all_sent:
+            _emit("dry-run: would mark 'completed' — a matching ETH transfer is proven on every endpoint")
+        else:
+            _emit("dry-run: would mark 'failed' and refund the AIT — the ETH provably never left")
+        _emit("Re-run with --confirm to apply.")
+        return 0
+    return await _apply_review_resolution(wdm, db, args, row, all_sent)
+
+
+async def _apply_review_resolution(wdm: Any, db: Any, args: argparse.Namespace, row: dict[str, Any], all_sent: bool) -> int:
+    """The --confirm half of resolve-review: 'completed' on proven payment,
+    'failed' + AIT refund on proven non-payment. CAS on 'needs_review'
+    throughout — a row that moved on is never clobbered."""
+    ait_tx_hash = args.ait_tx_hash
+    if all_sent:
+        ok = db.update_withdrawal_status(ait_tx_hash, "completed", error=args.note.strip(), expected_statuses={"needs_review"})
+        if not ok:
+            _emit("refusing: 'completed' write lost CAS — the row moved on; re-check status")
+            return 1
+        _emit("row → completed — the ETH payment is proven on every endpoint")
+        return 0
+
+    if not wdm.GENESIS_WALLET_ADDRESS or not wdm.GENESIS_WALLET_PRIVATE_KEY:
+        _emit("refusing: GENESIS_WALLET_ADDRESS/PRIVATE_KEY not configured — the refund sender is unavailable here")
+        return 1
+    failed = db.update_withdrawal_status(ait_tx_hash, "failed", error=args.note.strip(), expected_statuses={"needs_review"})
+    if not failed:
+        _emit("refusing: 'failed' write lost CAS — the row moved on; re-check status")
+        return 1
+    reason = f"operator resolve-review ({args.operator or getpass.getuser()}): {args.note.strip()}"
+    await wdm._refund_withdrawal(
+        ait_tx_hash,
+        row["from_address"],
+        Decimal(str(row["amount_ait"])),
+        reason,
+        expected_statuses={"failed"},
+    )
+    after = db.get_withdrawal_by_ait_tx_hash(ait_tx_hash)
+    _emit(f"row status now: {after['status'] if after else 'missing'}")
+    return 0 if after and after["status"] == "refunded" else 1
+
+
 def _build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
         prog="withdraw_admin",
@@ -891,6 +1149,15 @@ def _build_parser() -> argparse.ArgumentParser:
     p_refund.add_argument("--note", default=None, help="written justification — mandatory with --confirm")
     p_refund.add_argument("--operator", default=None, help="recorded operator name (default: current user)")
     p_refund.add_argument("--confirm", action="store_true", help="actually sign and broadcast the refund")
+
+    p_resolve = sub.add_parser(
+        "resolve-review",
+        help="prove-and-resolve a 'needs_review' row: completed if a matching ETH transfer exists, refund otherwise (dry-run default)",
+    )
+    p_resolve.add_argument("ait_tx_hash")
+    p_resolve.add_argument("--note", default=None, help="reason recorded on the row — mandatory")
+    p_resolve.add_argument("--operator", default=None, help="recorded operator name (default: current user)")
+    p_resolve.add_argument("--confirm", action="store_true", help="apply the resolution")
     return parser
 
 
@@ -920,6 +1187,8 @@ def main(argv: list[str] | None = None) -> int:
         return asyncio.run(_cmd_mark_review(wdm, db, args))
     if args.command == "refund-retry":
         return asyncio.run(_cmd_refund_retry(wdm, db, args))
+    if args.command == "resolve-review":
+        return asyncio.run(_cmd_resolve_review(wdm, db, args))
     return 2
 
 

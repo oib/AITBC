@@ -1136,3 +1136,174 @@ class TestHostGates:
         rc = _run(["--env-file", str(env_path), "--db", str(ghost), "status", AIT_HASH])
         assert rc == 2
         assert not ghost.exists()
+
+
+class TestResolveReview:
+    """#3332: the 'needs_review' exit — prove-and-resolve on two endpoints."""
+
+    def _patch_verdicts(self, monkeypatch, verdicts):
+        import wallet_app.bridge.withdraw_admin as admin
+
+        async def fake_gather(wdm, row, verify_rpc, **kwargs):
+            return [{"rpc": "stub", **dict(v)} for v in verdicts]
+
+        monkeypatch.setattr(admin, "_gather_proofs", fake_gather)
+
+    def _argv(self, env_path, db_path, *extra):
+        return ["--env-file", str(env_path), "--db", str(db_path), "resolve-review", AIT_HASH, *extra]
+
+    def test_sent_completes_row(self, admin_env, monkeypatch):
+        _, env_path, db_path = admin_env
+        _seed_completed_row("needs_review")
+        self._patch_verdicts(monkeypatch, [{"verdict": "sent"}, {"verdict": "sent"}])
+
+        rc = _run(self._argv(env_path, db_path, "--confirm", "--note", "replacement tx paid"))
+        assert rc == 0
+        row = get_withdrawal_by_ait_tx_hash(AIT_HASH)
+        assert row["status"] == "completed"
+        assert "replacement tx paid" in (row["error"] or "")
+
+    def test_sent_dry_run_no_write(self, admin_env, monkeypatch):
+        _, env_path, db_path = admin_env
+        _seed_completed_row("needs_review")
+        self._patch_verdicts(monkeypatch, [{"verdict": "sent"}, {"verdict": "sent"}])
+
+        rc = _run(self._argv(env_path, db_path, "--note", "check"))
+        assert rc == 0
+        assert get_withdrawal_by_ait_tx_hash(AIT_HASH)["status"] == "needs_review"
+
+    def test_unpaid_fails_and_refunds(self, admin_env, monkeypatch):
+        import wallet_app.bridge.bridge_withdraw_monitor as wdm
+
+        _, env_path, db_path = admin_env
+        _seed_completed_row("needs_review")
+        self._patch_verdicts(monkeypatch, [{"verdict": "unpaid"}, {"verdict": "unpaid"}])
+        monkeypatch.setenv("GENESIS_WALLET_ADDRESS", TEST_ETH_ADDRESS)
+        monkeypatch.setenv("GENESIS_WALLET_PRIVATE_KEY", TEST_ETH_PRIVATE_KEY)
+
+        refunds = []
+
+        async def fake_refund(ait_tx_hash, sender, gross_ait, reason, expected_statuses=None):
+            refunds.append((ait_tx_hash, sender, gross_ait, reason, expected_statuses))
+            update_withdrawal_status(
+                ait_tx_hash,
+                "refunded",
+                refund_tx_hash="0x" + "ee" * 32,
+                error=reason,
+                expected_statuses=expected_statuses,
+            )
+
+        monkeypatch.setattr(wdm, "_refund_withdrawal", fake_refund)
+
+        rc = _run(self._argv(env_path, db_path, "--confirm", "--note", "nonce consumed by foreign tx"))
+        assert rc == 0
+        assert len(refunds) == 1
+        assert refunds[0][4] == {"failed"}
+        row = get_withdrawal_by_ait_tx_hash(AIT_HASH)
+        assert row["status"] == "refunded"
+
+    def test_mixed_verdicts_refuse(self, admin_env, monkeypatch):
+        _, env_path, db_path = admin_env
+        _seed_completed_row("needs_review")
+        self._patch_verdicts(monkeypatch, [{"verdict": "sent"}, {"verdict": "unpaid"}])
+
+        rc = _run(self._argv(env_path, db_path, "--confirm", "--note", "x"))
+        assert rc == 1
+        assert get_withdrawal_by_ait_tx_hash(AIT_HASH)["status"] == "needs_review"
+
+    def test_wrong_status_refuses(self, admin_env, monkeypatch):
+        _, env_path, db_path = admin_env
+        _seed_completed_row("completed")
+        self._patch_verdicts(monkeypatch, [{"verdict": "sent"}, {"verdict": "sent"}])
+
+        rc = _run(self._argv(env_path, db_path, "--confirm", "--note", "x"))
+        assert rc == 1
+        assert get_withdrawal_by_ait_tx_hash(AIT_HASH)["status"] == "completed"
+
+    def test_requires_note(self, admin_env, monkeypatch):
+        _, env_path, db_path = admin_env
+        _seed_completed_row("needs_review")
+        self._patch_verdicts(monkeypatch, [{"verdict": "sent"}, {"verdict": "sent"}])
+
+        rc = _run(self._argv(env_path, db_path, "--confirm"))
+        assert rc == 2
+        assert get_withdrawal_by_ait_tx_hash(AIT_HASH)["status"] == "needs_review"
+
+
+class TestReviewVerdict:
+    """#3332: _review_verdict/_scan_release_window per-endpoint proofs."""
+
+    WANT_WEI = hex(int(Decimal("0.00111306005378485") * Decimal(10**18)))
+
+    def _rpc_state(self, **overrides):
+        base = {
+            "eth_getTransactionReceipt": {},
+            "eth_getTransactionByHash": {},
+            "eth_blockNumber": hex(200),
+            "eth_getBlockByNumber": {},
+        }
+        base.update(overrides)
+        return {RPC_A: base, RPC_B: {}}
+
+    def _verdict(self, admin_env, monkeypatch, rpc_state):
+        import wallet_app.bridge.bridge_withdraw_monitor as wdm
+        import wallet_app.bridge.withdraw_admin as admin
+
+        state, _, _ = admin_env
+        state["rpc"].update(rpc_state)
+        monkeypatch.setattr(wdm, "ETH_WALLET_ADDRESS", TEST_ETH_ADDRESS)
+        row = get_withdrawal_by_ait_tx_hash(AIT_HASH)
+        return asyncio.run(admin._review_verdict(wdm, RPC_A, row))
+
+    def _block(self, *txs):
+        return {"transactions": list(txs)}
+
+    def _tx(self, **kw):
+        base = {"from": TEST_ETH_ADDRESS, "to": "0x" + "33" * 20, "value": "0x0", "nonce": "0x0", "hash": "0x" + "44" * 32}
+        base.update(kw)
+        return base
+
+    def test_recorded_receipt_sent(self, admin_env, monkeypatch):
+        _seed_completed_row("needs_review")
+        v = self._verdict(
+            admin_env,
+            monkeypatch,
+            self._rpc_state(
+                eth_getTransactionReceipt={OLD_ETH_TX: {"status": "0x1", "blockNumber": hex(198)}},
+            ),
+        )
+        assert v["verdict"] == "sent"
+
+    def test_matching_transfer_sent(self, admin_env, monkeypatch):
+        _seed_completed_row("needs_review")
+        pay_hash = "0x" + "55" * 32
+        v = self._verdict(
+            admin_env,
+            monkeypatch,
+            self._rpc_state(
+                eth_getTransactionReceipt={pay_hash: {"status": "0x1", "blockNumber": hex(200)}},
+                eth_getBlockByNumber={
+                    hex(200): self._block(self._tx(to=ETH_TO, value=self.WANT_WEI, hash=pay_hash)),
+                },
+            ),
+        )
+        assert v["verdict"] == "sent"
+        assert v.get("payment_tx") == pay_hash
+
+    def test_nonce_taker_without_payment_is_unpaid(self, admin_env, monkeypatch):
+        _seed_completed_row("needs_review")
+        v = self._verdict(
+            admin_env,
+            monkeypatch,
+            self._rpc_state(
+                eth_getBlockByNumber={
+                    hex(200): self._block(self._tx(to="0x" + "66" * 20, nonce="0x0", hash="0x" + "77" * 32)),
+                },
+            ),
+        )
+        assert v["verdict"] == "unpaid"
+
+    def test_empty_window_is_ambiguous(self, admin_env, monkeypatch):
+        _seed_completed_row("needs_review")
+        v = self._verdict(admin_env, monkeypatch, self._rpc_state())
+        assert v["verdict"] == "ambiguous"
