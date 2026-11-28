@@ -74,6 +74,35 @@ def test_unique_kind_ref_id_blocks_second_row(fresh_ledger):
     assert _insert_trade(kind="order_refund") is not None
 
 
+def test_settlement_id_is_full_uuid(fresh_ledger):
+    """#3378: ids were exs_ + 8 hex — birthday-collidable, and OR IGNORE
+    reported a PK collision as a (kind, ref_id) dedupe."""
+    sid = _insert_trade()
+    assert sid is not None
+    assert sid.startswith("exs_")
+    assert len(sid) == len("exs_") + 32
+    int(sid[4:], 16)  # full uuid4 hex
+
+
+def test_pk_collision_raises_not_dedupes(fresh_ledger):
+    """#3378: a repeated id on a *different* (kind, ref_id) must surface as
+    an IntegrityError — never as the None a real dedupe returns, which the
+    monitor reads as 'operator refund needed'."""
+    import uuid as _uuid
+
+    fixed = _uuid.UUID("12345678-1234-5678-1234-567812345678")
+    with patch("uuid.uuid4", return_value=fixed):
+        first = _insert_trade(ref_id=1)
+        assert first == f"exs_{fixed.hex}"
+    # Same generated id, different settlement — PK conflict, not dedupe.
+    with patch("uuid.uuid4", return_value=fixed):
+        with pytest.raises(sqlite3.IntegrityError):
+            _insert_trade(ref_id=2)
+    # The surviving row is still the first one — nothing was parked.
+    assert bridge_db.get_exchange_settlement("trade", 1) is not None
+    assert bridge_db.get_exchange_settlement("trade", 2) is None
+
+
 def test_kind_check_rejects_unknown(fresh_ledger):
     with pytest.raises(ValueError, match="unknown settlement kind"):
         _insert_trade(kind="bogus")
