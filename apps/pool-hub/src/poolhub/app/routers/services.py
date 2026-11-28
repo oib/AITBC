@@ -10,12 +10,10 @@ from sqlalchemy import select
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from ..deps import get_db, get_miner_id
+from ..deps import get_db, get_miner_id, get_service_config_writer
 from ...models import Miner, ServiceConfig, ServiceType
 from ..schemas import ServiceConfigCreate, ServiceConfigResponse, ServiceConfigUpdate
 from ...services import service_catalog
-
-from .parameters import _governance_auth
 
 router = APIRouter(prefix="/services", tags=["services"])
 
@@ -68,8 +66,7 @@ async def create_or_update_service_config(
     service_type: str,
     config_data: ServiceConfigCreate,
     db: Annotated[AsyncSession, Depends(get_db)],
-    miner_id: Annotated[str, Depends(get_miner_id)],
-    _: Annotated[dict[str, Any] | None, Depends(_governance_auth)] = None,
+    miner_id: Annotated[str, Depends(get_service_config_writer)],
 ) -> ServiceConfigResponse:
     """Create or update service configuration"""
     # Validate service type
@@ -134,8 +131,7 @@ async def patch_service_config(
     service_type: str,
     config_data: ServiceConfigUpdate,
     db: Annotated[AsyncSession, Depends(get_db)],
-    miner_id: Annotated[str, Depends(get_miner_id)],
-    _: Annotated[dict[str, Any] | None, Depends(_governance_auth)] = None,
+    miner_id: Annotated[str, Depends(get_service_config_writer)],
 ) -> ServiceConfigResponse:
     """Partially update service configuration"""
     stmt = select(ServiceConfig).where(ServiceConfig.miner_id == miner_id, ServiceConfig.service_type == service_type)
@@ -167,8 +163,7 @@ async def patch_service_config(
 async def delete_service_config(
     service_type: str,
     db: Annotated[AsyncSession, Depends(get_db)],
-    miner_id: Annotated[str, Depends(get_miner_id)],
-    _: Annotated[dict[str, Any] | None, Depends(_governance_auth)] = None,
+    miner_id: Annotated[str, Depends(get_service_config_writer)],
 ) -> dict[str, Any]:
     """Delete service configuration"""
     stmt = select(ServiceConfig).where(ServiceConfig.miner_id == miner_id, ServiceConfig.service_type == service_type)
@@ -199,8 +194,7 @@ async def validate_service_config(
     service_type: str,
     config_data: dict[str, Any],
     db: Annotated[AsyncSession, Depends(get_db)],
-    miner_id: Annotated[str, Depends(get_miner_id)],
-    _: Annotated[dict[str, Any] | None, Depends(_governance_auth)] = None,
+    miner_id: Annotated[str, Depends(get_service_config_writer)],
 ) -> dict[str, Any]:
     """Validate service configuration against miner capabilities"""
     # Get miner info
@@ -211,30 +205,51 @@ async def validate_service_config(
     if not miner:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Miner not found")
 
+    # The nested "config" object drives every field read below — a non-dict
+    # value (string, list, number) used to crash on .get() with a 500 (#3215).
+    nested = config_data.get("config")
+    if nested is not None and not isinstance(nested, dict):
+        raise HTTPException(
+            status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+            detail="'config' must be an object",
+        )
+    config = nested if isinstance(nested, dict) else {}
+
     # Validate based on service type
     validation_result: dict[str, Any] = {"valid": True, "warnings": [], "errors": []}
+    _apply_service_rules(service_type, config, miner, validation_result)
 
+    return validation_result
+
+
+def _apply_service_rules(service_type: str, config: dict[str, Any], miner: Miner, result: dict[str, Any]) -> None:
+    """Per-service-type capability checks for ``validate_service_config``.
+
+    Extracted to keep the route under the c901 complexity ceiling (#3215);
+    every leaf read is type-guarded so malformed config values warn-or-skip
+    instead of crashing the route with a 500.
+    """
     if service_type == "stable_diffusion":
         # Check VRAM requirements
-        max_resolution = config_data.get("config", {}).get("max_resolution", "1024x1024")
-        if "4K" in max_resolution and miner.gpu_vram_gb < 16:
-            validation_result["warnings"].append("4K resolution requires at least 16GB VRAM")
+        max_resolution = config.get("max_resolution", "1024x1024")
+        if isinstance(max_resolution, str) and "4K" in max_resolution and miner.gpu_vram_gb < 16:
+            result["warnings"].append("4K resolution requires at least 16GB VRAM")
 
         if miner.gpu_vram_gb < 8:
-            validation_result["errors"].append("Stable Diffusion requires at least 8GB VRAM")
-            validation_result["valid"] = False
+            result["errors"].append("Stable Diffusion requires at least 8GB VRAM")
+            result["valid"] = False
 
     elif service_type == "llm_inference":
         # Check model size vs VRAM
-        models = config_data.get("config", {}).get("models", [])
-        for model in models:
-            if "70b" in model.lower() and miner.gpu_vram_gb < 64:
-                validation_result["warnings"].append(f"{model} requires 64GB VRAM")
+        models = config.get("models", [])
+        if isinstance(models, list):
+            for model in models:
+                if isinstance(model, str) and "70b" in model.lower() and miner.gpu_vram_gb < 64:
+                    result["warnings"].append(f"{model} requires 64GB VRAM")
 
     elif service_type == "blender":
         # Check if GPU is supported
-        engine = config_data.get("config", {}).get("default_engine", "cycles")
-        if engine == "cycles" and "nvidia" not in miner.tags.get("gpu", "").lower():
-            validation_result["warnings"].append("Cycles engine works best with NVIDIA GPUs")
-
-    return validation_result
+        engine = config.get("default_engine", "cycles")
+        gpu_tag = miner.tags.get("gpu", "") if isinstance(miner.tags, dict) else ""
+        if engine == "cycles" and isinstance(gpu_tag, str) and "nvidia" not in gpu_tag.lower():
+            result["warnings"].append("Cycles engine works best with NVIDIA GPUs")
