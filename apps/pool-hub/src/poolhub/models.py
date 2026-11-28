@@ -70,6 +70,17 @@ class Miner(Base):
 
     status: Mapped[MinerStatus] = relationship(back_populates="miner", cascade="all, delete-orphan", uselist=False)
     feedback: Mapped[list[Feedback]] = relationship(back_populates="miner", cascade="all, delete-orphan")
+    # #3214: these three children previously reached Miner only through a
+    # plain ``backref`` — default cascade "save-update, merge" made the ORM
+    # NULL the (non-nullable) child FKs on parent delete instead of letting
+    # the DB's ON DELETE CASCADE fire, so DELETE /v1/miners/{id} died with
+    # IntegrityError for every miner carrying service_configs / sla_metrics /
+    # sla_violations rows. ``all, delete-orphan`` makes the ORM delete the
+    # children explicitly — deterministic on Postgres and on FK-unenforced
+    # SQLite — matching the DB-level ondelete="CASCADE" declared on each FK.
+    service_configs: Mapped[list[ServiceConfig]] = relationship(back_populates="miner", cascade="all, delete-orphan")
+    sla_metrics: Mapped[list[SLAMetric]] = relationship(back_populates="miner", cascade="all, delete-orphan")
+    sla_violations: Mapped[list[SLAViolation]] = relationship(back_populates="miner", cascade="all, delete-orphan")
 
 
 class MinerStatus(Base):
@@ -158,7 +169,7 @@ class ServiceConfig(Base):
     # scalar_one_or_none lookup for that pair raised MultipleResultsFound.
     __table_args__ = (UniqueConstraint("miner_id", "service_type", name="uq_service_config_miner_type"),)
 
-    miner: Mapped[Miner] = relationship(backref="service_configs")
+    miner: Mapped[Miner] = relationship(back_populates="service_configs")
 
 
 class SLAMetric(Base):
@@ -175,7 +186,7 @@ class SLAMetric(Base):
     timestamp: Mapped[dt.datetime] = mapped_column(DateTime(timezone=True), default=_utcnow)
     meta_data: Mapped[dict[str, str]] = mapped_column(JSON, default=dict)
 
-    miner: Mapped[Miner] = relationship(backref="sla_metrics")
+    miner: Mapped[Miner] = relationship(back_populates="sla_metrics")
 
 
 class SLAViolation(Base):
@@ -194,7 +205,7 @@ class SLAViolation(Base):
     created_at: Mapped[dt.datetime] = mapped_column(DateTime(timezone=True), default=_utcnow, index=True)
     meta_data: Mapped[dict[str, str]] = mapped_column(JSON, default=dict)
 
-    miner: Mapped[Miner] = relationship(backref="sla_violations")
+    miner: Mapped[Miner] = relationship(back_populates="sla_violations")
 
 
 class CapacitySnapshot(Base):
