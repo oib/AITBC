@@ -1,5 +1,6 @@
 """Tests for aitbc.network.web3_utils (fallback paths without web3)"""
 
+from types import SimpleNamespace
 from unittest.mock import patch
 
 import pytest
@@ -208,3 +209,67 @@ class TestWeb3ClientUrlRedaction:
         assert "SECRETWS" not in msg
         assert "SECRETWSKEY" not in msg
         assert "ws://node.example.com" in msg
+
+
+class _FragmentEth:
+    """eth namespace whose calls raise transport-style errors that echo only
+    the URL's path/query fragment — the requests/urllib3 shape that
+    ``HTTPSConnectionPool(host=..., port=...): Max retries exceeded with
+    url: /v3/KEY`` produces for web3's HTTPProvider."""
+
+    def __init__(self, message: str):
+        self._message = message
+
+    def get_balance(self, address: str):
+        raise RuntimeError(self._message)
+
+
+class TestWeb3ClientFragmentRedaction:
+    """#3107 follow-up — method wraps must redact scheme-less URL fragments."""
+
+    @pytest.mark.parametrize(
+        "rpc_url,message,secret,expect_host",
+        [
+            # path-only key echo (infura/alchemy style)
+            (
+                "https://mainnet.infura.io/v3/SECRETKEY",
+                "HTTPSConnectionPool(host='mainnet.infura.io', port=443): Max retries exceeded with url: /v3/SECRETKEY",
+                "SECRETKEY",
+                True,
+            ),
+            # combined path+query echo (?api-key= style)
+            (
+                "https://rpc.example.com/eth?api-key=SECRETQ",
+                "HTTPSConnectionPool(host='rpc.example.com', port=443): Max retries exceeded with url: /eth?api-key=SECRETQ",
+                "SECRETQ",
+                True,
+            ),
+            # bare query echo without the leading path
+            (
+                "https://rpc.example.com/eth?api-key=SECRETQ",
+                "request failed for api-key=SECRETQ",
+                "SECRETQ",
+                False,
+            ),
+        ],
+    )
+    def test_method_wrap_redacts_url_fragments(self, fake_web3, rpc_url, message, secret, expect_host):
+        client = Web3Client(rpc_url)
+        client.w3 = SimpleNamespace(eth=_FragmentEth(message))
+        with pytest.raises(ValueError) as excinfo:
+            client.get_eth_balance("0x" + "0" * 40)
+        msg = str(excinfo.value)
+        assert secret not in msg
+        if expect_host:
+            # host survives so the failure is still debuggable
+            host = rpc_url.split("://", 1)[1].split("/", 1)[0].split("?", 1)[0]
+            assert host in msg
+
+    def test_fragment_redaction_does_not_eat_benign_text(self, fake_web3):
+        # A URL whose path is "/" carries no fragment to redact — an unrelated
+        # "/eth" mention in the error must survive untouched.
+        client = Web3Client("https://rpc.example.com/")
+        client.w3 = SimpleNamespace(eth=_FragmentEth("call to /eth_call reverted: insufficient funds"))
+        with pytest.raises(ValueError) as excinfo:
+            client.get_eth_balance("0x" + "0" * 40)
+        assert "/eth_call reverted" in str(excinfo.value)
