@@ -24,6 +24,14 @@ Commands:
     requeue <ref>                         return a 'needs_review_sweep' row to the lane
                                           its persisted intent was in — the monitor
                                           re-runs its normal sweep path next poll
+                                          (same nonce+blob re-broadcast, fresh budget)
+    redrive <ref> [--lane settle|refund]  prove the parked sweep intent DEAD, clear
+                                          escrow_out_*, and return the row to its
+                                          lane so the monitor SIGNS A FRESH intent
+                                          next poll — the exit for unlandable blobs,
+                                          consumed nonces, and blob-less parks
+                                          (reorg/anchor refusals) that requeue
+                                          cannot help
     write-off <ref> --reason …            terminal abandon; pre-release rows only
                                           ('locked'/'queued_reserve' -> 'failed'),
                                           same boundary as the sell lane's write-off
@@ -49,6 +57,12 @@ Safety rules (mirror sell_admin, ETH-13):
   release decision — released/settling/refunding/queued_*/needs_review*
   rows already spent ETH or still owe an AIT leg. Abandoning those strands
   money with no sweep owner; resolve the open leg instead.
+- 'redrive' is the dead-intent exit: it refuses while the recorded intent
+  may still seal (nonce free + blob present → use 'requeue' for the
+  same-nonce re-broadcast), while a matching sealed outflow exists
+  (→ 'confirm-swept'), and when the lane cannot be determined without
+  --lane. Only a consumed nonce, a missing blob on a free nonce, or no
+  recorded intent at all lets it clear escrow_out_* and sign fresh.
 - Every mutating verb is a dry-run by default; --confirm requires a
   non-empty --note. Resolutions stamp resolved_by/resolved_at/operator_note
   and carry 'operator:<verb>' in the row's error field.
@@ -417,6 +431,12 @@ async def _cmd_requeue(db: Any, mon: Any, drv: Any, args: argparse.Namespace) ->
     ok = db.update_exchange_settlement(
         str(row["id"]),
         target,
+        # Fresh bounded re-broadcast budget for the stored blob — an
+        # exhausted counter would bounce the row straight back to
+        # needs_review_sweep, making requeue useless for the unlandable-
+        # blob case it exists for (sell_admin parity, #3365). Re-broadcasts
+        # of the identical blob cannot double-pay (same nonce).
+        sweep_rebroadcasts=0,
         error=f"operator:requeue {note}",
         expected_statuses={row["status"]},
         **_audit_fields(args),
@@ -425,6 +445,109 @@ async def _cmd_requeue(db: Any, mon: Any, drv: Any, args: argparse.Namespace) ->
         click.echo("refusing: ledger write touched no row")
         return 1
     click.echo(f"row → {target}; the monitor re-drives the sweep path at its next poll")
+    return 0
+
+
+async def _redrive_lane(cfg: Any, row: dict[str, Any], override: str | None) -> str | None:
+    """Which sweep lane a parked row's NEXT (fresh) intent belongs to.
+
+    Blob-carrying rows resolve through the same reason/recipient rules as
+    requeue. Blob-less parks (pre-intent reorg/anchor refusals, lost
+    blobs) have no reason to read — order_refund rows are refund-only,
+    a recorded settle leg hash means the settle lane was in progress,
+    and anything else needs the operator's --lane assertion."""
+    if override:
+        if str(row.get("kind")) == "order_refund" and override != "refund":
+            click.echo("refusing: --lane settle on an order_refund row — that kind only ever refunds")
+            return None
+        return override
+    if str(row.get("kind")) == "order_refund":
+        return "refund"
+    lane = _sweep_lane(row, cfg)
+    if lane is not None:
+        return lane
+    if row.get("settle_ait_tx_hash") or row.get("settle_fee_tx_hash"):
+        return "settle"
+    click.echo(
+        "refusing: cannot determine the sweep lane (no readable intent blob, no settle leg hash) — "
+        "pass --lane settle|refund to assert it"
+    )
+    return None
+
+
+async def _redrive_dead_proof(cfg: Any, drv: Any, sellmon: Any, row: dict[str, Any], lane: str) -> bool:
+    """#3365: prove the recorded sweep intent DEAD before it may be cleared.
+
+    A fresh intent at a new nonce double-pays if the old blob can still
+    seal — so redrive refuses while a matching sealed outflow exists
+    (confirm-swept territory) or while the intent's nonce is still free
+    with a blob present (requeue territory: same-nonce re-broadcast).
+    Dead means the nonce slot is consumed (account nonce moved past — the
+    blob can never land) or no blob exists to conflict (free slot or no
+    recorded intent at all). Prints the verdict; False = refused."""
+    nonce = row.get("escrow_out_nonce")
+    if nonce is None:
+        click.echo("proof: no recorded sweep intent — nothing to kill; the monitor signs fresh")
+        return True
+    to_address, amount_units, exs_ref = _expected_for_lane(cfg, row, lane)
+    outflow = await drv._find_escrow_outflow(cfg, int(nonce), to_address, amount_units, exs_ref)
+    if outflow is not None:
+        click.echo(
+            f"refusing: a sealed outflow matches the recorded intent at nonce {nonce} — "
+            "use confirm-swept to resolve it, not redrive"
+        )
+        return False
+    account_nonce, _balance = await sellmon._account_view(cfg.escrow.escrow_address)
+    if account_nonce <= int(nonce) and row.get("escrow_out_tx"):
+        click.echo(
+            f"refusing: intent nonce {nonce} is still free and its blob may still seal — "
+            "use requeue for the same-nonce re-broadcast, or wait for the nonce to be consumed"
+        )
+        return False
+    click.echo(f"proof: intent nonce {nonce} is dead (account nonce {account_nonce}) — safe to sign fresh")
+    return True
+
+
+async def _cmd_redrive(db: Any, mon: Any, drv: Any, sellmon: Any, args: argparse.Namespace) -> int:
+    row = _review_row_or_refuse(db, args.ref)
+    if row is None:
+        return 1
+    cfg = _load_exchange_config(mon)
+    if cfg is None:
+        return 1
+    lane = await _redrive_lane(cfg, row, getattr(args, "lane", None))
+    if lane is None:
+        return 1
+    if _inflight_refusal(db):
+        return 1
+
+    if not await _redrive_dead_proof(cfg, drv, sellmon, row, lane):
+        return 1
+
+    target = _LANE_TARGET[lane]
+    click.echo(
+        f"planned write: status={target} ({lane} lane), escrow_out_nonce/tx cleared, "
+        "sweep_rebroadcasts=0 — the monitor's next poll signs a FRESH intent at the current nonce"
+    )
+    if not args.confirm:
+        click.echo("dry-run: no write. Re-run with --confirm --note '…' to redrive.")
+        return 0
+    note = _require_note(args)
+    if note is None:
+        return 2
+    ok = db.update_exchange_settlement(
+        str(row["id"]),
+        target,
+        sweep_rebroadcasts=0,
+        clear_escrow_intent=True,
+        error=f"operator:redrive {note}",
+        expected_statuses={row["status"]},
+        **_audit_fields(args),
+    )
+    if not ok:
+        click.echo("refusing: ledger write touched no row")
+        return 1
+    click.echo(f"row → {target} with cleared intent; the monitor signs a fresh sweep next poll")
     return 0
 
 
@@ -514,6 +637,21 @@ def _build_parser() -> argparse.ArgumentParser:
     p_requeue.add_argument("--operator", default=None, help="recorded operator name (default: current user)")
     p_requeue.add_argument("--confirm", action="store_true", help="perform the status write")
 
+    p_redrive = sub.add_parser(
+        "redrive",
+        help="prove the parked sweep intent dead, clear it, and sign a FRESH intent next poll (dry-run default)",
+    )
+    p_redrive.add_argument("ref")
+    p_redrive.add_argument(
+        "--lane",
+        choices=("settle", "refund"),
+        default=None,
+        help="assert the sweep lane when the row carries no readable intent blob or settle leg hash",
+    )
+    p_redrive.add_argument("--note", default=None, help="written justification — mandatory with --confirm")
+    p_redrive.add_argument("--operator", default=None, help="recorded operator name (default: current user)")
+    p_redrive.add_argument("--confirm", action="store_true", help="perform the status write")
+
     p_off = sub.add_parser("write-off", help="terminal abandon of a pre-release settlement (dry-run default)")
     p_off.add_argument("ref")
     p_off.add_argument("--reason", required=True, help="abandon reason — recorded in the row's error field")
@@ -554,7 +692,7 @@ def main(argv: list[str] | None = None) -> int:
     # #3380: init_db runs DDL/migrations — read-only verbs (list/inspect)
     # must not issue it as root against the live ledger. Only the mutating
     # verbs keep it (they are the ones that could need a missing table).
-    if args.command in {"confirm-swept", "requeue", "write-off"}:
+    if args.command in {"confirm-swept", "requeue", "redrive", "write-off"}:
         db.init_db()
 
     handlers = {
@@ -562,6 +700,7 @@ def main(argv: list[str] | None = None) -> int:
         "inspect": lambda: _cmd_inspect(db, mon, args.ref),
         "confirm-swept": lambda: _cmd_confirm_swept(db, mon, drv, sellmon, args),
         "requeue": lambda: _cmd_requeue(db, mon, drv, args),
+        "redrive": lambda: _cmd_redrive(db, mon, drv, sellmon, args),
         "write-off": lambda: _cmd_write_off(db, args),
     }
     handler = handlers.get(args.command)

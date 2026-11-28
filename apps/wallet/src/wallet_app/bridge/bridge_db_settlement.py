@@ -476,6 +476,7 @@ def update_exchange_settlement(
     operator_note: str | None = None,
     expected_statuses: Collection[str] | None = None,
     clear_error: bool = False,
+    clear_escrow_intent: bool = False,
 ) -> bool:
     """Update a settlement row's status and optional lifecycle fields.
 
@@ -497,11 +498,19 @@ def update_exchange_settlement(
     ``clear_error`` (#3380) is the explicit clear COALESCE cannot express:
     a recovered/settled row must not keep its last error forever. It is
     mutually exclusive with ``error`` — pass one or the other.
+
+    ``clear_escrow_intent`` (#3365) NULLs ``escrow_out_nonce`` and
+    ``escrow_out_tx`` — the same COALESCE blind spot for the persisted
+    sweep intent. The admin ``redrive`` verb uses it after proving the
+    old intent dead so the monitor signs a fresh one; callers may not
+    combine it with ``escrow_out_nonce``/``escrow_out_tx`` arguments.
     """
     if status not in _EXCHANGE_SETTLEMENT_STATUSES:
         raise ValueError(f"unknown settlement status: {status!r}")
     if clear_error and error is not None:
         raise ValueError("clear_error and error are mutually exclusive")
+    if clear_escrow_intent and (escrow_out_nonce is not None or escrow_out_tx is not None):
+        raise ValueError("clear_escrow_intent cannot be combined with escrow_out_nonce/escrow_out_tx")
     if expected_statuses is not None and not expected_statuses:
         raise ValueError("expected_statuses must be non-empty when given — an empty set would disable the CAS")
     conn = _connect_db()
@@ -528,8 +537,8 @@ def update_exchange_settlement(
                 settle_ait_tx_hash = COALESCE(?, settle_ait_tx_hash),
                 settle_fee_tx_hash = COALESCE(?, settle_fee_tx_hash),
                 refund_tx_hash = COALESCE(?, refund_tx_hash),
-                escrow_out_nonce = COALESCE(?, escrow_out_nonce),
-                escrow_out_tx = COALESCE(?, escrow_out_tx),
+                escrow_out_nonce = CASE WHEN ? THEN NULL ELSE COALESCE(?, escrow_out_nonce) END,
+                escrow_out_tx = CASE WHEN ? THEN NULL ELSE COALESCE(?, escrow_out_tx) END,
                 sweep_rebroadcasts = COALESCE(?, sweep_rebroadcasts),
                 error = CASE WHEN ? THEN NULL ELSE COALESCE(?, error) END,
                 resolved_by = COALESCE(?, resolved_by),
@@ -545,7 +554,9 @@ def update_exchange_settlement(
             settle_ait_tx_hash,
             settle_fee_tx_hash,
             refund_tx_hash,
+            1 if clear_escrow_intent else 0,
             escrow_out_nonce,
+            1 if clear_escrow_intent else 0,
             escrow_out_tx,
             sweep_rebroadcasts,
             1 if clear_error else 0,
@@ -564,8 +575,8 @@ def update_exchange_settlement(
                 settle_ait_tx_hash = COALESCE(?, settle_ait_tx_hash),
                 settle_fee_tx_hash = COALESCE(?, settle_fee_tx_hash),
                 refund_tx_hash = COALESCE(?, refund_tx_hash),
-                escrow_out_nonce = COALESCE(?, escrow_out_nonce),
-                escrow_out_tx = COALESCE(?, escrow_out_tx),
+                escrow_out_nonce = CASE WHEN ? THEN NULL ELSE COALESCE(?, escrow_out_nonce) END,
+                escrow_out_tx = CASE WHEN ? THEN NULL ELSE COALESCE(?, escrow_out_tx) END,
                 sweep_rebroadcasts = COALESCE(?, sweep_rebroadcasts),
                 error = CASE WHEN ? THEN NULL ELSE COALESCE(?, error) END,
                 resolved_by = COALESCE(?, resolved_by),
@@ -580,7 +591,9 @@ def update_exchange_settlement(
             settle_ait_tx_hash,
             settle_fee_tx_hash,
             refund_tx_hash,
+            1 if clear_escrow_intent else 0,
             escrow_out_nonce,
+            1 if clear_escrow_intent else 0,
             escrow_out_tx,
             sweep_rebroadcasts,
             1 if clear_error else 0,
