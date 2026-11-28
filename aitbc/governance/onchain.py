@@ -215,9 +215,12 @@ def build_parameter_apply_tx(
 
 def validate_governance_payload(
     tx_type: GovernanceTxType,
-    payload: dict[str, Any],
+    payload: Any,
 ) -> list[str]:
     """Validate a governance transaction payload.
+
+    ``payload`` is untrusted decoded JSON — it may be any type, and a
+    non-object payload is rejected via the error list rather than raising.
 
     Returns a list of error strings. An empty list means the payload
     is valid. Used by the blockchain node (B7) to reject malformed
@@ -225,6 +228,11 @@ def validate_governance_payload(
     included in a block.
     """
     errors: list[str] = []
+
+    # A payload that is not a JSON object is malformed — reject it cleanly
+    # instead of letting ``payload.get`` raise AttributeError downstream.
+    if not isinstance(payload, dict):
+        return [f"payload must be a JSON object, got {type(payload).__name__}"]
 
     # Check tx_type matches the payload's declared type (if present)
     declared_type = payload.get("type")
@@ -262,7 +270,10 @@ def _validate_propose_payload(
     errors: list[str],
 ) -> None:
     proposal_type = payload.get("proposal_type")
-    if proposal_type is not None and proposal_type not in _VALID_PROPOSAL_TYPES:
+    # Type-check before the membership test: an unhashable value (list/dict)
+    # would raise TypeError on ``in _VALID_PROPOSAL_TYPES`` — a validator
+    # must return errors, never raise on malformed input (#3101).
+    if proposal_type is not None and (not isinstance(proposal_type, str) or proposal_type not in _VALID_PROPOSAL_TYPES):
         errors.append(f"invalid proposal_type: {proposal_type} (must be one of {sorted(_VALID_PROPOSAL_TYPES)})")
     voting_starts = payload.get("voting_starts_block")
     voting_ends = payload.get("voting_ends_block")
@@ -275,7 +286,8 @@ def _validate_vote_payload(
     errors: list[str],
 ) -> None:
     vote_type = payload.get("vote_type")
-    if vote_type is not None and vote_type not in _VALID_VOTE_CHOICES:
+    # Same unhashable-value guard as proposal_type above (#3101).
+    if vote_type is not None and (not isinstance(vote_type, str) or vote_type not in _VALID_VOTE_CHOICES):
         errors.append(f"invalid vote_type: {vote_type} (must be one of {sorted(_VALID_VOTE_CHOICES)})")
     voting_power = payload.get("voting_power")
     if voting_power is not None and not isinstance(voting_power, int | float):
