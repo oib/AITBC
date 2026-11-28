@@ -86,7 +86,7 @@
         <div id="facts-strip" class="facts-strip is-loading" role="status" aria-live="polite">
             <div class="facts-strip-head">
                 <span class="facts-strip-dot" aria-hidden="true"></span>
-                <span class="facts-strip-title">Reading network facts…</span>
+                <span class="facts-strip-title">Network facts</span>
                 <span class="facts-strip-detail" id="facts-detail"></span>
                 <button id="facts-retry-btn" type="button" class="bridge-retry" hidden>Try again</button>
             </div>
@@ -96,6 +96,7 @@
                 <span class="fact">height <strong id="fact-height">…</strong></span>
                 <span class="fact">validators <strong id="fact-validators">…</strong></span>
             </div>
+            <noscript><p class="endpoint-note-sm">These facts are live chain data, rendered by JavaScript. Without JavaScript, read them as JSON: node = <code>p2p_node_id</code> and island = <code>chain_id</code> and validators = <code>validators</code> length in <a href="/rpc/network-info">/rpc/network-info</a>; height in <a href="/rpc/head">/rpc/head</a>.</p></noscript>
         </div>
 
         <!-- aitbc-status:start -->
