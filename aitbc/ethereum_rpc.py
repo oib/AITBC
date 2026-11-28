@@ -29,6 +29,33 @@ _PUBLIC_SEPOLIA_RPCS = [
     "https://1rpc.io/sepolia",
 ]
 
+# Chain-id ↔ network-name maps (#3096): consumers pass str(chain_id)
+# (e.g. "1", "11155111") while get_rpc_urls historically keyed on the
+# literal "mainnet" — a mainnet client silently got Sepolia endpoints.
+_CHAIN_ID_TO_NETWORK = {
+    "1": "mainnet",
+    "11155111": "sepolia",
+    "5": "goerli",
+    "17000": "holesky",
+}
+_NETWORK_TO_CHAIN_ID = {name: int(chain_id) for chain_id, name in _CHAIN_ID_TO_NETWORK.items()}
+
+
+def _resolve_network_name(network: str) -> str:
+    """Map a chain-id string to its network name; names pass through."""
+    return _CHAIN_ID_TO_NETWORK.get(str(network).strip(), network)
+
+
+def _expected_chain_id(network: str) -> int | None:
+    """The chain id a network name/id implies, or None when unknown."""
+    resolved = _resolve_network_name(network)
+    if resolved in _NETWORK_TO_CHAIN_ID:
+        return _NETWORK_TO_CHAIN_ID[resolved]
+    try:
+        return int(str(network).strip())
+    except ValueError:
+        return None
+
 
 @dataclass
 class EthereumConfig:
@@ -44,20 +71,23 @@ class EthereumConfig:
     def get_rpc_urls(self) -> list[str]:
         """Return ordered list of RPC URLs to try."""
         urls: list[str] = []
+        # Consumers pass str(chain_id); resolve to the network name first so
+        # "1" gets mainnet endpoints, not the Sepolia fallback (#3096).
+        network = _resolve_network_name(self.network)
 
         if self.rpc_url:
             urls.append(self.rpc_url)
 
         if self.infura_key:
-            urls.append(f"https://{self.network}.infura.io/v3/{self.infura_key}")
+            urls.append(f"https://{network}.infura.io/v3/{self.infura_key}")
 
         if self.alchemy_key:
-            net = "eth-mainnet" if self.network == "mainnet" else f"eth-{self.network}"
+            net = "eth-mainnet" if network == "mainnet" else f"eth-{network}"
             urls.append(f"https://{net}.g.alchemy.com/v2/{self.alchemy_key}")
 
-        if self.network == "mainnet":
+        if network == "mainnet":
             urls.extend(_PUBLIC_MAINNET_RPCS)
-        else:
+        elif network == "sepolia":
             urls.extend(_PUBLIC_SEPOLIA_RPCS)
 
         return urls
@@ -88,6 +118,23 @@ class EthereumRPCClient:
             try:
                 w3 = Web3(Web3.HTTPProvider(url, request_kwargs={"timeout": self.config.timeout}))
                 if w3.is_connected():
+                    # Refuse an endpoint serving a different chain than the
+                    # configured network/chain-id (#3096). Unreadable
+                    # chain_id can't be proven wrong — accept it.
+                    expected = _expected_chain_id(self.config.network)
+                    if expected is not None:
+                        try:
+                            actual = int(w3.eth.chain_id)
+                        except Exception:  # noqa: BLE001 - unreadable chain id cannot be proven a mismatch
+                            actual = None
+                        if actual is not None and actual != expected:
+                            logger.debug(
+                                "RPC endpoint chain_id mismatch: url=%s expected=%s actual=%s",
+                                redact_url(url),
+                                expected,
+                                actual,
+                            )
+                            continue
                     self._w3 = w3
                     self._connected_url = url
                     logger.info("Connected to Ethereum RPC: url=%s network=%s", redact_url(url), self.config.network)
