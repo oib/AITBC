@@ -10,7 +10,7 @@ from collections.abc import Iterable, Sequence
 from datetime import UTC, datetime, timedelta
 from typing import Any
 
-from sqlalchemy import desc, select
+from sqlalchemy import delete, desc, func, select
 from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
@@ -285,10 +285,20 @@ class SLACollector:
         2. Fetch recent match results for all miners in one query.
         3. Fetch recent feedback for all miners in one query.
         Then aggregate in Python.
+
+        Every pass also runs the retention sweep (#3225) — collection is the
+        only path that grows these tables, so it is the only path that needs
+        to bound them.
         """
+        retention_deleted = await self.purge_expired_sla_data()
         miners = (await self.db.execute(select(Miner))).scalars().all()
         miner_ids = [m.miner_id for m in miners]
-        results: dict[str, Any] = {"miners_processed": 0, "metrics_collected": [], "violations_detected": 0}
+        results: dict[str, Any] = {
+            "miners_processed": 0,
+            "metrics_collected": [],
+            "violations_detected": 0,
+            "retention_deleted": retention_deleted,
+        }
         if not miner_ids:
             results["capacity"] = await self.collect_capacity_availability()
             results["violations_detected"] = 0
@@ -592,6 +602,76 @@ class SLACollector:
         if limit is not None:
             stmt = stmt.limit(limit)
         return list((await self.db.execute(stmt)).scalars().all())
+
+    async def count_open_violations_by_severity(self) -> dict[str, int]:
+        """Open-violation counts grouped by severity — COUNT query only (#3225)."""
+        stmt = (
+            select(SLAViolation.severity, func.count())
+            .where(SLAViolation.resolved_at.is_(None))
+            .group_by(SLAViolation.severity)
+        )
+        return {severity: int(n) for severity, n in (await self.db.execute(stmt)).all()}
+
+    async def count_sla_metrics_since(self, hours: int = 1) -> int:
+        """Number of sla_metrics rows in the last ``hours`` — COUNT only (#3225)."""
+        cutoff = datetime.now(UTC) - timedelta(hours=hours)
+        stmt = select(func.count()).select_from(SLAMetric).where(SLAMetric.timestamp >= cutoff)
+        return int((await self.db.execute(stmt)).scalar_one())
+
+    async def purge_expired_sla_data(self) -> dict[str, int]:
+        """Delete SLA rows past their retention windows (#3225).
+
+        sla_metrics and capacity_snapshots age out by timestamp;
+        sla_violations only once resolved — an open violation is live state,
+        never garbage. Deletes run in bounded batches so a first sweep over a
+        large backlog does not hold one giant transaction.
+        """
+        now = datetime.now(UTC)
+        deleted = {
+            "sla_metrics": await self._purge_batch(
+                SLAMetric,
+                SLAMetric.timestamp,
+                now - timedelta(days=settings.sla_metrics_retention_days),
+            ),
+            "sla_violations": await self._purge_batch(
+                SLAViolation,
+                SLAViolation.created_at,
+                now - timedelta(days=settings.sla_resolved_violations_retention_days),
+                extra=SLAViolation.resolved_at.is_not(None),
+            ),
+            "capacity_snapshots": await self._purge_batch(
+                CapacitySnapshot,
+                CapacitySnapshot.timestamp,
+                now - timedelta(days=settings.capacity_snapshots_retention_days),
+            ),
+        }
+        if any(deleted.values()):
+            await self.db.commit()
+            logger.info("SLA retention sweep deleted rows: %s", deleted)
+        return deleted
+
+    async def _purge_batch(
+        self,
+        model: Any,
+        ts_col: Any,
+        cutoff: datetime,
+        *,
+        extra: Any = None,
+    ) -> int:
+        """Delete up to ``sla_retention_batch_size`` rows per statement until
+        none remain past ``cutoff``; returns the total deleted."""
+        total = 0
+        while True:
+            stmt = select(model.id).where(ts_col < cutoff)
+            if extra is not None:
+                stmt = stmt.where(extra)
+            stmt = stmt.limit(settings.sla_retention_batch_size)
+            ids = (await self.db.execute(stmt)).scalars().all()
+            if not ids:
+                break
+            await self.db.execute(delete(model).where(model.id.in_(ids)))
+            total += len(ids)
+        return total
 
     def _check_violation(self, metric_type: str, value: float, threshold: float) -> bool:
         """Check if a metric value violates its SLA threshold"""
