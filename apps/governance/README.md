@@ -12,7 +12,7 @@ On-chain governance and voting service for protocol upgrades, parameter changes,
 
 ## Node Type
 
-hub
+all
 
 ## GPU Required
 
@@ -28,7 +28,7 @@ no
 
 ## Source
 
-`src/` directory with 7 Python file(s)
+`src/` directory with 14 Python file(s)
 
 ---
 *Last updated: 2026-06-17*
