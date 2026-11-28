@@ -35839,7 +35839,7 @@
             }
           },
           "503": {
-            "description": "Service not ready",
+            "description": "readiness check failed",
             "content": {
               "application/json": {
                 "schema": {
@@ -35847,6 +35847,9 @@
                   "properties": {
                     "error": {
                       "title": "Error"
+                    },
+                    "service": {
+                      "title": "Service"
                     },
                     "status": {
                       "title": "Status"
