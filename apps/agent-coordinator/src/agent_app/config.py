@@ -204,6 +204,22 @@ class Settings(ServiceSettings):
         "on",
     )
 
+    # Server-side attestation release (#3085): a LOCKED on-chain escrow whose
+    # buyer sealed a software_job completion record is released by the expire
+    # sweep itself — discovered by job id on-chain, independent of the
+    # provider executor's volatile quote state. Runs inside the expire sweep
+    # before expire_stale so an attested escrow can never converge to a
+    # buyer refund.
+    task_payment_attest_release_enabled: bool = os.getenv("TASK_PAYMENT_ATTEST_RELEASE_ENABLED", "true").strip().lower() in (
+        "1",
+        "true",
+        "yes",
+        "on",
+    )
+    # not-money: max non-expired LOCKED candidates probed per pass (expired
+    # candidates are always all checked — they are about to be refunded)
+    task_payment_attest_release_batch_size: int = int(os.getenv("TASK_PAYMENT_ATTEST_RELEASE_BATCH_SIZE", "25"))
+
     # Agent TTL (v0.6.5 — configurable, was hardcoded in agent_discovery.py)
     agent_heartbeat_timeout_seconds: int = 120
     agent_cleanup_interval_seconds: int = 60

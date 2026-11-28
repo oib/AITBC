@@ -1,0 +1,162 @@
+"""Buyer-attestation discovery and verification for task escrows (#3080/#3085).
+
+The #3080 fix made an on-chain escrow release conditional on the buyer's
+sealed ``software_job`` completion record — but only the provider executor
+knew the ``job_tx_hash`` (it arrived as a ``task_attest`` message into a
+volatile quote map). #3085 closes the structural unpaid-work deadlock: the
+attestation is a *chain* fact, so this module discovers it coordinator-side
+by job id and the release sweep settles escrows without any executor state.
+
+The predicates below are the same binding ``POST /tasks/{id}/complete``
+enforces (``_verify_buyer_attestation``) and the chain's
+``_verify_job_tx_proof`` checks at release: a sealed ``GPU_MARKET`` tx
+whose payload is ``action="software_job"``, ``status="completed"``, bound
+to this escrow's ``job_id``/buyer/provider, sent by the buyer, carrying a
+``result_hash`` and a parseable ``actual_cost``.
+"""
+
+from __future__ import annotations
+
+import json
+from dataclasses import dataclass
+from typing import Any
+
+from aitbc.aitbc_logging import get_logger
+from aitbc.utils.units import ait_to_units
+
+from .chain_escrow import ChainEscrowClient
+
+logger = get_logger(__name__)
+
+
+def attestation_payload(info: dict[str, Any]) -> dict[str, Any]:
+    """Decode the transaction payload, tolerating a JSON string or junk."""
+    payload = info.get("payload")
+    if isinstance(payload, str):
+        try:
+            payload = json.loads(payload)
+        except ValueError:
+            payload = {}
+    return payload if isinstance(payload, dict) else {}
+
+
+def attestation_record_matches(info: dict[str, Any], payload: dict[str, Any], task_id: str, buyer: str, provider: str) -> bool:
+    """True when the tx is the buyer-signed software_job record for this escrow."""
+    from aitbc.crypto.signature_recovery import canonical_address
+
+    return (
+        info.get("type") == "GPU_MARKET"
+        and payload.get("action") == "software_job"
+        and payload.get("status") == "completed"
+        and payload.get("job_id") == task_id
+        and bool(payload.get("result_hash"))
+        and canonical_address(str(payload.get("buyer_address") or "")) == buyer
+        and canonical_address(str(payload.get("provider_address") or "")) == provider
+        and canonical_address(str(info.get("sender") or "")) == buyer
+    )
+
+
+def attestation_sealed(info: dict[str, Any]) -> bool:
+    """True only when the attestation tx is confirmed in a sealed block."""
+    return info.get("status") == "confirmed" and info.get("block_height") is not None and info.get("state") != "pending"
+
+
+def attested_result_matches(payload: dict[str, Any], claimed_result_hash: Any) -> bool:
+    """An asserted result_hash must equal the buyer-attested one (or be absent)."""
+    return claimed_result_hash is None or str(claimed_result_hash).lower() == str(payload.get("result_hash")).lower()
+
+
+def attested_cost_units(payload: dict[str, Any]) -> int | None:
+    """The buyer-attested ``actual_cost`` in compute-units, or ``None``.
+
+    ``None`` when the record carries no parseable cost — a release billed
+    against it could not be bounded, so callers must treat it as unusable.
+    """
+    try:
+        return ait_to_units(str(payload.get("actual_cost")))
+    except (ArithmeticError, TypeError, ValueError):
+        return None
+
+
+@dataclass(frozen=True)
+class SealedAttestation:
+    """A verified buyer attestation discovered on-chain (#3085)."""
+
+    tx_hash: str
+    payload: dict[str, Any]
+    attested_units: int
+
+
+def _row_sort_key(row: dict[str, Any]) -> tuple[int, int]:
+    """Newest-first ordering for attestation candidates."""
+    tx_id = row.get("transaction_id")
+    try:
+        tx_id_i = int(tx_id) if tx_id is not None else 0
+    except (TypeError, ValueError):
+        tx_id_i = 0
+    height = row.get("block_height")
+    try:
+        height_i = int(height) if height is not None else 0
+    except (TypeError, ValueError):
+        height_i = 0
+    return (tx_id_i, height_i)
+
+
+def find_sealed_attestation(
+    client: ChainEscrowClient,
+    *,
+    task_id: str,
+    chain_id: str | None,
+    buyer: str,
+    provider: str,
+) -> SealedAttestation | None:
+    """Discover the buyer's sealed ``software_job`` attestation for ``task_id``.
+
+    Queries the chain's transaction index for ``GPU_MARKET`` records bound
+    to the job id and applies the same binding the ``/complete`` path
+    enforces. When several valid records exist (a buyer re-attesting), the
+    newest sealed one wins — it is the buyer's latest word on the result.
+
+    Returns ``None`` when no usable attestation exists OR the chain probe
+    failed — callers must not read ``None`` as proof of absence for money
+    decisions it did not verify; the release path re-verifies the chosen
+    hash through ``transaction_status`` semantics anyway via the chain's own
+    ``_verify_job_tx_proof`` at settle time.
+    """
+    from aitbc.crypto.signature_recovery import canonical_address
+
+    buyer_c = canonical_address(buyer)
+    provider_c = canonical_address(provider)
+    rows = client.list_transactions(
+        transaction_type="GPU_MARKET",
+        job_id=task_id,
+        chain_id=chain_id,
+        limit=50,
+    )
+    if rows is None:
+        logger.debug("Attestation probe for task %s failed — treated as no attestation this pass", task_id)
+        return None
+    best: SealedAttestation | None = None
+    best_key: tuple[int, int] | None = None
+    for row in rows:
+        if not attestation_sealed(row):
+            continue
+        payload = attestation_payload(row)
+        # Re-check the party binding with canonicalised addresses — the
+        # /transactions row's ``sender``/payload fields are the same shape
+        # transaction_status returns, but the list path never went through
+        # _verify_buyer_attestation, so run the full predicate here.
+        info_for_match = dict(row)
+        if not attestation_record_matches(info_for_match, payload, task_id, buyer_c, provider_c):
+            continue
+        units = attested_cost_units(payload)
+        if units is None or units <= 0:
+            continue
+        tx_hash = row.get("tx_hash")
+        if not isinstance(tx_hash, str) or not tx_hash:
+            continue
+        key = _row_sort_key(row)
+        if best is None or (best_key is not None and key > best_key):
+            best = SealedAttestation(tx_hash=tx_hash, payload=payload, attested_units=units)
+            best_key = key
+    return best

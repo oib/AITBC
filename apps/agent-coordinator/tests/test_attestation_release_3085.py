@@ -1,0 +1,468 @@
+"""#3085 (AUDIT-ATTEST-EXIT-1): server-side attestation release.
+
+Post-#3080 an on-chain task escrow releases only on the buyer's sealed
+``software_job`` record — but the ``job_tx_hash`` lived only in the
+provider executor's volatile quote map (flat 1h TTL) and in the
+``task_attest`` message. Three structural deadlocks followed:
+
+* HIGH-1: a rational buyer never attests → delivered work, buyer refund.
+* HIGH-2: an honest accept+execute+attest cycle longer than the quote TTL
+  was silently unpayable — the attestation and result were pruned with the
+  quote and nothing retried.
+* HIGH-3 (#3049): terminal-settle demotion assumed "a retried complete
+  re-submits the release", but the retry could only come from the retained
+  quote — every failure shape converged to a buyer refund.
+
+The fix makes the attestation a chain fact the coordinator discovers by
+job id: ``_attestation_release_pass`` runs inside the expire sweep *before*
+``expire_stale`` and releases any LOCKED on-chain escrow with a sealed
+buyer attestation — no executor state involved. Expired escrows that were
+delivered but never attested are still refunded (no attestation = no proof
+of acceptance) but flagged ``unpaid_work_review`` for the operator path,
+which the new admin settle endpoints complete.
+"""
+
+from __future__ import annotations
+
+import os
+import time
+
+import pytest
+
+os.environ.setdefault("SECRET_KEY", "test-secret-key")
+os.environ.setdefault("JWT_SECRET", "test-secret-for-agent-coordinator-tests" * 2)
+
+pytest.importorskip("fastapi", reason="agent-coordinator app dependencies not installed")
+
+from fastapi import FastAPI  # noqa: E402
+from fastapi.testclient import TestClient  # noqa: E402
+
+from aitbc.crypto import EscrowStatus, PaymentEscrow  # noqa: E402
+from aitbc.utils.units import ait_to_units  # noqa: E402
+
+from agent_app import state  # noqa: E402
+from agent_app.config import settings  # noqa: E402
+from agent_app.lifespan import _attestation_release_pass, _escrow_sweep_once  # noqa: E402
+from agent_app.routers import tasks as tasks_router  # noqa: E402
+from agent_app.routers.messages import SendMessageRequest, _note_task_escrow_evidence  # noqa: E402
+
+BUYER = "0xBuyer"
+PROVIDER = "0xProvider"
+JOB_TX = "0x" + "ab" * 32
+CHAIN_ID = "ait-test-chain"
+
+
+def _attestation_row(task_id: str, *, tx_hash: str = JOB_TX, actual_cost: str = "1", **over) -> dict:
+    """A ``/rpc/transactions`` row for a sealed buyer software_job record."""
+    payload = {
+        "action": "software_job",
+        "status": "completed",
+        "job_id": task_id,
+        "result_hash": "0x" + "cd" * 32,
+        "buyer_address": BUYER,
+        "provider_address": PROVIDER,
+        "actual_cost": actual_cost,
+    }
+    payload.update(over.pop("payload_over", {}))
+    row = {
+        "transaction_id": 42,
+        "tx_hash": tx_hash,
+        "block_height": 11,
+        "sender": BUYER,
+        "type": "GPU_MARKET",
+        "status": "confirmed",
+        "payload": payload,
+    }
+    row.update(over)
+    return row
+
+
+class _ChainRPC:
+    """ChainEscrowClient stand-in for the sweep paths."""
+
+    def __init__(self, rows: list[dict] | None = None, probe_fails: bool = False):
+        self.rows = rows if rows is not None else []
+        self.probe_fails = probe_fails
+        self.release_calls: list[dict] = []
+        self.refund_calls: list[dict] = []
+
+    def list_transactions(self, *, transaction_type, job_id, chain_id=None, limit=50):
+        assert transaction_type == "GPU_MARKET"
+        if self.probe_fails:
+            return None
+        return [r for r in self.rows if (r.get("payload") or {}).get("job_id") == job_id]
+
+    def transaction_status(self, tx_hash, chain_id=None):
+        # Lock/settle reconciles probe the lock hash — answer "unknown" so
+        # nothing reconciles in these tests.
+        return None
+
+    def release(self, job_id, **kwargs):
+        self.release_calls.append({"job_id": job_id, **kwargs})
+        return {"tx_hash": "0x" + "ef" * 32}
+
+    def refund(self, job_id, *, reason="timeout"):
+        self.refund_calls.append({"job_id": job_id, "reason": reason})
+        return "0x" + "99" * 32
+
+
+@pytest.fixture
+def env(monkeypatch):
+    escrow = PaymentEscrow()
+    rpc = _ChainRPC()
+    monkeypatch.setattr(state, "payment_escrow", escrow)
+    monkeypatch.setattr(state, "escrow_rpc", rpc)
+    monkeypatch.setattr(state, "load_balancer", None)
+    monkeypatch.setattr(settings, "task_payment_attest_release_enabled", True)
+    monkeypatch.setattr(settings, "task_payment_attest_release_batch_size", 25)
+    return escrow, rpc
+
+
+def _locked(escrow: PaymentEscrow, task_id: str, *, expires_in: float = 3600.0, amount: int = 100):
+    entry = escrow.create_escrow(
+        task_id=task_id,
+        chain_id=CHAIN_ID,
+        requester=BUYER,
+        agent=PROVIDER,
+        amount=amount,
+    )
+    escrow.lock(entry.escrow_id, submitter=lambda *_a: "0x" + "11" * 32)
+    entry.tx_hash_lock = "0x" + "11" * 32
+    entry.expires_at = time.time() + expires_in
+    return entry
+
+
+class TestServerSideAttestationRelease:
+    """HIGH-1/HIGH-2: a sealed buyer attestation releases without the executor."""
+
+    def test_attested_escrow_released_by_sweep(self, env):
+        escrow, rpc = env
+        rpc.rows = [_attestation_row("t-att")]
+        entry = _locked(escrow, "t-att")
+
+        found = _attestation_release_pass(escrow)
+
+        assert found == {"t-att": JOB_TX}
+        assert len(rpc.release_calls) == 1
+        call = rpc.release_calls[0]
+        assert call["job_tx_hash"] == JOB_TX
+        # actual_cost "1" AIT = 36_000_000 units >> lock 100 → billed = lock.
+        assert call["amount_units"] == 100
+        assert entry.status == EscrowStatus.RELEASED
+        assert entry.metadata["attestation_job_tx_hash"] == JOB_TX
+        assert entry.metadata["released_via"] == "attestation_sweep"
+
+    def test_partial_bill_capped_at_attested_cost(self, env):
+        """The billed amount is min(attested actual_cost, lock) — the buyer's
+        attested cost binds the release exactly like /complete's cap."""
+        escrow, rpc = env
+        # actual_cost "0.000001" AIT = 36 units < lock 100 → bill 36.
+        rpc.rows = [_attestation_row("t-part", actual_cost="0.000001")]
+        entry = _locked(escrow, "t-part", amount=100)
+
+        _attestation_release_pass(escrow)
+
+        assert rpc.release_calls[0]["amount_units"] == ait_to_units("0.000001") == 36
+        assert entry.status == EscrowStatus.RELEASED
+
+    def test_newest_attestation_wins(self, env):
+        escrow, rpc = env
+        older = _attestation_row("t-multi", tx_hash="0x" + "01" * 32, actual_cost="0.5")
+        older["transaction_id"] = 10
+        newer = _attestation_row("t-multi", tx_hash=JOB_TX, actual_cost="0.25")
+        newer["transaction_id"] = 20
+        rpc.rows = [older, newer]
+        _locked(escrow, "t-multi", amount=ait_to_units("1.0"))
+
+        _attestation_release_pass(escrow)
+
+        assert rpc.release_calls[0]["job_tx_hash"] == JOB_TX
+        assert rpc.release_calls[0]["amount_units"] == ait_to_units("0.25")
+
+    def test_bookkeeping_escrow_not_a_candidate(self, env):
+        """No tx_hash_lock → no on-chain funds → the sweep never touches it."""
+        escrow, rpc = env
+        rpc.rows = [_attestation_row("t-book")]
+        entry = escrow.create_escrow(task_id="t-book", chain_id=CHAIN_ID, requester=BUYER, agent=PROVIDER, amount=100)
+        escrow.lock(entry.escrow_id)
+
+        found = _attestation_release_pass(escrow)
+
+        assert found == {}
+        assert rpc.release_calls == []
+
+    def test_disabled_setting_skips_pass(self, env, monkeypatch):
+        escrow, rpc = env
+        monkeypatch.setattr(settings, "task_payment_attest_release_enabled", False)
+        rpc.rows = [_attestation_row("t-off")]
+        _locked(escrow, "t-off")
+
+        assert _attestation_release_pass(escrow) == {}
+        assert rpc.release_calls == []
+
+
+class TestAttestationBinding:
+    """Only a sealed record bound to this escrow's parties may release."""
+
+    @pytest.mark.parametrize(
+        "mutate",
+        [
+            lambda r: r.update(status="pending", block_height=None, state="pending"),
+            lambda r: r["payload"].update(job_id="t-other"),
+            lambda r: r["payload"].update(provider_address="0xMallory"),
+            lambda r: r.update(sender="0xMallory"),
+            lambda r: r["payload"].update(status="failed"),
+            lambda r: r["payload"].update(actual_cost="not-a-number"),
+        ],
+        ids=["unsealed", "wrong-job", "wrong-provider", "wrong-sender", "not-completed", "bad-cost"],
+    )
+    def test_nonconforming_attestation_ignored(self, env, mutate):
+        escrow, rpc = env
+        row = _attestation_row("t-bind")
+        mutate(row)
+        rpc.rows = [row]
+        entry = _locked(escrow, "t-bind")
+
+        found = _attestation_release_pass(escrow)
+
+        assert found == {}
+        assert rpc.release_calls == []
+        assert entry.status == EscrowStatus.LOCKED
+
+    def test_probe_failure_is_not_death(self, env):
+        """An unreadable chain answer is 'unknown', never 'no attestation'
+        acted on — and never a release."""
+        escrow, rpc = env
+        rpc.probe_fails = True
+        entry = _locked(escrow, "t-probe")
+
+        assert _attestation_release_pass(escrow) == {}
+        assert entry.status == EscrowStatus.LOCKED
+
+
+class TestExpireOrdering:
+    """HIGH-3: attested rows release; never-attested delivered rows refund + flag."""
+
+    def test_attested_expired_escrow_releases_not_refunds(self, env):
+        """The money-critical ordering pin: an escrow past expires_at with a
+        sealed attestation must RELEASE in the same sweep that would refund
+        it — including rows demoted back to LOCKED by the terminal-settle
+        sweeper (#3049 convergence)."""
+        escrow, rpc = env
+        rpc.rows = [_attestation_row("t-exp-att")]
+        entry = _locked(escrow, "t-exp-att", expires_in=-10)
+        # Simulate the #3049 shape: the row sat terminal and was demoted.
+        escrow.refund(entry.escrow_id, submitter=lambda *_a: "0x" + "22" * 32)
+        assert entry.status == EscrowStatus.REFUNDED
+        assert escrow.demote_unsealed_settle(
+            entry,
+            expected_status=EscrowStatus.REFUNDED,
+            expected_settle_tx_hash="0x" + "22" * 32,
+            reason="settle_tx_absent_from_chain",
+            evidence={},
+        )
+
+        expired = _escrow_sweep_once(escrow)
+
+        assert expired == []
+        assert entry.status == EscrowStatus.RELEASED
+        assert rpc.release_calls and rpc.release_calls[0]["job_tx_hash"] == JOB_TX
+        assert rpc.refund_calls == []
+
+    def test_never_attested_delivered_expiry_refunds_and_flags(self, env):
+        """HIGH-1 residual: delivered work + no attestation → buyer refund
+        stands, but the row is flagged unpaid_work_review for the operator."""
+        escrow, rpc = env
+        entry = _locked(escrow, "t-never", expires_in=-10)
+        entry.metadata["result_delivered_at"] = time.time() - 100
+        escrow.persist_entry(entry)
+
+        expired = _escrow_sweep_once(escrow)
+
+        assert [e.escrow_id for e in expired] == [entry.escrow_id]
+        assert entry.status == EscrowStatus.REFUNDED
+        assert rpc.refund_calls and rpc.refund_calls[0]["reason"] == "expired"
+        assert entry.metadata["unpaid_work_review"] == "expired_without_attestation"
+
+    def test_undelivered_expiry_refunds_unflagged(self, env):
+        """No delivery evidence → ordinary timeout refund, no review flag."""
+        escrow, rpc = env
+        entry = _locked(escrow, "t-idle", expires_in=-10)
+
+        expired = _escrow_sweep_once(escrow)
+
+        assert len(expired) == 1
+        assert entry.status == EscrowStatus.REFUNDED
+        assert "unpaid_work_review" not in entry.metadata
+
+    def test_attested_but_release_failed_is_not_flagged_unpaid(self, env, monkeypatch):
+        """An attestation that exists but whose release failed this pass is
+        NOT the never-attest shape — no unpaid_work flag."""
+        escrow, rpc = env
+        rpc.rows = [_attestation_row("t-attfail")]
+
+        def _boom(job_id, **kwargs):
+            raise RuntimeError("chain unreachable")
+
+        monkeypatch.setattr(rpc, "release", _boom)
+        entry = _locked(escrow, "t-attfail", expires_in=-10)
+        entry.metadata["result_delivered_at"] = time.time() - 100
+        escrow.persist_entry(entry)
+
+        expired = _escrow_sweep_once(escrow)
+
+        # Release failed → expire refunds (funds must not strand), but the
+        # row is not flagged as never-attested.
+        assert len(expired) == 1
+        assert entry.status == EscrowStatus.REFUNDED
+        assert "unpaid_work_review" not in entry.metadata
+        assert entry.metadata["attestation_job_tx_hash"] == JOB_TX
+
+    def test_sweep_is_idempotent(self, env):
+        escrow, rpc = env
+        rpc.rows = [_attestation_row("t-idem")]
+        _locked(escrow, "t-idem")
+
+        _escrow_sweep_once(escrow)
+        _escrow_sweep_once(escrow)
+
+        assert len(rpc.release_calls) == 1
+        entry = escrow.get_escrow_for_task("t-idem")
+        assert entry.status == EscrowStatus.RELEASED
+
+
+class TestEscrowEvidenceStamping:
+    """The message hook records delivery/attestation evidence on LOCKED rows."""
+
+    def _req(self, message_type: str, content: dict) -> SendMessageRequest:
+        return SendMessageRequest(sender="buyer", recipient="provider", content=content, message_type=message_type)
+
+    def test_task_result_stamps_delivery(self, env):
+        escrow, _rpc = env
+        entry = _locked(escrow, "t-ev")
+
+        _note_task_escrow_evidence(self._req("task_result", {"task_id": "t-ev", "status": "success"}), "m1")
+
+        assert entry.metadata["result_delivered_at"]
+        assert entry.metadata["result_delivered_message_id"] == "m1"
+
+    def test_failed_result_does_not_stamp_delivery(self, env):
+        escrow, _rpc = env
+        entry = _locked(escrow, "t-evf")
+
+        _note_task_escrow_evidence(self._req("task_result", {"task_id": "t-evf", "status": "failed"}), "m2")
+
+        assert "result_delivered_at" not in entry.metadata
+
+    def test_task_attest_stamps_attestation(self, env):
+        escrow, _rpc = env
+        entry = _locked(escrow, "t-evatt")
+
+        _note_task_escrow_evidence(
+            self._req("task_attest", {"task_id": "t-evatt", "job_tx_hash": JOB_TX, "result_hash": "0xrh"}), "m3"
+        )
+
+        assert entry.metadata["attestation_job_tx_hash"] == JOB_TX
+        assert entry.metadata["attestation_result_hash"] == "0xrh"
+
+    def test_terminal_entry_not_stamped(self, env):
+        escrow, _rpc = env
+        entry = _locked(escrow, "t-evt")
+        escrow.refund(entry.escrow_id)
+
+        _note_task_escrow_evidence(self._req("task_result", {"task_id": "t-evt", "status": "success"}), "m4")
+
+        assert "result_delivered_at" not in entry.metadata
+
+
+class TestAdminSettleEndpoints:
+    """The operator review path for the never-attest residual."""
+
+    @pytest.fixture
+    def client_env(self, env, monkeypatch):
+        escrow, rpc = env
+        monkeypatch.setattr(state, "task_distributor", None)
+        # Auth-mode disabled keeps the admin gate a no-op so the settle
+        # semantics are exercised; the enforce-mode pin below covers the gate.
+        monkeypatch.setattr(settings, "agent_msg_signature_mode", "disabled")
+        app = FastAPI()
+        app.include_router(tasks_router.router, prefix="/v1")
+        return TestClient(app), escrow, rpc
+
+    def test_admin_release_without_attestation(self, client_env):
+        """Operator override: release a LOCKED escrow with a reason, no
+        job_tx_hash — the evidence-based remedy for never-attested work."""
+        client, escrow, rpc = client_env
+        entry = _locked(escrow, "t-admin-rel")
+
+        resp = client.post(
+            f"/v1/tasks/escrow/{entry.escrow_id}/release",
+            json={"reason": "delivered result verified off-chain; buyer never attested"},
+        )
+
+        assert resp.status_code == 200, resp.text
+        assert entry.status == EscrowStatus.RELEASED
+        assert entry.metadata["operator_release_reason"].startswith("delivered result")
+        assert rpc.release_calls and rpc.release_calls[0]["job_id"] == "t-admin-rel"
+
+    def test_admin_release_with_attestation_verified(self, client_env, monkeypatch):
+        """job_tx_hash on the admin path runs the same verification as
+        /complete — a bogus hash is refused, not released."""
+        client, escrow, rpc = client_env
+        entry = _locked(escrow, "t-admin-att")
+        # No attestation rows → verification cannot resolve the hash.
+        rpc.rows = []
+
+        resp = client.post(
+            f"/v1/tasks/escrow/{entry.escrow_id}/release",
+            json={"reason": "reviewed", "job_tx_hash": JOB_TX},
+        )
+
+        # _verify_buyer_attestation uses transaction_status (returns None
+        # here) → 503 retryable, and nothing is released.
+        assert resp.status_code == 503, resp.text
+        assert entry.status == EscrowStatus.LOCKED
+
+    def test_admin_refund(self, client_env):
+        client, escrow, rpc = client_env
+        entry = _locked(escrow, "t-admin-ref")
+
+        resp = client.post(
+            f"/v1/tasks/escrow/{entry.escrow_id}/refund",
+            json={"reason": "buyer abandoned; no result delivered"},
+        )
+
+        assert resp.status_code == 200, resp.text
+        assert entry.status == EscrowStatus.REFUNDED
+        assert entry.metadata["operator_refund_reason"].startswith("buyer abandoned")
+        assert rpc.refund_calls and rpc.refund_calls[0]["reason"] == "operator_refund"
+
+    def test_admin_release_rejects_non_locked(self, client_env):
+        client, escrow, _rpc = client_env
+        entry = _locked(escrow, "t-admin-term")
+        escrow.refund(entry.escrow_id)
+
+        resp = client.post(
+            f"/v1/tasks/escrow/{entry.escrow_id}/release",
+            json={"reason": "too late"},
+        )
+        assert resp.status_code == 409, resp.text
+
+    def test_admin_endpoints_require_reason(self, client_env):
+        client, escrow, _rpc = client_env
+        entry = _locked(escrow, "t-admin-noreason")
+
+        resp = client.post(f"/v1/tasks/escrow/{entry.escrow_id}/release", json={})
+        assert resp.status_code == 422, resp.text
+
+    def test_admin_gate_enforce_mode_401(self, client_env, monkeypatch):
+        """In enforce mode the operator endpoints are admin-gated."""
+        client, escrow, _rpc = client_env
+        monkeypatch.setattr(settings, "agent_msg_signature_mode", "enforce")
+        entry = _locked(escrow, "t-admin-401")
+
+        resp = client.post(
+            f"/v1/tasks/escrow/{entry.escrow_id}/release",
+            json={"reason": "reviewed"},
+        )
+        assert resp.status_code == 401, resp.text

@@ -882,6 +882,14 @@ def _offer_reject_reason(
 # days later and a request flood grew the state file without bound.
 _QUOTE_TTL_SECONDS = float(os.environ.get("AGENT_QUOTE_TTL_SECONDS", "3600"))
 _QUOTE_MAX_ENTRIES = int(os.environ.get("AGENT_QUOTE_MAX_ENTRIES", "500"))
+# #3085: a quote bound to an escrow (accepted work, delivered result awaiting
+# attestation, parked unsealed-lock accept) is retained until the escrow's
+# own expiry plus this grace — the flat TTL used to prune it mid-window and
+# silently drop the attestation/release state, making slow honest cycles
+# structurally unpayable. The coordinator's server-side release covers the
+# case where the quote is gone anyway; this keeps the fast path alive for
+# the escrow's whole funding window.
+_QUOTE_POST_EXPIRY_GRACE_SECONDS = float(os.environ.get("AGENT_QUOTE_POST_EXPIRY_GRACE_SECONDS", "900"))
 
 
 def _quote_age_ok(entry: dict[str, Any], now: float) -> bool:
@@ -891,9 +899,22 @@ def _quote_age_ok(entry: dict[str, Any], now: float) -> bool:
         # cap still bounds the map.
         return True
     try:
-        return now - float(ts) <= _QUOTE_TTL_SECONDS
+        quoted_at = float(ts)
     except (TypeError, ValueError):
         return False
+    if now - quoted_at <= _QUOTE_TTL_SECONDS:
+        return True
+    # #3085: escrow-bound quotes outlive the flat TTL — retention binds to
+    # the escrow's expires_at (+ grace for attest+release to land), never
+    # to a fixed hour.
+    expires_at = entry.get("escrow_expires_at")
+    if expires_at is not None:
+        try:
+            if now <= float(expires_at) + _QUOTE_POST_EXPIRY_GRACE_SECONDS:
+                return True
+        except (TypeError, ValueError):
+            pass
+    return False
 
 
 def _prune_quotes(quotes: dict[str, Any]) -> dict[str, Any]:
@@ -1225,6 +1246,11 @@ def _run_accepted_task(
     escrow: dict[str, Any] | None,
 ) -> str:
     """Execute (or replay) an accepted task whose escrow gate passed."""
+    # #3085: bind the quote's retention to the escrow's own expiry — the
+    # attestation/release window is the escrow's funding window, not the
+    # flat quote TTL.
+    if escrow:
+        quote["escrow_expires_at"] = _escrow_expires_at(escrow)
     req = quote["request"]
     service_type = req.get("service_type", "")
     handler = SERVICE_HANDLERS.get(service_type)
@@ -1282,7 +1308,12 @@ def _handle_task_attest(
     task_id = str(content.get("task_id") or "")
     quote = state["quotes"].get(task_id)
     if not quote:
-        logger.warning("TaskAttest for unknown/unquoted task %s — ignored", task_id)
+        # #3085: a pruned quote no longer strands the release — the
+        # coordinator's attestation sweep discovers the sealed
+        # software_job record on-chain and settles the escrow itself.
+        logger.info(
+            "TaskAttest for unknown/unquoted task %s — ignored (coordinator attestation sweep covers release)", task_id
+        )
         return None
     buyer = str(message.get("sender") or "")
     quoted_buyer = str(quote.get("buyer") or "")
@@ -1413,7 +1444,9 @@ def _deliver_and_release(
         # #2908: keep the quote — work is done and the result was sent, but
         # the buyer's escrow is still locked. A redelivered task_accept or
         # the sweep retry replays the stored result and retries only the
-        # release; _prune_quotes' TTL bounds the retry window.
+        # release; #3085 binds quote retention to the escrow's expiry (+
+        # grace), and the coordinator's attestation sweep is the backstop
+        # when this map loses the quote anyway.
         logger.error("Task %s executed (result %s) but escrow release call failed — quote retained", task_id, result_ref)
     return "executed"
 
