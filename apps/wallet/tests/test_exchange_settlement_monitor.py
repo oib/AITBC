@@ -27,6 +27,7 @@ from wallet_app.bridge.bridge_db import (
     init_db,
     insert_exchange_prepay_deposit,
     insert_exchange_settlement,
+    insert_monitor_mark,
     insert_sell_lock,
     monitor_mark,
     update_exchange_settlement,
@@ -2461,3 +2462,124 @@ class TestPreIntentReleaseRetry:
         fresh = get_exchange_settlement("trade", 1)
         assert fresh["status"] == "releasing"
         assert len(exchange_env["eth_sends"]) == 1
+
+
+class TestPerPollScanBounds:
+    """#3373: per-poll work must not scale with all history — synced mirror
+    rows, resolved stray locks, and credited prepay deposits are bounded
+    by marks instead of being re-scanned (and re-posted) every poll."""
+
+    @pytest.mark.asyncio
+    async def test_mirror_pass_skips_synced_rows(self, exchange_env):
+        """A trade whose mirror already sits at the ledger status is marked
+        ``mirror:<ref>`` and the next pass never opens exchange.db for it."""
+        cfg = _cfg(exchange_env)
+        tid = _insert_trade(exchange_env, settlement_state="settled")
+        sid = insert_exchange_settlement("trade", tid)
+        update_exchange_settlement(sid, "settled")
+        await esm._mirror_pass(cfg)  # first pass: reads mirror, marks synced
+        assert monitor_mark(f"mirror:{tid}")["detail"] == "settled"
+        with patch(
+            "wallet_app.bridge.exchange_settlement_driver._ro_one",
+            side_effect=AssertionError("exchange.db read on a synced row"),
+        ):
+            await esm._mirror_pass(cfg)
+        assert [p for p in exchange_env["posts"] if p["event"] == "trade_state"] == []
+
+    @pytest.mark.asyncio
+    async def test_mirror_pass_missing_trade_is_terminal_unknown_once(self, exchange_env, caplog):
+        """A settlement row whose trade is gone from exchange.db (written
+        off / pruned) logs ONE error, gets a ``mirror_absent`` mark, and is
+        never replayed — previously it replayed-from-'locked' and 404-posted
+        every poll."""
+        cfg = _cfg(exchange_env)
+        sid = insert_exchange_settlement("trade", 999999)  # deliberately no trades row
+        update_exchange_settlement(sid, "settled")
+        with caplog.at_level(logging.ERROR):
+            await esm._mirror_pass(cfg)
+            await esm._mirror_pass(cfg)
+        errs = [r for r in caplog.records if r.levelno >= logging.ERROR and "999999" in r.getMessage()]
+        assert len(errs) == 1
+        assert monitor_mark("mirror_absent:999999") is not None
+        assert exchange_env["posts"] == []
+        # The absent mark filters the row out of the pass entirely.
+        with patch(
+            "wallet_app.bridge.exchange_settlement_driver._ro_one",
+            side_effect=AssertionError("exchange.db read on an absent-marked row"),
+        ):
+            await esm._mirror_pass(cfg)
+
+    @pytest.mark.asyncio
+    async def test_mirror_pass_reprocesses_on_status_change(self, exchange_env):
+        """The sync mark records WHICH status was replayed — a ledger
+        transition re-opens the row for the next pass."""
+        cfg = _cfg(exchange_env)
+        tid = _insert_trade(exchange_env, settlement_state="locked")
+        sid = insert_exchange_settlement("trade", tid)
+        update_exchange_settlement(sid, "releasing")
+        await esm._mirror_pass(cfg)
+        assert monitor_mark(f"mirror:{tid}")["detail"] == "releasing"
+        n_posts = len(exchange_env["posts"])
+        await esm._mirror_pass(cfg)  # synced at 'releasing' — quiet
+        assert len(exchange_env["posts"]) == n_posts
+        update_exchange_settlement(sid, "settled")
+        await esm._mirror_pass(cfg)  # status moved — replays the new path
+        assert len(exchange_env["posts"]) > n_posts
+        assert monitor_mark(f"mirror:{tid}")["detail"] == "settled"
+
+    def test_prepay_rows_exclude_marked_deposits(self, exchange_env):
+        """Deposits carrying a terminal ``credit:`` mark never leave the
+        SQL — the scan set is only rows still owed a decision."""
+        insert_exchange_prepay_deposit("0xold1", "0xfrom", Decimal("0.01"), SELLER_AIT)
+        insert_exchange_prepay_deposit("0xold2", "0xfrom", Decimal("0.01"), SELLER_AIT)
+        insert_exchange_prepay_deposit("0xfresh", "0xfrom", Decimal("0.01"), SELLER_AIT)
+        insert_monitor_mark("credit:0xold1", outcome="credited")
+        insert_monitor_mark("credit:0xold2", outcome="unattributable")
+        rows = esm._bridge_db_prepay_rows()
+        assert [r[0] for r in rows] == ["0xfresh"]
+
+    @pytest.mark.asyncio
+    async def test_straylock_mark_skips_resolved_orders(self, exchange_env):
+        """An order whose remainder already refunded is marked
+        ``straylock:<id>`` — the next scan makes no per-order trade reads."""
+        cfg = _cfg(exchange_env)
+        oid = _insert_order(
+            exchange_env,
+            status="expired",
+            funded_state="backing_expired",
+            backing_tx_hash="0xback",
+            locked_ticks=1_500_000_000,
+        )
+        _insert_trade(exchange_env, amount="10", fee_ait="0.05", sell_order_id=oid, settlement_state="settled")
+        stats = {"refunds": 0}
+        await esm._refund_stranded_locks(cfg, stats)
+        assert stats["refunds"] == 1
+        assert monitor_mark(f"straylock:{oid}")["outcome"] == "refunding"
+        real_ro_all = esm._ro_all
+
+        def _guard_ro_all(cfg_, sql, params=()):
+            if "FROM trades" in sql:
+                raise AssertionError("per-order trade query on a resolved order")
+            return real_ro_all(cfg_, sql, params)
+
+        with patch("wallet_app.bridge.exchange_settlement_monitor._ro_all", _guard_ro_all):
+            await esm._refund_stranded_locks(cfg, {})
+
+    @pytest.mark.asyncio
+    async def test_straylock_no_remainder_marked_terminal(self, exchange_env):
+        """A fully-drawn lock marks ``no_remainder`` — the remainder can
+        only shrink, so the order is never re-evaluated."""
+        cfg = _cfg(exchange_env)
+        oid = _insert_order(
+            exchange_env,
+            status="expired",
+            funded_state="backing_expired",
+            backing_tx_hash="0xback",
+            locked_ticks=1_000_000_000,  # 10 AIT locked
+        )
+        _insert_trade(exchange_env, amount="10", fee_ait="0", sell_order_id=oid, settlement_state="settled")
+        stats = {"refunds": 0}
+        await esm._refund_stranded_locks(cfg, stats)
+        assert stats["refunds"] == 0
+        assert monitor_mark(f"straylock:{oid}")["outcome"] == "no_remainder"
+        assert get_exchange_settlement("order_refund", oid) is None

@@ -637,6 +637,35 @@ def update_monitor_mark(mark: str, outcome: str) -> None:
     conn.close()
 
 
+def upsert_monitor_mark(mark: str, detail: str | None = None, outcome: str | None = None) -> None:
+    """Insert-or-refresh a mark — for state that legitimately changes
+    (the mirror-sync mark records which ledger status was last replayed,
+    #3373). Unlike ``insert_monitor_mark`` this updates ``detail``/
+    ``outcome`` on conflict."""
+    conn = _connect_db()
+    conn.execute(
+        "INSERT INTO exchange_monitor_marks (mark, detail, outcome) VALUES (?, ?, ?) "
+        "ON CONFLICT(mark) DO UPDATE SET detail = excluded.detail, outcome = excluded.outcome",
+        (mark, detail, outcome),
+    )
+    conn.commit()
+    conn.close()
+
+
+def monitor_marks_with_prefix(prefix: str) -> dict[str, dict[str, Any]]:
+    """All marks under ``prefix`` in ONE read — per-poll passes bulk-load
+    their skip-set instead of one query per history row (#3373)."""
+    conn = _connect_db()
+    try:
+        rows = conn.execute(
+            "SELECT mark, detail, outcome, created_at FROM exchange_monitor_marks WHERE mark LIKE ?",
+            (prefix + "%",),
+        ).fetchall()
+    finally:
+        conn.close()
+    return {r[0]: {"mark": r[0], "detail": r[1], "outcome": r[2], "created_at": r[3]} for r in rows}
+
+
 def monitor_mark(mark: str) -> dict[str, Any] | None:
     conn = _connect_db()
     cursor = conn.cursor()
