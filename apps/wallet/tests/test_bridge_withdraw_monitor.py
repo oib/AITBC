@@ -230,6 +230,49 @@ class TestReleaseEthForWithdrawal:
         assert record["status"] == "insufficient_reserve"
 
     @pytest.mark.asyncio
+    async def test_release_does_not_double_count_own_row(self, monitor_env, seed_withdrawal, monkeypatch):
+        """#3329: the row being released must be excluded from the reserve —
+        its amount_eth is already inside `required`. Balance 0.002 covers
+        required 0.0011 but not required + own-row 0.001."""
+
+        async def _coro(value):
+            return value
+
+        monkeypatch.setattr(
+            monitor_env,
+            "_eth_balance",
+            lambda address: asyncio.ensure_future(_coro(Decimal("0.002"))),
+        )
+        monkeypatch.setattr(
+            monitor_env,
+            "_eth_gas_price",
+            lambda: asyncio.ensure_future(_coro(1_000_000_000)),
+        )
+        # ETH_WITHDRAW_GAS=100000 -> gas 0.0001; required = 0.001 + 0.0001.
+        # Without the exclude the reserve adds the row's own 0.001:
+        # available = 0.002 - 0.001 = 0.001 < 0.0011 -> release refused.
+
+        async def _nonce(address):
+            return 7
+
+        async def _broadcast(raw):
+            return "0x" + "ee" * 32
+
+        monkeypatch.setattr(monitor_env, "_eth_nonce", _nonce)
+        monkeypatch.setattr(monitor_env, "_broadcast_release_tx", _broadcast)
+
+        eth_tx_hash = await monitor_env._release_eth_for_withdrawal(
+            withdrawal_id="withdrawal_abc",
+            ait_tx_hash=seed_withdrawal,
+            eth_address="0x2222222222222222222222222222222222222222",
+            amount_eth=Decimal("0.001"),
+        )
+        assert eth_tx_hash.startswith("0x") and len(eth_tx_hash) == 66
+        record = get_withdrawal_by_ait_tx_hash(seed_withdrawal)
+        assert record["status"] == "releasing"
+        assert record["eth_tx_hash"] == eth_tx_hash
+
+    @pytest.mark.asyncio
     async def test_reserve_guard_accounts_for_pending_withdrawals(self, monitor_env, monkeypatch):
         # Create a large pending withdrawal consuming almost all available ETH.
         insert_withdrawal(

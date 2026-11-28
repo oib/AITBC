@@ -384,6 +384,7 @@ def _reserve_term(term: str, reader: Any, *args: Any, missing_table_zero: bool =
 def _pending_eth_reserve(
     exclude_sell_lock: str | None = None,
     exclude_settlement: str | None = None,
+    exclude_withdrawal: str | None = None,
 ) -> Decimal:
     """Sum of ETH currently allocated to pending or insufficient-reserve withdrawals.
 
@@ -397,7 +398,9 @@ def _pending_eth_reserve(
     pass discount the row it is about to pay — that row's eth_amount is
     already inside the payment's ``required``, so leaving it in the
     reserve double-counts it and max-size releases can never clear the
-    available-balance gate.
+    available-balance gate. ``exclude_withdrawal`` (#3329) is the same
+    discount for the withdrawals term: the row being released is 'pending'
+    and its amount_eth sits in both ``required`` and this sum.
 
     #3072: every term is three-state — unprovisioned (zero), healthy
     (value), unknown (read failure). Unknown raises
@@ -409,7 +412,16 @@ def _pending_eth_reserve(
 
     withdraw_sum = _reserve_term(
         "withdrawals",
-        lambda: Decimal(sum((Decimal(w["amount_eth"]) for w in get_pending_withdrawals()), Decimal("0"))),
+        lambda: Decimal(
+            sum(
+                (
+                    Decimal(w["amount_eth"])
+                    for w in get_pending_withdrawals()
+                    if exclude_withdrawal is None or w["ait_tx_hash"] != exclude_withdrawal
+                ),
+                Decimal("0"),
+            )
+        ),
         missing_table_zero=True,
     )
     sell_sum = _reserve_term(
@@ -730,7 +742,10 @@ async def _release_eth_for_withdrawal(
     gas_limit = await _release_gas_limit(eth_address, amount_eth)
     estimated_gas_cost_eth = Decimal(gas_price * gas_limit) / Decimal(10**18)
     required = amount_eth + estimated_gas_cost_eth
-    available = await _eth_balance(ETH_WALLET_ADDRESS) - _pending_eth_reserve()
+    # #3329: exclude this withdrawal's own amount_eth — it is already
+    # inside `required`; counting it in the reserve double-charges the
+    # row and anything above ~half the float fails the gate.
+    available = await _eth_balance(ETH_WALLET_ADDRESS) - _pending_eth_reserve(exclude_withdrawal=ait_tx_hash)
     if available < required:
         # #3328: a low float is retry-later, not a release failure — park
         # the row in 'insufficient_reserve' (reserve-counted; the
