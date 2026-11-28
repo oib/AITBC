@@ -30,23 +30,16 @@ class TestTradingSettings:
 
         s = Settings()
         assert s.blockchain_rpc_url == "http://127.0.0.1:8202"
-        assert s.bridge_rpc_url == "http://127.0.0.1:8202"
         assert s.default_chain_id == "bc-2"
-        assert s.matching_enabled is True
-        assert s.execution_timeout == 300
-        assert s.island_registry_sync_interval == 300
-        assert s.bind_port == 8104
 
     def test_settings_env_override(self, monkeypatch):
         from trading_service.config import Settings
 
         monkeypatch.setenv("TRADING_BLOCKCHAIN_RPC_URL", "http://node:8202")
         monkeypatch.setenv("TRADING_DEFAULT_CHAIN_ID", "test-chain")
-        monkeypatch.setenv("TRADING_MATCHING_ENABLED", "false")
         s = Settings()
         assert s.blockchain_rpc_url == "http://node:8202"
         assert s.default_chain_id == "test-chain"
-        assert s.matching_enabled is False
 
     def test_settings_not_8006(self):
         """Verify the stale port 8006 is NOT used."""
@@ -162,16 +155,6 @@ class TestBlockchainClient:
         with pytest.raises(httpx.ConnectError):
             await client.get_chain_health("chain-x")
         await client.aclose()
-
-
-class TestBridgeClient:
-    """Test the BridgeClient wrapper (B3)."""
-
-    def test_client_init(self):
-        from trading_service.clients.bridge import BridgeClient
-
-        client = BridgeClient(bridge_rpc_url="http://localhost:8202")
-        assert client is not None
 
 
 # ============================================================================

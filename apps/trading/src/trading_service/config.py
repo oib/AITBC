@@ -29,27 +29,19 @@ class Settings(ServiceSettings):
 
     model_config = SettingsConfigDict(env_prefix="trading_", env_file=".env", case_sensitive=False, extra="allow")
 
-    # Service bind (kept for backward compat with TRADING_BIND_HOST/PORT env vars;
-    # ServiceSettings also provides app_host/app_port)
-    # code default only; the effective bind is pinned per host in the systemd unit. the containers run no firewall of their own, so a bind-all default is reachable by every other container on the bridge; accepted deviation tracked in docs/deployment/NETWORK_POLICY.md, not a safe fallback
-    bind_host: str = Field(default="0.0.0.0")
-    bind_port: int = Field(default=8104)
+    # Bind host/port are not Settings fields: main.py reads TRADING_BIND_HOST /
+    # TRADING_BIND_PORT directly and the unit pins the effective bind
+    # (ServiceSettings app_host/app_port are the typed equivalents).
 
     # Blockchain integration — port 8202 is the canonical blockchain RPC port
     blockchain_rpc_url: str = Field(default=BLOCKCHAIN_RPC_URL)
     blockchain_rpc_api_key: str | None = Field(default=None, alias="BLOCKCHAIN_RPC_API_KEY")
-    bridge_rpc_url: str = Field(default=BLOCKCHAIN_RPC_URL)  # bridge is on blockchain node
     default_chain_id: str = Field(default="bc-2")
 
     # Exchange deposit treasury address (#3284, same contract as the
     # coordinator-api copy from #2709): create-payment answers 501 while
     # this is unset, blank, or the zero address — never a burn address.
     exchange_deposit_address: str = Field(default="")
-
-    # Inter-chain trading parameters
-    matching_enabled: bool = Field(default=True)
-    execution_timeout: int = Field(default=300)  # seconds
-    island_registry_sync_interval: int = Field(default=300)  # seconds
 
     # HTTP client timeout
     http_timeout: float = Field(default=10.0)
@@ -63,8 +55,6 @@ class Settings(ServiceSettings):
     rate_limit_window_seconds: int = Field(default=60)
 
     # v0.8.1: Offer sync settings
-    offer_sync_enabled: bool = Field(default=True)
-    offer_sync_interval_seconds: int = Field(default=60)
     offer_staleness_threshold_seconds: int = Field(default=300)  # 5 min default
     offer_cache_ttl_seconds: int = Field(default=300)
     # #1696: drop gossip OfferEvents older than the last one applied for the
@@ -74,19 +64,15 @@ class Settings(ServiceSettings):
     # a single publishing node, so per-key clock skew across hosts does not
     # apply; unparseable timestamps are never dropped.
     offer_event_stale_guard_enabled: bool = Field(default=True)
-    offer_sync_max_bandwidth_kbps: int = Field(default=100)
     # Per-chain staleness overrides (JSON env var)
     offer_per_chain_staleness: dict[str, int] = Field(default_factory=dict)
 
     # v0.8.2: Offer subscription settings
-    offer_subscription_enabled: bool = Field(default=True)
     offer_subscription_debounce_ms: int = Field(default=1000)
     offer_subscription_fallback_to_polling: bool = Field(default=True)
-    offer_subscription_reconnect_delay_seconds: int = Field(default=5)
     offer_subscription_heartbeat_seconds: int = Field(default=20)
     # v0.8.2 §B20: Polling fallback thresholds
     subscription_silent_threshold_multiplier: int = Field(default=2)  # silent after 2x heartbeat
-    subscription_max_reconnect_attempts: int = Field(default=3)
     subscription_reconnect_interval_seconds: int = Field(default=60)  # re-establish gossip every 60s
     # v0.8.2 §B18: Gossip backend config (mirrors blockchain-node gossip settings)
     gossip_backend: str = Field(default="broadcast")  # "broadcast" (Redis pub/sub) | "memory"
