@@ -46,12 +46,9 @@ PYTHONPATH=/opt/aitbc:/opt/aitbc/apps/trading/src venv/bin/python -m trading_ser
 ```
 apps/trading/
 ├── aitbc-trading.service     # systemd unit
-├── aitbc-trading-wrapper.py
 ├── alembic/                  # DB migrations (env.py, versions/)
 ├── alembic.ini
 ├── pyproject.toml
-├── examples/
-├── scripts/
 ├── src/trading_service/
 │   ├── main.py               # FastAPI app + uvicorn entry
 │   ├── config.py             # settings (env-driven)
