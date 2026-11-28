@@ -226,7 +226,7 @@ def rate_limit(
     P = ParamSpec("P")
 
     def decorator(func: Callable[P, Any]) -> Callable[P, Any]:
-        limiter_name = f"rl_{rate}_{per}_{id(key_func)}_{func.__name__}"
+        limiter_name = f"rl_{rate}_{per}_{id(key_func)}_{func.__module__}.{func.__qualname__}"
         _limiter = get_rate_limiter(limiter_name, rate=rate, per=per)
         if asyncio.iscoroutinefunction(func):
 

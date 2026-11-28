@@ -168,3 +168,28 @@ class TestServiceWiring:
         assert any(v is not None for v in include), "expected an include_paths-scoped limiter"
         for call in calls:
             assert _kwarg(call, "key_func") is not None
+
+
+def test_same_named_handlers_get_distinct_limiters_3112() -> None:
+    """#3112: @rate_limit must key the limiter by module+qualname, not
+    func.__name__ alone — same-named handlers in different routers
+    (agent-coordinator GET /discover vs POST /agents/discover) shared one
+    per-client bucket."""
+    from aitbc import rate_limiting as rl
+
+    def make(module: str):
+        async def handler() -> None:  # noqa: ARG001 - decorated stand-in
+            return None
+
+        handler.__name__ = "discover_agents"
+        handler.__qualname__ = "discover_agents"
+        handler.__module__ = module
+        return rl.rate_limit(rate=5, per=60)(handler)
+
+    before = set(rl._rate_limiters)
+    make("agent_app.routers.agents")
+    make("agent_app.routers.messages")
+    new_keys = set(rl._rate_limiters) - before
+    assert len(new_keys) == 2
+    assert any("routers.agents" in k for k in new_keys)
+    assert any("routers.messages" in k for k in new_keys)
