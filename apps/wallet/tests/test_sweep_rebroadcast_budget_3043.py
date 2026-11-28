@@ -14,6 +14,7 @@ Pins:
 """
 
 import json
+import sqlite3
 from decimal import Decimal
 from types import SimpleNamespace
 
@@ -119,6 +120,15 @@ def _refunding_settlement(rebroadcasts: int = 0) -> dict:
         sweep_rebroadcasts=rebroadcasts,
         expected_statuses={"locked"},
     )
+    # #3379: these rows model pre-existing in-flight sweeps — backdate
+    # created_at before the lock_tx_hash anchor column so the anchor-less
+    # legacy pass applies (this file tests the rebroadcast budget, not
+    # the anchor gate; anchor coverage lives in
+    # test_exchange_missing_lock_anchor_3379).
+    conn = sqlite3.connect(bridge_db.DB_PATH)
+    conn.execute("UPDATE exchange_settlements SET created_at = '2026-11-01 00:00:00' WHERE id = ?", (sid,))
+    conn.commit()
+    conn.close()
     row = get_exchange_settlement("trade", 42)
     assert row is not None
     return row
