@@ -49,6 +49,7 @@ MENU = [
     ("/explorer.html", "Explorer"),
     ("/marketplace.html", "Marketplace"),
     ("/bridges.html", "Bridges"),
+    ("/agents.html", "Agents"),
     ("/alerts.html", "Status"),
     ("/messages.html", "Messages"),
 ]

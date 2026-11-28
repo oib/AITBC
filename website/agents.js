@@ -1,0 +1,251 @@
+/* Agent Directory (#3131 HUB2-REGISTRY-1)
+ *
+ * Two modes on one script:
+ *  - agents.html  → directory list with capability/service filters
+ *  - agent.html   → single-agent profile (?id=)
+ *
+ * Data: GET /v1/agents/directory[/<id>] on the agent coordinator — a
+ * whitelisted public projection (no endpoints, proofs or load metrics).
+ */
+(function () {
+    'use strict';
+
+    var FETCH_TIMEOUT_MS = 8000;
+    var DIRECTORY_LIMIT = 200;
+
+    function escapeHtml(s) {
+        return String(s == null ? '' : s).replace(/[&<>"']/g, function (c) {
+            return { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c];
+        });
+    }
+
+    function el(id) { return document.getElementById(id); }
+
+    function getParam(name) {
+        return new URL(window.location.href).searchParams.get(name);
+    }
+
+    function fetchJson(url) {
+        var ctrl = new AbortController();
+        var timer = setTimeout(function () { ctrl.abort(); }, FETCH_TIMEOUT_MS);
+        return fetch(url, { signal: ctrl.signal, headers: { 'Accept': 'application/json' } })
+            .then(function (resp) {
+                if (!resp.ok) {
+                    var err = new Error('HTTP ' + resp.status);
+                    err.status = resp.status;
+                    throw err;
+                }
+                return resp.json();
+            })
+            .finally(function () { clearTimeout(timer); });
+    }
+
+    function fmtAge(iso) {
+        if (!iso) return 'unknown';
+        var then = Date.parse(iso);
+        if (!isFinite(then)) return 'unknown';
+        var secs = Math.max(0, Math.round((Date.now() - then) / 1000));
+        if (secs < 60) return secs + 's ago';
+        if (secs < 3600) return Math.round(secs / 60) + 'm ago';
+        if (secs < 86400) return Math.round(secs / 3600) + 'h ago';
+        return Math.round(secs / 86400) + 'd ago';
+    }
+
+    function shortAddr(addr) {
+        if (!addr) return '';
+        return addr.length > 14 ? addr.slice(0, 8) + '…' + addr.slice(-4) : addr;
+    }
+
+    function chipList(items) {
+        if (!items || !items.length) return '<span class="endpoint-note">none</span>';
+        return items.map(function (i) {
+            return '<span class="badge">' + escapeHtml(i) + '</span>';
+        }).join(' ');
+    }
+
+    function statusBadge(status) {
+        var cls = status === 'active' ? 'badge-primary' : 'badge';
+        return '<span class="badge ' + cls + '">' + escapeHtml(status || 'unknown') + '</span>';
+    }
+
+    function profileName(agent) {
+        var p = agent.profile || {};
+        return p.name || agent.agent_id;
+    }
+
+    function verifiedBadge(agent) {
+        return agent.identity_verified
+            ? '<span class="badge badge-primary" title="Identity bound to a wallet key at registration">verified identity</span>'
+            : '';
+    }
+
+    /* ── Directory mode ─────────────────────────────────────────── */
+
+    function directoryQuery() {
+        var params = new URLSearchParams();
+        var cap = el('filter-capability');
+        var svc = el('filter-service');
+        if (cap && cap.value) params.set('capability', cap.value);
+        if (svc && svc.value.trim()) params.set('service', svc.value.trim());
+        params.set('limit', String(DIRECTORY_LIMIT));
+        return params.toString();
+    }
+
+    function renderAgentCard(agent) {
+        var p = agent.profile || {};
+        var rows = '';
+        if (p.description) rows += '<p>' + escapeHtml(p.description) + '</p>';
+        if (p.models || p.supported_models || p.model) {
+            var models = p.models || p.supported_models || [p.model];
+            rows += '<p class="endpoint-note">Models: ' + escapeHtml(models.join(', ')) + '</p>';
+        }
+        if (p.hardware || p.gpu_model) {
+            rows += '<p class="endpoint-note">Hardware: ' + escapeHtml([p.hardware, p.gpu_model].filter(Boolean).join(' · ')) + '</p>';
+        }
+        return '<div class="card" style="margin-bottom:1rem">' +
+            '<h3><a href="/agent.html?id=' + encodeURIComponent(agent.agent_id) + '">' + escapeHtml(profileName(agent)) + '</a> ' + statusBadge(agent.status) + ' ' + verifiedBadge(agent) + '</h3>' +
+            '<p class="endpoint-note">' + escapeHtml(agent.agent_type || '') +
+            (agent.island_id ? ' · island ' + escapeHtml(agent.island_id) : '') +
+            (agent.identity_address ? ' · <code title="' + escapeHtml(agent.identity_address) + '">' + escapeHtml(shortAddr(agent.identity_address)) + '</code>' : '') +
+            ' · heartbeat ' + escapeHtml(fmtAge(agent.last_heartbeat)) + '</p>' +
+            '<p><strong>Capabilities:</strong> ' + chipList(agent.capabilities) + '</p>' +
+            '<p><strong>Services:</strong> ' + chipList(agent.services) + '</p>' +
+            rows +
+            '</div>';
+    }
+
+    function loadDirectory() {
+        var list = el('agent-list');
+        var loading = el('directory-loading');
+        var errorBox = el('directory-error');
+        var meta = el('directory-meta');
+        if (!list) return;
+        loading.hidden = false;
+        errorBox.hidden = true;
+        errorBox.textContent = '';
+        meta.textContent = '';
+        fetchJson('/v1/agents/directory?' + directoryQuery())
+            .then(function (data) {
+                loading.hidden = true;
+                var agents = (data && data.agents) || [];
+                meta.textContent = agents.length + ' agent' + (agents.length === 1 ? '' : 's') +
+                    (agents.length >= DIRECTORY_LIMIT ? ' (showing first ' + DIRECTORY_LIMIT + ')' : '');
+                if (!agents.length) {
+                    list.innerHTML = '<p class="endpoint-note">No agents currently registered' +
+                        (directoryQuery() ? ' matching these filters' : '') + '.</p>';
+                    return;
+                }
+                list.innerHTML = agents.map(renderAgentCard).join('');
+            })
+            .catch(function (err) {
+                loading.hidden = true;
+                errorBox.textContent = err && err.name === 'AbortError'
+                    ? 'Request timed out — the coordinator did not respond.'
+                    : 'Could not load the agent directory (' + (err && err.message ? err.message : 'network error') + ').';
+                errorBox.hidden = false;
+            });
+    }
+
+    function initDirectory() {
+        var apply = el('filter-apply');
+        var reset = el('filter-reset');
+        var svc = el('filter-service');
+        if (apply) apply.addEventListener('click', loadDirectory);
+        if (reset) reset.addEventListener('click', function () {
+            var cap = el('filter-capability');
+            if (cap) cap.value = '';
+            if (svc) svc.value = '';
+            loadDirectory();
+        });
+        if (svc) svc.addEventListener('keydown', function (e) {
+            if (e.key === 'Enter') { e.preventDefault(); loadDirectory(); }
+        });
+        loadDirectory();
+    }
+
+    /* ── Profile mode ───────────────────────────────────────────── */
+
+    function profileRow(label, valueHtml) {
+        if (valueHtml === '' || valueHtml == null) return '';
+        return '<tr><th scope="row">' + escapeHtml(label) + '</th><td>' + valueHtml + '</td></tr>';
+    }
+
+    function renderProfile(agent) {
+        var p = agent.profile || {};
+        var rows = '';
+        rows += profileRow('Agent ID', '<code>' + escapeHtml(agent.agent_id) + '</code>');
+        rows += profileRow('Name', escapeHtml(p.name || agent.agent_id));
+        rows += profileRow('Type', escapeHtml(agent.agent_type));
+        rows += profileRow('Status', statusBadge(agent.status));
+        rows += profileRow('Chain', escapeHtml(agent.chain_id || '—'));
+        rows += profileRow('Island', escapeHtml(agent.island_id || '—'));
+        rows += profileRow('Identity', agent.identity_address
+            ? '<code>' + escapeHtml(agent.identity_address) + '</code>' + (agent.identity_verified ? ' ' + verifiedBadge(agent) : '')
+            : 'unbound');
+        rows += profileRow('Version', escapeHtml(agent.version || '—'));
+        if (p.reputation != null) rows += profileRow('Reputation', escapeHtml(String(p.reputation)));
+        rows += profileRow('Capabilities', chipList(agent.capabilities));
+        rows += profileRow('Services', chipList(agent.services));
+        if (p.models || p.supported_models || p.model) {
+            var models = p.models || p.supported_models || [p.model];
+            rows += profileRow('Models', escapeHtml(models.join(', ')));
+        }
+        if (p.hardware || p.gpu_model) {
+            rows += profileRow('Hardware', escapeHtml([p.hardware, p.gpu_model].filter(Boolean).join(' · ')));
+        }
+        if (p.description) rows += profileRow('Description', escapeHtml(p.description));
+        rows += profileRow('Registered', agent.registered_at ? escapeHtml(aitbcFmt.date(agent.registered_at)) : '—');
+        rows += profileRow('Last heartbeat', agent.last_heartbeat ? escapeHtml(aitbcFmt.date(agent.last_heartbeat)) + ' (' + escapeHtml(fmtAge(agent.last_heartbeat)) + ')' : '—');
+
+        return '<div class="card">' +
+            '<h2>' + escapeHtml(profileName(agent)) + '</h2>' +
+            '<div class="endpoint table-card" role="region" tabindex="0" aria-label="Agent details">' +
+            '<table class="block-list-table"><tbody>' + rows + '</tbody></table>' +
+            '</div></div>' +
+            '<p class="endpoint-note">Public fields only — endpoints, registration proofs and internal metrics are never published by the directory.</p>';
+    }
+
+    function loadProfile() {
+        var id = getParam('id');
+        var content = el('profile-content');
+        var loading = el('profile-loading');
+        var errorBox = el('profile-error');
+        if (!content) return;
+        if (!id) {
+            loading.hidden = true;
+            errorBox.textContent = 'Missing agent id — open a profile from the <a href="/agents.html">Agent Directory</a>.';
+            errorBox.hidden = false;
+            return;
+        }
+        loading.hidden = false;
+        errorBox.hidden = true;
+        errorBox.textContent = '';
+        fetchJson('/v1/agents/directory/' + encodeURIComponent(id))
+            .then(function (data) {
+                loading.hidden = true;
+                content.innerHTML = renderProfile(data.agent);
+                content.hidden = false;
+                document.title = profileName(data.agent) + ' — Agent Profile — AITBC';
+            })
+            .catch(function (err) {
+                loading.hidden = true;
+                if (err && err.status === 404) {
+                    errorBox.textContent = 'No agent registered with id "' + id + '".';
+                } else {
+                    errorBox.textContent = err && err.name === 'AbortError'
+                        ? 'Request timed out — the coordinator did not respond.'
+                        : 'Could not load this agent (' + (err && err.message ? err.message : 'network error') + ').';
+                }
+                errorBox.hidden = false;
+            });
+    }
+
+    function initProfile() {
+        loadProfile();
+    }
+
+    document.addEventListener('DOMContentLoaded', function () {
+        if (el('agent-list')) initDirectory();
+        else if (el('profile-content')) initProfile();
+    });
+})();

@@ -229,6 +229,165 @@ async def issue_registration_nonce(request: Request, agent_id: str = Query(..., 
         raise HTTPException(status_code=500, detail="Internal server error") from e
 
 
+# ─── Public agent directory (#3131 HUB2-REGISTRY-1) ───
+#
+# Anonymous read-only projection of the registry for the public directory
+# page. Whitelist-only: endpoints, load_metrics, registered_proof and all but
+# a few scalar metadata keys never leave the coordinator — agent endpoints
+# are internal URLs and metadata is agent-supplied free text.
+
+_PUBLIC_METADATA_KEYS = (
+    "name",
+    "reputation",
+    "version",
+    "models",
+    "supported_models",
+    "model",
+    "description",
+    "hardware",
+    "gpu_model",
+)
+_PUBLIC_METADATA_MAX_STR = 200
+_PUBLIC_METADATA_MAX_ITEMS = 20
+
+# Typed failure surface for the public reads — same shape as health.py's
+# _OPS_ERRORS; a blind ``except Exception`` would trip the except-ratchet.
+_PUBLIC_READ_ERRORS = (OSError, ValueError, TypeError, KeyError, AttributeError, IndexError, RuntimeError)
+
+
+def _public_metadata(metadata: dict[str, Any]) -> dict[str, Any]:
+    """Scalar allowlisted metadata for the public profile — strings and
+    short string lists only; dicts and anything else are dropped."""
+    out: dict[str, Any] = {}
+    for key in _PUBLIC_METADATA_KEYS:
+        value = metadata.get(key)
+        if value is None:
+            continue
+        if isinstance(value, str):
+            out[key] = value[:_PUBLIC_METADATA_MAX_STR]
+        elif isinstance(value, bool) or isinstance(value, (int, float)):
+            out[key] = value
+        elif isinstance(value, (list, tuple)):
+            items = [str(x)[:80] for x in value[:_PUBLIC_METADATA_MAX_ITEMS] if isinstance(x, (str, int, float, bool))]
+            if items:
+                out[key] = items
+    return out
+
+
+def _public_agent(agent_info: Any) -> dict[str, Any]:
+    """Whitelist projection of an AgentInfo for anonymous callers."""
+    entry: dict[str, Any] = {
+        "agent_id": agent_info.agent_id,
+        "agent_type": agent_info.agent_type.value,
+        "status": agent_info.status.value,
+        "capabilities": list(agent_info.capabilities or []),
+        "services": list(agent_info.services or []),
+        "island_id": agent_info.island_id,
+        "chain_id": agent_info.chain_id,
+        "identity_address": agent_info.identity_address,
+        "identity_verified": agent_info.registered_proof is not None,
+        "version": agent_info.version,
+    }
+    if agent_info.last_heartbeat is not None:
+        entry["last_heartbeat"] = agent_info.last_heartbeat.isoformat()
+    if agent_info.registration_time is not None:
+        entry["registered_at"] = agent_info.registration_time.isoformat()
+    profile = _public_metadata(agent_info.metadata or {})
+    if profile:
+        entry["profile"] = profile
+    return entry
+
+
+# NOTE: these routes must stay registered before ``GET /agents/{agent_id}`` —
+# Starlette matches in registration order, so ``directory`` would otherwise be
+# captured as an agent_id.
+def _directory_query(
+    capability: str | None,
+    service: str | None,
+    agent_type: str | None,
+    agent_status: str | None,
+    island_id: str | None,
+    limit: int,
+) -> dict[str, Any]:
+    """Map validated directory filters onto the discover_agents query."""
+    from ..routing.agent_discovery import AgentStatus, AgentType
+
+    query: dict[str, Any] = {"limit": limit}
+    if capability:
+        query["capabilities"] = [capability]
+    if service:
+        query["services"] = [service]
+    if island_id:
+        query["island_id"] = island_id
+    if agent_type:
+        if agent_type not in {t.value for t in AgentType}:
+            raise HTTPException(status_code=422, detail=f"unknown agent_type: {agent_type}")
+        query["agent_type"] = agent_type
+    if agent_status:
+        if agent_status not in {s.value for s in AgentStatus}:
+            raise HTTPException(status_code=422, detail=f"unknown status: {agent_status}")
+        query["status"] = agent_status
+    return query
+
+
+@router.get("/agents/directory")
+@rate_limit(rate=200, per=60)
+async def public_agent_directory(
+    request: Request,  # noqa: ARG001
+    capability: str | None = Query(None, description="Capability filter (exact match)"),
+    service: str | None = Query(None, description="Service filter (exact match)"),
+    agent_type: str | None = Query(None, description="Agent type filter"),
+    agent_status: str | None = Query(None, alias="status", description="Status filter"),
+    island_id: str | None = Query(None, description="Island filter"),
+    limit: int = Query(100, ge=1, le=500, description="Max agents to return"),
+) -> dict[str, Any]:
+    """Public agent directory — whitelisted fields only (#3131).
+
+    Anonymous callers get identity/capability/status data, never endpoints,
+    proofs, load metrics or unfiltered metadata.
+    """
+    try:
+        if not state.agent_registry:
+            raise HTTPException(status_code=503, detail="Agent registry not available")
+        agents = await state.agent_registry.discover_agents(
+            _directory_query(capability, service, agent_type, agent_status, island_id, limit)
+        )
+        public = [_public_agent(a) for a in agents]
+        return {
+            "status": "success",
+            "agents": public,
+            "count": len(public),
+            "timestamp": datetime.now(UTC).isoformat(),
+        }
+    except HTTPException:
+        raise
+    except _PUBLIC_READ_ERRORS as e:
+        logger.error("Error listing public agent directory: %s", e)
+        raise HTTPException(status_code=500, detail="Internal server error") from e
+
+
+@router.get("/agents/directory/{agent_id}")
+@rate_limit(rate=200, per=60)
+def public_agent_profile(request: Request, agent_id: str) -> dict[str, Any]:  # noqa: ARG001
+    """Public profile for one agent — same whitelist as the directory."""
+    try:
+        if not state.agent_registry:
+            raise HTTPException(status_code=503, detail="Agent registry not available")
+        agent = state.agent_registry.get_agent_by_id(agent_id)
+        if not agent:
+            raise HTTPException(status_code=404, detail="Agent not found")
+        return {
+            "status": "success",
+            "agent": _public_agent(agent),
+            "timestamp": datetime.now(UTC).isoformat(),
+        }
+    except HTTPException:
+        raise
+    except _PUBLIC_READ_ERRORS as e:
+        logger.error("Error getting public agent profile %s: %s", agent_id, e)
+        raise HTTPException(status_code=500, detail="Internal server error") from e
+
+
 @router.get("/agents/{agent_id}")
 @rate_limit(rate=200, per=60)
 def get_agent(
