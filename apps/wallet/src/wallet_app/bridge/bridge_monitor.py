@@ -21,10 +21,12 @@ from aitbc.crypto.signature_recovery import canonical_address
 
 from .bridge_db import (
     get_deposit_by_tx_hash,
+    get_deposit_scan_cursor,
     get_monitor_state,
     init_db,
     insert_deposit,
     insert_exchange_prepay_deposit,
+    set_deposit_scan_cursor,
     update_deposit_status,
     update_deposit_tx_hash,
 )
@@ -254,6 +256,64 @@ async def _rpc_batch(payloads: list[dict[str, Any]]) -> dict[int, Any]:
     return results
 
 
+def _scan_window_start(confirmed_head: int, lookback: int, reorg_margin: int) -> int:
+    """First block owed this poll (#3311).
+
+    The persisted cursor is the owed point — blocks at-or-below it were
+    fully scanned by an earlier process, so only a brand-new watcher (no
+    cursor anywhere) bootstraps with the configured lookback window.
+    Steady state scans only new blocks, overlapping by ``reorg_margin`` so
+    a short reorg does not let a deposit slip past us.
+    """
+    if _LAST_SCANNED_BLOCK is not None:
+        return max(0, _LAST_SCANNED_BLOCK - reorg_margin + 1)
+    try:
+        persisted = get_deposit_scan_cursor()
+    except _OPS_ERRORS as e:
+        logger.warning("Deposit scan cursor read failed (%s) — bootstrapping lookback window", e)
+        persisted = None
+    if persisted is not None:
+        return max(0, persisted - reorg_margin + 1)
+    return max(0, confirmed_head - lookback + 1)
+
+
+def _advance_scan_cursor(block: int) -> None:
+    """Move the in-memory and persisted scan cursor to ``block``.
+
+    A failed persist only means the next process rescans the overlap —
+    dedupe makes that safe — so it never discards already-collected txs.
+    """
+    global _LAST_SCANNED_BLOCK
+    _LAST_SCANNED_BLOCK = block
+    try:
+        set_deposit_scan_cursor(block)
+    except _OPS_ERRORS as e:
+        logger.warning("Deposit scan cursor persist failed: %s", e)
+
+
+async def _scan_block_window(block_numbers: list[int], target: str) -> tuple[list[dict[str, Any]], bool]:
+    """Fetch and filter one batch window; returns (txs, any_block_errored)."""
+    batch_payloads = [
+        {
+            "jsonrpc": "2.0",
+            "method": "eth_getBlockByNumber",
+            "params": [_hex_quantity(bn), True],
+            "id": bn,
+        }
+        for bn in block_numbers
+    ]
+    batch_results = await _rpc_batch(batch_payloads)
+    relevant_txs: list[dict[str, Any]] = []
+    any_error = False
+    for bn in block_numbers:
+        # #3311: a missing batch item must not read as an empty block —
+        # .get(bn) (no default) keeps "absent" distinguishable from
+        # "present with result null"; both are errors below.
+        if _collect_block_txs(batch_results.get(bn), bn, target, relevant_txs):
+            any_error = True
+    return relevant_txs, any_error
+
+
 async def get_eth_transactions(address: str) -> list[dict[str, Any]]:
     """
     Fetch recent transactions for an Ethereum address using RPC.
@@ -262,8 +322,6 @@ async def get_eth_transactions(address: str) -> list[dict[str, Any]]:
     only scans blocks newer than the last successful poll (plus a small reorg
     margin). This avoids the previous one-request-per-block burst every cycle.
     """
-    global _LAST_SCANNED_BLOCK
-
     lookback = int(os.getenv("BRIDGE_ETH_LOOKBACK_BLOCKS", "10"))
     if lookback < 1:
         lookback = 1
@@ -282,46 +340,27 @@ async def get_eth_transactions(address: str) -> list[dict[str, Any]]:
         latest = int(latest_hex, 16)
         confirmed_head = max(0, latest - confirmations)
 
-        # Cold start / recovery: use the configured lookback window.
-        # Steady state: scan only new blocks, overlapping by reorg_margin so a
-        # short reorg does not let a deposit slip past us.
-        if _LAST_SCANNED_BLOCK is None:
-            start = max(0, confirmed_head - lookback + 1)
-        else:
-            start = max(0, _LAST_SCANNED_BLOCK - reorg_margin + 1)
+        start = _scan_window_start(confirmed_head, lookback, reorg_margin)
 
-        # If the monitor fell behind (long pause, error, etc.) do not scan more
-        # than the configured lookback.
-        start = max(start, confirmed_head - lookback + 1)
+        # #3311: NO lookback clamp — after an outage or restart every block
+        # newer than the cursor is owed; clamping used to skip them
+        # permanently. Per-poll work is bounded instead: scan at most
+        # BRIDGE_ETH_MAX_BLOCKS_PER_POLL blocks oldest-first and let the
+        # cursor advance only over fully-scanned blocks, so a backlog
+        # drains over subsequent polls instead of dropping deposits.
+        max_blocks = int(os.getenv("BRIDGE_ETH_MAX_BLOCKS_PER_POLL", "500"))
+        if max_blocks < 1:
+            max_blocks = 1
+        scan_end = min(confirmed_head, start + max_blocks - 1)
 
-        target = address.lower()
-        relevant_txs: list[dict[str, Any]] = []
-        block_numbers = list(range(start, confirmed_head + 1))
-
+        block_numbers = list(range(start, scan_end + 1))
         if not block_numbers:
-            _LAST_SCANNED_BLOCK = confirmed_head
-            return relevant_txs
+            _advance_scan_cursor(confirmed_head)
+            return []
 
-        batch_payloads = [
-            {
-                "jsonrpc": "2.0",
-                "method": "eth_getBlockByNumber",
-                "params": [_hex_quantity(bn), True],
-                "id": bn,
-            }
-            for bn in block_numbers
-        ]
-
-        batch_results = await _rpc_batch(batch_payloads)
-        any_error = False
-
-        for bn in block_numbers:
-            if _collect_block_txs(batch_results.get(bn, {}), bn, target, relevant_txs):
-                any_error = True
-
+        relevant_txs, any_error = await _scan_block_window(block_numbers, address.lower())
         if not any_error:
-            _LAST_SCANNED_BLOCK = confirmed_head
-
+            _advance_scan_cursor(scan_end)
         return relevant_txs
     except _OPS_ERRORS as e:
         logger.error("Error fetching ETH transactions: %s", e)
@@ -339,8 +378,12 @@ def _collect_block_txs(item: Any, bn: int, target: str, relevant_txs: list[dict[
         return True
 
     block_data = item.get("result")
-    if not block_data:
-        return False
+    if not isinstance(block_data, dict) or not block_data:
+        # #3311: result:null/absent is NOT an empty block — the node failed
+        # to produce it. Count as an error so the cursor holds and the
+        # block is retried next poll instead of being skipped forever.
+        logger.error("eth_getBlockByNumber(%s) returned no usable block result: %r", bn, block_data)
+        return True
 
     transactions = block_data.get("transactions") or []
     for tx in transactions:
@@ -352,13 +395,26 @@ def _collect_block_txs(item: Any, bn: int, target: str, relevant_txs: list[dict[
     return False
 
 
-async def process_transaction(tx: dict[str, Any]) -> bool:
-    """
-    Process a single ETH transaction and record it as a deposit.
-    Returns True if deposit was recorded, False if already exists.
+async def process_transaction(tx: dict[str, Any]) -> str:
+    """Process a single ETH transaction and record it as a deposit.
+
+    Returns the outcome (#3311):
+
+    - ``'recorded'`` — a new 'pending' deposit row was written.
+    - ``'duplicate'`` — a ledger row already exists; nothing owed.
+    - ``'skipped'`` — not a deposit (below the dust floor, malformed).
+    - ``'failed'`` — a terminal 'failed' ledger row was written for a
+      permanently unprocessable deposit; the tx is owed no more.
+    - ``'error'`` — NOTHING durable was written (price outage, DB fault);
+      the caller holds the scan cursor so the tx is retried next poll
+      instead of vanishing past it.
     """
     tx_hash = tx.get("hash", "")
     from_address = tx.get("from") or ""
+
+    if not tx_hash:
+        logger.error("ALERT: ETH tx with no hash cannot be ledgered: %s", tx)
+        return "skipped"
 
     # Parse ETH amount (hex wei to ETH)
     value_hex = tx.get("value") or "0x0"
@@ -366,7 +422,7 @@ async def process_transaction(tx: dict[str, Any]) -> bool:
         value_wei = int(value_hex, 16)
     except ValueError:
         logger.warning("Skipping tx %s with non-hex value: %s", tx_hash, value_hex)
-        return False
+        return "skipped"
     amount_eth = Decimal(value_wei) / Decimal(10**18)  # Convert wei to ETH
 
     # Exchange-prepay lane (ETH-8 phase 3): an EXCHANGE_DEPOSIT tag routes
@@ -383,12 +439,12 @@ async def process_transaction(tx: dict[str, Any]) -> bool:
 
     if amount_eth < MIN_ETH_DEPOSIT and exchange_tag is None:
         logger.info("Skipping tx %s: %s ETH below minimum %s", tx_hash, amount_eth, MIN_ETH_DEPOSIT)
-        return False
+        return "skipped"
 
     # Check if already recorded
     existing = get_deposit_by_tx_hash(tx_hash)
     if existing:
-        return False
+        return "duplicate"
 
     if exchange_tag is not None:
         return _record_exchange_prepay(tx_hash, from_address, amount_eth, exchange_tag)
@@ -396,13 +452,22 @@ async def process_transaction(tx: dict[str, Any]) -> bool:
     # Calculate AIT amount
     amount_ait = await calculate_ait_amount(amount_eth)
     if amount_ait is None:
-        logger.error("Failed to calculate AIT amount for tx %s", tx_hash)
-        return False
+        # #3311: a price outage is transient — record nothing and report
+        # 'error' so the caller holds the scan cursor; the tx is retried
+        # next poll instead of dropped with no row.
+        logger.error("Failed to calculate AIT amount for tx %s — holding scan cursor", tx_hash)
+        return "error"
 
     # Resolve recipient: tx data first, then default configured wallet.
     recipient = _resolve_deposit_recipient(tx_input, tx_hash)
     if recipient is None:
-        return False
+        return _record_failed_deposit(
+            tx_hash,
+            from_address,
+            amount_eth,
+            amount_ait,
+            "no AIT recipient in tx data and no valid WALLET_ADDRESS configured",
+        )
 
     # Record deposit
     try:
@@ -419,18 +484,46 @@ async def process_transaction(tx: dict[str, Any]) -> bool:
         )
     except ValueError:
         logger.warning("Deposit already exists for tx %s", tx_hash)
-        return False
+        return "duplicate"
     except _OPS_ERRORS as e:
+        # #3311: a DB fault must not drop the tx — 'error' holds the cursor.
         logger.error("Error recording deposit: %s", e)
-        return False
+        return "error"
 
     await _maybe_auto_mint(deposit_id, recipient, amount_ait)
-    return True
+    return "recorded"
 
 
-def _record_exchange_prepay(tx_hash: str, from_address: str, amount_eth: Decimal, exchange_tag: Any) -> bool:
+def _record_failed_deposit(tx_hash: str, from_address: str, amount_eth: Decimal, amount_ait: Decimal, reason: str) -> str:
+    """#3311: ledger a seen-but-unprocessable deposit as 'failed' so the
+    scan cursor can advance — the row preserves tx_hash/amounts/recipient
+    context for operator reconcile instead of the tx vanishing. Returns
+    'failed', 'duplicate' (row appeared concurrently), or 'error' (the
+    failure record itself could not be written — caller holds cursor)."""
+    try:
+        deposit_id = insert_deposit(
+            tx_hash,
+            from_address,
+            amount_eth,
+            amount_ait,
+            recipient=None,
+            deposit_address=ETH_WALLET_ADDRESS or None,
+            status="failed",
+            error_message=reason,
+        )
+        logger.error("Recorded FAILED deposit %s for tx %s: %s", deposit_id, tx_hash, reason)
+        return "failed"
+    except ValueError:
+        logger.warning("Deposit already exists for tx %s", tx_hash)
+        return "duplicate"
+    except _OPS_ERRORS as e:
+        logger.error("Error recording failed deposit for tx %s: %s", tx_hash, e)
+        return "error"
+
+
+def _record_exchange_prepay(tx_hash: str, from_address: str, amount_eth: Decimal, exchange_tag: Any) -> str:
     """Record an EXCHANGE_DEPOSIT-tagged tx as 'exchange_prepay' so no poll
-    can pick it up as a payout; returns True when recorded."""
+    can pick it up as a payout; returns the process_transaction outcome."""
     try:
         deposit_id = insert_exchange_prepay_deposit(tx_hash, from_address, amount_eth, exchange_tag)
         logger.info(
@@ -440,13 +533,13 @@ def _record_exchange_prepay(tx_hash: str, from_address: str, amount_eth: Decimal
             exchange_tag,
             tx_hash,
         )
-        return True
+        return "recorded"
     except ValueError:
         logger.warning("Deposit already exists for tx %s", tx_hash)
-        return False
-    except Exception as e:  # noqa: BLE001 - record containment — a bad deposit row logs and skips
+        return "duplicate"
+    except Exception as e:  # noqa: BLE001 - record containment — a bad deposit row logs and holds the cursor
         logger.error("Error recording exchange-prepay deposit %s: %s", tx_hash, e)
-        return False
+        return "error"
 
 
 def _resolve_deposit_recipient(tx_input: str, tx_hash: str) -> str | None:
@@ -742,6 +835,7 @@ async def poll_once() -> dict[str, Any]:
     Returns a summary of the poll, including how many transactions were
     scanned and how many new deposits were recorded.
     """
+    global _LAST_SCANNED_BLOCK
     if not BRIDGE_ENABLED or not DEPOSIT_MONITOR_ENABLED:
         return {
             "scanned": 0,
@@ -760,18 +854,49 @@ async def poll_once() -> dict[str, Any]:
 
     _ensure_db()
 
+    # #3311: snapshot the pre-scan cursor (memory + persisted) so a tx that
+    # ends in 'error' — nothing durable written — can hold the cursor:
+    # the range is rescanned next poll instead of the deposit vanishing
+    # past it. 'failed' rows are durable, so they never hold the cursor.
+    prev_global_cursor = _LAST_SCANNED_BLOCK
+    try:
+        prev_persisted_cursor = get_deposit_scan_cursor()
+    except _OPS_ERRORS:
+        prev_persisted_cursor = None
+
     transactions = await get_eth_transactions(ETH_WALLET_ADDRESS)
     recorded = 0
+    error_count = 0
     for tx in transactions:
         try:
-            if await process_transaction(tx):
-                recorded += 1
+            outcome = await process_transaction(tx)
         except _OPS_ERRORS as e:
+            outcome = "error"
             logger.error("Error processing tx %s: %s", tx.get("hash", ""), e)
+        if outcome == "recorded":
+            recorded += 1
+        elif outcome == "error":
+            error_count += 1
+
+    cursor_held = False
+    if error_count:
+        cursor_held = True
+        logger.error(
+            "Deposit scan cursor HELD — %d tx(s) could not be ledgered this poll; "
+            "the range rescans next poll (pre-scan cursor %s)",
+            error_count,
+            prev_global_cursor if prev_global_cursor is not None else prev_persisted_cursor,
+        )
+        _LAST_SCANNED_BLOCK = prev_global_cursor
+        try:
+            set_deposit_scan_cursor(prev_persisted_cursor)
+        except _OPS_ERRORS as e:
+            logger.error("Deposit scan cursor rollback persist failed: %s", e)
 
     return {
         "scanned": len(transactions),
         "recorded": recorded,
+        "cursor_held": cursor_held,
         "skipped": False,
         "address": ETH_WALLET_ADDRESS,
     }
