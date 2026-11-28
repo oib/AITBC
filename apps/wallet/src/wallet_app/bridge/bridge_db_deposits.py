@@ -248,6 +248,79 @@ def update_deposit_tx_hash(deposit_id: str, ait_tx_hash: str, *, expected_status
     return rows_affected > 0
 
 
+def get_verified_mint_rows(limit: int = 50) -> list[dict[str, Any]]:
+    """'verified' wallet-owned rows — the auto-mint lane's seal-settlement
+    worklist (#3314).
+
+    A row lands here after the TRANSFER submit with ``ait_tx_hash``
+    recorded; rows without one are pre-#3310 legacy or a lost best-effort
+    hash write — the drain resolves those on-chain by the ``deposit_id``
+    payload tag instead. ``owner IS NULL`` legacy rows stay listed, same
+    convention as ``get_pending_deposits``. Oldest first: a stuck row must
+    not starve newer mints out of the bounded page.
+    """
+    conn = _connect_db()
+    cursor = conn.cursor()
+
+    cursor.execute(
+        """
+        SELECT id, tx_hash, amount_ait, status, created_at, recipient, ait_tx_hash
+        FROM eth_deposits
+        WHERE status = 'verified' AND (owner IS NULL OR owner = 'wallet')
+        ORDER BY created_at ASC
+        LIMIT ?
+        """,
+        (limit,),
+    )
+
+    rows = cursor.fetchall()
+    conn.close()
+
+    return [
+        {
+            "id": row[0],
+            "tx_hash": row[1],
+            "amount_ait": row[2],
+            "status": row[3],
+            "created_at": row[4],
+            "recipient": row[5],
+            "ait_tx_hash": row[6],
+        }
+        for row in rows
+    ]
+
+
+def sum_pending_mint_ait(exclude_deposit_id: str) -> Decimal:
+    """AIT committed to non-terminal wallet mint rows ('pending' +
+    'verified') — the auto-mint cap's committed term (#3314, mirroring the
+    dedicated monitor's ``sum_committed_ait`` #2828).
+
+    Both statuses are owed: 'pending' rows will be minted by this lane and
+    'verified' rows are paid-or-paying. ``exclude_deposit_id`` drops the
+    row being evaluated so a retry does not double-count itself. Summed in
+    Python — sqlite SUM() over the NUMERIC-text column loses Decimal
+    exactness, and the worklists are small by construction.
+    """
+    conn = _connect_db()
+    cursor = conn.cursor()
+
+    cursor.execute(
+        """
+        SELECT amount_ait FROM eth_deposits
+        WHERE status IN ('pending', 'verified')
+          AND (owner IS NULL OR owner = 'wallet')
+          AND id != ?
+        """,
+        (exclude_deposit_id,),
+    )
+
+    total = Decimal("0")
+    for (amount_ait,) in cursor.fetchall():
+        total += amount_ait if isinstance(amount_ait, Decimal) else Decimal(str(amount_ait))
+    conn.close()
+    return total
+
+
 def get_deposit_by_tx_hash(tx_hash: str) -> dict[str, Any] | None:
     """Get deposit by transaction hash."""
     conn = _connect_db()
