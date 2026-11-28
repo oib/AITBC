@@ -15,9 +15,12 @@ YELLOW='\033[1;33m'
 BLUE='\033[0;34m'
 NC='\033[0m' # No Color
 
-# Directory for storing generated passwords
-CREDENTIALS_DIR="/etc/aitbc/credentials"
-ENV_DIR="/etc/aitbc"
+# Directory for storing generated passwords.
+# #3115 (the #892 genus): relocatable via AITBC_ETC_DIR so pins/tests can
+# run against a scratch dir and never write passwords into live env files.
+AITBC_ETC_DIR="${AITBC_ETC_DIR:-/etc/aitbc}"
+CREDENTIALS_DIR="$AITBC_ETC_DIR/credentials"
+ENV_DIR="$AITBC_ETC_DIR"
 
 echo -e "${BLUE}=== AITBC PostgreSQL Database Setup ===${NC}"
 echo ""
@@ -339,11 +342,11 @@ echo "  - aitbc_ai (user: aitbc_ai)"
 echo "  - aitbc_mempool (user: aitbc_mempool)"
 echo ""
 echo "Service environment files written:"
-echo "  - /etc/aitbc/aitbc-coordinator-api.env (DATABASE_URL)"
-echo "  - /etc/aitbc/aitbc-exchange.env (DATABASE_URL)"
-echo "  - /etc/aitbc/aitbc-wallet.env (DATABASE_URL)"
-echo "  - /etc/aitbc/aitbc-governance.env (DB_USER/DB_PASS)"
-echo "  - /etc/aitbc/aitbc-blockchain-p2p.env (MEMPOOL_DB_URL)"
+echo "  - $ENV_DIR/aitbc-coordinator-api.env (DATABASE_URL)"
+echo "  - $ENV_DIR/aitbc-exchange.env (DATABASE_URL)"
+echo "  - $ENV_DIR/aitbc-wallet.env (DATABASE_URL)"
+echo "  - $ENV_DIR/aitbc-governance.env (DB_USER/DB_PASS)"
+echo "  - $ENV_DIR/aitbc-blockchain-p2p.env (MEMPOOL_DB_URL)"
 echo ""
 echo "Passwords stored in: $CREDENTIALS_DIR/postgres_<user>_password"
 echo ""
