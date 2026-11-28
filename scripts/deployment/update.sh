@@ -810,16 +810,30 @@ exec /opt/aitbc/venv/bin/python -m aitbc_cli.core.main "$@"'
 # denied" on every timer run fleet-wide for ~2 weeks). Reassert on every update.
 ensure_monitor_log_files() {
     local logf
-    while IFS= read -r logf; do
-        [ -n "$logf" ] || continue
-        if [ -f "$logf" ]; then
-            chown aitbc:adm "$logf" 2>/dev/null || true
-            chmod 0640 "$logf" 2>/dev/null || true
-        else
-            install -o aitbc -g adm -m 0640 /dev/null "$logf" 2>/dev/null || true
-        fi
-    done < <(grep -hoE 'LOG_FILE="(/var/log/aitbc/[^"]+)"' \
-        "$AITBC_ROOT"/scripts/monitoring/*.sh 2>/dev/null | cut -d'"' -f2 | sort -u)
+    # The monitor scripts moved to the aitbc-ops companion checkout (#3211),
+    # and their LOG_FILE uses the ${VAR:-/var/log/...} form — matching only
+    # LOG_FILE="/var/log/..." found nothing, so the ownership fix never ran.
+    # Take every /var/log/aitbc path literal instead: LOG_FILE defaults,
+    # --alert-log args and .service ExecStart lines all carry the same shape.
+    local -a sources=()
+    if [ -d "$AITBC_OPS_ROOT/scripts/monitoring" ]; then
+        sources+=("$AITBC_OPS_ROOT"/scripts/monitoring/*.sh
+                  "$AITBC_OPS_ROOT"/scripts/monitoring/*.py
+                  "$AITBC_OPS_ROOT"/scripts/monitoring/*.service)
+    fi
+    [ -d "$AITBC_ROOT/scripts/monitoring" ] && sources+=("$AITBC_ROOT"/scripts/monitoring/*.sh)
+    if [ "${#sources[@]}" -gt 0 ]; then
+        while IFS= read -r logf; do
+            [ -n "$logf" ] || continue
+            if [ -f "$logf" ]; then
+                chown aitbc:adm "$logf" 2>/dev/null || true
+                chmod 0640 "$logf" 2>/dev/null || true
+            else
+                install -o aitbc -g adm -m 0640 /dev/null "$logf" 2>/dev/null || true
+            fi
+        done < <(grep -rhoE '/var/log/aitbc/[A-Za-z0-9._-]+\.(log|jsonl|txt)' \
+            "${sources[@]}" 2>/dev/null | sort -u)
+    fi
     log "Monitor log files verified (aitbc-owned)"
 }
 
