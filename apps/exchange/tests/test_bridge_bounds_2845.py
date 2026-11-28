@@ -17,7 +17,7 @@ from unittest.mock import MagicMock, patch
 import pytest
 
 from apps.exchange.simple_exchange.handlers import bridge as bridge_module
-from apps.exchange.simple_exchange.handlers.bridge import BridgeMixin, _MAX_WITHDRAW_SIGNATURES
+from apps.exchange.simple_exchange.handlers.bridge import BridgeMixin, _MAX_WITHDRAW_SIGNATURES, _withdraw_message
 
 
 class _Handler(BridgeMixin):
@@ -55,19 +55,23 @@ class TestExpiryBoundMessage:
         """A signature over BRIDGE_WITHDRAW:eth:ait (no expiry) is dead."""
         private, addr = _signer()
         # sign the OLD format — must fail against the new 4-field message
-        old_msg = f"BRIDGE_WITHDRAW:{addr}:1.0".encode()
+        old_msg = f"BRIDGE_WITHDRAW:{addr}:1.0".encode()  # pre-#2845 3-field
         sig = private.sign_msg(old_msg).to_hex()
         with patch.object(bridge_module, "bridge_config", _cfg((addr,), 1)):
-            ok, count = handler._verify_bridge_withdrawal_signatures(addr, Decimal("1.0"), [{"signature": sig}], 2000)
+            ok, count = handler._verify_bridge_withdrawal_signatures(
+                addr, Decimal("1.0"), [{"signature": sig}], 2000, "n1", "ait-test"
+            )
         assert ok is False
         assert count == 0
 
     def test_new_four_field_signature_verifies(self, handler):
         private, addr = _signer()
-        msg = f"BRIDGE_WITHDRAW:{addr}:1.0:2000".encode()
+        msg = _withdraw_message(addr, Decimal("1.0"), 2000, "n1", "ait-test")
         sig = private.sign_msg(msg).to_hex()
         with patch.object(bridge_module, "bridge_config", _cfg((addr,), 1)):
-            ok, count = handler._verify_bridge_withdrawal_signatures(addr, Decimal("1.0"), [{"signature": sig}], 2000)
+            ok, count = handler._verify_bridge_withdrawal_signatures(
+                addr, Decimal("1.0"), [{"signature": sig}], 2000, "n1", "ait-test"
+            )
         assert ok is True
         assert count == 1
 
@@ -80,7 +84,7 @@ class TestWithdrawRequestBounds:
         h._read_json_body = MagicMock(return_value=body)
         h._require_api_key = MagicMock(return_value=True)
         h._chain_head_height = MagicMock(return_value=head)
-        for name in ("handle_bridge_withdraw", "_verify_bridge_withdrawal_signatures"):
+        for name in ("handle_bridge_withdraw", "_verify_bridge_withdrawal_signatures", "_withdraw_quorum_gate"):
             setattr(h, name, getattr(BridgeMixin, name).__get__(h, BridgeMixin))
         return h
 
@@ -88,6 +92,7 @@ class TestWithdrawRequestBounds:
         with (
             patch.object(bridge_module, "mutating_rate_limit_reached", return_value=False),
             patch.object(bridge_module, "bridge_config", _cfg()),
+            patch.object(bridge_module, "_exchange_chain_id", return_value="ait-test"),
         ):
             h.handle_bridge_withdraw()
         return h.send_json_response.call_args
@@ -97,6 +102,7 @@ class TestWithdrawRequestBounds:
             "ait_amount": "1.0",
             "eth_address": "0x" + "22" * 20,
             "expiry_height": 2000,
+            "nonce": "n1",
             "signatures": [{"signature": "aa"}] * (_MAX_WITHDRAW_SIGNATURES + 1),
         }
         call = self._post(self._mock_handler(body), body)
@@ -108,6 +114,7 @@ class TestWithdrawRequestBounds:
             "ait_amount": "1.0",
             "eth_address": "0x" + "22" * 20,
             "expiry_height": 2000,
+            "nonce": "n1",
             "signatures": "not-a-list",
         }
         call = self._post(self._mock_handler(body), body)
@@ -128,6 +135,7 @@ class TestWithdrawRequestBounds:
             "ait_amount": "1.0",
             "eth_address": "0x" + "22" * 20,
             "expiry_height": 1000,  # == head
+            "nonce": "n1",
             "signatures": [],
         }
         call = self._post(self._mock_handler(body, head=1000), body)
@@ -141,6 +149,7 @@ class TestWithdrawRequestBounds:
             "ait_amount": "1.0",
             "eth_address": "0x" + "22" * 20,
             "expiry_height": 2000,
+            "nonce": "n1",
             "signatures": [],
         }
         call = self._post(self._mock_handler(body, head=1000), body)
