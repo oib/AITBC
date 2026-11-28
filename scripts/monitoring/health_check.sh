@@ -287,7 +287,7 @@ check_endpoint_health() {
         return 0
     fi
 
-    if curl -sf "$url" > /dev/null 2>&1; then
+    if curl -sf --max-time 10 "$url" > /dev/null 2>&1; then
         success "$service endpoint is healthy ($url)"
         return 0
     else
@@ -400,6 +400,85 @@ check_system_memory() {
     fi
 }
 
+# Height gap vs the hub that still counts as synced (#3198). Matches the
+# `aitbc sync status --gap-threshold` default; override with
+# AITBC_HEALTH_SYNC_GAP for slower chains.
+SYNC_GAP_THRESHOLD="${AITBC_HEALTH_SYNC_GAP:-5}"
+
+# Hub/peer RPC base URL for the sync comparison. AITBC_HEALTH_HUB_URL wins;
+# otherwise DEFAULT_PEER_RPC_URL from the env files (node.env over
+# blockchain.env, same precedence as _node_role).
+_hub_rpc_url() {
+    if [ -n "${AITBC_HEALTH_HUB_URL:-}" ]; then
+        printf '%s' "$AITBC_HEALTH_HUB_URL"
+        return 0
+    fi
+    local url=""
+    local f v
+    # AITBC_HEALTH_ENV_DIR exists so tests can point the lookup at a scratch
+    # dir instead of the host's real /etc/aitbc.
+    local env_dir="${AITBC_HEALTH_ENV_DIR:-/etc/aitbc}"
+    for f in "$env_dir/blockchain.env" "$env_dir/node.env"; do
+        [ -f "$f" ] || continue
+        v=$(env_file_get "$f" DEFAULT_PEER_RPC_URL)
+        [ -n "$v" ] && url="$v"
+    done
+    printf '%s' "$url"
+}
+
+# Fetch "$1/rpc/head" as JSON; empty on any failure.
+_fetch_head() {
+    curl -sf --max-time 10 "$1/rpc/head" 2>/dev/null || true
+}
+
+# Compare the local head against the hub's. A bare height proves the node
+# answers but not that it is on the canonical chain — a stalled or forked
+# follower used to pass this check (#3198). Returns 0 synced / 1 diverged.
+# An unreachable or unconfigured hub degrades to a warning, not a failure:
+# a hub outage must not fail every follower's health check.
+_check_sync_vs_hub() {
+    local local_height="$1" local_hash="$2"
+
+    if [ "$ROLE" = "hub" ]; then
+        log "Node role is hub; local head is the reference, skipping peer comparison"
+        return 0
+    fi
+
+    local hub_url peer_head peer_height peer_hash gap
+    hub_url=$(_hub_rpc_url)
+    if [ -z "$hub_url" ]; then
+        log "No hub/peer URL configured (AITBC_HEALTH_HUB_URL or DEFAULT_PEER_RPC_URL); sync comparison skipped"
+        return 0
+    fi
+
+    peer_head=$(_fetch_head "$hub_url")
+    if [ -z "$peer_head" ]; then
+        warning "Hub head unreachable at $hub_url; sync vs hub unverified"
+        return 0
+    fi
+    peer_height=$(printf '%s' "$peer_head" | jq -r '.height' 2>/dev/null)
+    peer_hash=$(printf '%s' "$peer_head" | jq -r '.hash // .last_block_hash // empty' 2>/dev/null)
+    if ! [[ "$peer_height" =~ ^[0-9]+$ ]]; then
+        warning "Hub head response has no numeric height; sync vs hub unverified"
+        return 0
+    fi
+
+    gap=$((peer_height - local_height))
+    if [ "$gap" -gt "$SYNC_GAP_THRESHOLD" ]; then
+        warning "Blockchain behind hub by $gap blocks (local $local_height, hub $peer_height)"
+        return 1
+    elif [ "$gap" -lt "-$SYNC_GAP_THRESHOLD" ]; then
+        warning "Blockchain ahead of hub by $((-gap)) blocks (local $local_height, hub $peer_height) — possible fork"
+        return 1
+    elif [ "$gap" -eq 0 ] && [ -n "$peer_hash" ] && [ -n "$local_hash" ] && [ "$peer_hash" != "$local_hash" ]; then
+        warning "Blockchain at hub height $local_height but head hash differs — possible fork"
+        return 1
+    fi
+
+    log "Blockchain synced with hub (gap $gap, height $local_height)"
+    return 0
+}
+
 # Check blockchain sync status
 check_blockchain_sync() {
     local rpc_url="http://localhost:8202"
@@ -409,16 +488,19 @@ check_blockchain_sync() {
         return 0
     fi
 
-    local block_height
-    block_height=$(curl -s "$rpc_url/rpc/head" | jq -r '.height' 2>/dev/null || echo "0")
+    local head_json block_height block_hash
+    head_json=$(_fetch_head "$rpc_url")
+    block_height=$(printf '%s' "$head_json" | jq -r '.height' 2>/dev/null || echo "0")
+    block_hash=$(printf '%s' "$head_json" | jq -r '.hash // .last_block_hash // empty' 2>/dev/null)
 
-    if [[ "$block_height" != "0" ]] && [[ "$block_height" != "null" ]]; then
+    if [[ "$block_height" != "0" ]] && [[ "$block_height" != "null" ]] && [[ "$block_height" =~ ^[0-9]+$ ]]; then
         success "Blockchain current height: $block_height"
-        return 0
     else
         warning "Could not retrieve blockchain height"
         return 1
     fi
+
+    _check_sync_vs_hub "$block_height" "$block_hash"
 }
 
 # Check database connectivity
