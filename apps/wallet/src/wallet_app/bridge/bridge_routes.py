@@ -404,7 +404,10 @@ def set_bridge_polling(
     body: dict[str, Any],
     _admin: Annotated[None, Depends(require_admin_api_key)],
 ) -> dict[str, Any]:
-    """Enable or disable the automatic bridge polling loop (admin operation)."""
+    """Enable or disable the automatic bridge polling loops (admin operation)."""
+    # #3362: one switch for every auto-poll lane — deposits, sell escrow,
+    # and exchange settlement — so an operator pause actually stops the
+    # money-moving lanes too, not just the deposit scanner.
     # Strict boolean parse (#3321): bool("false") is True — a string
     # "false" used to ENABLE polling. Accept real booleans and the
     # unambiguous string forms; reject everything else.
@@ -418,6 +421,11 @@ def set_bridge_polling(
     else:
         raise HTTPException(status_code=422, detail="enabled must be a boolean")
     set_bridge_polling_enabled(enabled)
+    from .exchange_settlement_monitor import set_exchange_polling_enabled
+    from .sell_escrow_monitor import set_sell_polling_enabled
+
+    set_sell_polling_enabled(enabled)
+    set_exchange_polling_enabled(enabled)
     return {
         "success": True,
         "message": f"Bridge auto-poll {'enabled' if enabled else 'disabled'}",

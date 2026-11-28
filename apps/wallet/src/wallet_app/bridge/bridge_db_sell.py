@@ -373,7 +373,7 @@ def insert_sell_lock(
     ait_tx_hash was already recorded (dedupe — INSERT OR IGNORE)."""
     import uuid
 
-    lock_id = f"sell_{uuid.uuid4().hex[:8]}"
+    lock_id = f"sell_{uuid.uuid4().hex}"
     conn = _connect_db()
     cursor = conn.cursor()
     cursor.execute(
@@ -402,6 +402,18 @@ def insert_sell_lock(
         ),
     )
     inserted = cursor.rowcount > 0
+    if not inserted:
+        # INSERT OR IGNORE swallowed a conflict — find out which one.
+        # ait_tx_hash already recorded = the intended dedupe -> None.
+        # Anything else (the id PK) is a real collision that must not be
+        # silently dropped: the lock's AIT is escrowed and unrecorded.
+        cursor.execute(
+            "SELECT id FROM bridge_sell_locks WHERE ait_tx_hash = ?",
+            (ait_tx_hash,),
+        )
+        if cursor.fetchone() is None:
+            conn.close()
+            raise RuntimeError(f"sell lock insert conflict on id {lock_id} — no ait_tx_hash row exists")
     conn.commit()
     conn.close()
     return lock_id if inserted else None
