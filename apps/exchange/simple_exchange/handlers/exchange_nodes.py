@@ -291,9 +291,14 @@ class ExchangeNodesMixin:
                 (cutoff_iso,),
             ).fetchall()
         )
+        # #3236: the numerator must count cancels OF the orders placed in
+        # the window — both populations keyed by created_at — not every
+        # cancel that happened to land inside the window. Otherwise bulk-
+        # cancelling week-old orders inflates the ratio past 1 and flags a
+        # node whose current orders were never cancelled.
         cancelled = dict(
             cursor.execute(
-                "SELECT user_address, COUNT(*) FROM orders WHERE user_address IS NOT NULL AND cancelled_at IS NOT NULL AND datetime(cancelled_at) > datetime(?) GROUP BY user_address",
+                "SELECT user_address, COUNT(*) FROM orders WHERE user_address IS NOT NULL AND cancelled_at IS NOT NULL AND datetime(created_at) > datetime(?) GROUP BY user_address",
                 (cutoff_iso,),
             ).fetchall()
         )
