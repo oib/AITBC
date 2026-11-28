@@ -1305,6 +1305,89 @@ class TestBackingScan:
 
 
 # ---------------------------------------------------------------------------
+# #3367 — committed-but-unsettled buyer ETH reserve term
+# ---------------------------------------------------------------------------
+
+
+class TestCommittedUnsettledEth:
+    def test_non_terminal_states_sum_terminal_do_not(self, exchange_env):
+        """Every settlement_state that is not 'settled'/'refunded' still
+        owes buyer ETH — locked, in-flight, refund lane, and 'failed'
+        (committed_eth is only released on 'refunded'). NULL-state trades
+        never entered the settlement machine and owe nothing here."""
+        _insert_trade(exchange_env, total="0.10", settlement_state="locked")
+        _insert_trade(exchange_env, total="0.20", settlement_state="released")
+        _insert_trade(exchange_env, total="0.30", settlement_state="refunding")
+        _insert_trade(exchange_env, total="0.40", settlement_state="refund_pending")
+        _insert_trade(exchange_env, total="0.50", settlement_state="failed")
+        _insert_trade(exchange_env, total="0.60", settlement_state="settled")
+        _insert_trade(exchange_env, total="0.70", settlement_state="refunded")
+        _insert_trade(exchange_env, total="0.80", settlement_state=None)
+        assert esm.exchange_committed_unsettled_eth() == Decimal("1.50")
+
+    def test_unlinked_trade_still_reserves(self, exchange_env):
+        """A trade with NULL order links can never get a settlement row
+        (_ensure_trade_rows marks it terminal) — the mirror sum is the
+        only thing holding its buyer ETH."""
+        _insert_trade(exchange_env, total="0.25", settlement_state="locked", buy_order_id=None, sell_order_id=None)
+        assert esm.exchange_committed_unsettled_eth() == Decimal("0.25")
+
+    def test_reserve_covered_trade_is_not_double_counted(self, exchange_env):
+        """A trade whose settlement row sits in a reserve status is
+        already counted by get_exchange_pending_eth_reserve — the
+        committed sum must skip it or the same ETH reserves twice."""
+        covered_tid = _insert_trade(exchange_env, total="0.10", settlement_state="locked")
+        _insert_trade(exchange_env, total="0.20", settlement_state="refunding")
+        sid = insert_exchange_settlement(
+            "trade",
+            covered_tid,
+            amount_ait=Decimal("10"),
+            eth_amount=Decimal("0.10"),
+            fee_ait=Decimal("0.05"),
+        )
+        assert sid is not None
+        # Row sits in 'locked' — a reserve status — so the trade is covered.
+        assert esm.exchange_committed_unsettled_eth() == Decimal("0.20")
+        # A refund-lane settlement row is NOT a reserve status: the row
+        # term misses it, so the mirror must count the trade.
+        refund_tid = _insert_trade(exchange_env, total="0.30", settlement_state="refunding")
+        sid2 = insert_exchange_settlement(
+            "trade",
+            refund_tid,
+            amount_ait=Decimal("10"),
+            eth_amount=Decimal("0.30"),
+            fee_ait=Decimal("0.05"),
+        )
+        assert sid2 is not None
+        update_exchange_settlement(sid2, "refunding")
+        assert esm.exchange_committed_unsettled_eth() == Decimal("0.50")
+
+    def test_exclude_trade_id_skips_the_payout_trade(self, exchange_env):
+        """A release pass discounts the trade it is about to pay — the
+        mirror sum must not reserve against itself (#2894 analogue)."""
+        tid = _insert_trade(exchange_env, total="0.10", settlement_state="locked")
+        _insert_trade(exchange_env, total="0.20", settlement_state="locked")
+        assert esm.exchange_committed_unsettled_eth(exclude_trade_id=tid) == Decimal("0.20")
+
+    def test_missing_database_is_zero(self, tmp_path, monkeypatch):
+        monkeypatch.setenv("EXCHANGE_DATABASE_URL", f"sqlite:///{tmp_path}/absent/exchange.db")
+        assert esm.exchange_committed_unsettled_eth() == Decimal("0")
+
+    def test_exchange_db_without_trades_table_fails_closed(self, tmp_path, monkeypatch):
+        """Same #3072 contract as the prepaid term: an exchange.db that
+        exists but lacks the trades table is a schema mismatch — the
+        error propagates so _pending_eth_reserve fails the lanes closed."""
+        db = tmp_path / "exchange.db"
+        conn = sqlite3.connect(db)
+        conn.execute("CREATE TABLE unrelated (id INTEGER)")
+        conn.commit()
+        conn.close()
+        monkeypatch.setenv("EXCHANGE_DATABASE_URL", f"sqlite:///{db}")
+        with pytest.raises(sqlite3.Error):
+            esm.exchange_committed_unsettled_eth()
+
+
+# ---------------------------------------------------------------------------
 # Trade-row ensure + mirror
 # ---------------------------------------------------------------------------
 

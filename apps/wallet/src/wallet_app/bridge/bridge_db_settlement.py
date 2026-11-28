@@ -381,6 +381,43 @@ def _exchange_sweep_blob_is_refund(escrow_out_tx: Any, buyer_address: Any, selle
     return bool(to and seller and to == seller)
 
 
+def exchange_trade_ids_in_eth_reserve() -> set[int]:
+    """ref_ids (trade ids) of ``kind='trade'`` settlements currently inside
+    the ETH reserve (#3367).
+
+    The exchange-side committed-trades sum must skip these — their buyer
+    ETH is already counted by ``get_exchange_pending_eth_reserve`` and
+    summing the trades mirror on top would double-reserve the same ETH.
+    ``order_refund`` rows carry no eth_amount and are excluded by kind."""
+    conn = _connect_db()
+    cursor = conn.cursor()
+    placeholders = ", ".join("?" for _ in _EXCHANGE_SETTLEMENT_RESERVE_STATUSES)
+    # placeholders are literal '?' generated from the constant; values bound
+    cursor.execute(
+        f"SELECT DISTINCT ref_id FROM exchange_settlements WHERE kind = 'trade' AND status IN ({placeholders})",  # nosec
+        _EXCHANGE_SETTLEMENT_RESERVE_STATUSES,
+    )
+    ids = {int(r[0]) for r in cursor.fetchall()}
+    conn.close()
+    return ids
+
+
+# Settlement statuses where the ETH release happened or may have happened —
+# mirrors _SELL_ETH_COMMITTED_STATUSES with the settlement-only
+# `needs_review_release` added. `refund_pending`/`queued_fee_refund` proved
+# no ETH left; `refunded`/`failed` are terminal-unpaid.
+_EXCHANGE_ETH_COMMITTED_STATUSES = (
+    "releasing",
+    "released",
+    "settling",
+    "settled",
+    "needs_review",
+    "needs_review_release",
+    "needs_review_sweep",
+    "queued_fee_settle",
+)
+
+
 def get_exchange_eth_committed_since(since_iso: str) -> Decimal:
     """Sum of ETH released (or possibly released) by exchange settlements
     since a timestamp — the settlement lane's contribution to the release

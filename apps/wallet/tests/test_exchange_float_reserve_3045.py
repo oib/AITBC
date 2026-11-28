@@ -49,6 +49,22 @@ CREATE TABLE prepaid_debits (
     created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
     closed_at TIMESTAMP
 );
+CREATE TABLE trades (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    amount TEXT NOT NULL,
+    price TEXT NOT NULL,
+    total TEXT NOT NULL,
+    created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+    buyer_address TEXT,
+    seller_address TEXT,
+    fee_ait TEXT,
+    buy_order_id INTEGER,
+    sell_order_id INTEGER,
+    settlement_state TEXT,
+    settlement_eth_tx_hash TEXT,
+    settlement_ait_tx_hash TEXT,
+    settlement_fee_tx_hash TEXT
+);
 """
 
 
@@ -221,6 +237,34 @@ class TestReserveIntegration:
 
         reserve = wdm._pending_eth_reserve()
         assert reserve == Decimal("0.2") + Decimal("0.7")
+
+    def test_pending_eth_reserve_counts_committed_trades(self, tmp_path, monkeypatch, exchange_env):
+        """#3367: buyer ETH committed to a matched trade reserves even with
+        no settlement row — the row-based term cannot see it, the
+        exchange-side trades sum can."""
+        bridge_db = tmp_path / "bridge_deposits.db"
+        monkeypatch.setattr("wallet_app.bridge.bridge_db.DB_PATH", str(bridge_db))
+        init_db()
+        insert_withdrawal(
+            ait_tx_hash="0x" + "77" * 32,
+            from_address="0x" + "88" * 20,
+            eth_address="0x" + "99" * 20,
+            amount_ait=Decimal("10"),
+            fee_ait=Decimal("0.05"),
+            net_ait=Decimal("9.95"),
+            amount_eth=Decimal("0.2"),
+        )
+        conn = sqlite3.connect(exchange_env)
+        conn.execute("INSERT INTO trades (amount, price, total, settlement_state) VALUES ('10', '0.001', '0.3', 'locked')")
+        conn.execute("INSERT INTO trades (amount, price, total, settlement_state) VALUES ('10', '0.001', '0.4', 'settled')")
+        conn.commit()
+        trade_id = conn.execute("SELECT id FROM trades WHERE settlement_state = 'locked'").fetchone()[0]
+        conn.close()
+
+        # 0.2 withdrawal + 0.3 committed trade ('settled' owes nothing).
+        assert wdm._pending_eth_reserve() == Decimal("0.5")
+        # The release pass's exclusion reaches the trades term too.
+        assert wdm._pending_eth_reserve(exclude_trade_id=trade_id) == Decimal("0.2")
 
     def test_reserve_survives_missing_exchange_db(self, tmp_path, monkeypatch):
         """No exchange.db on this node -> the term is zero, withdrawals still reserve."""
