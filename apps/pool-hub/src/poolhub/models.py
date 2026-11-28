@@ -294,3 +294,35 @@ class RewardShare(Base):
     verified: Mapped[bool] = mapped_column(Boolean, default=True)
     created_at: Mapped[dt.datetime] = mapped_column(DateTime(timezone=True), default=_utcnow)
     updated_at: Mapped[dt.datetime] = mapped_column(DateTime(timezone=True), default=_utcnow, onupdate=_utcnow)
+
+
+class RewardShareEvidence(Base):
+    """Idempotency + audit record for verified-share evidence (#3216).
+
+    ``record_verified_share`` inserts one row per ``evidence_tx_hash`` inside
+    the same transaction as the ``reward_shares`` accumulation. The unique
+    constraint is the replay guard: before this table existed every call added
+    shares unconditionally and overwrote ``reward_shares.evidence_tx_hash``, so
+    a retried or replayed feed call double-counted a miner's payable shares
+    (AUDIT-POOLHUB-VERIFIED-SHARE-RETRY-DOUBLE-COUNTS-NO-EVIDENCE-IDEMPOTENCY-1).
+
+    The stored payload (miner/chain/epoch/source/shares/jobs_completed) lets
+    the writer tell an identical retry — a no-op — apart from a conflicting
+    attestation reusing the same hash, which is rejected. The hash is keyed
+    globally: one sealed transaction attests one share payload. A feed that
+    legitimately needs one tx to cover several miners must derive a distinct
+    evidence reference per miner (e.g. per-job receipt txs) — fail-closed.
+    """
+
+    __tablename__ = "reward_share_evidence"
+    __table_args__ = (UniqueConstraint("evidence_tx_hash", name="uq_reward_share_evidence_tx_hash"),)
+
+    id: Mapped[UUID] = mapped_column(PGUUID(as_uuid=True), primary_key=True, default=uuid4)
+    evidence_tx_hash: Mapped[str] = mapped_column(String(128))
+    miner_id: Mapped[str] = mapped_column(String(64))
+    chain_id: Mapped[str] = mapped_column(String(64))
+    epoch_number: Mapped[int] = mapped_column(Integer)
+    shares: Mapped[int] = mapped_column(Integer)
+    jobs_completed: Mapped[int] = mapped_column(Integer)
+    source: Mapped[str] = mapped_column(String(64))
+    created_at: Mapped[dt.datetime] = mapped_column(DateTime(timezone=True), default=_utcnow)

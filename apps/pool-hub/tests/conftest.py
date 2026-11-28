@@ -22,7 +22,7 @@ if str(_SRC) not in sys.path:
 # Set a default shared secret for test environments if not provided
 os.environ.setdefault("POOLHUB_COORDINATOR_SHARED_SECRET", "test-secret")
 
-from poolhub.models import Miner, RewardPayout, RewardShare  # noqa: E402
+from poolhub.models import Miner, RewardPayout, RewardShare, RewardShareEvidence  # noqa: E402
 
 
 class _ScalarResult:
@@ -65,6 +65,8 @@ class FakeSession:
       ``default_wallet`` unless ``miner_wallets[miner_id]`` overrides it
       (None = no wallet registered).
     - ``RewardShare`` — the verified-share ledger read/write (#3058).
+    - ``RewardShareEvidence`` — the evidence idempotency ledger (#3216);
+      ``flush`` enforces the unique ``evidence_tx_hash`` like Postgres does.
     - ``RewardPayout`` — claim lookups and the reconciliation sweep select.
     """
 
@@ -81,6 +83,7 @@ class FakeSession:
         self.rollbacks = 0
         self.miner_wallets = miner_wallets or {}
         self.shares: list[RewardShare] = []
+        self.evidence: list[RewardShareEvidence] = []
         self.payouts: list[RewardPayout] = []
         self._flush_idx = 0
 
@@ -100,6 +103,11 @@ class FakeSession:
 
         if entity is RewardShare:
             rows = [s for s in self.shares if self._share_matches(s, params)]
+            return _ScalarResult(rows)
+
+        if entity is RewardShareEvidence:
+            evidence_hash = _param(params, "evidence_tx_hash")
+            rows = [e for e in self.evidence if evidence_hash is None or e.evidence_tx_hash == evidence_hash]
             return _ScalarResult(rows)
 
         if entity is RewardPayout:
@@ -168,6 +176,10 @@ class FakeSession:
                         "duplicate key", params=None, orig=Exception("uq_reward_share_miner_chain_epoch_source")
                     )
                 self.shares.append(obj)
+            elif isinstance(obj, RewardShareEvidence):
+                if any(e.evidence_tx_hash == obj.evidence_tx_hash for e in self.evidence):
+                    raise IntegrityError("duplicate key", params=None, orig=Exception("uq_reward_share_evidence_tx_hash"))
+                self.evidence.append(obj)
             self._flush_idx += 1
 
     async def commit(self) -> None:
