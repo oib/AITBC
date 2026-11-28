@@ -15,6 +15,7 @@ from aitbc import exchange_payment
 from aitbc.aitbc_logging import get_logger
 from aitbc_agent_core import get_active_brand
 
+from ..config import settings
 from ..dependencies import get_session_dep, require_trading_api_key, require_webhook_signature
 from ..domain import ExchangePayment
 from ..services.trading_service import MAX_MONEY_AMOUNT
@@ -34,6 +35,33 @@ ETHEREUM_CONFIG: dict[str, Any] = {
     "min_confirmations": exchange_payment.EXCHANGE_MIN_CONFIRMATIONS,
     "payment_timeout": exchange_payment.EXCHANGE_PAYMENT_TIMEOUT_SECONDS,
 }
+
+_ZERO_ADDRESS = "0x" + "0" * 40
+
+
+def _deposit_address() -> str:
+    """Configured treasury address, or "" when the deposit flow is not set up.
+
+    Same contract as the coordinator-api copy (#2709): unset, blank, or the
+    zero address all mean "not configured" — create-payment must refuse
+    rather than hand a client a burn address.
+    """
+    address = (settings.exchange_deposit_address or "").strip()
+    if not address or address.lower() == _ZERO_ADDRESS:
+        return ""
+    return address
+
+
+def _require_deposit_address() -> str:
+    """Deposit address or 501 — #2709 contract, applied to this copy (#3284).
+
+    No configured treasury address means refuse: never write a pending row
+    pointing at a burn/placeholder address.
+    """
+    address = _deposit_address()
+    if not address:
+        raise HTTPException(status_code=501, detail="Exchange deposits are not configured on this node")
+    return address
 
 
 class ExchangePaymentRequest(BaseModel):
@@ -101,6 +129,8 @@ async def create_exchange_payment(
     if not exchange_payment.eth_amount_matches(payment_request.aitbc_amount, payment_request.eth_amount):
         raise HTTPException(status_code=400, detail="Amount mismatch")
 
+    deposit_address = _require_deposit_address()
+
     idempotency_key = request.headers.get("Idempotency-Key")
     if idempotency_key:
         replay = await _replayed_payment(session, idempotency_key, payment_request.user_id)
@@ -112,7 +142,7 @@ async def create_exchange_payment(
         user_id=payment_request.user_id,
         aitbc_amount=payment_request.aitbc_amount,
         eth_amount=payment_request.eth_amount,
-        payment_address=ETHEREUM_CONFIG["main_address"],
+        payment_address=deposit_address,
         status="pending",
         idempotency_key=idempotency_key,
         created_at=now,

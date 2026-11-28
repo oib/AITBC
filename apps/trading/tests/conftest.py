@@ -41,6 +41,16 @@ def _test_database():
     command.upgrade(config, "head")
 
 
+@pytest.fixture(autouse=True)
+def _deposit_address_configured(monkeypatch):
+    """#3284: create-payment answers 501 while no treasury address is
+    configured. The flow tests below exercise the configured path; the
+    unconfigured 501 gate is pinned separately."""
+    from trading_service.config import settings
+
+    monkeypatch.setattr(settings, "exchange_deposit_address", "0x" + "11" * 20)
+
+
 @pytest.fixture
 def client():
     """Authenticated TestClient for the Trading service."""

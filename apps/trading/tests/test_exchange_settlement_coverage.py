@@ -201,6 +201,17 @@ class TestExchangePaymentCreation:
         assert r2.status_code in (403, 404, 409)
         assert r2.json().get("payment_id") != r1.json()["payment_id"]
 
+    def test_create_payment_501_without_deposit_address(self, client, monkeypatch):
+        """#3284/#2709: unconfigured treasury address → 501, no pending row."""
+        from trading_service.config import settings
+
+        monkeypatch.setattr(settings, "exchange_deposit_address", "")
+        resp = client.post(
+            "/v1/exchange/create-payment",
+            json={"user_id": "u", "aitbc_amount": "100", "eth_amount": str(Decimal(100) / EXCHANGE_RATE)},
+        )
+        assert resp.status_code == 501
+
 
 class TestExchangePaymentStatus:
     async def test_status_pending(self, client):
