@@ -272,18 +272,25 @@ def get_exchange_wallet_info() -> dict[str, Any]:
 
 
 async def _monitor_payment(payment_id: str) -> None:
-    """Monitor payment for confirmation (background task, migrated from Coordinator API)."""
-    async with get_session() as session:
-        while True:
+    """Monitor payment for confirmation (background task, migrated from Coordinator API).
+
+    #3285: a fresh session per poll — holding one AsyncSession across the
+    sleep pinned a pooled connection for up to EXCHANGE_PAYMENT_TIMEOUT_SECONDS
+    (1h), so ~15 create-payment calls exhausted the pool and 500'd every
+    DB-backed route. Per-iteration sessions also drop the identity-map cache,
+    so a status change made elsewhere is actually observed.
+    """
+    while True:
+        async with get_session() as session:
             payment = await session.get(ExchangePayment, payment_id)
             if payment is None:
-                break
+                return
             if payment.status == "pending" and time.time() > payment.expires_at:
                 payment.status = "expired"
                 session.add(payment)
                 await session.commit()
                 logger.info("Payment %s expired", payment_id)
-                break
+                return
             if payment.status != "pending":
-                break
-            await asyncio.sleep(30)
+                return
+        await asyncio.sleep(30)
