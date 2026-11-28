@@ -142,9 +142,46 @@ class TestRequestReplay:
         assert a.request_id.startswith("req_")
 
 
+@pytest.fixture
+async def legacy_parents(db_session: AsyncSession):
+    """#3287: matches/agreements/settlements now reject dangling FK refs —
+    seed the request→match→negotiation→agreement chain the payloads point at."""
+    from trading_service.domain.trading import SettlementType, TradeType
+
+    svc = _svc(db_session)
+    await svc.create_request({**_REQUEST, "request_id": "req_parent"})
+    await svc.create_match(
+        {
+            "request_id": "req_parent",
+            "buyer_agent_id": "b",
+            "seller_agent_id": "s",
+            "match_score": 80.0,
+            "confidence_level": 0.8,
+            "price_compatibility": 80.0,
+            "timing_compatibility": 80.0,
+            "specification_compatibility": 80.0,
+            "reputation_compatibility": 80.0,
+            "geographic_compatibility": 80.0,
+            "match_id": "match_parent",
+        }
+    )
+    await svc.create_negotiation({"match_id": "match_parent", "negotiation_id": "neg_1"})
+    await svc.create_agreement(
+        {
+            "negotiation_id": "neg_1",
+            "buyer_agent_id": "b",
+            "seller_agent_id": "s",
+            "trade_type": TradeType.AI_POWER,
+            "settlement_type": SettlementType.IMMEDIATE,
+            "title": "parent agreement",
+            "agreement_id": "agree_x",
+        }
+    )
+
+
 class TestMatchAgreementSettlementReplay:
     @pytest.mark.asyncio
-    async def test_match_replay_and_conflict(self, db_session: AsyncSession):
+    async def test_match_replay_and_conflict(self, db_session: AsyncSession, legacy_parents):
         from trading_service.domain.trading import TradeMatch
         from trading_service.services.trading_service import LegacyCreateConflictError
 
@@ -152,13 +189,15 @@ class TestMatchAgreementSettlementReplay:
         first = await svc.create_match(dict(_MATCH))
         second = await svc.create_match(dict(_MATCH))
         assert second.match_id == first.match_id == "match_client_1"
-        count = await db_session.execute(select(func.count()).select_from(TradeMatch))
+        count = await db_session.execute(
+            select(func.count()).select_from(TradeMatch).where(TradeMatch.match_id == "match_client_1")
+        )
         assert count.scalar() == 1
         with pytest.raises(LegacyCreateConflictError):
             await svc.create_match({**_MATCH, "match_score": 10.0})
 
     @pytest.mark.asyncio
-    async def test_agreement_replay_and_conflict(self, db_session: AsyncSession):
+    async def test_agreement_replay_and_conflict(self, db_session: AsyncSession, legacy_parents):
         from trading_service.domain.trading import TradeAgreement
         from trading_service.services.trading_service import LegacyCreateConflictError
 
@@ -166,13 +205,15 @@ class TestMatchAgreementSettlementReplay:
         first = await svc.create_agreement(dict(_AGREEMENT))
         second = await svc.create_agreement(dict(_AGREEMENT))
         assert second.agreement_id == first.agreement_id == "agree_client_1"
-        count = await db_session.execute(select(func.count()).select_from(TradeAgreement))
+        count = await db_session.execute(
+            select(func.count()).select_from(TradeAgreement).where(TradeAgreement.agreement_id == "agree_client_1")
+        )
         assert count.scalar() == 1
         with pytest.raises(LegacyCreateConflictError):
             await svc.create_agreement({**_AGREEMENT, "title": "renegotiated"})
 
     @pytest.mark.asyncio
-    async def test_settlement_replay_and_conflict(self, db_session: AsyncSession):
+    async def test_settlement_replay_and_conflict(self, db_session: AsyncSession, legacy_parents):
         from trading_service.domain.trading import TradeSettlement
         from trading_service.services.trading_service import LegacyCreateConflictError
 
@@ -180,7 +221,9 @@ class TestMatchAgreementSettlementReplay:
         first = await svc.create_settlement(dict(_SETTLEMENT))
         second = await svc.create_settlement(dict(_SETTLEMENT))
         assert second.settlement_id == first.settlement_id == "settle_client_1"
-        count = await db_session.execute(select(func.count()).select_from(TradeSettlement))
+        count = await db_session.execute(
+            select(func.count()).select_from(TradeSettlement).where(TradeSettlement.settlement_id == "settle_client_1")
+        )
         assert count.scalar() == 1
         with pytest.raises(LegacyCreateConflictError):
             await svc.create_settlement({**_SETTLEMENT, "buyer_agent_id": "someone-else"})

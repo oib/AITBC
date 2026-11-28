@@ -184,10 +184,51 @@ class TestAnalytics:
         assert Decimal(stats["average_trade_value"]) == Decimal("150.5")
 
 
+def _match_data(request_id: str, match_id: str, **overrides):
+    data = {
+        "request_id": request_id,
+        "buyer_agent_id": "b",
+        "seller_agent_id": "s",
+        "match_score": 90.0,
+        "confidence_level": 0.9,
+        "price_compatibility": 80.0,
+        "timing_compatibility": 80.0,
+        "specification_compatibility": 80.0,
+        "reputation_compatibility": 80.0,
+        "geographic_compatibility": 80.0,
+        "match_id": match_id,
+    }
+    data.update(overrides)
+    return data
+
+
+@pytest.fixture
+async def legacy_chain(db_session):
+    """Seed request→match→negotiation→agreement so FK-checked creates pass (#3287)."""
+    from trading_service.domain.trading import SettlementType, TradeType
+
+    svc = _svc(db_session)
+    await svc.create_request(_request_data(request_id="req_chain", buyer_agent_id="b"))
+    await svc.create_match(_match_data("req_chain", "match_chain"))
+    await svc.create_negotiation({"match_id": "match_chain", "negotiation_id": "neg_chain"})
+    agreement = await svc.create_agreement(
+        {
+            "negotiation_id": "neg_chain",
+            "buyer_agent_id": "b",
+            "seller_agent_id": "s",
+            "trade_type": TradeType.AI_POWER,
+            "settlement_type": SettlementType.IMMEDIATE,
+            "title": "t",
+            "agreement_id": "agree_chain",
+        }
+    )
+    return {"request": "req_chain", "match": "match_chain", "negotiation": "neg_chain", "agreement": agreement.agreement_id}
+
+
 class TestCreateMatchAgreementSettlement:
     async def test_create_match_strips_server_fields(self, db_session):
         svc = _svc(db_session)
-        await svc.create_request(_request_data())
+        await svc.create_request(_request_data(request_id="req_x"))
         match = await svc.create_match(
             {
                 "request_id": "req_x",
@@ -208,13 +249,13 @@ class TestCreateMatchAgreementSettlement:
         assert match.match_id == "match_caller"
         assert match.status == "matching"
 
-    async def test_create_agreement_and_settlement_defaults(self, db_session):
+    async def test_create_agreement_and_settlement_defaults(self, db_session, legacy_chain):
         from trading_service.domain.trading import SettlementType, TradeType
 
         svc = _svc(db_session)
         agreement = await svc.create_agreement(
             {
-                "negotiation_id": "neg_1",
+                "negotiation_id": legacy_chain["negotiation"],
                 "buyer_agent_id": "b",
                 "seller_agent_id": "s",
                 "trade_type": TradeType.AI_POWER,
@@ -424,9 +465,11 @@ class TestMoneyCeiling:
         data.update(overrides)
         return data
 
-    async def test_agreement_total_price_at_ceiling_accepted(self, db_session):
+    async def test_agreement_total_price_at_ceiling_accepted(self, db_session, legacy_chain):
         svc = _svc(db_session)
-        agreement = await svc.create_agreement(self._agreement(total_price=self._CEILING))
+        agreement = await svc.create_agreement(
+            self._agreement(negotiation_id=legacy_chain["negotiation"], total_price=self._CEILING)
+        )
         assert agreement.total_price == Decimal(self._CEILING)
 
     @pytest.mark.parametrize("bad", ["1000000000000000.00000001", "1e30"])
@@ -435,10 +478,11 @@ class TestMoneyCeiling:
         with pytest.raises(ValueError, match="must not exceed"):
             await svc.create_agreement(self._agreement(total_price=bad))
 
-    async def test_settlement_money_fields_at_ceiling_accepted(self, db_session):
+    async def test_settlement_money_fields_at_ceiling_accepted(self, db_session, legacy_chain):
         svc = _svc(db_session)
         settlement = await svc.create_settlement(
             self._settlement(
+                agreement_id=legacy_chain["agreement"],
                 total_amount=self._CEILING,
                 platform_fee=self._CEILING,
                 processing_fee=self._CEILING,
