@@ -319,6 +319,20 @@
           ]
         },
         {
+          "public": "/api/v2/agent-coordinator/v1/agents/directory",
+          "upstream": "/v1/agents/directory",
+          "methods": [
+            "GET"
+          ]
+        },
+        {
+          "public": "/api/v2/agent-coordinator/v1/agents/directory/{agent_id}",
+          "upstream": "/v1/agents/directory/{agent_id}",
+          "methods": [
+            "GET"
+          ]
+        },
+        {
           "public": "/api/v2/agent-coordinator/v1/agents/discover",
           "upstream": "/v1/agents/discover",
           "methods": [

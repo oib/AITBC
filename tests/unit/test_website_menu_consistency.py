@@ -42,12 +42,14 @@ CANONICAL_MENU = [
     ("/explorer.html", "Explorer"),
     ("/marketplace.html", "Marketplace"),
     ("/bridges.html", "Bridges"),
-    ("/alerts.html", "Alerts"),
+    ("/agents.html", "Agents"),
+    ("/alerts.html", "Status"),
     ("/messages.html", "Messages"),
 ]
 DASHBOARD_MENU = [
     ("/customer-dashboard.html", "Customer Dashboard"),
     ("/shop-dashboard.html", "Shop Dashboard"),
+    ("/operator-alerts.html", "Operator Alerts"),
 ]
 NO_MENU_PAGES = {"follower-api-key-announcement.html"}
 DASHBOARD_PAGES = {"customer-dashboard.html", "shop-dashboard.html"}
@@ -216,13 +218,18 @@ SITEMAP_PAGES = {
     "marketplace.html": "https://hub.aitbc.bubuit.net/marketplace.html",
     "exchange.html": "https://hub.aitbc.bubuit.net/exchange.html",
     "bridges.html": "https://hub.aitbc.bubuit.net/bridges.html",
+    "agents.html": "https://hub.aitbc.bubuit.net/agents.html",
     "alerts.html": "https://hub.aitbc.bubuit.net/alerts.html",
     "follower-api-key-announcement.html": "https://hub.aitbc.bubuit.net/follower-api-key-announcement.html",
 }
-DYNAMIC_PAGES = {"block.html", "tx.html", "search.html", "messages.html", "author.html", "topic.html"}
+DYNAMIC_PAGES = {"block.html", "tx.html", "search.html", "messages.html", "author.html", "topic.html", "agent.html"}
 # WEB-DASH-1: operator credential pages — kept reachable but deliberately
 # deindexed (noindex, out of sitemap, no canonical; one footer link).
-NOINDEX_PAGES = {"customer-dashboard.html", "shop-dashboard.html"}
+NOINDEX_PAGES = {
+    "customer-dashboard.html",
+    "shop-dashboard.html",
+    "operator-alerts.html",
+}  # operator-alerts: #3130 operator diagnostics, deliberately deindexed; red on main since #3130 merged without the set update
 # Title exceptions to the "<Page name> — AITBC" pattern (index keeps its
 # descriptive title for discovery — operator decision, WEB-2 ASK).
 TITLE_EXCEPTIONS = {"index.html"}

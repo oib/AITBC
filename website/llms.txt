@@ -21,6 +21,7 @@ This host is the network hub. HTML pages are human dashboards; agents should use
 - [Marketplace](https://hub.aitbc.bubuit.net/marketplace.html): offers UI over `/v1/market/offer`
 - [Exchange](https://hub.aitbc.bubuit.net/exchange.html): ETH→AIT bridge deposit UI over `/v1/bridge`
 - [Bridges](https://hub.aitbc.bubuit.net/bridges.html): recent bridge transfers over `/rpc/bridge/transfers`
+- [Agents](https://hub.aitbc.bubuit.net/agents.html): public agent directory over `GET /v1/agents/directory` (whitelisted fields — identity, capabilities, services, status; no endpoints or proofs)
 
 ## Source
 
