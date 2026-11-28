@@ -109,8 +109,23 @@ _trusted_api_key_hosts: frozenset[str] | None = None
 # as ``Authorization: Bearer`` and the trading path uses
 # ``X-Trading-Api-Key`` — checking only ``api_key`` let those ride to any
 # host (PI-SDK-01). ``x-settlement-key`` is the escrow release/refund
-# settlement credential (#1917) — same exposure rules.
-_CREDENTIAL_HEADER_NAMES = frozenset({"authorization", "x-api-key", "x-trading-api-key", "x-settlement-key"})
+# settlement credential (#1917) — same exposure rules. ``x-access-key`` +
+# ``x-access-secret`` are the per-job shop rental credentials the CLI and
+# miner send through this client (#803, #3108); ``x-gateway-key`` is the
+# api-gateway shared secret and ``x-poolhub-key`` the pool-hub shared
+# secret — both bearer credentials on the wire.
+_CREDENTIAL_HEADER_NAMES = frozenset(
+    {
+        "authorization",
+        "x-api-key",
+        "x-trading-api-key",
+        "x-settlement-key",
+        "x-access-key",
+        "x-access-secret",
+        "x-gateway-key",
+        "x-poolhub-key",
+    }
+)
 
 
 def set_trusted_api_key_hosts(hosts: frozenset[str] | None) -> None:

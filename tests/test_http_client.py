@@ -450,6 +450,10 @@ class TestRedirectCredentialStrip:
                 "X-API-Key": "secret-key",
                 "X-Trading-Api-Key": "trade-key",
                 "Authorization": "Bearer jwt",
+                "X-Access-Key": "access-key",
+                "X-Access-Secret": "access-secret",
+                "X-Gateway-Key": "gateway-key",
+                "X-PoolHub-Key": "poolhub-key",
                 "X-Custom": "keepme",
             },
         ).prepare()
@@ -469,6 +473,12 @@ class TestRedirectCredentialStrip:
         assert "X-API-Key" not in prepared.headers
         assert "X-Trading-Api-Key" not in prepared.headers
         assert "Authorization" not in prepared.headers
+        # #3108: the project secret headers must strip too — they were
+        # missing from _CREDENTIAL_HEADER_NAMES and rode cross-host.
+        assert "X-Access-Key" not in prepared.headers
+        assert "X-Access-Secret" not in prepared.headers
+        assert "X-Gateway-Key" not in prepared.headers
+        assert "X-PoolHub-Key" not in prepared.headers
         assert prepared.headers["X-Custom"] == "keepme"
 
     def test_same_host_redirect_keeps_credentials(self):
@@ -477,6 +487,8 @@ class TestRedirectCredentialStrip:
         client.session.rebuild_auth(prepared, self._redirect_response("https://trusted.example/start"))
         assert prepared.headers["X-API-Key"] == "secret-key"
         assert prepared.headers["X-Trading-Api-Key"] == "trade-key"
+        assert prepared.headers["X-Access-Secret"] == "access-secret"
+        assert prepared.headers["X-PoolHub-Key"] == "poolhub-key"
 
     def test_scheme_downgrade_strips_credentials(self):
         client = self._client()
