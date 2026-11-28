@@ -808,12 +808,14 @@ def _emit_watch_event(
     if alert_log is not None:
         alert_log.info(line)
     if w["emit"]:
-        # Structured line for journalctl / external watchers
+        # Structured line for journalctl / external watchers.
+        # Alert transitions (firing/resolved/reminders) are the alert signal
+        # doing its job, not a service fault: they log at INFO so the
+        # journal-errors scanner (WARNING+) does not count them as unit
+        # warnings (#3124). Real watch/poll/notify failures stay at
+        # WARNING/ERROR at their own call sites.
         click.echo(line, file=sys.stdout)
-        if name in ("prometheus_alert_firing", "prometheus_alert_still_firing") and silenced is None:
-            logger.warning(line)
-        else:
-            logger.info(line)
+        logger.info(line)
     # A silence suppresses the push, not the record: the event still lands in
     # the alert log and the journal so "what happened" stays auditable.
     # The severity floor works the same way: below-floor alerts are logged
