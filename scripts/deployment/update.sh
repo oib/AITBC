@@ -1103,7 +1103,9 @@ run_health_check() {
         warning "Health check script not found or not executable: $HEALTH_CHECK_SCRIPT"
         return 0
     fi
-    if "$HEALTH_CHECK_SCRIPT"; then
+    # timeout bounds the whole run: every probe has --max-time, but a wedged
+    # systemctl/ps call must not hang the deploy either (#3198).
+    if timeout 600 "$HEALTH_CHECK_SCRIPT"; then
         success "Health check passed"
     else
         warning "Health check reported issues — see output above"

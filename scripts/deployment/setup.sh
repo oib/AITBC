@@ -1865,8 +1865,8 @@ start_services() {
         warning "Check logs: journalctl -u <service-name> -f"
     fi
 
-    # Run health check
-    "$HEALTH_CHECK_SCRIPT" || warning "Health check reported issues"
+    # Run health check (timeout-bounded: a stalled probe must not hang setup)
+    timeout 600 "$HEALTH_CHECK_SCRIPT" || warning "Health check reported issues"
 }
 
 # Setup auto-start
