@@ -77,10 +77,10 @@ def _pending_eth_reserve(
     (ETH proven unsent — only the AIT refund remains, which draws on the
     AIT side). Also includes pending sell-escrow locks (ETH-10), open
     exchange settlements (ETH-8 phase 3), uncommitted exchange prepaid
-    deposits (#3045), and buyer ETH committed to matched trades that have
-    not settled or been refunded (#3367): all lanes draw from the same
-    bridge-wallet float, so each side's reserve check must see the others'
-    claims.
+    deposits (#3045), uncredited exchange-prepay deposits (#3369), and
+    buyer ETH committed to matched trades that have not settled or been
+    refunded (#3367): all lanes draw from the same bridge-wallet float, so
+    each side's reserve check must see the others' claims.
 
     ``exclude_sell_lock``/``exclude_settlement`` (#2894) let a release
     pass discount the row it is about to pay — that row's eth_amount is
@@ -99,7 +99,12 @@ def _pending_eth_reserve(
     database fault blocks releases instead of silently spending custodied
     liabilities.
     """
-    from .bridge_db import get_exchange_pending_eth_reserve, get_pending_withdrawals, get_sell_pending_eth_reserve
+    from .bridge_db import (
+        get_exchange_pending_eth_reserve,
+        get_exchange_prepay_eth_reserve,
+        get_pending_withdrawals,
+        get_sell_pending_eth_reserve,
+    )
 
     withdraw_sum = _reserve_term(
         "withdrawals",
@@ -154,4 +159,14 @@ def _pending_eth_reserve(
         exclude_trade_id=exclude_trade_id,
         missing_table_zero=False,
     )
-    return withdraw_sum + sell_sum + exchange_sum + prepaid_sum + committed_sum
+    # #3369: exchange_prepay deposits sit in this same float from arrival
+    # until the prepaid_credit lands (or an operator resolves them) —
+    # uncredited rows are user money no other term sees. Credited rows
+    # are excluded inside the helper: exchange_prepaid already counts
+    # them, so both terms together never double-reserve.
+    prepay_sum = _reserve_term(
+        "exchange_prepay_deposits",
+        get_exchange_prepay_eth_reserve,
+        missing_table_zero=True,
+    )
+    return withdraw_sum + sell_sum + exchange_sum + prepaid_sum + committed_sum + prepay_sum

@@ -176,6 +176,39 @@ def insert_exchange_prepay_deposit(tx_hash: str, from_address: str, amount_eth: 
         conn.close()
 
 
+def get_exchange_prepay_eth_reserve() -> Decimal:
+    """ETH held for exchange-prepay deposits not yet credited
+    exchange-side (#3369).
+
+    ``eth_deposits`` rows at 'exchange_prepay' are user ETH sitting in
+    the shared float from deposit until the settlement monitor's
+    ``prepaid_credit`` lands — and forever for terminal-but-unresolved
+    marks (unattributable/rejected/malformed_tag). Credited deposits drop
+    out of this term: ``exchange_prepaid_float_liability`` already counts
+    them via exchange.db's ``prepaid_deposits`` minus committed debits,
+    so counting both would double-reserve the same wei. The join keys on
+    the stored ``tx_hash`` spelling — the same string the monitor marks
+    ``credit:<tx_hash>`` with.
+    """
+    conn = _connect_db()
+    try:
+        rows = conn.execute(
+            """
+            SELECT d.amount_eth
+            FROM eth_deposits d
+            LEFT JOIN exchange_monitor_marks m ON m.mark = 'credit:' || d.tx_hash
+            WHERE d.status = 'exchange_prepay'
+              AND (m.mark IS NULL OR m.outcome != 'credited')
+            """
+        ).fetchall()
+    finally:
+        conn.close()
+    total = Decimal(0)
+    for (amount_eth,) in rows:
+        total += Decimal(str(amount_eth))
+    return total
+
+
 def get_pending_deposits(limit: int = 500, offset: int = 0) -> list[dict[str, Any]]:
     """Get pending deposits (bounded — was an unbounded full-table scan, #1408).
 

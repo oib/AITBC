@@ -35,8 +35,18 @@ Commands:
     write-off <ref> --reason …            terminal abandon; pre-release rows only
                                           ('locked'/'queued_reserve' -> 'failed'),
                                           same boundary as the sell lane's write-off
+    prepay-redrive <tx_hash>              delete the terminal credit:<tx> monitor
+                                          mark so the settlement monitor re-posts
+                                          prepaid_credit next poll (#3369)
+    prepay-refund <tx_hash>               resolve an uncreditable exchange-prepay
+                                          deposit: CAS the eth_deposits row to
+                                          'rejected' (operator-terminal), verified
+                                          absent from exchange.db prepaid_deposits
+                                          first — the ETH return itself stays a
+                                          deliberate manual send from the float
 
 Row selector: the settlement id (``exs_…``) or the inbound ``lock_tx_hash``.
+Prepay verbs take the ETH deposit's tx hash.
 
 Safety rules (mirror sell_admin, ETH-13):
 - Root on the hub host only: refuses when euid != 0 and when
@@ -77,6 +87,7 @@ import asyncio
 import getpass
 import json
 import os
+import sqlite3
 import sys
 from wallet_app.utc_time import utc_now_iso
 from typing import Any
@@ -609,6 +620,107 @@ async def _cmd_write_off(db: Any, args: argparse.Namespace) -> int:
     return 0
 
 
+def _prepay_deposit_or_refuse(db: Any, tx_hash: str) -> dict[str, Any] | None:
+    """The exchange-prepay deposit row for a tx hash, or a printed refusal."""
+    dep: dict[str, Any] | None = db.get_deposit_by_tx_hash(tx_hash)
+    if dep is None:
+        click.echo(f"no eth_deposits row matching {tx_hash}")
+        return None
+    if dep["status"] != "exchange_prepay":
+        click.echo(f"refusing: deposit status={dep['status']} — only 'exchange_prepay' rows are prepay credits")
+        return None
+    return dep
+
+
+def _prepaid_deposit_on_exchange(mon: Any, tx_hash: str) -> bool | None:
+    """Whether exchange.db's prepaid_deposits already holds this tx —
+    True credited, False absent, None when the read is unavailable (the
+    caller refuses on None: an unreadable exchange ledger cannot prove the
+    credit never landed)."""
+    try:
+        cfg = mon._exchange_config()
+    except ValueError:
+        return None
+    try:
+        conn = sqlite3.connect(f"file:{cfg.exchange_db_path}?mode=ro", uri=True, timeout=10)
+        try:
+            row = conn.execute("SELECT 1 FROM prepaid_deposits WHERE lower(eth_tx_hash) = lower(?)", (tx_hash,)).fetchone()
+        finally:
+            conn.close()
+    except sqlite3.Error:
+        return None
+    return row is not None
+
+
+async def _cmd_prepay_redrive(db: Any, args: argparse.Namespace) -> int:
+    """Delete the terminal ``credit:<tx>`` mark so the monitor re-posts
+    ``prepaid_credit`` on its next poll — the re-drive half of #3369."""
+    dep = _prepay_deposit_or_refuse(db, args.tx_hash)
+    if dep is None:
+        return 1
+    mark_key = f"credit:{dep['tx_hash']}"
+    mark = db.monitor_mark(mark_key)
+    if mark is None:
+        click.echo(f"no {mark_key} mark — the scan still sees this deposit; nothing to redrive")
+        return 0
+    if mark["outcome"] == "credited":
+        click.echo("refusing: mark outcome=credited — the exchange already holds this deposit")
+        return 1
+    click.echo(f"planned write: DELETE exchange_monitor_marks {mark_key} (outcome={mark['outcome']})")
+    click.echo("effect: the settlement monitor re-posts prepaid_credit next poll")
+    if not args.confirm:
+        click.echo("dry-run: no write. Re-run with --confirm --note '…' to redrive.")
+        return 0
+    note = _require_note(args)
+    if note is None:
+        return 2
+    if not db.delete_monitor_mark(mark_key):
+        click.echo("refusing: mark vanished between read and delete")
+        return 1
+    click.echo(f"mark deleted ({note}) — the monitor re-posts next poll")
+    return 0
+
+
+async def _cmd_prepay_refund(db: Any, mon: Any, args: argparse.Namespace) -> int:
+    """Resolve an uncreditable exchange-prepay deposit: CAS the
+    ``eth_deposits`` row to 'rejected' so it leaves the prepay scan AND
+    the #3369 reserve term. Refuses when exchange.db already holds the
+    credit — refunding then would pay the depositor twice."""
+    dep = _prepay_deposit_or_refuse(db, args.tx_hash)
+    if dep is None:
+        return 1
+    mark = db.monitor_mark(f"credit:{dep['tx_hash']}")
+    if mark is not None and mark["outcome"] == "credited":
+        click.echo("refusing: monitor mark outcome=credited — the exchange already holds this deposit")
+        return 1
+    credited = _prepaid_deposit_on_exchange(mon, dep["tx_hash"])
+    if credited is None:
+        click.echo("refusing: exchange.db unreadable or unconfigured — cannot prove the credit never landed")
+        return 1
+    if credited:
+        click.echo("refusing: exchange.db prepaid_deposits already holds this tx_hash — credit landed; no refund")
+        return 1
+    click.echo(
+        f"planned write: eth_deposits {dep['id']} status exchange_prepay -> rejected "
+        f"({dep['amount_eth']} ETH from {dep['from_address']}, tag {dep['recipient']})"
+    )
+    click.echo(
+        "effect: the deposit leaves the prepay scan and the reserve term; "
+        "return the ETH to from_address with a deliberate manual send from the bridge float"
+    )
+    if not args.confirm:
+        click.echo("dry-run: no write. Re-run with --confirm --note '…' to resolve.")
+        return 0
+    note = _require_note(args)
+    if note is None:
+        return 2
+    if not db.update_deposit_status(dep["id"], "rejected", expected_statuses={"exchange_prepay"}):
+        click.echo("refusing: deposit status moved between read and write")
+        return 1
+    click.echo(f"deposit → rejected ({note}); send {dep['amount_eth']} ETH to {dep['from_address']} manually")
+    return 0
+
+
 def _build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
         prog="exchange_settlement_admin",
@@ -667,6 +779,20 @@ def _build_parser() -> argparse.ArgumentParser:
     p_off.add_argument("--note", default=None, help="written justification — mandatory with --confirm")
     p_off.add_argument("--operator", default=None, help="recorded operator name (default: current user)")
     p_off.add_argument("--confirm", action="store_true", help="perform the status write")
+
+    p_redrive = sub.add_parser(
+        "prepay-redrive", help="clear a terminal credit mark so prepaid_credit re-posts (dry-run default)"
+    )
+    p_redrive.add_argument("tx_hash")
+    p_redrive.add_argument("--note", default=None, help="written justification — mandatory with --confirm")
+    p_redrive.add_argument("--operator", default=None, help="recorded operator name (default: current user)")
+    p_redrive.add_argument("--confirm", action="store_true", help="perform the mark delete")
+
+    p_refund = sub.add_parser("prepay-refund", help="resolve an uncreditable prepay deposit to 'rejected' (dry-run default)")
+    p_refund.add_argument("tx_hash")
+    p_refund.add_argument("--note", default=None, help="written justification — mandatory with --confirm")
+    p_refund.add_argument("--operator", default=None, help="recorded operator name (default: current user)")
+    p_refund.add_argument("--confirm", action="store_true", help="perform the status write")
     return parser
 
 
@@ -701,7 +827,7 @@ def main(argv: list[str] | None = None) -> int:
     # #3380: init_db runs DDL/migrations — read-only verbs (list/inspect)
     # must not issue it as root against the live ledger. Only the mutating
     # verbs keep it (they are the ones that could need a missing table).
-    if args.command in {"confirm-swept", "requeue", "redrive", "write-off"}:
+    if args.command in {"confirm-swept", "requeue", "redrive", "write-off", "prepay-redrive", "prepay-refund"}:
         db.init_db()
 
     handlers = {
@@ -711,6 +837,8 @@ def main(argv: list[str] | None = None) -> int:
         "requeue": lambda: _cmd_requeue(db, mon, drv, args),
         "redrive": lambda: _cmd_redrive(db, mon, drv, sellmon, args),
         "write-off": lambda: _cmd_write_off(db, args),
+        "prepay-redrive": lambda: _cmd_prepay_redrive(db, args),
+        "prepay-refund": lambda: _cmd_prepay_refund(db, mon, args),
     }
     handler = handlers.get(args.command)
     if handler is None:

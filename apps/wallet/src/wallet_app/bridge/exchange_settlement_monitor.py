@@ -733,10 +733,12 @@ def _park_stranded_lock_refund(
 
 async def _scan_prepay_credits(cfg: ExchangeCfg, head: int | None) -> dict[str, int]:
     """Post ``prepaid_credit`` for exchange-prepay deposits. The
-    ``exchange_monitor_marks`` table dedupes per tx hash: a 409 is
-    recorded 'unattributable' (unregistered node) and a 400 'rejected'
-    (deterministic refusal — bad tag text can never credit), so neither
-    retries forever; 401/5xx stay unmarked for the next poll.
+    ``exchange_monitor_marks`` table dedupes per tx hash: a 409 for a
+    node with no ``node_registry`` row is recorded 'unattributable' and
+    a 400 'rejected' (deterministic refusal — bad tag text can never
+    credit), so neither retries forever; a 409 for a seeded/suspended
+    node stays unmarked and retries (#3369), and 401/5xx stay unmarked
+    for the next poll.
 
     ``head`` is this poll's already-fetched chain height, stamped on the
     event like ``order_funded`` does (#3047): the exchange fails closed
@@ -745,7 +747,7 @@ async def _scan_prepay_credits(cfg: ExchangeCfg, head: int | None) -> dict[str, 
     posts — the endpoint falls back to its own probe and 503s (unmarked,
     retried) only when BOTH sides are blind."""
     conn_rows = _bridge_db_prepay_rows()
-    stats = {"scanned": 0, "credited": 0, "unattributable": 0, "rejected": 0}
+    stats = {"scanned": 0, "credited": 0, "unattributable": 0, "rejected": 0, "ineligible": 0}
     for tx_hash, node_address, amount_eth in conn_rows:
         stats["scanned"] += 1
         if not node_address:
@@ -770,15 +772,31 @@ async def _scan_prepay_credits(cfg: ExchangeCfg, head: int | None) -> dict[str, 
             insert_monitor_mark(f"credit:{tx_hash}", detail=node_address, outcome="credited")
             stats["credited"] += 1
         elif status_code == 409:
-            # Unregistered node — operator resolves the deposit deliberately.
-            insert_monitor_mark(f"credit:{tx_hash}", detail=node_address, outcome="unattributable")
-            stats["unattributable"] += 1
-            logger.error(
-                "Exchange deposit %s (%s ETH) is unattributable — node %s is not registered; operator handling required",
-                tx_hash,
-                amount_eth,
-                node_address,
-            )
+            # #3369: the endpoint 409s for EVERY non-'registered' node —
+            # 'seeded' and 'suspended' are temporarily ineligible, not
+            # unattributable. Only a missing registry row is terminal;
+            # anything else stays unmarked so the next poll retries (and
+            # the admin prepay-refund verb remains the deliberate out).
+            registry = _node_registry_status(cfg, node_address)
+            if registry is None:
+                # Unregistered node — operator resolves the deposit deliberately.
+                insert_monitor_mark(f"credit:{tx_hash}", detail=node_address, outcome="unattributable")
+                stats["unattributable"] += 1
+                logger.error(
+                    "Exchange deposit %s (%s ETH) is unattributable — node %s is not registered; operator handling required",
+                    tx_hash,
+                    amount_eth,
+                    node_address,
+                )
+            else:
+                stats["ineligible"] += 1
+                logger.warning(
+                    "Exchange deposit %s (%s ETH) refused 409 — node %s registry status %s; left unmarked, retried next poll",
+                    tx_hash,
+                    amount_eth,
+                    node_address,
+                    registry,
+                )
         elif status_code == 400:
             # Deterministic refusal (malformed address hex etc.) — retrying
             # can never credit, so mark it and leave the money for an
@@ -795,6 +813,23 @@ async def _scan_prepay_credits(cfg: ExchangeCfg, head: int | None) -> dict[str, 
             # 401/403/5xx — retryable next poll, leave unmarked.
             logger.error("prepaid_credit for %s refused with %s: %s", tx_hash, status_code, body)
     return stats
+
+
+def _node_registry_status(cfg: ExchangeCfg, node_address: str) -> str | None:
+    """``node_registry.status`` for the tag address — None when no registry
+    row exists (or the address cannot canonicalize), the status string
+    otherwise, and ``"unreadable"`` when the exchange.db read fails so the
+    caller never terminal-marks on an unreadable registry (#3369)."""
+    try:
+        node = canonical_address(node_address, strict=True)
+    except (TypeError, ValueError):
+        return None
+    try:
+        row = _ro_one(cfg, "SELECT status FROM node_registry WHERE address = ?", (node,))
+    except Exception as e:  # noqa: BLE001 - an unreadable registry must not terminal-mark a deposit
+        logger.error("node_registry read failed for %s: %s", node_address, e)
+        return "unreadable"
+    return None if row is None else str(row["status"])
 
 
 def _bridge_db_prepay_rows() -> list[tuple[str, str, str]]:

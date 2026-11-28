@@ -451,3 +451,98 @@ def test_redrive_dry_run_writes_nothing(ledger):
     assert rc == 0
     row = _by_id(sid)
     assert row["status"] == "needs_review_sweep" and row["escrow_out_nonce"] == 7
+
+
+# --- #3369: prepay redrive / refund verbs ---------------------------------
+
+PREPAY_TX = "0x" + "5a" * 32
+PREPAY_NODE = "0x" + "66" * 20
+
+
+def _prepay_deposit(tx_hash=PREPAY_TX, amount="0.5"):
+    return bridge_db.insert_exchange_prepay_deposit(tx_hash, "0xfrom", Decimal(amount), PREPAY_NODE)
+
+
+def _exchange_db_stub(tmp_path, credited_txs=()):
+    """Minimal exchange.db stand-in: only the prepaid_deposits table the
+    refund guard reads."""
+    path = tmp_path / "exchange.db"
+    conn = sqlite3.connect(path)
+    conn.execute("CREATE TABLE prepaid_deposits (node_address TEXT, amount_eth TEXT, eth_tx_hash TEXT)")
+    for tx in credited_txs:
+        conn.execute("INSERT INTO prepaid_deposits VALUES ('n', '1', ?)", (tx,))
+    conn.commit()
+    conn.close()
+    return str(path)
+
+
+def _prepay_args(**kw):
+    base = {"tx_hash": PREPAY_TX, "note": "operator note", "operator": "op", "confirm": False}
+    base.update(kw)
+    return SimpleNamespace(**base)
+
+
+def test_prepay_redrive_dry_run_then_confirm(ledger):
+    _prepay_deposit()
+    bridge_db.insert_monitor_mark(f"credit:{PREPAY_TX}", detail=PREPAY_NODE, outcome="unattributable")
+    rc = asyncio.run(admin._cmd_prepay_redrive(bridge_db, _prepay_args()))
+    assert rc == 0
+    assert bridge_db.monitor_mark(f"credit:{PREPAY_TX}") is not None
+    rc = asyncio.run(admin._cmd_prepay_redrive(bridge_db, _prepay_args(confirm=True)))
+    assert rc == 0
+    assert bridge_db.monitor_mark(f"credit:{PREPAY_TX}") is None
+
+
+def test_prepay_redrive_refuses_credited_and_missing_mark(ledger):
+    _prepay_deposit()
+    # No mark at all — the scan still sees the deposit; nothing to redrive.
+    rc = asyncio.run(admin._cmd_prepay_redrive(bridge_db, _prepay_args(confirm=True)))
+    assert rc == 0
+    bridge_db.insert_monitor_mark(f"credit:{PREPAY_TX}", detail=PREPAY_NODE, outcome="credited")
+    rc = asyncio.run(admin._cmd_prepay_redrive(bridge_db, _prepay_args(confirm=True)))
+    assert rc == 1
+    assert bridge_db.monitor_mark(f"credit:{PREPAY_TX}")["outcome"] == "credited"
+
+
+def test_prepay_refund_marks_rejected_and_drops_reserve(ledger, tmp_path):
+    _prepay_deposit()
+    bridge_db.insert_monitor_mark(f"credit:{PREPAY_TX}", detail=PREPAY_NODE, outcome="unattributable")
+    exdb = _exchange_db_stub(tmp_path)
+    fake_mon = SimpleNamespace(_exchange_config=lambda: SimpleNamespace(exchange_db_path=exdb))
+    rc = asyncio.run(admin._cmd_prepay_refund(bridge_db, fake_mon, _prepay_args()))
+    assert rc == 0
+    dep = bridge_db.get_deposit_by_tx_hash(PREPAY_TX)
+    assert dep["status"] == "exchange_prepay"
+    rc = asyncio.run(admin._cmd_prepay_refund(bridge_db, fake_mon, _prepay_args(confirm=True)))
+    assert rc == 0
+    dep = bridge_db.get_deposit_by_tx_hash(PREPAY_TX)
+    assert dep["status"] == "rejected"
+    assert bridge_db.get_exchange_prepay_eth_reserve() == Decimal(0)
+
+
+def test_prepay_refund_refuses_when_exchange_credited(ledger, tmp_path):
+    _prepay_deposit()
+    # No monitor mark yet — but exchange.db already holds the credit.
+    exdb_credited = _exchange_db_stub(tmp_path, credited_txs=[PREPAY_TX])
+    fake_mon = SimpleNamespace(_exchange_config=lambda: SimpleNamespace(exchange_db_path=exdb_credited))
+    rc = asyncio.run(admin._cmd_prepay_refund(bridge_db, fake_mon, _prepay_args(confirm=True)))
+    assert rc == 1
+    assert bridge_db.get_deposit_by_tx_hash(PREPAY_TX)["status"] == "exchange_prepay"
+
+
+def test_prepay_refund_refuses_marked_credited(ledger, tmp_path):
+    _prepay_deposit()
+    bridge_db.insert_monitor_mark(f"credit:{PREPAY_TX}", detail=PREPAY_NODE, outcome="credited")
+    exdb = _exchange_db_stub(tmp_path)
+    fake_mon = SimpleNamespace(_exchange_config=lambda: SimpleNamespace(exchange_db_path=exdb))
+    rc = asyncio.run(admin._cmd_prepay_refund(bridge_db, fake_mon, _prepay_args(confirm=True)))
+    assert rc == 1
+    assert bridge_db.get_deposit_by_tx_hash(PREPAY_TX)["status"] == "exchange_prepay"
+
+
+def test_prepay_refund_refuses_unreadable_exchange_db(ledger):
+    _prepay_deposit()
+    fake_mon = SimpleNamespace(_exchange_config=lambda: (_ for _ in ()).throw(ValueError("no config")))
+    rc = asyncio.run(admin._cmd_prepay_refund(bridge_db, fake_mon, _prepay_args(confirm=True)))
+    assert rc == 1
+    assert bridge_db.get_deposit_by_tx_hash(PREPAY_TX)["status"] == "exchange_prepay"
