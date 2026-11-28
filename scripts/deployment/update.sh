@@ -32,6 +32,9 @@
 #   sudo /opt/aitbc/scripts/deployment/update.sh --no-restart  # skip service restart
 #   sudo /opt/aitbc/scripts/deployment/update.sh --no-migrate  # skip DB migrations
 #   sudo /opt/aitbc/scripts/deployment/update.sh --skip-backup # skip pre-update backup
+#   sudo /opt/aitbc/scripts/deployment/update.sh --require-backup # abort if the
+#                                                            # pre-update backup
+#                                                            # cannot complete
 #   sudo /opt/aitbc/scripts/deployment/update.sh --gitea       # pull from the canonical Gitea repo
 #   sudo /opt/aitbc/scripts/deployment/update.sh --remote URL  # override git remote
 #
@@ -87,6 +90,7 @@ DO_PULL=true
 DO_RESTART=true
 DO_BACKUP=true
 DO_MIGRATE=true
+REQUIRE_BACKUP=false
 
 # Colors
 RED='\033[0;31m'
@@ -177,6 +181,7 @@ parse_args() {
             --no-restart) DO_RESTART=false; shift ;;
             --no-migrate) DO_MIGRATE=false; shift ;;
             --skip-backup) DO_BACKUP=false; shift ;;
+            --require-backup) REQUIRE_BACKUP=true; shift ;;
             --remote)     GIT_REMOTE="$2"; shift 2 ;;
             --gitea)
                 use_gitea=true
@@ -341,6 +346,18 @@ get_profile() {
 # ----------------------------------------------------------------------------
 run_pre_update_backup() {
     log "Step 0: Triggering pre-update backup..."
+
+    # --require-backup inverts the availability-first degradation: any path
+    # that cannot produce a verified backup aborts the update (#3115).
+    _backup_fail() {
+        if [ "$REQUIRE_BACKUP" = "true" ]; then
+            error "$1"
+            return 1
+        fi
+        warning "$1"
+        return 0
+    }
+
     if ! systemctl list-unit-files 2>/dev/null | grep -q '^aitbc-backup\.service'; then
         # The backup unit may not have been linked yet (e.g. first update after
         # setup, or after a manual cleanup). Link it on demand so the pre-update
@@ -353,8 +370,8 @@ run_pre_update_backup() {
     fi
 
     if ! systemctl list-unit-files 2>/dev/null | grep -q '^aitbc-backup\.service'; then
-        warning "aitbc-backup.service not installed — skipping pre-update backup"
-        return 0
+        _backup_fail "aitbc-backup.service not installed — no pre-update backup possible"
+        return $?
     fi
 
     log "Starting aitbc-backup.service (oneshot)..."
@@ -366,7 +383,9 @@ run_pre_update_backup() {
             sleep 2
             waited=$((waited + 2))
             if [ "$waited" -ge 300 ]; then
-                warning "Backup still running after ${waited}s — proceeding with update"
+                _backup_fail "Backup still running after ${waited}s"
+                [ "$REQUIRE_BACKUP" = "true" ] && return 1
+                warning "Proceeding with update anyway (use --skip-backup to bypass next time)"
                 return 0
             fi
         done
@@ -375,11 +394,13 @@ run_pre_update_backup() {
            || systemctl show -p Result --value aitbc-backup.service 2>/dev/null | grep -q '^success$'; then
             success "Pre-update backup completed"
         else
-            warning "aitbc-backup.service did not report success — check journalctl -u aitbc-backup.service"
+            _backup_fail "aitbc-backup.service did not report success — check journalctl -u aitbc-backup.service"
+            [ "$REQUIRE_BACKUP" = "true" ] && return 1
             warning "Proceeding with update anyway (use --skip-backup to bypass next time)"
         fi
     else
-        warning "Failed to start aitbc-backup.service — proceeding without pre-update backup"
+        _backup_fail "Failed to start aitbc-backup.service"
+        [ "$REQUIRE_BACKUP" = "true" ] && return 1
         warning "Check: journalctl -u aitbc-backup.service -n 20"
     fi
 }
@@ -1272,7 +1293,8 @@ main() {
     trap 'record_deploy' EXIT
 
     if [ "$DO_BACKUP" = "true" ]; then
-        run_pre_update_backup
+        # Non-zero only under --require-backup: abort before touching the tree.
+        run_pre_update_backup || exit 1
     else
         log "Skipping pre-update backup (--skip-backup)"
     fi

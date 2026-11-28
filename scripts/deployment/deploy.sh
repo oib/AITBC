@@ -20,6 +20,11 @@ PYTHON_VERSION="3.13"
 # /var/backups/aitbc — that is aitbc-backup.service's retention-managed tree.
 BACKUP_DIR="${AITBC_DEPLOY_BACKUP_DIR:-/var/backups/aitbc-deploy}"
 
+# #3115 (the #892 genus): every path this script writes must be relocatable
+# so pins/tests can run it against scratch dirs and never touch live state.
+AITBC_ETC_DIR="${AITBC_ETC_DIR:-/etc/aitbc}"
+AITBC_SECRETS_DIR="${AITBC_SECRETS_DIR:-/run/aitbc/secrets}"
+
 # Check prerequisites
 check_prerequisites() {
     log "Checking system prerequisites..."
@@ -150,14 +155,14 @@ install_python_dependencies() {
     pip install --upgrade pip setuptools wheel
 
     local PROFILE="server-no-gpu"
-    if [[ -f "/etc/aitbc/blockchain.env" ]]; then
+    if [[ -f "$AITBC_ETC_DIR/blockchain.env" ]]; then
         # #2787: systemd-env parse, not source — env files carry key material
         # and `source` would execute $(...) inside them.
         local _env_reader="$REPO_ROOT/scripts/utils/systemd-env.sh"
         local _hw _bm _mr
-        _hw=$("$_env_reader" get "/etc/aitbc/blockchain.env" HARDWARE_PROFILE 2>/dev/null || true)
-        _bm=$("$_env_reader" get "/etc/aitbc/blockchain.env" BLOCKCHAIN_MODE 2>/dev/null || true)
-        _mr=$("$_env_reader" get "/etc/aitbc/blockchain.env" MARKET_ROLE 2>/dev/null || true)
+        _hw=$("$_env_reader" get "$AITBC_ETC_DIR/blockchain.env" HARDWARE_PROFILE 2>/dev/null || true)
+        _bm=$("$_env_reader" get "$AITBC_ETC_DIR/blockchain.env" BLOCKCHAIN_MODE 2>/dev/null || true)
+        _mr=$("$_env_reader" get "$AITBC_ETC_DIR/blockchain.env" MARKET_ROLE 2>/dev/null || true)
         if [[ "$_hw" == "gpu" ]]; then
             PROFILE="provider-gpu"
         elif [[ "$_bm" == "hub" ]]; then
@@ -204,35 +209,35 @@ configure_environment() {
     log "Configuring environment variables..."
 
     # Create /etc/aitbc directory
-    mkdir -p /etc/aitbc
+    mkdir -p "$AITBC_ETC_DIR"
 
     # Setup node.env if it doesn't exist
-    if [[ ! -f /etc/aitbc/node.env ]] && [[ -f "$REPO_ROOT/examples/node.env.example" ]]; then
-        cp "$REPO_ROOT/examples/node.env.example" /etc/aitbc/node.env
-        warning "Created /etc/aitbc/node.env from template. Please edit with node-specific values"
+    if [[ ! -f "$AITBC_ETC_DIR/node.env" ]] && [[ -f "$REPO_ROOT/examples/node.env.example" ]]; then
+        cp "$REPO_ROOT/examples/node.env.example" "$AITBC_ETC_DIR/node.env"
+        warning "Created $AITBC_ETC_DIR/node.env from template. Please edit with node-specific values"
     fi
 
     # Generate unique node IDs if not set
-    if [[ -f /etc/aitbc/node.env ]]; then
-        if grep -q "node-<unique-uuid-here>" /etc/aitbc/node.env; then
+    if [[ -f "$AITBC_ETC_DIR/node.env" ]]; then
+        if grep -q "node-<unique-uuid-here>" "$AITBC_ETC_DIR/node.env"; then
             log "Generating unique node IDs..."
             UUID=$(uuidgen | tr -d '-')
-            sed -i "s/node-<unique-uuid-here>/node-$UUID/g" /etc/aitbc/node.env
-            sed -i "s/ait1<unique-uuid-here>/ait1$UUID/g" /etc/aitbc/node.env
+            sed -i "s/node-<unique-uuid-here>/node-$UUID/g" "$AITBC_ETC_DIR/node.env"
+            sed -i "s/ait1<unique-uuid-here>/ait1$UUID/g" "$AITBC_ETC_DIR/node.env"
             log "Generated node IDs with UUID: $UUID"
         fi
     fi
 
     # Setup blockchain.env if it doesn't exist
-    if [[ ! -f /etc/aitbc/blockchain.env ]]; then
+    if [[ ! -f "$AITBC_ETC_DIR/blockchain.env" ]]; then
         if [[ -f "$REPO_ROOT/examples/blockchain.env.example" ]]; then
             # Copy example and strip comments for production use
-            grep -v '^#' "$REPO_ROOT/examples/blockchain.env.example" | grep -v '^$' > /etc/aitbc/blockchain.env || true
+            grep -v '^#' "$REPO_ROOT/examples/blockchain.env.example" | grep -v '^$' > "$AITBC_ETC_DIR/blockchain.env" || true
         fi
 
         # Add defaults if file is empty
-        if [[ ! -s /etc/aitbc/blockchain.env ]]; then
-            cat > /etc/aitbc/blockchain.env << EOF
+        if [[ ! -s "$AITBC_ETC_DIR/blockchain.env" ]]; then
+            cat > "$AITBC_ETC_DIR/blockchain.env" << EOF
 # Blockchain Configuration
 CHAIN_ID=ait-testnet
 RPC_BIND_HOST=127.0.0.1
@@ -248,8 +253,8 @@ EOF
     fi
 
     # Setup secrets directory
-    mkdir -p /run/aitbc/secrets
-    touch /run/aitbc/secrets/.env
+    mkdir -p "$AITBC_SECRETS_DIR"
+    touch "$AITBC_SECRETS_DIR/.env"
 
     success "Environment configuration completed"
 }
@@ -439,11 +444,15 @@ rollback_deployment() {
 
     log "Restoring from: $LATEST_BACKUP"
 
-    # Stop services
+    # Stop services — iterate live systemd units, not a pathname glob: the
+    # old `for service in aitbc-*` expanded in the CWD, matched nothing, and
+    # rollback restored the tree while services kept running old code (#3115).
     log "Stopping services..."
-    for service in aitbc-*; do
-        systemctl stop "$service" 2>/dev/null || true
-    done
+    local _svc
+    while read -r _svc; do
+        [ -n "$_svc" ] || continue
+        systemctl stop "$_svc" 2>/dev/null || true
+    done < <(systemctl list-units --type=service --state=running --no-legend --no-pager 2>/dev/null | awk '$1 ~ /^aitbc-/{print $1}')
 
     # Restore backup.
     #
@@ -490,8 +499,8 @@ display_status() {
     systemctl list-units --type=service --state=running | grep aitbc || echo "No AITBC services running"
     echo ""
     echo "Next Steps:"
-    echo "1. Edit /etc/aitbc/blockchain.env with blockchain configuration"
-    echo "2. Edit /etc/aitbc/node.env with node-specific values"
+    echo "1. Edit $AITBC_ETC_DIR/blockchain.env with blockchain configuration"
+    echo "2. Edit $AITBC_ETC_DIR/node.env with node-specific values"
     echo "3. Restart services: systemctl restart aitbc-*"
     echo "4. Check logs: journalctl -u aitbc-blockchain-node -f"
     echo "5. Run health checks: $REPO_ROOT/scripts/monitoring/health_check.sh"
