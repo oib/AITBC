@@ -4,21 +4,26 @@ Covers:
 - Validator types (ValidatorInfo, ValidatorSet, ThresholdProof)
 - Extended BridgeProof with validator_signatures
 - Extended BridgeConfig with multi-sig defaults
-- Multi-sig utilities (recover_all_signers, check_threshold,
-  verify_threshold_signatures) with mocked recover_signer
+- Multi-sig utilities (check_threshold) — recover_all_signers /
+  verify_threshold_signatures are covered by real-signature pins in
+  test_bridge_header_threshold.py and the blockchain-node proof suites
 - ValidatorSetRegistry (register, get, epoch tracking, membership,
   advance_epoch, remove_inactive, unknown chain)
 - BridgeClient validator RPC methods (register_validator,
   get_validator_set, security_status) with mocked httpx
 
-No real blockchain node or crypto library required — recover_signer is
-patched to return deterministic addresses.
+No real blockchain node or crypto library required — the remaining tests
+use mocked httpx only. (#3242: the eight stale recover_signer-mock tests
+were deleted — the module's recover path moved to recover_signer_domain
+and the mocks had been red for weeks; the behavior they gestured at is
+covered by real-signature pins elsewhere. multisig.verify_threshold_signatures
+has no production caller — noted, not removed.)
 """
 
 from __future__ import annotations
 
 from datetime import datetime
-from unittest.mock import AsyncMock, MagicMock, patch
+from unittest.mock import AsyncMock, MagicMock
 
 import httpx
 
@@ -31,7 +36,6 @@ from aitbc.bridge import (
     ValidatorSetRegistry,
     check_threshold,
     recover_all_signers,
-    verify_threshold_signatures,
 )
 from aitbc.bridge.multisig import recover_all_signers as _recover_all_signers
 
@@ -258,33 +262,6 @@ def test_bridge_config_multisig_custom() -> None:
 # ---------------------------------------------------------------------------
 
 
-def test_recover_all_signers_valid() -> None:
-    sigs = ["0xsig1", "0xsig2", "0xsig3"]
-    expected = ["0xVal1", "0xVal2", "0xVal3"]
-    with patch("aitbc.bridge.multisig.recover_signer") as mock_recover:
-        mock_recover.side_effect = expected
-        result = recover_all_signers({"a": 1}, sigs)
-    assert result == expected
-    assert mock_recover.call_count == 3
-
-
-def test_recover_all_signers_skips_invalid() -> None:
-    sigs = ["0xsig1", "0xsig2", "0xsig3"]
-    with patch("aitbc.bridge.multisig.recover_signer") as mock_recover:
-        mock_recover.side_effect = ["0xVal1", None, "0xVal3"]
-        result = recover_all_signers({"a": 1}, sigs)
-    assert result == ["0xVal1", "0xVal3"]
-
-
-def test_recover_all_signers_skips_empty() -> None:
-    sigs = ["0xsig1", "", "0xsig3"]
-    with patch("aitbc.bridge.multisig.recover_signer") as mock_recover:
-        mock_recover.side_effect = ["0xVal1", "0xVal3"]
-        result = recover_all_signers({"a": 1}, sigs)
-    assert result == ["0xVal1", "0xVal3"]
-    assert mock_recover.call_count == 2  # empty sig skipped
-
-
 def test_check_threshold_meets() -> None:
     vset = _validator_set(["0xA", "0xB", "0xC", "0xD", "0xE"], threshold=3)
     meets, count, addrs = check_threshold(["0xA", "0xB", "0xC"], vset)
@@ -362,80 +339,6 @@ def test_check_threshold_one_still_works() -> None:
     meets, count, _addrs = check_threshold(["0xA"], vset, threshold=1)
     assert meets is True
     assert count == 1
-
-
-def test_verify_threshold_signatures_valid() -> None:
-    vset = _validator_set(["0xA", "0xB", "0xC", "0xD", "0xE"], threshold=3)
-    proof = _threshold_proof(
-        proposer_signature="",
-        validator_signatures=["0xsigA", "0xsigB", "0xsigC"],
-    )
-    with patch("aitbc.bridge.multisig.recover_signer") as mock_recover:
-        mock_recover.side_effect = ["0xA", "0xB", "0xC"]
-        meets, count, addrs = verify_threshold_signatures(proof, vset)
-    assert meets is True
-    assert count == 3
-    assert set(addrs) == {"0xA", "0xB", "0xC"}
-
-
-def test_verify_threshold_signatures_insufficient() -> None:
-    vset = _validator_set(["0xA", "0xB", "0xC", "0xD", "0xE"], threshold=3)
-    proof = _threshold_proof(
-        proposer_signature="",
-        validator_signatures=["0xsigA", "0xsigB"],
-    )
-    with patch("aitbc.bridge.multisig.recover_signer") as mock_recover:
-        mock_recover.side_effect = ["0xA", "0xB"]
-        meets, count, _addrs = verify_threshold_signatures(proof, vset)
-    assert meets is False
-    assert count == 2
-
-
-def test_verify_threshold_signatures_non_member() -> None:
-    vset = _validator_set(["0xA", "0xB", "0xC", "0xD", "0xE"], threshold=3)
-    proof = _threshold_proof(
-        proposer_signature="",
-        validator_signatures=["0xsigX", "0xsigY", "0xsigZ"],
-    )
-    with patch("aitbc.bridge.multisig.recover_signer") as mock_recover:
-        mock_recover.side_effect = ["0xF", "0xG", "0xH"]  # none are members
-        meets, count, addrs = verify_threshold_signatures(proof, vset)
-    assert meets is False
-    assert count == 0
-    assert addrs == []
-
-
-def test_verify_threshold_signatures_backward_compat() -> None:
-    """Single proposer_signature should work as a 1-sig proof."""
-    vset = _validator_set(["0xA", "0xB", "0xC", "0xD", "0xE"], threshold=1)
-    proof = _threshold_proof(
-        proposer_signature="0xpropSig",
-        validator_signatures=[],  # empty — backward compat
-    )
-    with patch("aitbc.bridge.multisig.recover_signer") as mock_recover:
-        mock_recover.return_value = "0xA"
-        meets, count, addrs = verify_threshold_signatures(proof, vset)
-    assert meets is True
-    assert count == 1
-    assert addrs == ["0xA"]
-    # proposer_signature should have been included in the sigs to verify
-    assert mock_recover.call_count == 1
-
-
-def test_verify_threshold_signatures_combines_proposer_and_validators() -> None:
-    """Proposer sig + validator sigs are both collected."""
-    vset = _validator_set(["0xA", "0xB", "0xC", "0xD", "0xE"], threshold=3)
-    proof = _threshold_proof(
-        proposer_signature="0xpropSig",
-        validator_signatures=["0xsigB", "0xsigC"],
-    )
-    with patch("aitbc.bridge.multisig.recover_signer") as mock_recover:
-        # First call is proposer sig, then validator sigs
-        mock_recover.side_effect = ["0xA", "0xB", "0xC"]
-        meets, count, _addrs = verify_threshold_signatures(proof, vset)
-    assert meets is True
-    assert count == 3
-    assert mock_recover.call_count == 3
 
 
 def test_recover_all_signers_module_reexport() -> None:
