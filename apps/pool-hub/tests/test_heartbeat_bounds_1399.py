@@ -68,7 +68,7 @@ def test_heartbeat_schema_accepts_sane_values():
 def test_negative_queue_len_cannot_inflate_score(queue_len):
     repo = MinerRepository.__new__(MinerRepository)
     w = settings.default_score_weights
-    max_legit = w.capability + w.price + w.load + w.trust
+    max_legit = w.capability + w.price + w.latency + w.load + w.trust
     miner = SimpleNamespace(max_parallel=4, base_price=Decimal("0.01"), trust_score=1.0)
     assert repo._compute_score(miner, SimpleNamespace(queue_len=queue_len)) <= max_legit + 1e-9
     idle = repo._compute_score(miner, SimpleNamespace(queue_len=0))
