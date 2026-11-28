@@ -148,6 +148,13 @@ _governance_write_limiter = get_rate_limiter("governance_service_writes", rate=3
 async def require_governance_write_access(request: Request) -> dict[str, Any]:
     """API key + write budget for mutating routes (#1873)."""
     identity = await require_governance_api_key(request)
+    if settings.read_only:
+        # #3257: standby instances keep serving reads but must not fork DAO
+        # state into a database the canonical executor never reads.
+        raise HTTPException(
+            status_code=503,
+            detail="This governance instance is read-only (GOVERNANCE_READ_ONLY); writes go to the canonical instance.",
+        )
     if rate_limiting_enabled():
         key = client_ip_for_rate_limit(request)
         if not _governance_write_limiter.is_allowed(key):
@@ -181,6 +188,12 @@ async def _proposal_expiry_loop() -> None:
     pass is logged and retried next interval rather than crashing the app.
     """
     from .config import settings
+
+    if settings.read_only:
+        # #3257: a read-only replica must not write at all — its DB is not
+        # the canonical state, so even the expiry relabel would diverge.
+        logger.info("GOVERNANCE_READ_ONLY set: proposal expiry sweep disabled")
+        return
 
     interval = settings.proposal_expiry_sweep_interval_seconds
     while True:
