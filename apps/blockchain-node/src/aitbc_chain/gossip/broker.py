@@ -145,8 +145,12 @@ class GossipBroker:
             return
         if self._priority_enabled and self._priority_queue is not None:
             priority = self._priority_for_topic(topic)
-            self._priority_queue.put(topic, message, priority)  # noqa: unawaited-async — PriorityMessageQueue.put() is synchronous
-            return
+            queued = self._priority_queue.put(topic, message, priority)  # noqa: unawaited-async — PriorityMessageQueue.put() is synchronous
+            if queued:
+                return
+            # Queue refused (degenerate max_size) — the dedup id is already
+            # recorded, so deliver directly rather than lose the message (#3104).
+            metrics_registry.increment("gossip_priority_queue_full_fallback_total")
         await self._backend.publish(topic, message)
 
     async def publish_batch(self, topic: str, messages: list[Any]) -> None:

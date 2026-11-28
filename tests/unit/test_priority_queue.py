@@ -83,14 +83,24 @@ def test_clear():
     assert q.get() is None
 
 
-def test_max_size():
-    """Queue rejects messages when full."""
+def test_max_size_evicts_lowest_priority_3104():
+    """#3104: a full queue evicts its lowest-priority message instead of
+    dropping the incoming one — the broker records the dedup id before
+    put(), so a silent drop also suppressed republish for the TTL."""
     q = PriorityMessageQueue(max_size=3)
-    assert q.put("topic", "msg1") is True
-    assert q.put("topic", "msg2") is True
-    assert q.put("topic", "msg3") is True
-    assert q.put("topic", "msg4") is False  # rejected
+    assert q.put("blocks", "b1", priority=PriorityMessageQueue.PRIORITY_BLOCK) is True
+    assert q.put("transactions", "t1", priority=PriorityMessageQueue.PRIORITY_TRANSACTION) is True
+    assert q.put("discovery", "d1", priority=PriorityMessageQueue.PRIORITY_DISCOVERY) is True
+    # Full: admitting a block evicts the lowest-priority resident (discovery).
+    assert q.put("blocks", "b2", priority=PriorityMessageQueue.PRIORITY_BLOCK) is True
     assert q.qsize() == 3
+    remaining = sorted(m.message for m in (q.get() for _ in range(3)))
+    assert remaining == ["b1", "b2", "t1"]
+
+
+def test_max_size_zero_still_refuses():
+    q = PriorityMessageQueue(max_size=0)
+    assert q.put("topic", "msg") is False
 
 
 def test_thread_safety():
