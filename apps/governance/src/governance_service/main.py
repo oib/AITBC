@@ -39,7 +39,7 @@ from aitbc.rate_limiting import client_ip_for_rate_limit, get_rate_limiter, rate
 
 from .config import settings
 from .services.governance_service import GovernanceService
-from .storage import get_session, init_db
+from .storage import get_session, init_db, schema_drift
 
 
 def _verify_caller_signature(address: str, signature: str | None, payload: dict[str, Any]) -> bool:
@@ -199,6 +199,14 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
     """Lifecycle events for the Governance Service."""
     logger.info("Starting Governance Service")
     await init_db()
+    drift = await schema_drift()
+    if drift:
+        # #3247: init_db never migrates — surface the drift loudly at boot
+        # instead of letting vote/list queries 500 on missing columns.
+        logger.error(
+            "Governance schema is behind the code's alembic head: %s — run scripts/deployment/run-migrations.sh on this host",
+            drift,
+        )
     sweep_task = asyncio.create_task(_proposal_expiry_loop())
     try:
         yield
@@ -245,6 +253,15 @@ async def ready() -> dict[str, str]:
     try:
         async with get_session() as session:
             await session.execute(text("SELECT 1"))
+        drift = await schema_drift()
+        if drift:
+            # #3247: reachable DB is not enough — a schema behind the code's
+            # alembic head 500s on migrated columns while /health stays green.
+            logger.warning("Readiness failing on schema drift: %s", drift)
+            return JSONResponse(  # type: ignore[return-value]
+                status_code=503,
+                content={"status": "not_ready", "service": "governance-service", "error": "schema migration pending"},
+            )
         return {"status": "ready", "service": "governance-service"}
     except Exception:
         # A failed dependency check carries the DSN -- host, port, user -- and
