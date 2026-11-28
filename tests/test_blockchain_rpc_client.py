@@ -8,6 +8,7 @@
 from __future__ import annotations
 
 import httpx
+import pytest
 
 from aitbc.blockchain.rpc_client import BlockchainClient, _rpc_base_url
 
@@ -67,3 +68,71 @@ class TestClientUrlNormalization:
 
         assert result == {"healthy": True}
         assert requested == ["https://hub.example/rpc/info"]
+
+
+class _AccountResp:
+    def __init__(self, status_code: int, payload: dict | None = None) -> None:
+        self.status_code = status_code
+        self._payload = payload or {}
+
+    def raise_for_status(self) -> None:
+        if self.status_code >= 400:
+            raise httpx.HTTPStatusError("err", request=None, response=None)  # type: ignore[arg-type]
+
+    def json(self):
+        return self._payload
+
+
+def _patch_account(monkeypatch, resp):
+    async def _fake_get(self, url, params=None):
+        return resp
+
+    monkeypatch.setattr(httpx.AsyncClient, "get", _fake_get)
+
+
+class TestGetNonceFailClosed:
+    """#3092: _get_nonce must never fabricate 0 on probe failure."""
+
+    async def test_nonce_returned(self, monkeypatch) -> None:
+        _patch_account(monkeypatch, _AccountResp(200, {"nonce": 7, "balance": 100}))
+        client = BlockchainClient(rpc_url="http://node:8202")
+        assert await client._get_nonce("0xabc") == 7
+        await client.aclose()
+
+    async def test_404_means_new_account_nonce_zero(self, monkeypatch) -> None:
+        _patch_account(monkeypatch, _AccountResp(404))
+        client = BlockchainClient(rpc_url="http://node:8202")
+        assert await client._get_nonce("0xnew") == 0
+        await client.aclose()
+
+    async def test_http_error_raises_not_zero(self, monkeypatch) -> None:
+        _patch_account(monkeypatch, _AccountResp(500))
+        client = BlockchainClient(rpc_url="http://node:8202")
+        with pytest.raises(httpx.HTTPStatusError):
+            await client._get_nonce("0xabc")
+        await client.aclose()
+
+    async def test_transport_error_raises_not_zero(self, monkeypatch) -> None:
+        async def _fake_get(self, url, params=None):
+            raise httpx.ConnectError("refused")
+
+        monkeypatch.setattr(httpx.AsyncClient, "get", _fake_get)
+        client = BlockchainClient(rpc_url="http://node:8202")
+        with pytest.raises(httpx.ConnectError):
+            await client._get_nonce("0xabc")
+        await client.aclose()
+
+    async def test_missing_nonce_key_raises(self, monkeypatch) -> None:
+        _patch_account(monkeypatch, _AccountResp(200, {"balance": 5}))
+        client = BlockchainClient(rpc_url="http://node:8202")
+        with pytest.raises(KeyError):
+            await client._get_nonce("0xabc")
+        await client.aclose()
+
+    async def test_malformed_nonce_raises(self, monkeypatch) -> None:
+        for bad in ("7", 7.5, True, -1, None):
+            _patch_account(monkeypatch, _AccountResp(200, {"nonce": bad}))
+            client = BlockchainClient(rpc_url="http://node:8202")
+            with pytest.raises((ValueError, KeyError)):
+                await client._get_nonce("0xabc")
+            await client.aclose()

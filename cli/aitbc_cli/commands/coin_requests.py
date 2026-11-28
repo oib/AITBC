@@ -449,8 +449,13 @@ def _sign_local_transfer(ctx, tx_service, req):
         abort(ctx, "FAUCET_ADDRESS or GENESIS_ADDRESS not configured")
         return None
 
-    # Check balance before submission
-    balance = tx_service.get_balance(tx_service.genesis_address)
+    # Check balance before submission — a failed probe is not a zero
+    # balance (#3092).
+    try:
+        balance = tx_service.get_balance(tx_service.genesis_address)
+    except _OPS_ERRORS as e:
+        abort(ctx, f"genesis balance probe failed: {e}")
+        return None
     total_required = (req.amount or 0) + DEFAULT_TX_FEE_UNITS  # amount + fee
     if balance < total_required:
         abort(

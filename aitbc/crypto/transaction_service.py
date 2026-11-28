@@ -73,6 +73,19 @@ class TransactionService:
         self.genesis_private_key = os.getenv("FAUCET_PRIVATE_KEY") or os.getenv("GENESIS_PRIVATE_KEY")
         self.genesis_address = os.getenv("FAUCET_ADDRESS") or os.getenv("GENESIS_ADDRESS")
 
+    @staticmethod
+    def _account_int(account_data: dict[str, Any], field: str, address: str) -> int:
+        """Strict parse of an account-response integer field.
+
+        A missing key, non-integer, boolean, or negative value means the
+        probe did not return chain truth — raise instead of fabricating 0
+        (#3092).
+        """
+        value = account_data[field]
+        if isinstance(value, bool) or not isinstance(value, int) or value < 0:
+            raise ValueError(f"malformed {field} in account response for {address}: {value!r}")
+        return value
+
     def get_nonce(self, address: str) -> int:
         """
         Get current nonce for an address from blockchain.
@@ -82,16 +95,16 @@ class TransactionService:
 
         Returns:
             Current nonce
-        """
-        try:
-            from aitbc.network import AITBCHTTPClient
 
-            http_client = AITBCHTTPClient(base_url=self.rpc_url, timeout=5)
-            account_data = http_client.get(f"/rpc/account/{address}")
-            return int(account_data.get("nonce", 0))
-        except _TX_ERRORS as e:
-            self.logger.error("Error getting nonce: %s", e)
-        return 0
+        Raises:
+            AITBCError: If the RPC probe fails
+            ValueError: If the account response lacks a valid nonce
+        """
+        from aitbc.network import AITBCHTTPClient
+
+        http_client = AITBCHTTPClient(base_url=self.rpc_url, timeout=5)
+        account_data = http_client.get(f"/rpc/account/{address}")
+        return self._account_int(account_data, "nonce", address)
 
     def get_balance(self, address: str) -> int:
         """
@@ -102,16 +115,16 @@ class TransactionService:
 
         Returns:
             Current balance
-        """
-        try:
-            from aitbc.network import AITBCHTTPClient
 
-            http_client = AITBCHTTPClient(base_url=self.rpc_url, timeout=5)
-            account_data = http_client.get(f"/rpc/account/{address}")
-            return int(account_data.get("balance", 0))
-        except _TX_ERRORS as e:
-            self.logger.error("Error getting balance: %s", e)
-        return 0
+        Raises:
+            AITBCError: If the RPC probe fails
+            ValueError: If the account response lacks a valid balance
+        """
+        from aitbc.network import AITBCHTTPClient
+
+        http_client = AITBCHTTPClient(base_url=self.rpc_url, timeout=5)
+        account_data = http_client.get(f"/rpc/account/{address}")
+        return self._account_int(account_data, "balance", address)
 
     def generate_signed_transaction(
         self, to_address: str, amount: int, fee: int = DEFAULT_TX_FEE_UNITS, chain_id: str | None = None
