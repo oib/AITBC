@@ -432,7 +432,13 @@ class PaymentFundingMixin(PaymentEscrowMixin):
         job.payment_token = payment_data.currency
         # E1: copy the protected rental binding to the job for dispatch.
         if payment_data.protected and payment_data.energy_quote:
-            quote = EnergyQuote.from_dict(payment_data.energy_quote)
+            try:
+                quote = EnergyQuote.from_dict(payment_data.energy_quote)
+            except EnergyPricingError as exc:
+                raise HTTPException(
+                    status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+                    detail=f"Invalid energy quote: {exc}",
+                ) from exc
             job.protected = True
             job.resource_id = quote.resource_id
             job.model_id = quote.model_id

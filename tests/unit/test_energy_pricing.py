@@ -654,3 +654,49 @@ def test_evaluate_quote_provider_deducted_minimum_principal_still_approved(
     assert result.approved is True
     assert result.breakdown is not None
     assert result.breakdown.provider_credit_units >= quote.net_energy_floor_units
+
+
+def test_from_dict_malformed_raises_energy_pricing_error_3094(base_profile: EnergyProfile, base_rate: EnergyRate) -> None:
+    """#3094: malformed quote dicts must surface as EnergyPricingError — the
+    type every consumer catches — not raw TypeError/ValueError."""
+    quote = build_minimum_quote(
+        profile=base_profile,
+        rate=base_rate,
+        buyer="0xBuyerAddress",
+        job_id="job-x",
+        quote_id="quote-x",
+        domain="aitbc-energy-quote-v1",
+        chain_id="ait-testchain.local",
+        settlement_asset="AIT",
+        settlement_unit_scale=36_000_000,
+        settlement_route=SettlementRoute.NATIVE,
+        gpu_count=1,
+        duration_seconds=3600,
+        now=1_700_000_100,
+    )
+    payload = quote.to_dict(include_signature=True)
+
+    # Missing required field -> TypeError inside cls(**payload) -> wrapped
+    bad_missing = dict(payload)
+    del bad_missing["job_id"]
+    with pytest.raises(EnergyPricingError):
+        EnergyQuote.from_dict(bad_missing)
+
+    # Unexpected field -> TypeError -> wrapped
+    bad_extra = dict(payload, bogus_field=1)
+    with pytest.raises(EnergyPricingError):
+        EnergyQuote.from_dict(bad_extra)
+
+    # Non-hex operator signature -> ValueError from bytes.fromhex -> wrapped
+    bad_sig = dict(payload, operator_signature="not-hex!!")
+    with pytest.raises(EnergyPricingError):
+        EnergyQuote.from_dict(bad_sig)
+
+    # Non-dict input -> TypeError -> wrapped
+    with pytest.raises(EnergyPricingError):
+        EnergyQuote.from_dict(["not", "a", "dict"])  # type: ignore[arg-type]
+
+    # Validation errors raised inside the constructor stay EnergyPricingError
+    bad_value = dict(payload, fee_basis_points=10**9)
+    with pytest.raises(EnergyPricingError):
+        EnergyQuote.from_dict(bad_value)
