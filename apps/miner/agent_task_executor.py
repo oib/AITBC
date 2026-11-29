@@ -1034,11 +1034,18 @@ def _handle_task_request(
     return "rejected"
 
 
-# Per-buyer cumulative pin quota (#1614): executor ipfs pins are never
-# released, so without a cap one buyer could park unbounded objects on this
-# node's disk. Tracked in state["ipfs_usage"] as lifetime bytes per buyer.
+# Per-buyer pin quota (#1614): executor ipfs pins used to be never released,
+# so one buyer could park unbounded objects on this node's disk. #3679 keys
+# the quota on the paying wallet (escrow ``requester``) rather than the
+# agent id, and every pin now carries an expiry tied to the paid duration —
+# the sweep unpins lapsed pins and the usage counter is rebuilt from the
+# live pin set, so held bytes (not lifetime bytes) are what count.
 _IPFS_BUYER_QUOTA_ENV = "AGENT_EXECUTOR_IPFS_BUYER_QUOTA_BYTES"
 _IPFS_DEFAULT_BUYER_QUOTA_BYTES = 10 * 1024 * 1024 * 1024  # 10 GiB per buyer
+_IPFS_PIN_TTL_ENV = "AGENT_EXECUTOR_IPFS_PIN_TTL_SECONDS"
+_IPFS_DEFAULT_PIN_TTL_SECONDS = 7 * 24 * 3600
+_IPFS_PIN_TTL_MIN_SECONDS = 3600
+_IPFS_PIN_TTL_MAX_SECONDS = 30 * 24 * 3600
 
 
 def _ipfs_buyer_quota_bytes() -> int:
@@ -1048,14 +1055,46 @@ def _ipfs_buyer_quota_bytes() -> int:
         return _IPFS_DEFAULT_BUYER_QUOTA_BYTES
 
 
-def _account_ipfs_pin(state: dict[str, Any], buyer: str, req: dict[str, Any], result_bytes: bytes) -> None:
-    """Charge a successful ipfs pin against the buyer's cumulative quota.
+def _ipfs_pin_ttl_seconds(escrow: dict[str, Any] | None, price: Any) -> float:
+    """Pin lifetime = the paid hosting duration.
 
+    The ipfs offer is priced ``per_day``: ``escrow.amount`` (units) divided by
+    the quoted daily price (AIT → units) is the number of days the buyer
+    paid for. Clamped to [1h, 30d] so a dust payment still gets a usable pin
+    and a fat one cannot park storage forever. Uncomputable → env default.
+    """
+    try:
+        amount = int((escrow or {}).get("amount") or 0)
+        daily_units = ait_to_units(Decimal(str(price)))
+        if amount > 0 and daily_units > 0:
+            days = amount / daily_units
+            return float(min(_IPFS_PIN_TTL_MAX_SECONDS, max(_IPFS_PIN_TTL_MIN_SECONDS, days * 86400)))
+    except (TypeError, ValueError, ArithmeticError):
+        pass
+    try:
+        return float(os.environ.get(_IPFS_PIN_TTL_ENV, _IPFS_DEFAULT_PIN_TTL_SECONDS))
+    except ValueError:
+        return float(_IPFS_DEFAULT_PIN_TTL_SECONDS)
+
+
+def _account_ipfs_pin(
+    state: dict[str, Any],
+    buyer: str,
+    req: dict[str, Any],
+    result_bytes: bytes,
+    ttl_seconds: float | None = None,
+    task_id: str = "",
+) -> None:
+    """Charge a successful ipfs pin against the buyer's held-bytes quota.
+
+    ``buyer`` is the paying wallet (escrow ``requester``), not the agent id.
     ``_exec_ipfs`` reports the measured object size in its result JSON. Over
     quota → reclaim the pin and raise; the caller's except path fails the task
     so disk is never left committed beyond the cap (#1614). An unknown size
     (stat failed) is charged as the per-object cap — worst case, since an
-    unmeasurable pin cannot be quota-accounted (#2907).
+    unmeasurable pin cannot be quota-accounted (#2907). The pin is recorded
+    in ``state["ipfs_pins"]`` with an expiry; ``_sweep_ipfs_pin_expiries``
+    unpins it when the paid duration lapses (#3679).
     """
     try:
         info = json.loads(result_bytes)
@@ -1065,13 +1104,65 @@ def _account_ipfs_pin(state: dict[str, Any], buyer: str, req: dict[str, Any], re
         size = _task_max_payload_bytes()
     cid = str(req.get("payload_ref") or "")
     usage = state.setdefault("ipfs_usage", {})
+    pins = state.setdefault("ipfs_pins", {})
     used = int(usage.get(buyer, 0) or 0)
+    # Re-pinning a CID the same wallet already holds must not double-charge:
+    # the object occupies the disk once.
+    prior = pins.get(cid)
+    if prior and str(prior.get("buyer") or "") == buyer:
+        used = max(0, used - int(prior.get("size") or 0))
     quota = _ipfs_buyer_quota_bytes()
     if size and used + size > quota:
         _ipfs_unpin(cid)
         raise ValueError(f"buyer {buyer} ipfs pin quota exceeded: {used}+{size} > {quota} bytes")
     if size:
         usage[buyer] = used + size
+    if cid:
+        pins[cid] = {
+            "buyer": buyer,
+            "size": size,
+            "expires_at": time.time() + (ttl_seconds if ttl_seconds is not None else _ipfs_pin_ttl_seconds(None, None)),
+            "task_id": task_id,
+        }
+
+
+def _sweep_ipfs_pin_expiries(state: dict[str, Any]) -> int:
+    """Unpin executor ipfs pins whose paid duration has lapsed (#3679).
+
+    Returns the number of pins reclaimed. ``ipfs_usage`` is then rebuilt
+    from the surviving pin set so held bytes — not lifetime bytes — is what
+    the quota enforces.
+    """
+    pins = state.get("ipfs_pins")
+    if not pins:
+        return 0
+    now = time.time()
+    reclaimed = 0
+    for cid, pin in list(pins.items()):
+        try:
+            expires_at = float(pin.get("expires_at") or 0)
+        except (TypeError, ValueError):
+            expires_at = 0.0
+        if expires_at > now:
+            continue
+        _ipfs_unpin(cid)
+        del pins[cid]
+        reclaimed += 1
+        logger.info(
+            "ipfs pin %s expired for buyer %s (%s bytes) — unpinned",
+            cid[:18],
+            pin.get("buyer"),
+            pin.get("size"),
+        )
+    if reclaimed:
+        usage: dict[str, int] = {}
+        for pin in pins.values():
+            buyer = str(pin.get("buyer") or "")
+            size = int(pin.get("size") or 0)
+            if buyer and size:
+                usage[buyer] = usage.get(buyer, 0) + size
+        state["ipfs_usage"] = usage
+    return reclaimed
 
 
 def _escrow_expires_at(escrow: dict[str, Any]) -> float | None:
@@ -1303,9 +1394,19 @@ def _run_accepted_task(
         result_hash = hashlib.sha256(result_bytes).hexdigest()
         result_ref = _ipfs_add(result_bytes, filename=f"{task_id}.json")
         if service_type == "ipfs":
-            # Charge the pin against the buyer's cumulative quota; over quota
-            # reclaims the pin and fails the task (#1614).
-            _account_ipfs_pin(state, str(buyer), req, result_bytes)
+            # Charge the pin against the paying wallet's held-bytes quota
+            # (escrow requester, not the agent id) and record its expiry —
+            # the paid duration derived from escrow amount ÷ daily price
+            # (#3679). Over quota reclaims the pin and fails the task (#1614).
+            escrow_wallet = str((escrow or {}).get("requester") or buyer)
+            _account_ipfs_pin(
+                state,
+                escrow_wallet,
+                req,
+                result_bytes,
+                ttl_seconds=_ipfs_pin_ttl_seconds(escrow, quote.get("price")),
+                task_id=task_id,
+            )
     except _OPS_ERRORS as e:
         logger.error("Task %s execution failed: %s", task_id, e)
         _send_message(
@@ -1574,6 +1675,7 @@ def sweep_once(provider_wallet: str, price_table: dict[str, dict[str, Any]] | No
         price_table = {}
     state = _load_state()
     state["quotes"] = _prune_quotes(state.get("quotes", {}))
+    _sweep_ipfs_pin_expiries(state)
     done: list[str] = state["done"]
 
     if not _register_agent(AGENT_EXECUTOR_ID, provider_wallet, list(price_table.keys() or SERVICE_HANDLERS.keys())):
