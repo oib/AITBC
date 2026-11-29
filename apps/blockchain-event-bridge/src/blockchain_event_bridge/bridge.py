@@ -2,6 +2,7 @@
 
 import asyncio
 import inspect
+from collections import OrderedDict
 from typing import Any
 
 from aitbc.aitbc_logging import get_logger
@@ -25,6 +26,12 @@ from .metrics import (
 
 logger = get_logger(__name__)
 
+# Bounds for the block dedup/finality state (#3749): gossip re-delivers a
+# height on PBFT re-seal and retry rounds, so processed heights are kept
+# long enough to catch late duplicates without growing forever.
+_MAX_PENDING_BLOCKS = 512
+_MAX_PROCESSED_HEIGHTS = 4096
+
 
 class BlockchainEventBridge:
     """Main bridge service connecting blockchain events to agent actions."""
@@ -33,6 +40,11 @@ class BlockchainEventBridge:
         self.settings = settings
         self._running = False
         self._tasks: set[asyncio.Task[Any]] = set()
+        # height -> block payload awaiting finality confirmation
+        self._pending_blocks: dict[int, dict[str, Any]] = {}
+        # height -> block hash of blocks already acted on (bounded LRU)
+        self._processed_heights: OrderedDict[int, str | None] = OrderedDict()
+        self._head_height = -1
         self.block_subscriber: BlockEventSubscriber | None = None
         self.transaction_subscriber: TransactionEventSubscriber | None = None
         self.contract_subscriber: ContractEventSubscriber | None = None
@@ -135,16 +147,117 @@ class BlockchainEventBridge:
         events_received_total.labels(event_type=event_type).inc()
         with event_processing_duration_seconds.labels(event_type=event_type).time():
             try:
-                transactions = block_data.get("transactions", [])
-                if transactions and self.settings.enable_coordinator_api_trigger:
-                    await self._trigger_coordinator_actions(block_data, transactions)
-                if transactions and self.settings.enable_market_trigger:
-                    await self._trigger_market_actions(block_data, transactions)
-                events_processed_total.labels(event_type=event_type, status="success").inc()
-                logger.info("Processed block event: height=%s, txs=%s", block_data.get("height"), len(transactions))
+                for ready_block in self._admit_block(block_data):
+                    await self._act_on_block(ready_block)
             except Exception as e:
                 events_processed_total.labels(event_type=event_type, status="error").inc()
                 logger.error("Error processing block event: %s", e, exc_info=True)
+
+    def _admit_block(self, block_data: dict[str, Any]) -> list[dict[str, Any]]:
+        """Dedup and buffer one gossip block delivery; return blocks to act on.
+
+        The chain re-publishes a height on PBFT re-seal and retry rounds
+        (#3749): an exact (height, hash) repeat is skipped, a different hash
+        at an already-acted height is logged as a conflict, and a pending
+        height keeps the newest delivery. A block only becomes actionable
+        once ``block_finality_depth`` higher heights have been seen, so a
+        re-sealed block never triggers actions for transactions that did
+        not become final. Payloads without a usable height bypass the gate
+        (legacy behavior).
+        """
+        try:
+            height = int(block_data.get("height"))  # type: ignore[arg-type]
+        except (TypeError, ValueError):
+            logger.warning(
+                "Block event without usable height; processing undeduplicated: %s",
+                {k: block_data.get(k) for k in ("height", "hash")},
+            )
+            return [block_data]
+
+        block_hash = block_data.get("hash")
+        self._head_height = max(self._head_height, height)
+
+        if self._already_acted(height, block_hash):
+            return []
+        if self._admit_pending(height, block_hash, block_data):
+            return []
+        return self._drain_confirmed()
+
+    def _already_acted(self, height: int, block_hash: Any) -> bool:
+        """True when this height was already acted on; logs dup/conflict."""
+        if height not in self._processed_heights:
+            return False
+        seen_hash = self._processed_heights[height]
+        if block_hash and seen_hash and block_hash != seen_hash:
+            logger.warning(
+                "Block hash conflict at processed height %s: acted on %s, delivery carried %s",
+                height,
+                seen_hash,
+                block_hash,
+            )
+        else:
+            logger.info("Skipping duplicate block delivery: height=%s hash=%s", height, block_hash)
+        return True
+
+    def _admit_pending(self, height: int, block_hash: Any, block_data: dict[str, Any]) -> bool:
+        """Buffer a first-seen pending block; True when it was a dup/conflict."""
+        pending = self._pending_blocks.get(height)
+        if pending is not None:
+            pending_hash = pending.get("hash")
+            if block_hash and pending_hash and block_hash != pending_hash:
+                logger.warning(
+                    "Block hash conflict at pending height %s: %s replaced by %s",
+                    height,
+                    pending_hash,
+                    block_hash,
+                )
+                self._pending_blocks[height] = block_data
+            else:
+                logger.info("Skipping duplicate pending block delivery: height=%s hash=%s", height, block_hash)
+            return True
+        if len(self._pending_blocks) >= _MAX_PENDING_BLOCKS:
+            # Stale backlog: evict the lowest pending heights — they are the
+            # furthest from confirming and the most likely to be superseded.
+            for stale in sorted(self._pending_blocks)[: len(self._pending_blocks) - _MAX_PENDING_BLOCKS + 1]:
+                self._pending_blocks.pop(stale, None)
+            logger.warning("Pending block buffer full; evicted stalest heights, kept %s", len(self._pending_blocks))
+        self._pending_blocks[height] = block_data
+        return False
+
+    def _drain_confirmed(self) -> list[dict[str, Any]]:
+        """Pop pending blocks far enough behind the head to be final."""
+        confirmed_below = self._head_height - self.settings.block_finality_depth
+        ready: list[dict[str, Any]] = []
+        for pending_height in sorted(self._pending_blocks):
+            if pending_height > confirmed_below:
+                break
+            ready_block = self._pending_blocks.pop(pending_height)
+            self._processed_heights[pending_height] = ready_block.get("hash")
+            self._processed_heights.move_to_end(pending_height)
+            while len(self._processed_heights) > _MAX_PROCESSED_HEIGHTS:
+                self._processed_heights.popitem(last=False)
+            ready.append(ready_block)
+        return ready
+
+    async def _act_on_block(self, block_data: dict[str, Any]) -> None:
+        """Run the action triggers for one confirmed block."""
+        event_type = "block"
+        try:
+            transactions = block_data.get("transactions", [])
+            if transactions and self.settings.enable_coordinator_api_trigger:
+                await self._trigger_coordinator_actions(block_data, transactions)
+            if transactions and self.settings.enable_market_trigger:
+                await self._trigger_market_actions(block_data, transactions)
+            events_processed_total.labels(event_type=event_type, status="success").inc()
+            logger.info(
+                "Processed block event: height=%s hash=%s, txs=%s",
+                block_data.get("height"),
+                block_data.get("hash"),
+                len(transactions),
+            )
+        except Exception as e:
+            events_processed_total.labels(event_type=event_type, status="error").inc()
+            logger.error("Error processing block event: %s", e, exc_info=True)
 
     async def handle_transaction_event(self, tx_data: dict[str, Any]) -> None:
         """Handle a transaction event."""

@@ -37,6 +37,14 @@ class Settings(ServiceSettings):
     # to the legacy global topic, matching chain_sync.py.
     chain_id: str = Field(default="")
 
+    # How many gossip heights a block must sit behind the highest height
+    # seen before its transactions trigger actions (#3749). The chain
+    # re-publishes a height on PBFT re-seal/retry rounds, so acting on the
+    # first delivery fires coordinator calls for blocks that may be
+    # replaced; the contract subscriber uses the same 12-block window.
+    # 0 restores act-on-first-delivery (dedup still applies).
+    block_finality_depth: int = Field(default=12, ge=0)
+
     # Coordinator API
     coordinator_api_url: str = Field(default="http://localhost:8203")
     coordinator_api_key: str | None = Field(default=None)

@@ -87,7 +87,7 @@ class BlockEventSubscriber:
             if self._subscription is None:
                 return
             event_queue_size.labels(topic="blocks").set(self._subscription.queue.qsize())  # noqa: unawaited-async
-            logger.info("Received block event: height=%s", block_data.get("height"))
+            logger.info("Received block event: height=%s hash=%s", block_data.get("height"), block_data.get("hash"))
             if self._bridge:
                 await self._bridge.handle_block_event(block_data)
         except Exception as e:
