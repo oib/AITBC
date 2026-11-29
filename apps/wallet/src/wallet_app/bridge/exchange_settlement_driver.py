@@ -769,8 +769,10 @@ async def _escrow_sweep(
             intent_status,
             escrow_out_nonce=nonce,
             escrow_out_tx=json.dumps(signed_tx),
-            # A fresh intent starts a fresh re-broadcast budget (#3043).
+            # A fresh intent starts a fresh re-broadcast budget (#3043)
+            # and a fresh height baseline (#3355).
             sweep_rebroadcasts=0,
+            sweep_last_height=0,
             expected_statuses={prior_status},
         )
         if not persisted:
@@ -883,14 +885,29 @@ async def _rebroadcast_stored_blob(row: dict[str, Any], row_id: str, status: str
             int(row.get("sweep_rebroadcasts") or 0),
         )
         return
+    # #3355: the budget counts chain advancements the blob failed to seal
+    # at — not polls. ``sweep_last_height`` is the high-water head already
+    # observed against this intent; a stalled chain leaves it untouched,
+    # so an outage cannot burn the budget. A missing mark (fresh intent,
+    # pre-#3355 row, operator requeue) only records the baseline — the
+    # count starts at the NEXT observed advancement. A reorg (head <
+    # mark) counts nothing and never lowers the mark, so re-mined heights
+    # cannot double-count.
+    head = await sellmon._chain_height()
+    last_height = int(row.get("sweep_last_height") or 0)
+    rebroadcasts = int(row.get("sweep_rebroadcasts") or 0)
+    if last_height and head > last_height:
+        rebroadcasts += 1
     # Persist the consumed re-broadcast BEFORE broadcasting — same
     # intent-before-send discipline; a crash between broadcast and
-    # count-write must not lose budget and loop unbounded.
-    rebroadcasts = int(row.get("sweep_rebroadcasts") or 0) + 1
+    # count-write must not lose budget and loop unbounded. The write
+    # lands every poll (counted or not) so it doubles as the CAS guard:
+    # a row that moved on is never re-broadcast for.
     if not await _update_with_retry(
         row_id,
         status,
         sweep_rebroadcasts=rebroadcasts,
+        sweep_last_height=max(last_height, head),
         expected_statuses={status},
     ):
         logger.warning("Settlement %s: re-broadcast count write lost CAS — row moved on; not re-broadcasting", row_id)
@@ -960,8 +977,10 @@ async def _handle_sealed_sweep(cfg: ExchangeCfg, row: dict[str, Any], outflow: d
                 settle_ait_tx_hash=sealed_hash,
                 escrow_out_nonce=nonce2,
                 escrow_out_tx=json.dumps(signed2),
-                # Leg 2 is a fresh intent — fresh re-broadcast budget (#3043).
+                # Leg 2 is a fresh intent — fresh re-broadcast budget
+                # (#3043) and fresh height baseline (#3355).
                 sweep_rebroadcasts=0,
+                sweep_last_height=0,
                 expected_statuses={status},
             )
             if not persisted:

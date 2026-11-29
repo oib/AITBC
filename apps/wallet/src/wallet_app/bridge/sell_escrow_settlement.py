@@ -546,8 +546,10 @@ async def _escrow_sweep(
             intent_status,
             escrow_out_nonce=nonce,
             escrow_out_tx=json.dumps(signed_tx),
-            # A fresh intent starts a fresh re-broadcast budget (#3043).
+            # A fresh intent starts a fresh re-broadcast budget (#3043)
+            # and a fresh height baseline (#3355).
             sweep_rebroadcasts=0,
+            sweep_last_height=0,
             expected_statuses={row["status"]},
         )
         if not persisted:
@@ -703,14 +705,29 @@ async def _resolve_escrow_sweep(cfg: SellConfig, row: dict[str, Any]) -> None:
             int(row.get("sweep_rebroadcasts") or 0),
         )
         return
+    # #3355: the budget counts chain advancements the blob failed to seal
+    # at — not polls. ``sweep_last_height`` is the high-water head already
+    # observed against this intent; a stalled chain leaves it untouched,
+    # so an outage cannot burn the budget. A missing mark (fresh intent,
+    # pre-#3355 row, operator requeue) only records the baseline — the
+    # count starts at the NEXT observed advancement. A reorg (head <
+    # mark) counts nothing and never lowers the mark, so re-mined heights
+    # cannot double-count.
+    head = await _chain_height()
+    last_height = int(row.get("sweep_last_height") or 0)
+    rebroadcasts = int(row.get("sweep_rebroadcasts") or 0)
+    if last_height and head > last_height:
+        rebroadcasts += 1
     # Persist the consumed re-broadcast BEFORE broadcasting — the same
     # intent-before-send discipline as the sweep itself: a crash between
     # broadcast and count-write must not lose budget and loop unbounded.
-    rebroadcasts = int(row.get("sweep_rebroadcasts") or 0) + 1
+    # The write lands every poll (counted or not) so it doubles as the
+    # CAS guard: a row that moved on is never re-broadcast for.
     if not update_sell_lock_status(
         row["ait_tx_hash"],
         row["status"],
         sweep_rebroadcasts=rebroadcasts,
+        sweep_last_height=max(last_height, head),
         expected_statuses={row["status"]},
     ):
         logger.warning(
