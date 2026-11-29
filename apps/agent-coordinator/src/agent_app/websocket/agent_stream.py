@@ -6,8 +6,11 @@ Includes automatic handler triggering for PING, REQUEST_COINS, etc.
 
 from __future__ import annotations
 
+import asyncio
 import os
 import sqlite3
+import time
+from collections import deque
 from collections.abc import Callable
 from datetime import UTC, datetime
 from typing import TYPE_CHECKING, Any
@@ -21,7 +24,23 @@ if TYPE_CHECKING:
 from aitbc.aitbc_logging import get_logger
 from aitbc.crypto import FaucetTransactionService as TransactionService  # noqa: F401 - re-exported; coin-grant tests patch agent_stream.TransactionService (#3406: FAUCET_*-only)
 
+from ..config import settings
+
 logger = get_logger(__name__)
+
+#: Reserved topic carrying presence frames. Agents opt in by subscribing to
+#: it on the message stream; presence-stream connections are subscribed
+#: implicitly. Presence updates no longer fan out to every connection (#3422).
+PRESENCE_TOPIC = "presence"
+
+#: Per-connection inbound WS frame limit over a sliding window — the HTTP
+#: broadcast route is rate-limited but stream frames were not (#3422).
+WS_FRAME_LIMIT = 60
+WS_FRAME_WINDOW_SECONDS = 60.0
+
+#: Per-recipient send timeout for fan-out broadcasts — a stuck reader is
+#: dropped instead of stalling every recipient behind it (#3422).
+BROADCAST_SEND_TIMEOUT_SECONDS = 5.0
 
 # Expected failure surface for the best-effort handlers below: filesystem/OS
 # and sqlite ledger errors, JSON/request decode (ValueError/TypeError/
@@ -77,6 +96,11 @@ class ConnectionManager:
         # public identity address, not a credential. ``request_coins_handler``
         # binds the payout destination to it in enforce mode.
         self.connection_wallets: dict[str, str] = {}
+        # #3422: whether each connection's principal is admin — the WS-side
+        # input to the broadcast/presence gate (mirrors authorize_admin_scope).
+        self.connection_admin: dict[str, bool] = {}
+        # #3422: sliding-window inbound frame timestamps per agent_id.
+        self._frame_window: dict[str, deque[float]] = {}
 
     async def connect(self, websocket: WebSocket, agent_id: str, principal: AgentPrincipal | None = None) -> None:
         """Accept a WebSocket connection from an agent."""
@@ -94,6 +118,7 @@ class ConnectionManager:
         self.agent_inboxes[agent_id] = []
         if principal is not None:
             self.connection_auth[agent_id] = principal.auth_type
+            self.connection_admin[agent_id] = principal.is_admin
             if principal.wallet:
                 self.connection_wallets[agent_id] = principal.wallet
             else:
@@ -106,6 +131,7 @@ class ConnectionManager:
             )
         else:
             self.connection_auth.pop(agent_id, None)
+            self.connection_admin.pop(agent_id, None)
             self.connection_wallets.pop(agent_id, None)
             logger.info("Agent %s connected via WebSocket", agent_id)
         await websocket.send_json(
@@ -148,7 +174,9 @@ class ConnectionManager:
             del self.agent_topics[agent_id]
         self.agent_inboxes.pop(agent_id, None)
         self.connection_auth.pop(agent_id, None)
+        self.connection_admin.pop(agent_id, None)
         self.connection_wallets.pop(agent_id, None)
+        self._frame_window.pop(agent_id, None)
         logger.info("Agent %s disconnected from WebSocket", agent_id)
 
     async def send_personal_message(self, message: dict[str, Any], agent_id: str) -> bool:
@@ -165,15 +193,78 @@ class ConnectionManager:
         return False
 
     async def broadcast(self, message: dict[str, Any], topic: str | None = None) -> None:
-        """Broadcast message to all agents or topic subscribers"""
+        """Broadcast message to all agents or topic subscribers.
+
+        Recipients are snapshotted before fan-out — a failed send disconnects
+        its recipient, which mutates the live subscription sets; iterating a
+        copy plus concurrent sends with a per-recipient timeout keeps one
+        stuck reader from stalling (or crashing) the whole fan-out (#3422).
+        """
         if topic:
-            recipients = self.topic_subscriptions.get(topic, set())
+            recipients = list(self.topic_subscriptions.get(topic, set()))
         else:
-            recipients = set(self.active_connections.keys())
-        for agent_id in recipients:
-            if agent_id in self.active_connections:
-                await self.send_personal_message(message, agent_id)
+            recipients = list(self.active_connections.keys())
+        results = await asyncio.gather(
+            *(self._send_broadcast_to(agent_id, message) for agent_id in recipients),
+            return_exceptions=True,
+        )
+        for agent_id, result in zip(recipients, results, strict=True):
+            if isinstance(result, BaseException):
+                logger.warning("Broadcast send to %s raised: %s", agent_id, result)
         logger.info("Broadcast message to %s agents (topic: %s)", len(recipients), topic)
+
+    async def _send_broadcast_to(self, agent_id: str, message: dict[str, Any]) -> None:
+        """One broadcast recipient: bounded send, drop the stuck reader."""
+        try:
+            await asyncio.wait_for(
+                self.send_personal_message(message, agent_id),
+                timeout=BROADCAST_SEND_TIMEOUT_SECONDS,
+            )
+        except TimeoutError:
+            logger.warning(
+                "Broadcast send to %s timed out after %.1fs — disconnecting",
+                agent_id,
+                BROADCAST_SEND_TIMEOUT_SECONDS,
+            )
+            await self.disconnect(agent_id)
+
+    def allow_frame(self, agent_id: str) -> bool:
+        """Sliding-window per-connection inbound frame limit (#3422)."""
+        now = time.monotonic()
+        window = self._frame_window.setdefault(agent_id, deque())
+        cutoff = now - WS_FRAME_WINDOW_SECONDS
+        while window and window[0] <= cutoff:
+            window.popleft()
+        if len(window) >= WS_FRAME_LIMIT:
+            return False
+        window.append(now)
+        return True
+
+    def ws_admin_allowed(self, agent_id: str, action: str) -> bool:
+        """WS-side mirror of ``authorize_admin_scope`` for stream frames (#3422).
+
+        Same mode semantics as the HTTP gate: ``disabled`` allows all;
+        ``advisory`` rejects anonymous senders but logs-and-allows a
+        non-admin principal; ``enforce`` requires ``is_admin``. Returns a
+        bool instead of raising — a denied frame drops the action, never
+        the stream.
+        """
+        mode = settings.agent_msg_signature_mode
+        if mode == "disabled":
+            return True
+        is_admin = self.connection_admin.get(agent_id)
+        if is_admin:
+            return True
+        if is_admin is None or mode == "enforce":
+            return False
+        logger.warning(
+            "scope_mismatch action=%s_ws agent_id=%s auth_type=%s mode=%s — enforce would deny",
+            action,
+            agent_id,
+            self.connection_auth.get(agent_id, "unknown"),
+            mode,
+        )
+        return True
 
     def subscribe(self, agent_id: str, topic: str) -> None:
         """Subscribe agent to topic"""
@@ -256,6 +347,7 @@ class AgentStreamHandler:
         try:
             while True:
                 data = await websocket.receive_json()
+                await self._check_frame_rate(websocket, agent_id)
                 await self._dispatch_stream_message(websocket, agent_id, data)
         except WebSocketDisconnect:
             pass
@@ -265,6 +357,23 @@ class AgentStreamHandler:
             # Runs on every exit path — an unexpected error propagates after
             # cleanup instead of leaving a stale entry in active_connections.
             await self.connection_manager.disconnect(agent_id)
+
+    async def _check_frame_rate(self, websocket: WebSocket, agent_id: str) -> None:
+        """Enforce the per-connection frame limit; over-limit drops the stream (#3422)."""
+        if self.connection_manager.allow_frame(agent_id):
+            return
+        logger.warning("WS frame rate limit exceeded for %s — disconnecting", agent_id)
+        try:
+            await websocket.send_json(
+                {
+                    "type": "error",
+                    "detail": "rate_limited",
+                    "timestamp": datetime.now(UTC).isoformat(),
+                }
+            )
+        except _OPS_ERRORS:
+            pass
+        raise WebSocketDisconnect()
 
     async def _dispatch_stream_message(self, websocket: WebSocket, agent_id: str, data: dict[str, Any]) -> None:
         """Handle one inbound stream message for ``agent_id``.
@@ -317,15 +426,27 @@ class AgentStreamHandler:
                 }
                 await self.connection_manager.send_personal_message(forward_data, recipient_id)
         elif message_type == "broadcast":
-            topic = payload.get("topic")
-            broadcast_data = {
-                "type": "broadcast",
-                "sender_id": agent_id,
-                "content": payload.get("content"),
-                "topic": topic,
-                "timestamp": datetime.now(UTC).isoformat(),
-            }
-            await self.connection_manager.broadcast(broadcast_data, topic)
+            # #3422: same admin gate as POST /messages/broadcast — a
+            # self-registered agent must not fan arbitrary frames out to
+            # every connected agent.
+            if not self.connection_manager.ws_admin_allowed(agent_id, "broadcast"):
+                await websocket.send_json(
+                    {
+                        "type": "broadcast_denied",
+                        "reason": "admin_required",
+                        "timestamp": datetime.now(UTC).isoformat(),
+                    }
+                )
+            else:
+                topic = payload.get("topic")
+                broadcast_data = {
+                    "type": "broadcast",
+                    "sender_id": agent_id,
+                    "content": payload.get("content"),
+                    "topic": topic,
+                    "timestamp": datetime.now(UTC).isoformat(),
+                }
+                await self.connection_manager.broadcast(broadcast_data, topic)
         elif message_type == "heartbeat":
             await websocket.send_json({"type": "heartbeat_ack", "timestamp": datetime.now(UTC).isoformat()})
         else:
@@ -336,6 +457,9 @@ class AgentStreamHandler:
     ) -> None:
         """Handle WebSocket presence stream for an agent"""
         await self.connection_manager.connect(websocket, agent_id, principal)
+        # #3422: presence updates fan out only to presence subscribers —
+        # this stream opts its own connection in implicitly.
+        self.connection_manager.subscribe(agent_id, PRESENCE_TOPIC)  # noqa: unawaited-async — sync method
         try:
             await websocket.send_json(
                 {
@@ -348,6 +472,7 @@ class AgentStreamHandler:
             )
             while True:
                 data = await websocket.receive_json()
+                await self._check_frame_rate(websocket, agent_id)
                 message_type = data.get("type", "presence")
                 if message_type == "presence":
                     presence_data = {
@@ -356,7 +481,7 @@ class AgentStreamHandler:
                         "status": data.get("status", "online"),
                         "timestamp": datetime.now(UTC).isoformat(),
                     }
-                    await self.connection_manager.broadcast(presence_data)
+                    await self.connection_manager.broadcast(presence_data, PRESENCE_TOPIC)
                 elif message_type == "get_agents":
                     await websocket.send_json(
                         {
@@ -375,7 +500,7 @@ class AgentStreamHandler:
                 "status": "offline",
                 "timestamp": datetime.now(UTC).isoformat(),
             }
-            await self.connection_manager.broadcast(offline_data)
+            await self.connection_manager.broadcast(offline_data, PRESENCE_TOPIC)
         except _OPS_ERRORS as e:
             logger.error("Error in presence stream for %s: %s", agent_id, e)
         finally:
