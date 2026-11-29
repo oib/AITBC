@@ -87,7 +87,7 @@ def _entry_unit(record: dict[str, Any]) -> str:
     return "unknown"
 
 
-def _journalctl(extra: list[str], since_minutes: int, limit: int) -> list[dict[str, Any]]:
+def _journalctl(extra: list[str], since_minutes: int, limit: int, *, grep_pass: bool = False) -> list[dict[str, Any]]:
     try:
         out = subprocess.run(
             [
@@ -110,7 +110,11 @@ def _journalctl(extra: list[str], since_minutes: int, limit: int) -> list[dict[s
     except (OSError, subprocess.TimeoutExpired) as exc:
         raise HTTPException(status_code=503, detail="journal unavailable on this host") from exc
     if out.returncode != 0:
-        raise HTTPException(status_code=503, detail="journal unavailable on this host")
+        # journalctl --grep exits 1 when nothing matches — an empty result,
+        # not an outage (#3707). Only the grep pass gets this treatment; the
+        # -p pass keeps 503 on any non-zero exit.
+        if not (grep_pass and out.returncode == 1 and not out.stdout.strip()):
+            raise HTTPException(status_code=503, detail="journal unavailable on this host")
     records: list[dict[str, Any]] = []
     for line in out.stdout.splitlines():
         line = line.strip()
@@ -131,7 +135,7 @@ def _run_journalctl(priority: str, since_minutes: int, limit: int, unit: str | N
     unit_args = ["-u", unit] if unit else []
     records = _journalctl(["-p", prio_arg, *unit_args], since_minutes, limit)
     if text_levels:
-        records += _journalctl(["-g", rf"\[({text_levels})\]", *unit_args], since_minutes, limit)
+        records += _journalctl(["-g", rf"\[({text_levels})\]", *unit_args], since_minutes, limit, grep_pass=True)
     seen: set[str] = set()
     merged: list[dict[str, Any]] = []
     for record in records:

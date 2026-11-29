@@ -165,7 +165,7 @@ def test_text_error_levels_map_down_to_err(client, monkeypatch):
 def test_real_run_merges_priority_and_grep_passes(monkeypatch):
     calls = []
 
-    def fake_jctl(extra, since_minutes, limit):
+    def fake_jctl(extra, since_minutes, limit, **_kw):
         calls.append(extra[0])
         if extra[0] == "-p":
             return [_record("init.scope", priority=3)]
@@ -181,7 +181,7 @@ def test_real_run_dedupes_overlapping_passes(monkeypatch):
     shared = _record("aitbc-x.service", message="[ERROR] e", priority=6)
     shared["__CURSOR"] = "s=c1"
 
-    def fake_jctl(extra, since_minutes, limit):
+    def fake_jctl(extra, since_minutes, limit, **_kw):
         return [shared]  # both passes return the same entry
 
     monkeypatch.setattr(journal_mod, "_journalctl", fake_jctl)
