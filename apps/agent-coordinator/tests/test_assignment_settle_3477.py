@@ -151,7 +151,12 @@ async def test_attestation_pass_collects_released_ids(monkeypatch):
         def __call__(self):
             return None
 
-    monkeypatch.setattr(state_mod, "escrow_rpc", object())
+    class _Rpc:
+        def transaction_probe(self, tx_hash, chain_id=None):
+            # #3382: sealed lock position so the attestation pass proceeds.
+            return {"status": "confirmed", "block_height": 5, "transaction_id": 1, "tx_hash": tx_hash}
+
+    monkeypatch.setattr(state_mod, "escrow_rpc", _Rpc())
     monkeypatch.setattr(state_mod, "load_balancer", None)
 
     fake_attestation = types.SimpleNamespace(tx_hash="0xjob", attested_units=50)

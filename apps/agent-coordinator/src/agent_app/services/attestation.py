@@ -70,6 +70,25 @@ def attestation_sealed(info: dict[str, Any]) -> bool:
     return info.get("status") == "confirmed" and info.get("block_height") is not None and info.get("state") != "pending"
 
 
+def chain_position(info: dict[str, Any] | None) -> tuple[int, int] | None:
+    """Seal-order position ``(block_height, transaction_id)`` of a chain record (#3382).
+
+    ``None`` when the record cannot be ordered — a pending mempool view, a
+    probe that answered without ids, or junk. Callers treat ``None`` as
+    unknown, never as "before" or "after".
+    """
+    if not isinstance(info, dict):
+        return None
+    height = info.get("block_height")
+    tx_id = info.get("transaction_id")
+    if height is None or tx_id is None:
+        return None
+    try:
+        return (int(height), int(tx_id))
+    except (TypeError, ValueError):
+        return None
+
+
 def attested_result_matches(payload: dict[str, Any], claimed_result_hash: Any) -> bool:
     """An asserted result_hash must equal the buyer-attested one (or be absent)."""
     return claimed_result_hash is None or str(claimed_result_hash).lower() == str(payload.get("result_hash")).lower()
@@ -118,6 +137,7 @@ def find_sealed_attestation(
     chain_id: str | None,
     buyer: str,
     provider: str,
+    not_before: tuple[int, int] | None = None,
 ) -> SealedAttestation | None:
     """Discover the buyer's sealed ``software_job`` attestation for ``task_id``.
 
@@ -125,6 +145,12 @@ def find_sealed_attestation(
     to the job id and applies the same binding the ``/complete`` path
     enforces. When several valid records exist (a buyer re-attesting), the
     newest sealed one wins — it is the buyer's latest word on the result.
+
+    ``not_before`` is the seal position of *this* escrow instance's lock
+    (#3382): an attestation that sealed at or before the lock cannot belong
+    to the work this lock funded — a previous escrow instance's record
+    under the same task_id must never release this row. Rows that cannot be
+    ordered are skipped when ``not_before`` is set.
 
     Returns ``None`` only when the probe succeeded and no usable attestation
     exists — a proven absence a refund decision may act on. A failed probe
@@ -162,6 +188,10 @@ def find_sealed_attestation(
         units = attested_cost_units(payload)
         if units is None or units <= 0:
             continue
+        if not_before is not None:
+            pos = chain_position(row)
+            if pos is None or pos <= not_before:
+                continue
         tx_hash = row.get("tx_hash")
         if not isinstance(tx_hash, str) or not tx_hash:
             continue

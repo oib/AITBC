@@ -423,10 +423,14 @@ class TestCompleteReinvestWiring:
                 self.release_kwargs = {}
 
             def transaction_status(self, tx_hash, chain_id=None):
-                assert tx_hash == TestCompleteReinvestWiring._JOB_TX
+                if tx_hash != TestCompleteReinvestWiring._JOB_TX:
+                    # #3382: the complete path also probes the escrow's own
+                    # lock hash — answer a sealed lock predating the attestation.
+                    return {"status": "confirmed", "block_height": 5, "transaction_id": 1, "tx_hash": tx_hash}
                 return {
                     "status": "confirmed",
                     "block_height": 7,
+                    "transaction_id": 200,
                     "type": "GPU_MARKET",
                     "sender": "0xBuyer",
                     "payload": {

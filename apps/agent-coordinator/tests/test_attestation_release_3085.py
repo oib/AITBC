@@ -92,6 +92,11 @@ class _ChainRPC:
             return None
         return [r for r in self.rows if (r.get("payload") or {}).get("job_id") == job_id]
 
+    def transaction_probe(self, tx_hash, chain_id=None):
+        # #3382: the attestation pass probes the escrow's own lock hash for
+        # its seal position — answer a sealed lock predating the attestations.
+        return {"status": "confirmed", "block_height": 5, "transaction_id": 1, "tx_hash": tx_hash}
+
     def transaction_status(self, tx_hash, chain_id=None):
         # Lock/settle reconciles probe the lock hash — answer "unknown" so
         # nothing reconciles in these tests.
