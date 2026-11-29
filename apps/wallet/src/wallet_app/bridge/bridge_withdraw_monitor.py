@@ -30,6 +30,7 @@ from aitbc.utils.chain_id import resolve_chain_id  # noqa: F401 — re-export: b
 from aitbc.crypto.signature_recovery import canonical_address
 
 from . import bridge_refund as _refund_lane
+from . import bridge_withdraw_config as wcfg
 from .bridge_db import (
     get_awaiting_depth_withdrawals,
     get_pending_release_withdrawals,
@@ -64,7 +65,6 @@ from .bridge_withdraw_shared import (
     _NETWORK_CHAIN_IDS,  # noqa: F401 — re-export for wdm.* readers
     _OPS_ERRORS,
     _WITHDRAW_PAGE_SIZE,
-    _eth_chain_id,
     _fetch_chain_head_height,
     _fetch_withdraw_tx,
     _is_valid_eth_address,
@@ -84,7 +84,7 @@ logger = get_logger(__name__)
 
 
 # Configuration
-ETH_RPC_URL = os.getenv("ETH_RPC_URL", "https://eth.llamarpc.com")
+ETH_RPC_URL = os.getenv("ETH_RPC_URL", "https://ethereum-sepolia-rpc.publicnode.com")
 # #3333: second independent ETH endpoint — an 'absent_expired' release may
 # only resolve 'not_sent' (→ refund) when THIS endpoint also reports the
 # release absent with the nonce unspent. Unset means absence never
@@ -97,8 +97,8 @@ BRIDGE_ADMIN_PRIVATE_KEY = resolve_secret("BRIDGE_ADMIN_PRIVATE_KEY")
 GENESIS_WALLET_ADDRESS = os.getenv("GENESIS_WALLET_ADDRESS", "")
 GENESIS_WALLET_PRIVATE_KEY = resolve_secret("GENESIS_WALLET_PRIVATE_KEY")
 
-BRIDGE_ENABLED = os.getenv("BRIDGE_ENABLED", "false").lower() == "true"
-WITHDRAW_ENABLED = os.getenv("BRIDGE_WITHDRAW_ENABLED", "true").lower() == "true"
+BRIDGE_ENABLED = wcfg._env_flag("BRIDGE_ENABLED")
+WITHDRAW_ENABLED = wcfg._env_flag("BRIDGE_WITHDRAW_ENABLED")  # #3339: exchange parity — default off
 
 
 def release_lane_role_allows() -> bool:
@@ -109,8 +109,17 @@ def release_lane_role_allows() -> bool:
     return os.getenv("BLOCKCHAIN_MODE") == "hub"
 
 
-WITHDRAW_POLL_INTERVAL = int(os.getenv("BRIDGE_WITHDRAW_POLL_INTERVAL", "30"))
-MIN_AIT_WITHDRAW = Decimal(os.getenv("MIN_AIT_WITHDRAW", "0.01"))
+# #3339: env constants — bad values fall back at import, fail the lane at startup.
+_wd_env = wcfg.withdraw_env()
+WITHDRAW_POLL_INTERVAL = _wd_env["WITHDRAW_POLL_INTERVAL"]
+MIN_AIT_WITHDRAW = _wd_env["MIN_AIT_WITHDRAW"]
+ETH_WITHDRAW_GAS_MARGIN = _wd_env["ETH_WITHDRAW_GAS_MARGIN"]
+ETH_WITHDRAW_GAS_MAX = _wd_env["ETH_WITHDRAW_GAS_MAX"]
+ETH_RELEASE_ABSENCE_GRACE_SECONDS = _wd_env["ETH_RELEASE_ABSENCE_GRACE_SECONDS"]
+ETH_WITHDRAW_MIN_RESERVE = _wd_env["ETH_WITHDRAW_MIN_RESERVE"]
+ETH_RELEASE_CONFIRMATIONS = _wd_env["ETH_RELEASE_CONFIRMATIONS"]
+WITHDRAW_SEAL_DEPTH = _wd_env["WITHDRAW_SEAL_DEPTH"]
+del _wd_env
 # ETH-14: release gas comes from eth_estimateGas — never a static value.
 # Post-Glamsterdam (Sepolia 2026-10-06, EIP-8037 state-gas) a transfer to a
 # previously unseen address costs ~207k units; the old fixed 100k guaranteed
@@ -119,8 +128,6 @@ MIN_AIT_WITHDRAW = Decimal(os.getenv("MIN_AIT_WITHDRAW", "0.01"))
 # hatch); unset means estimate. Margin/floor/cap bound the estimate path;
 # an estimate error or an over-cap result fails closed before signing.
 ETH_WITHDRAW_GAS = os.getenv("ETH_WITHDRAW_GAS", "")
-ETH_WITHDRAW_GAS_MARGIN = Decimal(os.getenv("ETH_WITHDRAW_GAS_MARGIN", "1.25"))
-ETH_WITHDRAW_GAS_MAX = int(os.getenv("ETH_WITHDRAW_GAS_MAX", "300000"))
 _ETH_GAS_FLOOR = 21_000
 # Grace window for an *absence-only* outcome on a just-broadcast release.
 # Receipt verification now runs on the happy path ~one poll after the
@@ -130,8 +137,6 @@ _ETH_GAS_FLOOR = 21_000
 # window an absence-only result reports 'unknown' (re-checked next poll)
 # instead of 'not_sent'. A status-0 receipt is never ambiguous and keeps
 # returning 'not_sent' at any age.
-ETH_RELEASE_ABSENCE_GRACE_SECONDS = int(os.getenv("ETH_RELEASE_ABSENCE_GRACE_SECONDS", "600"))
-ETH_WITHDRAW_MIN_RESERVE = Decimal(os.getenv("ETH_WITHDRAW_MIN_RESERVE", "0.005"))
 # #3331: withdraw-lane payout caps — the permissionless AIT->ETH lane had
 # none while sell/exchange/deposit all cap. Over-cap rows park in
 # 'insufficient_reserve' (reserve-counted, retried by the pending-release
@@ -207,12 +212,10 @@ async def _eth_release_file_lock() -> AsyncIterator[None]:
 
 # Confirmation depth a release receipt must reach before it counts as proof.
 # Defaults to the deposit-side BRIDGE_CONFIRMATIONS (3) so both directions
-# agree on finality.
-ETH_RELEASE_CONFIRMATIONS = int(os.getenv("BRIDGE_RELEASE_CONFIRMATIONS", os.getenv("BRIDGE_CONFIRMATIONS", "3")))
-# F3: AIT-side seal depth a BRIDGE_WITHDRAW must reach before its ETH is
-# released. Defaults to the deposit-side depth; paying on a tip tx lets a
-# shallow reorg leave the release unfunded (the AIT burn un-seals).
-WITHDRAW_SEAL_DEPTH = int(os.getenv("BRIDGE_WITHDRAW_SEAL_DEPTH", os.getenv("BRIDGE_CONFIRMATIONS", "3")))
+# agree on finality. F3: AIT-side seal depth a BRIDGE_WITHDRAW must reach
+# before its ETH is released — paying on a tip tx lets a shallow reorg leave
+# the release unfunded (the AIT burn un-seals). Both resolve through
+# bridge_withdraw_config.withdraw_env (#3339).
 # Refund an auto-rejected withdrawal only when the gross covers the refund
 # fee — paying a 0.01 fee to return a 0.005 dust withdrawal is worse than
 # alerting on it.
@@ -229,12 +232,22 @@ _db_initialized = False
 _withdraw_polling_enabled: bool = True
 
 
+def _reload_withdraw_env() -> None:
+    """Strict re-parse of env constants after the admin CLI loads --env-file (#3339)."""
+    globals().update(wcfg.withdraw_env(strict=True))
+
+
 def _ensure_db() -> None:
     """Initialize the bridge database exactly once per process."""
     global _db_initialized
     if not _db_initialized:
         init_db()
         _db_initialized = True
+
+
+def _eth_chain_id() -> int:
+    """Ethereum chain id for ETH_NETWORK — unknown names refuse to sign (#3339)."""
+    return wcfg.chain_id_for_network(ETH_NETWORK)
 
 
 def _release_private_key() -> str:
@@ -1507,6 +1520,12 @@ async def poll_withdrawals_once() -> dict[str, Any]:
     if not ETH_WALLET_ADDRESS:
         return {"scanned": 0, "recorded": 0, "skipped": True, "reason": "ETH_WALLET_ADDRESS not set"}
 
+    try:
+        wcfg.validate_withdraw_env()
+    except ValueError as e:
+        logger.error("Withdrawal poll skipped — invalid env: %s", e)
+        return {"scanned": 0, "recorded": 0, "skipped": True, "reason": f"invalid env: {e}"}
+
     _ensure_db()
 
     key, error = _validate_release_key()
@@ -1715,6 +1734,16 @@ async def _ledger_error_withdrawal(tx: dict[str, Any]) -> None:
         logger.warning("Could not ledger errored withdrawal %s: %s", ait_tx_hash, e)
 
 
+async def _startup_gate_error() -> str | None:
+    """Env validation + eth_chainId check for monitor startup; None = proceed (#3339)."""
+    try:
+        wcfg.validate_withdraw_env()
+    except ValueError as e:
+        return f"invalid env: {e}"
+    _ensure_db()
+    return await wcfg.verify_configured_chain(_eth_rpc, _eth_chain_id(), ETH_NETWORK)
+
+
 async def withdrawal_monitor_loop() -> None:
     """Main loop for the AIT->ETH withdrawal monitor."""
     if not BRIDGE_ENABLED or not WITHDRAW_ENABLED:
@@ -1730,7 +1759,10 @@ async def withdrawal_monitor_loop() -> None:
         logger.info("Withdrawal monitoring disabled (ETH_WALLET_ADDRESS not set)")
         return
 
-    _ensure_db()
+    gate_error = await _startup_gate_error()
+    if gate_error is not None:
+        logger.error("Withdrawal monitor refusing to start — %s", gate_error)
+        return
     logger.info("Starting AIT->ETH withdrawal monitor")
     logger.info("Withdrawal poll interval: %ss", WITHDRAW_POLL_INTERVAL)
 
