@@ -12,7 +12,7 @@ import sqlite3
 import threading
 from collections.abc import Iterable
 from dataclasses import dataclass
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from secrets import token_bytes
 from typing import Any
@@ -803,6 +803,8 @@ class PersistentKeystoreService:
 
     def update_metadata(self, wallet_id: str, metadata: dict[str, str]) -> bool:
         """Update wallet metadata"""
+        # Outside the lock: _ensure_initialized -> _init_database acquires it.
+        self._ensure_initialized()
         with self._lock:
             conn = sqlite3.connect(self.db_path)
             try:
@@ -868,22 +870,30 @@ class PersistentKeystoreService:
 
     def get_statistics(self) -> dict[str, Any]:
         """Get keystore statistics"""
+        # Outside the lock: _ensure_initialized -> _init_database acquires it.
+        self._ensure_initialized()
         with self._lock:
             conn = sqlite3.connect(self.db_path)
             try:
+                # Timestamps are stored as ISO-8601 with 'T'/offset; comparing
+                # them against SQLite's 'YYYY-MM-DD HH:MM:SS' datetime('now')
+                # string silently miscounts. Compute the cutoff in Python so
+                # both sides share one format.
+                cutoff = (datetime.now(UTC) - timedelta(hours=24)).isoformat()
+
                 # Wallet count
                 wallet_count = conn.execute("SELECT COUNT(*) FROM wallets").fetchone()[0]
 
                 # Recent activity
-                recent_creations = conn.execute("""
-                    SELECT COUNT(*) FROM wallets
-                    WHERE created_at > datetime('now', '-24 hours')
-                """).fetchone()[0]
+                recent_creations = conn.execute(
+                    "SELECT COUNT(*) FROM wallets WHERE created_at > ?",
+                    (cutoff,),
+                ).fetchone()[0]
 
-                recent_access = conn.execute("""
-                    SELECT COUNT(*) FROM wallet_access_log
-                    WHERE timestamp > datetime('now', '-24 hours')
-                """).fetchone()[0]
+                recent_access = conn.execute(
+                    "SELECT COUNT(*) FROM wallet_access_log WHERE timestamp > ?",
+                    (cutoff,),
+                ).fetchone()[0]
 
                 # Access success rate
                 total_access = conn.execute("SELECT COUNT(*) FROM wallet_access_log").fetchone()[0]
@@ -903,6 +913,8 @@ class PersistentKeystoreService:
 
     def backup_keystore(self, backup_path: Path) -> bool:
         """Create a backup of the keystore database"""
+        # Outside the lock: _ensure_initialized -> _init_database acquires it.
+        self._ensure_initialized()
         try:
             with self._lock:
                 conn = sqlite3.connect(self.db_path)
@@ -910,6 +922,12 @@ class PersistentKeystoreService:
                 conn.backup(backup_conn)
                 conn.close()
                 backup_conn.close()
+            # The copy carries encrypted private keys; sqlite creates it with
+            # the process umask (commonly 0644). Restrict to owner-only.
+            try:
+                os.chmod(backup_path, 0o600)
+            except OSError as exc:  # pragma: no cover - platform/filesystem dependent
+                logger.warning("Could not restrict backup permissions on %s: %s", backup_path, exc)
             return True
         except _OPS_ERRORS:
             return False
