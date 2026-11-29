@@ -8,6 +8,32 @@ const connection = await hardhatNetwork.getOrCreate();
 const { ethers } = connection;
 import fs from "fs";
 
+// #3653: record keys are not always artifact names — deploy-automation
+// records "AgentMarketV2" while the artifact/contract is
+// AgentMarketplaceV2. Map known record keys to factory names; unknown
+// keys fall back to the key itself.
+const RECORD_KEY_TO_ARTIFACT = {
+  AgentMarketV2: "AgentMarketplaceV2",
+};
+
+/**
+ * Normalize the three record shapes into [{key, address}]:
+ *  - array records: [{contract, address, ...}] (deployments-*.json)
+ *  - {contracts: {name: address}} maps (the retired deployments.json shape)
+ *  - flat {name: address} maps (deploy-automation's deployments-<net>.json)
+ */
+function normalizeDeployments(raw) {
+  if (Array.isArray(raw)) {
+    return raw
+      .filter((e) => e && e.address && (e.contract || e.name))
+      .map((e) => ({ key: e.contract || e.name, address: e.address }));
+  }
+  const map = raw.contracts && typeof raw.contracts === "object" ? raw.contracts : raw;
+  return Object.entries(map)
+    .filter(([, v]) => typeof v === "string" && ethers.isAddress(v))
+    .map(([key, address]) => ({ key, address }));
+}
+
 async function main() {
   console.log("=== AITBC Smart Contract Deployment Verification ===");
 
@@ -24,58 +50,65 @@ async function main() {
     process.exit(1);
   }
 
-  const deployments = JSON.parse(fs.readFileSync(deploymentFile, "utf8"));
+  const raw = JSON.parse(fs.readFileSync(deploymentFile, "utf8"));
+  const deployments = normalizeDeployments(raw);
+  if (deployments.length === 0) {
+    console.error(`No contract entries found in ${deploymentFile}`);
+    process.exit(1);
+  }
+  const byKey = Object.fromEntries(deployments.map((d) => [d.key, d.address]));
   console.log("\nLoaded deployments from:", deploymentFile);
-  console.log(JSON.stringify(deployments, null, 2));
+  console.log(JSON.stringify(byKey, null, 2));
 
   const verificationResults = {};
 
   try {
     // Verify each contract
-    for (const [name, address] of Object.entries(deployments)) {
-      console.log(`\n--- Verifying ${name} ---`);
-      const result = await verifyContract(name, address);
-      verificationResults[name] = result;
+    for (const { key, address } of deployments) {
+      console.log(`\n--- Verifying ${key} ---`);
+      const result = await verifyContract(key, address);
+      verificationResults[key] = result;
     }
 
     // Verify contract registry registrations (optional)
     console.log("\n--- Verifying Contract Registry ---");
-    if (deployments.ContractRegistry) {
-      const ContractRegistry = await ethers.getContractFactory("ContractRegistry");
-      const registry = ContractRegistry.attach(deployments.ContractRegistry);
+    if (byKey.ContractRegistry) {
+      const registryArtifact = RECORD_KEY_TO_ARTIFACT.ContractRegistry || "ContractRegistry";
+      const ContractRegistry = await ethers.getContractFactory(registryArtifact);
+      const registry = ContractRegistry.attach(byKey.ContractRegistry);
 
-      // Contracts that should be registered in the registry
+      // Record keys that should be registered in the registry
       const contractsToRegister = ["TreasuryManager", "AgentMarketV2", "RewardDistributor", "PerformanceAggregator"];
 
-      for (const [name, address] of Object.entries(deployments)) {
-        if (name === "ContractRegistry" || name === "AIToken") continue;
+      for (const { key, address } of deployments) {
+        if (key === "ContractRegistry" || key === "AIToken") continue;
 
         // Only check contracts that should be registered
-        if (!contractsToRegister.includes(name)) {
-          console.log(`⚠️  ${name} not expected to be in registry`);
-          verificationResults[`${name}_registry`] = { success: true, skipped: true };
+        if (!contractsToRegister.includes(key)) {
+          console.log(`⚠️  ${key} not expected to be in registry`);
+          verificationResults[`${key}_registry`] = { success: true, skipped: true };
           continue;
         }
 
-        const contractId = ethers.keccak256(ethers.toUtf8Bytes(name));
+        const contractId = ethers.keccak256(ethers.toUtf8Bytes(key));
         try {
           const registeredAddress = await registry.getContract(contractId);
 
           if (registeredAddress.toLowerCase() === address.toLowerCase()) {
-            console.log(`✅ ${name} registered correctly in registry`);
-            verificationResults[`${name}_registry`] = { success: true, registered: true };
+            console.log(`✅ ${key} registered correctly in registry`);
+            verificationResults[`${key}_registry`] = { success: true, registered: true };
           } else {
-            console.log(`❌ ${name} NOT registered in registry (expected: ${address}, got: ${registeredAddress})`);
-            verificationResults[`${name}_registry`] = { success: false, registered: false };
+            console.log(`❌ ${key} NOT registered in registry (expected: ${address}, got: ${registeredAddress})`);
+            verificationResults[`${key}_registry`] = { success: false, registered: false };
           }
         } catch (error) {
           // ContractNotFound is acceptable - contract may not be registered yet
           if (error.message.includes("ContractNotFound")) {
-            console.log(`⚠️  ${name} not registered in registry (acceptable - may be registered later)`);
-            verificationResults[`${name}_registry`] = { success: true, skipped: true, notRegistered: true };
+            console.log(`⚠️  ${key} not registered in registry (acceptable - may be registered later)`);
+            verificationResults[`${key}_registry`] = { success: true, skipped: true, notRegistered: true };
           } else {
-            console.log(`❌ ${name} registry check failed: ${error.message}`);
-            verificationResults[`${name}_registry`] = { success: false, error: error.message };
+            console.log(`❌ ${key} registry check failed: ${error.message}`);
+            verificationResults[`${key}_registry`] = { success: false, error: error.message };
           }
         }
       }
@@ -83,11 +116,11 @@ async function main() {
 
     // Verify TreasuryManager balance
     console.log("\n--- Verifying TreasuryManager Balance ---");
-    if (deployments.TreasuryManager && deployments.AIToken) {
+    if (byKey.TreasuryManager && byKey.AIToken) {
       const AIToken = await ethers.getContractFactory("AIToken");
-      const aiToken = AIToken.attach(deployments.AIToken);
+      const aiToken = AIToken.attach(byKey.AIToken);
 
-      const treasuryBalance = await aiToken.balanceOf(deployments.TreasuryManager);
+      const treasuryBalance = await aiToken.balanceOf(byKey.TreasuryManager);
       console.log("TreasuryManager balance:", ethers.formatEther(treasuryBalance), "AIT");
 
       verificationResults.TreasuryManagerBalance = {
@@ -120,7 +153,7 @@ async function main() {
   }
 }
 
-async function verifyContract(name, address) {
+async function verifyContract(key, address) {
   try {
     // Check if address is valid
     if (!ethers.isAddress(address)) {
@@ -135,31 +168,40 @@ async function verifyContract(name, address) {
       return { success: false, error: "No contract code" };
     }
 
-    // Try to get contract instance
+    // Try to get contract instance — record keys may differ from artifact
+    // names (#3653), so try the mapped artifact name first, then the key.
+    const candidates = [RECORD_KEY_TO_ARTIFACT[key] || key, key];
     let contract;
-    try {
-      const factory = await ethers.getContractFactory(name);
-      contract = factory.attach(address);
-      console.log(`✅ Contract deployed at: ${address}`);
-
-      // Try to call a view function to verify it's functional
-      if (name === "AIToken") {
-        const totalSupply = await contract.totalSupply();
-        console.log(`   Total Supply: ${ethers.formatEther(totalSupply)}`);
-      } else if (name === "ContractRegistry") {
-        const owner = await contract.owner();
-        console.log(`   Owner: ${owner}`);
-      } else if (name === "TreasuryManager") {
-        const token = await contract.treasuryToken();
-        console.log(`   Token: ${token}`);
+    let lastErr;
+    for (const artifactName of [...new Set(candidates)]) {
+      try {
+        const factory = await ethers.getContractFactory(artifactName);
+        contract = factory.attach(address);
+        break;
+      } catch (e) {
+        lastErr = e;
       }
-
-      return { success: true, address };
-
-    } catch (error) {
-      console.log(`⚠️  Could not attach contract: ${error.message}`);
-      return { success: false, error: error.message };
     }
+    if (!contract) {
+      console.log(`⚠️  Could not attach contract ${key}: ${lastErr.message}`);
+      return { success: false, error: lastErr.message };
+    }
+
+    console.log(`✅ Contract deployed at: ${address}`);
+
+    // Try to call a view function to verify it's functional
+    if (key === "AIToken" || key === "AITBCToken") {
+      const totalSupply = await contract.totalSupply();
+      console.log(`   Total Supply: ${ethers.formatEther(totalSupply)}`);
+    } else if (key === "ContractRegistry") {
+      const owner = await contract.owner();
+      console.log(`   Owner: ${owner}`);
+    } else if (key === "TreasuryManager") {
+      const token = await contract.treasuryToken();
+      console.log(`   Token: ${token}`);
+    }
+
+    return { success: true, address };
 
   } catch (error) {
     console.log(`❌ Verification error: ${error.message}`);
