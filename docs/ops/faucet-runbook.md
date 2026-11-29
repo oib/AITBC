@@ -88,7 +88,11 @@ the paying wallet. No key values anywhere.
 
 A second grant path exists on the agent WebSocket (`agent_stream.py`)
 with the same 3 AIT amount — its prior-grant check counts executed rows
-because it signs immediately.
+because it signs immediately. Repeat requests there go through
+`AutomaticApprovalStrategy`, whose `COIN_AUTOMATIC_APPROVAL_AMOUNT` env is
+an **AIT** amount (decimals allowed, default 3; `0` parks every repeat at
+manual review) — the same unit convention as the `COIN_REQUEST_AUTO_*`
+knobs above.
 
 ## Pause and open
 
