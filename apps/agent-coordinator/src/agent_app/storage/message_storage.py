@@ -160,7 +160,13 @@ class MessageStorage:
         if not self.sqlite_conn:
             return
         try:
-            await self.sqlite_conn.execute("DELETE FROM messages WHERE timestamp < ?", (time.time() - MESSAGE_TTL_SECONDS,))
+            await self.sqlite_conn.execute(
+                # #3438: also purge party-less stub rows — status updates used
+                # to INSERT (message_id, {"status": ...}) rows with NULL
+                # timestamp that this purge never matched, growing forever.
+                "DELETE FROM messages WHERE timestamp IS NULL OR timestamp < ?",
+                (time.time() - MESSAGE_TTL_SECONDS,),
+            )
             await self.sqlite_conn.commit()
         except _OPS_ERRORS as e:
             logger.error("SQLite expiry purge failed: %s", e)
@@ -200,6 +206,10 @@ class MessageStorage:
                 data: dict[str, Any] = json.loads(row[0])
                 if "payload" in data:
                     data["payload"] = json.loads(data["payload"])
+                # #3438: party-less stub rows (status-only, no sender or
+                # receiver) are not messages — never surface them.
+                if self._extract_sender(data) is None and self._extract_receiver(data) is None:
+                    return None
                 return data
             return None
         except _OPS_ERRORS as e:
@@ -220,10 +230,12 @@ class MessageStorage:
                     (json.dumps(data), status, message_id),
                 )
             else:
-                await self.sqlite_conn.execute(
-                    "INSERT INTO messages (message_id, data, status) VALUES (?, ?, ?)",
-                    (message_id, json.dumps({"status": status}), status),
-                )
+                # #3438: UPDATE-only — never INSERT a party-less stub row for
+                # a message SQLite never stored. Stubs had NULL timestamp
+                # (invisible to the TTL purge) and resurfaced as content-less
+                # records that made idempotent /send retries report success
+                # without storing anything.
+                return False
             await self.sqlite_conn.commit()
             return True
         except _OPS_ERRORS as e:
@@ -288,6 +300,9 @@ class MessageStorage:
                 data = json.loads(row[0])
                 if "payload" in data:
                     data["payload"] = json.loads(data["payload"])
+                # #3438: skip party-less stub rows in unfiltered history too.
+                if self._extract_sender(data) is None and self._extract_receiver(data) is None:
+                    continue
                 messages.append(data)
             return messages
         except _OPS_ERRORS as e:
