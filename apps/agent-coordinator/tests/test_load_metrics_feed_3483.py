@@ -44,7 +44,9 @@ def _add_agent(registry: AgentRegistry, agent_id: str, load_metrics: dict | None
         agent_type="worker",
         capabilities=["compute"],
         services=[],
-        endpoints={},
+        # #3471: task eligibility now requires a deliverable http endpoint —
+        # these fixtures stand in for deliverable agents.
+        endpoints={"http": f"http://{agent_id}:9000"},
     )
     agent.load_metrics = load_metrics or {}
     registry.agents[agent_id] = agent
