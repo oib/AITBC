@@ -173,7 +173,18 @@ contract DisputeResolution1108Test is Test {
         disputes_.assignArbitrators(0, arbs);
     }
 
+    /// #3628: escalation is only legal while the rental payout has NOT
+    /// settled — once round 1 pays out, funds already moved and an appeal
+    /// could only flip the record. These mechanics tests therefore run
+    /// the payout leg as a failure (panel contract no longer owns the
+    /// rental), which is exactly the path where escalation stays useful.
+    function _breakPayoutLeg() internal {
+        vm.prank(address(disputes_));
+        rental.transferOwnership(address(this));
+    }
+
     function test_EscalationResetsVoteSlate() public {
+        _breakPayoutLeg();
         _assign();
         vm.prank(arb1);
         disputes_.submitArbitrationVote(0, true, 60, "a");
@@ -194,6 +205,7 @@ contract DisputeResolution1108Test is Test {
     /// the new panel raced them. The current round's panel is now recorded
     /// per dispute and cleared on escalation.
     function test_ReplacedPanelLockedOutAfterEscalation() public {
+        _breakPayoutLeg(); // #3628: escalate only while the payout is unsettled
         address arb4 = makeAddr("arb4");
         address arb5 = makeAddr("arb5");
         address arb6 = makeAddr("arb6");
