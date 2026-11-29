@@ -74,6 +74,15 @@ _OPS_ERRORS = (
 _operations_ledger: OperationLedger | None = None
 
 
+def operations_db_path() -> str:
+    """Filesystem path of the operations ledger — resolves without constructing it.
+
+    ``/ready`` probes this path read-only; constructing the ledger just to
+    learn the path would create the database file on a probe (#3307).
+    """
+    return os.getenv("WALLET_OPERATIONS_DB") or str(settings.ledger_db_path.parent / "wallet_operations.db")
+
+
 def get_operations_ledger() -> OperationLedger:
     """The wallet's operation ledger — one durable row per Idempotency-Key.
 
@@ -84,8 +93,7 @@ def get_operations_ledger() -> OperationLedger:
     """
     global _operations_ledger
     if _operations_ledger is None:
-        db_path = os.getenv("WALLET_OPERATIONS_DB") or str(settings.ledger_db_path.parent / "wallet_operations.db")
-        _operations_ledger = OperationLedger(db_path, service="wallet")
+        _operations_ledger = OperationLedger(operations_db_path(), service="wallet")
     return _operations_ledger
 
 
