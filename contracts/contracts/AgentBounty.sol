@@ -52,6 +52,11 @@ contract AgentBounty is Ownable, ReentrancyGuard, Pausable {
         uint256 submissionCount;
         address winningSubmission;
         bool requiresZKProof;
+        // #3626: success/platform fee rates snapshotted at creation —
+        // updateFees must not retroactively change what an
+        // already-funded bounty pays its winner.
+        uint256 successFeeBps;
+        uint256 platformFeeBps;
         mapping(address => bool) authorizedSubmitters;
     }
 
@@ -257,6 +262,8 @@ contract AgentBounty is Ownable, ReentrancyGuard, Pausable {
         bounty.maxSubmissions = _maxSubmissions;
         bounty.submissionCount = 0;
         bounty.requiresZKProof = _requiresZKProof;
+        bounty.successFeeBps = successFeePercentage;
+        bounty.platformFeeBps = platformFeePercentage;
 
         // Calculate and collect creation fee
         uint256 creationFee = (_rewardAmount * creationFeePercentage) / 10000;
@@ -776,9 +783,11 @@ contract AgentBounty is Ownable, ReentrancyGuard, Pausable {
         _setBountyStatus(bounty, BountyStatus.COMPLETED);
         bounty.winningSubmission = submission.submitter;
 
-        // Calculate fees
-        uint256 successFee = (bounty.rewardAmount * successFeePercentage) / 10000;
-        uint256 platformFee = (bounty.rewardAmount * platformFeePercentage) / 10000;
+        // Calculate fees — the bounty-local snapshot, not the live
+        // globals, so an owner fee change cannot retroactively shrink an
+        // already-funded payout (#3626).
+        uint256 successFee = (bounty.rewardAmount * bounty.successFeeBps) / 10000;
+        uint256 platformFee = (bounty.rewardAmount * bounty.platformFeeBps) / 10000;
         uint256 totalFees = successFee + platformFee;
         uint256 winnerReward = bounty.rewardAmount - totalFees;
 
