@@ -229,6 +229,19 @@ class BridgeMonitor(BridgeMonitorRuntime):
         self.head_stall_seconds = float(os.getenv("BRIDGE_HEAD_STALL_SECONDS", "600"))
         self._last_eth_head: int | None = None
         self._eth_head_stall_since: float | None = None
+        # #3702 balance-delta reconcile: ETH that reaches the bridge via an
+        # internal call (Safe / ERC-4337 / batch sender) never appears as a
+        # top-level tx, so the block scan cannot see it. Per completed scan
+        # range we compare eth_getBalance(range endpoints) against the
+        # ledgered inflow/outflow/gas the scan accounted for; any surplus
+        # is an unledgered inflow and alerts.
+        self._recon_active = False
+        self._recon_uncertain = False
+        self._recon_start_balance: int | None = None
+        self._recon_start_block = 0
+        self._recon_inflow_wei = 0
+        self._recon_outflow_wei = 0
+        self._recon_gas_wei = 0
         # Last submit/rebroadcast rejection text — lets callers distinguish a
         # nonce-slot occupation (alert now, auto-abandon proof owns recovery)
         # from an ordinary transport failure.
