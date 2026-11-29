@@ -531,7 +531,7 @@
               "schema": {
                 "additionalProperties": true,
                 "type": "object",
-                "title": "Request"
+                "title": "Payload"
               }
             }
           },
@@ -556,6 +556,16 @@
               "application/json": {
                 "schema": {
                   "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          },
+          "429": {
+            "description": "Rate limit exceeded",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
                 }
               }
             }

@@ -3,7 +3,9 @@ from __future__ import annotations
 import base64
 from typing import Annotated, Any
 
-from fastapi import APIRouter, Depends
+from fastapi import APIRouter, Depends, HTTPException, Request, status
+
+from aitbc.rate_limiting import client_ip_for_rate_limit, get_rate_limiter, rate_limiting_enabled
 
 from .deps import get_keystore, get_ledger, get_receipt_service, require_admin_api_key
 from .keystore.persistent_service import PersistentKeystoreService
@@ -13,6 +15,7 @@ from .models import (
     _MAX_MESSAGE_B64_LEN,
     _MAX_PASSWORD_LEN,
     _MAX_SECRET_KEY_B64_LEN,
+    _MAX_WALLET_ID_LEN,
     from_validation_result,
 )
 from .receipts.service import ReceiptTrustNotConfigured, ReceiptUpstreamError, ReceiptVerifierService
@@ -32,6 +35,31 @@ _OPS_ERRORS = (
 )
 
 router = APIRouter(tags=["jsonrpc"])
+
+# Per-method budgets mirror the REST per-route decorators: the Argon2id
+# paths (create/unlock/sign) get the 50/min wallet-route limit, the read
+# paths the 200/min one (#3299). The /rpc route itself only saw the global
+# 100/min middleware, which let one caller drive unlimited KDF work.
+_RPC_METHOD_LIMITS: dict[str, tuple[int, int]] = {
+    "wallet.create": (50, 60),
+    "wallet.unlock": (50, 60),
+    "wallet.sign": (50, 60),
+    "wallet.list": (200, 60),
+    "receipts.verify_latest": (200, 60),
+    "receipts.verify_history": (200, 60),
+}
+
+
+def _rpc_method_limited(request: Request, method: Any) -> bool:
+    """True when this caller exhausted the method's REST-mirrored budget."""
+    if not isinstance(method, str) or not rate_limiting_enabled():
+        return False
+    limit = _RPC_METHOD_LIMITS.get(method)
+    if limit is None:
+        return False
+    rate, per = limit
+    limiter = get_rate_limiter(f"rpc_{method}", rate=rate, per=per)
+    return not limiter.is_allowed(client_ip_for_rate_limit(request))
 
 
 def _bounded_str(params: dict[str, Any], key: str, max_len: int) -> str | None:
@@ -70,19 +98,28 @@ def _response(
 
 @router.post("/rpc", summary="JSON-RPC endpoint")
 def handle_jsonrpc(
-    request: dict[str, Any],
+    payload: dict[str, Any],
+    request: Request,
     _admin: Annotated[None, Depends(require_admin_api_key)],
     service: Annotated[ReceiptVerifierService, Depends(get_receipt_service)],
     keystore: Annotated[PersistentKeystoreService, Depends(get_keystore)],
     ledger: Annotated[SQLiteLedgerAdapter, Depends(get_ledger)],
 ) -> dict[str, Any]:
-    method = request.get("method")
-    params = request.get("params") or {}
+    method = payload.get("method")
+    # Count the method budget before any param validation so a malformed-
+    # params flood cannot bypass it (#3299).
+    if _rpc_method_limited(request, method):
+        raise HTTPException(
+            status_code=status.HTTP_429_TOO_MANY_REQUESTS,
+            detail="Rate limit exceeded",
+            headers={"Retry-After": "60"},
+        )
+    params = payload.get("params") or {}
     if not isinstance(params, dict):
         # params must be an object; list/scalar params would AttributeError
         # on .get below and surface as a 500 instead of a JSON-RPC error.
-        return _response(error={"code": -32602, "message": "params must be an object"}, request_id=request.get("id"))
-    request_id = request.get("id")
+        return _response(error={"code": -32602, "message": "params must be an object"}, request_id=payload.get("id"))
+    request_id = payload.get("id")
 
     if method == "receipts.verify_latest":
         return _rpc_verify_latest(service, params, request_id)
@@ -150,7 +187,7 @@ def _rpc_wallet_list(keystore: PersistentKeystoreService, ledger: SQLiteLedgerAd
 def _rpc_wallet_create(
     keystore: PersistentKeystoreService, ledger: SQLiteLedgerAdapter, params: dict[str, Any], request_id: Any
 ) -> dict[str, Any]:
-    wallet_id = params.get("wallet_id")
+    wallet_id = _bounded_str(params, "wallet_id", _MAX_WALLET_ID_LEN)
     password = _bounded_str(params, "password", _MAX_PASSWORD_LEN)
     create_metadata = _bounded_metadata(params)
     secret_b64 = params.get("secret_key")
@@ -165,7 +202,7 @@ def _rpc_wallet_create(
     except _OPS_ERRORS:
         return _response(error={"code": -32602, "message": "invalid base64 secret_key"}, request_id=request_id)
     try:
-        record = keystore.create_wallet(wallet_id=str(wallet_id), password=password, secret=secret, metadata=create_metadata)
+        record = keystore.create_wallet(wallet_id=wallet_id, password=password, secret=secret, metadata=create_metadata)
     except ValueError as e:
         return _response(error={"code": -32602, "message": str(e)}, request_id=request_id)
     ledger.upsert_wallet(record.wallet_id, record.public_key, record.metadata)
@@ -185,12 +222,12 @@ def _rpc_wallet_create(
 def _rpc_wallet_unlock(
     keystore: PersistentKeystoreService, ledger: SQLiteLedgerAdapter, params: dict[str, Any], request_id: Any
 ) -> dict[str, Any]:
-    wallet_id = params.get("wallet_id")
+    wallet_id = _bounded_str(params, "wallet_id", _MAX_WALLET_ID_LEN)
     password = _bounded_str(params, "password", _MAX_PASSWORD_LEN)
     if not wallet_id or password is None:
         return _response(error={"code": -32602, "message": "wallet_id and password required"}, request_id=request_id)
     try:
-        unlocked_secret = keystore.unlock_wallet(str(wallet_id), password)
+        unlocked_secret = keystore.unlock_wallet(wallet_id, password)
         wipe_buffer(unlocked_secret)
         ledger.record_event(wallet_id, "unlocked", {"success": True})
         return _response(result={"wallet_id": wallet_id, "unlocked": True}, request_id=request_id)
@@ -202,7 +239,7 @@ def _rpc_wallet_unlock(
 def _rpc_wallet_sign(
     keystore: PersistentKeystoreService, ledger: SQLiteLedgerAdapter, params: dict[str, Any], request_id: Any
 ) -> dict[str, Any]:
-    wallet_id = params.get("wallet_id")
+    wallet_id = _bounded_str(params, "wallet_id", _MAX_WALLET_ID_LEN)
     password = _bounded_str(params, "password", _MAX_PASSWORD_LEN)
     message_b64 = params.get("message")
     if not wallet_id or password is None or not message_b64:
@@ -215,7 +252,7 @@ def _rpc_wallet_sign(
         return _response(error={"code": -32602, "message": "invalid base64 message"}, request_id=request_id)
 
     try:
-        signature = keystore.sign_message(str(wallet_id), password, message)
+        signature = keystore.sign_message(wallet_id, password, message)
         ledger.record_event(wallet_id, "sign", {"success": True})
     except (KeyError, ValueError):
         ledger.record_event(wallet_id, "sign", {"success": False})
