@@ -34,6 +34,7 @@ contract EscrowService is Ownable, ReentrancyGuard, Pausable {
 
     // Multi-oracle verification state variables
     uint256 public oracleVerificationThreshold = 2; // Minimum oracles required
+    uint256 public constant MAX_ORACLE_PANEL = 10; // Panel size cap (#3508)
     uint256 public oracleVerificationDelay = 1 hours; // Delay after verification before release
 
     // Emergency release voting threshold state variables
@@ -656,11 +657,17 @@ contract EscrowService is Ownable, ReentrancyGuard, Pausable {
         require(!releaseConditionSet[_escrowId], "Release condition already set");
         require(authorizedOracles[_oracle] || _oracle == address(0), "Invalid oracle");
 
+        ConditionalRelease storage condRelease = conditionalReleases[_escrowId];
+        // The owner may pre-assign a panel via assignMultipleOracles, and
+        // verifyCondition does not require the condition to be set — so
+        // verdicts can already be in flight. This write-once call must not
+        // reset a started tally (#3508).
+        require(condRelease.verificationCount == 0, "Verdicts already cast");
+
         EscrowAccount storage escrow = escrowAccounts[_escrowId];
         escrow.conditionHash = _condition;
 
         // Initialize ConditionalRelease with multi-oracle support
-        ConditionalRelease storage condRelease = conditionalReleases[_escrowId];
         condRelease.escrowId = _escrowId;
         condRelease.condition = _condition;
         condRelease.conditionMet = false;
@@ -670,13 +677,34 @@ contract EscrowService is Ownable, ReentrancyGuard, Pausable {
         condRelease.confidence = 0;
         // Initialize multi-oracle fields
         condRelease.verificationCount = 0;
-        condRelease.requiredVerifications = oracleVerificationThreshold;
         condRelease.finalVerificationTime = 0;
 
-        // If a single oracle is specified, add to assigned oracles
-        if (_oracle != address(0)) {
+        // Panel handling (#3508): an owner-assigned panel is fixed for
+        // participants — the depositor's oracle hint may only name a panel
+        // member (or nobody), never extend or replace it. On an unassigned
+        // escrow the hint seeds a single-oracle panel.
+        uint256 panelSize = condRelease.assignedOracles.length;
+        if (panelSize > 0) {
+            if (_oracle != address(0)) {
+                bool onPanel;
+                for (uint256 i = 0; i < panelSize; i++) {
+                    if (condRelease.assignedOracles[i] == _oracle) {
+                        onPanel = true;
+                        break;
+                    }
+                }
+                require(onPanel, "Oracle panel already assigned");
+            }
+        } else if (_oracle != address(0)) {
             condRelease.assignedOracles.push(_oracle);
         }
+        // Required verifications tracks the actual panel size — a
+        // threshold larger than the panel would make the escrow
+        // unverifiable, a smaller one would be meaningless.
+        uint256 finalPanel = condRelease.assignedOracles.length;
+        condRelease.requiredVerifications = finalPanel >= oracleVerificationThreshold
+            ? oracleVerificationThreshold
+            : finalPanel;
 
         conditionEscrows[_condition] = _escrowId;
         releaseConditionSet[_escrowId] = true;
@@ -928,10 +956,7 @@ contract EscrowService is Ownable, ReentrancyGuard, Pausable {
         // for ProtectedCompute — or the fee stays stranded in the contract.
         uint256 refundAmount = escrow.amount + escrow.platformFee;
 
-        require(
-            paymentToken.transfer(escrow.depositor, refundAmount),
-            "Refund transfer failed"
-        );
+        _payout(escrow.depositor, refundAmount);
 
         emit EscrowRefunded(_escrowId, escrow.depositor, refundAmount, _reason);
     }
@@ -1168,9 +1193,16 @@ contract EscrowService is Ownable, ReentrancyGuard, Pausable {
         ConditionalRelease storage condRelease = conditionalReleases[_escrowId];
 
         // Validate the whole panel before touching state so a bad address
-        // cannot leave the escrow half-reset.
+        // cannot leave the escrow half-reset. #3508: duplicates let one
+        // oracle's single verdict count once per array slot in the
+        // positiveVotes tally — a fake majority — and the panel is capped
+        // like every other bounded list on this contract.
+        require(_oracles.length <= MAX_ORACLE_PANEL, "Oracle panel too large");
         for (uint256 i = 0; i < _oracles.length; i++) {
             require(authorizedOracles[_oracles[i]], "Unauthorized oracle");
+            for (uint256 j = 0; j < i; j++) {
+                require(_oracles[j] != _oracles[i], "Duplicate oracle");
+            }
         }
 
         // Rotate the panel cleanly (#1470): verdicts, per-oracle stamps and
@@ -1318,22 +1350,22 @@ contract EscrowService is Ownable, ReentrancyGuard, Pausable {
         escrow.isReleased = true;
 
         // Transfer amount to beneficiary
-        require(
-            paymentToken.transfer(escrow.beneficiary, escrow.amount),
-            "Escrow release failed"
-        );
+        _payout(escrow.beneficiary, escrow.amount);
 
         // Transfer platform fee to owner
         if (escrow.platformFee > 0) {
-            require(
-                paymentToken.transfer(owner(), escrow.platformFee),
-                "Platform fee transfer failed"
-            );
+            _payout(owner(), escrow.platformFee);
 
             emit PlatformFeeCollected(_escrowId, escrow.platformFee, owner());
         }
 
         emit EscrowReleased(_escrowId, escrow.beneficiary, escrow.amount, _reason);
+    }
+
+    /// @dev Single payout path for every escrow disbursement — keeps the
+    /// runtime code under the contract size cap.
+    function _payout(address to, uint256 amount) internal {
+        require(paymentToken.transfer(to, amount), "Transfer failed");
     }
 
     // View functions
