@@ -388,8 +388,7 @@ def test_heartbeat_marks_offline_available(api_client):
 
 
 def test_offer_rejects_invalid_status(api_client, monkeypatch):
-    """#1389: PUT /v1/gpu/{id} validates status via OfferFSM; the offer path
-    writes transaction_data['status'] verbatim, so 'bogus_status' is stored."""
+    """#1389: a signed offer payload may only enter the FSM legal initial state."""
     from gpu_service import main as main_mod
 
     async def _transport_fail(self, *a, **kw):
@@ -405,11 +404,17 @@ def test_offer_rejects_invalid_status(api_client, monkeypatch):
             "type": "gpu_market",
             "action": "offer",
             "offer_id": "gpu-bogus-1",
-            "status": "bogus_status",
             "tx": {
                 "from": "0xabc",
+                "type": "GPU_REGISTER",
                 "chain_id": "ait-hub",
-                "payload": {"gpu_id": "gpu-bogus-1", "miner_id": "miner-bogus", "model": "M", "price_per_hour": "1.0"},
+                "payload": {
+                    "gpu_id": "gpu-bogus-1",
+                    "miner_id": "miner-bogus",
+                    "model": "M",
+                    "price_per_hour": "1.0",
+                    "status": "bogus_status",
+                },
             },
         },
     )
@@ -436,6 +441,7 @@ def test_offer_fails_closed_on_transport_failure(api_client, monkeypatch):
             "status": "available",
             "tx": {
                 "from": "0xabc",
+                "type": "GPU_REGISTER",
                 "chain_id": "ait-hub",
                 "payload": {"gpu_id": "gpu-local-1", "miner_id": "miner-local", "model": "M", "price_per_hour": "1.0"},
             },

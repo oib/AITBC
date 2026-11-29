@@ -141,22 +141,17 @@ def _parse_price_per_hour(price_raw: Any) -> Decimal:
     return price
 
 
-def _validate_gpu_offer(payload: dict[str, Any], transaction_data: dict[str, Any]) -> tuple[str, Decimal] | JSONResponse:
+def _validate_gpu_offer(payload: dict[str, Any]) -> tuple[str, Decimal] | JSONResponse:
     """Validate a gpu_market offer before it writes a GPURegistry row (#1389).
 
     This path bypasses the OfferFSM validation PUT /v1/gpu/{id} applies. A
     registration is a new listing, so the only legal initial status is
     "available" — anything else ("booked", "bogus", ...) would persist a
     committed or off-vocabulary state no reservation flow produced. The
-    signed envelope's payload is authoritative; the outer transaction_data
-    fields are unsigned caller input consulted only for the status
-    fallback (constrained to 'available' below, so it cannot persist a
-    divergent state). price_per_hour must come from the signed payload —
-    an unsigned fallback would let the local listing diverge from the
-    on-chain offer (AUDIT-EDGE-GPU-OFFER-UNSIGNED-FALLBACK #2805). Returns
-    ``(status, price)`` or a 400 ``JSONResponse``.
+    signed payload is authoritative for price and status; unsigned outer
+    status is ignored. Returns ``(status, price)`` or a 400 ``JSONResponse``.
     """
-    offer_status = payload.get("status", transaction_data.get("status", "available"))
+    offer_status = payload.get("status", "available")
     if offer_status != "available":
         return JSONResponse(
             status_code=400,
@@ -581,10 +576,22 @@ async def complete_gpu_queue(
     }
 
 
+def _gpu_register_payload(signed_tx: dict[str, Any]) -> tuple[dict[str, Any], str, str] | JSONResponse:
+    if signed_tx.get("type") != "GPU_REGISTER":
+        return JSONResponse(status_code=400, content={"error": "GPU offer requires a signed GPU_REGISTER transaction"})
+    payload = signed_tx.get("payload")
+    if not isinstance(payload, dict):
+        return JSONResponse(status_code=400, content={"error": "signed GPU_REGISTER payload must be an object"})
+    gpu_id = payload.get("gpu_id")
+    miner_id = payload.get("miner_id")
+    if not isinstance(gpu_id, str) or not gpu_id.strip() or not isinstance(miner_id, str) or not miner_id.strip():
+        return JSONResponse(status_code=400, content={"error": "signed payload must carry nonempty gpu_id and miner_id"})
+    return payload, gpu_id, miner_id
+
+
 async def _handle_gpu_offer(session: AsyncSession, transaction_data: dict[str, Any]) -> dict[str, Any] | JSONResponse:
     """gpu_market/offer: relay a signed GPU_REGISTER envelope and mirror the
     listing locally (#1389 validation lives in ``_validate_gpu_offer``)."""
-    gpu_specs = transaction_data.get("specs", {})
     signed_tx = transaction_data.get("tx")
     if not isinstance(signed_tx, dict):
         return JSONResponse(
@@ -598,16 +605,19 @@ async def _handle_gpu_offer(session: AsyncSession, transaction_data: dict[str, A
                 )
             },
         )
-    payload = signed_tx.get("payload") or {}
+    parsed = _gpu_register_payload(signed_tx)
+    if isinstance(parsed, JSONResponse):
+        return parsed
+    payload, gpu_id, miner_id = parsed
 
-    offer_validation = _validate_gpu_offer(payload, transaction_data)
+    offer_validation = _validate_gpu_offer(payload)
     if isinstance(offer_validation, JSONResponse):
         return offer_validation
     offer_status, offer_price = offer_validation
 
     logger.info(
         "Relaying signed GPU_REGISTER for %s from %s",
-        payload.get("gpu_id") or payload.get("model", "unknown"),
+        gpu_id,
         signed_tx.get("from", ""),
     )
     blockchain_tx_hash = None
@@ -649,18 +659,15 @@ async def _handle_gpu_offer(session: AsyncSession, transaction_data: dict[str, A
             status_code=503,
             content={"error": "blockchain submission failed; offer not mirrored locally", "detail": str(blockchain_error)},
         )
-    miner_id = payload.get("miner_id") or transaction_data.get("provider_node_id", "default_miner")
     gpu_data = {
-        # id comes from the signed payload only — an unsigned caller-supplied
-        # offer_id could collide with an existing row and 500 the request.
-        "id": payload.get("gpu_id") or f"gpu_{miner_id}",
+        "id": gpu_id,
         "miner_id": miner_id,
-        "model": payload.get("model", gpu_specs.get("model", "Unknown")),
-        "memory_gb": payload.get("memory_gb", gpu_specs.get("memory_gb", 0)),
+        "model": payload.get("model", "Unknown"),
+        "memory_gb": payload.get("memory_gb", 0),
         "price_per_hour": offer_price,
         "status": offer_status,
-        "region": payload.get("region", gpu_specs.get("region", "")),
-        "capabilities": payload.get("capabilities", gpu_specs.get("capabilities", [])),
+        "region": payload.get("region", ""),
+        "capabilities": payload.get("capabilities", []),
         "chain_id": signed_tx.get("chain_id", settings.default_chain_id),
     }
     from .domain.gpu_market import GPURegistry
@@ -670,7 +677,7 @@ async def _handle_gpu_offer(session: AsyncSession, transaction_data: dict[str, A
     await session.commit()
     response_data: dict[str, Any] = {
         "status": "success",
-        "transaction_id": payload.get("gpu_id"),
+        "transaction_id": gpu_id,
         "blockchain_registered": blockchain_tx_hash is not None,
     }
     if blockchain_tx_hash:
