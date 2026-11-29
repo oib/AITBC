@@ -137,9 +137,14 @@ contract AgentDAO is
     mapping(address => bool) public multiSigSigners;
     uint256 public multiSigRequired = 3;
     mapping(uint256 => mapping(address => bool)) public multiSigApprovals;
-    // #1117: real approval count — the mapping cannot be iterated, so a
-    // counter is incremented once per signer under the already-approved guard.
-    mapping(uint256 => uint256) public multiSigApprovalCount;
+    // #3601: approvals are also kept as an ordered list so
+    // getMultiSigApprovals can count only CURRENT signers — a removed
+    // signer's stale approval no longer counts toward the threshold.
+    mapping(uint256 => address[]) private multiSigApprovalList;
+
+    // #3601: reputation feeds applyReputationBonus as a multiplier, so an
+    // unbounded value let any signer overflow-revert an agent's vote.
+    uint256 public constant MAX_AGENT_REPUTATION = 1000;
 
     // Events
     event ProposalCreated(
@@ -156,6 +161,9 @@ contract AgentDAO is
     event ChallengeResolved(uint256 indexed proposalId, address challenger, bool upheld);
     event BondClaimed(uint256 indexed proposalId, address indexed proposer, uint256 amount);
     event MultiSigApproval(uint256 indexed proposalId, address signer);
+    event MultiSigSignerAdded(address indexed signer);
+    event MultiSigSignerRemoved(address indexed signer);
+    event AgentReputationUpdated(address indexed agent, uint256 reputation);
 
     constructor(
         address _governanceToken,
@@ -171,6 +179,11 @@ contract AgentDAO is
         governanceToken = IERC20(_governanceToken);
         // Initialize multi-sig signers (deployer + initial signers)
         multiSigSigners[msg.sender] = true;
+        // #3601: signer/reputation administration was a single-key gate —
+        // the owner EOA could add and remove signers at will. Ownership
+        // moves to the timelock so those changes only happen through a
+        // passed proposal.
+        transferOwnership(address(_timelock));
     }
 
     /**
@@ -285,7 +298,7 @@ contract AgentDAO is
             multiSigSigners[msg.sender]
         ) {
             multiSigApprovals[proposalId][msg.sender] = true;
-            multiSigApprovalCount[proposalId] += 1;
+            multiSigApprovalList[proposalId].push(msg.sender);
             emit MultiSigApproval(proposalId, msg.sender);
         }
 
@@ -510,7 +523,7 @@ contract AgentDAO is
         require(!multiSigApprovals[proposalId][msg.sender], "Already approved");
 
         multiSigApprovals[proposalId][msg.sender] = true;
-        multiSigApprovalCount[proposalId] += 1;
+        multiSigApprovalList[proposalId].push(msg.sender);
         emit MultiSigApproval(proposalId, msg.sender);
     }
 
@@ -623,7 +636,17 @@ contract AgentDAO is
      * @return approvalCount Number of multi-sig approvals
      */
     function getMultiSigApprovals(uint256 proposalId) public view returns (uint256) {
-        return multiSigApprovalCount[proposalId];
+        // #3601: count only approvals from CURRENT signers — removing a
+        // signer must not leave their past approvals counting toward the
+        // threshold.
+        address[] storage approvals = multiSigApprovalList[proposalId];
+        uint256 count;
+        for (uint256 i = 0; i < approvals.length; i++) {
+            if (multiSigSigners[approvals[i]]) {
+                count++;
+            }
+        }
+        return count;
     }
 
     /**
@@ -796,7 +819,10 @@ contract AgentDAO is
      * @param signer Address of the new signer
      */
     function addMultiSigSigner(address signer) external onlyOwner {
+        require(signer != address(0), "Invalid signer");
+        require(!multiSigSigners[signer], "Already a signer");
         multiSigSigners[signer] = true;
+        emit MultiSigSignerAdded(signer);
     }
 
     /**
@@ -804,7 +830,9 @@ contract AgentDAO is
      * @param signer Address to remove
      */
     function removeMultiSigSigner(address signer) external onlyOwner {
+        require(multiSigSigners[signer], "Not a signer");
         multiSigSigners[signer] = false;
+        emit MultiSigSignerRemoved(signer);
     }
 
     /**
@@ -814,6 +842,10 @@ contract AgentDAO is
      */
     function updateAgentReputation(address agent, uint256 reputation) external {
         require(multiSigSigners[msg.sender], "Not authorized");
+        // #3601: reputation multiplies voting power — an unbounded value
+        // overflow-reverts the agent's vote in applyReputationBonus.
+        require(reputation <= MAX_AGENT_REPUTATION, "Reputation too high");
         agentWallets[agent].reputation = reputation;
+        emit AgentReputationUpdated(agent, reputation);
     }
 }
