@@ -75,6 +75,39 @@ def _resolve_task_id(request: TaskSubmission) -> str:
     return task_id
 
 
+def _validate_hire_target(request: TaskSubmission) -> None:
+    """#3475: a hire names its provider — refuse contradictory or dangling targets.
+
+    ``task_data.to_agent`` pins distribution to one registry agent and
+    ``payment.agent`` names the escrow payee wallet. Fail fast (before any
+    escrow is created) when the named agent is not registered, or when the
+    agent's bound ``identity_address`` contradicts the payee — either way
+    the distributor could only misroute the task or strand the payment.
+    """
+    to_agent = request.task_data.get("to_agent")
+    if to_agent is None:
+        return
+    if state.agent_registry is None:
+        raise HTTPException(status_code=503, detail="Agent registry not available")
+    agent = state.agent_registry.get_agent_by_id(str(to_agent))
+    if agent is None:
+        raise HTTPException(status_code=400, detail=f"to_agent {to_agent} is not a registered agent")
+    payee = request.payment.agent if request.payment else None
+    identity = agent.identity_address
+    if payee and identity:
+        from aitbc.crypto.signature_recovery import canonical_address
+
+        try:
+            bound = canonical_address(identity) == canonical_address(payee)
+        except Exception:  # noqa: BLE001 - unparseable payee cannot match a binding
+            bound = False
+        if not bound:
+            raise HTTPException(
+                status_code=400,
+                detail=f"to_agent {to_agent} is bound to a different payout wallet than payment.agent",
+            )
+
+
 # Resolves the caller's principal if credentials are present, ``None``
 # otherwise — the mode-gated gates decide what ``None`` means per endpoint.
 OptionalAgent = Annotated[AgentPrincipal | None, Depends(optional_agent)]
@@ -545,6 +578,7 @@ async def submit_task(
         # diverge: the agent completed an id with no escrow and the paid
         # escrow stayed LOCKED until timeout.
         request.task_data["task_id"] = task_id
+        _validate_hire_target(request)
 
         # #3473: unpaid submissions have no escrow requester to bind
         # ownership to — the pending-assignment guard refuses a task_id
@@ -566,6 +600,7 @@ async def submit_task(
                 request.requirements,
                 chain_id=chain_id,
                 submitter=_submitter_identity(principal),
+                payout_agent=request.payment.agent if request.payment else None,
             )
         except Exception:
             # #2865: the escrow already locked on-chain — a distribution
