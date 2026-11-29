@@ -39,6 +39,20 @@ contract DisputeResolutionFuzzTest is Test {
         vm.prank(consumer);
         agreementId = rental.createRental(provider, consumer, 1 days, 100e18, "GPU", 1);
 
+        // #3631: fileDispute now requires the rental to be Disputed —
+        // drive the agreement through accept/start/dispute first.
+        token.mint(consumer, 200e18);
+        vm.startPrank(consumer);
+        token.approve(address(rental), 200e18);
+        vm.stopPrank();
+        vm.prank(provider);
+        rental.acceptAgreement(agreementId);
+        vm.startPrank(consumer);
+        rental.startRental(agreementId);
+        vm.stopPrank();
+        vm.prank(provider);
+        rental.disputeRental(agreementId, "bad service");
+
         disputes_ = new DisputeResolution(
             address(rental),
             address(0xB1), // PaymentProcessor stand-in (unused in tested paths)

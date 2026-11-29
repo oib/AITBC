@@ -306,12 +306,20 @@ contract DisputeResolution is Ownable, ReentrancyGuard, Pausable {
             ,
             ,
             ,
-            ,
+            AIPowerRental.RentalStatus agreementStatus,
             ,
             ,
 
         ) = aiPowerRental.getRentalAgreement(_agreementId);
         require(agreementProvider != address(0), "Invalid agreement");
+        // #3631: a panel dispute arbitrates a rental dispute — filing on an
+        // agreement whose deposit is not in dispute (Created/Active/
+        // Completed/Cancelled) seats a panel with nothing to decide, and
+        // each extra panel dispute races the others for the same escrow.
+        require(
+            agreementStatus == AIPowerRental.RentalStatus.Disputed,
+            "Agreement not disputed"
+        );
 
         // Verify caller is a participant
         require(
@@ -322,6 +330,27 @@ contract DisputeResolution is Ownable, ReentrancyGuard, Pausable {
         // Verify respondent is the other participant
         address otherParticipant = msg.sender == agreementProvider ? agreementConsumer : agreementProvider;
         require(_respondent == otherParticipant, "Respondent not in agreement");
+
+        // #3631: at most one UNRESOLVED panel dispute per agreement.
+        // agreementDisputes stores the last-filed dispute; because this
+        // guard keeps at most one unresolved, the last-filed is always the
+        // live one. disputes[agreementDisputes[aid]].agreementId == aid is
+        // the prior-existence test; the initiator check is needed because
+        // agreementId and disputeId both start at 0, so the empty slot 0
+        // would otherwise look like a prior dispute for agreement 0.
+        uint256 priorDisputeId = agreementDisputes[_agreementId];
+        if (
+            disputes[priorDisputeId].agreementId == _agreementId &&
+            disputes[priorDisputeId].initiator != address(0)
+        ) {
+            DisputeStatus priorStatus = disputes[priorDisputeId].status;
+            require(
+                priorStatus == DisputeStatus.Resolved ||
+                priorStatus == DisputeStatus.Rejected ||
+                priorStatus == DisputeStatus.Expired,
+                "Open dispute already exists for agreement"
+            );
+        }
 
         uint256 disputeId = disputeCounter++;
 
