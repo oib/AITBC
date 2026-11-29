@@ -88,9 +88,29 @@ class FakeTransactionService:
         return payload
 
 
+class _FakeGetResponse:
+    """Minimal requests.Response stand-in for the #3400 direct tx lookup."""
+
+    status_code = 404
+
+    def json(self):  # noqa: ANN201
+        return {}
+
+
+class _FakeSession:
+    """GET surface for AITBCHTTPClient.session — every lookup 404s by default;
+    tests that need a hit override ``get``."""
+
+    def get(self, _url: str, timeout: float | None = None, **_kwargs):  # noqa: ANN202
+        return _FakeGetResponse()
+
+
 class FakeHttpClient:
     def __init__(self, *_args, **_kwargs) -> None:
-        pass
+        self.session = _FakeSession()
+
+    def _build_url(self, endpoint: str) -> str:
+        return endpoint
 
     def post(self, _path: str, json: dict) -> dict:  # noqa: A002
         return {"transaction_hash": TX_HASH}
