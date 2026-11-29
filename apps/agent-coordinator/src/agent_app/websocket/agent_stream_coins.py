@@ -21,6 +21,7 @@ into its namespace); this module is not meant to be imported directly.
 
 from __future__ import annotations
 
+import asyncio
 import json
 import os
 import sqlite3
@@ -758,7 +759,9 @@ async def _repeat_coin_request(
         "wallet_address": wallet_address,
         "created_at": datetime.now(UTC),
     }
-    approval_decision = strategy.approve(approval_request)
+    # #3412: approve() is sync and the AI strategy makes a blocking 30s
+    # Ollama call plus a DB read — never run it on the event loop.
+    approval_decision = await asyncio.to_thread(strategy.approve, approval_request)
     if not approval_decision["approved"]:
         # Strategy rejected or pending — record in DB for manual review
         return _pending_coin_response(
