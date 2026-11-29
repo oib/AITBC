@@ -124,7 +124,7 @@ def _escrow_refund_submitter(entry: Any) -> Any:
         return None
     from .services.chain_escrow import make_refund_submitter
 
-    return make_refund_submitter(state.escrow_rpc, entry.task_id, reason="expired")
+    return make_refund_submitter(state.escrow_rpc, entry.task_id, reason="expired", entry=entry)
 
 
 # #3085: an attested escrow whose release keeps failing is deferred from the
@@ -297,6 +297,7 @@ def _attestation_release_pass(mgr: Any, *, only_entries: list[Any] | None = None
                 job_tx_hash=attestation.tx_hash,
                 amount_units=billed_units,
                 auto_reinvest_pct=float(auto_reinvest_pct) if auto_reinvest_pct is not None else None,
+                entry=entry,
             )
             released = mgr.release(entry.escrow_id, submitter=submitter)
         except Exception as e:  # noqa: BLE001 - per-entry containment: a failed release retries next pass, never refunds

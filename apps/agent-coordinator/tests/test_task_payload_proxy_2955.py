@@ -99,16 +99,16 @@ def _install_fake_ipfs(monkeypatch, cat_content: bytes = b"payload-bytes", cat_s
 class TestSubmitRecordsPayloadRef:
     def test_payload_ref_pinned_to_escrow_metadata(self, client):
         test_client, fake_state = client
-        resp = test_client.post("/v1/tasks/submit", json=_submission("t-pr"))
+        resp = test_client.post("/v1/tasks/submit", json=_submission("atask_pr"))
         assert resp.status_code == 200, resp.text
-        entry = fake_state.payment_escrow.get_escrow_for_task("t-pr")
+        entry = fake_state.payment_escrow.get_escrow_for_task("atask_pr")
         assert entry is not None
         assert entry.metadata.get("payload_ref") == "QmTestPayload"
 
     def test_replay_backfills_payload_ref(self, client):
         test_client, fake_state = client
         entry = fake_state.payment_escrow.create_escrow(
-            task_id="t-pr2",
+            task_id="atask_pr2",
             chain_id=settings.default_chain_id,
             requester="0xBuyer",
             agent="0xAgent",
@@ -121,10 +121,10 @@ class TestSubmitRecordsPayloadRef:
         fake_state.payment_escrow.persist_entry(entry)
         resp = test_client.post(
             "/v1/tasks/submit",
-            json=_submission("t-pr2", payload_ref="QmBackfill"),
+            json=_submission("atask_pr2", payload_ref="QmBackfill"),
         )
         assert resp.status_code == 200, resp.text
-        reloaded = fake_state.payment_escrow.get_escrow_for_task("t-pr2")
+        reloaded = fake_state.payment_escrow.get_escrow_for_task("atask_pr2")
         assert reloaded.metadata.get("payload_ref") == "QmBackfill"
 
 

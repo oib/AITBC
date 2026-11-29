@@ -97,6 +97,11 @@ class _ChainRPC:
         # nothing reconciles in these tests.
         return None
 
+    def get_escrow_record(self, job_id):
+        # #3381: bound submitters probe the escrow record first; None means
+        # "no record" — the settle POST's own state machine answers.
+        return None
+
     def release(self, job_id, **kwargs):
         self.release_calls.append({"job_id": job_id, **kwargs})
         return {"tx_hash": "0x" + "ef" * 32}

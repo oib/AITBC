@@ -32,6 +32,7 @@ from agent_app.services.terminal_settle_sweeper import (  # noqa: E402
 )
 
 from aitbc.crypto import EscrowStatus, PaymentEscrow  # noqa: E402
+from aitbc.utils.units import units_to_ait  # noqa: E402
 
 CHAIN_ID = "ait-test-chain"
 TASK_ID = "atask_20261127000000_deadbeef"
@@ -422,6 +423,9 @@ class TestNoHashFallback:
             "job_id": TASK_ID,
             "state": "funded",
             "status": "locked",
+            "buyer": "0xBuyer",
+            "provider": "0xAgent",
+            "amount": str(units_to_ait(100)),
             "lock_tx_hash": "0x" + "ef" * 32,
             "contract_id": "contract-77",
             "released_amount": "0",
@@ -444,7 +448,15 @@ class TestNoHashFallback:
         escrow = PaymentEscrow()
         entry = _terminal_no_hash_entry(escrow, EscrowStatus.REFUNDED)
         entry.tx_hash_lock = None
-        record = {"job_id": TASK_ID, "state": "funded", "status": "locked", "released_amount": "0"}
+        record = {
+            "job_id": TASK_ID,
+            "state": "funded",
+            "status": "locked",
+            "buyer": "0xBuyer",
+            "provider": "0xAgent",
+            "amount": str(units_to_ait(100)),
+            "released_amount": "0",
+        }
         handler = _ChainHandler({}, records={TASK_ID: record})
         sweeper = _sweeper(escrow, _client(handler))
 
