@@ -21,7 +21,12 @@ from eth_utils import to_checksum_address
 from .deps import get_keystore, get_ledger, get_receipt_service, require_admin_api_key
 from .rpc_parse import parse_account_balance
 from .settings import settings
-from .keystore.persistent_service import PersistentKeystoreService
+from .keystore.persistent_service import (
+    InvalidSecretKeyError,
+    PasswordPolicyError,
+    PersistentKeystoreService,
+    WalletExistsError,
+)
 from .ledger_mock import SQLiteLedgerAdapter
 
 # Temporarily disable multi-chain imports
@@ -199,21 +204,41 @@ async def create_wallet(
             metadata=metadata,
             ip_address=ip_address,
         )
+    except WalletExistsError as exc:
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail={"reason": "wallet_exists", "message": str(exc)},
+        ) from exc
+    except PasswordPolicyError as exc:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail={"reason": "password_too_weak", "message": str(exc)},
+        ) from exc
+    except InvalidSecretKeyError as exc:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail={"reason": "invalid_secret_key", "message": str(exc)},
+        ) from exc
     except ValueError as exc:
         raise HTTPException(
             status_code=status.HTTP_400_BAD_REQUEST,
-            detail={"reason": "password_too_weak", "min_length": 10, "message": str(exc)},
+            detail={"reason": "invalid_request", "message": str(exc)},
         ) from exc
 
-    await asyncio.to_thread(ledger.upsert_wallet, record.wallet_id, record.public_key, metadata)
-    await asyncio.to_thread(ledger.record_event, record.wallet_id, "created", {"metadata": metadata})
+    # The keystore's record.metadata is authoritative: it carries the
+    # chain-registration outcome (chain_registered/chain_status/
+    # chain_error/chain_balance) that caller-supplied metadata must not
+    # override (#3298). The JSON-RPC surface already does this.
+    record_metadata = record.metadata if isinstance(record.metadata, dict) else metadata
+    await asyncio.to_thread(ledger.upsert_wallet, record.wallet_id, record.public_key, record_metadata)
+    await asyncio.to_thread(ledger.record_event, record.wallet_id, "created", {"metadata": record_metadata})
     logger.info("Created wallet", extra={"wallet_id": record.wallet_id, "chain_id": wallet_request.chain_id})
     wallet = WalletDescriptor(
         wallet_id=record.wallet_id,
         chain_id=wallet_request.chain_id,
         public_key=record.public_key,
         address=None,
-        metadata=metadata,
+        metadata=record_metadata,
     )
     return WalletCreateResponse(wallet=wallet)
 

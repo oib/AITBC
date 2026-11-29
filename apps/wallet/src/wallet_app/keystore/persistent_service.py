@@ -31,6 +31,19 @@ from eth_utils.exceptions import ValidationError as EthValidationError
 
 logger = get_logger(__name__)
 
+
+class WalletExistsError(ValueError):
+    """Wallet id is already registered — pre-check hit or insert race."""
+
+
+class PasswordPolicyError(ValueError):
+    """Password failed the policy rules."""
+
+
+class InvalidSecretKeyError(ValueError):
+    """Caller-supplied secret key is malformed or outside the curve order."""
+
+
 # Expected failure surface below: chain RPC HTTP I/O (httpx), sqlite
 # keystore-store errors, keystore crypto failures (EncryptionError),
 # key/address decode and data-shape errors. RuntimeError covers
@@ -277,6 +290,29 @@ class PersistentKeystoreService:
                 "balance": 0,
             }
 
+    @staticmethod
+    def _resolve_signing_key(secret: bytes | None) -> tuple[Any, bytes]:
+        """Validate the caller secret (or mint one) and build the keypair.
+
+        secp256k1 keys: the chain's canonical address format is EVM 0x
+        and the node verifies secp256k1 keccak signatures — the Ed25519
+        keys this used to mint could never produce one (#1078).
+        """
+        if secret is None:
+            secret_bytes = token_bytes(32)
+        else:
+            if len(secret) != 32:
+                raise InvalidSecretKeyError("secret key must be 32 bytes")
+            secret_bytes = secret
+
+        from eth_keys import keys as _eth_keys
+
+        try:
+            pk_obj = _eth_keys.PrivateKey(secret_bytes)
+        except EthValidationError as exc:
+            raise InvalidSecretKeyError("secret key is not a valid secp256k1 private key") from exc
+        return pk_obj, secret_bytes
+
     def create_wallet(
         self,
         wallet_id: str,
@@ -290,27 +326,16 @@ class PersistentKeystoreService:
         with self._lock:
             # Check if wallet already exists (use unlocked version to avoid deadlock)
             if self._get_wallet_unlocked(wallet_id):
-                raise ValueError("wallet already exists")
+                raise WalletExistsError("wallet already exists")
 
-            validate_password_rules(password)
+            try:
+                validate_password_rules(password)
+            except ValueError as exc:
+                raise PasswordPolicyError(str(exc)) from exc
 
             metadata_map = {str(k): str(v) for k, v in (metadata or {}).items()}
 
-            # secp256k1 keys: the chain's canonical address format is EVM 0x
-            # and the node verifies secp256k1 keccak signatures — the Ed25519
-            # keys this used to mint could never produce one (#1078).
-            if secret is None:
-                from eth_keys import keys as _eth_keys
-
-                pk_obj = _eth_keys.PrivateKey(token_bytes(32))
-                secret_bytes = pk_obj.to_bytes()
-            else:
-                if len(secret) != 32:
-                    raise ValueError("secret key must be 32 bytes")
-                secret_bytes = secret
-                from eth_keys import keys as _eth_keys
-
-                pk_obj = _eth_keys.PrivateKey(secret_bytes)
+            pk_obj, secret_bytes = self._resolve_signing_key(secret)
 
             salt = token_bytes(self._encryption.salt_bytes)
             nonce = token_bytes(self._encryption.nonce_bytes)
@@ -328,24 +353,30 @@ class PersistentKeystoreService:
 
             conn = sqlite3.connect(self.db_path)
             try:
-                conn.execute(
-                    """
-                    INSERT INTO wallets (wallet_id, public_key, salt, nonce, ciphertext, metadata, created_at, updated_at)
-                    VALUES (?, ?, ?, ?, ?, ?, ?, ?)
-                """,
-                    (wallet_id, public_key_hex, salt, nonce, ciphertext, json.dumps(metadata_map), now, now),
-                )
+                try:
+                    conn.execute(
+                        """
+                        INSERT INTO wallets (wallet_id, public_key, salt, nonce, ciphertext, metadata, created_at, updated_at)
+                        VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+                    """,
+                        (wallet_id, public_key_hex, salt, nonce, ciphertext, json.dumps(metadata_map), now, now),
+                    )
 
-                # Log creation
-                conn.execute(
-                    """
-                    INSERT INTO wallet_access_log (wallet_id, action, timestamp, success, ip_address)
-                    VALUES (?, ?, ?, ?, ?)
-                """,
-                    (wallet_id, "created", now, 1, ip_address),
-                )
+                    # Log creation
+                    conn.execute(
+                        """
+                        INSERT INTO wallet_access_log (wallet_id, action, timestamp, success, ip_address)
+                        VALUES (?, ?, ?, ?, ?)
+                    """,
+                        (wallet_id, "created", now, 1, ip_address),
+                    )
 
-                conn.commit()
+                    conn.commit()
+                except sqlite3.IntegrityError as exc:
+                    # Lost the pre-check race against another writer — the
+                    # wallets PK is the arbiter (#3298).
+                    conn.rollback()
+                    raise WalletExistsError("wallet already exists") from exc
             finally:
                 conn.close()
 
@@ -376,6 +407,9 @@ class PersistentKeystoreService:
                 metadata_map["chain_registered"] = "false"
                 metadata_map["chain_status"] = "pending"
                 metadata_map["chain_error"] = chain_registration.get("message", "")
+                # A caller-supplied balance must not survive a failed
+                # registration — the node never vouched for it (#3298).
+                metadata_map.pop("chain_balance", None)
 
             record = WalletRecord(
                 wallet_id=wallet_id,
