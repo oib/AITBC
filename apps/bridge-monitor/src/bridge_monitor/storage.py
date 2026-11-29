@@ -9,6 +9,7 @@ the monitor's field names; callers see one consistent dict shape.
 import logging
 import os
 import sqlite3
+import time
 import uuid
 from collections.abc import Collection
 from contextlib import closing
@@ -37,19 +38,56 @@ def try_admin_lock() -> int | None:
     at call time, so ``BRIDGE_DEPOSITS_DB``/``DATA_DIR`` overrides (and
     test monkeypatching) relocate it with the ledger.
 
-    Returns the lock fd (close to release) or None when another holder
-    has it — the sweep treats that as "skip this payout pass, retry next
-    cycle"; one-shot admin commands refuse outright.
+    Returns the lock fd (close to release) or None when the lock is
+    unavailable — another holder has it, or the file cannot be opened at
+    all (e.g. a root:root 0600 file left by a root-run admin command, #3698).
+    Both cases mean "defer": the sweep retries next cycle and one-shot
+    admin commands refuse outright. An unopenable lock additionally raises
+    a throttled CRITICAL naming the path and owner — it used to raise
+    OSError through the payout paths, burning deposit retry budgets.
     """
     import fcntl
 
-    fd = os.open(f"{DB_PATH}.admin.lock", os.O_RDWR | os.O_CREAT, 0o600)
+    lock_path = f"{DB_PATH}.admin.lock"
+    try:
+        fd = os.open(lock_path, os.O_RDWR | os.O_CREAT, 0o600)
+    except OSError as e:
+        _alert_admin_lock_unopenable(lock_path, e)
+        return None
     try:
         fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
     except OSError:
         os.close(fd)
         return None
     return fd
+
+
+_ADMIN_LOCK_ALERT_INTERVAL_S = 300.0
+_admin_lock_alert_last: dict[str, float] = {}
+
+
+def _alert_admin_lock_unopenable(lock_path: str, err: OSError) -> None:
+    """Throttled CRITICAL for an unopenable admin lock (#3698): the file
+    may be owned by another uid with mode 0600, which no amount of retry
+    fixes — an operator has to chown/chmod it."""
+    now = time.monotonic()
+    if now - _admin_lock_alert_last.get(lock_path, -_ADMIN_LOCK_ALERT_INTERVAL_S) < _ADMIN_LOCK_ALERT_INTERVAL_S:
+        return
+    _admin_lock_alert_last[lock_path] = now
+    owner = "unknown"
+    try:
+        import pwd
+
+        owner = pwd.getpwuid(os.stat(lock_path).st_uid).pw_name
+    except (ImportError, KeyError, OSError):
+        pass
+    logging.getLogger(__name__).critical(
+        "ALERT: admin lock %s cannot be opened (%s: %s, owner %s) — payout paths will defer every cycle until it is fixed",
+        lock_path,
+        err.__class__.__name__,
+        err,
+        owner,
+    )
 
 
 class BridgeDepositStatus(StrEnum):
