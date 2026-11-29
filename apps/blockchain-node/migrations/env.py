@@ -117,6 +117,13 @@ def run_migrations_online() -> None:
 
         with context.begin_transaction():
             context.run_migrations()
+        # SQLAlchemy 2.x connections do not autocommit: the first DML a
+        # migration issues (version stamps, data backfills, batch copies)
+        # opens a transaction that `begin_transaction` does not close for
+        # this non-transactional-DDL dialect. Left open, pysqlite rolls it
+        # back on connection close — silently discarding alembic_version
+        # stamps and every migration effect after the first DML (#3156).
+        connection.commit()
 
 
 if context.is_offline_mode():
