@@ -151,7 +151,11 @@ async def test_repeat_request_runs_approve_off_the_event_loop(monkeypatch):
     monkeypatch.setattr(asyncio, "to_thread", spy_to_thread)
     strategy = SimpleNamespace(approve=lambda req: {"approved": False, "reason": "no", "signed_transaction": None})
     monkeypatch.setattr(agent_stream, "_get_approval_strategy", lambda: (strategy, "ai"))
-    monkeypatch.setattr(coins, "_pending_coin_response", lambda *a, **k: {"action": "pending_approval"})
+
+    async def pending_stub(*a, **k):
+        return {"action": "pending_approval"}
+
+    monkeypatch.setattr(coins, "_pending_coin_response", pending_stub)
 
     result = await coins._repeat_coin_request("node-1", ait_to_units(1), WALLET, MagicMock())
 
