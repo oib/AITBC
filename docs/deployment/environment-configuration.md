@@ -721,7 +721,7 @@ The paid-job gate services (`aitbc-whisper`, `aitbc-ffmpeg`, `aitbc-ollama-gate`
 
 ### Wallet Service
 
-- **aitbc-wallet.service:** Loads `blockchain.env`, `blockchain-secrets.env`, `node.env`, `exchange.env`, `aitbc-wallet.env` (optional `-` prefix — wallet auth, spend policy, DB URL, etc.)
+- **aitbc-wallet.service:** Loads only the dedicated `aitbc-wallet.env` (required — see `apps/wallet/aitbc-wallet.env.example` for the full variable list). The shared `blockchain.env`/`blockchain-secrets.env`/`node.env`/`exchange.env` are deliberately not loaded: `EnvironmentFile` cannot filter keys, and the wallet needs only a subset (#3306).
 
 ### CLI
 
