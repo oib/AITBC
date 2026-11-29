@@ -149,7 +149,10 @@ contract AgentDAO1117Test is Test {
     function test_MultiSigCountGatesEmergencyExecute() public {
         uint256 pid = _propose(AgentDAO.ProposalType.EMERGENCY_ACTION);
         assertEq(dao.getMultiSigApprovals(pid), 0);
+        // #3601: owner is the timelock — signer admin goes through it.
+        vm.prank(address(timelock));
         dao.addMultiSigSigner(address(0xA1));
+        vm.prank(address(timelock));
         dao.addMultiSigSigner(address(0xA2));
         vm.prank(address(0xA1));
         dao.approveMultiSig(pid);
@@ -178,6 +181,7 @@ contract AgentDAO1117Test is Test {
         // Signer proposer: legitimately occupies one counted seat. The
         // description must differ — an identical proposal hash would
         // collide with pid above.
+        vm.prank(address(timelock));
         dao.addMultiSigSigner(voter);
         address[] memory targets = new address[](1);
         targets[0] = address(this);
