@@ -7,6 +7,9 @@ import "../../contracts/AIToken.sol";
 import "../../contracts/AgentBounty.sol";
 import "../../contracts/AgentStaking.sol";
 import "../../contracts/PerformanceVerifier.sol";
+import "../../contracts/AIPowerRental.sol";
+import "../../contracts/ZKReceiptVerifier.sol";
+import "../../contracts/Groth16Verifier.sol";
 
 contract BountyIntegrationFuzzTest is Test {
     BountyIntegration public integration;
@@ -186,7 +189,7 @@ contract BountyIntegrationFuzzTest is Test {
     function testFuzz_HandlePerformanceVerifiedNoMappingIsNoop(uint256 verificationId, bytes32 hash) public {
         vm.prank(integrator);
         // No mapping for this hash: the call must not revert and must not touch state.
-        integration.handlePerformanceVerified(verificationId, 50, 100, hash);
+        integration.handlePerformanceVerified(verificationId, hash);
     }
 
     function testFuzz_GetIntegrationStatsEmpty() public {
@@ -214,13 +217,20 @@ contract BountyIntegrationFuzzTest is Test {
             AIToken token,
             AgentBounty bounty,
             AgentStaking staking,
-            BountyIntegration integ
+            BountyIntegration integ,
+            AIPowerRental rentalOut,
+            PerformanceVerifier pvOut
         )
     {
         token = new AIToken(0);
-        // PerformanceVerifier takes three addresses but the happy path never
-        // calls into it — placeholders are sufficient.
-        PerformanceVerifier pv = new PerformanceVerifier(address(0x11), address(0x12), address(0x13));
+        // Real verifier chain: handlePerformanceVerified reads the ATTESTED
+        // record (#3621), so the fixture needs a live PerformanceVerifier
+        // backed by a real AIPowerRental (agreement lookups only — no
+        // rental lifecycle is exercised).
+        ZKReceiptVerifier zkv = new ZKReceiptVerifier();
+        Groth16Verifier g16 = new Groth16Verifier();
+        AIPowerRental rental = new AIPowerRental(address(token), address(zkv), address(g16));
+        PerformanceVerifier pv = new PerformanceVerifier(address(zkv), address(g16), address(rental));
         bounty = new AgentBounty(address(token), address(pv));
         staking = new AgentStaking(address(token), address(pv));
         integ = new BountyIntegration(
@@ -229,6 +239,8 @@ contract BountyIntegrationFuzzTest is Test {
             address(pv),
             address(token)
         );
+        rentalOut = rental;
+        pvOut = pv;
 
         bounty.authorizeCreator(CREATOR);
         // BountyIntegration settles submissions through verifySubmission,
@@ -277,7 +289,8 @@ contract BountyIntegrationFuzzTest is Test {
     }
 
     function test_ProcessMappingCompletesHappyPath() public {
-        (AIToken token, AgentBounty bounty, AgentStaking staking, BountyIntegration integ) = _realFixture();
+        (AIToken token, AgentBounty bounty, AgentStaking staking, BountyIntegration integ, AIPowerRental rental, PerformanceVerifier pv) =
+            _realFixture();
         bytes32 perfHash = keccak256("perf-1");
 
         (uint256 bountyId, uint256 submissionId, uint256 mappingId) =
@@ -311,7 +324,8 @@ contract BountyIntegrationFuzzTest is Test {
     }
 
     function test_ProcessMappingBelowThresholdSkipsAutoVerify() public {
-        (AIToken token, AgentBounty bounty, AgentStaking staking, BountyIntegration integ) = _realFixture();
+        (AIToken token, AgentBounty bounty, AgentStaking staking, BountyIntegration integ, AIPowerRental rental, PerformanceVerifier pv) =
+            _realFixture();
         bytes32 perfHash = keccak256("perf-2");
 
         // accuracy >= minAccuracy (80) but < autoVerificationThreshold (90):
@@ -333,7 +347,8 @@ contract BountyIntegrationFuzzTest is Test {
 
     function testFuzz_ProcessMappingAccuracyBoundaries(uint256 accuracy) public {
         accuracy = bound(accuracy, 80, 100);
-        (AIToken token, AgentBounty bounty, AgentStaking staking, BountyIntegration integ) = _realFixture();
+        (AIToken token, AgentBounty bounty, AgentStaking staking, BountyIntegration integ, AIPowerRental rental, PerformanceVerifier pv) =
+            _realFixture();
         bytes32 perfHash = keccak256(abi.encodePacked("perf", accuracy));
 
         (, uint256 submissionId, uint256 mappingId) =
@@ -355,7 +370,8 @@ contract BountyIntegrationFuzzTest is Test {
     }
 
     function test_HandlePerformanceVerifiedHappyPath() public {
-        (AIToken token, AgentBounty bounty, AgentStaking staking, BountyIntegration integ) = _realFixture();
+        (AIToken token, AgentBounty bounty, AgentStaking staking, BountyIntegration integ, AIPowerRental rental, PerformanceVerifier pv) =
+            _realFixture();
         bytes32 perfHash = keccak256("perf-3");
 
         // Map at 85 (< autoVerificationThreshold 90): the inline processing
@@ -364,8 +380,22 @@ contract BountyIntegrationFuzzTest is Test {
         // first updateAgentPerformance call, so the 1h rate limit is not hit.
         (uint256 bountyId, uint256 submissionId,) = _mapRealBounty(token, bounty, integ, perfHash, 85);
 
+        // #3621: accuracy is attested, not caller-supplied — build a real
+        // Verified PerformanceVerifier record (provider == SUBMITTER so the
+        // provider binding holds) at accuracy 95.
+        rental.authorizeProvider(SUBMITTER);
+        rental.authorizeConsumer(address(this));
+        vm.prank(address(this));
+        uint256 agreementId = rental.createRental(SUBMITTER, address(this), 3600, 1 ether, "GPU", 1);
+        pv.authorizeOracle(address(0x0E), 100);
+        uint256 verificationId = pv.submitPerformance(
+            agreementId, 500, 95, 99, 1, 1, 1, 1, "", ""
+        );
+        vm.prank(address(0x0E));
+        pv.verifyPerformance(verificationId, true, "ok");
+
         vm.prank(integrator);
-        integ.handlePerformanceVerified(7, 95, 500, perfHash);
+        integ.handlePerformanceVerified(verificationId, perfHash);
 
         assertGt(staking.lastPerformanceUpdateTime(SUBMITTER), 0);
 

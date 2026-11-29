@@ -26,7 +26,7 @@ contract BountyIntegration1114Test is Test {
         uint256 mid = integration.mapPerformanceToBounty(keccak256("h"), 1, 1);
 
         vm.expectRevert("self-call only");
-        integration._processMappingInternal(mid);
+        integration._processMappingInternal(mid, integrator);
     }
 
     function test_BatchMarksMappingStatus() public {

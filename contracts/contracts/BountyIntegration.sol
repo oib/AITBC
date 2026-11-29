@@ -198,7 +198,7 @@ contract BountyIntegration is Ownable, ReentrancyGuard {
         emit PerformanceMapped(mappingId, _performanceHash, _bountyId, _submissionId);
 
         // Attempt auto-processing
-        _processMapping(mappingId);
+        _processMapping(mappingId, msg.sender);
 
         return mappingId;
     }
@@ -212,7 +212,7 @@ contract BountyIntegration is Ownable, ReentrancyGuard {
         mappingExists(_mappingId)
         nonReentrant
     {
-        _processMapping(_mappingId);
+        _processMapping(_mappingId, msg.sender);
     }
 
     /**
@@ -241,7 +241,7 @@ contract BountyIntegration is Ownable, ReentrancyGuard {
         uint256 failureCount = 0;
 
         for (uint256 i = 0; i < _mappingIds.length; i++) {
-            try this._processMappingInternal(_mappingIds[i]) {
+            try this._processMappingInternal(_mappingIds[i], msg.sender) {
                 successCount++;
             } catch {
                 performanceMappings[_mappingIds[i]].status = IntegrationStatus.FAILED;
@@ -261,17 +261,17 @@ contract BountyIntegration is Ownable, ReentrancyGuard {
     }
 
     /**
-     * @dev Auto-verifies bounty submissions based on performance metrics
+     * @dev Auto-verifies bounty submissions based on attested performance
      * @param _bountyId Bounty ID
      * @param _submissionId Submission ID
-     * @param _accuracy Achieved accuracy
-     * @param _responseTime Response time
+     * @param _verificationId PerformanceVerifier verification ID — the
+     *        accuracy/responseTime are read from the attested record, never
+     *        from caller-supplied values (#3621)
      */
     function autoVerifyBountySubmission(
         uint256 _bountyId,
         uint256 _submissionId,
-        uint256 _accuracy,
-        uint256 _responseTime
+        uint256 _verificationId
     ) external
         onlyAuthorizedIntegrator
         nonReentrant
@@ -279,16 +279,18 @@ contract BountyIntegration is Ownable, ReentrancyGuard {
         // Get bounty details
         (,,,,,, bytes32 performanceCriteria, uint256 minAccuracy,,,,,) = agentBounty.getBounty(_bountyId);
 
+        (uint256 accuracy, uint256 responseTime, address provider) = _attestedPerformance(_verificationId);
+        _requireIndependentVerifier(msg.sender, _bountyId, _submissionId);
+        (, address submitter,,,,,,) = agentBounty.getSubmission(_submissionId);
+        require(provider == submitter, "Attested performance not from submitter");
+
         // Check if auto-verification conditions are met
-        if (_accuracy >= autoVerificationThreshold && _accuracy >= minAccuracy) {
+        if (accuracy >= autoVerificationThreshold && accuracy >= minAccuracy) {
             // Verify the submission
             agentBounty.verifySubmission(_bountyId, _submissionId, true, address(this));
 
-            // Get submission details to calculate rewards
-            (uint256 bountyId, address submitter, bytes32 performanceHash, uint256 accuracy, uint256 responseTime,,,) = agentBounty.getSubmission(_submissionId);
-
             // Trigger staking rewards if applicable
-            _triggerStakingRewards(submitter, _accuracy);
+            _triggerStakingRewards(submitter, accuracy);
 
             emit BountyAutoCompleted(_bountyId, _submissionId, submitter, 0); // Reward amount will be set by bounty contract
         }
@@ -296,15 +298,13 @@ contract BountyIntegration is Ownable, ReentrancyGuard {
 
     /**
      * @dev Handles performance verification events
-     * @param _verificationId Performance verification ID
-     * @param _accuracy Accuracy achieved
-     * @param _responseTime Response time
+     * @param _verificationId Performance verification ID — accuracy and
+     *        response time come from the attested PerformanceVerifier
+     *        record, not caller-supplied values (#3621)
      * @param _performanceHash Hash of performance metrics
      */
     function handlePerformanceVerified(
         uint256 _verificationId,
-        uint256 _accuracy,
-        uint256 _responseTime,
         bytes32 _performanceHash
     ) external
         onlyAuthorizedIntegrator
@@ -315,12 +315,16 @@ contract BountyIntegration is Ownable, ReentrancyGuard {
         if (performanceHashMapped[_performanceHash]) {
             PerformanceMapping storage perfMap = performanceMappings[mappingId];
 
+            (uint256 accuracy, uint256 responseTime, address provider) = _attestedPerformance(_verificationId);
+            (, address submitter,,,,,,) = agentBounty.getSubmission(perfMap.submissionId);
+            require(provider == submitter, "Attested performance not from submitter");
+            _requireIndependentVerifier(msg.sender, perfMap.bountyId, perfMap.submissionId);
+
             // Update agent staking metrics
-            (uint256 bountyId, address submitter, bytes32 performanceHash, uint256 accuracy, uint256 responseTime,,,) = agentBounty.getSubmission(perfMap.submissionId);
-            agentStaking.updateAgentPerformance(submitter, _accuracy, _accuracy >= autoVerificationThreshold);
+            agentStaking.updateAgentPerformance(submitter, accuracy, accuracy >= autoVerificationThreshold);
 
             // Auto-verify bounty if conditions are met
-            _autoVerifyBounty(perfMap.bountyId, perfMap.submissionId, _accuracy, _responseTime);
+            _autoVerifyBounty(perfMap.bountyId, perfMap.submissionId, accuracy, responseTime);
         }
     }
 
@@ -519,14 +523,14 @@ contract BountyIntegration is Ownable, ReentrancyGuard {
 
     // Internal functions
 
-    function _processMapping(uint256 _mappingId) internal {
+    function _processMapping(uint256 _mappingId, address _integrator) internal {
         PerformanceMapping storage perfMap = performanceMappings[_mappingId];
 
         if (perfMap.status != IntegrationStatus.PENDING) {
             return;
         }
 
-        try this._processMappingInternal(_mappingId) {
+        try this._processMappingInternal(_mappingId, _integrator) {
             perfMap.status = IntegrationStatus.COMPLETED;
             perfMap.processedAt = block.timestamp;
         } catch Error(string memory reason) {
@@ -547,7 +551,7 @@ contract BountyIntegration is Ownable, ReentrancyGuard {
         _removeFromPending(_mappingId);
     }
 
-    function _processMappingInternal(uint256 _mappingId) external {
+    function _processMappingInternal(uint256 _mappingId, address _integrator) external {
         // Called only via this._processMappingInternal from the batch/processing
         // paths — an open external let anyone drive verification repeatedly
         // (#1114).
@@ -555,7 +559,7 @@ contract BountyIntegration is Ownable, ReentrancyGuard {
         PerformanceMapping storage perfMap = performanceMappings[_mappingId];
 
         // Get bounty details
-        (,,,,,, bytes32 performanceCriteria, uint256 minAccuracy,,,,,) = agentBounty.getBounty(perfMap.bountyId);
+        (,,, address creator,,,,uint256 minAccuracy,,,,,) = agentBounty.getBounty(perfMap.bountyId);
 
         // Get submission details
         (uint256 bountyId, address submitter, bytes32 performanceHash, uint256 accuracy, uint256 responseTime,,,) = agentBounty.getSubmission(perfMap.submissionId);
@@ -568,6 +572,10 @@ contract BountyIntegration is Ownable, ReentrancyGuard {
 
         // Auto-verify if conditions are met
         if (accuracy >= autoVerificationThreshold) {
+            // #3621: an integrator that is the submitter or creator must not
+            // verify — that bypasses AgentBounty's self-verify ban because
+            // msg.sender here is this contract, not the integrator.
+            require(_integrator != submitter && _integrator != creator, "Integrator cannot verify own submission");
             agentBounty.verifySubmission(perfMap.bountyId, perfMap.submissionId, true, address(this));
 
             // Update agent staking metrics
@@ -580,6 +588,35 @@ contract BountyIntegration is Ownable, ReentrancyGuard {
         // mark it so the same mapping cannot be re-verified (#1114).
         perfMap.status = IntegrationStatus.COMPLETED;
         perfMap.processedAt = block.timestamp;
+    }
+
+    /**
+     * @dev Reads accuracy/responseTime/provider from the attested
+     * PerformanceVerifier record (#3621). Caller-supplied metric values are
+     * never trusted: the record must exist and be Verified.
+     */
+    function _attestedPerformance(uint256 _verificationId)
+        internal
+        view
+        returns (uint256 accuracy, uint256 responseTime, address provider)
+    {
+        (, , address prov, uint256 resp, uint256 acc, , , , , , ,) =
+            performanceVerifier.getPerformanceMetrics(_verificationId);
+        (,,, PerformanceVerifier.VerificationStatus status,,) =
+            performanceVerifier.getPerformanceMetricsStatus(_verificationId);
+        require(status == PerformanceVerifier.VerificationStatus.Verified, "Performance not verified");
+        return (acc, resp, prov);
+    }
+
+    /**
+     * @dev Mirrors AgentBounty's self-verify ban on the integrator: the
+     * caller must not be the submission's submitter or the bounty's creator
+     * (#3621).
+     */
+    function _requireIndependentVerifier(address _verifier, uint256 _bountyId, uint256 _submissionId) internal view {
+        (,,, address creator, , , , , , , , ,) = agentBounty.getBounty(_bountyId);
+        (, address submitter, , , , , ,) = agentBounty.getSubmission(_submissionId);
+        require(_verifier != submitter && _verifier != creator, "Integrator cannot verify own submission");
     }
 
     function _autoVerifyBounty(
