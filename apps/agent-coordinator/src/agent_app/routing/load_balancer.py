@@ -55,6 +55,33 @@ except ImportError:
 # everything in _OPS_ERRORS plus DBAPI/SQLAlchemy errors from aitbc.db.
 _STORE_ERRORS: tuple[type[Exception], ...] = _OPS_ERRORS + (sqlite3.Error, SQLAlchemyError)
 
+#: ``task_data`` keys that identify the caller/workflow for sticky routing —
+#: the first present wins. Callers wanting stickiness should set one of these
+#: (``affinity_key`` is the documented generic).
+_AFFINITY_KEYS = ("affinity_key", "routing_key", "sticky_key", "buyer_id", "client_id", "user_id", "session_id")
+
+#: Per-task volatile fields excluded from the fallback routing-key hash —
+#: the old code hashed the whole ``task_data`` including the unique
+#: ``task_id``, so the same logical task never routed to the same agent
+#: twice (#3482).
+_VOLATILE_TASK_KEYS = frozenset({"task_id", "taskId", "id", "timestamp", "created_at", "nonce", "request_id"})
+
+
+def _routing_key(task_data: dict[str, Any]) -> str:
+    """Stable routing key for CONSISTENT_HASH (#3482).
+
+    Explicit affinity fields win; otherwise hash ``task_data`` minus the
+    volatile per-task ids, so a retry of the same logical task still sticks
+    while genuinely different payloads spread across the agent set.
+    """
+    for key in _AFFINITY_KEYS:
+        value = task_data.get(key)
+        if isinstance(value, str) and value:
+            return f"{key}:{value}"
+    stable = {k: v for k, v in task_data.items() if k not in _VOLATILE_TASK_KEYS}
+    digest = hashlib.sha256(json.dumps(stable, sort_keys=True, default=str).encode()).hexdigest()
+    return f"payload:{digest[:32]}"
+
 
 class LoadBalancingStrategy(StrEnum):
     """Load balancing strategies"""
@@ -159,7 +186,6 @@ class LoadBalancer:
         self.task_assignments: dict[str, TaskAssignment] = {}
         self.assignment_history: deque[Any] = deque(maxlen=1000)
         self.round_robin_index = 0
-        self.consistent_hash_ring: dict[int, str] = {}
         self.prediction_models: dict[str, Any] = {}
         self.total_assignments = 0
         self.successful_assignments = 0
@@ -585,25 +611,29 @@ class LoadBalancer:
             base_score = base_score * 0.7 + success_rate * 0.3
         return base_score
 
-    def _consistent_hash_selection(self, agents: list[str], task_data: dict[str, Any]) -> str:
-        """Consistent hash selection for sticky routing"""
-        hash_key = json.dumps(task_data, sort_keys=True)
-        hash_value = int(hashlib.sha256(hash_key.encode()).hexdigest(), 16)
-        if not self.consistent_hash_ring:
-            self._build_hash_ring(agents)
-        for hash_pos in sorted(self.consistent_hash_ring.keys()):
-            if hash_value <= hash_pos:
-                return self.consistent_hash_ring[hash_pos]
-        return self.consistent_hash_ring[min(self.consistent_hash_ring.keys())]
+    def _consistent_hash_selection(self, agents: list[str], task_data: dict[str, Any]) -> str | None:
+        """#3482: rendezvous (highest-random-weight) hashing over the CURRENT
+        eligible list on every call — no stored ring.
 
-    def _build_hash_ring(self, agents: list[str]) -> None:
-        """Build consistent hash ring"""
-        self.consistent_hash_ring = {}
+        The old ring was built once from the first call's eligible agents and
+        picks were never re-checked against the current list, so newly
+        registered agents never got work while unregistered, INACTIVE,
+        wrong-chain or over-capacity agents kept being chosen (and the send
+        then failed or delivered to a dead agent). Recomputing per call is
+        O(N) hashes instead of sorting 100×N ring keys, and the pick is
+        always a member of ``agents``.
+        """
+        if not agents:
+            return None
+        routing_key = _routing_key(task_data)
+        best_agent: str | None = None
+        best_hash = -1
         for agent_id in agents:
-            for i in range(100):
-                virtual_key = f"{agent_id}:{i}"
-                hash_value = int(hashlib.sha256(virtual_key.encode()).hexdigest(), 16)
-                self.consistent_hash_ring[hash_value] = agent_id
+            value = int(hashlib.sha256(f"{routing_key}:{agent_id}".encode()).hexdigest(), 16)
+            if value > best_hash:
+                best_hash = value
+                best_agent = agent_id
+        return best_agent
 
     def get_load_balancing_stats(self) -> dict[str, Any]:
         """Get load balancing statistics"""
