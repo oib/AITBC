@@ -106,7 +106,7 @@ make a mistaken approval cheap rather than catastrophic.
 ## 5. Audit trail — tx hashes and addresses only
 
 Every request (approved or refused) appends one line to
-`/var/lib/aitbc/ops-signer/audit.log` (root-owned, append-only from the
+`/var/lib/aitbc-ops-signer/audit.log` (root-owned 0600, append-only from the
 service's view):
 
 ```

@@ -74,12 +74,16 @@ class Config:
     max_per_tx: int = DEFAULT_MAX_PER_TX
     max_per_day: int = DEFAULT_MAX_PER_DAY
     fee_units: int = DEFAULT_FEE_UNITS
-    # #3498: the signer's own state dir — the unit's ReadWritePaths covers
-    # exactly this plus /run, so the root signer cannot write chain dbs,
-    # other service dbs, or wallets. The dir must exist before start
-    # (runbook step); the ledger still lands in the backup svc_* sweep.
-    ledger_path: str = "/var/lib/aitbc/ops-signer/ledger.db"
-    audit_path: str = "/var/lib/aitbc/ops-signer/audit.log"
+    # #3496: root-only state dir (the unit's StateDirectory=aitbc-ops-signer,
+    # mode 0700). The cap ledger and audit trail must not live under
+    # /var/lib/aitbc — unprivileged AITBC services own that tree and can
+    # rename or rewrite entries in it, which would reset the cap, erase
+    # the #2827/#3491 dedupe rows, and remove the audit record. This is
+    # outside #3498's /var/lib/aitbc/ops-signer dir for exactly that
+    # reason: a subdirectory of an aitbc-writable parent is still
+    # swappable by the service user.
+    ledger_path: str = "/var/lib/aitbc-ops-signer/ledger.db"
+    audit_path: str = "/var/lib/aitbc-ops-signer/audit.log"
     wallet_path: str = "/var/lib/aitbc/wallets/ops.json"
     credential_file: str = "/etc/aitbc/credentials/ops-wallet-pass"
     rpc_url: str = "http://127.0.0.1:8202"

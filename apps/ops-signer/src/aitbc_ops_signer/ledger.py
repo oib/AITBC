@@ -8,6 +8,7 @@ check-and-admit is a single critical section on the db file.
 
 from __future__ import annotations
 
+import os
 import sqlite3
 import threading
 import time
@@ -36,6 +37,10 @@ class DailyLedger:
                 "to_addr TEXT NOT NULL, "
                 "tx_hash TEXT)"
             )
+        # The cap/dedupe ledger is root-only state (#3496): 0600
+        # regardless of the caller's umask (the unit also sets
+        # UMask=0077; this covers non-systemd runs).
+        os.chmod(self._path, 0o600)
 
     def _connect(self) -> sqlite3.Connection:
         conn = getattr(self._local, "conn", None)
