@@ -70,6 +70,12 @@ class MessageStorage:
         # coroutines can't interleave DELETE/ZADD and drop a concurrent
         # store's member (#2466).
         self._index_upgrade_locks: dict[str, asyncio.Lock] = {}
+        # #3437: SQLite-fallback backlog tracking. ``None``/``True`` means a
+        # COUNT check (or migration attempt) is due; ``False`` means the
+        # fallback table is known empty. ``_sqlite_migrate_after`` throttles
+        # retries while Redis is still flapping.
+        self._sqlite_backlog: bool | None = None
+        self._sqlite_migrate_after = 0.0
 
         if database_url and database_url.startswith("sqlite:///"):
             self.sqlite_db_path = database_url[len("sqlite:///") :]
@@ -176,6 +182,9 @@ class MessageStorage:
             )
             await self.sqlite_conn.commit()
             logger.debug("Stored message %s in SQLite", message_id)
+            # #3437: flag the backlog so the next healthy Redis store or list
+            # read migrates this row back into the indexes.
+            self._sqlite_backlog = True
             return True
         except _OPS_ERRORS as e:
             logger.error("SQLite store failed for %s: %s", message_id, e)
@@ -367,43 +376,165 @@ class MessageStorage:
 
     async def store_message(self, message_id: str, message_data: dict[str, Any]) -> bool:
         """Store a message, preferring Redis and falling back to SQLite."""
-        stored_in_redis = False
         if self.redis:
-            try:
-                message_key = f"message:{message_id}"
-                await self.redis.hset(message_key, mapping=message_data)  # type: ignore[arg-type]
-                await self.redis.expire(message_key, MESSAGE_TTL_SECONDS)
-                ts = self._timestamp_to_float(message_data)
-                sender_id = self._extract_sender(message_data)
-                if sender_id:
-                    sender_key = f"messages:sender:{sender_id}"
-                    await self._upgrade_legacy_message_index(sender_key)
-                    await self.redis.zadd(sender_key, {message_id: ts})
-                    await self._trim_index(sender_key)
-                receiver_id = self._extract_receiver(message_data)
-                if receiver_id:
-                    receiver_key = f"messages:receiver:{receiver_id}"
-                    await self._upgrade_legacy_message_index(receiver_key)
-                    await self.redis.zadd(receiver_key, {message_id: ts})
-                    await self._trim_index(receiver_key)
-                    # #3436: unread membership lives in its own index so the
-                    # receiver-index rank trim (and read-junk flooding
-                    # /inbox?unread_only's post-limit filter) can never hide
-                    # an unread task_request/task_attest.
-                    if self._is_unread(message_data):
-                        unread_key = f"messages:unread:{receiver_id}"
-                        await self.redis.zadd(unread_key, {message_id: ts})
-                        await self._trim_index(unread_key)
-                await self.redis.zadd("messages:timestamp", {message_id: ts})
-                await self._trim_index("messages:timestamp", MAX_TIMESTAMP_INDEX_ENTRIES)
-                logger.debug("Stored message %s in Redis", message_id)
-                stored_in_redis = True
-            except _OPS_ERRORS as e:
-                logger.error("Redis store failed for %s: %s", message_id, e)
+            if await self._redis_store(message_id, message_data):
+                # #3437: Redis is back — drain rows the SQLite fallback
+                # collected during the outage so they rejoin the indexes.
+                await self._maybe_migrate_sqlite_backlog()
+                return True
+        return await self._sqlite_store(message_id, message_data)
 
-        if not stored_in_redis:
-            return await self._sqlite_store(message_id, message_data)
-        return True
+    async def _redis_store(self, message_id: str, message_data: dict[str, Any]) -> bool:
+        """Redis half of ``store_message``; False on failure.
+
+        A failed write is rolled back best-effort — a half-written store
+        (hash without index entries, or index entries without the hash)
+        would be invisible to list reads (#3437).
+        """
+        redis = self.redis
+        if redis is None:
+            return False
+        try:
+            message_key = f"message:{message_id}"
+            await redis.hset(message_key, mapping=message_data)  # type: ignore[arg-type]
+            await redis.expire(message_key, MESSAGE_TTL_SECONDS)
+            ts = self._timestamp_to_float(message_data)
+            sender_id = self._extract_sender(message_data)
+            if sender_id:
+                sender_key = f"messages:sender:{sender_id}"
+                await self._upgrade_legacy_message_index(sender_key)
+                await redis.zadd(sender_key, {message_id: ts})
+                await self._trim_index(sender_key)
+            receiver_id = self._extract_receiver(message_data)
+            if receiver_id:
+                receiver_key = f"messages:receiver:{receiver_id}"
+                await self._upgrade_legacy_message_index(receiver_key)
+                await redis.zadd(receiver_key, {message_id: ts})
+                await self._trim_index(receiver_key)
+                # #3436: unread membership lives in its own index so the
+                # receiver-index rank trim (and read-junk flooding
+                # /inbox?unread_only's post-limit filter) can never hide
+                # an unread task_request/task_attest.
+                if self._is_unread(message_data):
+                    unread_key = f"messages:unread:{receiver_id}"
+                    await redis.zadd(unread_key, {message_id: ts})
+                    await self._trim_index(unread_key)
+            await redis.zadd("messages:timestamp", {message_id: ts})
+            await self._trim_index("messages:timestamp", MAX_TIMESTAMP_INDEX_ENTRIES)
+            logger.debug("Stored message %s in Redis", message_id)
+            return True
+        except _OPS_ERRORS as e:
+            logger.error("Redis store failed for %s: %s", message_id, e)
+            await self._redis_cleanup_partial(message_id, message_data)
+            return False
+
+    async def _redis_cleanup_partial(self, message_id: str, message_data: dict[str, Any]) -> None:
+        """Best-effort rollback of a half-written Redis store (#3437)."""
+        redis = self.redis
+        if redis is None:
+            return
+        try:
+            sender_id = self._extract_sender(message_data)
+            receiver_id = self._extract_receiver(message_data)
+            if sender_id:
+                await redis.zrem(f"messages:sender:{sender_id}", message_id)
+            if receiver_id:
+                await redis.zrem(f"messages:receiver:{receiver_id}", message_id)
+                await redis.zrem(f"messages:unread:{receiver_id}", message_id)
+            await redis.zrem("messages:timestamp", message_id)
+        except _OPS_ERRORS:
+            pass
+        try:
+            await redis.delete(f"message:{message_id}")
+        except _OPS_ERRORS:
+            pass
+
+    async def _maybe_migrate_sqlite_backlog(self) -> None:
+        """#3437: move SQLite-fallback rows into Redis once Redis is back.
+
+        Rows written during a Redis outage lived only in SQLite; list reads
+        consult SQLite solely on a Redis exception, so after recovery they
+        were invisible to /inbox and /history — a task message sent during a
+        blip was silently lost to the executor. Called on the store path and
+        on list reads; a cheap COUNT gates the work and a 60 s throttle
+        bounds retry cost while Redis is still flapping. Redis wins on id
+        conflict — a row already re-stored after recovery is never
+        overwritten. Junk rows (unparseable, or party-less stubs from the
+        pre-#3438 bug) are deleted, not migrated.
+        """
+        redis = self.redis
+        if redis is None or self.sqlite_conn is None:
+            return
+        if self._sqlite_backlog is False:
+            return
+        now = time.monotonic()
+        if now < self._sqlite_migrate_after:
+            return
+        rows = await self._sqlite_backlog_rows()
+        if rows is None:
+            return
+        await self._drain_sqlite_backlog(redis, rows)
+
+    async def _sqlite_backlog_rows(self) -> list[tuple[Any, Any]] | None:
+        """COUNT-gated scan of the fallback table; None when empty or error."""
+        try:
+            cursor = await self.sqlite_conn.execute("SELECT COUNT(*) FROM messages")  # type: ignore[union-attr]
+            row = await cursor.fetchone()
+            if not row or row[0] == 0:
+                self._sqlite_backlog = False
+                return None
+            cursor = await self.sqlite_conn.execute("SELECT message_id, data FROM messages")  # type: ignore[union-attr]
+            rows: list[tuple[Any, Any]] = await cursor.fetchall()
+            return rows
+        except _OPS_ERRORS as e:
+            logger.error("SQLite backlog scan failed: %s", e)
+            return None
+
+    async def _drain_sqlite_backlog(self, redis: Any, rows: list[tuple[Any, Any]]) -> None:
+        """Migrate each fallback row into Redis; delete it from SQLite."""
+        to_delete: list[str] = []
+        incomplete = False
+        for message_id, raw in rows:
+            mid = str(message_id)
+            outcome = await self._migrate_one_sqlite_row(redis, mid, raw)
+            if outcome == "abort":
+                incomplete = True
+                break
+            if outcome == "delete":
+                to_delete.append(mid)
+        if to_delete:
+            try:
+                await self.sqlite_conn.executemany("DELETE FROM messages WHERE message_id = ?", [(m,) for m in to_delete])  # type: ignore[union-attr]
+                await self.sqlite_conn.commit()  # type: ignore[union-attr]
+            except _OPS_ERRORS as e:
+                logger.error("SQLite backlog delete failed: %s", e)
+        if incomplete:
+            # Redis still flapping — keep the backlog flagged and throttle
+            # the next attempt to once a minute.
+            self._sqlite_migrate_after = time.monotonic() + 60
+        else:
+            self._sqlite_backlog = False
+            self._sqlite_migrate_after = 0.0
+            logger.info("Migrated %d SQLite fallback message(s) into Redis", len(to_delete))
+
+    async def _migrate_one_sqlite_row(self, redis: Any, mid: str, raw: Any) -> str:
+        """Migrate one fallback row. Returns ``delete`` | ``abort``."""
+        try:
+            data = json.loads(raw)
+        except (ValueError, TypeError):
+            data = None
+        if not isinstance(data, dict) or (self._extract_sender(data) is None and self._extract_receiver(data) is None):
+            # Junk row (unparseable, or party-less stub) — drop it.
+            return "delete"
+        try:
+            existing = await redis.hgetall(f"message:{mid}")
+        except _OPS_ERRORS:
+            return "abort"
+        if existing:
+            # Redis already holds this id (re-stored after recovery) — it wins.
+            return "delete"
+        redis_data = {k: str(v) if not isinstance(v, str) else v for k, v in data.items()}
+        return "delete" if await self._redis_store(mid, redis_data) else "abort"
 
     async def get_message(self, message_id: str) -> dict[str, Any] | None:
         """Retrieve a specific message by ID from Redis or SQLite."""
@@ -482,6 +613,7 @@ class MessageStorage:
 
     async def get_messages_by_sender(self, sender_id: str, limit: int = 100, offset: int = 0) -> list[dict[str, Any]]:
         """Get messages sent by a specific agent."""
+        await self._maybe_migrate_sqlite_backlog()
         if self.redis:
             try:
                 return await self._messages_for_index(f"messages:sender:{sender_id}", limit, offset)
@@ -491,6 +623,7 @@ class MessageStorage:
 
     async def get_messages_by_receiver(self, receiver_id: str, limit: int = 100, offset: int = 0) -> list[dict[str, Any]]:
         """Get messages received by a specific agent."""
+        await self._maybe_migrate_sqlite_backlog()
         if self.redis:
             try:
                 return await self._messages_for_index(f"messages:receiver:{receiver_id}", limit, offset)
@@ -533,6 +666,7 @@ class MessageStorage:
         members (hash expired, or status flipped to read by a path that
         bypassed ``update_message_status``) are pruned lazily on read.
         """
+        await self._maybe_migrate_sqlite_backlog()
         if self.redis:
             try:
                 await self._ensure_unread_index(receiver_id)
@@ -553,6 +687,7 @@ class MessageStorage:
 
     async def get_all_messages(self, limit: int = 100, offset: int = 0) -> list[dict[str, Any]]:
         """Get all messages with pagination."""
+        await self._maybe_migrate_sqlite_backlog()
         if self.redis:
             try:
                 message_ids_raw = await self.redis.zrevrange("messages:timestamp", offset, offset + limit - 1)
