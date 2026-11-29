@@ -491,6 +491,11 @@ contract DisputeResolution is Ownable, ReentrancyGuard, Pausable {
             }
         }
         require(isAssigned, "Arbitrator not assigned");
+        // #3630: a 0-weight vote still counted toward the panel and
+        // triggered auto-resolution, so a unanimous zero-confidence
+        // initiator slate lost to the respondent (0 > 0 is false) and one
+        // low-confidence dissent could outweigh a majority.
+        require(_confidence > 0, "Confidence must be positive");
         require(_confidence <= 100, "Confidence exceeds 100");  // #1108: unbounded confidence let one vote outweigh the whole panel
 
         arbitrationVotes[_disputeId].push(ArbitrationVote({
