@@ -196,6 +196,10 @@ async def cancel_execution(request: Request, execution_id: str) -> dict[str, Any
         return {"status": "cancelled", "execution_id": execution_id}
     except HTTPException:
         raise
+    except ValueError as e:
+        # #3479: terminal executions refuse cancellation — 409, not a
+        # silent rewrite of COMPLETED/FAILED history.
+        raise HTTPException(status_code=409, detail=str(e)) from e
     except Exception as e:
         logger.error("Error cancelling execution: %s", e)
         logger.exception("Unhandled exception")
