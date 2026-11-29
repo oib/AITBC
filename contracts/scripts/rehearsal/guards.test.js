@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
-import { resolveRpc, resolveRecord, readDeployerKey } from "./guards.js";
+import { resolveRpc, resolveRecord, readDeployerKey, liveBridgeAddresses, assertRehearsalBridgeTarget } from "./guards.js";
 
 describe("resolveRpc", () => {
   it("allows http/https on exact loopback hostnames", () => {
@@ -40,5 +40,52 @@ describe("resolveRecord", () => {
     assert.throws(() => resolveRecord({ DEPLOY_RECORD: `${here}/x.json` }), /inside contracts/);
     assert.throws(() => resolveRecord({ DEPLOY_RECORD: "/tmp/deployments.json" }), /named like/);
     assert.equal(resolveRecord({ DEPLOY_RECORD: "/tmp/r.json" }), "/tmp/r.json");
+  });
+});
+
+// #3650 — rehearsal scripts must refuse a bridge the deployment ledger lists
+// as live (the live Sepolia CrossChainBridge is Safe-owned; roundtrip would
+// unpause it, rewrite token config, add validators and sweep its whole
+// token balance) unless REHEARSAL_BRIDGE_ALLOWLIST names the address.
+describe("liveBridgeAddresses / assertRehearsalBridgeTarget", () => {
+  const LIVE = "0x29D59bb1Ceb83A894Cc5a41dd99eb80f28A38ed9";
+  const REHEARSAL = "0xb78c000000000000000000000000000000000000";
+
+  function deploymentsFile(rows) {
+    const f = path.join(fs.mkdtempSync(path.join(os.tmpdir(), "dep-")), "d.json");
+    fs.writeFileSync(f, JSON.stringify(rows));
+    return f;
+  }
+
+  it("lists only non-deprecated CrossChainBridge rows, lowercased", () => {
+    const f = deploymentsFile([
+      { contract: "CrossChainBridge", address: LIVE },
+      { contract: "CrossChainBridge", address: "0xOLD", deprecated: true },
+      { contract: "Other", address: "0xNOTBRIDGE" },
+    ]);
+    assert.deepEqual(liveBridgeAddresses(f), [LIVE.toLowerCase()]);
+  });
+
+  it("refuses the real live bridge from the checked-in ledger", () => {
+    // The shipped deployments-bridge-sepolia.json must classify the live
+    // Sepolia bridge as live — this pin dies if the ledger drifts.
+    assert.ok(liveBridgeAddresses().includes(LIVE.toLowerCase()));
+    assert.throws(() => assertRehearsalBridgeTarget(LIVE, {}), /LIVE CrossChainBridge/);
+  });
+
+  it("passes a non-live (rehearsal) bridge", () => {
+    assert.doesNotThrow(() => assertRehearsalBridgeTarget(REHEARSAL, {}));
+  });
+
+  it("refuses a live bridge without the allow-list, allows it when named", () => {
+    const live = [LIVE];
+    assert.throws(() => assertRehearsalBridgeTarget(LIVE, {}, live), /LIVE CrossChainBridge/);
+    assert.throws(
+      () => assertRehearsalBridgeTarget(LIVE, { REHEARSAL_BRIDGE_ALLOWLIST: "0xOTHER" }, live),
+      /LIVE CrossChainBridge/,
+    );
+    assert.doesNotThrow(() =>
+      assertRehearsalBridgeTarget(LIVE, { REHEARSAL_BRIDGE_ALLOWLIST: `0xpad, ${LIVE}` }, live),
+    );
   });
 });

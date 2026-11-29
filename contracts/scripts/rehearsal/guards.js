@@ -38,3 +38,39 @@ export function readDeployerKey(file) {
   if (!KEY_RE.test(raw)) throw new Error("DEPLOYER_KEY_FILE must hold one 64-hex key");
   return raw.startsWith("0x") ? raw : `0x${raw}`;
 }
+
+const DEPLOYMENTS_BRIDGE_SEPOLIA = path.join(CONTRACTS_DIR, "deployments-bridge-sepolia.json");
+
+/** CrossChainBridge addresses the deployment ledger lists as live (not deprecated). */
+export function liveBridgeAddresses(file = DEPLOYMENTS_BRIDGE_SEPOLIA) {
+  const rows = JSON.parse(fs.readFileSync(file, "utf8"));
+  return rows
+    .filter((d) => d.contract === "CrossChainBridge" && !d.deprecated)
+    .map((d) => String(d.address).toLowerCase());
+}
+
+/**
+ * #3650: refuse to aim Safe-signed owner calls at a bridge the deployment
+ * ledger lists as live. Pointed at the live Sepolia bridge, roundtrip.js
+ * passes every preflight and then unpauses, rewrites token config, adds
+ * validators, sweeps the bridge's whole token balance and leaves it paused
+ * — against production state. A deliberate live rehearsal must name the
+ * address in REHEARSAL_BRIDGE_ALLOWLIST (comma-separated); anything else
+ * throws before a single key is read.
+ */
+export function assertRehearsalBridgeTarget(bridgeAddress, env = process.env, live = liveBridgeAddresses()) {
+  const target = String(bridgeAddress).toLowerCase();
+  const liveSet = live.map((a) => String(a).toLowerCase());
+  if (!liveSet.includes(target)) return;
+  const allow = String(env.REHEARSAL_BRIDGE_ALLOWLIST || "")
+    .split(",")
+    .map((s) => s.trim().toLowerCase())
+    .filter(Boolean);
+  if (!allow.includes(target)) {
+    throw new Error(
+      `BRIDGE_ADDRESS ${bridgeAddress} is a LIVE CrossChainBridge in deployments-bridge-sepolia.json — ` +
+        `rehearsal scripts refuse it. Name it in REHEARSAL_BRIDGE_ALLOWLIST only for a deliberate live rehearsal.`,
+    );
+  }
+  console.error(`WARNING: ${bridgeAddress} is a live deployment — proceeding solely because REHEARSAL_BRIDGE_ALLOWLIST names it`);
+}
