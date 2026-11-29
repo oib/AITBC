@@ -641,7 +641,30 @@ server {
         add_header Strict-Transport-Security "max-age=31536000; includeSubDomains" always;
     }
 
-    # Generic explorer read API (blocks, tx-search, analytics, alerts,
+    # Operator diagnostics are not public (#3704). Browser Basic auth is
+    # same-origin, and its credentials must not reach the explorer upstream.
+    location ~ ^/explorer-api/api/(?:alerts|journal)(?:/|$) {
+        auth_basic "AITBC Operator Diagnostics";
+        auth_basic_user_file /etc/nginx/aitbc-operator-alerts.htpasswd;
+        limit_req zone=explorer_api burst=50 nodelay;
+        limit_req_status 429;
+        rewrite ^/explorer-api(/.*)$ $1 break;
+        proxy_pass http://blockchain_explorer;
+        proxy_set_header Authorization "";
+        proxy_set_header Host $host;
+        proxy_set_header X-Real-IP $remote_addr;
+        proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
+        proxy_set_header X-Forwarded-Proto $scheme;
+    }
+
+    location = /operator-alerts.html {
+        auth_basic "AITBC Operator Diagnostics";
+        auth_basic_user_file /etc/nginx/aitbc-operator-alerts.htpasswd;
+        expires -1;
+        try_files $uri =404;
+    }
+
+    # Generic explorer read API (blocks, tx-search, analytics,
     # search). PI-EX-001 / #1176: per-client-IP limit_req so an anonymous
     # client cannot fan unbounded reads into the explorer's chain-DB pool.
     # Keys on $binary_remote_addr AFTER realip resolution — the bucket is
