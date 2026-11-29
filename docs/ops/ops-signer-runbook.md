@@ -243,6 +243,21 @@ A plain root shell reproduces the unit's credential view on hub's LXC —
 - **State dir:** `/var/lib/aitbc/ops-signer/` holds `ledger.db` and
   `audit.log`; the unit can write nothing else under `/var/lib/aitbc`
   and cannot even see `/var/lib/aitbc/data` (chain dbs).
+- **Plaintext keys refused (#3497):** `_load_wallet` requires the
+  wallet's `private_key` to be the encrypted dict produced by
+  `aitbc wallet create`. A wallet file carrying a bare hex key — the
+  shape hub1 was found running — is refused at load, before any node
+  contact. To repair such a wallet, recreate it with the CLI (which
+  encrypts) and re-fund, or re-encrypt the key in place with
+  `aitbc.security.encryption.encrypt_value` under the ops password.
+- **hub1 decision (#3497):** hub1's signer was unusable by construction
+  — plaintext wallet, no `/etc/aitbc/ops-signer.allow`, no
+  `ops-wallet-pass` credential, and no client env referencing the
+  socket — and hub1 is a demoted follower that originates no ops
+  payments. It was disabled there (`systemctl disable --now
+  aitbc-ops-signer`); the signer runs on hub only. If hub1 ever needs
+  one, install it fully per this runbook — encrypted wallet, credential,
+  allow-list — never by copying hub's wallet.
 
 ## Rollback
 
