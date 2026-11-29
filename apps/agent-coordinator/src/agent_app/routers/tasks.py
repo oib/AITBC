@@ -1,4 +1,5 @@
 import asyncio
+import inspect
 import json
 import os
 import re
@@ -7,7 +8,7 @@ import uuid
 from datetime import UTC, datetime
 from typing import Annotated, Any
 
-import requests
+import httpx
 from fastapi import APIRouter, BackgroundTasks, Depends, HTTPException, Request
 from fastapi.responses import StreamingResponse
 from pydantic import BaseModel, Field
@@ -298,6 +299,14 @@ def _create_task_escrow(request: TaskSubmission, task_id: str, chain_id: str) ->
             f"payment.timeout_seconds must be at least {settings.task_payment_min_timeout_seconds} "
             f"(got {request.payment.timeout_seconds}) — shorter timeouts cannot fund a task"
         )
+    # #3389: when both copies name a payload ref they must agree — the signed
+    # lock is proxy authority, while task_data is what the provider executes.
+    # A mismatch would let the proxy serve bytes other than the task input.
+    task_payload_ref = request.task_data.get("payload_ref")
+    lock_payload = request.payment.lock_tx.get("payload") if isinstance(request.payment.lock_tx, dict) else None
+    lock_payload_ref = lock_payload.get("payload_ref") if isinstance(lock_payload, dict) else None
+    if isinstance(lock_payload_ref, str) and task_payload_ref is not None and lock_payload_ref != task_payload_ref:
+        raise ValueError("payment.lock_tx payload.payload_ref must match task_data.payload_ref")
     # #1553: task_id is the caller-visible natural key — a retry after a lost
     # response must not mint a second escrow and POST a second on-chain lock.
     # Reuse the still-active escrow for this task; a terminal one refuses the
@@ -331,12 +340,9 @@ def _create_task_escrow(request: TaskSubmission, task_id: str, chain_id: str) ->
         if not same_terms:
             raise ValueError(f"task_id {task_id} already has an active escrow with different payment terms")
         escrow = existing
-        # #2955: backfill the payload ref on a replay when the first write
-        # predates the proxy — the payload endpoint keys off the entry.
-        payload_ref = request.task_data.get("payload_ref")
-        if isinstance(payload_ref, str) and "payload_ref" not in escrow.metadata:
-            escrow.metadata["payload_ref"] = payload_ref
-            state.payment_escrow.persist_entry(escrow)
+        # #3389: task_data is caller-controlled, so neither a first submit nor
+        # a replay may copy payload_ref onto the escrow row. The payload proxy
+        # reads the buyer-signed sealed lock instead.
         # #3005: a reused PENDING entry that reaches the chain lock must
         # prove the durable row first — the same contract the new-entry
         # path enforces below. A first submit whose strict write failed
@@ -379,11 +385,6 @@ def _create_task_escrow(request: TaskSubmission, task_id: str, chain_id: str) ->
         escrow.metadata["timeout_seconds"] = str(request.payment.timeout_seconds)
         if request.payment.auto_reinvest_pct is not None:
             escrow.metadata["auto_reinvest_pct"] = str(request.payment.auto_reinvest_pct)
-        # #2955: the payload proxy serves the buyer's input CID to the escrow
-        # parties; the ref rides the task_data, so pin it to the durable entry.
-        payload_ref = request.task_data.get("payload_ref")
-        if isinstance(payload_ref, str):
-            escrow.metadata["payload_ref"] = payload_ref
         # #2998: the durable row must exist BEFORE the chain lock is
         # submitted — a swallowed store failure here is how a funded escrow
         # ends up with no payment row at all. Strict: a write failure aborts
@@ -812,21 +813,23 @@ def get_escrow_status(
 
 
 # ---------------------------------------------------------------------------
-# #2955: party-scoped task payload proxy
+# #2955/#3389: party-scoped task payload/result proxies
 #
-# The buyer pins its input on its own island daemon and the provider reads it
-# through the IPFS swarm. That data plane is best-effort: a provider whose
-# bitswap path to the buyer is broken watches its local cat hang to the full
-# timeout and the paid task fails. The hub daemon is a public bootstrap
-# member the buyer's daemon can reach, so the coordinator can serve the same
-# bytes over the authenticated control plane. The ref is pinned to the
-# durable escrow entry at submit time; reads are party-scoped like every
-# other escrow row read (#1884) and byte-capped like the miner's own cat.
+# The hub daemon can serve the bytes over the authenticated control plane
+# when the direct swarm leg is broken. The served ref must be tied to the
+# escrow: payload refs come from the buyer-signed sealed ESCROW_LOCK payload,
+# result refs from a provider-signed completion. Streaming is async so a slow
+# CID cannot occupy Starlette's threadpool for minutes.
 # ---------------------------------------------------------------------------
 
 _PAYLOAD_CID_RE = re.compile(r"[A-Za-z0-9]{1,256}")
 _PAYLOAD_PROXY_MAX_ENV = "AGENT_TASK_PAYLOAD_PROXY_MAX_BYTES"
+_PAYLOAD_PROXY_PER_PRINCIPAL_ENV = "AGENT_TASK_PAYLOAD_PROXY_PER_PRINCIPAL"
 _PAYLOAD_PROXY_DEFAULT_MAX = 512 * 1024 * 1024  # matches the miner-side ffmpeg-sized cap (#801)
+_PAYLOAD_PROXY_DEFAULT_PER_PRINCIPAL = 2
+_PAYLOAD_PROXY_CONNECT_TIMEOUT = 5.0
+_PAYLOAD_PROXY_READ_TIMEOUT = 10.0
+_PAYLOAD_PROXY_STAT_TIMEOUT = 5.0
 
 
 def _island_ipfs_api() -> str:
@@ -840,14 +843,123 @@ def _payload_proxy_max_bytes() -> int:
         return _PAYLOAD_PROXY_DEFAULT_MAX
 
 
-def _ipfs_dag_total_size(cid: str) -> int | None:
-    """Best-effort preflight size via ``dag/stat``; None when unknown.
-
-    Kubo streams NDJSON when the DAG walks several objects — take the maximum
-    TotalSize like the miner's own preflight (#2802).
-    """
+def _payload_proxy_per_principal() -> int:
     try:
-        resp = requests.post(f"{_island_ipfs_api()}/api/v0/dag/stat", params={"arg": cid}, timeout=30)
+        return max(1, int(os.environ.get(_PAYLOAD_PROXY_PER_PRINCIPAL_ENV, _PAYLOAD_PROXY_DEFAULT_PER_PRINCIPAL)))
+    except ValueError:
+        return _PAYLOAD_PROXY_DEFAULT_PER_PRINCIPAL
+
+
+class _KeyedConcurrencyLimiter:
+    """Small keyed non-blocking counter set for proxy fan-out control."""
+
+    def __init__(self, limit: int) -> None:
+        self._limit = limit
+        self._counts: dict[str, int] = {}
+        self._guard = asyncio.Lock()
+
+    async def acquire(self, key: str) -> tuple[str, int] | None:
+        async with self._guard:
+            count = self._counts.get(key, 0)
+            if count >= self._limit:
+                return None
+            self._counts[key] = count + 1
+            return key, count
+
+    async def release(self, slot: tuple[str, int]) -> None:
+        key, _ = slot
+        async with self._guard:
+            count = self._counts.get(key, 0)
+            if count <= 1:
+                self._counts.pop(key, None)
+            else:
+                self._counts[key] = count - 1
+
+
+_PROXY_LIMITER = _KeyedConcurrencyLimiter(_payload_proxy_per_principal())
+_PROXY_ERROR_RESPONSES: dict[int | str, dict[str, Any]] = {
+    413: {"description": "payload is {total} bytes, over the {cap} cap"},
+    502: {"description": "island IPFS unreachable or cat failed"},
+}
+
+
+def _proxy_principal_key(principal: AgentPrincipal | None) -> str:
+    if principal is None:
+        return "anonymous"
+    return f"{principal.auth_type}:{principal.agent_id}"
+
+
+def _payload_proxy_client() -> httpx.AsyncClient:
+    timeout = httpx.Timeout(
+        _PAYLOAD_PROXY_READ_TIMEOUT,
+        connect=_PAYLOAD_PROXY_CONNECT_TIMEOUT,
+        write=_PAYLOAD_PROXY_CONNECT_TIMEOUT,
+        pool=_PAYLOAD_PROXY_CONNECT_TIMEOUT,
+    )
+    return httpx.AsyncClient(timeout=timeout)
+
+
+def _valid_proxy_cid(value: Any) -> str | None:
+    if isinstance(value, str) and _PAYLOAD_CID_RE.fullmatch(value):
+        return value
+    return None
+
+
+def _tx_info_payload(info: dict[str, Any]) -> dict[str, Any]:
+    payload = info.get("payload")
+    if isinstance(payload, str):
+        try:
+            payload = json.loads(payload)
+        except ValueError:
+            return {}
+    return payload if isinstance(payload, dict) else {}
+
+
+def _payload_ref_from_lock_info(info: dict[str, Any]) -> str | None:
+    return _valid_proxy_cid(_tx_info_payload(info).get("payload_ref"))
+
+
+def _tx_info_sealed(info: dict[str, Any] | None) -> bool:
+    if not isinstance(info, dict):
+        return False
+    return info.get("status") == "confirmed" and info.get("block_height") is not None and info.get("state") != "pending"
+
+
+async def _entry_lock_tx_info(entry: Any) -> dict[str, Any] | None:
+    tx_hash = getattr(entry, "tx_hash_lock", None)
+    client = state.escrow_rpc
+    if client is None or not tx_hash:
+        return None
+    chain_id = getattr(entry, "chain_id", None)
+    try:
+        probe_async = getattr(client, "transaction_status_async", None)
+        if probe_async is not None and inspect.iscoroutinefunction(probe_async):
+            info = await probe_async(str(tx_hash), chain_id=chain_id)
+        else:
+            info = await asyncio.to_thread(client.transaction_status, str(tx_hash), chain_id=chain_id)
+    except Exception:  # noqa: BLE001 - probe failure means unproven, never sealed
+        logger.debug("proxy lock probe failed for %s", tx_hash, exc_info=True)
+        return None
+    return info if isinstance(info, dict) else None
+
+
+async def _require_sealed_lock_info(entry: Any) -> dict[str, Any]:
+    if not getattr(entry, "tx_hash_lock", None):
+        raise HTTPException(status_code=409, detail="proxy requires an escrow with an on-chain lock")
+    info = await _entry_lock_tx_info(entry)
+    if not isinstance(info, dict) or not _tx_info_sealed(info):
+        raise HTTPException(status_code=409, detail="escrow lock is not sealed on-chain yet")
+    return info
+
+
+async def _ipfs_dag_total_size(client: httpx.AsyncClient, cid: str) -> int | None:
+    """Best-effort preflight size via ``dag/stat``; None when unknown."""
+    try:
+        resp = await client.post(
+            f"{_island_ipfs_api()}/api/v0/dag/stat",
+            params={"arg": cid},
+            timeout=_PAYLOAD_PROXY_STAT_TIMEOUT,
+        )
         if resp.status_code != 200:
             return None
         total: int | None = None
@@ -863,74 +975,90 @@ def _ipfs_dag_total_size(cid: str) -> int | None:
             if size is not None:
                 total = size if total is None else max(total, size)
         return total
-    except requests.RequestException as exc:
+    except httpx.HTTPError as exc:
         logger.debug("payload proxy dag/stat failed for %s: %s", cid, exc)
         return None
 
 
-def _open_payload_cat(payload_ref: str, cap: int) -> requests.Response:
-    """Open the upstream Kubo cat stream, mapping failures to HTTP errors.
-
-    Preflights ``dag/stat`` so an oversized object is refused before any
-    bandwidth is spent; the stream itself stays capped downstream because
-    the stat is best-effort (None when unknown).
-    """
-    total = _ipfs_dag_total_size(payload_ref)
+async def _open_payload_cat(client: httpx.AsyncClient, payload_ref: str, cap: int) -> httpx.Response:
+    """Open the upstream Kubo cat stream, mapping failures to HTTP errors."""
+    total = await _ipfs_dag_total_size(client, payload_ref)
     if total is not None and total > cap:
         raise HTTPException(status_code=413, detail=f"payload is {total} bytes, over the {cap} cap")
     try:
-        upstream = requests.post(
+        request = client.build_request(
+            "POST",
             f"{_island_ipfs_api()}/api/v0/cat",
             params={"arg": payload_ref},
-            timeout=(5, 120),
-            stream=True,
         )
-    except requests.RequestException as e:
+        upstream = await client.send(request, stream=True)
+    except httpx.HTTPError as e:
         raise HTTPException(status_code=502, detail=f"island IPFS unreachable: {e}") from None
     if upstream.status_code == 200:
         return upstream
     try:
-        detail = upstream.text[:200]
-    except requests.RequestException:
+        detail_bytes = b""
+        async for chunk in upstream.aiter_bytes(256):
+            detail_bytes = chunk[:200]
+            break
+        detail = detail_bytes.decode(errors="replace")
+    except httpx.HTTPError:
         detail = f"HTTP {upstream.status_code}"
-    upstream.close()
+    await upstream.aclose()
     raise HTTPException(status_code=502, detail=f"island IPFS cat failed: {detail}") from None
 
 
-def _stream_capped(upstream: requests.Response, cap: int):  # noqa: ANN202 - sync generator for StreamingResponse
-    """Yield the upstream body with a running byte count; abort over cap.
-
-    The abort truncates the response mid-stream — the consumer's own bounded
-    read refuses the partial body rather than executing truncated input.
-    Edge case: with an asymmetric config (consumer cap > proxy cap) a
-    mid-stream abort is indistinguishable from a legitimately short payload;
-    both defaults are the same 512 MiB so the case is inert today — keep the
-    two caps aligned when overriding either side.
-    """
+async def _stream_capped(
+    upstream: httpx.Response,
+    cap: int,
+    client: httpx.AsyncClient,
+    slot: tuple[str, int],
+):
+    """Yield the upstream body with a running byte count; abort over cap."""
     received = 0
     try:
-        for chunk in upstream.iter_content(1024 * 1024):
+        async for chunk in upstream.aiter_bytes(1024 * 1024):
             received += len(chunk)
             if received > cap:
                 raise ValueError(f"payload exceeds {cap} bytes")
             yield chunk
     finally:
-        upstream.close()
+        try:
+            await upstream.aclose()
+        finally:
+            try:
+                await client.aclose()
+            finally:
+                await _PROXY_LIMITER.release(slot)
 
 
-@router.get("/tasks/{task_id}/payload")
+async def _proxy_streaming_response(cid: str, slot: tuple[str, int]) -> StreamingResponse:
+    cap = _payload_proxy_max_bytes()
+    client = _payload_proxy_client()
+    try:
+        upstream = await _open_payload_cat(client, cid, cap)
+    except Exception:
+        await client.aclose()
+        await _PROXY_LIMITER.release(slot)
+        raise
+    return StreamingResponse(_stream_capped(upstream, cap, client, slot), media_type="application/octet-stream")
+
+
+async def _acquire_proxy_slot(principal: AgentPrincipal | None) -> tuple[str, int]:
+    slot = await _PROXY_LIMITER.acquire(_proxy_principal_key(principal))
+    if slot is None:
+        raise HTTPException(status_code=429, detail="too many concurrent proxy streams for this principal")
+    return slot
+
+
+@router.get("/tasks/{task_id}/payload", responses=_PROXY_ERROR_RESPONSES)
 @rate_limit(rate=60, per=60)
-def get_task_payload(
+async def get_task_payload(
     request: Request,
     principal: OptionalAgent,
     task_id: str,
 ) -> StreamingResponse:
-    """Stream the task's payload CID from the coordinator island daemon.
-
-    Party-or-admin scoped exactly like the escrow row reads: the payload is
-    the buyer's paid input, so it must not be enumerable by unrelated
-    authenticated principals.
-    """
+    """Stream the payload CID bound into the task's buyer-signed sealed lock."""
     authorize_any_principal(principal, "tasks_payload")
     if not state.payment_escrow:
         raise HTTPException(status_code=503, detail="Payment escrow not available")
@@ -938,31 +1066,22 @@ def get_task_payload(
     if entry is None:
         raise HTTPException(status_code=404, detail="Task not found")
     authorize_escrow_party(principal, entry.requester, entry.agent, "tasks_payload")
-    payload_ref = entry.metadata.get("payload_ref")
-    if not isinstance(payload_ref, str) or not _PAYLOAD_CID_RE.fullmatch(payload_ref):
-        raise HTTPException(status_code=404, detail="No payload ref recorded for task")
-    cap = _payload_proxy_max_bytes()
-    upstream = _open_payload_cat(payload_ref, cap)
-    return StreamingResponse(_stream_capped(upstream, cap), media_type="application/octet-stream")
+    lock_info = await _require_sealed_lock_info(entry)
+    payload_ref = _payload_ref_from_lock_info(lock_info)
+    if payload_ref is None:
+        raise HTTPException(status_code=404, detail="No signed payload ref recorded in the sealed lock")
+    slot = await _acquire_proxy_slot(principal)
+    return await _proxy_streaming_response(payload_ref, slot)
 
 
-@router.get("/tasks/{task_id}/result")
+@router.get("/tasks/{task_id}/result", responses=_PROXY_ERROR_RESPONSES)
 @rate_limit(rate=60, per=60)
-def get_task_result(
+async def get_task_result(
     request: Request,
     principal: OptionalAgent,
     task_id: str,
 ) -> StreamingResponse:
-    """Stream the task's result CID from the coordinator island daemon (#2967).
-
-    Symmetric reverse of the payload proxy: the provider pins its result on
-    its own island daemon and the buyer reads it through the swarm — the same
-    broken-leg data plane, opposite direction. The hub daemon reaches the
-    provider fine, so the coordinator can serve the bytes over the
-    authenticated control plane. The ref is recorded on the escrow entry by
-    the completing provider (never caller-controlled at read time); reads are
-    party-scoped and byte-capped exactly like the payload proxy.
-    """
+    """Stream the result CID recorded from a provider-signed completion."""
     authorize_any_principal(principal, "tasks_result")
     if not state.payment_escrow:
         raise HTTPException(status_code=503, detail="Payment escrow not available")
@@ -970,33 +1089,23 @@ def get_task_result(
     if entry is None:
         raise HTTPException(status_code=404, detail="Task not found")
     authorize_escrow_party(principal, entry.requester, entry.agent, "tasks_result")
-    result_ref = entry.metadata.get("result_ref")
-    if not isinstance(result_ref, str) or not _PAYLOAD_CID_RE.fullmatch(result_ref):
-        raise HTTPException(status_code=404, detail="No result ref recorded for task")
-    cap = _payload_proxy_max_bytes()
-    upstream = _open_payload_cat(result_ref, cap)
-    return StreamingResponse(_stream_capped(upstream, cap), media_type="application/octet-stream")
+    result_ref = _valid_proxy_cid(entry.metadata.get("result_ref_signed"))
+    if result_ref is None:
+        raise HTTPException(status_code=404, detail="No signed result ref recorded for task")
+    await _require_sealed_lock_info(entry)
+    slot = await _acquire_proxy_slot(principal)
+    return await _proxy_streaming_response(result_ref, slot)
 
 
 _CALLER_SIG_MAX_SKEW_SECONDS = 300
 
 
-async def _verify_agent_req_signature(agent: str, action: str, task_id: str, body: dict[str, Any]) -> None:
-    """Verify the Phase-B3 ``agent_signature`` (``aitbc-agent-req-v1``) form.
+def _result_ref_for_binding(body: dict[str, Any]) -> str | None:
+    value = body.get("result_ref")
+    return value if isinstance(value, str) and value else None
 
-    The claim is ``{"task_id","timestamp","nonce"}`` plus the action's binding
-    field — ``amount_units`` for ``complete`` (``or 0`` like the legacy form),
-    ``reason`` for ``fail`` when the body carries one. Anything the caller
-    asserts in those fields is covered by the signature; a stripped or
-    tampered field fails recovery. Timestamp freshness uses the same
-    ``agent_msg_max_skew_seconds`` window as ``X-Agent-*`` header auth, and the
-    nonce dedups under an ``escrow:<wallet>`` namespace so it cannot collide
-    with the ``(agent_id, nonce)`` header dedup — the executor sends the same
-    nonce in both places.
-    """
-    from aitbc.crypto.agent_envelope import recover_request_claim_signer
-    from aitbc.crypto.signature_recovery import canonical_address
 
+def _agent_req_timestamp_and_nonce(body: dict[str, Any]) -> tuple[str, str]:
     timestamp = body.get("timestamp")
     nonce = body.get("nonce")
     if not isinstance(timestamp, str) or not timestamp or not isinstance(nonce, str) or not nonce:
@@ -1009,53 +1118,92 @@ async def _verify_agent_req_signature(agent: str, action: str, task_id: str, bod
         raise HTTPException(status_code=403, detail="Invalid timestamp") from None
     if abs((datetime.now(UTC) - signed_at).total_seconds()) > settings.agent_msg_max_skew_seconds:
         raise HTTPException(status_code=403, detail="Stale caller signature")
+    return timestamp, nonce
+
+
+def _agent_req_base_claim(action: str, task_id: str, timestamp: str, nonce: str, body: dict[str, Any]) -> dict[str, Any]:
     claim: dict[str, Any] = {"task_id": task_id, "timestamp": timestamp, "nonce": nonce}
     if action == "complete":
         claim["amount_units"] = body.get("amount_units") or 0
     elif "reason" in body:
         claim["reason"] = body.get("reason")
-    recovered = recover_request_claim_signer(claim, body.get("agent_signature"))
-    if recovered is None or canonical_address(recovered) != canonical_address(agent):
+    return claim
+
+
+def _agent_req_signature_candidates(base_claim: dict[str, Any], result_ref: str | None) -> list[tuple[dict[str, Any], bool]]:
+    candidates: list[tuple[dict[str, Any], bool]] = []
+    if result_ref is not None:
+        with_ref = dict(base_claim)
+        with_ref["result_ref"] = result_ref
+        candidates.append((with_ref, True))
+    candidates.append((base_claim, False))
+    return candidates
+
+
+async def _verify_agent_req_signature(agent: str, action: str, task_id: str, body: dict[str, Any]) -> bool:
+    """Verify the Phase-B3 ``agent_signature`` (``aitbc-agent-req-v1``) form.
+
+    Returns True when a presented ``result_ref`` is covered by the accepted
+    signature. Signatures predating #3389 may omit it; they still authenticate
+    the completion, but the ref is not durable proxy material.
+    """
+    from aitbc.crypto.agent_envelope import recover_request_claim_signer
+    from aitbc.crypto.signature_recovery import canonical_address
+
+    timestamp, nonce = _agent_req_timestamp_and_nonce(body)
+    base_claim = _agent_req_base_claim(action, task_id, timestamp, nonce, body)
+    result_ref = _result_ref_for_binding(body) if action == "complete" else None
+    result_ref_signed = False
+    for claim, covered in _agent_req_signature_candidates(base_claim, result_ref):
+        recovered = recover_request_claim_signer(claim, body.get("agent_signature"))
+        if recovered is not None and canonical_address(recovered) == canonical_address(agent):
+            result_ref_signed = covered
+            break
+    else:
         raise HTTPException(status_code=403, detail="Caller signature does not match escrow provider")
     if not await get_nonce_store().check_request_nonce(f"escrow:{agent.lower()}", nonce, settings.agent_msg_max_skew_seconds):
         raise HTTPException(status_code=403, detail="nonce_replayed")
+    return result_ref_signed
 
 
-async def _require_provider_signature(entry: Any, action: str, task_id: str, body: dict[str, Any]) -> None:
-    """Require the caller to prove control of the escrow's provider wallet.
-
-    ``entry.agent`` is the address the escrow pays. Two signature forms are
-    accepted — either one must recover to that address:
-
-    * **legacy** (commit ``23ad910d6``): ``signature`` + ``signed_at``, a
-      ``recover_signer`` secp256k1 signature over the canonical JSON of
-      ``{"action","task_id","signed_at"}`` (plus ``amount_units`` for
-      ``complete``).
-    * **req-v1** (Phase B3): ``agent_signature`` + ``timestamp`` + ``nonce``,
-      over ``{"task_id","timestamp","nonce"[,"amount_units"|"reason"]}`` in the
-      ``aitbc-agent-req-v1`` domain — the same domain-separated scheme the
-      ``X-Agent-*`` headers use, carried in the body so the signed bytes cover
-      the action's own fields.
-
-    Accepting both is the reconciliation choice: the executor emits both forms
-    today (B3), the legacy check is the live contract other callers already
-    satisfy, and a req-v1-only caller is equally bound to the provider key —
-    neither form is weaker than the other, so the endpoint stays caller-bound
-    while the fleet migrates.
-
-    Bookkeeping escrows with an empty ``agent`` stay callable unsigned (the
-    internal/test path); every escrow with a bound provider requires one of
-    the two proofs. Semantics unchanged: ``complete`` and ``fail`` are both
-    provider-signed actions — the provider releases its own payment or reports
-    its own failure; buyer-side refunds arrive via the timeout sweeper.
-
-    #3381: the unsigned empty-agent path applies ONLY to bookkeeping rows.
-    An escrow carrying a chain lock (``tx_hash_lock``/``contract_id``)
-    holds real buyer funds — letting anyone complete/fail it unsigned is
-    how a foreign adopted lock gets refunded on demand.
-    """
+def _legacy_provider_signature_covered(agent: str, action: str, task_id: str, body: dict[str, Any]) -> bool | None:
+    """Verify the legacy ``signature`` + ``signed_at`` form; None when absent."""
     from aitbc.crypto.crypto import recover_signer
 
+    signature = body.get("signature")
+    signed_at = body.get("signed_at")
+    if not (isinstance(signature, str) and signature and signed_at is not None):
+        return None
+    try:
+        skew = abs(datetime.now(UTC).timestamp() - float(signed_at))
+    except (TypeError, ValueError):
+        raise HTTPException(status_code=403, detail="Invalid signed_at") from None
+    if skew > _CALLER_SIG_MAX_SKEW_SECONDS:
+        raise HTTPException(status_code=403, detail="Stale caller signature")
+    base_signed: dict[str, Any] = {"action": action, "task_id": task_id, "signed_at": signed_at}
+    if action == "complete":
+        base_signed["amount_units"] = body.get("amount_units") or 0
+    result_ref = _result_ref_for_binding(body) if action == "complete" else None
+    candidates: list[tuple[dict[str, Any], bool]] = []
+    if result_ref is not None:
+        with_ref = dict(base_signed)
+        with_ref["result_ref"] = result_ref
+        candidates.append((with_ref, True))
+    candidates.append((base_signed, False))
+    for signed, covered in candidates:
+        recovered = recover_signer(signed, signature)
+        if recovered and recovered.lower() == agent.lower():
+            return covered
+    raise HTTPException(status_code=403, detail="Caller signature does not match escrow provider")
+
+
+async def _require_provider_signature(entry: Any, action: str, task_id: str, body: dict[str, Any]) -> bool:
+    """Require the caller to prove control of the escrow's provider wallet.
+
+    Returns True when the accepted proof also covers a presented
+    ``result_ref``. Legacy callers that sign the pre-#3389 shape remain
+    accepted, but their unsigned ref is ignored for the proxy.
+    """
     agent = (entry.agent or "").strip()
     if not agent:
         if getattr(entry, "tx_hash_lock", None) or getattr(entry, "contract_id", None):
@@ -1063,26 +1211,12 @@ async def _require_provider_signature(entry: Any, action: str, task_id: str, bod
                 status_code=403,
                 detail="Chain-locked escrow requires a provider signature even with an empty agent field",
             )
-        return
-    signature = body.get("signature")
-    signed_at = body.get("signed_at")
-    if isinstance(signature, str) and signature and signed_at is not None:
-        try:
-            skew = abs(datetime.now(UTC).timestamp() - float(signed_at))
-        except (TypeError, ValueError):
-            raise HTTPException(status_code=403, detail="Invalid signed_at") from None
-        if skew > _CALLER_SIG_MAX_SKEW_SECONDS:
-            raise HTTPException(status_code=403, detail="Stale caller signature")
-        signed: dict[str, Any] = {"action": action, "task_id": task_id, "signed_at": signed_at}
-        if action == "complete":
-            signed["amount_units"] = body.get("amount_units") or 0
-        recovered = recover_signer(signed, signature)
-        if recovered and recovered.lower() == agent.lower():
-            return
-        raise HTTPException(status_code=403, detail="Caller signature does not match escrow provider")
+        return False
+    legacy_covered = _legacy_provider_signature_covered(agent, action, task_id, body)
+    if legacy_covered is not None:
+        return legacy_covered
     if body.get("agent_signature"):
-        await _verify_agent_req_signature(agent, action, task_id, body)
-        return
+        return await _verify_agent_req_signature(agent, action, task_id, body)
     raise HTTPException(
         status_code=403,
         detail="Provider signature required (signature + signed_at, or agent_signature + timestamp + nonce)",
@@ -1312,23 +1446,19 @@ async def complete_task(request: Request, task_id: str, principal: OptionalAgent
         # TypeError: amount_units was a JSON object/array — int() rejects it;
         # without this it escaped as an unhandled 500.
         raise HTTPException(status_code=400, detail=f"Invalid complete body: {e}") from None
-    await _require_provider_signature(entry, "complete", task_id, body)
+    result_ref_signed = await _require_provider_signature(entry, "complete", task_id, body)
     # #3080 (CRIT-1): an on-chain lock means real buyer funds — release now
     # requires the buyer's sealed attestation, verified before any settlement
     # state is touched. Bookkeeping-only escrows (no tx_hash_lock) carry no
     # funds and keep the provider-signature contract.
     await _verify_buyer_attestation(entry, task_id, job_tx_hash, amount_units, body)
-    # #2967: the completing provider may report the result CID it pinned on
-    # its own daemon. Recording it on the durable escrow entry is what lets
-    # the result proxy serve buyer-side retrieval when the direct swarm leg
-    # is broken. The field is unsigned-but-provider-authenticated — the
-    # caller just proved control of the provider wallet, and integrity for
-    # the buyer is end-to-end via result_hash regardless. Only the bare-CID
-    # shape is stored; anything else is ignored rather than failing the
-    # completion itself.
+    # #2967/#3389: the completing provider may report the result CID it
+    # pinned on its own daemon. Only a ref covered by the provider signature
+    # is durable proxy material; legacy signatures that omit it still complete
+    # but leave the proxy without a servable ref.
     result_ref = body.get("result_ref")
-    if isinstance(result_ref, str) and _PAYLOAD_CID_RE.fullmatch(result_ref):
-        entry.metadata["result_ref"] = result_ref
+    if result_ref_signed and isinstance(result_ref, str) and _PAYLOAD_CID_RE.fullmatch(result_ref):
+        entry.metadata["result_ref_signed"] = result_ref
         escrow_mgr.persist_entry(entry)
     try:
         # On-chain release only when the lock actually settled on-chain;

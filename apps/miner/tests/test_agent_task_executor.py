@@ -225,8 +225,8 @@ class TestExecution:
         assert complete_kwargs.get("result_ref") == "bafyResult"
 
     def test_complete_body_carries_result_ref(self, monkeypatch):
-        """#2967: _complete_task puts the unsigned result_ref into the POST body."""
-        from aitbc.crypto.crypto import derive_ethereum_address, generate_ethereum_private_key
+        """#3389: _complete_task signs the result_ref it puts into the POST body."""
+        from aitbc.crypto.crypto import derive_ethereum_address, generate_ethereum_private_key, recover_signer
 
         calls = {}
 
@@ -242,8 +242,14 @@ class TestExecution:
         monkeypatch.setattr(ate, "_agent_request_headers", lambda *a, **k: {})
         ate._complete_task("t-9", addr, amount_units=7, result_ref="bafyXyz")
         assert calls["body"].get("result_ref") == "bafyXyz"
-        # the signature shape is untouched — result_ref stays unsigned
-        assert "result_ref" not in str(calls["body"].get("signature", ""))
+        signed = {
+            "action": "complete",
+            "task_id": "t-9",
+            "signed_at": calls["body"]["signed_at"],
+            "amount_units": 7,
+            "result_ref": "bafyXyz",
+        }
+        assert recover_signer(signed, calls["body"]["signature"]) == addr
 
     def test_accept_falls_back_to_coordinator_proxy(self, executor, monkeypatch):
         """#2955 wiring pin: the accept path must consult the fallback chain.

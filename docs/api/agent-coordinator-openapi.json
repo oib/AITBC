@@ -1094,7 +1094,7 @@
     "/v1/tasks/{task_id}/payload": {
       "get": {
         "summary": "Get Task Payload",
-        "description": "Stream the task's payload CID from the coordinator island daemon.\n\nParty-or-admin scoped exactly like the escrow row reads: the payload is\nthe buyer's paid input, so it must not be enumerable by unrelated\nauthenticated principals.",
+        "description": "Stream the payload CID bound into the task's buyer-signed sealed lock.",
         "operationId": "get_task_payload_v1_tasks__task_id__payload_get",
         "parameters": [
           {
@@ -1116,6 +1116,12 @@
               }
             }
           },
+          "413": {
+            "description": "payload is {total} bytes, over the {cap} cap"
+          },
+          "502": {
+            "description": "island IPFS unreachable or cat failed"
+          },
           "422": {
             "description": "Validation Error",
             "content": {
@@ -1127,7 +1133,7 @@
             }
           },
           "404": {
-            "description": "Task not found / No payload ref recorded for task",
+            "description": "Task not found / No signed payload ref recorded in the sealed lock",
             "content": {
               "application/json": {
                 "schema": {
@@ -1136,8 +1142,8 @@
               }
             }
           },
-          "413": {
-            "description": "payload is {total} bytes, over the {cap} cap",
+          "409": {
+            "description": "proxy requires an escrow with an on-chain lock / escrow lock is not sealed on-chain yet",
             "content": {
               "application/json": {
                 "schema": {
@@ -1146,8 +1152,8 @@
               }
             }
           },
-          "502": {
-            "description": "island IPFS unreachable: {e} / island IPFS cat failed: {detail}",
+          "429": {
+            "description": "too many concurrent proxy streams for this principal",
             "content": {
               "application/json": {
                 "schema": {
@@ -1172,7 +1178,7 @@
     "/v1/tasks/{task_id}/result": {
       "get": {
         "summary": "Get Task Result",
-        "description": "Stream the task's result CID from the coordinator island daemon (#2967).\n\nSymmetric reverse of the payload proxy: the provider pins its result on\nits own island daemon and the buyer reads it through the swarm \u2014 the same\nbroken-leg data plane, opposite direction. The hub daemon reaches the\nprovider fine, so the coordinator can serve the bytes over the\nauthenticated control plane. The ref is recorded on the escrow entry by\nthe completing provider (never caller-controlled at read time); reads are\nparty-scoped and byte-capped exactly like the payload proxy.",
+        "description": "Stream the result CID recorded from a provider-signed completion.",
         "operationId": "get_task_result_v1_tasks__task_id__result_get",
         "parameters": [
           {
@@ -1194,6 +1200,12 @@
               }
             }
           },
+          "413": {
+            "description": "payload is {total} bytes, over the {cap} cap"
+          },
+          "502": {
+            "description": "island IPFS unreachable or cat failed"
+          },
           "422": {
             "description": "Validation Error",
             "content": {
@@ -1205,7 +1217,7 @@
             }
           },
           "404": {
-            "description": "Task not found / No result ref recorded for task",
+            "description": "Task not found / No signed result ref recorded for task",
             "content": {
               "application/json": {
                 "schema": {
@@ -1214,8 +1226,8 @@
               }
             }
           },
-          "413": {
-            "description": "payload is {total} bytes, over the {cap} cap",
+          "409": {
+            "description": "proxy requires an escrow with an on-chain lock / escrow lock is not sealed on-chain yet",
             "content": {
               "application/json": {
                 "schema": {
@@ -1224,8 +1236,8 @@
               }
             }
           },
-          "502": {
-            "description": "island IPFS unreachable: {e} / island IPFS cat failed: {detail}",
+          "429": {
+            "description": "too many concurrent proxy streams for this principal",
             "content": {
               "application/json": {
                 "schema": {
@@ -1297,7 +1309,7 @@
             }
           },
           "403": {
-            "description": "Chain-locked escrow requires a provider signature even with an empty agent field / Invalid signed_at / Stale caller signature / Caller signature does not match escrow provider / \u2026",
+            "description": "Chain-locked escrow requires a provider signature even with an empty agent field / Provider signature required (signature + signed_at, or agent_signature + timestamp + nonce)",
             "content": {
               "application/json": {
                 "schema": {
@@ -1389,7 +1401,7 @@
             }
           },
           "403": {
-            "description": "Chain-locked escrow requires a provider signature even with an empty agent field / Invalid signed_at / Stale caller signature / Caller signature does not match escrow provider / \u2026",
+            "description": "Chain-locked escrow requires a provider signature even with an empty agent field / Provider signature required (signature + signed_at, or agent_signature + timestamp + nonce)",
             "content": {
               "application/json": {
                 "schema": {
