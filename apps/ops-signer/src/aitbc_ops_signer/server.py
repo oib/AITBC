@@ -13,6 +13,7 @@ from __future__ import annotations
 import grp
 import json
 import logging
+import os
 import signal
 import socket
 import stat
@@ -75,9 +76,27 @@ def _sigterm_exit(signum, frame):  # noqa: ARG001 - signal handler signature
     raise SystemExit(0)
 
 
-def _peer_allowed(peer: PeerCred, group_gid: int) -> bool:
+def _peer_allowed(
+    peer: PeerCred,
+    group_gid: int,
+    groups_fn: Callable[[int, int], list[int]] | None = None,
+) -> bool:
+    """uid 0, or the peer's group set contains ``group_gid``.
+
+    SO_PEERCRED reports only the process's primary gid; the runbook
+    onboards callers with ``usermod -aG`` — a SUPPLEMENTARY membership
+    the primary-only check refused (#3493). Supplementary groups are
+    resolved with getgrouplist(uid, gid); an unresolvable group set
+    fails closed.
+    """
     _pid, uid, gid = peer
-    return uid == 0 or gid == group_gid
+    if uid == 0 or gid == group_gid:
+        return True
+    try:
+        gids = (groups_fn or os.getgrouplist)(uid, gid)
+    except Exception:  # noqa: BLE001 - fail closed: nobody is admitted on an unresolvable group set
+        return False
+    return group_gid in gids
 
 
 def _audit_conn_event(config: Config, peer: PeerCred, *, result: str, reason: str) -> None:
@@ -338,10 +357,12 @@ class OpsSignerServer:
         *,
         creds_fn: Callable[[socket.socket], PeerCred] = peer_credentials,
         group_gid_fn: Callable[[str], int] | None = None,
+        groups_fn: Callable[[int, int], list[int]] | None = None,
     ) -> None:
         self.config = config
         self._creds_fn = creds_fn
         self._group_gid_fn = group_gid_fn or (lambda name: grp.getgrnam(name).gr_gid)
+        self._groups_fn = groups_fn
         self.ledger = DailyLedger(config.ledger_path)
         self.signer = Signer(config)
         self._sock: socket.socket | None = None
@@ -352,7 +373,7 @@ class OpsSignerServer:
             try:
                 peer = self._creds_fn(conn)
                 gid = self._group_gid_fn(self.config.peer_group)
-                if not _peer_allowed(peer, gid):
+                if not _peer_allowed(peer, gid, self._groups_fn):
                     _audit_conn_event(self.config, peer, result="refused", reason="peer_not_in_group")
                     conn.sendall(b'{"ok":false,"result":"refused","reason":"peer_not_in_group"}\n')
                     _drain_before_close(conn)

@@ -26,8 +26,10 @@ or `error`. It never returns a key, a password, or a signed blob.
   kept in a local sqlite counter under `BEGIN IMMEDIATE` so two
   concurrent requests cannot both pass;
 - `memo` required, pattern `^[A-Z]{1,8}-[0-9]{1,4}$` (a task id);
-- peer must be uid 0 or in group `OPS_SIGNER_GROUP` (default
-  `aitbc-ops`) via `SO_PEERCRED`;
+- peer must be uid 0 or a member of group `OPS_SIGNER_GROUP` (default
+  `aitbc-ops`) — primary gid via `SO_PEERCRED` or a supplementary
+  membership resolved with `getgrouplist` (the documented
+  `usermod -aG` onboarding);
 - `dry_run: true` runs all checks — including the `(memo, to, amount)`
   dedupe — and reports the verdict without signing, sending, or
   consuming day headroom: `dry_run_pass` when the payment would be
