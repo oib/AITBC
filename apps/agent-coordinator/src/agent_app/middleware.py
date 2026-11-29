@@ -55,6 +55,7 @@ class ObservabilityASGIMiddleware:
                 path,
                 e,
                 duration,
+                exc_info=True,
             )
             raise
 

@@ -90,7 +90,7 @@ def main() -> None:
         host=settings.host,
         port=settings.port,
         reload=os.getenv("UVICORN_RELOAD", "false").lower() in ("true", "1", "yes"),
-        log_level="critical",
+        log_level="warning",
         access_log=False,
     )
 
