@@ -179,6 +179,33 @@ def _signature_mode_advisory(monkeypatch):
     monkeypatch.setattr(settings, "agent_msg_signature_mode", "advisory")
 
 
+class _AllBoundWallets:
+    """#3401 test stub: answers ``True`` for ``wallet in bound`` on any item.
+
+    ``wallet_binding_block_reason`` asks ``canonical_address(wallet) in bound``;
+    this container makes every wallet bound so suites written before the
+    registered-agent binding keep exercising their own subject. The #3401 pin
+    file overrides ``_registered_identity_wallets`` per-test.
+    """
+
+    def __contains__(self, item: object) -> bool:
+        return True
+
+
+@pytest.fixture(autouse=True)
+def _coin_wallet_binding_stub(monkeypatch):
+    """#3401: stub the registered-agent wallet binding open suite-wide.
+
+    Auto-approval now requires ``wallet_address`` to match a registered
+    agent's proven ``identity_address``; most coin suites predate the binding
+    and exercise unrelated paths (expiry, idempotency, execute claiming).
+    The #3401 pin file installs real registries per-test.
+    """
+    from agent_app.services import coin_request_policy
+
+    monkeypatch.setattr(coin_request_policy, "_registered_identity_wallets", lambda: _AllBoundWallets())
+
+
 @pytest.fixture
 def coin_request_env(monkeypatch, tmp_path):
     """A hub with a real (empty) database, a fake signer and a known API key."""

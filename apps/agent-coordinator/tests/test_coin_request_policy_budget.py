@@ -35,8 +35,21 @@ def session(monkeypatch, tmp_path):
     agent_db._SessionLocal = None
 
 
-def _grant(session, request_id: str, wallet: str, *, when: datetime | None = None, amount: int = GRANT) -> None:
-    """Record an auto-approved request as if it were created at `when`."""
+def _grant(
+    session,
+    request_id: str,
+    wallet: str,
+    *,
+    when: datetime | None = None,
+    amount: int = GRANT,
+    paid: bool = True,
+) -> None:
+    """Record an auto-approved request as if it were created at `when`.
+
+    #3401: only grants that paid (``transaction_hash`` set) consume the
+    rolling budget, so budget-seeding rows default to paid; ``paid=False``
+    models the junk-registration case.
+    """
     stamp = when or datetime.now(UTC).replace(tzinfo=None)
     session.add(
         CoinRequest(
@@ -48,6 +61,7 @@ def _grant(session, request_id: str, wallet: str, *, when: datetime | None = Non
             status=CoinRequestStatus.APPROVED,
             approval_mode="automatic",
             approved_by="coin-request-policy",
+            transaction_hash="0x" + "ab" * 32 if paid else None,
             created_at=stamp,
             expires_at=stamp + timedelta(hours=24),
         )
