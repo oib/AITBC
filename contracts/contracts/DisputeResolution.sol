@@ -530,6 +530,15 @@ contract DisputeResolution is Ownable, ReentrancyGuard, Pausable {
         require(dispute.status == DisputeStatus.Resolved, "Cannot escalate unresolved dispute");
         require(dispute.escalationLevel < 3, "Max escalation level reached");
 
+        // #3628: once the rental-side payout leg ran, the money already
+        // moved — an escalated round finds di.resolved == true, skips the
+        // payout, and would only flip the recorded winner while emitting
+        // DisputeResolved with an amount that never pays. Forbid the
+        // appeal after settlement; escalation stays available when the
+        // payout leg failed or no rental-side record exists.
+        AIPowerRental.DisputeInfo memory di = aiPowerRental.getDisputeInfo(dispute.agreementId);
+        require(!di.exists || !di.resolved, "Cannot escalate: rental payout already settled");
+
         dispute.escalationLevel++;
         dispute.isEscalated = true;
         dispute.status = DisputeStatus.Escalated;
