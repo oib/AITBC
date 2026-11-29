@@ -12,6 +12,10 @@ import "../../contracts/ZKReceiptVerifier.sol";
 import "../../contracts/Groth16Verifier.sol";
 
 contract BountyIntegrationFuzzTest is Test {
+    // Mirror declarations for expectEmit topic matching (#3646).
+    event IntegratorAuthorized(address indexed integrator);
+    event IntegratorRevoked(address indexed integrator);
+
     BountyIntegration public integration;
     AIToken public paymentToken;
     address public owner;
@@ -53,6 +57,34 @@ contract BountyIntegrationFuzzTest is Test {
     function testFuzz_AuthorizeIntegratorRejectsDuplicate() public {
         vm.expectRevert("Already authorized");
         integration.authorizeIntegrator(integrator);
+    }
+
+    // ---------- #3646 pins: constructor zero-checks, integrator events ----------
+
+    /// The four wired contracts are immutable — a zero address must fail
+    /// at construction, not brick every downstream call.
+    function test_ConstructorRejectsZeroAddresses() public {
+        address good = address(0xA1);
+        vm.expectRevert("agent bounty cannot be zero address");
+        new BountyIntegration(address(0), good, good, good);
+        vm.expectRevert("agent staking cannot be zero address");
+        new BountyIntegration(good, address(0), good, good);
+        vm.expectRevert("performance verifier cannot be zero address");
+        new BountyIntegration(good, good, address(0), good);
+        vm.expectRevert("payment token cannot be zero address");
+        new BountyIntegration(good, good, good, address(0));
+    }
+
+    function test_IntegatorAuthEmitsEvents() public {
+        address target = address(0x77);
+
+        vm.expectEmit(true, true, true, true);
+        emit IntegratorAuthorized(target);
+        integration.authorizeIntegrator(target);
+
+        vm.expectEmit(true, true, true, true);
+        emit IntegratorRevoked(target);
+        integration.revokeIntegrator(target);
     }
 
     function testFuzz_RevokeIntegrator(address target) public {
@@ -109,8 +141,9 @@ contract BountyIntegrationFuzzTest is Test {
 
         // Failed mappings are removed from the pending list.
         assertEq(integration.getPendingMappings().length, 0);
-        // But the hash stays recorded.
-        assertEq(integration.getPerformanceHashes().length, 1);
+        // But the hash stays recorded (#3646: the redundant
+        // performanceHashes array was removed; the mapped flag remains).
+        assertTrue(integration.performanceHashMapped(hash));
     }
 
     function testFuzz_DuplicateHashRejected(uint256 bountyId, uint256 subId) public {
@@ -151,7 +184,7 @@ contract BountyIntegrationFuzzTest is Test {
         vm.prank(integrator);
         integration.processBatchMappings(ids);
 
-        (, , BountyIntegration.IntegrationStatus st, , , uint256 successCount, uint256 failureCount) =
+        (BountyIntegration.IntegrationStatus st, , , uint256 successCount, uint256 failureCount) =
             integration.getBatchRequest(0);
         assertEq(successCount, 0);
         assertEq(failureCount, 0);
@@ -161,34 +194,20 @@ contract BountyIntegrationFuzzTest is Test {
         assertEq(integration.batchCounter(), 1);
     }
 
-    function testFuzz_UpdateConfiguration(uint256 threshold, uint256 batchLimit, uint256 gasThreshold) public {
+    function testFuzz_UpdateConfiguration(uint256 threshold, uint256 batchLimit) public {
         threshold = bound(threshold, 0, 100);
         batchLimit = bound(batchLimit, 0, 100);
 
-        integration.updateConfiguration(threshold, batchLimit, gasThreshold);
+        integration.updateConfiguration(threshold, batchLimit);
         assertEq(integration.autoVerificationThreshold(), threshold);
         assertEq(integration.batchProcessingLimit(), batchLimit);
-        assertEq(integration.gasOptimizationThreshold(), gasThreshold);
     }
 
     function testFuzz_UpdateConfigurationRejectsHighThreshold(uint256 threshold) public {
         vm.assume(threshold > 100);
 
         vm.expectRevert("Invalid threshold");
-        integration.updateConfiguration(threshold, 50, 0);
-    }
-
-    function testFuzz_RegisterEventHandlerOnlyOwner(address caller) public {
-        vm.assume(caller != owner);
-
-        vm.prank(caller);
-        vm.expectRevert("Ownable: caller is not the owner");
-        integration.registerEventHandler(keccak256("X"), address(0x42), bytes4(uint32(1)));
-    }
-
-    function testFuzz_RegisterEventHandlerRejectsZeroTarget() public {
-        vm.expectRevert("Invalid target contract");
-        integration.registerEventHandler(keccak256("X"), address(0), bytes4(uint32(1)));
+        integration.updateConfiguration(threshold, 50);
     }
 
     function testFuzz_HandlePerformanceVerifiedNoMappingIsNoop(uint256 verificationId, bytes32 hash) public {
@@ -431,7 +450,7 @@ contract BountyIntegrationFuzzTest is Test {
         (,,, BountyIntegration.IntegrationStatus st,,,) = integ.getPerformanceMapping(mappingId);
         assertEq(uint256(st), uint256(BountyIntegration.IntegrationStatus.COMPLETED));
 
-        (, , BountyIntegration.IntegrationStatus batchSt, , , uint256 successCount, uint256 failureCount) =
+        (BountyIntegration.IntegrationStatus batchSt, , , uint256 successCount, uint256 failureCount) =
             integ.getBatchRequest(0);
         assertEq(uint256(batchSt), uint256(BountyIntegration.IntegrationStatus.COMPLETED));
         assertEq(successCount, 0);
