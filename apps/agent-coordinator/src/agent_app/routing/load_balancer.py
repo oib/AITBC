@@ -359,6 +359,12 @@ class LoadBalancer:
                 logger.warning("Task assignment %s not found", task_id)
                 return
             assignment = self.task_assignments[task_id]
+            if assignment.status != "pending":
+                # #3477: only a pending assignment may settle — a late
+                # duplicate report must not re-decrement pending_tasks
+                # or double-count completed/failed (e.g. an escrow that
+                # outlived the 1 h assignment timeout).
+                return
             assignment.completed_at = datetime.now(UTC)
             # #3483: no caller passes response_time — measure the real
             # assign→report round-trip so avg_response_time (and therefore
