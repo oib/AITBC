@@ -12,9 +12,18 @@ rather than a payment, and anything outside the policy needs a hub operator.
 
 V23 review addendum: the per-identity rule alone is not enough — `sender` and
 `wallet_address` are caller-supplied and cost nothing to mint, so "one grant per
-pair" is "one grant per fresh pair". The rolling hourly/daily budgets below cap
-the aggregate the faucet can pay in a window no matter how many identities
-appear; past them, requests park at manual review and a warning is logged.
+pair" is "one grant per fresh pair". Two further bounds apply (#3401):
+
+* auto-approval requires ``wallet_address`` to match the ``identity_address``
+  of a *registered* agent — the cryptographic agent_id→wallet binding proven
+  at agent registration. Arbitrary strings no longer auto-approve; they park
+  at manual review.
+* the rolling hourly/daily budgets count only grants that actually paid (or
+  are paying — ``transaction_hash`` set, including in-flight claims). An
+  approved row nobody executes consumes nothing, so junk registrations cannot
+  squat the budget and freeze onboarding; the budget is re-checked at
+  ``/execute`` for ``approval_mode='automatic'`` rows, which is where the
+  payment actually happens.
 
 Marketplace GPU spend and agent session caps are enforced separately on
 coordinator-api (``/v1/agent-identity/.../spend-sessions``, AGENT-SPEND-A-1).
@@ -227,13 +236,21 @@ def _unexpired() -> ColumnElement[bool]:
 
 
 def _auto_granted_since(session: Session, since: datetime) -> int:
-    """Total amount auto-approved since `since` (created_at is stored naive-UTC)."""
+    """Total amount auto-approved *and paid* since `since` (naive-UTC created_at).
+
+    #3401: only rows with ``transaction_hash`` set count — a settled tx hash or
+    # an in-flight ``claiming:`` marker both mean money committed or committing.
+    # Approved rows nobody ever executes are junk registrations squatting the
+    # budget; they no longer consume it. The pay-time gate in
+    # ``auto_execute_budget_allows`` keeps the drain bounded.
+    """
     total = (
         session.query(func.coalesce(func.sum(CoinRequest.amount), 0))
         .filter(
             CoinRequest.status == CoinRequestStatus.APPROVED,
             CoinRequest.approval_mode == "automatic",
             CoinRequest.created_at >= since,
+            CoinRequest.transaction_hash.isnot(None),
             _unexpired(),
         )
         .scalar()
@@ -292,6 +309,101 @@ def has_prior_grant(session: Session, sender: str, wallet_address: str) -> bool:
     )
 
 
+def _registered_identity_wallets() -> set[str] | None:
+    """Canonical wallets of agents holding a proven identity binding.
+
+    ``AgentInfo.identity_address`` is established by the signed-proof
+    registration flow — an outsider cannot mint it as a bare string the way
+    they can mint ``sender``/``wallet_address`` request fields. ``None`` when
+    the registry is unavailable: auto-approval must fail closed.
+    """
+    from .. import state
+
+    registry = state.agent_registry
+    if registry is None:
+        return None
+    return {canonical_address(info.identity_address).lower() for info in registry.agents.values() if info.identity_address}
+
+
+def wallet_binding_block_reason(wallet_address: str) -> str | None:
+    """Why ``wallet_address`` may not auto-approve, or ``None`` when bound.
+
+    #3401: the published ``FOLLOWER_API_KEY`` opens ``/register`` to anyone,
+    # and both request fields are free strings — without this check "one grant
+    per fresh pair" is still "one grant per invented pair". Requiring the
+    payout wallet to be a registered agent's proven ``identity_address`` ties
+    auto-approval to an identity that cost a signed registration, not a
+    keystroke.
+    """
+    bound = _registered_identity_wallets()
+    if bound is None:
+        return "the agent registry is unavailable — cannot verify the wallet binding"
+    if canonical_address(wallet_address).lower() not in bound:
+        return f"{wallet_address} is not bound to a registered agent identity"
+    return None
+
+
+def _budget_trip_reason(session: Session, amount: int) -> str | None:
+    """``None`` when ``amount`` fits both rolling auto-grant budgets.
+
+    Shared by ``decide`` (advisory, at registration) and
+    ``auto_execute_budget_allows`` (enforced, at payment): gauges, trip
+    metrics and warnings are emitted here exactly once per check.
+    """
+    now = datetime.now(UTC).replace(tzinfo=None)
+    hour_spent = _auto_granted_since(session, now - timedelta(hours=1))
+    day_spent = _auto_granted_since(session, now - timedelta(hours=24))
+    # Expose the running totals — alerting watches these rather than journals.
+    metrics_registry.gauge("coin_request_auto_granted_window", "Automatic coin grants in the rolling window", ["window"]).set(
+        float(hour_spent), window="hourly"
+    )
+    metrics_registry.gauge("coin_request_auto_granted_window", "Automatic coin grants in the rolling window", ["window"]).set(
+        float(day_spent), window="daily"
+    )
+    if hour_spent + amount > auto_budget_per_hour():
+        metrics_registry.counter(
+            "coin_request_auto_budget_trips_total", "Requests parked by an exhausted automatic budget", ["window"]
+        ).inc(window="hourly")
+        logger.warning(
+            "Automatic coin-request hourly budget exceeded: %s already granted + %s requested > %s. "
+            "Request parks at manual review. Sustained trips mean either a fleet-wide rollout or a "
+            "drain attempt — check the sender/wallet mix before approving.",
+            hour_spent,
+            amount,
+            auto_budget_per_hour(),
+        )
+        return "the automatic hourly budget is exhausted"
+
+    if day_spent + amount > auto_budget_per_day():
+        metrics_registry.counter(
+            "coin_request_auto_budget_trips_total", "Requests parked by an exhausted automatic budget", ["window"]
+        ).inc(window="daily")
+        logger.warning(
+            "Automatic coin-request daily budget exceeded: %s already granted + %s requested > %s. "
+            "Request parks at manual review.",
+            day_spent,
+            amount,
+            auto_budget_per_day(),
+        )
+        return "the automatic daily budget is exhausted"
+    return None
+
+
+def auto_execute_budget_allows(session: Session, amount: int) -> tuple[bool, str]:
+    """Pay-time budget gate for ``approval_mode='automatic'`` rows (#3401).
+
+    ``decide`` approves cheaply — approval reserves nothing, so unpaid rows
+    cannot squat the budget — which moves the real bound here, where the
+    payment happens. Only grants that paid (or are paying) count, per
+    ``_auto_granted_since``. Operator-approved (``manual``) rows never reach
+    this gate: a human already said pay.
+    """
+    reason = _budget_trip_reason(session, amount)
+    if reason is not None:
+        return False, reason
+    return True, "within the automatic budget"
+
+
 def decide(session: Session, sender: str, amount: int, wallet_address: str) -> tuple[CoinRequestStatus, str]:
     """Return the status a newly registered request should take, and why.
 
@@ -305,46 +417,14 @@ def decide(session: Session, sender: str, amount: int, wallet_address: str) -> t
         return CoinRequestStatus.PENDING, "automatic approval is disabled on this hub"
     if amount > ceiling:
         return CoinRequestStatus.PENDING, f"amount {amount} is above the automatic ceiling of {ceiling}"
+    binding_reason = wallet_binding_block_reason(wallet_address)
+    if binding_reason is not None:
+        return CoinRequestStatus.PENDING, binding_reason
     if has_prior_grant(session, sender, wallet_address):
         return CoinRequestStatus.PENDING, f"{sender} or {wallet_address} has already been granted coins"
 
-    now = datetime.now(UTC).replace(tzinfo=None)
-    hour_budget = auto_budget_per_hour()
-    hour_spent = _auto_granted_since(session, now - timedelta(hours=1))
-    day_budget = auto_budget_per_day()
-    day_spent = _auto_granted_since(session, now - timedelta(hours=24))
-    # Expose the running totals — alerting watches these rather than journals.
-    metrics_registry.gauge("coin_request_auto_granted_window", "Automatic coin grants in the rolling window", ["window"]).set(
-        float(hour_spent), window="hourly"
-    )
-    metrics_registry.gauge("coin_request_auto_granted_window", "Automatic coin grants in the rolling window", ["window"]).set(
-        float(day_spent), window="daily"
-    )
-    if hour_spent + amount > hour_budget:
-        metrics_registry.counter(
-            "coin_request_auto_budget_trips_total", "Requests parked by an exhausted automatic budget", ["window"]
-        ).inc(window="hourly")
-        logger.warning(
-            "Automatic coin-request hourly budget exceeded: %s already granted + %s requested > %s. "
-            "Request parks at manual review. Sustained trips mean either a fleet-wide rollout or a "
-            "drain attempt — check the sender/wallet mix before approving.",
-            hour_spent,
-            amount,
-            hour_budget,
-        )
-        return CoinRequestStatus.PENDING, "the automatic hourly budget is exhausted"
-
-    if day_spent + amount > day_budget:
-        metrics_registry.counter(
-            "coin_request_auto_budget_trips_total", "Requests parked by an exhausted automatic budget", ["window"]
-        ).inc(window="daily")
-        logger.warning(
-            "Automatic coin-request daily budget exceeded: %s already granted + %s requested > %s. "
-            "Request parks at manual review.",
-            day_spent,
-            amount,
-            day_budget,
-        )
-        return CoinRequestStatus.PENDING, "the automatic daily budget is exhausted"
+    budget_reason = _budget_trip_reason(session, amount)
+    if budget_reason is not None:
+        return CoinRequestStatus.PENDING, budget_reason
 
     return CoinRequestStatus.APPROVED, "first grant for this agent and wallet, within the automatic ceiling"

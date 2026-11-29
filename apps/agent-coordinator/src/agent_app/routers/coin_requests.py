@@ -4,13 +4,14 @@ Ported from the Hermes service in v0.5.9 §2. These are hub-only endpoints. `/ex
 signs and submits a blockchain transaction from the genesis wallet; `/register` is how
 a request that originated on a follower island gets a row here first.
 
-Authority note (V23-62): the stored request is the authority for *what* gets paid.
+Authority note (V23-62, tightened #3401): the stored request is the authority for *what* gets paid.
 The API key answers "may this caller ask the hub to execute something", which is a
-much weaker question than "may this payment happen"; it is a shared secret held by
-every island operator, so on its own it authorises an arbitrary treasury transfer.
-The amount and destination therefore come from the row, never from the request body,
-and a request that the hub has not itself recorded as approved is refused rather
-than paid on the caller's word.
+much weaker question than "may this payment happen"; `FOLLOWER_API_KEY` is deliberately
+distributed to every follower and must be treated as public, so on its own it would
+authorise an arbitrary treasury transfer. The amount and destination therefore come
+from the row, never from the request body, a request that the hub has not itself
+recorded as approved is refused rather than paid on the caller's word, and automatic
+approval is bound to registered agent identities and re-budgeted at payment time.
 
 Which is why `/register` cannot simply write an approved row on request — that would
 hand back exactly what `/execute` stopped giving away, one call further along. It
@@ -88,12 +89,15 @@ def _require_api_key(x_api_key: str | None) -> None:
 
     Two keys open these two endpoints, and the difference is the point (V23-68).
 
-    `FOLLOWER_API_KEY` is meant to be widely held — the hub operator provisions it to every
-    follower via the node's `blockchain.env` (there is no public bootstrap endpoint; V23-58).
-    It is safe to distribute only because it reaches nothing but `/register` and `/execute`,
-    and neither of those will pay outside the hub's own coin-request policy: `/execute` takes
-    the amount and destination from the stored row, and `/register` writes rows the policy
-    has ruled on.
+    `FOLLOWER_API_KEY` is deliberately published — the hub operator provisions
+    it to every follower via the node's `blockchain.env`, so it must be treated
+    as a public capability token, not a secret. It reaches nothing but
+    `/register` and `/execute`, and neither pays outside the hub's own
+    coin-request policy: `/execute` takes the amount and destination from the
+    stored row, `/register` writes rows the policy has ruled on, auto-approval
+    requires the payout wallet to be a registered agent's proven
+    `identity_address`, and the rolling auto-grant budgets are enforced again
+    at payment time (#3401).
 
     `COORDINATOR_API_KEY` is not that kind of key, whatever its name suggests. It also
     authenticates the agent WebSocket, where `agent_id` is a query parameter and the key is
@@ -356,6 +360,28 @@ def _gate_request_status(request_id: str, status: Any, expires_at: Any) -> None:
         )
 
 
+def _gate_auto_execute_budget(request_id: str, approval_mode: str | None, amount: int) -> None:
+    """#3401 pay-time budget gate for ``approval_mode='automatic'`` rows.
+
+    ``decide`` approves cheaply — approval reserves nothing, so unpaid rows
+    cannot squat the budget — which moves the real bound here, where the
+    payment happens. Only grants that paid (or are paying) count, per
+    ``_auto_granted_since``. ``manual`` rows skip the gate: an operator's
+    approval is the authority. The check-then-claim gap is an advisory bound,
+    same as at registration — the per-IP rate limit caps the overshoot.
+    """
+    if approval_mode != "automatic":
+        return
+    with get_db_session() as budget_session:
+        budget_ok, budget_reason = coin_request_policy.auto_execute_budget_allows(budget_session, amount)
+    if not budget_ok:
+        logger.warning("Execute refused: %s — %s", request_id, budget_reason)
+        raise HTTPException(
+            status_code=429,
+            detail=f"Automatic coin budget exhausted for {request_id}: {budget_reason}. Retry after the window slides.",
+        )
+
+
 def _prepare_attempt(tx_service: Any, request_id: str, claim: str, amount: int, recipient: str) -> tuple[str, dict]:
     """Sign the payment and fold the attempt nonce+hash into the claim
     (CAS on the marker we wrote). Returns (nonce_claim_marker, signed_tx).
@@ -429,6 +455,7 @@ def remote_execute_coin_request(
         recipient = str(stored.wallet_address)
         existing_hash = stored.transaction_hash
         expires_at = stored.expires_at
+        approval_mode = stored.approval_mode
 
     # A retry after a lost response must not pay again. Report the original outcome so
     # the caller can reconcile instead of being left unsure whether the first call landed.
@@ -442,6 +469,7 @@ def remote_execute_coin_request(
     # already claimed or paid returned above — expiry never strands
     # reconciliation of a payment that already happened.
     _gate_request_status(req.request_id, status, expires_at)
+    _gate_auto_execute_budget(req.request_id, approval_mode, amount)
 
     _warn_on_mismatch(req, amount, recipient)
 

@@ -7251,6 +7251,16 @@
               }
             }
           },
+          "429": {
+            "description": "Automatic coin budget exhausted for {request_id}: {budget_reason}. Retry after the window slides.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
           "500": {
             "description": "Failed to generate signed transaction",
             "content": {
