@@ -41,6 +41,7 @@ from .bridge_db import (
     get_withdrawal_eth_committed_since,
     init_db,
     insert_withdrawal,
+    eth_release_lock_holder_pid,
     release_eth_release_lock,
     try_eth_release_lock,
     set_withdraw_scan_cursor,
@@ -145,9 +146,14 @@ ETH_RELEASE_NONCE_LOCK = asyncio.Lock()
 # WITHDRAW-RETRY-LOCK-1 (#1921): the cross-process half of the nonce
 # serialization — see bridge_db.try_eth_release_lock. Monitor lanes wait on
 # it by polling (never blocking the event loop); the flock dies with its
-# holder so the wait is bounded by the holder's command.
+# holder. #3340: the wait is bounded — a suspended or hung holder (Ctrl-Z,
+# wedged RPC inside the critical section) must not stall every ETH lane
+# forever; on expiry the lane raises pre-intent and the row retries next
+# poll. The holder's pid is recorded in the lock file for the alerts.
 _ETH_RELEASE_LOCK_POLL_SECONDS = 0.5
 _ETH_RELEASE_LOCK_WARN_AFTER_SECONDS = 30.0
+_ETH_RELEASE_LOCK_ALERT_SECONDS = float(os.getenv("ETH_RELEASE_LOCK_ALERT_SECONDS", "300"))
+_ETH_RELEASE_LOCK_WAIT_SECONDS = float(os.getenv("ETH_RELEASE_LOCK_WAIT_SECONDS", "300"))
 
 
 @asynccontextmanager
@@ -162,18 +168,34 @@ async def _eth_release_file_lock() -> AsyncIterator[None]:
     wallet service's event loop is never stalled — then proceeds. Re-entrant
     within a process (the admin CLI wraps its whole command and calls
     ``_release_eth_for_withdrawal`` inside it).
+
+    #3340: the wait is bounded by ``ETH_RELEASE_LOCK_WAIT_SECONDS``
+    (default 300s) — expiry raises ``TimeoutError`` *before* any intent is
+    persisted, so every caller's existing pre-intent path treats it as a
+    retry-later fault, never a release outcome. Alerts fire at 30s and then
+    every ``ETH_RELEASE_LOCK_ALERT_SECONDS`` (default 300s) with the
+    holder pid recorded in the lock file.
     """
     waited = 0.0
-    warned = False
+    next_alert = _ETH_RELEASE_LOCK_WARN_AFTER_SECONDS
     while True:
         fd = try_eth_release_lock()
         if fd is not None:
             break
+        if waited >= _ETH_RELEASE_LOCK_WAIT_SECONDS:
+            raise TimeoutError(
+                f"ETH-release flock still held after {waited:.0f}s "
+                f"(holder pid {eth_release_lock_holder_pid()}) — treating as pre-intent retry"
+            )
         await asyncio.sleep(_ETH_RELEASE_LOCK_POLL_SECONDS)
         waited += _ETH_RELEASE_LOCK_POLL_SECONDS
-        if waited >= _ETH_RELEASE_LOCK_WARN_AFTER_SECONDS and not warned:
-            logger.warning("ETH-release flock held by another process for %.0fs — waiting", waited)
-            warned = True
+        if waited >= next_alert:
+            logger.warning(
+                "ETH-release flock held by another process for %.0fs (holder pid %s) — waiting",
+                waited,
+                eth_release_lock_holder_pid(),
+            )
+            next_alert += _ETH_RELEASE_LOCK_ALERT_SECONDS
     try:
         yield
     finally:
