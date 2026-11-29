@@ -549,6 +549,15 @@ class BridgeMonitor(BridgeMonitorRuntime):
             logger.info("Deposit %s already exists in database", tx_hash)
         return True
 
+    def _monitor_owns_row(self, tx_hash: str) -> bool:
+        """True when the recorded row is provably this monitor's (#3696).
+
+        ``owner='monitor'`` is the only unambiguous mark — a NULL-owner
+        'pending' row is wallet-vocabulary and stays ambiguous per #3040.
+        """
+        row = get_deposit(tx_hash)
+        return bool(row) and row.get("owner") == "monitor"
+
     def _compute_amount_and_gate(
         self, tx_hash: str, from_address: str, eth_amount: Decimal, ait_recipient: str
     ) -> tuple[Decimal | None, Decimal | None, Decimal | None]:
@@ -567,18 +576,32 @@ class BridgeMonitor(BridgeMonitorRuntime):
             # leave the row PENDING_RETRY so a later pass recomputes the
             # price — never strand funds received.
             logger.error("Could not calculate AIT amount — deposit stays PENDING_RETRY")
-            create_deposit(tx_hash, from_address, str(eth_amount), ait_recipient, deposit_address=self.bridge_eth_address)
-            self._mark_for_retry(tx_hash, "Price oracle unavailable")
+            # #3696: create_deposit returns None when the tx hash is already
+            # recorded — a wallet-side row raced in between the existence
+            # check and here. Only a row this monitor provably owns may be
+            # re-statused; a foreign row is left to its owner.
+            if create_deposit(
+                tx_hash, from_address, str(eth_amount), ait_recipient, deposit_address=self.bridge_eth_address
+            ) or self._monitor_owns_row(tx_hash):
+                self._mark_for_retry(tx_hash, "Price oracle unavailable", expected_owner="monitor")
+            else:
+                logger.info("Deposit %s already recorded — leaving its retry state to its owner", tx_hash)
             return None, eth_usd, ait_usd
         if ait_amount < self.min_ait_deposit:
             logger.warning("Deposit %s: AIT amount %s below minimum %s, rejecting", tx_hash, ait_amount, self.min_ait_deposit)
-            create_deposit(tx_hash, from_address, str(eth_amount), ait_recipient, deposit_address=self.bridge_eth_address)
+            if not (
+                create_deposit(tx_hash, from_address, str(eth_amount), ait_recipient, deposit_address=self.bridge_eth_address)
+                or self._monitor_owns_row(tx_hash)
+            ):
+                logger.info("Deposit %s already recorded — leaving its status to its owner", tx_hash)
+                return None, eth_usd, ait_usd
             update_deposit(
                 tx_hash,
                 ait_amount=str(ait_amount),
                 status=BridgeDepositStatus.FAILED,
                 error_message=f"AIT amount {ait_amount} below minimum {self.min_ait_deposit}",
                 expected_statuses={BridgeDepositStatus.PENDING},
+                expected_owner="monitor",
             )
             logger.critical(
                 "ALERT: deposit %s permanently FAILED — %s ETH received but below minimum payout", tx_hash, eth_amount
@@ -817,8 +840,13 @@ class BridgeMonitor(BridgeMonitorRuntime):
         """True when the last RPC rejection was a nonce-slot occupation."""
         return bool(self._last_post_rejection and "nonce" in self._last_post_rejection.lower())
 
-    def _mark_for_retry(self, tx_hash: str, error_message: str) -> None:
-        """Mark a deposit for retry instead of immediate failure."""
+    def _mark_for_retry(self, tx_hash: str, error_message: str, expected_owner: str | None = None) -> None:
+        """Mark a deposit for retry instead of immediate failure.
+
+        ``expected_owner`` (#3696) pins the CAS to rows this service owns —
+        callers that just created the row pass ``"monitor"`` so a raced
+        wallet-owned row is left alone.
+        """
         from datetime import UTC, datetime, timedelta
 
         deposit = get_deposit(tx_hash)
@@ -844,6 +872,7 @@ class BridgeMonitor(BridgeMonitorRuntime):
                     BridgeDepositStatus.PROCESSING,
                     BridgeDepositStatus.PENDING_RETRY,
                 },
+                expected_owner=expected_owner,
             )
             return
         # Exponential backoff: 30s, 2m, 10m, 1h, 4h
@@ -869,6 +898,7 @@ class BridgeMonitor(BridgeMonitorRuntime):
                 BridgeDepositStatus.PROCESSING,
                 BridgeDepositStatus.PENDING_RETRY,
             },
+            expected_owner=expected_owner,
         )
 
     def process_retry_queue(self) -> None:

@@ -448,23 +448,27 @@ def _validate_update_args(
 
 
 def _build_update_query(
-    updates: list[str], expected_statuses: Collection[BridgeDepositStatus | str] | None
+    updates: list[str],
+    expected_statuses: Collection[BridgeDepositStatus | str] | None,
+    expected_owner: str | None = None,
 ) -> tuple[str, list[Any]] | None:
     """Assemble the UPDATE ... WHERE clause. Returns (query, extra_params)
     or None when there is nothing to update."""
+    owner_clause = " AND owner = ?" if expected_owner is not None else ""
+    owner_params = [expected_owner] if expected_owner is not None else []
     if expected_statuses:
         expected = tuple(s.value if isinstance(s, BridgeDepositStatus) else str(s) for s in expected_statuses)
         query = (
             f"UPDATE eth_deposits SET {', '.join(updates)} "  # nosec
-            f"WHERE lower(tx_hash) IN (?, ?) AND status IN ({', '.join('?' for _ in expected)})"
+            f"WHERE lower(tx_hash) IN (?, ?) AND status IN ({', '.join('?' for _ in expected)}){owner_clause}"
         )
-        return query, list(expected)
+        return query, list(expected) + owner_params
     if not updates:
         return None
     # every `updates` entry is a hardcoded "column = ?" literal above; values are bound via params
     # lower() + both spellings: legacy rows may hold a bare or mixed-case hash (#668)
-    query = f"UPDATE eth_deposits SET {', '.join(updates)} WHERE lower(tx_hash) IN (?, ?)"  # nosec
-    return query, []
+    query = f"UPDATE eth_deposits SET {', '.join(updates)} WHERE lower(tx_hash) IN (?, ?){owner_clause}"  # nosec
+    return query, owner_params
 
 
 def update_deposit(
@@ -483,6 +487,7 @@ def update_deposit(
     rebroadcast_count: int | None = None,
     clear_fields: list[str] | None = None,
     expected_statuses: Collection[BridgeDepositStatus | str] | None = None,
+    expected_owner: str | None = None,
 ) -> bool:
     """Update bridge deposit record.
 
@@ -491,6 +496,9 @@ def update_deposit(
     so a stale writer cannot resurrect a row another writer already moved
     terminal (e.g. flip a written-off deposit back to SUBMITTED). rowcount
     0 -> False. Status values may be passed as the enum or its ``.value``.
+    ``expected_owner`` (#3696) additionally pins the row's ``owner`` column
+    so a gate decision taken on a just-created monitor row cannot land on a
+    wallet-owned row that raced into the same tx hash.
     """
     if status is not None:
         # #1919: wallet-vocabulary states ('verified', 'rejected') are not
@@ -538,7 +546,7 @@ def update_deposit(
 
         params.extend(_tx_hash_keys(eth_tx_hash))
 
-        built = _build_update_query(updates, expected_statuses)
+        built = _build_update_query(updates, expected_statuses, expected_owner)
         if built is None:
             return False
         query, extra_params = built
