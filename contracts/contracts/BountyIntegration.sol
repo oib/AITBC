@@ -28,7 +28,6 @@ contract BountyIntegration is Ownable, ReentrancyGuard {
     uint256 public batchCounter;
     uint256 public autoVerificationThreshold = 90; // 90% accuracy for auto-verification
     uint256 public batchProcessingLimit = 50;
-    uint256 public gasOptimizationThreshold = 100000;
 
     // Integration status
     enum IntegrationStatus { PENDING, PROCESSING, COMPLETED, FAILED }
@@ -45,28 +44,15 @@ contract BountyIntegration is Ownable, ReentrancyGuard {
         string errorMessage;
     }
 
-    // Batch processing
+    // Batch processing — the per-item arrays that used to live here were
+    // allocated but never populated (#3645 dead state).
     struct BatchRequest {
         uint256 batchId;
-        uint256[] bountyIds;
-        uint256[] submissionIds;
-        bytes32[] performanceHashes;
-        uint256[] accuracies;
-        uint256[] responseTimes;
         IntegrationStatus status;
         uint256 createdAt;
         uint256 processedAt;
         uint256 successCount;
         uint256 failureCount;
-    }
-
-    // Event handlers
-    struct EventHandler {
-        bytes32 eventType;
-        address targetContract;
-        bytes4 functionSelector;
-        bool isActive;
-        uint256 priority;
     }
 
     // Mappings
@@ -76,12 +62,10 @@ contract BountyIntegration is Ownable, ReentrancyGuard {
     // performanceHashToMapping alone.
     mapping(bytes32 => bool) public performanceHashMapped;
     mapping(uint256 => BatchRequest) public batchRequests;
-    mapping(bytes32 => EventHandler) public eventHandlers;
     mapping(address => bool) public authorizedIntegrators;
 
     // Arrays
     uint256[] public pendingMappings;
-    bytes32[] public performanceHashes;
     address[] public authorizedIntegratorList;
 
     // Events
@@ -117,11 +101,9 @@ contract BountyIntegration is Ownable, ReentrancyGuard {
         bytes32 indexed performanceHash
     );
 
-    event EventHandlerRegistered(
-        bytes32 indexed eventType,
-        address indexed targetContract,
-        bytes4 functionSelector
-    );
+    // #3646: integrator authorization changes were silent.
+    event IntegratorAuthorized(address indexed integrator);
+    event IntegratorRevoked(address indexed integrator);
 
     // Modifiers
     modifier mappingExists(uint256 _mappingId) {
@@ -145,23 +127,20 @@ contract BountyIntegration is Ownable, ReentrancyGuard {
         address _performanceVerifier,
         address _paymentToken
     ) {
+        // #3646: immutable wiring — a zero address from a deploy-script
+        // typo cannot be corrected afterwards.
+        require(_agentBounty != address(0), "agent bounty cannot be zero address");
+        require(_agentStaking != address(0), "agent staking cannot be zero address");
+        require(_performanceVerifier != address(0), "performance verifier cannot be zero address");
+        require(_paymentToken != address(0), "payment token cannot be zero address");
         agentBounty = AgentBounty(_agentBounty);
         agentStaking = AgentStaking(_agentStaking);
         performanceVerifier = PerformanceVerifier(_performanceVerifier);
         paymentToken = AIToken(_paymentToken);
 
-        // Register default event handlers
-        _registerEventHandler(
-            keccak256("BOUNTY_COMPLETED"),
-            _agentStaking,
-            AgentStaking.distributeAgentEarnings.selector
-        );
-
-        _registerEventHandler(
-            keccak256("PERFORMANCE_VERIFIED"),
-            _agentBounty,
-            AgentBounty.verifySubmission.selector
-        );
+        // #3646: the eventHandlers registry was write-only — nothing ever
+        // dispatched through it, so the constructor registrations and the
+        // external registerEventHandler were removed with it.
     }
 
     /**
@@ -195,7 +174,6 @@ contract BountyIntegration is Ownable, ReentrancyGuard {
         performanceHashToMapping[_performanceHash] = mappingId;
         performanceHashMapped[_performanceHash] = true;
         pendingMappings.push(mappingId);
-        performanceHashes.push(_performanceHash);
 
         emit PerformanceMapped(mappingId, _performanceHash, _bountyId, _submissionId);
 
@@ -230,11 +208,6 @@ contract BountyIntegration is Ownable, ReentrancyGuard {
         uint256 batchId = batchCounter++;
         BatchRequest storage batch = batchRequests[batchId];
         batch.batchId = batchId;
-        batch.bountyIds = new uint256[](_mappingIds.length);
-        batch.submissionIds = new uint256[](_mappingIds.length);
-        batch.performanceHashes = new bytes32[](_mappingIds.length);
-        batch.accuracies = new uint256[](_mappingIds.length);
-        batch.responseTimes = new uint256[](_mappingIds.length);
         batch.status = IntegrationStatus.PROCESSING;
         batch.createdAt = block.timestamp;
 
@@ -297,7 +270,7 @@ contract BountyIntegration is Ownable, ReentrancyGuard {
         // Get bounty details
         (,,,,,, bytes32 performanceCriteria, uint256 minAccuracy,,,,,) = agentBounty.getBounty(_bountyId);
 
-        (uint256 accuracy, uint256 responseTime, address provider) = _attestedPerformance(_verificationId);
+        (uint256 accuracy,, address provider) = _attestedPerformance(_verificationId);
         _requireIndependentVerifier(msg.sender, _bountyId, _submissionId);
         (, address submitter,,,,,,) = agentBounty.getSubmission(_submissionId);
         require(provider == submitter, "Attested performance not from submitter");
@@ -343,7 +316,7 @@ contract BountyIntegration is Ownable, ReentrancyGuard {
         if (performanceHashMapped[_performanceHash]) {
             PerformanceMapping storage perfMap = performanceMappings[mappingId];
 
-            (uint256 accuracy, uint256 responseTime, address provider) = _attestedPerformance(_verificationId);
+            (uint256 accuracy,, address provider) = _attestedPerformance(_verificationId);
             (, address submitter,,,,,,) = agentBounty.getSubmission(perfMap.submissionId);
             require(provider == submitter, "Attested performance not from submitter");
             _requireIndependentVerifier(msg.sender, perfMap.bountyId, perfMap.submissionId);
@@ -353,33 +326,8 @@ contract BountyIntegration is Ownable, ReentrancyGuard {
             try agentStaking.updateAgentPerformance(submitter, accuracy, accuracy >= autoVerificationThreshold) {} catch {}
 
             // Auto-verify bounty if conditions are met
-            _autoVerifyBounty(perfMap.bountyId, perfMap.submissionId, accuracy, responseTime);
+            _autoVerifyBounty(perfMap.bountyId, perfMap.submissionId, accuracy);
         }
-    }
-
-    /**
-     * @dev Registers an event handler for cross-contract communication
-     * @param _eventType Event type identifier
-     * @param _targetContract Target contract address
-     * @param _functionSelector Function selector to call
-     */
-    function registerEventHandler(
-        bytes32 _eventType,
-        address _targetContract,
-        bytes4 _functionSelector
-    ) external onlyOwner {
-        require(_targetContract != address(0), "Invalid target contract");
-        require(_functionSelector != bytes4(0), "Invalid function selector");
-
-        eventHandlers[_eventType] = EventHandler({
-            eventType: _eventType,
-            targetContract: _targetContract,
-            functionSelector: _functionSelector,
-            isActive: true,
-            priority: 0
-        });
-
-        emit EventHandlerRegistered(_eventType, _targetContract, _functionSelector);
     }
 
     /**
@@ -392,6 +340,7 @@ contract BountyIntegration is Ownable, ReentrancyGuard {
 
         authorizedIntegrators[_integrator] = true;
         authorizedIntegratorList.push(_integrator);
+        emit IntegratorAuthorized(_integrator);
     }
 
     /**
@@ -411,25 +360,23 @@ contract BountyIntegration is Ownable, ReentrancyGuard {
                 break;
             }
         }
+        emit IntegratorRevoked(_integrator);
     }
 
     /**
      * @dev Updates configuration parameters
      * @param _autoVerificationThreshold New auto-verification threshold
      * @param _batchProcessingLimit New batch processing limit
-     * @param _gasOptimizationThreshold New gas optimization threshold
      */
     function updateConfiguration(
         uint256 _autoVerificationThreshold,
-        uint256 _batchProcessingLimit,
-        uint256 _gasOptimizationThreshold
+        uint256 _batchProcessingLimit
     ) external onlyOwner {
         require(_autoVerificationThreshold <= 100, "Invalid threshold");
         require(_batchProcessingLimit <= 100, "Batch limit too high");
 
         autoVerificationThreshold = _autoVerificationThreshold;
         batchProcessingLimit = _batchProcessingLimit;
-        gasOptimizationThreshold = _gasOptimizationThreshold;
     }
 
     // View functions
@@ -464,8 +411,6 @@ contract BountyIntegration is Ownable, ReentrancyGuard {
      * @param _batchId Batch ID
      */
     function getBatchRequest(uint256 _batchId) external view returns (
-        uint256[] memory bountyIds,
-        uint256[] memory submissionIds,
         IntegrationStatus status,
         uint256 createdAt,
         uint256 processedAt,
@@ -474,8 +419,6 @@ contract BountyIntegration is Ownable, ReentrancyGuard {
     ) {
         BatchRequest storage batch = batchRequests[_batchId];
         return (
-            batch.bountyIds,
-            batch.submissionIds,
             batch.status,
             batch.createdAt,
             batch.processedAt,
@@ -489,13 +432,6 @@ contract BountyIntegration is Ownable, ReentrancyGuard {
      */
     function getPendingMappings() external view returns (uint256[] memory) {
         return pendingMappings;
-    }
-
-    /**
-     * @dev Gets all performance hashes
-     */
-    function getPerformanceHashes() external view returns (bytes32[] memory) {
-        return performanceHashes;
     }
 
     /**
@@ -591,7 +527,7 @@ contract BountyIntegration is Ownable, ReentrancyGuard {
         (,,, address creator,,,,uint256 minAccuracy,,,,,) = agentBounty.getBounty(perfMap.bountyId);
 
         // Get submission details
-        (uint256 bountyId, address submitter, bytes32 performanceHash, uint256 accuracy, uint256 responseTime,,,) = agentBounty.getSubmission(perfMap.submissionId);
+        (uint256 bountyId, address submitter, bytes32 performanceHash, uint256 accuracy,,,,) = agentBounty.getSubmission(perfMap.submissionId);
 
         // Verify performance criteria match
         require(perfMap.performanceHash == performanceHash, "Performance hash mismatch");
@@ -651,8 +587,7 @@ contract BountyIntegration is Ownable, ReentrancyGuard {
     function _autoVerifyBounty(
         uint256 _bountyId,
         uint256 _submissionId,
-        uint256 _accuracy,
-        uint256 _responseTime
+        uint256 _accuracy
     ) internal {
         if (_accuracy >= autoVerificationThreshold) {
             agentBounty.verifySubmission(_bountyId, _submissionId, true, address(this));
@@ -665,20 +600,6 @@ contract BountyIntegration is Ownable, ReentrancyGuard {
     // emitting a fabricated ~accuracy*100 AIT "reward". Staking metrics
     // still update via updateAgentPerformance; actual reward distribution
     // is the staking pool's own concern.
-
-    function _registerEventHandler(
-        bytes32 _eventType,
-        address _targetContract,
-        bytes4 _functionSelector
-    ) internal {
-        eventHandlers[_eventType] = EventHandler({
-            eventType: _eventType,
-            targetContract: _targetContract,
-            functionSelector: _functionSelector,
-            isActive: true,
-            priority: 0
-        });
-    }
 
     function _removeFromPending(uint256 _mappingId) internal {
         for (uint256 i = 0; i < pendingMappings.length; i++) {
