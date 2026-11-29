@@ -506,6 +506,7 @@ def init_db() -> None:
             escrow_out_nonce INTEGER,
             escrow_out_tx TEXT,
             sweep_rebroadcasts INTEGER NOT NULL DEFAULT 0,
+            sweep_last_height INTEGER,
             locked_height INTEGER,
             locked_at TIMESTAMP,
             error TEXT,
@@ -526,6 +527,10 @@ def init_db() -> None:
     # #3043: re-broadcast budget for the current sweep intent — an
     # unlandable blob escalates to needs_review_sweep instead of looping.
     _add_column_if_not_exists(conn, "bridge_sell_locks", "sweep_rebroadcasts", "INTEGER NOT NULL DEFAULT 0")
+    # #3355: chain-height high-water mark for the re-broadcast budget — the
+    # count advances only when the head moves, so a stalled chain cannot
+    # exhaust it.
+    _add_column_if_not_exists(conn, "bridge_sell_locks", "sweep_last_height", "INTEGER")
     # #2889: canonical-recheck anchor — the block hash the lock tx sealed in,
     # so a same-height reorg is detectable, not just a height change.
     _add_column_if_not_exists(conn, "bridge_sell_locks", "lock_block_hash", "TEXT")
@@ -579,6 +584,7 @@ def init_db() -> None:
             escrow_out_nonce INTEGER,
             escrow_out_tx TEXT,
             sweep_rebroadcasts INTEGER NOT NULL DEFAULT 0,
+            sweep_last_height INTEGER,
             error TEXT,
             created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
             released_at TIMESTAMP,
@@ -602,6 +608,8 @@ def init_db() -> None:
     # #3043: re-broadcast budget for the current sweep intent — same
     # escalation bound as the sell lane's column above.
     _add_column_if_not_exists(conn, "exchange_settlements", "sweep_rebroadcasts", "INTEGER NOT NULL DEFAULT 0")
+    # #3355: same height high-water mark as the sell lane's column above.
+    _add_column_if_not_exists(conn, "exchange_settlements", "sweep_last_height", "INTEGER")
     conn.execute("CREATE INDEX IF NOT EXISTS idx_exchange_settlements_status ON exchange_settlements(status)")
 
     # Monitor-private dedupe/audit marks — one row per processed chain

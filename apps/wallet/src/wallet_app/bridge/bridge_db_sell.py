@@ -64,6 +64,7 @@ _SELL_LOCK_KEYS = [
     "operator_note",
     "lock_block_hash",
     "sweep_rebroadcasts",
+    "sweep_last_height",
 ]
 
 # Lock statuses whose ETH release is still possible — they reserve float.
@@ -638,6 +639,7 @@ def update_sell_lock_status(
     resolved_at: str | None = None,
     operator_note: str | None = None,
     sweep_rebroadcasts: int | None = None,
+    sweep_last_height: int | None = None,
     error: str | None = None,
     expected_statuses: Collection[str] | None = None,
 ) -> bool:
@@ -682,6 +684,7 @@ def update_sell_lock_status(
                 resolved_at = COALESCE(?, resolved_at),
                 operator_note = COALESCE(?, operator_note),
                 sweep_rebroadcasts = COALESCE(?, sweep_rebroadcasts),
+                sweep_last_height = COALESCE(?, sweep_last_height),
                 error = COALESCE(?, error)
             WHERE ait_tx_hash = ?
         """  # nosec
@@ -702,6 +705,7 @@ def update_sell_lock_status(
             resolved_at,
             operator_note,
             sweep_rebroadcasts,
+            sweep_last_height,
             error,
             ait_tx_hash,
         )
@@ -723,6 +727,7 @@ def update_sell_lock_status(
                 resolved_at = COALESCE(?, resolved_at),
                 operator_note = COALESCE(?, operator_note),
                 sweep_rebroadcasts = COALESCE(?, sweep_rebroadcasts),
+                sweep_last_height = COALESCE(?, sweep_last_height),
                 error = COALESCE(?, error)
             WHERE ait_tx_hash = ?
         """
@@ -742,6 +747,7 @@ def update_sell_lock_status(
             resolved_at,
             operator_note,
             sweep_rebroadcasts,
+            sweep_last_height,
             error,
             ait_tx_hash,
         )

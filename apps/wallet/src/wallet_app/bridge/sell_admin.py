@@ -445,6 +445,9 @@ async def _cmd_requeue(db: Any, sellmon: Any, args: argparse.Namespace) -> int:
         # blob case it exists for. Re-broadcasts of the identical blob
         # cannot double-pay (same nonce, chain dedups).
         sweep_rebroadcasts=0,
+        # Fresh height baseline too (#3355) — the stored mark belongs to
+        # the previous intent's observation window.
+        sweep_last_height=0,
         error=f"operator:requeue {note}",
         expected_statuses={row["status"]},
         **_audit_fields(args),

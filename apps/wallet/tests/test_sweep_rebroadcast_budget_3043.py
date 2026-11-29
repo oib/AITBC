@@ -50,7 +50,7 @@ def ledger(tmp_path, monkeypatch):
     init_db()
     monkeypatch.setenv("ESCROW_SWEEP_MAX_REBROADCASTS", "3")
 
-    state = {"broadcasts": []}
+    state = {"broadcasts": [], "head": 1000}
 
     async def _account_view(address: str):
         # Account nonce == intent nonce → the slot is still free.
@@ -60,11 +60,20 @@ def ledger(tmp_path, monkeypatch):
         state["broadcasts"].append(tx)
         return "0x" + "cc" * 32
 
+    async def _chain_height() -> int:
+        # #3355: the re-broadcast budget counts chain advancements, not
+        # polls — auto-advance so each resolve observes a fresh head and
+        # the count-and-bound pins keep their per-poll semantics. Stall
+        # behavior is pinned in test_sell_rebroadcast_stall_3355.
+        state["head"] += 1
+        return state["head"]
+
     async def _no_outflow(*args, **kwargs):
         return None
 
     monkeypatch.setattr(sellmon, "_account_view", _account_view)
     monkeypatch.setattr(sellmon, "_broadcast_ait_tx", _broadcast)
+    monkeypatch.setattr(sellmon, "_chain_height", _chain_height)
     monkeypatch.setattr(ses, "_find_escrow_outflow", _no_outflow)
     monkeypatch.setattr(esd, "_find_escrow_outflow", _no_outflow)
     return state
@@ -95,6 +104,9 @@ def _settling_sell_row(rebroadcasts: int = 0) -> dict:
         escrow_out_nonce=5,
         escrow_out_tx=BLOB,
         sweep_rebroadcasts=rebroadcasts,
+        # #3355: a live baseline mark so the auto-advancing head counts on
+        # the first resolve (NULL would only baseline, per the new rule).
+        sweep_last_height=1,
         expected_statuses={"released"},
     )
     row = get_sell_lock_by_ait_tx_hash(H)
@@ -118,6 +130,8 @@ def _refunding_settlement(rebroadcasts: int = 0) -> dict:
         escrow_out_nonce=5,
         escrow_out_tx=BLOB,
         sweep_rebroadcasts=rebroadcasts,
+        # #3355: live baseline mark — see the sell-lane helper above.
+        sweep_last_height=1,
         expected_statuses={"locked"},
     )
     # #3379: these rows model pre-existing in-flight sweeps — backdate
@@ -193,6 +207,7 @@ class TestSellLaneBudget:
         fresh = get_sell_lock_by_ait_tx_hash(H)
         assert fresh["status"] == "settling"
         assert fresh["sweep_rebroadcasts"] == 0
+        assert fresh["sweep_last_height"] == 0  # #3355: fresh height baseline
 
     @pytest.mark.asyncio
     async def test_rebroadcast_count_cas_loss_skips_broadcast(self, ledger):
@@ -257,6 +272,7 @@ class TestExchangeLaneBudget:
         fresh = get_exchange_settlement("trade", 42)
         assert fresh["status"] == "refunding"
         assert fresh["sweep_rebroadcasts"] == 0
+        assert fresh["sweep_last_height"] == 0  # #3355: fresh height baseline
 
 
 class TestInflightProbeFailClosed:
