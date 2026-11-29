@@ -12,7 +12,7 @@ from pydantic import BaseModel, Field
 
 from aitbc.aitbc_logging import get_logger
 
-from ..services.agent_auth import authorize_admin_scope, optional_agent
+from ..services.agent_auth import AgentPrincipal, authorize_admin_scope, optional_agent
 from ..workflow import get_orchestrator
 
 logger = get_logger(__name__)
@@ -61,7 +61,7 @@ class ExecutionResponse(BaseModel):
     steps: list[dict[str, Any]]
 
 
-async def _require_workflow_admin(request: Request) -> None:
+async def _require_workflow_admin(request: Request) -> AgentPrincipal | None:
     """Admin/operator gate for the workflow surface (#3003).
 
     These routes briefly reused the coin-request ``_require_api_key``
@@ -77,9 +77,13 @@ async def _require_workflow_admin(request: Request) -> None:
     semantics match every other admin surface — ``authorize_admin_scope``
     rejects anonymous callers in advisory/enforce and 403s non-admin
     principals in enforce.
+
+    Returns the principal so callers can record authenticated identity
+    (#3480).
     """
     principal = await optional_agent(request)
     authorize_admin_scope(principal, "workflow_admin")
+    return principal
 
 
 @router.post("", summary="Create workflow", response_model=WorkflowResponse, dependencies=[Depends(_require_workflow_admin)])
@@ -87,10 +91,20 @@ async def create_workflow(request: Request, req: CreateWorkflowRequest) -> dict[
     """Create a new workflow definition"""
     try:
         orchestrator = get_orchestrator()
+        # #3480: created_by records the authenticated principal, not
+        # caller free text; anonymous advisory callers fall back to the
+        # request field. The admin gate already ran as a route dependency;
+        # resolve the principal once more for its identity (cheap, and
+        # keeps the dependency list uniform across the six routes).
+        principal = await optional_agent(request)
+        created_by = principal.agent_id if principal else req.created_by
         workflow = await orchestrator.create_workflow(
-            name=req.name, steps=req.steps, created_by=req.created_by, description=req.description
+            name=req.name, steps=req.steps, created_by=created_by, description=req.description
         )
         return workflow.to_dict()
+    except ValueError as e:
+        # #3480: bad step names/dependency refs/cycles are client errors.
+        raise HTTPException(status_code=400, detail=str(e)) from e
     except Exception as e:
         logger.error("Error creating workflow: %s", e)
         logger.exception("Unhandled exception")
