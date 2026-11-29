@@ -77,6 +77,14 @@ _SETTLED_ESCROW_STATES = frozenset({"released", "refunded"})
 # candidates re-probe on the grace cadence instead of every sweep.
 META_ORPHAN_PROBE_AT = "orphan_probe_at"
 
+# Metadata key counting definitive lock-less chain proofs (#3386): a 404
+# record or an already-settled record can never grow a live lock later, so
+# each stamps a miss. After _MAX_LOCKLESS_PROOFS misses the row is proven
+# bookkeeping-only and leaves the candidate set for good — it stays PENDING
+# (harmless: no on-chain funds can exist) but stops consuming batch slots.
+META_ORPHAN_PROBE_MISSES = "orphan_probe_misses"
+_MAX_LOCKLESS_PROOFS = 3
+
 ORPHAN_REFUND_REASON = "orphaned_lock_no_payment_row"
 
 # The refund endpoint answers 425 while the lock is not yet sealed — same
@@ -264,7 +272,7 @@ class OrphanedTaskEscrowSweeper:
         except Exception:  # noqa: BLE001 - the stamp is best-effort bookkeeping
             logger.debug("Could not stamp distributed tombstone for escrow %s", entry.escrow_id)
 
-    def _stamp_probe(self, entry: EscrowEntry) -> None:
+    def _stamp_probe(self, entry: EscrowEntry, *, lockless: bool = False) -> None:
         """Record the probe attempt so still-eligible candidates rotate out
         of the batch (#3012).
 
@@ -273,6 +281,14 @@ class OrphanedTaskEscrowSweeper:
         skips — so a full batch of persistent entry-specific failures cannot
         starve later recoverable escrows, and retries stay bounded to one
         probe per grace cadence. ``dry_run`` persists nothing.
+
+        ``lockless=True`` (#3386) is reserved for outcomes that can never
+        grow a live lock later — a 404 record or an already-settled record —
+        and additionally counts a lock-less proof. Mid-flight states, RPC
+        failures and ambiguous records pass ``False``: the lock may still be
+        sealing. After ``_MAX_LOCKLESS_PROOFS`` proofs the row leaves the
+        candidate set for good — it stays PENDING (harmless: no on-chain
+        funds can exist) but stops consuming batch slots.
         """
         if self.dry_run:
             return
@@ -281,6 +297,12 @@ class OrphanedTaskEscrowSweeper:
             return
         try:
             entry.metadata[META_ORPHAN_PROBE_AT] = time.time()
+            if lockless:
+                try:
+                    misses = int(entry.metadata.get(META_ORPHAN_PROBE_MISSES) or 0) + 1
+                except (TypeError, ValueError):
+                    misses = 1
+                entry.metadata[META_ORPHAN_PROBE_MISSES] = misses
             mgr.persist_entry(entry)
         except Exception:  # noqa: BLE001 - the stamp is best-effort bookkeeping
             logger.debug("Could not stamp orphan probe for escrow %s", entry.escrow_id)
@@ -299,6 +321,14 @@ class OrphanedTaskEscrowSweeper:
         # waits ~grace_seconds before the next chain read.
         return last_probe_f < cutoff
 
+    def _lockless_proven(self, entry: EscrowEntry) -> bool:
+        """True when the row has been proven lock-less often enough to retire
+        from the candidate set (#3386)."""
+        try:
+            return int(entry.metadata.get(META_ORPHAN_PROBE_MISSES) or 0) >= _MAX_LOCKLESS_PROOFS
+        except (TypeError, ValueError):
+            return False
+
     def _reconcile_candidate(self, entry: EscrowEntry, client: ChainEscrowClient, counts: dict[str, int]) -> None:
         """Point-read the chain for one candidate and adopt or refund it."""
         try:
@@ -312,7 +342,12 @@ class OrphanedTaskEscrowSweeper:
             return
         if not escrow_record_is_stranded(record):
             counts["skipped"] += 1
-            self._stamp_probe(entry)
+            # #3386: a 404 or an already-settled record can never grow a live
+            # lock later — count it as a lock-less proof so bookkeeping-only
+            # PENDING rows retire from the candidate set instead of re-probing
+            # forever. Ambiguous non-stranded records only stamp the probe.
+            lockless = record is None or _record_is_settled(record)
+            self._stamp_probe(entry, lockless=lockless)
             return
         if not record_matches_entry(record, entry):
             # #3381: the chain record under this task_id names different
@@ -465,9 +500,25 @@ class OrphanedTaskEscrowSweeper:
         if mgr is None or client is None:
             return counts
         cutoff = time.time() - self.grace_seconds
+
+        def _last_probe(entry: EscrowEntry) -> float:
+            try:
+                return float(entry.metadata.get(META_ORPHAN_PROBE_AT) or 0.0)
+            except (TypeError, ValueError):
+                return 0.0
+
+        # #3386: rows proven lock-less leave the candidate set, and the batch
+        # is ordered by last-probe time (never-probed first, created_at as
+        # tiebreak) instead of created_at — bookkeeping-only PENDING rows that
+        # can never strand a lock no longer pin the head of every batch ahead
+        # of real orphans.
         candidates = sorted(
-            (e for e in mgr.get_all_escrows() if e.status in _ORPHAN_ELIGIBLE_STATUSES and self._probe_due(e, cutoff)),
-            key=lambda e: e.created_at or 0.0,
+            (
+                e
+                for e in mgr.get_all_escrows()
+                if e.status in _ORPHAN_ELIGIBLE_STATUSES and self._probe_due(e, cutoff) and not self._lockless_proven(e)
+            ),
+            key=lambda e: (_last_probe(e), e.created_at or 0.0),
         )[: self.batch_size]
         for entry in candidates:
             counts["candidates"] += 1
