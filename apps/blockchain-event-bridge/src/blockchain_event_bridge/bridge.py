@@ -2,6 +2,7 @@
 
 import asyncio
 import inspect
+import time
 from collections import OrderedDict
 from typing import Any
 
@@ -40,6 +41,11 @@ class BlockchainEventBridge:
         self.settings = settings
         self._running = False
         self._tasks: set[asyncio.Task[Any]] = set()
+        # subscriber name -> run task, for /health liveness (#3750)
+        self._subscriber_tasks: dict[str, asyncio.Task[Any]] = {}
+        # monotonic timestamp of the last delivered block event (#3750)
+        self._last_block_event_at: float | None = None
+        self._started_at: float | None = None
         # height -> block payload awaiting finality confirmation
         self._pending_blocks: dict[int, dict[str, Any]] = {}
         # height -> block hash of blocks already acted on (bounded LRU)
@@ -74,6 +80,7 @@ class BlockchainEventBridge:
             self.block_subscriber.set_bridge(self)
             task = create_task_with_logging(self.block_subscriber.run(), name="block-subscriber")
             self._tasks.add(task)
+            self._subscriber_tasks["blocks"] = task
             logger.info("Block event subscriber started")
         if self.settings.subscribe_transactions:
             # CE-009: this topic is unauthenticated gossip — enabling it
@@ -86,14 +93,17 @@ class BlockchainEventBridge:
             self.transaction_subscriber.set_bridge(self)
             task = create_task_with_logging(self.transaction_subscriber.run(), name="transaction-subscriber")
             self._tasks.add(task)
+            self._subscriber_tasks["transactions"] = task
             logger.info("Transaction event subscriber started")
         if self.settings.subscribe_contracts:
             self.contract_subscriber = ContractEventSubscriber(self.settings)
             self.contract_subscriber.set_bridge(self)
             task = create_task_with_logging(self.contract_subscriber.run(), name="contract-subscriber")
             self._tasks.add(task)
+            self._subscriber_tasks["contracts"] = task
             logger.info("Contract event subscriber started")
         self._running = True
+        self._started_at = time.monotonic()
         logger.info("Blockchain event bridge started successfully")
 
     async def stop(self) -> None:
@@ -106,6 +116,9 @@ class BlockchainEventBridge:
         if self._tasks:
             await asyncio.gather(*self._tasks, return_exceptions=True)
         self._tasks.clear()
+        self._subscriber_tasks.clear()
+        self._last_block_event_at = None
+        self._started_at = None
         # BRIDGE-EVT-SUBSCRIBER-1 (#1431): cancelling the run tasks is not
         # enough — each subscriber's stop() releases its gossip
         # Subscription/broker (or the contract subscriber's HTTP client and
@@ -141,8 +154,53 @@ class BlockchainEventBridge:
         """Check if the bridge is running."""
         return self._running
 
+    def health_details(self) -> dict[str, Any]:
+        """Liveness detail for /health (#3750).
+
+        A dead subscriber task or a stale block-event stream must not
+        report healthy: hub once hid a ~2h bridge outage behind
+        ``bridge_running: true``. ``healthy`` is False when the bridge is
+        not running, any enabled subscriber's task has ended, or — while
+        the block subscriber is enabled — no block event has arrived within
+        ``block_event_stale_seconds``.
+        """
+        now = time.monotonic()
+        subscribers: dict[str, Any] = {}
+        healthy = self._running
+        for name, subscriber in (
+            ("blocks", self.block_subscriber),
+            ("transactions", self.transaction_subscriber),
+            ("contracts", self.contract_subscriber),
+        ):
+            if subscriber is None:
+                continue
+            task = self._subscriber_tasks.get(name)
+            alive = task is not None and not task.done()
+            last_event_at = getattr(subscriber, "last_event_at", None)
+            subscribers[name] = {
+                "alive": alive,
+                "last_event_age_seconds": round(now - last_event_at, 1) if last_event_at else None,
+            }
+            if not alive:
+                healthy = False
+        block_age = round(now - self._last_block_event_at, 1) if self._last_block_event_at else None
+        if self.block_subscriber is not None:
+            # Stale = no block event for longer than the threshold, measured
+            # from start while no event has ever arrived (startup grace).
+            stale_ref = self._last_block_event_at or self._started_at
+            stale_age = now - stale_ref if stale_ref is not None else 0.0
+            if stale_age > self.settings.block_event_stale_seconds:
+                healthy = False
+        return {
+            "bridge_running": self._running,
+            "healthy": healthy,
+            "seconds_since_last_block_event": block_age,
+            "subscribers": subscribers,
+        }
+
     async def handle_block_event(self, block_data: dict[str, Any]) -> None:
         """Handle a new block event."""
+        self._last_block_event_at = time.monotonic()
         event_type = "block"
         events_received_total.labels(event_type=event_type).inc()
         with event_processing_duration_seconds.labels(event_type=event_type).time():

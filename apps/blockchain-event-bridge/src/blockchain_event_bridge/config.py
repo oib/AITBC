@@ -75,6 +75,14 @@ class Settings(ServiceSettings):
     # Polling interval for contract event subscriber sleep
     polling_interval_seconds: int = Field(default=60)
 
+    # Gossip resilience (#3750): a subscription that delivers nothing for
+    # this long is resubscribed — a mesh leg whose Redis backend ended waits
+    # on its queue forever without raising, so errors alone never fire.
+    gossip_idle_timeout_seconds: float = Field(default=300.0, gt=0)
+    # /health reports unhealthy when no block event has arrived for this
+    # long while the block subscriber is enabled.
+    block_event_stale_seconds: float = Field(default=300.0, gt=0)
+
     @field_validator("blockchain_rpc_url")
     @classmethod
     def validate_blockchain_rpc_url(cls, v: str) -> str:

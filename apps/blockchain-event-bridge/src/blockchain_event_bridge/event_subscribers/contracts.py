@@ -2,6 +2,7 @@
 
 import asyncio
 import json
+import time
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
@@ -64,6 +65,8 @@ class ContractEventSubscriber:
             "CrossChainBridge": ["BridgeInitiated", "BridgeCompleted"],
         }
         self.last_processed_blocks: dict[str, int] = dict(self._load_checkpoints())
+        # monotonic timestamp of the last processed contract event (#3750)
+        self.last_event_at: float | None = None
 
     def set_bridge(self, bridge: "BlockchainEventBridge") -> None:
         """Set the bridge instance for event handling."""
@@ -243,6 +246,7 @@ class ContractEventSubscriber:
     async def _process_contract_event(self, contract_name: str, log: dict[str, Any]) -> None:
         """Process a contract event."""
         event_type = log.get("topics", [""])[0] if log.get("topics") else "Unknown"
+        self.last_event_at = time.monotonic()
         logger.info("Processing %s event: %s", contract_name, event_type)
         if self._bridge:
             if contract_name == "AgentStaking":
