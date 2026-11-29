@@ -105,7 +105,11 @@ contract BountyIntegrationTrust3621Test is Test {
 
         (,,,,,, AgentBounty.SubmissionStatus st,) = bounty.getSubmission(submissionId);
         assertEq(uint256(st), uint256(AgentBounty.SubmissionStatus.VERIFIED));
-        // stored accuracy 85 >= minAccuracy 80 → bounty completes and pays.
+        // #3625 integration: verification arms the challenge-period payout;
+        // it does not pay inline. Once claimed, the attested path pays.
+        assertEq(token.balanceOf(submitter), 0);
+        vm.warp(bounty.payoutChallengeDeadline(submissionId));
+        bounty.claimBountyPayout(bountyId, submissionId);
         assertGt(token.balanceOf(submitter), 0);
     }
 
