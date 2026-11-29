@@ -737,3 +737,36 @@ def test_reconcile_cli_list_and_fill(tmp_path: Path, monkeypatch: pytest.MonkeyP
     assert reconcile_mod.main(["fill", str(row_id), "0x" + "00" * 32]) == 1
     with pytest.raises(SystemExit):
         reconcile_mod.main(["bogus"])
+
+
+# --- cap env parsing (#3494) ---------------------------------------------------
+
+
+def test_cap_env_unparseable_refuses_startup(tmp_path, monkeypatch):
+    """OPS_MAX_PER_DAY=36,000,000 (the README's own formatting) used to
+    silently become the 5 AIT default — now startup refuses, naming the var."""
+    monkeypatch.setenv("OPS_MAX_PER_DAY", "36,000,000")
+    with pytest.raises(ValueError, match="OPS_MAX_PER_DAY"):
+        Config.from_env()
+
+
+def test_cap_env_zero_and_negative_refused(tmp_path, monkeypatch):
+    for bad in ("0", "-5"):
+        monkeypatch.setenv("OPS_MAX_PER_TX", bad)
+        with pytest.raises(ValueError, match="OPS_MAX_PER_TX"):
+            Config.from_env()
+
+
+def test_cap_env_above_sane_ceiling_refused(tmp_path, monkeypatch):
+    monkeypatch.setenv("OPS_MAX_PER_DAY", str(3_600_000_001))
+    with pytest.raises(ValueError, match="sane ceiling"):
+        Config.from_env()
+
+
+def test_cap_env_valid_and_unset_pass(tmp_path, monkeypatch):
+    monkeypatch.delenv("OPS_MAX_PER_TX", raising=False)
+    monkeypatch.delenv("OPS_MAX_PER_DAY", raising=False)
+    cfg = Config.from_env()
+    assert cfg.max_per_tx == 36_000_000 and cfg.max_per_day == 180_000_000
+    monkeypatch.setenv("OPS_MAX_PER_TX", "72000000")
+    assert Config.from_env().max_per_tx == 72_000_000
