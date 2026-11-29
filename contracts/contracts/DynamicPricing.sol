@@ -799,7 +799,12 @@ contract DynamicPricing is Ownable, ReentrancyGuard, Pausable, IEnergyPricing {
             "Invalid AIT/EUR"
         );
         require(_observedAt > 0, "Observed at must be positive");
-        require(_observedAt <= block.timestamp + 60, "Observed at is in the future");
+        // A rate getEnergyFloor would immediately reject must never replace a
+        // valid one: no future timestamps, nothing older than maxRateAge, and
+        // no regression behind the stored observation (#3673).
+        require(_observedAt <= block.timestamp, "Observed at is in the future");
+        require(block.timestamp - _observedAt <= maxRateAge, "Observed at is stale");
+        require(_observedAt >= energyRate.observedAt, "Observed at regresses stored rate");
         require(bytes(_sourceKind).length > 0, "Empty source kind");
 
         uint256 version = energyRate.version + 1;
