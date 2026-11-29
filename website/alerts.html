@@ -3,33 +3,33 @@
 <head>
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
-    <title>Alerts — AITBC</title>
-    <meta name="description" content="Prometheus alerts firing across the AITBC fleet and the watcher event history">
-    <meta property="og:title" content="Alerts — AITBC">
-    <meta property="og:description" content="Prometheus alerts firing across the AITBC fleet and the watcher event history">
+    <title>Network Status — AITBC</title>
+    <meta name="description" content="Public network status for AITBC: island availability, block production, validator participation, service availability, and incidents.">
+    <meta property="og:title" content="Network Status — AITBC">
+    <meta property="og:description" content="Public network status for AITBC: island availability, block production, validator participation, service availability, and incidents.">
     <meta property="og:type" content="website">
     <meta property="og:url" content="https://hub.aitbc.bubuit.net/alerts.html">
     <meta property="og:image" content="https://hub.aitbc.bubuit.net/favicon.svg">
     <meta name="twitter:card" content="summary">
     <link rel="canonical" href="https://hub.aitbc.bubuit.net/alerts.html">
     <meta name="robots" content="index, follow">
-    <link rel="icon" type="image/svg+xml" href="/favicon.svg?v=a796ece0c7feab23">
+    <link rel="icon" type="image/svg+xml" href="/favicon.svg?v=bcabdc1d4c3a5de7">
 
     <!-- Stylesheet -->
-    <link rel="stylesheet" href="/style.css?v=a796ece0c7feab23">
+    <link rel="stylesheet" href="/style.css?v=bcabdc1d4c3a5de7">
 
     <!-- External libraries -->
-    <script src="config.js?v=a796ece0c7feab23" defer></script>
-    <script src="alerts.js?v=a796ece0c7feab23" defer></script>
-    <script src="nav.js?v=a796ece0c7feab23" defer></script>
-    <script src="status.js?v=a796ece0c7feab23" defer></script>
+    <script src="config.js?v=bcabdc1d4c3a5de7" defer></script>
+    <script src="network-status.js?v=bcabdc1d4c3a5de7" defer></script>
+    <script src="nav.js?v=bcabdc1d4c3a5de7" defer></script>
+    <script src="status.js?v=bcabdc1d4c3a5de7" defer></script>
 </head>
 <body>
     <!-- aitbc-skip:start -->
     <a href="#main" class="skip-link">Skip to content</a>
     <!-- aitbc-skip:end -->
     <div class="container">
-        <noscript><p class="endpoint-note">This page renders live data via JavaScript. Machine-readable sources: <a href="/explorer-api/api/alerts">Alerts API</a> &middot; <a href="/explorer-api/api/alerts/history">event history</a> &middot; <a href="/llms.txt">llms.txt</a>.</p></noscript>
+        <noscript><p class="endpoint-note">This page renders live data via JavaScript. Machine-readable sources: <a href="/explorer-api/api/status/public">public status API</a> &middot; <a href="/llms.txt">llms.txt</a>.</p></noscript>
         <header>
             <!-- aitbc-menu:start -->
             <nav class="header-nav" aria-label="Main">
@@ -44,8 +44,8 @@
                 <a href="/messages.html">Messages</a>
             </nav>
             <!-- aitbc-menu:end -->
-            <h1>Network Alerts</h1>
-            <p class="subtitle">Prometheus alerts firing across the fleet, and the alert watcher's event log</p>
+            <h1>Network Status</h1>
+            <p class="subtitle">Island availability, block production, validator participation, and incidents</p>
         </header>
 
         <!-- aitbc-status:start -->
@@ -55,80 +55,70 @@
         <main id="main" tabindex="-1">
             <span id="sr-announcer" class="visually-hidden" role="status" aria-live="polite"></span>
 
-        <div id="alerts-summary" class="alerts-summary is-loading" role="status" aria-live="polite">
+        <div id="status-summary" class="alerts-summary is-loading" role="status" aria-live="polite">
             <span class="alerts-summary-dot" aria-hidden="true"></span>
-            <span class="alerts-summary-title">Checking alerts...</span>
+            <span class="alerts-summary-title">Checking network status...</span>
             <span class="alerts-summary-detail"></span>
         </div>
 
-        <!-- Firing Now -->
+        <!-- Island & consensus -->
         <div class="card">
-            <h2>Firing Now</h2>
-            <div id="firing-container">
-                <p class="loading">Loading alerts...</p>
-            </div>
-            <div id="pending-container" hidden>
-                <h3 class="alerts-subtitle">Pending (firing soon)</h3>
-                <div id="pending-list"></div>
-            </div>
-        </div>
-
-        <!-- Service Health -->
-        <div class="card">
-            <h2>Service Health</h2>
-            <div class="health-grid" id="health-grid">
-                <div class="health-item" aria-busy="true" data-service="marketplace">
+            <h2>Island &amp; Consensus</h2>
+            <div class="health-grid" id="chain-grid">
+                <div class="health-item" data-service="island">
                     <div class="health-status loading"></div>
-                    <div class="health-name">Marketplace API</div>
+                    <div class="health-name">Island availability</div>
                     <div class="health-latency">Checking&hellip;</div>
                 </div>
-                <div class="health-item" aria-busy="true" data-service="explorer">
+                <div class="health-item" data-service="blocks">
+                    <div class="health-status loading"></div>
+                    <div class="health-name">Block production</div>
+                    <div class="health-latency">Checking&hellip;</div>
+                </div>
+                <div class="health-item" data-service="validators">
+                    <div class="health-status loading"></div>
+                    <div class="health-name">Validator participation</div>
+                    <div class="health-latency">Checking&hellip;</div>
+                </div>
+            </div>
+            <p class="endpoint-note" id="chain-note"></p>
+        </div>
+
+        <!-- Public services -->
+        <div class="card">
+            <h2>Services</h2>
+            <div class="health-grid" id="services-grid">
+                <div class="health-item" data-service="marketplace">
+                    <div class="health-status loading"></div>
+                    <div class="health-name">Marketplace</div>
+                    <div class="health-latency">Checking&hellip;</div>
+                </div>
+                <div class="health-item" data-service="bridge">
+                    <div class="health-status loading"></div>
+                    <div class="health-name">ETH bridge</div>
+                    <div class="health-latency">Checking&hellip;</div>
+                </div>
+                <div class="health-item" data-service="registry">
+                    <div class="health-status loading"></div>
+                    <div class="health-name">Agent registry</div>
+                    <div class="health-latency">Checking&hellip;</div>
+                </div>
+                <div class="health-item" data-service="explorer">
                     <div class="health-status loading"></div>
                     <div class="health-name">Explorer API</div>
                     <div class="health-latency">Checking&hellip;</div>
                 </div>
-                <div class="health-item" aria-busy="true" data-service="coordinator">
-                    <div class="health-status loading"></div>
-                    <div class="health-name">Coordinator API</div>
-                    <div class="health-latency">Checking&hellip;</div>
-                </div>
-                <div class="health-item" aria-busy="true" data-service="prometheus">
-                    <div class="health-status loading"></div>
-                    <div class="health-name">Prometheus</div>
-                    <div class="health-latency">Checking&hellip;</div>
-                </div>
-                <div class="health-item" aria-busy="true" data-service="watcher">
-                    <div class="health-status loading"></div>
-                    <div class="health-name">Alert Watcher</div>
-                    <div class="health-latency">Checking&hellip;</div>
-                </div>
             </div>
         </div>
 
+        <!-- Incidents (sanitized public projection) -->
         <div class="card">
-            <h2>Alert Event History</h2>
-            <div id="events-container">
-                <p class="loading">Loading event history...</p>
+            <h2>Incidents</h2>
+            <p class="endpoint-note" id="incidents-note">Public incident categories only — internal alert details are operator-only.</p>
+            <div id="incidents-container">
+                <p class="loading">Loading incidents...</p>
             </div>
             <p class="alerts-updated" id="updated-note"></p>
-        </div>
-
-        <div class="card" id="journal">
-            <div class="journal-head">
-                <h2>Service Journal</h2>
-                <div class="journal-controls">
-                    <select id="journal-unit" aria-label="Filter journal by service unit"><option value="">all aitbc units</option></select>
-                    <select id="journal-priority" aria-label="Filter journal by minimum priority">
-                        <option value="warning">warning+</option>
-                        <option value="err">err+</option>
-                    </select>
-                </div>
-            </div>
-            <p class="endpoint-note">fleet-wide counts from the collector (rolling window); the entry list below is this host only</p>
-            <div id="journal-nodes" class="journal-nodes"></div>
-            <div id="journal-container">
-                <p class="loading">Loading journal...</p>
-            </div>
         </div>
         </main>
         <!-- aitbc-footer:start -->
