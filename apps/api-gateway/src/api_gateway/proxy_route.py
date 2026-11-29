@@ -29,6 +29,7 @@ if TYPE_CHECKING:
         SERVICES,
         _OPS_ERRORS,
         _V2_SERVICE_URLS,
+        _service_enabled,
         app,
         check_circuit_breaker,
         logger,
@@ -105,7 +106,7 @@ def _resolve_target(path: str) -> tuple[str, str] | JSONResponse:
         # no rewrites, no sub-prefix carving, so nothing here can collide with
         # the v1 table.
         qualifier, _, upstream_path = path[len("v2/") :].partition("/")
-        base = _V2_SERVICE_URLS.get(qualifier)
+        base = _V2_SERVICE_URLS.get(qualifier) if _service_enabled(qualifier) else None
         if base is None:
             return JSONResponse(
                 status_code=status.HTTP_404_NOT_FOUND,
@@ -240,6 +241,8 @@ def resolve_v1_route(path: str) -> tuple[str, str] | None:
     Returns None when nothing claims it.
     """
     for name, config in SERVICES.items():
+        if not _service_enabled(name):
+            continue
         prefix = str(config["prefix"]).lstrip("/")
         if path == prefix or path.startswith(prefix + "/"):
             matched = name
