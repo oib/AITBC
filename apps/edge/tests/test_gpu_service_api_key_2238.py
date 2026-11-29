@@ -6,7 +6,8 @@ from fastapi import HTTPException
 
 from aitbc_edge.clients.gpu_service import GPUServiceClient
 from aitbc_edge.config import Settings
-from aitbc_edge.routers.gpu import ScanGPUsRequest, scan_gpus
+from aitbc_edge.routers.gpu import ScanGPUsRequest, advertise_to_market, get_gpu_listing, get_gpu_metrics, list_gpus, scan_gpus
+from aitbc_edge.services import gpu_service as gpu_service_mod
 
 
 @pytest.mark.asyncio
@@ -61,3 +62,51 @@ async def test_scan_gpus_maps_upstream_5xx_to_502():
     with pytest.raises(HTTPException) as exc_info:
         await scan_gpus(None, ScanGPUsRequest(miner_id="m1"), _FailingService())
     assert exc_info.value.status_code == 502
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("operation", "upstream", "expected"),
+    [
+        ("list", 401, 401),
+        ("list", 403, 403),
+        ("metrics", 401, 401),
+        ("metrics", 503, 502),
+        ("advertise", 401, 401),
+        ("advertise", 503, 502),
+        ("detail", 401, 401),
+    ],
+)
+async def test_gpu_routes_map_refusal_without_using_list_mirror(monkeypatch, operation, upstream, expected):
+    class RefusingClient:
+        async def __aenter__(self):
+            return self
+
+        async def __aexit__(self, *exc):
+            return False
+
+        async def refuse(self, *args):
+            request = httpx.Request("GET", "http://gpu.invalid/")
+            response = httpx.Response(upstream, request=request, text="private upstream detail")
+            response.raise_for_status()
+
+        get_miner_gpus = get_gpu_metrics = refuse
+
+    async def mirror(*args):
+        return [{"id": "stale"}]
+
+    monkeypatch.setattr(gpu_service_mod.settings, "edge_gpu_miner_id", "miner-1")
+    monkeypatch.setattr(gpu_service_mod, "GPUServiceClient", RefusingClient)
+    monkeypatch.setattr(gpu_service_mod.GPUService, "_mirrored_listings", mirror)
+    service = gpu_service_mod.GPUService()
+    with pytest.raises(HTTPException) as exc_info:
+        if operation == "list":
+            await list_gpus(None, service)
+        elif operation == "metrics":
+            await get_gpu_metrics(None, "gpu-1", service)
+        elif operation == "detail":
+            await get_gpu_listing(None, "gpu-1", service)
+        else:
+            await advertise_to_market(None, service)
+    assert exc_info.value.status_code == expected
+    assert exc_info.value.detail == f"GPU service {operation} failed (HTTP {upstream})"

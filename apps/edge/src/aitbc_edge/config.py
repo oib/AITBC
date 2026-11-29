@@ -49,6 +49,7 @@ class Settings(ServiceSettings):
     # GPU service settings
     gpu_service_host: str = "localhost"
     gpu_service_port: int = 8101
+    edge_gpu_miner_id: str = ""
     # API key presented to the gpu service as X-Api-Key (#2238). Its
     # APIKeyAuthenticator gates state-changing endpoints (edge-gpu scan,
     # gpu queue) whenever auth_enabled=true and a key is configured —

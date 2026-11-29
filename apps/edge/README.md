@@ -60,3 +60,12 @@ Paid compute admission is read-only validation before a request is enqueued; it 
 - Neither setting has a default. Paid compute returns HTTP 503 if either is missing or the provider wallet is malformed. An invalid floor is rejected when settings load.
 - The caller needs a signed JWT `wallet` claim matching the escrow buyer. That claim must come from wallet-authenticated agent login or another trusted issuer; Edge only consumes the verified claim.
 - `expected_amount` remains an optional caller-declared ceiling checked in addition to the operator floor. It cannot reduce or bypass `EDGE_MIN_ESCROW_AIT`.
+
+## Registered GPU inventory
+
+Set `EDGE_GPU_MINER_ID` to the local miner's public `MINER_ID`. When it is
+unconfigured, edge GPU inventory routes report 503 rather than guessing which
+registered GPUs belong to this node. `GPU_SERVICE_API_KEY` is required when the
+GPU service has authentication enabled. The consumer GPU catalogue is never used
+as node inventory. Old unscoped mirror rows are no longer served as inventory,
+and no automatic purge is performed.

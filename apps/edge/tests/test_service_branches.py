@@ -453,11 +453,15 @@ class _StubGPUClient:
     async def get_gpu_profiles(self, *a, **kw):
         return list(self.profiles)
 
+    async def get_miner_gpus(self, *a, **kw):
+        return list(self.profiles)
+
 
 @pytest.mark.asyncio
 async def test_list_gpus_does_not_duplicate_listing_rows(monkeypatch, engine):
     """#1385: every list_gpus call appended a fresh gpu_listings row per
     profile with no dedup — the table grew on every read."""
+    monkeypatch.setattr(gpu_svc_mod.settings, "edge_gpu_miner_id", "miner-1")
     _patch_sessions(monkeypatch, engine, gpu_svc_mod)
     _StubGPUClient.profiles = [
         {"id": "gpu-a", "model": "RTX 4090", "memory_gb": 24, "region": "eu", "capabilities": ["inference"]},
@@ -479,10 +483,11 @@ async def test_list_gpus_does_not_duplicate_listing_rows(monkeypatch, engine):
 
 @pytest.mark.asyncio
 async def test_get_gpu_listing_falls_back_to_db(monkeypatch, engine):
+    monkeypatch.setattr(gpu_svc_mod.settings, "edge_gpu_miner_id", "miner-1")
     _patch_sessions(monkeypatch, engine, gpu_svc_mod)
 
     class _FailingClient(_StubGPUClient):
-        async def get_gpu_profiles(self, *a, **kw):
+        async def get_miner_gpus(self, *a, **kw):
             raise httpx.ConnectError("gpu service down")
 
     monkeypatch.setattr(gpu_svc_mod, "GPUServiceClient", _FailingClient)
@@ -496,6 +501,7 @@ async def test_get_gpu_listing_falls_back_to_db(monkeypatch, engine):
                 cuda_version="12.1",
                 region="ap",
                 capabilities=["edge"],
+                miner_id="miner-1",
             )
         )
         await session.commit()
@@ -511,10 +517,11 @@ async def test_get_gpu_listing_falls_back_to_db(monkeypatch, engine):
 @pytest.mark.asyncio
 async def test_advertise_to_market_reports_failure_without_raising(monkeypatch):
     """Market advertise must degrade to a labelled failure, not an exception."""
+    monkeypatch.setattr(gpu_svc_mod.settings, "edge_gpu_miner_id", "miner-1")
     import httpx as _httpx
 
     class _FailingProfiles(_StubGPUClient):
-        profiles = [{"model": "RTX", "memory_gb": 8}]
+        profiles = [{"id": "gpu-a", "model": "RTX", "memory_gb": 8}]
 
     async def _boom(*a, **kw):
         raise _httpx.ConnectError("market down")
