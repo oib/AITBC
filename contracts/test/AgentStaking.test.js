@@ -211,7 +211,7 @@ describe("AgentStaking High-Priority Tests", function () {
       expect(event).to.exist;
       expect(event.args[0]).to.equal(stakeId); // stakeId
       expect(event.args[1]).to.equal(staker.address); // staker
-      expect(event.args[2]).to.equal(ethers.parseEther("900")); // totalAmount
+      expect(event.args[2]).to.equal(ethers.parseEther("1000")); // totalAmount
       expect(event.args[3]).to.be.at.least(0); // totalRewards
 
       // Verify stake status changed to COMPLETED
@@ -219,17 +219,19 @@ describe("AgentStaking High-Priority Tests", function () {
       expect(stakeAfter[6]).to.equal(2); // status = COMPLETED
 
       // #1112: accumulatedRewards is unfunded — the staker receives the
-      // penalized principal only; funded rewards go through claimPoolRewards.
+      // full principal only; funded rewards go through claimPoolRewards.
+      // #3531: no early-exit penalty — this exit began at endTime.
       const balanceAfter = await paymentToken.balanceOf(staker.address);
-      expect(balanceAfter).to.equal(balanceBefore + ethers.parseEther("900"));
+      expect(balanceAfter).to.equal(balanceBefore + ethers.parseEther("1000"));
     });
 
-    it("Should apply early unbonding penalty if completed within 30 days", async function () {
+    it("Should not penalise an on-time exit completed within 30 days of lock end", async function () {
       // Get accumulated rewards before completion
       const stakeBefore = await agentStaking.getStake(stakeId);
       const accumulatedRewards = stakeBefore[7];
 
-      // Advance time by only 10 days (less than 30-day penalty window)
+      // Advance time by only 10 days past the unbonding period — still an
+      // on-time exit under #3531 (no penalty window exists anymore).
       await ethers.provider.send("evm_increaseTime", [10 * 24 * 60 * 60]);
       await ethers.provider.send("evm_mine");
 
@@ -240,10 +242,11 @@ describe("AgentStaking High-Priority Tests", function () {
       const tx = await agentStaking.connect(staker).completeUnbonding(stakeId);
       const receipt = await tx.wait();
 
-      // Verify penalty was applied (10% of 1000 AITBC = 100 AITBC) and the
-      // penalty went to the owner — #1112: no unfunded rewards are paid.
+      // #3531: completing 10 days after lock end is still an on-time exit —
+      // unbonding began at endTime, so the full 1000 AITBC principal returns
+      // and no penalty reaches the owner.
       const balanceAfter = await paymentToken.balanceOf(staker.address);
-      const expectedBalance = balanceBefore + ethers.parseEther("900"); // 1000 - 100 penalty
+      const expectedBalance = balanceBefore + ethers.parseEther("1000");
       expect(balanceAfter).to.equal(expectedBalance);
     });
   });
