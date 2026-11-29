@@ -85,6 +85,7 @@ contract TreasuryManager is ITreasuryManager, Ownable, ReentrancyGuard, Pausable
     event TreasuryDeposited(address indexed depositor, uint256 amount);
     event TreasuryWithdrawn(address indexed recipient, uint256 amount);
     event CategoryDeactivated(string indexed category);
+    event DaoGovernanceUpdated(address indexed previous, address indexed current);
 
     // Errors
     error InvalidAmount(uint256 amount);
@@ -148,12 +149,35 @@ contract TreasuryManager is ITreasuryManager, Ownable, ReentrancyGuard, Pausable
             registry.registerContract(contractId, address(this));
         }
 
-        // Get DAO governance address from registry
-        try registry.getContract(keccak256(abi.encodePacked("DAOGovernance"))) returns (address govAddress) {
-            daoGovernance = govAddress;
-        } catch {
-            // DAO governance not found, keep as zero address
+        // Get DAO governance address from registry. #3600: the live DAO is
+        // DAOGovernanceEnhanced, which must register under its own id (the
+        // registry allows one id per address), so try both agreed ids —
+        // 'DAOGovernance' first for legacy deployments.
+        daoGovernance = _resolveDaoFromRegistry();
+    }
+
+    function _resolveDaoFromRegistry() internal view returns (address) {
+        bytes32[2] memory ids = [
+            keccak256(abi.encodePacked("DAOGovernance")),
+            keccak256(abi.encodePacked("DAOGovernanceEnhanced"))
+        ];
+        for (uint256 i; i < ids.length; ++i) {
+            try registry.getContract(ids[i]) returns (address govAddress) {
+                if (govAddress != address(0)) return govAddress;
+            } catch {}
         }
+        return address(0);
+    }
+
+    /**
+     * @dev #3600: repair path for the DAO link — the registry lookup above
+     * runs once at initialize and there was no way to fix a wrong or
+     * missing resolution (Enhanced registers under its own id).
+     */
+    function setDaoGovernance(address _daoGovernance) external onlyOwner {
+        address previous = daoGovernance;
+        daoGovernance = _daoGovernance;
+        emit DaoGovernanceUpdated(previous, _daoGovernance);
     }
 
     /**
