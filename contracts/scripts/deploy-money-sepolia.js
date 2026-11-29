@@ -290,6 +290,50 @@ function postDeployCalls(step, env) {
   return calls;
 }
 
+/**
+ * #3654: is this authorization already in place on-chain? Resume runs must
+ * skip calls that would revert (addOracle, addSupportedAgent,
+ * authorizeArbiter are non-idempotent). Returns false for calls with no
+ * state read — setters are idempotent and re-sending is harmless.
+ */
+async function authorizationInPlace(step, call, c) {
+  const arg = call.args[0];
+  switch (`${step.name}.${call.fn}`) {
+    case "ZKReceiptVerifier.addAuthorizedVerifier":
+      return c.authorizedVerifiers(arg);
+    case "PaymentProcessor.authorizePayee":
+      return c.authorizedPayees(arg);
+    case "PaymentProcessor.authorizePayer":
+      return c.authorizedPayers(arg);
+    case "PaymentProcessor.authorizeReleaseVerifier":
+      return c.releaseVerifiers(arg);
+    case "EscrowService.authorizeOracle":
+      return c.authorizedOracles(arg);
+    case "EscrowService.authorizeArbiter":
+      return c.authorizedArbiters(arg);
+    case "AgentStaking.addOracle":
+      return c.authorizedOracles(arg);
+    case "AgentStaking.addSupportedAgent": {
+      const m = await c.agentMetrics(arg);
+      const wallet = m.agentWallet !== undefined ? m.agentWallet : m[0];
+      return wallet.toLowerCase() !== "0x0000000000000000000000000000000000000000";
+    }
+    default:
+      return false;
+  }
+}
+
+/** Run post-deploy calls, skipping authorizations already in place. */
+async function runPostDeployCalls(step, c, address, sendCall, env) {
+  for (const call of postDeployCalls(step, env)) {
+    if (await authorizationInPlace(step, call, c)) {
+      console.log(`${step.name}.${call.fn}(${call.args.join(", ")}): already in place — skipping`);
+      continue;
+    }
+    await sendCall(`${step.name}.${call.fn}`, address, c.interface.encodeFunctionData(call.fn, call.args));
+  }
+}
+
 async function main() {
   // Hardhat 3 run task rejects unknown flags, so --live cannot always be
   // passed on the CLI; MONEY_DEPLOY_LIVE=1 is the env equivalent.
@@ -486,9 +530,7 @@ async function main() {
     contracts[step.name] = c;
 
     if (step.name === "ZKReceiptVerifier") {
-      for (const call of postDeployCalls(step, env)) {
-        await sendCall(`${step.name}.${call.fn}`, address, c.interface.encodeFunctionData(call.fn, call.args));
-      }
+      await runPostDeployCalls(step, c, address, sendCall, env);
       continue; // no Ownable / no transferOwnership
     }
     if (!step.ownable) {
@@ -498,20 +540,28 @@ async function main() {
 
     // Only run owner calls while the deployer still owns the contract —
     // on resume after a prior transferOwnership the Safe already owns it.
+    // #3654: an owner() read failure is FATAL after retries — treating it
+    // as "not the deployer" used to skip transferOwnership and still print
+    // "Deploy complete", stranding ownership on the disposable key.
     let currentOwner;
-    try {
-      currentOwner = await c.owner();
-    } catch {
-      currentOwner = null;
+    let ownerReadErr;
+    for (let i = 0; i < 5 && currentOwner === undefined; i++) {
+      try {
+        currentOwner = await c.owner();
+      } catch (e) {
+        ownerReadErr = e;
+        await new Promise((r) => setTimeout(r, 3000));
+      }
     }
-    if (!currentOwner || currentOwner.toLowerCase() !== deployer.address.toLowerCase()) {
-      console.log(`${step.name}: owner is ${currentOwner ?? "n/a"} — skipping authorisations/transferOwnership`);
+    if (currentOwner === undefined) {
+      throw new Error(`${step.name}: owner() read failed after retries: ${ownerReadErr}`);
+    }
+    if (currentOwner.toLowerCase() !== deployer.address.toLowerCase()) {
+      console.log(`${step.name}: owner is ${currentOwner} — skipping authorisations/transferOwnership`);
       continue;
     }
 
-    for (const call of postDeployCalls(step, env)) {
-      await sendCall(`${step.name}.${call.fn}`, address, c.interface.encodeFunctionData(call.fn, call.args));
-    }
+    await runPostDeployCalls(step, c, address, sendCall, env);
     await sendCall(
       `${step.name}.transferOwnership`,
       address,
