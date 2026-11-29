@@ -46,7 +46,52 @@ def _normalize_sell_quote(quote: dict[str, Any]) -> dict[str, Any]:
     }
 
 
-def _normalize_sell_lock(lock: dict[str, Any]) -> dict[str, Any]:
+# Ordered (substring → code) rules — first match wins, so more specific
+# buckets precede the generic ones.
+_PUBLIC_ERROR_KEYWORDS = (
+    ("fee float deficit", "fee_float"),
+    ("sweep fee", "fee_float"),
+    ("deadline", "deadline"),
+    ("unverifiable", "unverifiable"),
+    ("cap", "cap"),
+    ("exceeds", "cap"),
+    ("stale", "stale_price"),
+    ("nonce", "sweep"),
+    ("blob", "sweep"),
+    ("unlandable", "sweep"),
+    ("sweep", "sweep"),
+    ("quote", "unmatched"),
+    ("orphan", "unmatched"),
+    ("match", "unmatched"),
+    ("release", "release_failed"),
+    ("failed", "release_failed"),
+    ("dropped", "release_failed"),
+    ("reverted", "release_failed"),
+    ("never reached", "release_failed"),
+)
+
+
+def _public_error_code(error: Any) -> str | None:
+    """Coarse, non-sensitive error bucket for the unauthenticated status
+    route (#3354).
+
+    The ledger ``error`` column carries operator-useful detail — exception
+    strings, escrow float balances, ``operator:`` audit notes — none of
+    which belongs on a public endpoint. This maps it to a small fixed
+    vocabulary; the raw text stays on the admin-keyed surfaces.
+    """
+    if not error:
+        return None
+    e = str(error).lower()
+    if e.startswith("operator:"):
+        return "operator"
+    for needle, code in _PUBLIC_ERROR_KEYWORDS:
+        if needle in e:
+            return code
+    return "other"
+
+
+def _normalize_sell_lock(lock: dict[str, Any], *, public: bool = False) -> dict[str, Any]:
     return {
         "id": lock.get("id"),
         "quote_id": lock.get("quote_id"),
@@ -61,7 +106,9 @@ def _normalize_sell_lock(lock: dict[str, Any]) -> dict[str, Any]:
         "settle_tx_hash": lock.get("settle_tx_hash"),
         "refund_tx_hash": lock.get("refund_tx_hash"),
         "locked_height": lock.get("locked_height"),
-        "error": lock.get("error"),
+        # #3354: the public status route gets a coarse bucket, never the
+        # raw ledger error; admin-keyed callers keep the detail.
+        "error": _public_error_code(lock.get("error")) if public else lock.get("error"),
         "created_at": lock.get("created_at"),
         "released_at": lock.get("released_at"),
         "settled_at": lock.get("settled_at"),
