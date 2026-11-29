@@ -399,25 +399,49 @@ def _escrow_credential_password(cfg: SellConfig) -> str:
     return _credential_via_systemd_creds(cfg)
 
 
+def _check_key_slot_file(path: Any, what: str) -> None:
+    """The escrow wallet JSON gets the same custody check as the sealed
+    credential: absolute path, owned by root or the service account, and
+    readable by nobody else (#3358 — only the credential file was checked,
+    the key slot itself was not)."""
+    import stat
+    from pathlib import Path
+
+    path = Path(path)
+    if not path.is_absolute():
+        raise _CredentialMissing(f"{what} path not absolute")
+    try:
+        st = path.stat()
+    except OSError:
+        raise _CredentialMissing(f"{what} file missing or unreadable") from None
+    if st.st_uid not in (0, os.geteuid()):
+        raise _CredentialMissing(f"{what} file not owned by root or the service user")
+    if stat.S_IMODE(st.st_mode) != 0o600:
+        raise _CredentialMissing(f"{what} file mode not 0600")
+
+
 def _load_escrow_key(cfg: SellConfig) -> Any:
     """Decrypt the escrow key slot and return the private key object.
 
-    Mirrors aitbc_ops_signer.signer._load_wallet/_private_key: wallet JSON
-    carries ``address`` + ``private_key`` (``decrypt_value``-sealed dict or
-    hex). The key exists only inside the caller's frame.
+    Mirrors aitbc_ops_signer.signer._load_wallet/_private_key, tightened for
+    the escrow slot (#3358): the wallet JSON must be owner-only 0600, and
+    ``private_key`` must be a ``decrypt_value``-sealed dict — a plaintext
+    hex key in the slot is refused outright. The decrypted key exists only
+    inside the caller's frame.
     """
     from pathlib import Path
 
     from aitbc.security.encryption import decrypt_value
     from eth_keys import keys as eth_keys
 
-    data: dict[str, Any] = json.loads(Path(cfg.escrow_wallet_path).read_text())
+    wallet_path = Path(cfg.escrow_wallet_path)
+    _check_key_slot_file(wallet_path, "escrow wallet")
+    data: dict[str, Any] = json.loads(wallet_path.read_text())
     priv = data.get("private_key")
-    if isinstance(priv, dict):
-        priv = decrypt_value(priv, _escrow_credential_password(cfg))
-    if not isinstance(priv, str):
-        raise ValueError("escrow wallet carries no private_key")
-    hexkey = priv[2:] if priv.startswith("0x") else priv
+    if not isinstance(priv, dict):
+        raise ValueError("escrow wallet private_key must be credential-sealed — plaintext key material refused")
+    hexkey = decrypt_value(priv, _escrow_credential_password(cfg))
+    hexkey = hexkey[2:] if hexkey.startswith("0x") else hexkey
     key = eth_keys.PrivateKey(bytes.fromhex(hexkey))
     derived = key.public_key.to_checksum_address()
     if canonical_address(derived).lower() != cfg.escrow_address.lower():
@@ -896,9 +920,13 @@ async def poll_sells_once() -> dict[str, Any]:
     except ValueError as e:
         return {"scanned": 0, "recorded": 0, "processed": 0, "skipped": True, "reason": str(e)}
 
-    key_error = _validate_escrow_key(cfg)
-    if key_error:
-        return {"scanned": 0, "recorded": 0, "processed": 0, "skipped": True, "reason": key_error}
+    # Cheap per-poll gate: the slot's presence/ownership/mode is stat-only —
+    # no decrypt, no systemd-creds spawn. Full key validation runs once at
+    # startup and inside every signing call (#3358).
+    try:
+        _check_key_slot_file(cfg.escrow_wallet_path, "escrow wallet")
+    except _CredentialMissing as e:
+        return {"scanned": 0, "recorded": 0, "processed": 0, "skipped": True, "reason": f"escrow key slot unusable: {e}"}
     # #3328: the ETH release key is preflighted too — a bad/missing key
     # must park the whole lane, not fail row-by-row into the refund path.
     release_key, release_key_error = wdm._validate_release_key()
