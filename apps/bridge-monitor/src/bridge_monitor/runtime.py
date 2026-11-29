@@ -21,11 +21,12 @@ from .storage import (
     canon_tx_hash,
     count_pending_retry,
     create_deposit,
-    depositor_tx_hashes,
     fail_stale_manual_pending,
     get_cursor,
     get_stranded_deposits,
     get_submitted_deposits,
+    match_outbound_refund,
+    reclassify_outbound_releases,
     record_outbound,
     release_sources,
     set_cursor,
@@ -257,9 +258,10 @@ class BridgeMonitorRuntime:
         """Ledger a send *from* the bridge wallet into bridge_outbound (B13).
 
         Kind, by strongest evidence first: the tx hash itself appearing in
-        the wallet's ``eth_withdrawals`` (release leg) -> ``withdrawal``;
-        ``to`` a recorded depositor -> ``refund`` (matched_deposit_tx set);
-        ``to`` a funding source -> ``withdrawal`` (float return); a send to
+        the wallet's release-leg tables -> ``withdrawal``; ``to`` the
+        depositor of a terminal unpaid deposit, bounded by that deposit's
+        amount -> ``refund`` (matched_deposit_tx set); ``to`` a funding
+        source -> ``withdrawal`` (float return); a send to
         the wallet itself -> ``self_send`` (only gas is lost — the value
         returns, so it must not count as outbound). Anything else is
         ``unidentified`` — the reconcile reads that as untrusted.
@@ -281,7 +283,6 @@ class BridgeMonitorRuntime:
         except Exception as e:  # noqa: BLE001 - receipt probe: an unreadable receipt must not blank the row
             note = f"receipt unavailable: {e}"
 
-        depositors = depositor_tx_hashes()
         matched: str | None = None
         release_source = release_sources().get(canon_tx_hash(tx_hash))
         if release_source is not None:
@@ -290,8 +291,8 @@ class BridgeMonitorRuntime:
                 note = "; ".join(x for x in (note, release_source) if x)
         elif to_address == self.bridge_eth_address:
             kind = "self_send"
-        elif to_address in depositors:
-            kind, matched = "refund", depositors[to_address]
+        elif (matched := match_outbound_refund(to_address, value_wei)) is not None:
+            kind = "refund"
         elif to_address in self.funding_sources:
             kind = "withdrawal"
             note = (note + "; " if note else "") + "float return to funding source"
@@ -415,9 +416,9 @@ class BridgeMonitorRuntime:
             # The bridge's own outbound sends are never deposits —
             # otherwise the wallet key holder could mint AIT
             # payouts for the price of gas. They are ledgered as
-            # bridge_outbound rows (B13): refund to a known
-            # depositor, release-leg or funding return as
-            # withdrawal, anything else unidentified.
+            # bridge_outbound rows (B13): amount-bounded refund
+            # evidence for a terminal unpaid deposit, release-leg
+            # or funding return as withdrawal, anything else unidentified.
             self._record_outbound(w3, tx, block_num)
             return True
         to_address = tx.get("to", "")
@@ -529,6 +530,9 @@ class BridgeMonitorRuntime:
                     self._fail_orphaned_manual_payouts()
                     self._check_queue_health()
                     self._check_stranded_deposits()
+                    reclassified = reclassify_outbound_releases()
+                    if reclassified:
+                        logger.info("Reclassified %s outbound release(s)", reclassified)
                 except Exception as e:  # noqa: BLE001 - monitor service-loop containment
                     logger.error("Error in polling loop: %s", e)
                 elapsed = time.monotonic() - started
