@@ -383,7 +383,7 @@ def _gate_auto_execute_budget(request_id: str, approval_mode: str | None, amount
 
 
 def _prepare_attempt(tx_service: Any, request_id: str, claim: str, amount: int, recipient: str) -> tuple[str, dict]:
-    """Sign the payment and fold the attempt nonce+hash into the claim
+    """Sign the payment and fold the attempt nonce into the claim
     (CAS on the marker we wrote). Returns (nonce_claim_marker, signed_tx).
     Raises before this returns only for pre-submit failures, so the caller's
     claim marker is still the plain one and safe to release (#851)."""
@@ -391,16 +391,12 @@ def _prepare_attempt(tx_service: Any, request_id: str, claim: str, amount: int, 
     if not signed_tx:
         raise HTTPException(status_code=500, detail="Failed to generate signed transaction")
 
-    # Fold the attempt's nonce AND its locally-computed hash into the
-    # claim: if the submit below dies ambiguously the row keeps both, and a
-    # retry can ask the node for the tx by hash — not just scan by nonce
-    # (#1080).
-    attempt_hash = _compute_attempt_hash(signed_tx)
-    nonce_claim = (
-        f"{claim}:nonce={signed_tx.get('nonce')}:tx={attempt_hash}"
-        if attempt_hash
-        else f"{claim}:nonce={signed_tx.get('nonce')}"
-    )
+    # Fold the attempt's nonce into the claim: if the submit below dies
+    # ambiguously the row keeps it, and a retry reconciles by nonce —
+    # the signed body cannot be hashed the node's way before submit (the
+    # node normalizes first, adding `value`), so no `tx=` marker is
+    # written (#3408: the old attempt hash could never match).
+    nonce_claim = f"{claim}:nonce={signed_tx.get('nonce')}"
     with get_db_session() as session:
         folded = (
             session.query(CoinRequest)
@@ -593,32 +589,20 @@ def _release_claim_for_safe_exit(request_id: str, claim: str) -> None:
     _release_claim(request_id, claim)
 
 
-def _compute_attempt_hash(signed_tx: dict) -> str | None:
-    """Hash a signed tx the way mempool admission does — sha256 of the
-    canonical json. Lets a claim carry the hash before the POST returns."""
-    try:
-        import hashlib
-        import json as _json
+def _claim_nonce(claim: str) -> int | None:
+    """Parse ``:nonce=N`` from a nonce-marked claim.
 
-        canonical = _json.dumps(signed_tx, sort_keys=True, separators=(",", ":")).encode()
-        return f"0x{hashlib.sha256(canonical).hexdigest()}"
-    except _OPS_ERRORS:
-        return None
-
-
-def _claim_fields(claim: str) -> tuple[int | None, str | None]:
-    """Parse ``:nonce=N`` and optional ``:tx=H`` from a nonce-marked claim."""
-    nonce = None
-    attempt_hash = None
+    Claims written before #3408 may still carry a ``:tx=`` suffix — it is
+    ignored: the hash was computed on the pre-normalisation body and could
+    never match a node tx hash, so recovery always ran on the nonce leg.
+    """
     for part in claim.split(":"):
         if part.startswith("nonce="):
             try:
-                nonce = int(part[6:])
+                return int(part[6:])
             except ValueError:
-                pass
-        elif part.startswith("tx="):
-            attempt_hash = part[3:] or None
-    return nonce, attempt_hash
+                return None
+    return None
 
 
 def _claim_age_seconds(claim: str) -> float | None:
@@ -724,12 +708,11 @@ def _entry_tx_hash(entry: dict, body: dict, compute: bool = True) -> str | None:
 
 
 def _scan_entries(
-    entries, nonce: int, genesis: str, recipient: str, attempt_hash: str | None, request_id: str, amount: int, compute: bool
+    entries, nonce: int, genesis: str, recipient: str, request_id: str, amount: int, compute: bool
 ) -> str | None:
     """Match one mempool/sealed entry to a claimed attempt. Returns the found
-    tx hash, "keep" when the stored hash points at a different recipient or
-    the match cannot be hashed (the claim must stay), or None when nothing
-    matched.
+    tx hash, "keep" when the match cannot be hashed (the claim must stay),
+    or None when nothing matched.
 
     Mempool entries are the admitted tx body itself — ``from``/``to``/
     ``nonce``/``value`` are top-level and there is no ``content`` wrapper
@@ -744,19 +727,6 @@ def _scan_entries(
         sender = body.get("from") or body.get("sender")
         target = body.get("to") or body.get("recipient")
         entry_hash = _entry_tx_hash(entry, body, compute=compute)
-        if attempt_hash and (
-            entry.get("tx_hash") == attempt_hash or entry.get("transaction_hash") == attempt_hash or entry_hash == attempt_hash
-        ):
-            if _canon(target) != _canon(recipient):
-                logger.error(
-                    "Tx %s for claimed attempt on %s points at %s, not %s — keeping the claim",
-                    attempt_hash,
-                    request_id,
-                    target,
-                    recipient,
-                )
-                return "keep"
-            return attempt_hash
         if (
             body.get("nonce") == nonce
             and _canon(sender) == _canon(genesis)
@@ -770,76 +740,7 @@ def _scan_entries(
     return None
 
 
-def _lookup_attempt_tx(
-    client: Any, attempt_hash: str, request_id: str, amount: int, recipient: str, genesis: str
-) -> str | None:
-    """Ask the node directly for the claimed attempt's hash (#3400).
-
-    ``GET /rpc/transaction/{hash}`` answers for sealed rows AND pooled
-    entries, so it sees a pending payout the bulk mempool page can miss.
-    Returns the hash when the node reports OUR payout, "keep" when it
-    reports a different-recipient tx under that hash or the lookup itself
-    is ambiguous, and None when the node definitively does not have it.
-    """
-    try:
-        url = client._build_url(f"/rpc/transaction/{attempt_hash}")
-        resp = client.session.get(url, timeout=15)
-    except _OPS_ERRORS as e:
-        logger.warning("Direct tx lookup for claimed attempt on %s failed: %s — keeping the claim", request_id, e)
-        return "keep"
-    if resp.status_code == 404:
-        return None
-    if resp.status_code != 200:
-        logger.warning(
-            "Direct tx lookup for claimed attempt on %s returned %s — keeping the claim",
-            request_id,
-            resp.status_code,
-        )
-        return "keep"
-    try:
-        body = resp.json() if isinstance(resp.json(), dict) else {}
-    except _OPS_ERRORS:
-        return "keep"
-    # The node's answer names the legs sender/recipient (sealed view) or
-    # carries the pooled content — normalize to the same fields the scan
-    # reads, then prove it is OUR payout before adopting the hash.
-    sender = body.get("sender") or body.get("from")
-    target = body.get("recipient") or body.get("to")
-    entry = dict(body)
-    entry["tx_hash"] = attempt_hash
-    content = body.get("content")
-    probe_body: dict = content if isinstance(content, dict) else body
-    if _canon(target) != _canon(recipient):
-        logger.error(
-            "Tx %s for claimed attempt on %s points at %s, not %s — keeping the claim",
-            attempt_hash,
-            request_id,
-            target,
-            recipient,
-        )
-        return "keep"
-    if not _entry_is_our_payout(entry, probe_body, amount):
-        logger.error(
-            "Tx %s for claimed attempt on %s is not a %s-unit payout to %s — keeping the claim",
-            attempt_hash,
-            request_id,
-            amount,
-            recipient,
-        )
-        return "keep"
-    if sender is not None and _canon(sender) != _canon(genesis):
-        logger.error(
-            "Tx %s for claimed attempt on %s has sender %s, not genesis %s — keeping the claim",
-            attempt_hash,
-            request_id,
-            sender,
-            genesis,
-        )
-        return "keep"
-    return attempt_hash
-
-
-def _scan_chain_for_attempt(request_id: str, nonce: int, attempt_hash: str | None, amount: int, recipient: str) -> str | None:
+def _scan_chain_for_attempt(request_id: str, nonce: int, amount: int, recipient: str) -> str | None:
     """Chain-side half of claim recovery (#3400).
 
     Returns the found tx hash, the literal ``"keep"`` when the claim must
@@ -853,23 +754,15 @@ def _scan_chain_for_attempt(request_id: str, nonce: int, attempt_hash: str | Non
         client = AITBCHTTPClient(base_url=tx_service.rpc_url, timeout=15)
         genesis = tx_service.genesis_address or ""
         found = None
-        if attempt_hash:
-            # The claim carries the attempt's locally-computed hash — ask
-            # the node for exactly that tx first; it sees sealed rows and
-            # pooled entries the bulk page can miss (#3400).
-            found = _lookup_attempt_tx(client, attempt_hash, request_id, amount, recipient, genesis)
-            if found == "keep":
-                return "keep"
-        if found is None:
-            mempool_resp = client.get_json("/rpc/mempool", params={"limit": 500})
-            pending = mempool_resp.get("transactions", []) if isinstance(mempool_resp, dict) else []
-            found = _scan_entries(pending, nonce, genesis, recipient, attempt_hash, request_id, amount, compute=True)
-            if found == "keep":
-                return "keep"
+        mempool_resp = client.get_json("/rpc/mempool", params={"limit": 500})
+        pending = mempool_resp.get("transactions", []) if isinstance(mempool_resp, dict) else []
+        found = _scan_entries(pending, nonce, genesis, recipient, request_id, amount, compute=True)
+        if found == "keep":
+            return "keep"
         if found is None:
             sealed = client.get_json("/rpc/transactions", params={"sender": genesis, "recipient": recipient})
             entries = sealed if isinstance(sealed, list) else []
-            found = _scan_entries(entries, nonce, genesis, recipient, attempt_hash, request_id, amount, compute=False)
+            found = _scan_entries(entries, nonce, genesis, recipient, request_id, amount, compute=False)
             if found == "keep":
                 return "keep"
         return found
@@ -888,7 +781,7 @@ def _recover_claimed_attempt(request_id: str, claim: str, amount: int, recipient
     (#3400: releasing a live claim let a second payment be signed while
     the first was being submitted).
     """
-    nonce, attempt_hash = _claim_fields(claim)
+    nonce = _claim_nonce(claim)
     age = _claim_age_seconds(claim)
     # An undated claim is treated as live — never auto-release what we
     # cannot age (#3400). A fresh claim may belong to a call still signing
@@ -905,7 +798,7 @@ def _recover_claimed_attempt(request_id: str, claim: str, amount: int, recipient
         _release_claim(request_id, claim)
         return None
 
-    found = _scan_chain_for_attempt(request_id, nonce, attempt_hash, amount, recipient)
+    found = _scan_chain_for_attempt(request_id, nonce, amount, recipient)
     if found == "keep":
         return None
     if found:

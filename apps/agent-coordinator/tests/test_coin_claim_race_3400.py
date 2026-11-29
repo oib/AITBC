@@ -13,8 +13,9 @@ Fixes pinned here:
 - a STALE claim with nothing on-chain is released as before;
 - real ``/rpc/mempool`` entries (flat body, no ``tx_hash``) are seen via
   the recomputed canonical hash;
-- the claim's ``:tx=`` hash gets a direct ``GET /rpc/transaction/{hash}``
-  probe that sees sealed rows AND pooled entries;
+- claims written before #3408 may still carry a ``:tx=`` suffix — it is
+  ignored (the hash was computed pre-normalisation and could never match
+  a node tx hash; recovery always ran on the nonce leg);
 - ``_prepare_attempt`` aborts with 409 BEFORE submit when its nonce CAS
   updates 0 rows (claim taken over);
 - the settle CAS checks rowcount and only audits a row that holds our hash.
@@ -98,25 +99,6 @@ class _EmptyChainClient:
 
     def get_json(self, path, params=None):
         return {"transactions": []} if path == "/rpc/mempool" else []
-
-
-class _Resp:
-    def __init__(self, status_code: int, payload: dict) -> None:
-        self.status_code = status_code
-        self._payload = payload
-
-    def json(self):  # noqa: ANN201
-        return self._payload
-
-
-class _SessionGet:
-    """session.get stand-in returning a scripted response."""
-
-    def __init__(self, resp: _Resp) -> None:
-        self._resp = resp
-
-    def get(self, _url: str, timeout: float | None = None, **_kwargs):  # noqa: ANN202
-        return self._resp
 
 
 @pytest.fixture
@@ -239,59 +221,44 @@ def test_sealed_entry_without_hash_is_kept_not_released(claimed_env, monkeypatch
     assert stored_request(APPROVED["id"]).transaction_hash == claim
 
 
-# --- direct tx lookup ----------------------------------------------------------
+# --- legacy :tx= claims are ignored ---------------------------------------------
 
 
-def _lookup_client(payload: dict, status_code: int = 200):
-    client = _EmptyChainClient()
-    client.session = _SessionGet(_Resp(status_code, payload))
-    return client
-
-
-def test_direct_lookup_finds_pending_payout(claimed_env, monkeypatch):
-    """GET /rpc/transaction/{attempt_hash} sees a pooled entry the bulk page
-    missed — the claim finalizes to the hash the node reported."""
-    attempt_hash = "0x" + "cd" * 32
-    claim = _claim(age_seconds=10, attempt_hash=attempt_hash)
+def test_legacy_tx_marker_claim_still_recovers_via_nonce(claimed_env, monkeypatch):
+    """#3408: claims written before the fix carry ``:tx=<hash>`` — a hash
+    computed on the pre-normalisation body that could never match a node
+    tx. The marker is ignored; recovery runs on the nonce leg exactly as
+    it always did in production."""
+    claim = _claim(age_seconds=10)
     _seed_claimed(claim)
-    client = _lookup_client(
-        {
-            "tx_hash": attempt_hash,
-            "state": "pending",
-            "from": GENESIS,
-            "to": APPROVED["wallet_address"],
-            "amount": PAYOUT,
-            "type": "TRANSFER",
-        }
-    )
-    monkeypatch.setattr("aitbc.network.AITBCHTTPClient", lambda *a, **k: client, raising=False)
+    entry = _mempool_entry()
+    expected_hash = _node_hash(entry)
+
+    class _PoolClient(_EmptyChainClient):
+        def get_json(self, path, params=None):
+            if path == "/rpc/mempool":
+                return {"success": True, "transactions": [entry]}
+            return []
+
+    monkeypatch.setattr("aitbc.network.AITBCHTTPClient", _PoolClient, raising=False)
     found = coin_requests._recover_claimed_attempt(APPROVED["id"], claim, PAYOUT, APPROVED["wallet_address"])
-    assert found == attempt_hash
-    assert stored_request(APPROVED["id"]).transaction_hash == attempt_hash
+    assert found == expected_hash
+    assert stored_request(APPROVED["id"]).transaction_hash == expected_hash
 
 
-def test_direct_lookup_404_falls_through_to_scans(claimed_env, monkeypatch):
-    """A definitive 404 on the attempt hash is not a keep — the bulk scans
-    still run and a stale claim releases normally."""
-    attempt_hash = "0x" + "cd" * 32
-    claim = _claim(age_seconds=coin_requests.EXECUTION_CLAIM_LIVE_SECONDS + 60, attempt_hash=attempt_hash)
+def test_new_claim_marker_carries_no_tx_hash(claimed_env):
+    """#3408: ``_prepare_attempt`` writes ``:nonce=`` only — no ``:tx=``."""
+    claim = "claiming:2026-01-01T00:00:00+00:00"
     _seed_claimed(claim)
-    client = _lookup_client({}, status_code=404)
-    monkeypatch.setattr("aitbc.network.AITBCHTTPClient", lambda *a, **k: client, raising=False)
-    assert coin_requests._recover_claimed_attempt(APPROVED["id"], claim, PAYOUT, APPROVED["wallet_address"]) is None
-    assert stored_request(APPROVED["id"]).transaction_hash is None
 
+    class _Svc:
+        def generate_signed_transaction(self, **_kw):
+            return {"nonce": NONCE}
 
-def test_direct_lookup_wrong_recipient_keeps_claim(claimed_env, monkeypatch):
-    attempt_hash = "0x" + "cd" * 32
-    claim = _claim(age_seconds=coin_requests.EXECUTION_CLAIM_LIVE_SECONDS + 60, attempt_hash=attempt_hash)
-    _seed_claimed(claim)
-    client = _lookup_client(
-        {"tx_hash": attempt_hash, "from": GENESIS, "to": "0x" + "99" * 20, "amount": PAYOUT, "type": "TRANSFER"}
-    )
-    monkeypatch.setattr("aitbc.network.AITBCHTTPClient", lambda *a, **k: client, raising=False)
-    assert coin_requests._recover_claimed_attempt(APPROVED["id"], claim, PAYOUT, APPROVED["wallet_address"]) is None
-    assert stored_request(APPROVED["id"]).transaction_hash == claim
+    marker, _tx = coin_requests._prepare_attempt(_Svc(), APPROVED["id"], claim, PAYOUT, APPROVED["wallet_address"])
+    assert f":nonce={NONCE}" in marker
+    assert ":tx=" not in marker
+    assert stored_request(APPROVED["id"]).transaction_hash == marker
 
 
 # --- CAS rowcount aborts -------------------------------------------------------
