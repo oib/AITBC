@@ -17,7 +17,16 @@ from unittest.mock import AsyncMock, Mock
 import pytest
 from blockchain_event_bridge.bridge import BlockchainEventBridge
 from blockchain_event_bridge.config import Settings
+from blockchain_event_bridge.event_subscribers import contracts as contracts_mod
 from blockchain_event_bridge.event_subscribers.contracts import ContractEventSubscriber
+
+
+@pytest.fixture(autouse=True)
+def _isolated_checkpoints(tmp_path, monkeypatch):
+    """#3748: subscribers now load persisted checkpoints in __init__ — keep
+    each test on a clean checkpoint file so poll-order can't leak state."""
+    monkeypatch.setattr(contracts_mod, "_CHECKPOINT_PATH", tmp_path / "contract_checkpoints.json")
+    monkeypatch.setattr(contracts_mod, "_CHECKPOINT_DIR", tmp_path)
 
 
 def _subscriber(**overrides) -> ContractEventSubscriber:

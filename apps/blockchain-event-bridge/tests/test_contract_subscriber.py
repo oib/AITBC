@@ -3,7 +3,16 @@
 from unittest.mock import AsyncMock, Mock
 
 import pytest
+from blockchain_event_bridge.event_subscribers import contracts as contracts_mod
 from blockchain_event_bridge.event_subscribers.contracts import ContractEventSubscriber
+
+
+@pytest.fixture(autouse=True)
+def _isolated_checkpoints(tmp_path, monkeypatch):
+    """#3748: subscribers load persisted checkpoints in __init__ — isolate the
+    checkpoint file per test so sibling tests can't leak persisted heights."""
+    monkeypatch.setattr(contracts_mod, "_CHECKPOINT_PATH", tmp_path / "contract_checkpoints.json")
+    monkeypatch.setattr(contracts_mod, "_CHECKPOINT_DIR", tmp_path)
 
 
 def _pollable_subscriber() -> ContractEventSubscriber:
@@ -66,7 +75,7 @@ async def test_contract_subscriber_stop():
     settings = Settings(subscribe_contracts=False)
     subscriber = ContractEventSubscriber(settings)
 
-    subscriber.stop()  # stop() is synchronous (de-asynced in 34b12c341)
+    await subscriber.stop()  # async again (#3748): awaits the HTTP client close
     assert subscriber._running is False
 
 
