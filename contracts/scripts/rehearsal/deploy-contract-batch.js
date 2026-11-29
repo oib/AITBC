@@ -77,11 +77,7 @@ await deploy(wc, pc, record, "PerformanceVerifier", "contracts", [
   record.deployed.Groth16Verifier.address,
   record.deployed.AIPowerRental.address,
 ]);
-await deploy(wc, pc, record, "DynamicPricing", "contracts", [
-  record.deployed.AIPowerRental.address,
-  record.deployed.PerformanceVerifier.address,
-  tokenAddr,
-]);
+await deploy(wc, pc, record, "DynamicPricing", "contracts", []);
 await deploy(wc, pc, record, "AgentBounty", "contracts", [tokenAddr, record.deployed.PerformanceVerifier.address]);
 await deploy(wc, pc, record, "AgentStaking", "contracts", [tokenAddr, record.deployed.PerformanceVerifier.address]);
 

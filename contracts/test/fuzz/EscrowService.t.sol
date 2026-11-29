@@ -73,7 +73,7 @@ contract EscrowServiceProtectedTest is Test {
         vm.warp(block.timestamp + 2 days);
 
         escrow = new EscrowService(address(paymentToken), address(1), address(2));
-        energyPricing = new DynamicPricing(address(0), address(0), address(paymentToken));
+        energyPricing = new DynamicPricing();
         energyPricing.setEnergyPublisher(publisher);
         escrow.setEnergyPricing(address(energyPricing));
     }

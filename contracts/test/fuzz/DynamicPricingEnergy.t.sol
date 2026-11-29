@@ -13,7 +13,7 @@ contract DynamicPricingEnergyTest is Test {
     function setUp() public {
         publisher = makeAddr("publisher");
         provider = makeAddr("provider");
-        pricing = new DynamicPricing(address(1), address(2), address(3));
+        pricing = new DynamicPricing();
         pricing.setEnergyPublisher(publisher);
     }
 

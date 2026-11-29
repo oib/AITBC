@@ -71,11 +71,7 @@ async function main() {
         // 6. Deploy Dynamic Pricing
         console.log("\n6. Deploying DynamicPricing...");
         const DynamicPricing = await ethers.getContractFactory("DynamicPricing");
-        const dynamicPricing = await DynamicPricing.deploy(
-            aiPowerRental.address,
-            performanceVerifier.address,
-            AITBC_TOKEN_ADDRESS
-        );
+        const dynamicPricing = await DynamicPricing.deploy();
         await dynamicPricing.waitForDeployment();
         console.log("DynamicPricing deployed to:", dynamicPricing.address);
 

@@ -105,8 +105,7 @@ const crossReferences = {
     'PaymentProcessor': ['AIPowerRental', 'DisputeResolution', 'EscrowService'],
     'PerformanceVerifier': ['AIPowerRental'],
     'DisputeResolution': ['AIPowerRental'],
-    'EscrowService': ['AIPowerRental', 'PaymentProcessor'],
-    'DynamicPricing': ['AIPowerRental', 'PerformanceVerifier']
+    'EscrowService': ['AIPowerRental', 'PaymentProcessor']
 };
 
 Object.entries(crossReferences).forEach(([contract, dependencies]) => {

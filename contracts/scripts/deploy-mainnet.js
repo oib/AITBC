@@ -133,11 +133,7 @@ async function main() {
 
         console.log("📦 Deploying DynamicPricing...");
         const DynamicPricing = await ethers.getContractFactory("DynamicPricing");
-        const dynamicPricing = await DynamicPricing.deploy(
-            aiPowerRentalAddr,
-            performanceVerifierAddr,
-            paymentTokenAddr
-        );
+        const dynamicPricing = await DynamicPricing.deploy();
         await dynamicPricing.waitForDeployment();
         const dynamicPricingAddr = await dynamicPricing.getAddress();
         deployedContracts.contracts.DynamicPricing = dynamicPricingAddr;

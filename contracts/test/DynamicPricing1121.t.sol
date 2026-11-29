@@ -8,6 +8,9 @@ import "../contracts/DynamicPricing.sol";
 /// update-time scan is bounded — a spammed alert queue can no longer
 /// gas-starve updateMarketData and freeze the oracle price feed.
 contract DynamicPricing1121Test is Test {
+    // Mirrors IEnergyPricing.MaxRateAgeUpdated (same signature → same topic).
+    event MaxRateAgeUpdated(uint256 maxRateAge);
+
     DynamicPricing pricing;
     address oracle = address(0x0A);
     address sub1 = address(0xB1);
@@ -15,7 +18,7 @@ contract DynamicPricing1121Test is Test {
     address sub3 = address(0xB3);
 
     function setUp() public {
-        pricing = new DynamicPricing(address(0), address(0), address(0));
+        pricing = new DynamicPricing();
         pricing.authorizePriceOracle(oracle);
     }
 
@@ -83,5 +86,20 @@ contract DynamicPricing1121Test is Test {
         pricing.cancelPriceAlert(1); // middle entry swap-pops
         assertEq(pricing.activePriceAlertCount(), 2);
         assertEq(pricing.activePriceAlerts(1), 2); // last id moved into the gap
+    }
+
+    // #3648: setMaxRateAge is bounded (a huge value would make every published
+    // rate permanently "fresh") and emits MaxRateAgeUpdated.
+    function test_SetMaxRateAgeBoundedAndEmits() public {
+        uint256 maxAge = pricing.MAX_RATE_AGE();
+        vm.expectEmit(true, false, false, true);
+        emit MaxRateAgeUpdated(maxAge);
+        pricing.setMaxRateAge(maxAge);
+        assertEq(pricing.maxRateAge(), maxAge);
+
+        vm.expectRevert("Max rate age out of bounds");
+        pricing.setMaxRateAge(maxAge + 1);
+        vm.expectRevert("Max rate age out of bounds");
+        pricing.setMaxRateAge(0);
     }
 }
