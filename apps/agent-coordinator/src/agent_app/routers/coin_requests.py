@@ -68,6 +68,13 @@ TRANSACTION_FEE = 10
 # nothing downstream can mistake it for a settled payment.
 EXECUTION_CLAIM_PREFIX = "claiming:"
 
+# #3400: a claim younger than this may belong to a call that is still
+# signing or has its submit POST in flight — recovery must never release
+# it, or a second payment can be signed while the first is on its way to
+# the node. The whole attempt (sign + 30 s POST + reconcile) fits far
+# inside the window; anything older with nothing on-chain is dead.
+EXECUTION_CLAIM_LIVE_SECONDS = 300.0
+
 # How long a registered request stays executable, matching the window the WebSocket
 # handler already gives a pending request.
 REQUEST_TTL = timedelta(hours=24)
@@ -369,9 +376,18 @@ def _prepare_attempt(tx_service: Any, request_id: str, claim: str, amount: int, 
         else f"{claim}:nonce={signed_tx.get('nonce')}"
     )
     with get_db_session() as session:
-        session.query(CoinRequest).filter(CoinRequest.id == request_id, CoinRequest.transaction_hash == claim).update(
-            {"transaction_hash": nonce_claim}, synchronize_session=False
+        folded = (
+            session.query(CoinRequest)
+            .filter(CoinRequest.id == request_id, CoinRequest.transaction_hash == claim)
+            .update({"transaction_hash": nonce_claim}, synchronize_session=False)
         )
+    if not folded:
+        # #3400: the claim marker we wrote is gone — a concurrent recovery
+        # released it or another call owns the row now. Submitting anyway
+        # would pay a request someone else is also paying: abort BEFORE the
+        # signed tx ever reaches the node.
+        logger.error("Execute aborted for %s: claim %s was taken over before submit", request_id, claim)
+        raise HTTPException(status_code=409, detail=f"Coin request {request_id} is already being executed")
     return nonce_claim, signed_tx
 
 
@@ -485,11 +501,23 @@ def remote_execute_coin_request(
         raise HTTPException(status_code=502, detail="Internal server error") from e
 
     with get_db_session() as session:
-        session.query(CoinRequest).filter(CoinRequest.id == req.request_id, CoinRequest.transaction_hash == claim).update(
-            {"transaction_hash": tx_hash}, synchronize_session=False
+        settled_hash = (
+            session.query(CoinRequest)
+            .filter(CoinRequest.id == req.request_id, CoinRequest.transaction_hash == claim)
+            .update({"transaction_hash": tx_hash}, synchronize_session=False)
         )
+        if not settled_hash:
+            # #3400: our claim was taken over between submit and settle —
+            # the signed tx is already on its way to the node, so this is a
+            # manual-reconciliation event, not a silent overwrite. Do NOT
+            # append an audit line to a row that no longer holds our claim.
+            logger.error(
+                "Execute settle lost the claim on %s after submit (tx %s) — manual reconciliation required",
+                req.request_id,
+                tx_hash,
+            )
         settled = session.query(CoinRequest).filter(CoinRequest.id == req.request_id).first()
-        if settled is not None:
+        if settled is not None and settled.transaction_hash == tx_hash:
             entry = f" | Executed by hub at {datetime.now(UTC).isoformat()} | Hash: {tx_hash}"
             settled.audit_log = (settled.audit_log or "") + entry
 
@@ -557,6 +585,30 @@ def _claim_fields(claim: str) -> tuple[int | None, str | None]:
     return nonce, attempt_hash
 
 
+def _claim_age_seconds(claim: str) -> float | None:
+    """Age of an execution claim from its embedded ISO timestamp.
+
+    The timestamp itself contains colons, so the ``:nonce=``/``:tx=``
+    suffixes are stripped before parsing. Returns None when the claim
+    carries no parseable timestamp — callers treat that as LIVE (#3400):
+    an undated claim is never auto-released.
+    """
+    if not claim.startswith(EXECUTION_CLAIM_PREFIX):
+        return None
+    body = claim[len(EXECUTION_CLAIM_PREFIX) :]
+    for marker in (":nonce=", ":tx="):
+        idx = body.find(marker)
+        if idx != -1:
+            body = body[:idx]
+    try:
+        stamped = datetime.fromisoformat(body)
+    except ValueError:
+        return None
+    if stamped.tzinfo is None:
+        stamped = stamped.replace(tzinfo=UTC)
+    return (datetime.now(UTC) - stamped).total_seconds()
+
+
 def _canon(value) -> str:
     """Canonical-compare an address: EIP-55 form then lower — the sealed
     query is case-insensitive so exact equality misses rows (#1080)."""
@@ -605,16 +657,48 @@ def _entry_is_our_payout(entry: dict, body: dict, amount: int) -> bool:
     return moved == amount
 
 
+def _entry_tx_hash(entry: dict, body: dict, compute: bool = True) -> str | None:
+    """The node's transaction hash for a chain/mempool entry.
+
+    Sealed rows carry ``tx_hash``/``transaction_hash``. Real ``/rpc/mempool``
+    entries are the admitted tx body itself — flat, with NO hash field
+    (#3400: the old flat read matched the nonce leg but returned None for
+    the hash, so a live pending payout read as "not found" and the claim
+    was released). The node's hash is sha256 of the canonical JSON of
+    exactly this dict (minus response-only ``state``), so recompute it —
+    the same value ``GET /rpc/transaction/{hash}`` would report. ``compute``
+    is off for sealed rows: hashing a sealed row's wrapper fields would
+    yield a phantom hash, so those must carry ``tx_hash`` explicitly.
+    """
+    h = entry.get("tx_hash") or entry.get("transaction_hash")
+    if isinstance(h, str) and h:
+        return h
+    if not compute or not isinstance(body, dict):
+        return None
+    try:
+        import hashlib
+        import json as _json
+
+        canonical = _json.dumps(
+            {k: v for k, v in body.items() if k != "state"}, sort_keys=True, separators=(",", ":")
+        ).encode()
+        return f"0x{hashlib.sha256(canonical).hexdigest()}"
+    except _OPS_ERRORS:
+        return None
+
+
 def _scan_entries(
-    entries, nonce: int, genesis: str, recipient: str, attempt_hash: str | None, request_id: str, amount: int
+    entries, nonce: int, genesis: str, recipient: str, attempt_hash: str | None, request_id: str, amount: int, compute: bool
 ) -> str | None:
     """Match one mempool/sealed entry to a claimed attempt. Returns the found
-    tx hash, "keep" when the stored hash points at a different recipient (the
-    claim must stay), or None when nothing matched.
+    tx hash, "keep" when the stored hash points at a different recipient or
+    the match cannot be hashed (the claim must stay), or None when nothing
+    matched.
 
-    Mempool entries are PendingTransaction-shaped: the submitted body lives
-    under "content" — nonce/from/to are NOT top-level keys, so a flat read
-    made every pending tx invisible (#1080).
+    Mempool entries are the admitted tx body itself — ``from``/``to``/
+    ``nonce``/``value`` are top-level and there is no ``content`` wrapper
+    and no ``tx_hash`` (#3400); sealed rows name the same legs
+    sender/recipient.
     """
     for entry in entries:
         body = entry.get("content") if isinstance(entry.get("content"), dict) else entry
@@ -623,7 +707,10 @@ def _scan_entries(
         # sealed matches invisible and released live claims).
         sender = body.get("from") or body.get("sender")
         target = body.get("to") or body.get("recipient")
-        if attempt_hash and (entry.get("tx_hash") == attempt_hash or entry.get("transaction_hash") == attempt_hash):
+        entry_hash = _entry_tx_hash(entry, body, compute=compute)
+        if attempt_hash and (
+            entry.get("tx_hash") == attempt_hash or entry.get("transaction_hash") == attempt_hash or entry_hash == attempt_hash
+        ):
             if _canon(target) != _canon(recipient):
                 logger.error(
                     "Tx %s for claimed attempt on %s points at %s, not %s — keeping the claim",
@@ -640,22 +727,106 @@ def _scan_entries(
             and _canon(target) == _canon(recipient)
             and _entry_is_our_payout(entry, body, amount)
         ):
-            h = entry.get("tx_hash") or entry.get("transaction_hash")
-            return h if isinstance(h, str) else None
+            # A nonce-leg match with no recoverable hash is still a live
+            # payout — "keep" so the claim survives and the retry 409s
+            # instead of releasing into a second payment (#3400).
+            return entry_hash if entry_hash else "keep"
     return None
+
+
+def _lookup_attempt_tx(
+    client: Any, attempt_hash: str, request_id: str, amount: int, recipient: str, genesis: str
+) -> str | None:
+    """Ask the node directly for the claimed attempt's hash (#3400).
+
+    ``GET /rpc/transaction/{hash}`` answers for sealed rows AND pooled
+    entries, so it sees a pending payout the bulk mempool page can miss.
+    Returns the hash when the node reports OUR payout, "keep" when it
+    reports a different-recipient tx under that hash or the lookup itself
+    is ambiguous, and None when the node definitively does not have it.
+    """
+    try:
+        url = client._build_url(f"/rpc/transaction/{attempt_hash}")
+        resp = client.session.get(url, timeout=15)
+    except _OPS_ERRORS as e:
+        logger.warning("Direct tx lookup for claimed attempt on %s failed: %s — keeping the claim", request_id, e)
+        return "keep"
+    if resp.status_code == 404:
+        return None
+    if resp.status_code != 200:
+        logger.warning(
+            "Direct tx lookup for claimed attempt on %s returned %s — keeping the claim",
+            request_id,
+            resp.status_code,
+        )
+        return "keep"
+    try:
+        body = resp.json() if isinstance(resp.json(), dict) else {}
+    except _OPS_ERRORS:
+        return "keep"
+    # The node's answer names the legs sender/recipient (sealed view) or
+    # carries the pooled content — normalize to the same fields the scan
+    # reads, then prove it is OUR payout before adopting the hash.
+    sender = body.get("sender") or body.get("from")
+    target = body.get("recipient") or body.get("to")
+    entry = dict(body)
+    entry["tx_hash"] = attempt_hash
+    content = body.get("content")
+    probe_body: dict = content if isinstance(content, dict) else body
+    if _canon(target) != _canon(recipient):
+        logger.error(
+            "Tx %s for claimed attempt on %s points at %s, not %s — keeping the claim",
+            attempt_hash,
+            request_id,
+            target,
+            recipient,
+        )
+        return "keep"
+    if not _entry_is_our_payout(entry, probe_body, amount):
+        logger.error(
+            "Tx %s for claimed attempt on %s is not a %s-unit payout to %s — keeping the claim",
+            attempt_hash,
+            request_id,
+            amount,
+            recipient,
+        )
+        return "keep"
+    if sender is not None and _canon(sender) != _canon(genesis):
+        logger.error(
+            "Tx %s for claimed attempt on %s has sender %s, not genesis %s — keeping the claim",
+            attempt_hash,
+            request_id,
+            sender,
+            genesis,
+        )
+        return "keep"
+    return attempt_hash
 
 
 def _recover_claimed_attempt(request_id: str, claim: str, amount: int, recipient: str) -> str | None:
     """Reconcile a nonce-marked claim against the chain.
 
     Returns the accepted transaction's hash when the first attempt's tx is
-    found (mempool or sealed); None when the chain shows nothing — the claim
-    is then released and the caller may safely retry.
+    found (direct lookup, mempool or sealed); None when the caller may
+    safely retry — which now means EITHER the chain shows nothing AND the
+    claim is stale, or the claim is still live and must not be released
+    (#3400: releasing a live claim let a second payment be signed while
+    the first was being submitted).
     """
     nonce, attempt_hash = _claim_fields(claim)
+    age = _claim_age_seconds(claim)
+    # An undated claim is treated as live — never auto-release what we
+    # cannot age (#3400). A fresh claim may belong to a call still signing
+    # or with its POST in flight.
+    live = age is None or age < EXECUTION_CLAIM_LIVE_SECONDS
     if nonce is None:
-        # A bare claim (pre-signing crash) carries no nonce — release and let
-        # the retry proceed; nothing signed ever existed.
+        # A bare claim (pre-signing crash) carries no nonce — nothing
+        # signed was ever submitted: submission requires the nonce-marked
+        # claim, and the nonce CAS now aborts on a lost claim (#3400).
+        # But a LIVE bare claim may belong to a signer mid-flight — keep it.
+        if live:
+            logger.info("Keeping live bare claim on %s (age %s) — a signer may be mid-flight", request_id, age)
+            return None
         _release_claim(request_id, claim)
         return None
 
@@ -665,15 +836,24 @@ def _recover_claimed_attempt(request_id: str, claim: str, amount: int, recipient
 
         client = AITBCHTTPClient(base_url=tx_service.rpc_url, timeout=15)
         genesis = tx_service.genesis_address or ""
-        mempool_resp = client.get_json("/rpc/mempool")
-        pending = mempool_resp.get("transactions", []) if isinstance(mempool_resp, dict) else []
-        found = _scan_entries(pending, nonce, genesis, recipient, attempt_hash, request_id, amount)
-        if found == "keep":
-            return None
+        found = None
+        if attempt_hash:
+            # The claim carries the attempt's locally-computed hash — ask
+            # the node for exactly that tx first; it sees sealed rows and
+            # pooled entries the bulk page can miss (#3400).
+            found = _lookup_attempt_tx(client, attempt_hash, request_id, amount, recipient, genesis)
+            if found == "keep":
+                return None
+        if found is None:
+            mempool_resp = client.get_json("/rpc/mempool", params={"limit": 500})
+            pending = mempool_resp.get("transactions", []) if isinstance(mempool_resp, dict) else []
+            found = _scan_entries(pending, nonce, genesis, recipient, attempt_hash, request_id, amount, compute=True)
+            if found == "keep":
+                return None
         if found is None:
             sealed = client.get_json("/rpc/transactions", params={"sender": genesis, "recipient": recipient})
             entries = sealed if isinstance(sealed, list) else []
-            found = _scan_entries(entries, nonce, genesis, recipient, attempt_hash, request_id, amount)
+            found = _scan_entries(entries, nonce, genesis, recipient, attempt_hash, request_id, amount, compute=False)
             if found == "keep":
                 return None
         if found:
@@ -688,8 +868,16 @@ def _recover_claimed_attempt(request_id: str, claim: str, amount: int, recipient
         logger.exception("Chain check for claimed attempt on %s failed; keeping the claim", request_id)
         return None
 
-    # Checked the chain and the first attempt left no trace — release so the
-    # next call is a fresh execution.
+    if live:
+        # The first attempt's POST may still be in flight, or its entry not
+        # yet visible to this node — releasing now would let a second
+        # payment be signed while the first lands (#3400). The retry 409s
+        # and reconciles again once the claim ages out.
+        logger.info("Keeping live claim on %s (age %s) — chain shows nothing yet", request_id, age)
+        return None
+
+    # Stale claim, chain checked, first attempt left no trace — release so
+    # the next call is a fresh execution.
     _release_claim(request_id, claim)
     return None
 
