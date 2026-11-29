@@ -124,8 +124,16 @@ contract DisputeEscalationPayoutGuard3628Test is Test {
 
     /// A dispute filed only on the panel (no rental-side record) has no
     /// escrow to protect — escalation stays allowed there too.
+    ///
+    /// #3631 superseded this scenario: fileDispute now requires the
+    /// agreement to be RentalStatus.Disputed, which only disputeRental
+    /// sets — and disputeRental always creates the rental-side record.
+    /// A panel dispute therefore always has di.exists == true now; the
+    /// !di.exists leg of the #3628 guard is defensive dead code. This
+    /// test now pins that merged invariant instead.
     function test_EscalationAllowedWithoutRentalRecord() public {
-        // second agreement, panel-filed only — no disputeRental call
+        // second agreement that was never disputed on the rental side —
+        // the panel cannot file on it at all anymore.
         vm.warp(block.timestamp + 1 days + 1);
         token.mint(consumer, 200e18);
         vm.prank(consumer);
@@ -138,19 +146,9 @@ contract DisputeEscalationPayoutGuard3628Test is Test {
         vm.startPrank(consumer);
         rental.startRental(agreementId2);
         vm.stopPrank();
+
         vm.prank(provider);
+        vm.expectRevert("Agreement not disputed");
         disputes_.fileDispute(agreementId2, consumer, DisputeResolution.DisputeType.ServiceQuality, "panel only", keccak256("e2"));
-
-        disputes_.assignArbitrators(1, _panel(arb1, arb2, arb3));
-        vm.prank(arb1);
-        disputes_.submitArbitrationVote(1, true, 60, "a");
-        vm.prank(arb2);
-        disputes_.submitArbitrationVote(1, true, 60, "b");
-        vm.prank(arb3);
-        disputes_.submitArbitrationVote(1, false, 60, "c");
-
-        AIPowerRental.DisputeInfo memory di = rental.getDisputeInfo(agreementId2);
-        assertTrue(!di.exists);
-        disputes_.escalateDispute(1, "appeal"); // must not revert
     }
 }
