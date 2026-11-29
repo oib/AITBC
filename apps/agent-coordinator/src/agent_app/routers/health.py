@@ -17,7 +17,7 @@ logger = get_logger(__name__)
 # and transport errors, JSON/data-shape decode, lazy imports, and the
 # backends noted per file. Genuine BaseExceptions (incl.
 # asyncio.CancelledError) still propagate (#1865).
-_OPS_ERRORS = (
+_OPS_ERRORS: tuple[type[Exception], ...] = (
     OSError,
     ValueError,
     TypeError,
@@ -27,6 +27,15 @@ _OPS_ERRORS = (
     ImportError,
     RuntimeError,
 )
+try:
+    from redis.exceptions import RedisError as _RedisError
+
+    # #3454: redis-py raises RedisError (not OSError) on connection/timeout —
+    # without it a dead Redis escaped the probe as a generic 500.
+    # asyncio.TimeoutError needs no entry: it is TimeoutError, an OSError.
+    _OPS_ERRORS += (_RedisError,)
+except ImportError:
+    pass
 router = APIRouter()
 
 # Resolves the caller's principal if credentials are present, ``None``
