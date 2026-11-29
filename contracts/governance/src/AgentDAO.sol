@@ -211,6 +211,22 @@ contract AgentDAO is
     }
 
     /**
+     * @dev #3592: the inherited 4-arg propose bypassed every custom guard —
+     *      no bond, no voting snapshot, no ProposalType record, and the
+     *      resulting proposal could not be challenged or executed through
+     *      the typed paths. It must not coexist with the typed propose;
+     *      revert so callers use the 5-arg entrypoint.
+     */
+    function propose(
+        address[] memory,
+        uint256[] memory,
+        bytes[] memory,
+        string memory
+    ) public pure override returns (uint256) {
+        revert("AgentDAO: use propose with ProposalType");
+    }
+
+    /**
      * @dev Create a new proposal with snapshot security
      * @param targets Target addresses for the proposal
      * @param values ETH values to send
@@ -308,8 +324,9 @@ contract AgentDAO is
         uint8 support,
         string memory reason
     ) internal returns (uint256) {
-        _voteGuards(proposalId, msg.sender);
-
+        // #3592: _castVote runs _voteGuards for EVERY vote entrypoint
+        // (castVoteWithReasonAndParams, castVoteBySig, ...BySig included),
+        // so the guards are not repeated here.
         uint256 votes = _castVote(proposalId, msg.sender, support, reason);
 
         // Update agent wallet
@@ -342,6 +359,25 @@ contract AgentDAO is
         require(votingPower > 0, "No voting power");
         // The 5% cap no longer reverts here — _getVotes caps the counted
         // weight at MAX_VOTING_POWER_PERCENTAGE instead.
+    }
+
+    /**
+     * @dev #3592: funnel guard. Every vote entrypoint — castVote,
+     *      castVoteWithReason, castVoteWithReasonAndParams, castVoteBySig,
+     *      castVoteWithReasonAndParamsBySig — resolves to this internal
+     *      _castVote, so running _voteGuards here closes the bypass where
+     *      the params/signature variants skipped the challenge freeze,
+     *      Active-state check and power floor.
+     */
+    function _castVote(
+        uint256 proposalId,
+        address account,
+        uint8 support,
+        string memory reason,
+        bytes memory params
+    ) internal override(Governor) returns (uint256) {
+        _voteGuards(proposalId, account);
+        return super._castVote(proposalId, account, support, reason, params);
     }
 
     /**
