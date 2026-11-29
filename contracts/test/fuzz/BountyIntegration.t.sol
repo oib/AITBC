@@ -443,4 +443,87 @@ contract BountyIntegrationFuzzTest is Test {
         assertEq(integ.batchCounter(), 1);
         assertEq(integ.getPendingMappings().length, 0);
     }
+
+    // ---------- #3634 pins: reward leg deleted, completion-gated event ----------
+
+    function _unmappedSubmission(AIToken token, AgentBounty bounty, uint256 accuracy)
+        internal
+        returns (uint256 bountyId, uint256 submissionId)
+    {
+        uint256 reward = 200 * 10 ** 18;
+        vm.warp(1 days + 1);
+        token.mint(address(this), reward * 2);
+        token.transfer(CREATOR, reward * 2);
+        vm.prank(CREATOR);
+        token.approve(address(bounty), reward * 2);
+        vm.prank(CREATOR);
+        bountyId = bounty.createBounty(
+            "t", "d", reward, AgentBounty.BountyTier.BRONZE,
+            keccak256("criteria"), 80, block.timestamp + 1 days, 5, false
+        );
+        vm.prank(SUBMITTER);
+        submissionId = bounty.submitBountySolution(bountyId, "", keccak256("perf-3634"), accuracy, 1200);
+    }
+
+    function _autoCompletedEmitted() internal returns (bool) {
+        bytes32 topic = keccak256("BountyAutoCompleted(uint256,uint256,address,uint256)");
+        Vm.Log[] memory logs = vm.getRecordedLogs();
+        for (uint256 i = 0; i < logs.length; i++) {
+            if (logs[i].topics.length > 0 && logs[i].topics[0] == topic) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    function _attestedSubmitterPerformance(AIPowerRental rental, PerformanceVerifier pv, uint256 accuracy)
+        internal
+        returns (uint256 verificationId)
+    {
+        // #3621 integration: autoVerifyBountySubmission accepts only an
+        // attested verification id. Build a Verified record whose provider
+        // is the bounty submitter.
+        rental.authorizeProvider(SUBMITTER);
+        rental.authorizeConsumer(address(this));
+        uint256 agreementId = rental.createRental(SUBMITTER, address(this), 3600, 1 ether, "GPU", 1);
+        pv.authorizeOracle(address(0x0E), 100);
+        verificationId = pv.submitPerformance(agreementId, 500, accuracy, 99, 1, 1, 1, 1, "", "");
+        vm.prank(address(0x0E));
+        pv.verifyPerformance(verificationId, true, "ok");
+    }
+
+    /// Stored accuracy 70 < minAccuracy 80: verifySubmission marks the
+    /// submission VERIFIED but _completeBounty does not run — the bounty
+    /// stays ACTIVE and BountyAutoCompleted must not fire.
+    function test_AutoVerifyNoCompletedEventOnNonCompletion() public {
+        (AIToken token, AgentBounty bounty,, BountyIntegration integ, AIPowerRental rental, PerformanceVerifier pv) = _realFixture();
+        (uint256 bountyId, uint256 submissionId) = _unmappedSubmission(token, bounty, 70);
+        uint256 verificationId = _attestedSubmitterPerformance(rental, pv, 95);
+
+        vm.recordLogs();
+        vm.prank(integrator);
+        integ.autoVerifyBountySubmission(bountyId, submissionId, verificationId);
+
+        (,,,,, AgentBounty.BountyStatus st,,,,,,,) = bounty.getBounty(bountyId);
+        assertEq(uint256(st), uint256(AgentBounty.BountyStatus.ACTIVE));
+        assertFalse(_autoCompletedEmitted());
+    }
+
+    /// Stored accuracy 95 >= minAccuracy: verification arms the payout
+    /// (#3625 challenge period — bounty VERIFIED, not yet COMPLETED) and
+    /// the event fires.
+    function test_AutoVerifyCompletedEventOnRealCompletion() public {
+        (AIToken token, AgentBounty bounty,, BountyIntegration integ, AIPowerRental rental, PerformanceVerifier pv) = _realFixture();
+        (uint256 bountyId, uint256 submissionId) = _unmappedSubmission(token, bounty, 95);
+        uint256 verificationId = _attestedSubmitterPerformance(rental, pv, 95);
+
+        vm.recordLogs();
+        vm.prank(integrator);
+        integ.autoVerifyBountySubmission(bountyId, submissionId, verificationId);
+
+        (,,,,, AgentBounty.BountyStatus st,,,,,,,) = bounty.getBounty(bountyId);
+        assertEq(uint256(st), uint256(AgentBounty.BountyStatus.VERIFIED));
+        assertGt(bounty.payoutChallengeDeadline(submissionId), 0);
+        assertTrue(_autoCompletedEmitted());
+    }
 }
