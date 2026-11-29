@@ -154,7 +154,23 @@ contract DAOGovernance is Ownable, ReentrancyGuard {
         p.descriptionHash = _descriptionHash;
         p.startTime = block.timestamp;
         p.endTime = block.timestamp + _votingPeriod;
-        p.quorum = (totalStaked * quorumPercentage) / 100;
+        // Regional proposals vote by council member count (weight 1 each),
+        // so their quorum is a member count too: a percentage of the council
+        // size snapshotted at creation — never token wei, which no council
+        // vote could ever reach.
+        if (bytes(_region).length > 0) {
+            // regionalCouncilMembers keeps removed members (removal only
+            // clears the flag), so count current members for the snapshot.
+            address[] storage members = regionalCouncilMembers[_region];
+            uint256 councilSize;
+            for (uint256 i; i < members.length; ++i) {
+                if (isRegionalCouncilMember[_region][members[i]]) councilSize++;
+            }
+            p.quorum = (councilSize * quorumPercentage) / 100;
+            if (p.quorum == 0) p.quorum = 1;
+        } else {
+            p.quorum = (totalStaked * quorumPercentage) / 100;
+        }
         p.target = _target;
         p.callData = _callData;
 
@@ -211,8 +227,11 @@ contract DAOGovernance is Ownable, ReentrancyGuard {
     // --- Admin Functions ---
 
     function setRegionalCouncilMember(string calldata _region, address _member, bool _status) external onlyOwner {
+        bool wasMember = isRegionalCouncilMember[_region][_member];
         isRegionalCouncilMember[_region][_member] = _status;
-        if (_status) {
+        // Only push on a fresh grant so the array length stays a truthful
+        // member count for the regional-quorum snapshot.
+        if (_status && !wasMember) {
             regionalCouncilMembers[_region].push(_member);
         }
         // Simplified array management for hackathon/demo purposes
