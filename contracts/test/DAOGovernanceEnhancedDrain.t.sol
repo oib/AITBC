@@ -3,6 +3,7 @@ pragma solidity ^0.8.19;
 
 import "forge-std/Test.sol";
 import "../contracts/DAOGovernanceEnhanced.sol";
+import "../contracts/ContractRegistry.sol";
 import "@openzeppelin/contracts/token/ERC20/ERC20.sol";
 
 contract DrainMockToken is ERC20 {
@@ -205,6 +206,14 @@ contract DAOGovernanceEnhancedDrainTest is Test {
     function testSubmitCrossChainProposalDoesNotRevertOnNestedGuard() public {
         // _createCrossChainProposal used to carry its own nonReentrant, so the
         // call reverted under OZ 4.9 before reaching any logic (issue #1111).
+        // #3604: the cross-chain path now requires an initialized DAO with a
+        // registered CrossChainGovernance integration.
+        ContractRegistry registry = new ContractRegistry();
+        MockTarget ccStub = new MockTarget();
+        registry.registerContract(keccak256(abi.encodePacked("DAOGovernanceEnhanced")), address(target));
+        registry.registerContract(keccak256(abi.encodePacked("CrossChainGovernance")), address(ccStub));
+        dao.initialize(address(registry));
+
         _stake(attacker, MIN_STAKE);
         vm.prank(attacker);
         uint256 pid = dao.submitCrossChainProposal(1, bytes32(uint256(1)), "cc");

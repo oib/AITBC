@@ -191,10 +191,14 @@ contract DAOGovernanceEnhanced is IModularContract, Ownable, ReentrancyGuard {
             registry.registerContract(contractId, address(this));
         }
 
-        // Get integration addresses from registry
-        treasuryManager = ITreasuryManager(registry.getContract(keccak256(abi.encodePacked("TreasuryManager"))));
-        crossChainGovernance = ICrossChainGovernance(registry.getContract(keccak256(abi.encodePacked("CrossChainGovernance"))));
-        performanceAggregator = IPerformanceAggregator(registry.getContract(keccak256(abi.encodePacked("PerformanceAggregator"))));
+        // Get integration addresses from registry. #3604: each lookup is
+        // optional — ContractRegistry.getContract reverts ContractNotFound
+        // for an unregistered id, which used to make initialize impossible
+        // unless every integration (incl. the nonexistent
+        // CrossChainGovernance) was registered.
+        treasuryManager = ITreasuryManager(_resolveIntegration("TreasuryManager"));
+        crossChainGovernance = ICrossChainGovernance(_resolveIntegration("CrossChainGovernance"));
+        performanceAggregator = IPerformanceAggregator(_resolveIntegration("PerformanceAggregator"));
 
         // The registry-resolved integrations are the legitimate proposal
         // targets; everything else needs an explicit setTargetAllowed call.
@@ -420,8 +424,15 @@ contract DAOGovernanceEnhanced is IModularContract, Ownable, ReentrancyGuard {
         bytes32 _proposalHash,
         string calldata _descriptionHash
     ) external onlyActiveStaker nonReentrant returns (uint256) {
-        // Create local proposal for cross-chain validation
-        bytes memory callData = abi.encodeWithSignature("validateCrossChainProposal(uint256,bytes32)", _sourceChainId, _proposalHash);
+        // Create local proposal for cross-chain validation. #3604: the
+        // executed call must be a function ICrossChainGovernance actually
+        // declares — the old validateCrossChainProposal(uint256,bytes32)
+        // exists nowhere, so every execution reverted "Execution failed".
+        require(
+            address(crossChainGovernance) != address(0),
+            "Cross-chain governance not configured"
+        );
+        bytes memory callData = abi.encodeWithSignature("submitCrossChainProposal(uint256,bytes32)", _sourceChainId, _proposalHash);
 
         uint256 localProposalId = _createCrossChainProposal(
             _descriptionHash,
@@ -448,6 +459,17 @@ contract DAOGovernanceEnhanced is IModularContract, Ownable, ReentrancyGuard {
         emit CrossChainProposalSubmitted(localProposalId, _sourceChainId, _proposalHash);
 
         return localProposalId;
+    }
+
+    /// #3604: resolves a registry integration id to an address, or
+    /// address(0) when the id is not registered — integrations are
+    /// optional, only the cross-chain path requires its contract.
+    function _resolveIntegration(string memory _id) internal view returns (address) {
+        try registry.getContract(keccak256(abi.encodePacked(_id))) returns (address a) {
+            return a;
+        } catch {
+            return address(0);
+        }
     }
 
     function _createCrossChainProposal(
@@ -484,7 +506,10 @@ contract DAOGovernanceEnhanced is IModularContract, Ownable, ReentrancyGuard {
         return p.id;
     }
 
-    function validateCrossChainVote(uint256 _proposalId, bytes32 _voteProof) external {
+    /// #3604: this forwards a call to the cross-chain contract *as the
+    /// DAO* — an unrestricted passthrough let any EOA make the DAO invoke
+    /// validateCrossChainVote with an arbitrary proof. Owner-gated.
+    function validateCrossChainVote(uint256 _proposalId, bytes32 _voteProof) external onlyOwner {
         if (address(crossChainGovernance) != address(0)) {
             crossChainGovernance.validateCrossChainVote(_proposalId, _voteProof);
         }
