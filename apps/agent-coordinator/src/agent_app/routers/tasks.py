@@ -158,6 +158,60 @@ def _unpaid_task_id_guard(
     }
 
 
+async def _paid_task_id_guard(
+    task_id: str, request: TaskSubmission, principal: AgentPrincipal | None, chain_id: str
+) -> dict[str, Any] | None:
+    """#3388: paid-submit replay guard.
+
+    A same-terms replay reuses the live escrow (#1553) but used to still
+    enqueue the caller's ``task_data`` — a lost-200 retry could run the
+    task twice, and any principal could push its own instructions under a
+    victim's funded escrow. Once the escrow is LOCKED or the assignment
+    is already pending, the submission is spoken for: return the
+    idempotent replay instead of enqueueing. The replay is bound to the
+    submitter principal recorded on the assignment/escrow row; rows
+    written before this fix carry no recorded principal and stay
+    unbound (the no-enqueue rule still protects their funds).
+    """
+    if request.payment is None or state.load_balancer is None:
+        return None
+    assignment = state.load_balancer.get_assignment(task_id)
+    escrow = None
+    if state.payment_escrow is not None:
+        # Store read off the loop, same rule as the sweep (#3387).
+        escrow = await asyncio.to_thread(state.payment_escrow.get_escrow_for_task, task_id)
+    # Only a live paid escrow makes this a paid replay: no escrow means an
+    # unpaid assignment owns the task_id (mixed unpaid→paid submit proceeds
+    # to fund it), and a terminal escrow falls through to the #3382 409.
+    if escrow is None or escrow.status not in (EscrowStatus.PENDING, EscrowStatus.LOCKED):
+        return None
+    distributed = assignment is not None and assignment.status == "pending"
+    locked = escrow.status == EscrowStatus.LOCKED
+    if not (distributed or locked):
+        return None
+    owner = None
+    if assignment is not None and isinstance(assignment.submitter, str) and assignment.submitter:
+        owner = assignment.submitter
+    elif escrow is not None:
+        recorded = escrow.metadata.get("submitter")
+        owner = recorded if isinstance(recorded, str) and recorded else None
+    caller = _submitter_identity(principal)
+    if owner is not None and caller != owner and not (principal is not None and principal.is_admin):
+        raise HTTPException(status_code=409, detail="task_id is already assigned to a different submitter")
+    return {
+        "status": "success",
+        "message": "Task already submitted",
+        "task_id": task_id,
+        "chain_id": chain_id,
+        "escrow_id": escrow.escrow_id if escrow is not None else None,
+        "contract_id": escrow.contract_id if escrow is not None else None,
+        "escrow_status": escrow.status.value if escrow is not None else None,
+        "priority": request.priority,
+        "submitted_at": datetime.now(UTC).isoformat(),
+        "idempotent_replay": True,
+    }
+
+
 def _settle_load_balancer_assignment(task_id: str, success: bool, error_message: str | None = None) -> bool:
     """Mark the load-balancer assignment for ``task_id`` terminal (#1749).
 
@@ -282,11 +336,15 @@ def _lock_escrow_on_chain_with_retry(escrow: Any, payment: Any, task_id: str) ->
     raise AssertionError("unreachable")
 
 
-def _create_task_escrow(request: TaskSubmission, task_id: str, chain_id: str) -> tuple[str | None, str | None, str | None]:
+def _create_task_escrow(
+    request: TaskSubmission, task_id: str, chain_id: str, submitter: str | None = None
+) -> tuple[str | None, str | None, str | None]:
     """Create the payment escrow for a submission (v0.6.5).
 
     Returns ``(escrow_id, contract_id, escrow_status)`` — all ``None`` when
-    the submission carries no payment or escrow is disabled/unavailable."""
+    the submission carries no payment or escrow is disabled/unavailable.
+    ``submitter`` (#3388) is the caller principal recorded on the new
+    escrow row's metadata for the paid-replay ownership check."""
     if not (request.payment and settings.task_payment_escrow_enabled and state.payment_escrow):
         return None, None, None
     # #3080 (HIGH-4): the buyer picks timeout_seconds, and the expire sweep
@@ -385,6 +443,10 @@ def _create_task_escrow(request: TaskSubmission, task_id: str, chain_id: str) ->
         escrow.metadata["timeout_seconds"] = str(request.payment.timeout_seconds)
         if request.payment.auto_reinvest_pct is not None:
             escrow.metadata["auto_reinvest_pct"] = str(request.payment.auto_reinvest_pct)
+        # #3388: record the submitting principal so a same-terms replay can
+        # be bound to the original submitter once the escrow is live.
+        if submitter is not None:
+            escrow.metadata["submitter"] = submitter
         # #2998: the durable row must exist BEFORE the chain lock is
         # submitted — a swallowed store failure here is how a funded escrow
         # ends up with no payment row at all. Strict: a write failure aborts
@@ -518,15 +580,19 @@ def _reconcile_entry_settlement(entry: Any) -> None:
             )
 
 
-async def _create_escrow_for_submit(request: TaskSubmission, task_id: str, chain_id: str) -> tuple[Any, Any, Any]:
+async def _create_escrow_for_submit(
+    request: TaskSubmission, task_id: str, chain_id: str, submitter: str | None = None
+) -> tuple[Any, Any, Any]:
     """Run ``_create_task_escrow`` off the loop and map its failures to HTTP.
 
     ``HTTPException`` passes through (the #3382 terminal-predecessor 409);
     ``ValueError`` is a caller-fixable 400; anything else is a chain-side
     failure — 502 with the reconcile hint, never a silent success.
+    ``submitter`` (#3388) is the caller principal recorded on the escrow
+    row so a later replay can be bound to the original submitter.
     """
     try:
-        return await asyncio.to_thread(_create_task_escrow, request, task_id, chain_id)
+        return await asyncio.to_thread(_create_task_escrow, request, task_id, chain_id, submitter)
     except HTTPException:
         raise
     except ValueError as e:
@@ -590,11 +656,21 @@ async def submit_task(
         if replay is not None:
             return replay
 
+        # #3388: paid submissions have the same replay hazard — a
+        # same-terms retry reuses the live escrow but must not re-enqueue
+        # the caller's task_data once the escrow is LOCKED or the task is
+        # already distributed.
+        paid_replay = await _paid_task_id_guard(task_id, request, principal, chain_id)
+        if paid_replay is not None:
+            return paid_replay
+
         # v0.6.5: create payment escrow if payment provided and escrow enabled.
         # #1750: the on-chain lock submitter is a synchronous httpx.Client
         # (up to 15s per call) — run the whole escrow create+lock off the
         # event loop or a slow RPC stalls every endpoint and the websocket.
-        escrow_id, contract_id, escrow_status = await _create_escrow_for_submit(request, task_id, chain_id)
+        escrow_id, contract_id, escrow_status = await _create_escrow_for_submit(
+            request, task_id, chain_id, _submitter_identity(principal)
+        )
 
         try:
             accepted = await state.task_distributor.submit_task(
