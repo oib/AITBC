@@ -574,8 +574,12 @@ contract AgentDAO is
     ) public payable {
         Proposal storage proposal = proposals[proposalId];
 
+        ProposalState st = state(proposalId);
+        // #3591: accept Succeeded OR Queued — with GovernorTimelockControl
+        // a passed proposal must be queued before the timelock delay
+        // elapses, so requiring Succeeded made every execute dead.
         require(
-            state(proposalId) == ProposalState.Succeeded,
+            st == ProposalState.Succeeded || st == ProposalState.Queued,
             "AgentDAO: proposal not successful"
         );
         // #1117: a proposal still inside its challenge window must not
@@ -726,6 +730,23 @@ contract AgentDAO is
         bytes[] memory calldatas,
         bytes32 descriptionHash
     ) internal override(Governor, GovernorTimelockControl) returns (uint48) {
+        // #3591: queue() is permissionless in OZ — without these checks a
+        // passed proposal (EMERGENCY_ACTION included) could skip the
+        // multi-sig gate, the challenge freeze and the typed-propose bond
+        // by going straight to the timelock.
+        Proposal storage proposal = proposals[proposalId];
+        require(proposal.proposer != address(0), "Unknown proposal");
+        require(!proposal.challenged || block.number > proposal.challengeEnd, "Proposal challenged");
+        // #3595 rework: same unresolved-challenge block as execute() —
+        // otherwise a queued op could run on the timelock while the
+        // challenge bond is still pending an owner ruling.
+        _expireUnresolvedChallenge(proposal);
+        if (
+            proposal.proposalType == ProposalType.EMERGENCY_ACTION ||
+            proposal.proposalType == ProposalType.PROTOCOL_UPGRADE
+        ) {
+            require(getMultiSigApprovals(proposalId) >= multiSigRequired, "Insufficient multi-sig approvals");
+        }
         return
             super._queueOperations(
                 proposalId,
