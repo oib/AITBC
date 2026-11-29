@@ -383,6 +383,10 @@ def _escrow_legs_by_job(session, job_ids: list[str]) -> dict[str, dict]:
     stmt = select(Transaction).where(
         Transaction.type.in_(_ESCROW_TX_TYPES),  # type: ignore[attr-defined]
         jid.in_(wanted),
+        # #3502: parity with settlement_legs_from_chain — only confirmed
+        # applies moved value; a rejected row must not feed the fee/change
+        # proofs.
+        Transaction.status == "confirmed",
     )
     by_job: dict[str, dict] = {}
     for tx in session.exec(stmt):

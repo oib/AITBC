@@ -368,6 +368,11 @@ def settlement_legs_from_chain(session: Any, job_id: str) -> dict[str, Any] | No
             select(Transaction)
             .where(Transaction.type.in_(("ESCROW_LOCK", "ESCROW_RELEASE", "ESCROW_REFUND")))  # type: ignore[attr-defined]
             .where(Transaction.payload["job_id"].as_string() == job_id)
+            # #3502: only confirmed applies moved value — a rejected row
+            # (apply-time refusal, e.g. the obligation bound) must not
+            # inflate the settled sums the release delta and row
+            # backfills derive from.
+            .where(Transaction.status == "confirmed")
             .order_by(Transaction.id)  # type: ignore[arg-type]
         )
         legs: dict[str, Any] = {

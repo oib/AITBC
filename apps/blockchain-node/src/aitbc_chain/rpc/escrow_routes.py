@@ -141,6 +141,7 @@ from .escrow_routes_helpers import (
     _settlement_next_nonce as _settlement_next_nonce,
     _settlement_signing_nonce as _settlement_signing_nonce,
     _settlement_signing_ready as _settlement_signing_ready,
+    _settlement_tx_seal_state as _settlement_tx_seal_state,
     _to_canonical as _to_canonical,
     _verify_job_tx_proof as _verify_job_tx_proof,
     get_node_wallet_address as get_node_wallet_address,

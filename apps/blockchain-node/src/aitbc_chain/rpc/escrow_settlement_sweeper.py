@@ -1,8 +1,12 @@
 """Demote-only settlement-mark sweeper (the "lite" mark-on-seal option).
 
-Settlement marks are written at RPC *acceptance*: ``released_at`` /
-``refunded_at`` and ``status='released'|'refunded'`` go on the row as soon as
-the settlement transaction enters the mempool. If the transaction is dropped
+Since #3502 the release route marks the row only after the submitted leg
+verifies *sealed* — ``released_at`` / ``refunded_at`` and
+``status='released'|'refunded'`` go on only for a confirmed transaction.
+This sweeper remains the backstop for the residual cases: a mark whose
+hash is later found unsealed (historical rows, refund path, probe gaps)
+is demoted rather than trusted forever, and an unmarked leg whose hash
+seals is re-marked. If the transaction is dropped
 before sealing — the S-8 disease — the row keeps claiming settled forever.
 
 This sweeper shrinks the lie window without changing the mark semantics:
