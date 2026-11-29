@@ -115,7 +115,7 @@ contract AgentDAO1117Test is Test {
     // through the custom entrypoint actually succeeds.
     function test_VoteSucceedsWithRealSnapshotPower() public {
         uint256 pid = _propose(AgentDAO.ProposalType.PARAMETER_CHANGE);
-        vm.roll(block.number + 86401);
+        vm.roll(block.number + 8000); // past 7200-block votingDelay, inside the period
         vm.prank(voter);
         uint256 votes = dao.castVoteWithReason(pid, 1, "yes");
         assertGt(votes, 0);
@@ -129,7 +129,7 @@ contract AgentDAO1117Test is Test {
         token.approve(address(dao), 1000e18);
         vm.prank(voter);
         dao.challengeProposal(pid);
-        vm.roll(block.number + 86401);
+        vm.roll(block.number + 8000); // past 7200-block votingDelay, inside the period
         vm.prank(voter);
         vm.expectRevert("Proposal challenged");
         dao.castVote(pid, 1);
@@ -138,7 +138,7 @@ contract AgentDAO1117Test is Test {
     // Pin 2b: inherited castVote still enforces real snapshot power.
     function test_InheritedCastVoteRejectsNoPower() public {
         uint256 pid = _propose(AgentDAO.ProposalType.PARAMETER_CHANGE);
-        vm.roll(block.number + 86401);
+        vm.roll(block.number + 8000); // past 7200-block votingDelay, inside the period
         vm.prank(noPower);
         vm.expectRevert("No voting power");
         dao.castVote(pid, 1);
@@ -202,10 +202,10 @@ contract AgentDAO1117Test is Test {
 
     function _succeeded(AgentDAO.ProposalType t) internal returns (uint256 pid) {
         pid = _propose(t);
-        vm.roll(block.number + 86401); // past votingDelay
+        vm.roll(block.number + 8000); // past 7200-block votingDelay, inside the period
         vm.prank(voter);
         dao.castVote(pid, 1);
-        vm.roll(block.number + 604800); // past votingPeriod -> Succeeded
+        vm.roll(block.number + 60000); // past votingPeriod -> Succeeded
     }
 
     function _args(uint256 pid)
@@ -227,10 +227,10 @@ contract AgentDAO1117Test is Test {
         uint256 pid = _propose(AgentDAO.ProposalType.EMERGENCY_ACTION);
         (address[] memory t, uint256[] memory v, bytes[] memory c, bytes32 h) = _args(pid);
         // make it succeed: vote + roll past the period
-        vm.roll(block.number + 86401);
+        vm.roll(block.number + 8000); // past 7200-block votingDelay, inside the period
         vm.prank(voter);
         dao.castVote(pid, 1);
-        vm.roll(block.number + 604800);
+        vm.roll(block.number + 60000);
         vm.expectRevert("Insufficient multi-sig approvals");
         dao.execute(t, v, c, h);
     }
@@ -244,20 +244,25 @@ contract AgentDAO1117Test is Test {
         dao.execute(t, v, c, keccak256(bytes("never proposed")));
     }
 
-    // Pin 4c: a proposal inside its challenge window cannot be executed
-    // through the 4-arg entrypoint either.
-    function test_FourArgExecuteRejectsChallenged() public {
+    // Pin 4c (#3596): the challenge window is a block range ending inside
+    // the voting period — once it lapses a challenged proposal executes
+    // normally (it reaches the multi-sig gate, not "Proposal challenged").
+    function test_FourArgExecuteAfterChallengeWindowLapses() public {
         uint256 pid = _propose(AgentDAO.ProposalType.EMERGENCY_ACTION);
         (address[] memory t, uint256[] memory v, bytes[] memory c, bytes32 h) = _args(pid);
-        vm.roll(block.number + 86401);
-        vm.prank(voter);
-        dao.castVote(pid, 1);
-        vm.roll(block.number + 604800);
         vm.prank(voter);
         token.approve(address(dao), 1000e18);
         vm.prank(voter);
-        dao.challengeProposal(pid);
-        vm.expectRevert("Proposal challenged");
+        dao.challengeProposal(pid); // inside the window
+        vm.roll(block.number + 22000); // past challengeEnd, still voting
+        vm.prank(voter);
+        dao.castVote(pid, 1);
+        vm.roll(block.number + 40000); // past votingPeriod -> Succeeded
+        // #3595: an unresolved challenge blocks execution until the owner
+        // rules or the resolution timeout (challengeEnd + 216000 blocks)
+        // lapses — roll past it so the multi-sig gate is reached.
+        vm.roll(block.number + 180000);
+        vm.expectRevert("Insufficient multi-sig approvals");
         dao.execute(t, v, c, h);
     }
 }

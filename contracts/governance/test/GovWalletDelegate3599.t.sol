@@ -102,7 +102,7 @@ contract GovWalletDelegate3599Test is Test {
 
         _activateAndEquip();
         uint256 pid = _propose();
-        vm.roll(block.number + 86401);
+        vm.roll(block.number + 8000);
 
         vm.prank(owner);
         vm.expectRevert("No voting power");
@@ -129,7 +129,7 @@ contract GovWalletDelegate3599Test is Test {
 
         vm.roll(block.number + 1);
         uint256 pid = _propose();
-        vm.roll(block.number + 86401);
+        vm.roll(block.number + 8000);
 
         vm.prank(owner);
         wallet.castVote(pid, true, "delegated");
