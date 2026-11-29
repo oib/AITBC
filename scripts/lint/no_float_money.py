@@ -92,6 +92,11 @@ MONEY_TOKENS = frozenset(
         "deposits",
         "withdrawal",
         "withdrawals",
+        "pricing",
+        "stake",
+        "stakes",
+        "bond",
+        "bonds",
         "wei",
         "satoshi",
     }
@@ -439,7 +444,26 @@ def _arg_keys(node: ast.arg, keys: list[str]) -> None:
         keys.append(f"param:{node.arg}")
 
 
-def _assign_keys(node: ast.Assign, keys: list[str]) -> None:
+def _subscript_float_var_key(target: ast.AST, value: ast.AST, float_names: frozenset[str]) -> str | None:
+    """``caps["price_per_hour"] = pricing`` — a float-typed *variable* stored
+    under a money key. ``_target_names`` resolves the subscript slice to the
+    key name, so the money-name loop sees it; what it cannot see is that the
+    RHS is float-bound. That is what ``float_names`` is for (#3208).
+    """
+    if not (isinstance(target, ast.Subscript) and isinstance(target.slice, ast.Constant)):
+        return None
+    key_name = str(target.slice.value)
+    if not _is_money_name(key_name):
+        return None
+    value_name = None
+    if isinstance(value, ast.Name):
+        value_name = value.id
+    elif isinstance(value, ast.Attribute):
+        value_name = value.attr
+    return f"float-var:{key_name}" if value_name in float_names else None
+
+
+def _assign_keys(node: ast.Assign, keys: list[str], float_names: frozenset[str]) -> None:
     for target in node.targets:
         for name in _target_names(target):
             if not _is_money_name(name):
@@ -448,6 +472,8 @@ def _assign_keys(node: ast.Assign, keys: list[str]) -> None:
                 keys.append(f"float-call:{name}")
             elif _contains_float_literal(node.value):
                 keys.append(f"float-literal:{name}")
+        if key := _subscript_float_var_key(target, node.value, float_names):
+            keys.append(key)
 
 
 def _augassign_keys(node: ast.AugAssign, keys: list[str]) -> None:
@@ -480,14 +506,39 @@ def _dict_keys(node: ast.Dict, keys: list[str]) -> None:
                 keys.append(f"float-literal:{key.value}")
 
 
-def _node_keys(node: ast.AST, keys: list[str]) -> None:
+def _float_bound_names(tree: ast.AST) -> frozenset[str]:
+    """Names in this file that can hold a float, whatever they are called.
+
+    Collected independently of MONEY_TOKENS: ``pricing`` is not a money
+    *name* until the token list says so, but ``pricing: float`` still makes
+    ``pricing`` float-bound, which is what lets ``caps["price_per_hour"] =
+    pricing`` be flagged even though the RHS itself is a bare ``Name``.
+    """
+    names: set[str] = set()
+    for node in ast.walk(tree):
+        if isinstance(node, ast.arg) and node.annotation is not None and _is_narrowed_float(node.annotation):
+            names.add(node.arg)
+        elif isinstance(node, ast.AnnAssign):
+            declared = _annotated_name(node.target)
+            if declared and "float" in ast.unparse(node.annotation):
+                names.add(declared)
+        elif isinstance(node, ast.Assign | ast.AugAssign):
+            value = node.value
+            if _contains_float_call(value) or _contains_float_literal(value):
+                targets = node.targets if isinstance(node, ast.Assign) else [node.target]
+                for target in targets:
+                    names.update(_target_names(target))
+    return frozenset(names)
+
+
+def _node_keys(node: ast.AST, keys: list[str], float_names: frozenset[str]) -> None:
     """Dispatch one AST node to the rule for its kind (node kinds are disjoint)."""
     if isinstance(node, ast.AnnAssign):
         _annassign_keys(node, keys)
     elif isinstance(node, ast.arg) and node.annotation is not None:
         _arg_keys(node, keys)
     elif isinstance(node, ast.Assign):
-        _assign_keys(node, keys)
+        _assign_keys(node, keys, float_names)
     elif isinstance(node, ast.AugAssign):
         _augassign_keys(node, keys)
     elif isinstance(node, ast.Call):
@@ -520,9 +571,6 @@ def _violations_in(path: Path) -> list[str]:
     """
     try:
         source = (REPO_ROOT / path).read_text(encoding="utf-8")
-        tree = ast.parse(source)
-    except (SyntaxError, UnicodeDecodeError):
-        return []
     except FileNotFoundError:
         # ``git ls-files`` reads the index, so a file deleted in the working tree but not
         # yet staged is still listed. Without this the hook dies with a traceback partway
@@ -530,16 +578,26 @@ def _violations_in(path: Path) -> list[str]:
         # routine deletion into an unrelated-looking lint crash. A file that is not there
         # holds no violations.
         return []
+    try:
+        tree = ast.parse(source)
+    except SyntaxError:
+        # A file that does not parse is skipped silently today, which lets a
+        # syntax-broken money file pass the gate (#3208). Report it as a
+        # violation so the check fails until the file parses again.
+        return ["syntax-error"]
+    except UnicodeDecodeError:
+        return []
 
     keys: list[str] = []
     strict = path.as_posix() in STRICT_FILES
     skip = _suppressed_lines(source)
     comments = frozenset(number for number, line in enumerate(source.splitlines(), start=1) if line.lstrip().startswith("#"))
+    float_names = _float_bound_names(tree)
 
     for node in ast.walk(tree):
         if _is_suppressed(node, skip, comments):
             continue
-        _node_keys(node, keys)
+        _node_keys(node, keys, float_names)
 
     if strict:
         # Any float() at all, bound to a money name or not.

@@ -55,7 +55,7 @@ _SERVICE_CATALOG: tuple[dict[str, Any], ...] = (
                 "options": ["mp3", "wav", "m4a", "flac"],
             },
         ],
-        "pricing": {"per_minute": 0.001, "min_charge": 0.01},
+        "pricing": {"per_minute": "0.001", "min_charge": "0.01"},
         "capabilities": ["transcribe", "translate"],
         "template": {
             "config": {
@@ -64,7 +64,7 @@ _SERVICE_CATALOG: tuple[dict[str, Any], ...] = (
                 "max_file_size_mb": 500,
                 "supported_formats": ["mp3", "wav", "m4a", "flac"],
             },
-            "pricing": {"per_minute": 0.001, "min_charge": 0.01},
+            "pricing": {"per_minute": "0.001", "min_charge": "0.01"},
             "capabilities": ["transcribe", "translate"],
             "max_concurrent": 2,
         },
@@ -112,7 +112,7 @@ _SERVICE_CATALOG: tuple[dict[str, Any], ...] = (
                 "max_value": 10,
             },
         ],
-        "pricing": {"per_image": 0.01, "per_step": 0.001},
+        "pricing": {"per_image": "0.01", "per_step": "0.001"},
         "capabilities": ["txt2img", "img2img"],
         "template": {
             "config": {
@@ -121,7 +121,7 @@ _SERVICE_CATALOG: tuple[dict[str, Any], ...] = (
                 "max_resolution": "1024x1024",
                 "max_images_per_request": 4,
             },
-            "pricing": {"per_image": 0.01, "per_step": 0.001},
+            "pricing": {"per_image": "0.01", "per_step": "0.001"},
             "capabilities": ["txt2img", "img2img"],
             "max_concurrent": 1,
         },
@@ -170,7 +170,7 @@ _SERVICE_CATALOG: tuple[dict[str, Any], ...] = (
                 "max_value": 32768,
             },
         ],
-        "pricing": {"per_1k_tokens": 0.001, "min_charge": 0.01},
+        "pricing": {"per_1k_tokens": "0.001", "min_charge": "0.01"},
         "capabilities": ["generate", "stream"],
         "template": {
             "config": {
@@ -179,7 +179,7 @@ _SERVICE_CATALOG: tuple[dict[str, Any], ...] = (
                 "max_tokens": 4096,
                 "context_length": 4096,
             },
-            "pricing": {"per_1k_tokens": 0.001, "min_charge": 0.01},
+            "pricing": {"per_1k_tokens": "0.001", "min_charge": "0.01"},
             "capabilities": ["generate", "stream"],
             "max_concurrent": 2,
         },
@@ -219,7 +219,7 @@ _SERVICE_CATALOG: tuple[dict[str, Any], ...] = (
             },
             {"name": "gpu_acceleration", "type": "boolean", "required": False, "default": True},
         ],
-        "pricing": {"per_minute": 0.005, "per_gb": 0.01},
+        "pricing": {"per_minute": "0.005", "per_gb": "0.01"},
         "capabilities": ["transcode", "resize", "compress"],
         "template": {
             "config": {
@@ -228,7 +228,7 @@ _SERVICE_CATALOG: tuple[dict[str, Any], ...] = (
                 "max_file_size_gb": 10,
                 "gpu_acceleration": True,
             },
-            "pricing": {"per_minute": 0.005, "per_gb": 0.01},
+            "pricing": {"per_minute": "0.005", "per_gb": "0.01"},
             "capabilities": ["transcode", "resize", "compress"],
             "max_concurrent": 1,
         },
@@ -276,7 +276,7 @@ _SERVICE_CATALOG: tuple[dict[str, Any], ...] = (
                 "options": ["1080p", "4K"],
             },
         ],
-        "pricing": {"per_frame": 0.01, "per_hour": 0.5},
+        "pricing": {"per_frame": "0.01", "per_hour": "0.5"},
         "capabilities": ["render", "animation"],
         "template": {
             "config": {
@@ -285,7 +285,7 @@ _SERVICE_CATALOG: tuple[dict[str, Any], ...] = (
                 "max_samples": 4096,
                 "max_resolution": "4K",
             },
-            "pricing": {"per_frame": 0.01, "per_hour": 0.5},
+            "pricing": {"per_frame": "0.01", "per_hour": "0.5"},
             "capabilities": ["render", "animation"],
             "max_concurrent": 1,
         },

@@ -117,7 +117,7 @@ def test_update_capabilities_merges_and_omits_nulls(update_calls):
     # existing caps kept, new pricing merged in
     assert sent["capabilities"]["models"] == ["llama3"]
     assert sent["capabilities"]["gpu_memory"] == 8192
-    assert sent["capabilities"]["pricing_per_hour"] == 0.9
+    assert sent["capabilities"]["pricing_per_hour"] == "0.9"
     assert "wallet_address" not in sent
 
 
