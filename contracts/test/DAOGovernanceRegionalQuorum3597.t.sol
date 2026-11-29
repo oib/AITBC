@@ -63,7 +63,7 @@ contract DAOGovernanceRegionalQuorum3597Test is Test {
 
     function test_RegionalQuorumIsSnapshottedCouncilCount() public {
         uint256 id = _regionalProp();
-        (,,,,,,,,,,uint256 quorum,,) = gov.proposals(id);
+        (,,,,,,,,,,,uint256 quorum,,) = gov.proposals(id);
         assertEq(quorum, 2); // 20 members * 10% — member-count units, not wei
 
         // Council collapses to alice alone after creation. The snapshot must
@@ -93,7 +93,7 @@ contract DAOGovernanceRegionalQuorum3597Test is Test {
     function test_GlobalProposalStillUsesTokenQuorum() public {
         vm.prank(alice);
         uint256 id = gov.createProposal("", "h", 2 days);
-        (,,,,,,,,,,uint256 quorum,,) = gov.proposals(id);
+        (,,,,,,,,,,,uint256 quorum,,) = gov.proposals(id);
         // totalStaked = 30e18, quorumPercentage = 10 -> 3e18.
         assertEq(quorum, 3e18);
     }
@@ -124,7 +124,7 @@ contract DAOGovernanceRegionalQuorum3597Test is Test {
         gov2.stake(10e18);
         uint256 id = gov2.createProposal(r, "h", 2 days);
         vm.stopPrank();
-        (,,,,,,,,,,uint256 quorum,,) = gov2.proposals(id);
+        (,,,,,,,,,,,uint256 quorum,,) = gov2.proposals(id);
         assertEq(quorum, 1); // 19 members * 10% = 1 (floor), not 2
 
         vm.prank(alice);
