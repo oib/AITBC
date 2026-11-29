@@ -39,6 +39,7 @@ contract DAOGovernanceMaxPeriod3598Test is Test {
 
     /// The exec path goes through the same _createProposal — bound there too.
     function test_ExecProposalPeriodBounded() public {
+        gov.setTargetAllowed(address(this), true);
         vm.prank(alice);
         vm.expectRevert("Voting period too long");
         gov.createProposalExec("", "h", 31 days, address(this), "");
@@ -57,6 +58,7 @@ contract DAOGovernanceMaxPeriod3598Test is Test {
     /// (bounded) end — unstake reopens after endTime + unbondingPeriod.
     function test_VoteLockBoundedByMaxPeriod() public {
         uint256 maxPeriod = 30 days; // literal: pin must compile on the unfixed contract
+        vm.roll(block.number + 1); // #3587 composition: stake must predate startBlock
         vm.prank(alice);
         uint256 id = gov.createProposal("", "h", maxPeriod);
         vm.prank(bob);
