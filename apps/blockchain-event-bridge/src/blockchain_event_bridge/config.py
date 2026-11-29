@@ -20,9 +20,8 @@ class Settings(ServiceSettings):
 
     # Service configuration
     app_name: str = "Blockchain Event Bridge"
-    # bind_host/bind_port kept for backward compat; ServiceSettings provides app_host/app_port
-    bind_host: str = Field(default="127.0.0.1")
-    bind_port: int = Field(default=8204)
+    # The bind address/port are owned by the unit's uvicorn --host/--port
+    # flags — there are deliberately no BIND_HOST/BIND_PORT settings (#3751).
 
     # Blockchain RPC
     blockchain_rpc_url: str = Field(default=BLOCKCHAIN_RPC_URL)
