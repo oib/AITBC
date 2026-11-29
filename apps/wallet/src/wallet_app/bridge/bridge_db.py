@@ -817,6 +817,7 @@ _NAME_TO_MODULE = {
     "count_withdrawals": "bridge_db_withdrawals",
     "_WITHDRAWAL_STATUSES": "bridge_db_withdrawals",
     "update_withdrawal_status": "bridge_db_withdrawals",
+    "release_failure_outcome_label": "bridge_db_withdrawals",
     "_WITHDRAWAL_ETH_COMMITTED_STATUSES": "bridge_db_withdrawals",
     "get_withdrawal_eth_committed_since": "bridge_db_withdrawals",
     "get_withdraw_scan_cursor": "bridge_db_withdrawals",

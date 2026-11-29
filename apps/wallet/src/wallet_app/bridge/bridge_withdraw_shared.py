@@ -193,12 +193,12 @@ def _receipt_status(receipt: dict[str, Any]) -> int:
 def _release_intent_age_seconds(row: dict[str, Any]) -> float:
     """Seconds since the release intent was persisted for this row.
 
-    ``released_at`` is refreshed by every non-terminal status write on both
-    withdrawal rows and sell locks — for an in-flight row it is the moment
-    the 'releasing'/'releasing_retry' intent (nonce + deterministic hash)
-    was written, i.e. the broadcast time. A missing or unparseable value
-    means infinitely old — no grace — so crash-recovery rows keep their
-    previous resolution.
+    ``released_at`` is stamped only by the releasing-family status writes
+    (#2922) — for an in-flight row it is the moment the
+    'releasing'/'releasing_retry' intent (nonce + deterministic hash)
+    was written, i.e. the broadcast time; bookkeeping writes no longer
+    refresh it (#3342). A missing or unparseable value means infinitely
+    old — no grace — so crash-recovery rows keep their previous resolution.
     """
     raw = row.get("released_at")
     if not raw:

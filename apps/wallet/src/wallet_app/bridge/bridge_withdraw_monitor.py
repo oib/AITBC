@@ -41,6 +41,7 @@ from .bridge_db import (
     insert_withdrawal,
     eth_release_lock_holder_pid,
     release_eth_release_lock,
+    release_failure_outcome_label,
     try_eth_release_lock,
     set_withdraw_scan_cursor,
     update_withdrawal_block,
@@ -472,6 +473,8 @@ async def _release_eth_for_withdrawal(
     *,
     intent_status: str = "releasing",
     nonce: int | None = None,
+    gas_limit: int | None = None,
+    gas_price: int | None = None,
     expected_statuses: Collection[str] | None = None,
 ) -> str:
     """Send the ETH release transaction and return the Ethereum tx hash.
@@ -488,10 +491,15 @@ async def _release_eth_for_withdrawal(
     instead of auto-refunding — the refund decision stays with the
     operator. ``nonce`` overrides the pending-count nonce (used to reuse a
     provably free nonce when a prior broadcast never sealed).
+    ``gas_limit``/``gas_price`` reuse a caller-priced plan (#3342).
     """
     # Reserve guard: we need the withdrawal amount plus gas cost in ETH.
-    gas_price = await _eth_gas_price()
-    gas_limit = await _release_gas_limit(eth_address, amount_eth)
+    # gas_limit/gas_price may be caller-priced (admin retry reuses its
+    # printed plan — #3342); otherwise priced here.
+    if gas_price is None:
+        gas_price = await _eth_gas_price()
+    if gas_limit is None:
+        gas_limit = await _release_gas_limit(eth_address, amount_eth)
     estimated_gas_cost_eth = Decimal(gas_price * gas_limit) / Decimal(10**18)
     required = amount_eth + estimated_gas_cost_eth
     balance = await _eth_balance(ETH_WALLET_ADDRESS)
@@ -750,8 +758,9 @@ async def _process_withdrawal(tx: dict[str, Any], head_height: int) -> str:
     """Process a single BRIDGE_WITHDRAW transaction.
 
     Returns the outcome: 'released' | 'awaiting_depth' | 'rejected' |
-    'orphaned' | 'duplicate' | 'unprocessable' | 'error'. Every reachable
-    outcome writes a ledger row — nothing is silently skipped (F3).
+    'orphaned' | 'duplicate' | 'unprocessable' | 'error' | 'pending' |
+    'refunded' | 'needs_review' | 'refund_failed' | 'unresolved' — every
+    reachable outcome writes a ledger row (F3).
     """
     ait_tx_hash = tx.get("tx_hash") or tx.get("hash", "")
     if not ait_tx_hash:
@@ -949,8 +958,7 @@ async def _price_record_and_release(
             return "pending"
         # Never refund blind: a DB error after the broadcast can land us here
         # with the ETH already gone. Verify against the chain first.
-        await _resolve_release_failure(ait_tx_hash, sender, gross_ait, e)
-        return "released"
+        return await _resolve_release_failure(ait_tx_hash, sender, gross_ait, e)
 
 
 async def _release_receipt_outcome(eth_tx_hash: str) -> str | None:
@@ -1145,12 +1153,15 @@ async def _verify_release_outcome(ait_tx_hash: str) -> str:
     return outcome
 
 
-async def _resolve_release_failure(ait_tx_hash: str, sender: str, gross_ait: Decimal, exc: Exception) -> None:
+async def _resolve_release_failure(ait_tx_hash: str, sender: str, gross_ait: Decimal, exc: Exception) -> str:
     """Decide what a failed release attempt means — refund only on proof.
 
     'sent'  -> the ETH did leave; completing the row is the only safe end.
     'not_sent' -> proven never released; mark failed and refund the AIT.
     'unknown' -> do not refund; mark needs_review for the operator.
+
+    Returns the poll-summary outcome label for the row's resulting status
+    (#3342) — never 'released' for a refund or a park.
     """
     # The prior status is genuinely ambiguous here (the release-intent write
     # may or may not have landed before the failure) — re-read the row and
@@ -1174,9 +1185,9 @@ async def _resolve_release_failure(ait_tx_hash: str, sender: str, gross_ait: Dec
             # CAS lost (#1918): the row moved on — do not broadcast a refund
             # for a state another writer already owns.
             logger.warning("Withdrawal %s 'failed' write lost CAS — row moved on; refund not sent", ait_tx_hash)
-            return
-        # Refund the AIT so the user is not left with a burned balance.
-        await _refund_withdrawal(ait_tx_hash, sender, gross_ait, str(exc), expected_statuses={"failed"})
+        else:
+            # Refund the AIT so the user is not left with a burned balance.
+            await _refund_withdrawal(ait_tx_hash, sender, gross_ait, str(exc), expected_statuses={"failed"})
     else:
         if not update_withdrawal_status(
             ait_tx_hash,
@@ -1185,12 +1196,13 @@ async def _resolve_release_failure(ait_tx_hash: str, sender: str, gross_ait: Dec
             expected_statuses=expected,
         ):
             logger.warning("Withdrawal %s 'needs_review' write lost CAS — row moved on", ait_tx_hash)
-            return
-        logger.error(
-            "Withdrawal %s marked needs_review — ETH release outcome unverifiable: %s",
-            ait_tx_hash,
-            exc,
-        )
+        else:
+            logger.error(
+                "Withdrawal %s marked needs_review — ETH release outcome unverifiable: %s",
+                ait_tx_hash,
+                exc,
+            )
+    return str(release_failure_outcome_label(ait_tx_hash))
 
 
 async def _resume_unfinished_releases() -> dict[str, int]:
@@ -1422,11 +1434,11 @@ async def _drain_pending_releases() -> dict[str, int]:
     """Re-drive priced 'pending' withdrawals whose release never ran.
 
     #3072: a ReserveUnknownError — or a crash between the priced insert
-    # and the release — leaves the row 'pending': ledgered, reserve-counted,
-    # but with no re-drive it would sit forever. Each poll retries the
-    # release; an unknown reserve aborts the pass (every row fails the
-    # same gate) and any other failure resolves exactly like a fresh
-    # release attempt.
+    and the release — leaves the row 'pending': ledgered, reserve-counted,
+    but with no re-drive it would sit forever. Each poll retries the
+    release; an unknown reserve aborts the pass (every row fails the
+    same gate) and any other failure resolves exactly like a fresh
+    release attempt.
     """
     drained = {"released": 0, "still_waiting": 0}
     for row in get_pending_release_withdrawals():
@@ -1626,7 +1638,16 @@ async def _scan_withdraw_page(
         if outcome == "error":
             await _ledger_error_withdrawal(tx)
         outcomes[outcome] = outcomes.get(outcome, 0) + 1
-        if outcome in ("released", "awaiting_depth", "rejected", "orphaned"):
+        if outcome in (
+            "released",
+            "awaiting_depth",
+            "rejected",
+            "orphaned",
+            "refunded",
+            "needs_review",
+            "refund_failed",
+            "unresolved",
+        ):
             recorded += 1
         if outcome != "duplicate":
             all_known = False
