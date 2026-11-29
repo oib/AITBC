@@ -10,6 +10,7 @@ from aitbc.rate_limiting import rate_limit
 
 from .. import state
 from ..services.agent_auth import AgentPrincipal, optional_agent
+from ..version import service_version
 
 logger = get_logger(__name__)
 
@@ -67,7 +68,7 @@ async def health_check(request: Request, response: Response, principal: Optional
     """
     result = _health_checker.get_health_dict()
     # Preserve the version field expected by callers
-    result["version"] = "1.0.0"
+    result["version"] = service_version()
 
     if not await _registry_redis_ok():
         logger.warning("Health check: agent registry Redis ping failed")
@@ -163,21 +164,24 @@ async def readiness(request: Request) -> Response:
 @router.get("/")
 @rate_limit(rate=1000, per=60)
 def root(request: Request) -> dict[str, Any]:
-    """Root endpoint with service information"""
+    """Root endpoint with service information.
+
+    #3469: the endpoint list is generated from the live app's GET routes —
+    the old hand-written list advertised prefix-less paths that 404'd
+    (``/messages/send`` does not exist; the real surface is
+    ``/api/v1/agent/messages/*`` and ``/v1/*``) and drifted every time a
+    router was added.
+    """
+    paths = sorted(
+        {
+            route.path
+            for route in request.app.routes
+            if "GET" in getattr(route, "methods", set()) and not route.path.startswith(("/docs", "/openapi.json", "/redoc"))
+        }
+    )
     return {
         "service": "AITBC Agent Coordinator",
         "description": "Advanced multi-agent coordination and management system",
-        "version": "1.0.0",
-        "endpoints": [
-            "/health",
-            "/agents/register",
-            "/agents/discover",
-            "/agents/{agent_id}",
-            "/agents/{agent_id}/status",
-            "/tasks/submit",
-            "/tasks/status",
-            "/messages/send",
-            "/load-balancer/stats",
-            "/registry/stats",
-        ],
+        "version": service_version(),
+        "endpoints": paths,
     }

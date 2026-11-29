@@ -3,7 +3,7 @@
   "info": {
     "title": "AITBC Agent Coordinator",
     "description": "Advanced multi-agent coordination and management system",
-    "version": "1.0.0"
+    "version": "0.1.0"
   },
   "paths": {
     "/v1/agents/register": {
@@ -5926,6 +5926,7 @@
     "/v1/metrics": {
       "get": {
         "summary": "Get Prometheus Metrics",
+        "description": "Get metrics in Prometheus format",
         "operationId": "get_prometheus_metrics_v1_metrics_get",
         "responses": {
           "200": {
@@ -5952,6 +5953,7 @@
     "/v1/metrics/summary": {
       "get": {
         "summary": "Get Metrics Summary",
+        "description": "Get metrics summary for dashboard",
         "operationId": "get_metrics_summary_v1_metrics_summary_get",
         "responses": {
           "200": {
@@ -5982,6 +5984,7 @@
     "/v1/metrics/health": {
       "get": {
         "summary": "Get Health Metrics",
+        "description": "Get health metrics for monitoring",
         "operationId": "get_health_metrics_v1_metrics_health_get",
         "responses": {
           "200": {
@@ -7331,7 +7334,7 @@
     "/": {
       "get": {
         "summary": "Root",
-        "description": "Root endpoint with service information",
+        "description": "Root endpoint with service information.\n\n#3469: the endpoint list is generated from the live app's GET routes \u2014\nthe old hand-written list advertised prefix-less paths that 404'd\n(``/messages/send`` does not exist; the real surface is\n``/api/v1/agent/messages/*`` and ``/v1/*``) and drifted every time a\nrouter was added.",
         "operationId": "root__get",
         "responses": {
           "200": {

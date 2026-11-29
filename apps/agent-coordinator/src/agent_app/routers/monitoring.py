@@ -40,8 +40,8 @@ def get_prometheus_metrics(
     request: Request,
     principal: OptionalAgent,
 ) -> Response:
-    authorize_any_principal(principal, "metrics")
     """Get metrics in Prometheus format"""
+    authorize_any_principal(principal, "metrics")
     try:
         metrics = metrics_registry.get_all_metrics()
         prometheus_output: list[str] = []
@@ -63,8 +63,8 @@ def get_metrics_summary(
     request: Request,
     principal: OptionalAgent,
 ) -> dict[str, Any]:
-    authorize_any_principal(principal, "metrics_summary")
     """Get metrics summary for dashboard"""
+    authorize_any_principal(principal, "metrics_summary")
     try:
         summary = performance_monitor.get_performance_summary()
         system_metrics = {
@@ -96,8 +96,8 @@ def get_health_metrics(
     request: Request,
     principal: OptionalAgent,
 ) -> dict[str, Any]:
-    authorize_any_principal(principal, "metrics_health")
     """Get health metrics for monitoring"""
+    authorize_any_principal(principal, "metrics_health")
     try:
         import psutil
 

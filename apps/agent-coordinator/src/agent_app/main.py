@@ -14,6 +14,7 @@ from .lifespan import lifespan
 from .middleware import register_middleware
 from .routers import ROUTERS
 from .routers.health import router as health_router
+from .version import service_version
 
 configure_logging(level="INFO", service_name="agent-coordinator", to_file=True)
 logger = get_logger(__name__)
@@ -23,7 +24,7 @@ def create_app() -> FastAPI:
     app = FastAPI(
         title="AITBC Agent Coordinator",
         description="Advanced multi-agent coordination and management system",
-        version="1.0.0",
+        version=service_version(),
         lifespan=lifespan,
     )
 
