@@ -283,10 +283,13 @@ contract BountyIntegrationFuzzTest is Test {
         (uint256 bountyId, uint256 submissionId, uint256 mappingId) =
             _mapRealBounty(token, bounty, integ, perfHash, 95);
 
-        // mapPerformanceToBounty already ran _processMapping inline, so the
-        // payout landed during _mapRealBounty — assert the absolute balance
-        // (SUBMITTER starts at 0). 2% success + 1% platform fee => 97%.
+        // mapPerformanceToBounty already ran the verification inline —
+        // #3625 holds the payout for the challenge period, so claim it
+        // explicitly before asserting the transfer. 2% success + 1%
+        // platform fee => 97%.
         uint256 reward = 200 * 10 ** 18;
+        vm.warp(block.timestamp + bounty.challengePeriod());
+        bounty.claimBountyPayout(bountyId, submissionId);
         assertEq(token.balanceOf(SUBMITTER), reward - (reward * 300) / 10000);
 
         vm.prank(integrator);

@@ -25,6 +25,9 @@ contract AgentBounty is Ownable, ReentrancyGuard, Pausable {
     uint256 public successFeePercentage = 200; // 2% in basis points
     uint256 public disputeFeePercentage = 10; // 0.1% in basis points
     uint256 public platformFeePercentage = 100; // 1% in basis points
+    // #3625: a verified winner's payout is held for this challenge period
+    // (measured from verification time) so a dispute can still target it.
+    uint256 public challengePeriod = 86400; // 24 hours
 
     /// @dev Recipient of platform fees (creation + success/platform). Kept
     /// separate from ``owner()`` so fee payout never depends on the owner
@@ -103,6 +106,11 @@ contract AgentBounty is Ownable, ReentrancyGuard, Pausable {
     // #1469: records who filed a dispute so resolveDispute can refund the
     // dispute fee to the disputer rather than to the resolving owner.
     mapping(uint256 => address) public submissionDisputer;
+    // #3625: submissionId -> timestamp at which its held payout becomes
+    // claimable. Non-zero means a winner payout is pending for that
+    // submission and the bounty sits in VERIFIED until claimBountyPayout
+    // or a dispute resolves it.
+    mapping(uint256 => uint256) public payoutChallengeDeadline;
     // Verifiers allowed to settle submissions: the owner and any address the
     // owner authorizes (e.g. the BountyIntegration contract).
     mapping(address => bool) public authorizedVerifiers;
@@ -165,6 +173,12 @@ contract AgentBounty is Ownable, ReentrancyGuard, Pausable {
         uint256 indexed submissionId,
         address indexed disputer,
         string reason
+    );
+
+    event BountyPayoutPending(
+        uint256 indexed bountyId,
+        uint256 indexed submissionId,
+        uint256 claimableAt
     );
 
     event PlatformFeeCollected(
@@ -402,9 +416,24 @@ contract AgentBounty is Ownable, ReentrancyGuard, Pausable {
         }
 
         if (_verified) {
-            // Check if this meets the bounty requirements
+            // Check if this meets the bounty requirements. #3625: the
+            // payout is not sent here — it is held for challengePeriod
+            // from verification time so disputeSubmission can still
+            // target a real payout (previously only non-paying
+            // sub-threshold verifications were disputable, so a dispute
+            // could never change what the winner receives).
             if (submission.accuracy >= bounty.minAccuracy) {
-                _completeBounty(_bountyId, _submissionId);
+                // Same gate _completeBounty enforced: verifying a winning
+                // submission on a bounty that is not open (DISPUTED,
+                // VERIFIED-pending, COMPLETED, ...) reverts rather than
+                // stranding the submission VERIFIED with no payout path.
+                require(
+                    bounty.status == BountyStatus.ACTIVE || bounty.status == BountyStatus.SUBMITTED,
+                    "Bounty not completable"
+                );
+                payoutChallengeDeadline[_submissionId] = block.timestamp + challengePeriod;
+                _setBountyStatus(bounty, BountyStatus.VERIFIED);
+                emit BountyPayoutPending(_bountyId, _submissionId, payoutChallengeDeadline[_submissionId]);
             }
         }
 
@@ -437,7 +466,6 @@ contract AgentBounty is Ownable, ReentrancyGuard, Pausable {
         require(submission.bountyId == _bountyId, "Submission bounty mismatch");
 
         require(submission.status == SubmissionStatus.VERIFIED, "Can only dispute verified submissions");
-        require(block.timestamp - submission.submissionTime <= 86400, "Dispute window expired"); // 24 hours
 
         // #1469: only bounty participants may dispute — the permissionless
         // version let any address freeze a verified payout for the price of
@@ -447,11 +475,18 @@ contract AgentBounty is Ownable, ReentrancyGuard, Pausable {
             msg.sender == bounty.creator || msg.sender == submission.submitter,
             "Only bounty participants can dispute"
         );
-        // Only an still-open bounty can be disputed: a COMPLETED bounty has
-        // already paid its winner, and dragging it back to DISPUTED would
-        // let a later resolution pay out a second time from other bounties'
-        // escrowed funds.
-        require(bounty.status == BountyStatus.ACTIVE, "Bounty not disputable");
+        // #3625: two disputable shapes. A submission holding a pending
+        // payout (bounty VERIFIED) is disputable until its challenge
+        // deadline; a verified sub-threshold submission on an still-open
+        // bounty keeps the legacy 24 h window from submission time.
+        uint256 challengeDeadline = payoutChallengeDeadline[_submissionId];
+        if (challengeDeadline != 0) {
+            require(bounty.status == BountyStatus.VERIFIED, "Bounty not disputable");
+            require(block.timestamp <= challengeDeadline, "Challenge period over");
+        } else {
+            require(bounty.status == BountyStatus.ACTIVE, "Bounty not disputable");
+            require(block.timestamp - submission.submissionTime <= 86400, "Dispute window expired"); // 24 hours
+        }
 
         submission.status = SubmissionStatus.DISPUTED;
         submission.disputeReason = _reason;
@@ -490,9 +525,10 @@ contract AgentBounty is Ownable, ReentrancyGuard, Pausable {
         require(submission.status == SubmissionStatus.DISPUTED, "Submission not disputed");
 
         if (_upholdDispute) {
-            // Reject the submission
+            // Reject the submission — any held payout for it is forfeit.
             submission.status = SubmissionStatus.REJECTED;
             _freeSubmissionSlot(bounty, submission);
+            delete payoutChallengeDeadline[_submissionId];
             _setBountyStatus(bounty, BountyStatus.ACTIVE);
 
             // Return dispute fee to the recorded disputer — the owner who
@@ -505,17 +541,51 @@ contract AgentBounty is Ownable, ReentrancyGuard, Pausable {
                 require(paymentToken.transfer(disputer, disputeFee), "Dispute fee return failed");
             }
         } else {
-            // Reject the dispute: the submission stands. Restore ACTIVE
-            // first — _completeBounty requires it and would otherwise
-            // revert on the DISPUTED status (#1469 residual: the reject
-            // path could never succeed). Mirror verifySubmission: only a
-            // submission meeting minAccuracy completes the bounty.
+            // Reject the dispute: the submission stands. #3625: a
+            // submission that meets minAccuracy gets the same
+            // challenge-period hold as a fresh verification — a rejected
+            // dispute re-arms the payout instead of paying instantly.
+            // Sub-threshold verifications restore ACTIVE as before.
             submission.status = SubmissionStatus.VERIFIED;
-            _setBountyStatus(bounty, BountyStatus.ACTIVE);
-            if (submission.accuracy >= bounty.minAccuracy) {
-                _completeBounty(_bountyId, _submissionId);
+            if (payoutChallengeDeadline[_submissionId] != 0) {
+                // Pending payout survives — claimable at its original
+                // deadline, not restarted by the dispute round.
+                _setBountyStatus(bounty, BountyStatus.VERIFIED);
+            } else if (submission.accuracy >= bounty.minAccuracy) {
+                payoutChallengeDeadline[_submissionId] = block.timestamp + challengePeriod;
+                _setBountyStatus(bounty, BountyStatus.VERIFIED);
+                emit BountyPayoutPending(_bountyId, _submissionId, payoutChallengeDeadline[_submissionId]);
+            } else {
+                _setBountyStatus(bounty, BountyStatus.ACTIVE);
             }
         }
+    }
+
+    /**
+     * @dev Pays out a verified winner once its challenge period has ended.
+     * Permissionless: anyone may trigger the payout after the deadline so
+     * a winner cannot be frozen by an unclaimed balance.
+     * @param _bountyId Bounty ID
+     * @param _submissionId Submission ID holding the pending payout
+     */
+    function claimBountyPayout(uint256 _bountyId, uint256 _submissionId) external
+        bountyExists(_bountyId)
+        nonReentrant
+    {
+        Bounty storage bounty = bounties[_bountyId];
+        Submission storage submission = submissions[_submissionId];
+
+        require(_submissionId < submissionCounter, "Submission does not exist");
+        require(submission.bountyId == _bountyId, "Submission bounty mismatch");
+        require(bounty.status == BountyStatus.VERIFIED, "No payout pending");
+        require(submission.status == SubmissionStatus.VERIFIED, "Submission not verified");
+
+        uint256 claimableAt = payoutChallengeDeadline[_submissionId];
+        require(claimableAt != 0, "No payout pending");
+        require(block.timestamp >= claimableAt, "Challenge period not over");
+
+        delete payoutChallengeDeadline[_submissionId];
+        _completeBounty(_bountyId, _submissionId);
     }
 
     /**
@@ -610,6 +680,17 @@ contract AgentBounty is Ownable, ReentrancyGuard, Pausable {
         creationFeePercentage = _creationFee;
         successFeePercentage = _successFee;
         platformFeePercentage = _platformFee;
+    }
+
+    /**
+     * @dev Sets the winner-payout challenge period (#3625). Bounded so a
+     * misconfiguration cannot freeze payouts indefinitely or make the
+     * window meaningless.
+     * @param _challengePeriod New challenge period in seconds
+     */
+    function setChallengePeriod(uint256 _challengePeriod) external onlyOwner {
+        require(_challengePeriod >= 1 hours && _challengePeriod <= 30 days, "Invalid challenge period");
+        challengePeriod = _challengePeriod;
     }
 
     /**
@@ -786,7 +867,11 @@ contract AgentBounty is Ownable, ReentrancyGuard, Pausable {
         Bounty storage bounty = bounties[_bountyId];
         Submission storage submission = submissions[_submissionId];
 
-        require(bounty.status == BountyStatus.ACTIVE || bounty.status == BountyStatus.SUBMITTED, "Bounty not active");
+        // VERIFIED: a pending payout claimed via claimBountyPayout (#3625).
+        require(
+            bounty.status == BountyStatus.ACTIVE || bounty.status == BountyStatus.SUBMITTED || bounty.status == BountyStatus.VERIFIED,
+            "Bounty not active"
+        );
 
         _setBountyStatus(bounty, BountyStatus.COMPLETED);
         bounty.winningSubmission = submission.submitter;
