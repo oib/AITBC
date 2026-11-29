@@ -18,12 +18,43 @@ from decimal import ROUND_DOWN, Decimal
 from enum import StrEnum
 from typing import Any
 
+
 # AITBC_DATA_DIR wins over the operator-facing DATA_DIR override (admin.py
 # documents bare DATA_DIR for pointing admin commands at a copied DB): the
 # namespaced var is what test isolation and service env files set, so a suite
 # must bind the scratch dir, not the live deposits file.
-DATA_DIR = os.getenv("AITBC_DATA_DIR", os.getenv("DATA_DIR", "/var/lib/aitbc"))
-DB_PATH = (os.getenv("BRIDGE_DEPOSITS_DB") or "").strip() or os.path.join(DATA_DIR, "data", "bridge_deposits.db")
+def _resolve_paths() -> tuple[str, str]:
+    data_dir = os.getenv("AITBC_DATA_DIR", os.getenv("DATA_DIR", "/var/lib/aitbc"))
+    db_path = (os.getenv("BRIDGE_DEPOSITS_DB") or "").strip() or os.path.join(data_dir, "data", "bridge_deposits.db")
+    return data_dir, db_path
+
+
+DATA_DIR, DB_PATH = _resolve_paths()
+
+
+_PATH_ENV_VARS = ("BRIDGE_DEPOSITS_DB", "AITBC_DATA_DIR", "DATA_DIR")
+
+
+def refresh_paths(applied_env: dict[str, str] | None = None) -> None:
+    """Re-resolve ``DATA_DIR``/``DB_PATH`` from the environment (#3699).
+
+    The module-level constants are computed once at import, but
+    ``bridge_monitor.admin`` loads ``--env-file`` *after* importing this
+    module — without a refresh an env-file ``BRIDGE_DEPOSITS_DB`` /
+    ``AITBC_DATA_DIR`` / ``DATA_DIR`` is silently ignored and admin
+    commands hit the default (live) ledger. Every storage function reads
+    these globals at call time, so rebinding them here is sufficient.
+
+    ``applied_env`` is the set of variables the env file actually
+    populated (``_load_env_file``'s return). When it contains no path
+    variable the refresh is a no-op — an env file that only carries
+    keys/oracle settings must not clobber a ``DB_PATH`` pinned by the
+    caller (tests, embeds). ``None`` forces an unconditional re-resolve.
+    """
+    global DATA_DIR, DB_PATH
+    if applied_env is not None and not any(k in applied_env for k in _PATH_ENV_VARS):
+        return
+    DATA_DIR, DB_PATH = _resolve_paths()
 
 
 def try_admin_lock() -> int | None:
