@@ -591,12 +591,34 @@ async def _find_escrow_outflow(cfg: ExchangeCfg, nonce: int, to_address: str, am
     """The sealed escrow outflow this row's intent produced — nonce AND
     recipient AND amount AND ``payload.exs_ref`` must all match, so a
     foreign transaction at the same nonce can never be credited here."""
-    txs = await sellmon._fetch_transfers(cfg.escrow.escrow_address)
+    # 3349: cursor-bounded scan window first, then a bounded deep
+    # continuation below its floor — same contract as the sell lane's
+    # resolver; a match older than the deep bound falls through to the
+    # nonce logic, never a blind re-send.
+    txs = await sellmon._fetch_transfers_scan(cfg.escrow.escrow_address)
+    outflow = _match_exchange_outflow(txs, cfg.escrow.escrow_address, nonce, to_address, amount_units, exs_ref)
+    if outflow is not None:
+        return outflow
+    floor = sellmon._escrow_window_floor(txs)
+    if floor is None:
+        return None
+    deep = await sellmon._fetch_escrow_below(cfg.escrow.escrow_address, floor)
+    return _match_exchange_outflow(deep, cfg.escrow.escrow_address, nonce, to_address, amount_units, exs_ref)
+
+
+def _match_exchange_outflow(
+    txs: list[dict[str, Any]],
+    escrow_address: str,
+    nonce: int,
+    to_address: str,
+    amount_units: int,
+    exs_ref: str,
+) -> dict[str, Any] | None:
     for tx in txs:
         if not wdm.tx_sealed_confirmed(tx):
             continue
         sender = (tx.get("sender") or tx.get("from") or "").lower()
-        if sender != cfg.escrow.escrow_address.lower():
+        if sender != escrow_address.lower():
             continue
         tx_nonce = tx.get("nonce")
         if tx_nonce is None or int(tx_nonce) != nonce:

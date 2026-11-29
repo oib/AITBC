@@ -28,15 +28,17 @@ def get_monitor_state(key: str) -> str | None:
         conn.close()
 
 
-def set_monitor_state(key: str, value: str) -> None:
-    """Upsert a ``bridge_monitor_state`` value — the write half of the
-    shared key/value channel ``get_monitor_state`` reads."""
+def set_monitor_state(key: str, value: str | None) -> None:
+    """Write (or clear, on None) a ``bridge_monitor_state`` value."""
     conn = _connect_db()
     try:
-        conn.execute(
-            "INSERT OR REPLACE INTO bridge_monitor_state (key, value) VALUES (?, ?)",
-            (key, value),
-        )
+        if value is None:
+            conn.execute("DELETE FROM bridge_monitor_state WHERE key = ?", (key,))
+        else:
+            conn.execute(
+                "INSERT OR REPLACE INTO bridge_monitor_state (key, value) VALUES (?, ?)",
+                (key, value),
+            )
         conn.commit()
     finally:
         conn.close()

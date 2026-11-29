@@ -157,6 +157,9 @@ def exchange_env(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
     async def _transfers(address: str, limit: int = 0) -> list[dict]:
         return list(state["transfers"])
 
+    async def _no_escrow_below(address: str, before_id: int) -> list[dict]:
+        return []
+
     async def _height() -> int:
         return int(state["chain_height"])
 
@@ -170,7 +173,8 @@ def exchange_env(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
     monkeypatch.setattr(wdm, "_broadcast_release_tx", _broadcast)
     monkeypatch.setattr(sellmon, "_broadcast_ait_tx", _ait_broadcast)
     monkeypatch.setattr(sellmon, "_account_view", _account_view)
-    monkeypatch.setattr(sellmon, "_fetch_transfers", _transfers)
+    monkeypatch.setattr(sellmon, "_fetch_transfers_scan", _transfers)
+    monkeypatch.setattr(sellmon, "_fetch_escrow_below", _no_escrow_below)
     monkeypatch.setattr(sellmon, "_fetch_tx_by_hash", _sell_lock_tx_stub(state))
     monkeypatch.setattr(sellmon, "_chain_height", _height)
     monkeypatch.setattr(esm, "_post_event", _post_event)

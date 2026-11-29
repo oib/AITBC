@@ -6,7 +6,8 @@ lock handlers. ``sell_escrow_monitor`` re-exports every name here, so
 ``sell_escrow_monitor.<name>`` keeps resolving for callers and tests.
 
 Cross-module seam: the handful of helpers this lane shares with the
-monitor's lifecycle side (the RPC readers ``_fetch_transfers`` /
+monitor's lifecycle side (the RPC readers ``_fetch_transfers_scan`` /
+``_fetch_escrow_below`` /
 ``_account_view`` / ``_broadcast_ait_tx`` / ``_chain_height``, the patched
 DB write ``update_sell_lock_status``, the price feed ``get_eth_prices_fresh``,
 ``_lock_age_seconds`` and the key-slot loader ``_load_escrow_key``) stay
@@ -68,11 +69,18 @@ async def get_eth_prices_fresh() -> dict[str, Any] | None:
     return await _sem.get_eth_prices_fresh()
 
 
-async def _fetch_transfers(address: str, limit: int = 0) -> list[dict[str, Any]]:
-    """Deferred delegate to ``sell_escrow_monitor._fetch_transfers``."""
+async def _fetch_transfers_scan(address: str) -> list[dict[str, Any]]:
+    """Deferred delegate to ``sell_escrow_monitor._fetch_transfers_scan``."""
     from . import sell_escrow_monitor as _sem
 
-    return await _sem._fetch_transfers(address, limit=limit)
+    return await _sem._fetch_transfers_scan(address)
+
+
+async def _fetch_escrow_below(address: str, before_id: int) -> list[dict[str, Any]]:
+    """Deferred delegate to ``sell_escrow_monitor._fetch_escrow_below``."""
+    from . import sell_escrow_monitor as _sem
+
+    return await _sem._fetch_escrow_below(address, before_id)
 
 
 async def _fetch_tx_by_hash(tx_hash: str) -> dict[str, Any] | None:
@@ -319,13 +327,46 @@ async def _find_escrow_outflow(
     ``payload.sell_ref``, so a different transaction at the same nonce (a
     manual send, another row's sweep) can never be credited to this row.
     Mempool-pending txs (no ``block_height``) and failed-sealed txs
-    (``status != 'confirmed'``) do not count as sealed (#1916)."""
-    txs = await _fetch_transfers(cfg.escrow_address)
+    (``status != 'confirmed'``) do not count as sealed (#1916).
+
+    #3349: the search is cursor-bounded — the shared scan window first,
+    then a bounded deep continuation below its floor for an outflow the
+    window has aged out (a sustained escrow-tx flood). A match older than
+    the deep bound falls through to the nonce logic, which resolves or
+    escalates on chain state — never a blind re-send."""
+    txs = await _fetch_transfers_scan(cfg.escrow_address)
+    outflow = _match_escrow_outflow(txs, cfg.escrow_address, nonce, to_address, amount_units, sell_ref)
+    if outflow is not None:
+        return outflow
+    floor = _escrow_window_floor(txs)
+    if floor is None:
+        return None
+    deep = await _fetch_escrow_below(cfg.escrow_address, floor)
+    return _match_escrow_outflow(deep, cfg.escrow_address, nonce, to_address, amount_units, sell_ref)
+
+
+def _escrow_window_floor(txs: list[dict[str, Any]]) -> int | None:
+    """Deferred delegate to ``sell_escrow_monitor._escrow_window_floor`` —
+    lowest ``transaction_id`` in a fetched window, the ``before_id`` a deep
+    continuation resumes from."""
+    from . import sell_escrow_monitor as _sem
+
+    return _sem._escrow_window_floor(txs)
+
+
+def _match_escrow_outflow(
+    txs: list[dict[str, Any]],
+    escrow_address: str,
+    nonce: int,
+    to_address: str,
+    amount_units: int,
+    sell_ref: str,
+) -> dict[str, Any] | None:
     for tx in txs:
         if not wdm.tx_sealed_confirmed(tx):
             continue
         sender = (tx.get("sender") or tx.get("from") or "").lower()
-        if sender != cfg.escrow_address.lower():
+        if sender != escrow_address.lower():
             continue
         tx_nonce = tx.get("nonce")
         if tx_nonce is None or int(tx_nonce) != nonce:
