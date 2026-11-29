@@ -1,10 +1,17 @@
+import json
+import math
 from typing import Any
 
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, field_validator
 
 from aitbc.utils.units import MAX_AIT, UNITS_PER_AIT
 
-from .routing.agent_discovery import AgentStatus, AgentType
+from .routing.agent_discovery import (
+    MAX_LOAD_METRIC_KEY_LEN,
+    MAX_LOAD_METRIC_KEYS,
+    AgentStatus,
+    AgentType,
+)
 
 # #3468: TaskPayment amounts are compute-units (UNITS_PER_AIT per AIT). The
 # ceiling reuses the shared MAX_AIT sanity bound (~10^10 x the largest
@@ -13,27 +20,78 @@ from .routing.agent_discovery import AgentStatus, AgentType
 # onto the escrow row.
 _MAX_PAYMENT_UNITS = int(MAX_AIT * UNITS_PER_AIT)
 
+# #3423: agent registry records were unbounded — registration is public, so
+# every field needs an edge bound or a client can push ~5 MB per new id and
+# accumulate unbounded load_metrics keys until the 256 MB service OOMs.
+_AGENT_ID_PATTERN = r"^[A-Za-z0-9._-]{1,64}$"
+_MAX_REG_ITEMS = 32
+_MAX_REG_ITEM_LEN = 128
+_MAX_ENDPOINTS = 8
+_MAX_ENDPOINT_KEY_LEN = 64
+_MAX_ENDPOINT_VALUE_LEN = 512
+_MAX_METADATA_BYTES = 16 * 1024
+_MAX_IDENTITY_FIELD_LEN = 128
+_MAX_PROOF_FIELD_LEN = 512
+_MAX_TIMESTAMP_FIELD_LEN = 64
+
 
 class AgentRegistrationRequest(BaseModel):
-    agent_id: str = Field(..., description="Unique agent identifier")
-    agent_type: str = Field(..., description="Type of agent")
-    capabilities: list[str] = Field(default_factory=list, description="Agent capabilities")
-    services: list[str] = Field(default_factory=list, description="Available services")
-    endpoints: dict[str, str] = Field(default_factory=dict, description="Service endpoints")
+    agent_id: str = Field(..., pattern=_AGENT_ID_PATTERN, description="Unique agent identifier")
+    agent_type: str = Field(..., max_length=64, description="Type of agent")
+    capabilities: list[str] = Field(default_factory=list, max_length=_MAX_REG_ITEMS, description="Agent capabilities")
+    services: list[str] = Field(default_factory=list, max_length=_MAX_REG_ITEMS, description="Available services")
+    endpoints: dict[str, str] = Field(default_factory=dict, max_length=_MAX_ENDPOINTS, description="Service endpoints")
     metadata: dict[str, Any] = Field(default_factory=dict, description="Additional metadata")
     # v0.6.5: chain/island awareness
-    chain_id: str | None = Field(None, description="Chain ID this agent operates on")
-    island_id: str | None = Field(None, description="Island ID this agent is on")
+    chain_id: str | None = Field(None, max_length=_MAX_IDENTITY_FIELD_LEN, description="Chain ID this agent operates on")
+    island_id: str | None = Field(None, max_length=_MAX_IDENTITY_FIELD_LEN, description="Island ID this agent is on")
     # v2.0 phase A: registry identity binding
     # (docs/agent-coordinator/agent-signed-envelopes.md §3). identity_address is
     # the secp256k1 wallet that receives this agent's escrow payouts;
     # identity_proof signs the canonical claim
     # {"agent_id","identity_address","chain_id","nonce","registered_at"} where
     # nonce is a one-time value from GET /v1/agents/nonce.
-    identity_address: str | None = Field(None, description="secp256k1 identity/payout address to bind to agent_id")
-    identity_proof: str | None = Field(None, description="Signature by identity_address over the registration claim")
-    identity_nonce: str | None = Field(None, description="One-time nonce from GET /v1/agents/nonce")
-    registered_at: str | None = Field(None, description="Client ISO timestamp covered by identity_proof")
+    identity_address: str | None = Field(
+        None, max_length=_MAX_IDENTITY_FIELD_LEN, description="secp256k1 identity/payout address to bind to agent_id"
+    )
+    identity_proof: str | None = Field(
+        None, max_length=_MAX_PROOF_FIELD_LEN, description="Signature by identity_address over the registration claim"
+    )
+    identity_nonce: str | None = Field(
+        None, max_length=_MAX_PROOF_FIELD_LEN, description="One-time nonce from GET /v1/agents/nonce"
+    )
+    registered_at: str | None = Field(
+        None, max_length=_MAX_TIMESTAMP_FIELD_LEN, description="Client ISO timestamp covered by identity_proof"
+    )
+
+    @field_validator("capabilities", "services")
+    @classmethod
+    def _bounded_str_items(cls, value: list[str]) -> list[str]:
+        for item in value:
+            if len(item) > _MAX_REG_ITEM_LEN:
+                raise ValueError(f"list items must be at most {_MAX_REG_ITEM_LEN} characters")
+        return value
+
+    @field_validator("endpoints")
+    @classmethod
+    def _bounded_endpoints(cls, value: dict[str, str]) -> dict[str, str]:
+        for key, url in value.items():
+            if len(key) > _MAX_ENDPOINT_KEY_LEN:
+                raise ValueError(f"endpoint keys must be at most {_MAX_ENDPOINT_KEY_LEN} characters")
+            if len(url) > _MAX_ENDPOINT_VALUE_LEN:
+                raise ValueError(f"endpoint values must be at most {_MAX_ENDPOINT_VALUE_LEN} characters")
+        return value
+
+    @field_validator("metadata")
+    @classmethod
+    def _bounded_metadata(cls, value: dict[str, Any]) -> dict[str, Any]:
+        try:
+            size = len(json.dumps(value).encode("utf-8"))
+        except (TypeError, ValueError) as e:
+            raise ValueError("metadata must be JSON-serializable") from e
+        if size > _MAX_METADATA_BYTES:
+            raise ValueError(f"metadata must serialize to at most {_MAX_METADATA_BYTES} bytes")
+        return value
 
 
 class IdentityRotationRequest(BaseModel):
@@ -45,18 +103,42 @@ class IdentityRotationRequest(BaseModel):
     ``{"agent_id","old_address","new_address","timestamp"}``.
     """
 
-    new_address: str = Field(..., description="New secp256k1 identity/payout address")
-    new_proof: str = Field(..., description="Signature by new_address over the registration claim")
-    rotation_proof: str = Field(..., description="Signature by the currently bound key over the rotation claim")
-    identity_nonce: str = Field(..., description="One-time nonce from GET /v1/agents/nonce covered by new_proof")
-    registered_at: str = Field(..., description="Client ISO timestamp covered by new_proof")
-    rotation_timestamp: str = Field(..., description="Client ISO timestamp covered by rotation_proof")
-    chain_id: str | None = Field(None, description="Chain ID covered by new_proof")
+    new_address: str = Field(..., max_length=_MAX_IDENTITY_FIELD_LEN, description="New secp256k1 identity/payout address")
+    new_proof: str = Field(
+        ..., max_length=_MAX_PROOF_FIELD_LEN, description="Signature by new_address over the registration claim"
+    )
+    rotation_proof: str = Field(
+        ..., max_length=_MAX_PROOF_FIELD_LEN, description="Signature by the currently bound key over the rotation claim"
+    )
+    identity_nonce: str = Field(
+        ..., max_length=_MAX_PROOF_FIELD_LEN, description="One-time nonce from GET /v1/agents/nonce covered by new_proof"
+    )
+    registered_at: str = Field(
+        ..., max_length=_MAX_TIMESTAMP_FIELD_LEN, description="Client ISO timestamp covered by new_proof"
+    )
+    rotation_timestamp: str = Field(
+        ..., max_length=_MAX_TIMESTAMP_FIELD_LEN, description="Client ISO timestamp covered by rotation_proof"
+    )
+    chain_id: str | None = Field(None, max_length=_MAX_IDENTITY_FIELD_LEN, description="Chain ID covered by new_proof")
 
 
 class AgentStatusUpdate(BaseModel):
-    status: str = Field(..., description="Agent status")
+    status: str = Field(..., max_length=64, description="Agent status")
     load_metrics: dict[str, float] = Field(default_factory=dict, description="Load metrics")
+
+    @field_validator("load_metrics")
+    @classmethod
+    def _bounded_load_metrics(cls, value: dict[str, float]) -> dict[str, float]:
+        # #3423: the registry replaces (not merges) load_metrics, and this
+        # edge bound keeps a single PUT from carrying an unbounded key set.
+        if len(value) > MAX_LOAD_METRIC_KEYS:
+            raise ValueError(f"load_metrics may carry at most {MAX_LOAD_METRIC_KEYS} keys")
+        for key, metric in value.items():
+            if len(key) > MAX_LOAD_METRIC_KEY_LEN:
+                raise ValueError(f"load_metrics keys must be at most {MAX_LOAD_METRIC_KEY_LEN} characters")
+            if not math.isfinite(metric):
+                raise ValueError("load_metrics values must be finite numbers")
+        return value
 
 
 class TaskPayment(BaseModel):

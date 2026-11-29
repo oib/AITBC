@@ -7548,11 +7548,13 @@
         "properties": {
           "agent_id": {
             "type": "string",
+            "pattern": "^[A-Za-z0-9._-]{1,64}$",
             "title": "Agent Id",
             "description": "Unique agent identifier"
           },
           "agent_type": {
             "type": "string",
+            "maxLength": 64,
             "title": "Agent Type",
             "description": "Type of agent"
           },
@@ -7561,6 +7563,7 @@
               "type": "string"
             },
             "type": "array",
+            "maxItems": 32,
             "title": "Capabilities",
             "description": "Agent capabilities"
           },
@@ -7569,6 +7572,7 @@
               "type": "string"
             },
             "type": "array",
+            "maxItems": 32,
             "title": "Services",
             "description": "Available services"
           },
@@ -7577,6 +7581,7 @@
               "type": "string"
             },
             "type": "object",
+            "maxProperties": 8,
             "title": "Endpoints",
             "description": "Service endpoints"
           },
@@ -7589,7 +7594,8 @@
           "chain_id": {
             "anyOf": [
               {
-                "type": "string"
+                "type": "string",
+                "maxLength": 128
               },
               {
                 "type": "null"
@@ -7601,7 +7607,8 @@
           "island_id": {
             "anyOf": [
               {
-                "type": "string"
+                "type": "string",
+                "maxLength": 128
               },
               {
                 "type": "null"
@@ -7613,7 +7620,8 @@
           "identity_address": {
             "anyOf": [
               {
-                "type": "string"
+                "type": "string",
+                "maxLength": 128
               },
               {
                 "type": "null"
@@ -7625,7 +7633,8 @@
           "identity_proof": {
             "anyOf": [
               {
-                "type": "string"
+                "type": "string",
+                "maxLength": 512
               },
               {
                 "type": "null"
@@ -7637,7 +7646,8 @@
           "identity_nonce": {
             "anyOf": [
               {
-                "type": "string"
+                "type": "string",
+                "maxLength": 512
               },
               {
                 "type": "null"
@@ -7649,7 +7659,8 @@
           "registered_at": {
             "anyOf": [
               {
-                "type": "string"
+                "type": "string",
+                "maxLength": 64
               },
               {
                 "type": "null"
@@ -7682,6 +7693,7 @@
         "properties": {
           "status": {
             "type": "string",
+            "maxLength": 64,
             "title": "Status",
             "description": "Agent status"
           },
@@ -8010,38 +8022,45 @@
         "properties": {
           "new_address": {
             "type": "string",
+            "maxLength": 128,
             "title": "New Address",
             "description": "New secp256k1 identity/payout address"
           },
           "new_proof": {
             "type": "string",
+            "maxLength": 512,
             "title": "New Proof",
             "description": "Signature by new_address over the registration claim"
           },
           "rotation_proof": {
             "type": "string",
+            "maxLength": 512,
             "title": "Rotation Proof",
             "description": "Signature by the currently bound key over the rotation claim"
           },
           "identity_nonce": {
             "type": "string",
+            "maxLength": 512,
             "title": "Identity Nonce",
             "description": "One-time nonce from GET /v1/agents/nonce covered by new_proof"
           },
           "registered_at": {
             "type": "string",
+            "maxLength": 64,
             "title": "Registered At",
             "description": "Client ISO timestamp covered by new_proof"
           },
           "rotation_timestamp": {
             "type": "string",
+            "maxLength": 64,
             "title": "Rotation Timestamp",
             "description": "Client ISO timestamp covered by rotation_proof"
           },
           "chain_id": {
             "anyOf": [
               {
-                "type": "string"
+                "type": "string",
+                "maxLength": 128
               },
               {
                 "type": "null"
