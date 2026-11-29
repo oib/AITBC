@@ -367,7 +367,7 @@
     "/api/analytics/provider-reputation/{provider_id}": {
       "get": {
         "summary": "Api Provider Reputation",
-        "description": "Compute provider reputation score from blockchain history",
+        "description": "Compute reputation from provider-originated activity and sealed escrow proceeds.",
         "operationId": "api_provider_reputation_api_analytics_provider_reputation__provider_id__get",
         "parameters": [
           {

@@ -349,7 +349,7 @@ async def api_top_addresses(
 
 @router.get("/api/analytics/provider-reputation/{provider_id}")
 async def api_provider_reputation(provider_id: str, chain_id: str | None = None) -> dict[str, Any]:
-    """Compute provider reputation score from blockchain history"""
+    """Compute reputation from provider-originated activity and sealed escrow proceeds."""
     try:
         cid = chain_id or default_chain_id()
         db_path = chain_db_path()
@@ -361,11 +361,12 @@ async def api_provider_reputation(provider_id: str, chain_id: str | None = None)
 
             # All reputation inputs are aggregates — COUNT/SUM/MIN run in SQL
             # instead of fetching every transaction for the address
-            # unbounded (#1621), and the read is chain-scoped (#1620). The
-            # OR-group keeps sender/recipient matching unambiguous.
+            # unbounded (#1621), and the read is chain-scoped (#1620).
+            # Receiving a transfer or offer is not provider activity. A
+            # positive sealed ESCROW_RELEASE is a payout to its beneficiary.
             scope_sql, scope_params = await chain_scope(conn, "transaction", cid)
             where, params = scoped_where(
-                f"(sender = ? OR recipient = ?) AND {_SEALED_TX_PREDICATE}",
+                f"(sender = ? OR (recipient = ? AND type = 'ESCROW_RELEASE' AND value > 0)) AND {_SEALED_TX_PREDICATE}",
                 scope_sql,
                 [provider_id, provider_id],
                 scope_params,
