@@ -62,12 +62,51 @@ def _daemon_auth_headers() -> dict[str, str]:
     return {"X-API-Key": settings.api_key}
 
 
-async def _import_genesis_wallet_from_env() -> None:
-    """Auto-import the treasury (genesis) wallet from node.env into daemon on startup if not already present."""
-    import httpx
+def _daemon_base_url() -> str:
+    """Loopback base URL of THIS daemon's REST API (#3297).
 
-    node_env_file = os.getenv("AITBC_NODE_ENV_FILE", "/etc/aitbc/node.env")
+    Mirrors the ``__main__`` bind resolution — ``WALLET_BIND_HOST`` /
+    ``WALLET_BIND_PORT`` over the ``HOST``/``PORT`` settings — so the
+    startup imports hit the port the service actually bound instead of a
+    hardcoded ``localhost:8108``. Wildcard binds collapse to 127.0.0.1;
+    IPv6 literals get URL brackets.
+    """
+    host = os.getenv("WALLET_BIND_HOST") or settings.host or "127.0.0.1"
+    try:
+        port = int(os.getenv("WALLET_BIND_PORT") or settings.port)
+    except (TypeError, ValueError):
+        port = settings.port
+    if host in ("", "0.0.0.0", "::"):
+        host = "127.0.0.1"
+    elif ":" in host and not host.startswith("["):
+        host = f"[{host}]"
+    return f"http://{host}:{port}"
+
+
+async def _wait_for_local_daemon(client: httpx.AsyncClient, base_url: str, *, attempts: int = 30) -> bool:
+    """Poll ``/health`` until this daemon answers (#3297).
+
+    The import tasks start in ``lifespan`` — before uvicorn is serving —
+    so the first call can race the bind. /health is unauthenticated and
+    only answers once the app is up, which makes it the readiness signal
+    the old ConnectError-only retry was approximating.
+    """
+    for attempt in range(attempts):
+        try:
+            r = await client.get(f"{base_url}/health")
+            if r.status_code == 200:
+                return True
+        except _OPS_ERRORS:
+            pass
+        if attempt < attempts - 1:
+            await asyncio.sleep(1.0)
+    return False
+
+
+def _genesis_wallet_env() -> dict[str, str]:
+    """Parse ``AITBC_NODE_ENV_FILE`` (default ``/etc/aitbc/node.env``)."""
     env = {}
+    node_env_file = os.getenv("AITBC_NODE_ENV_FILE", "/etc/aitbc/node.env")
     if os.path.exists(node_env_file):
         with open(node_env_file) as f:
             for line in f:
@@ -75,37 +114,74 @@ async def _import_genesis_wallet_from_env() -> None:
                 if line and (not line.startswith("#")) and ("=" in line):
                     k, v = line.split("=", 1)
                     env[k.strip()] = v.strip()
+    return env
+
+
+async def _post_genesis_wallet(
+    client: httpx.AsyncClient,
+    daemon_url: str,
+    *,
+    private_key_hex: str,
+    address: str,
+    chain_id: str,
+    password: str,
+) -> None:
+    """List daemon wallets, then POST the genesis import when absent."""
+    r = await client.get(f"{daemon_url}/v1/wallets")
+    if r.status_code != 200:
+        logger.warning("Treasury (genesis) wallet import aborted: wallet list failed (%s %s)", r.status_code, r.text[:200])
+        return
+    existing = {w["wallet_id"] for w in r.json().get("items", [])}
+    if "genesis" in existing:
+        return
+    secret_b64 = base64.b64encode(bytes.fromhex(private_key_hex)).decode()
+    payload = {
+        "wallet_id": "genesis",
+        "chain_id": chain_id,
+        "password": password,
+        "secret_key": secret_b64,
+        "metadata": {"address": address, "original_address": address, "chain_id": chain_id},
+    }
+    r = await client.post(f"{daemon_url}/v1/wallets", json=payload)
+    if r.status_code in (200, 201):
+        logger.info("Auto-imported treasury (genesis) wallet: %s", address)
+    elif r.status_code == 400 and "already exists" in r.text:
+        pass
+    else:
+        logger.warning("Treasury (genesis) wallet import failed: %s %s", r.status_code, r.text)
+
+
+async def _import_genesis_wallet_from_env() -> None:
+    """Auto-import the treasury (genesis) wallet from node.env into daemon on startup if not already present."""
+    import httpx
+
+    env = _genesis_wallet_env()
     private_key_hex = env.get("GENESIS_PRIVATE_KEY", "")
     address = env.get("GENESIS_ADDRESS", "")
     chain_id = env.get("CHAIN_ID") or resolve_chain_id()
     if not private_key_hex or not address:
         return
-    daemon_url = "http://localhost:8108"
     password = os.getenv("WALLET_IMPORT_PASSWORD")
     if not password:
         logger.warning("WALLET_IMPORT_PASSWORD not set, skipping treasury (genesis) wallet auto-import")
         return
     try:
+        daemon_url = _daemon_base_url()
         async with httpx.AsyncClient(timeout=5, headers=_daemon_auth_headers()) as client:
-            r = await client.get(f"{daemon_url}/v1/wallets")
-            existing = {w["wallet_id"] for w in r.json().get("items", [])}
-            if "genesis" in existing:
+            # #3297: wait for the daemon to actually serve — this task runs
+            # in lifespan, before uvicorn binds, and the old code fired a
+            # single request at a hardcoded :8108 with no retry.
+            if not await _wait_for_local_daemon(client, daemon_url):
+                logger.warning("Daemon did not become ready at %s; treasury (genesis) wallet auto-import skipped", daemon_url)
                 return
-            secret_b64 = base64.b64encode(bytes.fromhex(private_key_hex)).decode()
-            payload = {
-                "wallet_id": "genesis",
-                "chain_id": chain_id,
-                "password": password,
-                "secret_key": secret_b64,
-                "metadata": {"address": address, "original_address": address, "chain_id": chain_id},
-            }
-            r = await client.post(f"{daemon_url}/v1/wallets", json=payload)
-            if r.status_code in (200, 201):
-                logger.info("Auto-imported treasury (genesis) wallet: %s", address)
-            elif r.status_code == 400 and "already exists" in r.text:
-                pass
-            else:
-                logger.warning("Treasury (genesis) wallet import failed: %s %s", r.status_code, r.text)
+            await _post_genesis_wallet(
+                client,
+                daemon_url,
+                private_key_hex=private_key_hex,
+                address=address,
+                chain_id=chain_id,
+                password=password,
+            )
     except _OPS_ERRORS as e:
         logger.warning("Could not auto-import treasury (genesis) wallet: %s", e)
 
@@ -122,28 +198,24 @@ async def _import_file_wallets() -> None:
     wallet_files = [path for path in wallet_dir.glob("*.json") if path.resolve() not in non_import_paths]
     if not wallet_files:
         return
-    daemon_url = "http://localhost:8108"
     keystore_password = os.getenv("WALLET_IMPORT_PASSWORD")
     if not keystore_password:
         logger.warning("WALLET_IMPORT_PASSWORD not set, skipping file wallet auto-import")
         return
     file_passwords = _file_import_passwords()
 
-    max_retries = 10
-    retry_delay = 2
-    for attempt in range(max_retries):
-        try:
+    try:
+        daemon_url = _daemon_base_url()
+        async with httpx.AsyncClient(timeout=5, headers=_daemon_auth_headers()) as client:
+            # #3297: same readiness wait as the genesis import — replaces
+            # the old 10x2s ConnectError retry, which both raced the bind
+            # and targeted a hardcoded :8108.
+            if not await _wait_for_local_daemon(client, daemon_url):
+                logger.warning("Daemon did not become ready at %s; file wallet auto-import skipped", daemon_url)
+                return
             await _import_file_wallets_pass(wallet_files, file_passwords, keystore_password, daemon_url, wallet_dir)
-            return
-        except httpx.ConnectError:
-            if attempt < max_retries - 1:
-                logger.info("Daemon not ready, retrying in %ss... (attempt %s/%s)", retry_delay, attempt + 1, max_retries)
-                await asyncio.sleep(retry_delay)
-            else:
-                logger.warning("Could not auto-import file wallets: Daemon not ready after %s attempts", max_retries)
-        except _OPS_ERRORS as e:
-            logger.warning("Could not auto-import file wallets: %s", e)
-            return
+    except _OPS_ERRORS as e:
+        logger.warning("Could not auto-import file wallets: %s", e)
 
 
 def _file_import_passwords() -> list[str]:
@@ -167,6 +239,11 @@ async def _import_file_wallets_pass(
     is not already present."""
     async with httpx.AsyncClient(timeout=5, headers=_daemon_auth_headers()) as client:
         r = await client.get(f"{daemon_url}/v1/wallets")
+        if r.status_code != 200:
+            # #3297: an auth failure here used to read as "no wallets
+            # imported" — every POST then failed silently downstream.
+            logger.warning("File wallet auto-import aborted: wallet list failed (%s %s)", r.status_code, r.text[:200])
+            return
         existing = {w["wallet_id"] for w in r.json().get("items", [])}
         imported = 0
         for wallet_file in wallet_files:
@@ -228,6 +305,9 @@ async def _import_one_file_wallet(
         if r.status_code in (200, 201):
             logger.info("Auto-imported wallet: %s (%s)", wallet_id, address)
             return True
+        # #3297: non-2xx rejections (auth, validation) were previously
+        # silent — the file just counted as not-imported.
+        logger.warning("Wallet %s import rejected by daemon: %s %s", wallet_file.name, r.status_code, r.text[:200])
         return False
     except _OPS_ERRORS as e:
         logger.warning("Failed to import wallet %s: %s", wallet_file.name, e)
