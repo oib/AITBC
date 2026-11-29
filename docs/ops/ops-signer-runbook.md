@@ -164,6 +164,10 @@ s.sendall(json.dumps({"op":"sign_payment","to":"<allow-listed addr>",
 print(s.recv(4096).decode()); s.close()
 EOF
 # expect: {"ok": true, "result": "signed", "tx_hash": "0x…"}
+# re-sending the identical memo+to+amount answers
+#   {"ok": true, "result": "replay", "tx_hash": "0x…"} — the SAME hash,
+#   marked replay in the reply and the audit line so it is not counted
+#   as a second transfer (#3492)
 ```
 
 Verify on-chain (read-only, on hub):

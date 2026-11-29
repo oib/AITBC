@@ -208,7 +208,11 @@ def _admit_or_replay(config: Config, ledger: DailyLedger, req: PaymentRequest) -
     if admit_kind == "over_cap":
         raise Refused("over_day_cap")
     if admit_kind == "replay":
-        return None, {"ok": True, "result": "signed", "tx_hash": prior_hash or "-"}
+        # Marked as a replay, not a fresh sign (#3492): the reply and the
+        # audit line must not look like a new transfer, or a caller who
+        # meant a separate payment is told it paid and reconciliation
+        # counts one transfer twice.
+        return None, {"ok": True, "result": "replay", "tx_hash": prior_hash or "-"}
     if admit_kind == "in_flight":
         raise Refused("send_in_flight")
     return row_id, None
@@ -262,7 +266,7 @@ def handle_request(
         row_id, replay = _admit_or_replay(config, ledger, req)
         if replay is not None:
             tx_hash = str(replay["tx_hash"])
-            result, reason = "signed", "-"
+            result, reason = "replay", "-"
             return replay
         # The intent line must exist before the send — a payment with no
         # audit record is worse than a refused one, so refuse when it
