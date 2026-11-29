@@ -110,15 +110,54 @@ contract TreasuryReserve1104Test is Test {
         vm.expectRevert(TreasuryManager.NotAuthorized.selector);
         treasury.governanceWithdraw(address(token), 1);
 
-        // DAO sweeps part of the reserve; the reserve shrinks with it.
+        // DAO sweeps part of the FREE balance (40k unreserved, 20k swept);
+        // the reserve is untouched — only the excess-over-free part of a
+        // sweep may consume it (#3594).
         vm.prank(dao);
         treasury.governanceWithdraw(address(token), 20_000 * 10**18);
-        assertEq(treasury.reservedByToken(address(token)), 40_000 * 10**18);
+        assertEq(treasury.reservedByToken(address(token)), ALLOC);
 
         // Owner emergencyWithdraw is still capped at balance - reserved.
         vm.prank(owner);
         vm.expectPartialRevert(TreasuryManager.InsufficientBalance.selector);
         treasury.emergencyWithdraw(address(token), 50_000 * 10**18);
+    }
+
+    /// @dev #3594: a sweep larger than the free balance consumes the reserve
+    /// only by the excess, keeping reserved <= balance and allocations
+    /// releasable.
+    function test_GovernanceWithdrawDebitsReserveOnlyByExcess() public {
+        vm.prank(owner);
+        treasury.allocateFunds("ops", user1, ALLOC);
+
+        // balance 100k, reserved 60k, free 40k. Sweep 50k: 40k free + 10k reserve.
+        vm.prank(dao);
+        treasury.governanceWithdraw(address(token), 50_000 * 10**18);
+        assertEq(treasury.reservedByToken(address(token)), 50_000 * 10**18);
+        assertEq(token.balanceOf(address(treasury)), 50_000 * 10**18);
+
+        // Sweep the remaining 50k: all of it is reserved now.
+        vm.prank(dao);
+        treasury.governanceWithdraw(address(token), 50_000 * 10**18);
+        assertEq(treasury.reservedByToken(address(token)), 0);
+        assertEq(token.balanceOf(address(treasury)), 0);
+    }
+
+    /// @dev #3594 end-to-end: sweeping within the free balance must not
+    /// strand a vested allocation — the release still pays out.
+    function test_SweepWithinFreeBalanceKeepsAllocationReleasable() public {
+        vm.prank(owner);
+        treasury.allocateFundsWithVesting("ops", user1, ALLOC, 30 days);
+
+        // 40k free; sweep 30k of it. Reserve must stay at 60k.
+        vm.prank(dao);
+        treasury.governanceWithdraw(address(token), 30_000 * 10**18);
+        assertEq(treasury.reservedByToken(address(token)), ALLOC);
+
+        vm.warp(block.timestamp + 31 days);
+        vm.prank(user1);
+        treasury.releaseVestedFunds(1);
+        assertEq(token.balanceOf(user1), ALLOC);
     }
 
     /// @dev Simulates a pre-upgrade allocation: reserveCounted == false and no

@@ -591,13 +591,19 @@ contract TreasuryManager is ITreasuryManager, Ownable, ReentrancyGuard, Pausable
     /**
      * @dev DAO-only escape path: sweep any token including amounts reserved
      * for unreleased allocations. Sweeping the treasury token consumes the
-     * reserve first so reservedByToken never exceeds the balance.
+     * reserve only by the part of the sweep that exceeds the free
+     * (unreserved) balance — pulling unreserved funds must not shrink the
+     * reserve and leave allocations under-reserved.
      */
     function governanceWithdraw(address token, uint256 amount) external {
         if (msg.sender != daoGovernance) revert NotAuthorized();
         if (token == address(treasuryToken)) {
+            uint256 balance = treasuryToken.balanceOf(address(this));
             uint256 reserved = reservedByToken[token];
-            reservedByToken[token] = amount >= reserved ? 0 : reserved - amount;
+            uint256 freeBalance = balance > reserved ? balance - reserved : 0;
+            uint256 reserveDebit = amount > freeBalance ? amount - freeBalance : 0;
+            if (reserveDebit > reserved) reserveDebit = reserved;
+            reservedByToken[token] = reserved - reserveDebit;
         }
         IERC20(token).safeTransfer(msg.sender, amount);
         emit TreasuryWithdrawn(msg.sender, amount);
