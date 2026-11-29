@@ -6,6 +6,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import math
 from collections.abc import Callable
 from dataclasses import dataclass, field
 from datetime import UTC, datetime, timedelta
@@ -56,6 +57,74 @@ except ImportError:
 #: supplied one must not be able to ask for the whole registry (#1512).
 _DISCOVER_DEFAULT_LIMIT = 100
 _DISCOVER_MAX_LIMIT = 500
+
+#: Filter keys allowed in a discovery query — used to bound the INFO log so a
+#: multi-MB untrusted body cannot be written to the journal (#3485).
+_DISCOVERY_QUERY_KEYS = (
+    "agent_type",
+    "status",
+    "capabilities",
+    "services",
+    "tags",
+    "chain_id",
+    "island_id",
+    "min_health_score",
+    "limit",
+)
+
+
+def _validate_collection_filters(query: dict[str, Any]) -> None:
+    """capabilities/services/tags must be lists of strings — a bare string is
+    iterable, so ``set("gpu")`` used to match agents holding the
+    single-letter capabilities "g", "p" and "u"."""
+    for key in ("capabilities", "services", "tags"):
+        if key not in query:
+            continue
+        value = query[key]
+        if isinstance(value, str) or not isinstance(value, list | tuple | set):
+            raise ValueError(f"{key} filter must be a list of strings")
+        if not all(isinstance(item, str) for item in value):
+            raise ValueError(f"{key} filter must contain only strings")
+
+
+def _validate_enum_filters(query: dict[str, Any]) -> None:
+    for key, enum in (("agent_type", AgentType), ("status", AgentStatus)):
+        if key not in query:
+            continue
+        try:
+            enum(query[key])
+        except ValueError:
+            raise ValueError(f"unknown {key}: {query[key]!r}") from None
+
+
+def _validate_scalar_filters(query: dict[str, Any]) -> None:
+    if "min_health_score" in query:
+        score = query["min_health_score"]
+        if isinstance(score, bool) or not isinstance(score, int | float) or not math.isfinite(score):
+            raise ValueError("min_health_score must be a finite number")
+    for key in ("chain_id", "island_id"):
+        if key in query and not isinstance(query[key], str):
+            raise ValueError(f"{key} filter must be a string")
+
+
+def _validate_discovery_query(query: dict[str, Any]) -> None:
+    """#3485: reject malformed discovery filters with ``ValueError``.
+
+    Called at the top of ``discover_agents`` — *before* its ``_OPS_ERRORS``
+    try — so the error propagates to callers that already catch that tuple
+    (``find_best_agent``, the load balancer), while routes that want a 422
+    validate via their typed models/params first. Without this, a bad
+    ``agent_type``/``status`` raised inside ``_filter_candidates`` and the
+    broad handler returned ``[]`` — a 200 with an empty list for input that
+    was simply wrong; a bare-string ``capabilities`` was iterated
+    character-by-character; and a non-numeric ``min_health_score`` raised
+    TypeError into the same [] path.
+    """
+    if not isinstance(query, dict):
+        raise ValueError("discovery query must be a dict")
+    _validate_collection_filters(query)
+    _validate_enum_filters(query)
+    _validate_scalar_filters(query)
 
 
 def _same_address(a: str, b: str) -> bool:
@@ -399,6 +468,7 @@ class AgentRegistry:
 
     async def discover_agents(self, query: dict[str, Any]) -> list[AgentInfo]:
         """Discover agents based on query criteria"""
+        _validate_discovery_query(query)
         results = []
         try:
             # Snapshot under the lock, then filter outside it: the filtering below is
@@ -428,7 +498,10 @@ class AgentRegistry:
                 limit = _DISCOVER_DEFAULT_LIMIT
             limit = max(1, min(limit, _DISCOVER_MAX_LIMIT))
             results = results[:limit]
-            logger.info("Discovered %s agents for query: %s", len(results), query)
+            # #3485: log only which allowlisted filters were present — the
+            # raw query is caller-controlled and can be up to the body cap.
+            present_filters = [key for key in _DISCOVERY_QUERY_KEYS if key in query]
+            logger.info("Discovered %s agents (filters: %s)", len(results), present_filters)
             return results
         except _OPS_ERRORS as e:
             logger.error("Error discovering agents: %s", e)

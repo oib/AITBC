@@ -16,7 +16,7 @@ from aitbc.rate_limiting import rate_limit
 
 from .. import state
 from ..config import settings
-from ..models import AgentRegistrationRequest, AgentStatusUpdate, IdentityRotationRequest
+from ..models import AgentDiscoveryQuery, AgentRegistrationRequest, AgentStatusUpdate, IdentityRotationRequest
 from ..routing.agent_discovery import create_agent_info
 from ..services.agent_auth import AgentPrincipal, authorize_agent_scope, authorize_any_principal, optional_agent
 from ..services.nonce_store import REGISTRATION_NONCE_TTL_SECONDS, get_nonce_store
@@ -177,23 +177,31 @@ async def register_agent(request_http: Request, request: AgentRegistrationReques
 async def discover_agents(
     request: Request,
     principal: OptionalAgent,
-    query: dict[str, Any],
+    query: AgentDiscoveryQuery,
 ) -> dict[str, Any]:
     authorize_any_principal(principal, "agents_discover")
     """Discover agents based on criteria"""
     try:
         if not state.agent_registry:
             raise HTTPException(status_code=503, detail="Agent registry not available")
-        agents = await state.agent_registry.discover_agents(query)
+        # #3485: the typed model already 422'd bad enums/types; dump drops
+        # unset/None fields so the registry sees the same sparse query shape
+        # the dict body used to carry.
+        query_dict = query.model_dump(exclude_none=True)
+        agents = await state.agent_registry.discover_agents(query_dict)
         return {
             "status": "success",
-            "query": query,
+            "query": query_dict,
             "agents": [agent.to_dict() for agent in agents],
             "count": len(agents),
             "timestamp": datetime.now(UTC).isoformat(),
         }
     except HTTPException:
         raise
+    except ValueError as e:
+        # Registry-level validation backstop (e.g. a filter the model let
+        # through) is a client error, not a 500.
+        raise HTTPException(status_code=422, detail=str(e)) from e
     except Exception as e:
         logger.error("Error discovering agents: %s", e)
         logger.exception("Unhandled exception")
