@@ -1,156 +1,128 @@
 """Unit tests for ZK circuit cache system"""
 
-from pathlib import Path
-
 import pytest
 from zk_cache import ZKCircuitCache
 
 
 @pytest.mark.unit
-def test_cache_initialization():
+def test_cache_initialization(tmp_path, monkeypatch):
     """Test that ZKCircuitCache initializes correctly"""
+    monkeypatch.chdir(tmp_path)
     cache = ZKCircuitCache()
+    assert cache.cache_dir.resolve() == tmp_path / ".zk_cache"
     assert cache.cache_dir.exists()
     assert cache.cache_manifest.name == "manifest.json"
 
 
 @pytest.mark.unit
-def test_cache_initialization_custom_dir():
+def test_cache_initialization_custom_dir(tmp_path):
     """Test ZKCircuitCache with custom cache directory"""
-    # test fixture using a fixed literal path, not production temp-file handling
-    custom_dir = Path("/tmp/test_zk_cache")  # nosec B108
+    custom_dir = tmp_path / "custom-cache"
     cache = ZKCircuitCache(cache_dir=custom_dir)
     assert cache.cache_dir == custom_dir
 
 
 @pytest.mark.unit
-def test_calculate_file_hash():
+def test_calculate_file_hash(zk_cache, tmp_path):
     """Test file hash calculation"""
-    cache = ZKCircuitCache()
+    cache = zk_cache
 
     # Create a temporary file
-    # test fixture using a fixed literal path, not production temp-file handling
-    test_file = Path("/tmp/test_hash.txt")  # nosec B108
+    test_file = tmp_path / "test_hash.txt"
     test_file.write_text("test content")
 
-    try:
-        hash1 = cache._calculate_file_hash(test_file)
-        hash2 = cache._calculate_file_hash(test_file)
-        assert hash1 == hash2
-        assert len(hash1) == 64  # SHA256 produces 64 hex chars
-    finally:
-        test_file.unlink()
+    hash1 = cache._calculate_file_hash(test_file)
+    hash2 = cache._calculate_file_hash(test_file)
+    assert hash1 == hash2
+    assert len(hash1) == 64  # SHA256 produces 64 hex chars
 
 
 @pytest.mark.unit
-def test_calculate_file_hash_nonexistent():
+def test_calculate_file_hash_nonexistent(zk_cache, tmp_path):
     """Test file hash calculation for nonexistent file"""
-    cache = ZKCircuitCache()
-    hash_value = cache._calculate_file_hash(Path("/nonexistent/file.txt"))
+    cache = zk_cache
+    hash_value = cache._calculate_file_hash(tmp_path / "missing.txt")
     assert hash_value == ""
 
 
 @pytest.mark.unit
-def test_find_dependencies():
+def test_find_dependencies(zk_cache, tmp_path):
     """Test dependency finding"""
-    cache = ZKCircuitCache()
+    cache = zk_cache
 
     # Create a test circuit file with includes
-    # test fixture using a fixed literal path, not production temp-file handling
-    test_file = Path("/tmp/test_circuit.circom")  # nosec B108
+    test_file = tmp_path / "test_circuit.circom"
     test_file.write_text('include "dependency.circom"')
 
-    # test fixture using a fixed literal path, not production temp-file handling
-    dep_file = Path("/tmp/dependency.circom")  # nosec B108
+    dep_file = tmp_path / "dependency.circom"
     dep_file.write_text("pragma circom 2.0.0;")
 
-    try:
-        deps = cache._find_dependencies(test_file)
-        assert len(deps) == 1
-        assert dep_file in deps
-    finally:
-        test_file.unlink()
-        dep_file.unlink()
+    deps = cache._find_dependencies(test_file)
+    assert len(deps) == 1
+    assert dep_file in deps
 
 
 @pytest.mark.unit
-def test_find_dependencies_none():
+def test_find_dependencies_none(zk_cache, tmp_path):
     """Test dependency finding with no includes"""
-    cache = ZKCircuitCache()
+    cache = zk_cache
 
-    # test fixture using a fixed literal path, not production temp-file handling
-    test_file = Path("/tmp/test_circuit_no_deps.circom")  # nosec B108
+    test_file = tmp_path / "test_circuit_no_deps.circom"
     test_file.write_text("pragma circom 2.0.0;")
 
-    try:
-        deps = cache._find_dependencies(test_file)
-        assert len(deps) == 0
-    finally:
-        test_file.unlink()
+    deps = cache._find_dependencies(test_file)
+    assert len(deps) == 0
 
 
 @pytest.mark.unit
-def test_find_dependencies_recursive():
+def test_find_dependencies_recursive(zk_cache, tmp_path):
     """Test recursive dependency finding"""
-    cache = ZKCircuitCache()
+    cache = zk_cache
 
     # Create a chain of dependencies
-    # test fixture using a fixed literal path, not production temp-file handling
-    test_file = Path("/tmp/test_main.circom")  # nosec B108
+    test_file = tmp_path / "test_main.circom"
     test_file.write_text('include "dep1.circom"')
 
-    # test fixture using a fixed literal path, not production temp-file handling
-    dep1 = Path("/tmp/dep1.circom")  # nosec B108
+    dep1 = tmp_path / "dep1.circom"
     dep1.write_text('include "dep2.circom"')
 
-    # test fixture using a fixed literal path, not production temp-file handling
-    dep2 = Path("/tmp/dep2.circom")  # nosec B108
+    dep2 = tmp_path / "dep2.circom"
     dep2.write_text("pragma circom 2.0.0;")
 
-    try:
-        deps = cache._find_dependencies(test_file)
-        assert len(deps) == 2
-        assert dep1 in deps
-        assert dep2 in deps
-    finally:
-        test_file.unlink()
-        dep1.unlink()
-        dep2.unlink()
+    deps = cache._find_dependencies(test_file)
+    assert len(deps) == 2
+    assert dep1 in deps
+    assert dep2 in deps
 
 
 @pytest.mark.unit
-def test_get_cache_key():
+def test_get_cache_key(zk_cache, tmp_path):
     """Test cache key generation"""
-    cache = ZKCircuitCache()
+    cache = zk_cache
 
-    # test fixture using a fixed literal path, not production temp-file handling
-    test_file = Path("/tmp/test_circuit.circom")  # nosec B108
+    test_file = tmp_path / "test_circuit.circom"
     test_file.write_text("pragma circom 2.0.0;")
 
-    # test fixture using a fixed literal path, not production temp-file handling
-    output_dir = Path("/tmp/build/test")  # nosec B108
+    output_dir = tmp_path / "build/test"
 
-    try:
-        key1 = cache._get_cache_key(test_file, output_dir)
-        key2 = cache._get_cache_key(test_file, output_dir)
-        assert key1 == key2
-        assert len(key1) == 16  # Truncated to 16 chars
-    finally:
-        test_file.unlink()
+    key1 = cache._get_cache_key(test_file, output_dir)
+    key2 = cache._get_cache_key(test_file, output_dir)
+    assert key1 == key2
+    assert len(key1) == 16  # Truncated to 16 chars
 
 
 @pytest.mark.unit
-def test_load_cache_entry_nonexistent():
+def test_load_cache_entry_nonexistent(zk_cache, tmp_path):
     """Test loading cache entry when manifest doesn't exist"""
-    cache = ZKCircuitCache()
+    cache = zk_cache
     entry = cache._load_cache_entry("test_key")
     assert entry is None
 
 
 @pytest.mark.unit
-def test_save_and_load_cache_entry():
+def test_save_and_load_cache_entry(zk_cache, tmp_path):
     """Test saving and loading cache entry"""
-    cache = ZKCircuitCache()
+    cache = zk_cache
 
     test_entry = {
         "circuit_file": "/test.circom",
@@ -171,9 +143,9 @@ def test_save_and_load_cache_entry():
 
 
 @pytest.mark.unit
-def test_get_cache_stats_empty():
+def test_get_cache_stats_empty(zk_cache, tmp_path):
     """Test cache stats with empty cache"""
-    cache = ZKCircuitCache()
+    cache = zk_cache
     cache.clear_cache()  # Clear any existing entries
     stats = cache.get_cache_stats()
     assert stats["entries"] == 0
@@ -181,9 +153,9 @@ def test_get_cache_stats_empty():
 
 
 @pytest.mark.unit
-def test_clear_cache():
+def test_clear_cache(zk_cache, tmp_path):
     """Test clearing cache"""
-    cache = ZKCircuitCache()
+    cache = zk_cache
 
     # Add a test entry
     test_entry = {"circuit_file": "/test.circom"}
