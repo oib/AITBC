@@ -110,12 +110,16 @@ class TestGPUStatusFSMValidation:
         with pytest.raises(ValueError, match="Invalid offer transition"):
             _validate_gpu_status_transition("available", "in_use")
 
-    def test_validate_unknown_status_passes_through(self):
+    def test_validate_unknown_status_raises(self):
         from gpu_service.main import _validate_gpu_status_transition
 
-        # Unknown status strings should pass through with a warning (not raise)
-        result = _validate_gpu_status_transition("available", "custom_status")
-        assert result == "custom_status"
+        # #3715: unknown status strings are refused — storing them verbatim
+        # used to poison the row (and an unknown *current* status was treated
+        # as AVAILABLE, letting e.g. a deregistered GPU walk back to booked).
+        with pytest.raises(ValueError, match="Unknown GPU status"):
+            _validate_gpu_status_transition("available", "custom_status")
+        with pytest.raises(ValueError, match="Unknown GPU status"):
+            _validate_gpu_status_transition("bogus", "booked")
 
 
 # ---------------------------------------------------------------------------
