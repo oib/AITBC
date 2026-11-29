@@ -16,7 +16,8 @@ the dir resolves `AITBC_DATA_DIR` first, then `DATA_DIR`, then
 
 | Status | Meaning |
 |--------|---------|
-| `PENDING`/`PROCESSING` | seen on-chain, awaiting confirmation depth |
+| `PENDING` | freshly inserted deposit awaiting its first processing pass — transient on monitor rows; on wallet-side rows it is the awaiting-mint insert state |
+| `PROCESSING` | reserved — accepted by the monitor's worklists but never written |
 | `PENDING_RETRY` | retryable failure — no signed envelope exists yet |
 | `SUBMITTED` | owns a signed payout envelope that may still seal — never re-sign it |
 | `COMPLETED` | payout sealed at `PAYOUT_SEAL_DEPTH` |
@@ -49,8 +50,13 @@ cd /opt/aitbc && PYTHONPATH=apps/bridge-monitor/src venv/bin/python -m bridge_mo
 #   list [--status S] [--limit N]   recent rows (incl. FUNDING/FAILED), newest first
 #   manual-payout <to> <amount>     manual payout, ledger-first (uncapped by design)
 #   abandon-and-resign <tx_hash>    re-queue a stuck SUBMITTED payout —
-#                                   refuses unless the account nonce has passed
-#                                   the envelope nonce AND it is unsealed
+#                                   refuses unless the payout account's
+#                                   on-chain nonce has passed the
+#                                   envelope's nonce (the #1721 nonce-slot
+#                                   proof: a passed nonce means the stored
+#                                   tx can never be mined, so resigning
+#                                   cannot double-pay) AND the envelope's
+#                                   hash is not sealed on chain
 #   write-off <tx_hash> --reason …  terminal write-off (reason required)
 ```
 

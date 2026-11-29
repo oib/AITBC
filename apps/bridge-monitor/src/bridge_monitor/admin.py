@@ -21,7 +21,11 @@ Commands:
     abandon-and-resign <tx_hash>     abandon a stuck SUBMITTED payout —
                                      refuses unless the payout account's
                                      on-chain nonce has passed the
-                                     envelope's nonce AND the envelope's
+                                     envelope's nonce (the #1721
+                                     nonce-slot proof: a passed nonce
+                                     means the stored tx can never be
+                                     mined, so resigning cannot
+                                     double-pay) AND the envelope's
                                      hash is not sealed on chain. The row
                                      then goes to PENDING_RETRY and a
                                      fresh payout is built ledger-first.
