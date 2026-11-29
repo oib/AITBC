@@ -378,6 +378,14 @@ contract AgentBounty is Ownable, ReentrancyGuard, Pausable {
         _verifier; // kept for ABI compatibility; the recorded verifier is the caller
         submission.verifier = msg.sender;
 
+        if (!_verified) {
+            // #3620: a rejected submission must not burn its slot forever —
+            // otherwise a sybil set fills maxSubmissions with junk and locks
+            // every honest rival out. Free the count and let the submitter
+            // resubmit.
+            _freeSubmissionSlot(bounty, submission);
+        }
+
         if (_verified) {
             // Check if this meets the bounty requirements
             if (submission.accuracy >= bounty.minAccuracy) {
@@ -469,6 +477,7 @@ contract AgentBounty is Ownable, ReentrancyGuard, Pausable {
         if (_upholdDispute) {
             // Reject the submission
             submission.status = SubmissionStatus.REJECTED;
+            _freeSubmissionSlot(bounty, submission);
             _setBountyStatus(bounty, BountyStatus.ACTIVE);
 
             // Return dispute fee to the recorded disputer — the owner who
@@ -788,6 +797,21 @@ contract AgentBounty is Ownable, ReentrancyGuard, Pausable {
         _removeFromActiveBounties(_bountyId);
 
         emit BountyCompleted(_bountyId, submission.submitter, winnerReward, block.timestamp);
+    }
+
+    /**
+     * @dev Frees a submission's slot when it is rejected (#3620).
+     *
+     * ``submissionCount`` gates ``submitBountySolution`` and
+     * ``hasSubmitted`` blocks the same submitter — both were permanent, so
+     * rejected submissions (verifier reject or upheld dispute) burned slots
+     * forever and a sybil set could fill ``maxSubmissions`` and lock every
+     * rival out. The status machine makes each submission rejectable at
+     * most once, so the decrement cannot underflow.
+     */
+    function _freeSubmissionSlot(Bounty storage _bounty, Submission storage _submission) internal {
+        _bounty.submissionCount--;
+        hasSubmitted[_bounty.bountyId][_submission.submitter] = false;
     }
 
     function _removeFromActiveBounties(uint256 _bountyId) internal {
