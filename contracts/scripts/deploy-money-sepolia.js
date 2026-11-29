@@ -42,6 +42,13 @@
  *                                has no Ownable — OWNER_ADDRESS is added via
  *                                addAuthorizedVerifier so the disposable
  *                                deployer key is never the only admin.
+ *   FEE_RECIPIENT              - AIPowerRental platform-fee recipient;
+ *                                default OWNER_ADDRESS (the Safe). The
+ *                                constructor defaults feeRecipient to the
+ *                                deployer, so this MUST differ from the
+ *                                deployer EOA — the script refuses a
+ *                                deployer match and reads feeRecipient()
+ *                                back after the ownership handoff.
  *
  * Optional post-deploy authorisation lists (comma-separated addresses;
  * executed by the deployer BEFORE transferOwnership, so they must be
@@ -72,6 +79,7 @@ import { network as hardhatNetwork } from "hardhat";
 import { execSync } from "node:child_process";
 import fs from "node:fs";
 import path from "node:path";
+import { pathToFileURL } from "node:url";
 import {
   padPostDeployGas,
   readDeployerKeyFile,
@@ -263,6 +271,11 @@ function postDeployCalls(step, env) {
       for (const a of env.zkAdmins) calls.push({ fn: "addAuthorizedVerifier", args: [a] });
       break;
     }
+    case "AIPowerRental":
+      // Constructor leaves feeRecipient = deployer; without this every
+      // platform fee pays the discarded deploy key after the Safe handoff.
+      calls.push({ fn: "setFeeRecipient", args: [env.feeRecipient] });
+      break;
     case "PaymentProcessor":
       for (const a of env.paymentPayees) calls.push({ fn: "authorizePayee", args: [a] });
       for (const a of env.paymentPayers) calls.push({ fn: "authorizePayer", args: [a] });
@@ -290,6 +303,28 @@ function postDeployCalls(step, env) {
   return calls;
 }
 
+/** #3514 — the platform fee recipient must never be the disposable deployer EOA. */
+function assertFeeRecipientAllowed(feeRecipient, deployerAddress) {
+  if (feeRecipient.toLowerCase() === deployerAddress.toLowerCase()) {
+    throw new Error(
+      "FEE_RECIPIENT must not be the deployer address — platform fees would accrue to the disposable key"
+    );
+  }
+}
+
+/** Post-handoff read-back with the same stale-RPC retry as the owner check. */
+async function verifyFeeRecipientReadBack(contract, expected) {
+  let actual = await contract.feeRecipient();
+  for (let i = 0; i < 5 && actual.toLowerCase() !== expected.toLowerCase(); i++) {
+    await new Promise((r) => setTimeout(r, 3000));
+    actual = await contract.feeRecipient();
+  }
+  if (actual.toLowerCase() !== expected.toLowerCase()) {
+    throw new Error(`AIPowerRental.feeRecipient is ${actual} after handoff, expected ${expected}`);
+  }
+  console.log(`AIPowerRental: feeRecipient verified ${actual}`);
+}
+
 async function main() {
   // Hardhat 3 run task rejects unknown flags, so --live cannot always be
   // passed on the CLI; MONEY_DEPLOY_LIVE=1 is the env equivalent.
@@ -313,9 +348,15 @@ async function main() {
   const paymentToken = requireAddress("PAYMENT_TOKEN", DEFAULT_PAYMENT_TOKEN);
   const stakingToken = requireAddress("STAKING_TOKEN", paymentToken);
   const owner = requireAddress("OWNER_ADDRESS", DEFAULT_OWNER);
+  // #3514: AIPowerRental's constructor sets feeRecipient = deployer, so the
+  // platform fee must be re-pointed while the deployer still owns the
+  // contract. Defaults to the Safe; the deployer-match refusal runs once
+  // the deployer resolves below.
+  const feeRecipient = requireAddress("FEE_RECIPIENT", owner);
 
   const env = {
     owner,
+    feeRecipient,
     paymentPayees: addressList("PAYMENT_PAYEES"),
     paymentPayers: addressList("PAYMENT_PAYERS"),
     paymentReleaseVerifiers: addressList("PAYMENT_RELEASE_VERIFIERS"),
@@ -346,6 +387,7 @@ async function main() {
   } else {
     [deployer] = await ethers.getSigners();
   }
+  assertFeeRecipientAllowed(env.feeRecipient, deployer.address);
 
   // Load any existing record for resume: name -> latest address.
   const deployed = {};
@@ -506,6 +548,11 @@ async function main() {
     }
     if (!currentOwner || currentOwner.toLowerCase() !== deployer.address.toLowerCase()) {
       console.log(`${step.name}: owner is ${currentOwner ?? "n/a"} — skipping authorisations/transferOwnership`);
+      if (step.name === "AIPowerRental") {
+        // Already handed off — only the Safe can fix a wrong recipient, so
+        // a mismatch here is a hard stop, not a skip.
+        await verifyFeeRecipientReadBack(c, env.feeRecipient);
+      }
       continue;
     }
 
@@ -528,6 +575,9 @@ async function main() {
       throw new Error(`${step.name}: owner is ${nowOwner} after transferOwnership, expected ${owner}`);
     }
     console.log(`${step.name}: ownership transferred to ${owner}`);
+    if (step.name === "AIPowerRental") {
+      await verifyFeeRecipientReadBack(c, env.feeRecipient);
+    }
   }
 
   console.log(
@@ -539,9 +589,20 @@ async function main() {
   );
 }
 
-main()
-  .then(() => process.exit(0))
-  .catch((err) => {
-    console.error(err);
-    process.exit(1);
-  });
+const invokedAsScript =
+  process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href;
+if (invokedAsScript) {
+  main()
+    .then(() => process.exit(0))
+    .catch((err) => {
+      console.error(err);
+      process.exit(1);
+    });
+}
+
+export {
+  assertFeeRecipientAllowed,
+  buildPlan,
+  postDeployCalls,
+  verifyFeeRecipientReadBack,
+};
