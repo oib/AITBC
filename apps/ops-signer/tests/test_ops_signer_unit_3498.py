@@ -17,7 +17,9 @@ from aitbc_ops_signer.config import Config
 
 UNIT = Path(__file__).resolve().parents[1] / "aitbc-ops-signer.service"
 REPO_ROOT = Path(__file__).resolve().parents[3]
-STATE_DIR = "/var/lib/aitbc/ops-signer"
+# #3496 moved the state dir out of the aitbc-writable /var/lib/aitbc tree
+# into the unit's root-only StateDirectory.
+STATE_DIR = "/var/lib/aitbc-ops-signer"
 
 
 def _service_section() -> str:
@@ -122,13 +124,21 @@ def test_root_is_still_deliberate():
 # --- docs agree --------------------------------------------------------------------
 
 
+def test_state_dir_is_root_only_statedirectory():
+    """#3496: the state dir must be a systemd StateDirectory outside the
+    aitbc-writable /var/lib/aitbc tree — a subdirectory of an
+    aitbc-owned parent can be renamed away by any service."""
+    d = _directives()
+    assert d.get("StateDirectory") == "aitbc-ops-signer"
+    assert d.get("StateDirectoryMode") == "0700"
+
+
 def test_docs_carry_state_dir_and_hardening_notes():
     runbook = (REPO_ROOT / "docs/ops/ops-signer-runbook.md").read_text()
     checklist = (REPO_ROOT / "docs/ops/ops-signer-install-checklist.md").read_text()
     for text in (runbook, checklist):
         assert f"OPS_LEDGER_PATH={STATE_DIR}/ledger.db" in text
         assert f"OPS_AUDIT_LOG={STATE_DIR}/audit.log" in text
-        assert f"install -d -m 0750 -o root -g root {STATE_DIR}" in text
     # The hub1 LXC drop-in reality is documented, not hidden.
     assert "zzz-lxc-service.conf" in runbook
     assert "NoNewPrivileges" in runbook

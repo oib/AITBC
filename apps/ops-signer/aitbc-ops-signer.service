@@ -29,6 +29,11 @@ Restart=on-failure
 RestartSec=10
 StandardOutput=journal
 StandardError=journal
+# Ledger + audit live in a root-only state dir (#3496): 0700 dir,
+# 0600 files via UMask — unprivileged AITBC services cannot delete or
+# rewrite the cap ledger, dedupe rows, or the audit trail.
+StateDirectory=aitbc-ops-signer
+StateDirectoryMode=0700
 
 # Hardening
 PrivateTmp=yes
@@ -36,6 +41,8 @@ PrivateDevices=yes
 UMask=0077
 NoNewPrivileges=yes
 ProtectSystem=strict
+# Needs rw for the state dir (ledger + audit) and /run (socket) only:
+ReadWritePaths=/var/lib/aitbc-ops-signer /run
 ProtectHome=yes
 ProtectKernelTunables=yes
 ProtectKernelModules=yes
@@ -59,9 +66,8 @@ RemoveIPC=yes
 # for reading root-0600 secrets under perm drift. systemd-creds decrypt
 # itself needs no capability.
 CapabilityBoundingSet=CAP_CHOWN CAP_DAC_OVERRIDE CAP_DAC_READ_SEARCH
-# Needs rw for its own state dir (ledger + audit) and /run for the
-# socket; /var/lib/aitbc/data (chain dbs) is made fully inaccessible.
-ReadWritePaths=/var/lib/aitbc/ops-signer /run
+# /var/lib/aitbc/data (chain dbs) is made fully inaccessible; the whole
+# aitbc-writable /var/lib/aitbc tree stays read-only to this unit.
 InaccessiblePaths=/var/lib/aitbc/data
 # hub1's LXC platform disables NoNewPrivileges (and a few other
 # directives) via a global /run/systemd drop-in — a host limitation,

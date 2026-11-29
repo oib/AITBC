@@ -54,7 +54,7 @@ default: shipped code, nothing installed, nothing running.
 ## Audit
 
 Append-only `OPS_AUDIT_LOG` (default
-`/var/lib/aitbc/ops-signer/audit.log`): time, memo, recipient, amount,
+`/var/lib/aitbc-ops-signer/audit.log`): time, memo, recipient, amount,
 result, reason, tx hash, peer uid. No key material.
 
 ## Operator rollout

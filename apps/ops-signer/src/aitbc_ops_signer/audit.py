@@ -51,8 +51,11 @@ def audit_line(
         f"tx={_field('tx_hash', tx_hash)} peer_uid={uid}\n"
     )
     with _lock:
-        fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_APPEND, 0o640)
+        fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_APPEND, 0o600)
         try:
+            # Root-only audit trail (#3496): fchmod covers files created
+            # before this change (open's mode arg only applies at create).
+            os.fchmod(fd, 0o600)
             os.write(fd, line.encode())
         finally:
             os.close(fd)

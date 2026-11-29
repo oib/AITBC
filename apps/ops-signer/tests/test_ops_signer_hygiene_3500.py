@@ -280,20 +280,24 @@ def test_request_still_parses_a_normal_reply(tmp_path):
 # --- docs agree on the ledger path ----------------------------------------------
 
 _REPO_ROOT = Path(__file__).resolve().parents[3]
-# #3498 moved signer state into its own dir for the unit sandbox.
-_LIVE_LEDGER = "/var/lib/aitbc/ops-signer/ledger.db"
-# Env assignments must not point at the pre-#3498 locations (bare paths
-# still appear in the runbook's mv migration comment — that is fine).
+# #3496 moved signer state into a root-only StateDirectory outside the
+# aitbc-writable /var/lib/aitbc tree.
+_LIVE_LEDGER = "/var/lib/aitbc-ops-signer/ledger.db"
+_LIVE_AUDIT = "/var/lib/aitbc-ops-signer/audit.log"
+# Env assignments must not point at the pre-#3496 locations (bare paths
+# still appear in the runbook's mv migration comments — that is fine).
 _STALE_ENV = (
+    "OPS_LEDGER_PATH=/var/lib/aitbc/ops-signer/ledger.db",
     "OPS_LEDGER_PATH=/var/lib/aitbc/ops-signer-ledger.db",
     "OPS_LEDGER_PATH=/var/lib/aitbc/data/ops-signer-ledger.db",
+    "OPS_AUDIT_LOG=/var/lib/aitbc/ops-signer/audit.log",
     "OPS_AUDIT_LOG=/var/lib/aitbc/ops-signer-audit.log",
 )
 
 
 def test_config_default_matches_live_ledger_path():
     assert Config().ledger_path == _LIVE_LEDGER
-    assert Config().audit_path == "/var/lib/aitbc/ops-signer/audit.log"
+    assert Config().audit_path == _LIVE_AUDIT
 
 
 def test_runbook_and_checklist_name_the_live_ledger_path():
@@ -303,6 +307,6 @@ def test_runbook_and_checklist_name_the_live_ledger_path():
     ):
         text = (_REPO_ROOT / rel).read_text()
         assert f"OPS_LEDGER_PATH={_LIVE_LEDGER}" in text, rel
-        assert "OPS_AUDIT_LOG=/var/lib/aitbc/ops-signer/audit.log" in text, rel
+        assert f"OPS_AUDIT_LOG={_LIVE_AUDIT}" in text, rel
         for stale in _STALE_ENV:
             assert stale not in text, (rel, stale)

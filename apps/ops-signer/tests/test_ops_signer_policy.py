@@ -772,3 +772,26 @@ def test_cap_env_valid_and_unset_pass(tmp_path, monkeypatch):
     assert cfg.max_per_tx == 36_000_000 and cfg.max_per_day == 180_000_000
     monkeypatch.setenv("OPS_MAX_PER_TX", "72000000")
     assert Config.from_env().max_per_tx == 72_000_000
+
+
+# --- root-only state files (#3496) --------------------------------------------
+
+
+def test_ledger_db_is_created_0600(tmp_path: Path):
+    import os
+    import stat
+
+    db = tmp_path / "sub" / "0600.db"  # parent dirs created by the ledger
+    DailyLedger(db)
+    assert stat.S_IMODE(os.stat(db).st_mode) == 0o600
+
+
+def test_audit_log_is_0600_even_when_preexisting_loose(tmp_path: Path):
+    import os
+    import stat
+
+    path = tmp_path / "audit.log"
+    path.write_text("")
+    os.chmod(path, 0o644)  # pre-existing loose file must be tightened
+    audit_line(path, memo="S-1", to=payee_lower, amount_units=1, result="refused", reason="x")
+    assert stat.S_IMODE(os.stat(path).st_mode) == 0o600
