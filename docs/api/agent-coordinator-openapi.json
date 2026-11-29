@@ -786,7 +786,7 @@
             }
           },
           "400": {
-            "description": "Invalid priority: {request.priority} / payment-carrying task_id must match ^atask_[A-Za-z0-9_]{1,64}$ (the on-chain escrow namespace) / Escrow error: {e}",
+            "description": "Invalid priority: {request.priority} / payment-carrying task_id must match ^atask_[A-Za-z0-9_]{1,64}$ (the on-chain escrow namespace) / to_agent {to_agent} is not a registered agent / to_agent {to_agent} is bound to a different payout wallet than payment.agent / \u2026",
             "content": {
               "application/json": {
                 "schema": {
@@ -826,7 +826,7 @@
             }
           },
           "503": {
-            "description": "Task distributor not available / Task distribution queue is full; retry the submission later",
+            "description": "Task distributor not available / Agent registry not available / Task distribution queue is full; retry the submission later",
             "content": {
               "application/json": {
                 "schema": {

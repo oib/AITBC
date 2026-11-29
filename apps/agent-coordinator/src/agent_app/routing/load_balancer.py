@@ -97,6 +97,16 @@ def _routing_key(task_data: dict[str, Any]) -> str:
     return f"payload:{digest[:32]}"
 
 
+def _same_address(a: str, b: str) -> bool:
+    """Case-insensitive address compare; unparseable input never matches."""
+    from aitbc.crypto.signature_recovery import canonical_address
+
+    try:
+        return canonical_address(a) == canonical_address(b)
+    except Exception:  # noqa: BLE001 - a non-address payee must not match any binding
+        return False
+
+
 def _usage_fraction(value: Any) -> float:
     """#3483: normalize a reported usage metric to a ``[0, 1]`` fraction.
 
@@ -339,12 +349,15 @@ class LoadBalancer:
         chain_id: str | None = None,
         exclude_agents: set[str] | None = None,
         submitter: str | None = None,
+        payout_agent: str | None = None,
     ) -> str | None:
         """Assign task to best available agent.
 
         ``exclude_agents`` (#3471) removes agents that already failed this
         task's delivery from the candidate set, so a retry cannot re-pick
-        the agent that just failed the send.
+        the agent that just failed the send. ``payout_agent`` (#3475) is
+        the escrow payee wallet — together with ``task_data.to_agent`` it
+        hard-pins the assignment to the hired provider.
 
         #3473: idempotent per ``task_id`` — a replay while the assignment
         is still pending returns the live assignee instead of minting a
@@ -382,6 +395,7 @@ class LoadBalancer:
                 eligible_agents = await self._find_eligible_agents(
                     task_data, requirements, chain_id=chain_id, exclude_agents=exclude_agents
                 )
+                eligible_agents = self._apply_hire_pin(eligible_agents, task_data, payout_agent)
                 if not eligible_agents:
                     logger.warning("No eligible agents found for task assignment")
                     return None
@@ -563,6 +577,41 @@ class LoadBalancer:
         for assignment in terminal[: max(0, min(excess, len(terminal)))]:
             self.task_assignments.pop(assignment.task_id, None)
             self._delete_assignment(assignment.task_id)
+
+    def _apply_hire_pin(self, eligible_agents: list[str], task_data: dict[str, Any], payout_agent: str | None) -> list[str]:
+        """#3475: a hire names its provider — pin routing to it.
+
+        ``task_data.to_agent`` is the provider's registry id and
+        ``payout_agent`` the escrow payee wallet. Either, when present, is a
+        hard filter: the task may only go to an agent that is the named
+        provider AND (when a payee is known) cryptographically bound to
+        that wallet via ``identity_address``. Routing a hire to any other
+        registrant leaks the buyer's ``task_data`` (payload CID, buyer
+        agent, model) to an agent that can never be paid — fail the
+        assignment instead.
+        """
+        pinned = task_data.get("to_agent")
+        if not pinned and not payout_agent:
+            return eligible_agents
+        kept: list[str] = []
+        for agent_id in eligible_agents:
+            if pinned and agent_id != str(pinned):
+                continue
+            if payout_agent:
+                info = self.registry.get_agent_by_id(agent_id)
+                identity = info.identity_address if info else None
+                if not identity or not _same_address(identity, payout_agent):
+                    continue
+            kept.append(agent_id)
+        if len(kept) != len(eligible_agents):
+            logger.info(
+                "Hire pin filtered %s eligible agents to %s (to_agent=%s, payout_agent=%s)",
+                len(eligible_agents),
+                kept,
+                pinned,
+                payout_agent,
+            )
+        return kept
 
     @staticmethod
     def _build_discovery_query(requirements: dict[str, Any] | None, chain_id: str | None) -> dict[str, Any]:
@@ -921,13 +970,15 @@ class TaskDistributor:
         requirements: dict[str, Any] | None = None,
         chain_id: str | None = None,
         submitter: str | None = None,
+        payout_agent: str | None = None,
     ) -> bool:
         """Submit task for distribution.
 
         Returns ``False`` when the priority queue is at its bound (#3470) —
         the caller must refuse the submission (and refund any escrow)
         rather than silently drop the task. ``submitter`` is the caller
-        identity recorded on the assignment for the #3473 ownership check.
+        identity recorded on the assignment for the #3473 ownership check;
+        ``payout_agent`` is the #3475 escrow payee forwarded to assignment.
         """
         task_info = {
             "task_data": task_data,
@@ -935,6 +986,7 @@ class TaskDistributor:
             "requirements": requirements,
             "chain_id": chain_id,
             "submitter": submitter,
+            "payout_agent": payout_agent,
             "submitted_at": datetime.now(UTC),
         }
         try:
@@ -1037,6 +1089,7 @@ class TaskDistributor:
                     chain_id=task_info.get("chain_id"),
                     exclude_agents=excluded_agents,
                     submitter=task_info.get("submitter"),
+                    payout_agent=task_info.get("payout_agent"),
                 )
                 if not agent_id:
                     break
