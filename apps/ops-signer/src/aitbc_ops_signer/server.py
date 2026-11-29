@@ -214,6 +214,24 @@ def _admit_or_replay(config: Config, ledger: DailyLedger, req: PaymentRequest) -
     return row_id, None
 
 
+def _dry_run_verdict(config: Config, ledger: DailyLedger, req: PaymentRequest) -> dict[str, Any]:
+    """Answer what the real request would do, without admitting or signing.
+
+    #3500: a dry run must surface the dedupe/in-flight verdict too, not
+    # just the cap — same order as ``_admit_or_replay``: dedupe first,
+    # cap second. Writes nothing: no ledger row, no audit intent line
+    # beyond the caller's own result record.
+    """
+    dup_kind, dup_hash = ledger.lookup_duplicate(memo=req.memo, to_addr=req.to, amount_units=req.amount_units)
+    if dup_kind == "in_flight":
+        raise Refused("send_in_flight")
+    if dup_kind == "replay":
+        return {"ok": True, "result": "dry_run_replay", "tx_hash": dup_hash or "-"}
+    if ledger.spent_last_24h() + req.amount_units > config.max_per_day:
+        raise Refused("over_day_cap")
+    return {"ok": True, "result": "dry_run_pass"}
+
+
 def handle_request(
     payload: dict,
     *,
@@ -236,10 +254,11 @@ def handle_request(
         check_amount(req, max_per_tx=config.max_per_tx)
         check_recipient(req, load_allowlist(config.allow_file))
         if req.dry_run:
-            if ledger.spent_last_24h() + req.amount_units > config.max_per_day:
-                raise Refused("over_day_cap")
-            result, reason = "dry_run_pass", "-"
-            return {"ok": True, "result": result}
+            verdict = _dry_run_verdict(config, ledger, req)
+            tx_hash = str(verdict.get("tx_hash", "-"))
+            result = str(verdict["result"])
+            reason = "-"
+            return verdict
         row_id, replay = _admit_or_replay(config, ledger, req)
         if replay is not None:
             tx_hash = str(replay["tx_hash"])
@@ -405,8 +424,13 @@ class OpsSignerServer:
                     pass
 
 
-def request(sock_path: str, payload: dict, timeout: float = 15.0) -> dict:
-    """Client helper for the runbook's canary/dry-run commands."""
+def request(sock_path: str, payload: dict, timeout: float = 15.0, max_reply_bytes: int = 65_536) -> dict:
+    """Client helper for the runbook's canary/dry-run commands.
+
+    The reply is one small JSON line; ``max_reply_bytes`` bounds the read
+    so a wedged or hostile peer cannot stream an unbounded body into the
+    caller (#3500).
+    """
     with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as s:
         s.settimeout(timeout)
         s.connect(sock_path)
@@ -414,5 +438,7 @@ def request(sock_path: str, payload: dict, timeout: float = 15.0) -> dict:
         out = b""
         while chunk := s.recv(4096):
             out += chunk
+            if len(out) > max_reply_bytes:
+                raise ValueError(f"ops-signer reply exceeded {max_reply_bytes} bytes")
         result: dict = json.loads(out)
         return result

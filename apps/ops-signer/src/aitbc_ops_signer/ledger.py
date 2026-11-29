@@ -171,6 +171,30 @@ class DailyLedger:
                 conn.execute("ROLLBACK")
             raise
 
+    def lookup_duplicate(self, *, memo: str, to_addr: str, amount_units: int) -> tuple[str, str | None]:
+        """Read-only dedupe probe for ``dry_run`` (#3500).
+
+        Returns ``("none" | "replay" | "in_flight", tx_hash)`` for the most
+        recent retained row matching ``(memo, to_addr, amount_units)`` —
+        the same match ``admit_or_find`` would make, minus the insert and
+        the cap check. A hashed row past ``RETENTION_SECONDS`` would have
+        been pruned by the real admit path, so it does not count here;
+        hashless rows are never pruned and always count.
+        """
+        now = time.time()
+        row = (
+            self._connect()
+            .execute(
+                "SELECT tx_hash FROM spends WHERE memo = ? AND to_addr = ? AND amount_units = ? "
+                "AND (tx_hash IS NULL OR ts > ?) ORDER BY id DESC LIMIT 1",
+                (memo, to_addr, amount_units, now - RETENTION_SECONDS),
+            )
+            .fetchone()
+        )
+        if row is None:
+            return ("none", None)
+        return ("replay" if row[0] else "in_flight", row[0])
+
     def record_tx_hash(self, row_id: int, tx_hash: str) -> None:
         self._connect().execute("UPDATE spends SET tx_hash=? WHERE id=?", (tx_hash, row_id))
 

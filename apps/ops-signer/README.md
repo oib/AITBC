@@ -12,8 +12,8 @@ exactly one request:
 ```
 
 Replies `{ok, result, tx_hash|reason}` where `result` is `signed`,
-`dry_run_pass`, `refused` (+ `reason`), or `error`. It never returns a
-key, a password, or a signed blob.
+`dry_run_pass`, `dry_run_replay` (+ `tx_hash`), `refused` (+ `reason`),
+or `error`. It never returns a key, a password, or a signed blob.
 
 ## Policy (enforced inside the service, not by the caller)
 
@@ -28,8 +28,12 @@ key, a password, or a signed blob.
 - `memo` required, pattern `^[A-Z]{1,8}-[0-9]{1,4}$` (a task id);
 - peer must be uid 0 or in group `OPS_SIGNER_GROUP` (default
   `aitbc-ops`) via `SO_PEERCRED`;
-- `dry_run: true` runs all checks and reports the verdict without
-  signing, sending, or consuming day headroom.
+- `dry_run: true` runs all checks — including the `(memo, to, amount)`
+  dedupe — and reports the verdict without signing, sending, or
+  consuming day headroom: `dry_run_pass` when the payment would be
+  admitted fresh, `dry_run_replay` when an identical payment already
+  completed, `refused`/`send_in_flight` when an identical send's outcome
+  is still unknown.
 
 The wallet password is read only from the systemd credential
 `ops-wallet-pass` in `$CREDENTIALS_DIRECTORY` — never env, argv, or
