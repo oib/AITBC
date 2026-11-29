@@ -806,9 +806,20 @@ async def _repeat_coin_request(
 async def _first_coin_request(sender: str, wallet_address: str, connection_manager: ConnectionManager) -> dict[str, Any]:
     """First-time request: auto-transfer initial coins through the rolling
     hourly/daily budget, atomically with the claim insert (#837/#1658)."""
-    claim_id, outcome, why = _budgeted_claim_coin_request(sender, INITIAL_COIN_AMOUNT, wallet_address, first_grant=True)
+    from ..services.coin_request_policy import auto_approve_ceiling
+
+    # #3409: the ceiling gates the amount actually PAID, not just the
+    # requested one — a first grant always pays INITIAL_COIN_AMOUNT, so a
+    # ceiling below it must shrink (or refuse) the grant, never overspend.
+    grant_amount = min(INITIAL_COIN_AMOUNT, auto_approve_ceiling())
+    if grant_amount <= 0:
+        return {
+            "action": "coin_request_failed",
+            "error": "automatic approval ceiling does not allow the initial grant",
+        }
+    claim_id, outcome, why = _budgeted_claim_coin_request(sender, grant_amount, wallet_address, first_grant=True)
     if outcome == "budget":
-        return _pending_coin_response(sender, INITIAL_COIN_AMOUNT, wallet_address, why)
+        return _pending_coin_response(sender, grant_amount, wallet_address, why)
 
     # The row exists BEFORE the payout (#1082): a claim marker stands in for
     # the tx hash so a mid-send crash leaves a findable claim instead of an
@@ -822,7 +833,7 @@ async def _first_coin_request(sender: str, wallet_address: str, connection_manag
         # like a detected prior grant — never pay twice.
         return _pending_coin_response(
             sender,
-            INITIAL_COIN_AMOUNT,
+            grant_amount,
             wallet_address,
             "a coin grant for this wallet is already recorded",
         )
@@ -832,7 +843,6 @@ async def _first_coin_request(sender: str, wallet_address: str, connection_manag
             "error": "coin-request ledger unavailable — not paying without a record",
         }
 
-    grant_amount = INITIAL_COIN_AMOUNT
     logger.info(
         "First-time coin request from %s — auto-transferring %s AIT to %s",
         sender,
@@ -879,8 +889,12 @@ async def request_coins_handler(
 
         if not isinstance(amount, int) or isinstance(amount, bool) or amount <= 0:
             return {"action": "coin_request_failed", "error": "amount must be a positive integer of compute-units"}
-        if amount > auto_approve_ceiling():
-            return {"action": "coin_request_failed", "error": "amount is above the automatic ceiling"}
+        ceiling = auto_approve_ceiling()
+        if amount > ceiling:
+            return {
+                "action": "coin_request_failed",
+                "error": f"amount is above the automatic ceiling ({units_to_ait(ceiling)} AIT)",
+            }
 
         if not wallet_address or wallet_address == "unknown":
             return {"action": "coin_request_failed", "error": "No wallet address provided"}
