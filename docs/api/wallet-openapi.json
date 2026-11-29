@@ -1954,7 +1954,7 @@
             }
           },
           "503": {
-            "description": "Sell escrow disabled / Price feed unavailable or stale",
+            "description": "Sell escrow disabled / Sell escrow monitor is not running / Price feed unavailable or stale",
             "content": {
               "application/json": {
                 "schema": {

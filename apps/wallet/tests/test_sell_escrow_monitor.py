@@ -203,6 +203,9 @@ def sell_env(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
     monkeypatch.setattr(sellmon, "_chain_height", _height)
     monkeypatch.setattr(sellmon, "get_eth_prices_fresh", lambda: _coro(_fresh_feed()))
     monkeypatch.setattr(sellmon, "_db_initialized", False)
+    # #3350: loop-liveness state is process-global — each test starts
+    # unknown so a dead loop in one test cannot leak a 503 into the gate.
+    sellmon._sell_monitor_state.update({"alive": None, "last_poll_at": None})
 
     with patch("wallet_app.bridge.bridge_db.DB_PATH", str(db_path)):
         init_db()

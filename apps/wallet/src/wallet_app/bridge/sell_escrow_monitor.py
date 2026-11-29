@@ -104,6 +104,24 @@ logger = get_logger(__name__)
 _db_initialized = False
 _sell_polling_enabled: bool = True
 
+# #3350: loop liveness for the status document and the quote gate.
+# ``alive`` is tri-state: None = the loop has never run in this process
+# (tests, CLI probes — liveness unknown, not proven dead), True = inside
+# sell_monitor_loop, False = the loop ran and exited. ``last_poll_at`` is
+# the last completed poll_sells_once attempt.
+_sell_monitor_state: dict[str, Any] = {"alive": None, "last_poll_at": None}
+
+# Startup-validation retry: a transient key-slot failure (credential
+# runtime dir not ready, decrypt timeout) must not end the lane — the loop
+# retries with exponential backoff capped at the poll interval's scale.
+_SELL_STARTUP_RETRY_INITIAL_SECONDS = 5.0
+_SELL_STARTUP_RETRY_MAX_SECONDS = 300.0
+
+
+def sell_monitor_liveness() -> dict[str, Any]:
+    """Monitor-loop liveness for status surfaces — see ``_sell_monitor_state``."""
+    return dict(_sell_monitor_state)
+
 
 # A row in one of these statuses holds a persisted sweep intent (escrow
 # nonce + signed blob). Sweep serialization: at most one may exist; a new
@@ -251,6 +269,7 @@ def sell_status_document() -> dict[str, Any]:
             "bridge_enabled": bool(wdm.BRIDGE_ENABLED),
             "sell_escrow_enabled": os.getenv("SELL_ESCROW_ENABLED", "false").lower() == "true",
         },
+        "monitor": sell_monitor_liveness(),
         "config": None,
     }
     try:
@@ -738,45 +757,75 @@ async def poll_sells_once() -> dict[str, Any]:
 
 
 async def sell_monitor_loop() -> None:
-    """Main loop for the escrowed sell monitor."""
-    enabled, reason = sell_config_status()
-    if not enabled:
-        logger.info("Sell escrow monitor disabled: %s", reason)
-        return
+    """Main loop for the escrowed sell monitor.
+
+    #3350: startup validation retries with backoff instead of returning —
+    ``poll_sells_once`` already skips softly on the same conditions, so a
+    transient key-slot failure (credential runtime dir not ready yet,
+    decrypt timeout) heals on the next attempt instead of leaving the lane
+    dead until a service restart while quotes keep issuing. Liveness is
+    published through ``_sell_monitor_state`` for the status document and
+    the quote gate."""
+    _sell_monitor_state["alive"] = True
     try:
-        cfg = _sell_config()
-    except ValueError as e:
-        logger.error("Sell escrow monitor refused to start: %s", e)
-        return
+        cfg = await _validate_startup_with_retry()
+        if cfg is None:
+            return  # feature disabled — nothing to monitor
+        _ensure_db()
+        logger.info("Starting AIT->ETH sell escrow monitor (escrow %s)", cfg.escrow_address)
+        logger.info("Sell poll interval: %ss", cfg.poll_interval)
 
-    key_error = _validate_escrow_key(cfg)
-    if key_error:
-        logger.error("Sell escrow monitor disabled: %s", key_error)
-        return
-
-    _ensure_db()
-    logger.info("Starting AIT->ETH sell escrow monitor (escrow %s)", cfg.escrow_address)
-    logger.info("Sell poll interval: %ss", cfg.poll_interval)
-
-    skip_warner = wdm.PollSkipWarner(logger)
-    while True:
-        if not _sell_polling_enabled:
-            logger.info("Sell auto-poll disabled, sleeping")
-            await asyncio.sleep(1)
-            continue
-        try:
-            summary = await poll_sells_once()
-            skip_warner.note(summary, "Sell escrow monitor")
-            if not summary.get("skipped"):
-                did_work = summary.get("recorded", 0) > 0 or summary.get("processed", 0) > 0
-                log = logger.info if did_work else logger.debug
-                log("Sell poll completed: %s", summary)
-        except Exception as e:  # noqa: BLE001 - poll containment — a failed pass must not end the monitor loop
-            logger.error("Error in sell monitor loop: %s", e)
-        for _ in range(cfg.poll_interval):
+        skip_warner = wdm.PollSkipWarner(logger)
+        while True:
             if not _sell_polling_enabled:
-                break  # type: ignore[unreachable]
-            await asyncio.sleep(1)
+                logger.info("Sell auto-poll disabled, sleeping")
+                await asyncio.sleep(1)
+                continue
+            try:
+                summary = await poll_sells_once()
+                _sell_monitor_state["last_poll_at"] = utc_now().isoformat()
+                skip_warner.note(summary, "Sell escrow monitor")
+                if not summary.get("skipped"):
+                    did_work = summary.get("recorded", 0) > 0 or summary.get("processed", 0) > 0
+                    log = logger.info if did_work else logger.debug
+                    log("Sell poll completed: %s", summary)
+            except Exception as e:  # noqa: BLE001 - poll containment — a failed pass must not end the monitor loop
+                logger.error("Error in sell monitor loop: %s", e)
+            for _ in range(cfg.poll_interval):
+                if not _sell_polling_enabled:
+                    break  # type: ignore[unreachable]
+                await asyncio.sleep(1)
+    finally:
+        _sell_monitor_state["alive"] = False
+
+
+async def _validate_startup_with_retry() -> SellConfig | None:
+    """Config + escrow-key validation with exponential backoff (#3350).
+
+    Returns the validated config, or None only when the feature was
+    disabled — a permanently invalid config retries forever (the lane is
+    fail-closed anyway: ``sell_config_status`` reports disabled and the
+    quote gate refuses), which is strictly better than the old silent
+    exit."""
+    delay = _SELL_STARTUP_RETRY_INITIAL_SECONDS
+    while True:
+        enabled, reason = sell_config_status()
+        if not enabled:
+            logger.info("Sell escrow monitor disabled: %s", reason)
+            return None
+        try:
+            cfg = _sell_config()
+        except ValueError as e:
+            logger.error("Sell escrow monitor config invalid: %s — retrying in %.0fs", e, delay)
+            await asyncio.sleep(delay)
+            delay = min(delay * 2, _SELL_STARTUP_RETRY_MAX_SECONDS)
+            continue
+        key_error = _validate_escrow_key(cfg)
+        if not key_error:
+            return cfg
+        logger.error("Sell escrow monitor key slot invalid: %s — retrying in %.0fs", key_error, delay)
+        await asyncio.sleep(delay)
+        delay = min(delay * 2, _SELL_STARTUP_RETRY_MAX_SECONDS)
 
 
 def start_sell_monitoring() -> asyncio.Task[None] | None:
