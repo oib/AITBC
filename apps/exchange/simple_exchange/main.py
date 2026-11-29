@@ -22,7 +22,7 @@ from aitbc.aitbc_logging import configure_logging, get_logger
 from aitbc.middleware import register_request_validation_error_handler
 from .db import init_db
 from .handlers import ExchangeAPIHandler
-from .handlers.base import MAX_BODY_BYTES, get_operation_ledger
+from .handlers.base import MAX_BODY_BYTES, BodyRejected, get_operation_ledger
 
 configure_logging(level="INFO", service_name="exchange", to_file=True)
 logger = get_logger(__name__)
@@ -126,6 +126,7 @@ async def _dispatch(request: Request, method: str) -> Response:
 
     handler = {
         "GET": adapter.do_GET,
+        "HEAD": adapter.do_HEAD,
         "POST": adapter.do_POST,
         "DELETE": adapter.do_DELETE,
         "OPTIONS": adapter.do_OPTIONS,
@@ -134,8 +135,17 @@ async def _dispatch(request: Request, method: str) -> Response:
         return Response(status_code=405, content=b'{"error":"Method not allowed"}')
 
     loop = asyncio.get_running_loop()
-    await loop.run_in_executor(_HANDLER_POOL, handler)
-    return adapter.get_response()
+    try:
+        await loop.run_in_executor(_HANDLER_POOL, handler)
+    except BodyRejected:
+        # #3232: the reader already wrote the error response into the
+        # adapter; nothing else may run for this request.
+        pass
+    response = adapter.get_response()
+    if method == "HEAD":
+        # HEAD mirrors GET's status/headers but must not carry a body.
+        return Response(status_code=response.status_code, headers=dict(response.headers))
+    return response
 
 
 @asynccontextmanager
