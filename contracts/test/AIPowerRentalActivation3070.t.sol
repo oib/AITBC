@@ -365,7 +365,9 @@ contract AIPowerRentalActivation3070Test is Test {
         rental.expireDispute(id);
 
         // After the timeout anyone can unstick it — use a stranger to prove
-        // the escape is permissionless.
+        // the escape is permissionless. No performance was ever submitted,
+        // so the dispute freeze re-opens the submission window (#3513)
+        // instead of settling immediately.
         vm.warp(block.timestamp + rental.DISPUTE_TIMEOUT());
         vm.prank(stranger);
         rental.expireDispute(id);
@@ -373,8 +375,16 @@ contract AIPowerRentalActivation3070Test is Test {
         AIPowerRental.DisputeInfo memory di = rental.getDisputeInfo(id);
         assertTrue(di.resolved);
         (, , , , , , , , AIPowerRental.RentalStatus status, , , ) = rental.getRentalAgreement(id);
+        assertEq(uint8(status), uint8(AIPowerRental.RentalStatus.Active));
+        assertEq(token.balanceOf(provider), 0);
+
+        // Once the re-opened window lapses with no submission, settlement
+        // proceeds through the normal path at penalty economics.
+        vm.warp(block.timestamp + rental.performanceSubmissionWindow() + 1);
+        vm.prank(consumer);
+        rental.completeRental(id);
+        (, , , , , , , , status, , , ) = rental.getRentalAgreement(id);
         assertEq(uint8(status), uint8(AIPowerRental.RentalStatus.Completed));
-        // No performance was ever submitted -> penalty branch economics.
         uint256 expectedProvider = (PRICE * (10000 - rental.slaPenaltyBps())) / 10000;
         assertEq(token.balanceOf(provider), expectedProvider);
     }
