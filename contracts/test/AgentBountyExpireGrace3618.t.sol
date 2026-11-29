@@ -90,7 +90,11 @@ contract AgentBountyExpireGrace3618Test is Test {
         // The verifier can still settle it and the submitter gets paid.
         vm.prank(verifier);
         bounty.verifySubmission(bountyId, submissionId, true, verifier);
-        // Paid minus the platform fee — the point is the submitter is paid at all.
+        // #3625 integration: the winning verification arms the payout;
+        // claim after the challenge period. Paid minus platform fees —
+        // the point is the submitter is paid at all.
+        vm.warp(bounty.payoutChallengeDeadline(submissionId));
+        bounty.claimBountyPayout(bountyId, submissionId);
         assertGt(token.balanceOf(submitter), 0);
     }
 
