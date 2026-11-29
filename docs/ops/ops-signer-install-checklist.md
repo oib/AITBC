@@ -75,7 +75,7 @@ Legend: `expect` = what success looks like; `STOP` = do not continue.
    OPS_MAX_PER_TX=36000000
    OPS_MAX_PER_DAY=180000000
    OPS_FEE_UNITS=3600
-   OPS_LEDGER_PATH=/var/lib/aitbc/ops-signer-ledger.db
+   OPS_LEDGER_PATH=/var/lib/aitbc/data/ops-signer-ledger.db
    OPS_AUDIT_LOG=/var/lib/aitbc/ops-signer-audit.log
    OPS_WALLET_PATH=/var/lib/aitbc/wallets/ops.json
    OPS_SIGNER_RPC_URL=http://127.0.0.1:8202

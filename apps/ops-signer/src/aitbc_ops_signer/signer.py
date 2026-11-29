@@ -13,6 +13,7 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import stat
 import subprocess
 from dataclasses import dataclass
@@ -25,6 +26,11 @@ from typing import Any
 from .config import CREDENTIAL_NAME, Config
 
 _CREDENTIAL_TIMEOUT_S = 10.0
+
+# The node's tx hash is "0x" + sha256 hex (mempool_common.compute_tx_hash).
+# Anything else is not a hash this service can trust into the ledger or
+# the audit line (#3500).
+_TX_HASH_RE = re.compile(r"0x[0-9a-fA-F]{64}")
 
 
 class CredentialMissing(Exception):
@@ -186,9 +192,15 @@ class Signer:
         sign_transaction(tx, key)
         result = http.post("/rpc/transaction", json=tx)
         tx_hash = result.get("transaction_hash")
-        if not tx_hash:
+        if tx_hash is None:
             # The node answered 2xx but gave no hash: the request arrived,
             # its outcome is unknown — treat it like a lost response, never
             # a clean refusal.
             raise AmbiguousRequestError("submission returned no transaction_hash")
-        return str(tx_hash)
+        tx_hash = str(tx_hash)
+        if not _TX_HASH_RE.fullmatch(tx_hash):
+            # #3500: a malformed hash (e.g. carrying a line break) must not
+            # reach the ledger row or the audit line — and the transfer may
+            # still have committed, so this is ambiguous, not a refusal.
+            raise AmbiguousRequestError("submission returned a malformed transaction_hash")
+        return tx_hash

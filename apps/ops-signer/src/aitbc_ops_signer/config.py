@@ -42,7 +42,9 @@ class Config:
     max_per_tx: int = DEFAULT_MAX_PER_TX
     max_per_day: int = DEFAULT_MAX_PER_DAY
     fee_units: int = DEFAULT_FEE_UNITS
-    ledger_path: str = "/var/lib/aitbc/ops-signer-ledger.db"
+    # DATA-LAYOUT Phase 3: live ledgers live under <data dir>/, covered by
+    # the backup chain sweep — the runbook env file sets the same path.
+    ledger_path: str = "/var/lib/aitbc/data/ops-signer-ledger.db"
     audit_path: str = "/var/lib/aitbc/ops-signer-audit.log"
     wallet_path: str = "/var/lib/aitbc/wallets/ops.json"
     credential_file: str = "/etc/aitbc/credentials/ops-wallet-pass"
