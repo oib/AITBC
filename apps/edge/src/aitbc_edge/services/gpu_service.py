@@ -78,6 +78,8 @@ class GPUService:
         try:
             profiles = await self._registered_gpus(miner_id)
         except _OPS_ERRORS as e:
+            if isinstance(e, httpx.HTTPStatusError) and e.response.status_code in (401, 403):
+                raise
             # GPU service down (e.g. unit inactive on a shop node): serve the
             # mirrored gpu_listings rows instead of a bare 500 (#2088).
             logger.warning("GPU service unreachable (%s); serving mirrored listings", e)
