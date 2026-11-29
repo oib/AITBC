@@ -35,7 +35,7 @@ contract AIPowerRentalExpireDispute3513Test is Test {
             address(verifier),
             address(new Groth16Verifier())
         );
-        energyPricing = new DynamicPricing(address(0), address(0), address(token));
+        energyPricing = new DynamicPricing();
         energyPricing.setEnergyPublisher(publisher);
         rental.setEnergyPricing(address(energyPricing));
 

@@ -647,10 +647,6 @@ contract EscrowService is Ownable, ReentrancyGuard, Pausable {
         activeEscrows.push(_escrowId);
     }
 
-    function _payout(address _to, uint256 _amount) internal {
-        require(paymentToken.transfer(_to, _amount), "Payout transfer failed");
-    }
-
     /// #3511: rejects escrow shapes whose release condition is vacuous —
     /// TimeBased with releaseTime 0 (instant release, unrefundable) and a
     /// MultiSignature condition on a non-MultiSignature escrow
@@ -679,10 +675,6 @@ contract EscrowService is Ownable, ReentrancyGuard, Pausable {
             paymentToken.transferFrom(msg.sender, address(this), totalAmount),
             "Escrow funding failed"
         );
-    }
-
-    function _payout(address _to, uint256 _amount) internal {
-        require(paymentToken.transfer(_to, _amount), "Payout transfer failed");
     }
 
     /**
