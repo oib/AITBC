@@ -4155,6 +4155,13 @@
           ]
         },
         {
+          "public": "/api/v2/coordinator/v1/analytics/economy/summary",
+          "upstream": "/v1/analytics/economy/summary",
+          "methods": [
+            "GET"
+          ]
+        },
+        {
           "public": "/api/v2/coordinator/v1/auth/nonce",
           "upstream": "/v1/auth/nonce",
           "methods": [

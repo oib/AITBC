@@ -53,6 +53,7 @@ from .contexts.compliance.finance import NonRepudiationProof, TransactionAuditRe
 from .contexts.compliance.hipaa import ConsentRecord, PHIAccessLog  # noqa: F401
 from .contexts.compliance.routers import audit_router, hipaa_router
 
+from .contexts.analytics.routers.economy import router as analytics_economy
 from .contexts.infrastructure.routers.monitoring_dashboard import router as monitoring_dashboard
 from .contexts.ipfs.routers import router as ipfs
 from .contexts.market.routers import market, market_gpu, market_offers, bonds as market_bonds
@@ -1133,6 +1134,7 @@ def _register_routers(app: FastAPI) -> None:
     app.include_router(exchange, prefix="/v1")
     app.include_router(web_vitals, prefix="/v1")
     app.include_router(monitoring_dashboard, prefix="/v1")
+    app.include_router(analytics_economy, prefix="/v1")
     # The partners router stays unmounted on purpose: it is DB-backed and tested,
     # but nothing delivers webhooks yet and open self-service registration is not a
     # surface to expose before that is designed. Remount when the feature lands.
