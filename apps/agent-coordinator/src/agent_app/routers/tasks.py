@@ -217,8 +217,9 @@ def _create_task_escrow(request: TaskSubmission, task_id: str, chain_id: str) ->
         )
     # #1553: task_id is the caller-visible natural key — a retry after a lost
     # response must not mint a second escrow and POST a second on-chain lock.
-    # Reuse the still-active escrow for this task; a terminal one means this
-    # is a genuinely new submission and gets a fresh escrow.
+    # Reuse the still-active escrow for this task; a terminal one refuses the
+    # resubmission (#3382 — the chain escrow id is the task_id, so a fresh
+    # row would collide with the settled chain record).
     existing = state.payment_escrow.get_escrow_for_task(task_id)
     if existing is not None and existing.status in (EscrowStatus.PENDING, EscrowStatus.LOCKED):
         # The replay is scoped to identical payment terms: task_id is
@@ -261,6 +262,21 @@ def _create_task_escrow(request: TaskSubmission, task_id: str, chain_id: str) ->
         # failure #2998 exists to prevent.
         if escrow.status == EscrowStatus.PENDING:
             state.payment_escrow.persist_entry(escrow, strict=True)
+    elif existing is not None:
+        # #3382: the newest row for this task_id is terminal — the chain
+        # escrow id IS the task_id, so a "fresh" escrow would collide with
+        # the settled chain record: create answers duplicate:true with the
+        # OLD lock hash and the old attestation can "release" the new row
+        # while no AIT moves. task_id is single-use per chain escrow —
+        # resubmit under a new id.
+        raise HTTPException(
+            status_code=409,
+            detail=(
+                f"task_id {task_id} already had an escrow that reached "
+                f"'{existing.status.value}' — resubmission under the same id is refused; "
+                "submit with a new task_id"
+            ),
+        )
     else:
         escrow = state.payment_escrow.create_escrow(
             task_id=task_id,
@@ -417,6 +433,35 @@ def _reconcile_entry_settlement(entry: Any) -> None:
             )
 
 
+async def _create_escrow_for_submit(request: TaskSubmission, task_id: str, chain_id: str) -> tuple[Any, Any, Any]:
+    """Run ``_create_task_escrow`` off the loop and map its failures to HTTP.
+
+    ``HTTPException`` passes through (the #3382 terminal-predecessor 409);
+    ``ValueError`` is a caller-fixable 400; anything else is a chain-side
+    failure — 502 with the reconcile hint, never a silent success.
+    """
+    try:
+        return await asyncio.to_thread(_create_task_escrow, request, task_id, chain_id)
+    except HTTPException:
+        raise
+    except ValueError as e:
+        raise HTTPException(status_code=400, detail=f"Escrow error: {e}") from None
+    except Exception:
+        # The exception text is the only place the chain error survives now
+        # that it no longer goes out in the response, so log the traceback.
+        logger.exception("On-chain escrow lock failed for task %s", task_id)
+        escrow_state = _escrow_state_for_task(task_id)
+        if escrow_state:
+            logger.info("Escrow state for task %s after submit lock failure: %s", task_id, escrow_state)
+        raise HTTPException(
+            status_code=502,
+            detail=(
+                "On-chain escrow lock failed; the task was not distributed. "
+                "Retry POST /v1/tasks/submit with the same task_id and payment terms to reconcile."
+            ),
+        ) from None
+
+
 @router.post("/tasks/submit")
 @rate_limit(rate=50, per=60)
 async def submit_task(
@@ -448,24 +493,7 @@ async def submit_task(
         # #1750: the on-chain lock submitter is a synchronous httpx.Client
         # (up to 15s per call) — run the whole escrow create+lock off the
         # event loop or a slow RPC stalls every endpoint and the websocket.
-        try:
-            escrow_id, contract_id, escrow_status = await asyncio.to_thread(_create_task_escrow, request, task_id, chain_id)
-        except ValueError as e:
-            raise HTTPException(status_code=400, detail=f"Escrow error: {e}") from None
-        except Exception:
-            # The exception text is the only place the chain error survives now
-            # that it no longer goes out in the response, so log the traceback.
-            logger.exception("On-chain escrow lock failed for task %s", task_id)
-            escrow_state = _escrow_state_for_task(task_id)
-            if escrow_state:
-                logger.info("Escrow state for task %s after submit lock failure: %s", task_id, escrow_state)
-            raise HTTPException(
-                status_code=502,
-                detail=(
-                    "On-chain escrow lock failed; the task was not distributed. "
-                    "Retry POST /v1/tasks/submit with the same task_id and payment terms to reconcile."
-                ),
-            ) from None
+        escrow_id, contract_id, escrow_status = await _create_escrow_for_submit(request, task_id, chain_id)
 
         try:
             accepted = await state.task_distributor.submit_task(
@@ -981,6 +1009,29 @@ def _record_reinvest_outcome(escrow_mgr: Any, entry: Any, submitter: Any) -> Non
 _JOB_TX_HASH_RE = re.compile(r"0x[0-9a-fA-F]{64}")
 
 
+async def _require_attestation_postdates_lock(entry: Any, attestation_info: dict[str, Any]) -> None:
+    """#3382: the attestation must seal AFTER this escrow instance's lock.
+
+    A record sealed at or before the lock belongs to a previous escrow
+    under the same task_id and cannot prove work this lock funded. An
+    unorderable position on either side is unknown — refused, never
+    waved through.
+    """
+    from ..services.attestation import chain_position
+
+    client = state.escrow_rpc
+    if client is None:
+        raise HTTPException(status_code=503, detail="Cannot verify buyer attestation: escrow RPC unavailable")
+    lock_info = await asyncio.to_thread(client.transaction_status, entry.tx_hash_lock, entry.chain_id)
+    lock_pos = chain_position(lock_info)
+    att_pos = chain_position(attestation_info)
+    if lock_pos is None or att_pos is None or att_pos <= lock_pos:
+        raise HTTPException(
+            status_code=409,
+            detail="Buyer attestation does not postdate this escrow's lock — cannot bind it to this escrow instance",
+        )
+
+
 async def _verify_buyer_attestation(
     entry: Any, task_id: str, job_tx_hash: str | None, amount_units: int | None, body: dict[str, Any]
 ) -> None:
@@ -1037,6 +1088,7 @@ async def _verify_buyer_attestation(
             status_code=409,
             detail="Buyer attestation transaction is not sealed on-chain yet; retry",
         )
+    await _require_attestation_postdates_lock(entry, info)
     payload = attestation_payload(info)
     buyer = canonical_address(entry.requester or "")
     provider = canonical_address(entry.agent or "")

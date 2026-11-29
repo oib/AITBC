@@ -63,6 +63,7 @@ def _sealed_job_record(task_id: str, provider: str, **over) -> dict:
     return {
         "status": "confirmed",
         "block_height": 11,
+        "transaction_id": 200,
         "type": "GPU_MARKET",
         "sender": BUYER,
         "payload": payload,
@@ -78,9 +79,11 @@ class _AttestingRPC:
         self.release_calls = 0
 
     def transaction_status(self, tx_hash, chain_id=None):
-        if tx_hash != JOB_TX:
-            return None
-        return self.record
+        if tx_hash == JOB_TX:
+            return self.record
+        # #3382: the complete path also probes the escrow's own lock hash —
+        # answer a sealed lock that predates the attestation.
+        return {"status": "confirmed", "block_height": 5, "transaction_id": 1, "tx_hash": tx_hash}
 
     def get_escrow_record(self, job_id):
         # #3381: bound submitters probe the escrow record first; None means

@@ -48,6 +48,11 @@ class _ChainRPC:
             return None
         return []
 
+    def transaction_probe(self, tx_hash, chain_id=None):
+        # #3382: the attestation pass probes the escrow's own lock hash for
+        # its seal position — answer a sealed lock predating the attestations.
+        return {"status": "confirmed", "block_height": 5, "transaction_id": 1, "tx_hash": tx_hash}
+
     def transaction_status(self, tx_hash, chain_id=None):
         return None
 
