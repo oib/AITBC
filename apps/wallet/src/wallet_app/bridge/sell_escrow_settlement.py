@@ -38,7 +38,7 @@ from .bridge_db import (
     get_sell_eth_committed_since,
     get_sell_inflight_sweep,
     get_sell_lock_by_ait_tx_hash,
-    get_sell_lock_by_quote_id,
+    get_sell_lock_bound_to_quote,
     get_sell_quote,
     update_sell_lock_block,
     update_sell_quote_status,
@@ -866,17 +866,24 @@ def _quote_admits_lock(row: dict[str, Any], quote: dict[str, Any]) -> bool:
     """Whether this row's quote admits it: 'expired' quotes still admit their
     lock — at the re-quoted live rate. A 'locked' quote is already bound:
     admission only when the bound lock IS this row (a queued_reserve/
-    stale_price re-entry). Otherwise the earliest live sibling wins; a later
-    'locked' sibling never blocks."""
+    stale_price re-entry). Otherwise the earliest bound sibling wins; a
+    later 'locked' sibling never blocks.
+
+    #3351: "bound" means *ever* bound — a sibling that was admitted
+    (``eth_amount`` persisted) consumes the quote even after it settles or
+    is refunded, so a terminal first lock can never free the quote for a
+    second lock at the frozen rate. Siblings that never reached admission
+    (orphaned, reorged pre-pricing) carry no ``eth_amount`` and no binding
+    status, so they still do not consume it."""
     quote_id = str(quote["id"])
-    bound_lock = get_sell_lock_by_quote_id(quote_id, statuses=_SELL_BINDING_STATUSES)
+    bound_lock = get_sell_lock_bound_to_quote(quote_id, _SELL_BINDING_STATUSES)
     bound_is_self = bool(bound_lock and bound_lock["ait_tx_hash"] == row["ait_tx_hash"])
     quote_ok = quote.get("status") in ("quoted", "expired") or (quote.get("status") == "locked" and bound_is_self)
     if quote_ok and quote.get("status") != "locked":
-        live_sibling = get_sell_lock_by_quote_id(
+        live_sibling = get_sell_lock_bound_to_quote(
             quote_id,
+            _SELL_BINDING_STATUSES,
             exclude_ait_tx_hash=row["ait_tx_hash"],
-            statuses=_SELL_BINDING_STATUSES,
             before_created_at=str(row.get("created_at") or ""),
         )
         quote_ok = not live_sibling
