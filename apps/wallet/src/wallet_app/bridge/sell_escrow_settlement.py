@@ -803,31 +803,6 @@ async def _release_eth_for_lock(cfg: SellConfig, row: dict[str, Any], amount_eth
     gas_limit = await wdm._release_gas_limit(eth_address, amount_eth)
     gas_cost = Decimal(gas_price * gas_limit) / Decimal(10**18)
     required = amount_eth + gas_cost
-    balance = await wdm._eth_balance(wdm.ETH_WALLET_ADDRESS)
-    # #2894: exclude this lock's own eth_amount — it is already inside
-    # `required` below; counting it in the reserve double-charges the row
-    # and a max-size release queues forever on a small float.
-    available = balance - wdm._pending_eth_reserve(exclude_sell_lock=str(row["ait_tx_hash"]))
-    # The stricter of SELL_MAX_ETH_PER_TX and BRIDGE_MAX_PAYOUT_FRACTION binds
-    # (the fraction shrinks as the float drains — operator decision (c)).
-    fraction_cap = balance * cfg.max_payout_fraction
-    if amount_eth > fraction_cap:
-        update_sell_lock_status(
-            row["ait_tx_hash"],
-            "queued_reserve",
-            error=f"{amount_eth} ETH exceeds BRIDGE_MAX_PAYOUT_FRACTION={cfg.max_payout_fraction} of float {balance}",
-            expected_statuses={prior_status},
-        )
-        return
-    if available - required < cfg.min_reserve_eth:
-        deficit = required + cfg.min_reserve_eth - available
-        update_sell_lock_status(
-            row["ait_tx_hash"],
-            "queued_reserve",
-            error=f"deficit {deficit} ETH — need {required} + {cfg.min_reserve_eth} reserve, have {available}",
-            expected_statuses={prior_status},
-        )
-        return
 
     from eth_account import Account as EthAccount
 
@@ -839,6 +814,40 @@ async def _release_eth_for_lock(cfg: SellConfig, row: dict[str, Any], amount_eth
         # #1921: cross-process flock — an admin release-retry signs from the
         # same ETH_WALLET_ADDRESS nonce space; wait for it, never collide.
         async with wdm._eth_release_file_lock():
+            # #3353: the float gates are the admission decision — they must
+            # run inside the nonce lock. Read outside it, two lanes (or an
+            # admin release-retry in another process) could pass on one
+            # balance/reserve snapshot and together breach the min reserve.
+            balance = await wdm._eth_balance(wdm.ETH_WALLET_ADDRESS)
+            # #2894: exclude this lock's own eth_amount — it is already
+            # inside `required` below; counting it in the reserve
+            # double-charges the row and a max-size release queues forever
+            # on a small float.
+            available = balance - wdm._pending_eth_reserve(exclude_sell_lock=str(row["ait_tx_hash"]))
+            # The stricter of SELL_MAX_ETH_PER_TX and BRIDGE_MAX_PAYOUT_FRACTION binds
+            # (the fraction shrinks as the float drains — operator decision (c)).
+            # #3353: the fraction binds on AVAILABLE float (balance minus the
+            # pending reserve), not the gross balance — sizing against the
+            # gross lets a release claim float already committed to other
+            # lanes.
+            fraction_cap = available * cfg.max_payout_fraction
+            if amount_eth > fraction_cap:
+                update_sell_lock_status(
+                    row["ait_tx_hash"],
+                    "queued_reserve",
+                    error=f"{amount_eth} ETH exceeds BRIDGE_MAX_PAYOUT_FRACTION={cfg.max_payout_fraction} of available float {available}",
+                    expected_statuses={prior_status},
+                )
+                return
+            if available - required < cfg.min_reserve_eth:
+                deficit = required + cfg.min_reserve_eth - available
+                update_sell_lock_status(
+                    row["ait_tx_hash"],
+                    "queued_reserve",
+                    error=f"deficit {deficit} ETH — need {required} + {cfg.min_reserve_eth} reserve, have {available}",
+                    expected_statuses={prior_status},
+                )
+                return
             nonce = await wdm._eth_nonce(wdm.ETH_WALLET_ADDRESS)
             raw, eth_tx_hash = wdm._sign_release_tx(account, eth_address, amount_eth, nonce, gas_price, gas_limit)
 
