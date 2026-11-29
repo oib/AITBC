@@ -15,7 +15,7 @@ from typing import Any
 
 from wallet_app.utc_time import utc_now_iso
 
-from .bridge_db import _connect_db
+from .bridge_db import _canon_tx_hash, _connect_db
 
 
 def insert_withdrawal(
@@ -34,6 +34,10 @@ def insert_withdrawal(
     """Record a new ETH withdrawal request."""
     import uuid
 
+    # #3341: ait_tx_hash is the dedupe key — store the canonical spelling
+    # (same contract as eth_deposits.tx_hash, #668) so a change in the
+    # node's hash spelling can never make history look new.
+    ait_tx_hash = _canon_tx_hash(ait_tx_hash)
     withdrawal_id = f"withdrawal_{uuid.uuid4().hex[:8]}"
 
     conn = _connect_db()
@@ -74,6 +78,7 @@ def insert_withdrawal(
 
 def get_withdrawal_by_ait_tx_hash(ait_tx_hash: str) -> dict[str, Any] | None:
     """Get a withdrawal by its AIT transaction hash."""
+    ait_tx_hash = _canon_tx_hash(ait_tx_hash)  # #3341: match the stored spelling
     conn = _connect_db()
     cursor = conn.cursor()
     cursor.execute(
@@ -291,6 +296,7 @@ def get_pending_release_withdrawals() -> list[dict[str, Any]]:
 
 def update_withdrawal_block(ait_tx_hash: str, ait_block_height: int, ait_block_hash: str | None) -> bool:
     """Refresh the sealing block on an awaiting-depth row after a reorg."""
+    ait_tx_hash = _canon_tx_hash(ait_tx_hash)  # #3341
     conn = _connect_db()
     cursor = conn.cursor()
     cursor.execute(
@@ -310,6 +316,7 @@ def update_withdrawal_pricing(ait_tx_hash: str, *, fee_ait: Decimal, net_ait: De
     release; when the drain promotes one to 'pending' it stores the price
     it is about to pay so the ledger (and the payout audit) shows it.
     """
+    ait_tx_hash = _canon_tx_hash(ait_tx_hash)  # #3341
     conn = _connect_db()
     cursor = conn.cursor()
     cursor.execute(
@@ -469,6 +476,7 @@ def update_withdrawal_status(
     the row still sits in one of those statuses, so a stale writer cannot
     overwrite a state that has already moved on. rowcount 0 -> False.
     """
+    ait_tx_hash = _canon_tx_hash(ait_tx_hash)  # #3341
     conn = _connect_db()
     cursor = conn.cursor()
 
@@ -561,6 +569,7 @@ def record_release_attempt(ait_tx_hash: str, resolved_by: str, operator_note: st
     fills in ``eth_tx_hash``/``release_nonce``/``outcome`` afterwards via
     :func:`update_release_attempt`.
     """
+    ait_tx_hash = _canon_tx_hash(ait_tx_hash)  # #3341
     conn = _connect_db()
     cursor = conn.cursor()
     cursor.execute(
@@ -609,6 +618,7 @@ def update_release_attempt(
 
 def get_release_attempts(ait_tx_hash: str) -> list[dict[str, Any]]:
     """All recorded release attempts for a withdrawal, oldest first."""
+    ait_tx_hash = _canon_tx_hash(ait_tx_hash)  # #3341
     conn = _connect_db()
     cursor = conn.cursor()
     cursor.execute(
