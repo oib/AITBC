@@ -94,6 +94,13 @@ class Settings(ServiceSettings):
     max_task_queue_size: int = 10000
     task_timeout: int = 300  # 5 minutes
 
+    # Task distribution bounds (#3470): the priority queues, the in-flight
+    # delivery workers, and the per-delivery HTTP deadline/response cap.
+    task_queue_max_depth: int = int(os.getenv("TASK_QUEUE_MAX_DEPTH", "256"))
+    task_distribution_concurrency: int = int(os.getenv("TASK_DISTRIBUTION_CONCURRENCY", "8"))
+    task_delivery_timeout_seconds: float = float(os.getenv("TASK_DELIVERY_TIMEOUT_SECONDS", "10"))
+    task_delivery_max_response_bytes: int = int(os.getenv("TASK_DELIVERY_MAX_RESPONSE_BYTES", "65536"))
+
     # Communication settings
     message_ttl: int = 300  # 5 minutes
     max_message_size: int = 1024 * 1024  # 1MB

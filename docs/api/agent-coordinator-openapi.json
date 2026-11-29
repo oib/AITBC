@@ -816,7 +816,7 @@
             }
           },
           "503": {
-            "description": "Task distributor not available",
+            "description": "Task distributor not available / Task distribution queue is full; retry the submission later",
             "content": {
               "application/json": {
                 "schema": {

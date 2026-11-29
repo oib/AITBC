@@ -468,7 +468,7 @@ async def submit_task(
             ) from None
 
         try:
-            await state.task_distributor.submit_task(
+            accepted = await state.task_distributor.submit_task(
                 request.task_data,
                 priority,
                 request.requirements,
@@ -479,6 +479,14 @@ async def submit_task(
             # failure must not strand buyer funds until the timeout sweep.
             await _refund_escrow_after_failed_distribution(task_id, escrow_id)
             raise
+        if not accepted:
+            # #3470: the bounded distribution queue is full — refuse rather
+            # than silently drop; refund the escrow like any failed submit.
+            await _refund_escrow_after_failed_distribution(task_id, escrow_id)
+            raise HTTPException(
+                status_code=503,
+                detail="Task distribution queue is full; retry the submission later",
+            )
         return {
             "status": "success",
             "message": "Task submitted successfully",
