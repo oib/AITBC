@@ -147,10 +147,15 @@ class AttestationPassResult:
     (unknown, never "no attestation") — the expire path defers their refund
     one sweep so an unreadable ``/rpc/transactions`` cannot coincide with a
     successful refund POST in the same pass.
+
+    ``released`` lists ``task_id``s whose escrow released this pass — the
+    caller settles their load-balancer assignments back on the event
+    loop (#3477); this pass itself runs in a worker thread.
     """
 
     attested: dict[str, str]
     probe_failed: frozenset[str]
+    released: tuple[str, ...] = ()
 
 
 def _attestation_release_pass(mgr: Any, *, only_entries: list[Any] | None = None) -> AttestationPassResult:
@@ -178,13 +183,14 @@ def _attestation_release_pass(mgr: Any, *, only_entries: list[Any] | None = None
     from .config import settings as _settings
     from .services.attestation import find_sealed_attestation
     from .services.chain_escrow import make_release_submitter
-    from .routers.tasks import _record_reinvest_outcome, _settle_load_balancer_assignment
+    from .routers.tasks import _record_reinvest_outcome
 
     found: dict[str, str] = {}
     probe_failed: set[str] = set()
+    released_task_ids: list[str] = []
     client = state.escrow_rpc
     if client is None or mgr is None or not _settings.task_payment_attest_release_enabled:
-        return AttestationPassResult(attested=found, probe_failed=frozenset())
+        return AttestationPassResult(attested=found, probe_failed=frozenset(), released=())
     if only_entries is not None:
         candidates = list(only_entries)
     else:
@@ -270,7 +276,10 @@ def _attestation_release_pass(mgr: Any, *, only_entries: list[Any] | None = None
         entry.metadata.pop("attestation_release_attempts", None)
         _record_reinvest_outcome(mgr, released, submitter)
         mgr.persist_entry(released)
-        _settle_load_balancer_assignment(entry.task_id, success=True)
+        # #3477: the balancer settle is deferred to the event loop — this
+        # pass runs inside asyncio.to_thread and must not mutate
+        # load-balancer state off-loop.
+        released_task_ids.append(entry.task_id)
         logger.info(
             "Released escrow %s (task %s) on sealed buyer attestation %s — billed %s units",
             entry.escrow_id,
@@ -278,7 +287,7 @@ def _attestation_release_pass(mgr: Any, *, only_entries: list[Any] | None = None
             attestation.tx_hash,
             billed_units,
         )
-    return AttestationPassResult(attested=found, probe_failed=frozenset(probe_failed))
+    return AttestationPassResult(attested=found, probe_failed=frozenset(probe_failed), released=tuple(released_task_ids))
 
 
 def _flag_unattested_expiries(mgr: Any, expired: list[Any], attested: dict[str, str]) -> None:
@@ -313,11 +322,13 @@ def _flag_unattested_expiries(mgr: Any, expired: list[Any], attested: dict[str, 
         )
 
 
-def _escrow_sweep_once(mgr: Any) -> list[Any]:
+def _escrow_sweep_pass(mgr: Any) -> tuple[list[Any], tuple[str, ...]]:
     """One expire/refund pass, preceded by the #2744 lock reconcile.
 
     Runs in a worker thread (#1750): the reconcile probe and refund submitters
-    are synchronous httpx and must stay off the event loop.
+    are synchronous httpx and must stay off the event loop. Returns
+    ``(expired entries, attestation-released task_ids)`` — the caller
+    settles the balancer side on the event loop (#3477).
     """
     from .services.chain_escrow import (
         reconcile_rejected_lock,
@@ -365,6 +376,12 @@ def _escrow_sweep_once(mgr: Any) -> list[Any]:
         skip_task_ids=set(pass_result.attested) | set(pass_result.probe_failed),
     )
     _flag_unattested_expiries(mgr, expired, pass_result.attested)
+    return expired, pass_result.released
+
+
+def _escrow_sweep_once(mgr: Any) -> list[Any]:
+    """Expired entries only — compat wrapper for ``_escrow_sweep_pass``."""
+    expired, _released_task_ids = _escrow_sweep_pass(mgr)
     return expired
 
 
@@ -374,18 +391,22 @@ async def sweep_stale_escrows() -> None:
     Sleeps ``settings.task_payment_sweep_seconds`` between passes; 0 disables.
     """
     from .config import settings as _settings
+    from .routers.tasks import _settle_load_balancer_assignment
 
     while True:
         try:
             if state.payment_escrow:
-                expired = await asyncio.to_thread(_escrow_sweep_once, state.payment_escrow)
+                expired, released_task_ids = await asyncio.to_thread(_escrow_sweep_pass, state.payment_escrow)
+                # #3477: balancer settles happen here on the event loop —
+                # the pass itself ran in a worker thread. Both the
+                # attestation releases and the expiry fails go through the
+                # #1749 pending guard so nothing double-counts.
+                for task_id in released_task_ids:
+                    _settle_load_balancer_assignment(task_id, success=True)
                 if expired:
                     logger.info("Expired %d stale escrow(s): %s", len(expired), [e.escrow_id for e in expired])
-                    # #1749: an expired escrow means the task never completed —
-                    # fail its load-balancer assignment too.
-                    if state.load_balancer is not None:
-                        for entry in expired:
-                            state.load_balancer.fail_task(entry.task_id, error_message="escrow_expired")
+                    for entry in expired:
+                        _settle_load_balancer_assignment(entry.task_id, success=False, error_message="escrow_expired")
         except _OPS_ERRORS as e:
             logger.error("Error sweeping stale escrows: %s", e)
         await asyncio.sleep(max(_settings.task_payment_sweep_seconds, 5.0))

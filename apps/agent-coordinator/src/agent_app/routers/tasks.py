@@ -1333,11 +1333,11 @@ def expire_stale_escrows(request: Request, principal: OptionalAgent) -> dict[str
     from ..lifespan import _escrow_refund_submitter
 
     expired = state.payment_escrow.expire_stale(refund_submitter_for=_escrow_refund_submitter)
-    # #1749: expired escrows mean the task never completed — fail the
-    # load-balancer assignment so pending_tasks is released.
-    if state.load_balancer is not None:
-        for entry in expired:
-            state.load_balancer.fail_task(entry.task_id, error_message="escrow_expired")
+    # #1749/#3477: expired escrows mean the task never completed — fail the
+    # load-balancer assignment through the pending guard so a late report
+    # cannot double-count.
+    for entry in expired:
+        _settle_load_balancer_assignment(entry.task_id, success=False, error_message="escrow_expired")
     return {
         "status": "success",
         "expired_count": len(expired),
