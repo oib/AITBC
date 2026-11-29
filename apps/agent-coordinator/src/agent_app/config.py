@@ -114,18 +114,18 @@ class Settings(ServiceSettings):
     # pydantic-settings JSON-decodes list fields from env, so a plain
     # "a,b" value would crash settings load; allowed_hosts_list parses it.
     allowed_hosts: str = os.getenv("ALLOWED_HOSTS", "*")
-    cors_origins: list[str] = (
-        os.getenv("CORS_ORIGINS", "").split(",")
-        if os.getenv("CORS_ORIGINS")
-        else [
-            # Legacy ports 8001/8011/8016 removed: 8001 was Exchange (now 8106) and
-            # 8010-8016 were the pre-migration service block (now 8101-8108). The
-            # same stale list was remediated in coordinator-api in v0.10.9; this
-            # copy was missed. Nothing binds them today, so trusting them as
-            # origins only grants standing access to whatever binds them next.
-            "http://localhost:8107",
-            "http://127.0.0.1:8107",
-        ]
+    # #3418: same pydantic-settings JSON-decode trap as allowed_hosts (#3078)
+    # and island_members below — a list-typed field makes Settings() raise
+    # SettingsError on a plain "a,b" env value. Kept as raw comma-separated
+    # strings; cors_origins_list / island_members_list parse them.
+    cors_origins: str = os.getenv(
+        "CORS_ORIGINS",
+        # Legacy ports 8001/8011/8016 removed: 8001 was Exchange (now 8106) and
+        # 8010-8016 were the pre-migration service block (now 8101-8108). The
+        # same stale list was remediated in coordinator-api in v0.10.9; this
+        # copy was missed. Nothing binds them today, so trusting them as
+        # origins only grants standing access to whatever binds them next.
+        "http://localhost:8107,http://127.0.0.1:8107",
     )
 
     # Monitoring settings
@@ -252,7 +252,10 @@ class Settings(ServiceSettings):
 
     # v0.10.8: trusted island members are no longer inferred from journalctl log lines.
     # Provide a comma-separated list via the ISLAND_MEMBERS env var (or leave empty).
-    island_members: list[str] = os.getenv("ISLAND_MEMBERS", "").split(",") if os.getenv("ISLAND_MEMBERS") else []
+    # #3418: str, not list[str] — pydantic-settings JSON-decodes complex env
+    # fields, so "node1,node2" used to crash Settings() at import; the
+    # island_members_list property parses the comma form.
+    island_members: str = os.getenv("ISLAND_MEMBERS", "")
 
     # v2.0 phase A: agent-message envelope signatures
     # (docs/agent-coordinator/agent-signed-envelopes.md §5/§8). ``enforce`` is
@@ -313,6 +316,16 @@ class Settings(ServiceSettings):
     def allowed_hosts_list(self) -> list[str]:
         """ALLOWED_HOSTS as a list for TrustedHostMiddleware (#3078)."""
         return [h.strip() for h in self.allowed_hosts.split(",") if h.strip()]
+
+    @property
+    def cors_origins_list(self) -> list[str]:
+        """CORS_ORIGINS as a list for setup_cors (#3418)."""
+        return [o.strip() for o in self.cors_origins.split(",") if o.strip()]
+
+    @property
+    def island_members_list(self) -> list[str]:
+        """ISLAND_MEMBERS as a list for the automatic-approval trust set (#3418)."""
+        return [m.strip() for m in self.island_members.split(",") if m.strip()]
 
 
 # Global settings instance
@@ -415,7 +428,7 @@ class EnvironmentConfig:
             "log_level": LogLevel.INFO,
             "redis_url": "redis://localhost:6379/2",
             "enable_metrics": True,
-            "cors_origins": ["https://staging.aitbc.com"],
+            "cors_origins": "https://staging.aitbc.com",
         }
 
     @staticmethod
@@ -426,9 +439,9 @@ class EnvironmentConfig:
             "log_level": LogLevel.WARNING,
             "redis_url": os.getenv("REDIS_URL", "redis://localhost:6379/0"),
             "enable_metrics": True,
-            "cors_origins": ["https://aitbc.com"],
+            "cors_origins": "https://aitbc.com",
             "secret_key": os.getenv("SECRET_KEY"),
-            "allowed_hosts": ["aitbc.com", "www.aitbc.com"],
+            "allowed_hosts": "aitbc.com,www.aitbc.com",
         }
 
 

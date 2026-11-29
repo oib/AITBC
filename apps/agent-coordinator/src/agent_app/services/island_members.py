@@ -18,6 +18,7 @@ def get_island_members() -> set[str]:
     Returns:
         Set of trusted member IDs/names.
     """
-    members = {m.strip() for m in settings.island_members if m.strip()}
-    logger.info("Loaded %s trusted island members from configuration", len(members))
+    members = {m for m in settings.island_members_list if m}
+    # Count once per call is noise on the coin path — DEBUG only (#3418).
+    logger.debug("Loaded %s trusted island members from configuration", len(members))
     return members
