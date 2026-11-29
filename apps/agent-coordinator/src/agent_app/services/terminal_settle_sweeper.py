@@ -69,7 +69,12 @@ from aitbc.crypto.payment_escrow import EscrowEntry, EscrowStatus
 from aitbc.utils.tx_status import tx_sealed_for_money
 
 from .chain_escrow import ChainEscrowClient, EscrowRPCError, record_matches_entry
-from .orphan_escrow_sweeper import _record_is_settled, escrow_record_is_stranded
+from .orphan_escrow_sweeper import (
+    _record_is_settled,
+    chain_lock_owned_by_sibling,
+    chain_lock_postdates_candidate,
+    escrow_record_is_stranded,
+)
 
 logger = get_logger(__name__)
 
@@ -410,6 +415,21 @@ class TerminalSettleSweeper:
             counts["skipped"] += 1
             logger.error(
                 "Terminal settle sweep refused to demote escrow %s (task %s): chain record is foreign",
+                entry.escrow_id,
+                entry.task_id,
+            )
+            self._stamp_probe(entry, expected_status=expected_status, expected_settle_tx_hash=None)
+            return
+        if chain_lock_owned_by_sibling(self._payment_escrow, entry, record) or chain_lock_postdates_candidate(
+            self._payment_escrow, entry, record
+        ):
+            # #3383: the live chain lock belongs to a NEWER same-task row —
+            # demoting this terminal row to LOCKED would hand the expire
+            # sweep a refund target for the sibling's escrow.
+            counts["skipped"] += 1
+            logger.error(
+                "Terminal settle sweep refused to demote escrow %s (task %s): "
+                "chain lock is owned by / postdates a same-task sibling row",
                 entry.escrow_id,
                 entry.task_id,
             )
