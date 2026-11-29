@@ -78,6 +78,10 @@ def _sender_nonce_lock(address: str) -> threading.Lock:
         return _SENDER_NONCE_LOCKS.setdefault(address, threading.Lock())
 
 
+# #3308: wallet_access_log gets a row per unlock/sign/send — cap it so the
+# audit table cannot grow without bound. Keeps the newest N rows by id.
+_ACCESS_LOG_MAX_ROWS = int(os.getenv("WALLET_ACCESS_LOG_MAX_ROWS", "100000"))
+
 # #1858: domain tag separating /sign digests from transaction digests. Must
 # not start with "{" — canonical tx JSON always does, which makes the two
 # digest domains disjoint.
@@ -127,10 +131,21 @@ class PersistentKeystoreService:
             self.db_path = default_path
         else:
             self.db_path = Path(db_path).resolve()
-            # Ensure the resolved path is within allowed directories
+            # Ensure the resolved path is within allowed directories. Component-
+            # wise check, not string prefix: "…/aitbc-other" must not pass for
+            # "/var/lib/aitbc" (#3308).
             cwd = Path.cwd().resolve()
-            allowed = [cwd, cwd / "data", Path("/var/lib/aitbc"), Path("/var/lib/aitbc/data")]
-            if not any(str(self.db_path).startswith(str(a)) for a in allowed):
+            allowed = [
+                cwd,
+                cwd / "data",
+                # The configured data dir (AITBC_DATA_DIR/data) — the same
+                # root ledger_db_path and _DEFAULT_DB derive from. Without it
+                # a non-default DATA_DIR makes every explicit db_path reject.
+                settings.ledger_db_path.parent.resolve(),
+                Path("/var/lib/aitbc").resolve(),
+                Path("/var/lib/aitbc/data").resolve(),
+            ]
+            if not any(self.db_path.is_relative_to(a) for a in allowed):
                 raise ValueError(f"Invalid database path: {self.db_path}. Path must be within {allowed}")
 
         self.db_path.parent.mkdir(parents=True, exist_ok=True)
@@ -837,6 +852,14 @@ class PersistentKeystoreService:
                     VALUES (?, ?, ?, ?, ?)
                 """,
                     (wallet_id, action, now, int(success), ip_address),
+                )
+                # Retention: id is AUTOINCREMENT/monotonic, so deleting
+                # id <= max(id) - cap keeps the newest _ACCESS_LOG_MAX_ROWS
+                # rows. On a small table the threshold falls below the
+                # smallest id and nothing is deleted; NULL max → no-op.
+                conn.execute(
+                    "DELETE FROM wallet_access_log WHERE id <= (SELECT MAX(id) - ? FROM wallet_access_log)",
+                    (_ACCESS_LOG_MAX_ROWS,),
                 )
                 conn.commit()
             except _OPS_ERRORS:
