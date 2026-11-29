@@ -116,6 +116,42 @@ async function main() {
   const bridgeAddress = await bridge.getAddress();
   console.log(`CrossChainBridge deployed: ${bridgeAddress}`);
 
+  // Record the address the moment it exists: any failure below (pause,
+  // transferOwnership, read-back) must not leave a live, possibly
+  // deployer-owned bridge with no recorded address — the REDEPLOY-2 gap
+  // (#3662). The entry is upgraded to "verified" once the post-deploy
+  // checks pass, or marked "post-deploy-failed" with the error.
+  const fs = await import("fs");
+  const upsertDeployment = (entry) => {
+    let deployments = [];
+    if (fs.existsSync(deployFile)) {
+      deployments = JSON.parse(fs.readFileSync(deployFile));
+    }
+    const idx = deployments.findIndex(
+      (d) => d.contract === entry.contract && d.address === entry.address
+    );
+    if (idx >= 0) deployments[idx] = entry;
+    else deployments.push(entry);
+    fs.writeFileSync(deployFile, JSON.stringify(deployments, null, 2));
+  };
+  const deployment = {
+    contract: "CrossChainBridge",
+    address: bridgeAddress,
+    deployer: deployer.address,
+    owner: safeOwner,
+    feeRecipient,
+    pausedAtDeploy: null,
+    status: "deployed",
+    network: network.name,
+    chainId: network.chainId.toString(),
+    timestamp: new Date().toISOString(),
+    txHash: bridge.deploymentTransaction()?.hash,
+  };
+  upsertDeployment(deployment);
+  console.log(`Deployment recorded (provisional): ${deployFile}`);
+
+  try {
+
   // Post-deploy owner calls go through sendOwnerCall: ethers' auto-estimate
   // under-priced transferOwnership during REDEPLOY-2 (17,466 est vs 30,424
   // actual → revert). Estimate fresh at exec time, pad, and floor — see
@@ -187,28 +223,22 @@ async function main() {
     throw new Error(`Post-deploy verification failed: ${failures.join("; ")}`);
   }
 
-  // Record deployment
-  const deployment = {
-    contract: "CrossChainBridge",
-    address: bridgeAddress,
-    deployer: deployer.address,
-    owner: safeOwner,
-    feeRecipient,
-    pausedAtDeploy: true,
-    network: network.name,
-    chainId: network.chainId.toString(),
-    timestamp: new Date().toISOString(),
-    txHash: bridge.deploymentTransaction()?.hash,
-  };
+  deployment.pausedAtDeploy = true;
+  deployment.status = "verified";
+  upsertDeployment(deployment);
+  console.log(`\nDeployment verified: ${deployFile}`);
 
-  const fs = await import("fs");
-  let deployments = [];
-  if (fs.existsSync(deployFile)) {
-    deployments = JSON.parse(fs.readFileSync(deployFile));
+  } catch (err) {
+    // The provisional record stays — mark it so operators can find the
+    // live-but-unverified bridge instead of losing the address (#3662). A
+    // record-write failure must not mask the deploy error.
+    try {
+      deployment.status = "post-deploy-failed";
+      deployment.error = String(err && err.message ? err.message : err).slice(0, 500);
+      upsertDeployment(deployment);
+    } catch { /* ignore */ }
+    throw err;
   }
-  deployments.push(deployment);
-  fs.writeFileSync(deployFile, JSON.stringify(deployments, null, 2));
-  console.log(`\nDeployment recorded: ${deployFile}`);
 
   console.log("\n=== Next Steps ===");
   console.log(`1. Safe: configure validators, supported tokens and chains, then unpause.`);

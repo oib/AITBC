@@ -171,4 +171,21 @@ describe("RehearsalGuards (BR-11)", function () {
     // No bare contract-call .wait() may remain on the ownership handoff.
     expect(src).not.to.match(/bridge\.transferOwnership\([^)]*\)\)\.wait\(\)/);
   });
+
+  it("deploy-bridge.js records the bridge before post-deploy steps (#3662)", function () {
+    const src = fs.readFileSync(
+      path.join(import.meta.dirname, "..", "scripts", "deploy-bridge.js"),
+      "utf8"
+    );
+    // The provisional record must be written before pause/transferOwnership
+    // can fail, and the entry must transition to verified or failed.
+    const recordIdx = src.indexOf("upsertDeployment(deployment);");
+    const pauseIdx = src.indexOf('sendOwnerCall(\n    "pause()"');
+    expect(recordIdx).to.be.greaterThan(-1);
+    expect(pauseIdx).to.be.greaterThan(-1);
+    expect(recordIdx).to.be.lessThan(pauseIdx);
+    expect(src).to.contain('status: "deployed"');
+    expect(src).to.contain('deployment.status = "verified"');
+    expect(src).to.contain('deployment.status = "post-deploy-failed"');
+  });
 });
