@@ -96,7 +96,7 @@ contract AgentDAOBondClaim3595Test is Test {
         vm.expectRevert("Challenge unresolved");
         dao.claimBond(pid);
 
-        vm.prank(address(this)); // owner
+        vm.prank(address(timelock)); // #3601: owner is the timelock
         dao.resolveChallenge(pid, false);
         assertEq(token.balanceOf(voter), 4_000e18); // 3000 + 1000 slash
         assertEq(token.balanceOf(challenger), 1_000e18); // bond lost
@@ -113,7 +113,7 @@ contract AgentDAOBondClaim3595Test is Test {
         _challenge(pid);
         _defeat(pid);
 
-        vm.prank(address(this));
+        vm.prank(address(timelock));
         dao.resolveChallenge(pid, true);
         assertEq(token.balanceOf(challenger), 3_000e18); // 2000 - 1000 + 2000
         assertEq(token.balanceOf(voter), 3_000e18); // bond forfeit
@@ -194,7 +194,7 @@ contract AgentDAOBondClaim3595Test is Test {
         assertEq(token.balanceOf(challenger), 1_000e18); // bond slashed, kept 1000
         assertEq(token.balanceOf(address(dao)), 0);
 
-        vm.prank(address(this)); // owner
+        vm.prank(address(timelock)); // #3601: owner is the timelock
         vm.expectRevert("Already resolved");
         dao.resolveChallenge(pid, true);
         vm.expectRevert("Bond already settled");
@@ -210,7 +210,7 @@ contract AgentDAOBondClaim3595Test is Test {
         _defeat(pid);
 
         vm.roll(block.number + 150000); // past challengeEnd + 216000 blocks
-        vm.prank(address(this));
+        vm.prank(address(timelock));
         vm.expectRevert("Challenge resolution expired");
         dao.resolveChallenge(pid, true);
 
