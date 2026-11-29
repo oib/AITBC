@@ -39,6 +39,11 @@ The wallet password is read only from the systemd credential
 `ops-wallet-pass` in `$CREDENTIALS_DIRECTORY` — never env, argv, or
 logs. A missing credential makes signing refuse, not start.
 
+The wallet's `private_key` must be the encrypted dict written by
+`aitbc wallet create` (`PBKDF2-SHA256-Fernet`). A bare hex string is
+plaintext key material and `_load_wallet` refuses it — a wallet that
+"works" without the credential is a bug, not a fallback (#3497).
+
 ## Flag
 
 The service is inert unless `AITBC_OPS_SIGNER_ENABLED=true`. Off by

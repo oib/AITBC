@@ -103,15 +103,20 @@ def _credential_password(credential_file: str | Path) -> str:
 
 
 def _load_wallet(path: str | Path, password: str) -> dict[str, Any]:
-    """Same wallet JSON the CLI reads: address + private_key (encrypted or hex)."""
+    """Same wallet JSON the CLI reads: address + encrypted private_key.
+
+    #3497: the private_key MUST be the encrypted dict — a bare hex string
+    # would silently degrade the "password only via systemd credential"
+    # design into a plaintext key file (exactly what hub1 ran). Refuse it
+    # loudly instead of signing with it.
+    """
     from aitbc.security.encryption import decrypt_value  # repo path
 
     data: dict[str, Any] = json.loads(Path(path).read_text())
     priv = data.get("private_key")
-    if isinstance(priv, dict):
-        data["private_key"] = decrypt_value(priv, password)
-    elif not isinstance(priv, str):
-        raise ValueError("wallet carries no private_key")
+    if not isinstance(priv, dict):
+        raise ValueError("wallet private_key is not encrypted — refusing plaintext key material")
+    data["private_key"] = decrypt_value(priv, password)
     return data
 
 

@@ -436,9 +436,11 @@ def test_fetch_nonce():
 
 def test_load_wallet_plaintext_and_missing_key(tmp_path: Path):
     w = tmp_path / "ops.json"
+    # #3497: a bare hex private_key is plaintext key material — refuse it
+    # rather than silently degrading the credential-only design.
     w.write_text(json.dumps({"address": "0xS", "private_key": "0x" + "22" * 32}))
-    data = _load_wallet(w, "pw")
-    assert data["private_key"] == "0x" + "22" * 32
+    with pytest.raises(ValueError, match="not encrypted"):
+        _load_wallet(w, "pw")
     w.write_text(json.dumps({"address": "0xS"}))
     with pytest.raises(ValueError, match="private_key"):
         _load_wallet(w, "pw")
