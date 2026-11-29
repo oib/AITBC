@@ -1662,7 +1662,7 @@ def get_escrow_config(
 
 @router.post("/tasks/escrow/expire-stale")
 @rate_limit(rate=10, per=60)
-def expire_stale_escrows(request: Request, principal: OptionalAgent) -> dict[str, Any]:
+async def expire_stale_escrows(request: Request, principal: OptionalAgent) -> dict[str, Any]:
     """Expire and refund all stale escrows that have passed their timeout (v0.6.5).
 
     Phase C admin/operator-only: ``enforce`` → 401 without a principal, 403
@@ -1671,18 +1671,31 @@ def expire_stale_escrows(request: Request, principal: OptionalAgent) -> dict[str
     authorize_admin_scope(principal, "escrow_expire_stale")
     if not state.payment_escrow:
         raise HTTPException(status_code=503, detail="Payment escrow not available")
-    from ..lifespan import _escrow_refund_submitter
+    # #3385: run the SAME sequence as the background sweep — reject
+    # reconcile, #3085 attestation release pass, expire with
+    # skip_task_ids = attested | probe_failed, then the unpaid-work flag.
+    # A bare expire_stale here refunded escrows whose buyer already
+    # attested delivered work and never set unpaid_work_review. The pass
+    # does synchronous httpx, so it runs off the event loop (#1750) and
+    # the balancer settles land back on the loop (#3477), exactly like
+    # sweep_stale_escrows.
+    from ..lifespan import _escrow_sweep_pass
 
-    expired = state.payment_escrow.expire_stale(refund_submitter_for=_escrow_refund_submitter)
+    expired, released_task_ids = await asyncio.to_thread(_escrow_sweep_pass, state.payment_escrow)
     # #1749/#3477: expired escrows mean the task never completed — fail the
     # load-balancer assignment through the pending guard so a late report
-    # cannot double-count.
+    # cannot double-count. Attestation releases settle success the same
+    # way the background sweep does.
+    for task_id in released_task_ids:
+        _settle_load_balancer_assignment(task_id, success=True)
     for entry in expired:
         _settle_load_balancer_assignment(entry.task_id, success=False, error_message="escrow_expired")
     return {
         "status": "success",
         "expired_count": len(expired),
         "escrow_ids": [e.escrow_id for e in expired],
+        "released_count": len(released_task_ids),
+        "released_task_ids": list(released_task_ids),
         "timestamp": datetime.now(UTC).isoformat(),
     }
 
