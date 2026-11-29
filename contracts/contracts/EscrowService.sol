@@ -640,7 +640,7 @@ contract EscrowService is Ownable, ReentrancyGuard, Pausable {
         bytes32 _condition,
         address _oracle,
         string memory _conditionData
-    ) external escrowExists(_escrowId) onlyParticipant(_escrowId) escrowNotFrozen(_escrowId) escrowNotReleased(_escrowId) {
+    ) external escrowExists(_escrowId) onlyParticipant(_escrowId) escrowNotFrozen(_escrowId) escrowNotReleased(_escrowId) escrowNotRefunded(_escrowId) {
         require(authorizedOracles[_oracle] || _oracle == address(0), "Invalid oracle");
 
         EscrowAccount storage escrow = escrowAccounts[_escrowId];
@@ -680,7 +680,7 @@ contract EscrowService is Ownable, ReentrancyGuard, Pausable {
         uint256 _escrowId,
         bool _conditionMet,
         uint256 _confidence
-    ) external onlyAuthorizedOracle escrowExists(_escrowId) escrowNotFrozen(_escrowId) escrowNotReleased(_escrowId) {
+    ) external onlyAuthorizedOracle escrowExists(_escrowId) escrowNotFrozen(_escrowId) escrowNotReleased(_escrowId) escrowNotRefunded(_escrowId) {
         ConditionalRelease storage condRelease = conditionalReleases[_escrowId];
 
         // Check if oracle is assigned (for backward compatibility with single oracle mode)
@@ -767,6 +767,7 @@ contract EscrowService is Ownable, ReentrancyGuard, Pausable {
         onlyParticipant(_escrowId)
         escrowNotFrozen(_escrowId)
         escrowNotReleased(_escrowId)
+        escrowNotRefunded(_escrowId)
     {
         EscrowAccount storage escrow = escrowAccounts[_escrowId];
         MultiSigRelease storage multiSig = multiSigReleases[_escrowId];
@@ -1264,6 +1265,11 @@ contract EscrowService is Ownable, ReentrancyGuard, Pausable {
 
     function _releaseEscrow(uint256 _escrowId, string memory _reason) internal {
         EscrowAccount storage escrow = escrowAccounts[_escrowId];
+
+        // #3504: a refunded escrow must never pay out again — without this a
+        // depositor could refund, then re-collect the same amount via any
+        // release path, draining other users' deposits.
+        require(!escrow.isReleased && !escrow.isRefunded, "Escrow already settled");
 
         if (escrow.escrowType == EscrowType.ProtectedCompute) {
             ComputeEscrowTerms storage terms = computeEscrowTerms[_escrowId];
