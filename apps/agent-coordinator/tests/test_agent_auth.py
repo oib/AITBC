@@ -121,6 +121,7 @@ def fake_storage():
     storage.get_message = AsyncMock(return_value=None)
     storage.update_message_status = AsyncMock(return_value=True)
     storage.get_messages_by_receiver = AsyncMock(return_value=[])
+    storage.get_unread_messages_by_receiver = AsyncMock(return_value=[])
     storage.get_messages_by_sender = AsyncMock(return_value=[])
     storage.get_all_messages = AsyncMock(return_value=[])
     storage.get_message_count = AsyncMock(return_value=0)

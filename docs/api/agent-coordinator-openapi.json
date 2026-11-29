@@ -1827,7 +1827,7 @@
           "agent-messaging"
         ],
         "summary": "Get Inbox",
-        "description": "Get agent's inbox. Enforce mode: only the bound principal (or an admin)\nmay read an agent's inbox; advisory/disabled keep the open read.",
+        "description": "Get agent's inbox. Enforce mode: only the bound principal (or an admin)\nmay read an agent's inbox; advisory/disabled keep the open read.\n\n#3436: ``unread_only`` pages the dedicated unread index \u2014 filtering no\nlonger happens after ``limit`` newest rows, so read junk can never hide\nan older unread task_request/task_attest \u2014 and ``offset`` pages deeper\ninto either view.",
         "operationId": "get_inbox_api_v1_agent_messages_inbox_get",
         "parameters": [
           {
@@ -1854,6 +1854,19 @@
               "title": "Limit"
             },
             "description": "Maximum messages"
+          },
+          {
+            "name": "offset",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "minimum": 0,
+              "description": "Offset for pagination",
+              "default": 0,
+              "title": "Offset"
+            },
+            "description": "Offset for pagination"
           },
           {
             "name": "unread_only",
