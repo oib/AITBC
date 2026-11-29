@@ -30,7 +30,7 @@ if TYPE_CHECKING:
         update_deposit_tx_hash,
     )
     from .bridge_db_sell import (
-        _SELL_ETH_COMMITTED_STATUSES as _SELL_ETH_COMMITTED_STATUSES,
+        _SELL_ETH_PROVEN_ABSENT_STATUSES as _SELL_ETH_PROVEN_ABSENT_STATUSES,
         _SELL_LOCK_KEYS as _SELL_LOCK_KEYS,
         _SELL_OPEN_STATUSES as _SELL_OPEN_STATUSES,
         _SELL_QUOTE_KEYS as _SELL_QUOTE_KEYS,
@@ -57,7 +57,7 @@ if TYPE_CHECKING:
         update_sell_quote_status,
     )
     from .bridge_db_settlement import (
-        _EXCHANGE_ETH_COMMITTED_STATUSES as _EXCHANGE_ETH_COMMITTED_STATUSES,
+        _EXCHANGE_ETH_PROVEN_ABSENT_STATUSES as _EXCHANGE_ETH_PROVEN_ABSENT_STATUSES,
         _EXCHANGE_SETTLEMENT_INFLIGHT_SWEEP_STATUSES as _EXCHANGE_SETTLEMENT_INFLIGHT_SWEEP_STATUSES,
         _EXCHANGE_SETTLEMENT_OPEN_STATUSES as _EXCHANGE_SETTLEMENT_OPEN_STATUSES,
         _EXCHANGE_SETTLEMENT_RESERVE_STATUSES as _EXCHANGE_SETTLEMENT_RESERVE_STATUSES,
@@ -784,7 +784,7 @@ _NAME_TO_MODULE = {
     "_SELL_QUOTE_KEYS": "bridge_db_sell",
     "_SELL_LOCK_KEYS": "bridge_db_sell",
     "_SELL_RESERVE_STATUSES": "bridge_db_sell",
-    "_SELL_ETH_COMMITTED_STATUSES": "bridge_db_sell",
+    "_SELL_ETH_PROVEN_ABSENT_STATUSES": "bridge_db_sell",
     "_SELL_OPEN_STATUSES": "bridge_db_sell",
     "insert_sell_quote": "bridge_db_sell",
     "get_sell_quote": "bridge_db_sell",
@@ -819,7 +819,7 @@ _NAME_TO_MODULE = {
     "get_open_exchange_settlements": "bridge_db_settlement",
     "get_exchange_inflight_sweep": "bridge_db_settlement",
     "get_exchange_pending_eth_reserve": "bridge_db_settlement",
-    "_EXCHANGE_ETH_COMMITTED_STATUSES": "bridge_db_settlement",
+    "_EXCHANGE_ETH_PROVEN_ABSENT_STATUSES": "bridge_db_settlement",
     "get_exchange_eth_committed_since": "bridge_db_settlement",
     "list_exchange_settlements": "bridge_db_settlement",
     "update_exchange_settlement": "bridge_db_settlement",

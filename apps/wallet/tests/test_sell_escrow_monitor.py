@@ -759,7 +759,9 @@ class TestCapsAndReserve:
             amount_ait=Decimal("300"),
             status="locked",
         )
-        update_sell_lock_status("0x" + "dd" * 32, "released", eth_amount=Decimal("0.0295"))
+        # #3352: the committed sum is hash-driven — a real release always
+        # recorded eth_tx_hash with the 'releasing' intent.
+        update_sell_lock_status("0x" + "dd" * 32, "released", eth_amount=Decimal("0.0295"), eth_tx_hash="0x" + "ab" * 32)
         update_sell_lock_status("0x" + "dd" * 32, "settled")
 
         quote_id = _insert_quote()
@@ -1795,7 +1797,8 @@ class TestEthAmountStorage:
         for i, amount in enumerate(("0.015", "0.005")):
             h = "0x" + str(i) * 64
             insert_sell_lock(ait_tx_hash=h, shop_ait_address=SHOP_AIT, amount_ait=Decimal("10"), status="locked")
-            update_sell_lock_status(h, "released", eth_amount=Decimal(amount))
+            # #3352: committed rows carry the release hash like production.
+            update_sell_lock_status(h, "released", eth_amount=Decimal(amount), eth_tx_hash="0x" + "cd" * 32 + str(i))
             update_sell_lock_status(h, "settled")
 
         committed = get_sell_eth_committed_since((datetime.now(UTC) - timedelta(hours=1)).isoformat())

@@ -8,6 +8,7 @@ dedupe table. Connection handling, ``DB_PATH`` and the schema live in
 ``bridge_db.DB_PATH`` keeps applying here.
 """
 
+import json
 from collections.abc import Collection
 from decimal import Decimal
 from typing import Any
@@ -256,38 +257,65 @@ def get_exchange_pending_eth_reserve(exclude_id: str | None = None) -> Decimal:
     return total
 
 
-# Settlement statuses where the ETH release happened or may have happened —
-# mirrors _SELL_ETH_COMMITTED_STATUSES with the settlement-only
-# `needs_review_release` added. `refund_pending`/`queued_fee_refund` proved
-# no ETH left; `refunded`/`failed` are terminal-unpaid.
-_EXCHANGE_ETH_COMMITTED_STATUSES = (
-    "releasing",
-    "released",
-    "settling",
-    "settled",
-    "needs_review",
-    "needs_review_release",
-    "needs_review_sweep",
-    "queued_fee_settle",
-)
+# Statuses that prove the ETH release never left the wallet — the refund
+# spine is only entered on positive not_sent proof (or on pre-release
+# paths that never recorded a hash, already excluded by the eth_tx_hash
+# predicate). Every other status with a recorded release hash counts:
+# 'releasing'/'released'/'settling'/'settled'/'queued_fee_settle' may have
+# paid, 'needs_review'/'needs_review_release'/'written_off' are ambiguous
+# and count conservatively (AUDIT-WALLET-SELL-DAILY-CAP-ACCOUNTING-DRIFT-1
+# — same fix as the sell lane's get_sell_eth_committed_since).
+_EXCHANGE_ETH_PROVEN_ABSENT_STATUSES = frozenset({"refund_pending", "refunding", "refunded", "queued_fee_refund", "failed"})
+
+
+def _exchange_sweep_blob_is_refund(escrow_out_tx: Any, buyer_address: Any, seller_address: Any) -> bool:
+    """True only when the stored sweep intent is definitively a REFUND —
+    mirrors exchange_settlement_admin._sweep_lane: payload.reason records
+    the signing-time status ('released'/'settling'/'queued_fee_settle' =
+    settle; the refund spine statuses = refund); with no usable reason the
+    recipient matching the seller's AIT address means refund. Missing or
+    unparseable blobs return False (counted — conservative)."""
+    if not escrow_out_tx:
+        return False
+    try:
+        tx = json.loads(str(escrow_out_tx))
+    except (RecursionError, ValueError):
+        return False
+    if not isinstance(tx, dict):
+        return False
+    payload = tx.get("payload")
+    reason = str(payload.get("reason") or "") if isinstance(payload, dict) else ""
+    if reason in ("released", "settling", "queued_fee_settle"):
+        return False
+    if reason in ("refund_pending", "refunding", "queued_fee_refund", "locked"):
+        return True
+    to = str(tx.get("to") or "").lower()
+    seller = str(seller_address or "").lower()
+    return bool(to and seller and to == seller)
 
 
 def get_exchange_eth_committed_since(since_iso: str) -> Decimal:
     """Sum of ETH released (or possibly released) by exchange settlements
     since a timestamp — the settlement lane's contribution to the release
-    windows surfaced by GET /v1/bridge/float (CLI-5)."""
+    windows surfaced by GET /v1/bridge/float (CLI-5) and the exchange
+    lane's daily-cap basis. Same hash-driven predicate as the sell lane:
+    a recorded ``eth_tx_hash`` means a release was signed; only statuses
+    proving it never landed (or a definitively-refund sweep blob on the
+    lane-ambiguous 'needs_review_sweep') drop the row."""
     conn = _connect_db()
     cursor = conn.cursor()
-    placeholders = ", ".join("?" for _ in _EXCHANGE_ETH_COMMITTED_STATUSES)
-    # same literal-placeholder pattern
     cursor.execute(
-        f"""SELECT eth_amount FROM exchange_settlements
-            WHERE status IN ({placeholders})
-              AND released_at >= ?""",  # nosec
-        (*_EXCHANGE_ETH_COMMITTED_STATUSES, since_iso),
+        """SELECT status, eth_amount, escrow_out_tx, buyer_address, seller_address
+           FROM exchange_settlements
+           WHERE eth_tx_hash IS NOT NULL AND released_at >= ?""",
+        (since_iso,),
     )
     total = Decimal(0)
-    for (amount,) in cursor.fetchall():
+    for status, amount, blob, buyer, seller in cursor.fetchall():
+        if status in _EXCHANGE_ETH_PROVEN_ABSENT_STATUSES:
+            continue
+        if status == "needs_review_sweep" and _exchange_sweep_blob_is_refund(blob, buyer, seller):
+            continue
         if amount is not None:
             total += amount if isinstance(amount, Decimal) else Decimal(str(amount))
     conn.close()
@@ -406,10 +434,13 @@ def update_exchange_settlement(
         timestamp_field = "refunded_at"
 
     if timestamp_field:
-        # timestamp_field is a hardcoded literal above, never caller input
+        # timestamp_field is a hardcoded literal above, never caller input.
+        # #3352: lifecycle stamps are first-write-wins — a same-status
+        # rewrite or a re-driven lane must not re-stamp released_at, or the
+        # 24h committed-since window restarts on every touch.
         query = f"""
             UPDATE exchange_settlements
-            SET status = ?, {timestamp_field} = ?,
+            SET status = ?, {timestamp_field} = COALESCE({timestamp_field}, ?),
                 eth_tx_hash = COALESCE(?, eth_tx_hash),
                 release_nonce = COALESCE(?, release_nonce),
                 settle_ait_tx_hash = COALESCE(?, settle_ait_tx_hash),
