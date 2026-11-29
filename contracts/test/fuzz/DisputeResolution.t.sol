@@ -53,11 +53,7 @@ contract DisputeResolutionFuzzTest is Test {
         vm.prank(provider);
         rental.disputeRental(agreementId, "bad service");
 
-        disputes_ = new DisputeResolution(
-            address(rental),
-            address(0xB1), // PaymentProcessor stand-in (unused in tested paths)
-            address(0xB2)  // PerformanceVerifier stand-in
-        );
+        disputes_ = new DisputeResolution(address(rental));
 
         disputes_.authorizeArbitrator(arb1, 100);
         disputes_.authorizeArbitrator(arb2, 100);
@@ -548,6 +544,64 @@ contract DisputeResolutionFuzzTest is Test {
         vm.prank(provider);
         vm.expectRevert("Pausable: paused");
         disputes_.fileDispute(agreementId, consumer, DisputeResolution.DisputeType.Payment, "r", bytes32(0));
+        disputes_.unpause();
+    }
+
+    // ---------- #3647 pins ----------
+
+    /// The only wired dependency is the rental — a zero address must fail
+    /// at construction.
+    function test_ConstructorRejectsZeroRental() public {
+        vm.expectRevert("aiPowerRental cannot be zero address");
+        new DisputeResolution(address(0));
+    }
+
+    /// Terminal transitions prune activeDisputes: a fully-voted dispute
+    /// resolves and leaves the live set.
+    function test_ActiveDisputesPrunedOnResolve() public {
+        uint256 disputeId = _fileAndAssign();
+        assertEq(disputes_.getActiveDisputes().length, 1);
+
+        vm.prank(arb1);
+        disputes_.submitArbitrationVote(disputeId, true, 80, "a");
+        vm.prank(arb2);
+        disputes_.submitArbitrationVote(disputeId, true, 80, "b");
+        vm.prank(arb3);
+        disputes_.submitArbitrationVote(disputeId, true, 80, "c");
+
+        (, , , , DisputeResolution.DisputeStatus st, , , , , , ) = disputes_.getDispute(disputeId);
+        assertEq(uint256(st), uint256(DisputeResolution.DisputeStatus.Resolved));
+        assertEq(disputes_.getActiveDisputes().length, 0);
+    }
+
+    /// Same pruning on the no-panel expiry path.
+    function test_ActiveDisputesPrunedOnExpire() public {
+        _file();
+        assertEq(disputes_.getActiveDisputes().length, 1);
+
+        // arbitrationDeadline = filing + evidence(3d) + arbitration(7d).
+        vm.warp(block.timestamp + 11 days);
+        disputes_.resolveDisputeAfterDeadline(0);
+
+        assertEq(disputes_.getActiveDisputes().length, 0);
+    }
+
+    /// Pause used to gate only fileDispute — the fund-moving paths
+    /// (vote-driven resolution and deadline resolution both pay the
+    /// winner through the rental) now revert while paused.
+    function test_PauseBlocksFundMovingPaths() public {
+        uint256 disputeId = _fileAndAssign();
+        disputes_.pause();
+
+        vm.prank(arb1);
+        vm.expectRevert("Pausable: paused");
+        disputes_.submitArbitrationVote(disputeId, true, 80, "a");
+
+        // Deadline resolution is gated too — whenNotPaused runs before
+        // the status/deadline checks inside.
+        vm.expectRevert("Pausable: paused");
+        disputes_.resolveDisputeAfterDeadline(disputeId);
+
         disputes_.unpause();
     }
 }

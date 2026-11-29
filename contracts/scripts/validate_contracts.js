@@ -104,7 +104,7 @@ const crossReferences = {
     'AIPowerRental': ['PaymentProcessor', 'PerformanceVerifier'],
     'PaymentProcessor': ['AIPowerRental', 'DisputeResolution', 'EscrowService'],
     'PerformanceVerifier': ['AIPowerRental'],
-    'DisputeResolution': ['AIPowerRental', 'PaymentProcessor', 'PerformanceVerifier'],
+    'DisputeResolution': ['AIPowerRental'],
     'EscrowService': ['AIPowerRental', 'PaymentProcessor'],
     'DynamicPricing': ['AIPowerRental', 'PerformanceVerifier']
 };

@@ -52,9 +52,7 @@ async function main() {
         console.log("\n4. Deploying DisputeResolution...");
         const DisputeResolution = await ethers.getContractFactory("DisputeResolution");
         const disputeResolution = await DisputeResolution.deploy(
-            aiPowerRental.address,
-            paymentProcessor.address,
-            performanceVerifier.address
+            aiPowerRental.address
         );
         await disputeResolution.waitForDeployment();
         console.log("DisputeResolution deployed to:", disputeResolution.address);

@@ -34,7 +34,7 @@ contract DisputeResolution1108Test is Test {
         rental.authorizeConsumer(consumer);
 
         // DisputeResolution must own the rental so its resolveDispute call lands.
-        disputes_ = new DisputeResolution(address(rental), address(0xB1), address(0xB2));
+        disputes_ = new DisputeResolution(address(rental));
         disputes_.authorizeArbitrator(arb1, 100);
         disputes_.authorizeArbitrator(arb2, 100);
         disputes_.authorizeArbitrator(arb3, 100);
