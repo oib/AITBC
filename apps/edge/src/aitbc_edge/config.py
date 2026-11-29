@@ -1,5 +1,7 @@
 """Configuration for Edge API Service"""
 
+from decimal import Decimal
+
 from pydantic import AliasChoices, Field
 from pydantic_settings import SettingsConfigDict
 
@@ -72,6 +74,8 @@ class Settings(ServiceSettings):
 
     # v0.6.6: Payment verification (v0.10.1: enabled by default for end-to-end flow)
     require_payment_verification: bool = True
+    edge_escrow_provider_wallet: str | None = None
+    edge_min_escrow_ait: Decimal | None = Field(default=None, gt=0, max_digits=20, decimal_places=8, allow_inf_nan=False)
 
     # v0.10.2: background compute worker settings
     edge_worker_enabled: bool = True
