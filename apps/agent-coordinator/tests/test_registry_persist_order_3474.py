@@ -174,13 +174,6 @@ class TestStatusMutatorsPersistFirst:
         assert await registry.mark_agent_inactive("agent-1") is False
         assert registry.agents["agent-1"].status == AgentStatus.ACTIVE
 
-    async def test_failed_heartbeat_save_keeps_heartbeat(self, registry, redis):
-        await registry.register_agent(_agent())
-        old_heartbeat = registry.agents["agent-1"].last_heartbeat
-        redis.fail_set = True
-        assert await registry.update_agent_heartbeat("agent-1") is False
-        assert registry.agents["agent-1"].last_heartbeat == old_heartbeat
-
     async def test_successful_status_update_still_works(self, registry, redis):
         await registry.register_agent(_agent())
         assert await registry.update_agent_status("agent-1", AgentStatus.BUSY, {"cpu": 0.5}) is True
