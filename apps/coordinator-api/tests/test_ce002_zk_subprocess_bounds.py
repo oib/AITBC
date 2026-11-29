@@ -13,7 +13,6 @@ from typing import Any
 
 import pytest
 
-from coordinator_api.contexts.zk_applications.routers import ml_zk_proofs
 from coordinator_api.contexts.zk_applications.routers import zk_proofs as zk_router
 from coordinator_api.contexts.zk_applications.services import zk_proofs as zk_module
 from coordinator_api.contexts.zk_applications.services.zk_proofs import (
@@ -237,17 +236,3 @@ class TestRoutersAnswerCapacityHonestly:
         assert "120s" not in r.text, "the numbers belong in the log, not in a 5xx body"
         if status == 503:
             assert r.headers.get("retry-after")
-
-    @pytest.mark.parametrize(
-        ("exc", "status"),
-        [(ZKBusyError, 503), (ZKTimeoutError, 504)],
-    )
-    def test_ml_prove(self, client, monkeypatch, exc, status):
-        async def raises(*a, **k):
-            raise exc("detail with numbers 120s")
-
-        monkeypatch.setattr(ml_zk_proofs.zk_service, "available_circuits", {"ml_training_verification": {}})
-        monkeypatch.setattr(ml_zk_proofs.zk_service, "generate_proof", raises)
-        r = client.post("/v1/ml-zk/prove/training", json={"inputs": {}})
-        assert r.status_code == status, r.text
-        assert "120s" not in r.text

@@ -161,5 +161,5 @@ def test_shipped_contributed_keys_report_their_count() -> None:
 def test_modular_ml_is_available_with_a_contributed_key() -> None:
     from coordinator_api.contexts.zk_applications.services.zk_proofs import ZKProofService
 
-    service = ZKProofService()
+    service = ZKProofService(include_experimental_ml=True)
     assert "modular_ml_components" in service.available_circuits

@@ -84,7 +84,7 @@ class TestProvingKeySelection:
 
     def test_shipped_circuits_use_a_contributed_key(self):
         """The regression that started this: no circuit resolves to _0000."""
-        service = ZKProofService()
+        service = ZKProofService(include_experimental_ml=True)
 
         for name, paths in service.circuits.items():
             zkey = paths["zkey_path"]

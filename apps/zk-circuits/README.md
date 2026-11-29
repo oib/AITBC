@@ -227,8 +227,7 @@ fractions, and the learning rate and the parameters have to carry the *same* sca
 Gradients are deliberately unscaled: `learning_rate * gradient` then lands at 10^6 and matches
 the parameters. Scaling them too would put the product at 10^12.
 
-`GET /v1/ml-zk/circuits` publishes the scale and these ranges, because a caller cannot submit
-anything provable without them.
+These circuits are available for offline experiments only. The coordinator does not expose them for proving or verification, and GET /v1/ml-zk/circuits returns an empty list.
 
 ---
 *Last updated: 2026-08-17*
