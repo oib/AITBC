@@ -32,6 +32,15 @@ contract EscrowService is Ownable, ReentrancyGuard, Pausable {
     uint256 public platformFeePercentage = 50; // 0.5% in basis points
     uint256 public constant BASIS_POINTS = 10000; // 100% in basis points
 
+    /// @dev Bounds for the caller-supplied ``settlementUnitScale`` on
+    /// createComputeEscrow (#3509). The scale denominates the energy floor in
+    /// payment-token atomic units: below the token's atomic-per-token scale
+    /// (1e18 for AITBC) the floor collapses and a dust escrow is recorded as
+    /// a protected compute escrow; the ceiling mirrors DynamicPricing's
+    /// MAX_SETTLEMENT_UNIT_SCALE. Same bounds as AIPowerRental (#3070 HIGH-2).
+    uint256 public constant MIN_SETTLEMENT_UNIT_SCALE = 1e18;
+    uint256 public constant MAX_SETTLEMENT_UNIT_SCALE = 1e36;
+
     // Multi-oracle verification state variables
     uint256 public oracleVerificationThreshold = 2; // Minimum oracles required
     uint256 public constant MAX_ORACLE_PANEL = 10; // Panel size cap (#3508)
@@ -508,6 +517,11 @@ contract EscrowService is Ownable, ReentrancyGuard, Pausable {
         require(_gpuCount > 0, "Invalid GPU count");
         require(_duration > 0, "Invalid duration");
         require(_buyerMaxTotal > 0, "Invalid buyer cap");
+        require(
+            _settlementUnitScale >= MIN_SETTLEMENT_UNIT_SCALE &&
+                _settlementUnitScale <= MAX_SETTLEMENT_UNIT_SCALE,
+            "Settlement unit scale out of range"
+        );
 
         IEnergyPricing.EnergyProfile memory profile = energyPricing.getEnergyProfile(_resourceId);
         require(profile.enabled, "Energy profile disabled");
