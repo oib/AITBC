@@ -1808,6 +1808,16 @@
               }
             }
           },
+          "413": {
+            "description": "{what} exceeds max_message_size ({settings.max_message_size} bytes)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
           "500": {
             "description": "Failed to encrypt message / Internal server error",
             "content": {
@@ -2190,6 +2200,16 @@
               "application/json": {
                 "schema": {
                   "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          },
+          "413": {
+            "description": "{what} exceeds max_message_size ({settings.max_message_size} bytes)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
                 }
               }
             }
