@@ -210,3 +210,27 @@ class TransactionService:
         except _SIGN_TX_ERRORS as e:
             self.logger.error("Error generating signed transaction: %s", e)
             return None
+
+
+class FaucetTransactionService(TransactionService):
+    """FAUCET_*-only signer for the agent-coordinator faucet (#3406).
+
+    The base class falls back ``FAUCET_*`` → ``GENESIS_*`` so treasury-keyed
+    services keep working. The coordinator's grant paths must NOT inherit
+    that: ``FOLLOWER_API_KEY``-reachable ``/execute`` and the WS coin grant
+    would silently turn the capped faucet into a treasury-funded one the
+    moment a ``FAUCET_*`` line is missing, empty or misspelled. This variant
+    resolves ``FAUCET_*`` alone — an absent pair leaves the key fields empty
+    and every signing path fails closed (503 upstream), with a warning so the
+    misconfiguration is loud instead of silent.
+    """
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.genesis_private_key = os.getenv("FAUCET_PRIVATE_KEY") or ""
+        self.genesis_address = os.getenv("FAUCET_ADDRESS") or ""
+        if not self.genesis_private_key or not self.genesis_address:
+            self.logger.warning(
+                "FAUCET_PRIVATE_KEY/FAUCET_ADDRESS not configured — faucet signing fails closed "
+                "(GENESIS_* treasury fallback disabled for the coordinator faucet)"
+            )

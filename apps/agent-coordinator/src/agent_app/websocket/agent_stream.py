@@ -19,7 +19,7 @@ if TYPE_CHECKING:
     from ..services.agent_auth import AgentPrincipal
 
 from aitbc.aitbc_logging import get_logger
-from aitbc.crypto import TransactionService  # noqa: F401 - re-exported; coin-grant tests patch agent_stream.TransactionService
+from aitbc.crypto import FaucetTransactionService as TransactionService  # noqa: F401 - re-exported; coin-grant tests patch agent_stream.TransactionService (#3406: FAUCET_*-only)
 
 logger = get_logger(__name__)
 
