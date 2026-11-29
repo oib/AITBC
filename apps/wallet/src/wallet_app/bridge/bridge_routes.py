@@ -23,6 +23,7 @@ logger = logging.getLogger(__name__)
 
 from aitbc.utils import ait_to_units, units_to_ait
 from aitbc.utils.chain_id import ChainIdNotConfigured, resolve_chain_id
+from aitbc.utils.units import DEFAULT_TX_FEE_AIT, UNITS_PER_AIT
 from aitbc.utils.validation import validate_address_strict
 
 # Forward-compatible import used in "/v1/bridge/status"
@@ -866,8 +867,14 @@ def _validate_sell_quote_params(body: dict[str, Any]) -> tuple[Decimal, str, str
     ait_amount = _positive_decimal_field(body, "ait_amount")
 
     min_sell = Decimal(os.getenv("MIN_AIT_WITHDRAW", "0.01"))
+    # #3356: a sale at/below the refund sweep fee can never be refunded —
+    # _refund_lock parks it 'below_fee' with the AIT stranded in escrow.
+    # The minimum sell must sit strictly above the fee (one chain unit of
+    # headroom), whichever is larger.
+    fee_floor = Decimal(str(DEFAULT_TX_FEE_AIT)) + Decimal(1) / Decimal(UNITS_PER_AIT)
+    min_sell = max(min_sell, fee_floor)
     if ait_amount < min_sell:
-        raise HTTPException(status_code=400, detail=f"Minimum sell is {min_sell} AIT")
+        raise HTTPException(status_code=400, detail=f"Minimum sell is {min_sell:.8f} AIT")
 
     eth_address = body.get("eth_address") or ""
     if not eth_address:
