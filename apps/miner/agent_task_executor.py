@@ -88,6 +88,46 @@ _OPS_ERRORS = (
     ArithmeticError,
 )
 
+# #3683: the subset of _OPS_ERRORS that can never succeed on retry — the
+# envelope's data shape is deterministic, so re-handling it every sweep is
+# pure poison. Everything else (RequestException, OSError, RuntimeError)
+# stays retryable but is still capped by _INBOX_MAX_FAILURES.
+_PERMANENT_ERRORS = (TypeError, ValueError, KeyError, AttributeError, ArithmeticError)
+
+# Inbox messages whose handler keeps failing are dropped after this many
+# sweeps (~50 min at the 30 s cadence) so a transient-forever failure cannot
+# occupy the only inbox page either.
+_INBOX_MAX_FAILURES = int(os.environ.get("AGENT_INBOX_MAX_FAILURES", "100"))
+_INBOX_FAILS_MAX_ENTRIES = 5000
+
+# Message types whose content must carry a usable task_id — without one the
+# handler can only raise a deterministic error every sweep (#3683).
+_TASK_MESSAGE_TYPES = frozenset({"task_request", "task_accept", "task_attest", "task_reject"})
+
+
+def _drop_inbox_message(msg_id: str, done: list[str]) -> None:
+    """Terminal handling for an envelope: dedup it and mark it read."""
+    done.append(msg_id)
+    _mark_read(msg_id)
+
+
+def _task_id_usable(message_type: str, content: dict[str, Any]) -> bool:
+    """Task-scoped envelopes must carry a non-empty-string task_id (#3683)."""
+    if message_type not in _TASK_MESSAGE_TYPES:
+        return True
+    task_id = content.get("task_id")
+    return isinstance(task_id, str) and bool(task_id.strip())
+
+
+def _inbox_failure_is_fatal(state: dict[str, Any], msg_id: str, exc: BaseException) -> bool:
+    """Record one handler failure; True when the message is poison (#3683)."""
+    fails = state.get("inbox_fails")
+    if not isinstance(fails, dict):
+        fails = state["inbox_fails"] = {}
+    fails[msg_id] = fails.get(msg_id, 0) + 1
+    return isinstance(exc, _PERMANENT_ERRORS) or fails[msg_id] >= _INBOX_MAX_FAILURES
+
+
 # --- Configuration ---------------------------------------------------------
 
 COORDINATOR_URL = os.environ.get("AGENT_COORDINATOR_URL") or os.environ.get("COORDINATOR_URL", "https://hub.aitbc.invalid")
@@ -158,6 +198,7 @@ def _load_state() -> dict[str, Any]:
     if isinstance(data, dict):
         data.setdefault("done", [])
         data.setdefault("quotes", {})
+        data.setdefault("inbox_fails", {})
         # #3677: scrub shop credentials from any quote persisted before the
         # redaction existed — they are re-supplied from _LIVE_REQUESTS.
         for quote in data["quotes"].values():
@@ -1632,20 +1673,33 @@ def _process_inbox_message(
     # absent (unsigned / pre-Phase-A traffic) are processed as before.
     if message.get("signature_status") == "invalid":
         logger.warning("Dropping inbox message %s: signature_status=invalid", msg_id)
-        done.append(msg_id)
-        _mark_read(msg_id)
+        _drop_inbox_message(msg_id, done)
         return
     message_type = message.get("message_type", "")
     content = _parse_content(message)
     if content is None:
-        done.append(msg_id)
-        _mark_read(msg_id)
+        _drop_inbox_message(msg_id, done)
+        return
+
+    # #3683: a task-scoped envelope without a usable task_id can never be
+    # handled — dispatch raises a deterministic TypeError (e.g. an unhashable
+    # list task_id) on every sweep and the message stays unread until its
+    # 7-day TTL, eventually filling the executor's only inbox page. Drop it
+    # as read immediately; the sender's task simply goes unanswered.
+    if not _task_id_usable(message_type, content):
+        logger.warning(
+            "Dropping inbox message %s (%s): task_id missing or not a non-empty string",
+            msg_id,
+            message_type,
+        )
+        _drop_inbox_message(msg_id, done)
         return
 
     outcome = None
     try:
-        # One malformed envelope must not abort the sweep — an exception here
-        # leaves the message unread so it is retried next pass (#1488).
+        # One malformed envelope must not abort the sweep — transient
+        # failures leave the message unread for the next pass (#1488) while
+        # permanent ones are dropped (#3683).
         if message_type == "task_request":
             outcome = _handle_task_request(message, content, AGENT_EXECUTOR_ID, provider_wallet, price_table, state)
         elif message_type == "task_accept":
@@ -1655,12 +1709,18 @@ def _process_inbox_message(
         elif message_type == "task_reject":
             _handle_task_reject(message, content, state)
     except _OPS_ERRORS as e:
-        logger.error("Inbox message %s (%s) handling failed: %s", msg_id, message_type, e)
+        if _inbox_failure_is_fatal(state, msg_id, e):
+            # Deterministic data-shape failure, or transient failures that
+            # never cleared — retrying cannot help, so mark the message
+            # read instead of letting it poison the inbox page (#3683).
+            logger.error("Dropping poison inbox message %s (%s): %s", msg_id, message_type, e)
+            _drop_inbox_message(msg_id, done)
+        else:
+            logger.error("Inbox message %s (%s) handling failed (will retry): %s", msg_id, message_type, e)
         return
     if outcome in stats:
         stats[outcome] += 1
-    done.append(msg_id)
-    _mark_read(msg_id)
+    _drop_inbox_message(msg_id, done)
 
 
 def sweep_once(provider_wallet: str, price_table: dict[str, dict[str, Any]] | None = None) -> dict[str, int]:
@@ -1688,6 +1748,15 @@ def sweep_once(provider_wallet: str, price_table: dict[str, dict[str, Any]] | No
     # attestation/release retry here — the inbox only carries new messages.
     _retry_waiting_accepts(state, provider_wallet)
     _retry_pending_releases(state, provider_wallet, stats)
+
+    # #3683: bound the failure ledger before persisting — entries for
+    # read/dropped messages are dead weight, and the map itself must not
+    # grow without bound.
+    fails = state.get("inbox_fails")
+    if isinstance(fails, dict):
+        done_set = set(done)
+        live_fails = {k: v for k, v in fails.items() if k not in done_set}
+        state["inbox_fails"] = dict(list(live_fails.items())[-_INBOX_FAILS_MAX_ENTRIES:])
 
     _save_state(state)
     # #3677: drop live requests for quotes that are gone — the map must not
