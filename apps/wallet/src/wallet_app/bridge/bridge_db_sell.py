@@ -340,6 +340,40 @@ def get_sell_lock_by_quote_id(
     return dict(zip(_SELL_LOCK_KEYS, row, strict=False))
 
 
+def get_sell_lock_bound_to_quote(
+    quote_id: str,
+    binding_statuses: tuple[str, ...],
+    exclude_ait_tx_hash: str | None = None,
+    before_created_at: str | None = None,
+) -> dict[str, Any] | None:
+    """The lock that ever bound this quote — a quote admits exactly one
+    lock, forever (#3351). A sibling counts as bound when it was admitted
+    (``eth_amount`` persisted by the pricing path — terminal statuses like
+    settled/refunded still consume the quote) or is still live in one of
+    ``binding_statuses``. Locks that never reached admission — orphaned,
+    reorged before pricing, failed pre-pricing — carry no ``eth_amount``
+    and no binding status, so they do not consume the quote."""
+    conn = _connect_db()
+    cursor = conn.cursor()
+    # _SELL_LOCK_KEYS is a module constant; every value is bound via ?
+    status_placeholders = ", ".join("?" for _ in binding_statuses)
+    query = "SELECT " + ", ".join(_SELL_LOCK_KEYS) + " FROM bridge_sell_locks WHERE quote_id = ?"  # nosec
+    query += f" AND (eth_amount IS NOT NULL OR status IN ({status_placeholders}))"  # nosec
+    params: list[Any] = [quote_id, *binding_statuses]
+    if exclude_ait_tx_hash:
+        query += " AND ait_tx_hash != ?"
+        params.append(exclude_ait_tx_hash)
+    if before_created_at:
+        query += " AND created_at < ?"
+        params.append(before_created_at)
+    cursor.execute(query + " ORDER BY created_at ASC LIMIT 1", params)
+    row = cursor.fetchone()
+    conn.close()
+    if not row:
+        return None
+    return dict(zip(_SELL_LOCK_KEYS, row, strict=False))
+
+
 def get_sell_quotes_by_status(statuses: tuple[str, ...]) -> list[dict[str, Any]]:
     """Get sell quotes in any of the given statuses, oldest first."""
     conn = _connect_db()
