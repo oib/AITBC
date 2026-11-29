@@ -61,10 +61,22 @@ class ObservabilityASGIMiddleware:
 
         duration = time.time() - start_time
 
-        # Record performance metrics
+        # Record performance metrics — label by the matched route
+        # *template*, never the raw path: random anonymous 404s and
+        # per-agent/per-message URLs each minted a new series and the
+        # registry never evicts, growing the process toward its MemoryMax
+        # OOM-kill (#3452, same hole #3089 fixed in the library
+        # middleware). FastAPI puts the route in scope["route"]; anything
+        # unrouted collapses to "unmatched".
+        endpoint = "unmatched"
+        route = scope.get("route")
+        route_path = getattr(route, "path", None) or getattr(route, "path_format", None)
+        if route_path:
+            endpoint = route_path
+
         performance_monitor.record_request(
             method=method,
-            endpoint=path,
+            endpoint=endpoint,
             status_code=status_code,
             duration=duration,
         )
