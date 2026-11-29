@@ -66,6 +66,11 @@ contract GPUStaking is Ownable, ReentrancyGuard {
     // debit more than the provider put into that pool — draining other
     // providers' accounted stake and underflow-locking late unstakers.
     mapping(uint256 => mapping(address => uint256)) public poolStakeAmounts;
+    // #3602: lock end per (pool, provider) position. The old single
+    // GPUResource.lockPeriod/startTime was overwritten by every stakeGPU,
+    // so a small top-up under a short lock released a large long-locked
+    // stake — and re-locked all existing power under the new term.
+    mapping(uint256 => mapping(address => uint256)) public poolLockEnd;
 
     uint256 public poolCounter;
     // Per-pool reward accounting: a claim is bounded by the provider's
@@ -181,10 +186,18 @@ contract GPUStaking is Ownable, ReentrancyGuard {
 
         resource.gpuPower = resource.gpuPower.add(gpuPower);
         resource.stakeAmount = resource.stakeAmount.add(stakeAmount);
+        // Latest-stake info only — the binding lock lives in poolLockEnd.
         resource.lockPeriod = lockPeriod;
         resource.startTime = block.timestamp;
         resource.lastRewardTime = block.timestamp;
         resource.gpuSpecs = gpuSpecs;
+
+        // The position's lock end is the max over its stakes: a top-up can
+        // extend it but never shorten an existing lock (#3602).
+        uint256 lockEnd = block.timestamp + lockPeriod;
+        if (lockEnd > poolLockEnd[poolId][msg.sender]) {
+            poolLockEnd[poolId][msg.sender] = lockEnd;
+        }
 
         // #3589: advance the pool accumulator to now and settle the
         // caller's accrued rewards into the bank under the pre-change
@@ -217,9 +230,9 @@ contract GPUStaking is Ownable, ReentrancyGuard {
         GPUResource storage resource = gpuResources[msg.sender];
         require(resource.gpuPower >= gpuPower, "Insufficient GPU power");
 
-        // Check lock period
+        // Check lock period — per (pool, provider) position (#3602).
         require(
-            block.timestamp >= resource.startTime.add(resource.lockPeriod),
+            block.timestamp >= poolLockEnd[poolId][msg.sender],
             "Still locked"
         );
 
