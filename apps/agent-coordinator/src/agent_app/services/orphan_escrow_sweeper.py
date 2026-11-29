@@ -47,6 +47,7 @@ case where a local row exists in a non-LOCKED state; the strict persist in
 from __future__ import annotations
 
 import time
+from datetime import datetime
 from decimal import Decimal, InvalidOperation
 from typing import Any
 
@@ -123,6 +124,69 @@ def escrow_record_is_stranded(record: dict[str, Any] | None) -> bool:
     if not state and not status:
         return False
     return state in _STRANDED_ESCROW_STATES and status in _STRANDED_ESCROW_STATUSES
+
+
+# Local rows that can no longer act on a live chain lock. A sibling in any
+# other state — including REJECTED, whose recorded lock tx may itself have
+# been misrejected — still counts as a potential owner of the lock (#3383).
+_TERMINAL_LOCAL_STATUSES = frozenset({EscrowStatus.RELEASED, EscrowStatus.REFUNDED, EscrowStatus.EXPIRED})
+
+
+def chain_lock_owned_by_sibling(mgr: Any, entry: EscrowEntry, record: dict[str, Any] | None) -> bool:
+    """True when another row for the same ``task_id`` already owns the chain
+    lock ``record`` describes (#3383).
+
+    A same-task resubmission gets a fresh escrow row; when its lock seals
+    while an older sibling is still sweep-eligible, the record's lock hash /
+    contract id belong to the NEWER row. Adopting through the older row
+    would steal the sibling's lock bookkeeping and refunding would drain
+    its escrow.
+    """
+    if mgr is None or not isinstance(record, dict):
+        return False
+    lock_hash = record.get("lock_tx_hash")
+    contract_id = record.get("contract_id")
+    if not lock_hash and not contract_id:
+        return False
+    for other in mgr.get_all_escrows():
+        if other.escrow_id == entry.escrow_id or other.task_id != entry.task_id:
+            continue
+        if other.status in _TERMINAL_LOCAL_STATUSES:
+            continue
+        if lock_hash and other.tx_hash_lock and str(other.tx_hash_lock) == str(lock_hash):
+            return True
+        if contract_id and other.contract_id and str(other.contract_id) == str(contract_id):
+            return True
+    return False
+
+
+def chain_lock_postdates_candidate(mgr: Any, entry: EscrowEntry, record: dict[str, Any] | None) -> bool:
+    """True when a NEWER same-task sibling row was created before the chain
+    lock's ``created_at`` — the lock can only be that sibling's (#3383).
+
+    ``record["created_at"]`` is the chain-side escrow record creation (the
+    lock's apply time). A sibling created between this candidate and the
+    lock's creation submitted the lock this candidate is now reading.
+    Unparseable timestamps fail open — no sibling proof, no refusal.
+    """
+    if mgr is None or not isinstance(record, dict) or entry.created_at is None:
+        return False
+    raw = record.get("created_at")
+    if not raw:
+        return False
+    try:
+        lock_ts = datetime.fromisoformat(str(raw).replace("Z", "+00:00")).timestamp()
+    except (TypeError, ValueError):
+        return False
+    for other in mgr.get_all_escrows():
+        if other.escrow_id == entry.escrow_id or other.task_id != entry.task_id:
+            continue
+        if other.status in _TERMINAL_LOCAL_STATUSES:
+            continue
+        created = other.created_at
+        if created is not None and entry.created_at < created <= lock_ts:
+            return True
+    return False
 
 
 class OrphanedTaskEscrowSweeper:
@@ -283,7 +347,36 @@ class OrphanedTaskEscrowSweeper:
                 entry.amount,
             )
             return
-        if self._task_was_distributed(entry.task_id, entry):
+        if chain_lock_owned_by_sibling(self._payment_escrow, entry, record) or chain_lock_postdates_candidate(
+            self._payment_escrow, entry, record
+        ):
+            # #3383: the live chain lock belongs to a NEWER same-task row
+            # (resubmission), not this candidate — adopting would steal the
+            # sibling's lock bookkeeping and refunding would drain its
+            # escrow. Skip and re-probe on cadence.
+            counts["skipped"] += 1
+            self._stamp_probe(entry)
+            entry.metadata["chain_lock_owned_by_sibling"] = True
+            try:
+                self._payment_escrow.persist_entry(entry)
+            except Exception:  # noqa: BLE001 - the flag is best-effort; the skip already held
+                logger.debug("Could not flag sibling-owned chain lock on %s", entry.escrow_id)
+            logger.error(
+                "Orphan sweep refused to act on chain lock for task %s (escrow %s): "
+                "lock is owned by / postdates a same-task sibling row",
+                entry.task_id,
+                entry.escrow_id,
+            )
+            return
+        distributed = self._task_was_distributed(entry.task_id, entry)
+        # #3383: a REJECTED row may adopt only when it recorded the very
+        # lock hash the chain record carries — proof the rejection verdict
+        # was wrong. A REJECTED row with no lock hash can never prove the
+        # live lock is its own, so the REJECTED arm is refund-only.
+        adoptable = entry.status == EscrowStatus.PENDING or (
+            entry.status == EscrowStatus.REJECTED and entry.tx_hash_lock is not None
+        )
+        if distributed and adoptable:
             self._adopt_candidate(entry, record, counts)
         else:
             self._refund_candidate(entry, record, client, counts)

@@ -371,7 +371,7 @@ class PaymentEscrow:
     def get_escrow(self, escrow_id: str) -> EscrowEntry | None:
         """Get an escrow entry by ID.
 
-        ``load_all`` only rehydrates active (PENDING/LOCKED) rows, so a
+        ``load_all`` only rehydrates active (PENDING/LOCKED/REJECTED) rows, so a
         terminal escrow misses the in-memory dict after a restart — fall back
         to the store's point lookup and cache the hit (#1515).
         """
@@ -554,7 +554,7 @@ class PaymentEscrow:
     ) -> list[EscrowEntry]:
         """Return terminal entries in ``statuses`` — hot cache plus store-only rows.
 
-        ``load_all`` rehydrates only active rows (#1515), so a terminal
+        ``load_all`` rehydrates only active rows — PENDING/LOCKED/REJECTED (#1515, #3383), so a terminal
         entry written by a previous process never reaches ``_escrows``.
         Stores may implement the optional ``load_terminal`` hook; its rows
         are merged in as detached copies — the hot-cache entry always wins.
