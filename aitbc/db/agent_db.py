@@ -121,10 +121,28 @@ def get_engine() -> Engine:
     return _engine
 
 
+# #3403: the WS raw-SQL writer used to store created_at/expires_at/approved_at
+# with ``datetime.isoformat()`` ('T' separator) while the ORM stores
+# 'YYYY-MM-DD HH:MM:SS.ffffff' — TEXT comparisons then mis-ordered the two
+# encodings and each budget gate ignored half the ledger. New writes use the
+# ORM encoding and every comparison goes through julianday(); this UPDATE
+# rewrites any legacy 'T' rows once so the stored formats converge.
+NORMALIZE_COIN_REQUEST_TIMESTAMPS_SQL = (
+    "UPDATE coin_requests SET "
+    "created_at = REPLACE(created_at, 'T', ' '), "
+    "expires_at = REPLACE(expires_at, 'T', ' '), "
+    "approved_at = REPLACE(approved_at, 'T', ' ') "
+    "WHERE substr(created_at, 11, 1) = 'T' OR substr(expires_at, 11, 1) = 'T' "
+    "OR substr(approved_at, 11, 1) = 'T'"
+)
+
+
 def init_db() -> None:
     """Initialize database and create tables."""
     engine = get_engine()
     Base.metadata.create_all(bind=engine)
+    with engine.begin() as conn:
+        conn.exec_driver_sql(NORMALIZE_COIN_REQUEST_TIMESTAMPS_SQL)
 
 
 def get_session_local() -> sessionmaker[Session]:

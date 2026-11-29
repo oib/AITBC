@@ -9,6 +9,7 @@ from datetime import UTC, datetime, timedelta
 from typing import Any
 
 import httpx
+from sqlalchemy import func
 
 from aitbc.db import get_db_session
 from aitbc.models import CoinRequest
@@ -66,7 +67,16 @@ class AIApprovalStrategy(ApprovalStrategy):
         cutoff = datetime.now(UTC).replace(tzinfo=None) - timedelta(days=days)
 
         with get_db_session() as session:
-            requests = session.query(CoinRequest).filter(CoinRequest.sender == sender, CoinRequest.created_at >= cutoff).all()
+            requests = (
+                session.query(CoinRequest)
+                .filter(
+                    CoinRequest.sender == sender,
+                    # julianday(): created_at mixes ORM ' ' and legacy WS 'T'
+                    # encodings under TEXT compare (#3403).
+                    func.julianday(CoinRequest.created_at) >= func.julianday(cutoff),
+                )
+                .all()
+            )
 
             return [
                 {
