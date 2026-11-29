@@ -330,18 +330,18 @@ contract AgentDAO is
         Proposal storage proposal = proposals[proposalId];
         require(!proposal.challenged || block.number > proposal.challengeEnd, "Proposal challenged");
 
-        // Get voting power from snapshot
-        uint256 votingPower = getVotingPower(voter, proposal.snapshotId);
+        // #3593: eligibility is checked at the SAME timepoint OZ counts —
+        // proposalSnapshot(pid) is voteStart (propose + delay), not the
+        // propose-block VotingSnapshot the old code read. The old check
+        // refused voters who acquired before voteStart and ignored the
+        // 5% cap for anyone who acquired after the propose snapshot.
+        uint256 votingPower = IVotes(address(governanceToken)).getPastVotes(
+            voter,
+            proposalSnapshot(proposalId)
+        );
         require(votingPower > 0, "No voting power");
-
-        // Check maximum voting power limit
-        uint256 maxPower = (votingSnapshots[proposal.snapshotId].totalSupply * MAX_VOTING_POWER_PERCENTAGE) / 100;
-        require(votingPower <= maxPower, "Exceeds max voting power");
-
-        // Apply reputation bonus for agents
-        if (agentWallets[voter].isActive) {
-            votingPower = applyReputationBonus(voter, votingPower);
-        }
+        // The 5% cap no longer reverts here — _getVotes caps the counted
+        // weight at MAX_VOTING_POWER_PERCENTAGE instead.
     }
 
     /**
@@ -479,6 +479,23 @@ contract AgentDAO is
     }
 
     /**
+     * @dev #3593: cap the counted vote weight at MAX_VOTING_POWER_PERCENTAGE
+     *      of the past total supply at the proposal snapshot. The old guard
+     *      reverted on >5% at the propose-block snapshot while OZ tallied
+     *      the raw (uncapped) weight at voteStart — both the refusal of
+     *      legitimate voters and the cap bypass are fixed here.
+     */
+    function _getVotes(
+        address account,
+        uint256 timepoint,
+        bytes memory params
+    ) internal view override(Governor, GovernorVotes) returns (uint256) {
+        uint256 power = super._getVotes(account, timepoint, params);
+        uint256 maxPower = (token().getPastTotalSupply(timepoint) * MAX_VOTING_POWER_PERCENTAGE) / 100;
+        return power > maxPower ? maxPower : power;
+    }
+
+    /**
      * @dev Get voting power from snapshot with restrictions
      * @param voter Address of the voter
      * @param snapshotId ID of the voting snapshot
@@ -491,18 +508,6 @@ contract AgentDAO is
         // #1117: real checkpointed power — the per-voter map was never
         // written, so votes always reverted. The token is IVotes.
         return IVotes(address(governanceToken)).getPastVotes(voter, snapshot.blockNumber);
-    }
-
-    /**
-     * @dev Apply reputation bonus for agents
-     * @param agent Address of the agent
-     * @param basePower Base voting power
-     * @return enhancedPower Voting power with reputation bonus
-     */
-    function applyReputationBonus(address agent, uint256 basePower) internal view returns (uint256) {
-        AgentWallet storage wallet = agentWallets[agent];
-        uint256 bonus = (basePower * wallet.reputation) / 1000; // 0.1% per reputation point
-        return basePower + bonus;
     }
 
     /**
