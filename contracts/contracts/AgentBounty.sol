@@ -10,8 +10,11 @@ import "./AIToken.sol";
 
 /**
  * @title Agent Bounty System
- * @dev Automated bounty board for AI agent capabilities with ZK-proof verification
- * @notice Allows DAO and users to create bounties that are automatically completed when agents submit valid ZK-proofs
+ * @dev Bounty board for AI agent capabilities with verifier-attested scoring
+ * @notice Creators post token-backed bounties; submissions are scored by
+ * authorized verifiers (owner or authorizedVerifiers, e.g. BountyIntegration).
+ * There is NO on-chain ZK-proof verification: ``zkProof`` is an opaque blob
+ * recorded for the verifier's off-chain checks (#3645).
  */
 contract AgentBounty is Ownable, ReentrancyGuard, Pausable {
 
@@ -190,6 +193,15 @@ contract AgentBounty is Ownable, ReentrancyGuard, Pausable {
     event VerifierAuthorized(address indexed verifier);
     event VerifierRevoked(address indexed verifier);
 
+    // #3645: admin mutations were silent — indexers could not track
+    // creator/verifier/fee/tier/challenge-period/fee-recipient changes.
+    event CreatorAuthorized(address indexed creator);
+    event CreatorRevoked(address indexed creator);
+    event FeesUpdated(uint256 creationFeeBps, uint256 successFeeBps, uint256 platformFeeBps);
+    event ChallengePeriodUpdated(uint256 challengePeriod);
+    event TierRequirementUpdated(BountyTier indexed tier, uint256 minimumReward);
+    event FeeRecipientUpdated(address indexed feeRecipient);
+
     // #3618: submissions may be made up to `deadline`, but a verifier still
     // needs time to act on them. Without a grace window the creator (or
     // anyone) could expire the bounty one second after the deadline and
@@ -248,7 +260,8 @@ contract AgentBounty is Ownable, ReentrancyGuard, Pausable {
      * @param _minAccuracy Minimum accuracy required
      * @param _deadline Bounty deadline
      * @param _maxSubmissions Maximum number of submissions allowed
-     * @param _requiresZKProof Whether ZK-proof is required
+     * @param _requiresZKProof Whether a non-empty proof blob is required
+     *        (recorded only — no on-chain ZK verification exists, #3645)
      */
     function createBounty(
         string memory _title,
@@ -323,7 +336,8 @@ contract AgentBounty is Ownable, ReentrancyGuard, Pausable {
     /**
      * @dev Submits a solution to a bounty
      * @param _bountyId Bounty ID
-     * @param _zkProof Zero-knowledge proof (if required)
+     * @param _zkProof Opaque proof blob recorded for the verifier — never
+     *        verified on-chain (#3645; requiresZKProof only forces it non-empty)
      * @param _performanceHash Hash of performance metrics
      * @param _accuracy Achieved accuracy
      * @param _responseTime Response time in milliseconds
@@ -399,6 +413,10 @@ contract AgentBounty is Ownable, ReentrancyGuard, Pausable {
         nonReentrant
     {
         Bounty storage bounty = bounties[_bountyId];
+        // #3645: without an existence check a phantom id reads as a blank
+        // Submission — status PENDING(0), bountyId 0, accuracy 0 — which
+        // passes every gate below and gets marked VERIFIED.
+        require(_submissionId < submissionCounter, "Submission does not exist");
         Submission storage submission = submissions[_submissionId];
 
         require(msg.sender == owner() || authorizedVerifiers[msg.sender], "Not an authorized verifier");
@@ -648,6 +666,7 @@ contract AgentBounty is Ownable, ReentrancyGuard, Pausable {
 
         authorizedCreators.push(_creator);
         bounties[0].authorizedSubmitters[_creator] = true; // Use bounty 0 as storage
+        emit CreatorAuthorized(_creator);
     }
 
     /**
@@ -667,6 +686,7 @@ contract AgentBounty is Ownable, ReentrancyGuard, Pausable {
                 break;
             }
         }
+        emit CreatorRevoked(_creator);
     }
 
     /**
@@ -708,6 +728,7 @@ contract AgentBounty is Ownable, ReentrancyGuard, Pausable {
         creationFeePercentage = _creationFee;
         successFeePercentage = _successFee;
         platformFeePercentage = _platformFee;
+        emit FeesUpdated(_creationFee, _successFee, _platformFee);
     }
 
     /**
@@ -719,6 +740,7 @@ contract AgentBounty is Ownable, ReentrancyGuard, Pausable {
     function setChallengePeriod(uint256 _challengePeriod) external onlyOwner {
         require(_challengePeriod >= 1 hours && _challengePeriod <= 30 days, "Invalid challenge period");
         challengePeriod = _challengePeriod;
+        emit ChallengePeriodUpdated(_challengePeriod);
     }
 
     /**
@@ -728,6 +750,7 @@ contract AgentBounty is Ownable, ReentrancyGuard, Pausable {
      */
     function updateTierRequirement(BountyTier _tier, uint256 _minimumReward) external onlyOwner {
         tierRequirements[_tier] = _minimumReward;
+        emit TierRequirementUpdated(_tier, _minimumReward);
     }
 
     // View functions
@@ -821,6 +844,17 @@ contract AgentBounty is Ownable, ReentrancyGuard, Pausable {
     }
 
     /**
+     * @dev Gets the winning submitter's address for a completed bounty
+     * (#3645). ``Bounty.winningSubmission`` stores the winner ADDRESS
+     * (despite the name) and was write-only before this getter.
+     * @param _bountyId Bounty ID
+     * @return Winner address, or address(0) while no winner is recorded
+     */
+    function getBountyWinner(uint256 _bountyId) external view bountyExists(_bountyId) returns (address) {
+        return bounties[_bountyId].winningSubmission;
+    }
+
+    /**
      * @dev Gets all active bounty IDs
      */
     function getActiveBounties() external view returns (uint256[] memory) {
@@ -840,25 +874,40 @@ contract AgentBounty is Ownable, ReentrancyGuard, Pausable {
             return;
         }
 
-        // Withdraw the bounty's contribution under its old status.
-        if (previous == BountyStatus.ACTIVE) {
-            activeBountyCount--;
+        // trackedBountyValue is the escrowed TVL: the reward stays in the
+        // contract while the bounty is open (ACTIVE/SUBMITTED/VERIFIED —
+        // a VERIFIED bounty still holds the pending payout) or frozen in
+        // DISPUTED. COMPLETED paid the winner out and EXPIRED refunded the
+        // creator, so neither contributes (#3645: it used to count
+        // COMPLETED, i.e. money that already left).
+        if (_isEscrowedStatus(previous)) {
             trackedBountyValue -= _bounty.rewardAmount;
-        } else if (previous == BountyStatus.COMPLETED) {
-            completedBountyCount--;
-            trackedBountyValue -= _bounty.rewardAmount;
+        }
+        if (_isEscrowedStatus(_newStatus)) {
+            trackedBountyValue += _bounty.rewardAmount;
         }
 
         _bounty.status = _newStatus;
 
-        // Re-apply it under the new one.
+        // Withdraw/re-apply the open-bounty counters under their own rules.
+        if (previous == BountyStatus.ACTIVE) {
+            activeBountyCount--;
+        } else if (previous == BountyStatus.COMPLETED) {
+            completedBountyCount--;
+        }
         if (_newStatus == BountyStatus.ACTIVE) {
             activeBountyCount++;
-            trackedBountyValue += _bounty.rewardAmount;
         } else if (_newStatus == BountyStatus.COMPLETED) {
             completedBountyCount++;
-            trackedBountyValue += _bounty.rewardAmount;
         }
+    }
+
+    /// @dev Statuses whose rewardAmount is still escrowed in this contract.
+    function _isEscrowedStatus(BountyStatus _status) internal pure returns (bool) {
+        return _status == BountyStatus.ACTIVE
+            || _status == BountyStatus.SUBMITTED
+            || _status == BountyStatus.VERIFIED
+            || _status == BountyStatus.DISPUTED;
     }
 
     /**
@@ -991,5 +1040,6 @@ contract AgentBounty is Ownable, ReentrancyGuard, Pausable {
     function setFeeRecipient(address _feeRecipient) external onlyOwner {
         require(_feeRecipient != address(0), "Fee recipient cannot be zero address");
         feeRecipient = _feeRecipient;
+        emit FeeRecipientUpdated(_feeRecipient);
     }
 }
