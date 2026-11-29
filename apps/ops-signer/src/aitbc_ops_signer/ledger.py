@@ -90,17 +90,23 @@ class DailyLedger:
         caller's open IMMEDIATE transaction. Returns
         ``(kind, row_id, tx_hash)``: ``admitted`` / ``replay`` /
         ``in_flight`` / ``over_cap``."""
-        conn.execute("DELETE FROM spends WHERE ts < ?", (now - RETENTION_SECONDS,))
+        # Hashless rows (send outcome unknown) are never auto-pruned:
+        # they are ambiguous sends awaiting operator reconciliation,
+        # and dropping one would let an identical retry double-pay
+        # (AUDIT-OPSSIGN-HASHLESS-RETRY-ADMITTED-AFTER-24H-1, #3491).
+        conn.execute("DELETE FROM spends WHERE ts < ? AND tx_hash IS NOT NULL", (now - RETENTION_SECONDS,))
         if dedupe:
-            # An identical (memo, to, amount) request inside the window is
-            # a retry of the same payment, not a new one: replay the
-            # recorded hash, or refuse while the earlier send's outcome is
-            # still unknown — a blind resubmit is how ambiguous sends
-            # double-pay (#2827).
+            # An identical (memo, to, amount) request matching ANY
+            # retained row is a retry of the same payment, not a new
+            # one — regardless of age. The retention prune above is
+            # the only bound: a hashless row older than the 24h cap
+            # window still blocks a blind resubmit, which is exactly
+            # the ambiguous-send case this dedupe exists for. Replay
+            # the recorded hash, or refuse while the earlier send's
+            # outcome is still unknown (#2827, #3491).
             row = conn.execute(
-                "SELECT id, tx_hash FROM spends WHERE memo = ? AND to_addr = ? AND amount_units = ? AND ts > ?"
-                " ORDER BY id DESC LIMIT 1",
-                (memo, to_addr, amount_units, now - WINDOW_SECONDS),
+                "SELECT id, tx_hash FROM spends WHERE memo = ? AND to_addr = ? AND amount_units = ? ORDER BY id DESC LIMIT 1",
+                (memo, to_addr, amount_units),
             ).fetchone()
             if row is not None:
                 return ("replay" if row[1] else "in_flight", int(row[0]), row[1])
@@ -171,3 +177,27 @@ class DailyLedger:
     def release(self, row_id: int) -> None:
         """Remove an admitted-but-never-sent row so a failed send does not burn headroom."""
         self._connect().execute("DELETE FROM spends WHERE id=?", (row_id,))
+
+    def unreconciled(self) -> list[dict]:
+        """Hashless spend rows — sends whose outcome was never recorded.
+
+        These outlive the retention prune until an operator fills the
+        hash (``reconcile``) or clears the row (``release``). Operators
+        use this list to find them; the socket protocol deliberately
+        exposes no client-callable reconcile (a caller that could clear
+        a hashless row could also erase the dedupe that stops a
+        double-pay).
+        """
+        rows = (
+            self._connect()
+            .execute("SELECT id, ts, amount_units, memo, to_addr FROM spends WHERE tx_hash IS NULL ORDER BY id")
+            .fetchall()
+        )
+        return [{"id": int(r[0]), "ts": r[1], "amount_units": int(r[2]), "memo": r[3], "to_addr": r[4]} for r in rows]
+
+    def reconcile(self, row_id: int, tx_hash: str) -> bool:
+        """Fill a hashless row's tx_hash. Returns False when the row is
+        missing or already carries a hash — a recorded hash is never
+        overwritten, so a typo cannot falsify the audit trail."""
+        cur = self._connect().execute("UPDATE spends SET tx_hash=? WHERE id=? AND tx_hash IS NULL", (tx_hash, row_id))
+        return cur.rowcount == 1
