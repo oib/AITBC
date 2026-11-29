@@ -897,9 +897,29 @@ contract EscrowService is Ownable, ReentrancyGuard, Pausable {
         // Check refund conditions
         if (escrow.releaseCondition == ReleaseCondition.TimeBased) {
             require(block.timestamp < escrow.releaseTime, "Release time passed, cannot refund");
-        } else if (escrow.releaseCondition == ReleaseCondition.OracleVerified) {
+        } else if (
+            escrow.releaseCondition == ReleaseCondition.OracleVerified ||
+            escrow.releaseCondition == ReleaseCondition.PerformanceMet
+        ) {
+            // PerformanceMet shares the ConditionalRelease verdict store
+            // with OracleVerified — a verified "met" verdict is a payout in
+            // flight (modulo oracleVerificationDelay); refunding during the
+            // delay would kill the beneficiary's verified release (#3507).
             require(!conditionalReleases[_escrowId].conditionMet, "Condition met, cannot refund");
         }
+
+        // An approved-but-unexecuted emergency release is a payout in
+        // flight: refunding now would void the beneficiary's
+        // arbiter-approved release during the timelock. Applies to every
+        // escrow type — emergency requests are per-escrow, not limited to
+        // Emergency-condition escrows. Expired unfinalized requests
+        // (isApproved == false) may still be refunded; executed ones are
+        // already blocked by escrowNotReleased.
+        EmergencyRelease storage emergency = emergencyReleases[_escrowId];
+        require(
+            !emergency.isApproved || emergency.isExecuted,
+            "Emergency release approved, cannot refund"
+        );
 
         escrow.isRefunded = true;
 
