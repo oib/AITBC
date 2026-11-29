@@ -190,6 +190,12 @@ contract AgentBounty is Ownable, ReentrancyGuard, Pausable {
     event VerifierAuthorized(address indexed verifier);
     event VerifierRevoked(address indexed verifier);
 
+    // #3618: submissions may be made up to `deadline`, but a verifier still
+    // needs time to act on them. Without a grace window the creator (or
+    // anyone) could expire the bounty one second after the deadline and
+    // refund the reward while a qualifying submission sits PENDING.
+    uint256 public constant VERIFICATION_GRACE_PERIOD = 1 days;
+
     // Modifiers
     modifier bountyExists(uint256 _bountyId) {
         require(_bountyId < bountyCounter, "Bounty does not exist");
@@ -604,7 +610,21 @@ contract AgentBounty is Ownable, ReentrancyGuard, Pausable {
         Bounty storage bounty = bounties[_bountyId];
 
         require(bounty.status == BountyStatus.ACTIVE, "Bounty not active");
-        require(block.timestamp > bounty.deadline, "Deadline not passed");
+        require(
+            block.timestamp > bounty.deadline + VERIFICATION_GRACE_PERIOD,
+            "Verification grace not passed"
+        );
+
+        // #3618: never expire while a submission is still awaiting a verdict —
+        // expiry refunds the creator and strands the pending entry forever.
+        // A verifier can always reject the pending submission to unblock.
+        uint256[] storage submissionIds = bountySubmissions[_bountyId];
+        for (uint256 i = 0; i < submissionIds.length; i++) {
+            require(
+                submissions[submissionIds[i]].status != SubmissionStatus.PENDING,
+                "Pending submissions exist"
+            );
+        }
 
         _setBountyStatus(bounty, BountyStatus.EXPIRED);
 
