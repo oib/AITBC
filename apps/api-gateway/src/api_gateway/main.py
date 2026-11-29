@@ -458,6 +458,17 @@ def record_failure(service_name: str) -> None:
         logger.warning("Circuit breaker opened")
 
 
+def release_probe(service_name: str) -> None:
+    """Release a half-open probe slot without recording an upstream outcome.
+
+    A caller-shaped request error (malformed headers/URL) never reaches the
+    upstream, so the probe proved nothing — clearing ``probe_in_flight``
+    lets the next request try again instead of wedging the breaker shut or
+    counting a phantom upstream failure (#3691).
+    """
+    circuit_breaker_state[service_name]["probe_in_flight"] = False
+
+
 def note_upstream_response(service_name: str, status_code: int) -> None:
     """Settle breaker state once an upstream response has been received.
 
