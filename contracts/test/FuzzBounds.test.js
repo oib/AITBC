@@ -371,13 +371,22 @@ describe("Fuzz bounds: PaymentProcessor + EscrowService + AgentStaking", functio
       const span = maxAmt - minAmt;
       for (let i = 0; i < FUZZ_RUNS; i++) {
         const amount = minAmt + randBigInt(span);
-        const condition = randInt(7); // all ReleaseCondition enum values are creatable
+        let condition = randInt(7); // all ReleaseCondition enum values are creatable
         // Fresh timestamp per iteration — each mined tx advances time.
         const t = BigInt(await time.latest());
-        const releaseTime = randInt(2) === 0 ? 0n : t + 1n + randBigInt(86400n);
+        let releaseTime = randInt(2) === 0 ? 0n : t + 1n + randBigInt(86400n);
+        // #3511 shape rules: TimeBased needs a real release time; a
+        // MultiSignature condition requires the MultiSignature escrow type.
+        let escrowType = ES_TYPE.Standard;
+        if (condition === ES_CONDITION.TimeBased && releaseTime === 0n) {
+          releaseTime = t + 1n + randBigInt(86400n);
+        }
+        if (condition === ES_CONDITION.MultiSignature) {
+          escrowType = ES_TYPE.MultiSignature;
+        }
         await expect(
           escrowService.connect(payer).createEscrow(
-            payee.address, arbiterOrZero(), amount, ES_TYPE.Standard, condition,
+            payee.address, arbiterOrZero(), amount, escrowType, condition,
             releaseTime, `valid ${i}`
           )
         ).to.not.revert(ethers);

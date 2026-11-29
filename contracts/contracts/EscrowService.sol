@@ -452,6 +452,7 @@ contract EscrowService is Ownable, ReentrancyGuard, Pausable {
         require(_beneficiary != msg.sender, "Cannot be own beneficiary");
         require(_amount >= minEscrowAmount && _amount <= maxEscrowAmount, "Invalid amount");
         require(_releaseTime == 0 || _releaseTime > block.timestamp, "Invalid release time");
+        _validateReleaseShape(_escrowType, _releaseCondition, _releaseTime);
 
         uint256 escrowId = escrowCounter++;
 
@@ -644,6 +645,30 @@ contract EscrowService is Ownable, ReentrancyGuard, Pausable {
         depositorEscrows[msg.sender].push(_escrowId);
         beneficiaryEscrows[_beneficiary].push(_escrowId);
         activeEscrows.push(_escrowId);
+    }
+
+    function _payout(address _to, uint256 _amount) internal {
+        require(paymentToken.transfer(_to, _amount), "Payout transfer failed");
+    }
+
+    /// #3511: rejects escrow shapes whose release condition is vacuous —
+    /// TimeBased with releaseTime 0 (instant release, unrefundable) and a
+    /// MultiSignature condition on a non-MultiSignature escrow
+    /// (requiredSignatures stays 0, so 0 >= 0 passes at release).
+    function _validateReleaseShape(
+        EscrowType _escrowType,
+        ReleaseCondition _releaseCondition,
+        uint256 _releaseTime
+    ) internal pure {
+        require(
+            _releaseCondition != ReleaseCondition.TimeBased || _releaseTime != 0,
+            "TimeBased escrow requires a release time"
+        );
+        require(
+            _releaseCondition != ReleaseCondition.MultiSignature ||
+                _escrowType == EscrowType.MultiSignature,
+            "MultiSignature condition requires MultiSignature escrow"
+        );
     }
 
     function _transferTokensForEscrow(uint256 _amount) internal {
@@ -913,7 +938,13 @@ contract EscrowService is Ownable, ReentrancyGuard, Pausable {
             // (#1471).
             require(msg.sender == escrow.depositor || msg.sender == escrow.arbiter, "Automatic release requires depositor or arbiter");
         } else if (escrow.releaseCondition == ReleaseCondition.MultiSignature) {
-            require(escrow.currentSignatures >= escrow.requiredSignatures, "Insufficient signatures");
+            // #3511: requiredSignatures must be positive — a condition set
+            // without _setupMultiSignature leaves it 0 and 0 >= 0 is vacuous.
+            require(
+                escrow.requiredSignatures > 0 &&
+                    escrow.currentSignatures >= escrow.requiredSignatures,
+                "Insufficient signatures"
+            );
         } else if (escrow.releaseCondition == ReleaseCondition.Emergency) {
             // Emergency escrows release only through the quorum + timelock
             // path (requestEmergencyRelease -> voteEmergencyRelease ->
