@@ -16,7 +16,8 @@ import os
 import re
 import stat
 import subprocess
-from dataclasses import dataclass
+import threading
+from dataclasses import dataclass, field
 
 from aitbc.exceptions import AmbiguousRequestError
 from aitbc.utils.env import subprocess_env
@@ -35,6 +36,12 @@ _TX_HASH_RE = re.compile(r"0x[0-9a-fA-F]{64}")
 
 class CredentialMissing(Exception):
     """The systemd credential file is absent or empty -- refuse to sign."""
+
+
+class SubmissionRejected(Exception):
+    """The node definitively refused the transaction (HTTP 4xx before
+    acceptance) — nothing was sent. Distinct from a lost response: the
+    caller gets an actionable refusal, not error/internal (#3495)."""
 
 
 def _check_credential_file(path: Path) -> None:
@@ -157,10 +164,32 @@ def sign_transaction(tx: dict[str, Any], private_key: Any) -> dict[str, Any]:
     return tx
 
 
+def _http_rejection_status(exc: BaseException) -> int | None:
+    """HTTP status of a definitive node refusal anywhere in the cause
+    chain (the sync client wraps requests.HTTPError in NetworkError),
+    else None."""
+    seen: BaseException | None = exc
+    while seen is not None:
+        status = getattr(getattr(seen, "response", None), "status_code", None)
+        if isinstance(status, int):
+            return status
+        seen = seen.__cause__ or seen.__context__
+    return None
+
+
 @dataclass
 class Signer:
     config: Config
     http_factory: Any = None  # injectable for tests: () -> http client
+    # #3495: sign_and_send is serialized and the nonce tracked locally —
+    # every payment used to sign with the CONFIRMED account nonce, so a
+    # second payment while the first was pending reused its slot and the
+    # node refused it. _next_nonce survives across calls in-process;
+    # after a restart it resets to the confirmed nonce, and a still-
+    # pending pre-restart tx surfaces as a node_rejected refusal (the
+    # 4xx mapping below) instead of error/internal.
+    _send_lock: threading.Lock = field(default_factory=threading.Lock, repr=False, compare=False)
+    _next_nonce: int | None = field(default=None, repr=False, compare=False)
 
     def _http(self) -> Any:
         if self.http_factory is not None:
@@ -174,23 +203,34 @@ class Signer:
 
         The private key and password exist only inside this call frame.
         """
-        password = _credential_password(self.config.credential_file)
-        wallet = _load_wallet(self.config.wallet_path, password)
-        key = _private_key(wallet)
-        http = self._http()
-        sender = wallet["address"]
-        chain_id = self.config.chain_id or resolve_chain_id(http)
-        nonce = fetch_nonce(http, sender)
-        tx = build_transfer(
-            chain_id=chain_id,
-            sender=sender,
-            to=to,
-            amount_units=amount_units,
-            nonce=nonce,
-            fee_units=self.config.fee_units,
-        )
-        sign_transaction(tx, key)
-        result = http.post("/rpc/transaction", json=tx)
+        with self._send_lock:
+            password = _credential_password(self.config.credential_file)
+            wallet = _load_wallet(self.config.wallet_path, password)
+            key = _private_key(wallet)
+            http = self._http()
+            sender = wallet["address"]
+            chain_id = self.config.chain_id or resolve_chain_id(http)
+            # max(confirmed, last used + 1): a still-pending earlier send
+            # has not advanced the confirmed nonce yet, so the account
+            # nonce alone would hand this payment the same slot (#3495).
+            nonce = max(fetch_nonce(http, sender), self._next_nonce or 0)
+            self._next_nonce = nonce + 1
+            tx = build_transfer(
+                chain_id=chain_id,
+                sender=sender,
+                to=to,
+                amount_units=amount_units,
+                nonce=nonce,
+                fee_units=self.config.fee_units,
+            )
+            sign_transaction(tx, key)
+            try:
+                result = http.post("/rpc/transaction", json=tx)
+            except Exception as e:
+                status = _http_rejection_status(e)
+                if status is not None and 400 <= status < 500:
+                    raise SubmissionRejected(f"node refused transaction (HTTP {status})") from e
+                raise
         tx_hash = result.get("transaction_hash")
         if tx_hash is None:
             # The node answered 2xx but gave no hash: the request arrived,
