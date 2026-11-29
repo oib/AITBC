@@ -257,8 +257,18 @@ def _add_column_if_not_exists(conn, table, column, col_type):
     cursor = conn.cursor()
     cursor.execute("PRAGMA table_info(" + table + ")")
     columns = {row[1] for row in cursor.fetchall()}
-    if column not in columns:
+    if column in columns:
+        return
+    try:
         cursor.execute("ALTER TABLE " + table + " ADD COLUMN " + column + " " + col_type)
+    except sqlite3.OperationalError:
+        # aitbc-bridge-monitor runs the same ALTERs on the shared table —
+        # its init_db can win the race between our PRAGMA check and this
+        # ALTER (#3322). Re-check before forgiving; a still-missing column
+        # (e.g. a locked DB) re-raises. Mirrors bridge-monitor storage.py.
+        cursor.execute("PRAGMA table_info(" + table + ")")
+        if column not in {row[1] for row in cursor.fetchall()}:
+            raise
 
 
 def init_db() -> None:
@@ -565,59 +575,105 @@ def init_db() -> None:
     conn.close()
 
 
+def _qident(name: str) -> str:
+    """Quote a schema identifier (column/table name) for DDL."""
+    return '"' + name.replace('"', '""') + '"'
+
+
+def _unique_index_columns(cursor: sqlite3.Cursor, table: str) -> dict[str, list[str]]:
+    """Unique non-partial indexes on ``table`` → their column names.
+
+    Unique indexes/constraints (eth_deposits.tx_hash) must survive a table
+    rebuild — the autoindexes die with the old table. Partial indexes are
+    skipped (none exist today).
+    """
+    cursor.execute(f"PRAGMA index_list({_qident(table)})")
+    out: dict[str, list[str]] = {}
+    for row in cursor.fetchall():
+        if not (row[2] and not row[4]):
+            continue
+        cursor.execute(f"PRAGMA index_info({_qident(row[1])})")
+        out[row[1]] = [r[2] for r in cursor.fetchall() if r[2] is not None]
+    return out
+
+
+def _numeric_column_defs(columns: list, numeric_cols: set[str]) -> tuple[list[str], list[str]]:
+    """Build CREATE TABLE column defs from PRAGMA rows; REAL→NUMERIC on
+    ``numeric_cols``. Returns (defs, pk_column_names)."""
+    defs: list[str] = []
+    pk_cols: list[str] = []
+    for _cid, name, ctype, notnull, dflt, pk in columns:
+        new_type = "NUMERIC" if name in numeric_cols and ctype.upper() == "REAL" else ctype
+        parts = [_qident(name)]
+        if new_type:
+            parts.append(new_type)
+        if notnull:
+            parts.append("NOT NULL")
+        if dflt is not None:
+            parts.append(f"DEFAULT {dflt}")
+        if pk:
+            pk_cols.append(name)
+        defs.append(" ".join(parts))
+    return defs, pk_cols
+
+
+def _rebuild_table_numeric(cursor: sqlite3.Cursor, table: str, numeric_cols: set[str]) -> None:
+    """Rebuild ``table`` swapping REAL→NUMERIC on ``numeric_cols``.
+
+    Every existing column is copied verbatim (#3322 — the old code
+    recreated eth_deposits with only the 9 original columns and silently
+    dropped recipient, ait_tx_hash, owner, signed_tx, … to NULL), unique
+    indexes/constraints are re-created on the new table, and the whole
+    migration runs inside the caller's single transaction so a crash
+    cannot leave an orphaned ``_old_<table>``.
+    """
+    cursor.execute(f"PRAGMA table_info({_qident(table)})")
+    columns = cursor.fetchall()
+    if not columns:
+        return
+    if not any(col[2].upper() == "REAL" for col in columns):
+        return
+
+    index_columns = _unique_index_columns(cursor, table)
+
+    temp_name = f"_old_{table}"
+    cursor.execute(f"ALTER TABLE {_qident(table)} RENAME TO {_qident(temp_name)}")
+
+    defs, pk_cols = _numeric_column_defs(columns, numeric_cols)
+    if pk_cols:
+        defs.append("PRIMARY KEY (" + ", ".join(_qident(c) for c in pk_cols) + ")")
+
+    col_list = ", ".join(_qident(col[1]) for col in columns)
+    cursor.execute(f"CREATE TABLE {_qident(table)} ({', '.join(defs)})")
+    # temp_name/col list are built from PRAGMA table_info of the table being
+    # migrated — schema-internal names, never external input.
+    cursor.execute(f"INSERT INTO {_qident(table)} SELECT {col_list} FROM {_qident(temp_name)}")  # nosec B608
+    for i, idx in enumerate(index_columns):
+        idx_cols = ", ".join(_qident(c) for c in index_columns[idx])
+        cursor.execute(f"CREATE UNIQUE INDEX IF NOT EXISTS ux_{table}_{i} ON {_qident(table)}({idx_cols})")  # nosec B608
+    cursor.execute(f"DROP TABLE {_qident(temp_name)}")
+
+
 def _migrate_real_to_numeric(conn: sqlite3.Connection) -> None:
-    """Migrate eth_deposits and price_history from REAL to NUMERIC affinity."""
+    """Migrate eth_deposits and price_history from REAL to NUMERIC affinity.
+
+    Both rebuilds run inside ONE explicit transaction (#3322): Python's
+    sqlite3 legacy mode autocommits each DDL statement, so the old
+    sequence could die between RENAME and CREATE and leave
+    ``_old_eth_deposits`` orphaned with the live table gone.
+    """
     cursor = conn.cursor()
-
-    for table, _cols in [
-        ("eth_deposits", ["amount_eth", "amount_ait"]),
-        ("price_history", ["eth_usd_price", "eth_eur_price", "exchange_rate_usd", "exchange_rate_eur"]),
-    ]:
-        # Check if table exists and has REAL columns
-        cursor.execute(f"PRAGMA table_info({table})")
-        columns = cursor.fetchall()
-        if not columns:
-            continue
-        has_real = any(col[2].upper() == "REAL" for col in columns)
-        if not has_real:
-            continue
-
-        # Recreate table with NUMERIC columns (SQLite migration pattern)
-        temp_name = f"_old_{table}"
-        cursor.execute(f"ALTER TABLE {table} RENAME TO {temp_name}")
-
-        if table == "eth_deposits":
-            cursor.execute("""
-                CREATE TABLE eth_deposits (
-                    id TEXT PRIMARY KEY,
-                    tx_hash TEXT UNIQUE NOT NULL,
-                    from_address TEXT NOT NULL,
-                    amount_eth NUMERIC NOT NULL,
-                    amount_ait NUMERIC NOT NULL,
-                    status TEXT NOT NULL DEFAULT 'pending',
-                    created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
-                    verified_at TIMESTAMP,
-                    completed_at TIMESTAMP
-                )
-            """)
-            # temp_name is a hardcoded literal table name from this function's own migration list (`table` above), never external input
-            query = f"INSERT INTO eth_deposits SELECT id, tx_hash, from_address, amount_eth, amount_ait, status, created_at, verified_at, completed_at FROM {temp_name}"  # nosec B608
-            cursor.execute(query)
-        else:
-            cursor.execute("""
-                CREATE TABLE price_history (
-                    id INTEGER PRIMARY KEY,
-                    timestamp TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
-                    eth_usd_price NUMERIC NOT NULL,
-                    eth_eur_price NUMERIC NOT NULL,
-                    exchange_rate_usd NUMERIC NOT NULL,
-                    exchange_rate_eur NUMERIC NOT NULL
-                )
-            """)
-            # temp_name is a hardcoded literal table name from this function's own migration list (`table` above), never external input
-            query = f"INSERT INTO price_history SELECT id, timestamp, eth_usd_price, eth_eur_price, exchange_rate_usd, exchange_rate_eur FROM {temp_name}"  # nosec
-            cursor.execute(query)
-        cursor.execute(f"DROP TABLE {temp_name}")  # temp_name is a hardcoded literal (see above)
+    conn.execute("BEGIN IMMEDIATE")
+    try:
+        for table, numeric_cols in [
+            ("eth_deposits", {"amount_eth", "amount_ait"}),
+            ("price_history", {"eth_usd_price", "eth_eur_price", "exchange_rate_usd", "exchange_rate_eur"}),
+        ]:
+            _rebuild_table_numeric(cursor, table, numeric_cols)
+        conn.commit()
+    except BaseException:
+        conn.rollback()
+        raise
 
 
 # ---------------------------------------------------------------------------
