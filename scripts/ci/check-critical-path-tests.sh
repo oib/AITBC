@@ -106,12 +106,27 @@ while IFS=$'\t' read -r path floor _rest; do
 done < "$MANIFEST"
 
 if [ "${1:-}" = "--update" ]; then
-    # Rewrite only the data rows, preserving order; every comment/blank line
-    # before the first data row is kept as the header.
-    awk 'BEGIN{p=1} /^#/{if(p)print; next} /^[[:space:]]*$/{if(p)print; next} {p=0}' "$MANIFEST" > "$tmpdir/header"
-    cat "$tmpdir/header" "$updated" > "$MANIFEST"
-    echo "critical-path manifest updated: $(wc -l < "$updated") rows"
-    exit 0
+    # Rewrite the manifest line by line: comments and blank lines survive
+    # wherever they appear (not just the header), live data rows get their
+    # fresh floor, and rows that could not be scored — vanished path,
+    # malformed row, no tokens — are kept verbatim so --update can never
+    # silently delete a floor (#3203). Unscoreable rows are reported and
+    # the command exits non-zero: the plain check keeps failing on them
+    # until the operator fixes the path.
+    awk -F'\t' '
+        NR==FNR { count[$1]=$2; next }
+        /^[[:space:]]*$/ || $0 ~ /^[[:space:]]*#/ { print; next }
+        ($1 in count) { print $1 "\t" count[$1]; next }
+        { print; dropped[++n]=$0 }
+        END {
+            for (i = 1; i <= n; i++)
+                print "critical-path ratchet: --update kept unscoreable row: " dropped[i] > "/dev/stderr"
+            exit (n > 0)
+        }
+    ' "$updated" "$MANIFEST" > "$tmpdir/manifest.new" || awk_status=$?
+    mv "$tmpdir/manifest.new" "$MANIFEST"
+    echo "critical-path manifest updated: $(grep -cvE '^[[:space:]]*(#|$)' "$MANIFEST") data rows"
+    exit "${awk_status:-0}"
 fi
 
 if [ "$status" -eq 0 ]; then
