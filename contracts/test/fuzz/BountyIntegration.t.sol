@@ -138,12 +138,14 @@ contract BountyIntegrationFuzzTest is Test {
         integration.processBatchMappings(ids);
     }
 
-    function testFuzz_ProcessBatchCountsFailures(uint8 n) public {
+    function testFuzz_ProcessBatchSkipsUnknownIds(uint8 n) public {
         n = uint8(bound(n, 1, 50));
 
         uint256[] memory ids = new uint256[](n);
         for (uint256 i = 0; i < n; i++) {
-            ids[i] = i; // nonexistent -> failure via try/catch
+            // #3636: ids that were never mapped are skipped, not counted
+            // as failures — and batch ids no longer consume mapping ids.
+            ids[i] = integration.integrationCounter() + i;
         }
 
         vm.prank(integrator);
@@ -152,8 +154,11 @@ contract BountyIntegrationFuzzTest is Test {
         (, , BountyIntegration.IntegrationStatus st, , , uint256 successCount, uint256 failureCount) =
             integration.getBatchRequest(0);
         assertEq(successCount, 0);
-        assertEq(failureCount, n);
+        assertEq(failureCount, 0);
         assertEq(uint256(st), uint256(BountyIntegration.IntegrationStatus.COMPLETED));
+        // The batch consumed batchCounter, not integrationCounter.
+        assertEq(integration.integrationCounter(), 0);
+        assertEq(integration.batchCounter(), 1);
     }
 
     function testFuzz_UpdateConfiguration(uint256 threshold, uint256 batchLimit, uint256 gasThreshold) public {
@@ -401,5 +406,41 @@ contract BountyIntegrationFuzzTest is Test {
 
         (,,,,,, AgentBounty.SubmissionStatus subStatus,) = bounty.getSubmission(submissionId);
         assertEq(uint256(subStatus), uint256(AgentBounty.SubmissionStatus.VERIFIED));
+    }
+
+    /// #3636: processBatchMappings must not re-run settled mappings or
+    /// consume mapping ids for batch records.
+    function test_BatchSkipsSettledAndUnknownMappings() public {
+        (AIToken token, AgentBounty bounty,, BountyIntegration integ,,) = _realFixture();
+        bytes32 perfHash = keccak256("perf-batch-3636");
+
+        // Inline processing settles the mapping COMPLETED at map time.
+        (, , uint256 mappingId) = _mapRealBounty(token, bounty, integ, perfHash, 95);
+        uint256 mappingsBefore = integ.integrationCounter();
+
+        uint256[] memory ids = new uint256[](3);
+        ids[0] = mappingId;          // COMPLETED — must be skipped
+        ids[1] = mappingId + 999;    // never existed — must be skipped
+        ids[2] = mappingsBefore;     // one past the end — must be skipped
+
+        vm.prank(integrator);
+        integ.processBatchMappings(ids);
+
+        // The settled mapping was NOT overwritten to FAILED and nothing
+        // was counted as processed.
+        (,,, BountyIntegration.IntegrationStatus st,,,) = integ.getPerformanceMapping(mappingId);
+        assertEq(uint256(st), uint256(BountyIntegration.IntegrationStatus.COMPLETED));
+
+        (, , BountyIntegration.IntegrationStatus batchSt, , , uint256 successCount, uint256 failureCount) =
+            integ.getBatchRequest(0);
+        assertEq(uint256(batchSt), uint256(BountyIntegration.IntegrationStatus.COMPLETED));
+        assertEq(successCount, 0);
+        assertEq(failureCount, 0);
+
+        // Batch ids come from batchCounter: integrationCounter (the
+        // mapping id space) is untouched, pendingMappings stays empty.
+        assertEq(integ.integrationCounter(), mappingsBefore);
+        assertEq(integ.batchCounter(), 1);
+        assertEq(integ.getPendingMappings().length, 0);
     }
 }

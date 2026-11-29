@@ -22,6 +22,10 @@ contract BountyIntegration is Ownable, ReentrancyGuard {
     AIToken public paymentToken;
 
     uint256 public integrationCounter;
+    // #3636: batches get their own counter — sharing integrationCounter
+    // made batch ids collide with mapping ids (a batch id N satisfied
+    // mappingExists(N) and consumed a mapping slot).
+    uint256 public batchCounter;
     uint256 public autoVerificationThreshold = 90; // 90% accuracy for auto-verification
     uint256 public batchProcessingLimit = 50;
     uint256 public gasOptimizationThreshold = 100000;
@@ -225,7 +229,7 @@ contract BountyIntegration is Ownable, ReentrancyGuard {
     {
         require(_mappingIds.length <= batchProcessingLimit, "Batch too large");
 
-        uint256 batchId = integrationCounter++;
+        uint256 batchId = batchCounter++;
         BatchRequest storage batch = batchRequests[batchId];
         batch.batchId = batchId;
         batch.bountyIds = new uint256[](_mappingIds.length);
@@ -241,13 +245,29 @@ contract BountyIntegration is Ownable, ReentrancyGuard {
         uint256 failureCount = 0;
 
         for (uint256 i = 0; i < _mappingIds.length; i++) {
-            try this._processMappingInternal(_mappingIds[i], msg.sender) {
+            uint256 mappingId = _mappingIds[i];
+            // #3636: only existing PENDING mappings are processed. An
+            // unknown id, or one already settled inline at map time,
+            // used to be re-run — re-verifying a paid mapping — or
+            // overwritten to FAILED, and processed items stayed in
+            // pendingMappings forever.
+            if (mappingId >= integrationCounter) {
+                continue;
+            }
+            PerformanceMapping storage perfMap = performanceMappings[mappingId];
+            if (perfMap.status != IntegrationStatus.PENDING) {
+                continue;
+            }
+            try this._processMappingInternal(mappingId, msg.sender) {
+                perfMap.status = IntegrationStatus.COMPLETED;
+                perfMap.processedAt = block.timestamp;
                 successCount++;
             } catch {
-                performanceMappings[_mappingIds[i]].status = IntegrationStatus.FAILED;
-                performanceMappings[_mappingIds[i]].processedAt = block.timestamp;
+                perfMap.status = IntegrationStatus.FAILED;
+                perfMap.processedAt = block.timestamp;
                 failureCount++;
             }
+            _removeFromPending(mappingId);
         }
 
         batch.successCount = successCount;
