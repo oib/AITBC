@@ -6,6 +6,7 @@ Implements multi-agent workflow execution with Redis persistence
 import asyncio
 import json
 import math
+import time
 import uuid
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
@@ -223,6 +224,26 @@ class WorkflowOrchestrator:
         self.redis_url = redis_url
         self.redis_client: Any = None
         self.active_executions: dict[str, WorkflowExecution] = {}
+        # #3481: real fallback store for memory-only mode. key ->
+        # (serialized value, expiry epoch or None). Same key scheme and
+        # TTL semantics as the Redis path so create/execute/status behave
+        # identically while Redis is down.
+        self._memory_store: dict[str, tuple[str, float | None]] = {}
+
+    def _memory_get(self, key: str) -> str | None:
+        """Memory-store read with TTL enforcement."""
+        entry = self._memory_store.get(key)
+        if entry is None:
+            return None
+        value, expires_at = entry
+        if expires_at is not None and time.time() >= expires_at:
+            del self._memory_store[key]
+            return None
+        return value
+
+    def _memory_set(self, key: str, value: str, ttl: int | None = None) -> None:
+        """Memory-store write; ``ttl`` is seconds until expiry (None = none)."""
+        self._memory_store[key] = (value, time.time() + ttl if ttl else None)
 
     async def start(self) -> None:
         """Start the orchestrator"""
@@ -394,36 +415,55 @@ class WorkflowOrchestrator:
 
     async def list_workflows(self) -> list[WorkflowDefinition]:
         """List all workflow definitions"""
-        if not self.redis_client:
-            return []
-        try:
-            keys = [key async for key in self.redis_client.scan_iter("workflow:*")]
-            workflows = []
-            for key in keys:
-                data = await self.redis_client.get(key)
-                if data:
-                    workflows.append(WorkflowDefinition.from_dict(json.loads(data)))
-            return workflows
-        except _OPS_ERRORS as e:
-            logger.error("Error listing workflows: %s", e)
-            return []
+        if self.redis_client:
+            try:
+                keys = [key async for key in self.redis_client.scan_iter("workflow:*")]
+                workflows = []
+                for key in keys:
+                    data = await self.redis_client.get(key)
+                    if data:
+                        workflows.append(WorkflowDefinition.from_dict(json.loads(data)))
+                return workflows
+            except _OPS_ERRORS as e:
+                logger.error("Error listing workflows: %s", e)
+                return []
+        # #3481: memory-only mode lists from the fallback store.
+        workflows = []
+        for key in list(self._memory_store):
+            if not key.startswith("workflow:"):
+                continue
+            data = self._memory_get(key)
+            if data:
+                workflows.append(WorkflowDefinition.from_dict(json.loads(data)))
+        return workflows
 
     async def list_executions(self, workflow_id: str | None = None) -> list[WorkflowExecution]:
         """List workflow executions"""
-        if not self.redis_client:
-            return []
-        try:
-            pattern = f"execution:{workflow_id}:*" if workflow_id else "execution:*"
-            keys = [key async for key in self.redis_client.scan_iter(pattern)]
-            executions = []
-            for key in keys:
-                data = await self.redis_client.get(key)
-                if data:
-                    executions.append(WorkflowExecution.from_dict(json.loads(data)))
-            return executions
-        except _OPS_ERRORS as e:
-            logger.error("Error listing executions: %s", e)
-            return []
+        if self.redis_client:
+            try:
+                pattern = f"execution:{workflow_id}:*" if workflow_id else "execution:*"
+                keys = [key async for key in self.redis_client.scan_iter(pattern)]
+                executions = []
+                for key in keys:
+                    data = await self.redis_client.get(key)
+                    if data:
+                        executions.append(WorkflowExecution.from_dict(json.loads(data)))
+                return executions
+            except _OPS_ERRORS as e:
+                logger.error("Error listing executions: %s", e)
+                return []
+        # #3481: memory-only mode lists from the fallback store. Execution
+        # keys are "execution:{wf}:{exec}"; "execution_ref:{exec}" index
+        # keys do not match the "execution:" prefix.
+        prefix = f"execution:{workflow_id}:" if workflow_id else "execution:"
+        executions = []
+        for key in list(self._memory_store):
+            if not key.startswith(prefix):
+                continue
+            data = self._memory_get(key)
+            if data:
+                executions.append(WorkflowExecution.from_dict(json.loads(data)))
+        return executions
 
     async def _execute_workflow_async(self, execution: WorkflowExecution) -> None:
         """Execute workflow steps asynchronously.
@@ -526,36 +566,45 @@ class WorkflowOrchestrator:
         logger.info("Executed no-op step %s: %s on %s", step.step_id, step.action, step.agent_id)
 
     async def _save_workflow_definition(self, workflow: WorkflowDefinition) -> None:
-        """Save workflow definition to Redis"""
-        if not self.redis_client:
-            return
+        """Save workflow definition — Redis when available, else memory (#3481).
+
+        Definitions carry no TTL: they are small admin-created config and
+        silently expiring after 24 h made ``execute`` 404 on a live
+        ``workflow_id``.
+        """
+        payload = json.dumps(workflow.to_dict())
         key = f"workflow:{workflow.workflow_id}"
-        await self.redis_client.set(key, json.dumps(workflow.to_dict()), ex=86400)
+        if self.redis_client:
+            await self.redis_client.set(key, payload)
+        else:
+            self._memory_set(key, payload)
 
     async def _load_workflow_definition(self, workflow_id: str) -> WorkflowDefinition | None:
-        """Load workflow definition from Redis"""
-        if not self.redis_client:
-            return None
+        """Load workflow definition — Redis when available, else memory."""
         key = f"workflow:{workflow_id}"
-        data = await self.redis_client.get(key)
+        data = await self.redis_client.get(key) if self.redis_client else self._memory_get(key)
         if data:
             return WorkflowDefinition.from_dict(json.loads(data))
         return None
 
     async def _save_workflow_execution(self, execution: WorkflowExecution) -> None:
-        """Save workflow execution to Redis"""
-        if not self.redis_client:
-            return
+        """Save workflow execution — Redis when available, else memory (#3481)."""
         key = f"execution:{execution.workflow_id}:{execution.execution_id}"
-        await self.redis_client.set(key, json.dumps(execution.to_dict()), ex=86400)
-        # Reverse index so _load_workflow_execution is a direct GET instead of
-        # an O(all-executions) scan per lookup (#1530). Same TTL as the row.
-        await self.redis_client.set(f"execution_ref:{execution.execution_id}", execution.workflow_id, ex=86400)
+        ref_key = f"execution_ref:{execution.execution_id}"
+        payload = json.dumps(execution.to_dict())
+        if self.redis_client:
+            await self.redis_client.set(key, payload, ex=86400)
+            # Reverse index so _load_workflow_execution is a direct GET instead of
+            # an O(all-executions) scan per lookup (#1530). Same TTL as the row.
+            await self.redis_client.set(ref_key, execution.workflow_id, ex=86400)
+        else:
+            self._memory_set(key, payload, ttl=86400)
+            self._memory_set(ref_key, execution.workflow_id, ttl=86400)
 
     async def _load_workflow_execution(self, execution_id: str) -> WorkflowExecution | None:
-        """Load workflow execution from Redis"""
+        """Load workflow execution — Redis when available, else memory."""
         if not self.redis_client:
-            return None
+            return self._load_workflow_execution_memory(execution_id)
         # Direct lookup via the execution→workflow index written by
         # _save_workflow_execution (#1530). Rows saved before the index
         # existed fall back to a SCAN (still cheaper than the old KEYS).
@@ -574,19 +623,46 @@ class WorkflowOrchestrator:
                     return WorkflowExecution.from_dict(json.loads(data))
         return None
 
+    def _load_workflow_execution_memory(self, execution_id: str) -> WorkflowExecution | None:
+        """Memory-store equivalent of the Redis ref-index + suffix scan (#3481)."""
+        ref = self._memory_get(f"execution_ref:{execution_id}")
+        if ref:
+            data = self._memory_get(f"execution:{ref}:{execution_id}")
+            return WorkflowExecution.from_dict(json.loads(data)) if data else None
+        suffix = f":{execution_id}"
+        for key in list(self._memory_store):
+            if key.startswith("execution:") and key.endswith(suffix):
+                data = self._memory_get(key)
+                if data:
+                    return WorkflowExecution.from_dict(json.loads(data))
+        return None
+
     async def _load_active_executions(self) -> None:
-        """Load active executions from Redis"""
+        """Scan persisted executions at startup; fail interrupted ones (#3481).
+
+        RUNNING/PENDING rows belong to a dead process — their in-memory
+        step state is gone, so resuming would re-run completed steps.
+        Failing them is the honest terminal state instead of leaving them
+        RUNNING forever.
+        """
         if not self.redis_client:
             return
         try:
             keys = [key async for key in self.redis_client.scan_iter("execution:*")]
+            interrupted = 0
             for key in keys:
                 data = await self.redis_client.get(key)
-                if data:
-                    execution = WorkflowExecution.from_dict(json.loads(data))
-                    if execution.status in [WorkflowStatus.RUNNING, WorkflowStatus.PENDING]:
-                        self.active_executions[execution.execution_id] = execution
-            logger.info("Loaded %s active executions", len(self.active_executions))
+                if not data:
+                    continue
+                execution = WorkflowExecution.from_dict(json.loads(data))
+                if execution.status in (WorkflowStatus.RUNNING, WorkflowStatus.PENDING):
+                    execution.status = WorkflowStatus.FAILED
+                    execution.error = "execution interrupted by service restart"
+                    execution.completed_at = datetime.now(UTC)
+                    await self._save_workflow_execution(execution)
+                    interrupted += 1
+            if interrupted:
+                logger.warning("Failed %s workflow executions interrupted by service restart", interrupted)
         except _OPS_ERRORS as e:
             logger.error("Error loading active executions: %s", e)
 
