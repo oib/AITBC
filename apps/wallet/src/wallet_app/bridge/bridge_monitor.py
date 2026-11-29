@@ -75,6 +75,10 @@ BRIDGE_ENABLED = os.getenv("BRIDGE_ENABLED", "false").lower() == "true"
 # It stays off unless explicitly enabled, and it should never hold a payout
 # key (see the key-split plan).
 DEPOSIT_MONITOR_ENABLED = os.getenv("BRIDGE_DEPOSIT_MONITOR_ENABLED", "false").lower() == "true"
+# The withdraw-lane duplicates that used to live here (WITHDRAW_ENABLED,
+# WITHDRAW_POLL_INTERVAL, MIN_AIT_WITHDRAW, ETH_WITHDRAW_MIN_RESERVE) were
+# dead constants — the live copies are in bridge_withdraw_monitor, which
+# parses them lazily and validates them at startup (#3339).
 
 BLOCKCHAIN_RPC_URL = os.getenv("BLOCKCHAIN_RPC_URL", "http://localhost:8202")
 GENESIS_WALLET_ADDRESS = os.getenv("GENESIS_WALLET_ADDRESS", "")

@@ -25,6 +25,7 @@ from aitbc_errors import AITBCError
 from wallet_app.utc_time import parse_stored, utc_now
 
 from .bridge_db import get_withdrawal_by_ait_tx_hash
+from .bridge_withdraw_config import NETWORK_CHAIN_IDS, chain_id_for_network
 
 # Expected failure surface: ETH/EVM RPC HTTP I/O (httpx), lazy eth_*
 # imports (ImportError), key/address decode (ValueError/TypeError),
@@ -55,20 +56,14 @@ BLOCKCHAIN_RPC_URL = os.getenv("BLOCKCHAIN_RPC_URL", "http://localhost:8202")
 _WITHDRAW_PAGE_SIZE = 50
 _MAX_PAGES_PER_POLL = 20
 
-_NETWORK_CHAIN_IDS = {
-    "mainnet": 1,
-    "sepolia": 11155111,
-    "goerli": 5,
-    "holesky": 17000,
-}
+# Kept as the historical private re-export name; the authoritative map and
+# strict resolver live in bridge_withdraw_config (#3339).
+_NETWORK_CHAIN_IDS = NETWORK_CHAIN_IDS
 
 
 def _eth_chain_id() -> int:
-    """Return the Ethereum chain id for the configured network."""
-    try:
-        return int(ETH_NETWORK)
-    except _OPS_ERRORS:
-        return _NETWORK_CHAIN_IDS.get(ETH_NETWORK.lower(), 11155111)
+    """Return the configured chain id; unknown networks refuse to sign (#3339)."""
+    return chain_id_for_network(ETH_NETWORK)
 
 
 def _is_valid_eth_address(address: str) -> bool:
