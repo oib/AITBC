@@ -8,7 +8,7 @@ import asyncio
 import json
 import math
 from collections.abc import Callable
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from datetime import UTC, datetime, timedelta
 from enum import StrEnum
 from typing import Any
@@ -301,9 +301,14 @@ class AgentRegistry:
                             agent_info.agent_id,
                         )
                         return False
+                # #3474: persist BEFORE committing memory — a failed Redis
+                # write used to leave the agent live in memory while the
+                # durable copy kept the old state, so a restart resurrected
+                # or split the binding. The save runs under the lock so an
+                # older snapshot can never land after a newer one.
+                await self._save_agent_to_redis(agent_info)
                 self.agents[agent_info.agent_id] = agent_info
                 self._update_indexes(agent_info)
-            await self._save_agent_to_redis(agent_info)
             await self._publish_agent_event("agent_registered", agent_info)
             logger.info("Agent %s registered successfully", agent_info.agent_id)
             return True
@@ -343,9 +348,14 @@ class AgentRegistry:
                         agent_id,
                     )
                     return "conflict"
+                # #3474: serialize the post-rotation state, persist it,
+                # THEN commit — a failed save leaves memory (and therefore
+                # the live binding) untouched, so the router's 500 cannot
+                # strand a rotated-in-memory/old-on-disk split.
+                updated = replace(agent, identity_address=identity_address, registered_proof=registered_proof)
+                await self._save_agent_to_redis(updated)
                 agent.identity_address = identity_address
                 agent.registered_proof = registered_proof
-            await self._save_agent_to_redis(agent)
             logger.info("Agent %s identity rotated to %s", agent_id, identity_address)
             return "updated"
         except _OPS_ERRORS as e:
@@ -360,9 +370,12 @@ class AgentRegistry:
                     logger.warning("Agent %s not found for unregistration", agent_id)
                     return False
                 agent_info = self.agents[agent_id]
+                # #3474: delete the durable record first — a failed Redis
+                # delete used to leave the agent gone from memory while the
+                # record survived, so a restart resurrected it.
+                await self._remove_agent_from_redis(agent_id)
                 del self.agents[agent_id]
                 self._remove_from_indexes(agent_info)
-            await self._remove_agent_from_redis(agent_id)
             await self._publish_agent_event("agent_unregistered", agent_info)
             logger.info("Agent %s unregistered successfully", agent_id)
             return True
@@ -376,16 +389,22 @@ class AgentRegistry:
         """Update agent status and metrics"""
         try:
             async with self._lock:
-                if agent_id not in self.agents:
+                agent_info = self.agents.get(agent_id)
+                if agent_info is None:
                     logger.warning("Agent %s not found for status update", agent_id)
                     return False
-                agent_info = self.agents[agent_id]
+                # #3474: build the post-update state, persist it, then commit
+                # in place — a failed save leaves memory untouched.
+                new_heartbeat = datetime.now(UTC)
+                merged_metrics = {**agent_info.load_metrics, **load_metrics} if load_metrics else agent_info.load_metrics
+                candidate = replace(agent_info, status=status, last_heartbeat=new_heartbeat, load_metrics=merged_metrics)
+                candidate.health_score = self._calculate_health_score(candidate)
+                await self._save_agent_to_redis(candidate)
                 agent_info.status = status
-                agent_info.last_heartbeat = datetime.now(UTC)
+                agent_info.last_heartbeat = new_heartbeat
                 if load_metrics:
                     agent_info.load_metrics.update(load_metrics)
-                agent_info.health_score = self._calculate_health_score(agent_info)
-            await self._save_agent_to_redis(agent_info)
+                agent_info.health_score = candidate.health_score
             await self._publish_agent_event("agent_status_updated", agent_info)
             return True
         except _OPS_ERRORS as e:
@@ -411,9 +430,12 @@ class AgentRegistry:
                 if agent_info is None:
                     logger.warning("Agent %s not found for inactive mark", agent_id)
                     return False
+                # #3474: persist the post-update state before committing.
+                candidate = replace(agent_info, status=AgentStatus.INACTIVE)
+                candidate.health_score = self._calculate_health_score(candidate)
+                await self._save_agent_to_redis(candidate)
                 agent_info.status = AgentStatus.INACTIVE
-                agent_info.health_score = self._calculate_health_score(agent_info)
-            await self._save_agent_to_redis(agent_info)
+                agent_info.health_score = candidate.health_score
             await self._publish_agent_event("agent_status_updated", agent_info)
             return True
         except _OPS_ERRORS as e:
@@ -424,13 +446,17 @@ class AgentRegistry:
         """Update agent heartbeat"""
         try:
             async with self._lock:
-                if agent_id not in self.agents:
+                agent_info = self.agents.get(agent_id)
+                if agent_info is None:
                     logger.warning("Agent %s not found for heartbeat", agent_id)
                     return False
-                agent_info = self.agents[agent_id]
-                agent_info.last_heartbeat = datetime.now(UTC)
-                agent_info.health_score = self._calculate_health_score(agent_info)
-            await self._save_agent_to_redis(agent_info)
+                # #3474: persist the post-update state before committing.
+                new_heartbeat = datetime.now(UTC)
+                candidate = replace(agent_info, last_heartbeat=new_heartbeat)
+                candidate.health_score = self._calculate_health_score(candidate)
+                await self._save_agent_to_redis(candidate)
+                agent_info.last_heartbeat = new_heartbeat
+                agent_info.health_score = candidate.health_score
             return True
         except _OPS_ERRORS as e:
             logger.error("Error updating heartbeat for %s: %s", agent_id, e)
