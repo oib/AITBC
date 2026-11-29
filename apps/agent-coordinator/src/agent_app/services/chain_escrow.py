@@ -399,10 +399,18 @@ def reconcile_rejected_lock(escrow_rpc: ChainEscrowClient | None, entry: Any) ->
     tx_hash = getattr(entry, "tx_hash_lock", None)
     if not tx_hash:
         return False
-    info = escrow_rpc.transaction_status(str(tx_hash), chain_id=getattr(entry, "chain_id", None))
+    # #3453: a sealed lock tx can never be apply-rejected — stamp it once and
+    # stop re-probing every sweep pass. The stamp stores the tx hash, so a
+    # replacement lock attempt (new hash) probes again on its own.
+    if entry.metadata.get("lock_tx_confirmed") == str(tx_hash):
+        return False
+    info = _settle_tx_info(escrow_rpc, tx_hash, getattr(entry, "chain_id", None))
+    if _tx_sealed_forever(info):
+        entry.metadata["lock_tx_confirmed"] = str(tx_hash)
+        return False
     # The endpoint's mempool fallback tags pending views with state="pending";
     # only a durable rejected row (no pending marker) proves the lock is dead.
-    if not isinstance(info, dict) or info.get("status") != "rejected" or info.get("state") == "pending":
+    if info is None or info.get("status") != "rejected" or info.get("state") == "pending":
         return False
     entry.status = EscrowStatus.REJECTED
     reason = info.get("rejected_reason") or "lock transaction rejected on-chain"
@@ -410,19 +418,42 @@ def reconcile_rejected_lock(escrow_rpc: ChainEscrowClient | None, entry: Any) ->
     return True
 
 
-def _settle_tx_rejected(escrow_rpc: ChainEscrowClient, entry: Any, tx_hash: Any, chain_id: Any) -> str | None:
-    """Return the rejection reason when ``tx_hash`` is proven dead on-chain.
-
-    ``None`` for every non-proof: probe failure, still pending/confirmed, or
-    a mempool-pending view (``state == "pending"``) — only a durable rejected
-    row settles the question, same rule as ``reconcile_rejected_lock``.
-    """
+def _settle_tx_info(escrow_rpc: ChainEscrowClient, tx_hash: Any, chain_id: Any) -> dict[str, Any] | None:
+    """Probe the settle/lock tx record once; ``None`` for no hash or a failed read."""
     if not tx_hash:
         return None
     info = escrow_rpc.transaction_status(str(tx_hash), chain_id=chain_id)
-    if not isinstance(info, dict) or info.get("status") != "rejected" or info.get("state") == "pending":
+    return info if isinstance(info, dict) else None
+
+
+def _settle_tx_rejected_reason(info: dict[str, Any] | None) -> str | None:
+    """Return the rejection reason from a probed tx record.
+
+    ``None`` for every non-proof: probe failure (``info is None``), still
+    pending/confirmed, or a mempool-pending view (``state == "pending"``) —
+    only a durable rejected row settles the question, same rule as
+    ``reconcile_rejected_lock``.
+    """
+    if info is None or info.get("status") != "rejected" or info.get("state") == "pending":
         return None
     return str(info.get("rejected_reason") or "settlement transaction rejected on-chain")
+
+
+def _tx_sealed_forever(info: dict[str, Any] | None) -> bool:
+    """True only for a durably sealed tx — the same proof bar as ``lock_tx_sealed``.
+
+    A sealed transaction can never be apply-rejected later, so once this
+    answers True the reconcile question for that tx hash is settled forever
+    (#3453): the caller stamps ``metadata[<leg>_tx_confirmed] = tx_hash`` and
+    later passes skip the probe. A replacement attempt records a new hash and
+    the stamp stops matching, so probing resumes on its own.
+    """
+    return (
+        info is not None
+        and info.get("status") == "confirmed"
+        and info.get("block_height") is not None
+        and info.get("state") != "pending"
+    )
 
 
 def reconcile_rejected_release(escrow_rpc: ChainEscrowClient | None, entry: Any) -> bool:
@@ -440,7 +471,16 @@ def reconcile_rejected_release(escrow_rpc: ChainEscrowClient | None, entry: Any)
     """
     if escrow_rpc is None or getattr(entry, "status", None) != EscrowStatus.RELEASED:
         return False
-    reason = _settle_tx_rejected(escrow_rpc, entry, getattr(entry, "tx_hash_release", None), getattr(entry, "chain_id", None))
+    tx_hash = getattr(entry, "tx_hash_release", None)
+    # #3453: skip legs already proven sealed — the stamp is the tx hash, so a
+    # replacement release attempt (new hash) probes again on its own.
+    if tx_hash and entry.metadata.get("release_tx_confirmed") == str(tx_hash):
+        return False
+    info = _settle_tx_info(escrow_rpc, tx_hash, getattr(entry, "chain_id", None))
+    if _tx_sealed_forever(info):
+        entry.metadata["release_tx_confirmed"] = str(tx_hash)
+        return False
+    reason = _settle_tx_rejected_reason(info)
     if reason is None:
         return False
     entry.status = EscrowStatus.LOCKED
@@ -461,7 +501,15 @@ def reconcile_rejected_refund(escrow_rpc: ChainEscrowClient | None, entry: Any) 
     """
     if escrow_rpc is None or getattr(entry, "status", None) != EscrowStatus.REFUNDED:
         return False
-    reason = _settle_tx_rejected(escrow_rpc, entry, getattr(entry, "tx_hash_refund", None), getattr(entry, "chain_id", None))
+    tx_hash = getattr(entry, "tx_hash_refund", None)
+    # #3453: same sealed-forever skip as the release leg.
+    if tx_hash and entry.metadata.get("refund_tx_confirmed") == str(tx_hash):
+        return False
+    info = _settle_tx_info(escrow_rpc, tx_hash, getattr(entry, "chain_id", None))
+    if _tx_sealed_forever(info):
+        entry.metadata["refund_tx_confirmed"] = str(tx_hash)
+        return False
+    reason = _settle_tx_rejected_reason(info)
     if reason is None:
         return False
     entry.status = EscrowStatus.LOCKED

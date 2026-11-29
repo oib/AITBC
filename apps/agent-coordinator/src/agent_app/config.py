@@ -197,6 +197,8 @@ class Settings(ServiceSettings):
     task_payment_terminal_grace_seconds: float = float(os.getenv("TASK_PAYMENT_TERMINAL_GRACE_SECONDS", "900"))
     # not-money: max candidates per pass
     task_payment_terminal_sweep_batch_size: int = int(os.getenv("TASK_PAYMENT_TERMINAL_SWEEP_BATCH_SIZE", "25"))
+    # not-money: max unproven escrow legs probed per expire-sweep pass (#3453)
+    task_payment_reconcile_batch_size: int = int(os.getenv("TASK_PAYMENT_RECONCILE_BATCH_SIZE", "25"))
     task_payment_terminal_sweep_dry_run: bool = os.getenv("TASK_PAYMENT_TERMINAL_SWEEP_DRY_RUN", "").strip().lower() in (
         "1",
         "true",
