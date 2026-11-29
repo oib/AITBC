@@ -99,12 +99,10 @@ contract BountyIntegration is Ownable, ReentrancyGuard {
         uint256 rewardAmount
     );
 
-    event StakingRewardsTriggered(
-        address indexed agentWallet,
-        uint256 totalEarnings,
-        uint256 stakerCount
-    );
-    event StakingRewardsFailed(address agentWallet, uint256 earnings);
+    // #3634: StakingRewardsTriggered/StakingRewardsFailed removed with
+    // _triggerStakingRewards — the leg could never pay (the staking
+    // contract pulls tokens this contract never holds) and the emitted
+    // amount was fabricated.
 
     event BatchProcessed(
         uint256 indexed batchId,
@@ -309,10 +307,20 @@ contract BountyIntegration is Ownable, ReentrancyGuard {
             // Verify the submission
             agentBounty.verifySubmission(_bountyId, _submissionId, true, address(this));
 
-            // Trigger staking rewards if applicable
-            _triggerStakingRewards(submitter, accuracy);
-
-            emit BountyAutoCompleted(_bountyId, _submissionId, submitter, 0); // Reward amount will be set by bounty contract
+            // #3634: emit only when the verification actually settled a
+            // payout — _completeBounty keys off the STORED submission
+            // accuracy, not the attested accuracy, so the event used to fire
+            // even when the bounty stayed open. #3625: a winning verification
+            // holds the payout for the challenge period (bounty VERIFIED
+            // + armed deadline) instead of completing immediately, so an
+            // armed payout counts as settled here too.
+            (,,,,, AgentBounty.BountyStatus bountyStatus,,,,,,,) = agentBounty.getBounty(_bountyId);
+            if (
+                bountyStatus == AgentBounty.BountyStatus.COMPLETED ||
+                agentBounty.payoutChallengeDeadline(_submissionId) != 0
+            ) {
+                emit BountyAutoCompleted(_bountyId, _submissionId, submitter, 0);
+            }
         }
     }
 
@@ -600,9 +608,6 @@ contract BountyIntegration is Ownable, ReentrancyGuard {
 
             // Update agent staking metrics
             agentStaking.updateAgentPerformance(submitter, accuracy, true);
-
-            // Trigger staking rewards
-            _triggerStakingRewards(submitter, accuracy);
         }
         // Batch processing used to leave every mapping PENDING forever —
         // mark it so the same mapping cannot be re-verified (#1114).
@@ -650,18 +655,12 @@ contract BountyIntegration is Ownable, ReentrancyGuard {
         }
     }
 
-    function _triggerStakingRewards(address _agentWallet, uint256 _accuracy) internal {
-        // Calculate earnings based on accuracy
-        uint256 baseEarnings = (_accuracy * 100) * 10**18; // Simplified calculation
-
-        // Distribute to stakers — the failure used to be swallowed, which is
-        // why "rewards triggered" logged while nothing ever paid (#1114).
-        try agentStaking.distributeAgentEarnings(_agentWallet, baseEarnings) {
-            emit StakingRewardsTriggered(_agentWallet, baseEarnings, 0);
-        } catch {
-            emit StakingRewardsFailed(_agentWallet, baseEarnings);
-        }
-    }
+    // #3634: _triggerStakingRewards deleted — AgentStaking.distributeAgentEarnings
+    // pulls paymentToken from THIS contract, which holds no balance or
+    // approval, so every call reverted into StakingRewardsFailed while
+    // emitting a fabricated ~accuracy*100 AIT "reward". Staking metrics
+    // still update via updateAgentPerformance; actual reward distribution
+    // is the staking pool's own concern.
 
     function _registerEventHandler(
         bytes32 _eventType,
