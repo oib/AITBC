@@ -625,13 +625,16 @@ def _parse_coin_request(content: str, sender: str) -> tuple[Any, str]:
     return INITIAL_COIN_AMOUNT, sender
 
 
-def _pending_coin_response(
+async def _pending_coin_response(
     sender: str, amount: int, wallet_address: str, reason: str | None, extra_message: str = ""
 ) -> dict[str, Any]:
     """Parked-for-review response; also writes the PENDING ledger row."""
+    # #3413: the ledger write is synchronous sqlite (30s busy timeout) —
+    # keep it off the event loop.
+    request_id = await asyncio.to_thread(_agent_stream._record_pending_coin_request, sender, amount, wallet_address)
     return {
         "action": "coin_request_received",
-        "request_id": _agent_stream._record_pending_coin_request(sender, amount, wallet_address),
+        "request_id": request_id,
         "amount": amount,
         "wallet_address": wallet_address,
         "status": "pending_approval",
@@ -764,7 +767,7 @@ async def _repeat_coin_request(
     approval_decision = await asyncio.to_thread(strategy.approve, approval_request)
     if not approval_decision["approved"]:
         # Strategy rejected or pending — record in DB for manual review
-        return _pending_coin_response(
+        return await _pending_coin_response(
             sender,
             amount,
             wallet_address,
@@ -777,15 +780,17 @@ async def _repeat_coin_request(
     # pair let two concurrent grants both pass the same 'spent' read and both
     # pay. Repeat grants are legitimate here (the strategy ruled on them), so
     # no first-grant dedupe gate.
-    claim_id, outcome, why = _budgeted_claim_coin_request(sender, amount, wallet_address)
+    # #3413: budget read + claim insert is synchronous sqlite — off the loop.
+    claim_id, outcome, why = await asyncio.to_thread(_budgeted_claim_coin_request, sender, amount, wallet_address)
     if outcome == "budget":
-        return _pending_coin_response(sender, amount, wallet_address, why)
+        return await _pending_coin_response(sender, amount, wallet_address, why)
     if claim_id is None:
         return {
             "action": "coin_request_failed",
             "error": "coin-request ledger unavailable — not paying without a record",
         }
-    tx_hash, err = _sign_submit_claim(wallet_address, amount, claim_id)
+    # Signing + the 10s RPC submit are synchronous too — same offload.
+    tx_hash, err = await asyncio.to_thread(_sign_submit_claim, wallet_address, amount, claim_id)
     if err is not None:
         return err
     await _grant_confirmation(
@@ -820,9 +825,12 @@ async def _first_coin_request(sender: str, wallet_address: str, connection_manag
             "action": "coin_request_failed",
             "error": "automatic approval ceiling does not allow the initial grant",
         }
-    claim_id, outcome, why = _budgeted_claim_coin_request(sender, grant_amount, wallet_address, first_grant=True)
+    # #3413: budget read + claim insert is synchronous sqlite — off the loop.
+    claim_id, outcome, why = await asyncio.to_thread(
+        _budgeted_claim_coin_request, sender, grant_amount, wallet_address, first_grant=True
+    )
     if outcome == "budget":
-        return _pending_coin_response(sender, grant_amount, wallet_address, why)
+        return await _pending_coin_response(sender, grant_amount, wallet_address, why)
 
     # The row exists BEFORE the payout (#1082): a claim marker stands in for
     # the tx hash so a mid-send crash leaves a findable claim instead of an
@@ -834,7 +842,7 @@ async def _first_coin_request(sender: str, wallet_address: str, connection_manag
         # Lost the race: another claim for this sender/wallet committed
         # between the earlier probe and this insert. Park for review exactly
         # like a detected prior grant — never pay twice.
-        return _pending_coin_response(
+        return await _pending_coin_response(
             sender,
             grant_amount,
             wallet_address,
@@ -852,7 +860,8 @@ async def _first_coin_request(sender: str, wallet_address: str, connection_manag
         grant_amount,
         wallet_address,
     )
-    tx_hash, err = _sign_submit_claim(wallet_address, grant_amount, claim_id)
+    # Signing + the 10s RPC submit are synchronous too — same offload.
+    tx_hash, err = await asyncio.to_thread(_sign_submit_claim, wallet_address, grant_amount, claim_id)
     if err is not None:
         return err
     await _grant_confirmation(
@@ -908,9 +917,10 @@ async def request_coins_handler(
 
         # Check if this sender has already received initial coins. An
         # unreadable ledger is not "no prior grant" — park for review (#1082).
-        prior = _agent_stream._has_received_initial_coins(sender, wallet_address)
+        # #3413: the probe is synchronous sqlite — off the event loop.
+        prior = await asyncio.to_thread(_agent_stream._has_received_initial_coins, sender, wallet_address)
         if prior is None:
-            return _pending_coin_response(sender, amount, wallet_address, "the coin-request ledger is unreadable")
+            return await _pending_coin_response(sender, amount, wallet_address, "the coin-request ledger is unreadable")
         if prior:
             logger.info("Coin request from %s: already received initial coins — running approval strategy", sender)
             return await _repeat_coin_request(sender, amount, wallet_address, connection_manager)
