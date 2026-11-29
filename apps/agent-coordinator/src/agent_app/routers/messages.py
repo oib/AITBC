@@ -516,13 +516,20 @@ async def send_encrypted_message(request: Request, req: SendMessageRequest) -> d
         message_data["status"] = status
         message_data["sent_at"] = sent_at
 
+        stored = False
         if state.message_storage:
             redis_message_data = {k: str(v) if not isinstance(v, str) else v for k, v in message_data.items()}
             redis_message_data["message_id"] = message_id
-            await state.message_storage.store_message(message_id, redis_message_data)
+            stored = await state.message_storage.store_message(message_id, redis_message_data)
             # Update to delivered explicitly so the record reflects the actual outcome.
             if ws_delivered:
                 await state.message_storage.update_message_status(message_id, "delivered")
+
+        # #3439: a message that was neither WS-delivered nor persisted must
+        # not answer 200 — and must not stamp escrow evidence for a send
+        # that left no durable trace.
+        if not ws_delivered and not stored:
+            raise HTTPException(status_code=503, detail="Message could not be delivered or persisted")
 
         _note_task_escrow_evidence(req, message_id, signature_status)
 
@@ -831,8 +838,9 @@ async def _send_broadcast_to_agent(agent: Any, request: BroadcastRequest, messag
     }
     stored = False
     if state.message_storage:
-        await state.message_storage.store_message(message.id, message_data)
-        stored = True
+        # #3439: honor store_message's result — a failed persist must not
+        # list the agent as a broadcast recipient.
+        stored = await state.message_storage.store_message(message.id, message_data)
     if state.communication_manager:
         await state.communication_manager.send_message("broadcast", message)
     return stored

@@ -1837,6 +1837,16 @@
                 }
               }
             }
+          },
+          "503": {
+            "description": "Message could not be delivered or persisted",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
           }
         }
       }
