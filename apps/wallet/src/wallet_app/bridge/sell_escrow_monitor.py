@@ -183,6 +183,18 @@ def _positive_int_env(env: str, default: str) -> int:
     return value
 
 
+def _payout_fraction_env() -> Decimal:
+    """``BRIDGE_MAX_PAYOUT_FRACTION`` is a fraction: ``0 < f <= 1`` (#3357).
+
+    ``_decimal_env`` already refuses non-finite/non-positive; a value above
+    # 1 would size releases off more than the whole float.
+    """
+    value = _decimal_env("BRIDGE_MAX_PAYOUT_FRACTION", "0.5")
+    if value > 1:
+        raise ValueError(f"BRIDGE_MAX_PAYOUT_FRACTION={value} must be <= 1")
+    return value
+
+
 def _sell_config() -> SellConfig:
     """Parse and validate sell-escrow env config.
 
@@ -210,33 +222,59 @@ def _sell_config() -> SellConfig:
     if not chain_id:
         raise ValueError("CHAIN_ID not configured — refusing to sign escrow sweeps")
 
+    escrow_addr = canonical_address(escrow_address)
+    treasury_addr = canonical_address(treasury)
+    # #3357: treasury == escrow turns every orphan refund into an
+    # escrow→escrow sweep that locks again and refunds again — an endless
+    # loop burning the 0.01 AIT sweep fee each cycle.
+    if escrow_addr.lower() == treasury_addr.lower():
+        raise ValueError("SELL_TREASURY_ADDRESS must differ from AIT_SELL_ESCROW — escrow→escrow refunds loop forever")
+
+    max_eth_per_tx = _decimal_env("SELL_MAX_ETH_PER_TX", "0.01")
+    max_eth_per_day = _decimal_env("SELL_MAX_ETH_PER_DAY", "0.03")
+    min_reserve_eth = _decimal_env("ETH_WITHDRAW_MIN_RESERVE", "0.005")
+    max_payout_fraction = _payout_fraction_env()
+    release_deadline_seconds = _positive_int_env("SELL_RELEASE_DEADLINE", "3600")
+    orphan_blocks = _positive_int_env("SELL_LOCK_ORPHAN_BLOCKS", "150")
+    # #1269: AIT-side seal depth a sell lock must reach before the monitor
+    # spends anything on it (ETH release or AIT refund). Same convention as
+    # bridge_withdraw_monitor.WITHDRAW_SEAL_DEPTH: defaults to the
+    # deposit-side BRIDGE_CONFIRMATIONS (3); a tip-height lock can still
+    # reorg out, which would leave ETH released against un-sealed AIT.
+    # #2895: route through _positive_int_env — a raw int() accepted
+    # SELL_SEAL_DEPTH=0/-1, silently disabling the reorg gate.
+    sell_seal_depth = _positive_int_env("SELL_SEAL_DEPTH", os.getenv("BRIDGE_CONFIRMATIONS", "3"))
+    # #3357: an orphan window shorter than the seal depth refunds locks
+    # before the depth gate has had its say.
+    if orphan_blocks < sell_seal_depth:
+        raise ValueError(
+            f"SELL_LOCK_ORPHAN_BLOCKS ({orphan_blocks}) must be >= the sell seal depth ({sell_seal_depth}) — "
+            "a shorter orphan window refunds before the depth gate"
+        )
+    quote_expiry_seconds = _positive_int_env("SELL_QUOTE_EXPIRY_SECONDS", "900")
+    # #3363: dead quotes ('expired'/'locked', unreferenced by an open
+    # lock) are purged past this age — the table was never pruned, so
+    # every per-shop quote request and poll full-scanned history.
+    quote_retention_seconds = _positive_int_env("SELL_QUOTE_RETENTION_SECONDS", "604800")
+    poll_interval = _positive_int_env("SELL_POLL_INTERVAL", "30")
+
     return SellConfig(
-        escrow_address=canonical_address(escrow_address),
+        escrow_address=escrow_addr,
         escrow_wallet_path=wallet_path,
         escrow_credential_file=credential_file,
         escrow_credential_name=credential_name,
-        treasury_address=canonical_address(treasury),
+        treasury_address=treasury_addr,
         chain_id=chain_id,
-        max_eth_per_tx=_decimal_env("SELL_MAX_ETH_PER_TX", "0.01"),
-        max_eth_per_day=_decimal_env("SELL_MAX_ETH_PER_DAY", "0.03"),
-        min_reserve_eth=_decimal_env("ETH_WITHDRAW_MIN_RESERVE", "0.005"),
-        max_payout_fraction=_decimal_env("BRIDGE_MAX_PAYOUT_FRACTION", "0.5"),
-        release_deadline_seconds=_positive_int_env("SELL_RELEASE_DEADLINE", "3600"),
-        orphan_blocks=_positive_int_env("SELL_LOCK_ORPHAN_BLOCKS", "150"),
-        # #1269: AIT-side seal depth a sell lock must reach before the monitor
-        # spends anything on it (ETH release or AIT refund). Same convention as
-        # bridge_withdraw_monitor.WITHDRAW_SEAL_DEPTH: defaults to the
-        # deposit-side BRIDGE_CONFIRMATIONS (3); a tip-height lock can still
-        # reorg out, which would leave ETH released against un-sealed AIT.
-        # #2895: route through _positive_int_env — a raw int() accepted
-        # SELL_SEAL_DEPTH=0/-1, silently disabling the reorg gate.
-        sell_seal_depth=_positive_int_env("SELL_SEAL_DEPTH", os.getenv("BRIDGE_CONFIRMATIONS", "3")),
-        quote_expiry_seconds=_positive_int_env("SELL_QUOTE_EXPIRY_SECONDS", "900"),
-        # #3363: dead quotes ('expired'/'locked', unreferenced by an open
-        # lock) are purged past this age — the table was never pruned, so
-        # every per-shop quote request and poll full-scanned history.
-        quote_retention_seconds=_positive_int_env("SELL_QUOTE_RETENTION_SECONDS", "604800"),
-        poll_interval=_positive_int_env("SELL_POLL_INTERVAL", "30"),
+        max_eth_per_tx=max_eth_per_tx,
+        max_eth_per_day=max_eth_per_day,
+        min_reserve_eth=min_reserve_eth,
+        max_payout_fraction=max_payout_fraction,
+        release_deadline_seconds=release_deadline_seconds,
+        orphan_blocks=orphan_blocks,
+        sell_seal_depth=sell_seal_depth,
+        quote_expiry_seconds=quote_expiry_seconds,
+        quote_retention_seconds=quote_retention_seconds,
+        poll_interval=poll_interval,
     )
 
 

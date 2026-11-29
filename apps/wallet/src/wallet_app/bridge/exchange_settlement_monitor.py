@@ -173,7 +173,9 @@ def _exchange_config() -> ExchangeCfg:
         # silently disabled the canonical-depth recheck.
         seal_depth=sellmon._positive_int_env("EXCHANGE_SETTLEMENT_SEAL_DEPTH", os.getenv("BRIDGE_CONFIRMATIONS", "3")),
         min_reserve_eth=sellmon._decimal_env("ETH_WITHDRAW_MIN_RESERVE", "0.005"),
-        max_payout_fraction=sellmon._decimal_env("BRIDGE_MAX_PAYOUT_FRACTION", "0.5"),
+        # #3357: same 0 < f <= 1 bound the sell lane enforces — one env
+        # var, one rule.
+        max_payout_fraction=sellmon._payout_fraction_env(),
     )
 
 
