@@ -95,9 +95,7 @@
           "content": {
             "application/json": {
               "schema": {
-                "additionalProperties": true,
-                "type": "object",
-                "title": "Query"
+                "$ref": "#/components/schemas/AgentDiscoveryQuery"
               }
             }
           },
@@ -7211,6 +7209,120 @@
   },
   "components": {
     "schemas": {
+      "AgentDiscoveryQuery": {
+        "properties": {
+          "agent_type": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/AgentType"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Agent type filter"
+          },
+          "status": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/AgentStatus"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Agent status filter"
+          },
+          "capabilities": {
+            "anyOf": [
+              {
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Capabilities",
+            "description": "Required capabilities (all must match)"
+          },
+          "services": {
+            "anyOf": [
+              {
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Services",
+            "description": "Required services (all must match)"
+          },
+          "tags": {
+            "anyOf": [
+              {
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Tags",
+            "description": "Required tags (all must match)"
+          },
+          "chain_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Chain Id",
+            "description": "Chain filter"
+          },
+          "island_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Island Id",
+            "description": "Island filter"
+          },
+          "min_health_score": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Min Health Score",
+            "description": "Minimum health score"
+          },
+          "limit": {
+            "title": "Limit",
+            "description": "Max results"
+          }
+        },
+        "type": "object",
+        "title": "AgentDiscoveryQuery",
+        "description": "Typed body for ``POST /v1/agents/discover`` (#3485).\n\nBad enum values and wrong field types now fail FastAPI validation with\n422 instead of reaching ``discover_agents`` as a silent empty match.\n``capabilities``/``services``/``tags`` must be lists \u2014 a bare string was\npreviously iterated character-by-character."
+      },
       "AgentLoginRequest": {
         "properties": {
           "agent_id": {
@@ -7378,6 +7490,18 @@
         ],
         "title": "AgentRegistrationRequest"
       },
+      "AgentStatus": {
+        "type": "string",
+        "enum": [
+          "active",
+          "inactive",
+          "busy",
+          "maintenance",
+          "error"
+        ],
+        "title": "AgentStatus",
+        "description": "Agent status enumeration"
+      },
       "AgentStatusUpdate": {
         "properties": {
           "status": {
@@ -7399,6 +7523,22 @@
           "status"
         ],
         "title": "AgentStatusUpdate"
+      },
+      "AgentType": {
+        "type": "string",
+        "enum": [
+          "coordinator",
+          "worker",
+          "specialist",
+          "monitor",
+          "gateway",
+          "orchestrator",
+          "inference",
+          "training",
+          "processing"
+        ],
+        "title": "AgentType",
+        "description": "Agent type enumeration"
       },
       "Body_recommend_action_v1_ai_learning_recommend_post": {
         "properties": {

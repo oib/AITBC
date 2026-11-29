@@ -590,6 +590,7 @@ async def discover_agents(
         if capability:
             query["capabilities"] = [capability]
         if agent_type:
+            _require_known_agent_type(agent_type)
             query["agent_type"] = agent_type
         if min_health_score > 0:
             query["min_health_score"] = min_health_score
@@ -715,6 +716,16 @@ async def get_agent_subscriptions(request: Request, agent_id: str, principal: Op
         raise HTTPException(status_code=500, detail="Internal server error") from e
 
 
+def _require_known_agent_type(agent_type: str) -> None:
+    """#3485: reject an unknown ``agent_type`` filter with 422 — the registry
+    raises ValueError for it, which these routes would otherwise turn into
+    a 500 (or, before the registry guard, a silent empty 200)."""
+    from ..routing.agent_discovery import AgentType
+
+    if agent_type not in {t.value for t in AgentType}:
+        raise HTTPException(status_code=422, detail=f"unknown agent_type: {agent_type}")
+
+
 def _parse_broadcast_enums(request: BroadcastRequest) -> tuple[Any, Any]:
     """Validate the request's message_type/priority strings into enums."""
     from ..protocols.communication import Priority
@@ -779,6 +790,7 @@ async def broadcast_message(request_http: Request, request: BroadcastRequest, pr
         message_type, priority = _parse_broadcast_enums(request)
         query: dict[str, Any] = {}
         if request.agent_type:
+            _require_known_agent_type(request.agent_type)
             query["agent_type"] = request.agent_type
         if request.capabilities:
             query["capabilities"] = request.capabilities

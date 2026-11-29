@@ -2,6 +2,8 @@ from typing import Any
 
 from pydantic import BaseModel, Field
 
+from .routing.agent_discovery import AgentStatus, AgentType
+
 
 class AgentRegistrationRequest(BaseModel):
     agent_id: str = Field(..., description="Unique agent identifier")
@@ -97,3 +99,26 @@ class BroadcastRequest(BaseModel):
     priority: str = Field("normal", description="Message priority")
     agent_type: str | None = Field(None, description="Filter by agent type")
     capabilities: list[str] | None = Field(None, description="Filter by capabilities")
+
+
+class AgentDiscoveryQuery(BaseModel):
+    """Typed body for ``POST /v1/agents/discover`` (#3485).
+
+    Bad enum values and wrong field types now fail FastAPI validation with
+    422 instead of reaching ``discover_agents`` as a silent empty match.
+    ``capabilities``/``services``/``tags`` must be lists — a bare string was
+    previously iterated character-by-character.
+    """
+
+    agent_type: AgentType | None = Field(None, description="Agent type filter")
+    status: AgentStatus | None = Field(None, description="Agent status filter")
+    capabilities: list[str] | None = Field(None, description="Required capabilities (all must match)")
+    services: list[str] | None = Field(None, description="Required services (all must match)")
+    tags: list[str] | None = Field(None, description="Required tags (all must match)")
+    chain_id: str | None = Field(None, description="Chain filter")
+    island_id: str | None = Field(None, description="Island filter")
+    min_health_score: float | None = Field(None, allow_inf_nan=False, description="Minimum health score")
+    # #1512 keeps ``limit`` tolerant: the registry clamps junk to the default
+    # rather than 422ing, so the field stays ``Any`` and the clamp in
+    # ``discover_agents`` remains the single authority.
+    limit: Any = Field(None, description="Max results")
