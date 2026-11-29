@@ -765,8 +765,8 @@ def get_sell_pending_eth_reserve(exclude_ait_tx_hash: str | None = None) -> Deci
     """ETH committed to sell locks that may still release — reserves float.
 
     Excludes `failed` rows: a failed lock's refund moves AIT, not ETH, so
-    counting it would park float forever (the wart ETH-7 §4 flagged in
-    get_pending_withdrawals does not repeat here).
+    counting it would park float forever (#3338 aligned the withdrawal
+    reserve's 'failed' handling the same way).
 
     ``exclude_ait_tx_hash`` (#2894) lets a release pass discount its own
     row: the row's eth_amount is already inside ``required`` for the

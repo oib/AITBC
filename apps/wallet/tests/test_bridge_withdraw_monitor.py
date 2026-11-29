@@ -2374,8 +2374,12 @@ class TestErrorRowLedger(TestWithdrawSealDepth):
         row = get_withdrawal_by_ait_tx_hash(tx["tx_hash"])
         assert row is not None
         assert row["status"] == "awaiting_depth"
+        # #3338 composition: even scan-error rows carry the best-effort
+        # reserve estimate when pricing itself is healthy.
+        assert Decimal(str(row["amount_eth"])) == Decimal("0.001")
 
-    def test_existing_row_left_authoritative(self, monitor_env):
+    @pytest.mark.asyncio
+    async def test_existing_row_left_authoritative(self, monitor_env):
         """A row that already exists (e.g. a priced 'pending' row whose
         release raised mid-flight) is left untouched — the error-ledger
         must not downgrade it to awaiting_depth."""
@@ -2390,7 +2394,7 @@ class TestErrorRowLedger(TestWithdrawSealDepth):
             amount_eth=Decimal("0.001"),
             status="pending",
         )
-        monitor_env._ledger_error_withdrawal(
+        await monitor_env._ledger_error_withdrawal(
             {
                 "tx_hash": tx_hash,
                 "sender": "0x" + "11" * 20,
