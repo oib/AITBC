@@ -85,11 +85,16 @@ if _install_auth_reload_signal is not None:
 
 
 def main() -> None:
+    # #3467: pass the already-built app object so uvicorn does not re-import
+    # ``agent_app.main`` — the import-string form ran ``create_app()``,
+    # ``configure_logging()`` and the SIGHUP install a second time and leaked
+    # the first file log handler. ``reload`` still needs the import string.
+    reload_enabled = os.getenv("UVICORN_RELOAD", "false").lower() in ("true", "1", "yes")
     uvicorn.run(
-        "agent_app.main:app",
+        "agent_app.main:app" if reload_enabled else app,
         host=settings.host,
         port=settings.port,
-        reload=os.getenv("UVICORN_RELOAD", "false").lower() in ("true", "1", "yes"),
+        reload=reload_enabled,
         log_level="warning",
         access_log=False,
     )

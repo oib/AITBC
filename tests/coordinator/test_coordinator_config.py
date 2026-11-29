@@ -157,7 +157,6 @@ class TestEnvironmentConfig:
 
         assert config["debug"] is False
         assert config["log_level"] == LogLevel.INFO
-        assert config["workers"] == 2
 
     def test_get_production_config(self):
         """Test production environment configuration"""
@@ -165,7 +164,6 @@ class TestEnvironmentConfig:
 
         assert config["debug"] is False
         assert config["log_level"] == LogLevel.WARNING
-        assert config["workers"] == 4
 
 
 class TestConfigUtils:

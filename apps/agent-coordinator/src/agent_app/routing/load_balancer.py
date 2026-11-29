@@ -415,9 +415,37 @@ class LoadBalancer:
         #1749: assignments had no reaper — an agent that never reported left
         ``pending_tasks`` elevated forever, eventually exhausting capacity.
         """
+        expired = self._expire_stale_assignments(max_age_seconds)
+        for assignment in expired:
+            self._persist_assignment(assignment)
+        return [assignment.task_id for assignment in expired]
+
+    def expire_stale_assignments_deferred(
+        self, max_age_seconds: float | None = None
+    ) -> tuple[list[str], list[TaskAssignment]]:
+        """#3467: like ``expire_stale_assignments`` but leaves the store writes
+        to the caller — the lifespan sweep runs the scan on the event loop
+        (balancer state must not mutate off-loop, #3477) and hands the
+        returned records to ``persist_assignments`` inside ``to_thread``.
+        """
+        expired = self._expire_stale_assignments(max_age_seconds)
+        return [assignment.task_id for assignment in expired], expired
+
+    def persist_assignments(self, assignments: list[TaskAssignment]) -> None:
+        """Best-effort store writes for assignments already marked terminal."""
+        for assignment in assignments:
+            self._persist_assignment(assignment)
+
+    def _expire_stale_assignments(self, max_age_seconds: float | None = None) -> list[TaskAssignment]:
+        """Mark stale pending assignments terminal; return them unpersisted.
+
+        Mutates only in-memory balancer state, so it is safe to call on the
+        event loop; callers needing the SQLite writes go through
+        ``_persist_assignment``/``persist_assignments`` (optionally off-loop).
+        """
         timeout = self._assignment_timeout_seconds if max_age_seconds is None else max_age_seconds
         now = datetime.now(UTC)
-        expired: list[str] = []
+        expired: list[TaskAssignment] = []
         for task_id, assignment in list(self.task_assignments.items()):
             if assignment.status != "pending":
                 continue
@@ -433,8 +461,7 @@ class LoadBalancer:
                 metrics.pending_tasks = max(0, metrics.pending_tasks - 1)
                 metrics.failed_tasks += 1
             self.failed_assignments += 1
-            self._persist_assignment(assignment)
-            expired.append(task_id)
+            expired.append(assignment)
             logger.warning("Task assignment %s timed out waiting for agent %s", task_id, agent_id)
         return expired
 
