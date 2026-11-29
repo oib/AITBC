@@ -402,6 +402,13 @@ contract AgentBounty is Ownable, ReentrancyGuard, Pausable {
         Bounty storage bounty = bounties[_bountyId];
         Submission storage submission = submissions[_submissionId];
 
+        // #3617: bind the submission to THIS bounty. Without it a verified
+        // submission from bounty A could be disputed against bounty B — the
+        // participant gate then passes on submission.submitter while the
+        // dispute fee and the frozen escrow are bounty B's.
+        require(_submissionId < submissionCounter, "Submission does not exist");
+        require(submission.bountyId == _bountyId, "Submission bounty mismatch");
+
         require(submission.status == SubmissionStatus.VERIFIED, "Can only dispute verified submissions");
         require(block.timestamp - submission.submissionTime <= 86400, "Dispute window expired"); // 24 hours
 
@@ -446,6 +453,11 @@ contract AgentBounty is Ownable, ReentrancyGuard, Pausable {
     ) external onlyOwner bountyExists(_bountyId) nonReentrant {
         Bounty storage bounty = bounties[_bountyId];
         Submission storage submission = submissions[_submissionId];
+
+        // #3617: same binding as disputeSubmission — a resolution must act on
+        // a submission that actually belongs to this bounty.
+        require(_submissionId < submissionCounter, "Submission does not exist");
+        require(submission.bountyId == _bountyId, "Submission bounty mismatch");
 
         require(bounty.status == BountyStatus.DISPUTED, "No dispute to resolve");
         require(submission.status == SubmissionStatus.DISPUTED, "Submission not disputed");
