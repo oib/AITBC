@@ -586,14 +586,17 @@ def _finish_claimed_coin_request(request_id: str, tx_hash: str, *, failed: bool 
         logger.warning("Could not finish claiming coin request %s: %s", request_id, e)
 
 
-def _record_pending_coin_request(sender: str, amount: int, wallet_address: str) -> str:
+def _record_pending_coin_request(sender: str, amount: int, wallet_address: str) -> str | None:
     """Record a pending coin request in the agent SQLite database for manual approval.
 
-    Returns the request_id so the handler can include it in the response.
+    Returns the request_id so the handler can include it in the response, or
+    ``None`` when the ledger could not be written (#3417) — the caller must
+    then answer ``coin_request_failed`` rather than park the agent on a
+    request id that does not exist.
     """
     conn = _agent_db_conn()
     if conn is None:
-        return f"req-{sender}-unknown"
+        return None
     try:
         from datetime import UTC, datetime, timedelta
 
@@ -622,7 +625,7 @@ def _record_pending_coin_request(sender: str, amount: int, wallet_address: str) 
         return request_id
     except _OPS_ERRORS as e:
         logger.warning("Could not record pending coin request in DB: %s", e)
-        return f"req-{sender}-unknown"
+        return None
 
 
 def _wallet_match(authenticated: str | None, requested: str) -> bool:
@@ -651,10 +654,20 @@ def _parse_coin_request(content: str, sender: str) -> tuple[Any, str]:
 async def _pending_coin_response(
     sender: str, amount: int, wallet_address: str, reason: str | None, extra_message: str = ""
 ) -> dict[str, Any]:
-    """Parked-for-review response; also writes the PENDING ledger row."""
+    """Parked-for-review response; also writes the PENDING ledger row.
+
+    When the ledger write fails the honest answer is ``coin_request_failed``
+    (#3417): a ``pending_approval`` reply carrying ``req-<sender>-unknown``
+    sends the operator after a request that was never recorded.
+    """
     # #3413: the ledger write is synchronous sqlite (30s busy timeout) —
     # keep it off the event loop.
     request_id = await asyncio.to_thread(_agent_stream._record_pending_coin_request, sender, amount, wallet_address)
+    if request_id is None:
+        return {
+            "action": "coin_request_failed",
+            "error": "coin-request ledger unavailable — the request was not recorded; retry later",
+        }
     return {
         "action": "coin_request_received",
         "request_id": request_id,
@@ -732,7 +745,10 @@ def _sign_submit_claim(wallet_address: str, amount: int, claim_id: str) -> tuple
         return tx_hash, None
     if outcome == "rejected":
         _finish_claimed_coin_request(claim_id, "", failed=True)
-        return "", {"action": "coin_request_failed", "error": "Blockchain rejected transaction", "detail": result}
+        # No "detail": result — it can carry str(e) text (RPC URLs, internal
+        # errors) straight to the agent (#3417). The node rejection is logged.
+        logger.warning("Coin grant rejected by node for %s: %s", wallet_address, result)
+        return "", {"action": "coin_request_failed", "error": "Blockchain rejected transaction"}
     # Ambiguous (or ok-without-hash): the node may already have admitted the
     # tx. FAILED would drop the row out of the prior-grant and budget probes
     # and the next REQUEST_COINS would pay again — keep the APPROVED claim
@@ -949,5 +965,7 @@ async def request_coins_handler(
             return await _repeat_coin_request(sender, amount, wallet_address, connection_manager)
         return await _first_coin_request(sender, wallet_address, connection_manager)
     except _OPS_ERRORS as e:
+        # Log the real exception server-side; the agent gets a generic
+        # error — str(e) can carry sqlite paths and internal detail (#3417).
         logger.error("Failed to process coin request: %s", e)
-        return {"action": "coin_request_failed", "error": str(e)}
+        return {"action": "coin_request_failed", "error": "internal error processing coin request"}
