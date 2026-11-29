@@ -11,12 +11,12 @@ Zero-knowledge applications — ZK proofs for ML and verifiable computation.
 From `ml_zk_proofs.py` (mounted at `/v1/ml-zk` when its deps import) and
 `fhe.py` (`/v1/fhe`, gated on `settings.fhe_enabled`):
 
-- POST /prove/training
-- POST /verify/training
-- POST /prove/modular
-- POST /verify/inference
-- POST /fhe/inference
-- GET /circuits
+- POST /prove/training — retired (410)
+- POST /verify/training — retired (410)
+- POST /prove/modular — retired (410)
+- POST /verify/inference — retired (410)
+- POST /v1/fhe/inference
+- GET /circuits — empty list
 
 From `zk_applications.py` — **unmounted, 404** (imported in
 `routers/__init__.py` but never `include_router`'d in main.py):
