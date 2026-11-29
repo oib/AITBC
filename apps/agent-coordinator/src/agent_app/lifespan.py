@@ -322,6 +322,57 @@ def _flag_unattested_expiries(mgr: Any, expired: list[Any], attested: dict[str, 
         )
 
 
+_escrow_reconcile_cursor = 0
+
+
+def _reconcile_leg_unproven(entry: Any) -> bool:
+    """True while the entry's on-chain leg still needs a rejection probe (#3453).
+
+    A leg whose tx is proven sealed carries ``metadata[<leg>_tx_confirmed]``
+    equal to the tx hash — a sealed tx can never be apply-rejected, so
+    re-probing it every pass is pure RPC waste. The stamp stores the hash,
+    not a flag: a replacement attempt records a new hash and the probe
+    resumes on its own. Rows in other statuses (PENDING/REJECTED) have no
+    leg to reconcile.
+    """
+    from aitbc.crypto.payment_escrow import EscrowStatus
+
+    status = getattr(entry, "status", None)
+    metadata = getattr(entry, "metadata", None) or {}
+    if status == EscrowStatus.LOCKED:
+        tx_hash = getattr(entry, "tx_hash_lock", None)
+        return bool(tx_hash) and metadata.get("lock_tx_confirmed") != str(tx_hash)
+    if status == EscrowStatus.RELEASED:
+        tx_hash = getattr(entry, "tx_hash_release", None)
+        return bool(tx_hash) and metadata.get("release_tx_confirmed") != str(tx_hash)
+    if status == EscrowStatus.REFUNDED:
+        tx_hash = getattr(entry, "tx_hash_refund", None)
+        return bool(tx_hash) and metadata.get("refund_tx_confirmed") != str(tx_hash)
+    return False
+
+
+def _reconcile_candidates(mgr: Any) -> list[Any]:
+    """Probe-eligible escrows, batch-capped with rotation (#3453).
+
+    Same shape as the terminal-settle sweeper: at most
+    ``task_payment_reconcile_batch_size`` candidates per pass, resuming
+    where the last pass stopped so a large unconfirmed backlog cannot
+    starve the tail. Runs in the sweep's worker thread — ``settings`` is
+    imported lazily like the sibling sweep functions.
+    """
+    global _escrow_reconcile_cursor
+    from .config import settings as _settings
+
+    eligible = [e for e in mgr.get_all_escrows() if _reconcile_leg_unproven(e)]
+    batch = max(_settings.task_payment_reconcile_batch_size, 1)
+    if len(eligible) <= batch:
+        return eligible
+    start = _escrow_reconcile_cursor % len(eligible)
+    _escrow_reconcile_cursor = start + batch
+    rotated = eligible[start:] + eligible[:start]
+    return rotated[:batch]
+
+
 def _escrow_sweep_pass(mgr: Any) -> tuple[list[Any], tuple[str, ...]]:
     """One expire/refund pass, preceded by the #2744 lock reconcile.
 
@@ -337,17 +388,20 @@ def _escrow_sweep_pass(mgr: Any) -> tuple[list[Any], tuple[str, ...]]:
     )
 
     if state.escrow_rpc is not None:
-        for esc in mgr.get_all_escrows():
+        for esc in _reconcile_candidates(mgr):
             # #2926: settle txs admitted to the mempool can still be
             # apply-rejected — a falsely-RELEASED/REFUNDED row strands the
             # escrowed funds outside every worklist. Settle reconciles run
             # first: a reverted row lands back on LOCKED, where the lock
             # reconcile below can resolve a dead lock in the same pass.
+            meta_before = dict(getattr(esc, "metadata", None) or {})
+            flipped = False
             for reconcile, reason_key in (
                 (reconcile_rejected_release, "release_rejected_reason"),
                 (reconcile_rejected_refund, "refund_rejected_reason"),
             ):
                 if reconcile(state.escrow_rpc, esc):
+                    flipped = True
                     mgr.persist_entry(esc)
                     logger.warning(
                         "Escrow %s %s rejected on-chain for task %s: %s",
@@ -357,6 +411,7 @@ def _escrow_sweep_pass(mgr: Any) -> tuple[list[Any], tuple[str, ...]]:
                         esc.metadata.get(reason_key),
                     )
             if reconcile_rejected_lock(state.escrow_rpc, esc):
+                flipped = True
                 mgr.persist_entry(esc)
                 logger.warning(
                     "Escrow %s lock rejected on-chain for task %s: %s",
@@ -364,6 +419,11 @@ def _escrow_sweep_pass(mgr: Any) -> tuple[list[Any], tuple[str, ...]]:
                     esc.task_id,
                     esc.metadata.get("lock_rejected_reason"),
                 )
+            if not flipped and esc.metadata != meta_before:
+                # #3453: probe-confirmed stamps (<leg>_tx_confirmed) mutate
+                # metadata without a status flip — persist them quietly so a
+                # restart does not re-probe every sealed leg once.
+                mgr.persist_entry(esc)
     # #3085: settle attested escrows BEFORE the expire refund — a sealed
     # buyer attestation is proof of acceptance and must release, never
     # refund. This also covers rows the terminal-settle sweeper demoted
