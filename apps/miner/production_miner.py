@@ -873,6 +873,26 @@ def _run_ffmpeg(input_path: str, output_path: str, output_format: str | None = N
         raise RuntimeError(f"FFmpeg re-encode error: {e}") from e
 
 
+def _ipfs_add_file(path: str, filename: str) -> str:
+    """Upload a local file to the island IPFS daemon; returns its CID.
+
+    A paid reencode's output is the deliverable — it must outlive the job's
+    temp dir, so it is added (Kubo pins on add) before the dir is removed
+    and the CID is what the job result carries (#3680).
+    """
+    api = (os.environ.get("ISLAND_IPFS_API") or os.environ.get("IPFS_API_URL") or "http://127.0.0.1:5002").rstrip("/")
+    try:
+        with open(path, "rb") as f:
+            resp = requests.post(f"{api}/api/v0/add", files={"file": (filename, f)}, timeout=600)
+        resp.raise_for_status()
+        cid = str(resp.json().get("Hash") or "")
+    except _OPS_ERRORS as e:
+        raise RuntimeError(f"IPFS upload of job output failed: {e}") from e
+    if not cid:
+        raise RuntimeError("IPFS upload of job output returned no CID")
+    return cid
+
+
 def _submit_success(job_id, output, execution_time, extra=None):
     gpu_after = get_gpu_info()
     extra = extra or {}
