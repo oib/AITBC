@@ -29,11 +29,22 @@ contract DAOGovernance is Ownable, ReentrancyGuard {
     // Quorum as percent of totalStaked snapshotted at proposal creation.
     uint256 public quorumPercentage = 10;
 
+    // #3587: port of the #1110 DAOGovernanceEnhanced guards. The DAO must
+    // not execute a payload before every staker could finish unbonding —
+    // executionDelay therefore stays above unbondingPeriod.
+    uint256 public executionDelay = 8 days;
+    // Only owner-allowlisted contracts may be exec-proposal targets; the
+    // governance token itself is never a valid target.
+    mapping(address => bool) public allowedTargets;
+
     struct Staker {
         uint256 amount;
         uint256 unbondingAmount;
         uint256 unbondingCompleteTime;
         uint256 lastStakeTime;
+        // #3587: block of the most recent stake — votes only count stake
+        // held before the proposal's start block (snapshot rule).
+        uint256 lastStakeBlock;
         // Stake backing a vote is locked until the voted proposal ends —
         // otherwise a voter could vote, immediately unstake, and keep the
         // tally.
@@ -55,6 +66,7 @@ contract DAOGovernance is Ownable, ReentrancyGuard {
         uint256 againstVotes;
         uint256 startTime;
         uint256 endTime;
+        uint256 startBlock;
         bool executed;
         bool canceled;
         uint256 quorum; // participation required, snapshotted at creation
@@ -91,6 +103,7 @@ contract DAOGovernance is Ownable, ReentrancyGuard {
 
         stakers[msg.sender].amount += _amount;
         stakers[msg.sender].lastStakeTime = block.timestamp;
+        stakers[msg.sender].lastStakeBlock = block.number;
         totalStaked += _amount;
 
         require(stakers[msg.sender].amount >= minStakeAmount, "Below min stake");
@@ -133,6 +146,11 @@ contract DAOGovernance is Ownable, ReentrancyGuard {
     /// executeProposal performs target.call(callData).
     function createProposalExec(string calldata _region, string calldata _descriptionHash, uint256 _votingPeriod, address _target, bytes calldata _callData) external returns (uint256) {
         require(_target != address(0), "No target");
+        // #3587: the #1110 target guard — the governance token can never be
+        // a proposal target, and only owner-allowlisted contracts may carry
+        // an execution payload.
+        require(_target != address(governanceToken), "Governance token is not a proposal target");
+        require(allowedTargets[_target], "Target not allowed");
         return _createProposal(_region, _descriptionHash, _votingPeriod, _target, _callData);
     }
 
@@ -154,6 +172,7 @@ contract DAOGovernance is Ownable, ReentrancyGuard {
         p.descriptionHash = _descriptionHash;
         p.startTime = block.timestamp;
         p.endTime = block.timestamp + _votingPeriod;
+        p.startBlock = block.number;
         // Regional proposals vote by council member count (weight 1 each),
         // so their quorum is a member count too: a percentage of the council
         // size snapshotted at creation — never token wei, which no council
@@ -182,6 +201,14 @@ contract DAOGovernance is Ownable, ReentrancyGuard {
         Proposal storage p = proposals[_proposalId];
         require(block.timestamp >= p.startTime && block.timestamp <= p.endTime, "Voting closed");
         require(!p.hasVoted[msg.sender], "Already voted");
+
+        // #3587 snapshot rule (same as DAOGovernanceEnhanced #1110): only
+        // stake held in an earlier block than the proposal's startBlock
+        // counts — tokens staked in the proposal block or later cannot
+        // sway a live proposal.
+        if (bytes(p.region).length == 0) {
+            require(stakers[msg.sender].lastStakeBlock < p.startBlock, "Stake after snapshot");
+        }
 
         uint256 weight = stakers[msg.sender].amount;
         require(weight > 0, "No voting weight");
@@ -212,6 +239,9 @@ contract DAOGovernance is Ownable, ReentrancyGuard {
         require(!p.executed && !p.canceled, "Already executed or canceled");
         require(p.forVotes + p.againstVotes >= p.quorum, "Quorum not reached");
         require(p.forVotes > p.againstVotes, "Proposal defeated");
+        // #3587: execution waits out executionDelay (> unbondingPeriod) so
+        // every staker can exit before a passed payload moves funds.
+        require(block.timestamp > p.endTime + executionDelay, "Execution delay not passed");
 
         p.executed = true;
         // Real execution path: exec proposals carry a target + calldata and
@@ -225,6 +255,11 @@ contract DAOGovernance is Ownable, ReentrancyGuard {
     }
 
     // --- Admin Functions ---
+
+    function setTargetAllowed(address _target, bool _allowed) external onlyOwner {
+        require(_target != address(governanceToken), "Governance token is not a proposal target");
+        allowedTargets[_target] = _allowed;
+    }
 
     function setRegionalCouncilMember(string calldata _region, address _member, bool _status) external onlyOwner {
         bool wasMember = isRegionalCouncilMember[_region][_member];
