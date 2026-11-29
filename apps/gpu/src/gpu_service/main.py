@@ -965,11 +965,34 @@ async def deregister_miner(
     authenticated: Annotated[dict[str, Any], Depends(require_gpu_api_key)],
 ):
     """Deregister miner"""
-    from sqlalchemy import update
+    from sqlalchemy import func, select, update
 
     from .domain.gpu_market import GPURegistry
 
     try:
+        # #3717: deregistration must not silently end live reservations —
+        # the OfferFSM forbids RESERVED → DELISTED and the #1388 liveness
+        # paths protect committed rows. Refuse while any GPU is booked or
+        # in_use; uncommitted rows all go terminal together.
+        committed = (
+            select(func.count())
+            .select_from(GPURegistry)
+            .where(
+                GPURegistry.miner_id == miner_id,  # type: ignore[arg-type]
+                GPURegistry.status.in_(("booked", "in_use")),  # type: ignore[attr-defined]
+            )
+        )
+        committed_count = (await session.execute(committed)).scalar_one()
+        if committed_count:
+            return JSONResponse(
+                status_code=409,
+                content={
+                    "error": (
+                        f"Miner has {committed_count} committed GPU(s) "
+                        "(booked/in_use); release or complete them before deregistering"
+                    )
+                },
+            )
         stmt = (
             update(GPURegistry)
             .where(GPURegistry.miner_id == miner_id)  # type: ignore[arg-type]
