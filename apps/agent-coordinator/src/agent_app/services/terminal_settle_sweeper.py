@@ -68,7 +68,7 @@ from aitbc.aitbc_logging import get_logger
 from aitbc.crypto.payment_escrow import EscrowEntry, EscrowStatus
 from aitbc.utils.tx_status import tx_sealed_for_money
 
-from .chain_escrow import ChainEscrowClient, EscrowRPCError
+from .chain_escrow import ChainEscrowClient, EscrowRPCError, record_matches_entry
 from .orphan_escrow_sweeper import _record_is_settled, escrow_record_is_stranded
 
 logger = get_logger(__name__)
@@ -400,6 +400,19 @@ class TerminalSettleSweeper:
             # Mid-flight or unrecognised record shape — not proof of a dead
             # settle. Skip and re-probe on cadence.
             counts["skipped"] += 1
+            self._stamp_probe(entry, expected_status=expected_status, expected_settle_tx_hash=None)
+            return
+        if not record_matches_entry(record, entry):
+            # #3381: a live lock under this task_id that names different
+            # parties/amount is a FOREIGN escrow — demoting this row to
+            # LOCKED would hand the expire sweep a refund target it must
+            # never see. Skip and re-probe on cadence.
+            counts["skipped"] += 1
+            logger.error(
+                "Terminal settle sweep refused to demote escrow %s (task %s): chain record is foreign",
+                entry.escrow_id,
+                entry.task_id,
+            )
             self._stamp_probe(entry, expected_status=expected_status, expected_settle_tx_hash=None)
             return
         # Live on-chain lock under a terminal local row: the settle never

@@ -16,6 +16,7 @@ that the four-argument signature cannot carry.
 
 from __future__ import annotations
 
+from decimal import Decimal, InvalidOperation
 from typing import Any
 
 import httpx
@@ -321,16 +322,84 @@ class ChainEscrowClient:
         return None
 
 
+def _addr_eq(recorded: Any, local: Any) -> bool:
+    """Case-insensitive address compare for record↔row binding (#3381)."""
+    return bool(recorded) and bool(local) and str(recorded).strip().lower() == str(local).strip().lower()
+
+
+def record_matches_entry(record: dict[str, Any] | None, entry: Any) -> bool:
+    """#3381: does the chain escrow record name THIS row's parties and amount?
+
+    The on-chain escrow id is the caller-chosen ``task_id`` and every chain
+    path (adopt, refund, release, expire, fail) addresses
+    ``/rpc/escrow/{task_id}`` — so a row must prove the record it is about
+    to act on is its own before any settle runs. Compares buyer↔requester,
+    provider↔agent, amount (AIT on-chain vs units locally) and, when the
+    row already recorded a lock hash, the record's ``lock_tx_hash``.
+
+    A ``None`` record is NOT a match — callers decide what "no record"
+    means (the settle submitters let the chain's own state machine answer
+    the POST; the orphan sweeper treats it as not-stranded).
+    """
+    if not isinstance(record, dict):
+        return False
+    if not _addr_eq(record.get("buyer"), getattr(entry, "requester", None)):
+        return False
+    if not _addr_eq(record.get("provider"), getattr(entry, "agent", None)):
+        return False
+    try:
+        recorded_amount = Decimal(str(record.get("amount")))
+    except (InvalidOperation, ValueError, TypeError):
+        return False
+    if recorded_amount != units_to_ait(int(getattr(entry, "amount", 0) or 0)):
+        return False
+    local_lock = getattr(entry, "tx_hash_lock", None)
+    if local_lock is not None and str(record.get("lock_tx_hash") or "") != str(local_lock):
+        return False
+    return True
+
+
+def _verify_record_binding(client: ChainEscrowClient, task_id: str, entry: Any) -> None:
+    """Refuse to settle when the chain record is a DIFFERENT escrow (#3381).
+
+    A point-read that finds no record passes through — there is no foreign
+    escrow to act on and the settle POST's own state machine answers for
+    itself. A record that exists but names different parties/amount/lock
+    raises ``EscrowRPCError`` so the caller's entry stays put.
+    """
+    try:
+        record = client.get_escrow_record(task_id)
+    except EscrowRPCError:
+        raise
+    except Exception as e:
+        raise EscrowRPCError(f"escrow record probe for {task_id} failed: {e}") from e
+    if record is None:
+        return
+    if not record_matches_entry(record, entry):
+        raise EscrowRPCError(
+            f"escrow record for {task_id} does not match the local row "
+            f"(record buyer={record.get('buyer')} provider={record.get('provider')} "
+            f"amount={record.get('amount')} lock={record.get('lock_tx_hash')}) — refusing to settle a foreign escrow (#3381)"
+        )
+
+
 def make_lock_submitter(
     client: ChainEscrowClient,
     task_id: str,
     lock_tx: dict[str, Any] | None,
     lock_signature: str | None,
+    expected_lock_hash: str | None = None,
 ) -> EscrowCallback:
     """Build a ``PaymentEscrow``-compatible submitter that locks on-chain.
 
     Returns ``(chain_id, from, to, amount) -> tx_hash``; the escrow contract id
     is stored in the response the router can stash on the entry's metadata.
+
+    ``expected_lock_hash`` is the lock hash the local row already recorded
+    (#3381): a ``duplicate: True`` create answer is accepted ONLY when it
+    returns that same hash — the chain's idempotent path skips lock-material
+    verification, so an unverified duplicate would adopt a foreign escrow's
+    lock onto this row. Any other duplicate is a conflict.
     """
     last_response: dict[str, Any] = {}
 
@@ -344,6 +413,13 @@ def make_lock_submitter(
             lock_signature=lock_signature,
         )
         last_response.update(result)
+        if result.get("duplicate"):
+            returned_hash = result.get("lock_tx_hash") or result.get("tx_hash")
+            if not expected_lock_hash or str(returned_hash or "") != str(expected_lock_hash):
+                raise EscrowRPCError(
+                    f"escrow create for {task_id} returned a duplicate lock {returned_hash} this row never recorded "
+                    f"(expected {expected_lock_hash}) — refusing to adopt a foreign escrow (#3381)"
+                )
         tx_hash = result.get("lock_tx_hash") or result.get("tx_hash")
         if not tx_hash:
             raise EscrowRPCError(f"escrow create for {task_id} returned no lock tx hash: {result}")
@@ -359,6 +435,7 @@ def make_release_submitter(
     job_tx_hash: str | None = None,
     amount_units: int | None = None,
     auto_reinvest_pct: float | None = None,
+    entry: Any = None,
 ) -> EscrowCallback:
     """Build a submitter that releases the on-chain escrow for ``task_id``.
 
@@ -366,10 +443,16 @@ def make_release_submitter(
     ``make_lock_submitter`` the chain's full response is kept on
     ``last_response`` so the router can read the reinvest outcome
     (``reinvest_stake_id``/``reinvest_amount``) off it.
+
+    ``entry`` binds the settle to the local row (#3381): the chain record
+    must name the same buyer/provider/amount/lock before the release POST
+    is sent, so a foreign escrow can never be settled through this row.
     """
     last_response: dict[str, Any] = {}
 
     def _submit(chain_id: str, from_addr: str, to_addr: str, amount: int) -> str:
+        if entry is not None:
+            _verify_record_binding(client, task_id, entry)
         result = client.release(
             task_id, job_tx_hash=job_tx_hash, amount_units=amount_units, auto_reinvest_pct=auto_reinvest_pct
         )
@@ -541,10 +624,19 @@ def lock_tx_sealed(escrow_rpc: ChainEscrowClient | None, tx_hash: Any, chain_id:
     return info.get("status") == "confirmed" and info.get("block_height") is not None and info.get("state") != "pending"
 
 
-def make_refund_submitter(client: ChainEscrowClient, task_id: str, reason: str = "timeout") -> EscrowCallback:
-    """Build a submitter that refunds the on-chain escrow for ``task_id``."""
+def make_refund_submitter(
+    client: ChainEscrowClient, task_id: str, reason: str = "timeout", entry: Any = None
+) -> EscrowCallback:
+    """Build a submitter that refunds the on-chain escrow for ``task_id``.
+
+    ``entry`` binds the refund to the local row (#3381): the chain record
+    must name the same buyer/provider/amount/lock before the refund POST
+    is sent, so a foreign escrow can never be refunded through this row.
+    """
 
     def _submit(chain_id: str, from_addr: str, to_addr: str, amount: int) -> str:
+        if entry is not None:
+            _verify_record_binding(client, task_id, entry)
         tx_hash = client.refund(task_id, reason=reason)
         if not tx_hash:
             raise EscrowRPCError(f"escrow refund for {task_id} returned no tx hash")

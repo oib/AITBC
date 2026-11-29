@@ -39,6 +39,36 @@ from ..services.nonce_store import get_nonce_store
 logger = get_logger(__name__)
 router = APIRouter()
 
+# #3381: a payment-carrying submission's task_id becomes the on-chain
+# escrow job id — it must live in the coordinator's own ``atask_``
+# namespace so the rail can never address a market ``job_*`` or
+# coordinator-api ``sw_job_*`` escrow on the shared chain.
+_TASK_ID_RE = re.compile(r"^atask_[A-Za-z0-9_]{1,64}$")
+
+
+def _resolve_task_id(request: TaskSubmission) -> str:
+    """Caller-chosen task id, namespace-checked when it addresses the chain.
+
+    Only submissions carrying ``payment`` reach ``/rpc/escrow/{task_id}``;
+    those must match ``^atask_[A-Za-z0-9_]{1,64}$`` and get an ``atask_``
+    default when absent. Non-payment tasks keep the historical free-form
+    id — they never touch the escrow rail (#3381; the general
+    type/charset/path-quoting hardening is #3397's row).
+    """
+    raw = request.task_data.get("task_id")
+    if request.payment is None:
+        return str(raw) if raw is not None else str(uuid.uuid4())
+    if raw is None:
+        return f"atask_{uuid.uuid4().hex}"
+    task_id = str(raw)
+    if not _TASK_ID_RE.fullmatch(task_id):
+        raise HTTPException(
+            status_code=400,
+            detail="payment-carrying task_id must match ^atask_[A-Za-z0-9_]{1,64}$ (the on-chain escrow namespace)",
+        )
+    return task_id
+
+
 # Resolves the caller's principal if credentials are present, ``None``
 # otherwise — the mode-gated gates decide what ``None`` means per endpoint.
 OptionalAgent = Annotated[AgentPrincipal | None, Depends(optional_agent)]
@@ -113,6 +143,10 @@ def _lock_escrow_on_chain(escrow: Any, payment: TaskPayment, task_id: str) -> st
             task_id,
             payment.lock_tx,
             payment.lock_signature,
+            # #3381: a duplicate create answer is only ours when it returns
+            # the lock hash this row already recorded — anything else is a
+            # foreign escrow the chain refused to re-verify.
+            expected_lock_hash=escrow.tx_hash_lock,
         )
     if submitter is None:
         logger.info(
@@ -283,7 +317,7 @@ async def _refund_escrow_after_failed_distribution(task_id: str, escrow_id: str 
         if state.escrow_rpc is not None:
             from ..services.chain_escrow import make_refund_submitter
 
-            submitter = make_refund_submitter(state.escrow_rpc, task_id, reason="distribution_failed")
+            submitter = make_refund_submitter(state.escrow_rpc, task_id, reason="distribution_failed", entry=entry)
             try:
                 await asyncio.to_thread(state.payment_escrow.refund, escrow_id, submitter=submitter)
                 refunded = True
@@ -408,7 +442,7 @@ async def submit_task(
         # v0.6.5: resolve chain_id (defaults to DEFAULT_CHAIN_ID)
         chain_id = request.chain_id or settings.default_chain_id
 
-        task_id = request.task_data.get("task_id", str(uuid.uuid4()))
+        task_id = _resolve_task_id(request)
 
         # v0.6.5: create payment escrow if payment provided and escrow enabled.
         # #1750: the on-chain lock submitter is a synchronous httpx.Client
@@ -872,11 +906,21 @@ async def _require_provider_signature(entry: Any, action: str, task_id: str, bod
     the two proofs. Semantics unchanged: ``complete`` and ``fail`` are both
     provider-signed actions — the provider releases its own payment or reports
     its own failure; buyer-side refunds arrive via the timeout sweeper.
+
+    #3381: the unsigned empty-agent path applies ONLY to bookkeeping rows.
+    An escrow carrying a chain lock (``tx_hash_lock``/``contract_id``)
+    holds real buyer funds — letting anyone complete/fail it unsigned is
+    how a foreign adopted lock gets refunded on demand.
     """
     from aitbc.crypto.crypto import recover_signer
 
     agent = (entry.agent or "").strip()
     if not agent:
+        if getattr(entry, "tx_hash_lock", None) or getattr(entry, "contract_id", None):
+            raise HTTPException(
+                status_code=403,
+                detail="Chain-locked escrow requires a provider signature even with an empty agent field",
+            )
         return
     signature = body.get("signature")
     signed_at = body.get("signed_at")
@@ -1138,6 +1182,7 @@ async def complete_task(request: Request, task_id: str, principal: OptionalAgent
                 job_tx_hash=job_tx_hash,
                 amount_units=amount_units,
                 auto_reinvest_pct=float(auto_reinvest_pct) if auto_reinvest_pct is not None else None,
+                entry=entry,
             )
         # #1750: the release submitter is synchronous httpx — off the loop.
         entry = await asyncio.to_thread(escrow_mgr.release, entry.escrow_id, submitter=submitter)
@@ -1173,7 +1218,7 @@ async def _refund_task_escrow(escrow_mgr: Any, entry: Any, task_id: str) -> None
     if state.escrow_rpc and entry.tx_hash_lock:
         from ..services.chain_escrow import make_refund_submitter
 
-        submitter = make_refund_submitter(state.escrow_rpc, task_id, reason="task_failed")
+        submitter = make_refund_submitter(state.escrow_rpc, task_id, reason="task_failed", entry=entry)
     await asyncio.to_thread(escrow_mgr.refund, entry.escrow_id, submitter=submitter)
 
 
@@ -1429,6 +1474,7 @@ async def admin_release_escrow(
             job_tx_hash=job_tx_hash,
             amount_units=body.amount_units,
             auto_reinvest_pct=float(auto_reinvest_pct) if auto_reinvest_pct is not None else None,
+            entry=entry,
         )
     try:
         # #1750: the release submitter is synchronous httpx — off the loop.
@@ -1483,7 +1529,7 @@ async def admin_refund_escrow(
     if state.escrow_rpc and entry.tx_hash_lock:
         from ..services.chain_escrow import make_refund_submitter
 
-        submitter = make_refund_submitter(state.escrow_rpc, entry.task_id, reason="operator_refund")
+        submitter = make_refund_submitter(state.escrow_rpc, entry.task_id, reason="operator_refund", entry=entry)
     try:
         entry = await asyncio.to_thread(escrow_mgr.refund, entry.escrow_id, submitter=submitter)
     except ValueError as e:

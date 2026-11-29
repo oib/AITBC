@@ -477,12 +477,12 @@ class TestTaskSubmit:
         escrow = PaymentEscrow()
         fake_state.payment_escrow = escrow
 
-        resp = client.post("/v1/tasks/submit", json=self._submission("t-pending"))
+        resp = client.post("/v1/tasks/submit", json=self._submission("atask_pending"))
 
         assert resp.status_code == 200
         body = resp.json()
         assert body["escrow_status"] == "pending"
-        entry = escrow.get_escrow_for_task("t-pending")
+        entry = escrow.get_escrow_for_task("atask_pending")
         assert entry is not None
         assert entry.status == EscrowStatus.PENDING
         assert entry.tx_hash_lock is None
@@ -502,14 +502,14 @@ class TestTaskSubmit:
 
         resp = client.post(
             "/v1/tasks/submit",
-            json=self._submission("t-locked", lock_tx={"type": "ESCROW_LOCK"}, lock_signature="0xsig"),
+            json=self._submission("atask_locked", lock_tx={"type": "ESCROW_LOCK"}, lock_signature="0xsig"),
         )
 
         assert resp.status_code == 200
         body = resp.json()
         assert body["escrow_status"] == "locked"
         assert body["contract_id"] == "contract-1"
-        entry = escrow.get_escrow_for_task("t-locked")
+        entry = escrow.get_escrow_for_task("atask_locked")
         assert entry.status == EscrowStatus.LOCKED
         assert entry.tx_hash_lock == "0x" + "ab" * 32
         assert entry.contract_id == "contract-1"
@@ -521,7 +521,7 @@ class TestTaskSubmit:
         escrow = PaymentEscrow()
         fake_state.payment_escrow = escrow
         escrow.create_escrow(
-            task_id="t-ambiguous",
+            task_id="atask_ambiguous",
             chain_id=settings.default_chain_id,
             requester="0xBuyer",
             agent="0xAgent",
@@ -532,7 +532,7 @@ class TestTaskSubmit:
             raise RuntimeError("chain exploded")
 
         monkeypatch.setattr(tasks_router, "_create_task_escrow", boom)
-        resp = client.post("/v1/tasks/submit", json=self._submission("t-ambiguous"))
+        resp = client.post("/v1/tasks/submit", json=self._submission("atask_ambiguous"))
 
         assert resp.status_code == 502, resp.text
         detail = resp.json()["detail"]
@@ -541,7 +541,7 @@ class TestTaskSubmit:
         # The task was not handed to the distributor, and the escrow stays
         # PENDING so a same-task_id resubmit can still reconcile the lock.
         fake_state.task_distributor.submit_task.assert_not_called()
-        entry = escrow.get_escrow_for_task("t-ambiguous")
+        entry = escrow.get_escrow_for_task("atask_ambiguous")
         assert entry is not None and entry.status == EscrowStatus.PENDING
 
     def test_no_payment_no_escrow(self, client, fake_state, monkeypatch):
@@ -559,14 +559,14 @@ class TestTaskSubmit:
         escrow = PaymentEscrow()
         fake_state.payment_escrow = escrow
 
-        body = self._submission("t-replay-auth")
+        body = self._submission("atask_replay_auth")
         first = enforce.post("/v1/tasks/submit", json=body, headers=_admin_headers())
         assert first.status_code == 200, first.text
 
         replay = enforce.post("/v1/tasks/submit", json=body)  # no credentials
         assert replay.status_code == 401, replay.text
 
-        entries = [e for e in escrow._escrows.values() if e.task_id == "t-replay-auth"]
+        entries = [e for e in escrow._escrows.values() if e.task_id == "atask_replay_auth"]
         assert len(entries) == 1
 
 

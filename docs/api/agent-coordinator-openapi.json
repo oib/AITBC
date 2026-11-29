@@ -786,7 +786,7 @@
             }
           },
           "400": {
-            "description": "Invalid priority: {request.priority} / Escrow error: {e}",
+            "description": "Invalid priority: {request.priority} / payment-carrying task_id must match ^atask_[A-Za-z0-9_]{1,64}$ (the on-chain escrow namespace) / Escrow error: {e}",
             "content": {
               "application/json": {
                 "schema": {
@@ -1287,7 +1287,7 @@
             }
           },
           "403": {
-            "description": "Invalid signed_at / Stale caller signature / Caller signature does not match escrow provider / Provider signature required (signature + signed_at, or agent_signature + timestamp + nonce)",
+            "description": "Chain-locked escrow requires a provider signature even with an empty agent field / Invalid signed_at / Stale caller signature / Caller signature does not match escrow provider / \u2026",
             "content": {
               "application/json": {
                 "schema": {
@@ -1379,7 +1379,7 @@
             }
           },
           "403": {
-            "description": "Invalid signed_at / Stale caller signature / Caller signature does not match escrow provider / Provider signature required (signature + signed_at, or agent_signature + timestamp + nonce)",
+            "description": "Chain-locked escrow requires a provider signature even with an empty agent field / Invalid signed_at / Stale caller signature / Caller signature does not match escrow provider / \u2026",
             "content": {
               "application/json": {
                 "schema": {

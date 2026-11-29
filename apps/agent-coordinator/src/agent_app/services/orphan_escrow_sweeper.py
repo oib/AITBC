@@ -53,7 +53,7 @@ from typing import Any
 from aitbc.aitbc_logging import get_logger
 from aitbc.crypto.payment_escrow import META_WAS_DISTRIBUTED_AT, EscrowEntry, EscrowStatus
 
-from .chain_escrow import ChainEscrowClient, EscrowRPCError, make_refund_submitter
+from .chain_escrow import ChainEscrowClient, EscrowRPCError, make_refund_submitter, record_matches_entry
 
 logger = get_logger(__name__)
 
@@ -249,6 +249,39 @@ class OrphanedTaskEscrowSweeper:
         if not escrow_record_is_stranded(record):
             counts["skipped"] += 1
             self._stamp_probe(entry)
+            return
+        if not record_matches_entry(record, entry):
+            # #3381: the chain record under this task_id names different
+            # parties/amount/lock than the local row — it is a FOREIGN
+            # escrow (market job, coordinator-api job, another task). Neither
+            # adopt nor refund may touch it; flag for operator review.
+            counts["skipped"] += 1
+            self._stamp_probe(entry)
+            rec = record if isinstance(record, dict) else {}
+            entry.metadata["foreign_escrow_suspect"] = True
+            entry.metadata["foreign_escrow_record"] = {
+                "buyer": rec.get("buyer"),
+                "provider": rec.get("provider"),
+                "amount": rec.get("amount"),
+                "lock_tx_hash": rec.get("lock_tx_hash"),
+            }
+            try:
+                self._payment_escrow.persist_entry(entry)
+            except Exception:  # noqa: BLE001 - the flag is best-effort; the skip already held
+                logger.debug("Could not flag foreign-escrow suspect on %s", entry.escrow_id)
+            logger.error(
+                "Orphan sweep refused to act on FOREIGN escrow record for task %s (escrow %s): "
+                "record buyer=%s provider=%s amount=%s lock=%s vs row requester=%s agent=%s amount=%s",
+                entry.task_id,
+                entry.escrow_id,
+                rec.get("buyer"),
+                rec.get("provider"),
+                rec.get("amount"),
+                rec.get("lock_tx_hash"),
+                entry.requester,
+                entry.agent,
+                entry.amount,
+            )
             return
         if self._task_was_distributed(entry.task_id, entry):
             self._adopt_candidate(entry, record, counts)

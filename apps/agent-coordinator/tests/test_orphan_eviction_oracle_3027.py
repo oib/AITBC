@@ -41,6 +41,7 @@ from agent_app.services.orphan_escrow_sweeper import (  # noqa: E402
 from agent_app.storage.escrow_store import TaskEscrowStore  # noqa: E402
 
 from aitbc.crypto import EscrowStatus, PaymentEscrow  # noqa: E402
+from aitbc.utils.units import units_to_ait  # noqa: E402
 from aitbc.crypto.payment_escrow import META_WAS_DISTRIBUTED_AT  # noqa: E402
 from aitbc.db import agent_db  # noqa: E402
 
@@ -70,7 +71,7 @@ def _live_record(task_id: str = TASK_ID) -> dict:
         "status": "locked",
         "buyer": "0xBuyer",
         "provider": "0xAgent",
-        "amount": "0.05",
+        "amount": str(units_to_ait(100)),  # #3381: record must match the row
         "released_amount": "0",
         "lock_tx_hash": "0x" + "cd" * 32,
         "created_at": "2026-11-26T10:16:08+00:00",
