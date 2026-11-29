@@ -19,7 +19,6 @@ if _AGENT_SRC not in sys.path:
 from agent_app.config import (
     ConfigConstants,
     ConfigLoader,
-    ConfigUtils,
     Environment,
     EnvironmentConfig,
     LogLevel,
@@ -132,105 +131,34 @@ class TestConfigConstants:
 
 
 class TestEnvironmentConfig:
-    """Test EnvironmentConfig class"""
+    """Test EnvironmentConfig class.
 
-    def test_get_development_config(self):
-        """Test development environment configuration"""
+    #3419: profiles may only carry fields something reads at runtime —
+    cors_origins and allowed_hosts feed main.py's middleware. The old
+    debug/log_level/redis_url/enable_metrics/heartbeat_interval/
+    cleanup_interval/reload entries were never consumed and are gone.
+    """
+
+    _READ_FIELDS = {"cors_origins", "allowed_hosts"}
+
+    def test_development_config(self):
         config = EnvironmentConfig.get_development_config()
+        assert set(config) <= self._READ_FIELDS
 
-        assert config["debug"] is True
-        assert config["log_level"] == LogLevel.DEBUG
-        assert config["reload"] is True
-
-    def test_get_testing_config(self):
-        """Test testing environment configuration"""
+    def test_testing_config(self):
         config = EnvironmentConfig.get_testing_config()
+        assert set(config) <= self._READ_FIELDS
 
-        assert config["debug"] is True
-        assert config["log_level"] == LogLevel.DEBUG
-        assert config["enable_metrics"] is False
-        assert config["heartbeat_interval"] == 5
-
-    def test_get_staging_config(self):
-        """Test staging environment configuration"""
+    def test_staging_config(self):
         config = EnvironmentConfig.get_staging_config()
+        assert set(config) <= self._READ_FIELDS
+        assert config["cors_origins"] == "https://staging.aitbc.com"
 
-        assert config["debug"] is False
-        assert config["log_level"] == LogLevel.INFO
-
-    def test_get_production_config(self):
-        """Test production environment configuration"""
+    def test_production_config(self):
         config = EnvironmentConfig.get_production_config()
-
-        assert config["debug"] is False
-        assert config["log_level"] == LogLevel.WARNING
-
-
-class TestConfigUtils:
-    """Test ConfigUtils class"""
-
-    @patch("agent_app.config.settings")
-    def test_get_agent_config_coordinator(self, mock_settings):
-        """Test getting coordinator agent config"""
-        mock_settings.heartbeat_interval = 30
-        mock_settings.connection_timeout = 30
-
-        config = ConfigUtils.get_agent_config("coordinator")
-
-        assert config["max_connections"] == 1000
-        assert config["heartbeat_interval"] == 15
-        assert config["enable_coordination"] is True
-
-    @patch("agent_app.config.settings")
-    def test_get_agent_config_worker(self, mock_settings):
-        """Test getting worker agent config"""
-        mock_settings.heartbeat_interval = 30
-        mock_settings.connection_timeout = 30
-
-        config = ConfigUtils.get_agent_config("worker")
-
-        assert config["max_connections"] == 50
-        assert config["enable_coordination"] is False
-
-    @patch("agent_app.config.settings")
-    def test_get_agent_config_unknown(self, mock_settings):
-        """Test getting config for unknown agent type"""
-        mock_settings.heartbeat_interval = 30
-        mock_settings.connection_timeout = 30
-
-        config = ConfigUtils.get_agent_config("unknown")
-
-        # Should return base config
-        assert "heartbeat_interval" in config
-        assert "max_connections" in config
-
-    @patch("agent_app.config.settings")
-    def test_get_service_config_agent_coordinator(self, mock_settings):
-        """Test getting agent_coordinator service config"""
-        mock_settings.host = "0.0.0.0"
-        mock_settings.port = 8107
-        mock_settings.workers = 1
-        mock_settings.connection_timeout = 30
-        mock_settings.enable_metrics = True
-
-        config = ConfigUtils.get_service_config("agent_coordinator")
-
-        assert config["port"] == 8107
-        assert config["enable_metrics"] is True
-
-    @patch("agent_app.config.settings")
-    def test_get_service_config_unknown(self, mock_settings):
-        """Test getting config for unknown service"""
-        mock_settings.host = "0.0.0.0"
-        mock_settings.port = 9001
-        mock_settings.workers = 1
-        mock_settings.connection_timeout = 30
-
-        config = ConfigUtils.get_service_config("unknown")
-
-        # Should return base config
-        assert "host" in config
-        assert "port" in config
+        assert set(config) <= self._READ_FIELDS
+        assert config["cors_origins"] == "https://aitbc.com"
+        assert config["allowed_hosts"] == "aitbc.com,www.aitbc.com"
 
 
 class TestConfigLoader:
@@ -315,33 +243,6 @@ class TestConfigLoader:
 
         with pytest.raises(ValueError, match="Invalid load balancing strategy"):
             ConfigLoader.validate_config()
-
-    @patch("agent_app.config.settings")
-    def test_get_redis_config(self, mock_settings):
-        """Test getting Redis configuration"""
-        mock_settings.redis_url = "redis://localhost:6379/1"
-        mock_settings.redis_max_connections = 10
-        mock_settings.redis_timeout = 5
-
-        config = ConfigLoader.get_redis_config()
-
-        assert config["url"] == "redis://localhost:6379/1"
-        assert config["max_connections"] == 10
-        assert config["timeout"] == 5
-        assert config["decode_responses"] is True
-
-    @patch("agent_app.config.settings")
-    def test_get_logging_config(self, mock_settings):
-        """Test getting logging configuration"""
-        mock_settings.log_level = LogLevel.INFO
-        mock_settings.log_format = "%(asctime)s - %(name)s - %(levelname)s - %(message)s"
-
-        config = ConfigLoader.get_logging_config()
-
-        assert config["version"] == 1
-        assert "formatters" in config
-        assert "handlers" in config
-        assert "loggers" in config
 
 
 if __name__ == "__main__":

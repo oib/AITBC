@@ -31,7 +31,7 @@ pytest.importorskip("fastapi", reason="agent-coordinator app dependencies not in
 from fastapi import FastAPI  # noqa: E402
 
 from agent_app import lifespan, state  # noqa: E402
-from agent_app.config import ConfigUtils, EnvironmentConfig, Settings  # noqa: E402
+from agent_app.config import EnvironmentConfig, Settings  # noqa: E402
 from agent_app.routers import ROUTERS  # noqa: E402
 from agent_app.routing.load_balancer import LoadBalancer, TaskAssignment  # noqa: E402
 
@@ -175,5 +175,3 @@ class TestStubSurfaceRemoved:
             EnvironmentConfig.get_production_config(),
         ):
             assert "workers" not in cfg
-        for name in ("agent_coordinator", "agent_registry", "task_distributor", "metrics", "health"):
-            assert "workers" not in ConfigUtils.get_service_config(name)
