@@ -83,6 +83,23 @@ def _routing_key(task_data: dict[str, Any]) -> str:
     return f"payload:{digest[:32]}"
 
 
+def _usage_fraction(value: Any) -> float:
+    """#3483: normalize a reported usage metric to a ``[0, 1]`` fraction.
+
+    Agents report host metrics through ``PUT /agents/{id}/status`` as a
+    free-form ``dict[str, float]`` — some send fractions (``0.42``), some
+    percentages (``42.0``). Values above 1.0 are treated as percent so both
+    spellings land in the one unit every consumer assumes.
+    """
+    try:
+        number = float(value)
+    except (TypeError, ValueError):
+        return 0.0
+    if number > 1.0:
+        number /= 100.0
+    return max(0.0, min(1.0, number))
+
+
 class LoadBalancingStrategy(StrEnum):
     """Load balancing strategies"""
 
@@ -108,7 +125,12 @@ class TaskPriority(StrEnum):
 
 @dataclass
 class LoadMetrics:
-    """Agent load metrics"""
+    """Agent load metrics.
+
+    #3483: ``cpu_usage``/``memory_usage`` are fractions in ``[0, 1]`` — the
+    same unit ``_update_performance_score`` always assumed. ``_sync_agent_metrics``
+    normalizes agent-reported values (fraction or percent) into this unit.
+    """
 
     cpu_usage: float = 0.0
     memory_usage: float = 0.0
@@ -338,6 +360,11 @@ class LoadBalancer:
                 return
             assignment = self.task_assignments[task_id]
             assignment.completed_at = datetime.now(UTC)
+            # #3483: no caller passes response_time — measure the real
+            # assign→report round-trip so avg_response_time (and therefore
+            # LEAST_RESPONSE_TIME) reflects delivery instead of staying 0.
+            if response_time is None:
+                response_time = (assignment.completed_at - assignment.assigned_at).total_seconds()
             # #1749: a failed task is not "completed" — keep real states so
             # stats and any future reaper can tell them apart.
             assignment.status = "completed" if success else "failed"
@@ -436,15 +463,37 @@ class LoadBalancer:
 
     def _is_agent_eligible(self, agent_id: str) -> bool:
         """Load/capacity check for one discovered agent."""
-        logger.info("Checking agent %s for eligibility", agent_id)
+        logger.debug("Checking agent %s for eligibility", agent_id)
         if agent_id in self.agent_weights:
             weight = self.agent_weights[agent_id]
             current_load = self._get_agent_load(agent_id)
-            logger.info("Agent %s: in agent_weights, load=%s, capacity=%s", agent_id, current_load, weight.capacity)
+            logger.debug("Agent %s: in agent_weights, load=%s, capacity=%s", agent_id, current_load, weight.capacity)
             return current_load < weight.capacity
         metrics = self.agent_metrics.get(agent_id, LoadMetrics())
-        logger.info("Agent %s: not in agent_weights, pending_tasks=%s", agent_id, metrics.pending_tasks)
+        logger.debug("Agent %s: not in agent_weights, pending_tasks=%s", agent_id, metrics.pending_tasks)
         return metrics.pending_tasks < 100
+
+    def _sync_agent_metrics(self, agents: list[Any]) -> None:
+        """#3483: feed host metrics from the registry — the one store agents
+        actually write (``PUT /agents/{id}/status`` → ``load_metrics``) — and
+        prune ``agent_metrics`` for agents that are no longer registered so
+        ``active_agents`` stops over-reporting.
+
+        The balancer keeps ownership of the task counters
+        (pending/completed/failed) and ``avg_response_time``; only the
+        host-resource fields are synced. Values are normalized to the
+        ``[0, 1]`` fraction unit via ``_usage_fraction``.
+        """
+        registered = set(self.registry.agents)
+        for stale_id in [agent_id for agent_id in self.agent_metrics if agent_id not in registered]:
+            del self.agent_metrics[stale_id]
+        now = datetime.now(UTC)
+        for agent_info in agents:
+            reported = agent_info.load_metrics or {}
+            metrics = self.agent_metrics.setdefault(agent_info.agent_id, LoadMetrics())
+            metrics.cpu_usage = _usage_fraction(reported.get("cpu_usage", 0.0))
+            metrics.memory_usage = _usage_fraction(reported.get("memory_usage", 0.0))
+            metrics.last_updated = now
 
     async def _find_eligible_agents(
         self,
@@ -457,9 +506,10 @@ class LoadBalancer:
         try:
             query = self._build_discovery_query(requirements, chain_id)
             agents = await self.registry.discover_agents(query)
-            logger.info("Found %s agents from registry with query %s", len(agents), query)
+            self._sync_agent_metrics(agents)
+            logger.debug("Found %s agents from registry with query %s", len(agents), query)
             eligible_agents = [agent.agent_id for agent in agents if self._is_agent_eligible(agent.agent_id)]
-            logger.info("Eligible agents after filtering: %s", eligible_agents)
+            logger.debug("Eligible agents after filtering: %s", eligible_agents)
             logger.debug("Returning %s eligible agents", len(eligible_agents))
             return eligible_agents
         except _OPS_ERRORS as e:
@@ -554,9 +604,12 @@ class LoadBalancer:
         selected_agent = None
         for agent_id in agents:
             metrics = self.agent_metrics.get(agent_id, LoadMetrics())
-            cpu_score = max(0, 100 - metrics.cpu_usage)
-            memory_score = max(0, 100 - metrics.memory_usage)
-            resource_score = (cpu_score + memory_score) / 2
+            # #3483: cpu/memory are [0, 1] fractions — the same unit
+            # _update_performance_score uses (previously this read them as
+            # percentages while the score path read fractions).
+            cpu_avail = max(0.0, 1.0 - metrics.cpu_usage)
+            memory_avail = max(0.0, 1.0 - metrics.memory_usage)
+            resource_score = (cpu_avail + memory_avail) / 2
             weight = self.agent_weights.get(agent_id, AgentWeight(agent_id=agent_id))
             final_score = resource_score * weight.performance_score
             if final_score > best_score:
