@@ -115,9 +115,9 @@ class NonceStore:
 
     # -- shared primitives ----------------------------------------------------
 
-    async def _issue(self, key: str, ttl: int) -> str:
+    async def _issue(self, key: str, ttl: int, nonce: str | None = None) -> str:
         """Store a fresh one-time nonce under ``key`` (Redis preferred)."""
-        nonce = generate_nonce(16)
+        nonce = nonce or generate_nonce(16)
         redis = _shared_redis()
         if redis is not None:
             try:
@@ -165,22 +165,41 @@ class NonceStore:
     # -- registration nonces --------------------------------------------------
 
     async def issue_registration_nonce(self, agent_id: str) -> str:
-        """Return a fresh one-time nonce for ``agent_id`` (300 s TTL)."""
-        return await self._issue(_REGISTRATION_KEY_PREFIX + agent_id, REGISTRATION_NONCE_TTL_SECONDS)
+        """Return a fresh one-time nonce for ``agent_id`` (300 s TTL).
+
+        #3420: the key embeds the nonce itself, so every issued nonce gets
+        its own slot — a later anonymous ``GET /agents/nonce`` can no
+        longer overwrite (and thereby invalidate) an earlier one.
+        """
+        nonce = generate_nonce(16)
+        return await self._issue(
+            _REGISTRATION_KEY_PREFIX + agent_id + ":" + nonce,
+            REGISTRATION_NONCE_TTL_SECONDS,
+            nonce=nonce,
+        )
 
     async def consume_registration_nonce(self, agent_id: str, nonce: str) -> bool:
         """Atomically consume ``nonce`` for ``agent_id``; True iff it was valid and unused."""
-        return await self._consume(_REGISTRATION_KEY_PREFIX + agent_id, nonce)
+        return await self._consume(_REGISTRATION_KEY_PREFIX + agent_id + ":" + nonce, nonce)
 
     # -- login nonces (Phase B1) ----------------------------------------------
 
     async def issue_login_nonce(self, agent_id: str) -> str:
-        """Return a fresh one-time login nonce for ``agent_id`` (300 s TTL)."""
-        return await self._issue(_LOGIN_KEY_PREFIX + agent_id, LOGIN_NONCE_TTL_SECONDS)
+        """Return a fresh one-time login nonce for ``agent_id`` (300 s TTL).
+
+        #3420: same per-nonce keying as registration — concurrent logins
+        and poll floods cannot invalidate each other's nonces.
+        """
+        nonce = generate_nonce(16)
+        return await self._issue(
+            _LOGIN_KEY_PREFIX + agent_id + ":" + nonce,
+            LOGIN_NONCE_TTL_SECONDS,
+            nonce=nonce,
+        )
 
     async def consume_login_nonce(self, agent_id: str, nonce: str) -> bool:
         """Atomically consume a login ``nonce``; True iff it was valid and unused."""
-        return await self._consume(_LOGIN_KEY_PREFIX + agent_id, nonce)
+        return await self._consume(_LOGIN_KEY_PREFIX + agent_id + ":" + nonce, nonce)
 
     # -- message nonce dedup --------------------------------------------------
 
