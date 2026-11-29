@@ -66,6 +66,11 @@ def _run_ffmpeg(*args: Any, **kwargs: Any) -> Any:
     return _pm()._run_ffmpeg(*args, **kwargs)
 
 
+def _ipfs_add_file(*args: Any, **kwargs: Any) -> Any:
+    """Deferred delegate to ``production_miner._ipfs_add_file``."""
+    return _pm()._ipfs_add_file(*args, **kwargs)
+
+
 def _submit_success(*args: Any, **kwargs: Any) -> Any:
     """Deferred delegate to ``production_miner._submit_success``."""
     return _pm()._submit_success(*args, **kwargs)
@@ -543,8 +548,15 @@ def _execute_reencode(job):
         output_format = _require_safe_name(payload.get("output_format") or payload.get("format") or "mp4", "output_format")
         output_path = os.path.join(tmp, f"output.{output_format}")
         summary = _run_ffmpeg(input_path, output_path, output_format)
+        # #3680: the re-encoded media is the paid deliverable — upload it to
+        # island IPFS before the temp dir is removed and return its CID.
+        # Upload failure fails the job rather than silently delivering stderr.
+        output_name = f"output.{output_format}"
+        cid = _ipfs_add_file(output_path, output_name)
     execution_time = time.time() - start_time
-    _submit_success(job_id, summary["stderr"], execution_time, summary)
+    extra = {k: v for k, v in summary.items() if k != "output_path"}
+    extra.update({"ipfs_cid": cid, "output_file": output_name})
+    _submit_success(job_id, cid, execution_time, extra)
     return True
 
 

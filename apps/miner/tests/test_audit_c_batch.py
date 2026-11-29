@@ -82,6 +82,7 @@ def test_reencode_output_path_stays_in_tmp(tmp_path, monkeypatch):
 
     monkeypatch.setattr(pm, "_download_media", fake_download)
     monkeypatch.setattr(pm, "_run_ffmpeg", fake_ffmpeg)
+    monkeypatch.setattr(pm, "_ipfs_add_file", lambda path, name: "bafyUploaded")
     monkeypatch.setattr(pm, "_submit_success", lambda *a, **k: None)
 
     job = {"job_id": "j-ok", "payload": {"type": "reencode", "url": "https://example.com/v.mp4", "output_format": "webm"}}
