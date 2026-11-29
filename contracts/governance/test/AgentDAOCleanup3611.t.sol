@@ -74,7 +74,7 @@ contract AgentDAOCleanup3611Test is Test {
         uint256 pid = _propose();
         // proposals() public getter: proposer is the first returned field
         // (arrays/mappings are omitted from struct getters).
-        (address proposer,,,,,,,,,) = dao.proposals(pid);
+        (address proposer,,,,,,,,,,,,,) = dao.proposals(pid);
         assertEq(proposer, voter);
     }
 
