@@ -434,6 +434,13 @@ contract DisputeResolution is Ownable, ReentrancyGuard, Pausable {
         uint256 _verificationScore
     ) external onlyAuthorizedArbitrator disputeExists(_disputeId) nonReentrant {
         require(_evidenceId < disputeEvidence[_disputeId].length, "Invalid evidence ID");
+        // #3633: only a member of the CURRENT panel may score evidence —
+        // any authorized arbitrator could previously (re)score any
+        // dispute's evidence, including disputes they were never assigned
+        // to. Panel membership also excludes the dispute's parties, who
+        // assignArbitrators bars from the panel.
+        require(_isOnCurrentPanel(_disputeId, msg.sender), "Arbitrator not assigned");
+        require(_verificationScore <= 100, "Score exceeds 100");
 
         Evidence storage evidence = disputeEvidence[_disputeId][_evidenceId];
         evidence.isValid = _isValid;
@@ -511,15 +518,7 @@ contract DisputeResolution is Ownable, ReentrancyGuard, Pausable {
         // Verify arbitrator sits on the CURRENT round's panel (#3623):
         // arbitratorDisputes is history and never clears, so a replaced
         // panel member would pass a history scan and decide the appeal.
-        address[] storage panel = disputePanel[_disputeId];
-        bool isAssigned = false;
-        for (uint256 i = 0; i < panel.length; i++) {
-            if (panel[i] == msg.sender) {
-                isAssigned = true;
-                break;
-            }
-        }
-        require(isAssigned, "Arbitrator not assigned");
+        require(_isOnCurrentPanel(_disputeId, msg.sender), "Arbitrator not assigned");
         // #3630: a 0-weight vote still counted toward the panel and
         // triggered auto-resolution, so a unanimous zero-confidence
         // initiator slate lost to the respondent (0 > 0 is false) and one
@@ -613,17 +612,21 @@ contract DisputeResolution is Ownable, ReentrancyGuard, Pausable {
         require(!authorizedArbitrators[_arbitrator], "Arbitrator already authorized");
 
         authorizedArbitrators[_arbitrator] = true;
-        authorizedArbitratorList.push(_arbitrator);
 
-        arbitrators[_arbitrator] = Arbitrator({
-            arbitratorAddress: _arbitrator,
-            isAuthorized: true,
-            reputationScore: _reputationScore,
-            totalDisputes: 0,
-            successfulResolutions: 0,
-            lastActiveTime: block.timestamp,
-            status: ArbitratorStatus.Active
-        });
+        Arbitrator storage record = arbitrators[_arbitrator];
+        if (record.arbitratorAddress == address(0)) {
+            // First authorization — join the list exactly once. A
+            // revoke/re-authorize cycle must not duplicate the entry or
+            // wipe the accumulated stats (#3633).
+            authorizedArbitratorList.push(_arbitrator);
+        }
+        record.arbitratorAddress = _arbitrator;
+        record.isAuthorized = true;
+        record.reputationScore = _reputationScore;
+        record.lastActiveTime = block.timestamp;
+        record.status = ArbitratorStatus.Active;
+        // totalDisputes / successfulResolutions keep their stored values:
+        // zero for a first authorization, preserved across re-auth.
 
         emit ArbitratorAuthorized(_arbitrator, _reputationScore);
     }
@@ -671,6 +674,21 @@ contract DisputeResolution is Ownable, ReentrancyGuard, Pausable {
     }
 
     // Internal functions
+
+    /**
+     * @dev True when `_arbitrator` sits on the dispute's CURRENT panel
+     * (#3623). disputePanel is the only membership source votes and
+     * evidence scoring trust — arbitratorDisputes is append-only history.
+     */
+    function _isOnCurrentPanel(uint256 _disputeId, address _arbitrator) internal view returns (bool) {
+        address[] storage panel = disputePanel[_disputeId];
+        for (uint256 i = 0; i < panel.length; i++) {
+            if (panel[i] == _arbitrator) {
+                return true;
+            }
+        }
+        return false;
+    }
 
     function _resolveDispute(uint256 _disputeId) internal {
         Dispute storage dispute = disputes[_disputeId];
