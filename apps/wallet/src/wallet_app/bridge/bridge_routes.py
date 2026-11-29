@@ -73,7 +73,7 @@ from .bridge_db import (
     update_deposit_tx_hash,
 )
 from .bridge_monitor import (
-    is_bridge_polling_enabled,
+    bridge_auto_poll_active,
     poll_once,
     set_bridge_polling_enabled,
 )
@@ -307,7 +307,7 @@ def get_bridge_status() -> dict[str, Any]:
         "wallet_address": os.getenv("ETH_WALLET_ADDRESS", ""),
         "rpc_url": _public_rpc_url(),
         "poll_interval": int(os.getenv("BRIDGE_POLL_INTERVAL", "30")),
-        "auto_poll": is_bridge_polling_enabled(),
+        "auto_poll": bridge_auto_poll_active(),
     }
 
 
@@ -325,7 +325,7 @@ def get_bridge_v1_status() -> dict[str, Any]:
         "network": os.getenv("ETH_NETWORK", "sepolia"),
         "rpc_url": _public_rpc_url(),
         "poll_interval": int(os.getenv("BRIDGE_POLL_INTERVAL", "30")),
-        "auto_poll": is_bridge_polling_enabled(),
+        "auto_poll": bridge_auto_poll_active(),
         "fee_rate": float(os.getenv("BRIDGE_FEE_RATE", "0.005")),
         "min_deposit": os.getenv("MIN_ETH_DEPOSIT", "0.001"),
     }
@@ -405,12 +405,23 @@ def set_bridge_polling(
     _admin: Annotated[None, Depends(require_admin_api_key)],
 ) -> dict[str, Any]:
     """Enable or disable the automatic bridge polling loop (admin operation)."""
-    enabled = bool(body.get("enabled", True))
+    # Strict boolean parse (#3321): bool("false") is True — a string
+    # "false" used to ENABLE polling. Accept real booleans and the
+    # unambiguous string forms; reject everything else.
+    raw = body.get("enabled", True)
+    if isinstance(raw, bool):
+        enabled = raw
+    elif isinstance(raw, str) and raw.strip().lower() in {"true", "1", "yes"}:
+        enabled = True
+    elif isinstance(raw, str) and raw.strip().lower() in {"false", "0", "no"}:
+        enabled = False
+    else:
+        raise HTTPException(status_code=422, detail="enabled must be a boolean")
     set_bridge_polling_enabled(enabled)
     return {
         "success": True,
         "message": f"Bridge auto-poll {'enabled' if enabled else 'disabled'}",
-        "auto_poll": enabled,
+        "auto_poll": bridge_auto_poll_active(),
     }
 
 

@@ -7,6 +7,7 @@ import asyncio
 import json
 import os
 import sqlite3
+import threading
 from decimal import Decimal, InvalidOperation
 from typing import Any
 
@@ -27,6 +28,7 @@ from .bridge_db import (
     insert_deposit,
     insert_exchange_prepay_deposit,
     set_deposit_scan_cursor,
+    set_monitor_state,
     update_deposit_status,
     update_deposit_tx_hash,
 )
@@ -66,6 +68,9 @@ ETH_WALLET_ADDRESS = os.getenv("ETH_WALLET_ADDRESS", "")
 ETH_WALLET_PRIVATE_KEY = os.getenv("ETH_WALLET_PRIVATE_KEY", "")
 BRIDGE_ADMIN_PRIVATE_KEY = os.getenv("BRIDGE_ADMIN_PRIVATE_KEY", "")
 POLL_INTERVAL = int(os.getenv("BRIDGE_POLL_INTERVAL", "30"))  # seconds
+if POLL_INTERVAL <= 0:
+    # <=0 makes the sleep loop below a busy-spin against the ETH RPC (#3321).
+    raise ValueError(f"BRIDGE_POLL_INTERVAL must be a positive integer, got {POLL_INTERVAL}")
 BRIDGE_ENABLED = os.getenv("BRIDGE_ENABLED", "false").lower() == "true"
 # The wallet's embedded ETH-deposit watcher is a legacy duplicate of the
 # dedicated aitbc-bridge-monitor service — two monitors pay deposits twice.
@@ -85,7 +90,15 @@ ETH_WITHDRAW_MIN_RESERVE = Decimal(os.getenv("ETH_WITHDRAW_MIN_RESERVE", "0.005"
 
 _db_initialized = False
 _bridge_polling_enabled: bool = True
+_bridge_monitor_task: asyncio.Task[None] | None = None
+_bridge_monitor_thread: threading.Thread | None = None
 _LAST_SCANNED_BLOCK: int | None = None
+
+# Persisted auto-poll toggle (#3321) — survives restart via the shared
+# bridge_monitor_state channel. Loaded lazily by monitor_loop so a status
+# read never creates the ledger DB as a side effect.
+_POLLING_STATE_KEY = "wallet_deposit_auto_poll"
+_polling_pref_loaded = False
 
 
 def _ensure_db() -> None:
@@ -96,16 +109,55 @@ def _ensure_db() -> None:
         _db_initialized = True
 
 
+def _load_polling_pref() -> None:
+    """Restore the persisted auto-poll toggle once per process (#3321)."""
+    global _bridge_polling_enabled, _polling_pref_loaded
+    if _polling_pref_loaded:
+        return
+    _polling_pref_loaded = True
+    try:
+        _ensure_db()
+        raw = get_monitor_state(_POLLING_STATE_KEY)
+        if raw is not None:
+            _bridge_polling_enabled = raw == "true"
+            logger.info("Bridge auto-poll restored from ledger state: %s", _bridge_polling_enabled)
+    except Exception as e:  # noqa: BLE001 - the pref is best-effort; the default stands
+        logger.debug("bridge auto-poll state read failed: %s", e)
+
+
 def is_bridge_polling_enabled() -> bool:
-    """Return whether the automatic bridge polling loop is enabled."""
+    """Return the auto-poll toggle state (not whether a watcher runs —
+    see ``bridge_auto_poll_active``)."""
     return _bridge_polling_enabled
 
 
+def bridge_auto_poll_active() -> bool:
+    """True only when auto-poll is actually running: toggle on AND a live
+    monitor task/thread (#3321 — the fleet default has no watcher, so the
+    bare toggle used to misreport ``auto_poll: true``)."""
+    if not _bridge_polling_enabled:
+        return False
+    task_alive = _bridge_monitor_task is not None and not _bridge_monitor_task.done()
+    thread_alive = _bridge_monitor_thread is not None and _bridge_monitor_thread.is_alive()
+    return task_alive or thread_alive
+
+
 def set_bridge_polling_enabled(enabled: bool) -> bool:
-    """Enable or disable the automatic bridge polling loop at runtime."""
-    global _bridge_polling_enabled
+    """Enable or disable the automatic bridge polling loop at runtime.
+
+    Persists the toggle to ``bridge_monitor_state`` so a restart does not
+    silently re-enable polling (#3321); the in-memory value stays
+    authoritative when the ledger write fails.
+    """
+    global _bridge_polling_enabled, _polling_pref_loaded
     _bridge_polling_enabled = enabled
+    _polling_pref_loaded = True
     logger.info("Bridge auto-poll %s", "enabled" if enabled else "disabled")
+    try:
+        _ensure_db()
+        set_monitor_state(_POLLING_STATE_KEY, "true" if enabled else "false")
+    except Exception as e:  # noqa: BLE001 - the toggle must not fail on a ledger write
+        logger.warning("Could not persist bridge auto-poll state: %s", e)
     return _bridge_polling_enabled
 
 
@@ -917,12 +969,20 @@ async def monitor_loop() -> None:
     logger.info("Starting bridge monitor for address %s", ETH_WALLET_ADDRESS)
     logger.info("Polling interval: %ss", POLL_INTERVAL)
 
+    _load_polling_pref()
     _ensure_db()
 
     while True:
-        if not _bridge_polling_enabled:
-            logger.info("Bridge auto-poll disabled, sleeping")
-            await asyncio.sleep(1)
+        if not is_bridge_polling_enabled():
+            # Disabled: sleep the full poll interval between flag checks —
+            # no per-second INFO spam (#3321). Re-enabling lands within one
+            # interval; the inner loop exits the moment the flag flips.
+            # (Accessor call, not the bare global — mypy would narrow the
+            # global to False and call the exit path unreachable.)
+            logger.info("Bridge auto-poll disabled; re-checking in %ss", POLL_INTERVAL)
+            while not is_bridge_polling_enabled():
+                await asyncio.sleep(POLL_INTERVAL)
+            logger.info("Bridge auto-poll re-enabled")
             continue
 
         try:
@@ -938,7 +998,7 @@ async def monitor_loop() -> None:
 
         for _ in range(POLL_INTERVAL):
             if not _bridge_polling_enabled:
-                break  # type: ignore[unreachable]
+                break
             await asyncio.sleep(1)
 
 
@@ -949,20 +1009,22 @@ def start_monitoring() -> asyncio.Task[None] | None:
     Returns the task if bridge monitoring is enabled, None otherwise.
     The caller is responsible for running an event loop.
     """
+    global _bridge_monitor_task, _bridge_monitor_thread
     if not BRIDGE_ENABLED or not DEPOSIT_MONITOR_ENABLED:
         return None
 
     try:
         task = create_task_with_logging(monitor_loop(), name="bridge_deposit_monitor")
+        _bridge_monitor_task = task
         return task
     except RuntimeError:
         # No event loop running — fall back to running in a thread
         logger.debug("No event loop running; starting bridge monitor in a thread", exc_info=True)
-        import threading
 
         def _run_sync() -> None:
             asyncio.run(monitor_loop())
 
         monitor_thread = threading.Thread(target=_run_sync, daemon=True)
+        _bridge_monitor_thread = monitor_thread
         monitor_thread.start()
         return None

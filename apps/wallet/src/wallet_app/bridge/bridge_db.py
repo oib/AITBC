@@ -650,6 +650,7 @@ _NAME_TO_MODULE = {
     "get_deposits_by_recipient": "bridge_db_deposits",
     "get_deposits_by_status": "bridge_db_deposits",
     "get_monitor_state": "bridge_db_deposits",
+    "set_monitor_state": "bridge_db_deposits",
     "get_deposit_scan_cursor": "bridge_db_deposits",
     "set_deposit_scan_cursor": "bridge_db_deposits",
     # eth_withdrawals + release-attempt audit
