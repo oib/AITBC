@@ -3,7 +3,9 @@ Workflow Orchestration Engine for AITBC Agent Coordinator
 Implements multi-agent workflow execution with Redis persistence
 """
 
+import asyncio
 import json
+import math
 import uuid
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
@@ -263,17 +265,95 @@ class WorkflowOrchestrator:
                 agent_id=step_data.get("agent_id", ""),
                 action=step_data.get("action", ""),
                 parameters=step_data.get("parameters", {}),
-                dependencies=step_data.get("dependencies", []),
                 timeout=step_data.get("timeout", 300),
                 max_retries=step_data.get("max_retries", 3),
             )
             workflow_steps.append(step)
+        # #3480: step_ids are minted above, after the request — callers
+        # cannot name them. Resolve their name/index dependency refs to
+        # the minted ids and reject unsatisfiable graphs at create time.
+        self._resolve_step_dependencies(workflow_steps, steps)
         workflow = WorkflowDefinition(
             workflow_id=workflow_id, name=name, description=description, steps=workflow_steps, created_by=created_by
         )
         await self._save_workflow_definition(workflow)
         logger.info("Created workflow %s: %s", workflow_id, name)
         return workflow
+
+    def _resolve_step_dependencies(self, steps: list[WorkflowStep], raw_steps: list[dict[str, Any]]) -> None:
+        """Resolve caller-facing dependency refs to minted ``step_id``s (#3480).
+
+        Callers reference steps by ``name``/``step_name`` or by index —
+        never by the server-minted id. Duplicate names, numeric names
+        (which would collide with index refs), unknown refs, self-deps
+        and cycles are rejected here, at create time, instead of failing
+        the run later.
+        """
+        name_to_id: dict[str, str] = {}
+        for step, raw in zip(steps, raw_steps, strict=True):
+            name = raw.get("name") or raw.get("step_name")
+            if name in (None, ""):
+                continue
+            name = str(name).strip()
+            if not name:
+                continue
+            if name.isdigit():
+                raise ValueError(f"workflow step name {name!r} must not be numeric — it collides with index refs")
+            if name in name_to_id:
+                raise ValueError(f"duplicate workflow step name {name!r}")
+            name_to_id[name] = step.step_id
+        for step, raw in zip(steps, raw_steps, strict=True):
+            refs = raw.get("depends_on", raw.get("dependencies", [])) or []
+            if isinstance(refs, str):
+                refs = [refs]
+            if not isinstance(refs, list):
+                raise ValueError(f"step {step.step_id} dependencies must be a list")
+            step.dependencies = [self._resolve_dependency_ref(ref, steps, name_to_id) for ref in refs]
+            if step.step_id in step.dependencies:
+                raise ValueError(f"step {step.step_id} depends on itself")
+        self._validate_dependency_graph(steps)
+
+    @staticmethod
+    def _resolve_dependency_ref(ref: Any, steps: list[WorkflowStep], name_to_id: dict[str, str]) -> str:
+        """One caller ref -> minted step_id: name match, then index."""
+        if isinstance(ref, bool):
+            raise ValueError(f"invalid dependency reference {ref!r}")
+        if isinstance(ref, int):
+            if 0 <= ref < len(steps):
+                return steps[ref].step_id
+            raise ValueError(f"dependency index {ref} out of range (0..{len(steps) - 1})")
+        if isinstance(ref, str):
+            name = ref.strip()
+            if name in name_to_id:
+                return name_to_id[name]
+            if name.isdigit() and int(name) < len(steps):
+                return steps[int(name)].step_id
+            raise ValueError(f"unknown dependency {ref!r} — use a step name or index")
+        raise ValueError(f"invalid dependency reference {ref!r}")
+
+    @staticmethod
+    def _validate_dependency_graph(steps: list[WorkflowStep]) -> None:
+        """Kahn topo check — reject cyclic graphs at create time (#3480)."""
+        by_id = {s.step_id: s for s in steps}
+        dependents: dict[str, list[str]] = {s.step_id: [] for s in steps}
+        indegree = {s.step_id: 0 for s in steps}
+        for step in steps:
+            for dep in step.dependencies:
+                if dep not in by_id:
+                    raise ValueError(f"step {step.step_id} depends on unknown step {dep}")
+                dependents[dep].append(step.step_id)
+                indegree[step.step_id] += 1
+        ready = [sid for sid, degree in indegree.items() if degree == 0]
+        seen = 0
+        while ready:
+            sid = ready.pop()
+            seen += 1
+            for dependent in dependents[sid]:
+                indegree[dependent] -= 1
+                if indegree[dependent] == 0:
+                    ready.append(dependent)
+        if seen != len(steps):
+            raise ValueError("cyclic workflow dependencies")
 
     async def execute_workflow(self, workflow_id: str, input_parameters: dict[str, Any] | None = None) -> WorkflowExecution:
         """Execute a workflow"""
@@ -369,6 +449,11 @@ class WorkflowOrchestrator:
                     await self._save_workflow_execution(execution)
                     for attempt in range(step.max_retries + 1):
                         try:
+                            if step.action == "sleep":
+                                # #3480: 'sleep' actually sleeps — bounded by
+                                # the step timeout so a bad duration cannot
+                                # park the workflow forever.
+                                await asyncio.sleep(self._sleep_seconds(step))
                             self._execute_step(step, execution.input_parameters)
                             step.status = StepStatus.COMPLETED
                             step.completed_at = datetime.now(UTC)
@@ -379,6 +464,7 @@ class WorkflowOrchestrator:
                         except _OPS_ERRORS as e:
                             step.error = str(e)
                             step.completed_at = datetime.now(UTC)
+                            step.retry_count += 1
                             logger.warning(
                                 "Step %s failed (attempt %s/%s): %s", step.step_id, attempt + 1, step.max_retries + 1, e
                             )
@@ -405,6 +491,23 @@ class WorkflowOrchestrator:
                 del self.active_executions[execution.execution_id]
 
     _NOOP_ACTIONS = ("noop", "sleep", "")
+
+    @staticmethod
+    def _sleep_seconds(step: WorkflowStep) -> float:
+        """Bounded sleep duration for ``sleep`` steps (#3480).
+
+        ``parameters.seconds`` (or ``duration``) in seconds, clamped to
+        ``[0, step.timeout]``; non-numeric/negative/NaN durations fail the
+        step instead of sleeping forever.
+        """
+        raw = step.parameters.get("seconds", step.parameters.get("duration", 0))
+        try:
+            seconds = float(raw)
+        except (TypeError, ValueError) as e:
+            raise ValueError(f"sleep step {step.step_id} has non-numeric duration {raw!r}") from e
+        if not math.isfinite(seconds) or seconds < 0:
+            raise ValueError(f"sleep step {step.step_id} has invalid duration {raw!r}")
+        return min(seconds, float(step.timeout))
 
     def _execute_step(self, step: WorkflowStep, input_parameters: dict[str, Any]) -> None:
         """Execute a single workflow step.
