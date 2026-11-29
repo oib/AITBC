@@ -111,6 +111,40 @@ def test_provider_reputation_score_levels(monkeypatch, tmp_path):
     assert out["total_volume"] >= 1.0
 
 
+@pytest.mark.parametrize(("tx_type", "count"), [("TRANSFER", 14), ("GPU_MARKET", 5)])
+def test_inbound_unsolicited_activity_does_not_build_provider_reputation(monkeypatch, tmp_path, tx_type, count):
+    db = create_chain_db(tmp_path)
+    patch_chain_db(monkeypatch, db)
+    with sqlite3.connect(db) as conn:
+        conn.executemany(
+            'INSERT INTO "transaction" VALUES (?,?,?,?,?,?,?,?,?,?,?)',
+            [
+                (f"0x{i:064x}", f"0xstranger{i}", "0xprov", "{}", 1, "2026-01-01", tx_type, "confirmed", 1, 0, i)
+                for i in range(count)
+            ],
+        )
+    out = asyncio.run(analytics.api_provider_reputation("0xprov"))
+    assert (out["level"], out["transactions"], out["gpu_offers"], out["days_active"]) == ("New", 0, 0, 0)
+
+
+def test_reputation_includes_provider_offer_and_only_sealed_positive_release(monkeypatch, tmp_path):
+    db = create_chain_db(tmp_path)
+    patch_chain_db(monkeypatch, db)
+    with sqlite3.connect(db) as conn:
+        conn.executemany(
+            'INSERT INTO "transaction" VALUES (?,?,?,?,?,?,?,?,?,?,?)',
+            [
+                ("0xoffer", "0xprov", "0xrouter", "{}", 1, "2026-01-01", "GPU_MARKET", "confirmed", 0, 0, 0),
+                ("0xpaid", "0xsettler", "0xprov", "{}", 2, "2026-01-01", "ESCROW_RELEASE", "confirmed", 36_000_000, 0, 1),
+                ("0xpending", "0xsettler", "0xprov", "{}", None, "2026-01-01", "ESCROW_RELEASE", "pending", 36_000_000, 0, 2),
+                ("0xzero", "0xsettler", "0xprov", "{}", 2, "2026-01-01", "ESCROW_RELEASE", "confirmed", 0, 0, 3),
+                ("0xrefund", "0xsettler", "0xprov", "{}", 2, "2026-01-01", "ESCROW_REFUND", "confirmed", 36_000_000, 0, 4),
+            ],
+        )
+    out = asyncio.run(analytics.api_provider_reputation("0xprov"))
+    assert (out["transactions"], out["gpu_offers"], out["total_volume"]) == (2, 1, 1.0)
+
+
 def test_analytics_overview_rpc_404_via_client(client, monkeypatch):
     """501 intent when RPC has no overview now passes through unwrapped."""
     monkeypatch.setattr(analytics_router, "USE_DATA_LAYER", False)
