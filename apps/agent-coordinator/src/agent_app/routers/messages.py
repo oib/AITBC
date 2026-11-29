@@ -1,3 +1,4 @@
+import asyncio
 import json
 import time
 import uuid
@@ -531,7 +532,9 @@ async def send_encrypted_message(request: Request, req: SendMessageRequest) -> d
         if not ws_delivered and not stored:
             raise HTTPException(status_code=503, detail="Message could not be delivered or persisted")
 
-        _note_task_escrow_evidence(req, message_id, signature_status)
+        # #3387: the evidence stamp does escrow store reads/writes — off
+        # the event loop like every other manager call.
+        await asyncio.to_thread(_note_task_escrow_evidence, req, message_id, signature_status)
 
         return {
             "status": "success",

@@ -1644,18 +1644,8 @@
               }
             }
           },
-          "404": {
-            "description": "Escrow not found",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ErrorResponse"
-                }
-              }
-            }
-          },
           "409": {
-            "description": "Escrow is not locked (status={entry.status.value}) / Buyer attestation required: complete an on-chain escrow with job_tx_hash \u2014 the hash of the buyer-signed software_job completion record for this task / Buyer attestation transaction is not sealed on-chain yet; retry / job_tx_hash is not a sealed buyer-signed software_job completion bound to this escrow / \u2026",
+            "description": "Buyer attestation required: complete an on-chain escrow with job_tx_hash \u2014 the hash of the buyer-signed software_job completion record for this task / Buyer attestation transaction is not sealed on-chain yet; retry / job_tx_hash is not a sealed buyer-signed software_job completion bound to this escrow / Buyer attestation carries no usable actual_cost \u2014 cannot bind a billed amount / \u2026",
             "content": {
               "application/json": {
                 "schema": {
@@ -1736,18 +1726,8 @@
               }
             }
           },
-          "404": {
-            "description": "Escrow not found",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ErrorResponse"
-                }
-              }
-            }
-          },
           "409": {
-            "description": "Escrow is not locked (status={entry.status.value})",
+            "description": "Conflict",
             "content": {
               "application/json": {
                 "schema": {
