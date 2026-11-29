@@ -28,6 +28,20 @@ def get_monitor_state(key: str) -> str | None:
         conn.close()
 
 
+def set_monitor_state(key: str, value: str) -> None:
+    """Upsert a ``bridge_monitor_state`` value — the write half of the
+    shared key/value channel ``get_monitor_state`` reads."""
+    conn = _connect_db()
+    try:
+        conn.execute(
+            "INSERT OR REPLACE INTO bridge_monitor_state (key, value) VALUES (?, ?)",
+            (key, value),
+        )
+        conn.commit()
+    finally:
+        conn.close()
+
+
 # #3311: the embedded deposit watcher's block cursor, persisted in the
 # shared bridge_monitor_state channel so a restart or outage cannot make
 # the in-memory _LAST_SCANNED_BLOCK forget blocks it never scanned. The
