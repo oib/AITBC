@@ -133,6 +133,65 @@ def _escrow_refund_submitter(entry: Any) -> Any:
 # flagged ``unpaid_work_review`` so the operator path sees it.
 _ATTESTATION_RELEASE_FLAG_AFTER = 5
 
+# #3455: same shape for the probe leg itself — an expired escrow whose
+# attestation probe keeps failing has its refund deferred every sweep,
+# indefinitely. After this many consecutive failures the row is flagged
+# ``unpaid_work_review`` with an ERROR log and a metric; the refund is still
+# never submitted on an unknown answer.
+_ATTESTATION_PROBE_FLAG_AFTER = 5
+
+
+def _note_attestation_probe_failure(mgr: Any, entry: Any) -> None:
+    """Count a consecutive attestation-probe failure; flag at the threshold (#3455).
+
+    An unknown probe answer defers the refund every sweep, so a permanently
+    unreadable probe would strand the buyer's AIT with nobody told. After
+    ``_ATTESTATION_PROBE_FLAG_AFTER`` consecutive failures the row is stamped
+    ``unpaid_work_review=attestation_probe_failing`` with an ERROR log and a
+    metric — the refund is still never submitted on an unknown answer.
+    """
+    try:
+        probe_failures = int(entry.metadata.get("attestation_probe_failures") or 0) + 1
+    except (TypeError, ValueError):
+        probe_failures = 1
+    entry.metadata["attestation_probe_failures"] = probe_failures
+    if probe_failures >= _ATTESTATION_PROBE_FLAG_AFTER:
+        entry.metadata["unpaid_work_review"] = "attestation_probe_failing"
+        entry.metadata["unpaid_work_flagged_at"] = time.time()
+        logger.error(
+            "UNPAID-WORK-RISK: escrow %s (task %s) attestation probe has failed %d "
+            "consecutive sweeps — refund stays deferred, operator review required (#3455)",
+            entry.escrow_id,
+            entry.task_id,
+            probe_failures,
+        )
+    else:
+        logger.debug("Attestation probe failed for escrow %s", entry.escrow_id, exc_info=True)
+    try:
+        from .monitoring.prometheus_metrics import performance_monitor
+
+        performance_monitor.registry.counter(
+            "escrow_attestation_probe_failures_total",
+            "Attestation probe failures deferring escrow refunds",
+        ).inc()
+    except Exception:  # noqa: BLE001 - metrics must never break the sweep
+        logger.debug("Attestation probe-failure metric increment failed", exc_info=True)
+    mgr.persist_entry(entry)
+
+
+def _clear_attestation_probe_failures(mgr: Any, entry: Any) -> None:
+    """Reset the consecutive-failure streak after a successful probe (#3455).
+
+    A self-healed probe also clears its own ``attestation_probe_failing``
+    review flag; a flag stamped for a different cause is left alone.
+    """
+    if entry.metadata.pop("attestation_probe_failures", None) is None:
+        return
+    if entry.metadata.get("unpaid_work_review") == "attestation_probe_failing":
+        entry.metadata.pop("unpaid_work_review", None)
+        entry.metadata.pop("unpaid_work_flagged_at", None)
+    mgr.persist_entry(entry)
+
 
 @dataclass(frozen=True)
 class AttestationPassResult:
@@ -216,8 +275,9 @@ def _attestation_release_pass(mgr: Any, *, only_entries: list[Any] | None = None
             )
         except Exception:  # noqa: BLE001 - per-entry containment: a probe failure defers the refund one pass and retries next
             probe_failed.add(entry.task_id)
-            logger.debug("Attestation probe failed for escrow %s", entry.escrow_id, exc_info=True)
+            _note_attestation_probe_failure(mgr, entry)
             continue
+        _clear_attestation_probe_failures(mgr, entry)
         if attestation is None:
             # Probed successfully, nothing usable — a proven absence the
             # expire path may refund on.
