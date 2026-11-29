@@ -217,6 +217,31 @@ contract AgentBountyDispute1469Test is AgentBountyAccessTest {
         assertEq(uint256(statusAfter), uint256(AgentBounty.BountyStatus.ACTIVE));
     }
 
+    /// #3624: resolveDispute(…, false) rejected the dispute but left the
+    /// dispute fee in the contract with no recipient and no withdraw path.
+    /// The fee now pays out to the treasury (owner), matching
+    /// PaymentProcessor.resolveDispute (#1103).
+    function test_RejectedDispute_feePaysTreasury() public {
+        (uint256 bountyId, uint256 submissionId) = _verifiedOpenSubmission();
+        uint256 fee = (REWARD * bounty.disputeFeePercentage()) / 10000;
+        uint256 ownerBefore = token.balanceOf(owner);
+        uint256 creatorBefore = token.balanceOf(creator);
+
+        vm.prank(creator);
+        bounty.disputeSubmission(bountyId, submissionId, "wrong verdict");
+        assertEq(token.balanceOf(owner), ownerBefore); // fee still escrowed mid-dispute
+
+        bounty.resolveDispute(bountyId, submissionId, false);
+
+        // fee went to the treasury — not stranded, not refunded to the
+        // disputer whose claim was rejected
+        assertEq(token.balanceOf(owner), ownerBefore + fee);
+        assertEq(token.balanceOf(creator), creatorBefore - fee);
+
+        (,,,,,, AgentBounty.SubmissionStatus subStatus,) = bounty.getSubmission(submissionId);
+        assertEq(uint256(subStatus), uint256(AgentBounty.SubmissionStatus.VERIFIED));
+    }
+
     function test_SubmitterCanDispute_asParticipant() public {
         // Fund the submitter BEFORE the submission exists: minting needs a
         // +1 day warp, which would push the dispute outside the 24h window.

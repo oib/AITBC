@@ -547,6 +547,13 @@ contract AgentBounty is Ownable, ReentrancyGuard, Pausable {
             // dispute re-arms the payout instead of paying instantly.
             // Sub-threshold verifications restore ACTIVE as before.
             submission.status = SubmissionStatus.VERIFIED;
+            // #3624: a rejected dispute still consumed the fee — pay it to
+            // the treasury/fee recipient like PaymentProcessor.resolveDispute
+            // (#1103) instead of stranding it in the contract forever.
+            uint256 disputeFee = (bounty.rewardAmount * disputeFeePercentage) / 10000;
+            if (disputeFee > 0) {
+                require(paymentToken.transfer(feeRecipient, disputeFee), "Dispute fee payout failed");
+            }
             if (payoutChallengeDeadline[_submissionId] != 0) {
                 // Pending payout survives — claimable at its original
                 // deadline, not restarted by the dispute round.
