@@ -68,7 +68,7 @@ recovery story in the fleet.**
    reference clone; restore `tasks/_source` from the newest off-host copy
    (see gap below).
 4. **Re-seed offsite backups**: install `offsite-pull-backups.timer`
-   (user unit, repo: `scripts/ops/offsite-pull-backups.*`) on the new
+   (user unit, repo: `aitbc-ops:scripts/ops/offsite-pull-backups.*`) on the new
    host; first run re-pulls all 5 hosts' current generations — the
    on-host 30-day window means nothing is lost if recovery happens
    within retention.
