@@ -143,6 +143,16 @@ contract AgentStaking is Ownable, ReentrancyGuard, Pausable, EIP712 {
         bool approved;
     }
 
+    // An opened slash round (#3530): continueSlashing may only finish a round
+    // started by checkAndSlashAgent or reportMaliciousAgent, at the percentage
+    // and stake-count snapshot recorded here. endIndex bounds the walk so
+    // stakes appended after the round opened are never touched. Packed into
+    // one storage slot -- AgentStaking sits at the 24KB size limit.
+    struct SlashRound {
+        uint128 endIndex;
+        uint8 slashingPercentage;
+    }
+
     mapping(address => SlashingCondition) public slashingConditions;
     mapping(uint256 => SlashAppeal) public slashAppeals;
 
@@ -165,6 +175,11 @@ contract AgentStaking is Ownable, ReentrancyGuard, Pausable, EIP712 {
     // eligible, and stakes only ever move ACTIVE -> SLASHED/WITHDRAWN, so they cannot
     // become eligible again. New stakes are appended above it.
     mapping(address => uint256) public slashProgress;
+
+    // Open slash rounds (#3530), internal not public: the auto-getter costs
+    // ~200 bytes and this contract sits at the 24KB size limit. endIndex == 0
+    // means no round was ever opened for the agent.
+    mapping(address => SlashRound) internal slashRounds;
 
     // Oracle protection
     mapping(address => bool) public authorizedOracles;
@@ -511,7 +526,7 @@ contract AgentStaking is Ownable, ReentrancyGuard, Pausable, EIP712 {
         // in the contract, inflating the balance with funds nobody could
         // withdraw (#1112).
         if (penalty > 0) {
-            require(paymentToken.transfer(owner(), penalty), "Penalty transfer failed");
+            _payout(owner(), penalty);
         }
 
         // accumulatedRewards is informational only: stake-level APY accrual
@@ -637,7 +652,7 @@ contract AgentStaking is Ownable, ReentrancyGuard, Pausable, EIP712 {
         require(amount > 0, "No rewards to claim");
 
         pool.pendingRewards[msg.sender] = 0;
-        require(paymentToken.transfer(msg.sender, amount), "Reward transfer failed");
+        _payout(msg.sender, amount);
 
         emit PoolRewardsClaimed(_agentWallet, msg.sender, amount);
         return amount;
@@ -1089,7 +1104,7 @@ contract AgentStaking is Ownable, ReentrancyGuard, Pausable, EIP712 {
 
         uint256 slashAmount = _applySlash(stake, _slashingPercentage);
 
-        require(paymentToken.transfer(owner(), slashAmount), "Transfer failed");
+        _payout(owner(), slashAmount);
 
         emit StakeSlashed(_stakeId, stake.staker, slashAmount, _reason);
     }
@@ -1184,8 +1199,20 @@ contract AgentStaking is Ownable, ReentrancyGuard, Pausable, EIP712 {
         uint256 _slashingPercentage,
         string memory _reason
     ) internal returns (uint256 slashedTotal) {
+        SlashRound storage round = slashRounds[_agentWallet];
+        if (_slashingPercentage == 0) {
+            // Continue mode (#3530): finish the open round at its recorded
+            // percentage and stake-count snapshot -- never reopen it, so
+            // stakes appended after the assessment stay untouched.
+            _slashingPercentage = round.slashingPercentage;
+        } else {
+            // Open the round: snapshot stake count and percentage.
+            round.slashingPercentage = uint8(_slashingPercentage);
+            round.endIndex = uint128(agentStakes[_agentWallet].length);
+        }
+
         uint256[] storage stakesForAgent = agentStakes[_agentWallet];
-        uint256 total = stakesForAgent.length;
+        uint256 total = round.endIndex;
         uint256 i = slashProgress[_agentWallet];
 
         uint256 end = i + maxSlashBatch;
@@ -1222,18 +1249,20 @@ contract AgentStaking is Ownable, ReentrancyGuard, Pausable, EIP712 {
      * @param _agentWallet Agent wallet address
      * @return slashedTotal Amount slashed by this call
      *
-     * Callable by anyone: leaving stakes unslashed favours the offending agent, so
-     * completing the work must not depend on a privileged caller being available.
+     * Callable by anyone once a slash round is open (#3530): the round must
+     * have been started by checkAndSlashAgent or reportMaliciousAgent, which
+     * record the percentage and the stake-count snapshot. Without an open
+     * round this call used to slash any agent's ACTIVE stakes at the default
+     * percentage -- including agents never assessed and stakes created after
+     * the call.
      */
     function continueSlashing(address _agentWallet) external nonReentrant returns (uint256) {
-        require(slashProgress[_agentWallet] < agentStakes[_agentWallet].length, "Nothing left to slash");
+        SlashRound storage round = slashRounds[_agentWallet];
+        require(slashProgress[_agentWallet] < round.endIndex, "Nothing left to slash");
 
-        uint256 slashPct = slashingConditions[_agentWallet].slashingPercentage;
-        if (slashPct == 0) {
-            slashPct = defaultSlashingPercentage;
-        }
-
-        uint256 slashedTotal = _slashAllStakesForAgent(_agentWallet, slashPct, "Continued slashing");
+        // pct == 0 selects continue-mode inside _slashAllStakesForAgent:
+        // the open round's recorded percentage and endIndex are used.
+        uint256 slashedTotal = _slashAllStakesForAgent(_agentWallet, 0, "Continued slashing");
         _payout(owner(), slashedTotal);
         return slashedTotal;
     }
