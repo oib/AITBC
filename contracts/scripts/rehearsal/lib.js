@@ -348,15 +348,19 @@ const MISSING_SIGNATURE_ERRORS = [
   /GS0(20|26)/,
 ];
 
-export async function assertSingleSigCannotExecute(kit, transactions, rpcUrl) {
+export async function assertSingleSigCannotExecute(kit, transactions, rpcUrl, receiptWaiter) {
   const safeTx = await kit.signTransaction(await kit.createTransaction({ transactions }));
   try {
     const res = await kit.executeTransaction(safeTx);
     const hash = res.hash ?? res.transactionResponse?.hash;
     if (hash) {
-      const client = publicClient(rpcUrl);
-      const receipt = await client.waitForTransactionReceipt({ hash }).catch(() => null);
-      if (receipt && receipt.status === "success") {
+      // No .catch(() => null): a missing receipt (RPC error/timeout) is not
+      // proof of refusal — let it throw so the check fails loudly (#3663).
+      // Only an actual on-chain revert counts as the expected refusal.
+      // receiptWaiter is injectable for tests; production callers omit it.
+      const wait = receiptWaiter ?? ((h) => publicClient(rpcUrl).waitForTransactionReceipt({ hash: h }));
+      const receipt = await wait(hash);
+      if (receipt.status === "success") {
         throw new Error("single-signature Safe transaction EXECUTED — threshold not enforced");
       }
       return new Error(`single-signature tx reverted on-chain (${hash})`);
