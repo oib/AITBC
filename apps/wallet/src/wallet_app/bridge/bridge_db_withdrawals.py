@@ -511,7 +511,8 @@ def update_withdrawal_status(
 
 
 # Withdrawal statuses where the ETH release happened or may have happened —
-# the committed-since semantics mirror _SELL_ETH_COMMITTED_STATUSES: the cap
+# the committed-since semantics mirror the sell lane's hash-driven
+# committed sum: the cap
 # measures ETH that left the wallet, so ambiguous rows count conservatively.
 # `pending`/`insufficient_reserve` sent nothing; `failed`/`refunded` proved
 # no completed send (only gas at worst) and are excluded.

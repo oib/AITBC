@@ -7,6 +7,7 @@ committed-since sums. Connection handling, ``DB_PATH`` and the schema live in
 ``bridge_db.DB_PATH`` keeps applying here.
 """
 
+import json
 from collections.abc import Collection
 from decimal import Decimal
 from typing import Any
@@ -72,21 +73,44 @@ _SELL_LOCK_KEYS = [
 # same grounds: it is only reached after the ETH leg is already decided.
 _SELL_RESERVE_STATUSES = ("locked", "releasing", "needs_review", "queued_reserve", "stale_price")
 
-# Statuses that count ETH as already committed for the daily cap: the send
-# either happened or is in an ambiguous state where it may have happened.
-# `queued_fee_settle` released its ETH already and only owes the AIT settle;
-# `refund_pending`/`queued_fee_refund` proved no ETH left and reserve nothing.
-# `needs_review_sweep` is counted conservatively — the released_at filter
-# excludes sweep-parked refund rows automatically.
-_SELL_ETH_COMMITTED_STATUSES = (
-    "releasing",
-    "released",
-    "settling",
-    "settled",
-    "needs_review",
-    "needs_review_sweep",
-    "queued_fee_settle",
-)
+# Statuses that prove the ETH release never left the wallet — the refund
+# spine is only entered on positive not_sent proof (or on pre-release
+# paths that never recorded a hash, already excluded by the eth_tx_hash
+# predicate). Every other status with a recorded release hash counts:
+# 'releasing'/'released'/'settling'/'settled'/'queued_fee_settle' may have
+# paid, 'needs_review'/'written_off'/'reorged' are ambiguous and count
+# conservatively (AUDIT-WALLET-SELL-DAILY-CAP-ACCOUNTING-DRIFT-1).
+_SELL_ETH_PROVEN_ABSENT_STATUSES = frozenset({"refund_pending", "refunding", "refunded", "queued_fee_refund", "failed"})
+
+# Statuses whose lane the status alone cannot name — the persisted sweep
+# intent blob decides (mirrors sell_admin._sweep_lane).
+_SELL_ETH_AMBIGUOUS_STATUSES = frozenset({"needs_review_sweep", "reorged"})
+
+
+def _sell_sweep_blob_is_refund(escrow_out_tx: Any, shop_ait_address: Any) -> bool:
+    """True only when the stored sweep intent is definitively a REFUND —
+    payload.reason 'sell_settle' means settle; any other recorded reason
+    means refund; with no reason, the recipient matching the shop's AIT
+    address means refund. Missing/unparseable blobs and treasury-bound
+    intents return False (counted — the conservative direction)."""
+    if not escrow_out_tx:
+        return False
+    try:
+        tx = json.loads(str(escrow_out_tx))
+    except (RecursionError, ValueError):
+        return False
+    if not isinstance(tx, dict):
+        return False
+    payload = tx.get("payload")
+    reason = payload.get("reason") if isinstance(payload, dict) else None
+    if reason == "sell_settle":
+        return False
+    if reason:
+        return True
+    to = str(tx.get("to") or "").lower()
+    shop = str(shop_ait_address or "").lower()
+    return bool(to and shop and to == shop)
+
 
 # Every non-terminal lock status — the poll loop's worklist.
 # `refund_pending` = release provably unsent, refund owed but not yet in
@@ -473,10 +497,14 @@ def update_sell_lock_status(
         timestamp_field = "refunded_at"
 
     if timestamp_field:
-        # timestamp_field is a hardcoded literal above, never caller input
+        # timestamp_field is a hardcoded literal above, never caller input.
+        # #3352: lifecycle stamps are first-write-wins — a same-status
+        # rewrite ('released' after 'releasing', an operator audit stamp,
+        # a re-driven lane) must not re-stamp released_at, or the 24h
+        # committed-since window would restart on every touch.
         query = f"""
             UPDATE bridge_sell_locks
-            SET status = ?, {timestamp_field} = ?,
+            SET status = ?, {timestamp_field} = COALESCE({timestamp_field}, ?),
                 quote_id = COALESCE(?, quote_id),
                 shop_eth_address = COALESCE(?, shop_eth_address),
                 eth_amount = COALESCE(?, eth_amount),
@@ -616,25 +644,38 @@ def get_sell_eth_committed_since(since_iso: str) -> Decimal:
     """Sum of ETH released (or possibly released) by sell locks since a
     timestamp — the persisted basis for the daily release cap.
 
-    `written_off` stays out of `_SELL_ETH_COMMITTED_STATUSES` itself, but
-    a written-off row that *recorded a release tx* still counts here:
-    the cap measures ETH that left the wallet and operator bookkeeping
-    does not undo a payment (ETH-13, decided 14 Oct). A row written off
-    before any release spent nothing — the `eth_tx_hash IS NOT NULL`
-    check is what tells the two apart. The pending-ETH reserve is the
-    opposite semantic (ETH not yet paid), so `written_off` remains fully
-    excluded from `_SELL_RESERVE_STATUSES`."""
+    #3352 (AUDIT-WALLET-SELL-DAILY-CAP-ACCOUNTING-DRIFT-1):
+    the count is driven by whether an ETH release LEFT, not by status
+    vocabulary. ``eth_tx_hash`` is recorded in the same write as the
+    'releasing' intent, so its presence means a release was signed and
+    broadcast (or at minimum persisted for broadcast). A row counts unless
+    its status proves the release never landed — the refund spine
+    (``_SELL_ETH_PROVEN_ABSENT_STATUSES``) is only entered on positive
+    not_sent proof — or, for the lane-ambiguous statuses, its stored
+    sweep intent is definitively a refund. That makes a 'reorged' row
+    whose ETH already left count again (the old status list dropped it),
+    while refund rows that passed 'releasing' stop counting even while
+    parked in 'needs_review_sweep'.
+
+    ``written_off`` needs no special case anymore: the hash predicate
+    already tells a written-off row that recorded a release (counts —
+    ETH-13: operator bookkeeping does not undo a payment) from one written
+    off before any release (no hash, spends nothing)."""
     conn = _connect_db()
     cursor = conn.cursor()
-    placeholders = ", ".join("?" for _ in _SELL_ETH_COMMITTED_STATUSES)
-    # placeholders are literal '?' generated from _SELL_ETH_COMMITTED_STATUSES; all values bound
     cursor.execute(
-        f"""SELECT COALESCE(SUM(eth_amount), 0) FROM bridge_sell_locks
-            WHERE (status IN ({placeholders})
-                   OR (status = 'written_off' AND eth_tx_hash IS NOT NULL))
-              AND released_at >= ?""",  # nosec
-        (*_SELL_ETH_COMMITTED_STATUSES, since_iso),
+        """SELECT status, eth_amount, escrow_out_tx, shop_ait_address
+           FROM bridge_sell_locks
+           WHERE eth_tx_hash IS NOT NULL AND released_at >= ?""",
+        (since_iso,),
     )
-    total = cursor.fetchone()[0]
+    total = Decimal(0)
+    for status, amount, blob, shop_ait in cursor.fetchall():
+        if status in _SELL_ETH_PROVEN_ABSENT_STATUSES:
+            continue
+        if status in _SELL_ETH_AMBIGUOUS_STATUSES and _sell_sweep_blob_is_refund(blob, shop_ait):
+            continue
+        if amount is not None:
+            total += amount if isinstance(amount, Decimal) else Decimal(str(amount))
     conn.close()
-    return Decimal(str(total)) if total is not None else Decimal("0")
+    return total
