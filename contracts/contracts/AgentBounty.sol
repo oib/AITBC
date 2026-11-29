@@ -577,6 +577,7 @@ contract AgentBounty is Ownable, ReentrancyGuard, Pausable {
      */
     function claimBountyPayout(uint256 _bountyId, uint256 _submissionId) external
         bountyExists(_bountyId)
+        whenNotPaused
         nonReentrant
     {
         Bounty storage bounty = bounties[_bountyId];
