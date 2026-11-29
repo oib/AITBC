@@ -107,6 +107,9 @@ contract DAOGovernanceEnhanced is IModularContract, Ownable, ReentrancyGuard, Pa
     mapping(uint256 => Proposal) internal proposals;
     mapping(string => mapping(address => bool)) public isRegionalCouncilMember;
     mapping(string => address[]) public regionalCouncilMembers;
+    // #3590: council membership eligible to vote on a regional proposal,
+    // snapshotted at creation — mid-vote grants/removals cannot sway it.
+    mapping(uint256 => mapping(address => bool)) public proposalCouncilMembers;
     mapping(uint256 => CrossChainProposal) public crossChainProposals;
     mapping(uint256 => uint256) public proposalToCrossChain;
 
@@ -335,6 +338,15 @@ contract DAOGovernanceEnhanced is IModularContract, Ownable, ReentrancyGuard, Pa
         p.callData = _callData;
         p.value = _value;
 
+        // #3590: snapshot the regional council at creation — only these
+        // members may vote, each with weight 1.
+        if (bytes(_region).length > 0) {
+            address[] storage members = regionalCouncilMembers[_region];
+            for (uint256 i; i < members.length; ++i) {
+                proposalCouncilMembers[proposalCount][members[i]] = true;
+            }
+        }
+
         _addToActiveProposals(proposalCount);
 
         emit ProposalCreated(p.id, msg.sender, _region, _proposalType);
@@ -347,16 +359,25 @@ contract DAOGovernanceEnhanced is IModularContract, Ownable, ReentrancyGuard, Pa
         require(!p.hasVoted[msg.sender], "Already voted");
         require(_voteType <= 2, "Invalid vote type");
 
-        // Snapshot rule: only stake held in an earlier block than the
-        // proposal's startBlock counts. Tokens staked in the proposal block
-        // or later (e.g. bought to sway a live proposal) do not vote.
-        if (bytes(p.region).length == 0 &&
-            stakers[msg.sender].lastStakeBlock >= p.startBlock) {
-            revert StakeAfterSnapshot(_proposalId, msg.sender);
+        uint256 weight;
+        if (bytes(p.region).length > 0) {
+            // #3590: regional proposals are council-only — a non-member
+            // staker's token weight must not count toward regionalQuorum,
+            // and each member votes with weight 1.
+            if (!proposalCouncilMembers[_proposalId][msg.sender]) {
+                revert NotCouncilMember(p.region, msg.sender);
+            }
+            weight = 1;
+        } else {
+            // Snapshot rule: only stake held in an earlier block than the
+            // proposal's startBlock counts. Tokens staked in the proposal
+            // block or later (e.g. bought to sway a live proposal) do not vote.
+            if (stakers[msg.sender].lastStakeBlock >= p.startBlock) {
+                revert StakeAfterSnapshot(_proposalId, msg.sender);
+            }
+            weight = _calculateVotingWeight(msg.sender, p.region);
+            require(weight > 0, "No voting weight");
         }
-
-        uint256 weight = _calculateVotingWeight(msg.sender, p.region);
-        require(weight > 0, "No voting weight");
 
         p.hasVoted[msg.sender] = true;
         p.voteType[msg.sender] = _voteType;
