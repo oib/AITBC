@@ -122,6 +122,36 @@ def _validate_discovery_query(query: dict[str, Any]) -> None:
     _validate_scalar_filters(query)
 
 
+#: #3423: registry-wide bounds. The HTTP edge caps every registration field
+#: (``models.py``); these constants bound the registry itself for non-HTTP
+#: callers, the ``load_metrics`` merge, and the Redis reload of records
+#: written before the edge bounds existed.
+MAX_REGISTRY_AGENTS = 4096
+MAX_LOAD_METRIC_KEYS = 32
+MAX_LOAD_METRIC_KEY_LEN = 64
+MAX_AGENT_RECORD_BYTES = 64 * 1024
+
+
+def _cap_load_metrics(metrics: dict[str, Any]) -> dict[str, float]:
+    """Bound ``load_metrics`` to ``MAX_LOAD_METRIC_KEYS`` finite float
+    entries with bounded key length (#3423). Non-conforming entries are
+    dropped — the registry stays live rather than rejecting a status
+    update wholesale."""
+    capped: dict[str, float] = {}
+    for key, value in metrics.items():
+        if len(capped) >= MAX_LOAD_METRIC_KEYS:
+            break
+        if not isinstance(key, str) or not key or len(key) > MAX_LOAD_METRIC_KEY_LEN:
+            continue
+        if isinstance(value, bool) or not isinstance(value, int | float):
+            continue
+        value = float(value)
+        if not math.isfinite(value):
+            continue
+        capped[key] = value
+    return capped
+
+
 def _same_address(a: str, b: str) -> bool:
     """Case-insensitive EVM address comparison (EIP-55-insensitive)."""
     from aitbc.crypto.signature_recovery import canonical_address
@@ -209,6 +239,9 @@ class AgentInfo:
         data["last_heartbeat"] = datetime.fromisoformat(data["last_heartbeat"])
         data["registration_time"] = datetime.fromisoformat(data["registration_time"])
         data["tags"] = set(data.get("tags", []))
+        # #3423: records written before the load_metrics bound can carry an
+        # unbounded key set — cap on load so a restart cannot resurrect it.
+        data["load_metrics"] = _cap_load_metrics(data.get("load_metrics") or {})
         data.setdefault("chain_id", "")
         data.setdefault("island_id", "")
         # Records written before v2.0 phase A predate the identity fields.
@@ -290,8 +323,36 @@ class AgentRegistry:
         behind the dual-proof rotation endpoint.
         """
         try:
+            # #3423: refuse an oversized serialized record before it can sit
+            # in memory and Redis for the 7-day retention window.
+            if len(json.dumps(agent_info.to_dict())) > MAX_AGENT_RECORD_BYTES:
+                logger.error("Refusing oversized agent record for %s", agent_info.agent_id)
+                return False
+            evicted: list[AgentInfo] = []
             async with self._lock:
                 existing = self.agents.get(agent_info.agent_id)
+                # #3423: bound total registry size — at capacity, evict the
+                # oldest *unbound* records first (they hold no escrow
+                # identity); if every record is bound the registration is
+                # refused rather than letting the dict grow without limit.
+                while existing is None and len(self.agents) >= MAX_REGISTRY_AGENTS:
+                    victim = min(
+                        (a for a in self.agents.values() if not a.identity_address),
+                        key=lambda a: a.registration_time,
+                        default=None,
+                    )
+                    if victim is None:
+                        logger.error(
+                            "Agent registry at capacity (%s bound records); refusing %s",
+                            MAX_REGISTRY_AGENTS,
+                            agent_info.agent_id,
+                        )
+                        return False
+                    del self.agents[victim.agent_id]
+                    self._remove_from_indexes(victim)
+                    await self._remove_agent_from_redis(victim.agent_id)
+                    evicted.append(victim)
+                    logger.warning("Evicted unbound agent %s to stay under registry cap", victim.agent_id)
                 if existing is not None and existing.identity_address:
                     if agent_info.identity_address is None:
                         agent_info.identity_address = existing.identity_address
@@ -310,6 +371,8 @@ class AgentRegistry:
                 await self._save_agent_to_redis(agent_info)
                 self.agents[agent_info.agent_id] = agent_info
                 self._update_indexes(agent_info)
+            for evicted_agent in evicted:
+                await self._publish_agent_event("agent_unregistered", evicted_agent)
             await self._publish_agent_event("agent_registered", agent_info)
             logger.info("Agent %s registered successfully", agent_info.agent_id)
             return True
@@ -397,14 +460,19 @@ class AgentRegistry:
                 # #3474: build the post-update state, persist it, then commit
                 # in place — a failed save leaves memory untouched.
                 new_heartbeat = datetime.now(UTC)
-                merged_metrics = {**agent_info.load_metrics, **load_metrics} if load_metrics else agent_info.load_metrics
-                candidate = replace(agent_info, status=status, last_heartbeat=new_heartbeat, load_metrics=merged_metrics)
+                # #3423: a non-empty status update REPLACES load_metrics
+                # (bounded) rather than merging — the old merge let every
+                # PUT grow the key set without limit. An empty dict keeps the
+                # existing metrics: the heartbeat route passes {} and must
+                # not wipe the feed on every beat.
+                new_metrics = _cap_load_metrics(load_metrics) if load_metrics else agent_info.load_metrics
+                candidate = replace(agent_info, status=status, last_heartbeat=new_heartbeat, load_metrics=new_metrics)
                 candidate.health_score = self._calculate_health_score(candidate)
                 await self._save_agent_to_redis(candidate)
                 agent_info.status = status
                 agent_info.last_heartbeat = new_heartbeat
                 if load_metrics:
-                    agent_info.load_metrics.update(load_metrics)
+                    agent_info.load_metrics = new_metrics
                 agent_info.health_score = candidate.health_score
             await self._publish_agent_event("agent_status_updated", agent_info)
             return True
@@ -632,6 +700,12 @@ class AgentRegistry:
             for key in keys:
                 try:
                     data = await self.redis_client.get(key)
+                    # #3423: skip records too large to be legitimate — they
+                    # may predate the registration bounds and would otherwise
+                    # be parsed into memory wholesale at every startup.
+                    if data is not None and len(data) > MAX_AGENT_RECORD_BYTES:
+                        logger.warning("Skipping oversized agent record in Redis: %s", key)
+                        continue
                     parsed = json.loads(data) if data else None
                     if not isinstance(parsed, dict):
                         # Other subsystems share the agent: prefix (e.g. nonce
