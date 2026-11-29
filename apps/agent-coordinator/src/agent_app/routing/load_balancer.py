@@ -12,6 +12,7 @@ import statistics
 import time
 import uuid
 from collections import deque
+from collections.abc import Awaitable, Callable
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from enum import StrEnum
@@ -971,6 +972,7 @@ class TaskDistributor:
         chain_id: str | None = None,
         submitter: str | None = None,
         payout_agent: str | None = None,
+        on_distribution_failed: Callable[[], Awaitable[None]] | None = None,
     ) -> bool:
         """Submit task for distribution.
 
@@ -979,6 +981,10 @@ class TaskDistributor:
         rather than silently drop the task. ``submitter`` is the caller
         identity recorded on the assignment for the #3473 ownership check;
         ``payout_agent`` is the #3475 escrow payee forwarded to assignment.
+        ``on_distribution_failed`` (#3384) is awaited once when the queued
+        task can never be delivered — no eligible agent or every send
+        attempt failed — so the submitter can refund a locked escrow
+        instead of stranding buyer funds until the timeout sweep.
         """
         task_info = {
             "task_data": task_data,
@@ -988,6 +994,7 @@ class TaskDistributor:
             "submitter": submitter,
             "payout_agent": payout_agent,
             "submitted_at": datetime.now(UTC),
+            "on_distribution_failed": on_distribution_failed,
         }
         try:
             self.priority_queues[priority].put_nowait(task_info)
@@ -1130,9 +1137,11 @@ class TaskDistributor:
                 else:
                     logger.warning("Failed to distribute task: no suitable agent found")
                 self.distribution_stats["tasks_failed"] += 1
+                await self._notify_distribution_failed(task_info)
         except _OPS_ERRORS as e:
             logger.error("Error distributing task: %s", e)
             self.distribution_stats["tasks_failed"] += 1
+            await self._notify_distribution_failed(task_info)
         finally:
             distribution_time = (datetime.now(UTC) - start_time).total_seconds()
             total_distributed = self.distribution_stats["tasks_distributed"]
@@ -1141,6 +1150,26 @@ class TaskDistributor:
                 / total_distributed
                 if total_distributed > 0
                 else distribution_time
+            )
+
+    async def _notify_distribution_failed(self, task_info: dict[str, Any]) -> None:
+        """Await the submitter's failure callback once (#3384).
+
+        The callback owns the refund policy (the router's
+        ``_refund_escrow_after_failed_distribution``); the distributor only
+        guarantees it runs on every terminal delivery failure — no eligible
+        agent, all send attempts failed, or a distribution exception. A
+        callback error must never kill the worker loop.
+        """
+        callback = task_info.get("on_distribution_failed")
+        if callback is None:
+            return
+        try:
+            await callback()
+        except Exception:  # noqa: BLE001 - containment: the worker survives a bad callback
+            logger.exception(
+                "distribution-failed callback raised for task %s",
+                task_info.get("task_data", {}).get("task_id"),
             )
 
     def _mark_escrows_distributed(self, task_id: str) -> None:

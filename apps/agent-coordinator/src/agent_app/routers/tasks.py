@@ -601,6 +601,12 @@ async def submit_task(
                 chain_id=chain_id,
                 submitter=_submitter_identity(principal),
                 payout_agent=request.payment.agent if request.payment else None,
+                # #3384: submit_task only enqueues — the real distribution
+                # happens later in the worker. Hand it the refund callback
+                # so a task that can never be delivered (no eligible agent,
+                # every send failed) still returns the locked escrow now
+                # instead of stranding buyer funds until the timeout sweep.
+                on_distribution_failed=lambda: _refund_escrow_after_failed_distribution(task_id, escrow_id),
             )
         except Exception:
             # #2865: the escrow already locked on-chain — a distribution
