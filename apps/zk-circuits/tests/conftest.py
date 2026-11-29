@@ -16,6 +16,15 @@ Two things keep that safe, and both matter (V23-69):
 import sys
 from pathlib import Path
 
+import pytest
+
 _APP_ROOT = str(Path(__file__).resolve().parent.parent)
 if _APP_ROOT not in sys.path:
     sys.path.insert(0, _APP_ROOT)
+
+
+@pytest.fixture
+def zk_cache(tmp_path):
+    from zk_cache import ZKCircuitCache
+
+    return ZKCircuitCache(cache_dir=tmp_path / ".zk_cache")
