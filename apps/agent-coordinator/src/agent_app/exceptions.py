@@ -25,7 +25,7 @@ def register_exception_handlers(app: Any) -> None:
 
     @app.exception_handler(500)
     def internal_error_handler(request: Any, exc: Any) -> JSONResponse:
-        logger.error("Internal server error: %s", exc)
+        logger.error("Internal server error: %s", exc, exc_info=True)
         return JSONResponse(
             status_code=500,
             content={"status": "error", "message": "Internal server error", "timestamp": datetime.now(UTC).isoformat()},
