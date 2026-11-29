@@ -49,7 +49,7 @@ contract DAOGovernanceMaxPeriod3598Test is Test {
         uint256 maxPeriod = 30 days; // literal: pin must compile on the unfixed contract
         vm.prank(alice);
         uint256 id = gov.createProposal("", "h", maxPeriod);
-        (, , , , , , , uint256 endTime, , , , , ) = gov.proposals(id);
+        (, , , , , , , uint256 endTime, , , , , , ) = gov.proposals(id);
         assertEq(endTime, block.timestamp + maxPeriod);
     }
 
