@@ -11,6 +11,7 @@ from typing import Any, cast
 
 from redis.asyncio import Redis
 from redis.exceptions import RedisError
+from sqlalchemy import update as sa_update
 from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlmodel import select
@@ -333,6 +334,31 @@ class EdgeGPUService:
             logger.warning("Failed to mirror GPU job to Redis queue: %s", e)
         return job
 
+    async def _claim_job(self, job_id: str) -> GPUJobQueue | None:
+        """Atomically mark one queued job RUNNING (#3724).
+
+        The claim is a conditional UPDATE — ``status='queued'`` sits in the
+        WHERE clause, so exactly one concurrent caller gets rowcount 1.
+        SQLite drops ``FOR UPDATE``, which is why the old select-then-write
+        could hand the same job to two workers.
+        """
+        stmt = (
+            sa_update(GPUJobQueue)
+            .where(GPUJobQueue.id == job_id, GPUJobQueue.status == GPUJobStatus.QUEUED)
+            .values(status=GPUJobStatus.RUNNING, started_at=datetime.now(UTC))
+        )
+        result = await self.session.execute(stmt)
+        await self.session.commit()
+        if result.rowcount != 1:
+            await self.session.rollback()
+            return None
+        job = await self.session.get(GPUJobQueue, job_id)
+        if job is not None:
+            # Core UPDATE bypasses the identity map — reload so callers see
+            # RUNNING, not a stale QUEUED instance.
+            await self.session.refresh(job)
+        return job
+
     async def get_next_queued_job(self, gpu_id: str) -> GPUJobQueue | None:
         """Return the highest-priority queued job for a GPU and mark it running.
 
@@ -349,39 +375,33 @@ class EdgeGPUService:
                     break
                 member = cast(str, members[0][0])
                 job_id = member.rsplit("|", 1)[-1]
-                stmt = select(GPUJobQueue).where(GPUJobQueue.id == job_id).with_for_update()
-                result = await self.session.execute(stmt)
-                job = result.scalar_one_or_none()
-                if job and job.status == GPUJobStatus.QUEUED:
-                    job.status = GPUJobStatus.RUNNING
-                    job.started_at = datetime.now(UTC)
-                    await self.session.commit()
-                    await self.session.refresh(job)
+                job = await self._claim_job(job_id)
+                if job is not None:
                     return job
-                if not job:
+                # Lost the claim race or stale member — keep draining.
+                if await self.session.get(GPUJobQueue, job_id) is None:
                     logger.warning("Redis GPU queue member %s has no DB row", member)
-                await self.session.rollback()
         except _OPS_ERRORS as e:
             logger.warning("Redis GPU queue lookup failed for %s: %s", gpu_id, e)
         finally:
             await redis.aclose()
 
         # Fallback to the DB queue (used when Redis is empty/unavailable).
-        stmt = (
-            select(GPUJobQueue)
-            .where(GPUJobQueue.gpu_id == gpu_id, GPUJobQueue.status == GPUJobStatus.QUEUED)
-            .order_by(GPUJobQueue.priority.desc(), GPUJobQueue.created_at.asc())  # type: ignore[attr-defined]
-            .limit(1)
-            .with_for_update()
-        )
-        result = await self.session.execute(stmt)
-        job = result.scalar_one_or_none()
-        if job:
-            job.status = GPUJobStatus.RUNNING
-            job.started_at = datetime.now(UTC)
-            await self.session.commit()
-            await self.session.refresh(job)
-        return job
+        # Same CAS claim as the Redis path — a lost race just moves on to
+        # the next queued row (#3724).
+        while True:
+            stmt = (
+                select(GPUJobQueue.id)
+                .where(GPUJobQueue.gpu_id == gpu_id, GPUJobQueue.status == GPUJobStatus.QUEUED)
+                .order_by(GPUJobQueue.priority.desc(), GPUJobQueue.created_at.asc())  # type: ignore[attr-defined]
+                .limit(1)
+            )
+            job_id = (await self.session.execute(stmt)).scalar_one_or_none()
+            if job_id is None:
+                return None
+            job = await self._claim_job(job_id)
+            if job is not None:
+                return job
 
     async def complete_job(self, job_id: str) -> GPUJobQueue | None:
         """Mark a running GPU job as completed.
