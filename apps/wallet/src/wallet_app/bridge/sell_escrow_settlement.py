@@ -222,7 +222,7 @@ async def compute_sell_quote(ait_amount: Decimal) -> dict[str, Any] | None:
     meta = await get_eth_prices_fresh()
     if meta is None:
         return None
-    estimate = await calculate_eth_amount(ait_amount, eth_price_usd=meta["usd"])
+    estimate = await calculate_eth_amount(ait_amount, eth_price_usd=meta["usd"], eth_price_eur=meta["eur"])
     if not estimate:
         return None
     return {
