@@ -37,7 +37,7 @@ contract EscrowService is Ownable, ReentrancyGuard, Pausable {
     uint256 public oracleVerificationDelay = 1 hours; // Delay after verification before release
 
     // Emergency release voting threshold state variables
-    uint256 public emergencyReleaseVotingThreshold = 66; // 66% approval threshold (in basis points)
+    uint256 public emergencyReleaseVotingThreshold = 66; // 66% approval threshold (percent — setter bounds 51..100)
     uint256 public emergencyReleaseQuorum = 3; // Minimum arbiters required to vote
     uint256 public emergencyReleaseTimelock = 1 hours; // Time lock after approval before execution
 
@@ -1000,8 +1000,10 @@ contract EscrowService is Ownable, ReentrancyGuard, Pausable {
         // Check if voting is complete and approved — evaluated under the
         // quorum/threshold snapshot frozen when the request opened (#1152).
         if (emergency.totalVotes >= emergencySnapshotQuorum[_escrowId]) {
-            // Calculate approval percentage
-            uint256 approvalPercentage = (emergency.votesFor * BASIS_POINTS) / emergency.totalVotes;
+            // Threshold is a percent (setter bounds 51..100): the tally must
+            // be computed on the same scale. Basis points here made any
+            // for-vote pass once quorum was reached (#3505).
+            uint256 approvalPercentage = (emergency.votesFor * 100) / emergency.totalVotes;
 
             if (approvalPercentage >= emergencySnapshotThreshold[_escrowId]) {
                 // Latch: approvalTime is stamped once, at the first vote that
