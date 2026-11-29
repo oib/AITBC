@@ -103,7 +103,8 @@ async def create_workflow(request: Request, req: CreateWorkflowRequest) -> dict[
         )
         return workflow.to_dict()
     except ValueError as e:
-        # #3480: bad step names/dependency refs/cycles are client errors.
+        # #3480/#3478: bad step names/dependency refs/cycles and invalid
+        # step timeout/max_retries are client errors.
         raise HTTPException(status_code=400, detail=str(e)) from e
     except Exception as e:
         logger.error("Error creating workflow: %s", e)
