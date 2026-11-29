@@ -205,6 +205,8 @@ contract DisputeResolution is Ownable, ReentrancyGuard, Pausable {
         uint256 resolutionAmount
     );
 
+    event DisputeExpired(uint256 indexed disputeId);
+
     event DisputeEscalated(
         uint256 indexed disputeId,
         uint256 escalationLevel,
@@ -614,8 +616,22 @@ contract DisputeResolution is Ownable, ReentrancyGuard, Pausable {
      */
     function resolveDisputeAfterDeadline(
         uint256 _disputeId
-    ) external disputeExists(_disputeId) validStatus(_disputeId, DisputeStatus.ArbitrationInProgress) nonReentrant {
+    ) external disputeExists(_disputeId) nonReentrant {
         Dispute storage dispute = disputes[_disputeId];
+
+        // #3629: a dispute that never got a panel can never reach a
+        // decision — Filed/EvidenceSubmitted used to be stuck forever
+        // because this function only accepted ArbitrationInProgress.
+        // Past the full window (evidence + arbitration periods counted
+        // from filing) it closes as Expired with no payout.
+        if (dispute.status == DisputeStatus.Filed || dispute.status == DisputeStatus.EvidenceSubmitted) {
+            require(block.timestamp > dispute.arbitrationDeadline, "Deadline has not passed");
+            dispute.status = DisputeStatus.Expired;
+            emit DisputeExpired(_disputeId);
+            return;
+        }
+
+        require(dispute.status == DisputeStatus.ArbitrationInProgress, "Invalid dispute status");
         require(block.timestamp > dispute.arbitrationDeadline, "Deadline has not passed");
         _resolveDispute(_disputeId);
     }
@@ -871,7 +887,8 @@ contract DisputeResolution is Ownable, ReentrancyGuard, Pausable {
 
         for (uint256 i = 0; i < activeDisputes.length; i++) {
             if (disputes[activeDisputes[i]].status != DisputeStatus.Resolved &&
-                disputes[activeDisputes[i]].status != DisputeStatus.Rejected) {
+                disputes[activeDisputes[i]].status != DisputeStatus.Rejected &&
+                disputes[activeDisputes[i]].status != DisputeStatus.Expired) {
                 active[activeCount] = activeDisputes[i];
                 activeCount++;
             }
