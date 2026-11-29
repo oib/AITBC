@@ -158,6 +158,13 @@ run_pytest() {  # name, extra_env, pytest args...
   set -e
   if [ "$rc" -eq 124 ]; then
     junit_fail "$name" "timeout after ${TIMEOUT}s" "$OUT/$name.xml"
+  elif [ "$rc" -eq 5 ]; then
+    # "no tests collected" — an empty path list must not print PASS 0p (#3199)
+    junit_fail "$name" "no tests collected (rc=5)" "$OUT/$name.xml"
+  elif [ "$rc" -ne 0 ] && [ "$rc" -ne 1 ]; then
+    # rc 2/3/4: interrupted, internal or usage error — whatever junit exists
+    # cannot be trusted to represent the suite.
+    junit_fail "$name" "pytest exit $rc" "$OUT/$name.xml"
   elif [ ! -s "$OUT/$name.xml" ]; then
     junit_fail "$name" "no junit emitted (rc=$rc)" "$OUT/$name.xml"
   fi
@@ -361,6 +368,12 @@ for xml in sorted(out_dir.glob("*.xml")):
         elif fails:
             tolerated.append((suite, tol))
             print(f"TOLER {suite:<14} {npass}p/{len(fails)}f  ({wall}s)  all {len(tol)} failure(s) tolerated")
+        elif int(ts.get("tests", "0")) == 0:
+            # tests=0 with no skips or failures is pytest's "collected
+            # nothing" (rc 5) or an empty junit — a suite expected to have
+            # tests that runs zero is a failure, not PASS 0p (#3199).
+            new_red.append((suite, [f"{suite}::<no-tests-collected>"]))
+            print(f"NEW-RED {suite:<13} 0p/0f  ({wall}s)  suite collected zero tests")
         else:
             print(f"PASS  {suite:<14} {npass}p/{len(skips)}s  ({wall}s)")
 
