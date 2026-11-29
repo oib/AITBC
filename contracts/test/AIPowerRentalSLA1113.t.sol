@@ -98,8 +98,10 @@ contract AIPowerRentalSLA1113Test is Test {
         assertEq(token.balanceOf(address(rental)), 0);
     }
 
-    /// Dispute awards are capped at the agreement's own unspent deposit;
-    /// the remainder is refunded to the consumer instead of stranding.
+    /// Dispute awards are capped at the agreement's own unspent deposit.
+    /// #3632: on a provider win the fee slice of the remainder goes to
+    /// feeRecipient (the deployer here) — the platform earned it; only a
+    /// consumer win waives the fee back to the depositor.
     function test_DisputeResolutionCappedAndRemainderRefunded() public {
         _fundAndStart();
         vm.prank(provider);
@@ -110,7 +112,24 @@ contract AIPowerRentalSLA1113Test is Test {
 
         rental.resolveDispute(0, PRICE, true);
         assertEq(token.balanceOf(provider), PRICE);
-        assertEq(token.balanceOf(consumer), FEE); // remainder back to depositor
+        assertEq(token.balanceOf(owner), FEE); // fee to feeRecipient on provider win
+        assertEq(token.balanceOf(consumer), 0);
+        assertEq(token.balanceOf(address(rental)), 0);
+        assertEq(rental.agreementPaidOut(0), DEPOSIT);
+    }
+
+    /// #3632: on a consumer win the dispute is lost — the whole unspent
+    /// deposit (award + remainder) refunds to the depositor and the
+    /// platform fee is waived.
+    function test_DisputeResolutionConsumerWinWaivesFee() public {
+        _fundAndStart();
+        vm.prank(consumer);
+        rental.disputeRental(0, "bad service");
+
+        rental.resolveDispute(0, 0, false);
+        assertEq(token.balanceOf(provider), 0);
+        assertEq(token.balanceOf(owner), 0);
+        assertEq(token.balanceOf(consumer), DEPOSIT);
         assertEq(token.balanceOf(address(rental)), 0);
         assertEq(rental.agreementPaidOut(0), DEPOSIT);
     }
