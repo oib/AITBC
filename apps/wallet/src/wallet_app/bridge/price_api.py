@@ -182,7 +182,11 @@ async def get_eth_price_usd() -> Decimal | None:
     return prices["usd"] if prices else None
 
 
-async def calculate_ait_amount(eth_amount: Decimal, eth_price_usd: Decimal | None = None) -> Decimal | None:
+async def calculate_ait_amount(
+    eth_amount: Decimal,
+    eth_price_usd: Decimal | None = None,
+    eth_price_eur: Decimal | None = None,
+) -> Decimal | None:
     """
     Calculate AIT amount based on ETH deposited.
 
@@ -199,8 +203,6 @@ async def calculate_ait_amount(eth_amount: Decimal, eth_price_usd: Decimal | Non
             return None
         eth_price_usd = eth_prices["usd"]
         eth_price_eur = eth_prices["eur"]
-    else:
-        eth_price_eur = None
 
     ait_usd = _ait_usd_price(eth_price_usd, eth_price_eur)
     if ait_usd <= 0:
@@ -231,7 +233,11 @@ def apply_bridge_fee(gross_ait: Decimal) -> tuple[Decimal, Decimal]:
     return fee_ait, net_ait
 
 
-async def calculate_eth_amount(gross_ait: Decimal, eth_price_usd: Decimal | None = None) -> dict[str, Any] | None:
+async def calculate_eth_amount(
+    gross_ait: Decimal,
+    eth_price_usd: Decimal | None = None,
+    eth_price_eur: Decimal | None = None,
+) -> dict[str, Any] | None:
     """
     Calculate the ETH amount for a given AIT withdrawal.
 
@@ -248,8 +254,6 @@ async def calculate_eth_amount(gross_ait: Decimal, eth_price_usd: Decimal | None
             return None
         eth_price_usd = eth_prices["usd"]
         eth_price_eur = eth_prices["eur"]
-    else:
-        eth_price_eur = None
 
     ait_usd = _ait_usd_price(eth_price_usd, eth_price_eur)
     if ait_usd <= 0 or eth_price_usd <= 0:
