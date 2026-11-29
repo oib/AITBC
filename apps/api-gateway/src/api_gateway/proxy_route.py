@@ -284,11 +284,10 @@ async def proxy_request(
     if isinstance(resolved, JSONResponse):
         return resolved
     service_name, target_url = resolved
-    if not check_circuit_breaker(service_name):
-        return JSONResponse(
-            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
-            content={"error": f"Circuit breaker is open for {service_name}, service temporarily unavailable"},
-        )
+    # #3689: the escrow-mutation 403 needs no upstream — check it BEFORE the
+    # breaker. check_circuit_breaker grants the half-open probe slot, and a
+    # request refused here afterwards would leak that slot forever
+    # (probe_in_flight stays True, no probe is ever admitted again).
     if _escrow_mutation_blocked(service_name, _upstream_path(service_name, target_url), request.method):
         # #3082: mutating chain escrow routes are an nginx source-IP
         # chokepoint; the gateway must not collapse that control to the
@@ -302,6 +301,11 @@ async def proxy_request(
                     "use the chain RPC directly or the coordinator escrow relay.",
                 }
             },
+        )
+    if not check_circuit_breaker(service_name):
+        return JSONResponse(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            content={"error": f"Circuit breaker is open for {service_name}, service temporarily unavailable"},
         )
     client = app.state.http_client
     try:
