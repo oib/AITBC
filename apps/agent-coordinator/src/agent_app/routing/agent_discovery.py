@@ -323,6 +323,34 @@ class AgentRegistry:
             logger.error("Error updating agent status %s: %s", agent_id, e)
             return False
 
+    async def mark_agent_inactive(self, agent_id: str) -> bool:
+        """#3484: reaper path — flip status to INACTIVE and recompute health
+        WITHOUT stamping ``last_heartbeat``.
+
+        ``update_agent_status`` stamps ``last_heartbeat = now``, which is
+        correct for a caller-driven status change but wrong for the
+        heartbeat reaper: it restarted the #2367 retention window at reap
+        time, made reads report a dead agent as just-seen, and handed
+        INACTIVE agents a full-heartbeat health score. Keeping the stale
+        heartbeat lets ``_calculate_health_score`` apply the real
+        staleness penalty and lets retention measure from the last actual
+        heartbeat.
+        """
+        try:
+            async with self._lock:
+                agent_info = self.agents.get(agent_id)
+                if agent_info is None:
+                    logger.warning("Agent %s not found for inactive mark", agent_id)
+                    return False
+                agent_info.status = AgentStatus.INACTIVE
+                agent_info.health_score = self._calculate_health_score(agent_info)
+            await self._save_agent_to_redis(agent_info)
+            await self._publish_agent_event("agent_status_updated", agent_info)
+            return True
+        except _OPS_ERRORS as e:
+            logger.error("Error marking agent %s inactive: %s", agent_id, e)
+            return False
+
     async def update_agent_heartbeat(self, agent_id: str) -> bool:
         """Update agent heartbeat"""
         try:
@@ -518,6 +546,7 @@ class AgentRegistry:
         if not self.redis_client:
             return
         try:
+            load_time = datetime.now(UTC)
             # SCAN iteration instead of KEYS: KEYS blocks the whole Redis
             # server for the duration of the scan (#1530).
             keys = [key async for key in self.redis_client.scan_iter("agent:*")]
@@ -531,6 +560,18 @@ class AgentRegistry:
                         logger.debug("Skipping non-agent-record key in Redis scan: %s", key)
                         continue
                     agent_info = AgentInfo.from_dict(parsed)
+                    # #3484: a record whose heartbeat is already stale at load
+                    # is dead — mark it INACTIVE now instead of leaving it
+                    # assignable for up to heartbeat_interval until the first
+                    # monitor pass. last_heartbeat stays the real one, so
+                    # retention still measures from the last actual beat.
+                    if (
+                        agent_info.status != AgentStatus.INACTIVE
+                        and (load_time - agent_info.last_heartbeat).total_seconds() > self.max_heartbeat_age
+                    ):
+                        agent_info.status = AgentStatus.INACTIVE
+                        agent_info.health_score = self._calculate_health_score(agent_info)
+                        await self._save_agent_to_redis(agent_info)
                     self.agents[agent_info.agent_id] = agent_info
                     self._update_indexes(agent_info)
                 except _OPS_ERRORS:
@@ -558,7 +599,10 @@ class AgentRegistry:
                     heartbeat_age = (now - agent_info.last_heartbeat).total_seconds()
                     if heartbeat_age > self.max_heartbeat_age:
                         if agent_info.status != AgentStatus.INACTIVE:
-                            await self.update_agent_status(agent_id, AgentStatus.INACTIVE)
+                            # #3484: mark_agent_inactive keeps the stale
+                            # last_heartbeat — update_agent_status would
+                            # stamp now() and restart retention at reap time.
+                            await self.mark_agent_inactive(agent_id)
                             logger.warning("Agent %s marked as inactive due to old heartbeat", agent_id)
             except _OPS_ERRORS as e:
                 logger.error("Error in heartbeat monitor: %s", e)
