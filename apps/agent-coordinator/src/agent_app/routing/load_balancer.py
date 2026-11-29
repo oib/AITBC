@@ -9,6 +9,7 @@ import hashlib
 import json
 import sqlite3
 import statistics
+import time
 import uuid
 from collections import deque
 from dataclasses import dataclass, field
@@ -68,6 +69,16 @@ _DELIVERY_READ_CHUNK = 8192
 #: ``task_id``, so the same logical task never routed to the same agent
 #: twice (#3482).
 _VOLATILE_TASK_KEYS = frozenset({"task_id", "taskId", "id", "timestamp", "created_at", "nonce", "request_id"})
+
+#: #3471: a failed task delivery re-assigns to a different agent at most
+#: this many times per task — bounded so a fleet of dead agents cannot
+#: spin the distributor forever.
+_MAX_SEND_ATTEMPTS = 3
+#: #3471: consecutive send failures that bench an agent from eligibility,
+#: and how long the bench lasts. The cooldown self-heals agents whose
+#: endpoint recovers; a permanently dead agent simply re-fails into it.
+_SEND_FAILURE_LIMIT = 3
+_SEND_FAILURE_COOLDOWN_SECONDS = 300.0
 
 
 def _routing_key(task_data: dict[str, Any]) -> str:
@@ -222,6 +233,11 @@ class LoadBalancer:
         self._max_assignments = 10_000
         self._assignment_timeout_seconds = 3600.0
         self._lock = asyncio.Lock()
+        # #3471: agent_id -> (consecutive send-failure streak, monotonic ts
+        # of the last failure). Feeds eligibility so an agent whose
+        # endpoint keeps failing deliveries loses its selection lead
+        # instead of re-winning every task at pending_tasks == 0.
+        self._send_failures: dict[str, tuple[int, float]] = {}
         if assignment_store is not None:
             self._load_assignments_from_store()
 
@@ -317,11 +333,19 @@ class LoadBalancer:
         task_data: dict[str, Any],
         requirements: dict[str, Any] | None = None,
         chain_id: str | None = None,
+        exclude_agents: set[str] | None = None,
     ) -> str | None:
-        """Assign task to best available agent"""
+        """Assign task to best available agent.
+
+        ``exclude_agents`` (#3471) removes agents that already failed this
+        task's delivery from the candidate set, so a retry cannot re-pick
+        the agent that just failed the send.
+        """
         async with self._lock:
             try:
-                eligible_agents = await self._find_eligible_agents(task_data, requirements, chain_id=chain_id)
+                eligible_agents = await self._find_eligible_agents(
+                    task_data, requirements, chain_id=chain_id, exclude_agents=exclude_agents
+                )
                 if not eligible_agents:
                     logger.warning("No eligible agents found for task assignment")
                     return None
@@ -404,6 +428,29 @@ class LoadBalancer:
     def fail_task(self, task_id: str, error_message: str | None = None) -> None:
         """Mark an assignment failed (send error, agent report, expiry)."""
         self.complete_task(task_id, success=False, error_message=error_message)
+
+    def record_send_failure(self, agent_id: str) -> None:
+        """Count a task-delivery failure against ``agent_id`` (#3471).
+
+        ``pending_tasks`` is decremented back by ``fail_task``, so without
+        this an agent whose endpoint is dead re-wins every later selection
+        at load 0. The streak benches the agent from eligibility once it
+        reaches ``_SEND_FAILURE_LIMIT``; ``_send_failure_active`` applies
+        the cooldown so a recovered endpoint gets another chance.
+        """
+        streak, _ = self._send_failures.get(agent_id, (0, 0.0))
+        self._send_failures[agent_id] = (streak + 1, time.monotonic())
+
+    def record_send_success(self, agent_id: str) -> None:
+        """Clear ``agent_id``'s consecutive delivery-failure streak (#3471)."""
+        self._send_failures.pop(agent_id, None)
+
+    def _send_failure_active(self, agent_id: str) -> bool:
+        """True while ``agent_id`` is benched for repeated send failures."""
+        entry = self._send_failures.get(agent_id)
+        if entry is None or entry[0] < _SEND_FAILURE_LIMIT:
+            return False
+        return (time.monotonic() - entry[1]) < _SEND_FAILURE_COOLDOWN_SECONDS
 
     def get_assignment(self, task_id: str) -> TaskAssignment | None:
         """Return the pending-or-terminal assignment record for ``task_id``."""
@@ -500,6 +547,9 @@ class LoadBalancer:
     def _is_agent_eligible(self, agent_id: str) -> bool:
         """Load/capacity check for one discovered agent."""
         logger.debug("Checking agent %s for eligibility", agent_id)
+        if self._send_failure_active(agent_id):
+            logger.debug("Agent %s benched: consecutive task-delivery failures (#3471)", agent_id)
+            return False
         if agent_id in self.agent_weights:
             weight = self.agent_weights[agent_id]
             current_load = self._get_agent_load(agent_id)
@@ -523,6 +573,8 @@ class LoadBalancer:
         registered = set(self.registry.agents)
         for stale_id in [agent_id for agent_id in self.agent_metrics if agent_id not in registered]:
             del self.agent_metrics[stale_id]
+        for stale_id in [agent_id for agent_id in self._send_failures if agent_id not in registered]:
+            del self._send_failures[stale_id]
         now = datetime.now(UTC)
         for agent_info in agents:
             reported = agent_info.load_metrics or {}
@@ -536,6 +588,7 @@ class LoadBalancer:
         task_data: dict[str, Any],
         requirements: dict[str, Any] | None = None,
         chain_id: str | None = None,
+        exclude_agents: set[str] | None = None,
     ) -> list[str]:
         """Find eligible agents for task"""
         logger.debug("_find_eligible_agents() called")
@@ -544,7 +597,16 @@ class LoadBalancer:
             agents = await self.registry.discover_agents(query)
             self._sync_agent_metrics(agents)
             logger.debug("Found %s agents from registry with query %s", len(agents), query)
-            eligible_agents = [agent.agent_id for agent in agents if self._is_agent_eligible(agent.agent_id)]
+            # #3471: eligibility requires a deliverable http endpoint —
+            # task delivery is an HTTP POST to /tasks/execute, so an agent
+            # without one can only ever win the assignment and then fail
+            # the send (CLI/SDK registrations carry empty endpoints).
+            excluded = exclude_agents or set()
+            eligible_agents = [
+                agent.agent_id
+                for agent in agents
+                if agent.endpoints.get("http") and agent.agent_id not in excluded and self._is_agent_eligible(agent.agent_id)
+            ]
             logger.debug("Eligible agents after filtering: %s", eligible_agents)
             logger.debug("Returning %s eligible agents", len(eligible_agents))
             return eligible_agents
@@ -906,15 +968,27 @@ class TaskDistributor:
             self._delivery_slots.release()  # noqa: unawaited-async — asyncio.Semaphore.release() is synchronous
 
     async def _distribute_task(self, task_info: dict[str, Any]) -> None:
-        """Distribute a single task"""
+        """Distribute a single task.
+
+        #3471: a failed send no longer drops the task — the assignment is
+        retried against a different agent (up to ``_MAX_SEND_ATTEMPTS``,
+        excluding agents that already failed this task) before the task is
+        counted failed. Each failed attempt still fails its assignment so
+        capacity accounting stays truthful (#1749).
+        """
         start_time = datetime.now(UTC)
         try:
-            agent_id = await self.load_balancer.assign_task(
-                task_info["task_data"],
-                task_info["requirements"],
-                chain_id=task_info.get("chain_id"),
-            )
-            if agent_id:
+            excluded_agents: set[str] = set()
+            send_success = False
+            for attempt in range(1, _MAX_SEND_ATTEMPTS + 1):
+                agent_id = await self.load_balancer.assign_task(
+                    task_info["task_data"],
+                    task_info["requirements"],
+                    chain_id=task_info.get("chain_id"),
+                    exclude_agents=excluded_agents,
+                )
+                if not agent_id:
+                    break
                 # assign_task writes the correlated task_id back into
                 # task_data; fall back to a fresh id for safety.
                 assignment_task_id = str(task_info["task_data"].get("task_id") or uuid.uuid4())
@@ -932,16 +1006,25 @@ class TaskDistributor:
                 )
                 send_success = await self._send_task_to_agent(agent_id, task_message)
                 if send_success:
+                    self.load_balancer.record_send_success(agent_id)
                     self.distribution_stats["tasks_distributed"] += 1
+                    break
+                # #1749: a failed send used to leave pending_tasks
+                # elevated forever — fail the assignment so capacity
+                # accounting stays truthful.
+                logger.warning("Failed to send task to agent %s (attempt %d/%d)", agent_id, attempt, _MAX_SEND_ATTEMPTS)
+                self.load_balancer.record_send_failure(agent_id)
+                self.load_balancer.fail_task(assignment_task_id, error_message="send_failed")
+                excluded_agents.add(agent_id)
+            if not send_success:
+                if excluded_agents:
+                    logger.warning(
+                        "Task delivery failed on all %d attempt(s); agents tried: %s",
+                        _MAX_SEND_ATTEMPTS,
+                        sorted(excluded_agents),
+                    )
                 else:
-                    # #1749: a failed send used to leave pending_tasks
-                    # elevated forever — fail the assignment so capacity
-                    # accounting stays truthful.
-                    logger.warning("Failed to send task to agent %s", agent_id)
-                    self.load_balancer.fail_task(assignment_task_id, error_message="send_failed")
-                    self.distribution_stats["tasks_failed"] += 1
-            else:
-                logger.warning("Failed to distribute task: no suitable agent found")
+                    logger.warning("Failed to distribute task: no suitable agent found")
                 self.distribution_stats["tasks_failed"] += 1
         except _OPS_ERRORS as e:
             logger.error("Error distributing task: %s", e)
