@@ -55,6 +55,10 @@ contract AgentBountyFeeSnapshot3626Test is Test {
         submissionId = bounty.submitBountySolution(bountyId, "", keccak256("perf"), 90, 1200);
         vm.prank(verifier);
         bounty.verifySubmission(bountyId, submissionId, true, verifier);
+        // #3625 integration: verification now arms the payout challenge
+        // period; claim after it so these fee pins exercise completion.
+        vm.warp(bounty.payoutChallengeDeadline(submissionId));
+        bounty.claimBountyPayout(bountyId, submissionId);
     }
 
     function test_FeeRaiseDoesNotShrinkFundedBountyPayout() public {

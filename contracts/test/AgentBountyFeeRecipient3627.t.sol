@@ -70,6 +70,10 @@ contract AgentBountyFeeRecipient3627Test is Test {
         vm.prank(submitter);
         uint256 submissionId = bounty.submitBountySolution(bountyId, "", keccak256("perf"), 90, 1200);
         bounty.verifySubmission(bountyId, submissionId, true, submitter);
+        // #3625 integration: completion happens when the challenge-period
+        // payout is claimed, not inside verifySubmission.
+        vm.warp(bounty.payoutChallengeDeadline(submissionId));
+        bounty.claimBountyPayout(bountyId, submissionId);
 
         assertEq(token.balanceOf(newFeeRecipient), CREATION_FEE + COMPLETION_FEES);
         // nothing extra leaked to the new owner

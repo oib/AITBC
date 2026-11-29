@@ -170,6 +170,24 @@ contract AgentBountyChallengePeriod3625Test is Test {
         assertEq(uint256(_bountyStatus(bountyId)), uint256(AgentBounty.BountyStatus.COMPLETED));
     }
 
+    function test_PauseBlocksClaimUntilUnpaused() public {
+        uint256 bountyId = _createBounty();
+        uint256 submissionId = _submit(bountyId, submitter);
+        _verify(bountyId, submissionId);
+        uint256 claimableAt = bounty.payoutChallengeDeadline(submissionId);
+        vm.warp(claimableAt);
+
+        // Integration with #3619: pause would otherwise block the dispute
+        // challenge while still letting the challenged payout leave.
+        bounty.pause();
+        vm.expectRevert("Pausable: paused");
+        bounty.claimBountyPayout(bountyId, submissionId);
+
+        bounty.unpause();
+        bounty.claimBountyPayout(bountyId, submissionId);
+        assertEq(uint256(_bountyStatus(bountyId)), uint256(AgentBounty.BountyStatus.COMPLETED));
+    }
+
     function test_DisputeAfterChallengePeriodOverReverts() public {
         uint256 bountyId = _createBounty();
         uint256 submissionId = _submit(bountyId, submitter);
