@@ -282,9 +282,12 @@ def test_identical_retry_replays_recorded_hash(running):
     first = request(cfg.socket_path, _req(amount_units=250))
     assert first["ok"] is True and first["result"] == "signed"
     second = request(cfg.socket_path, _req(amount_units=250))
-    # Same memo+to+amount = same payment: no second send, same hash back.
-    assert second == first
+    # Same memo+to+amount = same payment: no second send, same hash back —
+    # but marked as a replay, not a fresh sign (#3492).
+    assert second == {"ok": True, "result": "replay", "tx_hash": first["tx_hash"]}
     assert len(srv.signer.calls) == 1
+    audit = Path(cfg.audit_path).read_text()
+    assert "result=signed" in audit and "result=replay" in audit
 
 
 def test_ambiguous_send_reports_ambiguous_and_retry_is_in_flight(tmp_path: Path):
