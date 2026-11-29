@@ -4,6 +4,7 @@ Routes requests to microservices
 """
 
 import hmac
+import ipaddress
 import os
 import threading
 import time
@@ -344,6 +345,7 @@ class _PreAuthIpLimiter:
     def __init__(self) -> None:
         self._windows: dict[str, tuple[float, int]] = {}
         self._lock = threading.Lock()
+        self._last_prune = 0.0
 
     @classmethod
     def _parse(cls, spec: str) -> tuple[int, float]:
@@ -368,8 +370,18 @@ class _PreAuthIpLimiter:
             limit, period = 60, 60.0
         now = time.monotonic()
         with self._lock:
-            if len(self._windows) > self._MAX_KEYS:
-                self._windows = {k: v for k, v in self._windows.items() if now - v[0] < period}
+            if len(self._windows) >= self._MAX_KEYS:
+                # #3692: the old code rebuilt the whole dict under the lock
+                # on EVERY request past the cap (~10ms at 100k keys) and a
+                # saturated window never shrank. Prune expired entries at
+                # most once per period, then evict oldest-inserted windows
+                # until the bound is real — a rotating-address flood gets a
+                # bounded dict, not an O(n) lock hold per request.
+                if now - self._last_prune >= period:
+                    self._windows = {k: v for k, v in self._windows.items() if now - v[0] < period}
+                    self._last_prune = now
+                while len(self._windows) >= self._MAX_KEYS:
+                    self._windows.pop(next(iter(self._windows)))
             start, count = self._windows.get(key, (now, 0))
             if now - start >= period:
                 start, count = now, 0
@@ -393,6 +405,26 @@ except (TypeError, ValueError):
     PREAUTH_RATE_LIMIT = "60/minute"
 
 
+def _preauth_bucket_key(host: str) -> str:
+    """Rate-limit bucket key for a client host (#3692).
+
+    IPv6 clients collapse to their /64 — keying on the full address let
+    source rotation inside one prefix mint a fresh window per request and
+    fill the limiter's key cap. IPv4-mapped IPv6 normalizes to the IPv4
+    spelling so ``::ffff:a.b.c.d`` shares the v4 bucket. Non-IP hosts
+    (shouldn't occur post-realip) pass through unchanged.
+    """
+    try:
+        ip = ipaddress.ip_address(host)
+    except ValueError:
+        return host
+    if ip.version != 6:
+        return host
+    if ip.ipv4_mapped is not None:
+        return str(ip.ipv4_mapped)
+    return str(ipaddress.ip_network(f"{ip}/64", strict=False).network_address)
+
+
 def pre_auth_ip_limit(request: Request) -> None:
     """Coarse per-IP rate limit evaluated before gateway auth.
 
@@ -402,7 +434,7 @@ def pre_auth_ip_limit(request: Request) -> None:
     route so this bucket counts first; the identity-keyed post-auth bucket
     is unchanged.
     """
-    key = request.client.host if request.client else "unknown"
+    key = _preauth_bucket_key(request.client.host) if request.client else "unknown"
     if not _PREAUTH_LIMITER.check(key, PREAUTH_RATE_LIMIT):
         raise HTTPException(status_code=status.HTTP_429_TOO_MANY_REQUESTS, detail="Rate limit exceeded")
 
