@@ -172,6 +172,34 @@ _SELL_BINDING_STATUSES = (
 # deficit text.
 _FEE_FLOAT_DEFICIT_MARK = "; escrow fee float deficit"
 
+# #3354: ``payload.reason`` is signed into the escrow outflow — public,
+# permanent chain data readable by anyone. Only this fixed vocabulary may
+# go on the wire; free-form detail (exception strings, operator notes,
+# float-deficit balances) stays in the private ledger ``error`` column.
+# ``sell_admin._sweep_lane`` only tests ``reason == "sell_settle"`` vs
+# truthy, so tokens keep the settle/refund split intact for old and new
+# blobs alike.
+_SIGNED_SWEEP_REASONS = {
+    "sell_settle": "sell_settle",
+    "release deadline passed": "release_deadline",
+    "release deadline passed while feed stale": "release_deadline",
+    "orphan lock — no matching quote": "orphan_lock",
+    "release never reached the chain": "release_unsettled",
+    "release transaction dropped or reverted": "release_unsettled",
+}
+_SIGNED_SWEEP_REASON_FALLBACK = "refund"
+
+
+def _signed_sweep_reason(reason: str) -> str:
+    """Coarse on-chain reason token for an escrow sweep outflow (#3354)."""
+    r = str(reason).strip()
+    if r in _SIGNED_SWEEP_REASONS:
+        return _SIGNED_SWEEP_REASONS[r]
+    if r.lower().startswith("release failed"):
+        return "release_unsettled"
+    return _SIGNED_SWEEP_REASON_FALLBACK
+
+
 # Warned-once fee-float deficits: (ait_tx_hash, deficit, park_status). A
 # parked row retries every poll — the WARNING must fire once per deficit
 # state, not per cycle (journal noise feeds JournalErrors). A deficit that
@@ -511,7 +539,7 @@ async def _escrow_sweep(
                 )
             return "fee_parked"
 
-        payload_extra = {"sell_ref": row["ait_tx_hash"], "reason": reason}
+        payload_extra = {"sell_ref": row["ait_tx_hash"], "reason": _signed_sweep_reason(reason)}
         signed_tx = await _sign_escrow_transfer(cfg, to_address, amount_ait, payload_extra, nonce)
         persisted = await _update_lock_status_with_retry(
             row["ait_tx_hash"],

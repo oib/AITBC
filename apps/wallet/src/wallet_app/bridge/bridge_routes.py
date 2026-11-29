@@ -980,11 +980,12 @@ def bridge_sell_status(identifier: str) -> dict[str, Any]:
             **_normalize_sell_quote(quote),
             # The quote row stays 'locked' once a lock is recorded — the live
             # state lives on the lock row (settled/refunded/...), so embed it.
-            "lock": _normalize_sell_lock(lock) if lock else None,
+            # #3354: public route — coarse error bucket, never raw ledger text.
+            "lock": _normalize_sell_lock(lock, public=True) if lock else None,
         }
     lock = get_sell_lock_by_ait_tx_hash(identifier) or get_sell_lock_by_id(identifier)
     if lock:
-        return {"kind": "lock", **_normalize_sell_lock(lock)}
+        return {"kind": "lock", **_normalize_sell_lock(lock, public=True)}
     raise HTTPException(status_code=404, detail="Sell quote or lock not found")
 
 

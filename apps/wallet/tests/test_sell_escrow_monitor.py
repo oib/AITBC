@@ -1555,13 +1555,14 @@ class TestEscrowFeeFloat:
             assert error.count("escrow fee float deficit") == 1
             assert error.startswith("orphan lock — no matching quote")
 
-        # Funded: the sweep proceeds carrying the ORIGINAL reason on-chain.
+        # Funded: the sweep proceeds — the on-chain reason is the fixed
+        # #3354 vocabulary token, not the free-form ledger text.
         sell_env["escrow_balance"] = Decimal("11")
         await sellmon.poll_sells_once()
         row = get_sell_lock_by_ait_tx_hash("0x" + "f3" * 32)
         assert row["status"] == "refunding"
         assert sell_env["ait_sends"][0]["to"] == SHOP_AIT
-        assert sell_env["ait_sends"][0]["payload"]["reason"] == "orphan lock — no matching quote"
+        assert sell_env["ait_sends"][0]["payload"]["reason"] == "orphan_lock"
 
 
 class TestConfigSafety:
