@@ -180,6 +180,9 @@ class TaskAssignment:
     response_time: float | None = None
     success: bool = False
     error_message: str | None = None
+    # #3473: caller identity that owns this task_id (unpaid-submit path);
+    # None for balancer-direct assignments and pre-#3473 rows.
+    submitter: str | None = None
 
     def to_dict(self) -> dict[str, Any]:
         return {
@@ -191,6 +194,7 @@ class TaskAssignment:
             "response_time": self.response_time,
             "success": self.success,
             "error_message": self.error_message,
+            "submitter": self.submitter,
         }
 
 
@@ -334,15 +338,47 @@ class LoadBalancer:
         requirements: dict[str, Any] | None = None,
         chain_id: str | None = None,
         exclude_agents: set[str] | None = None,
+        submitter: str | None = None,
     ) -> str | None:
         """Assign task to best available agent.
 
         ``exclude_agents`` (#3471) removes agents that already failed this
         task's delivery from the candidate set, so a retry cannot re-pick
         the agent that just failed the send.
+
+        #3473: idempotent per ``task_id`` — a replay while the assignment
+        is still pending returns the live assignee instead of minting a
+        second record (which used to leak the overwritten agent's
+        ``pending_tasks`` slot forever). A terminal record may be replaced:
+        its slot was already released by complete/fail/expire, so counters
+        stay consistent. ``submitter`` records the caller identity that
+        owns the task_id for the unpaid-submit ownership check.
         """
         async with self._lock:
             try:
+                # #1749: correlate the assignment with the caller-visible
+                # task_id (the id the escrow layer and /tasks/{id}/complete
+                # key on) so the completion endpoints can find it. The id is
+                # written back into task_data so the distributor and the
+                # agent-facing task message carry the same identifier.
+                caller_task_id = task_data.get("task_id")
+                task_id = str(caller_task_id) if caller_task_id else str(uuid.uuid4())
+                task_data["task_id"] = task_id
+                existing = self.task_assignments.get(task_id)
+                if existing is not None and existing.status == "pending":
+                    if submitter and existing.submitter and submitter != existing.submitter:
+                        logger.warning(
+                            "Refusing task_id %s reuse: submitter %s does not own pending assignment",
+                            task_id,
+                            submitter,
+                        )
+                        return None
+                    logger.info(
+                        "Task %s already has a pending assignment to %s — reusing (#3473)",
+                        task_id,
+                        existing.agent_id,
+                    )
+                    return existing.agent_id
                 eligible_agents = await self._find_eligible_agents(
                     task_data, requirements, chain_id=chain_id, exclude_agents=exclude_agents
                 )
@@ -353,15 +389,12 @@ class LoadBalancer:
                 if not selected_agent:
                     logger.warning("No agent selected for task assignment")
                     return None
-                # #1749: correlate the assignment with the caller-visible
-                # task_id (the id the escrow layer and /tasks/{id}/complete
-                # key on) so the completion endpoints can find it. The id is
-                # written back into task_data so the distributor and the
-                # agent-facing task message carry the same identifier.
-                caller_task_id = task_data.get("task_id")
-                task_id = str(caller_task_id) if caller_task_id else str(uuid.uuid4())
-                task_data["task_id"] = task_id
-                assignment = TaskAssignment(task_id=task_id, agent_id=selected_agent, assigned_at=datetime.now(UTC))
+                assignment = TaskAssignment(
+                    task_id=task_id,
+                    agent_id=selected_agent,
+                    assigned_at=datetime.now(UTC),
+                    submitter=submitter,
+                )
                 self.task_assignments[task_id] = assignment
                 self._persist_assignment(assignment)
                 self.assignment_history.append(assignment)
@@ -887,18 +920,21 @@ class TaskDistributor:
         priority: TaskPriority = TaskPriority.NORMAL,
         requirements: dict[str, Any] | None = None,
         chain_id: str | None = None,
+        submitter: str | None = None,
     ) -> bool:
         """Submit task for distribution.
 
         Returns ``False`` when the priority queue is at its bound (#3470) —
         the caller must refuse the submission (and refund any escrow)
-        rather than silently drop the task.
+        rather than silently drop the task. ``submitter`` is the caller
+        identity recorded on the assignment for the #3473 ownership check.
         """
         task_info = {
             "task_data": task_data,
             "priority": priority,
             "requirements": requirements,
             "chain_id": chain_id,
+            "submitter": submitter,
             "submitted_at": datetime.now(UTC),
         }
         try:
@@ -978,6 +1014,20 @@ class TaskDistributor:
         """
         start_time = datetime.now(UTC)
         try:
+            # #3473: a caller-chosen task_id that already has a pending
+            # assignment is owned by the distribution pipeline — sending
+            # again would deliver the task twice. Terminal records fall
+            # through: a failed/expired assignment may be resubmitted.
+            caller_task_id = task_info["task_data"].get("task_id")
+            if caller_task_id is not None:
+                existing = self.load_balancer.get_assignment(str(caller_task_id))
+                if existing is not None and existing.status == "pending":
+                    logger.info(
+                        "Task %s already has a pending assignment to %s — skipping duplicate send (#3473)",
+                        caller_task_id,
+                        existing.agent_id,
+                    )
+                    return
             excluded_agents: set[str] = set()
             send_success = False
             for attempt in range(1, _MAX_SEND_ATTEMPTS + 1):
@@ -986,6 +1036,7 @@ class TaskDistributor:
                     task_info["requirements"],
                     chain_id=task_info.get("chain_id"),
                     exclude_agents=excluded_agents,
+                    submitter=task_info.get("submitter"),
                 )
                 if not agent_id:
                     break

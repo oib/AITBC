@@ -13,8 +13,10 @@ from __future__ import annotations
 
 from datetime import UTC, datetime
 
+from sqlalchemy import text
+
 from aitbc.aitbc_logging import get_logger
-from aitbc.db import get_db_session, init_db
+from aitbc.db import get_db_session, get_engine, init_db
 from aitbc.models import TaskAssignmentRow
 
 from ..routing.load_balancer import TaskAssignment
@@ -29,6 +31,23 @@ class TaskAssignmentStore:
         # create_all is idempotent; guaranteeing the table here keeps the
         # store usable regardless of lifespan ordering.
         init_db()
+        self._ensure_submitter_column()
+
+    @staticmethod
+    def _ensure_submitter_column() -> None:
+        """Add ``task_assignments.submitter`` on DBs created before #3473.
+
+        ``create_all`` never ALTERs an existing table; the PRAGMA +
+        ALTER pattern matches ``agent_stream_coins``' coin-request column
+        backfill. Without it ``save()`` would fail on every write against
+        a pre-existing ledger.
+        """
+        engine = get_engine()
+        with engine.connect() as conn:
+            columns = {row[1] for row in conn.execute(text("PRAGMA table_info(task_assignments)"))}
+            if "submitter" not in columns:
+                conn.execute(text("ALTER TABLE task_assignments ADD COLUMN submitter VARCHAR"))
+                conn.commit()
 
     def save(self, assignment: TaskAssignment) -> None:
         """Upsert the durable row for ``assignment``."""
@@ -45,6 +64,7 @@ class TaskAssignmentStore:
             row.response_time = assignment.response_time
             row.success = assignment.success
             row.error_message = assignment.error_message
+            row.submitter = assignment.submitter
 
     def delete(self, task_id: str) -> None:
         """Drop the durable row for ``task_id`` (terminal-map eviction)."""
@@ -76,4 +96,5 @@ class TaskAssignmentStore:
             response_time=row.response_time,
             success=bool(row.success),
             error_message=row.error_message,
+            submitter=row.submitter,
         )

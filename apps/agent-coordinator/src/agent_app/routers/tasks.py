@@ -80,6 +80,50 @@ def _resolve_task_id(request: TaskSubmission) -> str:
 OptionalAgent = Annotated[AgentPrincipal | None, Depends(optional_agent)]
 
 
+def _submitter_identity(principal: AgentPrincipal | None) -> str:
+    """Stable caller identity for task_id ownership (#3473).
+
+    Unpaid submissions carry no escrow requester to bind ownership to, so
+    the resolved principal is the submitter; unauthenticated callers
+    (``advisory``/``disabled`` modes) share the ``anonymous`` identity.
+    """
+    return principal.agent_id if principal is not None else "anonymous"
+
+
+def _unpaid_task_id_guard(
+    task_id: str, request: TaskSubmission, principal: AgentPrincipal | None, chain_id: str
+) -> dict[str, Any] | None:
+    """#3473: unpaid-submit task_id ownership guard.
+
+    Returns the idempotent-replay response when ``task_id`` already has a
+    pending assignment owned by this submitter; raises 409 when a
+    *different* submitter tries to claim it (admins bypass). Returns
+    ``None`` to continue normal submission — always for paid submissions,
+    which keep the #1553 escrow-replay semantics.
+    """
+    if request.payment is not None or state.load_balancer is None:
+        return None
+    existing = state.load_balancer.get_assignment(task_id)
+    if existing is None or existing.status != "pending":
+        return None
+    owner = existing.submitter or "anonymous"
+    caller = _submitter_identity(principal)
+    if caller != owner and not (principal is not None and principal.is_admin):
+        raise HTTPException(status_code=409, detail="task_id is already assigned to a different submitter")
+    return {
+        "status": "success",
+        "message": "Task already submitted",
+        "task_id": task_id,
+        "chain_id": chain_id,
+        "escrow_id": None,
+        "contract_id": None,
+        "escrow_status": None,
+        "priority": request.priority,
+        "submitted_at": datetime.now(UTC).isoformat(),
+        "idempotent_replay": True,
+    }
+
+
 def _settle_load_balancer_assignment(task_id: str, success: bool, error_message: str | None = None) -> bool:
     """Mark the load-balancer assignment for ``task_id`` terminal (#1749).
 
@@ -502,6 +546,13 @@ async def submit_task(
         # escrow stayed LOCKED until timeout.
         request.task_data["task_id"] = task_id
 
+        # #3473: unpaid submissions have no escrow requester to bind
+        # ownership to — the pending-assignment guard refuses a task_id
+        # resubmission from a different submitter and replays for the owner.
+        replay = _unpaid_task_id_guard(task_id, request, principal, chain_id)
+        if replay is not None:
+            return replay
+
         # v0.6.5: create payment escrow if payment provided and escrow enabled.
         # #1750: the on-chain lock submitter is a synchronous httpx.Client
         # (up to 15s per call) — run the whole escrow create+lock off the
@@ -514,6 +565,7 @@ async def submit_task(
                 priority,
                 request.requirements,
                 chain_id=chain_id,
+                submitter=_submitter_identity(principal),
             )
         except Exception:
             # #2865: the escrow already locked on-chain — a distribution

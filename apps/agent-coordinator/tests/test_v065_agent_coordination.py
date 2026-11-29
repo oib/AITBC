@@ -557,8 +557,14 @@ class TestChainAwareTaskDistribution:
 
             result = asyncio.run(lb.assign_task({"action": "process"}, chain_id="ait-hub"))
             assert result is None
-            # Verify chain_id was passed to _find_eligible_agents
-            mock_find.assert_called_once_with({"action": "process"}, None, chain_id="ait-hub", exclude_agents=None)
+            # Verify chain_id/exclude_agents were passed to
+            # _find_eligible_agents. #3473 resolves/writes task_id into
+            # task_data before the eligibility call, so assert on the
+            # kwargs rather than the whole dict.
+            mock_find.assert_called_once()
+            _args, kwargs = mock_find.call_args
+            assert kwargs["chain_id"] == "ait-hub"
+            assert kwargs["exclude_agents"] is None
 
     def test_find_eligible_agents_filters_by_chain_id(self):
         """_find_eligible_agents adds chain_id to discovery query when provided."""
