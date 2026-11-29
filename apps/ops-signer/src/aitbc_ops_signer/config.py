@@ -60,6 +60,13 @@ def _env_cap(name: str, default: int) -> int:
     return value
 
 
+def _env_float(name: str, default: float) -> float:
+    try:
+        return float(os.environ[name])
+    except (KeyError, ValueError):
+        return default
+
+
 def enabled() -> bool:
     """The service does nothing unless the flag is explicitly true."""
     return os.getenv(ENABLED_FLAG, "").strip().lower() in ("1", "true", "yes", "on")
@@ -89,6 +96,13 @@ class Config:
     rpc_url: str = "http://127.0.0.1:8202"
     chain_id: str = ""  # empty = resolved from the rpc /health at sign time
     max_request_bytes: int = 65_536
+    # Per-connection socket deadline: a peer that stops sending must not
+    # pin a handler thread forever (#3499).
+    conn_timeout: float = 30.0
+    # Bound on concurrent connection handlers. Excess connections get an
+    # immediate {"result":"busy"} refusal instead of an unbounded thread
+    # each (#3499).
+    max_handlers: int = 16
 
     @classmethod
     def from_env(cls) -> Config:
@@ -105,4 +119,6 @@ class Config:
             credential_file=os.getenv("OPS_CREDENTIAL_FILE", cls.credential_file),
             rpc_url=os.getenv("OPS_SIGNER_RPC_URL", cls.rpc_url),
             chain_id=os.getenv("OPS_CHAIN_ID", cls.chain_id),
+            conn_timeout=_env_float("OPS_CONN_TIMEOUT", cls.conn_timeout),
+            max_handlers=_env_int("OPS_SIGNER_MAX_HANDLERS", cls.max_handlers),
         )
