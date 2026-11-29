@@ -28,7 +28,7 @@ def create_app() -> FastAPI:
         lifespan=lifespan,
     )
 
-    setup_cors(app, allow_origins=validated_cors_origins(settings.cors_origins))
+    setup_cors(app, allow_origins=validated_cors_origins(settings.cors_origins_list))
 
     # #3078: ALLOWED_HOSTS was parsed from env but never consumed — every
     # Host header was accepted regardless of the setting. Wire it so the
