@@ -68,9 +68,15 @@ def test_ready_answers_without_dispatch(monkeypatch, exchange_db):
         assert body["checks"] == ["database"]
 
 
-def test_ready_still_reports_not_ready(exchange_db, monkeypatch):
+def test_ready_still_reports_not_ready(exchange_db, monkeypatch, tmp_path):
     """The pool-independent route keeps the 503 semantics of ready_check."""
-    monkeypatch.setenv("EXCHANGE_DATABASE_URL", "/nonexistent-dir/exchange.db")
+    # A regular file where the DB directory would need to be: unopenable for
+    # EVERY user, including root. (A literal "/nonexistent-dir" is not —
+    # get_db_path() makedirs it, and tests running as root, e.g. on node2,
+    # could create it, which is what made this pin host-dependent.)
+    blocker = tmp_path / "db-dir-blocker"
+    blocker.write_text("not a directory")
+    monkeypatch.setenv("EXCHANGE_DATABASE_URL", f"sqlite:///{blocker}/exchange.db")
 
     resp = TestClient(app).get("/ready")
     assert resp.status_code == 503
