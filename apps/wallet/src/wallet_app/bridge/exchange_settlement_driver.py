@@ -450,51 +450,7 @@ async def _release_eth_for_settlement(cfg: ExchangeCfg, row: dict[str, Any]) -> 
     gas_limit = await wdm._release_gas_limit(seller_eth, amount_eth)
     gas_cost = Decimal(gas_price * gas_limit) / Decimal(10**18)
     required = amount_eth + gas_cost
-    balance = await wdm._eth_balance(wdm.ETH_WALLET_ADDRESS)
-    # #2894: exclude this settlement's own eth_amount — same double-count
-    # as the sell lane; it is already inside `required` below.
-    available = balance - wdm._pending_eth_reserve(exclude_settlement=str(row["id"]))
-    fraction_cap = balance * cfg.max_payout_fraction
-    if amount_eth > cfg.max_eth_per_tx:
-        await _update_with_retry(
-            str(row["id"]),
-            "queued_reserve",
-            error=f"{amount_eth} ETH exceeds EXCHANGE_SETTLEMENT_MAX_ETH_PER_TX={cfg.max_eth_per_tx}",
-            expected_statuses=prior_status,
-        )
-        return
-    # #2888: daily cap — the sell lane has capped daily releases since ETH-10;
-    # the exchange duplicate omitted it, so a burst of shallow/reorged locks
-    # could drain the shared float in one window.
-    since = (utc_now() - timedelta(hours=24)).isoformat()
-    committed = get_exchange_eth_committed_since(since)
-    if committed + amount_eth > cfg.max_eth_per_day:
-        await _update_with_retry(
-            str(row["id"]),
-            "queued_reserve",
-            error=(
-                f"{amount_eth} ETH exceeds EXCHANGE_SETTLEMENT_MAX_ETH_PER_DAY={cfg.max_eth_per_day} "
-                f"(committed {committed} ETH in 24h)"
-            ),
-            expected_statuses=prior_status,
-        )
-        return
-    if amount_eth > fraction_cap:
-        await _update_with_retry(
-            str(row["id"]),
-            "queued_reserve",
-            error=f"{amount_eth} ETH exceeds BRIDGE_MAX_PAYOUT_FRACTION={cfg.max_payout_fraction} of float {balance}",
-            expected_statuses=prior_status,
-        )
-        return
-    if available - required < cfg.min_reserve_eth:
-        await _update_with_retry(
-            str(row["id"]),
-            "queued_reserve",
-            error=f"deficit — need {required} + {cfg.min_reserve_eth} reserve, have {available}",
-            expected_statuses=prior_status,
-        )
-        return
+
     from eth_account import Account as EthAccount
 
     key, error = wdm._validate_release_key()
@@ -505,6 +461,59 @@ async def _release_eth_for_settlement(cfg: ExchangeCfg, row: dict[str, Any]) -> 
         # #1921: cross-process flock — an admin release-retry signs from the
         # same ETH_WALLET_ADDRESS nonce space; wait for it, never collide.
         async with wdm._eth_release_file_lock():
+            # #3353: the float gates are the admission decision — they must
+            # run inside the nonce lock. Read outside it, two lanes (or an
+            # admin release-retry in another process) could pass on one
+            # balance/reserve snapshot and together breach the min reserve.
+            balance = await wdm._eth_balance(wdm.ETH_WALLET_ADDRESS)
+            # #2894: exclude this settlement's own eth_amount — same
+            # double-count as the sell lane; it is already inside `required`.
+            available = balance - wdm._pending_eth_reserve(exclude_settlement=str(row["id"]))
+            # #3353: the fraction binds on AVAILABLE float (balance minus the
+            # pending reserve), not the gross balance — sizing against the
+            # gross lets a release claim float already committed to other
+            # lanes.
+            fraction_cap = available * cfg.max_payout_fraction
+            if amount_eth > cfg.max_eth_per_tx:
+                await _update_with_retry(
+                    str(row["id"]),
+                    "queued_reserve",
+                    error=f"{amount_eth} ETH exceeds EXCHANGE_SETTLEMENT_MAX_ETH_PER_TX={cfg.max_eth_per_tx}",
+                    expected_statuses=prior_status,
+                )
+                return
+            # #2888: daily cap — the sell lane has capped daily releases since ETH-10;
+            # the exchange duplicate omitted it, so a burst of shallow/reorged locks
+            # could drain the shared float in one window.
+            since = (utc_now() - timedelta(hours=24)).isoformat()
+            committed = get_exchange_eth_committed_since(since)
+            if committed + amount_eth > cfg.max_eth_per_day:
+                await _update_with_retry(
+                    str(row["id"]),
+                    "queued_reserve",
+                    error=(
+                        f"{amount_eth} ETH exceeds EXCHANGE_SETTLEMENT_MAX_ETH_PER_DAY={cfg.max_eth_per_day} "
+                        f"(committed {committed} ETH in 24h)"
+                    ),
+                    expected_statuses=prior_status,
+                )
+                return
+            if amount_eth > fraction_cap:
+                await _update_with_retry(
+                    str(row["id"]),
+                    "queued_reserve",
+                    error=f"{amount_eth} ETH exceeds BRIDGE_MAX_PAYOUT_FRACTION={cfg.max_payout_fraction} of available float {available}",
+                    expected_statuses=prior_status,
+                )
+                return
+            if available - required < cfg.min_reserve_eth:
+                await _update_with_retry(
+                    str(row["id"]),
+                    "queued_reserve",
+                    error=f"deficit — need {required} + {cfg.min_reserve_eth} reserve, have {available}",
+                    expected_statuses=prior_status,
+                )
+                return
             nonce = await wdm._eth_nonce(wdm.ETH_WALLET_ADDRESS)
             raw, eth_tx_hash = wdm._sign_release_tx(account, seller_eth, amount_eth, nonce, gas_price, gas_limit)
             persisted = await _update_with_retry(
