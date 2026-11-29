@@ -36,6 +36,7 @@ if TYPE_CHECKING:
         pre_auth_ip_limit,
         rate_limit,
         record_failure,
+        release_probe,
         verify_auth,
     )
     from .proxy_upstream import (
@@ -261,6 +262,34 @@ def resolve_v1_route(path: str) -> tuple[str, str] | None:
     return matched, f"{config['base_url']}/{target_path}"
 
 
+def _forward_headers(request: Request) -> dict[str, str]:
+    """Build the upstream header set for one proxied request.
+
+    Hop-by-hop headers (TE/CL, Connection, Upgrade, ...) describe this
+    connection, not the upstream one — forwarding them verbatim made
+    httpx emit a TE+CL conflict and every chunked /api/ request 400
+    (PI-API-006). Client-asserted Forwarded/X-Forwarded-* metadata is
+    dropped at the edge — upstreams that honor it would otherwise take
+    URL/scheme decisions from whatever the caller wrote (#1681). The
+    gateway credential never leaves this layer, caller identity comes
+    from this hop's own observation (#1244), and the middleware's
+    request id is propagated for correlation.
+    """
+    headers = _strip_hop_by_hop(request.headers)
+    headers.pop("host", None)
+    headers.pop("content-length", None)
+    _strip_client_forwarding_headers(headers)
+    # Ask upstreams for identity encoding — httpx transparently decodes a
+    # gzipped body but the response headers would still claim gzip.
+    headers.pop("accept-encoding", None)
+    headers.pop("x-gateway-key", None)
+    _stamp_forwarding_headers(headers, request)
+    if getattr(request.state, "gateway_bearer_auth", False):
+        headers.pop("authorization", None)
+    headers["x-request-id"] = request.state.request_id
+    return headers
+
+
 @app.api_route("/{path:path}", methods=["GET", "POST", "PUT", "DELETE", "PATCH", "OPTIONS"])
 @rate_limit(RATE_LIMIT)
 async def proxy_request(
@@ -309,30 +338,7 @@ async def proxy_request(
         )
     client = app.state.http_client
     try:
-        # Hop-by-hop headers (TE/CL, Connection, Upgrade, ...) describe this
-        # connection, not the upstream one — forwarding them verbatim made
-        # httpx emit a TE+CL conflict and every chunked /api/ request 400.
-        # PI-API-006.
-        headers = _strip_hop_by_hop(request.headers)
-        headers.pop("host", None)
-        headers.pop("content-length", None)
-        # Client-asserted Forwarded/X-Forwarded-* metadata is dropped at the
-        # edge — upstreams that honor it would otherwise take URL/scheme
-        # decisions from whatever the caller wrote (#1681).
-        _strip_client_forwarding_headers(headers)
-        # Ask upstreams for identity encoding — httpx transparently decodes a
-        # gzipped body but the response headers would still claim gzip.
-        headers.pop("accept-encoding", None)
-        # The gateway credential never leaves this layer.
-        headers.pop("x-gateway-key", None)
-        # Caller identity for the upstream rate limits comes from this hop's
-        # own observation, never from what the client wrote (#1244).
-        _stamp_forwarding_headers(headers, request)
-        if getattr(request.state, "gateway_bearer_auth", False):
-            headers.pop("authorization", None)
-        # Propagate correlation — the middleware sets state.request_id but does
-        # not inject it into the incoming headers.
-        headers["x-request-id"] = request.state.request_id
+        headers = _forward_headers(request)
         body = await request.body() if request.method in ("POST", "PUT", "PATCH") else None
         # Safe methods replay freely. A write replays post-send failures only
         # when it carries an Idempotency-Key AND the upstream route verifiably
@@ -413,7 +419,20 @@ async def proxy_request(
                 }
             },
         )
+    except (UnicodeEncodeError, httpx.InvalidURL) as exc:
+        # Caller-shaped request errors — non-ASCII header bytes or a
+        # malformed URL — fail while httpx builds the request, before any
+        # upstream contact. Answering 500/record_failure here let five bad
+        # requests from one key holder open the whole service family's
+        # breaker (#3691). No failure is recorded; a held half-open probe
+        # slot is released since the probe proved nothing.
+        logger.warning("Rejected malformed proxy request for %s %s: %r", request.method, target_url, exc)
+        release_probe(service_name)
+        return JSONResponse(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            content={"error": {"type": "bad_request", "message": "Malformed request"}},
+        )
     except _OPS_ERRORS:
-        logger.error("Unexpected error in proxy")
+        logger.error("Unexpected error in proxy for %s %s", request.method, target_url, exc_info=True)
         record_failure(service_name)
         return JSONResponse(status_code=500, content={"error": {"type": "internal_error", "message": "Internal server error"}})
