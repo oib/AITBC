@@ -164,14 +164,17 @@ def set_bridge_polling_enabled(enabled: bool) -> bool:
 def _canonical_address(address: str) -> str | None:
     """Normalize a 0x address to its canonical EIP-55 form.
 
+    Strict EVM check (#3323): the lenient ``canonical_address`` plus a
+    0x/42-length test accepted ``0x`` + 40 non-hex chars, so a junk
+    recipient parsed "successfully" and only failed later at mint time.
     Legacy ait1/aitbc1 spellings are rejected.
     """
     if not address:
         return None
-    normalized = canonical_address(address)
-    if normalized.startswith("0x") and len(normalized) == 42:
-        return normalized
-    return None
+    try:
+        return canonical_address(address, strict=True)
+    except ValueError:
+        return None
 
 
 def _parse_exchange_deposit_tag(tx_input: str | None) -> str | None:
