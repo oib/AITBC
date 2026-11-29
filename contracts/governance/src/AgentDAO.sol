@@ -34,7 +34,6 @@ contract AgentDAO is
     uint256 private constant PROPOSAL_THRESHOLD = 1000e18; // 1000 tokens
     uint256 private constant QUORUM_PERCENTAGE = 4; // 4%
     uint256 private constant MAX_VOTING_POWER_PERCENTAGE = 5; // 5% max per address
-    uint256 private constant VESTING_PERIOD = 7 days; // 7-day vesting for voting
 
     // Proposal types
     enum ProposalType {
@@ -55,15 +54,14 @@ contract AgentDAO is
         COORDINATOR
     }
 
-    // Snapshot structure for anti-flash-loan protection
+    // Snapshot structure for anti-flash-loan protection. Only the fields
+    // actually written by createVotingSnapshot are kept — the per-voter
+    // balance/power/TWAS maps were never populated (#3611).
     struct VotingSnapshot {
         uint256 timestamp;
         uint256 blockNumber;
         uint256 totalSupply;
         uint256 totalVotingPower;
-        mapping(address => uint256) tokenBalances;
-        mapping(address => uint256) votingPower;
-        mapping(address => uint256) twas; // Time-Weighted Average Score
     }
 
     // Agent wallet structure
@@ -77,17 +75,16 @@ contract AgentDAO is
         mapping(uint256 => bool) votedProposals;
     }
 
-    // Proposal structure with enhanced features
+    // Proposal structure with enhanced features. Vote tallies and
+    // timestamps live in the OZ Governor proposals mapping — the fields
+    // here that duplicated them were never written (#3611). `proposer` is
+    // kept: the bond refund in execute() needs it and propose() now
+    // actually records it (the old code read an always-zero field).
     struct Proposal {
         address proposer;
-        uint256 startTime;
-        uint256 endTime;
         ProposalType proposalType;
         string description;
         bool executed;
-        uint256 forVotes;
-        uint256 againstVotes;
-        uint256 abstainVotes;
         uint256 snapshotId;
         uint256 proposalBond;
         bool challenged;
@@ -103,6 +100,9 @@ contract AgentDAO is
     // State variables
     IERC20 public governanceToken;
     mapping(uint256 => Proposal) public proposals;
+    // #3611: proposalIds are OZ proposal hashes, not sequential — keep an
+    // explicit list so proposalCount/getActiveProposals see real proposals.
+    uint256[] public proposalIds;
     uint256 public proposalCount;
     mapping(uint256 => VotingSnapshot) public votingSnapshots;
     mapping(address => AgentWallet) public agentWallets;
@@ -123,14 +123,6 @@ contract AgentDAO is
         ProposalType proposalType,
         string description,
         uint256 snapshotId
-    );
-
-    event VoteCast(
-        uint256 indexed proposalId,
-        address indexed voter,
-        uint8 support,
-        uint256 weight,
-        string reason
     );
 
     event SnapshotCreated(uint256 indexed snapshotId, uint256 timestamp);
@@ -220,9 +212,12 @@ contract AgentDAO is
         uint256 snapshotId = createVotingSnapshot();
 
         proposalId = super.propose(targets, values, calldatas, description);
+        proposalIds.push(proposalId);
+        proposalCount = proposalIds.length;
 
         // Store enhanced proposal data
         Proposal storage proposal = proposals[proposalId];
+        proposal.proposer = msg.sender;
         proposal.snapshotId = snapshotId;
         proposal.proposalType = proposalType;
         proposal.proposalBond = PROPOSAL_THRESHOLD;
@@ -284,7 +279,7 @@ contract AgentDAO is
         uint8 support,
         string memory reason
     ) internal returns (uint256) {
-        uint256 votingPower = _voteGuards(proposalId, msg.sender);
+        _voteGuards(proposalId, msg.sender);
 
         uint256 votes = _castVote(proposalId, msg.sender, support, reason);
 
@@ -294,12 +289,10 @@ contract AgentDAO is
             agentWallets[msg.sender].votedProposals[proposalId] = true;
         }
 
-        emit VoteCast(proposalId, msg.sender, support, votingPower, reason);
-
         return votes;
     }
 
-    function _voteGuards(uint256 proposalId, address voter) internal view returns (uint256 votingPower) {
+    function _voteGuards(uint256 proposalId, address voter) internal view {
         require(
             state(proposalId) == ProposalState.Active,
             "AgentDAO: voting is not active"
@@ -309,17 +302,12 @@ contract AgentDAO is
         require(!proposal.challenged || block.timestamp > proposal.challengeEnd, "Proposal challenged");
 
         // Get voting power from snapshot
-        votingPower = getVotingPower(voter, proposal.snapshotId);
+        uint256 votingPower = getVotingPower(voter, proposal.snapshotId);
         require(votingPower > 0, "No voting power");
 
         // Check maximum voting power limit
         uint256 maxPower = (votingSnapshots[proposal.snapshotId].totalSupply * MAX_VOTING_POWER_PERCENTAGE) / 100;
         require(votingPower <= maxPower, "Exceeds max voting power");
-
-        // Check vesting period for new tokens
-        if (isRecentTransfer(voter, proposal.snapshotId)) {
-            votingPower = calculateVestedPower(voter, proposal.snapshotId);
-        }
 
         // Apply reputation bonus for agents
         if (agentWallets[voter].isActive) {
@@ -371,29 +359,6 @@ contract AgentDAO is
         // #1117: real checkpointed power — the per-voter map was never
         // written, so votes always reverted. The token is IVotes.
         return IVotes(address(governanceToken)).getPastVotes(voter, snapshot.blockNumber);
-    }
-
-    /**
-     * @dev Check if transfer is recent (within vesting period)
-     * @param account Address to check
-     * @param snapshotId Snapshot timestamp
-     * @return isRecent Whether the transfer is recent
-     */
-    function isRecentTransfer(address account, uint256 snapshotId) internal view returns (bool) {
-        // Simplified - in production, track actual transfer timestamps
-        return false;
-    }
-
-    /**
-     * @dev Calculate vested voting power
-     * @param account Address to calculate for
-     * @param snapshotId Snapshot ID
-     * @return vestedPower The vested voting power
-     */
-    function calculateVestedPower(address account, uint256 snapshotId) internal view returns (uint256) {
-        uint256 totalPower = getVotingPower(account, snapshotId);
-        // Simplified vesting calculation
-        return totalPower; // Full power after vesting period
     }
 
     /**
@@ -491,12 +456,12 @@ contract AgentDAO is
      * @return Array of active proposal IDs
      */
     function getActiveProposals() external view returns (uint256[] memory) {
-        uint256[] memory activeProposals = new uint256[](proposalCount);
+        uint256[] memory activeProposals = new uint256[](proposalIds.length);
         uint256 count = 0;
 
-        for (uint256 i = 1; i <= proposalCount; i++) {
-            if (state(i) == ProposalState.Active) {
-                activeProposals[count] = i;
+        for (uint256 i = 0; i < proposalIds.length; i++) {
+            if (state(proposalIds[i]) == ProposalState.Active) {
+                activeProposals[count] = proposalIds[i];
                 count++;
             }
         }
@@ -510,40 +475,46 @@ contract AgentDAO is
     }
 
     // Required overrides
+    // #3611: the constant-returning overrides are gone — these forward to
+    // GovernorSettings storage (same constructor values, now owner-tunable
+    // via the GovernorSettings setters instead of shadowing them).
     function votingDelay()
         public
-        pure
+        view
         override(Governor, GovernorSettings)
         returns (uint256)
     {
-        return VOTING_DELAY;
+        return GovernorSettings.votingDelay();
     }
 
     function votingPeriod()
         public
-        pure
+        view
         override(Governor, GovernorSettings)
         returns (uint256)
     {
-        return VOTING_PERIOD;
+        return GovernorSettings.votingPeriod();
     }
 
+    function proposalThreshold()
+        public
+        view
+        override(Governor, GovernorSettings)
+        returns (uint256)
+    {
+        return GovernorSettings.proposalThreshold();
+    }
+
+    // Same disambiguation for quorum: forward to GovernorVotesQuorumFraction
+    // (4% of getPastTotalSupply at the timepoint) instead of the old
+    // current-totalSupply override (#3611).
     function quorum(uint256 timepoint)
         public
         view
         override(Governor, GovernorVotesQuorumFraction)
         returns (uint256)
     {
-        return (governanceToken.totalSupply() * QUORUM_PERCENTAGE) / 100;
-    }
-
-    function proposalThreshold()
-        public
-        pure
-        override(Governor, GovernorSettings)
-        returns (uint256)
-    {
-        return PROPOSAL_THRESHOLD;
+        return GovernorVotesQuorumFraction.quorum(timepoint);
     }
 
     function state(uint256 proposalId)
