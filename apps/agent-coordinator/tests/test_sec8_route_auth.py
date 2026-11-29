@@ -97,6 +97,9 @@ def fake_state():
 @pytest.fixture
 def client(monkeypatch, fake_state):
     monkeypatch.setenv("COORDINATOR_API_KEY", OPERATOR_KEY)
+    # #3487: /v1/ai routes are default-off; these pins cover their auth
+    # behavior, so enable the flag for the fixture app.
+    monkeypatch.setattr(settings, "agent_ai_routes_enabled", True)
     consensus_stub = MagicMock()
     consensus_stub.register_node = MagicMock(return_value={"ok": True})
     consensus_stub.create_proposal = MagicMock(return_value={"ok": True})

@@ -104,7 +104,7 @@ class AdvancedAIIntegration:
             }
         except _OPS_ERRORS as e:
             logger.error("Error creating neural network: %s", e)
-            return {"status": "error", "message": str(e)}
+            return {"status": "error", "message": "internal error"}
 
     def _sigmoid(self, x: np.ndarray) -> np.ndarray:
         """Sigmoid activation function"""
@@ -128,6 +128,10 @@ class AdvancedAIIntegration:
         try:
             if network_id not in self.neural_networks:
                 return {"status": "error", "message": "Network not found"}
+            if epochs <= 0:
+                return {"status": "error", "message": "epochs must be positive"}
+            if not training_data:
+                return {"status": "error", "message": "training_data must be a non-empty list"}
             network = self.neural_networks[network_id]
             X = np.array([data["features"] for data in training_data])
             y = np.array([data["target"] for data in training_data])
@@ -169,7 +173,7 @@ class AdvancedAIIntegration:
             }
         except _OPS_ERRORS as e:
             logger.error("Error training neural network: %s", e)
-            return {"status": "error", "message": str(e)}
+            return {"status": "error", "message": "internal error"}
 
     def predict_with_neural_network(self, network_id: str, features: list[float]) -> dict[str, Any]:
         """Make predictions using a trained neural network"""
@@ -177,6 +181,8 @@ class AdvancedAIIntegration:
             if network_id not in self.neural_networks:
                 return {"status": "error", "message": "Network not found"}
             network = self.neural_networks[network_id]
+            if len(features) != network.input_size:
+                return {"status": "error", "message": "features must match the network input size"}
             x = np.array(features).reshape(1, -1)
             activation = x
             for i in range(len(network.weights) - 1):
@@ -198,7 +204,7 @@ class AdvancedAIIntegration:
             }
         except _OPS_ERRORS as e:
             logger.error("Error making prediction: %s", e)
-            return {"status": "error", "message": str(e)}
+            return {"status": "error", "message": "internal error"}
 
     def create_ml_model(self, config: dict[str, Any]) -> dict[str, Any]:
         """Create a new machine learning model"""
@@ -228,13 +234,15 @@ class AdvancedAIIntegration:
             }
         except _OPS_ERRORS as e:
             logger.error("Error creating ML model: %s", e)
-            return {"status": "error", "message": str(e)}
+            return {"status": "error", "message": "internal error"}
 
     def train_ml_model(self, model_id: str, training_data: list[dict[str, Any]]) -> dict[str, Any]:
         """Train a machine learning model"""
         try:
             if model_id not in self.models:
                 return {"status": "error", "message": "Model not found"}
+            if not training_data:
+                return {"status": "error", "message": "training_data must be a non-empty list"}
             model = self.models[model_id]
             if model.model_type == "linear_regression":
                 accuracy = self._train_linear_regression(model, training_data)
@@ -255,7 +263,7 @@ class AdvancedAIIntegration:
             }
         except _OPS_ERRORS as e:
             logger.error("Error training ML model: %s", e)
-            return {"status": "error", "message": str(e)}
+            return {"status": "error", "message": "internal error"}
 
     def _train_linear_regression(self, model: MLModel, training_data: list[dict[str, Any]]) -> float:
         """Train a linear regression model"""
@@ -307,6 +315,8 @@ class AdvancedAIIntegration:
             model = self.models[model_id]
             if "theta" not in model.parameters:
                 return {"status": "error", "message": "Model not trained"}
+            if len(features) != len(model.features):
+                return {"status": "error", "message": "features must match the model's feature count"}
             theta = np.array(model.parameters["theta"])
             x = np.array([1] + features)
             if model.model_type == "linear_regression":
@@ -332,7 +342,7 @@ class AdvancedAIIntegration:
             }
         except _OPS_ERRORS as e:
             logger.error("Error making ML prediction: %s", e)
-            return {"status": "error", "message": str(e)}
+            return {"status": "error", "message": "internal error"}
 
     def get_ai_statistics(self) -> dict[str, Any]:
         """Get comprehensive AI/ML statistics"""
@@ -363,7 +373,7 @@ class AdvancedAIIntegration:
             }
         except _OPS_ERRORS as e:
             logger.error("Error getting AI statistics: %s", e)
-            return {"status": "error", "message": str(e)}
+            return {"status": "error", "message": "internal error"}
 
 
 ai_integration = AdvancedAIIntegration()
