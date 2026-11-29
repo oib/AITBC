@@ -981,7 +981,14 @@ def poll_for_jobs():
         response.raise_for_status()
         job = response.json()
         if job and job.get("job_id"):
-            logger.info("Received job: %s", job)
+            # #3677: log id + type only — the payload can carry the buyer's
+            # shop credentials (access_key/access_secret).
+            _payload = job.get("payload")
+            logger.info(
+                "Received job %s (type %s)",
+                job.get("job_id"),
+                _payload.get("type") if isinstance(_payload, dict) else None,
+            )
             _note_poll_result(True)
             return job
         else:

@@ -368,7 +368,9 @@ def execute_job(job, available_models):
     """Execute a job using real GPU resources"""
     job_id = job.get("job_id")
     payload = job.get("payload", {})
-    logger.info("Executing job %s: %s", job_id, payload)
+    # #3677: id + type only — the payload can carry the buyer's shop
+    # credentials (access_key/access_secret); never dump it to the journal.
+    logger.info("Executing job %s (type %s)", job_id, payload.get("type") if isinstance(payload, dict) else None)
     job_type = payload.get("type")
     if is_market_ipfs_escrow_rail(payload):
         # #2970: market IPFS rentals are hosted by ipfs_pinning_sweeper, not by

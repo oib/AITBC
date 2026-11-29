@@ -111,6 +111,21 @@ def _url_id(value: str) -> str:
 
 # --- State file -------------------------------------------------------------
 
+# Shop-gate credentials a buyer may embed in a task_request (#3677): they are
+# forwarded to the gated shop service at execution time but must never reach
+# the state file. The persisted request is redacted; the live copy lives in
+# memory only, so a restart fails shop-gated work closed (401) rather than
+# leaking the secret at rest.
+_SHOP_SECRET_KEYS = ("access_key", "access_secret")
+_LIVE_REQUESTS: dict[str, dict[str, Any]] = {}
+
+
+def _redact_request_secrets(request: Any) -> Any:
+    """Copy of a task request without shop credentials (#3677)."""
+    if not isinstance(request, dict):
+        return request
+    return {k: v for k, v in request.items() if k not in _SHOP_SECRET_KEYS}
+
 
 def _quarantine_state_file(reason: BaseException) -> None:
     """Move an unreadable state file aside instead of silently resetting (#1486).
@@ -143,6 +158,11 @@ def _load_state() -> dict[str, Any]:
     if isinstance(data, dict):
         data.setdefault("done", [])
         data.setdefault("quotes", {})
+        # #3677: scrub shop credentials from any quote persisted before the
+        # redaction existed — they are re-supplied from _LIVE_REQUESTS.
+        for quote in data["quotes"].values():
+            if isinstance(quote, dict) and "request" in quote:
+                quote["request"] = _redact_request_secrets(quote["request"])
         return data
     _quarantine_state_file(ValueError("state file does not contain a JSON object"))
     return {"done": [], "quotes": {}}
@@ -154,8 +174,20 @@ def _save_state(state: dict[str, Any]) -> None:
         STATE_PATH.parent.mkdir(parents=True, exist_ok=True)
         # Write-then-rename: a crash mid-write must not leave a truncated JSON
         # file that the next sweep would have to quarantine (#1486).
+        # #3677: persist a redacted copy — the in-memory `state` keeps the
+        # live requests so same-process execution still has the credentials.
+        persisted = dict(state)
+        persisted_quotes: dict[str, Any] = {}
+        quotes = state.get("quotes")
+        if isinstance(quotes, dict):
+            for task_id, quote in quotes.items():
+                if isinstance(quote, dict):
+                    quote = {**quote, "request": _redact_request_secrets(quote.get("request"))}
+                persisted_quotes[task_id] = quote
+        persisted["quotes"] = persisted_quotes
         tmp = STATE_PATH.with_name(f"{STATE_PATH.name}.tmp")
-        tmp.write_text(json.dumps(state, indent=2))
+        tmp.write_text(json.dumps(persisted, indent=2))
+        os.chmod(tmp, 0o600)
         tmp.replace(STATE_PATH)
     except (OSError, TypeError, ValueError) as e:
         logger.warning("Could not persist executor state: %s", e)
@@ -994,6 +1026,9 @@ def _handle_task_request(
             "request": req,
             "quoted_at": time.time(),
         }
+        # #3677: the persisted request is redacted on save — keep the live
+        # copy (with shop credentials) in memory for execution.
+        _LIVE_REQUESTS[task_id] = req
         logger.info("Quoted task %s (%s) at %s AIT to %s", task_id, service_type, offer["price"], buyer)
         return "quoted"
     return "rejected"
@@ -1246,7 +1281,10 @@ def _run_accepted_task(
     # flat quote TTL.
     if escrow:
         quote["escrow_expires_at"] = _escrow_expires_at(escrow)
-    req = quote["request"]
+    # #3677: prefer the in-memory request — the persisted copy is redacted
+    # of shop credentials; a quote loaded from disk after a restart has no
+    # live entry and fails shop-gated calls closed.
+    req = _LIVE_REQUESTS[task_id] if task_id in _LIVE_REQUESTS else quote["request"]
     service_type = req.get("service_type", "")
     handler = SERVICE_HANDLERS.get(service_type)
 
@@ -1550,4 +1588,9 @@ def sweep_once(provider_wallet: str, price_table: dict[str, dict[str, Any]] | No
     _retry_pending_releases(state, provider_wallet, stats)
 
     _save_state(state)
+    # #3677: drop live requests for quotes that are gone — the map must not
+    # grow past the live quote set or retain secrets for dead tasks.
+    for task_id in list(_LIVE_REQUESTS):
+        if task_id not in state.get("quotes", {}):
+            _LIVE_REQUESTS.pop(task_id, None)
     return stats
