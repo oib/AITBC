@@ -30,7 +30,7 @@ from pydantic import BaseModel, field_validator
 from sqlalchemy.exc import SQLAlchemyError
 
 from aitbc.aitbc_logging import get_logger
-from aitbc.crypto import TransactionService
+from aitbc.crypto import FaucetTransactionService as TransactionService  # #3406: FAUCET_*-only, no GENESIS_* treasury fallback
 from aitbc.exceptions import AITBCError
 from aitbc.rate_limiting import rate_limit
 from aitbc.db import get_db_session
@@ -264,7 +264,7 @@ def _genesis_balance(tx_service: TransactionService) -> int:
     if not address:
         raise HTTPException(
             status_code=503,
-            detail="FAUCET_ADDRESS or GENESIS_ADDRESS not configured on this node",
+            detail="FAUCET_ADDRESS not configured on this node",
         )
     try:
         return tx_service.get_balance(address)
@@ -477,12 +477,12 @@ def remote_execute_coin_request(
     if not tx_service.genesis_private_key:
         raise HTTPException(
             status_code=503,
-            detail="FAUCET_PRIVATE_KEY or GENESIS_PRIVATE_KEY not configured on this node",
+            detail="FAUCET_PRIVATE_KEY not configured on this node",
         )
     if not tx_service.genesis_address:
         raise HTTPException(
             status_code=503,
-            detail="FAUCET_ADDRESS or GENESIS_ADDRESS not configured on this node",
+            detail="FAUCET_ADDRESS not configured on this node",
         )
 
     balance = _genesis_balance(tx_service)

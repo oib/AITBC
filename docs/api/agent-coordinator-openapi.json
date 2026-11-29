@@ -7282,7 +7282,7 @@
             }
           },
           "503": {
-            "description": "FAUCET_PRIVATE_KEY or GENESIS_PRIVATE_KEY not configured on this node / FAUCET_ADDRESS or GENESIS_ADDRESS not configured on this node / genesis balance probe failed",
+            "description": "FAUCET_PRIVATE_KEY not configured on this node / FAUCET_ADDRESS not configured on this node / genesis balance probe failed",
             "content": {
               "application/json": {
                 "schema": {
