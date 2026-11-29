@@ -17,6 +17,7 @@ from __future__ import annotations
 import hashlib
 import json
 import logging
+from collections.abc import Container
 
 import httpx
 import os
@@ -340,6 +341,15 @@ class PoolHubBlockchainClient:
         if not shares_by_epoch:
             return []
 
+        # #3219: settle which (epoch, miner) pairs still owe a claim attempt
+        # BEFORE iterating. Without this every cycle re-attempted a claim
+        # INSERT for every historical miner/epoch — IntegrityError, rollback,
+        # re-select — so per-cycle DB work grew without bound. Terminal rows
+        # (anything but a retry-eligible 'retry') are now skipped up front;
+        # the unique-constraint arbitration in _claim_payout is unchanged for
+        # the pairs that do reach it.
+        payable_by_epoch = await self._payable_share_pairs(session, shares_by_epoch, latest_payable)
+
         payouts: list[dict[str, Any]] = []
         # Lazy nonce state for this run: (sealed_nonce, occupied_nonces)
         # probed once, then the lowest free nonce is handed out per submit —
@@ -375,6 +385,7 @@ class PoolHubBlockchainClient:
                 session=session,
                 epoch_number=epoch_number,
                 shares_by_miner=shares_by_miner,
+                payable_miners=payable_by_epoch.get(epoch_number, ()),
                 total_pool=total_pool,
                 total_shares=total_shares,
                 payouts=payouts,
@@ -385,11 +396,64 @@ class PoolHubBlockchainClient:
                 return payouts
         return payouts
 
+    async def _payable_share_pairs(
+        self,
+        session: AsyncSession,
+        shares_by_epoch: dict[int, dict[str, int]],
+        latest_payable: int,
+    ) -> dict[int, set[str]]:
+        """(epoch -> miner_ids) still owed a claim attempt (#3219).
+
+        One narrow read of this chain's payout rows per cycle replaces the
+        per-pair claim INSERT/rollback/re-select churn: a pair is payable
+        when it has NO payout row, or its row is a retry-eligible 'retry'
+        (the same guard ``_claim_payout`` applies on resurrection). Every
+        other status — paid, failed, pending, exhausted, voided, or a
+        retry row at the attempt cap — is terminal for this path and the
+        pair reports ``already_paid`` without touching the write side.
+        """
+        epochs = [e for e in shares_by_epoch if e <= latest_payable]
+        if not epochs:
+            return {}
+        rows = (
+            await session.execute(
+                select(
+                    RewardPayout.miner_id,
+                    RewardPayout.epoch_number,
+                    RewardPayout.status,
+                    RewardPayout.voided,
+                    RewardPayout.reconcile_attempts,
+                ).where(RewardPayout.chain_id == self._chain_id)
+            )
+        ).all()
+        states = {(r.miner_id, r.epoch_number): r for r in rows}
+        payable: dict[int, set[str]] = {}
+        for epoch in epochs:
+            owed = {
+                miner_id
+                for miner_id in shares_by_epoch[epoch]
+                if (state := states.get((miner_id, epoch))) is None or self._payout_retry_eligible(state)
+            }
+            if owed:
+                payable[epoch] = owed
+        return payable
+
+    def _payout_retry_eligible(self, row: Any) -> bool:
+        """True when a payout row may be resurrected by a claim attempt.
+
+        Mirrors the reuse guard in ``_claim_payout``: only a 'retry' row
+        that is not voided and still under the reconcile-attempt cap is
+        payable again — 'pending'/'paid'/'failed'/'exhausted' rows and
+        capped or voided retries are terminal for the distribute path.
+        """
+        return row.status == "retry" and not row.voided and (row.reconcile_attempts or 0) < self._max_reconcile_attempts
+
     async def _pay_epoch_miners(
         self,
         session: AsyncSession,
         epoch_number: int,
         shares_by_miner: dict[str, int],
+        payable_miners: Container[str],
         total_pool: int,
         total_shares: int,
         payouts: list[dict[str, Any]],
@@ -397,6 +461,11 @@ class PoolHubBlockchainClient:
         submissions: int,
     ) -> tuple[bool, tuple[int, frozenset[int]] | None, int]:
         """Pay every miner's share of one finalized epoch.
+
+        ``payable_miners`` is the #3219 prefilter: miner_ids still owed a
+        claim attempt. Pairs outside it already hold a terminal payout row
+        and report ``already_paid`` without a claim INSERT — the outcome
+        list is unchanged, the write churn is gone.
 
         Returns ``(cap_hit, nonce_state, submissions)`` — ``cap_hit`` True
         means the per-cycle submission budget ran out and the caller must
@@ -416,6 +485,16 @@ class PoolHubBlockchainClient:
             proportional = int(total_pool * shares / total_shares)
             amount = min(proportional, MAX_REWARD_PER_EPOCH)
             if amount < MINIMUM_PAYOUT:
+                continue
+            if miner_id not in payable_miners:
+                payouts.append(
+                    {
+                        "miner_id": miner_id,
+                        "amount": amount,
+                        "epoch": epoch_number,
+                        "status": "already_paid",
+                    }
+                )
                 continue
             outcome, nonce_state = await self._payout_one_miner(
                 session=session,
@@ -744,13 +823,11 @@ class PoolHubBlockchainClient:
             # or over the cap is operator-only ('exhausted' or a 'retry'
             # row that already spent its attempts). Without the guard a
             # parked row was resurrected and paid in the same scheduler
-            # cycle, making the cap ineffective.
-            if (
-                existing is None
-                or existing.status != "retry"
-                or existing.voided
-                or (existing.reconcile_attempts or 0) >= self._max_reconcile_attempts
-            ):
+            # cycle, making the cap ineffective. #3219: the eligibility
+            # rule lives in _payout_retry_eligible — the distribute
+            # prefilter applies the same test so settled pairs never reach
+            # this INSERT at all.
+            if existing is None or not self._payout_retry_eligible(existing):
                 return None
             existing.status = "pending"
             # The stored ``amount`` stays authoritative: payout sizing is
