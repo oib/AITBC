@@ -1357,38 +1357,80 @@ class BridgeMonitor(BridgeMonitorRuntime):
             return False
         return True
 
-    def _payout_account_txs(self) -> list[dict] | None:
-        """Recent transactions from the payout account, or None on failure.
+    _PAYOUT_TX_PAGE_SIZE = 500
+    # 20 pages = 10k account transactions of history — far beyond any real
+    # payout account; exceeding it fails closed like the old page cap did.
+    _PAYOUT_TX_MAX_PAGES = 20
 
-        ``/rpc/transactions?sender=`` is the only read that identifies WHICH
-        transaction consumed a nonce slot — the tx-hash probes cannot, because
-        the stored ``ait_tx_hash`` may be a client-derived hash the chain
-        never indexed (#1721). Returns None (never a partial guess) when the
-        answer is unavailable or hits the page cap, so callers fail closed.
-        """
+    def _payout_account_tx_page(self, before_id: int | None) -> list[dict] | None:
+        """One newest-first page of payout-account transactions, or None on failure."""
         try:
             import httpx
 
+            params: dict[str, object] = {"sender": self.genesis_wallet_address, "limit": self._PAYOUT_TX_PAGE_SIZE}
+            if before_id is not None:
+                params["before_id"] = before_id
             resp = httpx.get(
                 f"{self.blockchain_rpc_url}/rpc/transactions",
-                params={"sender": self.genesis_wallet_address, "limit": 500},
+                params=params,
                 timeout=10,
             )
             if resp.status_code != 200:
                 logger.warning("payout account tx query failed: HTTP %s", resp.status_code)
                 return None
             rows = resp.json()
-            if not isinstance(rows, list):
-                return None
-            if len(rows) >= 500:
-                # At the server-side page cap the slot occupant may be on an
-                # unfetched page — the answer is not proven complete.
-                logger.warning("payout account tx query hit the 500-row page cap — slot proof incomplete")
-                return None
-            return rows
+            return rows if isinstance(rows, list) else None
         except Exception as e:  # noqa: BLE001 - probe boundary — None fails closed
             logger.warning("payout account tx query failed: %s", e)
             return None
+
+    def _payout_account_txs(self, need_nonce: int | None = None) -> list[dict] | None:
+        """Payout-account transactions covering ``need_nonce``, or None on failure.
+
+        ``/rpc/transactions?sender=`` is the only read that identifies WHICH
+        transaction consumed a nonce slot — the tx-hash probes cannot, because
+        the stored ``ait_tx_hash`` may be a client-derived hash the chain
+        never indexed (#1721). The endpoint pages newest-first with
+        ``before_id``; a full 500-row page used to mean "incomplete → None"
+        forever once the account had 500 transactions (#3697). Now a full
+        page is accepted as soon as the fetched sealed history reaches back
+        to ``need_nonce`` (minimum sealed nonce <= it), and older pages are
+        walked with ``before_id`` otherwise. Returns None (never a partial
+        guess) when the answer is unavailable, the page walk exceeds
+        ``_PAYOUT_TX_MAX_PAGES``, or ``need_nonce`` is None and a page comes
+        back full — callers fail closed.
+        """
+        rows: list[dict] = []
+        before_id: int | None = None
+        for _ in range(self._PAYOUT_TX_MAX_PAGES):
+            page = self._payout_account_tx_page(before_id)
+            if page is None:
+                return None
+            rows.extend(page)
+            if len(page) < self._PAYOUT_TX_PAGE_SIZE:
+                # Short or empty page: the account's whole history is fetched.
+                return rows
+            if need_nonce is None:
+                # Caller needs complete history and the page is full — the
+                # slot occupant may sit on an unfetched page.
+                logger.warning("payout account tx query hit the 500-row page cap — slot proof incomplete")
+                return None
+            sealed_nonces = [
+                n for r in rows if r.get("block_height") is not None for n in [self._row_nonce(r)] if n is not None
+            ]
+            if sealed_nonces and min(sealed_nonces) <= need_nonce:
+                return rows
+            ids = [r.get("transaction_id") for r in page]
+            ids = [i for i in ids if isinstance(i, int)]
+            if not ids:
+                logger.warning("payout account tx page lacks transaction_id cursors — slot proof incomplete")
+                return None
+            before_id = min(ids)
+        logger.warning(
+            "payout account tx history exceeded %d pages — slot proof incomplete",
+            self._PAYOUT_TX_MAX_PAGES,
+        )
+        return None
 
     @staticmethod
     def _row_nonce(row: dict) -> int | None:
@@ -1415,7 +1457,7 @@ class BridgeMonitor(BridgeMonitorRuntime):
         env_nonce = self._row_nonce(envelope)
         if env_nonce is None or env_nonce < 0:
             return "unknown", None
-        rows = self._payout_account_txs()
+        rows = self._payout_account_txs(need_nonce=env_nonce)
         if rows is None:
             return "unknown", None
         slot = [r for r in rows if self._row_nonce(r) == env_nonce and r.get("block_height") is not None]
