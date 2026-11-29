@@ -34,7 +34,7 @@ class ZKCircuitCache:
         if not file_path.exists():
             return ""
         with open(file_path, "rb") as f:
-            return hashlib.sha256(f.read()).hexdigest()
+            return hashlib.file_digest(f, "sha256").hexdigest()
 
     def _get_cache_key(self, circuit_file: Path, output_dir: Path) -> str:
         """Generate cache key based on circuit file and dependencies"""
@@ -81,10 +81,25 @@ class ZKCircuitCache:
             dep_hash = self._calculate_file_hash(dep)
             if dep_hash != cached_deps.get(str(dep)):
                 return False
-        expected_files = cache_entry.get("output_files", [])
-        for file_path in expected_files:
-            if not Path(file_path).exists():
-                return False
+        return self._cached_outputs_match(cache_entry)
+
+    def _cached_outputs_match(self, cache_entry: dict) -> bool:
+        paths = cache_entry.get("output_files")
+        expected = cache_entry.get("output_hashes")
+        if not isinstance(paths, list) or not paths or not all(isinstance(path, str) for path in paths):
+            return False
+        if not isinstance(expected, dict) or expected.keys() != set(paths):
+            return False
+        try:
+            for name in paths:
+                path = Path(name)
+                if not path.is_file():
+                    return False
+                actual = self._calculate_file_hash(path)
+                if not actual or actual != expected[name]:
+                    return False
+        except (OSError, ValueError):
+            return False
         return True
 
     def _load_cache_entry(self, cache_key: str) -> dict | None:
@@ -127,7 +142,13 @@ class ZKCircuitCache:
         if output_dir.exists():
             for ext in [".r1cs", ".wasm", ".sym", ".c", ".dat"]:
                 for file_path in output_dir.rglob(f"*{ext}"):
-                    output_files.append(str(file_path))
+                    if file_path.is_file():
+                        output_files.append(str(file_path))
+        try:
+            output_hashes = {name: self._calculate_file_hash(Path(name)) for name in output_files}
+        except OSError as exc:
+            logger.warning("Failed to hash compiled artifacts: %s", exc)
+            return
         dependencies = self._find_dependencies(circuit_file)
         dep_hashes = {str(dep): self._calculate_file_hash(dep) for dep in dependencies}
         entry = {
@@ -136,6 +157,7 @@ class ZKCircuitCache:
             "circuit_hash": self._calculate_file_hash(circuit_file),
             "dependencies": dep_hashes,
             "output_files": output_files,
+            "output_hashes": output_hashes,
             "compilation_time": compilation_time,
             "cached_at": time.time(),
         }

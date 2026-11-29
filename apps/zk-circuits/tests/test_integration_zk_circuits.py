@@ -80,3 +80,42 @@ def test_compile_circuit_cached_file_not_found(tmp_path):
     """Test compile_circuit_cached with nonexistent file"""
     with pytest.raises(FileNotFoundError):
         compile_circuit_cached(str(tmp_path / "missing.circom"), use_cache=False)
+
+
+@pytest.mark.integration
+def test_reverted_source_cannot_reuse_overwritten_artifacts(zk_cache, tmp_path):
+    source = tmp_path / "fixture.circom"
+    output_dir = tmp_path / "build"
+    output_dir.mkdir()
+    artifact = output_dir / "fixture.r1cs"
+
+    source.write_text("version 1")
+    artifact.write_text("compiled 1")
+    zk_cache.cache_artifacts(source, output_dir, 1.0)
+    assert zk_cache.is_cache_valid(source, output_dir)
+
+    source.write_text("version 2")
+    artifact.write_text("compiled 2")
+    zk_cache.cache_artifacts(source, output_dir, 1.0)
+    assert zk_cache.is_cache_valid(source, output_dir)
+
+    source.write_text("version 1")
+    assert zk_cache.get_cached_artifacts(source, output_dir) is None
+
+
+@pytest.mark.integration
+def test_legacy_cache_entry_without_artifact_hashes_is_a_miss(zk_cache, tmp_path):
+    source = tmp_path / "fixture.circom"
+    source.write_text("fixture")
+    artifact = tmp_path / "fixture.r1cs"
+    artifact.write_text("compiled")
+    key = zk_cache._get_cache_key(source, tmp_path)
+    zk_cache._save_cache_entry(
+        key,
+        {
+            "circuit_hash": zk_cache._calculate_file_hash(source),
+            "dependencies": {},
+            "output_files": [str(artifact)],
+        },
+    )
+    assert zk_cache.get_cached_artifacts(source, tmp_path) is None
