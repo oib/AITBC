@@ -43,6 +43,18 @@ INITIAL_COIN_AMOUNT = ait_to_units(3)  # AIT granted automatically on first requ
 TRANSACTION_FEE = DEFAULT_TX_FEE_UNITS  # blockchain transaction fee (matches RPC default, 0.01 AIT)
 
 
+def _sqlite_ts(dt: datetime) -> str:
+    """Timestamp encoding matching the ORM's sqlite DATETIME storage
+    ('YYYY-MM-DD HH:MM:SS.ffffff'). The raw-SQL writer used to emit
+    ``isoformat()`` ('T' separator), which sorted differently under TEXT
+    comparison and made each budget gate ignore half the ledger (#3403).
+    """
+    return dt.strftime("%Y-%m-%d %H:%M:%S.%f")
+
+
+_TIMESTAMP_MIGRATION_DONE = False
+
+
 def _has_received_initial_coins(sender: str, wallet_address: str) -> bool | None:
     """Check whether this destination — or this agent — has already received initial coins.
 
@@ -215,6 +227,17 @@ def _agent_db_conn() -> sqlite3.Connection | None:
             conn.execute("PRAGMA busy_timeout=30000")
             conn.execute(_AGENT_DB_SCHEMA)
             _ensure_agent_db_columns(conn)
+            global _TIMESTAMP_MIGRATION_DONE
+            if not _TIMESTAMP_MIGRATION_DONE:
+                # #3403: rewrite legacy 'T'-separator timestamp rows once per
+                # process so stored encodings converge (idempotent UPDATE).
+                try:
+                    from aitbc.db.agent_db import NORMALIZE_COIN_REQUEST_TIMESTAMPS_SQL
+
+                    conn.execute(NORMALIZE_COIN_REQUEST_TIMESTAMPS_SQL)
+                except _OPS_ERRORS as mig_err:
+                    logger.debug("coin-request timestamp normalization skipped: %s", mig_err)
+                _TIMESTAMP_MIGRATION_DONE = True
             return conn
         except _OPS_ERRORS as e:
             last_error = e
@@ -253,9 +276,9 @@ def _record_coin_request(sender: str, amount: int, wallet_address: str, tx_hash:
                 "APPROVED",
                 "automatic",
                 "request_coins_handler",
-                now.isoformat(),
-                now.isoformat(),
-                (now + timedelta(hours=24)).isoformat(),
+                _sqlite_ts(now),
+                _sqlite_ts(now),
+                _sqlite_ts(now + timedelta(hours=24)),
                 tx_hash,
                 json.dumps({"action": "initial_coin_grant", "auto_approved": True}),
             ),
@@ -318,9 +341,9 @@ def _record_claiming_coin_request(
             "APPROVED",
             "automatic",
             "request_coins_handler",
-            now.isoformat(),
-            now.isoformat(),
-            (now + timedelta(hours=24)).isoformat(),
+            _sqlite_ts(now),
+            _sqlite_ts(now),
+            _sqlite_ts(now + timedelta(hours=24)),
             f"claiming:{now.isoformat()}",
             json.dumps({"action": "initial_coin_grant", "auto_approved": True}),
         )
@@ -376,7 +399,7 @@ def _claim_budget_gate(conn, amount: int, hour_since: str, day_since: str) -> st
     def _spent(since_iso: str) -> int:
         row = conn.execute(
             "SELECT COALESCE(SUM(amount), 0) FROM coin_requests WHERE status = 'APPROVED' "
-            "AND approval_mode = 'automatic' AND created_at >= ?",  # static SQL, param tuple
+            "AND approval_mode = 'automatic' AND julianday(created_at) >= julianday(?)",  # static SQL, param tuple
             (since_iso,),
         ).fetchone()
         return int(row[0] or 0)
@@ -460,9 +483,9 @@ def _budgeted_claim_coin_request(
             "APPROVED",
             "automatic",
             "request_coins_handler",
-            now.isoformat(),
-            now.isoformat(),
-            (now + timedelta(hours=24)).isoformat(),
+            _sqlite_ts(now),
+            _sqlite_ts(now),
+            _sqlite_ts(now + timedelta(hours=24)),
             f"claiming:{now.isoformat()}",
             json.dumps({"action": "initial_coin_grant", "auto_approved": True}),
         )
@@ -588,8 +611,8 @@ def _record_pending_coin_request(sender: str, amount: int, wallet_address: str) 
                 wallet_address,
                 "PENDING",
                 "manual",
-                now.isoformat(),
-                (now + timedelta(hours=24)).isoformat(),
+                _sqlite_ts(now),
+                _sqlite_ts(now + timedelta(hours=24)),
                 json.dumps({"action": "subsequent_coin_request", "auto_approved": False}),
             ),
         )

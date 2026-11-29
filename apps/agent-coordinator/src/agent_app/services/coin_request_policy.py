@@ -164,7 +164,7 @@ def agent_db_granted_since(db_path: str, since_iso: str) -> int | None:
             conn.execute("PRAGMA busy_timeout=30000")
             total = conn.execute(
                 "SELECT COALESCE(SUM(amount), 0) FROM coin_requests WHERE status = 'APPROVED' "
-                "AND approval_mode = 'automatic' AND created_at >= ?",  # static SQL, param tuple
+                "AND approval_mode = 'automatic' AND julianday(created_at) >= julianday(?)",  # static SQL, param tuple
                 (since_iso,),
             ).fetchone()[0]
             conn.close()
@@ -232,7 +232,13 @@ def _unexpired() -> ColumnElement[bool]:
     must not keep blocking re-registration or consuming rolling budget.
     """
     now = datetime.now(UTC).replace(tzinfo=None)
-    return or_(CoinRequest.expires_at.is_(None), CoinRequest.expires_at > now)
+    # julianday() on both sides: created_at/expires_at historically mixed the
+    # ORM's 'YYYY-MM-DD HH:MM:SS' storage with the WS writer's isoformat 'T'
+    # rows, and a raw TEXT compare mis-orders the two encodings (#3403).
+    return or_(
+        CoinRequest.expires_at.is_(None),
+        func.julianday(CoinRequest.expires_at) > func.julianday(now),
+    )
 
 
 def _auto_granted_since(session: Session, since: datetime) -> int:
@@ -249,7 +255,7 @@ def _auto_granted_since(session: Session, since: datetime) -> int:
         .filter(
             CoinRequest.status == CoinRequestStatus.APPROVED,
             CoinRequest.approval_mode == "automatic",
-            CoinRequest.created_at >= since,
+            func.julianday(CoinRequest.created_at) >= func.julianday(since),
             CoinRequest.transaction_hash.isnot(None),
             _unexpired(),
         )

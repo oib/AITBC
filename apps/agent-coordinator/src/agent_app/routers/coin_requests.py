@@ -28,6 +28,7 @@ from typing import Any
 
 from fastapi import APIRouter, Header, HTTPException, Request
 from pydantic import BaseModel, field_validator
+from sqlalchemy import func
 from sqlalchemy.exc import SQLAlchemyError
 
 from aitbc.aitbc_logging import get_logger
@@ -546,7 +547,8 @@ def remote_execute_coin_request(
                 # above and this UPDATE are not one transaction, so a request
                 # can cross its expires_at — or be swept to EXPIRED — in
                 # between (#1579).
-                (CoinRequest.expires_at.is_(None)) | (CoinRequest.expires_at > datetime.now(UTC).replace(tzinfo=None)),
+                (CoinRequest.expires_at.is_(None))
+                | (func.julianday(CoinRequest.expires_at) > func.julianday(datetime.now(UTC).replace(tzinfo=None))),
             )
             .update({"transaction_hash": claim}, synchronize_session=False)
         )

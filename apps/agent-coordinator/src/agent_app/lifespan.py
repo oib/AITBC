@@ -8,6 +8,7 @@ from datetime import UTC, datetime, timedelta
 from typing import Any
 
 from fastapi import FastAPI
+from sqlalchemy import func
 
 from aitbc.aitbc_logging import get_logger
 from aitbc.async_tasks import TaskRegistry
@@ -84,7 +85,9 @@ def sweep_expired_coin_requests(session) -> int:
         session.query(CoinRequest)
         .filter(
             CoinRequest.status.in_([CoinRequestStatus.PENDING, CoinRequestStatus.APPROVED]),
-            CoinRequest.expires_at < now,
+            # julianday(): expires_at mixes ORM ' ' and legacy WS 'T' encodings
+            # under TEXT compare (#3403).
+            func.julianday(CoinRequest.expires_at) < func.julianday(now),
             CoinRequest.transaction_hash.is_(None),
         )
         .all()
