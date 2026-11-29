@@ -3,8 +3,9 @@ from __future__ import annotations
 import asyncio
 import base64
 import os
-from collections.abc import AsyncGenerator, Callable
+from collections.abc import AsyncGenerator, Callable, Collection
 from contextlib import asynccontextmanager
+from pathlib import Path
 
 import httpx
 import uvicorn
@@ -452,16 +453,27 @@ def create_app() -> FastAPI:
     return app
 
 
-def _sqlite_check(path: object) -> Callable[[], None]:
-    """A sqlite database at ``path`` opens and answers a trivial query."""
+def _sqlite_check(path: str | Path, tables: Collection[str]) -> Callable[[], None]:
+    """A sqlite database at ``path`` opens read-only and holds ``tables``.
+
+    ``mode=ro`` so the probe cannot create a missing file — plain
+    ``sqlite3.connect`` used to mint the DB at umask mode on first boot and
+    made a wrong/missing data dir pass readiness (#3307). The table check
+    then fails a zero-schema or truncated file.
+    """
     import sqlite3
 
+    resolved = Path(path).resolve()
+
     def check() -> None:
-        conn = sqlite3.connect(str(path))
+        conn = sqlite3.connect(resolved.as_uri() + "?mode=ro", uri=True)
         try:
-            conn.execute("SELECT 1")
+            rows = conn.execute("SELECT name FROM sqlite_master WHERE type = 'table'").fetchall()
         finally:
             conn.close()
+        missing = set(tables) - {row[0] for row in rows}
+        if missing:
+            raise RuntimeError(f"missing tables {sorted(missing)} in {resolved}")
 
     return check
 
@@ -475,12 +487,12 @@ def _rpc_check() -> None:
 
 
 def _wallet_readiness_checks() -> dict[str, Callable[[], None]]:
-    from .api_rest import get_operations_ledger
+    from .api_rest import operations_db_path
 
     return {
-        "keystore_db": _sqlite_check(settings.ledger_db_path.parent / "keystore.db"),
-        "ledger_db": _sqlite_check(settings.ledger_db_path),
-        "operations_db": _sqlite_check(get_operations_ledger().db_path),
+        "keystore_db": _sqlite_check(settings.ledger_db_path.parent / "keystore.db", {"wallets", "wallet_access_log"}),
+        "ledger_db": _sqlite_check(settings.ledger_db_path, {"wallets", "wallet_events"}),
+        "operations_db": _sqlite_check(operations_db_path(), {"operations"}),
         "blockchain_rpc": _rpc_check,
     }
 
