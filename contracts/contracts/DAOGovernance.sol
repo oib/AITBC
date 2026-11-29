@@ -21,6 +21,11 @@ contract DAOGovernance is Ownable, ReentrancyGuard {
 
     // Voting Parameters
     uint256 public minVotingPeriod = 1 days;
+    /// @dev Upper bound on votingPeriod (#3598): castVote locks the voter's
+    /// entire stake until the proposal ends, so an unbounded period is an
+    /// unbonding freeze anyone can impose by voting. Matches
+    /// DAOGovernanceEnhanced's MAX_VOTING_PERIOD.
+    uint256 public constant MAX_VOTING_PERIOD = 30 days;
     // Quorum as percent of totalStaked snapshotted at proposal creation.
     uint256 public quorumPercentage = 10;
 
@@ -134,6 +139,7 @@ contract DAOGovernance is Ownable, ReentrancyGuard {
     function _createProposal(string calldata _region, string calldata _descriptionHash, uint256 _votingPeriod, address _target, bytes memory _callData) internal returns (uint256) {
         require(stakers[msg.sender].amount >= minStakeAmount, "Must be staked to propose");
         require(_votingPeriod >= minVotingPeriod, "Voting period too short");
+        require(_votingPeriod <= MAX_VOTING_PERIOD, "Voting period too long");
 
         // If regional, must be a council member
         if (bytes(_region).length > 0) {
