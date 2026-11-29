@@ -115,9 +115,17 @@ def test_peer_allowed_matrix():
     assert _peer_allowed(ROOT_PEER, 4242) is True  # uid 0 bypasses gid
     assert _peer_allowed((9, 0, 9999), 4242) is True
     assert _peer_allowed(OPS_PEER, 4242) is True  # primary gid match
-    assert _peer_allowed(OUTSIDER_PEER, 4242) is False
-    # supplementary-group membership is NOT honored: only primary gid counts
-    assert _peer_allowed((9, 1001, 4243), 4242) is False
+    assert _peer_allowed(OUTSIDER_PEER, 4242, lambda _u, _g: [9999]) is False
+    # #3493: supplementary membership (the documented `usermod -aG`
+    # onboarding) admits; a peer in neither primary nor supplementary
+    # group does not; an unresolvable group set fails closed.
+    assert _peer_allowed((9, 1001, 4243), 4242, lambda _u, _g: [4243, 4242]) is True
+    assert _peer_allowed((9, 1001, 4243), 4242, lambda _u, _g: [4243]) is False
+
+    def _boom(_u: int, _g: int) -> list[int]:
+        raise OSError("no passwd entry")
+
+    assert _peer_allowed((9, 1001, 4243), 4242, _boom) is False
 
 
 def test_wire_dry_run_signs_nothing(running):
@@ -318,3 +326,45 @@ def test_different_memo_signs_separately(running):
     assert a["ok"] and b["ok"]
     assert a["tx_hash"] != b["tx_hash"]
     assert len(srv.signer.calls) == 2
+
+
+def _server_with_groups(cfg: Config, peer: tuple[int, int, int], gids: list[int]) -> OpsSignerServer:
+    """Server whose peercred reports `peer` and whose group lookup
+    returns `gids` — exercises the supplementary-group path (#3493)."""
+    srv = OpsSignerServer(
+        cfg,
+        creds_fn=lambda _c: peer,
+        group_gid_fn=lambda _n: 4242,
+        groups_fn=lambda _u, _g: gids,
+    )
+    srv.signer = cast(Any, SpySigner())
+    return srv
+
+
+def test_supplementary_group_member_reaches_handler(tmp_path: Path):
+    """#3493: the documented `usermod -aG aitbc-ops` onboarding puts the
+    caller in a SUPPLEMENTARY group — primary gid stays theirs, but the
+    request must be admitted, not refused peer_not_in_group."""
+    cfg = _cfg(tmp_path)
+    srv = _server_with_groups(cfg, (9, 1001, 4243), [4243, 4242])
+    t = _serve(srv)
+    _wait_sock(Path(cfg.socket_path))
+    try:
+        reply = request(cfg.socket_path, _req(dry_run=True))
+        assert reply["ok"] is True and reply["result"] == "dry_run_pass"
+    finally:
+        srv.stop()
+        t.join(timeout=5)
+
+
+def test_non_member_still_refused_with_group_lookup(tmp_path: Path):
+    cfg = _cfg(tmp_path)
+    srv = _server_with_groups(cfg, (9, 1001, 4243), [4243])
+    t = _serve(srv)
+    _wait_sock(Path(cfg.socket_path))
+    try:
+        reply = request(cfg.socket_path, _req(dry_run=True))
+        assert reply["ok"] is False and reply["reason"] == "peer_not_in_group"
+    finally:
+        srv.stop()
+        t.join(timeout=5)
