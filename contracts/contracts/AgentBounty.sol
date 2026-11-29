@@ -26,6 +26,13 @@ contract AgentBounty is Ownable, ReentrancyGuard, Pausable {
     uint256 public disputeFeePercentage = 10; // 0.1% in basis points
     uint256 public platformFeePercentage = 100; // 1% in basis points
 
+    /// @dev Recipient of platform fees (creation + success/platform). Kept
+    /// separate from ``owner()`` so fee payout never depends on the owner
+    /// key remaining non-zero, and so ownership can move to an operational
+    /// contract without trapping accrued fees (#3627, same pattern as
+    /// AIPowerRental #3070).
+    address public feeRecipient;
+
     // Bounty tiers
     enum BountyTier { BRONZE, SILVER, GOLD, PLATINUM }
 
@@ -202,6 +209,7 @@ contract AgentBounty is Ownable, ReentrancyGuard, Pausable {
         require(_performanceVerifier != address(0), "performance verifier cannot be zero address");
         paymentToken = IERC20(_paymentToken);
         performanceVerifier = PerformanceVerifier(_performanceVerifier);
+        feeRecipient = msg.sender;
 
         // Set tier requirements (minimum reward amounts)
         tierRequirements[BountyTier.BRONZE] = 100 * 10**18;   // 100 AITBC
@@ -274,10 +282,10 @@ contract AgentBounty is Ownable, ReentrancyGuard, Pausable {
         // Transfer tokens to contract
         require(paymentToken.transferFrom(msg.sender, address(this), totalRequired), "Transfer failed");
 
-        // Transfer creation fee to DAO treasury (owner for now)
+        // Transfer creation fee to the fee recipient
         if (creationFee > 0) {
-            require(paymentToken.transfer(owner(), creationFee), "Fee transfer failed");
-            emit PlatformFeeCollected(bountyId, creationFee, owner());
+            require(paymentToken.transfer(feeRecipient, creationFee), "Fee transfer failed");
+            emit PlatformFeeCollected(bountyId, creationFee, feeRecipient);
         }
 
         // Update tracking arrays
@@ -796,10 +804,10 @@ contract AgentBounty is Ownable, ReentrancyGuard, Pausable {
             require(paymentToken.transfer(submission.submitter, winnerReward), "Reward transfer failed");
         }
 
-        // Transfer fees to treasury
+        // Transfer fees to the fee recipient
         if (totalFees > 0) {
-            require(paymentToken.transfer(owner(), totalFees), "Fee transfer failed");
-            emit PlatformFeeCollected(_bountyId, totalFees, owner());
+            require(paymentToken.transfer(feeRecipient, totalFees), "Fee transfer failed");
+            emit PlatformFeeCollected(_bountyId, totalFees, feeRecipient);
         }
 
         // Remove from active bounties
@@ -847,5 +855,28 @@ contract AgentBounty is Ownable, ReentrancyGuard, Pausable {
      */
     function unpause() external onlyOwner {
         _unpause();
+    }
+
+    /**
+     * @dev Ownership renunciation is disabled (#3627). ``renounceOwnership``
+     * is a supported OZ end state, but here every fee used to pay
+     * ``owner()`` — after renouncement a zero ``owner()`` makes every
+     * fee-bearing ``createBounty``/``_completeBounty`` revert on the
+     * ERC-20 zero-address transfer and DISPUTED escrow can never resolve
+     * (``resolveDispute``/``expireBounty`` stay onlyOwner-gated). Transfer
+     * ownership deliberately instead; it is visible on-chain.
+     */
+    function renounceOwnership() public view override onlyOwner {
+        revert("AgentBounty: renounceOwnership disabled; transfer ownership instead");
+    }
+
+    /**
+     * @dev Sets the platform-fee recipient. Separate from owner() so fee
+     * payout never depends on the owner key remaining non-zero (#3627).
+     * @param _feeRecipient New fee recipient (non-zero)
+     */
+    function setFeeRecipient(address _feeRecipient) external onlyOwner {
+        require(_feeRecipient != address(0), "Fee recipient cannot be zero address");
+        feeRecipient = _feeRecipient;
     }
 }
