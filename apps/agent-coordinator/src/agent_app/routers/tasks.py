@@ -410,7 +410,8 @@ async def _refund_escrow_after_failed_distribution(task_id: str, escrow_id: str 
     if state.payment_escrow is None or escrow_id is None:
         return
     try:
-        entry = state.payment_escrow.get_escrow(escrow_id)
+        # #3387: manager reads/writes are store I/O — off the event loop.
+        entry = await asyncio.to_thread(state.payment_escrow.get_escrow, escrow_id)
         if entry is None or entry.status != EscrowStatus.LOCKED:
             return
         refunded = False
@@ -435,7 +436,7 @@ async def _refund_escrow_after_failed_distribution(task_id: str, escrow_id: str 
             now = time.time()
             if entry.expires_at is None or entry.expires_at > now:
                 entry.expires_at = now
-                state.payment_escrow.persist_entry(entry)
+                await asyncio.to_thread(state.payment_escrow.persist_entry, entry)
                 logger.warning(
                     "Escrow %s for undistributed task %s expired early — refund deferred to the sweeper",
                     escrow_id,
@@ -534,7 +535,8 @@ async def _create_escrow_for_submit(request: TaskSubmission, task_id: str, chain
         # The exception text is the only place the chain error survives now
         # that it no longer goes out in the response, so log the traceback.
         logger.exception("On-chain escrow lock failed for task %s", task_id)
-        escrow_state = _escrow_state_for_task(task_id)
+        # #3387: store read stays off the loop like the sweep it mirrors.
+        escrow_state = await asyncio.to_thread(_escrow_state_for_task, task_id)
         if escrow_state:
             logger.info("Escrow state for task %s after submit lock failure: %s", task_id, escrow_state)
         raise HTTPException(
@@ -1062,7 +1064,8 @@ async def get_task_payload(
     authorize_any_principal(principal, "tasks_payload")
     if not state.payment_escrow:
         raise HTTPException(status_code=503, detail="Payment escrow not available")
-    entry = state.payment_escrow.get_escrow_for_task(task_id)
+    # #3387: escrow store reads are blocking I/O — off the event loop.
+    entry = await asyncio.to_thread(state.payment_escrow.get_escrow_for_task, task_id)
     if entry is None:
         raise HTTPException(status_code=404, detail="Task not found")
     authorize_escrow_party(principal, entry.requester, entry.agent, "tasks_payload")
@@ -1085,7 +1088,7 @@ async def get_task_result(
     authorize_any_principal(principal, "tasks_result")
     if not state.payment_escrow:
         raise HTTPException(status_code=503, detail="Payment escrow not available")
-    entry = state.payment_escrow.get_escrow_for_task(task_id)
+    entry = await asyncio.to_thread(state.payment_escrow.get_escrow_for_task, task_id)
     if entry is None:
         raise HTTPException(status_code=404, detail="Task not found")
     authorize_escrow_party(principal, entry.requester, entry.agent, "tasks_result")
@@ -1425,7 +1428,8 @@ async def complete_task(request: Request, task_id: str, principal: OptionalAgent
     assignment complete so ``pending_tasks`` is released.
     """
     escrow_mgr = state.payment_escrow
-    entry = escrow_mgr.get_escrow_for_task(task_id) if escrow_mgr else None
+    # #3387: escrow store reads are blocking I/O — off the event loop.
+    entry = await asyncio.to_thread(escrow_mgr.get_escrow_for_task, task_id) if escrow_mgr else None
     if entry is None:
         if _settle_unpaid_task(task_id, principal, "task_complete", success=True):
             return {
@@ -1459,7 +1463,7 @@ async def complete_task(request: Request, task_id: str, principal: OptionalAgent
     result_ref = body.get("result_ref")
     if result_ref_signed and isinstance(result_ref, str) and _PAYLOAD_CID_RE.fullmatch(result_ref):
         entry.metadata["result_ref_signed"] = result_ref
-        escrow_mgr.persist_entry(entry)
+        await asyncio.to_thread(escrow_mgr.persist_entry, entry)
     try:
         # On-chain release only when the lock actually settled on-chain;
         # bookkeeping-only escrows stay off-chain.
@@ -1484,7 +1488,7 @@ async def complete_task(request: Request, task_id: str, principal: OptionalAgent
         entry = await asyncio.to_thread(escrow_mgr.release, entry.escrow_id, submitter=submitter)
         # The chain reports the reinvestment it performed; record it on the
         # entry so the escrow/task views can show it after the fact.
-        _record_reinvest_outcome(escrow_mgr, entry, submitter)
+        await asyncio.to_thread(_record_reinvest_outcome, escrow_mgr, entry, submitter)
         # #1749: release the load-balancer assignment's pending_tasks slot.
         _settle_load_balancer_assignment(task_id, success=True)
     except ValueError as e:
@@ -1535,7 +1539,7 @@ async def fail_task(request: Request, task_id: str, principal: OptionalAgent) ->
     assignment so ``pending_tasks`` is released.
     """
     escrow_mgr = state.payment_escrow
-    entry = escrow_mgr.get_escrow_for_task(task_id) if escrow_mgr else None
+    entry = await asyncio.to_thread(escrow_mgr.get_escrow_for_task, task_id) if escrow_mgr else None
     if entry is None:
         if _settle_unpaid_task(task_id, principal, "task_fail", success=False):
             return {
@@ -1768,7 +1772,7 @@ async def admin_release_escrow(
     escrow_mgr = state.payment_escrow
     if escrow_mgr is None:  # pragma: no cover - _admin_settle_entry raises first
         raise HTTPException(status_code=503, detail="Payment escrow not available")
-    entry = _admin_settle_entry(escrow_id, "release")
+    entry = await asyncio.to_thread(_admin_settle_entry, escrow_id, "release")
     job_tx_hash = _validate_admin_settle_body(body, entry)
     if job_tx_hash is not None:
         await _verify_buyer_attestation(entry, entry.task_id, job_tx_hash, body.amount_units, {})
@@ -1788,7 +1792,7 @@ async def admin_release_escrow(
     try:
         # #1750: the release submitter is synchronous httpx — off the loop.
         entry = await asyncio.to_thread(escrow_mgr.release, entry.escrow_id, submitter=submitter)
-        _record_reinvest_outcome(escrow_mgr, entry, submitter)
+        await asyncio.to_thread(_record_reinvest_outcome, escrow_mgr, entry, submitter)
     except ValueError as e:
         raise HTTPException(status_code=409, detail=str(e)) from None
     except Exception:
@@ -1798,7 +1802,7 @@ async def admin_release_escrow(
     entry.metadata["operator_release_at"] = time.time()
     if job_tx_hash:
         entry.metadata["attestation_job_tx_hash"] = job_tx_hash
-    escrow_mgr.persist_entry(entry)
+    await asyncio.to_thread(escrow_mgr.persist_entry, entry)
     _settle_load_balancer_assignment(entry.task_id, success=True)
     logger.warning(
         "Operator released escrow %s (task %s) without provider /complete: %s",
@@ -1833,7 +1837,7 @@ async def admin_refund_escrow(
     escrow_mgr = state.payment_escrow
     if escrow_mgr is None:  # pragma: no cover - _admin_settle_entry raises first
         raise HTTPException(status_code=503, detail="Payment escrow not available")
-    entry = _admin_settle_entry(escrow_id, "refund")
+    entry = await asyncio.to_thread(_admin_settle_entry, escrow_id, "refund")
     submitter = None
     if state.escrow_rpc and entry.tx_hash_lock:
         from ..services.chain_escrow import make_refund_submitter
@@ -1848,7 +1852,7 @@ async def admin_refund_escrow(
         raise HTTPException(status_code=502, detail="On-chain escrow refund failed; the payment was not refunded") from None
     entry.metadata["operator_refund_reason"] = body.reason
     entry.metadata["operator_refund_at"] = time.time()
-    escrow_mgr.persist_entry(entry)
+    await asyncio.to_thread(escrow_mgr.persist_entry, entry)
     _settle_load_balancer_assignment(entry.task_id, success=False, error_message="operator_refund")
     logger.warning(
         "Operator refunded escrow %s (task %s): %s",
