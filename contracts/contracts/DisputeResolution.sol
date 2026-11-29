@@ -444,6 +444,13 @@ contract DisputeResolution is Ownable, ReentrancyGuard, Pausable {
 
         dispute.arbitratorCount = _arbitrators.length;
         dispute.status = DisputeStatus.ArbitrationInProgress;
+        // #3622: the deadline was fixed at filing (filingTime + evidence +
+        // arbitration periods) and never moved, so a panel assigned late —
+        // or re-assigned after escalation — inherited an already-past
+        // deadline: no vote could land and any caller could resolve on
+        // zero votes for the respondent. Each panel gets a full voting
+        // window measured from ITS assignment.
+        dispute.arbitrationDeadline = block.timestamp + arbitrationPeriod;
         // #3623: record THIS round's panel — the only membership source
         // submitArbitrationVote trusts.
         delete disputePanel[_disputeId];
