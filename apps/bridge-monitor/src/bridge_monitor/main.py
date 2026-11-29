@@ -1120,7 +1120,19 @@ class BridgeMonitor(BridgeMonitorRuntime):
         for d in deposits:
             if self._triage_submitted_deposit(d, head):
                 continue
-            self._rebroadcast_if_stale(d, head)
+            # One poisoned row must not abort the sweep (#3698): an
+            # uncaught raise here ends the poll cycle's try block, so
+            # _fail_orphaned_manual_payouts/_check_queue_health/
+            # _check_stranded_deposits are skipped every cycle the fault
+            # persists. Contain per row like process_retry_queue (#2826).
+            try:
+                self._rebroadcast_if_stale(d, head)
+            except Exception:
+                tx_hash = d.get("eth_tx_hash") if isinstance(d, dict) else None
+                logger.exception(
+                    "Submitted sweep: deposit %s rebroadcast failed unexpectedly — skipped this cycle",
+                    tx_hash,
+                )
 
     def _probe_payout_status(self, payout_hash: str) -> tuple[int | None, bool]:
         """Fetch the payout tx status; returns (sealed_height, failed_on_chain).
