@@ -10,6 +10,10 @@
  *   - the same Safe tx with only one signature must not execute;
  *   - a direct EOA call to the owner-only function must revert.
  *
+ * BRIDGE_ADDRESS must not be a live deployment listed in
+ * contracts/deployments-bridge-sepolia.json — the script refuses it unless
+ * REHEARSAL_BRIDGE_ALLOWLIST names the address (#3650).
+ *
  * Usage:
  *   REHEARSAL_KEYS_DIR=/path/to/keys/rehearsal-sepolia \
  *   SEPOLIA_RPC_URL=https://... \
@@ -33,6 +37,7 @@ import {
   signAndExecute,
   THRESHOLD,
 } from "./lib.js";
+import { assertRehearsalBridgeTarget } from "./guards.js";
 
 const OWNER_CALL = process.env.REHEARSAL_OWNER_CALL || "setFeeRecipient";
 const BRIDGE_ABI = [
@@ -48,6 +53,9 @@ const bridgeAddress = process.env.BRIDGE_ADDRESS;
 for (const [name, v] of [["SEPOLIA_RPC_URL", rpcUrl], ["SAFE_ADDRESS", safeAddress], ["BRIDGE_ADDRESS", bridgeAddress]]) {
   if (!v) throw new Error(`${name} is required`);
 }
+// #3650: refuse a live-deployment bridge before any key is read — the Safe
+// exec below sends owner calls to BRIDGE_ADDRESS.
+assertRehearsalBridgeTarget(bridgeAddress);
 
 const keysDir = resolveKeysDir();
 const client = publicClient(rpcUrl);
