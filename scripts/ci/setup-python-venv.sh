@@ -178,6 +178,40 @@ assert_venv_shebangs() {
     return 0
 }
 
+# Hash the *content* of every requirements file named via -r/--requirement in
+# the extra-packages arg string, not just the arg text: a dev-requirements
+# bump (ruff, mypy, bandit, pytest-cov) must bust the cached venv or CI keeps
+# reusing stale tools (#3200). Non-file args hash verbatim; an unreadable -r
+# file still hashes its path token so the key changes with the path (the pip
+# install fails loudly either way). Relative paths resolve against the
+# invocation CWD — the same place pip resolves them, since this script never
+# cd's.
+extra_packages_content_hash() {
+    local spec="$1" token file out=""
+    local -a tokens=()
+    read -r -a tokens <<< "$spec"
+    local i=0
+    while [[ $i -lt ${#tokens[@]} ]]; do
+        token="${tokens[$i]}"
+        file=""
+        case "$token" in
+            -r|--requirement)
+                i=$((i + 1))
+                [[ $i -lt ${#tokens[@]} ]] && file="${tokens[$i]}"
+                ;;
+            --requirement=*) file="${token#--requirement=}" ;;
+            -r?*) file="${token#-r}" ;;
+        esac
+        if [[ -n "$file" && -f "$file" ]]; then
+            out+="$file $(sha256sum "$file" | awk '{print $1}')"$'\n'
+        else
+            out+="$token"$'\n'
+        fi
+        i=$((i + 1))
+    done
+    printf '%s' "$out" | sha256sum | awk '{print $1}' | cut -c1-16
+}
+
 # Sourcing defines the functions above and returns here — the executable body
 # below only runs when the script is invoked directly.
 [[ "${BASH_SOURCE[0]}" != "${0}" ]] && return 0
@@ -297,7 +331,7 @@ if [[ -n "$REQUIREMENTS_FILE" && -f "$REQUIREMENTS_FILE" ]]; then
 else
     REQUIREMENTS_HASH="no-req"
 fi
-EXTRA_HASH="$(printf '%s' "$EXTRA_PACKAGES" | sha256sum | awk '{print $1}' | cut -c1-16)"
+EXTRA_HASH="$(extra_packages_content_hash "$EXTRA_PACKAGES")"
 CACHE_KEY="py${PYTHON_VERSION}-req${REQUIREMENTS_HASH}-extra${EXTRA_HASH}"
 CACHE_VENV_DIR="$CACHE_ROOT/$CACHE_KEY"
 LOCK_FILE="$CACHE_ROOT/$CACHE_KEY.lock"
