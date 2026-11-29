@@ -142,6 +142,13 @@ contract DisputeResolution is Ownable, ReentrancyGuard, Pausable {
     mapping(uint256 => uint256) public agreementDisputes;
     mapping(address => bool) public authorizedArbitrators;
     mapping(uint256 => mapping(address => bool)) public hasVoted;
+    // #3623: the CURRENT round's panel per dispute. arbitratorDisputes is an
+    // append-only history, so after escalation the replaced round-1
+    // arbitrators still "belonged" to the dispute and could vote on the
+    // appeal while the new panel raced them. This list is cleared on
+    // escalateDispute and rewritten by assignArbitrators, so membership
+    // always means the live round.
+    mapping(uint256 => address[]) public disputePanel;
 
     // Arrays for tracking
     address[] public authorizedArbitratorList;
@@ -437,6 +444,10 @@ contract DisputeResolution is Ownable, ReentrancyGuard, Pausable {
 
         dispute.arbitratorCount = _arbitrators.length;
         dispute.status = DisputeStatus.ArbitrationInProgress;
+        // #3623: record THIS round's panel — the only membership source
+        // submitArbitrationVote trusts.
+        delete disputePanel[_disputeId];
+        disputePanel[_disputeId] = _arbitrators;
 
         for (uint256 i = 0; i < _arbitrators.length; i++) {
             arbitratorDisputes[_arbitrators[i]].push(_disputeId);
@@ -459,10 +470,13 @@ contract DisputeResolution is Ownable, ReentrancyGuard, Pausable {
     ) external onlyAuthorizedArbitrator disputeExists(_disputeId) validStatus(_disputeId, DisputeStatus.ArbitrationInProgress) hasNotVoted(_disputeId) withinDeadline(disputes[_disputeId].arbitrationDeadline) nonReentrant {
         Dispute storage dispute = disputes[_disputeId];
 
-        // Verify arbitrator is assigned to this dispute
+        // Verify arbitrator sits on the CURRENT round's panel (#3623):
+        // arbitratorDisputes is history and never clears, so a replaced
+        // panel member would pass a history scan and decide the appeal.
+        address[] storage panel = disputePanel[_disputeId];
         bool isAssigned = false;
-        for (uint256 i = 0; i < arbitratorDisputes[msg.sender].length; i++) {
-            if (arbitratorDisputes[msg.sender][i] == _disputeId) {
+        for (uint256 i = 0; i < panel.length; i++) {
+            if (panel[i] == msg.sender) {
                 isAssigned = true;
                 break;
             }
@@ -521,6 +535,9 @@ contract DisputeResolution is Ownable, ReentrancyGuard, Pausable {
         }
         delete arbitrationVotes[_disputeId];
         dispute.arbitratorCount = 0;
+        // #3623: the replaced panel loses voting rights with the slate —
+        // assignArbitrators repopulates disputePanel for the new round.
+        delete disputePanel[_disputeId];
 
         escalations[_disputeId] = EscalationRecord({
             disputeId: _disputeId,
