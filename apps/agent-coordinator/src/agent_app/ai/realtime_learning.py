@@ -109,7 +109,7 @@ class RealTimeLearningSystem:
             }
         except _OPS_ERRORS as e:
             logger.error("Error recording experience: %s", e)
-            return {"status": "error", "message": str(e)}
+            return {"status": "error", "message": "internal error"}
 
     def _adaptive_learning_check(self) -> None:
         """Check if adaptive learning should be triggered"""
@@ -208,7 +208,7 @@ class RealTimeLearningSystem:
             }
         except _OPS_ERRORS as e:
             logger.error("Error predicting performance: %s", e)
-            return {"status": "error", "message": str(e)}
+            return {"status": "error", "message": "internal error"}
 
     def _context_similarity(self, context1: dict[str, Any], context2: dict[str, Any]) -> float:
         """Calculate similarity between two contexts"""
@@ -269,7 +269,7 @@ class RealTimeLearningSystem:
             }
         except _OPS_ERRORS as e:
             logger.error("Error getting learning statistics: %s", e)
-            return {"status": "error", "message": str(e)}
+            return {"status": "error", "message": "internal error"}
 
     def _get_last_adaptation_time(self) -> str | None:
         """Get the time of the last adaptation"""
@@ -303,7 +303,7 @@ class RealTimeLearningSystem:
             }
         except _OPS_ERRORS as e:
             logger.error("Error recommending action: %s", e)
-            return {"status": "error", "message": str(e)}
+            return {"status": "error", "message": "internal error"}
 
 
 learning_system = RealTimeLearningSystem()

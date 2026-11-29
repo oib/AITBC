@@ -7,6 +7,7 @@ from aitbc.rate_limiting import rate_limit
 
 from ..ai.advanced_ai import ai_integration
 from ..ai.realtime_learning import learning_system
+from ..config import settings
 from ..services.agent_auth import (
     AgentPrincipal,
     authorize_admin_scope,
@@ -15,11 +16,44 @@ from ..services.agent_auth import (
 )
 
 logger = get_logger(__name__)
-router = APIRouter()
+
+
+def _ai_routes_enabled() -> None:
+    """#3487: the /v1/ai surface is simulated — default off (404, as if
+    unmounted). Set AGENT_AI_ROUTES_ENABLED to expose it."""
+    if not settings.agent_ai_routes_enabled:
+        raise HTTPException(status_code=404, detail="Not found")
+
+
+router = APIRouter(dependencies=[Depends(_ai_routes_enabled)])
 
 # Resolves the caller's principal if credentials are present, ``None``
 # otherwise — the mode-gated gates decide what ``None`` means per endpoint.
 OptionalAgent = Annotated[AgentPrincipal | None, Depends(optional_agent)]
+
+
+def _ai_http_status(message: str) -> int:
+    """Map a module error message to an HTTP status. All messages reaching
+    here are static strings — the modules log real exceptions and return
+    ``"internal error"`` instead of ``str(e)`` (#3487)."""
+    m = message.lower()
+    if "not found" in m:
+        return 404
+    if "not trained" in m or "not available" in m:
+        return 409
+    if "unsupported" in m or "no available" in m or "must " in m:
+        return 400
+    return 500
+
+
+def _ai_result(result: dict[str, Any]) -> dict[str, Any]:
+    """Translate a ``{"status": "error"}`` module result into an HTTPException
+    with a proper status code — the modules' error dicts were previously
+    returned as HTTP 200 (#3487)."""
+    if result.get("status") == "error":
+        message = str(result.get("message") or "internal error")
+        raise HTTPException(status_code=_ai_http_status(message), detail=message)
+    return result
 
 
 @router.post("/ai/learning/experience")
@@ -30,12 +64,12 @@ def record_learning_experience(request: Request, experience_data: dict[str, Any]
     authorize_admin_scope(principal, "ai_learning_experience")
     try:
         result = learning_system.record_experience(experience_data)
-        return result
     except Exception as e:
         logger.error("Error recording learning experience: %s", e)
         logger.exception("Unhandled exception")
 
         raise HTTPException(status_code=500, detail="Internal server error") from e
+    return _ai_result(result)
 
 
 @router.get("/ai/learning/statistics")
@@ -45,12 +79,12 @@ def get_learning_statistics(request: Request, principal: OptionalAgent) -> dict[
     authorize_any_principal(principal, "ai_learning_statistics")
     try:
         result = learning_system.get_learning_statistics()
-        return result
     except Exception as e:
         logger.error("Error getting learning statistics: %s", e)
         logger.exception("Unhandled exception")
 
         raise HTTPException(status_code=500, detail="Internal server error") from e
+    return _ai_result(result)
 
 
 @router.post("/ai/learning/predict")
@@ -63,12 +97,12 @@ def predict_performance(
     authorize_any_principal(principal, "ai_learning_predict")
     try:
         result = learning_system.predict_performance(context, action)
-        return result
     except Exception as e:
         logger.error("Error predicting performance: %s", e)
         logger.exception("Unhandled exception")
 
         raise HTTPException(status_code=500, detail="Internal server error") from e
+    return _ai_result(result)
 
 
 @router.post("/ai/learning/recommend")
@@ -80,12 +114,12 @@ def recommend_action(
     authorize_any_principal(principal, "ai_learning_recommend")
     try:
         result = learning_system.recommend_action(context, available_actions)
-        return result
     except Exception as e:
         logger.error("Error recommending action: %s", e)
         logger.exception("Unhandled exception")
 
         raise HTTPException(status_code=500, detail="Internal server error") from e
+    return _ai_result(result)
 
 
 @router.post("/ai/neural-network/create")
@@ -95,12 +129,12 @@ def create_neural_network(request: Request, config: dict[str, Any], principal: O
     authorize_admin_scope(principal, "ai_nn_create")
     try:
         result = ai_integration.create_neural_network(config)
-        return result
     except Exception as e:
         logger.error("Error creating neural network: %s", e)
         logger.exception("Unhandled exception")
 
         raise HTTPException(status_code=500, detail="Internal server error") from e
+    return _ai_result(result)
 
 
 @router.post("/ai/neural-network/{network_id}/train")
@@ -117,12 +151,12 @@ def train_neural_network(
     authorize_admin_scope(principal, "ai_nn_train")
     try:
         result = ai_integration.train_neural_network(network_id, training_data, epochs)
-        return result
     except Exception as e:
         logger.error("Error training neural network: %s", e)
         logger.exception("Unhandled exception")
 
         raise HTTPException(status_code=500, detail="Internal server error") from e
+    return _ai_result(result)
 
 
 @router.post("/ai/neural-network/{network_id}/predict")
@@ -135,12 +169,12 @@ def predict_with_neural_network(
     authorize_any_principal(principal, "ai_nn_predict")
     try:
         result = ai_integration.predict_with_neural_network(network_id, features)
-        return result
     except Exception as e:
         logger.error("Error predicting with neural network: %s", e)
         logger.exception("Unhandled exception")
 
         raise HTTPException(status_code=500, detail="Internal server error") from e
+    return _ai_result(result)
 
 
 @router.post("/ai/ml-model/create")
@@ -150,12 +184,12 @@ def create_ml_model(request: Request, config: dict[str, Any], principal: Optiona
     authorize_admin_scope(principal, "ai_ml_create")
     try:
         result = ai_integration.create_ml_model(config)
-        return result
     except Exception as e:
         logger.error("Error creating ML model: %s", e)
         logger.exception("Unhandled exception")
 
         raise HTTPException(status_code=500, detail="Internal server error") from e
+    return _ai_result(result)
 
 
 @router.post("/ai/ml-model/{model_id}/train")
@@ -167,12 +201,12 @@ def train_ml_model(
     authorize_admin_scope(principal, "ai_ml_train")
     try:
         result = ai_integration.train_ml_model(model_id, training_data)
-        return result
     except Exception as e:
         logger.error("Error training ML model: %s", e)
         logger.exception("Unhandled exception")
 
         raise HTTPException(status_code=500, detail="Internal server error") from e
+    return _ai_result(result)
 
 
 @router.post("/ai/ml-model/{model_id}/predict")
@@ -182,12 +216,12 @@ def predict_with_ml_model(request: Request, model_id: str, features: list[float]
     authorize_any_principal(principal, "ai_ml_predict")
     try:
         result = ai_integration.predict_with_ml_model(model_id, features)
-        return result
     except Exception as e:
         logger.error("Error predicting with ML model: %s", e)
         logger.exception("Unhandled exception")
 
         raise HTTPException(status_code=500, detail="Internal server error") from e
+    return _ai_result(result)
 
 
 @router.get("/ai/statistics")
@@ -198,9 +232,9 @@ def get_ai_statistics(request: Request, principal: OptionalAgent) -> dict[str, A
     authorize_any_principal(principal, "ai_statistics")
     try:
         result = ai_integration.get_ai_statistics()
-        return result
     except Exception as e:
         logger.error("Error getting AI statistics: %s", e)
         logger.exception("Unhandled exception")
 
         raise HTTPException(status_code=500, detail="Internal server error") from e
+    return _ai_result(result)

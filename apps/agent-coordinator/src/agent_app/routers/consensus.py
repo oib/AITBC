@@ -8,6 +8,7 @@ from aitbc.rate_limiting import rate_limit
 
 from ..ai.advanced_ai import ai_integration
 from ..ai.realtime_learning import learning_system
+from ..config import settings
 from ..consensus.distributed_consensus import distributed_consensus
 from ..services.agent_auth import (
     AgentPrincipal,
@@ -133,13 +134,14 @@ def get_advanced_features_status(request: Request, principal: OptionalAgent) -> 
     """Get status of all advanced features"""
     authorize_any_principal(principal, "advanced_features_status")
     try:
-        learning_stats = learning_system.get_learning_statistics()
-        ai_stats = ai_integration.get_ai_statistics()
         consensus_stats = distributed_consensus.get_consensus_statistics()
-        return {
-            "status": "success",
-            "timestamp": datetime.now(UTC).isoformat(),
-            "features": {
+        # #3487: the ai/ modules are simulated and default-off — report them
+        # disabled instead of echoing fabricated stats as "active".
+        ai_features: dict[str, Any]
+        if settings.agent_ai_routes_enabled:
+            learning_stats = learning_system.get_learning_statistics()
+            ai_stats = ai_integration.get_ai_statistics()
+            ai_features = {
                 "realtime_learning": {
                     "status": "active",
                     "experiences": learning_stats.get("total_experiences", 0),
@@ -152,6 +154,17 @@ def get_advanced_features_status(request: Request, principal: OptionalAgent) -> 
                     "neural_networks": ai_stats.get("total_neural_networks", 0),
                     "predictions": ai_stats.get("total_predictions", 0),
                 },
+            }
+        else:
+            ai_features = {
+                "realtime_learning": {"status": "disabled"},
+                "advanced_ai": {"status": "disabled"},
+            }
+        return {
+            "status": "success",
+            "timestamp": datetime.now(UTC).isoformat(),
+            "features": {
+                **ai_features,
                 "distributed_consensus": {
                     "status": "active",
                     "nodes": consensus_stats.get("active_nodes", 0),

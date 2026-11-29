@@ -229,6 +229,17 @@ class Settings(ServiceSettings):
     # resolution only; expiry unregisters the agent entirely.
     agent_registry_retention_seconds: int = 7 * 24 * 3600
 
+    # #3487: the /v1/ai surface (ai/advanced_ai + ai/realtime_learning) is
+    # simulated — nothing consumes it, it reports fabricated accuracies and
+    # answered errors as HTTP 200. Default off: the routes 404 until a real
+    # implementation lands behind this flag.
+    agent_ai_routes_enabled: bool = os.getenv("AGENT_AI_ROUTES_ENABLED", "false").strip().lower() in (
+        "1",
+        "true",
+        "yes",
+        "on",
+    )
+
     # v0.10.8: trusted island members are no longer inferred from journalctl log lines.
     # Provide a comma-separated list via the ISLAND_MEMBERS env var (or leave empty).
     island_members: list[str] = os.getenv("ISLAND_MEMBERS", "").split(",") if os.getenv("ISLAND_MEMBERS") else []
