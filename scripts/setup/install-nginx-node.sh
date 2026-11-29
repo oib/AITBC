@@ -62,6 +62,11 @@ OVREND
 
 "$NGINX_BIN" -t -q -c "$TMP_WRAPPER"
 
+# #3489 deploy check: refuse to install a config that injects a literal
+# X-Api-Key on agent_coordinator routes — the caller's key must pass
+# through as $http_x_api_key.
+python3 "$AITBC_DIR/scripts/ci/check-nginx-agent-api-key.py" "$TMP_CONF"
+
 # Render passed: back up the live config, then move into place.
 if [[ -f "$NGINX_SITES_AVAILABLE" ]]; then
     $SUDO cp -a "$NGINX_SITES_AVAILABLE" "${NGINX_SITES_AVAILABLE}.bak.$(date +%s)"
