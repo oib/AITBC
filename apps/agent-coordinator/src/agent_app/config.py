@@ -278,9 +278,12 @@ class Settings(ServiceSettings):
     @field_validator("secret_key")
     @classmethod
     def _validate_secret_key(cls, v: str) -> str:
-        """Validate secret_key is set in production."""
-        if not v:
-            raise ValueError("SECRET_KEY must be set")
+        """#3464: SECRET_KEY is optional — it is only consulted as a legacy
+        shared-key credential under ``AITBC_ALLOW_LEGACY_SHARED_KEYS``
+        (#1855), so requiring it forced every deployment to carry a
+        cluster-wide secret this service never uses. Still reject the
+        shipped placeholder so a copied default can never authenticate.
+        """
         if v == "default_secret_key_change_in_production":
             raise ValueError("SECRET_KEY must be changed from default value")
         return v
@@ -460,9 +463,6 @@ class ConfigLoader:
     @staticmethod
     def _validate_required(errors: list[str]) -> None:
         """Validate required settings."""
-        if not settings.secret_key and settings.environment == Environment.PRODUCTION:
-            errors.append("SECRET_KEY must be set in production")
-
         if not settings.redis_url:
             errors.append("Redis URL is required")
 

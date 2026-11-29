@@ -1462,6 +1462,35 @@ EOF
         warning "load-keystore-secrets.sh not found, skipping runtime secrets generation"
     fi
 
+    # #3464: the agent-coordinator unit loads ONLY $AGENT_COORD_ENV — the
+    # shared env files stay off its process so cluster credentials it
+    # never uses (faucet/treasury signing material aside, the RPC and
+    # coordinator keys it does use must live here). Consolidate every
+    # app-read variable that still arrives via the shared files.
+    # Precedence mirrors the old unit order (blockchain.env, node.env,
+    # blockchain-secrets.env — later files won), so probe secrets first.
+    local _agent_coord_keys=(
+        REDIS_URL BLOCKCHAIN_RPC_URL BLOCKCHAIN_RPC_API_KEY
+        BLOCKCHAIN_RPC_SETTLEMENT_API_KEY COORDINATOR_API_KEY
+        FOLLOWER_API_KEY CHAIN_ID
+    )
+    local _agent_coord_key _shared_env _shared_line
+    for _agent_coord_key in "${_agent_coord_keys[@]}"; do
+        grep -q "^${_agent_coord_key}=" "$AGENT_COORD_ENV" && continue
+        for _shared_env in \
+            "${AITBC_ETC_DIR}/blockchain-secrets.env" \
+            "${AITBC_ETC_DIR}/node.env" \
+            "${AITBC_ETC_DIR}/blockchain.env"; do
+            [ -f "$_shared_env" ] || continue
+            _shared_line=$(grep "^${_agent_coord_key}=" "$_shared_env" 2>/dev/null | tail -1) || true
+            if [ -n "$_shared_line" ]; then
+                printf '%s\n' "$_shared_line" >> "$AGENT_COORD_ENV"
+                break
+            fi
+        done
+    done
+    chmod 600 "$AGENT_COORD_ENV"
+
     # Restore the caller's umask so secret-write scoping cannot leak into
     # later steps (venv creation, package installs, env files).
     umask "$_creds_umask"
