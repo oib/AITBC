@@ -54,6 +54,11 @@ contract AgentDAO is
         COORDINATOR
     }
 
+    // #3595: an unresolved challenge blocks bond settlement only until the
+    // owner rules or this window lapses — claimBond then treats it as a
+    // rejected challenge so bonds cannot be stranded by owner inaction.
+    uint256 private constant CHALLENGE_RESOLUTION_TIMEOUT = 30 days;
+
     // Snapshot structure for anti-flash-loan protection. Only the fields
     // actually written by createVotingSnapshot are kept — the per-voter
     // balance/power/TWAS maps were never populated (#3611).
@@ -90,6 +95,15 @@ contract AgentDAO is
         bool challenged;
         address challenger;
         uint256 challengeEnd;
+        // #3595: bonds were taken but never settled — defeated/expired/
+        // cancelled proposals and every challenge kept the bond forever.
+        // challengerBond records the second bond; challengeResolved/
+        // challengeUpheld record the owner ruling; bondSettled makes every
+        // payout path (claimBond, execute, resolveChallenge) once-only.
+        uint256 challengerBond;
+        bool bondSettled;
+        bool challengeResolved;
+        bool challengeUpheld;
         // Stored execution parameters (needed to execute by proposalId)
         address[] targets;
         uint256[] values;
@@ -128,6 +142,8 @@ contract AgentDAO is
     event SnapshotCreated(uint256 indexed snapshotId, uint256 timestamp);
     event AgentWalletRegistered(address indexed agent, AgentRole role);
     event ProposalChallenged(uint256 indexed proposalId, address challenger);
+    event ChallengeResolved(uint256 indexed proposalId, address challenger, bool upheld);
+    event BondClaimed(uint256 indexed proposalId, address indexed proposer, uint256 amount);
     event MultiSigApproval(uint256 indexed proposalId, address signer);
 
     constructor(
@@ -326,11 +342,112 @@ contract AgentDAO is
 
         proposal.challenged = true;
         proposal.challenger = msg.sender;
+        proposal.challengerBond = PROPOSAL_THRESHOLD;
 
         // Transfer challenge bond
         require(governanceToken.transferFrom(msg.sender, address(this), PROPOSAL_THRESHOLD), "Challenge bond failed");
 
         emit ProposalChallenged(proposalId, msg.sender);
+    }
+
+    /**
+     * @dev #3595: owner ruling on a challenge. Upheld: the challenger gets
+     *      their bond back plus the proposer's bond as the award, and both
+     *      settle here. Rejected: the challenger's bond is slashed to the
+     *      proposer; the proposal bond stays claimable via claimBond.
+     */
+    function resolveChallenge(uint256 proposalId, bool upheld) external onlyOwner {
+        Proposal storage proposal = proposals[proposalId];
+        require(proposal.proposer != address(0), "Unknown proposal");
+        require(proposal.challenged, "Not challenged");
+        require(!proposal.challengeResolved, "Already resolved");
+        // #3595 rework: past the resolution timeout the challenge is
+        // treated as rejected — a late upheld ruling must not resurrect
+        // it and double-allocate the proposer bond.
+        require(
+            block.timestamp <= proposal.challengeEnd + CHALLENGE_RESOLUTION_TIMEOUT,
+            "Challenge resolution expired"
+        );
+
+        proposal.challengeResolved = true;
+        proposal.challengeUpheld = upheld;
+
+        if (upheld) {
+            uint256 payout = proposal.challengerBond + proposal.proposalBond;
+            proposal.challengerBond = 0;
+            proposal.proposalBond = 0;
+            proposal.bondSettled = true;
+            if (payout > 0) {
+                governanceToken.transfer(proposal.challenger, payout);
+            }
+        } else {
+            _slashChallengeBond(proposal);
+        }
+
+        emit ChallengeResolved(proposalId, proposal.challenger, upheld);
+    }
+
+    /**
+     * @dev #3595: permissionless bond settlement. Once the proposal reaches
+     *      a terminal or passed state anyone may trigger the refund — the
+     *      payout always goes to the recorded proposer. A still-unresolved
+     *      challenge blocks settlement until the owner rules or the
+     *      resolution timeout lapses (treated as rejected).
+     */
+    function claimBond(uint256 proposalId) external {
+        Proposal storage proposal = proposals[proposalId];
+        require(proposal.proposer != address(0), "Unknown proposal");
+        require(!proposal.bondSettled, "Bond already settled");
+        require(proposal.proposalBond > 0, "No bond to claim");
+
+        ProposalState st = state(proposalId);
+        require(
+            st == ProposalState.Defeated ||
+                st == ProposalState.Canceled ||
+                st == ProposalState.Expired ||
+                st == ProposalState.Succeeded ||
+                st == ProposalState.Queued ||
+                st == ProposalState.Executed,
+            "Proposal still live"
+        );
+
+        // Unresolved challenge: settlement is blocked until the owner
+        // rules or the resolution timeout lapses (treated as rejected).
+        _expireUnresolvedChallenge(proposal);
+
+        uint256 payout = proposal.proposalBond;
+        proposal.proposalBond = 0;
+        proposal.bondSettled = true;
+        governanceToken.transfer(proposal.proposer, payout);
+        emit BondClaimed(proposalId, proposal.proposer, payout);
+    }
+
+    /// Slash the challenger bond to the proposer (rejected challenge).
+    function _slashChallengeBond(Proposal storage proposal) internal {
+        uint256 slash = proposal.challengerBond;
+        proposal.challengerBond = 0;
+        if (slash > 0) {
+            governanceToken.transfer(proposal.proposer, slash);
+        }
+    }
+
+    /**
+     * @dev #3595 rework: an unresolved challenge blocks every bond-affecting
+     *      exit (claimBond, execute) until the owner rules or the resolution
+     *      timeout lapses — then it is treated as rejected. This keeps the
+     *      proposer bond and challenger bond settling exactly once across
+     *      the execute-before-owner-ruling ordering.
+     */
+    function _expireUnresolvedChallenge(Proposal storage proposal) internal {
+        if (proposal.challenged && !proposal.challengeResolved) {
+            require(
+                block.timestamp > proposal.challengeEnd + CHALLENGE_RESOLUTION_TIMEOUT,
+                "Challenge unresolved"
+            );
+            // Timeout with no owner ruling: treat as a rejected challenge.
+            proposal.challengeResolved = true;
+            _slashChallengeBond(proposal);
+        }
     }
 
     /**
@@ -408,6 +525,10 @@ contract AgentDAO is
         // #1117: a proposal still inside its challenge window must not
         // execute through either entrypoint.
         require(!proposal.challenged || block.timestamp > proposal.challengeEnd, "Proposal challenged");
+        // #3595 rework: an unresolved challenge must not let execution
+        // settle the proposer bond while the challenger bond is still
+        // pending an owner ruling — block until resolved or timed out.
+        _expireUnresolvedChallenge(proposal);
 
         // Check multi-sig for critical proposals
         if (proposal.proposalType == ProposalType.EMERGENCY_ACTION ||
@@ -423,9 +544,16 @@ contract AgentDAO is
             proposal.descriptionHash
         );
 
-        // Return proposal bond if successful
-        if (proposal.proposalBond > 0) {
-            governanceToken.transfer(proposal.proposer, proposal.proposalBond);
+        // Return proposal bond if successful — once-only via bondSettled
+        // so a later claimBond cannot pay it twice (#3595). The amount is
+        // zeroed as well: resolveChallenge(upheld) pays
+        // challengerBond + proposalBond, and a stale non-zero field would
+        // double-allocate the already-refunded proposer bond.
+        if (proposal.proposalBond > 0 && !proposal.bondSettled) {
+            proposal.bondSettled = true;
+            uint256 refund = proposal.proposalBond;
+            proposal.proposalBond = 0;
+            governanceToken.transfer(proposal.proposer, refund);
         }
     }
 
