@@ -41,6 +41,10 @@ contract DAOGovernanceEnhanced is IModularContract, Ownable, ReentrancyGuard {
     // Only owner-allowlisted contracts may be proposal targets; the
     // governance token itself is never a valid target.
     mapping(address => bool) public allowedTargets;
+    // #3606: proposals carry no ETH (value is rejected at creation), so
+    // there is nothing to send — a passed proposal that misses this window
+    // expires instead of sitting Active and re-executable forever.
+    uint256 public constant PROPOSAL_EXECUTION_WINDOW = 30 days;
 
     // Enhanced Staker struct
     struct Staker {
@@ -55,7 +59,7 @@ contract DAOGovernanceEnhanced is IModularContract, Ownable, ReentrancyGuard {
     }
 
     // Enhanced Proposal struct
-    enum ProposalState { Pending, Active, Canceled, Defeated, Succeeded, Queued, Expired, Executed }
+    enum ProposalState { Pending, Active, Canceled, Defeated, Succeeded, Queued, Expired, Executed, ExecutionFailed }
     enum ProposalType { TREASURY_ALLOCATION, PARAMETER_CHANGE, CROSS_CHAIN, REWARD_DISTRIBUTION }
 
     struct Proposal {
@@ -105,6 +109,9 @@ contract DAOGovernanceEnhanced is IModularContract, Ownable, ReentrancyGuard {
     uint256 public proposalCount;
     uint256 public totalStaked;
     uint256[] public activeProposalIds;
+    // #3606: index into activeProposalIds for O(1) removal — the old
+    // linear scan also meant ids were only ever removed on execution.
+    mapping(uint256 => uint256) public activeProposalIndex;
 
     // Events
     event Staked(address indexed user, uint256 amount);
@@ -112,6 +119,8 @@ contract DAOGovernanceEnhanced is IModularContract, Ownable, ReentrancyGuard {
     event ProposalCreated(uint256 indexed id, address proposer, string region, ProposalType proposalType);
     event VoteCast(address indexed voter, uint256 indexed proposalId, uint8 voteType, uint256 weight);
     event ProposalExecuted(uint256 indexed id);
+    event ProposalExecutionFailed(uint256 indexed id);
+    event ProposalExpired(uint256 indexed id);
     event CrossChainProposalSubmitted(uint256 indexed localId, uint256 sourceChainId, bytes32 proposalHash);
     event ReputationUpdated(address indexed staker, uint256 newReputation);
     event VotingPowerUpdated(address indexed staker, uint256 newVotingPower);
@@ -130,6 +139,8 @@ contract DAOGovernanceEnhanced is IModularContract, Ownable, ReentrancyGuard {
     error TargetNotAllowed(address target);
     error TimelockNotExpired(uint256 executableAt);
     error StakeAfterSnapshot(uint256 proposalId, address voter);
+    error ProposalValueNotSupported(uint256 value);
+    error ProposalNotExpired(uint256 proposalId);
 
     modifier validAmount(uint256 amount) {
         if (amount == 0) revert InvalidAmount(amount);
@@ -289,6 +300,9 @@ contract DAOGovernanceEnhanced is IModularContract, Ownable, ReentrancyGuard {
             (_targetContract == address(governanceToken) || !allowedTargets[_targetContract])) {
             revert TargetNotAllowed(_targetContract);
         }
+        // #3606: the DAO holds no ETH, so a value>0 proposal could never
+        // execute — reject it at creation instead of bricking it Active.
+        if (_value != 0) revert ProposalValueNotSupported(_value);
         proposalCount++;
         Proposal storage p = proposals[proposalCount];
 
@@ -305,7 +319,7 @@ contract DAOGovernanceEnhanced is IModularContract, Ownable, ReentrancyGuard {
         p.callData = _callData;
         p.value = _value;
 
-        activeProposalIds.push(proposalCount);
+        _addToActiveProposals(proposalCount);
 
         emit ProposalCreated(p.id, msg.sender, _region, _proposalType);
         return p.id;
@@ -349,24 +363,54 @@ contract DAOGovernanceEnhanced is IModularContract, Ownable, ReentrancyGuard {
         }
         require(p.state == ProposalState.Active, "Invalid proposal state");
 
+        // #3606: past the execution window a proposal expires — it must
+        // not stay Active and re-executable (or listed) forever.
+        if (block.timestamp > p.endTime + executionDelay + PROPOSAL_EXECUTION_WINDOW) {
+            p.state = ProposalState.Expired;
+            _removeFromActiveProposals(_proposalId);
+            emit ProposalExpired(_proposalId);
+            return;
+        }
+
         // Check if proposal passed; regional proposals are decided by a
         // count of council votes, global ones by token-weighted quorum.
         uint256 totalVotes = p.forVotes + p.againstVotes + p.abstainVotes;
         uint256 requiredVotes = bytes(p.region).length > 0 ? regionalQuorum : quorum;
         bool passed = p.forVotes > p.againstVotes && totalVotes >= requiredVotes;
 
-        if (passed) {
-            p.state = ProposalState.Succeeded;
-            _executeProposalAction(_proposalId);
-            p.state = ProposalState.Executed;
-        } else {
+        if (!passed) {
             p.state = ProposalState.Defeated;
+        } else {
+            // #3606: re-check the target allowlist at execution — the owner
+            // may have revoked it after the proposal was created. A failing
+            // call or revoked target is terminal (ExecutionFailed), not an
+            // Active proposal anyone can retry forever.
+            bool targetAllowed = p.targetContract == address(0) ||
+                (p.targetContract != address(governanceToken) && allowedTargets[p.targetContract]);
+            bool actionSucceeded = targetAllowed && _executeProposalAction(_proposalId);
+            p.state = actionSucceeded ? ProposalState.Executed : ProposalState.ExecutionFailed;
+            if (!actionSucceeded) emit ProposalExecutionFailed(_proposalId);
         }
 
         // Remove from active proposals
         _removeFromActiveProposals(_proposalId);
 
         emit ProposalExecuted(_proposalId);
+    }
+
+    /**
+     * @dev Permissionless expiry for proposals that outlived their
+     *      execution window without being executed (#3606).
+     */
+    function expireProposal(uint256 _proposalId) external validProposal(_proposalId) {
+        Proposal storage p = proposals[_proposalId];
+        require(p.state == ProposalState.Active, "Invalid proposal state");
+        if (block.timestamp <= p.endTime + executionDelay + PROPOSAL_EXECUTION_WINDOW) {
+            revert ProposalNotExpired(_proposalId);
+        }
+        p.state = ProposalState.Expired;
+        _removeFromActiveProposals(_proposalId);
+        emit ProposalExpired(_proposalId);
     }
 
     // --- Cross-Chain Integration ---
@@ -427,10 +471,14 @@ contract DAOGovernanceEnhanced is IModularContract, Ownable, ReentrancyGuard {
         p.state = ProposalState.Active;
         p.proposalType = _proposalType;
         p.targetContract = _targetContract;
+        // #3606: same non-zero-value rejection as createProposal — a
+        // proposal that cannot pay out must not be created at all.
+        if (_value != 0) revert ProposalValueNotSupported(_value);
+
         p.callData = _callData;
         p.value = _value;
 
-        activeProposalIds.push(proposalCount);
+        _addToActiveProposals(proposalCount);
 
         emit ProposalCreated(p.id, msg.sender, "", _proposalType);
         return p.id;
@@ -456,14 +504,18 @@ contract DAOGovernanceEnhanced is IModularContract, Ownable, ReentrancyGuard {
         return staker.votingPower;
     }
 
-    function _executeProposalAction(uint256 _proposalId) internal {
+    function _executeProposalAction(uint256 _proposalId) internal returns (bool) {
         Proposal storage p = proposals[_proposalId];
 
-        if (p.targetContract != address(0) && p.callData.length > 0) {
-            // Execute the proposal action
-            (bool success, ) = p.targetContract.call{value: p.value}(p.callData);
-            require(success, "Execution failed");
+        if (p.targetContract == address(0) || p.callData.length == 0) {
+            // Nothing to execute — the proposal still completes.
+            return true;
         }
+
+        // Execute the proposal action; report failure instead of
+        // reverting so executeProposal can mark a terminal state (#3606).
+        (bool success, ) = p.targetContract.call{value: p.value}(p.callData);
+        return success;
     }
 
     function _updateVotingPower(address _staker) internal {
@@ -486,14 +538,21 @@ contract DAOGovernanceEnhanced is IModularContract, Ownable, ReentrancyGuard {
         emit ReputationUpdated(_staker, staker.reputationScore);
     }
 
+    function _addToActiveProposals(uint256 _proposalId) internal {
+        activeProposalIndex[_proposalId] = activeProposalIds.length;
+        activeProposalIds.push(_proposalId);
+    }
+
     function _removeFromActiveProposals(uint256 _proposalId) internal {
-        for (uint256 i = 0; i < activeProposalIds.length; i++) {
-            if (activeProposalIds[i] == _proposalId) {
-                activeProposalIds[i] = activeProposalIds[activeProposalIds.length - 1];
-                activeProposalIds.pop();
-                break;
-            }
-        }
+        uint256 idx = activeProposalIndex[_proposalId];
+        uint256 lastIdx = activeProposalIds.length - 1;
+        if (idx > lastIdx || activeProposalIds[idx] != _proposalId) return;
+
+        uint256 lastId = activeProposalIds[lastIdx];
+        activeProposalIds[idx] = lastId;
+        activeProposalIndex[lastId] = idx;
+        activeProposalIds.pop();
+        delete activeProposalIndex[_proposalId];
     }
 
     // --- View Functions ---
