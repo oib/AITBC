@@ -60,6 +60,9 @@ _STORE_ERRORS: tuple[type[Exception], ...] = _OPS_ERRORS + (sqlite3.Error, SQLAl
 #: (``affinity_key`` is the documented generic).
 _AFFINITY_KEYS = ("affinity_key", "routing_key", "sticky_key", "buyer_id", "client_id", "user_id", "session_id")
 
+#: Chunk size for the size-capped task-delivery response read (#3470).
+_DELIVERY_READ_CHUNK = 8192
+
 #: Per-task volatile fields excluded from the fallback routing-key hash —
 #: the old code hashed the whole ``task_data`` including the unique
 #: ``task_id``, so the same logical task never routed to the same agent
@@ -733,7 +736,18 @@ class LoadBalancer:
 class TaskDistributor:
     """Task distributor with advanced load balancing"""
 
-    def __init__(self, load_balancer: LoadBalancer, payment_escrow: Any = None) -> None:
+    def __init__(
+        self,
+        load_balancer: LoadBalancer,
+        payment_escrow: Any = None,
+        *,
+        queue_max_depth: int | None = None,
+        delivery_concurrency: int | None = None,
+        delivery_timeout: float | None = None,
+        delivery_max_response_bytes: int | None = None,
+    ) -> None:
+        from ..config import settings as _settings
+
         self.load_balancer = load_balancer
         # #3027: optional PaymentEscrow — when wired, each created assignment
         # tombstones the task's escrow rows (``was_distributed_at``) so the
@@ -741,13 +755,30 @@ class TaskDistributor:
         # bounded assignment map evicting the record. The lifespan sets this
         # after construction: escrow init runs later than the distributor.
         self.payment_escrow = payment_escrow
+        # #3470: every queue and every in-flight delivery is bounded — an
+        # unbounded queue is unbounded memory, and an unbounded serial loop
+        # lets one self-registered agent stall distribution for all buyers.
+        self._queue_max_depth = queue_max_depth if queue_max_depth is not None else _settings.task_queue_max_depth
+        self._delivery_timeout = delivery_timeout if delivery_timeout is not None else _settings.task_delivery_timeout_seconds
+        self._delivery_max_response_bytes = (
+            delivery_max_response_bytes
+            if delivery_max_response_bytes is not None
+            else _settings.task_delivery_max_response_bytes
+        )
+        self._delivery_slots = asyncio.Semaphore(
+            delivery_concurrency if delivery_concurrency is not None else _settings.task_distribution_concurrency
+        )
+        self._inflight_workers: set[asyncio.Task[None]] = set()
         self.task_queue: asyncio.Queue[Any] = asyncio.Queue()
         self.priority_queues: dict[TaskPriority, asyncio.Queue[Any]] = {
-            TaskPriority.URGENT: asyncio.Queue(),
-            TaskPriority.CRITICAL: asyncio.Queue(),
-            TaskPriority.HIGH: asyncio.Queue(),
-            TaskPriority.NORMAL: asyncio.Queue(),
-            TaskPriority.LOW: asyncio.Queue(),
+            priority: asyncio.Queue(maxsize=self._queue_max_depth)
+            for priority in (
+                TaskPriority.URGENT,
+                TaskPriority.CRITICAL,
+                TaskPriority.HIGH,
+                TaskPriority.NORMAL,
+                TaskPriority.LOW,
+            )
         }
         # AUDIT-RETRY (#1576): submit_task signals this event so the
         # distribution loop sleeps while all queues are empty instead of
@@ -757,6 +788,7 @@ class TaskDistributor:
             "tasks_distributed": 0,
             "tasks_completed": 0,
             "tasks_failed": 0,
+            "tasks_rejected_queue_full": 0,
             "avg_distribution_time": 0.0,
         }
 
@@ -766,8 +798,13 @@ class TaskDistributor:
         priority: TaskPriority = TaskPriority.NORMAL,
         requirements: dict[str, Any] | None = None,
         chain_id: str | None = None,
-    ) -> None:
-        """Submit task for distribution"""
+    ) -> bool:
+        """Submit task for distribution.
+
+        Returns ``False`` when the priority queue is at its bound (#3470) —
+        the caller must refuse the submission (and refund any escrow)
+        rather than silently drop the task.
+        """
         task_info = {
             "task_data": task_data,
             "priority": priority,
@@ -775,9 +812,19 @@ class TaskDistributor:
             "chain_id": chain_id,
             "submitted_at": datetime.now(UTC),
         }
-        await self.priority_queues[priority].put(task_info)
+        try:
+            self.priority_queues[priority].put_nowait(task_info)
+        except asyncio.QueueFull:
+            self.distribution_stats["tasks_rejected_queue_full"] += 1
+            logger.warning(
+                "Rejecting task submission: %s queue full at %d entries (#3470)",
+                priority.value,
+                self._queue_max_depth,
+            )
+            return False
         self._work_event.set()  # noqa: unawaited-async — asyncio.Event.set() is synchronous
         logger.info("Task submitted with priority %s", priority.value)
+        return True
 
     async def start_distribution(self) -> None:
         """Start task distribution loop"""
@@ -800,7 +847,15 @@ class TaskDistributor:
                     except asyncio.QueueEmpty:
                         continue
                 if task_info:
-                    await self._distribute_task(task_info)
+                    # #3470: distribution itself stays on this single loop,
+                    # but the agent-facing send runs on a bounded worker —
+                    # the loop only waits for a free slot, never for an
+                    # agent's HTTP endpoint. Saturation backpressures into
+                    # the bounded priority queues via submit_task.
+                    await self._delivery_slots.acquire()
+                    worker = asyncio.create_task(self._run_distribution(task_info))
+                    self._inflight_workers.add(worker)
+                    worker.add_done_callback(self._inflight_workers.discard)
                     continue
                 # All queues empty: sleep until submit_task signals. The
                 # clear-then-recheck closes the lost-wakeup window.
@@ -810,6 +865,18 @@ class TaskDistributor:
             except _OPS_ERRORS as e:
                 logger.error("Error in distribution loop: %s", e)
                 await asyncio.sleep(1)
+
+    async def _run_distribution(self, task_info: dict[str, Any]) -> None:
+        """Run one distribution on a delivery slot; always release it (#3470)."""
+        try:
+            await self._distribute_task(task_info)
+        except Exception:  # noqa: BLE001 - worker isolation: one bad task must not kill the pool
+            logger.exception(
+                "Distribution worker failed for task %s",
+                task_info.get("task_data", {}).get("task_id"),
+            )
+        finally:
+            self._delivery_slots.release()  # noqa: unawaited-async — asyncio.Semaphore.release() is synchronous
 
     async def _distribute_task(self, task_info: dict[str, Any]) -> None:
         """Distribute a single task"""
@@ -907,18 +974,47 @@ class TaskDistributor:
                 return obj
 
             message_dict["payload"] = convert_datetime(message_dict["payload"])
-            import httpx
-
-            async with httpx.AsyncClient(timeout=5.0) as client:
-                response = await client.post(f"{http_endpoint}/tasks/execute", json=message_dict)
-                if response.status_code in (200, 201, 202):
-                    logger.info("Task sent successfully to agent %s", agent_id)
-                    return True
-                else:
-                    logger.error("Failed to send task to agent %s: %s", agent_id, response.status_code)
-                    return False
+            return await self._post_task_delivery(http_endpoint, message_dict, agent_id)
         except _OPS_ERRORS as e:
             logger.error("Error sending task to agent %s: %s", agent_id, e)
+            return False
+
+    async def _post_task_delivery(self, http_endpoint: str, message_dict: dict[str, Any], agent_id: str) -> bool:
+        """POST the task message with a hard total deadline and a streamed,
+        size-capped response read (#3470).
+
+        httpx timeouts are per-phase — a slow-drip response resets the read
+        timeout on every chunk, so ``asyncio.timeout`` is the real deadline.
+        The body is consumed in chunks and aborted past
+        ``_delivery_max_response_bytes`` instead of being buffered whole.
+        """
+        import httpx
+
+        try:
+            async with asyncio.timeout(self._delivery_timeout):
+                async with httpx.AsyncClient(timeout=self._delivery_timeout) as client:
+                    async with client.stream("POST", f"{http_endpoint}/tasks/execute", json=message_dict) as response:
+                        if response.status_code not in (200, 201, 202):
+                            logger.error("Failed to send task to agent %s: %s", agent_id, response.status_code)
+                            return False
+                        received = 0
+                        async for chunk in response.aiter_bytes(_DELIVERY_READ_CHUNK):
+                            received += len(chunk)
+                            if received > self._delivery_max_response_bytes:
+                                logger.error(
+                                    "Task delivery response from agent %s exceeded %d bytes — aborting (#3470)",
+                                    agent_id,
+                                    self._delivery_max_response_bytes,
+                                )
+                                return False
+            logger.info("Task sent successfully to agent %s", agent_id)
+            return True
+        except TimeoutError:
+            logger.error(
+                "Task delivery to agent %s exceeded %.1fs total deadline (#3470)",
+                agent_id,
+                self._delivery_timeout,
+            )
             return False
 
     # #1749: ``_simulate_task_completion`` removed — it was dead code and the
