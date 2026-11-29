@@ -153,6 +153,27 @@ def _tx_hash_keys(value: str) -> tuple[str, str]:
     return (canon, canon[2:] if canon.startswith("0x") else canon)
 
 
+def _canon_withdrawal_tx_hashes(conn: sqlite3.Connection) -> None:
+    """#3341: rewrite eth_withdrawals.ait_tx_hash (and the release-attempt
+    audit's copy) to the canonical 0x-lowercase spelling. Rows written
+    before canonicalisation keep their raw listing spelling; without this
+    pass a lookup keyed on the canonical form would miss them."""
+    for table in ("eth_withdrawals", "eth_withdrawal_release_attempts"):
+        # table is a hardcoded literal from the tuple above, never input
+        for row_id, value in conn.execute(f"SELECT id, ait_tx_hash FROM {table}").fetchall():  # nosec B608
+            canon = _canon_tx_hash(value or "")
+            if canon == value:
+                continue
+            try:
+                conn.execute(f"UPDATE {table} SET ait_tx_hash = ? WHERE id = ?", (canon, row_id))  # nosec B608
+            except sqlite3.IntegrityError:
+                # Two legacy spellings of one hash collapsing onto the same
+                # canonical key — leave the row; the UNIQUE dedupe keeps it.
+                logging.getLogger(__name__).warning(
+                    "withdrawal hash canonicalisation skipped %s row %s (collision)", table, row_id
+                )
+
+
 def _money_str(value: Decimal | float | str | None) -> str:
     """Return a fixed-point, no-exponent decimal string for money amounts."""
     if value is None:
@@ -620,6 +641,7 @@ def init_db() -> None:
     # WHERE lower(tx_hash) IN (?, ?) cannot use the tx_hash UNIQUE index,
     # so every per-hash route and every scanned tx full-scanned the table.
     conn.execute("CREATE INDEX IF NOT EXISTS idx_eth_deposits_tx_hash_lower ON eth_deposits(LOWER(tx_hash))")
+    _canon_withdrawal_tx_hashes(conn)  # #3341
 
     conn.commit()
     conn.close()
