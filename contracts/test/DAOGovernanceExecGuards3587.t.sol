@@ -114,7 +114,7 @@ contract DAOGovernanceExecGuards3587Test is Test {
 
     function test_MaxVotingPeriodEnforced() public {
         vm.roll(block.number + 1);
-        uint256 maxPeriod = gov.maxVotingPeriod();
+        uint256 maxPeriod = gov.MAX_VOTING_PERIOD();
         vm.startPrank(alice);
         vm.expectRevert("Voting period too long");
         gov.createProposalExec(
