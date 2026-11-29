@@ -176,6 +176,12 @@ contract EscrowService is Ownable, ReentrancyGuard, Pausable {
     // (>=14 return values) without the optimizer; use getEscrowAccount().
     mapping(uint256 => EscrowAccount) internal escrowAccounts;
     mapping(uint256 => ConditionalRelease) public conditionalReleases;
+    // Write-once latch for setReleaseCondition (#3506): once a condition is
+    // set it can never be rewritten, so a depositor cannot wipe a cast
+    // verdict (conditionMet / panel tally) during the release delay and
+    // then refund. Separate mapping keeps the ConditionalRelease getter
+    // tuple unchanged.
+    mapping(uint256 => bool) public releaseConditionSet;
     mapping(uint256 => MultiSigRelease) public multiSigReleases;
     mapping(uint256 => TimeLockRelease) public timeLockReleases;
     mapping(uint256 => EmergencyRelease) public emergencyReleases;
@@ -640,7 +646,14 @@ contract EscrowService is Ownable, ReentrancyGuard, Pausable {
         bytes32 _condition,
         address _oracle,
         string memory _conditionData
-    ) external escrowExists(_escrowId) onlyParticipant(_escrowId) escrowNotFrozen(_escrowId) escrowNotReleased(_escrowId) escrowNotRefunded(_escrowId) {
+    ) external escrowExists(_escrowId) escrowNotFrozen(_escrowId) escrowNotReleased(_escrowId) escrowNotRefunded(_escrowId) {
+        // Depositor-only and write-once (#3506): the condition may be set
+        // exactly once, before any verdict. A second call would reset
+        // conditionMet / verificationCount / finalVerificationTime and let
+        // the depositor refund an escrow whose oracle panel already voted
+        // "met" — paying the beneficiary nothing.
+        require(msg.sender == escrowAccounts[_escrowId].depositor, "Only depositor sets release condition");
+        require(!releaseConditionSet[_escrowId], "Release condition already set");
         require(authorizedOracles[_oracle] || _oracle == address(0), "Invalid oracle");
 
         EscrowAccount storage escrow = escrowAccounts[_escrowId];
@@ -666,6 +679,7 @@ contract EscrowService is Ownable, ReentrancyGuard, Pausable {
         }
 
         conditionEscrows[_condition] = _escrowId;
+        releaseConditionSet[_escrowId] = true;
 
         emit ConditionSet(_escrowId, _condition, _oracle, _conditionData);
     }
