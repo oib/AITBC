@@ -25,7 +25,7 @@ contract DynamicPricingConditionalTest is Test {
     function setUp() public {
         oracle = makeAddr("oracle");
         subscriber = makeAddr("subscriber");
-        pricing = new DynamicPricing(address(1), address(2), address(3));
+        pricing = new DynamicPricing();
         pricing.authorizePriceOracle(oracle);
     }
 
@@ -107,7 +107,7 @@ contract DynamicPricingConditionalTest is Test {
     function test_HighUtilization_AppliesPremium() public {
         _update(1000, 900, 50); // util 9000
         uint256 high = _price();
-        DynamicPricing fresh = new DynamicPricing(address(1), address(2), address(3));
+        DynamicPricing fresh = new DynamicPricing();
         fresh.authorizePriceOracle(oracle);
         vm.prank(oracle);
         fresh.updateMarketData(1000, 500, 1, 1, 0, 0, 0, 0, 50); // util 5000, no premium
@@ -130,12 +130,12 @@ contract DynamicPricingConditionalTest is Test {
         _update(1000, 500, 90);
         uint256 highSent = _price();
 
-        DynamicPricing mid = new DynamicPricing(address(1), address(2), address(3));
+        DynamicPricing mid = new DynamicPricing();
         mid.authorizePriceOracle(oracle);
         vm.prank(oracle);
         mid.updateMarketData(1000, 500, 1, 1, 0, 0, 0, 0, 50);
 
-        DynamicPricing low = new DynamicPricing(address(1), address(2), address(3));
+        DynamicPricing low = new DynamicPricing();
         low.authorizePriceOracle(oracle);
         vm.prank(oracle);
         low.updateMarketData(1000, 500, 1, 1, 0, 0, 0, 0, 10);

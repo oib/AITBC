@@ -31,6 +31,7 @@ interface IEnergyPricing {
     event ResourceTariffUpdated(string indexed resourceId, uint256 eurPerKwh);
     event EnergyRatePublished(uint256 version, uint256 aitPerEur, uint256 observedAt, string sourceKind);
     event EnergyPublisherChanged(address indexed publisher);
+    event MaxRateAgeUpdated(uint256 maxRateAge);
 
     function getEnergyProfile(string calldata resourceId)
         external

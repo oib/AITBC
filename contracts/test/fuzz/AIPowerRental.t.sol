@@ -98,7 +98,7 @@ contract AIPowerRentalProtectedTest is Test {
             address(groth16Verifier)
         );
 
-        energyPricing = new DynamicPricing(address(0), address(0), address(paymentToken));
+        energyPricing = new DynamicPricing();
         energyPricing.setEnergyPublisher(publisher);
         rental.setEnergyPricing(address(energyPricing));
 
@@ -306,7 +306,7 @@ contract AIPowerRentalOverflowTest is Test {
         publisher = makeAddr("publisher");
         paymentToken = new AIToken(0);
         vm.warp(block.timestamp + 2 days);
-        energyPricing = new DynamicPricing(address(0), address(0), address(paymentToken));
+        energyPricing = new DynamicPricing();
         energyPricing.setEnergyPublisher(publisher);
     }
 
@@ -393,7 +393,7 @@ contract AIPowerRentalPinnedFloorTest is Test {
             address(groth16Verifier)
         );
 
-        energyPricing = new DynamicPricing(address(0), address(0), address(paymentToken));
+        energyPricing = new DynamicPricing();
         energyPricing.setEnergyPublisher(publisher);
         rental.setEnergyPricing(address(energyPricing));
 

@@ -4,10 +4,7 @@ pragma solidity ^0.8.19;
 import "@openzeppelin/contracts/access/Ownable.sol";
 import "@openzeppelin/contracts/security/ReentrancyGuard.sol";
 import "@openzeppelin/contracts/security/Pausable.sol";
-import "@openzeppelin/contracts/token/ERC20/IERC20.sol";
 import "@openzeppelin/contracts/utils/math/Math.sol";
-import "./AIPowerRental.sol";
-import "./PerformanceVerifier.sol";
 import "./IEnergyPricing.sol";
 
 /**
@@ -18,20 +15,14 @@ import "./IEnergyPricing.sol";
 contract DynamicPricing is Ownable, ReentrancyGuard, Pausable, IEnergyPricing {
 
     // State variables
-    AIPowerRental public aiPowerRental;
-    PerformanceVerifier public performanceVerifier;
-    IERC20 public paymentToken;
-
     uint256 public priceUpdateCounter;
     uint256 public basePricePerHour = 1e16; // 0.01 AITBC per hour
     uint256 public minPricePerHour = 1e15; // 0.001 AITBC minimum
-    uint256 public maxPricePerHour = 1e18; // 0.1 AITBC maximum
+    uint256 public maxPricePerHour = 1e18; // 1 AITBC maximum
     uint256 public priceVolatilityThreshold = 2000; // 20% in basis points
     uint256 public priceUpdateInterval = 3600; // 1 hour
     uint256 public marketDataRetentionPeriod = 7 days;
     uint256 public smoothingFactor = 50; // 50% smoothing in basis points
-    uint256 public surgeMultiplier = 300; // 3x surge pricing max
-    uint256 public discountMultiplier = 50; // 50% minimum price
 
     // Energy pricing state (fixed-duration GPU rentals)
     uint256 public constant ENERGY_BASIS_POINTS = 10000;
@@ -46,6 +37,7 @@ contract DynamicPricing is Ownable, ReentrancyGuard, Pausable, IEnergyPricing {
     uint256 public constant MAX_SETTLEMENT_UNIT_SCALE = 1e36;
 
     address public energyPublisher;
+    uint256 public constant MAX_RATE_AGE = 86400; // 1 day; bounds setMaxRateAge
     uint256 public maxRateAge = 300; // seconds; operator-configurable
     mapping(string => IEnergyPricing.EnergyProfile) public energyProfiles;
     IEnergyPricing.EnergyRate public energyRate;
@@ -78,20 +70,6 @@ contract DynamicPricing is Ownable, ReentrancyGuard, Pausable, IEnergyPricing {
         uint256 changePercentage;
     }
 
-    struct ProviderPricing {
-        address provider;
-        uint256 currentPrice;
-        uint256 basePrice;
-        uint256 reputationScore;
-        uint256 utilizationRate;
-        uint256 performanceScore;
-        uint256 demandScore;
-        uint256 supplyScore;
-        uint256 lastUpdateTime;
-        PricingStrategy strategy;
-        uint256 priceAdjustmentFactor;
-    }
-
     struct DemandForecast {
         uint256 forecastPeriod;
         uint256 predictedDemand;
@@ -121,15 +99,6 @@ contract DynamicPricing is Ownable, ReentrancyGuard, Pausable, IEnergyPricing {
         Discount
     }
 
-    enum PricingStrategy {
-        Fixed,
-        Dynamic,
-        Competitive,
-        PerformanceBased,
-        TimeBased,
-        DemandBased
-    }
-
     enum MarketCondition {
         Oversupply,
         Balanced,
@@ -150,10 +119,8 @@ contract DynamicPricing is Ownable, ReentrancyGuard, Pausable, IEnergyPricing {
     // (>=14 return values) without the optimizer; use getMarketData().
     mapping(uint256 => MarketData) internal marketDataHistory;
     mapping(uint256 => PriceHistory[]) public priceHistory;
-    mapping(address => ProviderPricing) public providerPricing;
     mapping(uint256 => DemandForecast) public demandForecasts;
     mapping(uint256 => PriceAlert) public priceAlerts;
-    mapping(address => uint256[]) public providerPriceHistory;
     mapping(address => bool) public authorizedPriceOracles;
     mapping(uint256 => bool) public isValidPriceUpdate;
 
@@ -198,13 +165,6 @@ contract DynamicPricing is Ownable, ReentrancyGuard, Pausable, IEnergyPricing {
         uint256 changePercentage
     );
 
-    event ProviderPriceUpdated(
-        address indexed provider,
-        uint256 newPrice,
-        PricingStrategy strategy,
-        uint256 adjustmentFactor
-    );
-
     event DemandForecastCreated(
         uint256 indexed forecastPeriod,
         uint256 predictedDemand,
@@ -221,18 +181,6 @@ contract DynamicPricing is Ownable, ReentrancyGuard, Pausable, IEnergyPricing {
     );
 
     event PriceAlertCancelled(uint256 indexed alertId, address indexed subscriber);
-
-    event SurgePricingActivated(
-        uint256 surgeMultiplier,
-        uint256 duration,
-        string reason
-    );
-
-    event DiscountPricingActivated(
-        uint256 discountMultiplier,
-        uint256 duration,
-        string reason
-    );
 
     event MarketConditionChanged(
         MarketCondition oldCondition,
@@ -264,19 +212,6 @@ contract DynamicPricing is Ownable, ReentrancyGuard, Pausable, IEnergyPricing {
     modifier validProvider(address _provider) {
         require(_provider != address(0), "Invalid provider address");
         _;
-    }
-
-    // Constructor
-    constructor(
-        address _aiPowerRental,
-        address _performanceVerifier,
-        address _paymentToken
-    ) {
-        aiPowerRental = AIPowerRental(_aiPowerRental);
-        performanceVerifier = PerformanceVerifier(_performanceVerifier);
-        paymentToken = IERC20(_paymentToken);
-        priceUpdateCounter = 0;
-
     }
 
     /**
@@ -376,14 +311,8 @@ contract DynamicPricing is Ownable, ReentrancyGuard, Pausable, IEnergyPricing {
             changePercentage: changePercentage
         }));
 
-        // Update provider prices
-        _updateProviderPrices(newAveragePrice, utilizationRate);
-
         // Check price alerts
         _checkPriceAlerts(newAveragePrice);
-
-        // Apply surge or discount pricing if needed
-        _applySpecialPricing(currentCondition, priceVolatility);
 
         isValidPriceUpdate[priceUpdateId] = true;
         recentPriceUpdates.push(priceUpdateId);
@@ -451,22 +380,6 @@ contract DynamicPricing is Ownable, ReentrancyGuard, Pausable, IEnergyPricing {
     }
 
     /**
-     * @dev Updates provider-specific pricing
-     * @param _marketAveragePrice Current market average price
-     * @param _marketUtilizationRate Market utilization rate
-     */
-    function _updateProviderPrices(uint256 _marketAveragePrice, uint256 _marketUtilizationRate) internal {
-        // This would typically iterate through all active providers
-        // For now, we'll update based on provider performance and reputation
-
-        // Implementation would include:
-        // 1. Get provider performance metrics
-        // 2. Calculate provider-specific adjustments
-        // 3. Update provider pricing based on strategy
-        // 4. Emit ProviderPriceUpdated events
-    }
-
-    /**
      * @dev Determines market condition based on utilization and volatility
      * @param _utilizationRate Utilization rate in basis points
      * @param _priceVolatility Price volatility in basis points
@@ -508,19 +421,6 @@ contract DynamicPricing is Ownable, ReentrancyGuard, Pausable, IEnergyPricing {
             return _newPrice > _oldPrice ? PriceChangeType.Surge : PriceChangeType.Discount;
         } else {
             return _newPrice > _oldPrice ? PriceChangeType.Increase : PriceChangeType.Decrease;
-        }
-    }
-
-    /**
-     * @dev Applies special pricing based on market conditions
-     * @param _condition Current market condition
-     * @param _volatility Price volatility
-     */
-    function _applySpecialPricing(MarketCondition _condition, uint256 _volatility) internal {
-        if (_condition == MarketCondition.Surge) {
-            emit SurgePricingActivated(surgeMultiplier, 3600, "High demand detected");
-        } else if (_condition == MarketCondition.Crash) {
-            emit DiscountPricingActivated(discountMultiplier, 3600, "Low demand detected");
         }
     }
 
@@ -620,7 +520,7 @@ contract DynamicPricing is Ownable, ReentrancyGuard, Pausable, IEnergyPricing {
 
     /**
      * @dev Gets current market price
-     * @param _provider Provider address (optional, for provider-specific pricing)
+     * @param _provider Accepted for ABI compatibility; ignored (per-provider pricing was never implemented)
      * @param _region Accepted for ABI compatibility; ignored (single-island fleet, regional pricing removed)
      */
     function getMarketPrice(address _provider, string memory _region)
@@ -633,17 +533,6 @@ contract DynamicPricing is Ownable, ReentrancyGuard, Pausable, IEnergyPricing {
         // Get latest market data
         if (priceUpdateCounter > 0) {
             basePrice = marketDataHistory[priceUpdateCounter - 1].averagePrice;
-        }
-
-        // _region is accepted for ABI compatibility but ignored: the fleet
-        // runs a single island, regional pricing machinery was removed.
-
-        // Apply provider-specific pricing if specified
-        if (_provider != address(0)) {
-            ProviderPricing storage provider = providerPricing[_provider];
-            if (provider.currentPrice > 0) {
-                basePrice = provider.currentPrice;
-            }
         }
 
         return basePrice;
@@ -830,8 +719,9 @@ contract DynamicPricing is Ownable, ReentrancyGuard, Pausable, IEnergyPricing {
     }
 
     function setMaxRateAge(uint256 _maxRateAge) external override onlyOwner {
-        require(_maxRateAge > 0, "Max rate age must be positive");
+        require(_maxRateAge > 0 && _maxRateAge <= MAX_RATE_AGE, "Max rate age out of bounds");
         maxRateAge = _maxRateAge;
+        emit MaxRateAgeUpdated(_maxRateAge);
     }
 
     function registerEnergyProfile(
