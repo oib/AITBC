@@ -1817,14 +1817,60 @@ class TestOutboundLedger:
         assert float(rows[0][2]) == 1.0 and rows[0][3] == 21000
 
     def test_refund_classifies_with_matched_deposit(self, monitor):
-        from bridge_monitor.storage import create_deposit, record_outbound  # noqa: F401
+        from bridge_monitor.storage import create_deposit
 
-        create_deposit("0xdep1", self.DEPOSITOR, "0.5", "0x" + "b" * 40, deposit_address=self.BRIDGE)
+        create_deposit(
+            "0xdep1",
+            self.DEPOSITOR,
+            "0.5",
+            "0x" + "b" * 40,
+            status=BridgeDepositStatus.FAILED,
+            deposit_address=self.BRIDGE,
+        )
         monitor.funding_sources = set()
         monitor._record_outbound(self._w3(), self._tx("0xout_ref", self.DEPOSITOR, 10**17), 55)
         rows = self._outbound_rows()
         assert rows[0][4] == "refund" and rows[0][5] == "0xdep1"
         assert rows[0][3] == 21000 * 10**9
+
+    @pytest.mark.parametrize(
+        ("status", "value_wei"),
+        [
+            (BridgeDepositStatus.COMPLETED, 10**17),
+            (BridgeDepositStatus.FAILED, 10**18),
+            (BridgeDepositStatus.SUBMITTED, 10**17),
+            (BridgeDepositStatus.FAILED, 0),
+        ],
+    )
+    def test_refund_requires_terminal_unpaid_deposit_and_bounded_value(self, monitor, status, value_wei):
+        from bridge_monitor.storage import create_deposit
+
+        create_deposit("0xdep1", self.DEPOSITOR, "0.5", "0x" + "b" * 40, status=status, deposit_address=self.BRIDGE)
+        monitor.funding_sources = set()
+        monitor._record_outbound(self._w3(), self._tx("0xout_other", self.DEPOSITOR, value_wei), 55)
+        assert self._outbound_rows()[0][4:6] == ("unidentified", None)
+
+    def test_late_release_evidence_upgrades_provisional_rows_once(self, monitor):
+        import sqlite3
+        from bridge_monitor import storage
+
+        assert storage.record_outbound("ab12", self.DEPOSITOR, 101, 1, "refund", 7, "0xdep1", "observed")
+        assert storage.record_outbound("cd34", self.DEPOSITOR, 202, 2, "unidentified", 11, note="observed")
+        assert storage.record_outbound("ef56", self.BRIDGE, 303, 3, "self_send", 13)
+        with sqlite3.connect(storage.DB_PATH) as con:
+            # Include a legacy unprefixed outbound spelling and mixed-case release hash.
+            con.execute("UPDATE bridge_outbound SET tx_hash = 'AB12' WHERE tx_hash = '0xab12'")
+            con.execute("CREATE TABLE eth_withdrawals (eth_tx_hash TEXT)")
+            con.execute("INSERT INTO eth_withdrawals VALUES ('0xAb12'), ('0xEF56')")
+            con.execute("CREATE TABLE bridge_sell_locks (eth_tx_hash TEXT)")
+            con.execute("INSERT INTO bridge_sell_locks VALUES ('CD34')")
+        assert storage.reclassify_outbound_releases() == 2
+        assert storage.reclassify_outbound_releases() == 0
+        rows = {row[0]: row for row in self._outbound_rows()}
+        assert rows["AB12"][4:] == ("withdrawal", None, "observed")
+        assert rows["0xcd34"][4:] == ("withdrawal", None, "observed; bridge_sell_locks release")
+        assert rows["0xef56"][4] == "self_send"
+        assert storage.outbound_totals_wei() == {"refund": 0, "withdrawal": 303, "unidentified": 0, "gas_wei": 31}
 
     def test_funding_return_and_release_leg_are_withdrawal(self, monitor, tmp_path):
         import sqlite3

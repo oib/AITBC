@@ -878,17 +878,25 @@ def record_outbound(
         return cursor.rowcount > 0
 
 
-def depositor_tx_hashes() -> dict[str, str]:
-    """Lowercased ``from_address`` -> ``tx_hash`` of every recorded deposit.
-
-    The refund-recipient set for outbound classification: a send from the
-    bridge wallet back to a recorded depositor is a refund, and the deposit
-    tx hash is the match evidence.
-    """
+def match_outbound_refund(to_address: str, value_wei: int) -> str | None:
+    """Match a positive send against a terminal unpaid deposit, not a payout in flight."""
+    if value_wei <= 0 or not to_address:
+        return None
     with closing(_db_connection()) as conn:
-        cursor = conn.cursor()
-        cursor.execute("SELECT from_address, tx_hash FROM eth_deposits")
-        return {str(addr).lower(): canon_tx_hash(str(tx)) for addr, tx in cursor.fetchall()}
+        rows = conn.execute(
+            """
+            SELECT tx_hash, amount_eth FROM eth_deposits
+            WHERE lower(from_address) = ? AND status IN (?, ?)
+              AND (ait_tx_hash IS NULL OR ait_tx_hash = '')
+              AND signed_tx IS NULL
+            ORDER BY created_at DESC, tx_hash DESC
+            """,
+            (to_address.lower(), BridgeDepositStatus.FAILED, BridgeDepositStatus.WRITTEN_OFF),
+        )
+        for tx_hash, amount_eth in rows:
+            if value_wei <= _outbound_row_wei(None, amount_eth):
+                return canon_tx_hash(tx_hash)
+    return None
 
 
 # Fixed literals only — never user input — so the identifier interpolation
@@ -955,6 +963,33 @@ def release_sources() -> dict[str, str]:
             for (h,) in cursor.fetchall():
                 out.setdefault(canon_tx_hash(h), label)
     return out
+
+
+def reclassify_outbound_releases() -> int:
+    """Upgrade provisional outbound rows when wallet-side release evidence arrives."""
+    sources = release_sources()
+    if not sources:
+        return 0
+    with closing(_db_connection()) as conn:
+        candidates = conn.execute("SELECT tx_hash FROM bridge_outbound WHERE kind IN ('refund', 'unidentified')").fetchall()
+        updates = []
+        for (tx_hash,) in candidates:
+            source = sources.get(canon_tx_hash(tx_hash))
+            if source is not None:
+                updates.append((source, source, source, tx_hash))
+        result = conn.executemany(
+            """
+            UPDATE bridge_outbound
+            SET kind = 'withdrawal', matched_deposit_tx = NULL,
+                note = CASE WHEN ? = '' THEN note
+                            WHEN COALESCE(note, '') = '' THEN ?
+                            ELSE note || '; ' || ? END
+            WHERE tx_hash = ? AND kind IN ('refund', 'unidentified')
+            """,
+            updates,
+        )
+        conn.commit()
+        return result.rowcount
 
 
 def release_tx_hashes() -> set[str]:
