@@ -1,7 +1,18 @@
 """Integration tests for ZK circuit cache system"""
 
+import subprocess
+
+import compile_cached
 import pytest
 from compile_cached import compile_circuit_cached
+
+
+@pytest.fixture
+def compile_input(tmp_path, monkeypatch):
+    monkeypatch.chdir(tmp_path)
+    circuit = tmp_path / "fixture.circom"
+    circuit.write_text("pragma circom 2.0.0;")
+    return circuit
 
 
 @pytest.mark.integration
@@ -119,3 +130,49 @@ def test_legacy_cache_entry_without_artifact_hashes_is_a_miss(zk_cache, tmp_path
         },
     )
     assert zk_cache.get_cached_artifacts(source, tmp_path) is None
+
+
+@pytest.mark.parametrize("stderr", ["line 7: expected semicolon", "x" * 5000, ""])
+def test_compile_failure_reports_bounded_stderr(compile_input, monkeypatch, stderr):
+    error = subprocess.CalledProcessError(1, ["circom"], stderr=stderr)
+
+    def fail(*args, **kwargs):
+        raise error
+
+    monkeypatch.setattr(compile_cached.subprocess, "run", fail)
+    result = compile_circuit_cached(str(compile_input))
+    assert result["succeeded"] is False
+    if not stderr:
+        assert result["error"] == str(error)
+    elif len(stderr) > 4096:
+        assert result["error"] == stderr[:4096] + " [truncated]"
+    else:
+        assert result["error"] == stderr
+
+
+def test_compile_missing_binary_has_actionable_error(compile_input, monkeypatch):
+    def missing(*args, **kwargs):
+        raise FileNotFoundError("circom")
+
+    monkeypatch.setattr(compile_cached.subprocess, "run", missing)
+    result = compile_circuit_cached(str(compile_input))
+    assert result["succeeded"] is False
+    assert "circom 2.x not found on PATH" in result["error"]
+
+
+def test_fresh_compile_and_cache_hit_are_distinct(compile_input, monkeypatch, tmp_path):
+    calls = []
+    output_dir = tmp_path / "compiled"
+
+    def compile_stub(*args, **kwargs):
+        calls.append(args)
+        (output_dir / "fixture.r1cs").write_text("mock artifact")
+
+    monkeypatch.setattr(compile_cached.subprocess, "run", compile_stub)
+    first = compile_circuit_cached(str(compile_input), str(output_dir))
+    second = compile_circuit_cached(str(compile_input), str(output_dir))
+    assert first["succeeded"] is second["succeeded"] is True
+    assert first["cache_hit"] is False
+    assert second["cache_hit"] is True
+    assert "cached" not in first and "cached" not in second
+    assert len(calls) == 1

@@ -43,7 +43,7 @@ def compile_circuit_cached(circuit_file: str, output_dir: str | None = None, use
 
     cache = ZKCircuitCache()
     result = {
-        "cached": False,
+        "succeeded": False,
         "compilation_time": 0.0,
         "cache_hit": False,
         "circuit_file": str(circuit_path),
@@ -56,6 +56,7 @@ def compile_circuit_cached(circuit_file: str, output_dir: str | None = None, use
         if cached_result:
             logger.info(f"✅ Cache hit for {circuit_file} - skipping compilation")
             result["cache_hit"] = True
+            result["succeeded"] = True
             result["compilation_time"] = cached_result.get("compilation_time", 0.0)
             return result
 
@@ -71,21 +72,23 @@ def compile_circuit_cached(circuit_file: str, output_dir: str | None = None, use
     start_time = time.time()
     try:
         subprocess.run(cmd, check=True, capture_output=True, text=True, env=subprocess_env())
-        compilation_time = time.time() - start_time
-
-        # Cache successful compilation
-        if use_cache:
-            cache.cache_artifacts(circuit_path, output_path, compilation_time)
-
-        result["cached"] = True
-        result["compilation_time"] = compilation_time
-        logger.info(f"✅ Compiled successfully in {compilation_time:.3f}s")
+    except subprocess.CalledProcessError as exc:
+        detail = (exc.stderr or "").strip()
+        if len(detail) > 4096:
+            detail = detail[:4096] + " [truncated]"
+        result["error"] = detail or str(exc)
+        logger.error("Compilation failed: %s", result["error"])
         return result
-    except subprocess.CalledProcessError as e:
-        logger.error("❌ Compilation failed: %s", e)
-        result["error"] = str(e)
-        result["cached"] = False
+    except FileNotFoundError:
+        result["error"] = "circom 2.x not found on PATH; install it and retry"
+        logger.error("Compilation failed: %s", result["error"])
+        return result
 
+    compilation_time = time.time() - start_time
+    if use_cache:
+        cache.cache_artifacts(circuit_path, output_path, compilation_time)
+    result["succeeded"] = True
+    result["compilation_time"] = compilation_time
     return result
 
 
@@ -113,7 +116,7 @@ def main():
     # Compile circuit
     result = compile_circuit_cached(args.circuit_file, args.output_dir, not args.no_cache)
 
-    if result.get("cached") or result.get("cache_hit"):
+    if result["succeeded"]:
         if result.get("cache_hit"):
             logger.info("🎯 Used cached compilation")
         else:
