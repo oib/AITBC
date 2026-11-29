@@ -229,6 +229,9 @@ class WorkflowOrchestrator:
         # TTL semantics as the Redis path so create/execute/status behave
         # identically while Redis is down.
         self._memory_store: dict[str, tuple[str, float | None]] = {}
+        # #3479: runner tasks by execution_id so cancel can actually stop
+        # the coroutine instead of only relabelling the row.
+        self._execution_tasks: dict[str, asyncio.Task[None]] = {}
 
     def _memory_get(self, key: str) -> str | None:
         """Memory-store read with TTL enforcement."""
@@ -390,7 +393,8 @@ class WorkflowOrchestrator:
         )
         await self._save_workflow_execution(execution)
         self.active_executions[execution_id] = execution
-        create_task_with_logging(self._execute_workflow_async(execution), name="execute_workflow_async")
+        task = create_task_with_logging(self._execute_workflow_async(execution), name="execute_workflow_async")
+        self._execution_tasks[execution_id] = task
         logger.info("Started workflow execution %s for workflow %s", execution_id, workflow_id)
         return execution
 
@@ -401,12 +405,27 @@ class WorkflowOrchestrator:
         return await self._load_workflow_execution(execution_id)
 
     async def cancel_execution(self, execution_id: str) -> bool:
-        """Cancel a workflow execution"""
+        """Cancel a workflow execution.
+
+        Returns ``False`` when the execution does not exist; raises
+        ``ValueError`` when it already reached a terminal state —
+        rewriting COMPLETED/FAILED history to CANCELLED with a 200 was
+        the audit defect (#3479).
+        """
         execution = await self.get_execution_status(execution_id)
         if not execution:
             return False
+        if execution.status in (WorkflowStatus.COMPLETED, WorkflowStatus.FAILED, WorkflowStatus.CANCELLED):
+            raise ValueError(f"execution {execution_id} already {execution.status.value}")
         execution.status = WorkflowStatus.CANCELLED
         execution.completed_at = datetime.now(UTC)
+        # Stop the runner first: the shared execution object means the
+        # runner sees CANCELLED at its next checkpoint, and task.cancel()
+        # kills it at the next await point so no terminal write can
+        # overwrite the cancellation.
+        task = self._execution_tasks.pop(execution_id, None)
+        if task is not None and not task.done():
+            task.cancel()
         await self._save_workflow_execution(execution)
         if execution_id in self.active_executions:
             del self.active_executions[execution_id]
@@ -465,12 +484,24 @@ class WorkflowOrchestrator:
                 executions.append(WorkflowExecution.from_dict(json.loads(data)))
         return executions
 
+    @staticmethod
+    def _is_cancelled(execution: WorkflowExecution) -> bool:
+        """#3479: cancellation is observed through the shared execution
+        object — a method call keeps mypy from narrowing ``status`` across
+        the runner's await points (cancel_execution mutates it)."""
+        return execution.status == WorkflowStatus.CANCELLED
+
     async def _execute_workflow_async(self, execution: WorkflowExecution) -> None:
         """Execute workflow steps asynchronously.
 
         Steps are now executed in dependency order. If a step's dependencies can never be
         satisfied (missing or cyclic), the workflow fails instead of silently completing.
         """
+        if self._is_cancelled(execution):
+            # #3479: cancelled between execute_workflow() and the runner's
+            # first step — don't resurrect it to RUNNING.
+            logger.info("Workflow execution %s stopped: cancelled", execution.execution_id)
+            return
         execution.status = WorkflowStatus.RUNNING
         await self._save_workflow_execution(execution)
         try:
@@ -478,57 +509,80 @@ class WorkflowOrchestrator:
             remaining = {step.step_id: step for step in execution.steps}
 
             while remaining:
+                # #3479: cancel_execution shares this object — the
+                # per-step checkpoint below and the post-loop check cover
+                # every await window (an unsatisfiable raise still lands
+                # in the cancelled-aware except), so no check is needed
+                # here as well.
                 ready_steps = [step for step in remaining.values() if all(dep in completed_steps for dep in step.dependencies)]
                 if not ready_steps:
                     missing = [f"{step.step_id} depends on {step.dependencies}" for step in remaining.values()]
                     raise ValueError(f"Unsatisfiable workflow dependencies: {missing}")
 
                 for step in ready_steps:
-                    step.status = StepStatus.RUNNING
-                    step.started_at = datetime.now(UTC)
-                    await self._save_workflow_execution(execution)
-                    for attempt in range(step.max_retries + 1):
-                        try:
-                            if step.action == "sleep":
-                                # #3480: 'sleep' actually sleeps — bounded by
-                                # the step timeout so a bad duration cannot
-                                # park the workflow forever.
-                                await asyncio.sleep(self._sleep_seconds(step))
-                            self._execute_step(step, execution.input_parameters)
-                            step.status = StepStatus.COMPLETED
-                            step.completed_at = datetime.now(UTC)
-                            step.error = None
-                            completed_steps.add(step.step_id)
-                            execution.results[step.step_id] = step.result
-                            break
-                        except _OPS_ERRORS as e:
-                            step.error = str(e)
-                            step.completed_at = datetime.now(UTC)
-                            step.retry_count += 1
-                            logger.warning(
-                                "Step %s failed (attempt %s/%s): %s", step.step_id, attempt + 1, step.max_retries + 1, e
-                            )
-                            if attempt < step.max_retries:
-                                step.status = StepStatus.PENDING
-                            else:
-                                step.status = StepStatus.FAILED
-                                raise
+                    if self._is_cancelled(execution):
+                        logger.info("Workflow execution %s stopped: cancelled", execution.execution_id)
+                        return
+                    await self._run_step(step, execution, completed_steps)
                     del remaining[step.step_id]
                     await self._save_workflow_execution(execution)
 
+            if self._is_cancelled(execution):
+                logger.info("Workflow execution %s stopped: cancelled", execution.execution_id)
+                return
             execution.status = WorkflowStatus.COMPLETED
             execution.completed_at = datetime.now(UTC)
             await self._save_workflow_execution(execution)
             logger.info("Workflow execution %s completed successfully", execution.execution_id)
         except _OPS_ERRORS as e:
+            if self._is_cancelled(execution):
+                # Cancelled mid-flight: keep the cancellation, don't
+                # rewrite it FAILED (#3479).
+                logger.info("Workflow execution %s stopped: cancelled", execution.execution_id)
+                return
             logger.error("Workflow execution %s failed: %s", execution.execution_id, e)
             execution.status = WorkflowStatus.FAILED
             execution.error = str(e)
             execution.completed_at = datetime.now(UTC)
             await self._save_workflow_execution(execution)
         finally:
+            self._execution_tasks.pop(execution.execution_id, None)
             if execution.execution_id in self.active_executions:
                 del self.active_executions[execution.execution_id]
+
+    async def _run_step(self, step: WorkflowStep, execution: WorkflowExecution, completed_steps: set[str]) -> None:
+        """Run one workflow step with its retry budget (#3479 extraction).
+
+        Returns on success; re-raises the last error once ``max_retries``
+        is exhausted so the caller fails the execution.
+        """
+        step.status = StepStatus.RUNNING
+        step.started_at = datetime.now(UTC)
+        await self._save_workflow_execution(execution)
+        for attempt in range(step.max_retries + 1):
+            try:
+                if step.action == "sleep":
+                    # #3480: 'sleep' actually sleeps — bounded by
+                    # the step timeout so a bad duration cannot
+                    # park the workflow forever.
+                    await asyncio.sleep(self._sleep_seconds(step))
+                self._execute_step(step, execution.input_parameters)
+                step.status = StepStatus.COMPLETED
+                step.completed_at = datetime.now(UTC)
+                step.error = None
+                completed_steps.add(step.step_id)
+                execution.results[step.step_id] = step.result
+                return
+            except _OPS_ERRORS as e:
+                step.error = str(e)
+                step.completed_at = datetime.now(UTC)
+                step.retry_count += 1
+                logger.warning("Step %s failed (attempt %s/%s): %s", step.step_id, attempt + 1, step.max_retries + 1, e)
+                if attempt < step.max_retries:
+                    step.status = StepStatus.PENDING
+                else:
+                    step.status = StepStatus.FAILED
+                    raise
 
     _NOOP_ACTIONS = ("noop", "sleep", "")
 
