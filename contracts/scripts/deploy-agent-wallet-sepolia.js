@@ -13,6 +13,7 @@
  * when not using DEPLOYER_KEY_FILE.
  */
 import { network as hardhatNetwork } from "hardhat";
+import { execSync } from "node:child_process";
 import fs from "node:fs";
 import {
   readDeployerKeyFile,
@@ -51,6 +52,18 @@ async function main() {
 
   const contractsDir = `${import.meta.dirname}/..`;
   const deployFile = resolveAgentWalletRecord(process.env, contractsDir, connection.networkName);
+  const chainId = network.chainId.toString();
+
+  // The default record IS the live Sepolia AgentWallet record: appending to
+  // it from any other chain would poison it (#3661). Rehearsal paths
+  // (DEPLOYER_KEY_FILE / AGENT_WALLET_DEPLOY_RECORD) may run elsewhere but
+  // still record the true network/chainId below.
+  const isLiveRecord = !process.env.DEPLOYER_KEY_FILE && !process.env.AGENT_WALLET_DEPLOY_RECORD;
+  if (isLiveRecord && chainId !== "11155111") {
+    throw new Error(
+      `refusing to append to the live Sepolia AgentWallet record from chainId ${chainId}`
+    );
+  }
 
   let deployer;
   const keyFile = process.env.DEPLOYER_KEY_FILE;
@@ -77,16 +90,24 @@ async function main() {
   const deployTx = tx.deploymentTransaction();
   const txHash = deployTx ? deployTx.hash : null;
 
+  // Record the chain this actually ran on and the git commit it was built
+  // from — hardcoded sepolia/1ff11a641 values used to be written whatever
+  // network the script ran against (#3661).
+  let gitCommit = "unknown";
+  try {
+    gitCommit = execSync("git rev-parse --short=9 HEAD", { cwd: contractsDir, encoding: "utf8" }).trim();
+  } catch { /* non-git checkout — env override or "unknown" stands */ }
+
   const entry = {
     contract: "AgentWallet",
     address,
     deployer: deployer.address,
     paymentToken,
-    network: "sepolia",
-    chainId: "11155111",
+    network: network.name,
+    chainId,
     timestamp: new Date().toISOString(),
     txHash,
-    gitCommit: process.env.AITBC_DEPLOY_COMMIT || "1ff11a641",
+    gitCommit: process.env.AITBC_DEPLOY_COMMIT || gitCommit,
     note:
       process.env.AITBC_DEPLOY_NOTE ||
       "Phase C1 (#1143) + #1149 consent (propose/accept managed registration). Sepolia rehearsal.",
