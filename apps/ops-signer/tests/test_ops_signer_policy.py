@@ -609,11 +609,14 @@ def test_admit_or_find_over_cap(tmp_path: Path):
 
 
 def test_ledger_prunes_rows_past_retention(tmp_path: Path):
-    """Rows older than RETENTION_SECONDS are deleted on the next admit —
-    the spends table (and its per-request SUM scan) stays bounded."""
+    """Reconciled rows older than RETENTION_SECONDS are deleted on the
+    next admit — the spends table (and its per-request SUM scan) stays
+    bounded. Hashless rows are exempt (#3491)."""
     led = _ledger(tmp_path)
     kw = {"memo": "S-1", "to_addr": payee_lower, "max_per_day": 10_000}
-    led.admit(100, **kw)
+    row_id = led.admit(100, **kw)
+    assert row_id is not None
+    led.record_tx_hash(row_id, "0x" + "ef" * 32)
     db = sqlite3.connect(tmp_path / "ledger.db")
     old_ts = time.time() - 8 * 86_400
     db.execute("UPDATE spends SET ts=?", (old_ts,))
@@ -622,3 +625,115 @@ def test_ledger_prunes_rows_past_retention(tmp_path: Path):
     led.admit_or_find(50, memo="S-2", to_addr=payee_lower, max_per_day=10_000)
     remaining = sqlite3.connect(tmp_path / "ledger.db").execute("SELECT COUNT(*) FROM spends").fetchone()[0]
     assert remaining == 1  # only the fresh row survives
+
+
+# --- hashless retry dedupe + reconcile (#3491) ---------------------------------
+
+
+def _backdate(tmp_path: Path, row_id: int, age_seconds: float) -> None:
+    db = sqlite3.connect(tmp_path / "ledger.db")
+    db.execute("UPDATE spends SET ts=? WHERE id=?", (time.time() - age_seconds, row_id))
+    db.commit()
+    db.close()
+
+
+def test_hashless_retry_dedupes_beyond_24h(tmp_path: Path):
+    """A hashless row older than the 24h cap window still blocks an
+    identical retry — the dedupe horizon is retention, not the window."""
+    led = _ledger(tmp_path)
+    kw = {"memo": "S-11", "to_addr": payee_lower, "max_per_day": 10_000}
+    kind, row_id, _ = led.admit_or_find(500, **kw)
+    assert kind == "admitted" and row_id is not None
+    _backdate(tmp_path, row_id, 2 * 86_400)  # past WINDOW, inside RETENTION
+    kind, found_id, _ = led.admit_or_find(500, **kw)
+    assert (kind, found_id) == ("in_flight", row_id)
+
+
+def test_hashed_retry_replays_beyond_24h(tmp_path: Path):
+    led = _ledger(tmp_path)
+    kw = {"memo": "S-12", "to_addr": payee_lower, "max_per_day": 10_000}
+    kind, row_id, _ = led.admit_or_find(500, **kw)
+    assert kind == "admitted" and row_id is not None
+    led.record_tx_hash(row_id, "0x" + "aa" * 32)
+    _backdate(tmp_path, row_id, 2 * 86_400)
+    kind, found_id, tx_hash = led.admit_or_find(500, **kw)
+    assert (kind, found_id, tx_hash) == ("replay", row_id, "0x" + "aa" * 32)
+
+
+def test_hashless_row_survives_retention_until_reconciled(tmp_path: Path):
+    """A hashless row older than RETENTION is NOT pruned — it is an
+    ambiguous send awaiting reconciliation. Once filled, the row is
+    prunable and an identical retry admits fresh."""
+    led = _ledger(tmp_path)
+    kw = {"memo": "S-13", "to_addr": payee_lower, "max_per_day": 10_000}
+    kind, row_id, _ = led.admit_or_find(500, **kw)
+    assert kind == "admitted" and row_id is not None
+    _backdate(tmp_path, row_id, 8 * 86_400)  # past RETENTION
+    # The prune runs inside this admit; the hashless row must survive.
+    kind, found_id, _ = led.admit_or_find(500, **kw)
+    assert (kind, found_id) == ("in_flight", row_id)
+    # Operator fills the hash -> the aged row is now prunable: the next
+    # identical request prunes it and admits fresh instead of replaying.
+    assert led.reconcile(row_id, "0x" + "bb" * 32)
+    kind, _, _ = led.admit_or_find(500, **kw)
+    assert kind == "admitted"
+    led.admit_or_find(50, memo="S-14", to_addr=payee_lower, max_per_day=10_000)
+    remaining = (
+        sqlite3.connect(tmp_path / "ledger.db").execute("SELECT COUNT(*) FROM spends WHERE id=?", (row_id,)).fetchone()[0]
+    )
+    assert remaining == 0
+
+
+def test_hashed_row_past_retention_is_pruned_and_readmits(tmp_path: Path):
+    led = _ledger(tmp_path)
+    kw = {"memo": "S-15", "to_addr": payee_lower, "max_per_day": 10_000}
+    kind, row_id, _ = led.admit_or_find(500, **kw)
+    assert kind == "admitted" and row_id is not None
+    led.record_tx_hash(row_id, "0x" + "cc" * 32)
+    _backdate(tmp_path, row_id, 8 * 86_400)
+    kind, _, _ = led.admit_or_find(500, **kw)
+    assert kind == "admitted"  # pruned before dedupe ran
+
+
+def test_unreconciled_lists_only_hashless_rows(tmp_path: Path):
+    led = _ledger(tmp_path)
+    kw = {"memo": "S-16", "to_addr": payee_lower, "max_per_day": 10_000}
+    kind, row_id, _ = led.admit_or_find(500, **kw)
+    assert kind == "admitted" and row_id is not None
+    led.admit_or_find(600, memo="S-17", to_addr=payee_lower, max_per_day=10_000)
+    led.record_tx_hash(row_id, "0x" + "dd" * 32)
+    rows = led.unreconciled()
+    assert len(rows) == 1
+    assert rows[0]["memo"] == "S-17" and rows[0]["amount_units"] == 600
+    assert rows[0]["to_addr"] == payee_lower
+
+
+def test_reconcile_never_overwrites_a_recorded_hash(tmp_path: Path):
+    led = _ledger(tmp_path)
+    kw = {"memo": "S-18", "to_addr": payee_lower, "max_per_day": 10_000}
+    _, row_id, _ = led.admit_or_find(500, **kw)
+    assert row_id is not None
+    led.record_tx_hash(row_id, "0x" + "ee" * 32)
+    assert led.reconcile(row_id, "0x" + "ff" * 32) is False
+    assert led.reconcile(999_999, "0x" + "00" * 32) is False
+    stored = sqlite3.connect(tmp_path / "ledger.db").execute("SELECT tx_hash FROM spends WHERE id=?", (row_id,)).fetchone()[0]
+    assert stored == "0x" + "ee" * 32
+
+
+def test_reconcile_cli_list_and_fill(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
+    """The operator path is a module CLI, not a socket op: list shows
+    hashless rows; fill records the hash the send landed under."""
+    from aitbc_ops_signer import reconcile as reconcile_mod
+
+    monkeypatch.setenv("OPS_LEDGER_PATH", str(tmp_path / "ledger.db"))
+    led = _ledger(tmp_path)
+    kw = {"memo": "S-19", "to_addr": payee_lower, "max_per_day": 10_000}
+    _, row_id, _ = led.admit_or_find(500, **kw)
+    assert row_id is not None
+    assert reconcile_mod.main(["list"]) == 0
+    assert reconcile_mod.main(["fill", str(row_id), "0x" + "ab" * 32]) == 0
+    assert led.unreconciled() == []
+    # a second fill on the now-hashed row fails loudly
+    assert reconcile_mod.main(["fill", str(row_id), "0x" + "00" * 32]) == 1
+    with pytest.raises(SystemExit):
+        reconcile_mod.main(["bogus"])
