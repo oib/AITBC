@@ -67,13 +67,21 @@ def _normalize_sell_lock(lock: dict[str, Any]) -> dict[str, Any]:
 
 
 def _sell_gate() -> None:
-    """Fail closed: no sell feature when the escrow is unconfigured."""
-    from .sell_escrow_monitor import sell_config_status
+    """Fail closed: no sell feature when the escrow is unconfigured or the
+    monitor loop is proven dead (#3350 — a lane that exited at startup used
+    to keep issuing quotes for locks nothing would release or refund).
+    ``alive`` is tri-state: None means the loop has never run in this
+    process (tests, CLI probes) — unknown is not proven dead, so only an
+    explicit False refuses."""
+    from .sell_escrow_monitor import sell_config_status, sell_monitor_liveness
 
     enabled, reason = sell_config_status()
     if not enabled:
         logger.warning("Sell escrow disabled: %s", redact_text(reason))
         raise HTTPException(status_code=503, detail="Sell escrow disabled")
+    if sell_monitor_liveness()["alive"] is False:
+        logger.warning("Sell escrow monitor is not running — refusing sell quote")
+        raise HTTPException(status_code=503, detail="Sell escrow monitor is not running")
 
 
 def _check_sell_quote_rate_limit(ait_address: str) -> None:
