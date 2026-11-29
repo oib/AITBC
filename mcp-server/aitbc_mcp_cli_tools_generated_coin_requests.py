@@ -145,7 +145,7 @@ def aitbc_coin_requests_execute(
 
 @mcp.tool(annotations=ToolAnnotations(read_only_hint=True, open_world_hint=False))
 def aitbc_coin_requests_list(
-    status: Annotated[str | None, Field(description="Filter by status (pending, approved, rejected, expired)")] = None,
+    status: Annotated[str | None, Field(description="Filter by status (pending, approved, rejected, expired, failed)")] = None,
     sender: Annotated[str | None, Field(description="Filter by sender")] = None,
     db_path: Annotated[
         str | None, Field(description="Read/write a specific ledger sqlite file instead of the configured AGENT_DB_PATH")

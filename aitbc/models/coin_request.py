@@ -22,6 +22,10 @@ class CoinRequestStatus(StrEnum):
     APPROVED = "approved"
     REJECTED = "rejected"
     EXPIRED = "expired"
+    # Written by the WS coin path when a signed payout fails after the claim
+    # marker lands (#3410) — without this member every ORM load of such a row
+    # raises LookupError.
+    FAILED = "failed"
 
 
 class CoinRequest(Base):
