@@ -7,32 +7,7 @@ import { network as hardhatNetwork } from "hardhat";
 const connection = await hardhatNetwork.getOrCreate();
 const { ethers } = connection;
 import fs from "fs";
-
-// #3653: record keys are not always artifact names — deploy-automation
-// records "AgentMarketV2" while the artifact/contract is
-// AgentMarketplaceV2. Map known record keys to factory names; unknown
-// keys fall back to the key itself.
-const RECORD_KEY_TO_ARTIFACT = {
-  AgentMarketV2: "AgentMarketplaceV2",
-};
-
-/**
- * Normalize the three record shapes into [{key, address}]:
- *  - array records: [{contract, address, ...}] (deployments-*.json)
- *  - {contracts: {name: address}} maps (the retired deployments.json shape)
- *  - flat {name: address} maps (deploy-automation's deployments-<net>.json)
- */
-function normalizeDeployments(raw) {
-  if (Array.isArray(raw)) {
-    return raw
-      .filter((e) => e && e.address && (e.contract || e.name))
-      .map((e) => ({ key: e.contract || e.name, address: e.address }));
-  }
-  const map = raw.contracts && typeof raw.contracts === "object" ? raw.contracts : raw;
-  return Object.entries(map)
-    .filter(([, v]) => typeof v === "string" && ethers.isAddress(v))
-    .map(([key, address]) => ({ key, address }));
-}
+import { artifactCandidatesFor, normalizeDeployments, RECORD_KEY_TO_ARTIFACT } from "./deployment-records.js";
 
 async function main() {
   console.log("=== AITBC Smart Contract Deployment Verification ===");
@@ -170,10 +145,9 @@ async function verifyContract(key, address) {
 
     // Try to get contract instance — record keys may differ from artifact
     // names (#3653), so try the mapped artifact name first, then the key.
-    const candidates = [RECORD_KEY_TO_ARTIFACT[key] || key, key];
     let contract;
     let lastErr;
-    for (const artifactName of [...new Set(candidates)]) {
+    for (const artifactName of artifactCandidatesFor(key)) {
       try {
         const factory = await ethers.getContractFactory(artifactName);
         contract = factory.attach(address);
