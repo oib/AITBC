@@ -51,6 +51,13 @@ contract EscrowService is Ownable, ReentrancyGuard, Pausable {
     uint256 public emergencyReleaseQuorum = 3; // Minimum arbiters required to vote
     uint256 public emergencyReleaseTimelock = 1 hours; // Time lock after approval before execution
 
+    /// @dev #3510: buyer self-cancellation of a ProtectedCompute escrow is
+    /// bounded to this window after funding. Later refunds are pro-rated —
+    /// the provider keeps the elapsed share of principal and the platform
+    /// keeps the elapsed share of the fee — so a buyer cannot claw back 100%
+    /// of principal+fee one second before the rental window ends.
+    uint256 public constant COMPUTE_CANCELLATION_WINDOW = 15 minutes;
+
     // Structs
     struct EscrowAccount {
         uint256 escrowId;
@@ -649,6 +656,10 @@ contract EscrowService is Ownable, ReentrancyGuard, Pausable {
         );
     }
 
+    function _payout(address _to, uint256 _amount) internal {
+        require(paymentToken.transfer(_to, _amount), "Payout transfer failed");
+    }
+
     /**
      * @dev Sets release condition for escrow
      * @param _escrowId ID of the escrow
@@ -965,10 +976,37 @@ contract EscrowService is Ownable, ReentrancyGuard, Pausable {
 
         escrow.isRefunded = true;
 
-        // The depositor paid amount + platformFee in for every escrow type
-        // (_transferTokensForEscrow), so a refund must return both — not only
-        // for ProtectedCompute — or the fee stays stranded in the contract.
-        uint256 refundAmount = escrow.amount + escrow.platformFee;
+        uint256 refundAmount;
+        if (
+            escrow.escrowType == EscrowType.ProtectedCompute &&
+            block.timestamp >= escrow.creationTime + COMPUTE_CANCELLATION_WINDOW
+        ) {
+            // #3510: past the cancellation window the escrow is pro-rated by
+            // elapsed delivery time. window == duration > 0 by construction
+            // and elapsed < window because the TimeBased check above already
+            // required block.timestamp < releaseTime.
+            // Raw mul/div is safe here: escrow.amount is capped at
+            // maxEscrowAmount (1e22) and elapsed is real elapsed time, so the
+            // product cannot approach 2^256.
+            uint256 window = escrow.releaseTime - escrow.creationTime;
+            uint256 elapsed = block.timestamp - escrow.creationTime;
+            uint256 providerShare = (escrow.amount * elapsed) / window;
+            uint256 feeShare = (escrow.platformFee * elapsed) / window;
+
+            if (providerShare > 0) {
+                _payout(escrow.beneficiary, providerShare);
+            }
+            if (feeShare > 0) {
+                _payout(owner(), feeShare);
+                emit PlatformFeeCollected(_escrowId, feeShare, owner());
+            }
+            refundAmount = (escrow.amount - providerShare) + (escrow.platformFee - feeShare);
+        } else {
+            // The depositor paid amount + platformFee in for every escrow type
+            // (_transferTokensForEscrow), so a refund must return both — not only
+            // for ProtectedCompute — or the fee stays stranded in the contract.
+            refundAmount = escrow.amount + escrow.platformFee;
+        }
 
         _payout(escrow.depositor, refundAmount);
 
