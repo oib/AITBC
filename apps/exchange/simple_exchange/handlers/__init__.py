@@ -154,6 +154,10 @@ class ExchangeAPIHandler(BaseHandler, MarketMixin, ExchangeMixin, BridgeMixin):
         else:
             self.send_error(404, "Not Found")
 
+    def do_HEAD(self):
+        """HEAD routes like GET (#3232); the FastAPI adapter strips the body."""
+        self.do_GET()
+
     def do_DELETE(self):
         parsed = urllib.parse.urlparse(self.path)
         path = parsed.path
