@@ -50,3 +50,13 @@ ignored and the deployed database is used instead. To run against a copy:
 ```bash
 URL=sqlite:///path/to/copy.db PYTHONPATH=src ../../venv/bin/python -m alembic upgrade head
 ```
+
+## Paid compute admission
+
+Paid compute admission is read-only validation before a request is enqueued; it never initiates a transaction or moves funds.
+
+- `EDGE_ESCROW_PROVIDER_WALLET` is the canonical provider wallet expected on the locked chain escrow.
+- `EDGE_MIN_ESCROW_AIT` is the positive per-request escrow floor in AIT.
+- Neither setting has a default. Paid compute returns HTTP 503 if either is missing or the provider wallet is malformed. An invalid floor is rejected when settings load.
+- The caller needs a signed JWT `wallet` claim matching the escrow buyer. That claim must come from wallet-authenticated agent login or another trusted issuer; Edge only consumes the verified claim.
+- `expected_amount` remains an optional caller-declared ceiling checked in addition to the operator floor. It cannot reduce or bypass `EDGE_MIN_ESCROW_AIT`.
