@@ -1,8 +1,9 @@
 """Coin request registration and execution endpoints.
 
 Ported from the Hermes service in v0.5.9 §2. These are hub-only endpoints. `/execute`
-signs and submits a blockchain transaction from the genesis wallet; `/register` is how
-a request that originated on a follower island gets a row here first.
+signs and submits a blockchain transaction from the faucet wallet (FAUCET_* keys,
+#3406); `/register` is how a request that originated on a follower island gets a row
+here first.
 
 Authority note (V23-62, tightened #3401): the stored request is the authority for *what* gets paid.
 The API key answers "may this caller ask the hub to execute something", which is a
@@ -480,8 +481,9 @@ def remote_execute_coin_request(
 ) -> dict[str, Any]:
     """
     Execute an approved coin request forwarded from a follower node.
-    Hub-only endpoint — requires COORDINATOR_API_KEY authentication.
-    Signs and submits the transaction using the genesis wallet.
+    Hub-only endpoint — authenticated by FOLLOWER_API_KEY (COORDINATOR_API_KEY only
+    under the AITBC_ALLOW_LEGACY_SHARED_KEYS migration hatch, see _require_api_key).
+    Signs and submits the transaction using the faucet wallet.
     """
     _require_api_key(x_api_key)
 
@@ -567,10 +569,12 @@ def remote_execute_coin_request(
         claim, signed_tx = _prepare_attempt(tx_service, req.request_id, claim, amount, recipient)
         tx_hash = _submit_signed_tx(tx_service, signed_tx)
     except HTTPException:
-        # Only pre-submit failures may release the claim: signing failure and
-        # the missing-tx-hash 502 mean nothing reached the node. Anything raised
-        # by the POST itself is ambiguous — the node may have accepted it — so
-        # the claim (with the nonce) stays and the retry reconciles.
+        # Only failures from BEFORE the nonce claim may release it: a signing
+        # failure means nothing was ever submitted. Once `_prepare_attempt`
+        # returned, `claim` carries `:nonce=N` — including on the
+        # missing-tx-hash 502, where the node may still have accepted the
+        # transaction — so `_release_claim_for_safe_exit` keeps the claim and
+        # a retry reconciles against the chain.
         _release_claim_for_safe_exit(req.request_id, claim)
         raise
     except _OPS_ERRORS as e:

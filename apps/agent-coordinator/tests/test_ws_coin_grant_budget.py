@@ -116,7 +116,6 @@ def test_old_grants_outside_the_window_do_not_trip(monkeypatch, tmp_path):
     monkeypatch.setenv("AGENT_DB_PATH", str(db))
     monkeypatch.setenv("HERMES_DB_PATH", str(db))
     fake_tx = _signable(monkeypatch)
-    monkeypatch.setattr(agent_stream, "_record_coin_request", lambda *a: None)
     monkeypatch.setattr(
         agent_stream,
         "_get_approval_strategy",
