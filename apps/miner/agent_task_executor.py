@@ -128,6 +128,26 @@ def _inbox_failure_is_fatal(state: dict[str, Any], msg_id: str, exc: BaseExcepti
     return isinstance(exc, _PERMANENT_ERRORS) or fails[msg_id] >= _INBOX_MAX_FAILURES
 
 
+def _dispatch_inbox_message(
+    message_type: str,
+    message: dict[str, Any],
+    content: dict[str, Any],
+    provider_wallet: str,
+    price_table: dict[str, dict[str, Any]],
+    state: dict[str, Any],
+) -> str | None:
+    """Route a parsed envelope to its handler; returns the stats outcome."""
+    if message_type == "task_request":
+        return _handle_task_request(message, content, AGENT_EXECUTOR_ID, provider_wallet, price_table, state)
+    if message_type == "task_accept":
+        return _handle_task_accept(message, content, AGENT_EXECUTOR_ID, provider_wallet, state)
+    if message_type == "task_attest":
+        return _handle_task_attest(message, content, AGENT_EXECUTOR_ID, provider_wallet, state)
+    if message_type == "task_reject":
+        _handle_task_reject(message, content, state)
+    return None
+
+
 # --- Configuration ---------------------------------------------------------
 
 COORDINATOR_URL = os.environ.get("AGENT_COORDINATOR_URL") or os.environ.get("COORDINATOR_URL", "https://hub.aitbc.invalid")
@@ -1700,14 +1720,7 @@ def _process_inbox_message(
         # One malformed envelope must not abort the sweep — transient
         # failures leave the message unread for the next pass (#1488) while
         # permanent ones are dropped (#3683).
-        if message_type == "task_request":
-            outcome = _handle_task_request(message, content, AGENT_EXECUTOR_ID, provider_wallet, price_table, state)
-        elif message_type == "task_accept":
-            outcome = _handle_task_accept(message, content, AGENT_EXECUTOR_ID, provider_wallet, state)
-        elif message_type == "task_attest":
-            outcome = _handle_task_attest(message, content, AGENT_EXECUTOR_ID, provider_wallet, state)
-        elif message_type == "task_reject":
-            _handle_task_reject(message, content, state)
+        outcome = _dispatch_inbox_message(message_type, message, content, provider_wallet, price_table, state)
     except _OPS_ERRORS as e:
         if _inbox_failure_is_fatal(state, msg_id, e):
             # Deterministic data-shape failure, or transient failures that
