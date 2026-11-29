@@ -571,6 +571,11 @@ def init_db() -> None:
     # casing matches.
     conn.execute("CREATE INDEX IF NOT EXISTS idx_eth_deposits_recipient_lower ON eth_deposits(LOWER(recipient))")
 
+    # Same treatment for get_deposit_by_tx_hash (#3324): its
+    # WHERE lower(tx_hash) IN (?, ?) cannot use the tx_hash UNIQUE index,
+    # so every per-hash route and every scanned tx full-scanned the table.
+    conn.execute("CREATE INDEX IF NOT EXISTS idx_eth_deposits_tx_hash_lower ON eth_deposits(LOWER(tx_hash))")
+
     conn.commit()
     conn.close()
 
