@@ -231,6 +231,7 @@ contract AgentBounty is Ownable, ReentrancyGuard, Pausable {
         onlyAuthorizedCreator
         sufficientBalance(_rewardAmount)
         beforeDeadline(_deadline)
+        whenNotPaused
         nonReentrant
         returns (uint256)
     {
@@ -302,6 +303,7 @@ contract AgentBounty is Ownable, ReentrancyGuard, Pausable {
         bountyExists(_bountyId)
         validBountyStatus(_bountyId, BountyStatus.ACTIVE)
         beforeDeadline(bounties[_bountyId].deadline)
+        whenNotPaused
         nonReentrant
         returns (uint256)
     {
@@ -358,6 +360,7 @@ contract AgentBounty is Ownable, ReentrancyGuard, Pausable {
         address _verifier
     ) external
         bountyExists(_bountyId)
+        whenNotPaused
         nonReentrant
     {
         Bounty storage bounty = bounties[_bountyId];
@@ -397,6 +400,7 @@ contract AgentBounty is Ownable, ReentrancyGuard, Pausable {
         string memory _reason
     ) external
         bountyExists(_bountyId)
+        whenNotPaused
         nonReentrant
     {
         Bounty storage bounty = bounties[_bountyId];
@@ -797,7 +801,9 @@ contract AgentBounty is Ownable, ReentrancyGuard, Pausable {
     }
 
     /**
-     * @dev Emergency pause function
+     * @dev Emergency pause function. Gates new bounties, submissions,
+     * verifications and disputes; expireBounty and resolveDispute stay open
+     * so a pause can never trap creator refunds or in-flight dispute escrow.
      */
     function pause() external onlyOwner {
         _pause();
