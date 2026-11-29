@@ -18,6 +18,8 @@ from enum import StrEnum
 
 from aitbc_shared import DatabaseConfig, ServiceSettings
 
+from .version import service_version
+
 
 def validated_cors_origins(origins: list[str]) -> list[str]:
     """Validate CORS origins - wildcard not allowed when credentials enabled."""
@@ -58,7 +60,7 @@ class Settings(ServiceSettings):
 
     # Application settings
     app_name: str = "AITBC Agent Coordinator"
-    app_version: str = "1.0.0"
+    app_version: str = service_version()
     environment: Environment = Environment.DEVELOPMENT
     debug: bool = False
 
