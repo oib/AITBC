@@ -90,8 +90,10 @@ contract AgentDAOExecuteTimelock3591Test is Test {
         dao.queue(t, v, c, keccak256(bytes("emergency")));
 
         // deployer + two added signers reach multiSigRequired = 3.
+        vm.startPrank(address(timelock)); // #3601: signer administration is timelock-owned
         dao.addMultiSigSigner(address(0xA1));
         dao.addMultiSigSigner(address(0xA2));
+        vm.stopPrank();
         dao.approveMultiSig(pid);
         vm.prank(address(0xA1));
         dao.approveMultiSig(pid);
