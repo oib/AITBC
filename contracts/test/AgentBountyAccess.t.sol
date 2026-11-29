@@ -119,8 +119,21 @@ contract AgentBountyAccessTest is Test {
         // The recorded verifier is the actual caller, not a claimed address.
         assertEq(recordedVerifier, verifier);
 
+        // #3625: verification no longer pays — the payout is held for the
+        // challenge period so a dispute can still target it.
+        uint256 submitterBefore = token.balanceOf(submitter);
+        uint256 claimableAt = bounty.payoutChallengeDeadline(submissionId);
+        assertEq(claimableAt, block.timestamp + bounty.challengePeriod());
+        assertEq(token.balanceOf(submitter), submitterBefore);
+        (,,,,, AgentBounty.BountyStatus bStatus,,,,,,,) = bounty.getBounty(bountyId);
+        assertEq(uint256(bStatus), uint256(AgentBounty.BountyStatus.VERIFIED));
+
+        // After the challenge period anyone can trigger the payout.
+        vm.warp(claimableAt);
+        bounty.claimBountyPayout(bountyId, submissionId);
+
         // 2% success + 1% platform fee: winner gets 97% of the reward.
-        assertEq(token.balanceOf(submitter), REWARD - (REWARD * 300) / 10000);
+        assertEq(token.balanceOf(submitter), submitterBefore + REWARD - (REWARD * 300) / 10000);
     }
 
     function testRevokedVerifierCannotVerify() public {
@@ -221,13 +234,17 @@ contract AgentBountyDispute1469Test is AgentBountyAccessTest {
     }
 
     function test_CompletedBountyCannotBeDisputed() public {
-        // minAccuracy 80 < submitted accuracy 90: verification completes
-        // the bounty and pays the winner immediately.
+        // minAccuracy 80 < submitted accuracy 90: verification holds the
+        // payout for the challenge period (#3625); once claimed the
+        // bounty is COMPLETED and can no longer be disputed.
         uint256 bountyId = _createBounty();
         uint256 submissionId = _submit(bountyId, submitter);
         bounty.authorizeVerifier(verifier);
         vm.prank(verifier);
         bounty.verifySubmission(bountyId, submissionId, true, verifier);
+
+        vm.warp(block.timestamp + bounty.challengePeriod());
+        bounty.claimBountyPayout(bountyId, submissionId);
 
         vm.prank(creator);
         vm.expectRevert("Bounty not disputable");
@@ -258,6 +275,9 @@ contract AgentBountyZkAutoVerifyPinTest is AgentBountyAccessTest {
         bounty.authorizeVerifier(verifier);
         vm.prank(verifier);
         bounty.verifySubmission(bountyId, submissionId, true, verifier);
+        // #3625: the payout is held for the challenge period, then claimed.
+        vm.warp(block.timestamp + bounty.challengePeriod());
+        bounty.claimBountyPayout(bountyId, submissionId);
         assertEq(token.balanceOf(submitter), before + REWARD - (REWARD * 300) / 10000);
     }
 }
