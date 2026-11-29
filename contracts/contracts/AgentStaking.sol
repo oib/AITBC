@@ -30,6 +30,8 @@ contract AgentStaking is Ownable, ReentrancyGuard, Pausable, EIP712 {
     uint256 public unbondingPeriod = 7 days;
     uint256 public rewardDistributionInterval = 1 days;
     uint256 public platformFeePercentage = 100; // 1% platform fee
+    // Deprecated (#3531): unbonding cannot begin before endTime, so no exit
+    // is ever "early" — kept only so the public getter stays in the ABI.
     uint256 public earlyUnbondPenalty = 1000; // 10% penalty for early unbonding
 
     // Rate limiting state variables
@@ -508,26 +510,20 @@ contract AgentStaking is Ownable, ReentrancyGuard, Pausable, EIP712 {
         require(block.timestamp >= stake.endTime + unbondingPeriod, "Unbonding period not ended");
 
         uint256 totalAmount = stake.amount;
-
-        // Apply early unbonding penalty if applicable
+        // #3531: no early-exit penalty here. unbondStake already requires
+        // block.timestamp >= endTime, so an exit can never *begin* before
+        // the lock ends — the old `timestamp < endTime + 30 days` window
+        // therefore penalised every prompt on-time exit (complete at
+        // endTime + unbondingPeriod) while rewarding stakers who waited
+        // 30+ days. earlyUnbondPenalty stays as a deprecated getter for
+        // ABI compatibility but is no longer applied.
         uint256 penalty = 0;
-        if (block.timestamp < stake.endTime + 30 days) {
-            penalty = (totalAmount * earlyUnbondPenalty) / 10000;
-            totalAmount -= penalty;
-        }
 
         // Settle principal: COMPLETED status, metrics/pool unwind, transfer.
         // Shared with withdrawSlashedStake via _settleStakeExit -- the contract
         // is at the 24KB size limit, so the two exit paths cannot each carry
         // an inlined copy.
         _settleStakeExit(stake, totalAmount);
-
-        // The early-exit penalty goes to the owner/treasury — it used to stay
-        // in the contract, inflating the balance with funds nobody could
-        // withdraw (#1112).
-        if (penalty > 0) {
-            _payout(owner(), penalty);
-        }
 
         // accumulatedRewards is informational only: stake-level APY accrual
         // has no funding source, so paying it here would drain other
