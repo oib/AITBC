@@ -957,6 +957,21 @@ contract AIPowerRental is Ownable, ReentrancyGuard, Pausable {
         }
 
         uint256 remainder = unspent - _resolutionAmount;
+        if (_resolveInFavorOfProvider) {
+            // #3632: a provider win means the agreement was earned — the
+            // platform fee is owed to feeRecipient, not refunded to the
+            // losing consumer. Only the fee slice of the remainder is
+            // routed; any excess (award below price) still refunds the
+            // depositor. On a consumer win the fee stays waived.
+            uint256 feePortion = remainder < agreement.platformFee ? remainder : agreement.platformFee;
+            if (feePortion > 0) {
+                require(
+                    paymentToken.transfer(feeRecipient, feePortion),
+                    "Platform fee transfer failed"
+                );
+                remainder -= feePortion;
+            }
+        }
         if (remainder > 0) {
             require(
                 paymentToken.transfer(agreement.consumer, remainder),
