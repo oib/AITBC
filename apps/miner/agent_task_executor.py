@@ -1446,6 +1446,35 @@ def _deliver_and_release(
     return "executed"
 
 
+def _handle_task_reject(
+    message: dict[str, Any],
+    content: dict[str, Any],
+    state: dict[str, Any],
+) -> None:
+    """Drop a quote on the quoting buyer's ``task_reject`` (#3676).
+
+    A third party who reads ``task_id`` off the public escrow lock could
+    otherwise reject our quote — the buyer's paid ``task_accept`` would be
+    ignored (escrow locked until expiry) or a finished task's release quote
+    dropped. Same sender binding as ``task_accept``/``task_attest``.
+    """
+    task_id = str(content.get("task_id") or "")
+    quote = state["quotes"].get(task_id)
+    if quote is None:
+        return
+    buyer = str(message.get("sender") or "")
+    quoted_buyer = str(quote.get("buyer") or "")
+    if quoted_buyer and buyer.strip() != quoted_buyer:
+        logger.warning(
+            "TaskReject for %s from %s does not match quoting buyer %s — quote kept",
+            task_id,
+            buyer,
+            quoted_buyer,
+        )
+        return
+    state["quotes"].pop(task_id, None)
+
+
 def _process_inbox_message(
     message: dict[str, Any],
     done: list[str],
@@ -1485,7 +1514,7 @@ def _process_inbox_message(
         elif message_type == "task_attest":
             outcome = _handle_task_attest(message, content, AGENT_EXECUTOR_ID, provider_wallet, state)
         elif message_type == "task_reject":
-            state["quotes"].pop(content.get("task_id", ""), None)
+            _handle_task_reject(message, content, state)
     except _OPS_ERRORS as e:
         logger.error("Inbox message %s (%s) handling failed: %s", msg_id, message_type, e)
         return
