@@ -436,16 +436,25 @@ class TestExpireOrdering:
 
 
 class TestEscrowEvidenceStamping:
-    """The message hook records delivery/attestation evidence on LOCKED rows."""
+    """The message hook records delivery/attestation evidence on LOCKED rows.
 
-    def _req(self, message_type: str, content: dict) -> SendMessageRequest:
-        return SendMessageRequest(sender="buyer", recipient="provider", content=content, message_type=message_type)
+    #3435: stamping now requires a ``verified`` envelope signed by the
+    escrow's bound party — ``PROVIDER`` for ``task_result``, ``BUYER`` for
+    ``task_attest``.
+    """
+
+    def _req(self, message_type: str, content: dict, signer: str | None = None) -> SendMessageRequest:
+        return SendMessageRequest(
+            sender="buyer", recipient="provider", content=content, message_type=message_type, signer=signer
+        )
 
     def test_task_result_stamps_delivery(self, env):
         escrow, _rpc = env
         entry = _locked(escrow, "t-ev")
 
-        _note_task_escrow_evidence(self._req("task_result", {"task_id": "t-ev", "status": "success"}), "m1")
+        _note_task_escrow_evidence(
+            self._req("task_result", {"task_id": "t-ev", "status": "success"}, signer=PROVIDER), "m1", "verified"
+        )
 
         assert entry.metadata["result_delivered_at"]
         assert entry.metadata["result_delivered_message_id"] == "m1"
@@ -454,7 +463,9 @@ class TestEscrowEvidenceStamping:
         escrow, _rpc = env
         entry = _locked(escrow, "t-evf")
 
-        _note_task_escrow_evidence(self._req("task_result", {"task_id": "t-evf", "status": "failed"}), "m2")
+        _note_task_escrow_evidence(
+            self._req("task_result", {"task_id": "t-evf", "status": "failed"}, signer=PROVIDER), "m2", "verified"
+        )
 
         assert "result_delivered_at" not in entry.metadata
 
@@ -467,7 +478,9 @@ class TestEscrowEvidenceStamping:
         entry = _locked(escrow, "t-evatt")
 
         _note_task_escrow_evidence(
-            self._req("task_attest", {"task_id": "t-evatt", "job_tx_hash": JOB_TX, "result_hash": "0xrh"}), "m3"
+            self._req("task_attest", {"task_id": "t-evatt", "job_tx_hash": JOB_TX, "result_hash": "0xrh"}, signer=BUYER),
+            "m3",
+            "verified",
         )
 
         assert entry.metadata["attestation_claimed_job_tx_hash"] == JOB_TX
@@ -479,7 +492,9 @@ class TestEscrowEvidenceStamping:
         entry = _locked(escrow, "t-evt")
         escrow.refund(entry.escrow_id)
 
-        _note_task_escrow_evidence(self._req("task_result", {"task_id": "t-evt", "status": "success"}), "m4")
+        _note_task_escrow_evidence(
+            self._req("task_result", {"task_id": "t-evt", "status": "success"}, signer=PROVIDER), "m4", "verified"
+        )
 
         assert "result_delivered_at" not in entry.metadata
 
