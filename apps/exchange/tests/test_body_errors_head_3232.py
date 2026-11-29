@@ -73,27 +73,14 @@ class TestSingleErrorBody:
 
     def test_body_rejected_is_not_swallowed_by_except_exception(self):
         """The swallow hazard: BaseException pedigree means handler-level
-        ``except Exception`` cleanup cannot catch it. The behavioral half
-        of this pin is the bridge-estimate test below, which exercises a
-        real ``except Exception`` wrapper end to end."""
+        ``except Exception`` cleanup cannot catch it. (The end-to-end half
+        of this proof targeted the frozen bridge handlers, which #3234
+        retired in the same wave — no surviving handler wraps the read in
+        ``except Exception``, so the pedigree assertion is the pin.)"""
         from apps.exchange.simple_exchange.handlers.base import BodyRejected
 
         assert not issubclass(BodyRejected, Exception)
         assert issubclass(BodyRejected, BaseException)
-
-    def test_bridge_estimate_invalid_json_is_single_400_not_500(self, client, exchange_db):
-        """End-to-end swallow pin on the frozen surface: handle_bridge_estimate
-        wraps the read in try/except Exception — pre-fix this path wrote the
-        400 body and then a second 500 body."""
-        import json
-
-        r = client.post(
-            "/v1/bridge/estimate",
-            content=b"{not json",
-            headers={"Content-Type": "application/json", "X-Api-Key": "test-key"},
-        )
-        assert r.status_code == 400
-        assert json.loads(r.content.decode()) == {"error": "Invalid JSON body"}
 
 
 class TestNonObjectBody:
@@ -129,8 +116,10 @@ class TestNonObjectBody:
 
 class TestHeadRouting:
     def test_head_matches_get_status_and_has_no_body(self, client):
-        get = client.get("/v1/bridge/status")
-        head = client.head("/v1/bridge/status")
+        # /health: public content-bearing GET route with no DB dependency. (The
+        # original pin path /v1/bridge/status was retired by #3234 in the same wave.)
+        get = client.get("/health")
+        head = client.head("/health")
         assert get.status_code == 200
         assert head.status_code == get.status_code
         assert head.content == b""
