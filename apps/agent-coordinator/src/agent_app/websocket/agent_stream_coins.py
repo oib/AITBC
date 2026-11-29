@@ -85,24 +85,55 @@ def _has_received_initial_coins(sender: str, wallet_address: str) -> bool | None
         return None
 
 
-def _submit_transaction(transaction: dict[str, Any]) -> dict[str, Any] | None:
-    """Submit a signed transaction to the blockchain RPC."""
+def _submit_transaction(transaction: dict[str, Any]) -> dict[str, Any]:
+    """Submit a signed transaction to the blockchain RPC.
+
+    Always returns a dict carrying ``_outcome`` (#3402):
+
+    - ``"ok"`` — the node admitted the tx (``success: true`` + hash).
+    - ``"rejected"`` — a DEFINITE refusal: HTTP 4xx or an explicit
+      ``success: false`` body. Nothing was admitted; marking the claim
+      FAILED is safe.
+    - ``"ambiguous"`` — timeout, connection error, 5xx or an unparseable
+      response. The node may already have admitted the tx to its mempool
+      (admission can take seconds behind the peer-fanout wait), so the
+      caller must keep the claim for reconciliation instead of marking it
+      FAILED — a FAILED row drops out of the prior-grant and budget probes
+      and the next REQUEST_COINS pays again.
+    """
+    rpc_url = os.getenv("BLOCKCHAIN_RPC_URL", BLOCKCHAIN_RPC_URL)
+    import httpx  # noqa: F811 — lazy rebind keeps sys.modules stubs working in tests
+
+    # Ensure chain_id is present in the transaction body
+    if "chain_id" not in transaction or not transaction.get("chain_id"):
+        transaction["chain_id"] = os.getenv("CHAIN_ID", "")
+
     try:
-        rpc_url = os.getenv("BLOCKCHAIN_RPC_URL", BLOCKCHAIN_RPC_URL)
-        import httpx  # noqa: F811 — lazy rebind keeps sys.modules stubs working in tests
-
-        # Ensure chain_id is present in the transaction body
-        if "chain_id" not in transaction or not transaction.get("chain_id"):
-            transaction["chain_id"] = os.getenv("CHAIN_ID", "")
-
         resp = httpx.post(f"{rpc_url}/rpc/transaction", json=transaction, timeout=10)
-        resp.raise_for_status()
-        result = resp.json()
-        logger.info("Transaction submitted: %s", result)
-        return cast(dict[str, Any], result)
     except _OPS_ERRORS as e:
         logger.error("Failed to submit transaction: %s", e)
-        return None
+        return {"success": False, "_outcome": "ambiguous", "error": str(e)}
+
+    status_code = getattr(resp, "status_code", 0)
+    if isinstance(status_code, int) and status_code >= 500:
+        logger.error("Transaction submit returned HTTP %s — outcome unknown", status_code)
+        return {"success": False, "_outcome": "ambiguous", "error": f"HTTP {status_code}"}
+    try:
+        resp.raise_for_status()
+    except _OPS_ERRORS as e:
+        logger.error("Transaction rejected by node: %s", e)
+        return {"success": False, "_outcome": "rejected", "error": str(e)}
+    try:
+        result = resp.json()
+    except _OPS_ERRORS as e:
+        logger.error("Unparseable transaction submit response: %s", e)
+        return {"success": False, "_outcome": "ambiguous", "error": str(e)}
+    if not isinstance(result, dict):
+        return {"success": False, "_outcome": "ambiguous", "error": "non-dict response"}
+    logger.info("Transaction submitted: %s", result)
+    result = dict(result)
+    result["_outcome"] = "ok" if result.get("success") else "rejected"
+    return cast(dict[str, Any], result)
 
 
 # The agent DB and the SQLAlchemy ``CoinRequest`` table are the SAME sqlite file and the
@@ -482,6 +513,27 @@ def _budgeted_claim_coin_request(
         return None, "unavailable", None
 
 
+def _annotate_claim_nonce(request_id: str, nonce: Any) -> None:
+    """Fold the attempt nonce into the ``claiming:`` marker so an ambiguous
+    submit can be found by a nonce lookup later — the same convention
+    ``/execute`` uses (#851/#3402). CAS on the in-flight claim; a lost race
+    is a no-op."""
+    conn = _agent_db_conn()
+    if conn is None:
+        return
+    try:
+        conn.execute(
+            "UPDATE coin_requests SET transaction_hash = transaction_hash || ':nonce=' || ? "  # nosec
+            "WHERE id = ? AND status = 'APPROVED' AND transaction_hash LIKE 'claiming:%' "
+            "AND transaction_hash NOT LIKE '%:nonce=%'",
+            (str(nonce), request_id),
+        )
+        conn.commit()
+        conn.close()
+    except _OPS_ERRORS as e:
+        logger.warning("Could not annotate coin-request claim %s with nonce: %s", request_id, e)
+
+
 def _finish_claimed_coin_request(request_id: str, tx_hash: str, *, failed: bool = False) -> None:
     """Replace the claim marker with the real tx hash, or mark the claim FAILED.
 
@@ -626,20 +678,50 @@ def _wallet_mismatch_response(
 def _sign_submit_claim(wallet_address: str, amount: int, claim_id: str) -> tuple[str, dict[str, Any] | None]:
     """Sign and submit a claimed grant. ``(tx_hash, None)`` or ``("", error)``.
 
-    Every failure path marks the claim FAILED so the ledger never shows an
-    in-flight claim for a payout that did not happen.
+    Pre-submit failures and definite node rejections mark the claim FAILED;
+    an ambiguous submit keeps the claim (with nonce) for reconciliation
+    (#3402) — the ledger must never show FAILED for a payout that may have
+    landed.
     """
     transaction = _agent_stream.TransactionService().generate_signed_transaction(wallet_address, amount)
     if not transaction:
         _finish_claimed_coin_request(claim_id, "", failed=True)
         return "", {"action": "coin_request_failed", "error": "Failed to generate signed transaction"}
+
+    # #3402: record the attempt nonce on the claim BEFORE submit — if the
+    # outcome comes back ambiguous the row keeps enough to reconcile by
+    # nonce, the same convention /execute uses (#851).
+    if transaction.get("nonce") is not None:
+        _annotate_claim_nonce(claim_id, transaction["nonce"])
+
     result = _agent_stream._submit_transaction(transaction)
-    if not result or not result.get("success"):
+    outcome = result.get("_outcome") if isinstance(result, dict) else None
+    if outcome is None:
+        # Test doubles return the bare node payload — infer the old contract.
+        outcome = "ok" if result and result.get("success") else "ambiguous"
+    tx_hash = result.get("transaction_hash", "") if isinstance(result, dict) else ""
+    if outcome == "ok" and tx_hash:
+        _finish_claimed_coin_request(claim_id, tx_hash)
+        return tx_hash, None
+    if outcome == "rejected":
         _finish_claimed_coin_request(claim_id, "", failed=True)
         return "", {"action": "coin_request_failed", "error": "Blockchain rejected transaction", "detail": result}
-    tx_hash = result.get("transaction_hash", "")
-    _finish_claimed_coin_request(claim_id, tx_hash)
-    return tx_hash, None
+    # Ambiguous (or ok-without-hash): the node may already have admitted the
+    # tx. FAILED would drop the row out of the prior-grant and budget probes
+    # and the next REQUEST_COINS would pay again — keep the APPROVED claim
+    # (with its nonce marker) so nothing re-grants until a human reconciles.
+    logger.warning(
+        "Coin grant submit ambiguous for %s — claim %s kept for reconciliation",
+        wallet_address,
+        claim_id,
+    )
+    return "", {
+        "action": "coin_request_received",
+        "request_id": claim_id,
+        "status": "pending_approval",
+        "reason": "transaction submit outcome unknown — the payout may have been admitted; "
+        "the claim is held for reconciliation",
+    }
 
 
 async def _grant_confirmation(
