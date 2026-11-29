@@ -63,7 +63,7 @@ class ContractEventSubscriber:
             "BountyIntegration": ["BountyCreated", "BountyCompleted"],
             "CrossChainBridge": ["BridgeInitiated", "BridgeCompleted"],
         }
-        self.last_processed_blocks: dict[str, int] = {}
+        self.last_processed_blocks: dict[str, int] = dict(self._load_checkpoints())
 
     def set_bridge(self, bridge: "BlockchainEventBridge") -> None:
         """Set the bridge instance for event handling."""
@@ -110,11 +110,18 @@ class ContractEventSubscriber:
         return {}
 
     def _save_checkpoints(self) -> None:
-        """Persist last processed block heights."""
+        """Persist last processed block heights.
+
+        Merges into the existing file rather than replacing it (#3748):
+        contracts absent from memory (unconfigured this run, or init failed
+        before they were seeded) must not lose their persisted checkpoint.
+        """
         try:
             _CHECKPOINT_DIR.mkdir(parents=True, exist_ok=True)
+            merged = self._load_checkpoints()
+            merged.update(self.last_processed_blocks)
             with open(_CHECKPOINT_PATH, "w", encoding="utf-8") as f:
-                json.dump(self.last_processed_blocks, f)
+                json.dump(merged, f)
         except _OPS_ERRORS as e:
             logger.warning("Could not save contract checkpoints to %s: %s", _CHECKPOINT_PATH, e)
 
@@ -132,13 +139,14 @@ class ContractEventSubscriber:
             current_height = head_data.get("height", 0)
             safe_height = max(0, current_height - _FINALITY_BLOCKS)
 
-            persisted = self._load_checkpoints()
+            # Checkpoints were already loaded from disk in __init__ (#3748) —
+            # a failed /head here must not discard them.
             for contract in self.contract_addresses:
                 if not self.contract_addresses[contract]:
                     continue
-                if contract in persisted:
+                if contract in self.last_processed_blocks:
                     # Cap at the safe height so we always re-scan the finality window
-                    self.last_processed_blocks[contract] = min(persisted[contract], safe_height)
+                    self.last_processed_blocks[contract] = min(self.last_processed_blocks[contract], safe_height)
                     logger.info(
                         "Resumed %s checkpoint at %s (head: %s)",
                         contract,
@@ -273,9 +281,14 @@ class ContractEventSubscriber:
         if self._bridge:
             await self._bridge.handle_bridge_event(log)
 
-    def stop(self) -> None:
+    async def stop(self) -> None:
         """Stop the contract event subscriber."""
         self._running = False
-        self._client = None
+        client, self._client = self._client, None
+        if client is not None:
+            try:
+                await client.close()
+            except _OPS_ERRORS as e:
+                logger.debug("Error closing contract subscriber HTTP client: %s", e)
         self._save_checkpoints()
         logger.info("Contract event subscriber stopped")
