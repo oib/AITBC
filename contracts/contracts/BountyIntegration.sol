@@ -348,8 +348,9 @@ contract BountyIntegration is Ownable, ReentrancyGuard {
             require(provider == submitter, "Attested performance not from submitter");
             _requireIndependentVerifier(msg.sender, perfMap.bountyId, perfMap.submissionId);
 
-            // Update agent staking metrics
-            agentStaking.updateAgentPerformance(submitter, accuracy, accuracy >= autoVerificationThreshold);
+            // Update agent staking metrics — best-effort (#3635): a
+            // staking-side revert must not block the auto-verify below.
+            try agentStaking.updateAgentPerformance(submitter, accuracy, accuracy >= autoVerificationThreshold) {} catch {}
 
             // Auto-verify bounty if conditions are met
             _autoVerifyBounty(perfMap.bountyId, perfMap.submissionId, accuracy, responseTime);
@@ -606,8 +607,11 @@ contract BountyIntegration is Ownable, ReentrancyGuard {
             require(_integrator != submitter && _integrator != creator, "Integrator cannot verify own submission");
             agentBounty.verifySubmission(perfMap.bountyId, perfMap.submissionId, true, address(this));
 
-            // Update agent staking metrics
-            agentStaking.updateAgentPerformance(submitter, accuracy, true);
+            // Update agent staking metrics — best-effort (#3635): a
+            // staking-side revert (unsupported agent, update delay) must
+            // not roll back the verification that just landed or
+            // terminally FAIL the mapping.
+            try agentStaking.updateAgentPerformance(submitter, accuracy, true) {} catch {}
         }
         // Batch processing used to leave every mapping PENDING forever —
         // mark it so the same mapping cannot be re-verified (#1114).

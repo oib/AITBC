@@ -526,4 +526,81 @@ contract BountyIntegrationFuzzTest is Test {
         assertGt(bounty.payoutChallengeDeadline(submissionId), 0);
         assertTrue(_autoCompletedEmitted());
     }
+
+    // ---------- #3635 pins: staking revert must not fail verification ----------
+
+    /// AgentStaking.updateAgentPerformance reverts for an unsupported
+    /// agent — pre-fix that rolled back verifySubmission and terminally
+    /// FAILed the mapping. Post-fix the staking leg is best-effort.
+    function test_StakingRevertKeepsMappingCompleted() public {
+        (AIToken token, AgentBounty bounty,, BountyIntegration integ,,) = _realFixture();
+        address unsupported = address(0x77); // never addSupportedAgent'd
+
+        uint256 reward = 200 * 10 ** 18;
+        vm.warp(1 days + 1);
+        token.mint(address(this), reward * 2);
+        token.transfer(CREATOR, reward * 2);
+        vm.prank(CREATOR);
+        token.approve(address(bounty), reward * 2);
+        vm.prank(CREATOR);
+        uint256 bountyId = bounty.createBounty(
+            "t", "d", reward, AgentBounty.BountyTier.BRONZE,
+            keccak256("criteria"), 80, block.timestamp + 1 days, 5, false
+        );
+        vm.prank(unsupported);
+        uint256 submissionId = bounty.submitBountySolution(bountyId, "", keccak256("perf-unsup"), 95, 1200);
+        vm.prank(integrator);
+        uint256 mappingId = integ.mapPerformanceToBounty(keccak256("perf-unsup"), bountyId, submissionId);
+
+        (,,, BountyIntegration.IntegrationStatus st,,,) = integ.getPerformanceMapping(mappingId);
+        assertEq(uint256(st), uint256(BountyIntegration.IntegrationStatus.COMPLETED));
+        (,,,,,, AgentBounty.SubmissionStatus subSt,) = bounty.getSubmission(submissionId);
+        assertEq(uint256(subSt), uint256(AgentBounty.SubmissionStatus.VERIFIED));
+    }
+
+    /// Same decoupling on the handlePerformanceVerified path: the staking
+    /// update runs before _autoVerifyBounty, so its revert used to
+    /// prevent the verification entirely. #3621: accuracy is attested via
+    /// a real PerformanceVerifier record whose provider is the submitter.
+    function test_HandlePerformanceVerifiedSurvivesStakingRevert() public {
+        (AIToken token, AgentBounty bounty,, BountyIntegration integ, AIPowerRental rental, PerformanceVerifier pv) =
+            _realFixture();
+        address unsupported = address(0x77); // never addSupportedAgent'd
+        bytes32 perfHash = keccak256("perf-hpv-unsup");
+
+        uint256 reward = 200 * 10 ** 18;
+        vm.warp(1 days + 1);
+        token.mint(address(this), reward * 2);
+        token.transfer(CREATOR, reward * 2);
+        vm.prank(CREATOR);
+        token.approve(address(bounty), reward * 2);
+        vm.prank(CREATOR);
+        uint256 bountyId = bounty.createBounty(
+            "t", "d", reward, AgentBounty.BountyTier.BRONZE,
+            keccak256("criteria"), 80, block.timestamp + 1 days, 5, false
+        );
+        vm.prank(unsupported);
+        uint256 submissionId = bounty.submitBountySolution(bountyId, "", perfHash, 85, 1200);
+        vm.prank(integrator);
+        integ.mapPerformanceToBounty(perfHash, bountyId, submissionId);
+
+        // Attested record at accuracy 95 (>= autoVerificationThreshold):
+        // provider must be the submitter, so the rental names `unsupported`.
+        rental.authorizeProvider(unsupported);
+        rental.authorizeConsumer(address(this));
+        vm.prank(address(this));
+        uint256 agreementId = rental.createRental(unsupported, address(this), 3600, 1 ether, "GPU", 1);
+        pv.authorizeOracle(address(0x0E), 100);
+        uint256 verificationId = pv.submitPerformance(
+            agreementId, 500, 95, 99, 1, 1, 1, 1, "", ""
+        );
+        vm.prank(address(0x0E));
+        pv.verifyPerformance(verificationId, true, "ok");
+
+        vm.prank(integrator);
+        integ.handlePerformanceVerified(verificationId, perfHash);
+
+        (,,,,,, AgentBounty.SubmissionStatus subSt,) = bounty.getSubmission(submissionId);
+        assertEq(uint256(subSt), uint256(AgentBounty.SubmissionStatus.VERIFIED));
+    }
 }
