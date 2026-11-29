@@ -81,6 +81,7 @@ contract TreasuryManager is ITreasuryManager, Ownable, ReentrancyGuard, Pausable
     event FundsAllocated(uint256 indexed allocationId, string indexed category, address indexed recipient, uint256 amount);
     event FundsReleased(uint256 indexed allocationId, address indexed recipient, uint256 amount);
     event AllocationCompletedEvent(uint256 indexed allocationId);
+    event AllocationCancelled(uint256 indexed allocationId, uint256 cancelledAmount);
     event TreasuryDeposited(address indexed depositor, uint256 amount);
     event TreasuryWithdrawn(address indexed recipient, uint256 amount);
     event CategoryDeactivated(string indexed category);
@@ -88,6 +89,7 @@ contract TreasuryManager is ITreasuryManager, Ownable, ReentrancyGuard, Pausable
     // Errors
     error InvalidAmount(uint256 amount);
     error InvalidCategory(string category);
+    error InvalidRecipient(address recipient);
     error InsufficientBudget(string category, uint256 requested, uint256 available);
     error AllocationNotFound(uint256 allocationId);
     error AllocationCompletedError(uint256 allocationId);
@@ -105,6 +107,14 @@ contract TreasuryManager is ITreasuryManager, Ownable, ReentrancyGuard, Pausable
         if (bytes(category).length == 0 || !budgetCategories[category].isActive) {
             revert InvalidCategory(category);
         }
+        _;
+    }
+
+    /// #3607: a zero recipient can never receive releaseVestedFunds (OZ
+    /// safeTransfer reverts on to == 0), which would reserve the amount
+    /// forever with no cancel path.
+    modifier validRecipient(address recipient) {
+        if (recipient == address(0)) revert InvalidRecipient(recipient);
         _;
     }
 
@@ -239,6 +249,7 @@ contract TreasuryManager is ITreasuryManager, Ownable, ReentrancyGuard, Pausable
         whenNotPaused
         validAmount(amount)
         validCategory(category)
+        validRecipient(recipient)
         nonReentrant
     {
         BudgetCategory storage budgetCategory = budgetCategories[category];
@@ -300,6 +311,7 @@ contract TreasuryManager is ITreasuryManager, Ownable, ReentrancyGuard, Pausable
         whenNotPaused
         validAmount(amount)
         validCategory(category)
+        validRecipient(recipient)
         nonReentrant
     {
         if (vestingPeriod > MAX_VESTING_PERIOD) {
@@ -412,6 +424,43 @@ contract TreasuryManager is ITreasuryManager, Ownable, ReentrancyGuard, Pausable
         treasuryToken.safeTransfer(allocation.recipient, releasableAmount);
 
         emit FundsReleased(allocationId, allocation.recipient, releasableAmount);
+    }
+
+    /**
+     * @dev #3607: cancel an allocation and release its unvested remainder.
+     * The remainder leaves the reserve (freeing it for emergencyWithdraw)
+     * and returns to the category's available budget. Already-released
+     * amounts are untouched; the allocation becomes terminal.
+     */
+    function cancelAllocation(uint256 allocationId)
+        external
+        onlyAuthorized
+        whenNotPaused
+        nonReentrant
+    {
+        FundAllocation storage allocation = allocations[allocationId];
+
+        if (allocation.allocationId == 0) {
+            revert AllocationNotFound(allocationId);
+        }
+        if (allocation.isCompleted || !allocation.isActive) {
+            revert AllocationCompletedError(allocationId);
+        }
+
+        uint256 remaining = allocation.totalAmount - allocation.releasedAmount;
+
+        if (allocation.reserveCounted) {
+            // Saturating like releaseVestedFunds: a governanceSweep may
+            // already have consumed part of the reserve.
+            uint256 reserved = reservedByToken[address(treasuryToken)];
+            reservedByToken[address(treasuryToken)] = remaining >= reserved ? 0 : reserved - remaining;
+        }
+        budgetCategories[allocation.category].allocatedAmount -= remaining;
+
+        allocation.isActive = false;
+        allocation.isCompleted = true;
+
+        emit AllocationCancelled(allocationId, remaining);
     }
 
     /**
