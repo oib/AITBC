@@ -260,7 +260,7 @@ snarkjs zkey export solidityverifier build/receipt_simple_final.zkey contracts/G
 
 ```bash
 # Deploy Groth16Verifier first (or include in ZKReceiptVerifier)
-npx hardhat run scripts/deploy-testnet.sh --network sepolia   # no deploy-zk-verifier.ts exists; deploy-testnet.sh is the checked-in script
+bash scripts/deploy-testnet.sh --network sepolia   # deploy-testnet.sh is a bash script, not a hardhat task
 ```
 
 ### 3. Configure Authorization
