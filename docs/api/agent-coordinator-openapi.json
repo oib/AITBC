@@ -45,7 +45,7 @@
             }
           },
           "403": {
-            "description": "invalid_identity_nonce / invalid_identity_proof / identity_address and identity_proof are required when AGENT_MSG_SIGNATURE_MODE=enforce",
+            "description": "agent_id is reserved / invalid_identity_nonce / agent_id already registered; binding an existing unbound record requires an admin principal / invalid_identity_proof / \u2026",
             "content": {
               "application/json": {
                 "schema": {

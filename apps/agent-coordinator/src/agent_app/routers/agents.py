@@ -1,3 +1,4 @@
+import os
 from datetime import UTC, datetime
 from typing import Annotated, Any
 
@@ -18,7 +19,13 @@ from .. import state
 from ..config import settings
 from ..models import AgentDiscoveryQuery, AgentRegistrationRequest, AgentStatusUpdate, IdentityRotationRequest
 from ..routing.agent_discovery import create_agent_info
-from ..services.agent_auth import AgentPrincipal, authorize_agent_scope, authorize_any_principal, optional_agent
+from ..services.agent_auth import (
+    OPERATOR_AGENT_ID,
+    AgentPrincipal,
+    authorize_agent_scope,
+    authorize_any_principal,
+    optional_agent,
+)
 from ..services.nonce_store import REGISTRATION_NONCE_TTL_SECONDS, get_nonce_store
 
 logger = get_logger(__name__)
@@ -87,6 +94,85 @@ async def _validate_registration_endpoint(endpoints: dict[str, str]) -> None:
         raise HTTPException(status_code=422, detail=f"invalid http endpoint: {e}") from None
 
 
+# ─── #3421: reserved agent_ids ───
+#
+# Registration is anonymous, so without a reserved set any fresh key can
+# claim the coordinator's own identities (``hub-coordinator`` is the fixed
+# operator principal — ``agent_auth.OPERATOR_AGENT_ID`` — and
+# ``agent-coordinator`` is this service's own id) plus whatever
+# deployment-configured agent id the env carries, and then act as them.
+# ``apikey:`` is the scoped-api-key principal namespace
+# (``agent_auth`` prefixes user ids with it); the registration pattern
+# already excludes ``:``, but the prefix is reserved explicitly so a
+# future pattern widening cannot reopen the squat.
+
+
+def _reserved_agent_id(agent_id: str) -> bool:
+    """True when ``agent_id`` names an operator/service identity that
+    registration must never hand out."""
+    if agent_id in {
+        OPERATOR_AGENT_ID,
+        "agent-coordinator",
+        os.getenv("OPERATOR_AGENT_ID"),
+        os.getenv("AGENT_ID"),
+        os.getenv("HERMES_AGENT_ID"),
+    } - {None}:
+        return True
+    return agent_id.startswith("apikey:")
+
+
+async def _registration_identity_guards(
+    request: AgentRegistrationRequest, principal: OptionalAgent
+) -> tuple[str | None, str | None]:
+    """Every registration precondition, resolved as a route dependency —
+    same ``Depends`` pattern as ``_rotation_guards`` so the OpenAPI
+    error-responses pass keeps publishing these raises.
+
+    Returns ``(identity_address, registered_proof)`` for the handler body;
+    the identity nonce is consumed on every bound path.
+    """
+    if not state.agent_registry:
+        raise HTTPException(status_code=503, detail="Agent registry not available")
+
+    if _reserved_agent_id(request.agent_id):
+        raise HTTPException(status_code=403, detail="agent_id is reserved")
+
+    existing = state.agent_registry.get_agent_by_id(request.agent_id)
+    bound_address = existing.identity_address if existing else None
+    if bound_address is not None:
+        if not _reproves_bound_identity(request, bound_address):
+            raise HTTPException(
+                status_code=409,
+                detail="agent_id is bound to an identity; re-registration requires identity_proof from the bound key (rotate via PUT /v1/agents/{agent_id}/identity)",
+            )
+        await _consume_identity_nonce(request.agent_id, request.identity_nonce)
+        return bound_address, request.identity_proof
+    if request.identity_address is not None:
+        # #3421: binding an *existing unbound* record is a claim on an
+        # id someone else may own (legacy/advisory registrations carry
+        # no identity) — admin principal only. A genuinely new id binds
+        # freely: the identity_proof + nonce already prove key control.
+        if existing is not None and (principal is None or not principal.is_admin):
+            raise HTTPException(
+                status_code=403,
+                detail="agent_id already registered; binding an existing unbound record requires an admin principal",
+            )
+        identity_address = _canonical_identity_address(request.identity_address)
+        if not _verify_identity_attestation(request, identity_address):
+            raise HTTPException(status_code=403, detail="invalid_identity_proof")
+        await _consume_identity_nonce(request.agent_id, request.identity_nonce)
+        return identity_address, request.identity_proof
+    if settings.agent_msg_signature_mode == "enforce":
+        raise HTTPException(
+            status_code=403,
+            detail="identity_address and identity_proof are required when AGENT_MSG_SIGNATURE_MODE=enforce",
+        )
+    return None, None
+
+
+ResolvedRegistrationIdentity = Annotated[tuple[str | None, str | None], Depends(_registration_identity_guards)]
+
+
 def _build_agent_info(request: AgentRegistrationRequest, identity_address: str | None, registered_proof: str | None) -> Any:
     """Assemble the ``AgentInfo`` record for registration (422 on a malformed
     field set — likewise shadowed by the route's own validation entry)."""
@@ -110,7 +196,9 @@ def _build_agent_info(request: AgentRegistrationRequest, identity_address: str |
 
 @router.post("/agents/register")
 @rate_limit(rate=50, per=60)
-async def register_agent(request_http: Request, request: AgentRegistrationRequest) -> dict[str, Any]:
+async def register_agent(
+    request_http: Request, request: AgentRegistrationRequest, resolved: ResolvedRegistrationIdentity
+) -> dict[str, Any]:
     """Register a new agent.
 
     Identity binding (docs/agent-coordinator/agent-signed-envelopes.md §3):
@@ -123,38 +211,14 @@ async def register_agent(request_http: Request, request: AgentRegistrationReques
     unsigned with ``identity_address = null``.
     """
     try:
-        if not state.agent_registry:
-            raise HTTPException(status_code=503, detail="Agent registry not available")
-
-        existing = state.agent_registry.get_agent_by_id(request.agent_id)
-        bound_address = existing.identity_address if existing else None
-        identity_address: str | None = None
-        registered_proof: str | None = None
-
-        if bound_address is not None:
-            if not _reproves_bound_identity(request, bound_address):
-                raise HTTPException(
-                    status_code=409,
-                    detail="agent_id is bound to an identity; re-registration requires identity_proof from the bound key (rotate via PUT /v1/agents/{agent_id}/identity)",
-                )
-            await _consume_identity_nonce(request.agent_id, request.identity_nonce)
-            identity_address = bound_address
-            registered_proof = request.identity_proof
-        elif request.identity_address is not None:
-            identity_address = _canonical_identity_address(request.identity_address)
-            if not _verify_identity_attestation(request, identity_address):
-                raise HTTPException(status_code=403, detail="invalid_identity_proof")
-            await _consume_identity_nonce(request.agent_id, request.identity_nonce)
-            registered_proof = request.identity_proof
-        elif settings.agent_msg_signature_mode == "enforce":
-            raise HTTPException(
-                status_code=403,
-                detail="identity_address and identity_proof are required when AGENT_MSG_SIGNATURE_MODE=enforce",
-            )
+        identity_address, registered_proof = resolved
 
         await _validate_registration_endpoint(request.endpoints)
         agent_info = _build_agent_info(request, identity_address, registered_proof)
-        if not await state.agent_registry.register_agent(agent_info):
+        registry = state.agent_registry
+        if registry is None:  # the guards dependency already 503'd; mypy needs the narrow
+            raise HTTPException(status_code=503, detail="Agent registry not available")
+        if not await registry.register_agent(agent_info):
             raise HTTPException(status_code=500, detail="Failed to register agent")
         return {
             "status": "success",
