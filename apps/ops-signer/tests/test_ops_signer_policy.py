@@ -795,3 +795,25 @@ def test_audit_log_is_0600_even_when_preexisting_loose(tmp_path: Path):
     os.chmod(path, 0o644)  # pre-existing loose file must be tightened
     audit_line(path, memo="S-1", to=payee_lower, amount_units=1, result="refused", reason="x")
     assert stat.S_IMODE(os.stat(path).st_mode) == 0o600
+
+
+def test_begin_immediate_bounded_under_held_lock(tmp_path: Path):
+    """#3499: a wedged writer must not stall admits for ~33 min — the
+    BEGIN IMMEDIATE acquisition gives up near its documented ~10 s
+    budget (0.4 s injected here) and admits proceed once the lock frees."""
+    db_path = tmp_path / "ledger.db"
+    DailyLedger(db_path)  # create schema
+    led = DailyLedger(db_path, begin_timeout=0.4)
+    blocker = sqlite3.connect(db_path, isolation_level=None)
+    blocker.execute("BEGIN IMMEDIATE")
+    kw = {"memo": "S-1", "to_addr": payee_lower, "max_per_day": 10_000}
+    try:
+        start = time.monotonic()
+        with pytest.raises(TimeoutError):
+            led.admit(1, **kw)
+        assert time.monotonic() - start < 5
+    finally:
+        blocker.execute("ROLLBACK")
+        blocker.close()
+    # Lock released -> the same admit goes through.
+    assert led.admit(1, **kw) is not None

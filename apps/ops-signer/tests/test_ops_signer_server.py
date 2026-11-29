@@ -357,6 +357,27 @@ def test_supplementary_group_member_reaches_handler(tmp_path: Path):
         t.join(timeout=5)
 
 
+def test_idle_connection_closed_after_conn_timeout(tmp_path: Path):
+    """#3499: a peer that starts a request then goes silent is dropped at
+    conn_timeout instead of pinning the handler thread forever."""
+    cfg = _cfg(tmp_path, conn_timeout=0.3)
+    srv = _server(cfg)
+    srv.signer = cast(Any, SpySigner())
+    t = _serve(srv)
+    _wait_sock(Path(cfg.socket_path))
+    try:
+        with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as s:
+            s.settimeout(5.0)
+            s.connect(cfg.socket_path)
+            s.sendall(b'{"op":"sign_payment","to":')  # partial request, no newline
+            assert s.recv(4096) == b""  # server closed at the deadline
+        audit = Path(cfg.audit_path).read_text()
+        assert "reason=read_timeout" in audit
+    finally:
+        srv.stop()
+        t.join(timeout=5)
+
+
 def test_non_member_still_refused_with_group_lookup(tmp_path: Path):
     cfg = _cfg(tmp_path)
     srv = _server_with_groups(cfg, (9, 1001, 4243), [4243])
@@ -366,5 +387,30 @@ def test_non_member_still_refused_with_group_lookup(tmp_path: Path):
         reply = request(cfg.socket_path, _req(dry_run=True))
         assert reply["ok"] is False and reply["reason"] == "peer_not_in_group"
     finally:
+        srv.stop()
+        t.join(timeout=5)
+
+
+def test_handler_cap_refuses_excess_connections(tmp_path: Path):
+    """#3499: with max_handlers=1, a second connection while the first
+    is stalled mid-request gets an immediate busy refusal, not a thread."""
+    cfg = _cfg(tmp_path, max_handlers=1, conn_timeout=30.0)
+    srv = _server(cfg)
+    srv.signer = cast(Any, SpySigner())
+    t = _serve(srv)
+    _wait_sock(Path(cfg.socket_path))
+    time.sleep(0.3)  # let the readiness probe's handler release its slot
+    stalled: socket.socket | None = None
+    try:
+        stalled = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+        stalled.connect(cfg.socket_path)
+        stalled.sendall(b'{"op":"sign_payment","to":')  # holds the only slot
+        time.sleep(0.3)  # let the handler pick it up
+        reply = request(cfg.socket_path, _req())
+        assert reply["ok"] is False and reply["reason"] == "busy"
+        assert srv.signer.calls == []
+    finally:
+        if stalled is not None:
+            stalled.close()
         srv.stop()
         t.join(timeout=5)

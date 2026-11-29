@@ -20,11 +20,18 @@ WINDOW_SECONDS = 86_400
 # reconcile a hashless row. Without pruning the table — and the per-request
 # SUM scan — grows forever (#2827).
 RETENTION_SECONDS = 7 * WINDOW_SECONDS
+# Bound on the BEGIN IMMEDIATE wait (#3499): each attempt gets a short
+# busy timeout and the whole acquisition a hard deadline, so a wedged
+# writer stalls admits for seconds — not the ~33 min the old
+# 200 x 10 s retry loop could reach.
+BEGIN_LOCK_BUDGET_SECONDS = 10
+_BEGIN_ATTEMPT_BUSY_MS = 200
 
 
 class DailyLedger:
-    def __init__(self, path: str | Path) -> None:
+    def __init__(self, path: str | Path, *, begin_timeout: float = BEGIN_LOCK_BUDGET_SECONDS) -> None:
         self._path = str(path)
+        self._begin_timeout = begin_timeout
         Path(self._path).parent.mkdir(parents=True, exist_ok=True)
         self._local = threading.local()
         with self._connect() as conn:
@@ -53,20 +60,29 @@ class DailyLedger:
             self._local.conn = conn
         return conn
 
-    @staticmethod
-    def _begin_immediate(conn: sqlite3.Connection) -> None:
+    def _begin_immediate(self, conn: sqlite3.Connection) -> None:
         """BEGIN IMMEDIATE can return SQLITE_BUSY at once on a deferred-to-
         immediate upgrade (the busy timeout does not cover that case), so
-        retry the lock acquisition briefly."""
-        for _ in range(200):  # ~10 s worst case
-            try:
-                conn.execute("BEGIN IMMEDIATE")
-                return
-            except sqlite3.OperationalError as e:
-                if "locked" not in str(e):
-                    raise
-                time.sleep(0.05)
-        raise TimeoutError("ledger lock unavailable")
+        retry the lock acquisition briefly — but bounded: each attempt
+        waits at most _BEGIN_ATTEMPT_BUSY_MS and the whole acquisition
+        gives up after self._begin_timeout (~10 s), matching the docstring
+        contract instead of 200 x the 10 s connection busy timeout (#3499).
+        """
+        conn.execute(f"PRAGMA busy_timeout={_BEGIN_ATTEMPT_BUSY_MS}")
+        deadline = time.monotonic() + self._begin_timeout
+        try:
+            while True:
+                try:
+                    conn.execute("BEGIN IMMEDIATE")
+                    return
+                except sqlite3.OperationalError as e:
+                    if "locked" not in str(e):
+                        raise
+                    if time.monotonic() >= deadline:
+                        raise TimeoutError("ledger lock unavailable") from e
+                    time.sleep(0.05)
+        finally:
+            conn.execute("PRAGMA busy_timeout=10000")
 
     def spent_last_24h(self, now: float | None = None) -> int:
         now = time.time() if now is None else now

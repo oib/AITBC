@@ -367,9 +367,22 @@ class OpsSignerServer:
         self.signer = Signer(config)
         self._sock: socket.socket | None = None
         self._stopping = False
+        # Bounds concurrent handler threads (#3499): each accepted conn
+        # used to spawn an unbounded daemon thread, so stalled peers
+        # pinned threads without limit.
+        self._handler_slots = threading.BoundedSemaphore(config.max_handlers)
+
+    def _serve_conn_slot(self, conn: socket.socket) -> None:
+        try:
+            self._serve_conn(conn)
+        finally:
+            self._handler_slots.release()
 
     def _serve_conn(self, conn: socket.socket) -> None:
         with conn:
+            # Per-connection deadline (#3499): an idle or stalled peer
+            # must not hold the handler thread open indefinitely.
+            conn.settimeout(self.config.conn_timeout)
             try:
                 peer = self._creds_fn(conn)
                 gid = self._group_gid_fn(self.config.peer_group)
@@ -379,13 +392,19 @@ class OpsSignerServer:
                     _drain_before_close(conn)
                     return
                 chunks: list[bytes] = []
-                while sum(len(c) for c in chunks) <= self.config.max_request_bytes:
-                    data = conn.recv(4096)
-                    if not data:
-                        break
-                    chunks.append(data)
-                    if b"\n" in data:
-                        break
+                try:
+                    while sum(len(c) for c in chunks) <= self.config.max_request_bytes:
+                        data = conn.recv(4096)
+                        if not data:
+                            break
+                        chunks.append(data)
+                        if b"\n" in data:
+                            break
+                except socket.timeout:
+                    # Idle past conn_timeout — audited like every other
+                    # connection outcome, then the thread exits (#3499).
+                    _audit_conn_event(self.config, peer, result="error", reason="read_timeout")
+                    return
                 try:
                     payload = json.loads(b"".join(chunks).strip() or b"{}")
                 except ValueError:
@@ -446,7 +465,18 @@ class OpsSignerServer:
                 pass  # not the main thread (tests) -- callers use stop()
             while not self._stopping:
                 conn, _ = sock.accept()
-                threading.Thread(target=self._serve_conn, args=(conn,), daemon=True).start()
+                if not self._handler_slots.acquire(blocking=False):
+                    # All handler slots busy — refuse fast instead of
+                    # pinning another unbounded thread (#3499). The
+                    # client sees a normal refused reply and can retry.
+                    try:
+                        conn.sendall(b'{"ok":false,"result":"refused","reason":"busy"}\n')
+                    except OSError:
+                        pass
+                    _drain_before_close(conn)
+                    conn.close()
+                    continue
+                threading.Thread(target=self._serve_conn_slot, args=(conn,), daemon=True).start()
         finally:
             sock.close()
             if bound:
