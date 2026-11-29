@@ -736,7 +736,7 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
     logger.info("Starting AITBC Agent Coordinator...")
     from .protocols.communication import CommunicationManager
     from .protocols.message_types import MessageProcessor
-    from .routing.agent_discovery import AgentDiscoveryService, AgentRegistry
+    from .routing.agent_discovery import AgentRegistry
     from .routing.load_balancer import LoadBalancer, LoadBalancingStrategy, TaskDistributor
     from .storage.assignment_store import TaskAssignmentStore
     from .storage.message_storage import MessageStorage, PeerStorage
@@ -748,7 +748,9 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
     logger.info("Using Redis URL: %s", _sanitize_url(redis_url))
     state.agent_registry = AgentRegistry(redis_url=redis_url)
     await state.agent_registry.start()
-    state.discovery_service = AgentDiscoveryService(state.agent_registry)
+    # #3488: AgentDiscoveryService deleted — its handlers were never wired,
+    # and handle_discovery_request was an unsigned registration path if they
+    # ever had been.
     # #2163: assignments persist to the shared agent DB (same write-through
     # convention as the escrow store) so a restart cannot strand escrowed
     # tasks whose task -> agent mapping lived only in memory.

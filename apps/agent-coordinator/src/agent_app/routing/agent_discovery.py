@@ -7,7 +7,6 @@ from __future__ import annotations
 import asyncio
 import json
 import math
-from collections.abc import Callable
 from dataclasses import dataclass, field, replace
 from datetime import UTC, datetime, timedelta
 from enum import StrEnum
@@ -15,10 +14,6 @@ from typing import Any
 
 from aitbc.aitbc_logging import get_logger
 from aitbc.async_tasks import create_task_with_logging
-from aitbc.network.url_safety import avalidate_fleet_outbound_url
-
-from ..protocols.communication import AgentMessage, MessageType
-from ..protocols.message_types import DiscoveryMessage
 
 redis_client: Any = None
 try:
@@ -266,7 +261,13 @@ class AgentRegistry:
 
     async def start(self) -> None:
         """Start the registry service"""
-        self.redis_client = redis_client.from_url(self.redis_url)
+        if redis_client is not None:
+            self.redis_client = redis_client.from_url(self.redis_url)
+        else:
+            # redis.asyncio is an optional import — without it the registry
+            # still works in memory; every redis touchpoint already guards
+            # on ``self.redis_client`` being unset (#3488).
+            logger.warning("redis.asyncio unavailable — agent registry running without Redis persistence")
         await self._load_agents_from_redis()
         create_task_with_logging(self._heartbeat_monitor(), name="heartbeat_monitor")
         create_task_with_logging(self._cleanup_inactive_agents(), name="cleanup_inactive_agents")
@@ -442,26 +443,6 @@ class AgentRegistry:
             logger.error("Error marking agent %s inactive: %s", agent_id, e)
             return False
 
-    async def update_agent_heartbeat(self, agent_id: str) -> bool:
-        """Update agent heartbeat"""
-        try:
-            async with self._lock:
-                agent_info = self.agents.get(agent_id)
-                if agent_info is None:
-                    logger.warning("Agent %s not found for heartbeat", agent_id)
-                    return False
-                # #3474: persist the post-update state before committing.
-                new_heartbeat = datetime.now(UTC)
-                candidate = replace(agent_info, last_heartbeat=new_heartbeat)
-                candidate.health_score = self._calculate_health_score(candidate)
-                await self._save_agent_to_redis(candidate)
-                agent_info.last_heartbeat = new_heartbeat
-                agent_info.health_score = candidate.health_score
-            return True
-        except _OPS_ERRORS as e:
-            logger.error("Error updating heartbeat for %s: %s", agent_id, e)
-            return False
-
     @staticmethod
     def _filter_candidates(candidates: list[AgentInfo], query: dict[str, Any]) -> list[AgentInfo]:
         """Narrow the agent snapshot by the discovery query's criteria."""
@@ -568,7 +549,6 @@ class AgentRegistry:
             "type_counts": type_counts,
             "service_count": len(self.service_index),
             "capability_count": len(self.capability_index),
-            "last_cleanup": datetime.now(UTC).isoformat(),
         }
 
     def _update_indexes(self, agent_info: AgentInfo) -> None:
@@ -735,99 +715,6 @@ class AgentRegistry:
             if agent_info.status == AgentStatus.INACTIVE and now - agent_info.last_heartbeat > retention:
                 await self.unregister_agent(agent_id)
                 logger.info("Removed inactive agent %s after retention window", agent_id)
-
-
-class AgentDiscoveryService:
-    """Service for agent discovery and registration"""
-
-    def __init__(self, registry: AgentRegistry) -> None:
-        self.registry = registry
-        self.discovery_handlers: dict[str, Callable[[Any], Any]] = {}
-
-    def register_discovery_handler(self, handler_name: str, handler: Callable[[Any], Any]) -> None:
-        """Register a discovery handler"""
-        self.discovery_handlers[handler_name] = handler
-        logger.info("Registered discovery handler: %s", handler_name)
-
-    async def handle_discovery_request(self, message: AgentMessage) -> AgentMessage | None:
-        """Handle agent discovery request"""
-        try:
-            discovery_data = DiscoveryMessage(**message.payload)
-            agent_info = AgentInfo(
-                agent_id=discovery_data.agent_id,
-                agent_type=AgentType(discovery_data.agent_type),
-                status=AgentStatus.ACTIVE,
-                capabilities=discovery_data.capabilities,
-                services=discovery_data.services,
-                endpoints=discovery_data.endpoints,
-                metadata=discovery_data.metadata,
-                last_heartbeat=datetime.now(UTC),
-                registration_time=datetime.now(UTC),
-            )
-            # SSRF-AUDIT-1 (#1523): same endpoint gate as /agents/register —
-            # discovery-supplied endpoints reach the same task-delivery sink.
-            http_endpoint = (discovery_data.endpoints or {}).get("http")
-            if http_endpoint:
-                try:
-                    await avalidate_fleet_outbound_url(http_endpoint)
-                except ValueError:
-                    logger.warning("Rejecting discovery agent %s: unsafe http endpoint", discovery_data.agent_id)
-                    return None
-            if discovery_data.agent_id in self.registry.agents:
-                await self.registry.update_agent_status(discovery_data.agent_id, AgentStatus.ACTIVE)
-            else:
-                await self.registry.register_agent(agent_info)
-            available_agents = await self.registry.discover_agents({"status": "active", "limit": 50})
-            response_data = {
-                "discovery_agents": [agent.to_dict() for agent in available_agents],
-                "registry_stats": self.registry.get_registry_stats(),
-            }
-            response = AgentMessage(
-                sender_id="discovery_service",
-                receiver_id=message.sender_id,
-                message_type=MessageType.DISCOVERY,
-                payload=response_data,
-                correlation_id=message.id,
-            )
-            return response
-        except _OPS_ERRORS as e:
-            logger.error("Error handling discovery request: %s", e)
-            return None
-
-    async def find_best_agent(self, requirements: dict[str, Any]) -> AgentInfo | None:
-        """Find the best agent for given requirements"""
-        try:
-            query = {}
-            if "agent_type" in requirements:
-                query["agent_type"] = requirements["agent_type"]
-            if "capabilities" in requirements:
-                query["capabilities"] = requirements["capabilities"]
-            if "services" in requirements:
-                query["services"] = requirements["services"]
-            if "min_health_score" in requirements:
-                query["min_health_score"] = requirements["min_health_score"]
-            agents = await self.registry.discover_agents(query)
-            if not agents:
-                return None
-            return agents[0]
-        except _OPS_ERRORS as e:
-            logger.error("Error finding best agent: %s", e)
-            return None
-
-    def get_service_endpoints(self, service: str) -> dict[str, list[str]]:
-        """Get all endpoints for a specific service"""
-        try:
-            agents = self.registry.get_agents_by_service(service)
-            endpoints: dict[str, list[str]] = {}
-            for agent in agents:
-                for service_name, endpoint in agent.endpoints.items():
-                    if service_name not in endpoints:
-                        endpoints[service_name] = []
-                    endpoints[service_name].append(endpoint)
-            return endpoints
-        except _OPS_ERRORS as e:
-            logger.error("Error getting service endpoints: %s", e)
-            return {}
 
 
 def create_agent_info(
