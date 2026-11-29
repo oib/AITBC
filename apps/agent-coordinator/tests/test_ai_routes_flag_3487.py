@@ -150,8 +150,9 @@ def test_module_errors_carry_no_exception_text():
     """Except-path returns say 'internal error' — str(e) stays in the log."""
     adv = AdvancedAIIntegration()
     adv.create_neural_network({"network_id": "n3", "input_size": 2, "hidden_sizes": [], "output_size": 1})
-    # Missing 'features'/'target' keys force the except path (KeyError).
-    result = adv.train_neural_network("n3", [{"bogus": 1}], epochs=1)
+    # Missing 'target' forces the except path (KeyError) — #3476's sample
+    # validation checks 'features' shape first, so 'bogus' now 400s earlier.
+    result = adv.train_neural_network("n3", [{"features": [0.0, 0.0]}], epochs=1)
     assert result == {"status": "error", "message": "internal error"}
 
 
