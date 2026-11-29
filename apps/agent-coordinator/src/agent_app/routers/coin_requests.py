@@ -38,6 +38,7 @@ from aitbc.exceptions import AITBCError
 from aitbc.rate_limiting import rate_limit
 from aitbc.db import get_db_session
 from aitbc.models import CoinRequest, CoinRequestStatus
+from aitbc.utils.units import format_ait
 
 from ..services import coin_request_policy
 
@@ -316,7 +317,7 @@ def _genesis_balance(tx_service: TransactionService) -> int:
     try:
         return tx_service.get_balance(address)
     except (AITBCError, OSError, ValueError, KeyError, TypeError, AttributeError) as e:
-        raise HTTPException(status_code=503, detail="genesis balance probe failed") from e
+        raise HTTPException(status_code=503, detail="faucet balance probe failed") from e
 
 
 def _warn_on_mismatch(req: RemoteExecuteRequest, stored_amount: int, stored_address: str) -> None:
@@ -531,7 +532,13 @@ def remote_execute_coin_request(
     balance = _genesis_balance(tx_service)
     total_required = amount + TRANSACTION_FEE
     if balance < total_required:
-        raise HTTPException(status_code=400, detail=f"Insufficient genesis balance: {balance} < {total_required}")
+        # An empty faucet is a server-side condition, not a client error —
+        # 503 so the follower retries/later rather than treating its request
+        # as malformed. Amounts display in AIT, never raw units (#3416).
+        raise HTTPException(
+            status_code=503,
+            detail=f"Insufficient faucet balance: {format_ait(balance)} < {format_ait(total_required)}",
+        )
 
     # Claim the request before signing anything. The WHERE clause is the guard: whichever
     # concurrent call updates a row wins, the other sees rowcount 0 and stops.
@@ -575,9 +582,9 @@ def remote_execute_coin_request(
     _settle_claimed_execution(req.request_id, claim, tx_hash)
 
     logger.info(
-        "Remote execution of %s: %s AIT to %s — tx %s",
+        "Remote execution of %s: %s to %s — tx %s",
         req.request_id,
-        amount,
+        format_ait(amount),
         recipient,
         tx_hash,
     )

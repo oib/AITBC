@@ -33,7 +33,7 @@ from uuid import uuid4
 from fastapi import WebSocket
 
 from aitbc.constants import BLOCKCHAIN_RPC_URL
-from aitbc.utils.units import DEFAULT_TX_FEE_UNITS, ait_to_units, units_to_ait
+from aitbc.utils.units import DEFAULT_TX_FEE_UNITS, ait_to_units, format_ait
 
 from . import agent_stream as _agent_stream
 from .agent_stream import _OPS_ERRORS, ConnectionManager, logger
@@ -822,7 +822,7 @@ async def _repeat_coin_request(
         wallet_address,
         amount,
         tx_hash,
-        f"Coin request approved: {units_to_ait(amount)} AIT to {wallet_address}. Transaction: {tx_hash}",
+        f"Coin request approved: {format_ait(amount)} to {wallet_address}. Transaction: {tx_hash}",
     )
     return {
         "action": "coins_transferred",
@@ -878,9 +878,9 @@ async def _first_coin_request(sender: str, wallet_address: str, connection_manag
         }
 
     logger.info(
-        "First-time coin request from %s — auto-transferring %s AIT to %s",
+        "First-time coin request from %s — auto-transferring %s to %s",
         sender,
-        grant_amount,
+        format_ait(grant_amount),
         wallet_address,
     )
     # Signing + the 10s RPC submit are synchronous too — same offload.
@@ -893,7 +893,7 @@ async def _first_coin_request(sender: str, wallet_address: str, connection_manag
         wallet_address,
         grant_amount,
         tx_hash,
-        f"Transferred {units_to_ait(grant_amount)} AIT to {wallet_address}",
+        f"Transferred {format_ait(grant_amount)} to {wallet_address}",
     )
     return {
         "action": "coins_transferred",
@@ -928,7 +928,7 @@ async def request_coins_handler(
         if amount > ceiling:
             return {
                 "action": "coin_request_failed",
-                "error": f"amount is above the automatic ceiling ({units_to_ait(ceiling)} AIT)",
+                "error": f"amount is above the automatic ceiling ({format_ait(ceiling)})",
             }
 
         if not wallet_address or wallet_address == "unknown":

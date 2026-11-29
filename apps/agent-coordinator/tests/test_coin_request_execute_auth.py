@@ -123,7 +123,9 @@ def test_a_payout_above_the_treasury_balance_is_refused(client, monkeypatch) -> 
 
     response = _execute(client)
 
-    assert response.status_code == 400
+    # #3416: an empty faucet is a server-side condition — 503, not a 400
+    # that makes the follower think its request was malformed.
+    assert response.status_code == 503
     assert signed_transactions() == []
 
 
