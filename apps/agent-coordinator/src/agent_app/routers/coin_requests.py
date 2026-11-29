@@ -500,26 +500,7 @@ def remote_execute_coin_request(
 
         raise HTTPException(status_code=502, detail="Internal server error") from e
 
-    with get_db_session() as session:
-        settled_hash = (
-            session.query(CoinRequest)
-            .filter(CoinRequest.id == req.request_id, CoinRequest.transaction_hash == claim)
-            .update({"transaction_hash": tx_hash}, synchronize_session=False)
-        )
-        if not settled_hash:
-            # #3400: our claim was taken over between submit and settle —
-            # the signed tx is already on its way to the node, so this is a
-            # manual-reconciliation event, not a silent overwrite. Do NOT
-            # append an audit line to a row that no longer holds our claim.
-            logger.error(
-                "Execute settle lost the claim on %s after submit (tx %s) — manual reconciliation required",
-                req.request_id,
-                tx_hash,
-            )
-        settled = session.query(CoinRequest).filter(CoinRequest.id == req.request_id).first()
-        if settled is not None and settled.transaction_hash == tx_hash:
-            entry = f" | Executed by hub at {datetime.now(UTC).isoformat()} | Hash: {tx_hash}"
-            settled.audit_log = (settled.audit_log or "") + entry
+    _settle_claimed_execution(req.request_id, claim, tx_hash)
 
     logger.info(
         "Remote execution of %s: %s AIT to %s — tx %s",
@@ -536,6 +517,33 @@ def remote_execute_coin_request(
         "amount": amount,
         "recipient": recipient,
     }
+
+
+def _settle_claimed_execution(request_id: str, claim: str, tx_hash: str) -> None:
+    """CAS the execution claim to the node's tx hash and audit the row.
+
+    #3400: the settle is a compare-and-swap on OUR claim marker. If it
+    updates 0 rows the claim was taken over between submit and settle —
+    the signed tx is already on its way to the node, so this is a
+    manual-reconciliation event, not a silent overwrite, and no audit
+    line may land on a row that no longer holds our hash.
+    """
+    with get_db_session() as session:
+        settled_hash = (
+            session.query(CoinRequest)
+            .filter(CoinRequest.id == request_id, CoinRequest.transaction_hash == claim)
+            .update({"transaction_hash": tx_hash}, synchronize_session=False)
+        )
+        if not settled_hash:
+            logger.error(
+                "Execute settle lost the claim on %s after submit (tx %s) — manual reconciliation required",
+                request_id,
+                tx_hash,
+            )
+        settled = session.query(CoinRequest).filter(CoinRequest.id == request_id).first()
+        if settled is not None and settled.transaction_hash == tx_hash:
+            entry = f" | Executed by hub at {datetime.now(UTC).isoformat()} | Hash: {tx_hash}"
+            settled.audit_log = (settled.audit_log or "") + entry
 
 
 def _release_claim_for_safe_exit(request_id: str, claim: str) -> None:
@@ -803,6 +811,45 @@ def _lookup_attempt_tx(
     return attempt_hash
 
 
+def _scan_chain_for_attempt(request_id: str, nonce: int, attempt_hash: str | None, amount: int, recipient: str) -> str | None:
+    """Chain-side half of claim recovery (#3400).
+
+    Returns the found tx hash, the literal ``"keep"`` when the claim must
+    survive regardless of age (foreign match, unhashable entry, unreachable
+    node), or None when the chain definitively shows nothing.
+    """
+    try:
+        tx_service = TransactionService()
+        from aitbc.network import AITBCHTTPClient
+
+        client = AITBCHTTPClient(base_url=tx_service.rpc_url, timeout=15)
+        genesis = tx_service.genesis_address or ""
+        found = None
+        if attempt_hash:
+            # The claim carries the attempt's locally-computed hash — ask
+            # the node for exactly that tx first; it sees sealed rows and
+            # pooled entries the bulk page can miss (#3400).
+            found = _lookup_attempt_tx(client, attempt_hash, request_id, amount, recipient, genesis)
+            if found == "keep":
+                return "keep"
+        if found is None:
+            mempool_resp = client.get_json("/rpc/mempool", params={"limit": 500})
+            pending = mempool_resp.get("transactions", []) if isinstance(mempool_resp, dict) else []
+            found = _scan_entries(pending, nonce, genesis, recipient, attempt_hash, request_id, amount, compute=True)
+            if found == "keep":
+                return "keep"
+        if found is None:
+            sealed = client.get_json("/rpc/transactions", params={"sender": genesis, "recipient": recipient})
+            entries = sealed if isinstance(sealed, list) else []
+            found = _scan_entries(entries, nonce, genesis, recipient, attempt_hash, request_id, amount, compute=False)
+            if found == "keep":
+                return "keep"
+        return found
+    except _OPS_ERRORS:
+        logger.exception("Chain check for claimed attempt on %s failed; keeping the claim", request_id)
+        return "keep"
+
+
 def _recover_claimed_attempt(request_id: str, claim: str, amount: int, recipient: str) -> str | None:
     """Reconcile a nonce-marked claim against the chain.
 
@@ -830,43 +877,21 @@ def _recover_claimed_attempt(request_id: str, claim: str, amount: int, recipient
         _release_claim(request_id, claim)
         return None
 
-    try:
-        tx_service = TransactionService()
-        from aitbc.network import AITBCHTTPClient
-
-        client = AITBCHTTPClient(base_url=tx_service.rpc_url, timeout=15)
-        genesis = tx_service.genesis_address or ""
-        found = None
-        if attempt_hash:
-            # The claim carries the attempt's locally-computed hash — ask
-            # the node for exactly that tx first; it sees sealed rows and
-            # pooled entries the bulk page can miss (#3400).
-            found = _lookup_attempt_tx(client, attempt_hash, request_id, amount, recipient, genesis)
-            if found == "keep":
-                return None
-        if found is None:
-            mempool_resp = client.get_json("/rpc/mempool", params={"limit": 500})
-            pending = mempool_resp.get("transactions", []) if isinstance(mempool_resp, dict) else []
-            found = _scan_entries(pending, nonce, genesis, recipient, attempt_hash, request_id, amount, compute=True)
-            if found == "keep":
-                return None
-        if found is None:
-            sealed = client.get_json("/rpc/transactions", params={"sender": genesis, "recipient": recipient})
-            entries = sealed if isinstance(sealed, list) else []
-            found = _scan_entries(entries, nonce, genesis, recipient, attempt_hash, request_id, amount, compute=False)
-            if found == "keep":
-                return None
-        if found:
-            # Finalize the row to the recovered hash so later calls take the
-            # fast already-executed path instead of reconciling again.
+    found = _scan_chain_for_attempt(request_id, nonce, attempt_hash, amount, recipient)
+    if found == "keep":
+        return None
+    if found:
+        # Finalize the row to the recovered hash so later calls take the
+        # fast already-executed path instead of reconciling again.
+        try:
             with get_db_session() as session:
                 session.query(CoinRequest).filter(CoinRequest.id == request_id, CoinRequest.transaction_hash == claim).update(
                     {"transaction_hash": found}, synchronize_session=False
                 )
-            return found
-    except _OPS_ERRORS:
-        logger.exception("Chain check for claimed attempt on %s failed; keeping the claim", request_id)
-        return None
+        except _OPS_ERRORS:
+            logger.exception("Could not finalize recovered tx on %s; keeping the claim", request_id)
+            return None
+        return found
 
     if live:
         # The first attempt's POST may still be in flight, or its entry not
