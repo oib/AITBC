@@ -256,7 +256,26 @@ def try_eth_release_lock() -> int | None:
         except OSError:
             pass
     _RELEASE_LOCK_STATE[path] = [fd, 1]
+    # #3340: record the holder pid so a waiter can name a suspended or hung
+    # holder instead of staring at an anonymous flock. Advisory only — the
+    # flock itself is the truth; the pid goes stale harmlessly on release.
+    try:
+        os.ftruncate(fd, 0)
+        os.write(fd, f"{os.getpid()}\n".encode())
+    except OSError:
+        pass
     return fd
+
+
+def eth_release_lock_holder_pid() -> int | None:
+    """Pid recorded in the ETH-release lock file by its current holder, or
+    None when unreadable/absent (#3340). Advisory — callers must not treat
+    it as proof of anything beyond 'someone wrote this while holding'."""
+    try:
+        with open(_eth_release_lock_path(), encoding="utf-8") as f:
+            return int(f.read().strip())
+    except (OSError, ValueError):
+        return None
 
 
 def release_eth_release_lock(fd: int) -> None:
@@ -816,6 +835,7 @@ __all__ = [
     "init_db",
     "try_eth_release_lock",
     "release_eth_release_lock",
+    "eth_release_lock_holder_pid",
     "insert_deposit",
     "insert_exchange_prepay_deposit",
     "get_pending_deposits",
