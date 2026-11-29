@@ -11,7 +11,7 @@ What is pinned here:
   row in the same table, so ``/register``'s ``has_prior_grant`` sees it and
   parks the second grant; and a ``/register`` approval is visible to the WS
   handler's prior-grant probe.
-- The atomic first-grant gate: ``_record_claiming_coin_request(first_grant=True)``
+- The atomic first-grant gate: ``_budgeted_claim_coin_request(first_grant=True)``
   runs its prior-grant probe and INSERT inside one ``BEGIN IMMEDIATE``
   transaction, so concurrent claims for the same wallet across workers produce
   exactly one winner.
@@ -33,7 +33,7 @@ from agent_app.services import coin_request_policy
 from aitbc.db import agent_db
 from aitbc.models import CoinRequest, CoinRequestStatus
 
-from .conftest import API_KEY, PAYOUT, bare_client  # noqa: F401
+from .conftest import API_KEY, PAYOUT, bare_client, record_claiming_coin_request  # noqa: F401
 
 WALLET = "0x" + "ab" * 20
 OTHER_WALLET = "0x" + "cd" * 20
@@ -123,13 +123,13 @@ def test_sequential_first_grant_claims_one_wins(monkeypatch, tmp_path) -> None:
     db = tmp_path / "coins.db"
     monkeypatch.setenv("AGENT_DB_PATH", str(db))
 
-    first, dup1 = agent_stream._record_claiming_coin_request("agent-1", 5, WALLET, first_grant=True)
+    first, dup1 = record_claiming_coin_request("agent-1", 5, WALLET, first_grant=True)
     assert first is not None and not dup1
 
-    second, dup2 = agent_stream._record_claiming_coin_request("agent-2", 5, WALLET, first_grant=True)
+    second, dup2 = record_claiming_coin_request("agent-2", 5, WALLET, first_grant=True)
     assert second is None and dup2
     # Same sender is caught by the sender clause even with a fresh wallet.
-    third, dup3 = agent_stream._record_claiming_coin_request("agent-1", 5, OTHER_WALLET, first_grant=True)
+    third, dup3 = record_claiming_coin_request("agent-1", 5, OTHER_WALLET, first_grant=True)
     assert third is None and dup3
     assert _count_approved(str(db)) == 1
 
@@ -140,11 +140,11 @@ def test_failed_first_grant_claim_does_not_block_retry(monkeypatch, tmp_path) ->
     db = tmp_path / "coins.db"
     monkeypatch.setenv("AGENT_DB_PATH", str(db))
 
-    rid, _ = agent_stream._record_claiming_coin_request("agent-1", 5, WALLET, first_grant=True)
+    rid, _ = record_claiming_coin_request("agent-1", 5, WALLET, first_grant=True)
     assert rid is not None
     agent_stream._finish_claimed_coin_request(rid, "", failed=True)
 
-    retry, dup = agent_stream._record_claiming_coin_request("agent-1", 5, WALLET, first_grant=True)
+    retry, dup = record_claiming_coin_request("agent-1", 5, WALLET, first_grant=True)
     assert retry is not None and not dup
 
 
@@ -154,7 +154,7 @@ def test_stale_failed_after_ws_payout_keeps_prior_grant_visible(monkeypatch, tmp
     db = tmp_path / "coins.db"
     monkeypatch.setenv("AGENT_DB_PATH", str(db))
 
-    rid, _ = agent_stream._record_claiming_coin_request("ws-agent", PAYOUT, WALLET, first_grant=True)
+    rid, _ = record_claiming_coin_request("ws-agent", PAYOUT, WALLET, first_grant=True)
     assert rid is not None
     tx = "0x" + "ee" * 32
     agent_stream._finish_claimed_coin_request(rid, tx)
@@ -198,7 +198,7 @@ def test_concurrent_first_grant_claims_exactly_one_wins(monkeypatch, tmp_path) -
 
     def claim(i: int) -> None:
         barrier.wait(timeout=10)
-        out = agent_stream._record_claiming_coin_request(f"agent-{i}", 5, WALLET, first_grant=True)
+        out = record_claiming_coin_request(f"agent-{i}", 5, WALLET, first_grant=True)
         with results_lock:
             results.append(out)
 

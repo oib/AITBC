@@ -747,7 +747,6 @@ class TestRequestCoinsWalletBinding:
     def test_enforce_matching_wallet_proceeds(self, monkeypatch, tmp_path):
         monkeypatch.setattr(settings, "agent_msg_signature_mode", "enforce")
         monkeypatch.setenv("AGENT_DB_PATH", str(tmp_path / "none.db"))
-        monkeypatch.setattr(agent_stream, "_record_coin_request", lambda *a, **k: None)
         monkeypatch.setattr(
             agent_stream, "_submit_transaction", lambda tx: {"success": True, "transaction_hash": "0x" + "ff" * 32}
         )
@@ -783,7 +782,6 @@ class TestRequestCoinsWalletBinding:
     def test_advisory_mismatch_allowed(self, monkeypatch, tmp_path):
         monkeypatch.setattr(settings, "agent_msg_signature_mode", "advisory")
         monkeypatch.setenv("AGENT_DB_PATH", str(tmp_path / "none.db"))
-        monkeypatch.setattr(agent_stream, "_record_coin_request", lambda *a, **k: None)
         monkeypatch.setattr(
             agent_stream, "_submit_transaction", lambda tx: {"success": True, "transaction_hash": "0x" + "ff" * 32}
         )
@@ -799,7 +797,6 @@ class TestRequestCoinsWalletBinding:
     def test_disabled_unchanged(self, monkeypatch, tmp_path):
         monkeypatch.setattr(settings, "agent_msg_signature_mode", "disabled")
         monkeypatch.setenv("AGENT_DB_PATH", str(tmp_path / "none.db"))
-        monkeypatch.setattr(agent_stream, "_record_coin_request", lambda *a, **k: None)
         monkeypatch.setattr(
             agent_stream, "_submit_transaction", lambda tx: {"success": True, "transaction_hash": "0x" + "ff" * 32}
         )

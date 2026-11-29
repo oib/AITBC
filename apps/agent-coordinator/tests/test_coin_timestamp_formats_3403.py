@@ -64,7 +64,16 @@ def _insert_raw(
 
 
 def test_mixed_encodings_count_in_ws_budget_gate(tmp_path):
-    """agent_db_granted_since (the WS-side raw SQL) must see 'T' AND ' ' rows."""
+    """The live WS claim budget gate must see 'T' AND ' ' rows.
+
+    #3415 deleted the dead ``agent_db_granted_since`` helper this pin used to
+    call directly; the pin now drives ``_claim_budget_gate`` — the raw-SQL
+    ``_spent`` sum inside the fused BEGIN IMMEDIATE claim — and reads the
+    ``coin_request_auto_granted_window`` gauges it publishes.
+    """
+    from agent_app.monitoring.prometheus_metrics import metrics_registry
+    from agent_app.websocket import agent_stream_coins
+
     db = _raw_db(tmp_path)
     now = datetime.now(UTC).replace(tzinfo=None)
     hour_ago = (now - timedelta(minutes=30)).isoformat()  # 'T' encoding, inside the hour
@@ -72,8 +81,20 @@ def test_mixed_encodings_count_in_ws_budget_gate(tmp_path):
     _insert_raw(db, created_at=hour_ago, expires_at=(now + timedelta(hours=20)).isoformat(), amount=100)
     _insert_raw(db, created_at=space_ts, expires_at=(now + timedelta(hours=20)).strftime("%Y-%m-%d %H:%M:%S.%f"), amount=200)
 
-    since = (now - timedelta(hours=1)).isoformat()
-    assert coin_request_policy.agent_db_granted_since(db, since) == 300
+    conn = sqlite3.connect(db)
+    try:
+        agent_stream_coins._claim_budget_gate(
+            conn,
+            1,
+            (now - timedelta(hours=1)).isoformat(),
+            (now - timedelta(hours=24)).isoformat(),
+        )
+    finally:
+        conn.close()
+
+    gauge = metrics_registry.gauge("coin_request_auto_granted_window", "", ["window"])
+    assert gauge.get_value(window="hourly") == 300.0
+    assert gauge.get_value(window="daily") == 300.0
 
 
 def test_mixed_encodings_count_in_orm_budget_gate(monkeypatch, tmp_path):

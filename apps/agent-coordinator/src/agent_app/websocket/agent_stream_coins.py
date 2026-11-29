@@ -33,14 +33,13 @@ from uuid import uuid4
 from fastapi import WebSocket
 
 from aitbc.constants import BLOCKCHAIN_RPC_URL
-from aitbc.utils.units import DEFAULT_TX_FEE_UNITS, ait_to_units, format_ait
+from aitbc.utils.units import ait_to_units, format_ait
 
 from . import agent_stream as _agent_stream
 from .agent_stream import _OPS_ERRORS, ConnectionManager, logger
 
 # ── Coin transfer constants ──────────────────────────────────
 INITIAL_COIN_AMOUNT = ait_to_units(3)  # AIT granted automatically on first request per node (3 AIT)
-TRANSACTION_FEE = DEFAULT_TX_FEE_UNITS  # blockchain transaction fee (matches RPC default, 0.01 AIT)
 
 
 def _sqlite_ts(dt: datetime) -> str:
@@ -254,144 +253,13 @@ def _agent_db_conn() -> sqlite3.Connection | None:
     return None
 
 
-def _record_coin_request(sender: str, amount: int, wallet_address: str, tx_hash: str) -> None:
-    """Record the auto-approved coin request in the agent SQLite database."""
-    conn = _agent_db_conn()
-    if conn is None:
-        return
-    try:
-        from datetime import UTC, datetime, timedelta
-
-        now = datetime.now(UTC).replace(tzinfo=None)
-        conn.execute(
-            "INSERT INTO coin_requests (id, sender, recipient, amount, wallet_address, status, "
-            "approval_mode, approved_by, approved_at, created_at, expires_at, transaction_hash, audit_log) "
-            "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
-            (
-                f"auto-{sender}-{int(now.timestamp())}",
-                sender,
-                os.getenv("AGENT_ID", os.getenv("HERMES_AGENT_ID", "hub-coordinator")),
-                amount,
-                wallet_address,
-                "APPROVED",
-                "automatic",
-                "request_coins_handler",
-                _sqlite_ts(now),
-                _sqlite_ts(now),
-                _sqlite_ts(now + timedelta(hours=24)),
-                tx_hash,
-                json.dumps({"action": "initial_coin_grant", "auto_approved": True}),
-            ),
-        )
-        conn.commit()
-        conn.close()
-        logger.info("Recorded coin request in agent DB for %s", sender)
-    except _OPS_ERRORS as e:
-        logger.warning("Could not record coin request in DB: %s", e)
-
-
-def _record_claiming_coin_request(
-    sender: str, amount: int, wallet_address: str, *, first_grant: bool = False
-) -> tuple[str | None, bool]:
-    """Insert the request row BEFORE paying it, claim marker in transaction_hash.
-
-    The ``claiming:<ts>`` marker is the same convention /register's execute
-    path uses (EXECUTION_CLAIM_PREFIX): the row proves the hub committed to
-    this payout *before* signing, so a crash mid-send leaves a findable claim
-    instead of an unrecorded payout.
-
-    Returns ``(request_id, already_granted)``:
-
-    - ``(id, False)`` — the claim row is committed; the caller may pay.
-    - ``(None, False)`` — the ledger could not be written; the caller must
-      NOT pay (same contract as the old ``None`` return).
-    - ``(None, True)`` — only possible with ``first_grant=True``: the
-      prior-grant check and the INSERT ran inside one ``BEGIN IMMEDIATE``
-      transaction, and an APPROVED row for this sender or wallet was already
-      there. SQLite serializes writers, so exactly one of N concurrent
-      first-grant claims across workers can win; the losers must park for
-      review instead of paying (#1542 dual-ledger, #1604).
-
-    ``first_grant`` stays False on the strategy-approved path: a repeat grant
-    there is legitimate (the strategy already ruled on it and the rolling
-    budget bounds the aggregate), so only the unguarded first-grant path
-    needs the atomic "no prior APPROVED" gate.
-    """
-    conn = _agent_db_conn()
-    if conn is None:
-        return None, False
-    try:
-        from datetime import UTC, datetime, timedelta
-
-        from ..services.coin_request_policy import address_spellings
-
-        now = datetime.now(UTC).replace(tzinfo=None)
-        request_id = f"auto-{sender}-{uuid4().hex[:12]}"
-        insert_sql = (
-            "INSERT INTO coin_requests (id, sender, recipient, amount, wallet_address, status, "
-            "approval_mode, approved_by, approved_at, created_at, expires_at, transaction_hash, audit_log) "
-            "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)"
-        )
-        insert_params = (
-            request_id,
-            sender,
-            os.getenv("AGENT_ID", os.getenv("HERMES_AGENT_ID", "hub-coordinator")),
-            amount,
-            wallet_address,
-            "APPROVED",
-            "automatic",
-            "request_coins_handler",
-            _sqlite_ts(now),
-            _sqlite_ts(now),
-            _sqlite_ts(now + timedelta(hours=24)),
-            f"claiming:{now.isoformat()}",
-            json.dumps({"action": "initial_coin_grant", "auto_approved": True}),
-        )
-        if first_grant:
-            # BEGIN IMMEDIATE takes the sqlite write lock up front, so the
-            # EXISTS probe and the INSERT are one atomic step against every
-            # other connection — including other uvicorn workers on the same
-            # host sharing this file. Without it two workers can both pass the
-            # earlier SELECT-then-INSERT check and both pay (#1542).
-            conn.execute("BEGIN IMMEDIATE")
-            try:
-                spellings = address_spellings(wallet_address)
-                # `?` placeholders, one per spelling — values still bind through
-                # the parameter tuple; same idiom as _has_received_initial_coins.
-                placeholders = ",".join("?" * len(spellings))
-                exists = conn.execute(
-                    "SELECT 1 FROM coin_requests WHERE status = 'APPROVED' "  # nosec
-                    f"AND (sender = ? OR lower(wallet_address) IN ({placeholders})) LIMIT 1",
-                    (sender, *spellings),
-                ).fetchone()
-                if exists is not None:
-                    conn.execute("ROLLBACK")
-                    conn.close()
-                    return None, True
-                conn.execute(insert_sql, insert_params)
-                conn.execute("COMMIT")
-            except Exception:  # noqa: BLE001 — rollback must be attempted for any failure inside the write tx
-                try:
-                    conn.execute("ROLLBACK")
-                except _OPS_ERRORS as rb_err:
-                    logger.debug("coin-request rollback failed: %s", rb_err)
-                raise
-        else:
-            conn.execute(insert_sql, insert_params)
-        conn.close()
-        return request_id, False
-    except _OPS_ERRORS as e:
-        logger.warning("Could not write claiming coin request in DB: %s", e)
-        return None, False
-
-
 def _claim_budget_gate(conn, amount: int, hour_since: str, day_since: str) -> str | None:
     """Rolling hourly/daily auto-grant budget check inside the claim's
     BEGIN IMMEDIATE transaction.
 
-    Emits the same gauges/trip counters ``ws_budget_allows`` produced so
-    the alerting that watches them sees identical series. Returns a
-    human-readable deny reason, or ``None`` when the grant fits.
+    Emits the ``coin_request_auto_granted_window`` gauges and
+    ``coin_request_auto_budget_trips_total`` counters the alerting watches.
+    Returns a human-readable deny reason, or ``None`` when the grant fits.
     """
     from ..monitoring.prometheus_metrics import metrics_registry
     from ..services import coin_request_policy as policy
@@ -438,7 +306,7 @@ def _budgeted_claim_coin_request(
 ) -> tuple[str | None, str, str | None]:
     """Atomically check the rolling auto-grant budgets AND insert the claim row.
 
-    ``ws_budget_allows`` + ``_record_claiming_coin_request`` ran as two
+    The pre-#1658 design ran the budget check and the claim insert as two
     separate transactions on separate connections: two concurrent grants
     could both read the same ``spent`` total, both pass the budget check,
     and both pay — the hourly/daily budget overshot by the loser (#1658
@@ -503,9 +371,9 @@ def _budgeted_claim_coin_request(
                 return None, "budget", budget_reason
 
             if first_grant:
-                # Same EXISTS probe _record_claiming_coin_request ran — now
-                # inside the same write lock as the budget reads, so a loser
-                # of the race cannot slip a grant between check and insert.
+                # The prior-grant EXISTS probe — inside the same write lock
+                # as the budget reads, so a loser of the race cannot slip a
+                # grant between check and insert.
                 spellings = policy.address_spellings(wallet_address)
                 placeholders = ",".join("?" * len(spellings))
                 exists = conn.execute(
@@ -815,10 +683,10 @@ async def _repeat_coin_request(
         )
 
     # Budget check and claim insert are ONE BEGIN IMMEDIATE transaction
-    # (#1658 sibling): the old ws_budget_allows + _record_claiming_coin_request
-    # pair let two concurrent grants both pass the same 'spent' read and both
-    # pay. Repeat grants are legitimate here (the strategy ruled on them), so
-    # no first-grant dedupe gate.
+    # (#1658 sibling): the old two-transaction check-then-claim pair let two
+    # concurrent grants both pass the same 'spent' read and both pay. Repeat
+    # grants are legitimate here (the strategy ruled on them), so no
+    # first-grant dedupe gate.
     # #3413: budget read + claim insert is synchronous sqlite — off the loop.
     claim_id, outcome, why = await asyncio.to_thread(_budgeted_claim_coin_request, sender, amount, wallet_address)
     if outcome == "budget":

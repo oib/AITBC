@@ -148,6 +148,28 @@ def store_request(session, spec: dict, status: CoinRequestStatus, sender: str = 
     )
 
 
+def record_claiming_coin_request(
+    sender: str, amount: int, wallet_address: str, *, first_grant: bool = False
+) -> tuple[str | None, bool]:
+    """Claim a coin-request row through the LIVE claim path (#3415).
+
+    Returns the retired ``_record_claiming_coin_request`` contract —
+    ``(request_id, already_granted)`` — mapped from
+    ``_budgeted_claim_coin_request``, which is what production actually
+    calls: ``claimed`` → ``(id, False)``, ``prior_grant`` → ``(None, True)``,
+    and ``budget``/``unavailable`` → ``(None, False)`` (the old "ledger
+    unwritable, do not pay" answer).
+    """
+    from agent_app.websocket import agent_stream
+
+    rid, outcome, _reason = agent_stream._budgeted_claim_coin_request(sender, amount, wallet_address, first_grant=first_grant)
+    if outcome == "prior_grant":
+        return None, True
+    if outcome == "claimed":
+        return rid, False
+    return None, False
+
+
 @pytest.fixture(autouse=True)
 def _rate_limiting_off(monkeypatch):
     """Disable the shared rate-limit middleware for this suite — and only for it.

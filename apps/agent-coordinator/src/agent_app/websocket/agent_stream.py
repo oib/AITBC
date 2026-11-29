@@ -546,7 +546,6 @@ def hello_handler(message: dict[str, Any], connection_manager: ConnectionManager
 
 from .agent_stream_coins import (  # noqa: F401 - re-exported; coin-grant tests drive agent_stream.<name>
     INITIAL_COIN_AMOUNT,
-    TRANSACTION_FEE,
     _AGENT_DB_SCHEMA,
     _AGENT_DB_COMPAT_COLUMNS,
     _AGENT_DB_OPEN_ATTEMPTS,
@@ -554,8 +553,6 @@ from .agent_stream_coins import (  # noqa: F401 - re-exported; coin-grant tests 
     _submit_transaction,
     _ensure_agent_db_columns,
     _agent_db_conn,
-    _record_coin_request,
-    _record_claiming_coin_request,
     _claim_budget_gate,
     _budgeted_claim_coin_request,
     _finish_claimed_coin_request,

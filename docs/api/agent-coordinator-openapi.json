@@ -7180,7 +7180,7 @@
           "coin-requests"
         ],
         "summary": "Remote Execute Coin Request",
-        "description": "Execute an approved coin request forwarded from a follower node.\nHub-only endpoint \u2014 requires COORDINATOR_API_KEY authentication.\nSigns and submits the transaction using the genesis wallet.",
+        "description": "Execute an approved coin request forwarded from a follower node.\nHub-only endpoint \u2014 authenticated by FOLLOWER_API_KEY (COORDINATOR_API_KEY only\nunder the AITBC_ALLOW_LEGACY_SHARED_KEYS migration hatch, see _require_api_key).\nSigns and submits the transaction using the faucet wallet.",
         "operationId": "remote_execute_coin_request_api_v1_agent_coin_requests_execute_post",
         "parameters": [
           {
