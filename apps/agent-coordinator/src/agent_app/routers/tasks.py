@@ -54,10 +54,16 @@ def _resolve_task_id(request: TaskSubmission) -> str:
     default when absent. Non-payment tasks keep the historical free-form
     id — they never touch the escrow rail (#3381; the general
     type/charset/path-quoting hardening is #3397's row).
+
+    #3472: the resolved id is always a non-empty string — an absent,
+    ``None``, or empty caller value mints a fresh id rather than falling
+    through as ``""`` (which the balancer would treat as absent and
+    re-mint, splitting the escrow key from the assignment id).
     """
     raw = request.task_data.get("task_id")
     if request.payment is None:
-        return str(raw) if raw is not None else str(uuid.uuid4())
+        candidate = "" if raw is None else str(raw).strip()
+        return candidate or str(uuid.uuid4())
     if raw is None:
         return f"atask_{uuid.uuid4().hex}"
     task_id = str(raw)
@@ -488,6 +494,13 @@ async def submit_task(
         chain_id = request.chain_id or settings.default_chain_id
 
         task_id = _resolve_task_id(request)
+        # #3472: write the resolved id back into task_data BEFORE escrow
+        # creation and distribution — the balancer keys the assignment (and
+        # the agent-facing message) on task_data["task_id"], so without this
+        # a caller-omitted/int/empty id made the escrow and the assignment
+        # diverge: the agent completed an id with no escrow and the paid
+        # escrow stayed LOCKED until timeout.
+        request.task_data["task_id"] = task_id
 
         # v0.6.5: create payment escrow if payment provided and escrow enabled.
         # #1750: the on-chain lock submitter is a synchronous httpx.Client
