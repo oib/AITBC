@@ -486,19 +486,24 @@ class PersistentKeystoreService:
         Returns:
             Transaction result including tx_hash
         """
-        record = self.get_wallet(wallet_id)
-        if not record:
-            raise KeyError(f"Wallet not found: {wallet_id}")
-
-        sender_address = record.public_key
-
-        assert_transfer_allowed(amount, payload)
-
         # #2868: failures before _submit_transaction_to_chain are provably
         # local — nothing was broadcast — so they are definite (safe retry),
         # not 'uncertain'. Anything after the submit call may have landed.
+        # #3294: the wallet lookup and spend-policy gate sit INSIDE the
+        # try — an unknown wallet_id (KeyError) and a policy rejection are
+        # equally provably-local; raised before the try they escaped the
+        # route as HTTP 500 with a terminal 'uncertain' Idempotency-Key.
         broadcast_attempted = False
+        sender_address: str | None = None
         try:
+            record = self.get_wallet(wallet_id)
+            if not record:
+                raise KeyError(f"Wallet not found: {wallet_id}")
+
+            sender_address = record.public_key
+
+            assert_transfer_allowed(amount, payload)
+
             # Legacy Ed25519 wallets (pre-migration rows carry no
             # key_scheme) cannot produce a signature the node accepts —
             # refuse clearly rather than sign unverifiable bytes (#1078).
