@@ -1,28 +1,26 @@
-from aitbc.constants import BLOCKCHAIN_RPC_URL
-from typing import Annotated
-
 """
 API Gateway main application
 Routes requests to microservices
 """
 
-import hmac  # noqa: E402
-import os  # noqa: E402
-import threading  # noqa: E402
-import time  # noqa: E402
-from collections.abc import AsyncIterator, Callable  # noqa: E402
-from typing import Any, TypeVar  # noqa: E402
-from contextlib import asynccontextmanager  # noqa: E402
+import hmac
+import os
+import threading
+import time
+from collections.abc import AsyncIterator, Callable
+from contextlib import asynccontextmanager
+from typing import Annotated, Any, TypeVar
 
-import httpx  # noqa: E402
-from fastapi import Depends, FastAPI, HTTPException, Request, Response, status  # noqa: E402
-from fastapi.responses import JSONResponse  # noqa: E402
-from fastapi.security import APIKeyHeader, HTTPAuthorizationCredentials, HTTPBearer  # noqa: E402
+import httpx
+from fastapi import Depends, FastAPI, HTTPException, Request, Response, status
+from fastapi.responses import JSONResponse
+from fastapi.security import APIKeyHeader, HTTPAuthorizationCredentials, HTTPBearer
 
-from aitbc.aitbc_logging import configure_logging, get_logger  # noqa: E402
-from aitbc.env_compat import market_getenv  # noqa: E402
-from aitbc.health_checks import create_simple_health_response  # noqa: E402
-from aitbc.middleware import (  # noqa: E402
+from aitbc.aitbc_logging import configure_logging, get_logger
+from aitbc.constants import BLOCKCHAIN_RPC_URL
+from aitbc.env_compat import market_getenv
+from aitbc.health_checks import create_simple_health_response
+from aitbc.middleware import (
     ErrorHandlerMiddleware,
     PerformanceLoggingMiddleware,
     RequestIDMiddleware,
