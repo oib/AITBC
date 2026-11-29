@@ -28,7 +28,7 @@ from .audit import audit_line
 from .config import Config
 from .ledger import DailyLedger
 from .policy import PaymentRequest, Refused, check_amount, check_recipient, load_allowlist, parse_request
-from .signer import Signer
+from .signer import Signer, SubmissionRejected
 
 PeerCred = tuple[int, int, int]  # (pid, uid, gid)
 
@@ -292,6 +292,13 @@ def handle_request(
     except Refused as e:
         log.warning("sign request refused: %s: %s", type(e).__name__, e.reason)
         result, reason = "refused", e.reason
+        return {"ok": False, "result": result, "reason": reason}
+    except SubmissionRejected as e:
+        # The node answered 4xx before acceptance — a definite refusal the
+        # caller can act on, not error/internal (#3495). The cap row was
+        # already released by _sign_and_record (not ambiguous).
+        log.warning("sign request refused by node: %s", e)
+        result, reason = "refused", "node_rejected"
         return {"ok": False, "result": result, "reason": reason}
     except Exception as e:  # noqa: BLE001 - fail closed: the wire answer never leaks internals
         # refuse with a generic reason, never leak internals --
