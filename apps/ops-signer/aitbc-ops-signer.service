@@ -31,17 +31,42 @@ StandardOutput=journal
 StandardError=journal
 
 # Hardening
-NoNewPrivileges=yes
 PrivateTmp=yes
+PrivateDevices=yes
+UMask=0077
+NoNewPrivileges=yes
 ProtectSystem=strict
-# Needs rw for the ledger + audit trail only:
-ReadWritePaths=/var/lib/aitbc /run
-# unix socket for the API, inet for the node RPC submit:
-RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6
 ProtectHome=yes
 ProtectKernelTunables=yes
 ProtectKernelModules=yes
+ProtectKernelLogs=yes
+ProtectClock=yes
+ProtectHostname=yes
 ProtectControlGroups=yes
+ProtectProc=invisible
+# unix socket for the API, inet for the node RPC submit:
+RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6
+RestrictNamespaces=yes
+RestrictRealtime=yes
+RestrictSUIDSGID=yes
+LockPersonality=yes
+SystemCallArchitectures=native
+SystemCallFilter=@system-service
+RemoveIPC=yes
+# #3498: root is deliberate (peercred admits uid 0; the credential/wallet
+# files are root-owned) but the bounding set drops to what the service
+# actually needs — chown for the socket's group handoff plus DAC overrides
+# for reading root-0600 secrets under perm drift. systemd-creds decrypt
+# itself needs no capability.
+CapabilityBoundingSet=CAP_CHOWN CAP_DAC_OVERRIDE CAP_DAC_READ_SEARCH
+# Needs rw for its own state dir (ledger + audit) and /run for the
+# socket; /var/lib/aitbc/data (chain dbs) is made fully inaccessible.
+ReadWritePaths=/var/lib/aitbc/ops-signer /run
+InaccessiblePaths=/var/lib/aitbc/data
+# hub1's LXC platform disables NoNewPrivileges (and a few other
+# directives) via a global /run/systemd drop-in — a host limitation,
+# not a choice; the rest of this set still applies there. See the
+# runbook's Host notes.
 
 [Install]
 WantedBy=multi-user.target
