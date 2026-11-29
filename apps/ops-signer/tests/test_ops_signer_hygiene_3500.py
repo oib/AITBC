@@ -280,12 +280,20 @@ def test_request_still_parses_a_normal_reply(tmp_path):
 # --- docs agree on the ledger path ----------------------------------------------
 
 _REPO_ROOT = Path(__file__).resolve().parents[3]
-_LIVE_LEDGER = "/var/lib/aitbc/data/ops-signer-ledger.db"
-_STALE_LEDGER = "/var/lib/aitbc/ops-signer-ledger.db"
+# #3498 moved signer state into its own dir for the unit sandbox.
+_LIVE_LEDGER = "/var/lib/aitbc/ops-signer/ledger.db"
+# Env assignments must not point at the pre-#3498 locations (bare paths
+# still appear in the runbook's mv migration comment — that is fine).
+_STALE_ENV = (
+    "OPS_LEDGER_PATH=/var/lib/aitbc/ops-signer-ledger.db",
+    "OPS_LEDGER_PATH=/var/lib/aitbc/data/ops-signer-ledger.db",
+    "OPS_AUDIT_LOG=/var/lib/aitbc/ops-signer-audit.log",
+)
 
 
 def test_config_default_matches_live_ledger_path():
     assert Config().ledger_path == _LIVE_LEDGER
+    assert Config().audit_path == "/var/lib/aitbc/ops-signer/audit.log"
 
 
 def test_runbook_and_checklist_name_the_live_ledger_path():
@@ -295,4 +303,6 @@ def test_runbook_and_checklist_name_the_live_ledger_path():
     ):
         text = (_REPO_ROOT / rel).read_text()
         assert f"OPS_LEDGER_PATH={_LIVE_LEDGER}" in text, rel
-        assert _STALE_LEDGER not in text, rel
+        assert "OPS_AUDIT_LOG=/var/lib/aitbc/ops-signer/audit.log" in text, rel
+        for stale in _STALE_ENV:
+            assert stale not in text, (rel, stale)

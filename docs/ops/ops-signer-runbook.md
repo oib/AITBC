@@ -103,13 +103,22 @@ OPS_SIGNER_ALLOW_FILE=/etc/aitbc/ops-signer.allow
 OPS_MAX_PER_TX=36000000
 OPS_MAX_PER_DAY=180000000
 OPS_FEE_UNITS=3600
-OPS_LEDGER_PATH=/var/lib/aitbc/data/ops-signer-ledger.db
-OPS_AUDIT_LOG=/var/lib/aitbc/ops-signer-audit.log
+OPS_LEDGER_PATH=/var/lib/aitbc/ops-signer/ledger.db
+OPS_AUDIT_LOG=/var/lib/aitbc/ops-signer/audit.log
 OPS_WALLET_PATH=/var/lib/aitbc/wallets/ops.json
 OPS_SIGNER_RPC_URL=http://127.0.0.1:8202
 EOF
 # OPS_WALLET_PATH must match where step 1 put the wallet — it must be
 # under /var/lib/aitbc (the unit's ProtectHome=yes hides /root).
+
+# The unit's ReadWritePaths covers only the signer's own state dir and
+# /run — create it (and migrate any pre-#3498 state) BEFORE enabling:
+install -d -m 0750 -o root -g root /var/lib/aitbc/ops-signer
+# existing installs: preserve the cap counter and the audit trail —
+#   mv /var/lib/aitbc/data/ops-signer-ledger.db /var/lib/aitbc/ops-signer/ledger.db
+#   mv /var/lib/aitbc/ops-signer-audit.log     /var/lib/aitbc/ops-signer/audit.log
+# (a missing ledger resets the 24 h cap; a missing audit log splits the
+# forensic trail). Fresh installs need no mv — the service creates both.
 
 groupadd --system aitbc-ops   # the agent/operator client accounts join this group
 install -m 644 -o root -g root \
@@ -164,7 +173,7 @@ sqlite3 "file:/var/lib/aitbc/data/ait-hub.example.net/chain.db?mode=ro" \
   "SELECT block_height,type,sender,recipient,value,fee FROM \"transaction\"
     WHERE tx_hash='<pasted hash>'"
 # expect TRANSFER, sender = ops address, value = 1, fee = 3600
-tail -3 /var/lib/aitbc/ops-signer-audit.log   # one line, tx hash only
+tail -3 /var/lib/aitbc/ops-signer/audit.log   # one line, tx hash only
 ```
 
 ## Diagnosing `error`/`internal` on the canary
@@ -213,6 +222,23 @@ A plain root shell reproduces the unit's credential view on hub's LXC —
 # missing memo      -> {"ok":false,"result":"refused","reason":"bad_memo"}
 # amount > cap      -> {"ok":false,"result":"refused","reason":"over_tx_cap"}
 ```
+
+## Host notes
+
+- **hub1 LXC drop-in:** hub1's container cannot apply several sandbox
+  directives, so a *global* drop-in
+  (`/run/systemd/system/service.d/zzz-lxc-service.conf`) disables
+  `NoNewPrivileges`, `ProtectProc`/`ProcSubset`, `ProtectControlGroups`,
+  `ProtectKernelTunables` and `PrivateNetwork` for **every** unit there.
+  That is a host limitation, not a policy choice — the shipped unit
+  keeps the full set regardless, and the directives the drop-in does
+  not name (capability bounding, `ReadWritePaths`, `InaccessiblePaths`,
+  `SystemCallFilter`, `Restrict*`, `UMask`, `PrivateDevices`) still
+  apply on hub1. Re-check `systemctl cat aitbc-ops-signer` after host
+  updates and remove the drop-in as soon as the platform allows.
+- **State dir:** `/var/lib/aitbc/ops-signer/` holds `ledger.db` and
+  `audit.log`; the unit can write nothing else under `/var/lib/aitbc`
+  and cannot even see `/var/lib/aitbc/data` (chain dbs).
 
 ## Rollback
 
