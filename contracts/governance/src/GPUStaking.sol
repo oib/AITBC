@@ -73,6 +73,11 @@ contract GPUStaking is Ownable, ReentrancyGuard {
     uint256 public minLockPeriod = 7 days;
     uint256 public maxLockPeriod = 365 days;
     uint256 public baseRewardRate = 1e15; // 0.001 AITBC per GPU unit per second
+    // Declared gpuPower is capped per unit of stake (#3588): reward weight
+    // comes from staked tokens, but an unbounded self-declared power figure
+    // could still overflow pool accounting or crowd out honest providers.
+    // Owner-adjustable; 1 power unit per whole staked token by default.
+    uint256 public gpuPowerPerToken = 1;
 
     // Events
     event GPUStaked(
@@ -105,6 +110,8 @@ contract GPUStaking is Ownable, ReentrancyGuard {
         uint256 indexed poolId,
         uint256 newAmount
     );
+
+    event GpuPowerPerTokenUpdated(uint256 newRate);
 
     modifier validPool(uint256 poolId) {
         require(stakingPools[poolId].isActive, "Invalid pool");
@@ -141,6 +148,12 @@ contract GPUStaking is Ownable, ReentrancyGuard {
         require(gpuPower > 0, "Invalid GPU power");
         require(stakeAmount >= minStakeAmount, "Below minimum stake");
         require(lockPeriod >= minLockPeriod && lockPeriod <= maxLockPeriod, "Invalid lock period");
+        // #3588: declared power is capped per unit of stake so a minimum
+        // stake cannot claim an absurd share of pool accounting.
+        require(
+            gpuPower <= stakeAmount.div(1e18).mul(gpuPowerPerToken),
+            "GPU power exceeds stake cap"
+        );
 
         // Transfer staking tokens
         require(
@@ -166,7 +179,7 @@ contract GPUStaking is Ownable, ReentrancyGuard {
         // Update staking pool. Bank rewards accrued under the previous
         // contribution before the share changes, and restart the pool clock.
         StakingPool storage pool = stakingPools[poolId];
-        if (pool.providerContributions[msg.sender] > 0) {
+        if (poolStakeAmounts[poolId][msg.sender] > 0) {
             poolBankedRewards[poolId][msg.sender] = poolBankedRewards[poolId][msg.sender]
                 .add(_calculatePendingRewards(msg.sender, poolId));
         }
@@ -315,6 +328,15 @@ contract GPUStaking is Ownable, ReentrancyGuard {
     }
 
     /**
+     * @dev Update the declared-power-per-stake cap (#3588)
+     * @param newRate gpuPower units allowed per whole staked token
+     */
+    function setGpuPowerPerToken(uint256 newRate) external onlyOwner {
+        gpuPowerPerToken = newRate;
+        emit GpuPowerPerTokenUpdated(newRate);
+    }
+
+    /**
      * @dev Update provider reputation
      * @param provider Provider address
      * @param reputation New reputation score
@@ -412,11 +434,13 @@ contract GPUStaking is Ownable, ReentrancyGuard {
         GPUResource storage resource = gpuResources[provider];
         StakingPool storage pool = stakingPools[poolId];
 
-        // The share is the provider's contribution to this pool, so naming a
+        // The share is the provider's STAKED-TOKEN contribution to this
+        // pool (#3588) — declared gpuPower no longer sets reward weight,
+        // so self-declared power cannot dilute honest providers. Naming a
         // pool the provider never joined yields zero rather than a share of
-        // another pool's power.
-        uint256 providerPower = pool.providerContributions[provider];
-        if (!resource.isActive || pool.totalGPUPower == 0 || providerPower == 0) {
+        // another pool's stake.
+        uint256 providerStake = poolStakeAmounts[poolId][provider];
+        if (!resource.isActive || pool.totalStaked == 0 || providerStake == 0) {
             return 0;
         }
 
@@ -429,7 +453,7 @@ contract GPUStaking is Ownable, ReentrancyGuard {
         }
 
         uint256 timePassed = block.timestamp.sub(lastTime);
-        uint256 providerShare = providerPower.mul(1e18).div(pool.totalGPUPower);
+        uint256 providerShare = providerStake.mul(1e18).div(pool.totalStaked);
 
         // Base rewards * utilization * provider share * time
         uint256 baseRewards = pool.rewardRate.mul(timePassed);
