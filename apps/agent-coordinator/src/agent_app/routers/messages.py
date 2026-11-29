@@ -190,6 +190,22 @@ class SubscribeRequest(BaseModel):
     filter: dict[str, Any] = Field(default_factory=dict, description="Filter criteria")
 
 
+def _assert_payload_within_message_size(payload: Any, what: str) -> None:
+    """#3440: enforce ``settings.max_message_size`` on serialized payloads.
+
+    ``content`` and subscription ``filter`` dicts were unbounded up to the
+    5 MB body cap, letting any registered agent park ~5 MB per message in
+    Redis for 7 days. Reject oversized serialized payloads with 413 before
+    any storage or signature work happens.
+    """
+    size = len(json.dumps(payload, default=str).encode("utf-8"))
+    if size > settings.max_message_size:
+        raise HTTPException(
+            status_code=413,
+            detail=f"{what} exceeds max_message_size ({settings.max_message_size} bytes)",
+        )
+
+
 def _coerce_bool(value: Any) -> bool:
     """Coerce a stored string/bool value back to bool."""
     if isinstance(value, bool):
@@ -469,6 +485,7 @@ async def send_encrypted_message(request: Request, req: SendMessageRequest) -> d
     the WebSocket layer confirms delivery (``delivered``).
     """
     try:
+        _assert_payload_within_message_size(req.content, "message content")
         message_id = req.message_id or f"msg_{datetime.now(UTC).strftime('%Y%m%d%H%M%S')}_{uuid.uuid4().hex[:8]}"
 
         # Idempotency check: return the existing record if present.
@@ -671,6 +688,7 @@ async def subscribe_to_topic(request: Request, req: SubscribeRequest, principal:
     agent; advisory/disabled keep the open behaviour."""
     authorize_agent_scope(principal, req.agent_id, "subscribe")
     try:
+        _assert_payload_within_message_size(req.filter, "subscription filter")
         if not state.message_storage:
             raise HTTPException(status_code=503, detail="Message storage not available")
         success = await state.message_storage.add_subscription(req.agent_id, req.topic, req.filter)
