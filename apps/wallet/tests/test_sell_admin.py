@@ -13,6 +13,7 @@ from unittest.mock import patch
 
 import pytest
 
+from aitbc.security.encryption import encrypt_value
 from aitbc.utils import ait_to_units
 from wallet_app.bridge import sell_admin as admin
 from wallet_app.bridge import sell_escrow_monitor as sellmon
@@ -28,6 +29,7 @@ from wallet_app.bridge.bridge_db import (
 )
 
 TEST_ESCROW_KEY = "0x" + "22" * 32
+_ESCROW_PASSWORD = "test-escrow-pass"
 TEST_TREASURY = "0x3333333333333333333333333333333333333333"
 SHOP_AIT = "0x4444444444444444444444444444444444444444"
 SHOP_ETH = "0x5555555555555555555555555555555555555555"
@@ -49,7 +51,17 @@ def admin_env(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
     db_path = tmp_path / "bridge.db"
     escrow = _escrow_address()
     wallet_file = tmp_path / "escrow.json"
-    wallet_file.write_text(json.dumps({"address": escrow, "private_key": TEST_ESCROW_KEY}))
+    wallet_file.write_text(json.dumps({"address": escrow, "private_key": encrypt_value(TEST_ESCROW_KEY, _ESCROW_PASSWORD)}))
+    wallet_file.chmod(0o600)
+    # The fixture simulates a root-run admin (geteuid -> 0 below), which
+    # would make the #3358 owner check demand a root-owned file — tmp files
+    # are user-owned. The check itself is pinned in
+    # test_sell_escrow_key_slot_3358.py; sweep-now tests are about sweep
+    # logic, not slot hygiene.
+    monkeypatch.setattr(sellmon, "_check_key_slot_file", lambda *a, **k: None)
+    cred_dir = tmp_path / "creds"
+    cred_dir.mkdir()
+    (cred_dir / "sell-escrow-pass").write_text(_ESCROW_PASSWORD + "\n")
     env_file = tmp_path / "ops.env"
     env_file.write_text("# test env — nothing to load\n")
 
@@ -72,6 +84,7 @@ def admin_env(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
     monkeypatch.setenv("SELL_TREASURY_ADDRESS", TEST_TREASURY)
     monkeypatch.setenv("CHAIN_ID", "ait-testnet")
     monkeypatch.setenv("BLOCKCHAIN_RPC_URL", "http://localhost:0")
+    monkeypatch.setenv("CREDENTIALS_DIRECTORY", str(cred_dir))
 
     state: dict[str, Any] = {
         "escrow_nonce": 0,

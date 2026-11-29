@@ -23,6 +23,8 @@ from unittest.mock import patch
 import pytest
 from fastapi import HTTPException
 
+from aitbc.security.encryption import encrypt_value
+
 from wallet_app.bridge import bridge_routes, bridge_withdraw_monitor as wdm
 from wallet_app.bridge import sell_escrow_monitor as sellmon
 from wallet_app.bridge import sell_escrow_settlement as ses
@@ -48,6 +50,7 @@ from wallet_app.bridge.bridge_db import (
 TEST_ETH_PRIVATE_KEY = "0x" + "11" * 32
 TEST_ETH_ADDRESS = "0x19E7E376E7C213B7E7e7e46cc70A5dD086DAff2A"
 TEST_ESCROW_KEY = "0x" + "22" * 32
+_ESCROW_PASSWORD = "test-escrow-pass"
 TEST_TREASURY = "0x3333333333333333333333333333333333333333"
 SHOP_AIT = "0x4444444444444444444444444444444444444444"
 SHOP_ETH = "0x5555555555555555555555555555555555555555"
@@ -188,15 +191,20 @@ def sell_env(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
     db_path = tmp_path / "bridge.db"
     escrow = _escrow_address()
 
-    # Throwaway escrow key slot: the ops-signer wallet format with a plain-hex
-    # private_key — no credential needed (encrypted dicts are what need it).
+    # Throwaway escrow key slot: ops-signer wallet format with the key
+    # credential-sealed (#3358 refuses plaintext) + 0600, password via
+    # CREDENTIALS_DIRECTORY.
     wallet_file = tmp_path / "escrow.json"
-    wallet_file.write_text(json.dumps({"address": escrow, "private_key": TEST_ESCROW_KEY}))
+    wallet_file.write_text(json.dumps({"address": escrow, "private_key": encrypt_value(TEST_ESCROW_KEY, _ESCROW_PASSWORD)}))
+    wallet_file.chmod(0o600)
+    cred_dir = tmp_path / "creds"
+    cred_dir.mkdir()
+    (cred_dir / "sell-escrow-pass").write_text(_ESCROW_PASSWORD + "\n")
 
     monkeypatch.setenv("AIT_SELL_ESCROW", escrow)
     monkeypatch.setenv("SELL_ESCROW_WALLET_PATH", str(wallet_file))
     monkeypatch.delenv("SELL_ESCROW_CREDENTIAL_FILE", raising=False)
-    monkeypatch.delenv("CREDENTIALS_DIRECTORY", raising=False)
+    monkeypatch.setenv("CREDENTIALS_DIRECTORY", str(cred_dir))
     monkeypatch.setenv("SELL_TREASURY_ADDRESS", TEST_TREASURY)
     monkeypatch.setenv("SELL_ESCROW_ENABLED", "true")
     # #3336: release lanes are hub-only — tests play the hub role.

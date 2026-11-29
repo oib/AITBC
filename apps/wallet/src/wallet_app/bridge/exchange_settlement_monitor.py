@@ -959,9 +959,13 @@ def _settlement_preflight() -> tuple[ExchangeCfg | None, str | None]:
         cfg = _exchange_config()
     except ValueError as e:
         return None, str(e)
-    key_error = sellmon._validate_escrow_key(cfg.escrow)
-    if key_error:
-        return None, key_error
+    # Cheap per-poll gate: stat-only slot hygiene, no decrypt — full key
+    # validation runs once at loop startup and inside every signing call
+    # (#3358).
+    try:
+        sellmon._check_key_slot_file(cfg.escrow.escrow_wallet_path, "escrow wallet")
+    except sellmon._CredentialMissing as e:
+        return None, f"escrow key slot unusable: {e}"
     # #3328: the ETH release key is preflighted too — a bad/missing key
     # must park the whole lane, not fail row-by-row into the refund path.
     release_key, release_key_error = wdm._validate_release_key()

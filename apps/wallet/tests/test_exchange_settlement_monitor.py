@@ -12,6 +12,8 @@ import logging
 import sqlite3
 from decimal import Decimal
 from pathlib import Path
+
+from aitbc.security.encryption import encrypt_value
 from typing import Any
 from unittest.mock import patch
 
@@ -38,6 +40,7 @@ from wallet_app.bridge.bridge_db import (
 TEST_ETH_PRIVATE_KEY = "0x" + "11" * 32
 TEST_ETH_ADDRESS = "0x19E7E376E7C213B7E7e7e46cc70A5dD086DAff2A"
 TEST_ESCROW_KEY = "0x" + "22" * 32
+_ESCROW_PASSWORD = "test-escrow-pass"
 TEST_TREASURY = "0x3333333333333333333333333333333333333333"
 BUYER_AIT = "0x4444444444444444444444444444444444444444"
 SELLER_AIT = "0x5555555555555555555555555555555555555555"
@@ -95,7 +98,11 @@ def exchange_env(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
     escrow = _escrow_address()
 
     wallet_file = tmp_path / "escrow.json"
-    wallet_file.write_text(json.dumps({"address": escrow, "private_key": TEST_ESCROW_KEY}))
+    wallet_file.write_text(json.dumps({"address": escrow, "private_key": encrypt_value(TEST_ESCROW_KEY, _ESCROW_PASSWORD)}))
+    wallet_file.chmod(0o600)
+    cred_dir = tmp_path / "creds"
+    cred_dir.mkdir()
+    (cred_dir / "sell-escrow-pass").write_text(_ESCROW_PASSWORD + "\n")
 
     monkeypatch.setenv("BRIDGE_ENABLED", "true")
     monkeypatch.setenv("EXCHANGE_SETTLEMENT_ENABLED", "true")
@@ -107,7 +114,7 @@ def exchange_env(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
     monkeypatch.setenv("AIT_SELL_ESCROW", escrow)
     monkeypatch.setenv("SELL_ESCROW_WALLET_PATH", str(wallet_file))
     monkeypatch.delenv("SELL_ESCROW_CREDENTIAL_FILE", raising=False)
-    monkeypatch.delenv("CREDENTIALS_DIRECTORY", raising=False)
+    monkeypatch.setenv("CREDENTIALS_DIRECTORY", str(cred_dir))
     monkeypatch.setenv("SELL_TREASURY_ADDRESS", TEST_TREASURY)
     monkeypatch.setenv("SELL_ESCROW_ENABLED", "true")
     monkeypatch.setenv("CHAIN_ID", "ait-testnet")
