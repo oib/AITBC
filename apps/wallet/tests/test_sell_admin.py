@@ -86,6 +86,9 @@ def admin_env(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
     async def _transfers(address: str, limit: int = 0) -> list[dict]:
         return list(state["transfers"])
 
+    async def _no_escrow_below(address: str, before_id: int) -> list[dict]:
+        return []
+
     async def _broadcast(tx: dict) -> str:
         state["ait_sends"].append(tx)
         return "0x" + "ff" * 32
@@ -118,7 +121,8 @@ def admin_env(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
         return int(state.get("chain_height", 1000))
 
     monkeypatch.setattr(sellmon, "_account_view", _account_view)
-    monkeypatch.setattr(sellmon, "_fetch_transfers", _transfers)
+    monkeypatch.setattr(sellmon, "_fetch_transfers_scan", _transfers)
+    monkeypatch.setattr(sellmon, "_fetch_escrow_below", _no_escrow_below)
     monkeypatch.setattr(sellmon, "_fetch_tx_by_hash", _fetch_tx)
     monkeypatch.setattr(sellmon, "_broadcast_ait_tx", _broadcast)
     monkeypatch.setattr(sellmon, "_chain_height", _height)

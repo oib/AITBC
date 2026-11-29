@@ -350,34 +350,43 @@ def _units_to_ticks(units: int) -> int:
 async def _scan_order_locks(cfg: ExchangeCfg, head: int | None) -> dict[str, int]:
     """Post ``order_funded`` for fresh escrow locks bound to orders; create
     ``order_refund`` rows for locks an order cannot take. Every processed
-    lock tx is marked so re-scanning the full history is cheap — including a
+    lock tx is marked so the bounded re-check window stays cheap — including a
     lock at/below the refund sweep fee (``below_fee``): the mark is terminal,
     logged once at WARNING and left for operator review rather than re-evaluated
     every poll."""
-    txs = await sellmon._fetch_transfers(cfg.escrow.escrow_address, limit=0)
+    txs = await sellmon._fetch_transfers_scan(cfg.escrow.escrow_address)
     stats = {"scanned": 0, "funded": 0, "refunds": 0, "http_refused": 0}
     for tx in txs:
+        await _scan_order_lock_tx(cfg, tx, head, stats)
+    return stats
+
+
+async def _scan_order_lock_tx(cfg: ExchangeCfg, tx: dict[str, Any], head: int | None, stats: dict[str, int]) -> None:
+    """Classify and ledger one escrow-touching tx for the order-lock scan —
+    per-row containment: one bad tx must not strand the scan tail behind
+    the cursor."""
+    try:
         recipient = tx.get("recipient") or tx.get("to") or ""
         if recipient.lower() != cfg.escrow.escrow_address.lower():
-            continue
+            return
         if not wdm.tx_sealed_confirmed(tx):
-            continue  # not sealed, or sealed-but-failed — no value moved (#1916)
+            return  # not sealed, or sealed-but-failed — no value moved (#1916)
         payload = tx.get("payload") or {}
         order_id = _exchange_order_id(payload.get("sell_quote"))
         if order_id is None:
-            continue
+            return
         tx_hash = tx.get("tx_hash") or tx.get("hash") or ""
         if not tx_hash:
-            continue
+            return
         # #3343: first durable claim wins. If the sell lane already ledgered
         # this lock (claimed while EXCHANGE_SETTLEMENT_ENABLED was off), the
         # exchange lane must not fund or refund it — that would spend the
         # same escrowed AIT twice.
         if get_sell_lock_by_ait_tx_hash(tx_hash) is not None:
-            continue
+            return
         stats["scanned"] += 1
         if monitor_mark(f"lock:{tx_hash}") is not None:
-            continue
+            return
         sender = tx.get("sender") or tx.get("from") or ""
         order = _ro_one(
             cfg,
@@ -388,15 +397,16 @@ async def _scan_order_locks(cfg: ExchangeCfg, head: int | None) -> dict[str, int
             outcome = await _order_lock_outcome(cfg, order, tx, order_id, sender, tx_hash, head, stats)
         except Exception as e:  # noqa: BLE001 - unmarked item retried next poll — a failed lock must not kill the lane
             logger.error("order-lock handling failed for %s on order %s: %s", tx_hash, order_id, e)
-            continue  # unmarked — retried next poll
+            return  # unmarked — retried next poll
         if outcome is None:
             # Refused locks retry next poll. below_fee marks like every
             # other terminal outcome — a permanent dust lock must not be
             # re-evaluated forever (CLEAN-1); the mark keeps it visible
             # for operator review instead of silently stranding it.
-            continue
+            return
         insert_monitor_mark(f"lock:{tx_hash}", detail=sender, outcome=outcome)
-    return stats
+    except Exception as e:  # noqa: BLE001 - row containment — one bad tx must not strand the scan tail behind the cursor
+        logger.error("Order-lock scan failed on tx %s: %s", tx.get("tx_hash") or tx.get("hash"), e)
 
 
 async def _lock_refund(
@@ -842,13 +852,28 @@ async def _scan_backing(cfg: ExchangeCfg, head: int | None) -> dict[str, int]:
 
 async def _lock_sender(cfg: ExchangeCfg, backing_tx_hash: str) -> str | None:
     """The recorded lock's sender — the refund goes to whoever sent it, not
-    blindly to the order owner (same stranger-lock rule as the sell lane)."""
+    blindly to the order owner (same stranger-lock rule as the sell lane).
+
+    #3349: cursor-bounded scan window first, then a bounded deep
+    # continuation below its floor — a lock older than the window still
+    # resolves instead of silently refunding the order owner."""
+    want = _norm_tx_hash(backing_tx_hash)
     try:
-        txs = await sellmon._fetch_transfers(cfg.escrow.escrow_address)
+        txs = await sellmon._fetch_transfers_scan(cfg.escrow.escrow_address)
     except Exception:  # noqa: BLE001 - probe containment — unreadable means unproven
         return None
     for tx in txs:
-        if _norm_tx_hash(tx.get("tx_hash") or tx.get("hash")) == _norm_tx_hash(backing_tx_hash):
+        if _norm_tx_hash(tx.get("tx_hash") or tx.get("hash")) == want:
+            return tx.get("sender") or tx.get("from")
+    floor = sellmon._escrow_window_floor(txs)
+    if floor is None:
+        return None
+    try:
+        deep = await sellmon._fetch_escrow_below(cfg.escrow.escrow_address, floor)
+    except Exception:  # noqa: BLE001 - probe containment — unreadable means unproven
+        return None
+    for tx in deep:
+        if _norm_tx_hash(tx.get("tx_hash") or tx.get("hash")) == want:
             return tx.get("sender") or tx.get("from")
     return None
 

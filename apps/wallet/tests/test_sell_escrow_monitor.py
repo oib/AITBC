@@ -99,6 +99,86 @@ def _eth_rpc_stub(
     return _stub
 
 
+def _canonical_tx_view(state: dict, tx_hash: str) -> dict | None:
+    """#2889 canonical recheck stub: default = the chain agrees with the
+    ledger row (sealed 'confirmed' at the recorded position).
+    ``state["canonical_txs"][hash]`` overrides per-test — set to None for a
+    reorged-out tx, a dict for a re-sealed/mempool view. #2891: hashes that
+    are not sell-lock rows (escrow sweep outflows) default to a canonically
+    sealed tx at a deep height — the depth-0 transfers view and the
+    canonical view agree unless overridden."""
+    canon = state.setdefault("canonical_txs", {})
+    if tx_hash in canon:
+        return canon[tx_hash]
+    row = get_sell_lock_by_ait_tx_hash(tx_hash)
+    if row is None:
+        return {
+            "tx_hash": tx_hash,
+            "status": "confirmed",
+            "block_height": 1,
+            "block_hash": None,
+        }
+    return {
+        "tx_hash": tx_hash,
+        "status": "confirmed",
+        "block_height": row.get("locked_height") or 1,
+        "block_hash": row.get("lock_block_hash"),
+    }
+
+
+def _install_chain_stubs(monkeypatch: pytest.MonkeyPatch, state: dict) -> None:
+    """All chain + ETH RPC stubs for ``sell_env`` — extracted so the fixture
+    stays under the complexity ratchet."""
+
+    async def _coro(value):
+        return value
+
+    monkeypatch.setattr(wdm, "_eth_balance", lambda address: _coro(Decimal("0.1")))
+    monkeypatch.setattr(wdm, "_eth_gas_price", lambda: _coro(1_000_000_000))
+    monkeypatch.setattr(wdm, "_eth_nonce", lambda address: _coro(7))
+    monkeypatch.setattr(wdm, "_eth_rpc", _eth_rpc_stub(receipts=state["receipts"], nonces=state["nonces"]))
+
+    async def _broadcast(raw: str) -> str:
+        state["eth_sends"].append(raw)
+        return "0x" + "ee" * 32
+
+    async def _ait_broadcast(tx: dict) -> str:
+        state["ait_sends"].append(tx)
+        return "0x" + "ff" * 32
+
+    async def _account_view(address: str) -> tuple[int, Decimal]:
+        return int(state["escrow_nonce"]), Decimal(str(state["escrow_balance"]))
+
+    async def _transfers(address: str, limit: int = 0) -> list[dict]:
+        state.setdefault("scan_limits", []).append(limit)
+        return list(state.get("transfers", []))
+
+    async def _no_escrow_below(address: str, before_id: int) -> list[dict]:
+        return []
+
+    async def _height() -> int:
+        return int(state["chain_height"])
+
+    async def _fetch_tx(tx_hash: str) -> dict | None:
+        return _canonical_tx_view(state, tx_hash)
+
+    monkeypatch.setattr(wdm, "_broadcast_release_tx", _broadcast)
+    monkeypatch.setattr(sellmon, "_broadcast_ait_tx", _ait_broadcast)
+    monkeypatch.setattr(sellmon, "_account_view", _account_view)
+    monkeypatch.setattr(sellmon, "_fetch_transfers_scan", _transfers)
+    monkeypatch.setattr(sellmon, "_fetch_escrow_below", _no_escrow_below)
+    monkeypatch.setattr(sellmon, "_fetch_tx_by_hash", _fetch_tx)
+    monkeypatch.setattr(sellmon, "_chain_height", _height)
+    # #3350: loop-liveness state is process-global — each test starts
+    # unknown so a dead loop in one test cannot leak a 503 into the gate.
+    sellmon._sell_monitor_state.update({"alive": None, "last_poll_at": None})
+    # #3347: the repeated-absence counter is module state — a verdict
+    # earned in one test must not leak into the next.
+    ses._inbound_absent_counts.clear()
+    monkeypatch.setattr(sellmon, "get_eth_prices_fresh", lambda: _coro(_fresh_feed()))
+    monkeypatch.setattr(sellmon, "_db_initialized", False)
+
+
 @pytest.fixture
 def sell_env(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
     """Sell-monitor environment: tmp DB, escrow/signer/treasury configured,
@@ -137,9 +217,6 @@ def sell_env(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
     monkeypatch.setattr(wdm, "ETH_WITHDRAW_GAS", "")
     monkeypatch.setattr(wdm, "BLOCKCHAIN_RPC_URL", "http://localhost:0")
 
-    async def _coro(value):
-        return value
-
     state = {
         "eth_sends": [],
         "ait_sends": [],
@@ -150,69 +227,7 @@ def sell_env(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
         "nonces": {"latest": 0, "pending": 0},
     }
 
-    monkeypatch.setattr(wdm, "_eth_balance", lambda address: _coro(Decimal("0.1")))
-    monkeypatch.setattr(wdm, "_eth_gas_price", lambda: _coro(1_000_000_000))
-    monkeypatch.setattr(wdm, "_eth_nonce", lambda address: _coro(7))
-    monkeypatch.setattr(wdm, "_eth_rpc", _eth_rpc_stub(receipts=state["receipts"], nonces=state["nonces"]))
-
-    async def _broadcast(raw: str) -> str:
-        state["eth_sends"].append(raw)
-        return "0x" + "ee" * 32
-
-    async def _ait_broadcast(tx: dict) -> str:
-        state["ait_sends"].append(tx)
-        return "0x" + "ff" * 32
-
-    async def _account_view(address: str) -> tuple[int, Decimal]:
-        return int(state["escrow_nonce"]), Decimal(str(state["escrow_balance"]))
-
-    async def _transfers(address: str, limit: int = 0) -> list[dict]:
-        state.setdefault("scan_limits", []).append(limit)
-        return list(state.get("transfers", []))
-
-    async def _height() -> int:
-        return int(state["chain_height"])
-
-    async def _fetch_tx(tx_hash: str) -> dict | None:
-        # #2889 canonical recheck: default = the chain agrees with the
-        # ledger row (sealed 'confirmed' at the recorded position).
-        # ``state["canonical_txs"][hash]`` overrides per-test — set to None
-        # for a reorged-out tx, a dict for a re-sealed/mempool view.
-        # #2891: hashes that are not sell-lock rows (escrow sweep outflows)
-        # default to a canonically sealed tx at a deep height — the depth-0
-        # transfers view and the canonical view agree unless overridden.
-        canon = state.setdefault("canonical_txs", {})
-        if tx_hash in canon:
-            return canon[tx_hash]
-        row = get_sell_lock_by_ait_tx_hash(tx_hash)
-        if row is None:
-            return {
-                "tx_hash": tx_hash,
-                "status": "confirmed",
-                "block_height": 1,
-                "block_hash": None,
-            }
-        return {
-            "tx_hash": tx_hash,
-            "status": "confirmed",
-            "block_height": row.get("locked_height") or 1,
-            "block_hash": row.get("lock_block_hash"),
-        }
-
-    monkeypatch.setattr(wdm, "_broadcast_release_tx", _broadcast)
-    monkeypatch.setattr(sellmon, "_broadcast_ait_tx", _ait_broadcast)
-    monkeypatch.setattr(sellmon, "_account_view", _account_view)
-    monkeypatch.setattr(sellmon, "_fetch_transfers", _transfers)
-    monkeypatch.setattr(sellmon, "_fetch_tx_by_hash", _fetch_tx)
-    monkeypatch.setattr(sellmon, "_chain_height", _height)
-    monkeypatch.setattr(sellmon, "get_eth_prices_fresh", lambda: _coro(_fresh_feed()))
-    monkeypatch.setattr(sellmon, "_db_initialized", False)
-    # #3350: loop-liveness state is process-global — each test starts
-    # unknown so a dead loop in one test cannot leak a 503 into the gate.
-    sellmon._sell_monitor_state.update({"alive": None, "last_poll_at": None})
-    # #3347: the repeated-absence counter is module state — a verdict
-    # earned in one test must not leak into the next.
-    ses._inbound_absent_counts.clear()
+    _install_chain_stubs(monkeypatch, state)
 
     with patch("wallet_app.bridge.bridge_db.DB_PATH", str(db_path)):
         init_db()
@@ -1185,10 +1200,10 @@ class TestDeadlines:
         )
         monkeypatch.setattr(sellmon, "_lock_age_seconds", lambda row: 7200.0)
 
-        async def _scan_fail(address: str, limit: int = 500) -> list[dict]:
+        async def _scan_fail(address: str) -> list[dict]:
             raise ConnectionError("chain RPC down")
 
-        monkeypatch.setattr(sellmon, "_fetch_transfers", _scan_fail)
+        monkeypatch.setattr(sellmon, "_fetch_transfers_scan", _scan_fail)
         result = await sellmon.poll_sells_once()
         assert result["skipped"] is True
         row = get_sell_lock_by_ait_tx_hash("0x" + "df" * 32)
@@ -1565,8 +1580,9 @@ class TestConfigSafety:
 
     @pytest.mark.asyncio
     async def test_scan_fetches_unbounded(self, sell_env):
-        """The lock scan requests limit=0 — the endpoint's unbounded mode —
-        so a poll can never page-truncate away a lock."""
+        """The lock scan goes through the cursor-bounded fetch — coverage
+        comes from the persisted high-water cursor, so a poll can never
+        page-truncate away a lock (#3349)."""
         await sellmon.poll_sells_once()
         assert sell_env["scan_limits"]  # the scan ran
         assert all(limit == 0 for limit in sell_env["scan_limits"])
