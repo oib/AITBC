@@ -418,7 +418,7 @@ describe("EscrowService High-Priority Tests", function () {
           3600,
           escrowAmount,
           totalAmount,
-          1
+          ethers.parseEther("1")
         )
       ).to.be.revertedWith("Energy pricing not configured");
     });
@@ -442,7 +442,7 @@ describe("EscrowService High-Priority Tests", function () {
         3600,
         escrowAmount,
         totalAmount,
-        1
+        ethers.parseEther("1")
       );
 
       await expect(tx).to.emit(escrow, "EscrowCreated");
