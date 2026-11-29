@@ -1115,6 +1115,19 @@ async def _agent_executor_sweep() -> None:
         logger.exception("Agent executor sweep failed")
 
 
+# #3682: sweeps run as single-flight background tasks. Awaiting them inline
+# let a long ipfs/executor pass stall heartbeats and job polls; scheduling
+# keeps the main loop's cadence and an overrun simply skips the next tick.
+_BG_SWEEP_TASKS: dict[str, asyncio.Task] = {}
+
+
+def _schedule_sweep(name: str, factory) -> None:
+    task = _BG_SWEEP_TASKS.get(name)
+    if task is not None and not task.done():
+        return
+    _BG_SWEEP_TASKS[name] = asyncio.create_task(factory())
+
+
 def _on_job_done(job_id: str, task: asyncio.Task) -> None:
     ACTIVE_JOB_IDS.discard(job_id)
 
@@ -1256,10 +1269,10 @@ async def main() -> int:
                 current_time, last_heartbeat, last_pool_hub_heartbeat, last_offer_publish, models
             )
             if current_time - last_ipfs_sweep >= IPFS_PIN_SWEEP_INTERVAL:
-                await _ipfs_sweep()
+                _schedule_sweep("ipfs", _ipfs_sweep)
                 last_ipfs_sweep = current_time
             if AGENT_EXECUTOR_ENABLED and current_time - last_agent_sweep >= AGENT_EXECUTOR_SWEEP_INTERVAL:
-                await _agent_executor_sweep()
+                _schedule_sweep("agent", _agent_executor_sweep)
                 last_agent_sweep = current_time
             if current_time - last_market_gpu_register >= MARKET_GPU_REREGISTER_INTERVAL:
                 await asyncio.to_thread(register_market_gpu)
