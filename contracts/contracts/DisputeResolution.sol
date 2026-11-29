@@ -5,8 +5,6 @@ import "@openzeppelin/contracts/access/Ownable.sol";
 import "@openzeppelin/contracts/security/ReentrancyGuard.sol";
 import "@openzeppelin/contracts/security/Pausable.sol";
 import "./AIPowerRental.sol";
-import "./PaymentProcessor.sol";
-import "./PerformanceVerifier.sol";
 
 /**
  * @title Dispute Resolution
@@ -17,14 +15,13 @@ contract DisputeResolution is Ownable, ReentrancyGuard, Pausable {
 
     // State variables
     AIPowerRental public aiPowerRental;
-    PaymentProcessor public paymentProcessor;
-    PerformanceVerifier public performanceVerifier;
+    // #3647: paymentProcessor/performanceVerifier were stored but never
+    // called — dead dependencies removed. arbitrationFeePercentage and
+    // escalationThreshold were likewise write-only config.
 
     uint256 public disputeCounter;
-    uint256 public arbitrationFeePercentage = 100; // 1% in basis points
     uint256 public evidenceSubmissionPeriod = 3 days;
     uint256 public arbitrationPeriod = 7 days;
-    uint256 public escalationThreshold = 3; // Number of disputes before escalation
     uint256 public minArbitrators = 3;
     uint256 public maxArbitrators = 5;
 
@@ -88,7 +85,8 @@ contract DisputeResolution is Ownable, ReentrancyGuard, Pausable {
         address escalatedBy;
         string escalationReason;
         uint256 escalationTime;
-        address[] assignedArbitrators;
+        // #3647: assignedArbitrators was always stored empty — the live
+        // panel lives in disputePanel (#3623), removed here.
     }
 
     // Enums
@@ -224,11 +222,8 @@ contract DisputeResolution is Ownable, ReentrancyGuard, Pausable {
         string reason
     );
 
-    event ArbitrationFeeCollected(
-        uint256 indexed disputeId,
-        uint256 feeAmount,
-        address indexed collector
-    );
+    // #3647: ArbitrationFeeCollected removed with arbitrationFeePercentage
+    // — no fee was ever charged or emitted.
 
     // Modifiers
     modifier onlyAuthorizedArbitrator() {
@@ -266,14 +261,9 @@ contract DisputeResolution is Ownable, ReentrancyGuard, Pausable {
     }
 
     // Constructor
-    constructor(
-        address _aiPowerRental,
-        address _paymentProcessor,
-        address _performanceVerifier
-    ) {
+    constructor(address _aiPowerRental) {
+        require(_aiPowerRental != address(0), "aiPowerRental cannot be zero address");
         aiPowerRental = AIPowerRental(_aiPowerRental);
-        paymentProcessor = PaymentProcessor(_paymentProcessor);
-        performanceVerifier = PerformanceVerifier(_performanceVerifier);
         disputeCounter = 0;
     }
 
@@ -512,7 +502,7 @@ contract DisputeResolution is Ownable, ReentrancyGuard, Pausable {
         bool _voteInFavorOfInitiator,
         uint256 _confidence,
         string memory _reasoning
-    ) external onlyAuthorizedArbitrator disputeExists(_disputeId) validStatus(_disputeId, DisputeStatus.ArbitrationInProgress) hasNotVoted(_disputeId) withinDeadline(disputes[_disputeId].arbitrationDeadline) nonReentrant {
+    ) external onlyAuthorizedArbitrator disputeExists(_disputeId) validStatus(_disputeId, DisputeStatus.ArbitrationInProgress) hasNotVoted(_disputeId) withinDeadline(disputes[_disputeId].arbitrationDeadline) whenNotPaused nonReentrant {
         Dispute storage dispute = disputes[_disputeId];
 
         // Verify arbitrator sits on the CURRENT round's panel (#3623):
@@ -595,8 +585,7 @@ contract DisputeResolution is Ownable, ReentrancyGuard, Pausable {
             escalationLevel: dispute.escalationLevel,
             escalatedBy: msg.sender,
             escalationReason: _escalationReason,
-            escalationTime: block.timestamp,
-            assignedArbitrators: new address[](0)
+            escalationTime: block.timestamp
         });
 
         emit DisputeEscalated(_disputeId, dispute.escalationLevel, msg.sender, _escalationReason);
@@ -653,7 +642,7 @@ contract DisputeResolution is Ownable, ReentrancyGuard, Pausable {
      */
     function resolveDisputeAfterDeadline(
         uint256 _disputeId
-    ) external disputeExists(_disputeId) nonReentrant {
+    ) external disputeExists(_disputeId) whenNotPaused nonReentrant {
         Dispute storage dispute = disputes[_disputeId];
 
         // #3629: a dispute that never got a panel can never reach a
@@ -664,6 +653,7 @@ contract DisputeResolution is Ownable, ReentrancyGuard, Pausable {
         if (dispute.status == DisputeStatus.Filed || dispute.status == DisputeStatus.EvidenceSubmitted) {
             require(block.timestamp > dispute.arbitrationDeadline, "Deadline has not passed");
             dispute.status = DisputeStatus.Expired;
+            _removeFromActiveDisputes(_disputeId);
             emit DisputeExpired(_disputeId);
             return;
         }
@@ -671,6 +661,21 @@ contract DisputeResolution is Ownable, ReentrancyGuard, Pausable {
         require(dispute.status == DisputeStatus.ArbitrationInProgress, "Invalid dispute status");
         require(block.timestamp > dispute.arbitrationDeadline, "Deadline has not passed");
         _resolveDispute(_disputeId);
+    }
+
+    /**
+     * @dev Removes a dispute from activeDisputes on terminal transition
+     * (#3647). The array used to grow forever and getActiveDisputes
+     * rescanned all of it; now it only holds live disputes.
+     */
+    function _removeFromActiveDisputes(uint256 _disputeId) internal {
+        for (uint256 i = 0; i < activeDisputes.length; i++) {
+            if (activeDisputes[i] == _disputeId) {
+                activeDisputes[i] = activeDisputes[activeDisputes.length - 1];
+                activeDisputes.pop();
+                break;
+            }
+        }
     }
 
     // Internal functions
@@ -717,6 +722,7 @@ contract DisputeResolution is Ownable, ReentrancyGuard, Pausable {
 
         dispute.winner = initiatorWins ? dispute.initiator : dispute.respondent;
         dispute.status = DisputeStatus.Resolved;
+        _removeFromActiveDisputes(_disputeId);
 
         // Calculate resolution amount based on agreement
         (, address agreementProvider, , , uint256 agreementPrice, , , , , , , ) = aiPowerRental.getRentalAgreement(dispute.agreementId);
@@ -927,32 +933,15 @@ contract DisputeResolution is Ownable, ReentrancyGuard, Pausable {
     }
 
     /**
-     * @dev Gets active disputes
+     * @dev Gets active disputes. activeDisputes is pruned on every terminal
+     * transition (#3647), so it only ever holds live disputes — no scan.
      */
     function getActiveDisputes()
         external
         view
         returns (uint256[] memory)
     {
-        uint256[] memory active = new uint256[](activeDisputes.length);
-        uint256 activeCount = 0;
-
-        for (uint256 i = 0; i < activeDisputes.length; i++) {
-            if (disputes[activeDisputes[i]].status != DisputeStatus.Resolved &&
-                disputes[activeDisputes[i]].status != DisputeStatus.Rejected &&
-                disputes[activeDisputes[i]].status != DisputeStatus.Expired) {
-                active[activeCount] = activeDisputes[i];
-                activeCount++;
-            }
-        }
-
-        // Create correctly sized array and copy elements
-        uint256[] memory result = new uint256[](activeCount);
-        for (uint256 i = 0; i < activeCount; i++) {
-            result[i] = active[i];
-        }
-
-        return result;
+        return activeDisputes;
     }
 
     /**

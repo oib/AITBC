@@ -36,7 +36,7 @@ contract DisputeConcurrentPanel3631Test is Test {
         rental.authorizeProvider(provider);
         rental.authorizeConsumer(consumer);
 
-        disputes_ = new DisputeResolution(address(rental), address(0xB1), address(0xB2));
+        disputes_ = new DisputeResolution(address(rental));
         disputes_.authorizeArbitrator(arb1, 100);
         disputes_.authorizeArbitrator(arb2, 100);
         disputes_.authorizeArbitrator(arb3, 100);
