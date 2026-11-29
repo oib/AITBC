@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import threading
 from collections.abc import Iterator
 from typing import Annotated, Any
 
@@ -51,9 +52,28 @@ def get_receipt_service(
         service.close()
 
 
+# #3308: one keystore/ledger per process, not per request. Per-request
+# construction meant the service's threading.Lock serialized nothing across
+# requests and _init_database (DDL + chmod) ran on every call.
+_keystore_instance: PersistentKeystoreService | None = None
+_keystore_lock = threading.Lock()
+_ledger_instance: SQLiteLedgerAdapter | None = None
+_ledger_lock = threading.Lock()
+
+
 def get_keystore(config: Annotated[Settings, Depends(get_settings)]) -> PersistentKeystoreService:
-    return PersistentKeystoreService(db_path=config.ledger_db_path.parent / "keystore.db")
+    global _keystore_instance
+    if _keystore_instance is None:
+        with _keystore_lock:
+            if _keystore_instance is None:
+                _keystore_instance = PersistentKeystoreService(db_path=config.ledger_db_path.parent / "keystore.db")
+    return _keystore_instance
 
 
 def get_ledger(config: Annotated[Settings, Depends(get_settings)]) -> SQLiteLedgerAdapter:
-    return SQLiteLedgerAdapter(config.ledger_db_path)
+    global _ledger_instance
+    if _ledger_instance is None:
+        with _ledger_lock:
+            if _ledger_instance is None:
+                _ledger_instance = SQLiteLedgerAdapter(config.ledger_db_path)
+    return _ledger_instance
