@@ -69,13 +69,15 @@ def _pending_eth_reserve(
     exclude_settlement: str | None = None,
     exclude_withdrawal: str | None = None,
 ) -> Decimal:
-    """Sum of ETH currently allocated to pending or insufficient-reserve withdrawals.
+    """Sum of ETH currently allocated to live withdrawal obligations.
 
-    Includes pending sell-escrow locks (ETH-10), open exchange
-    settlements (ETH-8 phase 3), and uncommitted exchange prepaid
+    The withdrawal term covers 'pending'-family rows plus 'awaiting_depth'
+    rows carrying their #3338 reserve estimate; 'failed' rows are excluded
+    (ETH proven unsent — only the AIT refund remains, which draws on the
+    AIT side). Also includes pending sell-escrow locks (ETH-10), open
+    exchange settlements (ETH-8 phase 3), and uncommitted exchange prepaid
     deposits (#3045): all lanes draw from the same bridge-wallet float,
-    so each side's reserve check must see the others' claims. The
-    sell-side sum excludes 'failed' rows.
+    so each side's reserve check must see the others' claims.
 
     ``exclude_sell_lock``/``exclude_settlement`` (#2894) let a release
     pass discount the row it is about to pay — that row's eth_amount is

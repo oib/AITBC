@@ -123,7 +123,16 @@ def get_withdrawal_by_ait_tx_hash(ait_tx_hash: str) -> dict[str, Any] | None:
 
 
 def get_pending_withdrawals() -> list[dict[str, Any]]:
-    """Get all withdrawals not yet completed or refunded."""
+    """Withdrawals whose ETH leg is live or still owed — the reserve set.
+
+    #3338: 'awaiting_depth' rows belong here — they are priced withdrawals
+    #waiting on seal depth and will release ETH shortly, so the shared
+    #float reserve must see them (they carry a best-effort amount_eth
+    #estimate until the drain re-prices at promotion). 'failed' rows are
+    #excluded: their ETH release was proven unsent and the only pending
+    #obligation is the AIT refund, which draws on the AIT side, not the
+    #ETH float. 'rejected'/'orphaned'/'refunded'/'completed' never send.
+    """
     conn = _connect_db()
     cursor = conn.cursor()
     cursor.execute(
@@ -134,8 +143,8 @@ def get_pending_withdrawals() -> list[dict[str, Any]]:
             released_at, completed_at, refunded_at, release_nonce,
             ait_block_height, ait_block_hash
         FROM eth_withdrawals
-        WHERE status IN ('pending', 'insufficient_reserve', 'failed', 'releasing', 'needs_review',
-                         'releasing_retry', 'needs_review_release')
+        WHERE status IN ('pending', 'insufficient_reserve', 'awaiting_depth', 'releasing',
+                         'needs_review', 'releasing_retry', 'needs_review_release')
         ORDER BY created_at ASC
         """,
     )
@@ -312,9 +321,10 @@ def update_withdrawal_block(ait_tx_hash: str, ait_block_height: int, ait_block_h
 def update_withdrawal_pricing(ait_tx_hash: str, *, fee_ait: Decimal, net_ait: Decimal, amount_eth: Decimal) -> bool:
     """Fill in the priced legs on a row inserted before pricing existed.
 
-    'awaiting_depth' rows carry amount_eth=0 until they are deep enough to
-    release; when the drain promotes one to 'pending' it stores the price
-    it is about to pay so the ledger (and the payout audit) shows it.
+    'awaiting_depth' rows carry a best-effort amount_eth estimate (#3338)
+    so the reserve sees them while they wait for depth; when the drain
+    promotes one to 'pending' it re-prices and stores the payout price so
+    the ledger (and the payout audit) shows what is actually paid.
     """
     ait_tx_hash = _canon_tx_hash(ait_tx_hash)  # #3341
     conn = _connect_db()

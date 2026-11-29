@@ -619,15 +619,10 @@ async def _record_rejected_withdrawal(
 
 async def _supersede_orphaned_withdrawal(tx: dict[str, Any]) -> str:
     """#3326: CAS an 'orphaned' ledger row back to 'awaiting_depth' at the
-    sealed position after the identical tx re-appeared confirmed.
-
-    The row's UNIQUE ait_tx_hash means the pipeline cannot insert a second
-    row — the orphan is corrected in place. 'awaiting_depth' is the honest
-    re-entry: the drain re-verifies the canonical view, restarts the depth
-    wait on the recorded position, and runs the normal price+release path.
-    An orphaned row never sent ETH and never refunded, so nothing can
-    double-pay. CAS on 'orphaned' — a row that moved on since the read
-    reports 'duplicate' instead."""
+    sealed position after the identical tx re-appeared confirmed. The
+    UNIQUE ait_tx_hash means the orphan is corrected in place — the drain
+    re-verifies, restarts the depth wait, and runs price+release. CAS on
+    'orphaned'; a row that moved on reports 'duplicate'."""
     ait_tx_hash = str(tx.get("tx_hash") or tx.get("hash") or "")
     moved = update_withdrawal_status(
         ait_tx_hash,
@@ -638,6 +633,12 @@ async def _supersede_orphaned_withdrawal(tx: dict[str, Any]) -> str:
     if not moved:
         return "duplicate"
     update_withdrawal_block(ait_tx_hash, int(tx["block_height"]), tx.get("block_hash"))
+    # #3338: the superseded row's 'orphaned' insert carried amount_eth=0 —
+    # give it the same reserve estimate fresh awaiting-depth rows get.
+    row = get_withdrawal_by_ait_tx_hash(ait_tx_hash)
+    priced = await _awaiting_depth_pricing(Decimal(str(row["amount_ait"]))) if row else None
+    if priced is not None:
+        update_withdrawal_pricing(ait_tx_hash, fee_ait=priced[0], net_ait=priced[1], amount_eth=priced[2])
     logger.warning(
         "Withdrawal %s: orphaned row superseded — tx sealed confirmed at height %s",
         ait_tx_hash,
@@ -708,6 +709,43 @@ async def _nonconfirmed_listed_outcome(
     return "orphaned"
 
 
+async def _awaiting_depth_pricing(gross_ait: Decimal) -> tuple[Decimal, Decimal, Decimal] | None:
+    """#3338 reserve estimate ``(fee_ait, net_ait, amount_eth)`` — ``None``
+    when pricing is unavailable; the drain re-prices at promotion."""
+    estimate = await calculate_eth_amount(gross_ait)
+    if estimate is None:
+        logger.warning("awaiting-depth pricing unavailable — reserve estimate stays 0 until the drain prices the row")
+        return None
+    return estimate["fee_ait"], estimate["net_ait"], estimate["amount_eth"]
+
+
+async def _insert_awaiting_depth(
+    ait_tx_hash: str,
+    sender: str,
+    eth_address: str,
+    gross_ait: Decimal,
+    error: str,
+    block_height: Any,
+    block_hash: str | None,
+) -> None:
+    """Insert an 'awaiting_depth' row carrying the #3338 reserve estimate."""
+    priced = await _awaiting_depth_pricing(gross_ait)
+    fee_ait, net_ait, amount_eth = priced or (Decimal("0"), gross_ait, Decimal("0"))
+    insert_withdrawal(
+        ait_tx_hash=ait_tx_hash,
+        from_address=sender,
+        eth_address=canonical_address(eth_address),
+        amount_ait=gross_ait,
+        fee_ait=fee_ait,
+        net_ait=net_ait,
+        amount_eth=amount_eth,
+        status="awaiting_depth",
+        error=error,
+        ait_block_height=int(block_height) if block_height is not None else None,
+        ait_block_hash=block_hash,
+    )
+
+
 async def _process_withdrawal(tx: dict[str, Any], head_height: int) -> str:
     """Process a single BRIDGE_WITHDRAW transaction.
 
@@ -764,18 +802,14 @@ async def _process_withdrawal(tx: dict[str, Any], head_height: int) -> str:
     # F3: pay only on a buried withdraw — a tip tx can still reorg out.
     # Too-shallow rows wait as 'awaiting_depth' and the drain rechecks them.
     if block_height is None or head_height - int(block_height) < WITHDRAW_SEAL_DEPTH:
-        insert_withdrawal(
-            ait_tx_hash=ait_tx_hash,
-            from_address=sender,
-            eth_address=canonical_address(eth_address),
-            amount_ait=gross_ait,
-            fee_ait=Decimal("0"),
-            net_ait=gross_ait,
-            amount_eth=Decimal("0"),
-            status="awaiting_depth",
-            error=f"sealed at height {block_height}, head {head_height} — needs {WITHDRAW_SEAL_DEPTH} confirmations",
-            ait_block_height=int(block_height) if block_height is not None else None,
-            ait_block_hash=block_hash,
+        await _insert_awaiting_depth(
+            ait_tx_hash,
+            sender,
+            eth_address,
+            gross_ait,
+            f"sealed at height {block_height}, head {head_height} — needs {WITHDRAW_SEAL_DEPTH} confirmations",
+            block_height,
+            block_hash,
         )
         return "awaiting_depth"
 
@@ -806,18 +840,14 @@ async def _process_withdrawal(tx: dict[str, Any], head_height: int) -> str:
         # reorged-out withdraw awaiting re-seal, not a dead one. Park it at
         # awaiting_depth so the drain rechecks; 'orphaned' here would lose
         # the payout forever when the tx re-seals.
-        insert_withdrawal(
-            ait_tx_hash=ait_tx_hash,
-            from_address=sender,
-            eth_address=canonical_address(eth_address),
-            amount_ait=gross_ait,
-            fee_ait=Decimal("0"),
-            net_ait=gross_ait,
-            amount_eth=Decimal("0"),
-            status="awaiting_depth",
-            error="canonical view is mempool-pending — awaiting re-seal",
-            ait_block_height=None,
-            ait_block_hash=None,
+        await _insert_awaiting_depth(
+            ait_tx_hash,
+            sender,
+            eth_address,
+            gross_ait,
+            "canonical view is mempool-pending — awaiting re-seal",
+            None,
+            None,
         )
         return "awaiting_depth"
     # verdict == "confirmed" implies a sealed view; the guards keep mypy
@@ -827,18 +857,14 @@ async def _process_withdrawal(tx: dict[str, Any], head_height: int) -> str:
     if canon_height != block_height or (canon_hash and block_hash and canon_hash != block_hash):
         # Re-sealed in a different block — restart the depth wait on the
         # canonical position rather than trusting the reorged page row.
-        insert_withdrawal(
-            ait_tx_hash=ait_tx_hash,
-            from_address=sender,
-            eth_address=canonical_address(eth_address),
-            amount_ait=gross_ait,
-            fee_ait=Decimal("0"),
-            net_ait=gross_ait,
-            amount_eth=Decimal("0"),
-            status="awaiting_depth",
-            error=f"re-sealed at height {canon_height} (was {block_height}) — depth wait restarted",
-            ait_block_height=int(canon_height) if canon_height is not None else None,
-            ait_block_hash=canon_hash,
+        await _insert_awaiting_depth(
+            ait_tx_hash,
+            sender,
+            eth_address,
+            gross_ait,
+            f"re-sealed at height {canon_height} (was {block_height}) — depth wait restarted",
+            canon_height,
+            canon_hash,
         )
         logger.warning(
             "Withdrawal %s re-sealed at a different height (%s -> %s); depth wait restarted",
@@ -1267,10 +1293,7 @@ async def _resume_unfinished_releases() -> dict[str, int]:
 
 
 async def _awaiting_row_pricing_and_gate(
-    row: dict[str, Any],
-    head_height: int,
-    canon_height: Any,
-    canon_hash: str | None,
+    row: dict[str, Any], head_height: int, canon_height: Any, canon_hash: str | None
 ) -> Decimal | None:
     """Re-seal bookkeeping, seal-depth gate, pricing, and the 'pending' CAS
     for one awaiting-depth row. Returns the priced ETH amount when the row
@@ -1299,8 +1322,8 @@ async def _awaiting_row_pricing_and_gate(
         logger.error("Failed to calculate ETH amount for withdrawal %s", ait_tx_hash)
         return None
     amount_eth = estimate["amount_eth"]
-    # Store the priced legs before releasing — the row carried
-    # amount_eth=0 while it waited for depth.
+    # Store the priced legs before releasing — the row carried only a
+    # #3338 reserve estimate while it waited for depth.
     update_withdrawal_pricing(
         ait_tx_hash,
         fee_ait=estimate["fee_ait"],
@@ -1601,7 +1624,7 @@ async def _scan_withdraw_page(
             outcome = "error"
             logger.error("Error processing withdrawal tx %s: %s", tx.get("tx_hash", ""), e)
         if outcome == "error":
-            _ledger_error_withdrawal(tx)
+            await _ledger_error_withdrawal(tx)
         outcomes[outcome] = outcomes.get(outcome, 0) + 1
         if outcome in ("released", "awaiting_depth", "rejected", "orphaned"):
             recorded += 1
@@ -1610,16 +1633,19 @@ async def _scan_withdraw_page(
     return all_known, recorded
 
 
-def _ledger_error_withdrawal(tx: dict[str, Any]) -> None:
+async def _ledger_error_withdrawal(tx: dict[str, Any]) -> None:
     """#3335: an 'error' outcome must still leave a resumable ledger row.
 
     Without one the scan cursor forgets the tx — once newer withdrawals
     fill page 1 it is never fetched again and the burned AIT has no row,
-    no release and no refund. The row lands 'awaiting_depth' with no
-    priced ETH so the awaiting-depth drain owns the retry: it re-checks
-    the canonical seal, re-prices, and releases — or orphans the row if
-    the AIT leg truly vanished. An existing row (e.g. a 'pending' row
-    whose release raised mid-flight) is left authoritative.
+    no release and no refund. The row lands 'awaiting_depth' so the
+    awaiting-depth drain owns the retry: it re-checks the canonical seal,
+    re-prices, and releases — or orphans the row if the AIT leg truly
+    vanished. It carries the same best-effort #3338 reserve estimate as
+    any other awaiting-depth row when pricing is available; an estimate
+    failure falls back to zero and the drain's re-price remains the retry.
+    An existing row (e.g. a 'pending' row whose release raised mid-flight)
+    is left authoritative.
     """
     ait_tx_hash = tx.get("tx_hash") or tx.get("hash") or ""
     if not ait_tx_hash or get_withdrawal_by_ait_tx_hash(ait_tx_hash):
@@ -1630,14 +1656,20 @@ def _ledger_error_withdrawal(tx: dict[str, Any]) -> None:
         eth_address = payload.get("eth_address") or ""
         gross_ait = units_to_ait(int(tx.get("value", 0) or 0))
         block_height = tx.get("block_height")
+        try:
+            priced = await _awaiting_depth_pricing(gross_ait)
+        except Exception as price_error:  # noqa: BLE001 - best-effort estimate; zero retries at promotion
+            logger.warning("Could not price errored withdrawal %s reserve estimate: %s", ait_tx_hash, price_error)
+            priced = None
+        fee_ait, net_ait, amount_eth = priced or (Decimal("0"), gross_ait, Decimal("0"))
         insert_withdrawal(
             ait_tx_hash=ait_tx_hash,
             from_address=sender,
             eth_address=canonical_address(eth_address) if _is_valid_eth_address(eth_address) else eth_address,
             amount_ait=gross_ait,
-            fee_ait=Decimal("0"),
-            net_ait=gross_ait,
-            amount_eth=Decimal("0"),
+            fee_ait=fee_ait,
+            net_ait=net_ait,
+            amount_eth=amount_eth,
             status="awaiting_depth",
             error="scan processing error — awaiting-depth drain will retry",
             ait_block_height=int(block_height) if block_height is not None else None,
