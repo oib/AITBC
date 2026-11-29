@@ -2,7 +2,16 @@ from typing import Any
 
 from pydantic import BaseModel, Field
 
+from aitbc.utils.units import MAX_AIT, UNITS_PER_AIT
+
 from .routing.agent_discovery import AgentStatus, AgentType
+
+# #3468: TaskPayment amounts are compute-units (UNITS_PER_AIT per AIT). The
+# ceiling reuses the shared MAX_AIT sanity bound (~10^10 x the largest
+# configured money cap) so no legitimate payment is rejected while
+# absurd/negative values die at the API edge as 422 instead of persisting
+# onto the escrow row.
+_MAX_PAYMENT_UNITS = int(MAX_AIT * UNITS_PER_AIT)
 
 
 class AgentRegistrationRequest(BaseModel):
@@ -59,8 +68,8 @@ class TaskPayment(BaseModel):
     escrow is bookkeeping-only (no chain transaction).
     """
 
-    amount: int = Field(..., description="Payment amount in smallest units")
-    fee: int = Field(0, description="Transaction fee")
+    amount: int = Field(..., gt=0, le=_MAX_PAYMENT_UNITS, description="Payment amount in smallest units")
+    fee: int = Field(0, ge=0, le=_MAX_PAYMENT_UNITS, description="Transaction fee")
     requester: str = Field(..., description="Requester address (pays for task)")
     agent: str = Field(..., description="Agent address (receives payment)")
     # #2866: finite and bounded — a NaN/negative timeout produces an

@@ -8327,11 +8327,15 @@
         "properties": {
           "amount": {
             "type": "integer",
+            "maximum": 3.6e+22,
+            "exclusiveMinimum": 0.0,
             "title": "Amount",
             "description": "Payment amount in smallest units"
           },
           "fee": {
             "type": "integer",
+            "maximum": 3.6e+22,
+            "minimum": 0.0,
             "title": "Fee",
             "description": "Transaction fee",
             "default": 0
