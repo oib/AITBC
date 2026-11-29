@@ -1008,6 +1008,8 @@ async def get_miner_gpus(
                 "status": gpu.status,
                 "price_per_hour": str(gpu.price_per_hour),
                 "region": gpu.region,
+                "capabilities": gpu.capabilities,
+                "cuda_version": gpu.cuda_version,
                 "created_at": gpu.created_at.isoformat() if gpu.created_at else None,
             }
             for gpu in gpus
