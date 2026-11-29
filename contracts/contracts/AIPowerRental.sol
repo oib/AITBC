@@ -99,6 +99,11 @@ contract AIPowerRental is Ownable, ReentrancyGuard, Pausable {
         /// retroactive economics on live agreements are not possible.
         uint256 slaPenaltyBpsSnapshot;
         uint256 submissionWindowSnapshot;
+        /// @dev Deadline granted when a dispute expires with no performance
+        /// on record (#3513): the Disputed status blocks submitPerformance,
+        /// so an agreement frozen mid-window gets a fresh submission period
+        /// measured from the dispute expiry, not the original endTime.
+        uint256 reopenedSubmissionDeadline;
     }
 
     struct PerformanceMetrics {
@@ -351,7 +356,8 @@ contract AIPowerRental is Ownable, ReentrancyGuard, Pausable {
             computeUnits: _computeUnits,
             performanceProof: bytes32(0),
             slaPenaltyBpsSnapshot: slaPenaltyBps,
-            submissionWindowSnapshot: performanceSubmissionWindow
+            submissionWindowSnapshot: performanceSubmissionWindow,
+            reopenedSubmissionDeadline: 0
         });
 
         providerAgreements[_provider].push(agreementId);
@@ -466,7 +472,8 @@ contract AIPowerRental is Ownable, ReentrancyGuard, Pausable {
             computeUnits: 0,
             performanceProof: bytes32(0),
             slaPenaltyBpsSnapshot: slaPenaltyBps,
-            submissionWindowSnapshot: performanceSubmissionWindow
+            submissionWindowSnapshot: performanceSubmissionWindow,
+            reopenedSubmissionDeadline: 0
         });
 
         rentalEnergyTerms[agreementId] = RentalEnergyTerms({
@@ -676,8 +683,12 @@ contract AIPowerRental is Ownable, ReentrancyGuard, Pausable {
         // who is still inside the submission period. The window length is the
         // snapshot frozen at creation, not the live owner-mutable value.
         if (agreement.performance.lastUpdateTime == 0) {
+            uint256 deadline = agreement.endTime + agreement.submissionWindowSnapshot;
+            if (agreement.reopenedSubmissionDeadline > deadline) {
+                deadline = agreement.reopenedSubmissionDeadline;
+            }
             require(
-                block.timestamp >= agreement.endTime + agreement.submissionWindowSnapshot,
+                block.timestamp >= deadline,
                 "Performance submission window open"
             );
         }
@@ -753,12 +764,25 @@ contract AIPowerRental is Ownable, ReentrancyGuard, Pausable {
         );
 
         dispute.resolved = true;
-        // Return to Active so the shared settle path applies unchanged; the
-        // SLA-priced payout is exactly what an undisputed completion pays.
-        rentalAgreements[_agreementId].status = RentalStatus.Active;
+        // Return to Active so the provider can submit performance again;
+        // the SLA-priced payout is exactly what an undisputed completion pays.
+        RentalAgreement storage agreement = rentalAgreements[_agreementId];
+        agreement.status = RentalStatus.Active;
+
+        // #3513: Disputed status blocks submitPerformance, so an agreement
+        // frozen by a consumer-filed dispute can lose its entire submission
+        // window to the freeze — settling here would charge the missing-
+        // performance SLA penalty that the dispute itself caused. Re-open
+        // the window from the expiry timestamp; once it lapses (or the
+        // provider submits), settlement proceeds through the normal path.
+        if (agreement.performance.lastUpdateTime == 0) {
+            agreement.reopenedSubmissionDeadline =
+                block.timestamp + agreement.submissionWindowSnapshot;
+        } else {
+            _settleCompletedAgreement(_agreementId);
+        }
 
         emit DisputeExpired(_agreementId, block.timestamp);
-        _settleCompletedAgreement(_agreementId);
     }
 
     /**
