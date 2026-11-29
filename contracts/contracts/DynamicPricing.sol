@@ -22,7 +22,7 @@ contract DynamicPricing is Ownable, ReentrancyGuard, Pausable, IEnergyPricing {
     uint256 public priceVolatilityThreshold = 2000; // 20% in basis points
     uint256 public priceUpdateInterval = 3600; // 1 hour
     uint256 public marketDataRetentionPeriod = 7 days;
-    uint256 public smoothingFactor = 50; // 50% smoothing in basis points
+    uint256 public smoothingFactor = 5000; // 50% smoothing in basis points
 
     // Energy pricing state (fixed-duration GPU rentals)
     uint256 public constant ENERGY_BASIS_POINTS = 10000;
@@ -652,6 +652,15 @@ contract DynamicPricing is Ownable, ReentrancyGuard, Pausable, IEnergyPricing {
         basePricePerHour = _basePrice;
         minPricePerHour = _minPrice;
         maxPricePerHour = _maxPrice;
+    }
+
+    /**
+     * @dev Updates the price-smoothing weight (basis points of the previous
+     * market price blended into each new price). Bounded to [0, 10000].
+     */
+    function setSmoothingFactor(uint256 _smoothingFactor) external onlyOwner {
+        require(_smoothingFactor <= 10000, "Smoothing factor out of bounds");
+        smoothingFactor = _smoothingFactor;
     }
 
     /**

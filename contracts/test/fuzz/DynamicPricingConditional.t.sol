@@ -27,6 +27,10 @@ contract DynamicPricingConditionalTest is Test {
         subscriber = makeAddr("subscriber");
         pricing = new DynamicPricing();
         pricing.authorizePriceOracle(oracle);
+        // These tests pin price-change classification, not smoothing; run
+        // with smoothing off so demand deltas map to the intended buckets
+        // (#3640 raised the default factor to 5000).
+        pricing.setSmoothingFactor(0);
     }
 
     // ---- helpers -----------------------------------------------------------
