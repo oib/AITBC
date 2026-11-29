@@ -336,7 +336,7 @@ async def _verify_and_gate_signature(req: SendMessageRequest, message_id: str) -
     return signature_status
 
 
-def _note_task_escrow_evidence(req: SendMessageRequest, message_id: str) -> None:
+def _note_task_escrow_evidence(req: SendMessageRequest, message_id: str, signature_status: str | None) -> None:
     """#3085: stamp delivery/attestation evidence on the task's escrow row.
 
     The paid-delegation protocol transits this endpoint, so the coordinator
@@ -351,21 +351,27 @@ def _note_task_escrow_evidence(req: SendMessageRequest, message_id: str) -> None
     regardless, so a forged message can only ever fail verification, never
     move funds — and can never suppress the unpaid-work flag. Best-effort:
     never fails the send.
+
+    #3435: evidence is stamped ONLY for a ``verified`` envelope whose
+    signer is the escrow's bound party — ``entry.agent`` for
+    ``task_result`` (the provider's delivery claim) and ``entry.requester``
+    for ``task_attest`` (the buyer's attestation claim). Unsigned or
+    unverifiable envelopes — including everything sent while signature
+    mode is ``disabled``/``advisory`` — are ignored: any registered agent
+    who knows a task_id could otherwise plant ``result_delivered_at`` to
+    forge an UNPAID-WORK-RISK flag or overwrite the buyer's
+    ``attestation_claimed_*`` audit trail.
     """
     if req.message_type not in ("task_result", "task_attest"):
         return
-    if state.payment_escrow is None:
+    if signature_status != "verified" or not req.signer:
+        return
+    escrow = state.payment_escrow
+    entry = _bound_escrow_entry(req)
+    if escrow is None or entry is None:
         return
     content = req.content if isinstance(req.content, dict) else {}
-    task_id = content.get("task_id")
-    if not isinstance(task_id, str) or not task_id:
-        return
     try:
-        from aitbc.crypto.payment_escrow import EscrowStatus
-
-        entry = state.payment_escrow.get_escrow_for_task(task_id)
-        if entry is None or entry.status != EscrowStatus.LOCKED:
-            return
         now = time.time()
         if req.message_type == "task_result":
             if content.get("status") == "success":
@@ -379,9 +385,40 @@ def _note_task_escrow_evidence(req: SendMessageRequest, message_id: str) -> None
                 attested_result_hash = content.get("result_hash")
                 if attested_result_hash:
                     entry.metadata["attestation_claimed_result_hash"] = str(attested_result_hash)
-        state.payment_escrow.persist_entry(entry)
+        escrow.persist_entry(entry)
     except Exception:  # noqa: BLE001 - evidence stamping is best-effort, never fails the send
-        logger.debug("Could not stamp escrow evidence for task %s", task_id, exc_info=True)
+        logger.debug("Could not stamp escrow evidence for message %s", message_id, exc_info=True)
+
+
+def _bound_escrow_entry(req: SendMessageRequest) -> Any:
+    """The LOCKED escrow entry this envelope may stamp evidence on, or None.
+
+    #3435: resolves ``content.task_id`` to the escrow row and requires the
+    verified envelope's signer to be the escrow's bound party —
+    ``entry.agent`` for ``task_result`` (the provider's delivery claim) and
+    ``entry.requester`` for ``task_attest`` (the buyer's attestation claim).
+    Anything else — unknown task, terminal escrow, wrong signer — returns
+    None so no evidence key is touched.
+    """
+    if state.payment_escrow is None:
+        return None
+    content = req.content if isinstance(req.content, dict) else {}
+    task_id = content.get("task_id")
+    if not isinstance(task_id, str) or not task_id:
+        return None
+    try:
+        from aitbc.crypto.payment_escrow import EscrowStatus
+
+        entry = state.payment_escrow.get_escrow_for_task(task_id)
+        if entry is None or entry.status != EscrowStatus.LOCKED:
+            return None
+        bound_party = entry.agent if req.message_type == "task_result" else entry.requester
+        if canonical_address(req.signer or "") != canonical_address(bound_party):
+            return None
+        return entry
+    except Exception:  # noqa: BLE001 - evidence stamping is best-effort, never fails the send
+        logger.debug("Could not resolve escrow evidence target for task %s", task_id, exc_info=True)
+        return None
 
 
 def _prepare_message_data(req: SendMessageRequest, signature_status: str | None) -> dict[str, Any]:
@@ -470,7 +507,7 @@ async def send_encrypted_message(request: Request, req: SendMessageRequest) -> d
             if ws_delivered:
                 await state.message_storage.update_message_status(message_id, "delivered")
 
-        _note_task_escrow_evidence(req, message_id)
+        _note_task_escrow_evidence(req, message_id, signature_status)
 
         return {
             "status": "success",
