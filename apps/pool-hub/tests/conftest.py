@@ -144,10 +144,20 @@ class FakeSession:
                     continue
                 rows.append(p)
             return _ScalarResult(rows)
-        # Single-row lookups (claim reuse, has_been_paid).
+        # Single-row lookups (claim reuse, has_been_paid) and the #3219
+        # chain-wide payout-state prefetch. The prefetch is the only
+        # RewardPayout select that binds chain_id WITHOUT miner_id/epoch/
+        # id — there a missing key is a wildcard. By-id re-reads (the
+        # voided flag probe) keep the old empty result: the fake cannot
+        # return column scalars, and [] -> scalar_one_or_none -> None is
+        # the "not voided" answer those tests rely on.
         miner_id = _param(params, "miner_id")
         epoch = _param(params, "epoch_number")
         chain_id = _param(params, "chain_id")
+        if _param(params, "id") is not None:
+            return _ScalarResult([])
+        if miner_id is None and epoch is None and chain_id is not None:
+            return _ScalarResult([p for p in self.payouts if p.chain_id == chain_id])
         rows = [
             p
             for p in self.payouts
