@@ -210,3 +210,60 @@ def test_network_stats_is_cached_within_ttl(chain_db):
     second = asyncio.run(analytics.api_network_stats())
     assert second == first
     assert second["total_transactions"] == 5  # stale count proves the cache served it
+
+
+def test_top_addresses_limits_share_one_scan(chain_db, monkeypatch):
+    conn = sqlite3.connect(chain_db)
+    conn.execute(
+        "INSERT INTO \"transaction\" (chain_id, tx_hash, block_height, sender, recipient, payload, value, type, status) VALUES (?, '0xcachepin', 1, '0xalpha', '0xr', '{}', 0, 'TRANSFER', 'confirmed')",
+        (_CHAIN,),
+    )
+    conn.commit()
+    conn.close()
+
+    opens = []
+    base_connect = analytics.chain_db_connect
+
+    def counting_connect(path):
+        opens.append(path)
+        return base_connect(path)
+
+    monkeypatch.setattr(analytics, "chain_db_connect", counting_connect)
+
+    async def read_limits():
+        rows = []
+        for limit in [1, 3, 2, 1]:
+            body = await analytics.api_top_addresses(limit=limit)
+            rows.append([entry["address"] for entry in body["addresses"]])
+        return rows
+
+    single, full, pair, single_again = asyncio.run(read_limits())
+    assert [len(single), len(full), len(pair), len(single_again)] == [1, 2, 2, 1]
+    assert single == full[:1]
+    assert full == ["0xs", "0xalpha"]
+    assert pair == full
+    assert single_again == single
+    assert opens == [chain_db]
+
+
+def test_top_addresses_cache_evicts_least_recently_used_chain(chain_db, monkeypatch):
+    opens = []
+    base_connect = analytics.chain_db_connect
+
+    def counting_connect(path):
+        opens.append(path)
+        return base_connect(path)
+
+    monkeypatch.setattr(analytics, "chain_db_connect", counting_connect)
+    monkeypatch.setattr(analytics, "_TOP_ADDRESSES_CACHE_MAX", 2)
+    monkeypatch.setattr(analytics, "_top_addresses_cache", type(analytics._top_addresses_cache)())
+
+    async def read_chains():
+        counts = []
+        for chain_id in (_CHAIN, _FOREIGN, _CHAIN, "ait-missing", _CHAIN, _FOREIGN):
+            await analytics.api_top_addresses(chain_id=chain_id, limit=1)
+            counts.append(len(opens))
+        return counts
+
+    assert asyncio.run(read_chains()) == [1, 2, 2, 3, 3, 4]
+    assert set(opens) == {chain_db}

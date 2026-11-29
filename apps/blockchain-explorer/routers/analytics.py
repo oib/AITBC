@@ -2,6 +2,7 @@
 
 import hashlib
 import time
+from collections import OrderedDict
 from datetime import UTC, datetime
 from typing import Any
 
@@ -21,7 +22,7 @@ from chain_client import (
     rpc_url_for,
     scoped_where,
 )
-from validation import clamp_analytics_days, clamp_page_limit
+from validation import MAX_PAGE_LIMIT, clamp_analytics_days, clamp_page_limit
 
 logger = get_logger(__name__)
 
@@ -42,7 +43,7 @@ _SEALED_TX_PREDICATE = "status = 'confirmed' AND block_height IS NOT NULL"
 # payloads are stored.
 _ANALYTICS_TTL_SECONDS = 60.0
 _TOP_ADDRESSES_CACHE_MAX = 32
-_top_addresses_cache: dict[tuple[str, str, int], tuple[float, dict[str, Any]]] = {}
+_top_addresses_cache: OrderedDict[tuple[str, str], tuple[float, list[dict[str, Any]]]] = OrderedDict()
 _network_stats_cache: dict[tuple[str, str], tuple[float, dict[str, Any]]] = {}
 
 
@@ -291,11 +292,12 @@ async def api_top_addresses(
         if db_path is None:
             return {"addresses": []}
 
-        cache_key = (str(db_path), cid, limit)
+        cache_key = (str(db_path), cid)
         now = time.monotonic()
         hit = _top_addresses_cache.get(cache_key)
         if hit is not None and now - hit[0] < _ANALYTICS_TTL_SECONDS:
-            return hit[1]
+            _top_addresses_cache.move_to_end(cache_key)
+            return {"addresses": hit[1][:limit]}
 
         async with chain_db_connect(db_path) as conn:
             cursor = await conn.cursor()
@@ -307,7 +309,7 @@ async def api_top_addresses(
                 [],
                 scope_params,
             )
-            params = [*params, limit]
+            params = [*params, MAX_PAGE_LIMIT]
             await cursor.execute(
                 f"""
                 SELECT
@@ -337,11 +339,11 @@ async def api_top_addresses(
                     }
                 )
 
-        payload = {"addresses": addresses}
-        if len(_top_addresses_cache) >= _TOP_ADDRESSES_CACHE_MAX:
-            _top_addresses_cache.clear()
-        _top_addresses_cache[cache_key] = (time.monotonic(), payload)
-        return payload
+        _top_addresses_cache[cache_key] = (time.monotonic(), addresses)
+        _top_addresses_cache.move_to_end(cache_key)
+        if len(_top_addresses_cache) > _TOP_ADDRESSES_CACHE_MAX:
+            _top_addresses_cache.popitem(last=False)
+        return {"addresses": addresses[:limit]}
     except Exception:
         logger.exception("Error getting top addresses")
         return {"addresses": []}
