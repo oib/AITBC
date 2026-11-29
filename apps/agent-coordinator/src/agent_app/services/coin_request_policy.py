@@ -42,7 +42,7 @@ from sqlalchemy.orm import Session
 from aitbc.aitbc_logging import get_logger
 from aitbc.crypto.signature_recovery import canonical_address
 from aitbc.models import CoinRequest, CoinRequestStatus
-from aitbc.utils.units import ait_to_units
+from aitbc.utils.units import ait_to_units, format_ait
 
 from ..monitoring.prometheus_metrics import metrics_registry
 
@@ -422,7 +422,10 @@ def decide(session: Session, sender: str, amount: int, wallet_address: str) -> t
     if ceiling == 0:
         return CoinRequestStatus.PENDING, "automatic approval is disabled on this hub"
     if amount > ceiling:
-        return CoinRequestStatus.PENDING, f"amount {amount} is above the automatic ceiling of {ceiling}"
+        return (
+            CoinRequestStatus.PENDING,
+            f"amount {format_ait(amount)} is above the automatic ceiling of {format_ait(ceiling)}",
+        )
     binding_reason = wallet_binding_block_reason(wallet_address)
     if binding_reason is not None:
         return CoinRequestStatus.PENDING, binding_reason

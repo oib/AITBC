@@ -7233,16 +7233,6 @@
               }
             }
           },
-          "400": {
-            "description": "Insufficient genesis balance: {balance} < {total_required}",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ErrorResponse"
-                }
-              }
-            }
-          },
           "401": {
             "description": "Invalid or missing API key",
             "content": {
@@ -7304,7 +7294,7 @@
             }
           },
           "503": {
-            "description": "FAUCET_PRIVATE_KEY not configured on this node / FAUCET_ADDRESS not configured on this node / genesis balance probe failed",
+            "description": "FAUCET_PRIVATE_KEY not configured on this node / FAUCET_ADDRESS not configured on this node / faucet balance probe failed / Insufficient faucet balance: {format_ait(balance)} < {format_ait(total_required)}",
             "content": {
               "application/json": {
                 "schema": {
