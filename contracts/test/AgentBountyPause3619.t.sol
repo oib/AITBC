@@ -124,7 +124,9 @@ contract AgentBountyPause3619Test is Test {
         uint256 creatorBefore = token.balanceOf(creator);
 
         bounty.pause();
-        vm.warp(deadline + 1);
+        // #3618 added VERIFICATION_GRACE_PERIOD: expiry only opens one
+        // day past the deadline so pending submissions can be judged.
+        vm.warp(deadline + bounty.VERIFICATION_GRACE_PERIOD() + 1);
         bounty.expireBounty(bountyId);
 
         (, , , , , AgentBounty.BountyStatus stExpired,,,,,,,) = bounty.getBounty(bountyId);

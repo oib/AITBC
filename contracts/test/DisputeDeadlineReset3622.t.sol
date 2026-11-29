@@ -110,6 +110,12 @@ contract DisputeDeadlineReset3622Test is Test {
     /// deadline must restart there too, or the appeal can never be voted.
     function test_EscalatedRoundGetsFreshDeadline() public {
         uint256 filedAt = block.timestamp;
+        // #3628: escalation is only legal while the rental payout is
+        // unsettled — break the payout leg (the panel contract no longer
+        // owns the rental) so round-1 resolution records the winner
+        // without moving funds, exactly the path where appeal stays open.
+        vm.prank(address(disputes_));
+        rental.transferOwnership(address(this));
         disputes_.assignArbitrators(0, _panel(arb1, arb2, arb3));
         vm.prank(arb1);
         disputes_.submitArbitrationVote(0, true, 60, "a");
