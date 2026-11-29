@@ -113,6 +113,8 @@ def sell_env(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
     monkeypatch.delenv("CREDENTIALS_DIRECTORY", raising=False)
     monkeypatch.setenv("SELL_TREASURY_ADDRESS", TEST_TREASURY)
     monkeypatch.setenv("SELL_ESCROW_ENABLED", "true")
+    # #3336: release lanes are hub-only — tests play the hub role.
+    monkeypatch.setenv("BLOCKCHAIN_MODE", "hub")
     monkeypatch.setenv("AIT_USD_FIXED_PRICE", "0.28")
     monkeypatch.setenv("CHAIN_ID", "ait-testnet")
     monkeypatch.setenv("BLOCKCHAIN_RPC_URL", "http://localhost:0")

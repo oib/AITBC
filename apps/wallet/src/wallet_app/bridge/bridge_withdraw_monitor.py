@@ -95,6 +95,16 @@ GENESIS_WALLET_PRIVATE_KEY = os.getenv("GENESIS_WALLET_PRIVATE_KEY", "")
 
 BRIDGE_ENABLED = os.getenv("BRIDGE_ENABLED", "false").lower() == "true"
 WITHDRAW_ENABLED = os.getenv("BRIDGE_WITHDRAW_ENABLED", "true").lower() == "true"
+
+
+def release_lane_role_allows() -> bool:
+    """#3336: ETH-release lanes run on the hub only — env-derived
+    BLOCKCHAIN_MODE (same env set as the admin CLIs' _host_gates); a
+    follower with the release-key env would pay every release twice
+    from its own per-host ledger."""
+    return os.getenv("BLOCKCHAIN_MODE") == "hub"
+
+
 WITHDRAW_POLL_INTERVAL = int(os.getenv("BRIDGE_WITHDRAW_POLL_INTERVAL", "30"))
 MIN_AIT_WITHDRAW = Decimal(os.getenv("MIN_AIT_WITHDRAW", "0.01"))
 # ETH-14: release gas comes from eth_estimateGas — never a static value.
@@ -1725,6 +1735,8 @@ async def poll_withdrawals_once() -> dict[str, Any]:
     """Run a single withdrawal poll cycle."""
     if not BRIDGE_ENABLED or not WITHDRAW_ENABLED:
         return {"scanned": 0, "recorded": 0, "skipped": True, "reason": "bridge/withdraw not enabled"}
+    if not release_lane_role_allows():
+        return {"scanned": 0, "recorded": 0, "skipped": True, "reason": "not the hub role (#3336)"}
     if not ETH_WALLET_ADDRESS:
         return {"scanned": 0, "recorded": 0, "skipped": True, "reason": "ETH_WALLET_ADDRESS not set"}
 
@@ -1883,6 +1895,12 @@ async def withdrawal_monitor_loop() -> None:
     if not BRIDGE_ENABLED or not WITHDRAW_ENABLED:
         logger.info("Withdrawal monitoring disabled")
         return
+    if not release_lane_role_allows():
+        logger.info(
+            "Withdrawal monitoring disabled — BLOCKCHAIN_MODE=%r, release lanes are hub-only (#3336)",
+            os.getenv("BLOCKCHAIN_MODE"),
+        )
+        return
     if not ETH_WALLET_ADDRESS:
         logger.info("Withdrawal monitoring disabled (ETH_WALLET_ADDRESS not set)")
         return
@@ -1920,6 +1938,12 @@ async def withdrawal_monitor_loop() -> None:
 def start_withdrawal_monitoring() -> asyncio.Task[None] | None:
     """Start the withdrawal monitor as an asyncio task."""
     if not BRIDGE_ENABLED or not WITHDRAW_ENABLED:
+        return None
+    if not release_lane_role_allows():
+        logger.info(
+            "Withdraw monitor not started — BLOCKCHAIN_MODE=%r, release lanes are hub-only (#3336)",
+            os.getenv("BLOCKCHAIN_MODE"),
+        )
         return None
 
     try:

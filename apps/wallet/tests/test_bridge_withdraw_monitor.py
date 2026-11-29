@@ -52,6 +52,8 @@ def monitor_env(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
     monkeypatch.setenv("GENESIS_WALLET_PRIVATE_KEY", TEST_ETH_PRIVATE_KEY)
     monkeypatch.setenv("BRIDGE_ADMIN_PRIVATE_KEY", TEST_ETH_PRIVATE_KEY)
     monkeypatch.setenv("ETH_RPC_URL", "http://localhost:0")
+    # #3336: release lanes are hub-only — tests play the hub role.
+    monkeypatch.setenv("BLOCKCHAIN_MODE", "hub")
 
     with patch("wallet_app.bridge.bridge_db.DB_PATH", str(db_path)):
         init_db()
