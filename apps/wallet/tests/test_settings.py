@@ -113,3 +113,54 @@ class TestTrustedReceiptKeysGuard:
 
         s = Settings()
         assert s.trusted_receipt_key_id_set is None
+
+
+class TestSettingsHygiene3305:
+    """#3305: dead REST_PREFIX, WALLET_-prefixed bind envs, no CWD .env,
+    and auth-off requires an explicit dev flag."""
+
+    def test_rest_prefix_field_removed(self):
+        from wallet_app.settings import Settings
+
+        assert "rest_prefix" not in Settings.model_fields
+
+    def test_bind_envs_are_wallet_prefixed(self, monkeypatch: pytest.MonkeyPatch):
+        from wallet_app.settings import Settings
+
+        monkeypatch.setenv("WALLET_HOST", "10.0.0.9")
+        monkeypatch.setenv("WALLET_PORT", "9999")
+        monkeypatch.setenv("WALLET_DEBUG", "true")
+        s = Settings()
+        assert (s.host, s.port, s.debug) == ("10.0.0.9", 9999, True)
+
+    def test_generic_env_names_no_longer_bind(self, monkeypatch: pytest.MonkeyPatch):
+        from wallet_app.settings import Settings
+
+        monkeypatch.setenv("HOST", "10.0.0.9")
+        monkeypatch.setenv("PORT", "9999")
+        monkeypatch.setenv("DEBUG", "true")
+        s = Settings()
+        assert (s.host, s.port, s.debug) == ("127.0.0.1", 8108, False)
+
+    def test_no_cwd_env_file(self):
+        from wallet_app.settings import Settings
+
+        assert Settings.model_config.get("env_file") is None
+
+    def test_auth_disabled_refused_without_dev_flag(self, monkeypatch: pytest.MonkeyPatch):
+        from pydantic import ValidationError
+
+        from wallet_app.settings import Settings
+
+        monkeypatch.setenv("WALLET_AUTH_ENABLED", "false")
+        monkeypatch.delenv("WALLET_ALLOW_AUTH_DISABLED", raising=False)
+        with pytest.raises(ValidationError, match="WALLET_ALLOW_AUTH_DISABLED"):
+            Settings()
+
+    def test_auth_disabled_allowed_with_dev_flag(self, monkeypatch: pytest.MonkeyPatch):
+        from wallet_app.settings import Settings
+
+        monkeypatch.setenv("WALLET_AUTH_ENABLED", "false")
+        monkeypatch.setenv("WALLET_ALLOW_AUTH_DISABLED", "1")
+        s = Settings()
+        assert s.auth_enabled is False

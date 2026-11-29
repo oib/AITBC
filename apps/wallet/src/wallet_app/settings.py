@@ -15,7 +15,9 @@ class Settings(ServiceSettings):
     """Runtime configuration for the wallet daemon service."""
 
     app_name: str = Field(default="AITBC Wallet Daemon")
-    debug: bool = Field(default=False)
+    # WALLET_-prefixed env names (#3305): bare DEBUG/HOST/PORT are generic
+    # names other services on a shared env file also bind.
+    debug: bool = Field(default=False, alias="WALLET_DEBUG")
 
     coordinator_base_url: str = Field(default="http://127.0.0.1:8203", alias="COORDINATOR_BASE_URL")
     coordinator_api_key: str = Field(..., alias="COORDINATOR_API_KEY")
@@ -23,11 +25,10 @@ class Settings(ServiceSettings):
     # Blockchain RPC configuration for on-chain operations
     blockchain_rpc_url: str = Field(default=BLOCKCHAIN_RPC_URL, alias="BLOCKCHAIN_RPC_URL")
 
-    rest_prefix: str = Field(default="/v1", alias="REST_PREFIX")
     # Database — uses shared DatabaseConfig with SQLite adapter
     database: DatabaseConfig = Field(default_factory=lambda: DatabaseConfig(adapter="sqlite", db_filename="wallet_ledger.db"))
-    host: str = Field(default="127.0.0.1", alias="HOST")
-    port: int = Field(default=8108, alias="PORT")
+    host: str = Field(default="127.0.0.1", alias="WALLET_HOST")
+    port: int = Field(default=8108, alias="WALLET_PORT")
 
     # Authentication / authorization
     api_key: str | None = Field(default=None, alias="WALLET_API_KEY")
@@ -75,6 +76,19 @@ class Settings(ServiceSettings):
 
     @model_validator(mode="after")
     def set_api_key_default(self) -> Settings:
+        # #3305: WALLET_AUTH_ENABLED=false opens every admin route — it must
+        # be a deliberate two-line decision (plus WALLET_ALLOW_AUTH_DISABLED),
+        # never a single stray env var.
+        if not self.auth_enabled and os.getenv("WALLET_ALLOW_AUTH_DISABLED", "").strip().lower() not in (
+            "1",
+            "true",
+            "yes",
+            "on",
+        ):
+            raise ValueError(
+                "WALLET_AUTH_ENABLED=false requires WALLET_ALLOW_AUTH_DISABLED=1 — "
+                "auth-off is refused by default so one env line cannot open every admin route (#3305)"
+            )
         # Fallback to coordinator API key for admin endpoint authentication —
         # but only outside the fail-closed gate. #1857: the coordinator key is
         # the cluster-wide secret carried by many services, so letting it
@@ -115,7 +129,12 @@ class Settings(ServiceSettings):
             )
         return self
 
-    model_config = SettingsConfigDict(env_file=".env", case_sensitive=False, extra="ignore")
+    # No env_file: ServiceSettings' ".env" would be read from the service's
+    # CWD — /opt/aitbc, a directory the unit historically kept writable — so
+    # a file the service itself can write could set WALLET_AUTH_ENABLED,
+    # WALLET_API_KEY or WALLET_DEBUG (#3305). Configuration comes from the
+    # process environment (systemd EnvironmentFile) only.
+    model_config = SettingsConfigDict(env_file=None, case_sensitive=False, extra="ignore")
 
 
 settings = Settings()
