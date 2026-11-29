@@ -484,6 +484,12 @@ def note_upstream_response(service_name: str, status_code: int) -> None:
     if BREAKER_COUNT_5XX and status_code >= 500:
         record_failure(service_name)
     elif status_code < 500:
+        # #3688: a request admitted before the breaker opened must not reset
+        # an OPEN breaker's clock — last_failure_time=None can never satisfy
+        # the half-open timeout, so the reset latched the breaker shut
+        # forever. Forgiveness applies only while the breaker is closed.
+        if state["is_open"]:
+            return
         state["failures"] = 0
         state["last_failure_time"] = None
 
