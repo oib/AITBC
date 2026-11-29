@@ -184,14 +184,15 @@ def _validate_gpu_status_transition(current: str, new: str) -> str:
 
     Maps GPURegistry status strings to OfferStatus, validates the transition,
     and returns the new GPURegistry status string. Raises ValueError on invalid
-    transitions.
+    transitions or on status strings outside the OfferFSM map (#3715) — an
+    unknown current state must not be treated as AVAILABLE (that let a
+    deregistered GPU walk back to booked) and an unknown new status must not
+    be stored verbatim.
     """
-    current_offer = _GPU_STATUS_TO_OFFER.get(current, OfferStatus.AVAILABLE)
+    current_offer = _GPU_STATUS_TO_OFFER.get(current)
     new_offer = _GPU_STATUS_TO_OFFER.get(new)
-    if new_offer is None:
-        # Unknown status string — allow as-is but log a warning
-        logger.warning("Unknown GPU status '%s', skipping FSM validation", new)
-        return new
+    if current_offer is None or new_offer is None:
+        raise ValueError(f"Unknown GPU status (current={current!r}, new={new!r})")
     fsm = OfferFSM(current_offer)
     fsm.transition(new_offer)
     mapped = _OFFER_TO_GPU_STATUS.get(new_offer, new)
