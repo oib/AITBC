@@ -6,7 +6,7 @@
 
 ## Overview
 
-AITBC Trade Exchange — order matching, price discovery, treasury balance, market offers/orders, and ETH→AIT bridge endpoints. FastAPI app over a SQLite store (monetary columns stored as TEXT/Decimal for exact arithmetic). Runs as the `aitbc-exchange` systemd unit on port 8106 (`User=aitbc`, loopback by default).
+AITBC Trade Exchange — order matching and price discovery. FastAPI app over a SQLite store (monetary columns stored as TEXT/Decimal for exact arithmetic). Runs as the `aitbc-exchange` systemd unit on port 8106 (`User=aitbc`, loopback by default).
 
 ## Quick Start (End Users)
 
@@ -28,7 +28,7 @@ Key variables:
 - `EXCHANGE_DATABASE_URL` — SQLite location (default `/var/lib/aitbc/data/exchange/exchange.db`)
 - `BLOCKCHAIN_RPC_BASE_URL` / `BLOCKCHAIN_RPC_URL` — blockchain RPC base URL (the service-specific name wins; the fleet-wide `BLOCKCHAIN_RPC_URL` is the fallback)
 - `EXCHANGE_HOST` — bind host (systemd sets `127.0.0.1`)
-- Bridge: `BRIDGE_ETH_ADDRESS`, `BRIDGE_CONTRACT_ADDRESS`, `BRIDGE_FEE_RATE`, `BRIDGE_DEPOSIT_ENABLED`, `BRIDGE_WITHDRAW_ENABLED`, `BRIDGE_MULTISIG_*`, `BRIDGE_SAFE_ADDRESS`, `ETH_NETWORK`, `MIN_ETH_DEPOSIT`
+- Bridge: `BRIDGE_ETH_ADDRESS` (consumed by funded settlement below); the other `BRIDGE_*` variables are still parsed by `config.py` but no longer drive any exchange endpoint — the bridge/marketplace/wallet handlers were removed in #3234 (they were unreachable through nginx and several answered with fabricated data).
 - Settlement (phase 3, all inert unless `EXCHANGE_SETTLEMENT_ENABLED=true`): `AIT_SELL_ESCROW` and `BRIDGE_ETH_ADDRESS` — both **must be EIP-55 checksummed**; placement refuses 503 when the order's side has an unset/malformed destination, and `/ready` reports `settlement_envs` while they are. `EXCHANGE_FEE_PCT` (default `0` — the treasury leg is skipped when it floors to zero chain units), `EXCHANGE_PRICE_BAND_PCT`, `EXCHANGE_CANCEL_RATIO`, `EXCHANGE_WATCHLIST_*`, `EXCHANGE_TRUSTED_PROXIES`, `EXCHANGE_CHAIN_ID`. The wallet-side settlement monitor additionally reads `EXCHANGE_INTERNAL_URL` (default `http://127.0.0.1:8106`) for its event posts.
 
 ### Running the Service
@@ -60,12 +60,14 @@ apps/exchange/
 │   ├── .env.example          # bridge env template
 │   └── handlers/
 │       ├── base.py           # dispatch, X-Api-Key auth, shared helpers
-│       ├── exchange.py       # orders, orderbook, treasury, price, history
-│       ├── market.py    # market offers/orders/book
-│       ├── bridge.py         # bridge price/status/deposit/withdraw/estimate
-│       └── wallet.py         # wallet balance/connect
+│       ├── exchange.py       # facade: health/ready/metrics, DB checks
+│       ├── exchange_queries.py  # orderbook, trades, my-orders, history/price
+│       ├── exchange_orders.py   # signed order placement/cancel
+│       ├── exchange_matching.py # order matching
+│       ├── exchange_nodes.py    # node registry board/register/payout
+│       └── exchange_settlement.py # phase-3 funded settlement + internal events
 └── tests/                   # pytest suite — wire contract, signed orders,
-                             # readiness, oracle guards, matching, bridge
+                             # readiness, oracle guards, matching
 ```
 
 ### Testing
@@ -85,8 +87,6 @@ The service dispatches to `ExchangeAPIHandler` (stdlib-style handler under the F
 GET  /api/orders/orderbook          # order book (buys/sells; rows carry node label, expiry, out_of_band)
 POST /api/orders                    # place order — signed envelope when enforcement is on (see below)
 GET  /api/trades/recent             # recent trades (buyer/seller node labels + fee_ait)
-GET  /api/total-supply              # total supply
-GET  /api/treasury-balance          # treasury balance (auth)
 GET  /v1/exchange/history           # current prices only — `history` is always []
                                     # (no price-history store exists); unpriceable
                                     # fields are null, never a fabricated 0 (#3238)
@@ -98,8 +98,8 @@ versioned spellings `/v1/exchange/orders`, `/v1/exchange/orders/{id}/cancel`,
 `/v1/exchange/nodes/register` and `/v1/exchange/nodes/payout` (AUDIT-APIVER-1,
 #1573). The `/api/*` spellings above are deprecated legacy aliases — same
 dispatch, same auth — and carry `Deprecation`/`Sunset` headers at the edge;
-see `docs/api/README.md` for the deprecation policy. `/api/internal/*` and
-`/api/wallet/connect` stay unversioned (internal/daemon-facing).
+see `docs/api/README.md` for the deprecation policy. `/api/internal/*` stays
+unversioned (internal/daemon-facing).
 
 ### Signed orders & node registry (ETH-11 phase 2)
 
@@ -203,9 +203,7 @@ never grab the same pending nonce.
 when the side's destination env (`BRIDGE_ETH_ADDRESS` for BUY,
 `AIT_SELL_ESCROW` for SELL) is unset, empty, malformed, or not EIP-55
 checksummed — refused orders burn no `account_nonce` — and `/ready` reports
-a `settlement_envs` failure while either env is missing. `/ready` also
-verifies the bridge monitor's `eth_deposits` table under `bridge_storage`
-when bridge deposits/withdrawals are enabled.
+a `settlement_envs` failure while either env is missing.
 
 **Rollout order.** `EXCHANGE_SETTLEMENT_ENABLED` is read independently by
 **three** units — set it in all three env files:
@@ -262,38 +260,17 @@ specs (`scripts/extract_openapi_specs.py` skips it — the catch-all FastAPI
 adapter cannot produce useful route schemas); this document is the canonical
 API reference.
 
-### Market
+### Removed surface (#3234)
 
-```http
-GET    /v1/market/offers
-POST   /v1/market/offers
-GET    /v1/market/offers/{offer_id}
-DELETE /v1/market/offers/{offer_id}
-POST   /v1/market/offers/{offer_id}/book
-GET    /v1/market/orders
-DELETE /v1/market/orders/{order_id}
-```
-
-### Bridge (ETH → AIT)
-
-```http
-GET  /v1/bridge/price
-GET  /v1/bridge/status            # and /v1/bridge/status/{id}
-GET  /v1/bridge/deposits          # and /v1/bridge/deposit/{id}
-POST /v1/bridge/deposit
-POST /v1/bridge/withdraw          # disabled by default (BRIDGE_WITHDRAW_ENABLED=false)
-POST /v1/bridge/estimate
-GET  /v1/cross-chain/rates        # also /cross-chain/rates
-```
-
-Deposits run in trusted-custodian mode by design; withdrawals are disabled unless `BRIDGE_WITHDRAW_ENABLED` is set. (#3078 removed `BRIDGE_CUSTODIAN_MODE`/`BRIDGE_MULTISIG_ENABLED` — status-only flags that switched nothing; multisig custody is governed by `BRIDGE_MULTISIG_THRESHOLD` + `BRIDGE_SIGNERS`.)
-
-### Wallet
-
-```http
-GET  /api/wallet/balance?address=0x...   # balance via the wallet service (port 8108)
-POST /api/wallet/connect                 # verify a wallet address exists (body: {"address": "0x..."})
-```
+The exchange's bridge (`/v1/bridge/*`, `/v1/cross-chain/rates`), marketplace
+(`/v1/market/*`), treasury (`/api/total-supply`, `/api/treasury-balance`) and
+wallet (`/api/wallet/balance`, `/api/wallet/connect`) handlers were removed:
+nginx routes `/v1/market/` to the marketplace service and `/v1/bridge/` to the
+wallet service, so these copies were unreachable through the edge, and several
+answered with fabricated or always-pending data. Bridge deposits/withdrawals
+live on the wallet service; marketplace offers/orders live on the market
+service. The `marketplace_offers`/`marketplace_orders` tables remain in
+`db.py` for existing databases but have no writers or readers.
 
 ### Health
 
@@ -316,7 +293,7 @@ above; database is SQLite, and there is no bundled web UI.
 
 **Order not matched**: check order book depth (`GET /api/orders/orderbook`) and that `amount`/`price` are positive decimal strings.
 
-**Deposit issues**: verify `BRIDGE_ETH_ADDRESS`/`BRIDGE_CONTRACT_ADDRESS` and that `BRIDGE_DEPOSIT_ENABLED=true`; withdrawals require `BRIDGE_WITHDRAW_ENABLED=true`.
+**Funding/settlement issues**: under `EXCHANGE_SETTLEMENT_ENABLED`, verify `BRIDGE_ETH_ADDRESS` (BUY) and `AIT_SELL_ESCROW` (SELL) are set to EIP-55 addresses — `/ready` reports `settlement_envs` while either is missing.
 
 **401 on writes**: set `X-Api-Key` to the configured `EXCHANGE_API_KEY`.
 

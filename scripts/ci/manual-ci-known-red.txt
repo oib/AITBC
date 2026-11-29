@@ -55,4 +55,3 @@ check::except-ratchet::scripts/ops/option-coverage.py	same
 check::except-ratchet::tests/escrow_e2e/conftest.py	same
 check::except-ratchet::tests/unit/test_website_api_contract.py	same
 check::except-ratchet::tests/unit/test_website_states.py	same
-apps.exchange.tests.test_http_contract.TestRoutingTable::test_id_route_answers_404_for_an_unknown_id[/v1/bridge/deposit/some-id]	gitea-runner host state: /var/lib/aitbc/bridge_deposits.db (Aug 9) predates the `recipient` column; CREATE TABLE IF NOT EXISTS no-ops → 500 not 404. Live hosts verified unaffected (C7 §4); passes with a clean DATA_DIR

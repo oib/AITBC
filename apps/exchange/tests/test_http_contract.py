@@ -20,7 +20,6 @@ from __future__ import annotations
 import json
 import os
 import socket
-import sqlite3
 import sys
 import threading
 from pathlib import Path
@@ -135,49 +134,57 @@ GET_ROUTES_PUBLIC = [
     "/api/health",
     "/api/trades/recent",
     "/api/orders/orderbook",
-    "/v1/market/offers",
-    "/v1/market/orders",
     "/metrics",
-    "/v1/bridge/price",
-    "/v1/bridge/status",
-    "/v1/bridge/status/some-id",
-    "/v1/bridge/deposits",
     "/v1/exchange/history",
     "/exchange/price.json",
 ]
 
 # Reads that do require X-Api-Key. Grouped separately because "which reads are public" is
-# the kind of thing a rewrite gets wrong quietly.
-GET_ROUTES_AUTHED = [
-    "/api/wallet/balance",
-    "/api/total-supply",
-    "/api/treasury-balance",
-]
+# the kind of thing a rewrite gets wrong quietly. None remain — the wallet-balance,
+# total-supply and treasury-balance reads were removed in #3234.
+GET_ROUTES_AUTHED: list[str] = []
 
 # Routes taking an id. A nonexistent id answers 404, so they cannot be checked by "is it
 # routed"; they are listed to record that the id-bearing form exists at all.
-GET_ROUTES_WITH_ID = [
-    "/v1/market/offers/some-id",
-    "/v1/bridge/deposit/some-id",
-]
+GET_ROUTES_WITH_ID: list[str] = []
 
 POST_ROUTES_AUTHED = [
     "/api/orders",
-    "/v1/market/offers",
-    "/v1/market/offers/some-id/book",
-    "/v1/bridge/deposit",
-    "/v1/bridge/withdraw",
+    "/v1/exchange/orders",
+]
+
+# Retired in #3234: the bridge, marketplace, treasury and wallet-balance/connect
+# handlers were dead code — nothing routed to them (nginx sends /v1/market/ to
+# the marketplace service and /v1/bridge/ to the wallet service) and several
+# answered with fabricated or always-pending data. They must stay 404.
+RETIRED_ROUTES = [
+    ("GET", "/v1/market/offers"),
+    ("GET", "/v1/market/orders"),
+    ("GET", "/v1/market/offers/some-id"),
+    ("GET", "/v1/bridge/price"),
+    ("GET", "/v1/bridge/status"),
+    ("GET", "/v1/bridge/deposits"),
+    ("GET", "/v1/bridge/deposit/some-id"),
+    ("GET", "/v1/cross-chain/rates"),
+    ("GET", "/api/wallet/balance"),
+    ("GET", "/api/total-supply"),
+    ("GET", "/api/treasury-balance"),
+    ("POST", "/v1/market/offers"),
+    ("POST", "/v1/market/offers/some-id/book"),
+    ("POST", "/v1/bridge/deposit"),
+    ("POST", "/v1/bridge/withdraw"),
+    ("POST", "/v1/bridge/estimate"),
+    ("POST", "/api/wallet/connect"),
+    ("DELETE", "/v1/market/offers/some-id"),
+    ("DELETE", "/v1/market/orders/some-id"),
 ]
 
 
 class TestRoutingTable:
     @pytest.mark.parametrize("path", GET_ROUTES_PUBLIC)
     def test_get_route_exists(self, server, path):
-        """Every declared GET route is dispatched. 404 from a missing oracle
-        price on /v1/bridge/price is the handler, not a missing route."""
-        status, _, body = request(server, "GET", path)
-        if path == "/v1/bridge/price" and status == 404 and "No price available" in body:
-            return
+        """Every declared GET route is dispatched."""
+        status, _, _ = request(server, "GET", path)
         assert status != 404, f"GET {path} is no longer routed"
 
     @pytest.mark.parametrize("path", GET_ROUTES_AUTHED)
@@ -209,85 +216,11 @@ class TestRoutingTable:
         assert headers.get("content-type") == "application/json"
         json.loads(body)
 
-
-class TestBridgeStoreErrors:
-    """Pins the bridge-store error contract (TEST-3, director decision):
-
-    - unknown id / never-initialized store ("no such table") -> 404 on the
-      detail route, empty 200 list on the list route — the honest "nothing
-      there" answers;
-    - any OTHER OperationalError (schema drift, locked file, ...) -> 500,
-      NOT 404. The 404 mapping must not silently widen; a possible later
-      follow-up maps "database is locked" to 503 + Retry-After.
-    """
-
-    @pytest.fixture(autouse=True)
-    def _bridge_monitor_importable(self):
-        """``import bridge_monitor`` must land in THIS checkout.
-
-        The venv's ``aitbc-root.pth`` puts ``/opt/aitbc`` on ``sys.path`` for
-        every run, so a ``bridge_monitor`` module object that was cached in
-        ``sys.modules`` from the live checkout (by an earlier import in the
-        same pytest process, or a stale PYTHONPATH) would silently win over
-        the ``sys.path`` insert — and monkeypatching it would pin nothing:
-        the deposit_address skew returns even though this tree carries the
-        fix. Evict any module that resolved outside the checkout and fail
-        loudly if the re-import still lands elsewhere.
-        """
-        src = str(Path(_REPO_ROOT) / "apps" / "bridge-monitor" / "src")
-        if src not in sys.path:
-            sys.path.insert(0, src)
-        for name, module in list(sys.modules.items()):
-            if name != "bridge_monitor" and not name.startswith("bridge_monitor."):
-                continue
-            module_file = getattr(module, "__file__", None) or ""
-            if not str(Path(module_file).resolve()).startswith(_REPO_ROOT):
-                sys.modules.pop(name)
-        import bridge_monitor
-
-        resolved = str(Path(bridge_monitor.__file__ or "").resolve())
-        assert resolved.startswith(_REPO_ROOT), f"bridge_monitor resolved outside the checkout: {resolved}"
-
-    def test_detail_404_when_store_never_initialized(self, server, monkeypatch):
-        import bridge_monitor.storage as storage
-
-        def _raise(_hash):
-            raise sqlite3.OperationalError("no such table: eth_deposits")
-
-        monkeypatch.setattr(storage, "get_deposit", _raise)
-        status, _, _ = request(server, "GET", "/v1/bridge/deposit/some-id")
-        assert status == 404
-
-    def test_detail_500_when_store_is_broken(self, server, monkeypatch):
-        import bridge_monitor.storage as storage
-
-        def _raise(_hash):
-            raise sqlite3.OperationalError("no such column: deposit_address")
-
-        monkeypatch.setattr(storage, "get_deposit", _raise)
-        status, _, _ = request(server, "GET", "/v1/bridge/deposit/some-id")
-        assert status == 500
-
-    def test_list_empty_200_when_store_never_initialized(self, server, monkeypatch):
-        import bridge_monitor.storage as storage
-
-        def _raise(**_kw):
-            raise sqlite3.OperationalError("no such table: eth_deposits")
-
-        monkeypatch.setattr(storage, "get_deposits", _raise)
-        status, _, body = request(server, "GET", "/v1/bridge/deposits")
-        assert status == 200
-        assert json.loads(body)["deposits"] == []
-
-    def test_list_500_when_store_is_broken(self, server, monkeypatch):
-        import bridge_monitor.storage as storage
-
-        def _raise(**_kw):
-            raise sqlite3.OperationalError("database is locked")
-
-        monkeypatch.setattr(storage, "get_deposits", _raise)
-        status, _, _ = request(server, "GET", "/v1/bridge/deposits")
-        assert status == 500
+    @pytest.mark.parametrize("method,path", RETIRED_ROUTES)
+    def test_retired_route_is_404(self, server, method, path):
+        """#3234: the dead bridge/market/treasury/wallet surface stays removed."""
+        status, _, _ = request(server, method, path, body={})
+        assert status == 404, f"{method} {path} answered {status}, expected 404"
 
 
 class TestAuthBoundary:
@@ -302,14 +235,6 @@ class TestAuthBoundary:
     def test_write_route_rejects_a_wrong_key(self, server, path):
         status, _, _ = request(server, "POST", path, body={}, api_key="not-the-key")
         assert status == 401, f"POST {path} accepted a wrong API key"
-
-    def test_delete_offer_requires_a_key(self, server):
-        status, _, _ = request(server, "DELETE", "/v1/market/offers/some-id")
-        assert status == 401
-
-    def test_delete_order_requires_a_key(self, server):
-        status, _, _ = request(server, "DELETE", "/v1/market/orders/some-id")
-        assert status == 401
 
     @pytest.mark.parametrize("path", GET_ROUTES_PUBLIC)
     def test_read_routes_do_not_require_a_key(self, server, path):
@@ -396,47 +321,10 @@ class TestMalformedRequests:
         assert status == 200
 
 
-class TestNoFabricatedBalances:
-    """The wallet-balance and treasury handlers used to serve fabricated numbers:
-    a hardcoded ``"eth": "0.00000000"`` placeholder beside a real AITBC balance, a
-    fabricated zero-balance response for a missing address, and a hardcoded
-    ``10000000000000`` "genesis" fallback when the chain RPC was down. None of that
-    may come back: the test fixture points BLOCKCHAIN_RPC_BASE_URL at a dead port,
-    so these endpoints must fail loudly rather than invent values.
-    """
-
-    def test_wallet_balance_missing_address_is_400_not_fake_zero(self, server):
-        status, _, body = request(server, "GET", "/api/wallet/balance", api_key=API_KEY)
-        assert status == 400
-        payload = json.loads(body)
-        assert "error" in payload
-        assert "eth" not in payload
-        assert "aitbc" not in payload
-
-    def test_wallet_balance_fails_loudly_when_chain_unreachable(self, server):
-        status, _, body = request(server, "GET", "/api/wallet/balance?address=0x" + "ab" * 20, api_key=API_KEY)
-        assert status == 503
-        payload = json.loads(body)
-        assert "error" in payload
-        assert "eth" not in payload
-        # No fabricated zero balance riding beside the error.
-        assert "aitbc" not in payload
-
-    def test_treasury_balance_fails_loudly_when_chain_unreachable(self, server):
-        status, _, body = request(server, "GET", "/api/treasury-balance", api_key=API_KEY)
-        assert status == 503
-        payload = json.loads(body)
-        assert "error" in payload
-        # The old fabricated fallback must never appear.
-        assert "balance" not in payload
-        assert "10000000000000" not in body
-
-
 class TestVersionedExchangeAliases:
     """AUDIT-APIVER-1 (#1573): the signed-order mutating routes are also served
     under /v1/exchange/* — same dispatch, same auth, same status codes as the
-    deprecated /api/* spellings. /api/internal/* and /api/wallet/connect stay
-    unversioned by design."""
+    deprecated /api/* spellings. /api/internal/* stays unversioned by design."""
 
     ALIASES = [
         ("/api/orders", "/v1/exchange/orders"),
