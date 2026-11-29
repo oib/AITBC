@@ -10,8 +10,6 @@ cache in the nginx example.
 
 from __future__ import annotations
 
-import dataclasses
-import sys
 from pathlib import Path
 
 from fastapi.testclient import TestClient
@@ -60,9 +58,6 @@ def test_ready_answers_without_dispatch(monkeypatch, exchange_db):
         raise AssertionError("/ready must not enter the handler pool")
 
     monkeypatch.setattr(main_mod, "_dispatch", _boom)
-    cfg_mod = sys.modules["apps.exchange.simple_exchange.config"]
-    cfg = dataclasses.replace(cfg_mod.bridge_config, deposit_enabled=False, withdraw_enabled=False)
-    monkeypatch.setattr(cfg_mod, "bridge_config", cfg)
 
     client = TestClient(app)
     for path in ("/ready", "/api/ready"):
@@ -75,9 +70,6 @@ def test_ready_answers_without_dispatch(monkeypatch, exchange_db):
 
 def test_ready_still_reports_not_ready(exchange_db, monkeypatch):
     """The pool-independent route keeps the 503 semantics of ready_check."""
-    cfg_mod = sys.modules["apps.exchange.simple_exchange.config"]
-    cfg = dataclasses.replace(cfg_mod.bridge_config, deposit_enabled=False, withdraw_enabled=False)
-    monkeypatch.setattr(cfg_mod, "bridge_config", cfg)
     monkeypatch.setenv("EXCHANGE_DATABASE_URL", "/nonexistent-dir/exchange.db")
 
     resp = TestClient(app).get("/ready")
