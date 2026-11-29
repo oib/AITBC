@@ -1225,12 +1225,14 @@ def _poll_and_dispatch(models: list, max_concurrent_jobs: int) -> None:
         logger.exception("Job poll/dispatch cycle failed; will retry next cycle")
 
 
-async def main():
-    """Main miner loop"""
+async def main() -> int:
+    """Main miner loop. Returns the process exit code (#3681): non-zero on
+    init failure or a fatal main-loop error so ``Restart=on-failure`` units
+    actually restart — a silent ``return`` used to exit 0 and stay dead."""
     logger.info("Starting Real GPU Miner Client on Host...")
     init = await _initialize()
     if init is None:
-        return
+        return 1
     models, max_concurrent_jobs = init
 
     last_heartbeat = 0.0
@@ -1268,9 +1270,11 @@ async def main():
             await asyncio.sleep(1)
     except KeyboardInterrupt:
         logger.info("Shutting down miner...")
+        return 0
     except _OPS_ERRORS as e:
         logger.error("Error in main loop: %s", e)
+        return 1
 
 
 if __name__ == "__main__":
-    asyncio.run(main())
+    sys.exit(asyncio.run(main()))
