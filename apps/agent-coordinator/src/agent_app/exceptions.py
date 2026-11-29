@@ -18,6 +18,11 @@ def register_exception_handlers(app: Any) -> None:
 
     @app.exception_handler(404)
     def not_found_handler(request: Any, exc: Any) -> JSONResponse:
+        # AUDIT-AC-CORE-404-HANDLER-DROPS-DETAIL-1 (#3458): this status handler
+        # also fires for unmatched paths. A matched route's HTTPException leaves
+        # ``scope["route"]`` set — only then is there a detail worth preserving.
+        if request.scope.get("route") is not None:
+            return JSONResponse(status_code=404, content={"detail": exc.detail})
         return JSONResponse(
             status_code=404,
             content={"status": "error", "message": "Resource not found", "timestamp": datetime.now(UTC).isoformat()},
