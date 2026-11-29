@@ -542,6 +542,9 @@ def main(argv: list[str] | None = None) -> int:
         click.echo(json.dumps({"enabled": enabled, "reason": reason}, indent=2, default=str))
         return 0
 
+    # #3337: DB_PATH was computed at import, before --env-file loaded —
+    # re-resolve so the ledger check below hits the env-file path.
+    db.DB_PATH = db.default_db_path()
     db_target = args.db or db.DB_PATH
     if not os.path.exists(db_target):
         click.echo(f"refusing: no bridge ledger at {db_target} — the command runs where the ledger exists")

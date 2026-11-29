@@ -1186,10 +1186,16 @@ def main(argv: list[str] | None = None) -> int:
     from . import bridge_withdraw_monitor as wdm
 
     _sync_wdm_env(wdm)
+    # #3337: bridge_db computed DB_PATH at import — before --env-file was
+    # read — so re-resolve it from the loaded env set, then refuse a
+    # missing ledger rather than let init_db create an empty one (and its
+    # .eth_release.lock) at the shell-env default, like sell_admin does.
+    db.DB_PATH = db.default_db_path()
+    db_target = args.db or db.DB_PATH
+    if not os.path.exists(db_target):
+        click.echo(f"refusing: no bridge ledger at {db_target} — the command runs where the ledger exists")
+        return 2
     if args.db:
-        if not os.path.exists(args.db):
-            click.echo(f"no such db: {args.db}")
-            return 2
         db.DB_PATH = args.db
     db.init_db()
     args.verify_rpc = args.verify_rpc or os.getenv("ETH_VERIFY_RPC_URL")

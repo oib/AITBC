@@ -97,11 +97,20 @@ if TYPE_CHECKING:
         update_withdrawal_status,
     )
 
-DB_PATH = (os.getenv("BRIDGE_DEPOSITS_DB") or "").strip() or os.path.join(
-    os.getenv("AITBC_DATA_DIR", os.getenv("DATA_DIR", "/var/lib/aitbc")),
-    "data",
-    "bridge_deposits.db",
-)
+
+def default_db_path() -> str:
+    """Env-derived ledger path — BRIDGE_DEPOSITS_DB, else DATA_DIR/data.
+
+    #3337: recomputed by the admin CLIs after --env-file loads; the
+    import-time DB_PATH below only sees the shell environment."""
+    return (os.getenv("BRIDGE_DEPOSITS_DB") or "").strip() or os.path.join(
+        os.getenv("AITBC_DATA_DIR", os.getenv("DATA_DIR", "/var/lib/aitbc")),
+        "data",
+        "bridge_deposits.db",
+    )
+
+
+DB_PATH = default_db_path()
 
 
 # Preserve exact Decimal values through SQLite NUMERIC columns.  SQLite itself
@@ -213,10 +222,11 @@ def try_eth_release_lock() -> int | None:
     """Take the ETH-release flock without blocking.
 
     Returns the lock fd (release via :func:`release_eth_release_lock`) or
-    None when another process holds it — monitor lanes poll this inside an
-    asyncio sleep loop, one-shot admin commands refuse outright (the
-    bridge-monitor ``try_admin_lock`` convention). Re-entrant within this
-    process via the hold registry.
+    None when another process holds it — or the lock file cannot be opened
+    (EACCES on a foreign-owned file, #3337) — monitor lanes poll this
+    inside an asyncio sleep loop, one-shot admin commands refuse outright
+    (the bridge-monitor ``try_admin_lock`` convention). Re-entrant within
+    this process via the hold registry.
     """
     held = _eth_release_lock_reacquire()
     if held is not None:
@@ -224,12 +234,27 @@ def try_eth_release_lock() -> int | None:
     import fcntl
 
     path = _eth_release_lock_path()
-    fd = os.open(path, os.O_RDWR | os.O_CREAT, 0o600)
+    try:
+        fd = os.open(path, os.O_RDWR | os.O_CREAT, 0o600)
+    except OSError:
+        # #3337: EACCES on a foreign-owned lock file (e.g. root-created by
+        # an admin run) is a pre-intent retry, same as a busy lock — the
+        # caller's poll/refuse path owns the wait, nothing was signed.
+        return None
     try:
         fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
     except OSError:
         os.close(fd)
         return None
+    if os.geteuid() == 0:
+        # #3337: a root-held acquire may have just created the file
+        # root-owned 0o600 — hand it to the ledger's owner so the service
+        # user can open it. Also heals a stale root-owned file.
+        try:
+            st = os.stat(DB_PATH)
+            os.chown(path, st.st_uid, st.st_gid)
+        except OSError:
+            pass
     _RELEASE_LOCK_STATE[path] = [fd, 1]
     return fd
 
@@ -787,6 +812,7 @@ _NAME_TO_MODULE = {
 # statically bound under TYPE_CHECKING above, so this literal is checkable).
 __all__ = [
     "DB_PATH",
+    "default_db_path",
     "init_db",
     "try_eth_release_lock",
     "release_eth_release_lock",

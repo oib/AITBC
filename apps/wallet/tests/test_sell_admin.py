@@ -254,7 +254,9 @@ class TestHostGates:
         """Without the ledger the command refuses — it must not let
         init_db create an empty DB on a host that never had one."""
         missing = tmp_path / "absent" / "bridge.db"
-        monkeypatch.setattr("wallet_app.bridge.bridge_db.DB_PATH", str(missing))
+        # #3337: main() re-resolves DB_PATH from the env set — the missing
+        # ledger must come through BRIDGE_DEPOSITS_DB, not a patched attr.
+        monkeypatch.setenv("BRIDGE_DEPOSITS_DB", str(missing))
         rc = admin.main(["--env-file", str(admin_env["env_file"]), "list"])
         assert rc == 2
         assert "ledger" in capsys.readouterr().out
