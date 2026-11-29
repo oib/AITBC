@@ -15,7 +15,7 @@ the Safe configures it.
 | `BRIDGE_OWNER_SAFE` | operator (O-8 signers) | the 2-of-3 Safe address; the script refuses without it |
 | `BRIDGE_FEE_RECIPIENT` | operator | where bridge fees accrue; must **not** be the deployer |
 | Network env | operator | `PRIVATE_KEY` + `ETH_RPC_URL`/Infura/Alchemy for the target network |
-| Contract tests green | agent | `cd contracts && forge test` — 302 tests, incl. the Safe-ownership suite |
+| Contract tests green | agent | `cd contracts && forge test` — full suite green, incl. the Safe-ownership tests |
 
 ## Dry run (local chain only)
 
@@ -24,7 +24,7 @@ throwaway accounts:
 
 ```bash
 cd contracts
-npx hardhat accounts --network hardhat   # pick two throwaway addresses
+cast wallet new   # run twice; Hardhat 3 has no `accounts` task — use the two printed addresses as BRIDGE_OWNER_SAFE / BRIDGE_FEE_RECIPIENT
 BRIDGE_OWNER_SAFE=<account-1> BRIDGE_FEE_RECIPIENT=<account-2> \
   npx hardhat run scripts/deploy-bridge.js --network hardhat
 ```
