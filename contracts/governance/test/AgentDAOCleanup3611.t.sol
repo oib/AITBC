@@ -61,7 +61,7 @@ contract AgentDAOCleanup3611Test is Test {
         // proposal id must show up (the old 1..proposalCount scan never
         // could, ids are hashes).
         assertEq(active.length, 0);
-        vm.roll(block.number + 86401);
+        vm.roll(block.number + 8000);
         active = dao.getActiveProposals();
         assertEq(active.length, 1);
         assertEq(active[0], pid);
@@ -86,8 +86,9 @@ contract AgentDAOCleanup3611Test is Test {
     /// reads — impossible for a constant-returning override — and a write
     /// there must change the getter's answer.
     function test_SettingsStorageDrivesGovernanceParams() public {
-        assertEq(dao.votingDelay(), 1 days);
-        assertEq(dao.votingPeriod(), 7 days);
+        // #3596: delay/period are block heights (~1d/7d at ~12s blocks).
+        assertEq(dao.votingDelay(), 7200);
+        assertEq(dao.votingPeriod(), 50400);
         assertEq(dao.proposalThreshold(), 1000e18);
 
         // stdstore locates the backing slot for each getter — impossible
