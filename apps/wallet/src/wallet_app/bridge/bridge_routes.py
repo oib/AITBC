@@ -500,10 +500,6 @@ async def bridge_deposit(request: Request, body: dict[str, Any]) -> dict[str, An
     eth_usd_price = str(rate_info["eth_usd"]) if rate_info.get("success") else None
     ait_usd_price = str(rate_info["ait_usd"]) if rate_info.get("success") else None
 
-    fee_rate = Decimal(os.getenv("BRIDGE_FEE_RATE", "0.005"))
-    fee_eth = eth_amount * fee_rate
-    net_eth = eth_amount - fee_eth
-
     transaction_data_hex = "0x" + ait_address.encode("utf-8").hex()
 
     # Strongest demand signal there is: someone just asked where to send ETH.
@@ -524,8 +520,6 @@ async def bridge_deposit(request: Request, body: dict[str, Any]) -> dict[str, An
         },
         "estimate": {
             "eth_amount": _money_str(eth_amount),
-            "fee_eth": _money_str(round(fee_eth, 8)),
-            "net_eth": _money_str(round(net_eth, 8)),
             "estimated_ait_amount": _money_str(round(ait_amount, 6)),
             "eth_usd_price": _money_str(eth_usd_price),
             "ait_usd_price": _money_str(ait_usd_price),
@@ -564,17 +558,9 @@ async def bridge_estimate(eth_amount: Decimal, ait_address: str) -> dict[str, An
     if ait_amount is None:
         raise HTTPException(status_code=503, detail="Failed to calculate AIT amount")
 
-    import os
-
-    fee_rate = Decimal(os.getenv("BRIDGE_FEE_RATE", "0.005"))
-    fee_eth = eth_amount * fee_rate
-    net_eth = eth_amount - fee_eth
-
     return {
         "eth_amount": _money_str(eth_amount),
         "ait_amount": _money_str(ait_amount),
-        "fee_eth": _money_str(round(fee_eth, 8)),
-        "net_eth": _money_str(round(net_eth, 8)),
         "ait_recipient": ait_address,
     }
 
