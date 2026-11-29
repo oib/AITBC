@@ -593,7 +593,7 @@ class MultiValidatorPoA(_EquivocationMixin, _StateMixin):
             for addr, v_data in state.get("validators", {}).items():
                 self.validators[addr] = Validator(
                     address=addr,
-                    stake=v_data.get("stake", 1000.0),
+                    stake=v_data.get("stake", Decimal("1000")),
                     reputation=v_data.get("reputation", 1.0),
                     role=ValidatorRole(v_data.get("role", "STANDBY")),
                     last_proposed=0,

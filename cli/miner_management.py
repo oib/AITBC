@@ -37,7 +37,7 @@ def _admin_api_key(api_key: str) -> str:
 def _build_register_caps(
     gpu_memory: int | None,
     models: list | None,
-    pricing: float | None,
+    pricing: Decimal | float | None,
     capabilities: str | None,
 ) -> dict[str, int | float | str | list]:
     # Build capabilities from arguments
@@ -50,8 +50,11 @@ def _build_register_caps(
         caps["models"] = models
         caps["supported_models"] = models
     if pricing:
-        caps["pricing_per_hour"] = pricing
-        caps["price_per_hour"] = pricing
+        # capabilities is a JSON advertisement blob; Decimal has no JSON form,
+        # so the exact decimal travels as its string form (#3208).
+        price = str(Decimal(str(pricing)))
+        caps["pricing_per_hour"] = price
+        caps["price_per_hour"] = price
         caps["gpu"] = "AI-GPU"
         caps["gpu_count"] = 1
         caps["cuda_version"] = "12.0"
@@ -65,7 +68,7 @@ def _build_register_caps(
 def _build_update_caps(
     gpu_memory: int | None,
     models: list | None,
-    pricing: float | None,
+    pricing: Decimal | float | None,
     capabilities: str | None,
 ) -> dict[str, int | float | str | list]:
     # Build capabilities from arguments
@@ -77,8 +80,9 @@ def _build_update_caps(
         caps["models"] = models
         caps["supported_models"] = models
     if pricing:
-        caps["pricing_per_hour"] = pricing
-        caps["price_per_hour"] = pricing
+        price = str(Decimal(str(pricing)))
+        caps["pricing_per_hour"] = price
+        caps["price_per_hour"] = price
 
     # Override with capabilities JSON if provided
     if capabilities:
@@ -94,7 +98,7 @@ def register_miner(
     capabilities: str | None = None,
     gpu_memory: int | None = None,
     models: list | None = None,
-    pricing: float | None = None,
+    pricing: Decimal | float | None = None,
     concurrency: int = 1,
     region: str | None = None,
 ) -> dict | None:
@@ -361,7 +365,7 @@ def update_capabilities(
     capabilities: str | None = None,
     gpu_memory: int | None = None,
     models: list | None = None,
-    pricing: float | None = None,
+    pricing: Decimal | float | None = None,
     concurrency: int | None = None,
     region: str | None = None,
     wallet: str | None = None,

@@ -134,7 +134,7 @@ def create_agent(name: str, agent_type: str, capabilities: dict, coordinator_url
     try:
         if agent_type == "provider":
             agent = ComputeProvider.create_provider(
-                name=name, capabilities=capabilities, pricing_model={"base_rate": 50.0, "currency": "AITBC"}
+                name=name, capabilities=capabilities, pricing_model={"base_rate": "50.0", "currency": "AITBC"}
             )
         elif agent_type == "consumer":
             agent = ComputeConsumer.create(name=name, agent_type="consumer", capabilities=capabilities)

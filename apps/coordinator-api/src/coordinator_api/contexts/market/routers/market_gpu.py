@@ -915,6 +915,8 @@ async def get_pricing(
             "total_gpus": len(compatible),
             "recommended_gpu": cheapest.id,
         },
+        # not-money: price_volatility below is a dispersion statistic over
+        # prices, not an amount; the float() feeds statistics.stdev only.
         "dynamic_pricing": {
             "min_price": min(dynamic_price_values),
             "max_price": max(dynamic_price_values),
