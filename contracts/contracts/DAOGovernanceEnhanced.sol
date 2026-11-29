@@ -3,6 +3,7 @@ pragma solidity ^0.8.19;
 
 import "@openzeppelin/contracts/access/Ownable.sol";
 import "@openzeppelin/contracts/security/ReentrancyGuard.sol";
+import "@openzeppelin/contracts/security/Pausable.sol";
 import "@openzeppelin/contracts/token/ERC20/IERC20.sol";
 import "@openzeppelin/contracts/token/ERC20/utils/SafeERC20.sol";
 import "../interfaces/IModularContracts.sol";
@@ -13,7 +14,7 @@ import "./ContractRegistry.sol";
  * @dev Enhanced multi-jurisdictional DAO framework with modular integrations
  * @notice Integrates with TreasuryManager, CrossChainGovernance, and PerformanceAggregator
  */
-contract DAOGovernanceEnhanced is IModularContract, Ownable, ReentrancyGuard {
+contract DAOGovernanceEnhanced is IModularContract, Ownable, ReentrancyGuard, Pausable {
     using SafeERC20 for IERC20;
 
     // State variables
@@ -27,6 +28,10 @@ contract DAOGovernanceEnhanced is IModularContract, Ownable, ReentrancyGuard {
     // Staking Parameters
     uint256 public minStakeAmount;
     uint256 public unbondingPeriod = 7 days;
+    // #3605: owner setters are bounded — an unbounded unbondingPeriod can
+    // freeze every staker's principal, and a zero quorum/delay removes the
+    // #1110 execution guards.
+    uint256 public constant MAX_UNBONDING_PERIOD = 30 days;
     // ponytail: static default quorum in token units; owner can update via setQuorum()
     uint256 public quorum = 1000 * 10**18;
 
@@ -124,6 +129,13 @@ contract DAOGovernanceEnhanced is IModularContract, Ownable, ReentrancyGuard {
     event CrossChainProposalSubmitted(uint256 indexed localId, uint256 sourceChainId, bytes32 proposalHash);
     event ReputationUpdated(address indexed staker, uint256 newReputation);
     event VotingPowerUpdated(address indexed staker, uint256 newVotingPower);
+    event MinStakeAmountUpdated(uint256 minStakeAmount);
+    event UnbondingPeriodUpdated(uint256 unbondingPeriod);
+    event QuorumUpdated(uint256 quorum);
+    event RegionalQuorumUpdated(uint256 regionalQuorum);
+    event ExecutionDelayUpdated(uint256 executionDelay);
+    event TargetAllowedUpdated(address indexed target, bool allowed);
+    event CouncilMemberUpdated(string indexed region, address indexed member, bool status);
 
     // Errors
     error InvalidAmount(uint256 amount);
@@ -222,14 +234,14 @@ contract DAOGovernanceEnhanced is IModularContract, Ownable, ReentrancyGuard {
      * @dev Pause the contract
      */
     function pause() external override onlyOwner {
-        // Implementation would use Pausable mixin
+        _pause();
     }
 
     /**
      * @dev Unpause the contract
      */
     function unpause() external override onlyOwner {
-        // Implementation would use Pausable mixin
+        _unpause();
     }
 
     /**
@@ -241,7 +253,7 @@ contract DAOGovernanceEnhanced is IModularContract, Ownable, ReentrancyGuard {
 
     // --- Enhanced Staking ---
 
-    function stake(uint256 _amount) external nonReentrant validAmount(_amount) {
+    function stake(uint256 _amount) external nonReentrant validAmount(_amount) whenNotPaused {
         governanceToken.safeTransferFrom(msg.sender, address(this), _amount);
 
         Staker storage staker = stakers[msg.sender];
@@ -296,7 +308,7 @@ contract DAOGovernanceEnhanced is IModularContract, Ownable, ReentrancyGuard {
         address _targetContract,
         bytes calldata _callData,
         uint256 _value
-    ) external onlyActiveStaker onlyCouncilMember(_region) nonReentrant returns (uint256) {
+    ) external onlyActiveStaker onlyCouncilMember(_region) nonReentrant whenNotPaused returns (uint256) {
         if (_votingPeriod < MIN_VOTING_PERIOD || _votingPeriod > MAX_VOTING_PERIOD) {
             revert VotingPeriodOutOfBounds(_votingPeriod);
         }
@@ -329,7 +341,7 @@ contract DAOGovernanceEnhanced is IModularContract, Ownable, ReentrancyGuard {
         return p.id;
     }
 
-    function castVote(uint256 _proposalId, uint8 _voteType) external validProposal(_proposalId) nonReentrant {
+    function castVote(uint256 _proposalId, uint8 _voteType) external validProposal(_proposalId) nonReentrant whenNotPaused {
         Proposal storage p = proposals[_proposalId];
         require(block.timestamp >= p.startTime && block.timestamp <= p.endTime, "Voting closed");
         require(!p.hasVoted[msg.sender], "Already voted");
@@ -360,7 +372,7 @@ contract DAOGovernanceEnhanced is IModularContract, Ownable, ReentrancyGuard {
         emit VoteCast(msg.sender, _proposalId, _voteType, weight);
     }
 
-    function executeProposal(uint256 _proposalId) external validProposal(_proposalId) nonReentrant {
+    function executeProposal(uint256 _proposalId) external validProposal(_proposalId) nonReentrant whenNotPaused {
         Proposal storage p = proposals[_proposalId];
         if (block.timestamp <= p.endTime + executionDelay) {
             revert TimelockNotExpired(p.endTime + executionDelay);
@@ -423,7 +435,7 @@ contract DAOGovernanceEnhanced is IModularContract, Ownable, ReentrancyGuard {
         uint256 _sourceChainId,
         bytes32 _proposalHash,
         string calldata _descriptionHash
-    ) external onlyActiveStaker nonReentrant returns (uint256) {
+    ) external onlyActiveStaker nonReentrant whenNotPaused returns (uint256) {
         // Create local proposal for cross-chain validation. #3604: the
         // executed call must be a function ICrossChainGovernance actually
         // declares — the old validateCrossChainProposal(uint256,bytes32)
@@ -509,7 +521,7 @@ contract DAOGovernanceEnhanced is IModularContract, Ownable, ReentrancyGuard {
     /// #3604: this forwards a call to the cross-chain contract *as the
     /// DAO* — an unrestricted passthrough let any EOA make the DAO invoke
     /// validateCrossChainVote with an arbitrary proof. Owner-gated.
-    function validateCrossChainVote(uint256 _proposalId, bytes32 _voteProof) external onlyOwner {
+    function validateCrossChainVote(uint256 _proposalId, bytes32 _voteProof) external onlyOwner whenNotPaused {
         if (address(crossChainGovernance) != address(0)) {
             crossChainGovernance.validateCrossChainVote(_proposalId, _voteProof);
         }
@@ -637,39 +649,52 @@ contract DAOGovernanceEnhanced is IModularContract, Ownable, ReentrancyGuard {
         if (_status) {
             regionalCouncilMembers[_region].push(_member);
         }
+        emit CouncilMemberUpdated(_region, _member, _status);
     }
 
     function setMinStakeAmount(uint256 _minStakeAmount) external onlyOwner {
         minStakeAmount = _minStakeAmount;
+        emit MinStakeAmountUpdated(_minStakeAmount);
     }
 
     function setUnbondingPeriod(uint256 _unbondingPeriod) external onlyOwner {
+        // #3605: unbounded, this freezes every staker's principal.
+        require(_unbondingPeriod <= MAX_UNBONDING_PERIOD, "Unbonding period too long");
         unbondingPeriod = _unbondingPeriod;
+        emit UnbondingPeriodUpdated(_unbondingPeriod);
     }
 
     function setQuorum(uint256 _quorum) external onlyOwner {
+        // #3605: zero quorum removes the #1110 passage guard entirely.
+        require(_quorum > 0, "Quorum must be positive");
         quorum = _quorum;
+        emit QuorumUpdated(_quorum);
     }
 
     function setRegionalQuorum(uint256 _regionalQuorum) external onlyOwner {
+        require(_regionalQuorum > 0, "Regional quorum must be positive");
         regionalQuorum = _regionalQuorum;
+        emit RegionalQuorumUpdated(_regionalQuorum);
     }
 
     function setExecutionDelay(uint256 _executionDelay) external onlyOwner {
+        require(_executionDelay >= 1 days, "Delay too short");
         require(_executionDelay <= MAX_VOTING_PERIOD, "Delay too long");
         executionDelay = _executionDelay;
+        emit ExecutionDelayUpdated(_executionDelay);
     }
 
     function setTargetAllowed(address _target, bool _allowed) external onlyOwner {
         require(_target != address(governanceToken), "Governance token is not a proposal target");
         allowedTargets[_target] = _allowed;
+        emit TargetAllowedUpdated(_target, _allowed);
     }
 
     function emergencyPause() external onlyOwner {
-        // Emergency pause functionality
+        _pause();
     }
 
     function emergencyUnpause() external onlyOwner {
-        // Emergency unpause functionality
+        _unpause();
     }
 }
