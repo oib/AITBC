@@ -186,6 +186,8 @@ def exchange_config_status() -> tuple[bool, str]:
         _exchange_config()
     except ValueError as e:
         return (False, str(e))
+    if not wdm.release_lane_role_allows():
+        return (False, "BLOCKCHAIN_MODE is not 'hub' — release lanes are hub-only (#3336)")
     return (True, "")
 
 

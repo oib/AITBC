@@ -97,6 +97,8 @@ def exchange_env(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
 
     monkeypatch.setenv("BRIDGE_ENABLED", "true")
     monkeypatch.setenv("EXCHANGE_SETTLEMENT_ENABLED", "true")
+    # #3336: release lanes are hub-only — tests play the hub role.
+    monkeypatch.setenv("BLOCKCHAIN_MODE", "hub")
     monkeypatch.setenv("EXCHANGE_API_KEY", "test-internal-key")
     monkeypatch.setenv("EXCHANGE_INTERNAL_URL", "http://127.0.0.1:9")
     monkeypatch.setenv("EXCHANGE_DATABASE_URL", f"sqlite:///{exchange_db_path}")
