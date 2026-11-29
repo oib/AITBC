@@ -908,6 +908,14 @@ def _release_drive_mocks(escrow_routes, *, unsealed=True, expose: dict | None = 
             new_callable=AsyncMock,
             return_value=None if unsealed else "0xrel",
         ),
+        # #3502: the route marks only seal-verified legs — default the probe
+        # to "sealed" so these tests keep exercising the mark path.
+        patch.object(
+            escrow_routes,
+            "_settlement_tx_seal_state",
+            new_callable=AsyncMock,
+            return_value="sealed",
+        ),
     )
 
 

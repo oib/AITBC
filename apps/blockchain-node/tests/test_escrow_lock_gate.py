@@ -141,6 +141,14 @@ def _patches(er, *, mgr, scope, lock_hash):
         patch.object(er, "_find_existing_refund", new_callable=AsyncMock, return_value=None),
         patch.object(er, "_submit_payment_tx", new_callable=AsyncMock, return_value="0xreleasehash"),
         patch.object(er, "_submit_refund_tx", new_callable=AsyncMock, return_value="0xrefundhash"),
+        # #3502: the route marks only seal-verified legs — default the probe
+        # to "sealed" so these tests keep exercising the mark path.
+        patch.object(
+            er,
+            "_settlement_tx_seal_state",
+            new_callable=AsyncMock,
+            return_value="sealed",
+        ),
     )
 
 
@@ -168,6 +176,7 @@ async def test_release_before_lock_seals_defers_without_marking(monkeypatch):
         patches[6],
         patches[7] as submit_pay,
         patches[8],
+        patches[9],
     ):
         with pytest.raises(HTTPException) as excinfo:
             await er.release_escrow("job-1", {})
@@ -200,6 +209,7 @@ async def test_release_after_lock_seals_proceeds_unchanged(monkeypatch):
         patches[6],
         patches[7] as submit_pay,
         patches[8],
+        patches[9],
     ):
         result = await er.release_escrow("job-1", {})
     assert result["success"] is True
@@ -230,6 +240,7 @@ async def test_refund_before_lock_seals_defers_without_marking(monkeypatch):
         patches[6],
         patches[7],
         patches[8] as submit_refund,
+        patches[9],
     ):
         with pytest.raises(HTTPException) as excinfo:
             await er.refund_escrow("job-1", {"reason": "test"})
@@ -261,6 +272,7 @@ async def test_refund_after_lock_seals_proceeds_unchanged(monkeypatch):
         patches[6],
         patches[7],
         patches[8] as submit_refund,
+        patches[9],
     ):
         result = await er.refund_escrow("job-1", {"reason": "test"})
     assert result["success"] is True
@@ -293,6 +305,7 @@ async def test_refund_refused_on_keyless_node(monkeypatch):
         patches[6],
         patches[7],
         patches[8] as submit_refund,
+        patches[9],
     ):
         with pytest.raises(HTTPException) as excinfo:
             await er.refund_escrow("job-1", {"reason": "test"})
@@ -328,6 +341,7 @@ async def test_refund_refusal_increments_settlement_refused_counter(monkeypatch)
         patches[6],
         patches[7],
         patches[8],
+        patches[9],
     ):
         with pytest.raises(HTTPException) as excinfo:
             await er.refund_escrow("job-1", {"reason": "test"})
@@ -350,6 +364,7 @@ async def test_refund_refusal_increments_settlement_refused_counter(monkeypatch)
         patches[6],
         patches[7],
         patches[8],
+        patches[9],
     ):
         result = await er.refund_escrow("job-1", {"reason": "test"})
     assert result["success"] is True
@@ -380,6 +395,7 @@ async def test_release_refusal_increments_settlement_refused_counter(monkeypatch
         patches[6],
         patches[7],
         patches[8],
+        patches[9],
     ):
         with pytest.raises(HTTPException) as excinfo:
             await er.release_escrow("job-1", {})
@@ -402,6 +418,7 @@ async def test_release_refusal_increments_settlement_refused_counter(monkeypatch
         patches[6],
         patches[7],
         patches[8],
+        patches[9],
     ):
         result = await er.release_escrow("job-1", {})
     assert result["success"] is True
@@ -478,6 +495,7 @@ async def test_already_released_row_short_circuits_before_the_gate(monkeypatch):
         patches[6],
         patches[7],
         patches[8],
+        patches[9],
     ):
         result = await er.release_escrow("job-1", {})
     assert result["success"] is True
@@ -595,6 +613,7 @@ async def test_busy_escrow_answers_425_with_retry_after_and_settles_nothing(monk
         patches[6],
         patches[7] as submit_pay,
         patches[8] as submit_refund,
+        patches[9],
         patch.object(er, "escrow_mutation", _busy_mutation(escrow_txn)),
     ):
         with pytest.raises(HTTPException) as excinfo:
@@ -632,6 +651,7 @@ async def test_release_settles_and_writes_inside_the_lock(monkeypatch):
         patches[6],
         patches[7] as submit_pay,
         patches[8],
+        patches[9],
         patch.object(er, "escrow_mutation", _recording_mutation(events)),
     ):
         submit_pay.side_effect = lambda *a, **k: events.append("submit") or "0xreleasehash"
@@ -663,6 +683,7 @@ async def test_refund_settles_and_writes_inside_the_lock(monkeypatch):
         patches[6],
         patches[7],
         patches[8] as submit_refund,
+        patches[9],
         patch.object(er, "escrow_mutation", _recording_mutation(events)),
     ):
         submit_refund.side_effect = lambda *a, **k: events.append("submit") or "0xrefundhash"
@@ -693,6 +714,7 @@ async def test_release_that_does_not_settle_evicts_the_cache_and_marks_nothing(m
         patches[6],
         patches[7] as submit_pay,
         patches[8],
+        patches[9],
     ):
         submit_pay.return_value = None
         result = await er.release_escrow("job-1", {})
@@ -720,6 +742,7 @@ async def test_refund_that_does_not_settle_evicts_the_cache_and_marks_nothing(mo
         patches[6],
         patches[7],
         patches[8] as submit_refund,
+        patches[9],
     ):
         submit_refund.return_value = None
         result = await er.refund_escrow("job-1", {"reason": "test"})
@@ -753,6 +776,7 @@ async def test_release_below_the_energy_floor_evicts_the_cache_and_settles_nothi
         patches[6],
         patches[7] as submit_pay,
         patches[8],
+        patches[9],
     ):
         with pytest.raises(HTTPException) as excinfo:
             await er.release_escrow("job-1", {})

@@ -87,6 +87,7 @@ def _tx(
         type=tx_type,
         value=value,
         block_height=height,
+        status="confirmed",
         created_at=at,
         payload={"action": action, "job_id": job_id},
     )

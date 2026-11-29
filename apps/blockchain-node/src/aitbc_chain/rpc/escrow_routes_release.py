@@ -7,7 +7,7 @@ monkeypatching ``escrow_routes.<name>`` stays visible."""
 
 from __future__ import annotations
 
-from typing import cast
+from typing import NamedTuple, cast
 
 from . import escrow_routes as _er
 
@@ -280,6 +280,56 @@ def _release_leg_amounts(
     return _er.units_to_ait(release_units), unbilled_amount, billed_units
 
 
+class _ReleaseLegPlan(NamedTuple):
+    """What this release call may still pay on-chain (#3502)."""
+
+    leg_amount: _er.Decimal
+    sealed_release_hash: str | None
+    cumulative_units: int | None
+
+
+def _release_leg_plan(job_id: str, released_amount: _er.Decimal) -> _ReleaseLegPlan | None:
+    """Delta this release leg may still pay, from the sealed chain legs.
+
+    ``released_amount`` is the cumulative provider entitlement (billed
+    gross less fee). Submitting it verbatim re-pays every earlier sealed
+    release leg — the v23 obligation bound then rejects the tx and the
+    row marks a dead hash (AUDIT-AC-MONEY-ESCROW-RELEASE-AMOUNT-
+    DOUBLECOUNT-1). The leg amount is the unpaid delta:
+    ``min(entitlement − sealed releases, locked − settled)`` — never more
+    than the chain's remaining obligation and never more than the
+    provider is still owed. ``cumulative_units`` is the sealed-plus-leg
+    total for row bookkeeping.
+
+    Returns ``None`` when the sealed-leg view is unavailable: the caller
+    falls back to the cumulative figure — the apply-time obligation bound
+    still refuses an overpay — rather than blocking settlement on a
+    lookup failure.
+    """
+    from ..contracts.escrow import settlement_legs_from_chain
+
+    try:
+        with _er.session_scope() as session:
+            legs = settlement_legs_from_chain(session, job_id)
+    except Exception as e:  # noqa: BLE001 - lookup failure defers to the chain bound, never raises into release
+        _er._logger.warning("release leg plan: sealed-leg lookup failed for job_id=%s: %s", job_id, e)
+        return None
+    if not legs:
+        # No sealed settlement legs — first release: cumulative == delta.
+        return _ReleaseLegPlan(leg_amount=released_amount, sealed_release_hash=None, cumulative_units=None)
+    target_units = _er.ait_to_units(released_amount)
+    sealed_release = int(legs.get("released_amount") or 0)
+    sealed_refund = int(legs.get("refunded_amount") or 0)
+    locked = int(legs.get("locked_amount") or 0)
+    remaining_obligation = locked - sealed_release - sealed_refund
+    leg_units = min(target_units - sealed_release, remaining_obligation)
+    return _ReleaseLegPlan(
+        leg_amount=_er.units_to_ait(max(leg_units, 0)),
+        sealed_release_hash=legs.get("release_tx_hash"),
+        cumulative_units=sealed_release + max(leg_units, 0),
+    )
+
+
 def _release_unsettled_result(
     mgr: _er.Any, contract_id: str, job_id: str, provider_addr: str, released_amount: _er.Decimal
 ) -> dict[str, _er.Any]:
@@ -421,6 +471,81 @@ async def _submit_release_tx_or_inflight(
     return await _er._existing_settlement_tx_hash(job_id, "ESCROW_RELEASE")
 
 
+async def _release_leg_tx(
+    job_id: str,
+    buyer_addr: str,
+    provider_addr: str,
+    released_amount: _er.Decimal,
+    leg_plan: _ReleaseLegPlan | None,
+    contract_id: str,
+) -> tuple[str | None, _er.Decimal]:
+    """The tx hash this call may settle plus the leg amount it carries (#3502).
+
+    A positive delta leg is submitted; a fully-settled entitlement adopts
+    the already-sealed release hash; anything else returns ``None`` so the
+    caller reports the row unsettled.
+    """
+    leg_amount = released_amount if leg_plan is None else leg_plan.leg_amount
+    if leg_amount > 0:
+        # Settle on-chain first; only a confirmed transaction counts as a release.
+        tx_hash = await _submit_release_tx_or_inflight(buyer_addr, provider_addr, leg_amount, job_id, contract_id)
+        return tx_hash, leg_amount
+    if leg_plan is not None and leg_plan.sealed_release_hash:
+        # Entitlement already fully settled on-chain: adopt the sealed
+        # leg's hash — there is nothing left for a new tx to pay.
+        return leg_plan.sealed_release_hash, leg_amount
+    return None, leg_amount
+
+
+async def _release_seal_gate(tx_hash: str, job_id: str) -> str:
+    """Whether the submitted leg may mark the row: ``mark`` or ``unsettled``.
+
+    #3502: mark the row only for a leg that sealed. Mempool acceptance is
+    not settlement — a tx the apply side rejects (the obligation bound, a
+    lost race) must never leave ``released``/``release_tx_hash`` pointing
+    at a dead hash. ``unsettled`` means the leg is provably dead; a
+    still-pending leg raises 425 (the unsealed-lock gate's retry contract —
+    callers defer and re-drive, and the dedup lookups adopt the in-flight
+    hash on the retry); an unavailable probe raises 503 so an outage is
+    never mistaken for "not sealed".
+    """
+    seal_state = await _er._settlement_tx_seal_state(tx_hash, job_id, "ESCROW_RELEASE")
+    if seal_state == "unknown":
+        raise _er.HTTPException(
+            status_code=503,
+            detail="escrow release seal probe unavailable; retry",
+            headers={"Retry-After": "5"},
+        )
+    if seal_state in ("rejected", "absent"):
+        return "unsettled"
+    if seal_state != "sealed":
+        raise _er.HTTPException(
+            status_code=425,
+            detail="escrow release leg submitted but not yet sealed; retry",
+            headers={"Retry-After": "5"},
+        )
+    return "mark"
+
+
+def _release_requested_amount(
+    escrow_record: _er.Escrow | None, contract: _er.Any, requested_amount: _er.Decimal | None
+) -> _er.Decimal | None:
+    """E1: fixed-duration protected rentals take no metered override."""
+    if escrow_record and escrow_record.protected:
+        _check_protected_release_terms(escrow_record, contract)
+        return None
+    return requested_amount
+
+
+def _release_refuse_unpriced_protected(contract: _er.Any, escrow_record: _er.Escrow | None) -> None:
+    """A7e: a cached protected contract with no row must not sign blind."""
+    if contract is not None and getattr(contract, "protected", False) and escrow_record is None:
+        raise _er.HTTPException(
+            status_code=409,
+            detail="escrow row unavailable for a protected contract; refusing to release without the frozen quote terms",
+        )
+
+
 async def _release_settle_locked_impl(
     mgr: _er.Any,
     job_id: str,
@@ -433,21 +558,8 @@ async def _release_settle_locked_impl(
     escrow_record = plan.escrow_record
     contract_id = plan.contract_id
     contract = await _release_prepare_contract(mgr, job_id, plan, job_tx_hash)
-    # E1: fixed-duration protected rentals do not accept arbitrary metered overrides
-    # and must release the full frozen gross amount.
-    if escrow_record and escrow_record.protected:
-        requested_amount = None
-        _check_protected_release_terms(escrow_record, contract)
-
-    # A7e: a cached contract still carries protected=True even when the row
-    # read failed (escrow_record is None). Signing then would drop the
-    # credit/floor inputs the leg is provable under — underpaying the
-    # provider and wedging the row. Refuse instead; a retried read heals it.
-    if contract is not None and getattr(contract, "protected", False) and escrow_record is None:
-        raise _er.HTTPException(
-            status_code=409,
-            detail="escrow row unavailable for a protected contract; refusing to release without the frozen quote terms",
-        )
+    requested_amount = _release_requested_amount(escrow_record, contract, requested_amount)
+    _release_refuse_unpriced_protected(contract, escrow_record)
 
     ok, message = await mgr.release_payment(contract_id, requested_amount)
     if not ok:
@@ -461,10 +573,22 @@ async def _release_settle_locked_impl(
         escrow_record, contract, requested_amount, released_amount, job_id
     )
 
-    # Settle on-chain first; only a confirmed transaction counts as a release.
-    tx_hash = await _submit_release_tx_or_inflight(buyer_addr, provider_addr, released_amount, job_id, contract_id)
+    # #3502: the leg pays only what sealed releases have not already
+    # covered — the cumulative entitlement would be rejected by the v23
+    # obligation bound on any partially-settled escrow.
+    leg_plan = _release_leg_plan(job_id, released_amount)
+    tx_hash, leg_amount = await _release_leg_tx(job_id, buyer_addr, provider_addr, released_amount, leg_plan, contract_id)
     if not tx_hash:
-        return _release_unsettled_result(mgr, contract_id, job_id, provider_addr, released_amount)
+        return _release_unsettled_result(mgr, contract_id, job_id, provider_addr, leg_amount)
+
+    # #3502: mark the row only for a leg that sealed. Mempool acceptance
+    # is not settlement — a tx the apply side rejects (the obligation
+    # bound, a lost race) must never leave ``released``/``release_tx_hash``
+    # pointing at a dead hash. 425 shares the unsealed-lock gate's retry
+    # contract: callers defer and re-drive, and the dedup lookups adopt
+    # the in-flight hash on the retry.
+    if await _release_seal_gate(tx_hash, job_id) == "unsettled":
+        return _release_unsettled_result(mgr, contract_id, job_id, provider_addr, leg_amount)
 
     # #687: seal the job's signed receipt on-chain with a RECEIPT_CLAIM. The
     # claim carries the issuance record, so every node materialises the same
@@ -494,6 +618,14 @@ async def _release_settle_locked_impl(
     # sweeper and by the retry surface on the next release call — both
     # derive it from sealed chain legs, never from this request's legs.
     released_at = _er.datetime.now(_er.UTC)
+    # The row's released_amount tracks cumulative settled releases (the
+    # backfill writes the sealed-leg sum); on a delta leg that is
+    # sealed-plus-leg, not this call's entitlement figure alone.
+    row_released_amount = (
+        _er.units_to_ait(leg_plan.cumulative_units)
+        if leg_plan is not None and leg_plan.cumulative_units is not None
+        else released_amount
+    )
     try:
 
         def _write_released_row(session: _er.Session) -> None:
@@ -506,14 +638,14 @@ async def _release_settle_locked_impl(
                     tx_hash=tx_hash,
                     billed_units=billed_units,
                     job_tx_hash=job_tx_hash,
-                    released_amount=released_amount,
+                    released_amount=row_released_amount,
                     released_at=released_at,
                 )
 
         await txn.write(_write_released_row)
     except _er._DB_PROBE_ERRORS as e:
         _er._logger.warning("Failed to update released_at/job_tx_hash in DB: %s", e)
-    reinvest_stake_id, reinvest_amount = _release_reinvest(request, provider_addr, released_amount, job_id)
+    reinvest_stake_id, reinvest_amount = _release_reinvest(request, provider_addr, leg_amount, job_id)
     _er._logger.info("Escrow released: contract_id=%s job_id=%s tx=%s", contract_id, job_id, tx_hash)
     return {
         "success": True,
