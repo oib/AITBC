@@ -633,6 +633,19 @@ contract PaymentProcessor is Ownable, ReentrancyGuard, Pausable {
             "Only depositor or owner can refund"
         );
 
+        // #3512: a refund must not outrun an in-flight payout. Once a
+        // release verifier approved a PerformanceBased/Conditional escrow,
+        // or a TimeBased escrow's releaseTime has passed, the beneficiary's
+        // releaseEscrow is due — refunding now would void it.
+        require(
+            !escrowReleaseApproved[_escrowId],
+            "Escrow release approved, cannot refund"
+        );
+        require(
+            escrow.releaseTime == 0 || block.timestamp < escrow.releaseTime,
+            "Release time passed, cannot refund"
+        );
+
         escrow.isRefunded = true;
         userEscrowBalance[escrow.depositor] -= escrow.amount;
 

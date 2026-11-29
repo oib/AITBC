@@ -259,14 +259,11 @@ describe("Fuzz bounds: PaymentProcessor + EscrowService + AgentStaking", functio
         await payerConn.createEscrow(payee.address, amount, releaseTime, escrowType, condition);
 
         // Settle: verifier-gated types need approval; TimeBased needs time.
+        // #3512: a refund is only possible BEFORE approval/releaseTime —
+        // once either gate engages the escrow is release-due, so the fuzz
+        // picks the settlement mode first and only arms the payout gates
+        // on the release path.
         const gated = escrowType === ESCROW_TYPE.PerformanceBased || escrowType === ESCROW_TYPE.Conditional;
-        if (gated) {
-          await paymentProcessor.connect(verifier).approveEscrowRelease(escrowId);
-        }
-        if (escrowType === ESCROW_TYPE.TimeBased) {
-          await time.increaseTo(releaseTime + 1n);
-        }
-
         const settleByRefund = randInt(2) === 0;
         if (settleByRefund) {
           await paymentProcessor.connect(payer).refundEscrow(escrowId, "fuzz refund");
@@ -277,6 +274,12 @@ describe("Fuzz bounds: PaymentProcessor + EscrowService + AgentStaking", functio
             paymentProcessor.connect(payer).refundEscrow(escrowId, "again")
           ).to.be.revertedWith("Escrow already refunded");
         } else {
+          if (gated) {
+            await paymentProcessor.connect(verifier).approveEscrowRelease(escrowId);
+          }
+          if (escrowType === ESCROW_TYPE.TimeBased) {
+            await time.increaseTo(releaseTime + 1n);
+          }
           const before = await token.balanceOf(payee.address);
           await paymentProcessor.connect(payee).releaseEscrow(escrowId);
           expect(await token.balanceOf(payee.address) - before).to.equal(amount);

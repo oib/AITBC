@@ -80,10 +80,9 @@ contract PaymentProcessorInvariantFuzzTest is Test {
         vm.prank(payer);
         uint256 escrowId = processor.createEscrow(payee, amount, releaseTime, escrowType, condition);
 
-        if (escrowType == PaymentProcessor.EscrowType.TimeBased) {
-            vm.warp(releaseTime + 1);
-        }
-
+        // #3512: the releaseTime warp belongs to the release path only —
+        // once releaseTime passes, refundEscrow is gated and the refund
+        // branch below must run inside the window.
         if (refundFirst) {
             // (c) refund path: depositor may refund an unsettled escrow; once
             // refunded the escrow can never release.
@@ -104,6 +103,9 @@ contract PaymentProcessorInvariantFuzzTest is Test {
             assertEq(token.balanceOf(payee), 0, "refund must not pay beneficiary");
             assertEq(token.balanceOf(payer), FUZZ_BALANCE, "refund must restore depositor exactly");
         } else {
+            if (escrowType == PaymentProcessor.EscrowType.TimeBased) {
+                vm.warp(releaseTime + 1);
+            }
             // (a) release path: verifier-gated types need approval first (#1466).
             if (
                 escrowType == PaymentProcessor.EscrowType.PerformanceBased ||
