@@ -229,10 +229,20 @@ contract DAOGovernance is Ownable, ReentrancyGuard {
     function setRegionalCouncilMember(string calldata _region, address _member, bool _status) external onlyOwner {
         bool wasMember = isRegionalCouncilMember[_region][_member];
         isRegionalCouncilMember[_region][_member] = _status;
-        // Only push on a fresh grant so the array length stays a truthful
-        // member count for the regional-quorum snapshot.
+        // Only push on a fresh grant, and only if the address is not already
+        // in the array: removal keeps the entry (flag cleared), so a
+        // remove/re-add cycle would otherwise push a duplicate and inflate
+        // the council-size quorum snapshot.
         if (_status && !wasMember) {
-            regionalCouncilMembers[_region].push(_member);
+            address[] storage members = regionalCouncilMembers[_region];
+            bool present;
+            for (uint256 i; i < members.length; ++i) {
+                if (members[i] == _member) {
+                    present = true;
+                    break;
+                }
+            }
+            if (!present) members.push(_member);
         }
         // Simplified array management for hackathon/demo purposes
     }

@@ -97,4 +97,39 @@ contract DAOGovernanceRegionalQuorum3597Test is Test {
         // totalStaked = 30e18, quorumPercentage = 10 -> 3e18.
         assertEq(quorum, 3e18);
     }
+
+    // Validator bounce: removal keeps the array entry (flag cleared), so a
+    // remove/re-add cycle used to push a duplicate seat and inflate the
+    // council-size quorum snapshot. 19 unique members -> quorum 1; a
+    // duplicate would make it 20 -> quorum 2.
+    function test_RemoveReaddDoesNotDuplicateCouncilSeat() public {
+        DAOGovernance gov2 = new DAOGovernance(address(token), 1e18);
+        string memory r = "eu2";
+        vm.startPrank(address(this));
+        gov2.setRegionalCouncilMember(r, alice, true);
+        for (uint256 i; i < 18; ++i) {
+            gov2.setRegionalCouncilMember(r, address(uint160(0xC0DE + i)), true);
+        }
+        gov2.setRegionalCouncilMember(r, alice, false);
+        gov2.setRegionalCouncilMember(r, alice, true); // re-add: no second push
+        vm.stopPrank();
+
+        // 19 seats -> indices 0..18 valid, 19 must be out of bounds.
+        vm.expectRevert();
+        gov2.regionalCouncilMembers(r, 19);
+
+        token.transfer(alice, 10e18); // her setUp stake consumed the first 10
+        vm.startPrank(alice);
+        token.approve(address(gov2), 10e18);
+        gov2.stake(10e18);
+        uint256 id = gov2.createProposal(r, "h", 2 days);
+        vm.stopPrank();
+        (,,,,,,,,,,uint256 quorum,,) = gov2.proposals(id);
+        assertEq(quorum, 1); // 19 members * 10% = 1 (floor), not 2
+
+        vm.prank(alice);
+        gov2.castVote(id, true);
+        vm.warp(block.timestamp + 2 days + 1);
+        gov2.executeProposal(id); // one vote meets quorum 1; dup -> "Quorum not reached"
+    }
 }
