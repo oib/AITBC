@@ -583,6 +583,13 @@ async def rotate_agent_identity(
                 detail="Agent identity binding changed during rotation; re-read and retry",
             )
         if rotation_result != "updated":
+            # #3474: a failed rotation is still a key-compromise response —
+            # the old key's live websocket must not stay open on a 500, and
+            # with persist-first ordering the in-memory binding was NOT
+            # rotated, so the old session is the only thing to revoke.
+            from ..websocket import get_connection_manager
+
+            await get_connection_manager().disconnect(agent_id)
             raise HTTPException(status_code=500, detail="Failed to rotate identity")
         # Rotation is the key-compromise response, so revocation is total:
         # pre-rotation JWTs are already dead (their ``wallet`` claim no
