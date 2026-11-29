@@ -41,6 +41,17 @@ _OPS_ERRORS: tuple[type[Exception], ...] = (
     RuntimeError,
 )
 _OPS_ERRORS: tuple[type[Exception], ...] = _OPS_ERRORS
+
+#: Caller-supplied step limits (#3478). ``max_retries=-1`` used to make
+#: ``range(max_retries + 1)`` empty — the step never ran, was still
+#: removed from ``remaining``, and the execution ended COMPLETED. Huge
+#: values spun a synchronous retry loop that blocked the event loop.
+MAX_STEP_TIMEOUT = 86400.0
+MAX_STEP_RETRIES = 100
+#: Bounded exponential backoff between step retry attempts so retries
+#: yield the event loop instead of spinning synchronously.
+_RETRY_BACKOFF_BASE = 0.25
+_RETRY_BACKOFF_CAP = 5.0
 try:
     from redis.exceptions import RedisError as _RedisError
 
@@ -79,7 +90,7 @@ class WorkflowStep:
     action: str
     parameters: dict[str, Any] = field(default_factory=dict)
     dependencies: list[str] = field(default_factory=list)
-    timeout: int = 300
+    timeout: float = 300
     retry_count: int = 0
     max_retries: int = 3
     status: StepStatus = StepStatus.PENDING
@@ -217,6 +228,30 @@ class WorkflowExecution:
         )
 
 
+def _validated_step_timeout(value: Any, index: int) -> float:
+    """Step ``timeout`` must be a finite number in ``(0, MAX_STEP_TIMEOUT]`` (#3478)."""
+    try:
+        timeout = float(value)
+    except (TypeError, ValueError) as e:
+        raise ValueError(f"step {index} timeout must be a number, got {value!r}") from e
+    if not math.isfinite(timeout) or timeout <= 0 or timeout > MAX_STEP_TIMEOUT:
+        raise ValueError(f"step {index} timeout must be in (0, {MAX_STEP_TIMEOUT:g}], got {value!r}")
+    return timeout
+
+
+def _validated_step_max_retries(value: Any, index: int) -> int:
+    """Step ``max_retries`` must be an int in ``[0, MAX_STEP_RETRIES]`` (#3478).
+
+    ``range(max_retries + 1)`` with a negative value is empty — the step
+    never ran yet the execution still ended COMPLETED.
+    """
+    if isinstance(value, bool) or not isinstance(value, int):
+        raise ValueError(f"step {index} max_retries must be an integer, got {value!r}")
+    if not 0 <= value <= MAX_STEP_RETRIES:
+        raise ValueError(f"step {index} max_retries must be in [0, {MAX_STEP_RETRIES}], got {value!r}")
+    return value
+
+
 class WorkflowOrchestrator:
     """Workflow orchestration engine with Redis persistence"""
 
@@ -289,8 +324,8 @@ class WorkflowOrchestrator:
                 agent_id=step_data.get("agent_id", ""),
                 action=step_data.get("action", ""),
                 parameters=step_data.get("parameters", {}),
-                timeout=step_data.get("timeout", 300),
-                max_retries=step_data.get("max_retries", 3),
+                timeout=_validated_step_timeout(step_data.get("timeout", 300), i),
+                max_retries=_validated_step_max_retries(step_data.get("max_retries", 3), i),
             )
             workflow_steps.append(step)
         # #3480: step_ids are minted above, after the request — callers
@@ -559,7 +594,11 @@ class WorkflowOrchestrator:
         step.status = StepStatus.RUNNING
         step.started_at = datetime.now(UTC)
         await self._save_workflow_execution(execution)
-        for attempt in range(step.max_retries + 1):
+        # #3478: max(0, …) guarantees ≥1 attempt even for
+        # legacy persisted defs that predate create-time
+        # validation — a step can never be skipped and still
+        # count toward COMPLETED.
+        for attempt in range(max(step.max_retries, 0) + 1):
             try:
                 if step.action == "sleep":
                     # #3480: 'sleep' actually sleeps — bounded by
@@ -580,6 +619,10 @@ class WorkflowOrchestrator:
                 logger.warning("Step %s failed (attempt %s/%s): %s", step.step_id, attempt + 1, step.max_retries + 1, e)
                 if attempt < step.max_retries:
                     step.status = StepStatus.PENDING
+                    # #3478: yield the event loop between
+                    # attempts — a synchronous retry spin
+                    # blocked the whole coordinator.
+                    await asyncio.sleep(min(_RETRY_BACKOFF_BASE * (2**attempt), _RETRY_BACKOFF_CAP))
                 else:
                     step.status = StepStatus.FAILED
                     raise
