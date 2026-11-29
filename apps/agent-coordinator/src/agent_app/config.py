@@ -66,7 +66,6 @@ class Settings(ServiceSettings):
     # code default only; the effective bind is pinned per host in the systemd unit. the containers run no firewall of their own, so a bind-all default is reachable by every other container on the bridge; accepted deviation tracked in docs/deployment/NETWORK_POLICY.md, not a safe fallback
     host: str = os.getenv("AGENT_COORDINATOR_BIND_HOST", os.getenv("HOST", "0.0.0.0"))
     port: int = int(os.getenv("AGENT_COORDINATOR_BIND_PORT", os.getenv("PORT", "8107")))
-    workers: int = int(os.getenv("WORKERS", "1"))
 
     # Redis settings
     redis_url: str = os.getenv("REDIS_URL", "redis://localhost:6379/1")
@@ -387,7 +386,6 @@ class EnvironmentConfig:
             "debug": True,
             "log_level": LogLevel.DEBUG,
             "reload": True,
-            "workers": 1,
             "redis_url": "redis://localhost:6379/1",
             "enable_metrics": True,
         }
@@ -412,7 +410,6 @@ class EnvironmentConfig:
             "log_level": LogLevel.INFO,
             "redis_url": "redis://localhost:6379/2",
             "enable_metrics": True,
-            "workers": 2,
             "cors_origins": ["https://staging.aitbc.com"],
         }
 
@@ -424,7 +421,6 @@ class EnvironmentConfig:
             "log_level": LogLevel.WARNING,
             "redis_url": os.getenv("REDIS_URL", "redis://localhost:6379/0"),
             "enable_metrics": True,
-            "workers": 4,
             "cors_origins": ["https://aitbc.com"],
             "secret_key": os.getenv("SECRET_KEY"),
             "allowed_hosts": ["aitbc.com", "www.aitbc.com"],
@@ -581,7 +577,6 @@ class ConfigUtils:
         base_config = {
             "host": settings.host,
             "port": settings.port,
-            "workers": settings.workers,
             "timeout": settings.connection_timeout,
         }
 

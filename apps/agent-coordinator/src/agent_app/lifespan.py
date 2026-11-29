@@ -97,18 +97,25 @@ def sweep_expired_coin_requests(session) -> int:
     return len(expired_requests)
 
 
+def _expire_old_requests_once() -> int:
+    """Synchronous DB leg of ``expire_old_requests`` — runs via to_thread."""
+    with get_db_session() as session:
+        return sweep_expired_coin_requests(session)
+
+
 async def expire_old_requests() -> None:
     """Background task to expire coin requests past their ``expires_at``.
 
     Moved from hermes_service.main.expire_old_requests in v0.5.9 §3; the
-    cutoff is the per-request TTL, not a flat 30 days (#1579).
+    cutoff is the per-request TTL, not a flat 30 days (#1579). The SQLite
+    session work runs off the event loop (#3467) — an hourly blocking
+    query must not stall every endpoint.
     """
     while True:
         try:
-            with get_db_session() as session:
-                expired = sweep_expired_coin_requests(session)
-                if expired:
-                    logger.info("Expired %s coin requests past their TTL", expired)
+            expired = await asyncio.to_thread(_expire_old_requests_once)
+            if expired:
+                logger.info("Expired %s coin requests past their TTL", expired)
         except _OPS_ERRORS as e:
             logger.error("Error expiring old requests: %s", e)
         await asyncio.sleep(3600)
@@ -690,9 +697,14 @@ async def sweep_stale_assignments() -> None:
     while True:
         try:
             if state.load_balancer is not None:
-                expired = state.load_balancer.expire_stale_assignments()
+                # #3467: the scan mutates balancer state so it stays on the
+                # event loop (#3477); only the per-assignment SQLite writes
+                # move off-loop.
+                expired, pending = state.load_balancer.expire_stale_assignments_deferred()
                 if expired:
                     logger.info("Timed out %d stale task assignment(s): %s", len(expired), expired)
+                if pending:
+                    await asyncio.to_thread(state.load_balancer.persist_assignments, pending)
         except _OPS_ERRORS as e:
             logger.error("Error sweeping stale task assignments: %s", e)
         await asyncio.sleep(60)
