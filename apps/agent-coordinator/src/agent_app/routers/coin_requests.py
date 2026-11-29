@@ -22,6 +22,7 @@ an operator. See `services.coin_request_policy`.
 
 import hmac
 import os
+import re
 from datetime import UTC, datetime, timedelta
 from typing import Any
 
@@ -31,6 +32,7 @@ from sqlalchemy.exc import SQLAlchemyError
 
 from aitbc.aitbc_logging import get_logger
 from aitbc.crypto import FaucetTransactionService as TransactionService  # #3406: FAUCET_*-only, no GENESIS_* treasury fallback
+from aitbc.crypto.signature_recovery import canonical_address
 from aitbc.exceptions import AITBCError
 from aitbc.rate_limiting import rate_limit
 from aitbc.db import get_db_session
@@ -82,6 +84,26 @@ REQUEST_TTL = timedelta(hours=24)
 
 # Largest amount CoinRequest.amount (a SQLite INTEGER column) can store.
 _MAX_STORABLE_AMOUNT = 2**63 - 1
+
+# #3414: /register used to store request_id/sender/wallet_address/recipient
+# unbounded and unvalidated — a whitespace-padded id slipped past the
+# idempotency check as a *different* request, and arbitrary text landed in
+# the ledger verbatim. Identifier fields are stripped and must match the
+# protocol charset; the wallet is stored in canonical EIP-55 form.
+_ID_RE = re.compile(r"^[A-Za-z0-9_.:@-]{1,128}$")
+_EVM_ADDRESS_RE = re.compile(r"^0x[0-9a-fA-F]{40}$")
+
+
+def _validated_identifier(value: Any, field: str) -> str:
+    """Strip + bound an identifier field; raise ValueError → 422 on abuse."""
+    if not isinstance(value, str):
+        raise ValueError(f"{field} must be a string")
+    stripped = value.strip()
+    if not stripped:
+        raise ValueError(f"{field} must not be empty")
+    if not _ID_RE.fullmatch(stripped):
+        raise ValueError(f"{field} must be 1-128 chars of [A-Za-z0-9_.:@-]")
+    return stripped
 
 
 def _require_api_key(x_api_key: str | None) -> None:
@@ -137,6 +159,28 @@ class RegisterRequest(BaseModel):
     wallet_address: str
     recipient: str | None = None
 
+    @field_validator("request_id", "sender", mode="after")
+    @classmethod
+    def _validate_identifier(cls, v: str, info) -> str:
+        return _validated_identifier(v, info.field_name)
+
+    @field_validator("wallet_address", mode="after")
+    @classmethod
+    def _validate_wallet(cls, v: str) -> str:
+        if not isinstance(v, str) or not _EVM_ADDRESS_RE.fullmatch(v.strip()):
+            raise ValueError("wallet_address must be a 0x-prefixed 20-byte hex address")
+        # Store the canonical EIP-55 form so case variants cannot fork the
+        # idempotency comparison or the prior-grant wallet probe (#3414).
+        return canonical_address(v.strip())
+
+    @field_validator("recipient", mode="after")
+    @classmethod
+    def _validate_recipient(cls, v: str | None) -> str | None:
+        if v is None:
+            return None
+        stripped = v.strip()
+        return _validated_identifier(stripped, "recipient") if stripped else None
+
     @field_validator("amount", mode="before")
     @classmethod
     def _reject_bool_amount(cls, v: object) -> object:
@@ -184,9 +228,11 @@ def register_coin_request(
         session.connection().exec_driver_sql("BEGIN IMMEDIATE")
         existing = session.query(CoinRequest).filter(CoinRequest.id == req.request_id).first()
         if existing is not None:
+            # Compare wallets in canonical form too: rows registered before
+            # #3414 may hold a non-checksum spelling of the same address.
             if (
                 int(existing.amount or 0) != req.amount
-                or str(existing.wallet_address) != req.wallet_address
+                or canonical_address(str(existing.wallet_address or "")) != req.wallet_address
                 or str(existing.sender) != req.sender
             ):
                 logger.warning(

@@ -4,7 +4,7 @@ import time
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
 from dataclasses import dataclass
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from typing import Any
 
 from fastapi import FastAPI
@@ -97,10 +97,46 @@ def sweep_expired_coin_requests(session) -> int:
     return len(expired_requests)
 
 
-def _expire_old_requests_once() -> int:
+def purge_terminal_coin_requests(session, *, retention_days: int | None = None) -> int:
+    """Delete terminal coin-request rows older than the retention window (#3414).
+
+    Terminal = REJECTED / EXPIRED / FAILED — states that can never execute
+    or pay again. Rows carrying a ``transaction_hash`` are NEVER touched:
+    that column is the payment record (paid or mid-claim) and the ledger
+    must keep it. ``COIN_REQUEST_RETENTION_DAYS`` sets the window
+    (default 30); ``0`` disables the purge.
+    """
+    days = retention_days
+    if days is None:
+        raw = os.getenv("COIN_REQUEST_RETENTION_DAYS", "")
+        try:
+            days = int(raw) if raw.strip() else 30
+        except ValueError:
+            logger.warning("COIN_REQUEST_RETENTION_DAYS=%r is not an integer; using 30", raw)
+            days = 30
+    if days <= 0:
+        return 0
+    cutoff = datetime.now(UTC).replace(tzinfo=None) - timedelta(days=days)
+    deleted: int = (
+        session.query(CoinRequest)
+        .filter(
+            CoinRequest.status.in_([CoinRequestStatus.REJECTED, CoinRequestStatus.EXPIRED, CoinRequestStatus.FAILED]),
+            CoinRequest.created_at < cutoff,
+            CoinRequest.transaction_hash.is_(None),
+        )
+        .delete(synchronize_session=False)
+    )
+    if deleted:
+        logger.info("Purged %s terminal coin requests older than %s days", deleted, days)
+    return deleted
+
+
+def _expire_old_requests_once() -> tuple[int, int]:
     """Synchronous DB leg of ``expire_old_requests`` — runs via to_thread."""
     with get_db_session() as session:
-        return sweep_expired_coin_requests(session)
+        expired = sweep_expired_coin_requests(session)
+        purged = purge_terminal_coin_requests(session)
+        return expired, purged
 
 
 async def expire_old_requests() -> None:
@@ -109,13 +145,16 @@ async def expire_old_requests() -> None:
     Moved from hermes_service.main.expire_old_requests in v0.5.9 §3; the
     cutoff is the per-request TTL, not a flat 30 days (#1579). The SQLite
     session work runs off the event loop (#3467) — an hourly blocking
-    query must not stall every endpoint.
+    query must not stall every endpoint. The same pass purges terminal
+    rows past the retention window (#3414).
     """
     while True:
         try:
-            expired = await asyncio.to_thread(_expire_old_requests_once)
+            expired, purged = await asyncio.to_thread(_expire_old_requests_once)
             if expired:
                 logger.info("Expired %s coin requests past their TTL", expired)
+            if purged:
+                logger.info("Purged %s terminal coin requests past retention", purged)
         except _OPS_ERRORS as e:
             logger.error("Error expiring old requests: %s", e)
         await asyncio.sleep(3600)
