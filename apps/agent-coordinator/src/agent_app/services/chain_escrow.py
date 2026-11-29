@@ -76,6 +76,7 @@ class ChainEscrowClient:
             self._base_url = self._base_url[: -len("/rpc")]
         headers = {"X-API-Key": api_key} if api_key else {}
         self._settlement_api_key = settlement_api_key
+        self._transport = transport
         self._client = httpx.Client(base_url=self._base_url, headers=headers, timeout=timeout, transport=transport)
 
     def close(self) -> None:
@@ -231,6 +232,29 @@ class ChainEscrowClient:
         params = {"chain_id": chain_id} if chain_id else None
         try:
             response = self._client.get(f"/rpc/transaction/{tx_hash}", params=params, timeout=5.0)
+        except httpx.HTTPError:
+            return None
+        if response.status_code != 200:
+            return None
+        try:
+            data = response.json()
+        except ValueError:
+            return None
+        return data if isinstance(data, dict) else None
+
+    async def transaction_status_async(self, tx_hash: str, chain_id: str | None = None) -> dict[str, Any] | None:
+        """Async variant of :meth:`transaction_status` for event-loop hot paths."""
+        params = {"chain_id": chain_id} if chain_id else None
+        client_kwargs: dict[str, Any] = {
+            "base_url": self._base_url,
+            "headers": self._client.headers,
+            "timeout": 5.0,
+        }
+        if self._transport is not None:
+            client_kwargs["transport"] = self._transport
+        try:
+            async with httpx.AsyncClient(**client_kwargs) as client:
+                response = await client.get(f"/rpc/transaction/{tx_hash}", params=params)
         except httpx.HTTPError:
             return None
         if response.status_code != 200:

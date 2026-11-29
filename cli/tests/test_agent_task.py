@@ -222,6 +222,7 @@ def test_hire_submits_signed_escrow(runner, mock_client):
     # The lock tx was signed to the coordinator's settlement wallet,
     # not the buyer's local node wallet.
     assert mock_lock.call_args.kwargs["node_wallet"] == "0xSettleNode"
+    assert mock_lock.call_args.kwargs["payload_ref"] == "QmCID"
 
 
 def _hire_kwargs(mock_client, wallet):

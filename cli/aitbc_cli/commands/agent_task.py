@@ -576,6 +576,7 @@ def _submit_task(
             private_key,
             node_wallet=settlement_wallet,
             market_job_id=market_job_id,
+            payload_ref=payload_ref,
         )
     except _OPS_ERRORS as e:
         error(f"Failed to build escrow lock transaction: {e}")

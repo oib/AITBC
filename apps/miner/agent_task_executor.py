@@ -613,18 +613,13 @@ def _complete_task(
     result_hash: str | None = None,
 ) -> dict[str, Any] | None:
     try:
-        extra = {"amount_units": amount_units} if amount_units is not None else {"amount_units": 0}
-        body = _signed_body("complete", task_id, provider_wallet, extra)
-        # #2967: report the result CID so the coordinator can serve it back
-        # to the buyer over the control plane when the direct swarm leg is
-        # broken. Added post-signing — the signature shape must stay exactly
-        # what the coordinator verifies; the provider auth already covers the
-        # write and buyer-side integrity is end-to-end via result_hash.
+        extra: dict[str, Any] = {"amount_units": amount_units} if amount_units is not None else {"amount_units": 0}
         if result_ref:
-            body["result_ref"] = result_ref
+            extra["result_ref"] = result_ref
+        body = _signed_body("complete", task_id, provider_wallet, extra)
         # #3080: job_tx_hash is the buyer's attestation — the coordinator
         # verifies it resolves to a sealed buyer-signed software_job record
-        # before releasing. Like result_ref it rides post-signing: the
+        # before releasing. Like result_hash it rides post-signing: the
         # req-v1 claim shape is fixed, and a tampered hash simply fails the
         # chain's own binding check. result_hash is the provider's claim,
         # cross-checked against the attested record coordinator-side.
