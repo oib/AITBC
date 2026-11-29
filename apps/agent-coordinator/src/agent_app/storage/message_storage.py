@@ -243,6 +243,28 @@ class MessageStorage:
             logger.error("SQLite query failed for %s=%s: %s", field, value, e)
             return []
 
+    async def _sqlite_get_unread_by_field(self, receiver_id: str, limit: int, offset: int) -> list[dict[str, Any]]:
+        """SQLite fallback for ``get_unread_messages_by_receiver`` (#3436)."""
+        if not self.sqlite_conn:
+            return []
+        try:
+            cursor = await self.sqlite_conn.execute(
+                "SELECT data FROM messages WHERE receiver = ? AND status != 'read' ORDER BY timestamp DESC LIMIT ? OFFSET ?",
+                (receiver_id, limit, offset),
+            )
+            rows = await cursor.fetchall()
+            messages = []
+            for row in rows:
+                data = json.loads(row[0])
+                if "payload" in data:
+                    data["payload"] = json.loads(data["payload"])
+                if self._is_unread(data):
+                    messages.append(data)
+            return messages
+        except _OPS_ERRORS as e:
+            logger.error("SQLite unread query failed for receiver=%s: %s", receiver_id, e)
+            return []
+
     async def _sqlite_get_all(self, limit: int, offset: int) -> list[dict[str, Any]]:
         if not self.sqlite_conn:
             return []
@@ -364,6 +386,14 @@ class MessageStorage:
                     await self._upgrade_legacy_message_index(receiver_key)
                     await self.redis.zadd(receiver_key, {message_id: ts})
                     await self._trim_index(receiver_key)
+                    # #3436: unread membership lives in its own index so the
+                    # receiver-index rank trim (and read-junk flooding
+                    # /inbox?unread_only's post-limit filter) can never hide
+                    # an unread task_request/task_attest.
+                    if self._is_unread(message_data):
+                        unread_key = f"messages:unread:{receiver_id}"
+                        await self.redis.zadd(unread_key, {message_id: ts})
+                        await self._trim_index(unread_key)
                 await self.redis.zadd("messages:timestamp", {message_id: ts})
                 await self._trim_index("messages:timestamp", MAX_TIMESTAMP_INDEX_ENTRIES)
                 logger.debug("Stored message %s in Redis", message_id)
@@ -388,16 +418,31 @@ class MessageStorage:
                 logger.error("Redis get failed for %s: %s", message_id, e)
         return await self._sqlite_get(message_id)
 
+    @staticmethod
+    def _is_unread(message_data: dict[str, Any]) -> bool:
+        """Unread predicate shared by the index and the inbox filter (#3436)."""
+        return not message_data.get("read") and message_data.get("status", "pending") != "read"
+
     async def update_message_status(self, message_id: str, status: str) -> bool:
         """Update the delivery status of a message."""
         redis_ok = False
         if self.redis:
             try:
                 message_key = f"message:{message_id}"
+                if status == "read":
+                    # #3436: drop the message from the receiver's unread
+                    # index — the read transition is what /inbox?unread_only
+                    # pages on.
+                    existing: dict[str, Any] = await self.redis.hgetall(message_key)  # type: ignore[assignment]
+                    receiver_id = self._extract_receiver(existing) if existing else None
+                else:
+                    receiver_id = None
                 await self.redis.hset(message_key, "status", status)
                 # hset on an expired/missing key recreates the hash without a
                 # TTL — re-apply it so status writes cannot leak keys (#1529).
                 await self.redis.expire(message_key, MESSAGE_TTL_SECONDS)
+                if receiver_id:
+                    await self.redis.zrem(f"messages:unread:{receiver_id}", message_id)
                 redis_ok = True
             except _OPS_ERRORS as e:
                 logger.error("Redis update status failed for %s: %s", message_id, e)
@@ -453,6 +498,59 @@ class MessageStorage:
                 logger.error("Redis get by receiver failed for %s: %s", receiver_id, e)
         return await self._sqlite_get_by_field("receiver", receiver_id, limit, offset)
 
+    async def _ensure_unread_index(self, receiver_id: str) -> None:
+        """One-time backfill of the unread index from the receiver index (#3436).
+
+        Messages stored before the unread index existed would otherwise be
+        invisible to ``/inbox?unread_only``. The receiver index only retains
+        the newest ``MAX_INDEXED_MESSAGES_PER_AGENT`` members, so the backfill
+        covers exactly the window the old endpoint could see. A flag key makes
+        it once-per-agent; a rebuild is idempotent (``ZADD`` same score).
+        """
+        flag_key = f"messages:unread:{receiver_id}:built"
+        if await self.redis.exists(flag_key):  # type: ignore[union-attr]
+            return
+        receiver_key = f"messages:receiver:{receiver_id}"
+        await self._upgrade_legacy_message_index(receiver_key)
+        unread_key = f"messages:unread:{receiver_id}"
+        for mid in await self.redis.zrevrange(receiver_key, 0, -1):  # type: ignore[union-attr]
+            message_id = str(mid)
+            data = await self.get_message(message_id)
+            if data and self._is_unread(data):
+                await self.redis.zadd(unread_key, {message_id: self._timestamp_to_float(data)})  # type: ignore[union-attr]
+        await self.redis.set(flag_key, "1")  # type: ignore[union-attr]
+        await self.redis.expire(flag_key, MESSAGE_TTL_SECONDS)  # type: ignore[union-attr]
+
+    async def get_unread_messages_by_receiver(
+        self, receiver_id: str, limit: int = 100, offset: int = 0
+    ) -> list[dict[str, Any]]:
+        """Get a receiver's unread messages, newest first, with pagination.
+
+        #3436: pages the dedicated ``messages:unread:{receiver}`` zset —
+        # filtering happens in the index, not after ``limit`` newest rows,
+        and the index is independent of the receiver-index rank trim so an
+        unread entry can never be trimmed out from under the reader. Stale
+        members (hash expired, or status flipped to read by a path that
+        bypassed ``update_message_status``) are pruned lazily on read.
+        """
+        if self.redis:
+            try:
+                await self._ensure_unread_index(receiver_id)
+                unread_key = f"messages:unread:{receiver_id}"
+                message_ids_raw = await self.redis.zrevrange(unread_key, offset, offset + limit - 1)
+                messages = []
+                for mid in message_ids_raw:
+                    message_id = str(mid)
+                    data = await self.get_message(message_id)
+                    if data is None or not self._is_unread(data):
+                        await self.redis.zrem(unread_key, message_id)
+                        continue
+                    messages.append(data)
+                return messages
+            except _OPS_ERRORS as e:
+                logger.error("Redis get unread by receiver failed for %s: %s", receiver_id, e)
+        return await self._sqlite_get_unread_by_field(receiver_id, limit, offset)
+
     async def get_all_messages(self, limit: int = 100, offset: int = 0) -> list[dict[str, Any]]:
         """Get all messages with pagination."""
         if self.redis:
@@ -487,6 +585,7 @@ class MessageStorage:
                     receiver_key = f"messages:receiver:{receiver_id}"
                     await self._upgrade_legacy_message_index(receiver_key)
                     await self.redis.zrem(receiver_key, message_id)
+                    await self.redis.zrem(f"messages:unread:{receiver_id}", message_id)
                 await self.redis.zrem("messages:timestamp", message_id)
                 await self.redis.delete(f"message:{message_id}")
                 logger.debug("Deleted message %s from Redis", message_id)

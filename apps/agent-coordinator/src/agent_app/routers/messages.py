@@ -536,18 +536,31 @@ async def get_inbox(
     principal: OptionalAgent,
     agent_id: str = Query(..., description="Agent ID"),
     limit: int = Query(100, ge=1, le=500, description="Maximum messages"),
+    offset: int = Query(0, ge=0, description="Offset for pagination"),
     unread_only: bool = Query(False, description="Only unread messages"),
 ) -> dict[str, Any]:
     """Get agent's inbox. Enforce mode: only the bound principal (or an admin)
-    may read an agent's inbox; advisory/disabled keep the open read."""
+    may read an agent's inbox; advisory/disabled keep the open read.
+
+    #3436: ``unread_only`` pages the dedicated unread index — filtering no
+    longer happens after ``limit`` newest rows, so read junk can never hide
+    an older unread task_request/task_attest — and ``offset`` pages deeper
+    into either view."""
     authorize_agent_scope(principal, agent_id, "inbox")
     try:
         if not state.message_storage:
             return {"agent_id": agent_id, "messages": [], "count": 0, "timestamp": datetime.now(UTC).isoformat()}
-        messages = await state.message_storage.get_messages_by_receiver(agent_id, limit, 0)
         if unread_only:
-            messages = [m for m in messages if not m.get("read", False) and m.get("status", "pending") != "read"]
-        return {"agent_id": agent_id, "messages": messages, "count": len(messages), "timestamp": datetime.now(UTC).isoformat()}
+            messages = await state.message_storage.get_unread_messages_by_receiver(agent_id, limit, offset)
+        else:
+            messages = await state.message_storage.get_messages_by_receiver(agent_id, limit, offset)
+        return {
+            "agent_id": agent_id,
+            "messages": messages,
+            "count": len(messages),
+            "offset": offset,
+            "timestamp": datetime.now(UTC).isoformat(),
+        }
     except _OPS_ERRORS as e:
         logger.error("Error getting inbox: %s", e)
         logger.exception("Unhandled exception")
