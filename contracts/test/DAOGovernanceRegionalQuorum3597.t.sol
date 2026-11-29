@@ -57,7 +57,7 @@ contract DAOGovernanceRegionalQuorum3597Test is Test {
         gov.castVote(id, true);
         vm.prank(bob);
         gov.castVote(id, true);
-        vm.warp(block.timestamp + 2 days + 1);
+        vm.warp(block.timestamp + 2 days + 8 days + 2);
         gov.executeProposal(id); // must not revert "Quorum not reached"
     }
 
@@ -129,7 +129,7 @@ contract DAOGovernanceRegionalQuorum3597Test is Test {
 
         vm.prank(alice);
         gov2.castVote(id, true);
-        vm.warp(block.timestamp + 2 days + 1);
+        vm.warp(block.timestamp + 2 days + 8 days + 2);
         gov2.executeProposal(id); // one vote meets quorum 1; dup -> "Quorum not reached"
     }
 }
