@@ -65,8 +65,6 @@ _OPS_ERRORS = (
 # Configuration
 ETH_RPC_URL = os.getenv("ETH_RPC_URL", "https://eth.llamarpc.com")
 ETH_WALLET_ADDRESS = os.getenv("ETH_WALLET_ADDRESS", "")
-ETH_WALLET_PRIVATE_KEY = os.getenv("ETH_WALLET_PRIVATE_KEY", "")
-BRIDGE_ADMIN_PRIVATE_KEY = os.getenv("BRIDGE_ADMIN_PRIVATE_KEY", "")
 POLL_INTERVAL = int(os.getenv("BRIDGE_POLL_INTERVAL", "30"))  # seconds
 if POLL_INTERVAL <= 0:
     # <=0 makes the sleep loop below a busy-spin against the ETH RPC (#3321).
@@ -77,16 +75,12 @@ BRIDGE_ENABLED = os.getenv("BRIDGE_ENABLED", "false").lower() == "true"
 # It stays off unless explicitly enabled, and it should never hold a payout
 # key (see the key-split plan).
 DEPOSIT_MONITOR_ENABLED = os.getenv("BRIDGE_DEPOSIT_MONITOR_ENABLED", "false").lower() == "true"
-WITHDRAW_ENABLED = os.getenv("BRIDGE_WITHDRAW_ENABLED", "true").lower() == "true"
-WITHDRAW_POLL_INTERVAL = int(os.getenv("BRIDGE_WITHDRAW_POLL_INTERVAL", "30"))  # seconds
 
 BLOCKCHAIN_RPC_URL = os.getenv("BLOCKCHAIN_RPC_URL", "http://localhost:8202")
 GENESIS_WALLET_ADDRESS = os.getenv("GENESIS_WALLET_ADDRESS", "")
 GENESIS_WALLET_PRIVATE_KEY = os.getenv("GENESIS_WALLET_PRIVATE_KEY", "")
 DEFAULT_RECIPIENT = os.getenv("WALLET_ADDRESS", "")
 MIN_ETH_DEPOSIT = Decimal(os.getenv("MIN_ETH_DEPOSIT", "0.001"))
-MIN_AIT_WITHDRAW = Decimal(os.getenv("MIN_AIT_WITHDRAW", "0.01"))
-ETH_WITHDRAW_MIN_RESERVE = Decimal(os.getenv("ETH_WITHDRAW_MIN_RESERVE", "0.005"))
 
 _db_initialized = False
 _bridge_polling_enabled: bool = True
@@ -780,10 +774,12 @@ async def _mint_deposit(deposit_id: str, recipient: str, amount_ait: Decimal) ->
 
         # 4. Submit — once the POST is attempted the outcome is ambiguous:
         # ReadTimeout/5xx/"no tx hash" can all fire AFTER the chain accepted
-        # the TRANSFER. Reverting to 'pending' would let get_pending_deposits
-        # re-pick the row and mint a second time (#1975). Only pre-connect
-        # failures (nothing was sent) may re-pend; everything else parks the
-        # row at 'failed' for operator reconcile.
+        # the TRANSFER. Re-pending would file an ambiguous send as retryable
+        # — nothing re-drives 'pending' rows (the rescan dedupes on
+        # tx_hash), so the row would sit there misreporting state while the
+        # TRANSFER may already have landed. Only pre-connect failures
+        # (nothing was sent) may re-pend; everything else parks the row at
+        # 'failed' for operator reconcile.
         try:
             tx_hash = await _submit_transfer(tx_payload)
         except _OPS_ERRORS as e:
@@ -838,12 +834,12 @@ def _resolve_mint_failure(deposit_id: str, submitted_tx_hash: str | None, exc: B
     """Disposition a failed ``_mint_deposit`` attempt (#3040).
 
     Before ``_submit_transfer`` returns a chain hash nothing was sent —
-    re-pending is safe. After it, the TRANSFER may be in flight or already
-    landed: re-pending would let this watcher mint again AND hand the
-    bridge-monitor a 'pending' row it may adopt (the deterministic
-    double-pay). Post-broadcast failures park the row at 'failed' —
-    terminal for both vocabularies — exactly like the ambiguous-submit
-    path; if even that write loses, the row stays 'verified': still not
+    re-pending is safe and honest (the row was never paid). After it, the
+    TRANSFER may be in flight or already landed: the row's true state is
+    unknowable here, so it parks at 'failed' — terminal in both the
+    wallet and bridge-monitor vocabularies — for operator reconcile,
+    rather than sitting 'pending' under a vocabulary nothing re-drives.
+    If even that write loses, the row stays 'verified': still not
     re-mintable, still not adoptable, and the stranded-row alert owns
     visibility.
     """
