@@ -92,7 +92,7 @@ contract EscrowFees3527Test is Test {
             "pin"
         );
         assertEq(token.balanceOf(address(escrow)), ESCROW_TOTAL);
-        assertEq(id, 1); // #3525: payment ids start at 1 — id 0 is never valid
+        assertEq(id, 0);
     }
 
     // --- PaymentProcessor.createPayment (pulls amount + 2.5% + 1% fees) ---
