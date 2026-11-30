@@ -561,15 +561,14 @@ def _escrow_sweep_pass(mgr: Any) -> tuple[list[Any], tuple[str, ...]]:
             # escrowed funds outside every worklist. Settle reconciles run
             # first: a reverted row lands back on LOCKED, where the lock
             # reconcile below can resolve a dead lock in the same pass.
-            meta_before = dict(getattr(esc, "metadata", None) or {})
-            flipped = False
+            # #3390: every verdict — flip or #3453 probe stamp — applies
+            # through the manager's attempt-scoped CAS, which persists
+            # atomically; a settle cycle landing mid-probe wins the CAS.
             for reconcile, reason_key in (
                 (reconcile_rejected_release, "release_rejected_reason"),
                 (reconcile_rejected_refund, "refund_rejected_reason"),
             ):
-                if reconcile(state.escrow_rpc, esc):
-                    flipped = True
-                    mgr.persist_entry(esc)
+                if reconcile(state.escrow_rpc, esc, mgr):
                     logger.warning(
                         "Escrow %s %s rejected on-chain for task %s: %s",
                         esc.escrow_id,
@@ -577,20 +576,13 @@ def _escrow_sweep_pass(mgr: Any) -> tuple[list[Any], tuple[str, ...]]:
                         esc.task_id,
                         esc.metadata.get(reason_key),
                     )
-            if reconcile_rejected_lock(state.escrow_rpc, esc):
-                flipped = True
-                mgr.persist_entry(esc)
+            if reconcile_rejected_lock(state.escrow_rpc, esc, mgr):
                 logger.warning(
                     "Escrow %s lock rejected on-chain for task %s: %s",
                     esc.escrow_id,
                     esc.task_id,
                     esc.metadata.get("lock_rejected_reason"),
                 )
-            if not flipped and esc.metadata != meta_before:
-                # #3453: probe-confirmed stamps (<leg>_tx_confirmed) mutate
-                # metadata without a status flip — persist them quietly so a
-                # restart does not re-probe every sealed leg once.
-                mgr.persist_entry(esc)
     # #3085: settle attested escrows BEFORE the expire refund — a sealed
     # buyer attestation is proof of acceptance and must release, never
     # refund. This also covers rows the terminal-settle sweeper demoted
