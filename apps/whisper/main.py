@@ -17,7 +17,7 @@ import time
 from contextlib import asynccontextmanager
 
 import uvicorn  # noqa: E402
-from fastapi import Depends, FastAPI, File, Form, HTTPException, Request, UploadFile  # noqa: E402
+from fastapi import FastAPI, File, Form, HTTPException, Request, UploadFile  # noqa: E402
 from fastapi.responses import JSONResponse  # noqa: E402
 
 from aitbc.aitbc_logging import configure_logging, get_logger  # noqa: E402
@@ -161,6 +161,38 @@ async def _reject_oversized_body(request: Request, call_next):
             status_code=413,
             content={"detail": f"Upload exceeds the {_MAX_UPLOAD_BYTES // (1024 * 1024)}MB limit"},
         )
+    return await call_next(request)
+
+
+@app.middleware("http")
+async def _gate_transcribe_pre_body(request: Request, call_next):
+    """WHISPER-UPLOAD-PREAUTH-1 (#3770): run every /transcribe check that does
+    not need the body — paid-job auth, busy slot, temp-disk floor — before
+    ``request.form()`` spools the multipart upload to tmpfs.
+
+    FastAPI resolves the endpoint's ``UploadFile``/``Form`` params by
+    awaiting ``request.form()``, which consumes the entire body to disk
+    during dependency solving — so the endpoint's own "refuse before
+    spooling" checks only ran after the bytes were already written, and an
+    unauthenticated caller could still fill tmpfs. Middleware is the only
+    layer that sees the request early enough. The verified job is handed
+    to the endpoint via ``request.state`` so the market token is verified
+    once, not twice. Registered after ``_reject_oversized_body`` so it is
+    the outermost layer (Starlette wraps last-registered first): an
+    unauthenticated caller gets 401 before any size handling.
+    """
+    if request.method != "POST" or request.url.path != "/transcribe":
+        return await call_next(request)
+    try:
+        request.state.whisper_job = await require_job_access(request)
+    except HTTPException as exc:
+        return JSONResponse(status_code=exc.status_code, content={"detail": exc.detail})
+    if _inflight >= _MAX_CONCURRENT:
+        return JSONResponse(status_code=503, content={"detail": "Transcription service busy; retry later"})
+    try:
+        _ensure_temp_disk_space()
+    except HTTPException as exc:
+        return JSONResponse(status_code=exc.status_code, content={"detail": exc.detail})
     return await call_next(request)
 
 
@@ -590,9 +622,11 @@ async def transcribe(
     language: str | None = Form(default=None),
     task: str = Form(default="transcribe"),
     beam_size: int = Form(default=5),
-    job: Annotated[dict[str, Any] | None, Depends(require_job_access)] = None,
 ):
     """Transcribe audio file. Returns transcript, duration, language, and segments."""
+    # #3770: auth already ran in _gate_transcribe_pre_body before the body was
+    # read; direct (test) invocations bypass middleware and simply get no job.
+    job = getattr(getattr(request, "state", None), "whisper_job", None)
     if _model is None:
         raise HTTPException(status_code=503, detail="Model not loaded")
     if task not in ("transcribe", "translate"):
