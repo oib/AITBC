@@ -237,7 +237,8 @@ async def _check_envelope_freshness(req: SendMessageRequest) -> str | None:
     """Check the envelope timestamp skew and nonce replay.
 
     Returns the failure reason (``missing_timestamp`` | ``stale_timestamp`` |
-    ``nonce_replayed``) or ``None`` when the envelope is fresh.
+    ``future_timestamp`` | ``missing_nonce`` | ``nonce_replayed``) or
+    ``None`` when the envelope is fresh.
     """
     if not req.timestamp:
         return "missing_timestamp"
@@ -247,11 +248,29 @@ async def _check_envelope_freshness(req: SendMessageRequest) -> str | None:
             sent_at = sent_at.replace(tzinfo=UTC)
     except ValueError:
         return "stale_timestamp"
-    window = max(settings.agent_msg_max_skew_seconds, req.ttl)
-    if abs((datetime.now(UTC) - sent_at).total_seconds()) > window:
+    skew = settings.agent_msg_max_skew_seconds
+    now = datetime.now(UTC)
+    # #3441: a future-dated envelope gets only the clock-skew tolerance —
+    # the ttl-widened window must not keep a pre-signed envelope valid.
+    if (sent_at - now).total_seconds() > skew:
+        return "future_timestamp"
+    # #3441: the signed ttl is client input — cap its contribution so a
+    # huge ttl cannot stretch the freshness window without bound.
+    window = max(skew, min(req.ttl, settings.agent_msg_max_ttl_seconds))
+    age = (now - sent_at).total_seconds()
+    if age > window:
         return "stale_timestamp"
-    if req.nonce and not await get_nonce_store().check_message_nonce(req.sender, req.nonce, window):
-        return "nonce_replayed"
+    # #3441: enforce requires a nonce — a nonce-less signed envelope
+    # replays as a new message for the whole freshness window.
+    if settings.agent_msg_signature_mode == "enforce" and not req.nonce:
+        return "missing_nonce"
+    if req.nonce:
+        # #3441: keep the nonce until the envelope itself can no longer
+        # pass freshness — anchored at sent_at, not receipt, so a
+        # skew-tolerated future-dated envelope cannot outlive its dedup.
+        nonce_ttl = max(1, int(window - age))
+        if not await get_nonce_store().check_message_nonce(req.sender, req.nonce, nonce_ttl):
+            return "nonce_replayed"
     return None
 
 

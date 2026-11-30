@@ -275,6 +275,9 @@ class Settings(ServiceSettings):
     agent_msg_signature_mode: str = os.getenv("AGENT_MSG_SIGNATURE_MODE", "enforce")
     # not-money: a duration in seconds; the envelope timestamp tolerance
     agent_msg_max_skew_seconds: int = int(os.getenv("AGENT_MSG_MAX_SKEW_SECONDS", "300"))
+    # not-money: a duration in seconds; caps the client-signed ttl's
+    # contribution to the envelope freshness window (#3441)
+    agent_msg_max_ttl_seconds: int = int(os.getenv("AGENT_MSG_MAX_TTL_SECONDS", "3600"))
 
     @field_validator("agent_msg_signature_mode")
     @classmethod
