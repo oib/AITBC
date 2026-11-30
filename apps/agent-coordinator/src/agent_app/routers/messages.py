@@ -6,7 +6,7 @@ from datetime import UTC, datetime
 from typing import Annotated, Any
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Request
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, ValidationError
 
 from aitbc.aitbc_logging import get_logger
 from aitbc.crypto.agent_envelope import AGENT_MSG_SIGNATURE_VERSION, recover_agent_envelope_signer
@@ -521,6 +521,17 @@ async def send_encrypted_message(request: Request, req: SendMessageRequest) -> d
     """
     try:
         _assert_payload_within_message_size(req.content, "message content")
+        # #3447: the paid-delegation payload models existed but /send never
+        # applied them — a malformed task_* envelope was stored and
+        # delivered verbatim. Validate before anything is persisted or sent.
+        from ..protocols.message_types import parse_task_payload
+
+        try:
+            parse_task_payload(req.message_type, req.content)
+        except ValidationError as exc:
+            raise HTTPException(
+                status_code=422, detail=f"Invalid {req.message_type} payload: {exc.error_count()} schema violation(s)"
+            ) from exc
         message_id = req.message_id or f"msg_{datetime.now(UTC).strftime('%Y%m%d%H%M%S')}_{uuid.uuid4().hex[:8]}"
 
         # Phase A envelope verification (agent-signed-envelopes.md §5):
