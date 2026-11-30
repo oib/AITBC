@@ -354,9 +354,24 @@ class MessageStorage:
         """
         if self.redis is None:
             return
+        # #3443: fast path before touching the lock map — once a key is a
+        # zset (or absent) no upgrade can ever be needed again, so don't
+        # retain a lock entry for it. The map now only holds keys caught
+        # mid-upgrade instead of growing one asyncio.Lock per agent forever.
+        key_type = await self.redis.type(index_key)
+        if key_type in {"zset", "none"}:
+            return
+        if key_type != "set":
+            logger.warning("Unexpected Redis type %s for message index %s", key_type, index_key)
+            return
         lock = self._index_upgrade_locks.setdefault(index_key, asyncio.Lock())
         async with lock:
             await self._upgrade_legacy_message_index_locked(index_key)
+        # The key is a zset now — later callers take the fast path above and
+        # never reach setdefault. Callers already holding this lock object
+        # still serialize on it; dropping the dict entry cannot split the
+        # critical section because the upgrade itself already completed.
+        self._index_upgrade_locks.pop(index_key, None)
 
     async def _upgrade_legacy_message_index_locked(self, index_key: str) -> None:
         """Body of the SET→zset upgrade; caller must hold the per-key lock."""
@@ -420,12 +435,16 @@ class MessageStorage:
                 await self._upgrade_legacy_message_index(sender_key)
                 await redis.zadd(sender_key, {message_id: ts})
                 await self._trim_index(sender_key)
+                # #3443: sliding TTL — an index for an agent that never
+                # sends again must not live forever; each store re-arms it.
+                await redis.expire(sender_key, MESSAGE_TTL_SECONDS)
             receiver_id = self._extract_receiver(message_data)
             if receiver_id:
                 receiver_key = f"messages:receiver:{receiver_id}"
                 await self._upgrade_legacy_message_index(receiver_key)
                 await redis.zadd(receiver_key, {message_id: ts})
                 await self._trim_index(receiver_key)
+                await redis.expire(receiver_key, MESSAGE_TTL_SECONDS)
                 # #3436: unread membership lives in its own index so the
                 # receiver-index rank trim (and read-junk flooding
                 # /inbox?unread_only's post-limit filter) can never hide
@@ -434,8 +453,14 @@ class MessageStorage:
                     unread_key = f"messages:unread:{receiver_id}"
                     await redis.zadd(unread_key, {message_id: ts})
                     await self._trim_index(unread_key)
+                    await redis.expire(unread_key, MESSAGE_TTL_SECONDS)
             await redis.zadd("messages:timestamp", {message_id: ts})
             await self._trim_index("messages:timestamp", MAX_TIMESTAMP_INDEX_ENTRIES)
+            await redis.expire("messages:timestamp", MESSAGE_TTL_SECONDS)
+            # #3443: the global index is score-trimmed by age too — rank
+            # trimming alone kept ids of long-expired message hashes, so
+            # history totals counted records Redis no longer holds.
+            await redis.zremrangebyscore("messages:timestamp", "-inf", time.time() - MESSAGE_TTL_SECONDS)
             logger.debug("Stored message %s in Redis", message_id)
             return True
         except _OPS_ERRORS as e:
