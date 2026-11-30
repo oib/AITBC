@@ -7,8 +7,6 @@ from __future__ import annotations
 
 from typing import Any
 
-from .. import state
-
 
 def _record_reinvest_outcome(escrow_mgr: Any, entry: Any, submitter: Any) -> None:
     """Copy the chain's reinvest result onto the escrow entry, then persist it.
@@ -33,7 +31,7 @@ def _record_reinvest_outcome(escrow_mgr: Any, entry: Any, submitter: Any) -> Non
     escrow_mgr.persist_entry(entry)
 
 
-def _release_submitter(entry: Any, task_id: str, job_tx_hash: str | None, amount_units: int | None) -> Any:
+def _release_submitter(entry: Any, task_id: str, job_tx_hash: str | None, amount_units: int | None, escrow_rpc: Any) -> Any:
     """On-chain release submitter for ``entry``; None for bookkeeping-only escrows.
 
     P2.4/GAP-43: a submission may have asked for a share of the release to be
@@ -42,13 +40,13 @@ def _release_submitter(entry: Any, task_id: str, job_tx_hash: str | None, amount
     The float() conversion lives here so a corrupt stored percentage surfaces
     as ValueError inside the caller's try — a 409, not an unhandled 500 (#3399).
     """
-    if not (state.escrow_rpc and entry.tx_hash_lock):
+    if not (escrow_rpc and entry.tx_hash_lock):
         return None
     from ..services.chain_escrow import make_release_submitter
 
     auto_reinvest_pct = entry.metadata.get("auto_reinvest_pct")
     return make_release_submitter(
-        state.escrow_rpc,
+        escrow_rpc,
         task_id,
         job_tx_hash=job_tx_hash,
         amount_units=amount_units,
