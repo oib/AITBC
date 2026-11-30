@@ -81,8 +81,13 @@ _UPLOAD_CHUNK = 1024 * 1024
 # restart; the timeout answers 504 instead. The to_thread worker cannot be
 # killed mid-decode — the slot frees for the next request while the orphan
 # finishes in the background (same limitation noted for asyncio.to_thread in
-# ffmpeg's _run_cmd comment). 1h matches ffmpeg's transcode timeout.
-_TRANSCRIBE_TIMEOUT_SECONDS = float(os.getenv("WHISPER_TRANSCRIBE_TIMEOUT_SECONDS", "3600"))
+# ffmpeg's _run_cmd comment).
+# WHISPER-GONE-CALLER-1 (#3767): 3600s let a decode run far past every
+# caller's own timeout — miner 180s, CLI 300s, A2A executor 600s, node2
+# nginx proxy_read_timeout 600s — so work finished for callers that had
+# already given up. 600s is the outermost bound in that chain; earlier
+# give-ups are handled by the disconnect check before billing.
+_TRANSCRIBE_TIMEOUT_SECONDS = float(os.getenv("WHISPER_TRANSCRIBE_TIMEOUT_SECONDS", "600"))
 # The whole request body, not just the file part: multipart adds boundaries and
 # the other form fields on top, so the header check needs slack the per-file
 # limit does not.
@@ -549,6 +554,22 @@ def _consume_task_exception(task: "asyncio.Task[dict]") -> None:
         task.exception()
 
 
+async def _billing_gate(request: Request, metrics: dict[str, Any], provider_address: str | None):
+    """WHISPER-GONE-CALLER-1 (#3767): a caller that already gave up must not
+    receive a *final* billing attestation — settlement would price a result
+    nobody collected. Post a non-final report instead (metrics on record,
+    escrow unsettled) and answer 499. Returns the 499 response, or None when
+    the caller is still connected and the normal final report should run."""
+    try:
+        gone = await request.is_disconnected()
+    except Exception:  # noqa: BLE001 — request doubles without the method just never disconnect
+        gone = False
+    if not gone:
+        return None
+    await report_request_billing(request, metrics, provider_address=provider_address, final=False)
+    return JSONResponse(status_code=499, content={"detail": "client disconnected"})
+
+
 @app.post("/transcribe")
 async def transcribe(
     request: Request,
@@ -607,11 +628,13 @@ async def transcribe(
     # record so the report is signed by the provider wallet, never the
     # buyer-held access token. Never raises; a missed report degrades to
     # full-lock settlement.
-    await report_request_billing(
-        request,
-        {"duration_minutes": duration_minutes},
-        provider_address=(job or {}).get("provider_address"),
-    )
+    metrics = {"duration_minutes": duration_minutes}
+    provider_address = (job or {}).get("provider_address")
+    # #3767: gone caller -> non-final report + 499, never a final attestation.
+    gated = await _billing_gate(request, metrics, provider_address)
+    if gated is not None:
+        return gated
+    await report_request_billing(request, metrics, provider_address=provider_address)
 
     return JSONResponse(
         {
