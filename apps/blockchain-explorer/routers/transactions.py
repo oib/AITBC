@@ -99,10 +99,11 @@ async def api_transaction_by_hash(hash: str, chain_id: str | None = None) -> dic
                     "status": status,
                 }
 
-        # Fallback to RPC method
+        # Fallback to RPC method — #3709: the route is
+        # /rpc/transaction/{tx_hash}; /rpc/tx/<hash> never existed.
         rpc_url = rpc_url_for(cid)
         async with httpx.AsyncClient() as client:
-            response = await client.get(f"{rpc_url}/rpc/tx/{hash}", params={"chain_id": cid})
+            response = await client.get(f"{rpc_url}/rpc/transaction/0x{clean_hash.lower()}", params={"chain_id": cid})
             if response.status_code == 200:
                 return response.json()  # type: ignore[no-any-return]
 
@@ -110,8 +111,10 @@ async def api_transaction_by_hash(hash: str, chain_id: str | None = None) -> dic
     except HTTPException:
         raise
     except Exception:
+        # #3709: a fallback failure is an outage, not an empty result —
+        # returning {} answered 200 with an empty body.
         logger.exception("Error getting transaction by hash %s", hash)
-        return {}
+        raise HTTPException(status_code=503, detail="Transaction lookup unavailable") from None
 
 
 @router.get("/api/transactions/search")

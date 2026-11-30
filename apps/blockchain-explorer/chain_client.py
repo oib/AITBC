@@ -390,10 +390,12 @@ async def get_transaction(tx_hash: str, chain_id: str | None = None) -> dict[str
                     "nonce": nonce,
                 }
 
-        # Fallback to RPC if DB lookup fails — canonical spelling (#3708)
+        # Fallback to RPC if DB lookup fails — canonical spelling (#3708).
+        # #3709: the route is /rpc/transaction/{tx_hash}; /rpc/tx/<hash>
+        # never existed, so every DB miss 404'd.
         rpc_url = rpc_url_for(chain_id)
         async with httpx.AsyncClient() as client:
-            response = await client.get(f"{rpc_url}/rpc/tx/0x{bare_hash}", params={"chain_id": chain_id})
+            response = await client.get(f"{rpc_url}/rpc/transaction/0x{bare_hash}", params={"chain_id": chain_id})
             if response.status_code == 200:
                 return response.json()  # type: ignore[no-any-return]
     except Exception:
