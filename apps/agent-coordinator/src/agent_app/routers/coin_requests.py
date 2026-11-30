@@ -725,6 +725,15 @@ def _entry_is_our_payout(entry: dict, body: dict, amount: int) -> bool:
     TRANSFER of exactly the approved amount. Fee is deliberately not
     compared — a same-amount replacement may legitimately vary it.
     """
+    # #3405: /rpc/transactions history rows carry ``status``/``block_height``;
+    # a proposer-rejected tx has status='rejected' and block_height NULL —
+    # it consumed the nonce slot but never paid out, so adopting it would
+    # finalize the request as paid while the recipient got nothing. Only a
+    # sealed (block_height set), non-rejected history row may match.
+    # Mempool entries carry neither field and pass through untouched.
+    if "status" in entry or "block_height" in entry:
+        if entry.get("block_height") is None or str(entry.get("status") or "").lower() == "rejected":
+            return False
     tx_type = body.get("type") or entry.get("type")
     if tx_type is not None and str(tx_type).upper() != "TRANSFER":
         return False
