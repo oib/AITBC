@@ -1625,6 +1625,16 @@ contract AgentStaking is Ownable, ReentrancyGuard, Pausable, EIP712 {
     function addOracle(address _oracle) external onlyOwner {
         if (_oracle == address(0)) revert InvalidOracleAddress();
         require(!authorizedOracles[_oracle], "Oracle already authorized");
+        // #3547: remove+add must not bypass oracleRotationPeriod — every
+        // owner-initiated membership change (removeOracle, rotateOracle)
+        // stamps lastOracleRotation, and adds respect the same cooldown.
+        // lastOracleRotation == 0 means no change has happened yet, so
+        // bootstrap adds are unaffected. The owner can shorten the wait via
+        // setOracleRotationPeriod.
+        require(
+            lastOracleRotation == 0 || block.timestamp >= lastOracleRotation + oracleRotationPeriod,
+            "Rotation too soon"
+        );
 
         authorizedOracles[_oracle] = true;
         oracleList.push(_oracle);
@@ -1634,16 +1644,41 @@ contract AgentStaking is Ownable, ReentrancyGuard, Pausable, EIP712 {
     }
 
     /**
+     * @dev Centralized oracle-removal bookkeeping (#3547). Every path that
+     * de-authorizes an oracle — owner removeOracle, rotateOracle and the
+     * low-reputation auto-removal — must keep the flag, oracleCount,
+     * oracleList and events in sync, or off-chain readers count removed
+     * oracles as present and list re-added oracles twice.
+     * @param _oracle Oracle address being removed (must be authorized)
+     */
+    function _removeOracleCore(address _oracle) internal {
+        authorizedOracles[_oracle] = false;
+        oracleCount--;
+
+        // Swap-pop keeps oracleList free of stale/duplicate entries; order
+        // is not consensus-relevant (no on-chain consumer iterates it).
+        for (uint256 i = 0; i < oracleList.length; i++) {
+            if (oracleList[i] == _oracle) {
+                oracleList[i] = oracleList[oracleList.length - 1];
+                oracleList.pop();
+                break;
+            }
+        }
+
+        emit OracleRemoved(_oracle);
+    }
+
+    /**
      * @dev Remove an authorized oracle (owner only)
      * @param _oracle Oracle address to remove
      */
     function removeOracle(address _oracle) external onlyOwner {
         if (!authorizedOracles[_oracle]) revert OracleNotAuthorized();
 
-        authorizedOracles[_oracle] = false;
-        oracleCount--;
-
-        emit OracleRemoved(_oracle);
+        _removeOracleCore(_oracle);
+        // #3547: an owner removal is a membership change — stamp the
+        // rotation clock so a remove+add pair cannot rotate instantly.
+        lastOracleRotation = block.timestamp;
     }
 
     // EIP-712 domain for oracle performance signatures (#1472). The previous
@@ -1786,8 +1821,12 @@ contract AgentStaking is Ownable, ReentrancyGuard, Pausable, EIP712 {
         if (authorizedOracles[_newOracle]) revert NewOracleAlreadyAuthorized();
         if (block.timestamp < lastOracleRotation + oracleRotationPeriod) revert RotationTooSoon();
 
-        authorizedOracles[_oldOracle] = false;
+        // #3547: route the old oracle through the shared removal path so
+        // oracleCount/oracleList stay in sync, then add the replacement.
+        _removeOracleCore(_oldOracle);
         authorizedOracles[_newOracle] = true;
+        oracleList.push(_newOracle);
+        oracleCount++;
         lastOracleRotation = block.timestamp;
 
         emit OracleRotated(_oldOracle, _newOracle);
@@ -1809,10 +1848,15 @@ contract AgentStaking is Ownable, ReentrancyGuard, Pausable, EIP712 {
         }
         rep.reputationScore = (rep.successfulUpdates * 100) / rep.totalUpdates;
 
-        // Remove oracle if reputation falls below threshold
+        // Remove oracle if reputation falls below threshold.
+        // #3547: go through the shared removal path so oracleCount and
+        // oracleList stay consistent and OracleRemoved fires — the old
+        // code left count/list stale and made removeOracle revert
+        // "Oracle not authorized" afterwards.
         if (!_successful && rep.reputationScore < 50 && rep.totalUpdates >= 10) {
-            authorizedOracles[_oracle] = false;
+            _removeOracleCore(_oracle);
             emit OracleRemovedForLowReputation(_oracle, rep.reputationScore);
+        }
         }
     }
 
