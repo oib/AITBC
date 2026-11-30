@@ -667,6 +667,42 @@ async def _billing_gate(request: Request, metrics: dict[str, Any], provider_addr
     return JSONResponse(status_code=499, content={"detail": "client disconnected"})
 
 
+def _validate_transcribe_inputs(
+    task: str,
+    beam_size: int,
+    language: str | None,
+    job: dict[str, Any] | None,
+    model: Any,
+    deterministic: Any,
+    seed: Any,
+) -> str | None:
+    """Pre-spool input validation for /transcribe; returns normalized language.
+
+    #3768: the regex admits tags faster-whisper rejects ('en-US', 'EN', 'zz'),
+    which used to fail only after the whole clip was decoded and its features
+    computed — then surface as a mislabeled 400. Validate against the
+    backend's own code list before spooling; 'EN' normalizes to 'en' rather
+    than failing late. #3769: the miner sends model/deterministic/seed for
+    paid jobs — they used to be silently dropped, so a job bought as large-v3
+    was served by base and billed under the requested name.
+    """
+    if _model is None:
+        raise HTTPException(status_code=503, detail="Model not loaded")
+    if task not in ("transcribe", "translate"):
+        raise HTTPException(status_code=400, detail="task must be 'transcribe' or 'translate'")
+    if not 1 <= beam_size <= _MAX_BEAM_SIZE:
+        raise HTTPException(status_code=400, detail=f"beam_size must be between 1 and {_MAX_BEAM_SIZE}")
+    if language is not None and not _LANGUAGE_RE.fullmatch(language):
+        raise HTTPException(status_code=400, detail="language must be a language tag like 'en'")
+    if language is not None:
+        language = language.lower()
+        codes = _language_codes()
+        if codes and language not in codes:
+            raise HTTPException(status_code=400, detail=f"unsupported language code '{language}'")
+    _validate_transcribe_options(job, model, deterministic, seed)
+    return language
+
+
 @app.post("/transcribe")
 async def transcribe(
     request: Request,
@@ -682,28 +718,7 @@ async def transcribe(
     # #3770: auth already ran in _gate_transcribe_pre_body before the body was
     # read; direct (test) invocations bypass middleware and simply get no job.
     job = getattr(getattr(request, "state", None), "whisper_job", None)
-    if _model is None:
-        raise HTTPException(status_code=503, detail="Model not loaded")
-    if task not in ("transcribe", "translate"):
-        raise HTTPException(status_code=400, detail="task must be 'transcribe' or 'translate'")
-    if not 1 <= beam_size <= _MAX_BEAM_SIZE:
-        raise HTTPException(status_code=400, detail=f"beam_size must be between 1 and {_MAX_BEAM_SIZE}")
-    if language is not None and not _LANGUAGE_RE.fullmatch(language):
-        raise HTTPException(status_code=400, detail="language must be a language tag like 'en'")
-    if language is not None:
-        # #3768: the regex admits tags faster-whisper rejects ('en-US',
-        # 'EN', 'zz'), which used to fail only after the whole clip was
-        # decoded and its features computed — then surface as a mislabeled
-        # 400. Validate against the backend's own code list before spooling;
-        # 'EN' normalizes to 'en' rather than failing late.
-        language = language.lower()
-        codes = _language_codes()
-        if codes and language not in codes:
-            raise HTTPException(status_code=400, detail=f"unsupported language code '{language}'")
-    # #3769: the miner sends model/deterministic/seed for paid jobs — they
-    # used to be silently dropped, so a job bought as large-v3 was served by
-    # base and billed under the requested name.
-    _validate_transcribe_options(job, model, deterministic, seed)
+    language = _validate_transcribe_inputs(task, beam_size, language, job, model, deterministic, seed)
 
     # Refuse before spooling when the temp filesystem cannot hold the upload.
     _ensure_temp_disk_space()
