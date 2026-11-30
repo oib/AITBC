@@ -548,7 +548,7 @@ async def _pending_coin_response(
 
 
 def _wallet_mismatch_response(
-    sender: str, wallet_address: str, connection_manager: ConnectionManager
+    sender: str, wallet_address: str, connection_manager: ConnectionManager, websocket: WebSocket | None = None
 ) -> dict[str, Any] | None:
     """Phase C payout-address gate. ``None`` means the request may proceed.
 
@@ -557,14 +557,15 @@ def _wallet_mismatch_response(
     principal proved it controls. An unauthenticated connection (or an
     operator principal, which carries no wallet) cannot name an address;
     advisory logs ``coin_wallet_mismatch`` and allows; disabled keeps the
-    pre-auth behaviour.
+    pre-auth behaviour. The wallet is resolved on the socket the frame
+    arrived on — per-(agent, stream) since #3426.
     """
     from ..config import settings
 
     mode = settings.agent_msg_signature_mode
     if mode == "disabled":
         return None
-    auth_wallet = connection_manager.connection_wallets.get(sender)
+    auth_wallet = connection_manager.wallet_for(sender, websocket)
     if _wallet_match(auth_wallet, wallet_address):
         return None
     logger.warning(
@@ -818,7 +819,7 @@ async def request_coins_handler(
         if not wallet_address or wallet_address == "unknown":
             return {"action": "coin_request_failed", "error": "No wallet address provided"}
 
-        gate = _wallet_mismatch_response(sender, wallet_address, connection_manager)
+        gate = _wallet_mismatch_response(sender, wallet_address, connection_manager, websocket)
         if gate is not None:
             return gate
 
