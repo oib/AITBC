@@ -138,6 +138,16 @@ def client(monkeypatch, fake_state):
     app.include_router(health_router.router)
     for module in (agents_router, agent_auth_router, agent_auth_svc):
         monkeypatch.setattr(module, "state", fake_state)
+    # Composition with #3463: /health now answers 503 whenever the host is
+    # genuinely unhealthy (memory/disk pressure) — these pins cover auth
+    # gating, not host conditions, so the fixture pins a healthy baseline.
+    from aitbc.health_checks import HealthStatus as _HS
+
+    healthy_checker = MagicMock()
+    healthy_checker.get_health_dict = MagicMock(
+        return_value={"service": "agent-coordinator", "status": _HS.HEALTHY, "timestamp": 0, "details": {}}
+    )
+    monkeypatch.setattr(health_router, "_health_checker", healthy_checker)
     return TestClient(app)
 
 
