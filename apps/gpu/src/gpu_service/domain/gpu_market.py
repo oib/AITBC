@@ -107,13 +107,13 @@ class GPURegistry(GpuBase, table=True):
     # operator delist/deregister, outside BOOKABLE_GPU_STATUSES, #2904)
     status: str = Field(default="available", index=True)
     # v0.6.6: Chain awareness — which chain this GPU offer is registered on
-    chain_id: str = Field(default="ait-hub", index=True)
+    chain_id: str = Field(default="", index=True)
     # v0.6.6: Physical GPU UUID from nvidia-smi, used to deduplicate registrations.
     hardware_uuid: str | None = Field(default=None, index=True)
     capabilities: list[Any] = Field(default_factory=list, sa_column=Column(JSON, nullable=False))
     average_rating: float = Field(default=0.0)
     total_reviews: int = Field(default=0)
-    created_at: datetime = Field(default_factory=datetime.now, nullable=False, index=True)
+    created_at: datetime = Field(default_factory=lambda: datetime.now(UTC), nullable=False, index=True)
 
 
 class ConsumerGPUProfile(GpuBase, table=True):
@@ -160,8 +160,8 @@ class ConsumerGPUProfile(GpuBase, table=True):
     edge_premium_multiplier: float = Field(default=1.0)
     availability_score: float = Field(default=1.0)
 
-    created_at: datetime = Field(default_factory=datetime.now)
-    updated_at: datetime = Field(default_factory=datetime.now)
+    created_at: datetime = Field(default_factory=lambda: datetime.now(UTC))
+    updated_at: datetime = Field(default_factory=lambda: datetime.now(UTC))
 
 
 class EdgeGPUMetrics(GpuBase, table=True):
@@ -224,7 +224,7 @@ class GPUReview(GpuBase, table=True):
     user_id: str = Field(default="")
     rating: int = Field(ge=1, le=5)
     comment: str = Field(default="")
-    created_at: datetime = Field(default_factory=datetime.now, nullable=False, index=True)
+    created_at: datetime = Field(default_factory=lambda: datetime.now(UTC), nullable=False, index=True)
 
 
 class GPUJobStatus(StrEnum):
