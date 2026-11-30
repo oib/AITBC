@@ -341,22 +341,26 @@ contract PerformanceAggregator is IPerformanceAggregator, Ownable, ReentrancyGua
      * @dev Calculate reputation score based on metrics
      */
     function _calculateReputation(PerformanceMetrics memory metrics, uint256 currentScore) internal view returns (uint256) {
-        // Base score from current performance
-        uint256 baseScore = currentScore;
-
         // Adjust based on task completion rate
         uint256 completionRate = metrics.totalTasks > 0 ?
             (metrics.completedTasks * 10000) / metrics.totalTasks : 0;
 
-        // Adjust based on average accuracy
-        uint256 accuracyBonus = metrics.averageAccuracy > 0 ?
-            (metrics.averageAccuracy * 2000) / 10000 : 0; // Max 20% bonus
+        // Reputation is a weighted average of the report score, the
+        // completion rate and the average accuracy — the old clamped sum
+        // let completionRate + accuracyBonus alone reach MAX_REPUTATION on
+        // a score-0 report (#3560). Weights: score 70%, completion 20%,
+        // accuracy 10%.
+        uint256 blended = (currentScore * 7000 + completionRate * 2000 + metrics.averageAccuracy * 1000) / 10000;
 
-        // Adjust based on earnings (logarithmic scaling)
+        // Earnings bonus: documented "every 10x increase adds 10%" — the
+        // old /10000 divisor made it ~0 (#3560). Capped at 20% so earnings
+        // stay a bonus rather than a reputation driver.
         uint256 earningsBonus = 0;
         if (metrics.totalEarnings > 0) {
-            // Logarithmic scaling: every 10x increase in earnings adds 10% bonus
-            earningsBonus = (1000 * log10(metrics.totalEarnings)) / 10000;
+            earningsBonus = log10(metrics.totalEarnings) * 1000;
+            if (earningsBonus > 2000) {
+                earningsBonus = 2000;
+            }
         }
 
         // Apply time decay. A fresh agent has lastUpdated == 0, which would
@@ -367,15 +371,12 @@ contract PerformanceAggregator is IPerformanceAggregator, Ownable, ReentrancyGua
             decayAmount = (timeSinceLastUpdate * REPUTATION_DECAY_RATE) / DECAY_INTERVAL;
         }
 
-        // Calculate final reputation
-        uint256 totalScore = baseScore + completionRate + accuracyBonus + earningsBonus;
+        uint256 totalScore = blended + earningsBonus;
         uint256 finalScore = totalScore > decayAmount ? totalScore - decayAmount : 0;
 
         // Clamp to valid range
         if (finalScore > MAX_REPUTATION) {
             finalScore = MAX_REPUTATION;
-        } else if (finalScore < MIN_REPUTATION) {
-            finalScore = MIN_REPUTATION;
         }
 
         return finalScore;
@@ -416,7 +417,17 @@ contract PerformanceAggregator is IPerformanceAggregator, Ownable, ReentrancyGua
      * @dev Get reputation score for agent
      */
     function getReputationScore(address agent) external view override returns (uint256) {
-        return agentMetrics[agent].reputationScore;
+        // Decay applies to the stored value on read, not only inside the
+        // next update — otherwise a stale agent's reputation looked fresh
+        // until it reported again (#3560).
+        PerformanceMetrics memory metrics = agentMetrics[agent];
+        uint256 reputation = metrics.reputationScore;
+        if (metrics.lastUpdated > 0 && reputation > 0) {
+            uint256 decayAmount =
+                ((block.timestamp - metrics.lastUpdated) * REPUTATION_DECAY_RATE) / DECAY_INTERVAL;
+            reputation = reputation > decayAmount ? reputation - decayAmount : 0;
+        }
+        return reputation;
     }
 
     /**
