@@ -34,6 +34,15 @@ contract AgentStaking is Ownable, ReentrancyGuard, Pausable, EIP712 {
     // is ever "early" — kept only so the public getter stays in the ABI.
     uint256 public earlyUnbondPenalty = 1000; // 10% penalty for early unbonding
 
+    // Precision scale for the pool reward-per-share accumulator (#3536).
+    // accRewardPerShare and the per-staker entitlement products are scaled by
+    // this factor; entitlement in token wei is (shares * acc) / REWARD_SCALE.
+    // 1e18 keeps the per-distribution accumulator floor below
+    // totalStaked/1e18 wei of reward value -- sub-wei dust for any realistic
+    // pool -- and that remainder is tracked in StakingPool.undistributedRewards
+    // rather than lost. Internal: nothing outside this contract reads it.
+    uint256 internal constant REWARD_SCALE = 1e18;
+
     // Rate limiting state variables
     uint256 public maxStakesPerDay = 10; // Maximum stakes per user per day
     uint256 public maxStakesPerUser = 50; // Maximum total stakes per user
@@ -95,13 +104,44 @@ contract AgentStaking is Ownable, ReentrancyGuard, Pausable, EIP712 {
         uint256 totalRewards;
         uint256 poolAPY;
         uint256 lastDistributionTime;
+        // #3536: reward-per-share accumulator. distributeAgentEarnings used to
+        // loop every staker and write pendingRewards -- O(stakers) per call at
+        // ~27k gas each, so ~1.1k stakers pushed distribution past the block
+        // gas limit. Rewards now accrue lazily: accRewardPerShare grows by
+        // (effectiveAmount * REWARD_SCALE) / totalStaked per call and each
+        // staker's claimable is pendingRewards + shares*acc/SCALE - rewardDebt,
+        // settled on demand by claimPoolRewards / pendingPoolRewards and by
+        // _updateStakingPool before every share mutation.
+        //
+        // These two scalars sit ahead of the first mapping member on purpose:
+        // the auto-generated stakingPools() getter stops at the first mapping,
+        // so fields declared after it would be invisible to callers.
+        uint256 accRewardPerShare;
+        // Reward tokens received for this pool but not yet committed to the
+        // accumulator -- the per-distribution floor remainder, rolled into
+        // the next distribution's effectiveAmount so the dust is recovered
+        // rather than stranded. Conservative lower bound of the true
+        // unclaimable dust (per-staker settle floors add a bounded <1 wei per
+        // staker per share-change on top, same order as the pre-fix loss).
+        uint256 undistributedRewards;
         mapping(address => uint256) stakerShares;
         // Earnings distributed to a staker but not yet withdrawn. Pull-based: the
         // distributor credits, the staker claims. Previously the distributor tried to
         // push the reward into one of the staker's stake records, which required an
         // unbounded scan and silently dropped the reward when no ACTIVE stake was found.
         mapping(address => uint256) pendingRewards;
-        address[] stakers;
+        // rewardDebt[staker] = floor(stakerShares[staker] * accRewardPerShare /
+        // REWARD_SCALE) at the staker's last settle. The delta to the current
+        // floor is the unsettled accrual; re-baselined on every share change.
+        mapping(address => uint256) rewardDebt;
+        // Live-member count for this pool. stakers used to be an address[]
+        // plus a position map so zero-share exits could swap-remove in O(1);
+        // #3536 dropped the array entirely because its only consumers were
+        // this count (getStakingPool's stakerCount and the distribution
+        // event). The stakingPools() getter returns every value-type member
+        // in declaration order (mappings are skipped), so this lands as the
+        // 8th getter component.
+        uint256 stakerCount;
     }
 
     struct RewardCalculation {
@@ -601,60 +641,74 @@ contract AgentStaking is Ownable, ReentrancyGuard, Pausable, EIP712 {
         // Transfer distributable amount to contract
         require(paymentToken.transferFrom(msg.sender, address(this), distributableAmount), "Earnings transfer failed");
 
-        // Distribute to stakers proportionally.
+        // #3536: O(1) reward-per-share crediting. This used to loop every
+        // staker and write pendingRewards[staker] -- ~27k gas per distinct
+        // staker, so ~1.1k stakers pushed the call past the block gas limit
+        // and distribution became impossible. (It also used to scan
+        // agentStakes per staker before that, O(stakers x stakes).)
         //
-        // This used to scan agentStakes[_agentWallet] for each staker to find a stake to
-        // attach the reward to -- O(stakers x stakes), which grows without bound and
-        // eventually cannot be executed at all, permanently blocking distribution for
-        // that agent. It also credited `totalDistributed` whether or not the inner scan
-        // found an ACTIVE stake: a staker still listed in the pool with no active stake
-        // had their reward counted as distributed while it was written nowhere, so the
-        // contract reported paying out more than it credited and the tokens sat
-        // unassigned.
+        // Rewards now accrue lazily through accRewardPerShare: a staker's
+        // claimable is pendingRewards plus shares*acc/REWARD_SCALE minus
+        // rewardDebt, settled on demand by claimPoolRewards / pendingPoolRewards
+        // and by _updateStakingPool before every share mutation. Nothing is
+        // "distributed" eagerly anymore, so totalRewardsDistributed and the
+        // event below report the reward tokens committed on this call
+        // (distributableAmount) -- an upper bound on what stakers can
+        // currently claim, equal up to rounding dust.
         //
-        // Rewards now land in a per-staker balance, claimable via claimPoolRewards. One
-        // storage write per staker, no inner scan, and nothing can be counted as
-        // distributed without being credited.
-        uint256 totalDistributed = 0;
-        for (uint256 i = 0; i < pool.stakers.length; i++) {
-            address staker = pool.stakers[i];
-            uint256 stakerShare = pool.stakerShares[staker];
-            uint256 stakerReward = (distributableAmount * stakerShare) / pool.totalStaked;
-
-            if (stakerReward > 0) {
-                pool.pendingRewards[staker] += stakerReward;
-                totalDistributed += stakerReward;
-            }
-        }
+        // effectiveAmount recycles pool.undistributedRewards, the floor
+        // remainder carried from earlier distributions, so no reward token is
+        // stranded. accDelta is floored, so at most
+        // totalStaked/REWARD_SCALE wei of effectiveAmount can fail to enter
+        // the accumulator on a call; that shortfall is exactly
+        // undistributedRewards and rolls into the next distribution. The
+        // per-staker settle floors add a further bounded <1 wei per staker
+        // per share-change that is not separately tracked -- the same order
+        // of loss the pre-fix per-staker loop already had.
+        uint256 effectiveAmount = distributableAmount + pool.undistributedRewards;
+        uint256 accDelta = (effectiveAmount * REWARD_SCALE) / pool.totalStaked;
+        pool.accRewardPerShare += accDelta;
+        pool.undistributedRewards = effectiveAmount - (accDelta * pool.totalStaked) / REWARD_SCALE;
 
         // Update agent metrics
-        agentMetrics[_agentWallet].totalRewardsDistributed += totalDistributed;
+        agentMetrics[_agentWallet].totalRewardsDistributed += distributableAmount;
 
-        emit PoolRewardsDistributed(_agentWallet, totalDistributed, pool.stakers.length);
+        emit PoolRewardsDistributed(_agentWallet, distributableAmount, pool.stakerCount);
     }
 
     /**
-     * @dev Rewards distributed to a staker for an agent that have not yet been claimed.
+     * @dev Rewards claimable by a staker for an agent's pool: the settled
+     * pendingRewards balance plus the live accrual
+     * (shares*accRewardPerShare/REWARD_SCALE - rewardDebt) (#3536) -- the same
+     * total claimPoolRewards pays. accrued >= debt always holds: the
+     * accumulator only grows and shares only move through the settle-first
+     * _updateStakingPool, so the subtraction cannot underflow.
      * @param _agentWallet Agent whose pool to read
      * @param _staker Staker to read
      */
     function pendingPoolRewards(address _agentWallet, address _staker) external view returns (uint256) {
-        return stakingPools[_agentWallet].pendingRewards[_staker];
+        StakingPool storage pool = stakingPools[_agentWallet];
+        uint256 accrued = (pool.stakerShares[_staker] * pool.accRewardPerShare) / REWARD_SCALE;
+        return pool.pendingRewards[_staker] + accrued - pool.rewardDebt[_staker];
     }
 
     /**
      * @dev Withdraws the caller's distributed earnings for one agent's pool.
      *
-     * The counterpart to distributeAgentEarnings: that credits, this pays out. Balance is
+     * The counterpart to distributeAgentEarnings: that credits, this pays out.
+     * Pays pendingRewards plus the live accrual (#3536), then re-baselines
+     * rewardDebt so the paid accrual cannot be claimed twice. Balance is
      * zeroed before the transfer so a re-entrant call finds nothing to claim.
      * @param _agentWallet Agent whose pool to claim from
      */
     function claimPoolRewards(address _agentWallet) external nonReentrant returns (uint256) {
         StakingPool storage pool = stakingPools[_agentWallet];
-        uint256 amount = pool.pendingRewards[msg.sender];
+        uint256 accrued = (pool.stakerShares[msg.sender] * pool.accRewardPerShare) / REWARD_SCALE;
+        uint256 amount = pool.pendingRewards[msg.sender] + accrued - pool.rewardDebt[msg.sender];
         require(amount > 0, "No rewards to claim");
 
         pool.pendingRewards[msg.sender] = 0;
+        pool.rewardDebt[msg.sender] = accrued;
         _payout(msg.sender, amount);
 
         emit PoolRewardsClaimed(_agentWallet, msg.sender, amount);
@@ -843,7 +897,7 @@ contract AgentStaking is Ownable, ReentrancyGuard, Pausable, EIP712 {
             pool.totalStaked,
             pool.totalRewards,
             pool.poolAPY,
-            pool.stakers.length
+            pool.stakerCount
         );
     }
 
@@ -1024,27 +1078,47 @@ contract AgentStaking is Ownable, ReentrancyGuard, Pausable, EIP712 {
     function _updateStakingPool(address _agentWallet, address _staker, uint256 _amount, bool _isStake) internal {
         StakingPool storage pool = stakingPools[_agentWallet];
 
+        // #3536 settle-before-mutate: this is the single choke point for
+        // every stakerShares write (stakeOnAgent / addToStake stake branch,
+        // _settleStakeExit / _applySlash unstake branch). Credit the accrual
+        // earned on the CURRENT shares into pendingRewards first, then
+        // re-baseline rewardDebt against the post-mutation shares below --
+        // so a share increase never earns past rewards and a decrease never
+        // forfeits them.
+        uint256 sharesBefore = pool.stakerShares[_staker];
+        uint256 accrued = (sharesBefore * pool.accRewardPerShare) / REWARD_SCALE;
+        uint256 debt = pool.rewardDebt[_staker];
+        if (accrued > debt) {
+            pool.pendingRewards[_staker] += accrued - debt;
+        }
+
+        uint256 sharesAfter;
         if (_isStake) {
-            if (pool.stakerShares[_staker] == 0) {
-                pool.stakers.push(_staker);
+            if (sharesBefore == 0) {
+                pool.stakerCount += 1;
             }
-            pool.stakerShares[_staker] += _amount;
+            sharesAfter = sharesBefore + _amount;
+            pool.stakerShares[_staker] = sharesAfter;
             pool.totalStaked += _amount;
         } else {
-            pool.stakerShares[_staker] -= _amount;
-            pool.totalStaked -= _amount;
-
-            // Remove staker from array if no shares left
-            if (pool.stakerShares[_staker] == 0) {
-                for (uint256 i = 0; i < pool.stakers.length; i++) {
-                    if (pool.stakers[i] == _staker) {
-                        pool.stakers[i] = pool.stakers[pool.stakers.length - 1];
-                        pool.stakers.pop();
-                        break;
-                    }
-                }
+            // Decrement stakerCount exactly on the >0 -> 0 share transition,
+            // evaluated pre-subtraction. A repeated zero-amount unwind of an
+            // already-removed stake (e.g. a 100%-slashed stake's later exit
+            // via _settleStakeExit, or a zero-amount _applySlash) is a no-op
+            // here rather than a double decrement. No membership list is
+            // needed at all: nothing iterates pool members since #3536.
+            if (_amount != 0 && sharesBefore == _amount) {
+                pool.stakerCount -= 1;
             }
+            sharesAfter = sharesBefore - _amount;
+            pool.stakerShares[_staker] = sharesAfter;
+            pool.totalStaked -= _amount;
         }
+
+        // Re-baseline the debt at the post-mutation share count and current
+        // accumulator: entitlement already earned was settled above, and
+        // future accrual starts from here.
+        pool.rewardDebt[_staker] = (sharesAfter * pool.accRewardPerShare) / REWARD_SCALE;
 
         // Update pool APY
         if (pool.totalStaked > 0) {
