@@ -675,6 +675,24 @@ contract EscrowService is Ownable, ReentrancyGuard, Pausable {
                 _escrowType == EscrowType.MultiSignature,
             "MultiSignature condition requires MultiSignature escrow"
         );
+        // #3521: createEscrow must not mint types with their own guarded
+        // entry points. ProtectedCompute created here skips every energy
+        // check in createComputeEscrow (floor, profile match, buyer cap)
+        // and leaves computeEscrowTerms zeroed, so _releaseEscrow's
+        // netEnergyFloor check passes vacuously. TimeLocked only records
+        // timeLockReleases — nothing enforces the lock unless the release
+        // condition is TimeBased with a real releaseTime (which also keeps
+        // _releaseTime - block.timestamp in _setupTimeLock from
+        // underflowing on releaseTime == 0).
+        require(
+            _escrowType != EscrowType.ProtectedCompute,
+            "ProtectedCompute escrows must use createComputeEscrow"
+        );
+        require(
+            _escrowType != EscrowType.TimeLocked ||
+                _releaseCondition == ReleaseCondition.TimeBased,
+            "TimeLocked escrow requires TimeBased release condition"
+        );
     }
 
     function _transferTokensForEscrow(uint256 _amount) internal {
