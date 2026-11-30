@@ -86,7 +86,7 @@ class _ChainRPC:
         self.release_calls: list[dict] = []
         self.refund_calls: list[dict] = []
 
-    def list_transactions(self, *, transaction_type, job_id, chain_id=None, limit=50):
+    def list_transactions(self, *, transaction_type, job_id, chain_id=None, limit=50, before_id=None):
         assert transaction_type == "GPU_MARKET"
         if self.probe_fails:
             return None

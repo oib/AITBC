@@ -297,6 +297,7 @@ class ChainEscrowClient:
         job_id: str,
         chain_id: str | None = None,
         limit: int = 50,
+        before_id: int | None = None,
     ) -> list[dict[str, Any]] | None:
         """Query sealed transactions filtered by type + ``payload.job_id`` (#3085).
 
@@ -315,6 +316,8 @@ class ChainEscrowClient:
         }
         if chain_id:
             params["chain_id"] = chain_id
+        if before_id is not None:
+            params["before_id"] = before_id
         try:
             response = self._client.get("/rpc/transactions", params=params, timeout=10.0)
         except httpx.HTTPError:
