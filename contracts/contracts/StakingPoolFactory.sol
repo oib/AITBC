@@ -561,17 +561,15 @@ contract StakingPoolFactory is IStakingPoolFactory, Ownable, ReentrancyGuard, Pa
         performance.utilizationRate = pool.totalStaked > 0 ?
             (pool.totalStaked * 10000) / pool.maxStakeAmount : 0;
 
-        // Update retention rate (simplified calculation)
-        if (pool.totalStakers > 0) {
-            uint256 activePositions = 0;
-            uint256[] memory positions = poolStakers[poolId];
-            for (uint256 i = 0; i < positions.length; i++) {
-                if (stakingPositions[positions[i]].isActive) {
-                    activePositions++;
-                }
-            }
-            performance.retentionRate = (activePositions * 10000) / pool.totalStakers;
-        }
+        // Retention = live positions / positions ever opened.
+        // pool.totalStakers counts only live positions (incremented per
+        // stake, decremented exactly when a position fully unstakes) and
+        // poolStakers[poolId].length is the lifetime count — an O(1)
+        // storage read. The old loop walked the whole lifetime array on
+        // every stake/unstake yet could only ever compute 100% (#3539).
+        uint256 lifetimePositions = poolStakers[poolId].length;
+        performance.retentionRate = lifetimePositions > 0 ?
+            (pool.totalStakers * 10000) / lifetimePositions : 10000;
 
         // Update distributed rewards (simplified)
         performance.distributedRewards = performance.totalRewardsGenerated; // Simplified for now
