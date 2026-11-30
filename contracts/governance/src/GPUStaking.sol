@@ -14,14 +14,15 @@ import "@openzeppelin/contracts/utils/ReentrancyGuard.sol";
 contract GPUStaking is Ownable, ReentrancyGuard {
     using SafeMath for uint256;
 
-    // GPU resource structure
+    // GPU resource structure. #3612: rewardRate and reputation were
+    // write-only — the payout accumulator prices every provider off the
+    // same pool.rewardRate, so per-provider rates never affected rewards.
+    // Removed rather than kept as phantom accounting.
     struct GPUResource {
         address provider;
         uint256 gpuPower;        // Computational power units
         uint256 lockPeriod;      // Lock period in seconds
         uint256 stakeAmount;     // AITBC tokens staked
-        uint256 rewardRate;      // Reward rate per second
-        uint256 reputation;      // Provider reputation score
         uint256 startTime;       // When staking started
         uint256 lastRewardTime;  // Last reward calculation time
         bool isActive;           // Whether resource is active
@@ -43,22 +44,16 @@ contract GPUStaking is Ownable, ReentrancyGuard {
         // interval.
         uint256 rewardPerToken;
         uint256 lastRewardUpdate;
+        // #3612: real count of providers with a nonzero contribution —
+        // getPoolStats().activeProviders used to always report 0.
+        uint256 activeProviderCount;
         mapping(address => uint256) providerContributions;
-    }
-
-    // Reward calculation structure
-    struct RewardInfo {
-        uint256 totalRewards;
-        uint256 pendingRewards;
-        uint256 lastClaimTime;
-        uint256 rewardHistory;
     }
 
     // State variables
     IERC20 public stakingToken;
     mapping(address => GPUResource) public gpuResources;
     mapping(uint256 => StakingPool) public stakingPools;
-    mapping(address => RewardInfo) public rewards;
     // Per-(pool,provider) staked-token contribution (#1462). GPUResource.
     // stakeAmount is global across pools while stakeGPU accepts an arbitrary
     // stakeAmount-per-gpuPower ratio per pool; without a per-pool stake
@@ -112,6 +107,7 @@ contract GPUStaking is Ownable, ReentrancyGuard {
 
     event RewardsClaimed(
         address indexed provider,
+        uint256 indexed poolId,
         uint256 rewardAmount
     );
 
@@ -180,7 +176,6 @@ contract GPUStaking is Ownable, ReentrancyGuard {
         GPUResource storage resource = gpuResources[msg.sender];
         if (!resource.isActive) {
             resource.provider = msg.sender;
-            resource.reputation = 100; // Start with base reputation
             resource.isActive = true;
         }
 
@@ -208,12 +203,12 @@ contract GPUStaking is Ownable, ReentrancyGuard {
             .add(_pendingPoolRewards(poolId, msg.sender));
         pool.totalGPUPower = pool.totalGPUPower.add(gpuPower);
         pool.totalStaked = pool.totalStaked.add(stakeAmount);
+        if (pool.providerContributions[msg.sender] == 0) {
+            pool.activeProviderCount = pool.activeProviderCount.add(1);
+        }
         pool.providerContributions[msg.sender] = pool.providerContributions[msg.sender].add(gpuPower);
         poolStakeAmounts[poolId][msg.sender] = poolStakeAmounts[poolId][msg.sender].add(stakeAmount);
         poolRewardDebt[poolId][msg.sender] = _poolEntitlement(poolId, msg.sender);
-
-        // Calculate reward rate based on reputation and utilization
-        resource.rewardRate = _calculateRewardRate(msg.sender, poolId);
 
         emit GPUStaked(msg.sender, poolId, gpuPower, stakeAmount, lockPeriod);
     }
@@ -269,7 +264,11 @@ contract GPUStaking is Ownable, ReentrancyGuard {
         // Update pool
         pool.totalGPUPower = pool.totalGPUPower.sub(gpuPower);
         pool.totalStaked = pool.totalStaked.sub(stakeToReturn);
-        pool.providerContributions[msg.sender] = pool.providerContributions[msg.sender].sub(gpuPower);
+        uint256 remainingContribution = pool.providerContributions[msg.sender].sub(gpuPower);
+        pool.providerContributions[msg.sender] = remainingContribution;
+        if (remainingContribution == 0) {
+            pool.activeProviderCount = pool.activeProviderCount.sub(1);
+        }
         poolStakeAmounts[poolId][msg.sender] = poolStakeAmounts[poolId][msg.sender].sub(stakeToReturn);
         poolRewardDebt[poolId][msg.sender] = _poolEntitlement(poolId, msg.sender);
 
@@ -301,16 +300,10 @@ contract GPUStaking is Ownable, ReentrancyGuard {
         pool.rewardPool = pool.rewardPool.sub(payout);
         poolBankedRewards[poolId][msg.sender] = amount.sub(payout);
 
-        // Update reward info
-        RewardInfo storage rewardInfo = rewards[msg.sender];
-        rewardInfo.totalRewards = rewardInfo.totalRewards.add(payout);
-        rewardInfo.pendingRewards = 0;
-        rewardInfo.lastClaimTime = block.timestamp;
-
         // Transfer rewards
         require(stakingToken.transfer(msg.sender, payout), "Transfer failed");
 
-        emit RewardsClaimed(msg.sender, payout);
+        emit RewardsClaimed(msg.sender, poolId, payout);
     }
 
     /**
@@ -370,27 +363,6 @@ contract GPUStaking is Ownable, ReentrancyGuard {
     }
 
     /**
-     * @dev Update provider reputation
-     * @param provider Provider address
-     * @param reputation New reputation score
-     */
-    function updateProviderReputation(
-        address provider,
-        uint256 reputation
-    ) external onlyOwner {
-        require(gpuResources[provider].isActive, "Provider not active");
-
-        gpuResources[provider].reputation = reputation;
-
-        // Recalculate reward rates for all pools
-        for (uint256 i = 1; i <= poolCounter; i++) {
-            if (stakingPools[i].isActive) {
-                gpuResources[provider].rewardRate = _calculateRewardRate(provider, i);
-            }
-        }
-    }
-
-    /**
      * @dev Get pending rewards
      * @param provider Provider address
      * @param poolId ID of the pool
@@ -409,23 +381,17 @@ contract GPUStaking is Ownable, ReentrancyGuard {
      * @param provider Provider address
      * @return gpuPower Total GPU power
      * @return stakeAmount Total stake amount
-     * @return reputation Reputation score
-     * @return rewardRate Current reward rate
      */
     function getProviderInfo(
         address provider
     ) external view returns (
         uint256 gpuPower,
-        uint256 stakeAmount,
-        uint256 reputation,
-        uint256 rewardRate
+        uint256 stakeAmount
     ) {
         GPUResource storage resource = gpuResources[provider];
         return (
             resource.gpuPower,
-            resource.stakeAmount,
-            resource.reputation,
-            resource.rewardRate
+            resource.stakeAmount
         );
     }
 
@@ -450,7 +416,7 @@ contract GPUStaking is Ownable, ReentrancyGuard {
             pool.totalGPUPower,
             pool.totalStaked,
             pool.utilizationRate,
-            _countActiveProviders(poolId)
+            pool.activeProviderCount
         );
     }
 
@@ -538,26 +504,6 @@ contract GPUStaking is Ownable, ReentrancyGuard {
     }
 
     /**
-     * @dev Calculate reward rate for provider
-     * @param provider Provider address
-     * @param poolId ID of the pool
-     * @return rewardRate Calculated reward rate
-     */
-    function _calculateRewardRate(
-        address provider,
-        uint256 poolId
-    ) internal view returns (uint256) {
-        GPUResource storage resource = gpuResources[provider];
-        StakingPool storage pool = stakingPools[poolId];
-
-        // Base rate * reputation bonus * utilization bonus
-        uint256 reputationBonus = resource.reputation.add(100); // 1x + reputation/100
-        uint256 utilizationBonus = pool.utilizationRate.add(MAX_UTILIZATION).div(2); // Average with 100%
-
-        return pool.rewardRate.mul(reputationBonus).mul(utilizationBonus).div(1e4);
-    }
-
-    /**
      * @dev Create new staking pool (internal)
      * @param name Pool name
      * @param rewardRate Base reward rate
@@ -573,16 +519,6 @@ contract GPUStaking is Ownable, ReentrancyGuard {
         pool.isActive = true;
 
         emit PoolCreated(poolId, name, rewardRate);
-    }
-
-    /**
-     * @dev Count active providers in pool
-     * @param poolId ID of the pool
-     * @return count Number of active providers
-     */
-    function _countActiveProviders(uint256 poolId) internal view returns (uint256) {
-        // This is simplified - in production, maintain a separate mapping
-        return 0;
     }
 
     /**
