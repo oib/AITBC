@@ -2,8 +2,9 @@
 or 200-with-empty-list-for-backend-failure.
 
 Pins:
-- ``POST /send`` with ``encrypt=true`` maps a missing recipient public key or
-  missing sender signing key to 422 (was 500 "Failed to encrypt message").
+- ``POST /send`` with ``encrypt=true`` answers 422 — coordinator-side message
+  encryption was removed in #3429 (the #3451 missing-key 422s collapsed into
+  a single "not supported" rejection before any key lookup).
 - ``GET /inbox`` and the ``GET /{agent_id}`` compatibility route answer 503
   when message storage is absent (was 200 with an empty list).
 - ``POST /subscribe``/``/unsubscribe`` and ``GET /subscriptions/{agent}``
@@ -77,47 +78,34 @@ def _send_payload(**overrides):
     return payload
 
 
-class TestSendEncryptionClientState:
-    """Missing keys are caller state → 422, not 500."""
+class TestSendEncryptionRemoved:
+    """#3429: ``encrypt=true`` is rejected — coordinator-side "end-to-end"
+    encryption was dead (no production path creates sender key pairs) and
+    the option is removed rather than silently sending plaintext."""
 
-    def test_missing_recipient_key_is_422(self, client, monkeypatch):
-        encryptor = MagicMock()
-        encryptor.get_public_key.return_value = None
-        encryptor.encrypt_message.return_value = None
-        monkeypatch.setattr(messages_router, "get_encryptor", lambda: encryptor)
-
+    def test_encrypt_true_is_422_not_supported(self, client):
         response = client.post("/api/v1/agent/messages/send", json=_send_payload())
 
         assert response.status_code == 422
-        assert "public key" in response.json()["detail"]
+        assert "not supported" in response.json()["detail"]
 
-    def test_missing_sender_signing_key_is_422(self, client, monkeypatch):
-        encryptor = MagicMock()
-        encryptor.get_public_key.return_value = b"pem"
-        encryptor.has_private_key.return_value = False
-        encryptor.encrypt_message.return_value = None
-        monkeypatch.setattr(messages_router, "get_encryptor", lambda: encryptor)
-
-        response = client.post("/api/v1/agent/messages/send", json=_send_payload())
-
-        assert response.status_code == 422
-        assert "signing key" in response.json()["detail"]
-
-    def test_encrypt_with_keys_still_succeeds(self, client, monkeypatch):
-        from agent_app.encryption import EncryptedMessage
-
-        encryptor = MagicMock()
-        encryptor.get_public_key.return_value = b"pem"
-        encryptor.has_private_key.return_value = True
-        encryptor.encrypt_message.return_value = EncryptedMessage(
-            ciphertext=b"c", session_key=b"s", nonce=b"n", signature=b"sig", sender_id="agent-a"
+    def test_encrypt_true_rejected_before_idempotent_replay(self, client, fake_storage):
+        """A replayed ``message_id`` must not smuggle ``encrypt=true`` through
+        the idempotency path as a 200."""
+        fake_storage.get_message = AsyncMock(return_value={"sender": "agent-a", "recipient": "agent-b", "status": "delivered"})
+        response = client.post(
+            "/api/v1/agent/messages/send",
+            json=_send_payload(message_id="msg_existing_1"),
         )
-        monkeypatch.setattr(messages_router, "get_encryptor", lambda: encryptor)
 
-        response = client.post("/api/v1/agent/messages/send", json=_send_payload())
+        assert response.status_code == 422
+        assert "not supported" in response.json()["detail"]
+
+    def test_unencrypted_send_still_works(self, client):
+        response = client.post("/api/v1/agent/messages/send", json=_send_payload(encrypt=False))
 
         assert response.status_code == 200
-        assert response.json()["status"] == "success"
+        assert response.json()["encrypted"] is False
 
 
 class TestAbsentStorageIs503:
