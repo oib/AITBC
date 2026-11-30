@@ -313,6 +313,16 @@ def _ffprobe_duration(path: str) -> float | None:
     return seconds if seconds > 0 else None
 
 
+def _language_codes() -> frozenset[str]:
+    """faster-whisper's accepted language codes, resolved lazily — the package
+    is a runtime dep of the service, not of this module's import (#3768)."""
+    try:
+        from faster_whisper.tokenizer import _LANGUAGE_CODES
+    except (ImportError, AttributeError):
+        return frozenset()
+    return frozenset(_LANGUAGE_CODES)
+
+
 def _av_ffmpeg_error() -> tuple[type[BaseException], ...]:
     """PyAV's failure type, resolved lazily — ``av`` is an optional runtime dep
     that ships with faster-whisper rather than with the service's declared deps."""
@@ -430,13 +440,23 @@ def _paid_audio_seconds(job: dict[str, Any] | None) -> float | None:
     return float(lock / price) * 60
 
 
+class _UndecodableMedia(Exception):
+    """Decode-step failure sentinel (#3768): only errors raised while turning
+    the upload into PCM may answer 400 "Undecodable audio". A ValueError or
+    TypeError from the model backend — e.g. a language tag the regex admits
+    but faster-whisper rejects — is a server-side fault and must stay a 500."""
+
+
 def _transcribe_sync(path: str, language: str | None, task: str, beam_size: int, paid_seconds: float | None = None) -> dict:
     """Decode under the guard, run the blocking model call, drain segments.
 
     Everything in here is synchronous and CPU/GPU-bound; callers must run it
     via ``asyncio.to_thread`` so the event loop stays responsive (#1422).
     """
-    audio = _decode_audio_guarded(path)
+    try:
+        audio = _decode_audio_guarded(path)
+    except _decode_errors() as exc:
+        raise _UndecodableMedia(str(exc)) from exc
     # Tests stub the decode with non-ndarray sentinels; the real path always
     # returns a 1-D float32 array, so an unmeasurable shape simply skips the
     # paid-allowance comparison rather than breaking the caller.
@@ -518,19 +538,12 @@ async def _transcribe_job(
             )
         try:
             return await asyncio.to_thread(_transcribe_sync, tmp_path, language, task, beam_size, _paid_audio_seconds(job))
-        except _AudioTooLongError:
-            raise HTTPException(
-                status_code=413,
-                detail=(f"Audio is over the {_MAX_AUDIO_SECONDS / 60:.0f} minute limit"),
-            ) from None
-        except _PaidAllowanceExceeded as exc:
-            raise HTTPException(status_code=402, detail=str(exc)) from None
-        except _decode_errors() as exc:
-            # The container probe passed but the decoder still could not turn
-            # the upload into PCM — a corrupt or truncated stream, or a track
-            # PyAV opens but cannot decode. That is bad client input, not a
-            # server fault, so it must not answer 500 (#2319).
-            logger.warning("transcription decode failed: %s", exc, exc_info=True)
+        except _UndecodableMedia as exc:
+            # Only the decode step maps to 400 — the container probe passed
+            # but the decoder still could not turn the upload into PCM. That
+            # is bad client input, not a server fault (#2319); model-backend
+            # errors are no longer caught here and stay 500s (#3768).
+            logger.warning("transcription decode failed: %s", exc)
             raise HTTPException(status_code=400, detail="Undecodable audio") from None
         except Exception:
             # A genuine service fault stays a 500 — but it must leave a trace:
@@ -588,6 +601,16 @@ async def transcribe(
         raise HTTPException(status_code=400, detail=f"beam_size must be between 1 and {_MAX_BEAM_SIZE}")
     if language is not None and not _LANGUAGE_RE.fullmatch(language):
         raise HTTPException(status_code=400, detail="language must be a language tag like 'en'")
+    if language is not None:
+        # #3768: the regex admits tags faster-whisper rejects ('en-US',
+        # 'EN', 'zz'), which used to fail only after the whole clip was
+        # decoded and its features computed — then surface as a mislabeled
+        # 400. Validate against the backend's own code list before spooling;
+        # 'EN' normalizes to 'en' rather than failing late.
+        language = language.lower()
+        codes = _language_codes()
+        if codes and language not in codes:
+            raise HTTPException(status_code=400, detail=f"unsupported language code '{language}'")
 
     # Refuse before spooling when the temp filesystem cannot hold the upload.
     _ensure_temp_disk_space()
