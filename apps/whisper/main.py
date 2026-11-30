@@ -1,10 +1,10 @@
-from typing import Annotated, Any
+"""AITBC Whisper Transcription Service.
 
-"""
-AITBC Whisper Transcription Service
 Minimal FastAPI service wrapping faster-whisper for the software market.
-Port: 8210
+Port: 8110 (WHISPER_BIND_PORT).
 """
+
+from typing import Annotated, Any
 
 import asyncio
 import hashlib
@@ -212,14 +212,17 @@ async def health():
 
 @app.get("/models")
 async def list_models():
+    # #3771: this service loads exactly one model (WHISPER_MODEL) — the old
+    # static catalog advertised five models the instance cannot serve, and
+    # disagreed with /health's ready flag. Report only what is loaded.
     return {
         "models": [
-            {"name": "tiny", "params": "39M", "vram_gb": 1},
-            {"name": "base", "params": "74M", "vram_gb": 1},
-            {"name": "small", "params": "244M", "vram_gb": 2},
-            {"name": "medium", "params": "769M", "vram_gb": 5},
-            {"name": "large", "params": "1550M", "vram_gb": 10},
-            {"name": "turbo", "params": "809M", "vram_gb": 6},
+            {
+                "name": _model_name,
+                "device": _device,
+                "loaded": _model is not None,
+                "ready": _model is not None,
+            }
         ],
         "loaded": _model_name,
     }
