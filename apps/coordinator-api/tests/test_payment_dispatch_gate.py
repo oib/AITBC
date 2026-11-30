@@ -93,6 +93,19 @@ def test_escrowed_payment_is_dispatched(db_session, job_service, miner):
     assert acquired.assigned_miner_id == miner.id
 
 
+def test_confirmed_evm_payment_is_dispatched(db_session, job_service, miner):
+    """#3070 CRIT-2: 'confirmed' is the gated EVM funding path's funded state —
+    the buyer's on-chain rental is verified, so the job must dispatch; the
+    coordinator reconciles settlement on-chain, not via escrow."""
+    job = _make_job(job_service, db_session, payment_amount=Decimal("5"), payment_status="confirmed")
+
+    acquired = job_service.acquire_next_job(miner)
+    assert acquired is not None
+    assert acquired.id == job.id
+    assert acquired.state == "RUNNING"
+    assert acquired.assigned_miner_id == miner.id
+
+
 def test_unpriced_job_still_dispatches(db_session, job_service, miner):
     """Jobs submitted without a payment_amount are unaffected by the gate."""
     job = _make_job(job_service, db_session)

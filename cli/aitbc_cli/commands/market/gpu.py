@@ -6,6 +6,9 @@ Commands:
   aitbc market gpu quote    - Request an operator-signed energy quote
   aitbc market gpu buy      - Fund a quoted rental (native or EVM)
   aitbc market gpu agreement-create - Mint an AIPowerRental agreement id (EVM)
+  aitbc market gpu agreement-settle  - completeRental: settle an Active agreement (EVM)
+  aitbc market gpu agreement-dispute - disputeRental: open a dispute on an Active agreement (EVM)
+  aitbc market gpu agreement-cancel  - cancelRental: cancel a Created (unfunded) agreement (EVM)
   aitbc market gpu status   - Check rental/escrow status
   aitbc market gpu release  - Release escrow to provider
   aitbc market gpu refund   - Request a refund
@@ -16,6 +19,7 @@ from __future__ import annotations
 import json
 import os
 import sys
+import time
 from decimal import Decimal, InvalidOperation
 from typing import Any
 
@@ -820,6 +824,242 @@ def agreement_create(
             f"AIPowerRental.acceptAgreement({minted}) before the consumer can fund via startRental."
         )
         info(f"Use with: aitbc dispute file --agreement-id {minted} ...")
+
+
+# AIPowerRental.RentalStatus (contracts/contracts/AIPowerRental.sol).
+_AGREEMENT_STATUS_NAMES = {
+    0: "Created",
+    1: "Active",
+    2: "Completed",
+    3: "Disputed",
+    4: "Cancelled",
+    5: "Expired",
+}
+
+
+def _agreement_status_name(code: int) -> str:
+    return _AGREEMENT_STATUS_NAMES.get(code, f"unknown({code})")
+
+
+def _load_agreement_for_action(ctx, agreement_id: int, *, wallet, wallet_path, password, password_file, password_stdin):
+    """Load wallet + agreement and enforce onlyParticipant; returns the bundle."""
+    config = get_config()
+    evm = _evm_contract_client(config)
+    signer_address, private_key, _wallet_id = load_wallet_for_payment(
+        ctx,
+        wallet_name=wallet,
+        wallet_path=wallet_path,
+        password=password,
+        password_file=password_file,
+        password_stdin=password_stdin,
+        require_private_key=True,
+    )
+    try:
+        agreement = evm.get_rental_agreement(agreement_id)
+    except Exception as e:  # noqa: BLE001 — surface RPC failure as a CLI error, not a traceback
+        error(f"Could not read agreement {agreement_id} from {config.energy_rental_contract_address}: {e}")
+        sys.exit(1)
+    provider = to_canonical(agreement[1])
+    consumer = to_canonical(agreement[2])
+    signer = to_canonical(signer_address)
+    if signer not in (provider, consumer):
+        error(
+            f"Signing wallet {signer} is not a participant of agreement {agreement_id} "
+            f"(provider={provider}, consumer={consumer}); onlyParticipant calls must come "
+            "from one of those wallets."
+        )
+        sys.exit(1)
+    return config, evm, signer, private_key, agreement
+
+
+def _submit_agreement_tx(
+    evm, tx, private_key, action: str, agreement_id: int, json_output: bool, payload: dict[str, Any]
+) -> None:
+    """Submit a built agreement tx, verify the receipt, and report."""
+    info(f"Submitting {action} tx (nonce {tx.get('nonce', '?')})...")
+    result = evm.submit_and_wait(tx, private_key)
+    if result.status != 1:
+        error(f"{action} transaction failed on-chain: {result.tx_hash}")
+        sys.exit(1)
+    success(f"{action} confirmed: {result.tx_hash}")
+    if json_output:
+        output(json.dumps({**payload, "tx_hash": result.tx_hash, "block_number": result.block_number}, indent=2))
+
+
+@gpu.command("agreement-settle")
+@click.option("--agreement-id", type=int, required=True, help="AIPowerRental agreement id to settle")
+@click.option("--wallet", help="Wallet name for signing (must be the agreement's provider or consumer)")
+@click.option("--wallet-path", help="Direct wallet file path")
+@wallet_password_options
+@click.option("--yes", is_flag=True, help="Skip confirmation prompt")
+@click.option("--json-output", is_flag=True, help="Output raw JSON")
+@click.pass_context
+def agreement_settle(ctx, agreement_id, wallet, wallet_path, password, password_file, password_stdin, yes, json_output):
+    """Settle an Active AIPowerRental agreement via completeRental (EVM rail) — pays the provider (#3070 CRIT-2).
+
+    Only a participant wallet (provider or consumer) may call this, and only
+    once the rental period has ended (plus any performance-submission grace
+    the contract enforces). The coordinator mirrors the on-chain Completed
+    status onto the JobPayment; it never calls this itself.
+    """
+    config, evm, signer, private_key, agreement = _load_agreement_for_action(
+        ctx,
+        agreement_id,
+        wallet=wallet,
+        wallet_path=wallet_path,
+        password=password,
+        password_file=password_file,
+        password_stdin=password_stdin,
+    )
+    status_code = int(agreement[8])
+    if status_code != 1:
+        error(
+            f"Agreement {agreement_id} is {_agreement_status_name(status_code)}, not Active; "
+            "completeRental requires an Active agreement."
+        )
+        sys.exit(1)
+    end_time = int(agreement[6])
+    now = int(time.time())
+    if now < end_time:
+        error(
+            f"Rental period has not ended (endTime={end_time}, now={now}); "
+            "completeRental would revert. Re-run after the end time plus any submission grace."
+        )
+        sys.exit(1)
+    if not yes:
+        click.confirm(
+            f"This will call completeRental({agreement_id}) on {config.energy_rental_contract_address} "
+            "and settle the rental payment on-chain. Continue?",
+            abort=True,
+        )
+    nonce = evm.rpc._get_web3().eth.get_transaction_count(signer)
+    tx = evm.build_complete_rental_tx(agreement_id=agreement_id, from_address=signer, nonce=nonce)
+    _submit_agreement_tx(
+        evm,
+        tx,
+        private_key,
+        "completeRental",
+        agreement_id,
+        json_output,
+        {"agreement_id": agreement_id, "action": "completeRental", "signer": signer},
+    )
+
+
+@gpu.command("agreement-dispute")
+@click.option("--agreement-id", type=int, required=True, help="AIPowerRental agreement id to dispute")
+@click.option("--reason", required=True, help="Dispute reason recorded on-chain for the operator ruling")
+@click.option("--wallet", help="Wallet name for signing (must be the agreement's provider or consumer)")
+@click.option("--wallet-path", help="Direct wallet file path")
+@wallet_password_options
+@click.option("--yes", is_flag=True, help="Skip confirmation prompt")
+@click.option("--json-output", is_flag=True, help="Output raw JSON")
+@click.pass_context
+def agreement_dispute(
+    ctx, agreement_id, reason, wallet, wallet_path, password, password_file, password_stdin, yes, json_output
+):
+    """Open a dispute on an Active AIPowerRental agreement via disputeRental (EVM rail) — one dispute per agreement (#3070 CRIT-2).
+
+    Only a participant wallet may call this. The on-chain status flips to
+    Disputed and the coordinator mirrors it onto the JobPayment; resolution
+    (resolveDispute / expireDispute) stays an owner/operator path.
+    """
+    config, evm, signer, private_key, agreement = _load_agreement_for_action(
+        ctx,
+        agreement_id,
+        wallet=wallet,
+        wallet_path=wallet_path,
+        password=password,
+        password_file=password_file,
+        password_stdin=password_stdin,
+    )
+    status_code = int(agreement[8])
+    if status_code != 1:
+        error(
+            f"Agreement {agreement_id} is {_agreement_status_name(status_code)}, not Active; "
+            "disputeRental requires an Active agreement with no prior dispute."
+        )
+        sys.exit(1)
+    dispute = evm.get_dispute_info(agreement_id)
+    if _dispute_field(dispute, 0, "exists"):
+        error(f"Agreement {agreement_id} already has a dispute on-chain; disputeRental allows only one.")
+        sys.exit(1)
+    if not yes:
+        click.confirm(
+            f"This will call disputeRental({agreement_id}, reason={reason!r}) on "
+            f"{config.energy_rental_contract_address} and freeze settlement pending a ruling. Continue?",
+            abort=True,
+        )
+    nonce = evm.rpc._get_web3().eth.get_transaction_count(signer)
+    tx = evm.build_dispute_rental_tx(agreement_id=agreement_id, reason=reason, from_address=signer, nonce=nonce)
+    _submit_agreement_tx(
+        evm,
+        tx,
+        private_key,
+        "disputeRental",
+        agreement_id,
+        json_output,
+        {"agreement_id": agreement_id, "action": "disputeRental", "reason": reason, "signer": signer},
+    )
+
+
+@gpu.command("agreement-cancel")
+@click.option("--agreement-id", type=int, required=True, help="AIPowerRental agreement id to cancel")
+@click.option("--wallet", help="Wallet name for signing (must be the agreement's provider or consumer)")
+@click.option("--wallet-path", help="Direct wallet file path")
+@wallet_password_options
+@click.option("--yes", is_flag=True, help="Skip confirmation prompt")
+@click.option("--json-output", is_flag=True, help="Output raw JSON")
+@click.pass_context
+def agreement_cancel(ctx, agreement_id, wallet, wallet_path, password, password_file, password_stdin, yes, json_output):
+    """Cancel a Created (never-funded) AIPowerRental agreement via cancelRental (EVM rail).
+
+    The contract only allows cancellation before startRental — once the
+    rental is Active the principal is escrowed on-chain and the agreement
+    can only be settled or disputed. Only a participant wallet may call this.
+    """
+    config, evm, signer, private_key, agreement = _load_agreement_for_action(
+        ctx,
+        agreement_id,
+        wallet=wallet,
+        wallet_path=wallet_path,
+        password=password,
+        password_file=password_file,
+        password_stdin=password_stdin,
+    )
+    status_code = int(agreement[8])
+    if status_code != 0:
+        error(
+            f"Agreement {agreement_id} is {_agreement_status_name(status_code)}, not Created; "
+            "cancelRental only works before startRental funds the rental. "
+            "An Active agreement must be settled (agreement-settle) or disputed (agreement-dispute) instead."
+        )
+        sys.exit(1)
+    if not yes:
+        click.confirm(
+            f"This will call cancelRental({agreement_id}) on {config.energy_rental_contract_address}. Continue?",
+            abort=True,
+        )
+    nonce = evm.rpc._get_web3().eth.get_transaction_count(signer)
+    tx = evm.build_cancel_rental_tx(agreement_id=agreement_id, from_address=signer, nonce=nonce)
+    _submit_agreement_tx(
+        evm,
+        tx,
+        private_key,
+        "cancelRental",
+        agreement_id,
+        json_output,
+        {"agreement_id": agreement_id, "action": "cancelRental", "signer": signer},
+    )
+
+
+def _dispute_field(info: Any, index: int, name: str) -> Any:
+    """Read one DisputeInfo field however web3 decoded the struct."""
+    if isinstance(info, dict):
+        return info.get(name)
+    try:
+        return info[index]
+    except (KeyError, IndexError, TypeError):
+        return getattr(info, name, None)
 
 
 def _evm_contract_client(config):

@@ -31,6 +31,7 @@ from .payments_helpers import (
     _find_http_status_error,
     _lookup_chain_lock,
     _lookup_chain_refund,
+    _reject_evm_coordinator_settlement,
 )
 
 from .payments_core import PaymentCoreMixin
@@ -313,6 +314,11 @@ class PaymentRefundMixin(PaymentCoreMixin):
                 return False
         else:
             job = await run_in_threadpool(self._require_owned_job, payment.job_id, client_id)
+        # #3070 CRIT-2: an EVM rental payment has no coordinator escrow to
+        # refund — settlement is participant-only on-chain (a disputed
+        # agreement is exactly the case a naive refund path would wrongly
+        # try to claw back). 409 for every EVM row, admin included.
+        _reject_evm_coordinator_settlement(payment)
         # B-residue: already-refunded rows may carry a pre-5b0455921 local hash.
         # Fix the denormalised cache, but continue so the chain can return the
         # authoritative on-chain hash.
