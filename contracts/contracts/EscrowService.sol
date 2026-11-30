@@ -213,7 +213,10 @@ contract EscrowService is Ownable, ReentrancyGuard, Pausable {
     mapping(uint256 => ComputeEscrowTerms) internal computeEscrowTerms;
     mapping(address => uint256[]) public depositorEscrows;
     mapping(address => uint256[]) public beneficiaryEscrows;
-    mapping(bytes32 => uint256) public conditionEscrows;
+    // #3524: keyed per escrow -- the old bytes32=>uint256 map was
+    // last-writer-wins, so two escrows sharing a condition description
+    // silently overwrote each other's entry.
+    mapping(uint256 => bytes32) public conditionEscrows;
     mapping(address => bool) public authorizedOracles;
     mapping(address => bool) public authorizedArbiters;
     // Arbiter-set epoch: every authorize/revoke bumps arbiterEpoch and the
@@ -237,9 +240,12 @@ contract EscrowService is Ownable, ReentrancyGuard, Pausable {
     mapping(uint256 => uint256) internal emergencyRequestRound;
     mapping(uint256 => mapping(address => uint256)) internal emergencyVotedRound;
 
-    // Arrays for tracking
+    // Arrays for tracking. activeEscrows is pruned on the terminal
+    // transition (release/refund) via _removeActiveEscrow so
+    // getActiveEscrows stays bounded (#3524). pendingReleases was declared
+    // but never written or read -- removed.
     uint256[] public activeEscrows;
-    uint256[] public pendingReleases;
+    mapping(uint256 => uint256) internal activeEscrowIndex;
 
     // Events
     event EscrowCreated(
@@ -654,7 +660,37 @@ contract EscrowService is Ownable, ReentrancyGuard, Pausable {
     function _updateEscrowTracking(uint256 _escrowId, address _beneficiary) internal {
         depositorEscrows[msg.sender].push(_escrowId);
         beneficiaryEscrows[_beneficiary].push(_escrowId);
+        activeEscrowIndex[_escrowId] = activeEscrows.length;
         activeEscrows.push(_escrowId);
+    }
+
+    /**
+     * @dev Swap-removes an escrow from activeEscrows on its terminal
+     * transition (#3524). O(1) via activeEscrowIndex; escrows created before
+     * the index existed fall back to a one-time scan so legacy entries still
+     * prune.
+     */
+    function _removeActiveEscrow(uint256 _escrowId) internal {
+        uint256[] storage list = activeEscrows;
+        uint256 idx = activeEscrowIndex[_escrowId];
+        if (idx >= list.length || list[idx] != _escrowId) {
+            idx = list.length;
+            for (uint256 i = 0; i < list.length; i++) {
+                if (list[i] == _escrowId) {
+                    idx = i;
+                    break;
+                }
+            }
+            if (idx == list.length) {
+                return;
+            }
+        }
+        uint256 lastIdx = list.length - 1;
+        uint256 movedId = list[lastIdx];
+        list[idx] = movedId;
+        activeEscrowIndex[movedId] = idx;
+        list.pop();
+        delete activeEscrowIndex[_escrowId];
     }
 
     /// #3511: rejects escrow shapes whose release condition is vacuous —
@@ -776,7 +812,7 @@ contract EscrowService is Ownable, ReentrancyGuard, Pausable {
             ? oracleVerificationThreshold
             : finalPanel;
 
-        conditionEscrows[_condition] = _escrowId;
+        conditionEscrows[_escrowId] = _condition;
         releaseConditionSet[_escrowId] = true;
 
         emit ConditionSet(_escrowId, _condition, _oracle, _conditionData);
@@ -1061,6 +1097,7 @@ contract EscrowService is Ownable, ReentrancyGuard, Pausable {
         );
 
         escrow.isRefunded = true;
+        _removeActiveEscrow(_escrowId);
 
         uint256 refundAmount;
         if (
@@ -1497,6 +1534,7 @@ contract EscrowService is Ownable, ReentrancyGuard, Pausable {
         }
 
         escrow.isReleased = true;
+        _removeActiveEscrow(_escrowId);
 
         // Transfer amount to beneficiary
         _payout(escrow.beneficiary, escrow.amount);
