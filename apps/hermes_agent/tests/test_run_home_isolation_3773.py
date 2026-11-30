@@ -67,6 +67,7 @@ def _patch(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> Path:
     fake = _recording_hermes(tmp_path)
     monkeypatch.setattr(hermes, "_HERMES_HOME", str(home))
     monkeypatch.setattr(hermes, "_HERMES_PATH", str(fake))
+    monkeypatch.setattr(hermes, "_HERMES_PYTHON", str(fake))
     monkeypatch.setattr(hermes, "_HERMES_DEFAULT_MODEL", "m")
     monkeypatch.setattr(hermes, "_HERMES_DEFAULT_PROVIDER", "p")
     monkeypatch.setattr(hermes, "_HERMES_DEFAULT_TOOLSETS", "core")
