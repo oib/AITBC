@@ -76,7 +76,7 @@ def test_valid_language_passes_gate_and_normalizes(monkeypatch, tmp_path):
     audio = tmp_path / "a.wav"
     audio.write_bytes(b"RIFF")
 
-    async def _job(tmp_path_, language, task, beam_size):
+    async def _job(tmp_path_, language, task, beam_size, job=None):
         seen["language"] = language
         return {"full_text": [], "duration": 1.0, "language": "en", "language_probability": 1.0, "segment_list": []}
 

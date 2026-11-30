@@ -580,6 +580,8 @@ async def _transcribe_job(
             )
         try:
             return await asyncio.to_thread(_transcribe_sync, tmp_path, language, task, beam_size, _paid_audio_seconds(job))
+        except _PaidAllowanceExceeded as exc:
+            raise HTTPException(status_code=402, detail=str(exc)) from None
         except _UndecodableMedia as exc:
             # Only the decode step maps to 400 — the container probe passed
             # but the decoder still could not turn the upload into PCM. That
