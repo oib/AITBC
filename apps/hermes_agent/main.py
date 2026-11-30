@@ -337,13 +337,42 @@ class HermesRunRequest(BaseModel):
     toolsets: str | None = Field(default=None, description="Optional comma-separated toolsets")
 
 
+def _paid_run_config_failures() -> list[str]:
+    """Configuration checks a paid /run performs before it can succeed (#3777).
+
+    Mirrors the 503 gates inside ``_build_command`` — resolved model and
+    provider allowlists, resolved toolsets, the hermes binary and its python interpreter — plus the
+    run credential: market buyers authenticate with the per-job
+    ``X-Access-Key``/``X-Access-Secret``/``X-Job-Id`` triple and never see a
+    shop-local key, so a set ``HERMES_RUN_API_KEY`` makes every paid run
+    answer 401. Returns the names of the failed checks.
+    """
+    failures: list[str] = []
+    if not _HERMES_PATH:
+        failures.append("hermes_binary")
+    if not _HERMES_PYTHON:
+        failures.append("hermes_python")
+    allowed_models = _HERMES_ALLOWED_MODELS or ([_HERMES_DEFAULT_MODEL] if _HERMES_DEFAULT_MODEL else [])
+    if not allowed_models:
+        failures.append("models")
+    allowed_providers = _HERMES_ALLOWED_PROVIDERS or ([_HERMES_DEFAULT_PROVIDER] if _HERMES_DEFAULT_PROVIDER else [])
+    if not allowed_providers:
+        failures.append("providers")
+    allowed_toolsets = _HERMES_ALLOWED_TOOLSETS or [t.strip() for t in _HERMES_DEFAULT_TOOLSETS.split(",") if t.strip()]
+    if not allowed_toolsets:
+        failures.append("toolsets")
+    if _HERMES_RUN_API_KEY:
+        failures.append("run_api_key")
+    return failures
+
+
 @app.get("/health")
 async def health():
-    """Health check: service is ready when the hermes binary is found."""
+    """Health check: liveness plus whether any paid run can currently succeed."""
     return create_simple_health_response(
         "hermes_agent",
         status="ok" if _HERMES_PATH else "error",
-        ready=_HERMES_PATH is not None,
+        ready=not _paid_run_config_failures(),
         version=_HERMES_VERSION,
         default_model=_HERMES_DEFAULT_MODEL or "unset",
         default_provider=_HERMES_DEFAULT_PROVIDER or "unset",
@@ -354,6 +383,27 @@ async def health():
         # Effective paid-job verify target (#2318).
         market_verify_url=MARKET_VERIFY_URL,
     )
+
+
+@app.get("/ready")
+async def ready():
+    """Readiness probe: 503 when no paid /run can succeed on this config (#3777).
+
+    /health stays a liveness check; probes that gate traffic on paid-job
+    capability should use this endpoint. The failed check names are safe to
+    return — they are fixed config labels, never exception text.
+    """
+    failures = _paid_run_config_failures()
+    if failures:
+        return JSONResponse(
+            status_code=503,
+            content={
+                "status": "not_ready",
+                "service": "hermes_agent",
+                "failed_checks": failures,
+            },
+        )
+    return {"status": "ready", "service": "hermes_agent"}
 
 
 @app.get("/capabilities")
