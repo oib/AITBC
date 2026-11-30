@@ -12,7 +12,7 @@ from __future__ import annotations
 
 import json
 
-from sqlalchemy import or_
+from sqlalchemy import func
 
 from aitbc.aitbc_logging import get_logger
 from aitbc.crypto.payment_escrow import EscrowEntry, EscrowStatus
@@ -110,17 +110,21 @@ class TaskEscrowStore:
         from the mempool. Rows already stamped ``settle_probe_confirmed_at``
         are excluded in SQL: they are resolved forever and would otherwise
         crowd every batch with history.
+
+        #3398: the exclusion must key on the JSON *key*, not a substring of
+        the blob — a ``%settle_probe_confirmed_at%`` LIKE let a caller hide
+        a terminal row from the sweep by planting that string anywhere in
+        metadata (e.g. ``payload_ref``), so a dropped settle tx was never
+        demoted after restart. ``json_extract`` returns NULL both when the
+        key is absent and when ``extra_metadata`` itself is NULL, so one
+        predicate covers every unstamped row; a present stamp is a float
+        timestamp and never NULL.
         """
         with get_db_session() as session:
             rows = (
                 session.query(TaskEscrow)
                 .filter(TaskEscrow.status.in_(statuses))
-                .filter(
-                    or_(
-                        TaskEscrow.extra_metadata.is_(None),
-                        ~TaskEscrow.extra_metadata.like("%settle_probe_confirmed_at%"),
-                    )
-                )
+                .filter(func.json_extract(TaskEscrow.extra_metadata, "$.settle_probe_confirmed_at").is_(None))
                 .order_by(TaskEscrow.created_at.desc())
                 .limit(limit)
                 .all()
