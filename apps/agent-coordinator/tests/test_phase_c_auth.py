@@ -498,6 +498,10 @@ class TestTaskSubmit:
             def create(self, **_kwargs):
                 return {"lock_tx_hash": "0x" + "ab" * 32, "contract_id": "contract-1"}
 
+            def node_chain_info(self):
+                # #3394: submit validates the caller chain against the served chain.
+                return {"chain_id": settings.default_chain_id, "supported_chains": [settings.default_chain_id]}
+
         fake_state.escrow_rpc = FakeEscrowRPC()
 
         resp = client.post(

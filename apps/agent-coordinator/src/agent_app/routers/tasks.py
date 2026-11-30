@@ -36,6 +36,7 @@ from ..services.chain_escrow import (
     reconcile_rejected_refund,
     reconcile_rejected_release,
 )
+from ..services.escrow_chain_binding import paid_escrow_can_anchor, resolve_escrow_chain_id
 from ..services.nonce_store import get_nonce_store
 
 logger = get_logger(__name__)
@@ -641,6 +642,11 @@ async def submit_task(
 
         # v0.6.5: resolve chain_id (defaults to DEFAULT_CHAIN_ID)
         chain_id = request.chain_id or settings.default_chain_id
+        # #3394: a chain-anchored paid escrow must store the chain its lock
+        # actually lands on — validate/adopt against the served chain before
+        # the id is stamped on the row, the replay guards, and distribution.
+        if paid_escrow_can_anchor(request):
+            chain_id = await resolve_escrow_chain_id(request)
 
         task_id = _resolve_task_id(request)
         # #3472: write the resolved id back into task_data BEFORE escrow

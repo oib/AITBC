@@ -38,6 +38,10 @@ class FakeEscrowRPC:
     def create(self, **_kwargs) -> dict:
         return {"lock_tx_hash": LOCK_TX, "contract_id": "contract-1"}
 
+    def node_chain_info(self) -> dict:
+        # #3394: submit validates the caller chain against the served chain.
+        return {"chain_id": settings.default_chain_id, "supported_chains": [settings.default_chain_id]}
+
     async def transaction_status_async(self, tx_hash, chain_id=None):
         self.status_calls += 1
         if not self.sealed:

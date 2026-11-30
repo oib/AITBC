@@ -115,6 +115,29 @@ class ChainEscrowClient:
             raise EscrowRPCError(f"escrow RPC {path} returned unexpected payload: {data!r}")
         return data
 
+    def node_chain_info(self) -> dict[str, Any]:
+        """``GET /proposer`` — the escrow node's primary ``chain_id`` and ``supported_chains``.
+
+        The create route always settles on the node's primary chain
+        (``_chain_id()`` — it takes no ``chain_id``), so this answer is the
+        authority for which chain an escrow lock — and every later probe —
+        actually addresses (#3394).
+        """
+        try:
+            response = self._client.get("/proposer", timeout=10.0)
+        except httpx.HTTPError as e:
+            raise EscrowRPCError(f"escrow RPC /proposer unreachable: {e}") from e
+        if response.status_code >= 400:
+            raise EscrowRPCError(
+                f"escrow RPC /proposer returned {response.status_code}: {response.text[:300]}",
+                status_code=response.status_code,
+            )
+        try:
+            data = response.json()
+        except ValueError as e:
+            raise EscrowRPCError("escrow RPC /proposer returned non-JSON response") from e
+        return data if isinstance(data, dict) else {}
+
     def create(
         self,
         *,
@@ -126,6 +149,7 @@ class ChainEscrowClient:
         lock_signature: str | None = None,
         lock_nonce: int | None = None,
         lock_fee: int | None = None,
+        chain_id: str | None = None,
     ) -> dict[str, Any]:
         """Create the on-chain escrow; returns the RPC response dict.
 
@@ -150,6 +174,11 @@ class ChainEscrowClient:
             body["lock_nonce"] = lock_nonce
         if lock_fee is not None:
             body["lock_fee"] = lock_fee
+        if chain_id:
+            # #3394: declare the chain the escrow row was validated against —
+            # the route ignores it today but the lock and later probes must
+            # never diverge.
+            body["chain_id"] = chain_id
         result = self._post("/rpc/escrow/create", body)
         logger.info(
             "On-chain escrow created: job_id=%s contract=%s lock_tx=%s",
@@ -438,6 +467,7 @@ def make_lock_submitter(
             amount_units=amount,
             lock_tx=lock_tx,
             lock_signature=lock_signature,
+            chain_id=chain_id,
         )
         last_response.update(result)
         if result.get("duplicate"):
