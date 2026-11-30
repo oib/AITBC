@@ -201,6 +201,10 @@ def test_process_releases_slot_after_job(monkeypatch) -> None:
 
 def test_process_releases_slot_on_ffmpeg_failure(monkeypatch) -> None:
     async def failing_run(cmd, timeout):
+        if "-i" not in cmd:
+            # hwaccels/ffprobe probes must succeed — the failure under test
+            # is the transcode itself.
+            return subprocess.CompletedProcess(cmd, 0, "cuda\n", "")
         return subprocess.CompletedProcess(cmd, 1, "", "boom")
 
     _admit_one_job(monkeypatch)

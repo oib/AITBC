@@ -750,6 +750,7 @@ class _PaidUploadRoute(APIRoute):
             error = getattr(request.app.state, "accelerator_error", None)
             if error is not None:
                 raise HTTPException(status_code=503, detail=error)
+            request.state.accelerator_admitted = True
             # Reserve before FastAPI reads the form, and release even on malformed input.
             _inflight += 1
             try:
@@ -789,11 +790,13 @@ async def process_video(
     # invocations are guarded too; the route-class admission (#3762) owns
     # auth, the accelerator gate and the concurrency slot before the body
     # is even parsed.
-    # Live accelerator probe (#3764): readiness and admission must agree, so
-    # both call the same probe — health at request time, the endpoint here.
-    # Direct invocations bypass the route-class admission entirely, so this
-    # body-level gate is the authoritative one.
-    await _require_hwaccel()
+    # Live accelerator probe (#3764) for invocations that bypassed the
+    # route-class admission — direct/embedded calls get the same gate health
+    # probes, so readiness and admission agree. Requests that came through
+    # admit() were already accelerator-gated there; re-probing per request
+    # is exactly the cost #3762 removed, so they skip this probe.
+    if not getattr(getattr(request, "state", None), "accelerator_admitted", False):
+        await _require_hwaccel()
 
     job_id = (job or {}).get("job_id")
     _claim_job_slot(job_id)
