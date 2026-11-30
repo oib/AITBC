@@ -14,8 +14,8 @@ class EdgeDatabase(SQLModel, table=True):
     __tablename__ = "edge_databases"
     __table_args__ = {"extend_existing": True}
 
-    id: str = Field(default_factory=lambda: f"edge_db_{uuid4().hex[:8]}", primary_key=True)
-    database_id: str = Field(index=True)
+    id: str = Field(default_factory=lambda: f"edge_db_{uuid4().hex}", primary_key=True)
+    database_id: str = Field(index=True, unique=True)
     island_id: str = Field(index=True)
     capacity_gb: int
     used_gb: int = Field(default=0)
