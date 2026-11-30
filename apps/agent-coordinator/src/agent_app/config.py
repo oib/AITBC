@@ -114,6 +114,10 @@ class Settings(ServiceSettings):
     max_message_size: int = 1024 * 1024  # 1MB
     connection_timeout: int = 30
 
+    # Alerting/SLA evaluation cadence (#3459): evaluate_rules only fires
+    # when the lifespan loop feeds it real metrics; 0 disables the loop.
+    agent_alert_eval_seconds: float = float(os.getenv("AGENT_ALERT_EVAL_SECONDS", "60"))
+
     # Security settings
     secret_key: str = os.getenv("SECRET_KEY", "")  # Required field
     # #3078: ALLOWED_HOSTS was parsed but never enforced — now wired to

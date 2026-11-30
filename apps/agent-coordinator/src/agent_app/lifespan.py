@@ -780,6 +780,55 @@ async def _start_workflow_orchestrator(redis_url: str) -> None:
     await state.workflow_orchestrator.start()
 
 
+def _collect_alert_metrics() -> dict[str, Any]:
+    """Real metrics for one alert-evaluation cycle (#3459).
+
+    Sourced from the same performance summary ``/system/health`` reports
+    plus live registry/process readings — the values the default rules and
+    SLA feeds are scaled for (error_rate fraction, seconds, 0-100 percents).
+    """
+    import psutil
+
+    from .monitoring.prometheus_metrics import performance_monitor
+
+    performance = performance_monitor.get_performance_summary()
+    registry = state.agent_registry
+    agents = getattr(registry, "agents", None) or {}
+    return {
+        "error_rate": float(performance.get("error_rate", 0.0)),
+        "avg_response_time": float(performance.get("avg_response_time", 0.0)),
+        "active_agents": len(agents),
+        "memory_usage_percent": float(psutil.virtual_memory().percent),
+        "cpu_usage_percent": float(psutil.cpu_percent()),
+    }
+
+
+def _evaluate_alert_cycle(alert_manager: Any) -> None:
+    try:
+        # Cheap synchronous pass — rule eval is dict work; triggered
+        # notifications are scheduled via create_task_with_logging.
+        alert_manager.evaluate_cycle(_collect_alert_metrics())
+    except _OPS_ERRORS as e:
+        logger.error("Error evaluating alert rules: %s", e)
+
+
+async def evaluate_alert_rules() -> None:
+    """Background task: feed real metrics into the alert/SLA engine (#3459).
+
+    ``evaluate_rules`` had no caller, so ``/v1/alerts`` was structurally
+    empty and ``/system/health`` always reported healthy. Sleeps
+    ``settings.agent_alert_eval_seconds`` between cycles; 0 disables.
+    """
+    from .config import settings as _settings
+    from .monitoring.alerting import alert_manager
+
+    while True:
+        interval = max(_settings.agent_alert_eval_seconds, 5.0)
+        if _settings.agent_alert_eval_seconds > 0:
+            _evaluate_alert_cycle(alert_manager)
+        await asyncio.sleep(interval)
+
+
 def _wire_distributor_escrow_tombstones() -> None:
     """#3027: escrow init runs after the distributor is built — wire it now so
     each created assignment tombstones the task's escrow rows. The orphan
@@ -886,6 +935,12 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
     # #1749: assignment reaper runs regardless of escrow config — unpaid
     # tasks have no escrow sweeper to fail them.
     _task_registry.create_task(sweep_stale_assignments, name="stale_assignment_sweeper")
+
+    # #3459: the alerting/SLA engine is only live if something feeds it —
+    # evaluate_cycle had no caller, leaving /v1/alerts empty and
+    # /system/health permanently "healthy". The task self-gates on
+    # agent_alert_eval_seconds so lifespan stays under the c901 cap.
+    _task_registry.create_task(evaluate_alert_rules, name="alert_rule_evaluator")
 
     # Initialize coin requests DB and start background expiration task (v0.5.9 §3)
     init_db()
