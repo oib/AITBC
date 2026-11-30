@@ -51,7 +51,7 @@ confirmed live reading. Verify with the `ss` command in the exposure policy.
 | Trading Service | 8104 | `/health` | `127.0.0.1` | Pinned in unit via `TRADING_BIND_HOST` |
 | Governance Service | 8105 | `/health` | `127.0.0.1` | Pinned in unit via `GOVERNANCE_BIND_HOST` |
 | Exchange API | 8106 | `/health` | `127.0.0.1` | Pinned in unit via `--host` |
-| Agent Coordinator | 8107 | `/health` | `127.0.0.1` | Pinned in unit via `AGENT_COORDINATOR_BIND_HOST` |
+| Agent Coordinator | 8107 | `/health` | `127.0.0.1` | Pinned in ExecStart via `--bind-host 127.0.0.1` (not overridden by EnvironmentFile) |
 | Wallet Daemon | 8108 | `/health` | `127.0.0.1` | Code default was already loopback (`settings.py`); now pinned in unit via `WALLET_BIND_HOST` |
 | Whisper Service | 8110 | `/health` | `127.0.0.1` | Pinned in unit via `WHISPER_BIND_HOST` |
 | Edge Service | 8111 | `/health` | `127.0.0.1` | Edge compute and dispatch (island/shop). Pinned in unit via `APP_HOST`; peers reach it via `EDGE_ADVERTISE_HOST` |
