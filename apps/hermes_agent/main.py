@@ -332,17 +332,21 @@ _MAX_REQUEST_BODY_BYTES = 768 * 1024
 @app.middleware("http")
 async def _reject_oversized_bodies(request: Request, call_next):
     if request.method in ("POST", "PUT", "PATCH"):
-        length = request.headers.get("content-length")
-        if length is not None:
-            try:
-                oversized = int(length) > _MAX_REQUEST_BODY_BYTES
-            except ValueError:
-                oversized = False  # malformed header — normal handling answers
-            if oversized:
-                return JSONResponse(
-                    status_code=413,
-                    content={"detail": "request body too large"},
-                )
+        if request.headers.getlist("transfer-encoding"):
+            return JSONResponse(
+                status_code=411, content={"detail": "Content-Length required; transfer encoding is not accepted"}
+            )
+        lengths = request.headers.getlist("content-length")
+        if not lengths:
+            return JSONResponse(status_code=411, content={"detail": "Content-Length required"})
+        if len(lengths) != 1 or not lengths[0].isascii() or not lengths[0].isdecimal():
+            return JSONResponse(status_code=400, content={"detail": "Invalid Content-Length"})
+        length = lengths[0].lstrip("0") or "0"
+        cap = str(_MAX_REQUEST_BODY_BYTES)
+        # Compare decimal text instead of int(): an attacker-controlled giant
+        # value must not allocate an arbitrary-size integer.
+        if (len(length), length) > (len(cap), cap):
+            return JSONResponse(status_code=413, content={"detail": "request body too large"})
     return await call_next(request)
 
 

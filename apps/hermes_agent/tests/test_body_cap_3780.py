@@ -5,17 +5,20 @@ require_job_access answered 401, while node2's nginx admitted 50 MB bodies
 on /hermes/ — the longest valid prompt is 100,000 chars (~600 KiB
 worst-case JSON).
 
-Desired behaviour: the service rejects oversized declared bodies with 413
-before routing/auth/body-parse, and the shipped nginx examples cap
-/hermes/ near the real maximum and rate-limit the public route.
+Desired behaviour: the service rejects missing, invalid, or oversized declared
+body metadata before routing/auth/body-parse. The shipped nginx example pins
+live in tests/unit/test_hermes_proxy_limits_3780.py.
 """
 
+import asyncio
 import importlib.util
 import sys
 from pathlib import Path
 
+import pytest
+from starlette.requests import Request
 
-_APP_ROOT = Path(__file__).resolve().parents[3]
+
 _MAIN_PATH = Path(__file__).resolve().parents[1] / "main.py"
 
 _spec = importlib.util.spec_from_file_location("aitbc_hermes_main_3780", _MAIN_PATH)
@@ -53,17 +56,29 @@ def test_cap_covers_worst_case_prompt():
     assert hermes._MAX_REQUEST_BODY_BYTES <= 1024 * 1024  # noqa: SLF001
 
 
-def test_nginx_example_caps_hermes_body_and_rate_limits():
-    conf = (_APP_ROOT / "examples/nginx/nginx-aitbc.conf.example").read_text()
-    start = conf.index("location /hermes/")
-    block = conf[start : conf.index("\n    }", start)]
-    assert "client_max_body_size 768k" in block
-    assert "limit_req zone=aitbc_edge" in block
-    assert "limit_req_status 429" in block
+@pytest.mark.parametrize(
+    ("headers", "expected"),
+    [
+        ([], 411),
+        ([(b"transfer-encoding", b"chunked")], 411),
+        ([(b"transfer-encoding", b"chunked"), (b"content-length", b"10")], 411),
+        ([(b"content-length", b"-1")], 400),
+        ([(b"content-length", b"abc")], 400),
+        ([(b"content-length", b"1, 2")], 400),
+        ([(b"content-length", b"1"), (b"content-length", b"1")], 400),
+    ],
+)
+def test_rejects_unbounded_or_invalid_length_before_body(headers, expected):
+    """Malformed or absent length metadata is rejected before any body read."""
+    request = Request({"type": "http", "method": "POST", "headers": headers})
+    downstream_called = False
 
+    async def downstream(_request):
+        nonlocal downstream_called
+        downstream_called = True
+        return object()
 
-def test_edge_proxy_example_caps_hermes_body():
-    conf = (_APP_ROOT / "examples/nginx/nginx-shop-proxy.conf.example").read_text()
-    start = conf.index("location /hermes/")
-    block = conf[start : conf.index("\n    }", start)]
-    assert "client_max_body_size 768k" in block
+    result = asyncio.run(hermes._reject_oversized_bodies(request, downstream))  # noqa: SLF001
+
+    assert getattr(result, "status_code", None) == expected
+    assert downstream_called is False
