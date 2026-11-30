@@ -18,7 +18,12 @@ contract PaymentProcessor is Ownable, ReentrancyGuard, Pausable {
     IERC20 public paymentToken;
     AIPowerRental public aiPowerRental;
 
+    // #3525: payments and escrows draw from separate counters and both
+    // start at 1, so id 0 is never a valid payment/escrow — getPayment() can
+    // no longer return a phantom Created payment for an escrow id, and
+    // agreementPayments can use 0 as the "no payment mapped" sentinel.
     uint256 public paymentCounter;
+    uint256 public escrowCounter;
     uint256 public platformFeePercentage = 250; // 2.5% in basis points
     uint256 public disputeResolutionFee = 100; // 1% in basis points
     uint256 public minPaymentAmount = 1e15; // 0.001 AITBC minimum
@@ -219,7 +224,7 @@ contract PaymentProcessor is Ownable, ReentrancyGuard, Pausable {
     }
 
     modifier paymentExists(uint256 _paymentId) {
-        require(_paymentId < paymentCounter, "Payment does not exist");
+        require(_paymentId > 0 && _paymentId < paymentCounter, "Payment does not exist");
         _;
     }
 
@@ -246,7 +251,8 @@ contract PaymentProcessor is Ownable, ReentrancyGuard, Pausable {
         require(_aiPowerRental != address(0), "AI power rental cannot be zero address");
         paymentToken = IERC20(_paymentToken);
         aiPowerRental = AIPowerRental(_aiPowerRental);
-        paymentCounter = 0;
+        paymentCounter = 1;
+        escrowCounter = 1;
     }
 
     /**
@@ -319,6 +325,14 @@ contract PaymentProcessor is Ownable, ReentrancyGuard, Pausable {
         recipientPayments[_to].push(_paymentId);
 
         if (_agreementId != bytes32(0)) {
+            // #3525: one payment per agreement. Payment ids start at 1, so
+            // 0 is the unset sentinel — a second payment naming the same
+            // agreementId (by this or any other authorized payer) would
+            // silently overwrite the mapping.
+            require(
+                agreementPayments[_agreementId] == 0,
+                "Agreement already has a payment"
+            );
             agreementPayments[_agreementId] = _paymentId;
         }
     }
@@ -537,7 +551,9 @@ contract PaymentProcessor is Ownable, ReentrancyGuard, Pausable {
             require(_releaseCondition != bytes32(0), "Escrow release condition required");
         }
 
-        uint256 escrowId = paymentCounter++;
+        // #3525: escrows draw from their own counter — sharing
+        // paymentCounter let escrow ids collide with the payment id space.
+        uint256 escrowId = escrowCounter++;
 
         escrowAccounts[escrowId] = EscrowAccount({
             escrowId: escrowId,

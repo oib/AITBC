@@ -142,10 +142,10 @@ describe("Fuzz bounds: PaymentProcessor + EscrowService + AgentStaking", functio
 
         // Every 4th payment goes through confirm + release to exercise the
         // settle path under fuzzed amounts. paymentCounter increments by 1
-        // per createPayment and nothing else touches it in this test, so
-        // the id equals the number of payments created so far.
+        // per createPayment and ids start at 1 (#3525), so the id equals
+        // the number of payments created so far plus one.
         if (i % 4 === 0) {
-          const paymentId = i;
+          const paymentId = i + 1;
           const payeeBefore = await token.balanceOf(payee.address);
           await paymentProcessor.connect(payer).confirmPayment(paymentId, hash32(`tx-${i}`));
           if (condition === RELEASE_CONDITION.TimeBased) {
