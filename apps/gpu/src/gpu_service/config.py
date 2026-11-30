@@ -34,5 +34,9 @@ class Settings(ServiceSettings):
     gpu_bind_host: str = "0.0.0.0"
     gpu_bind_port: int = 8101
 
+    # #3726: a RUNNING queue job older than this is presumed dead-worker and
+    # failed by the next dequeue sweep.
+    gpu_job_timeout_seconds: int = 3600
+
 
 settings = Settings()
