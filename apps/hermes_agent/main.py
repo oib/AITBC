@@ -312,6 +312,7 @@ async def lifespan(app: FastAPI):
             logger.error("no python interpreter with hermes_cli found — /run will refuse")
     else:
         logger.error("hermes binary not found in PATH")
+    _sweep_stale_run_cgroups()
     yield
     _HERMES_PATH = None
     _HERMES_PYTHON = None
@@ -500,6 +501,122 @@ async def _reap_after_kill(proc: asyncio.subprocess.Process) -> None:
         await asyncio.wait_for(proc.wait(), timeout=_POST_KILL_DRAIN_SECONDS)
     except BaseException:  # noqa: BLE001 — TimeoutError and re-delivered CancelledError both fine here
         logger.warning("post-kill reap timed out or was cancelled for pid %s", proc.pid)
+
+
+# AUDIT-HE-SETSID-ESCAPEE-RESIDUAL-UNREGISTERED-1 (#3778): killpg cannot reach
+# a descendant that calls setsid — it leaves the process group but stays in
+# the same cgroup. Each run therefore gets its own cgroup under the unit's
+# delegated subtree (Delegate=yes in aitbc-hermes-agent.service): the child
+# self-moves before exec, and cgroup.kill SIGKILLs every member — escapees
+# included — when the run ends.
+def _service_cgroup_dir() -> str | None:
+    """This service's cgroup v2 directory, or None off systemd/cgroup v1."""
+    try:
+        with open("/proc/self/cgroup", encoding="ascii") as fh:
+            for line in fh:
+                if line.startswith("0::"):
+                    rel = line.strip().split("::", 1)[1]
+                    path = os.path.join("/sys/fs/cgroup", rel.lstrip("/"))
+                    return path if os.path.isdir(path) else None
+    except OSError:
+        pass
+    return None
+
+
+def _create_run_cgroup() -> str | None:
+    """Fresh per-run cgroup under the delegated service subtree, or None.
+
+    None means containment is unavailable (no Delegate=, cgroup v1, or a
+    non-systemd dev run) — the caller then keeps the legacy killpg-only
+    behaviour. An empty leftover dir from a failed spawn is harmless and is
+    swept at the next service start.
+    """
+    base = _service_cgroup_dir()
+    if base is None:
+        return None
+    run_dir = os.path.join(base, f"run-{os.getpid()}-{time.monotonic_ns()}")
+    try:
+        os.mkdir(run_dir)
+    except OSError:
+        return None
+    return run_dir
+
+
+def _sweep_stale_run_cgroups() -> None:
+    """Remove empty run-* cgroup dirs left by killed runs or failed spawns."""
+    base = _service_cgroup_dir()
+    if base is None:
+        return
+    try:
+        for name in os.listdir(base):
+            if name.startswith("run-"):
+                try:
+                    os.rmdir(os.path.join(base, name))
+                except OSError:
+                    pass  # non-empty (live run) or already gone
+    except OSError:
+        pass
+
+
+def _wrap_in_cgroup(command: list[str], cgroup_procs: str) -> list[str]:
+    """Move the exec'd child into the run cgroup before it can fork (#3778).
+
+    ``sh -c 'echo $$ > procs && shift && exec "$@"'`` writes the shell's own
+    pid — preserved across exec — so the process is inside the cgroup before
+    hermes (or anything it spawns) exists. No fork can slip between spawn
+    and the move the way a parent-side cgroup.procs write possibly could.
+    """
+    return ["/bin/sh", "-c", 'echo $$ > "$1" && shift && exec "$@"', "aitbc-hermes-run", cgroup_procs, *command]
+
+
+def _contain_run(command: list[str]) -> tuple[list[str], str | None]:
+    """Wrap ``command`` in the per-run cgroup when delegation is available.
+
+    Returns ``(command, cgroup_dir)`` — ``cgroup_dir`` is None on the legacy
+    path (no Delegate=, cgroup v1, non-systemd dev run) and must still be
+    passed to ``_kill_run_cgroup`` (a no-op for None).
+    """
+    cgroup_dir = _create_run_cgroup()
+    if cgroup_dir is None:
+        return command, None
+    return _wrap_in_cgroup(command, os.path.join(cgroup_dir, "cgroup.procs")), cgroup_dir
+
+
+def _kill_run_cgroup(cgroup_dir: str | None) -> None:
+    """Kill every process in the run cgroup — setsid escapees included."""
+    if cgroup_dir is None:
+        return
+    try:
+        kill_file = os.path.join(cgroup_dir, "cgroup.kill")
+        if os.path.exists(kill_file):
+            # Kernel >= 5.14: atomic kill of all cgroup members, sessions
+            # notwithstanding — the mechanism killpg cannot provide.
+            with open(kill_file, "w", encoding="ascii") as fh:
+                fh.write("1")
+        else:
+            # Pre-5.14 fallback: SIGKILL each member listed in cgroup.procs.
+            # Members that fork during the sweep land in the same file and
+            # are caught by re-reading until it drains or we give up.
+            procs_file = os.path.join(cgroup_dir, "cgroup.procs")
+            for _ in range(5):
+                try:
+                    with open(procs_file, encoding="ascii") as fh:
+                        pids = [int(p) for p in fh.read().split()]
+                except OSError:
+                    break
+                if not pids:
+                    break
+                for pid in pids:
+                    try:
+                        os.kill(pid, signal.SIGKILL)
+                    except (ProcessLookupError, PermissionError, OSError):
+                        pass
+        try:
+            os.rmdir(cgroup_dir)
+        except OSError:
+            pass  # members still dying — swept as empty at next startup
+    except OSError as exc:
+        logger.warning("run cgroup cleanup failed for %s: %s", cgroup_dir, exc)
 
 
 def _validated_allowlists() -> tuple[list[str], list[str]]:
@@ -806,6 +923,9 @@ async def _run_hermes_inner(
         os.close(usage_fd)  # noqa: unawaited-async — os.close() is synchronous
         prompt_path = _write_prompt_file(tmpdir, request.prompt)
         command = _build_command(request, usage_path, prompt_path)
+        # #3778: contain the run's whole process tree in a per-run cgroup so
+        # a setsid escapee cannot outlive the paid run. None -> legacy path.
+        command, cgroup_dir = _contain_run(command)
 
         # #3773: per-run HERMES_HOME — shop config only, no shared memory,
         # sessions or state.db. The child env override below is what hermes
@@ -815,7 +935,13 @@ async def _run_hermes_inner(
         child_env = _hermes_child_env()
         child_env["HERMES_HOME"] = run_home
 
-        outcome = await _execute_hermes_run(command, tmpdir, request.max_time, usage_path, raw_request, env=child_env)
+        try:
+            outcome = await _execute_hermes_run(command, tmpdir, request.max_time, usage_path, raw_request, env=child_env)
+        finally:
+            # #3778: cgroup.kill reaches descendants that escaped the process
+            # group (setsid/double-fork) — runs on every outcome, including
+            # the re-raising except paths inside _execute_hermes_run.
+            _kill_run_cgroup(cgroup_dir)
 
     if outcome.abandoned:
         return JSONResponse(
