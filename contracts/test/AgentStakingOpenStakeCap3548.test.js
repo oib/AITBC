@@ -9,7 +9,7 @@ const { ethers } = await network.getOrCreate();
 describe("AgentStaking open-stake cap (#3548)", function () {
   let staking, token;
   let owner, staker, agent;
-  const LOCK = 24 * 60 * 60; // 1 day, minimum allowed
+  const LOCK = 30 * 24 * 60 * 60; // listed APY tier (#3549 compat)
   const AMOUNT = ethers.parseEther("100");
 
   beforeEach(async function () {
