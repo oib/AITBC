@@ -183,7 +183,11 @@ class ConnectionManager:
         await websocket.accept()
         self.active_connections[key] = websocket
         self.agent_topics[key] = set()
-        self.agent_inboxes.setdefault(agent_id, [])
+        # #3446: do NOT touch agent_inboxes here — connect() runs before
+        # deliver_queued_messages() in handle_message_stream, so resetting the
+        # inbox made the offline queue undeliverable. Entries queued while
+        # the agent was offline drain on this connect; disconnect() still
+        # pops the key.
         if principal is not None:
             self.connection_auth[key] = principal.auth_type
             self.connection_admin[key] = principal.is_admin

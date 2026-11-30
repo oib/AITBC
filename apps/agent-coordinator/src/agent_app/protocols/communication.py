@@ -31,6 +31,11 @@ _OPS_ERRORS = (
     RuntimeError,
 )
 
+# #3446: bound the per-agent offline WS queue — an agent that never
+# reconnects must not grow agent_inboxes without limit. Drop-oldest keeps
+# the freshest messages.
+MAX_QUEUED_MESSAGES_PER_AGENT = 100
+
 
 class MessageType(StrEnum):
     """Message types for agent communication"""
@@ -184,9 +189,16 @@ class CommunicationProtocol:
             message_data = message.to_dict()
             delivered = await connection_manager.send_personal_message(message_data, message.receiver_id)
             if not delivered:
-                if message.receiver_id not in connection_manager.agent_inboxes:
-                    connection_manager.agent_inboxes[message.receiver_id] = []
-                connection_manager.agent_inboxes[message.receiver_id].append(message_data)
+                queue = connection_manager.agent_inboxes.setdefault(message.receiver_id, [])
+                if len(queue) >= MAX_QUEUED_MESSAGES_PER_AGENT:
+                    dropped = queue.pop(0)
+                    logger.warning(
+                        "Offline queue for %s full (%s) — dropped oldest message %s",
+                        message.receiver_id,
+                        MAX_QUEUED_MESSAGES_PER_AGENT,
+                        dropped.get("id"),
+                    )
+                queue.append(message_data)
                 logger.info("Queued message for offline agent %s", message.receiver_id)
             return True
         except _OPS_ERRORS as e:
