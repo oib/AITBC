@@ -293,6 +293,8 @@ class JobView(SQLModel):
     completed_at: datetime | None = None
     result: dict | None = None
     error: str | None = None
+    payment_amount: float = 0.0
+    payment_currency: str = "aitbc_token"
     payment_status: str = "none"
 
 
@@ -327,6 +329,7 @@ async def submit_job(
             task_type=req.task_type,
             task_data=req.task_data,
             payment_amount=req.payment_amount,
+            payment_currency=req.payment_currency,
             priority=req.priority,
             expires_at=req.expires_at,
             state=JobState.PENDING,
@@ -347,6 +350,8 @@ async def submit_job(
             completed_at=job.completed_at,
             result=job.result,
             error=job.error,
+            payment_amount=job.payment_amount,
+            payment_currency=job.payment_currency,
             payment_status=job.payment_status,
         )
     except Exception as e:
@@ -379,6 +384,8 @@ async def get_job(
             completed_at=job.completed_at,
             result=job.result,
             error=job.error,
+            payment_amount=job.payment_amount,
+            payment_currency=job.payment_currency,
             payment_status=job.payment_status,
         )
     except HTTPException:
@@ -460,6 +467,8 @@ async def cancel_job(
             completed_at=job.completed_at,
             result=job.result,
             error=job.error,
+            payment_amount=job.payment_amount,
+            payment_currency=job.payment_currency,
             payment_status=job.payment_status,
         )
     except HTTPException:
@@ -483,6 +492,12 @@ async def list_jobs(
         query = select(Job).where(Job.client_id == client_id)
         if state:
             query = query.where(Job.state == state)
+        # #3758: `total` is the count of all matching rows, not the page size —
+        # limit=2 over 3 jobs used to report total=2.
+        count_query = select(func.count(Job.id)).where(Job.client_id == client_id)
+        if state:
+            count_query = count_query.where(Job.state == state)
+        total = (await session.execute(count_query)).scalar_one()
         query = query.order_by(Job.created_at.desc()).limit(limit)
         result = await session.execute(query)
         jobs = result.scalars().all()
@@ -498,12 +513,14 @@ async def list_jobs(
                     completed_at=job.completed_at,
                     result=job.result,
                     error=job.error,
+                    payment_amount=job.payment_amount,
+                    payment_currency=job.payment_currency,
                     payment_status=job.payment_status,
                 )
                 for job in jobs
             ],
             "limit": limit,
-            "total": len(jobs),
+            "total": total,
         }
     except Exception as e:
         logger.error("List jobs error: %s", e)

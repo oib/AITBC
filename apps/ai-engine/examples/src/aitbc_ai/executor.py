@@ -180,6 +180,16 @@ async def ensure_schema() -> None:
     async with engine.begin() as conn:
         await conn.run_sync(SQLModel.metadata.create_all)
 
+        # #3758: create_all never ALTERs — a jobs table created before the
+        # payment_currency column existed would reject every insert. Add it
+        # in place when missing.
+        def _add_payment_currency(sync_conn) -> None:
+            cols = {row[1] for row in sync_conn.exec_driver_sql("PRAGMA table_info(jobs)").fetchall()}
+            if "payment_currency" not in cols:
+                sync_conn.exec_driver_sql("ALTER TABLE jobs ADD COLUMN payment_currency VARCHAR DEFAULT 'aitbc_token'")
+
+        await conn.run_sync(_add_payment_currency)
+
 
 # #3755: scheduled one-shot tasks must stay referenced until they finish —
 # a bare loop.create_task() result can be garbage-collected mid-run, and an
