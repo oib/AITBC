@@ -124,10 +124,22 @@ def _shared_key_value() -> str | None:
     return coordinator_key
 
 
+def const_time_text_eq(a: str, b: str) -> bool:
+    """``hmac.compare_digest`` for text that can never raise on non-ASCII.
+
+    #3428: ``compare_digest(str, str)`` raises ``TypeError`` unless both
+    sides are ASCII — a non-ASCII Bearer/X-Api-Key/password turned every
+    principal-resolving route into a 500. Comparing UTF-8 bytes keeps the
+    constant-time property; unpaired surrogates encode to ``?`` and simply
+    cannot match a real credential.
+    """
+    return hmac.compare_digest(a.encode("utf-8", "replace"), b.encode("utf-8", "replace"))
+
+
 def shared_key_principal(token: str | None) -> AgentPrincipal | None:
     """Resolve the shared coordinator key to the fixed operator principal."""
     expected = _shared_key_value()
-    if expected and token and hmac.compare_digest(str(token), expected):
+    if expected and token and const_time_text_eq(str(token), expected):
         return AgentPrincipal(agent_id=OPERATOR_AGENT_ID, auth_type="api_key", is_admin=True)
     return None
 
