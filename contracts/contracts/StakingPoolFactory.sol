@@ -127,6 +127,14 @@ contract StakingPoolFactory is IStakingPoolFactory, Ownable, ReentrancyGuard, Pa
         _;
     }
 
+    /// @dev Existence only: exits must stay possible after deactivatePool
+    /// or while paused, so unstakeFromPool uses this instead of validPool
+    /// and drops whenNotPaused (#3538).
+    modifier existingPool(uint256 poolId) {
+        if (stakingPools[poolId].poolId == 0) revert PoolNotFound(poolId);
+        _;
+    }
+
     modifier validPosition(uint256 positionId) {
         if (stakingPositions[positionId].positionId == 0) revert PositionNotFound(positionId);
         if (!stakingPositions[positionId].isActive) revert PositionNotActive(positionId);
@@ -408,8 +416,7 @@ contract StakingPoolFactory is IStakingPoolFactory, Ownable, ReentrancyGuard, Pa
     function unstakeFromPool(uint256 poolId, uint256 amount)
         external
         override
-        whenNotPaused
-        validPool(poolId)
+        existingPool(poolId)
         validAmount(amount)
         nonReentrant
     {
