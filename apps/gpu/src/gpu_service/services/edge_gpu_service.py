@@ -237,7 +237,19 @@ class EdgeGPUService:
                 else:
                     stmt = select(GPURegistry).where(GPURegistry.id == gpu_id)
                 result = await self.session.execute(stmt)
-                existing = result.scalar_one_or_none()
+                candidate = result.scalar_one_or_none()
+                if candidate is not None and candidate.miner_id != miner_id:
+                    # #3722: a hardware_uuid (or id) already registered by a
+                    # different miner is not this miner's GPU — never list or
+                    # rewrite the owner's row.
+                    logger.warning(
+                        "Edge scan for miner %s skipping %s: already registered by miner %s",
+                        miner_id,
+                        gpu_id,
+                        candidate.miner_id,
+                    )
+                    continue
+                existing = candidate
                 if existing:
                     existing.model = gpu_info["name"]
                     existing.memory_gb = gpu_info["memory_mb"] // 1024

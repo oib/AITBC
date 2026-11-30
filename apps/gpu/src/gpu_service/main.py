@@ -765,6 +765,44 @@ async def get_transactions(
         return JSONResponse(status_code=500, content={"error": "Internal server error"})
 
 
+async def _find_owned_gpu_row(session: AsyncSession, gpu_id: str, miner_id: str, hardware_uuid: str | None) -> Any:
+    """Find the GPURegistry row a registration may update, miner-scoped (#3722).
+
+    ``hardware_uuid`` is canonical per physical GPU and ``id`` is the primary
+    key — a match owned by a different miner is a 409 naming the real owner,
+    never a silent rewrite. Returns the row, or None when nothing matches.
+    """
+    from sqlalchemy import select
+
+    from .domain.gpu_market import GPURegistry
+
+    if hardware_uuid:
+        result = await session.execute(select(GPURegistry).where(GPURegistry.hardware_uuid == hardware_uuid))
+        hw_match = result.scalar_one_or_none()
+        if hw_match is not None and hw_match.miner_id != miner_id:
+            return JSONResponse(
+                status_code=409,
+                content={
+                    "error": f"hardware_uuid already registered by miner {hw_match.miner_id}",
+                    "owner_miner_id": hw_match.miner_id,
+                },
+            )
+        if hw_match is not None:
+            return hw_match
+
+    result = await session.execute(select(GPURegistry).where(GPURegistry.id == gpu_id))
+    id_match = result.scalar_one_or_none()
+    if id_match is not None and id_match.miner_id != miner_id:
+        return JSONResponse(
+            status_code=409,
+            content={
+                "error": f"gpu_id already registered by miner {id_match.miner_id}",
+                "owner_miner_id": id_match.miner_id,
+            },
+        )
+    return id_match
+
+
 @app.post("/v1/gpu/register")
 async def register_gpu(
     gpu_data: dict[str, Any],
@@ -773,8 +811,6 @@ async def register_gpu(
 ):
     """Register a GPU with the service and record on blockchain"""
     from uuid import uuid4
-
-    from sqlalchemy import select
 
     from .domain.gpu_market import GPURegistry
 
@@ -795,14 +831,10 @@ async def register_gpu(
         # This prevents multiple registrations of the same hardware.
         hardware_uuid = specs.get("uuid") or gpu_data.get("hardware_uuid") or specs.get("hardware_uuid")
 
-        existing_gpu = None
-        if hardware_uuid:
-            result = await session.execute(select(GPURegistry).where(GPURegistry.hardware_uuid == hardware_uuid))
-            existing_gpu = result.scalar_one_or_none()
-
-        if not existing_gpu:
-            result = await session.execute(select(GPURegistry).where(GPURegistry.id == gpu_id))
-            existing_gpu = result.scalar_one_or_none()
+        match = await _find_owned_gpu_row(session, gpu_id, miner_id, hardware_uuid)
+        if isinstance(match, JSONResponse):
+            return match
+        existing_gpu = match
 
         if existing_gpu:
             if specs:
