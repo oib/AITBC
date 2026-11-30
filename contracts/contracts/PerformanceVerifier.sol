@@ -622,18 +622,24 @@ contract PerformanceVerifier is Ownable, ReentrancyGuard, Pausable {
         // false so submissions land Pending rather than reverting the
         // caller. The old groth16Valid=true placeholder is gone; nothing
         // on this path can produce true.
-        try zkVerifier.verifyPerformanceProof(
-            metrics.agreementId,
-            metrics.responseTime,
-            metrics.accuracy,
-            metrics.availability,
-            metrics.computePower,
-            _zkProof
-        ) returns (bool zkValid) {
-            return zkValid;
-        } catch {
-            return false;
-        }
+        // #3522: try/catch does not catch return-data decode failures —
+        // empty/short returndata would revert the caller. Low-level
+        // staticcall + length check treats malformed returndata as false.
+        (bool callOk, bytes memory ret) = address(zkVerifier).staticcall(
+            abi.encodeWithSignature(
+                "verifyPerformanceProof(uint256,uint256,uint256,uint256,uint256,bytes)",
+                metrics.agreementId,
+                metrics.responseTime,
+                metrics.accuracy,
+                metrics.availability,
+                metrics.computePower,
+                _zkProof
+            )
+        );
+        // Raw-word compare, not abi.decode(bool): a malformed word that is
+        // neither 0 nor 1 would make the decode itself revert. Only the
+        // canonical true encoding counts.
+        return callOk && ret.length >= 32 && abi.decode(ret, (bytes32)) == bytes32(uint256(1));
     }
 
 function verifyPerformanceProof(
