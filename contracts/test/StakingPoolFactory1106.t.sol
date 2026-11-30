@@ -125,17 +125,18 @@ contract StakingPoolFactory1106Test is Test {
     }
 
     function test_PerformanceMultiplierClampedAt5x() public {
-        // #3562: a tier multiplier above the documented 5x cap must not
-        // over-pay — the factory clamps before applying the bonus, so a
-        // 20x tier pays exactly the 5x bonus.
+        // Composition of #3562 with #3553: the reputation-keyed performance
+        // bonus is dropped entirely (#3553 — positions carry no agent
+        // binding, so the bonus could never be applied correctly), making the
+        // factory-side half of the #3562 clamp moot. A 20x tier must
+        // therefore pay exactly the base rewards — no bonus at any multiplier.
         agg.setMultiplier(200000); // 20x
         vm.prank(staker);
         factory.unstakeFromPool(1, STAKE);
         uint256 claimId = _claimIdOf(staker);
         uint256 baseRewards = (STAKE * 1000 * 31 days) / (10000 * 365 days);
-        uint256 expected = baseRewards + (baseRewards * (50000 - 10000)) / 10000;
         (, , , uint256 amount, , , ) = distributor.rewardClaims(claimId);
-        assertEq(amount, expected, "bonus must be capped at the 5x multiplier");
+        assertEq(amount, baseRewards, "no reputation-keyed bonus post-#3553");
     }
 
     function test_SecondPositionUnstakeAfterFirst() public {

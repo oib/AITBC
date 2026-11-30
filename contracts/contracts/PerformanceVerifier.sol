@@ -803,12 +803,13 @@ function verifyPerformanceProof(
         // Get agreement details for reward/penalty
         (, address agreementProvider, , , , , , , , , , ) = aiPowerRental.getRentalAgreement(metrics.agreementId);
 
-        // Execute SLA logic against the agreement's threshold when one is
-        // configured, else the contract global — the score itself was
-        // computed at verification time (#3554).
-        SLAParameters memory sla = slaParameters[metrics.agreementId];
-        uint256 requiredAccuracy = sla.isActive ? sla.minAccuracy : minAccuracy;
-        bool rewarded = metrics.score >= requiredAccuracy;
+        // Branch on the SLA verdict computed at verification time (#3554:
+        // one-shot, computed not unset). withinSLA is the authoritative
+        // verdict under #3555 — it applies the per-agreement SLA parameters
+        // per metric, where the composite score compared against an
+        // accuracy-only threshold could reward an accuracy violation whose
+        // availability/response-time scores pulled the composite up.
+        bool rewarded = metrics.withinSLA;
         if (rewarded) {
             _rewardProvider(agreementProvider, metrics.agreementId);
         } else {

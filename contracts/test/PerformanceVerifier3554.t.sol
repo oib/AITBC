@@ -96,9 +96,12 @@ contract PerformanceVerifier3554Test is Test {
     function test_ScoreAndSLAComputedAtVerification() public {
         uint256 id = _verified(95);
         // Before finalization the record already carries the computed
-        // score (== reported accuracy) and the SLA verdict.
+        // score and the SLA verdict. Under #3555 the score is the composite
+        // (accuracy + availability + response-time score) / 3 — inputs
+        // accuracy 95, availability 99, in-bound response time (100):
+        // (95 + 99 + 100) / 3 = 98.
         (,,,,,,,,,, uint256 score, bool withinSla) = verifier.getPerformanceMetrics(id);
-        assertEq(score, 95);
+        assertEq(score, 98);
         assertTrue(withinSla);
     }
 }

@@ -190,6 +190,9 @@ contract RewardDistributor is IRewardDistributor, Ownable, ReentrancyGuard, Paus
         } catch {
             stakingPoolFactory = address(0);
         }
+    }
+
+    /**
      * @dev Update the PerformanceAggregator integration address. initialize
      * freezes whatever the registry held at that moment — a dependency
      * registered later stays invisible forever without this (#3559).
