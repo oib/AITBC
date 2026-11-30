@@ -18,6 +18,7 @@ from __future__ import annotations
 
 from decimal import Decimal, InvalidOperation
 from typing import Any
+from urllib.parse import quote
 
 import httpx
 
@@ -50,6 +51,16 @@ class EscrowDegradedError(_IslandDegradedError, EscrowRPCError):
     """Deferred submit under island-degraded — dual-typed below so existing
     `except EscrowRPCError` paths log + retry (that IS the deferral) while
     code that must distinguish catches IslandDegradedError."""
+
+
+def _quote_job_id(job_id: str) -> str:
+    """URL-quote an escrow job id for path interpolation (#3397).
+
+    ``job_id`` is the task id — caller-influenced on legacy rows. Raw
+    interpolation let ``J/refund?`` turn a release POST into a refund of
+    job ``J``; quoting keeps every byte inside one path segment.
+    """
+    return quote(str(job_id), safe="")
 
 
 class ChainEscrowClient:
@@ -212,14 +223,14 @@ class ChainEscrowClient:
             body["amount"] = str(units_to_ait(amount_units))
         if auto_reinvest_pct is not None:
             body["auto_reinvest_pct"] = str(auto_reinvest_pct)
-        result = self._post(f"/rpc/escrow/{job_id}/release", body, settlement=True)
+        result = self._post(f"/rpc/escrow/{_quote_job_id(job_id)}/release", body, settlement=True)
         tx_hash = result.get("tx_hash") or result.get("release_tx_hash")
         logger.info("On-chain escrow released: job_id=%s tx=%s", job_id, tx_hash)
         return result
 
     def refund(self, job_id: str, *, reason: str = "timeout") -> str | None:
         """Refund escrow to the buyer; returns the refund tx hash."""
-        result = self._post(f"/rpc/escrow/{job_id}/refund", {"reason": reason}, settlement=True)
+        result = self._post(f"/rpc/escrow/{_quote_job_id(job_id)}/refund", {"reason": reason}, settlement=True)
         tx_hash = result.get("refund_tx_hash") or result.get("tx_hash")
         logger.info("On-chain escrow refunded: job_id=%s tx=%s", job_id, tx_hash)
         return str(tx_hash) if tx_hash else None
@@ -234,7 +245,7 @@ class ChainEscrowClient:
         ``make_lock_submitter`` submits ``job_id=task_id``.
         """
         try:
-            response = self._client.get(f"/rpc/escrow/{job_id}", timeout=10.0)
+            response = self._client.get(f"/rpc/escrow/{_quote_job_id(job_id)}", timeout=10.0)
         except httpx.HTTPError as e:
             raise EscrowRPCError(f"escrow RPC get {job_id} unreachable: {e}") from e
         if response.status_code == 404:

@@ -48,15 +48,23 @@ router = APIRouter()
 # coordinator-api ``sw_job_*`` escrow on the shared chain.
 _TASK_ID_RE = re.compile(r"^atask_[A-Za-z0-9_]{1,64}$")
 
+# #3397: unpaid ids never reach the chain, but they key the assignment and
+# dedup stores — non-string values normalized differently across restart
+# (int → str coercion split the tombstone) and unbounded/unsafe strings
+# are pure surface. Charset covers uuid/atask_ defaults and every legacy
+# caller id seen in tests and the CLI.
+_UNPAID_TASK_ID_RE = re.compile(r"^[A-Za-z0-9._-]{1,128}$")
+
 
 def _resolve_task_id(request: TaskSubmission) -> str:
     """Caller-chosen task id, namespace-checked when it addresses the chain.
 
     Only submissions carrying ``payment`` reach ``/rpc/escrow/{task_id}``;
     those must match ``^atask_[A-Za-z0-9_]{1,64}$`` and get an ``atask_``
-    default when absent. Non-payment tasks keep the historical free-form
-    id — they never touch the escrow rail (#3381; the general
-    type/charset/path-quoting hardening is #3397's row).
+    default when absent. Non-payment tasks keep a free-form id — they never
+    touch the escrow rail — but it must be a string matching
+    ``^[A-Za-z0-9._-]{1,128}$`` (#3397; the ``atask_`` namespace for paid
+    ids is #3381).
 
     #3472: the resolved id is always a non-empty string — an absent,
     ``None``, or empty caller value mints a fresh id rather than falling
@@ -64,9 +72,21 @@ def _resolve_task_id(request: TaskSubmission) -> str:
     re-mint, splitting the escrow key from the assignment id).
     """
     raw = request.task_data.get("task_id")
+    if raw is not None and not isinstance(raw, str):
+        # #3397: int/dict/list ids coerced via str() split the dedup
+        # tombstone across restart and surfaced as misleading 502s —
+        # refuse them at the edge instead of normalizing.
+        raise HTTPException(status_code=400, detail="task_id must be a string")
     if request.payment is None:
-        candidate = "" if raw is None else str(raw).strip()
-        return candidate or str(uuid.uuid4())
+        candidate = "" if raw is None else raw.strip()
+        if not candidate:
+            return str(uuid.uuid4())
+        if not _UNPAID_TASK_ID_RE.fullmatch(candidate):
+            raise HTTPException(
+                status_code=400,
+                detail="task_id must match ^[A-Za-z0-9._-]{1,128}$",
+            )
+        return candidate
     if raw is None:
         return f"atask_{uuid.uuid4().hex}"
     task_id = str(raw)
