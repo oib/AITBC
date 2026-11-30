@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import asyncio
 import sqlite3
+from contextlib import suppress
 from pathlib import Path
 
 import pytest
@@ -95,9 +96,39 @@ def test_network_stats_unreadable_db_is_503(tmp_path, monkeypatch):
     db = tmp_path / "chain.db"
     db.write_bytes(b"not a sqlite database")
     monkeypatch.setattr(analytics, "chain_db_path", lambda: db)
-    with pytest.raises(HTTPException) as excinfo:
-        asyncio.run(analytics.api_network_stats())
-    assert excinfo.value.status_code == 503
+
+    opened = []
+    closed = []
+    real_connect = chain_client.aiosqlite.connect
+
+    def connect_spy(*args, **kwargs):
+        conn = real_connect(*args, **kwargs)
+        real_close = conn.close
+
+        async def tracked_close():
+            await real_close()
+            closed.append(conn)
+
+        conn.close = tracked_close
+        opened.append(conn)
+        return conn
+
+    monkeypatch.setattr(chain_client.aiosqlite, "connect", connect_spy)
+
+    async def run():
+        try:
+            with pytest.raises(HTTPException) as excinfo:
+                await analytics.api_network_stats()
+            assert excinfo.value.status_code == 503
+            assert len(opened) == 2
+            assert closed == opened
+        finally:
+            for conn in opened:
+                if conn not in closed:
+                    with suppress(Exception):
+                        await conn.close()
+
+    asyncio.run(run())
 
 
 def test_network_stats_db_path_oserror_is_503(monkeypatch):

@@ -161,8 +161,13 @@ async def _open_chain_db(db_path: Path) -> aiosqlite.Connection:
             with suppress(Exception):
                 await conn.close()
     conn = aiosqlite.connect(str(db_path), timeout=_CHAIN_DB_TIMEOUT_SECS)
-    await conn
-    await conn.execute("SELECT name FROM sqlite_master LIMIT 1")
+    try:
+        await conn
+        await conn.execute("SELECT name FROM sqlite_master LIMIT 1")
+    except BaseException:
+        with suppress(Exception):
+            await conn.close()
+        raise
     return conn
 
 
