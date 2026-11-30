@@ -770,17 +770,10 @@ function verifyPerformanceProof(
         // Setup optimistic rollup finalization time
         verificationFinalizedAt[_verificationId] = block.timestamp + disputeWindow;
 
-        // Score and SLA verdict are computed once, here — finalize must
-        // never compare an unset score (#3554). Score mirrors the reported
-        // accuracy on the same 0-100 scale the thresholds use; withinSLA
-        // applies the agreement's SLA parameters when set, else globals.
-        SLAParameters memory sla = slaParameters[metrics.agreementId];
-        bool hasSla = sla.isActive;
-        metrics.score = metrics.accuracy;
-        metrics.withinSLA = metrics.accuracy >= (hasSla ? sla.minAccuracy : minAccuracy)
-            && metrics.availability >= (hasSla ? sla.minAvailability : minAvailability)
-            && metrics.responseTime <= (hasSla ? sla.maxResponseTime : maxResponseTime);
-
+        // #3554: score and SLA verdict are computed once, here, so finalize
+        // never compares an unset score — the evaluation above (#3555) is the
+        // computation; the legacy inline block it replaced is dropped in this
+        // composition.
         metrics.status = VerificationStatus.Verified;
 
         emit PerformanceVerified(_verificationId, metrics.withinSLA, metrics.penaltyAmount, metrics.rewardAmount);
