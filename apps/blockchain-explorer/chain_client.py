@@ -613,7 +613,7 @@ async def get_latest_blocks_page(
                         return [], None
                     # Fetch real blocks from blockchain DB via blocks-range —
                     # wide enough to cover offset + one sentinel row.
-                    start_height = max(1, end_height - limit - offset + 1)
+                    start_height = max(1, end_height - limit - offset)
                     range_response = await client.get(
                         f"{rpc_url}/rpc/blocks-range",
                         params={
