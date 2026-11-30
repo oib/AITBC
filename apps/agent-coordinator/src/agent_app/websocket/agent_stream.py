@@ -577,13 +577,20 @@ class AgentStreamHandler:
         # #3422: presence updates fan out only to presence subscribers —
         # this stream opts its own connection in implicitly.
         self.connection_manager.subscribe(agent_id, PRESENCE_TOPIC, stream=PRESENCE_STREAM)  # noqa: unawaited-async — sync method
+        # #3424: the connected-agent list is operator surface — admins see
+        # everyone, other principals get a self-only projection.
+        admin_viewer = principal is not None and principal.is_admin
+
+        def _visible_agents() -> list[str]:
+            return self.connection_manager.get_connected_agents() if admin_viewer else [agent_id]
+
         try:
             await websocket.send_json(
                 {
                     "type": "presence_update",
                     "agent_id": agent_id,
                     "status": "online",
-                    "connected_agents": self.connection_manager.get_connected_agents(),
+                    "connected_agents": _visible_agents(),
                     "timestamp": datetime.now(UTC).isoformat(),
                 }
             )
@@ -603,7 +610,7 @@ class AgentStreamHandler:
                     await websocket.send_json(
                         {
                             "type": "agents_list",
-                            "agents": self.connection_manager.get_connected_agents(),
+                            "agents": _visible_agents(),
                             "timestamp": datetime.now(UTC).isoformat(),
                         }
                     )

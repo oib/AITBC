@@ -7044,7 +7044,7 @@
           "websocket"
         ],
         "summary": "Websocket Status",
-        "description": "Get WebSocket listener status.\n\nv2.0 B1: requires any valid principal \u2014 agent JWT, signed ``X-Agent-*``\nheaders, the shared operator key (``X-Api-Key``/``?token=``/Bearer), or an\nadmin/operator JWT \u2014 in every signature mode.",
+        "description": "Get WebSocket listener status.\n\nv2.0 B1: requires any valid principal \u2014 agent JWT, signed ``X-Agent-*``\nheaders, the shared operator key (``X-Api-Key``/``?token=``/Bearer), or an\nadmin/operator JWT \u2014 in every signature mode.\n\n#3424: the payload (live connection keys, per-agent queue depths,\nregistered handlers) is operator surface \u2014 admin-only under ``enforce``.",
         "operationId": "websocket_status_api_v1_agent_ws_status_get",
         "responses": {
           "200": {
