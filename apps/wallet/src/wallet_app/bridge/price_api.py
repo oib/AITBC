@@ -187,9 +187,14 @@ async def calculate_ait_amount(eth_amount: Decimal, eth_price_usd: Decimal | Non
     Calculate AIT amount based on ETH deposited.
 
     Formula: AIT = (ETH * ETH_USD) / AIT_USD
+
+    Prices come through ``get_eth_prices_fresh`` (#3316): a feed older than
+    BRIDGE_PRICE_MAX_AGE reads as unavailable, so deposit minting and
+    deposit estimates refuse to price off a stale oracle instead of
+    accepting the Chainlink-bound 72 h worst case the sell lane rejects.
     """
     if eth_price_usd is None:
-        eth_prices = await get_eth_prices()
+        eth_prices = await get_eth_prices_fresh()
         if not eth_prices:
             return None
         eth_price_usd = eth_prices["usd"]
@@ -231,9 +236,14 @@ async def calculate_eth_amount(gross_ait: Decimal, eth_price_usd: Decimal | None
     Calculate the ETH amount for a given AIT withdrawal.
 
     Returns a dict with fee_ait, net_ait, amount_eth, eth_usd, ait_usd.
+
+    Prices come through ``get_eth_prices_fresh`` (#3316): a feed older than
+    BRIDGE_PRICE_MAX_AGE reads as unavailable, so withdrawal releases and
+    withdrawal estimates refuse to pay out on a stale oracle — the monitor
+    treats ``None`` as transient and retries on the next poll.
     """
     if eth_price_usd is None:
-        eth_prices = await get_eth_prices()
+        eth_prices = await get_eth_prices_fresh()
         if not eth_prices:
             return None
         eth_price_usd = eth_prices["usd"]
