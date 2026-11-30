@@ -847,8 +847,8 @@ def _ipfs_add(data: bytes, filename: str = "result.bin") -> str:
 # Generation bounds (#1614): the payload itself is already capped at
 # _task_max_payload_bytes(), but a ~500 MiB prompt or an unbounded
 # num_predict would still pin the GPU for the whole 600 s timeout —
-# production_miner bounds the same call (num_predict + short prompt), so the
-# executor mirrors it.
+# miner_job_execution bounds the paid-job call the same way (#3684:
+# num_predict clamp + prompt cap), so the executor mirrors it.
 _OLLAMA_MAX_PROMPT_CHARS = int(os.environ.get("AGENT_EXECUTOR_OLLAMA_MAX_PROMPT_CHARS", "32000"))
 _OLLAMA_MAX_NUM_PREDICT = int(os.environ.get("AGENT_EXECUTOR_OLLAMA_MAX_NUM_PREDICT", "512"))
 
