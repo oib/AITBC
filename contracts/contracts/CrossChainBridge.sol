@@ -160,6 +160,10 @@ contract CrossChainBridge is Ownable, ReentrancyGuard, Pausable, EIP712 {
     event ValidatorRemoved(address indexed validator);
     event TokenSupported(address indexed token, uint256 bridgeLimit, uint256 fee);
     event ChainSupported(uint256 indexed chainId, string name, ChainType chainType);
+    // #3577: per-token/chain deactivation — only a whole-bridge pause could
+    // stop deposits to a dead target before.
+    event TokenActiveChanged(address indexed token, bool active);
+    event ChainActiveChanged(uint256 indexed chainId, bool active);
 
     // Modifiers
     modifier onlyActiveValidator() {
@@ -530,6 +534,9 @@ contract CrossChainBridge is Ownable, ReentrancyGuard, Pausable, EIP712 {
         require(tokenAddress != address(0), "Invalid token address");
         require(feePercentage <= MAX_FEE, "Fee too high");
 
+        // #3577: re-adding an already-supported token updates its config in
+        // place — pushing again would duplicate the list entry.
+        bool isNew = supportedTokens[tokenAddress].tokenAddress == address(0);
         supportedTokens[tokenAddress] = SupportedToken({
             tokenAddress: tokenAddress,
             isActive: true,
@@ -538,7 +545,9 @@ contract CrossChainBridge is Ownable, ReentrancyGuard, Pausable, EIP712 {
             requiresWhitelist: requiresWhitelist
         });
 
-        supportedTokenAddresses.push(tokenAddress);
+        if (isNew) {
+            supportedTokenAddresses.push(tokenAddress);
+        }
         emit TokenSupported(tokenAddress, bridgeLimit, feePercentage);
     }
 
@@ -560,6 +569,9 @@ contract CrossChainBridge is Ownable, ReentrancyGuard, Pausable, EIP712 {
         require(chainId > 0, "Invalid chain ID");
         require(chainId != block.chainid, "Cannot add current chain");
 
+        // #3577: re-adding an already-supported chain updates its config in
+        // place — pushing again would duplicate the list entry.
+        bool isNew = supportedChains[chainId].chainId == 0;
         supportedChains[chainId] = ChainConfig({
             chainId: chainId,
             chainType: chainType,
@@ -569,8 +581,30 @@ contract CrossChainBridge is Ownable, ReentrancyGuard, Pausable, EIP712 {
             avgBlockTime: avgBlockTime
         });
 
-        supportedChainIds.push(chainId);
+        if (isNew) {
+            supportedChainIds.push(chainId);
+        }
         emit ChainSupported(chainId, name, chainType);
+    }
+
+    /**
+     * @dev #3577: deactivate (or reactivate) a supported token without a
+     * whole-bridge pause — e.g. a dead target or a delisted asset.
+     */
+    function setTokenActive(address token, bool active) external onlyOwner {
+        require(supportedTokens[token].tokenAddress != address(0), "Token not supported");
+        supportedTokens[token].isActive = active;
+        emit TokenActiveChanged(token, active);
+    }
+
+    /**
+     * @dev #3577: deactivate (or reactivate) a supported chain without a
+     * whole-bridge pause.
+     */
+    function setChainActive(uint256 chainId, bool active) external onlyOwner {
+        require(supportedChains[chainId].chainId != 0, "Chain not supported");
+        supportedChains[chainId].isActive = active;
+        emit ChainActiveChanged(chainId, active);
     }
 
     /**
