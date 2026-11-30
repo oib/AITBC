@@ -11,9 +11,12 @@ from __future__ import annotations
 
 import io
 import json
+import subprocess
 import urllib.error
 from decimal import Decimal
+from threading import get_ident
 from typing import Any
+from unittest.mock import AsyncMock, MagicMock
 
 import pytest
 from fastapi.testclient import TestClient
@@ -26,6 +29,7 @@ from gpu_service.domain.gpu_market import (
     GPURegistry,
 )
 from gpu_service.services import edge_gpu_service as egs_mod
+from gpu_service.main import register_gpu
 from gpu_service.services.edge_gpu_service import EdgeGPUService, JobStateError
 from gpu_service.storage import DATABASE_URL, engine
 
@@ -198,6 +202,37 @@ async def test_complete_job_refuses_queued_job(fake_redis):
 # ---------------------------------------------------------------------------
 # nvidia-smi discovery parsing (subprocess faked)
 # ---------------------------------------------------------------------------
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("operation", ["register", "scan"])
+async def test_gpu_probes_run_outside_event_loop(monkeypatch, operation):
+    loop_thread = get_ident()
+    probe_threads = []
+
+    def fake_run(args, **kwargs):
+        probe_threads.append(get_ident())
+        if len(args) == 1:
+            stdout = "CUDA Version: 12.4"
+        elif operation == "register":
+            stdout = "0, Test Card, 8192, 1.0, 8.9, GPU-test"
+        else:
+            stdout = "0, Test Card, 8192, 1.0, GPU-test"
+        return subprocess.CompletedProcess(args, 0, stdout=stdout, stderr="")
+
+    monkeypatch.setattr(subprocess, "run", fake_run)
+    session = MagicMock(spec=AsyncSession)
+    result = MagicMock()
+    result.scalar_one_or_none.return_value = None
+    session.execute = AsyncMock(return_value=result)
+    if operation == "register":
+        registered = await register_gpu({"gpu_id": "gpu-test", "miner_id": "test"}, session, {})
+        assert registered["status"] == "registered"
+    else:
+        registered = await EdgeGPUService(session).discover_and_register_edge_gpus("test")
+        assert registered["discovery_method"] == "nvidia_smi"
+    assert len(probe_threads) == 2
+    assert all(thread != loop_thread for thread in probe_threads)
 
 
 def test_discover_gpus_parses_nvidia_smi(monkeypatch):
