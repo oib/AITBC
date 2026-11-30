@@ -84,6 +84,33 @@ proving and verification keys interchangeable. Use a matching artifact set
 from one tree; do not mix the workspace keys with the service keys.
 `COORDINATOR_ZK_CIRCUITS_DIR` overrides the coordinator's default tree.
 
+- `receipt_simple` was the *same circuit* in both trees (identical `.circom`, `.r1cs`,
+  `.wasm`) with **different key material under identical filenames** — two independent
+  `groth16 setup` runs, so a proof made with one tree's key did not verify against the
+  other's verification key. The circuit and its keys have since been removed from both
+  trees entirely.
+- `modular_ml_components` and `ml_training_verification` **were** different circuits in each
+  tree, and the `.zkey` files committed here were for a different circuit again:
+  `circuit_0000/0001.zkey` are 741-variable keys, the shape of `receipt_simple`, sitting beside
+  a 766-wire `modular_ml_components.r1cs`. They are not byte-identical to
+  `receipt_simple_000*.zkey`, so they are a *separate* ceremony for that circuit kept under a
+  generic name; nothing in the repository references them. They are left in place rather than
+  deleted — key material cannot be regenerated identically once its entropy is gone — but they
+  are not a key for anything in this directory that lacks one. As of V23-95 the ML sources are
+  byte-identical across both trees; as of #3739 the key material is too — this tree's
+  `.zkey`/`verification_key.json` files are byte-identical copies of the service tree's
+  canonical keys (`build-circuits.sh` installs there only), never a second ceremony.
+
+`tests/security/test_v2326_zk_artifacts.py` reads the binary headers and fails on both
+classes of mismatch, and `tests/unit/test_v2395_zk_circuit_tree_parity.py` fails if the two
+trees' ML sources or compiled artifacts stop matching — so the next divergence is caught by
+the suite rather than in production.
+
+To point the service at this tree instead of its in-package copy, set
+`COORDINATOR_ZK_CIRCUITS_DIR`. Key material is byte-identical across both trees and the
+parity test fails on a divergence — do not let that lapse, since a key swap silently
+invalidates every proof made with the other tree's keys (#3739).
+
 ### This tree's two ML circuits were unsatisfiable (V23-94, fixed in V23-95)
 
 `ml_training_verification.circom` and `modular_ml_components.circom` **here** could not produce
@@ -131,6 +158,13 @@ CIRCUITS_DIR=apps/zk-circuits PTAU=$SVC/pot12_final.ptau CIRCOM=/path/to/circom 
 Keep the `.circom` sources in sync across both trees. The build uses an external
 Circom 2.x binary (`CIRCOM` or `PATH`); `npm ci` in `apps/zk-circuits/` installs
 `snarkjs` and `circomlib`, not Circom itself.
+
+Both trees must be rebuilt from the same sources, or `tests/unit/test_v2395_zk_circuit_tree_parity.py`
+fails — deliberately. The artifacts are byte-identical when the sources are, so a diff there
+means one side was edited and not rebuilt. The same applies to key material: the ceremony
+writes only into the service tree, and its `.zkey`/`verification_key.json` outputs are copied
+into this tree — never re-run the ceremony per tree (#3739). The parity test covers the keys
+too, so a silent key swap fails the suite.
 
 `--install` updates compiled artifacts but does not update existing keys.
 `--ceremony` replaces key material and invalidates compatibility with old

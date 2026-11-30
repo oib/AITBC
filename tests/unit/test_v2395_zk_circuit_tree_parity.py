@@ -56,8 +56,10 @@ REPO = Path(__file__).resolve().parents[2]
 SERVICE_TREE = REPO / "apps" / "coordinator-api" / "src" / "coordinator_api" / "contexts" / "zk_applications" / "zk-circuits"
 BUILD_TREE = REPO / "apps" / "zk-circuits"
 
-# The circuits that exist in both trees. These are the two that drifted.
-SHARED_CIRCUITS = ("ml_training_verification", "modular_ml_components")
+# The circuits that exist in both trees. These are the two that drifted, plus
+# ml_inference_verification whose key material was missing from the build
+# tree entirely (#3739).
+SHARED_CIRCUITS = ("ml_inference_verification", "ml_training_verification", "modular_ml_components")
 
 TREES = {"service": SERVICE_TREE, "build": BUILD_TREE}
 
@@ -182,6 +184,28 @@ def test_verification_key_is_exported_from_that_proving_key(tree: str, circuit: 
     )
     # IC is one point per public signal plus one.
     assert len(vkey["IC"]) == vkey["nPublic"] + 1, f"{tree}/{circuit}: IC length disagrees with nPublic"
+
+
+@pytest.mark.parametrize("circuit", SHARED_CIRCUITS)
+def test_key_material_is_identical_in_both_trees(circuit: str) -> None:
+    """#3739: the trees held two independent phase-2 keys for the same circuit.
+
+    ``build-circuits.sh`` installs only into the service tree, so the service
+    tree's keys are canonical; the build tree's copies were a second,
+    non-interoperating ceremony. Keys and exported verification keys must be
+    byte-identical across the trees — a divergence means proofs made with one
+    tree's key stop verifying against the other's, silently.
+    """
+    for artifact in (f"{circuit}_0001.zkey", f"{circuit}_js/verification_key.json"):
+        service = SERVICE_TREE / artifact
+        build = BUILD_TREE / artifact
+        assert service.exists(), f"missing {service}"
+        assert build.exists(), f"missing {build}"
+        assert service.read_bytes() == build.read_bytes(), (
+            f"{artifact} differs between the trees. The service tree is canonical "
+            f"(build-circuits.sh installs there only) — copy it into the build tree; "
+            f"never re-run the ceremony per tree."
+        )
 
 
 def test_both_trees_agree_on_the_public_signal_layout() -> None:
