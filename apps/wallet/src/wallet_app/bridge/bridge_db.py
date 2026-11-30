@@ -29,11 +29,6 @@ if TYPE_CHECKING:
         update_deposit_status,
         update_deposit_tx_hash,
     )
-    from .bridge_db_prices import (
-        cleanup_old_prices,
-        get_all_time_average,
-        insert_price_history,
-    )
     from .bridge_db_sell import (
         _SELL_ETH_COMMITTED_STATUSES as _SELL_ETH_COMMITTED_STATUSES,
         _SELL_LOCK_KEYS as _SELL_LOCK_KEYS,
@@ -657,10 +652,6 @@ _NAME_TO_MODULE = {
     "get_monitor_state": "bridge_db_deposits",
     "get_deposit_scan_cursor": "bridge_db_deposits",
     "set_deposit_scan_cursor": "bridge_db_deposits",
-    # price_history
-    "insert_price_history": "bridge_db_prices",
-    "get_all_time_average": "bridge_db_prices",
-    "cleanup_old_prices": "bridge_db_prices",
     # eth_withdrawals + release-attempt audit
     "insert_withdrawal": "bridge_db_withdrawals",
     "get_withdrawal_by_ait_tx_hash": "bridge_db_withdrawals",
@@ -748,9 +739,6 @@ __all__ = [
     "get_deposits_by_recipient",
     "get_deposit_scan_cursor",
     "set_deposit_scan_cursor",
-    "insert_price_history",
-    "get_all_time_average",
-    "cleanup_old_prices",
     "insert_withdrawal",
     "get_withdrawal_by_ait_tx_hash",
     "get_pending_withdrawals",
