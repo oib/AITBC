@@ -17,6 +17,8 @@ Environment=PYTHONPATH=/opt/aitbc:/opt/aitbc/apps/agent-coordinator/src
 # therefore carry every variable the app needs; setup.sh consolidates
 # them at install time.
 EnvironmentFile=/etc/aitbc/aitbc-agent-coordinator.env
+# Keep the SIGHUP auth reload on the same file systemd reads at startup.
+Environment=AITBC_AUTH_ENV_FILES=/etc/aitbc/aitbc-agent-coordinator.env
 # Agent coordinator execution
 # DB files must not be world-readable (#3464).
 UMask=0077
