@@ -146,6 +146,17 @@ contract PerformanceAggregator is IPerformanceAggregator, Ownable, ReentrancyGua
     }
 
     /**
+     * @dev #3575: re-resolve registry integrations after ContractRegistry
+     * updateContract repoints an id — initialize() caches these once and
+     * would otherwise keep calling the stale implementation.
+     */
+    function refreshDependencies() external onlyOwner {
+        performanceVerifier = registry.getContract(keccak256(abi.encodePacked("PerformanceVerifier")));
+        agentBounty = registry.getContract(keccak256(abi.encodePacked("AgentBounty")));
+        agentStaking = registry.getContract(keccak256(abi.encodePacked("AgentStaking")));
+    }
+
+    /**
      * @dev Upgrade the contract
      */
     function upgrade(address newImplementation) external override onlyOwner {

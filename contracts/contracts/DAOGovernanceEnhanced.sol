@@ -222,6 +222,20 @@ contract DAOGovernanceEnhanced is IModularContract, Ownable, ReentrancyGuard, Pa
     }
 
     /**
+     * @dev #3575: re-resolve registry integrations after ContractRegistry
+     * updateContract repoints an id — initialize() caches these once and
+     * would otherwise keep calling the stale implementation.
+     */
+    function refreshDependencies() external onlyOwner {
+        treasuryManager = ITreasuryManager(_resolveIntegration("TreasuryManager"));
+        crossChainGovernance = ICrossChainGovernance(_resolveIntegration("CrossChainGovernance"));
+        performanceAggregator = IPerformanceAggregator(_resolveIntegration("PerformanceAggregator"));
+
+        if (address(treasuryManager) != address(0)) allowedTargets[address(treasuryManager)] = true;
+        if (address(crossChainGovernance) != address(0)) allowedTargets[address(crossChainGovernance)] = true;
+    }
+
+    /**
      * @dev Upgrade the contract
      */
     function upgrade(address newImplementation) external override onlyOwner {
