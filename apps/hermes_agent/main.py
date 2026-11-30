@@ -148,6 +148,40 @@ async def _require_run_credential(request: Request) -> None:
 
 _HERMES_HOME = os.getenv("HERMES_HOME", "/var/lib/aitbc/hermes")
 
+# AUDIT-HE-SHARED-HOME-MEMORY-CROSSES-BUYERS-1 (#3773): every paid run used to
+# share the service HERMES_HOME, so hermes loaded MEMORY.md/USER.md into each
+# run's system prompt — what one buyer made the agent remember reached every
+# later buyer, and every transcript accumulated in one state.db. Each run now
+# gets a throwaway HERMES_HOME inside its tempdir containing ONLY the
+# shop-controlled configuration a run needs to call the provider; memories/,
+# sessions/, state.db and every other per-tenant state path stay absent and
+# are discarded with the tempdir.
+#   _RUN_HOME_COPIES — small credential/config files copied per run (copy2
+#     keeps their restrictive modes; the tempdir itself is 0700).
+#   _RUN_HOME_LINKS — large read-only shop content symlinked in place; hermes
+#     treats skills/ as static SKILL.md definitions, never writes them.
+_RUN_HOME_COPIES = ("config.yaml", "auth.json", ".env", "SOUL.md")
+_RUN_HOME_LINKS = ("skills",)
+
+
+def _prepare_run_home(run_home: str) -> None:
+    """Populate ``run_home`` with the shop config a hermes run needs.
+
+    Anything not in the allowlists above — memories/, sessions/, state.db,
+    caches, logs, history — is simply absent, so nothing one buyer's run
+    wrote can be read by the next.
+    """
+    os.mkdir(run_home, 0o700)
+    for name in _RUN_HOME_COPIES:
+        src = os.path.join(_HERMES_HOME, name)
+        if os.path.isfile(src):
+            shutil.copy2(src, os.path.join(run_home, name))
+    for name in _RUN_HOME_LINKS:
+        src = os.path.join(_HERMES_HOME, name)
+        if os.path.isdir(src):
+            os.symlink(src, os.path.join(run_home, name))
+
+
 _REASONING_LEVELS = {"none", "minimal", "low", "medium", "high", "xhigh", "max", "ultra"}
 
 # AUDIT-EDGE-HERMES-PROMPT-ARGV (#3779): the buyer's prompt must never appear
@@ -542,6 +576,14 @@ async def _run_hermes_inner(
         prompt_path = _write_prompt_file(tmpdir, request.prompt)
         command = _build_command(request, usage_path, prompt_path)
 
+        # #3773: per-run HERMES_HOME — shop config only, no shared memory,
+        # sessions or state.db. The child env override below is what hermes
+        # actually reads; the service's own HERMES_HOME stays untouched.
+        run_home = os.path.join(tmpdir, "hermes_home")
+        _prepare_run_home(run_home)
+        child_env = _hermes_child_env()
+        child_env["HERMES_HOME"] = run_home
+
         t_start = time.time()
         # Async subprocess keeps the event loop free for the duration of the
         # run (up to max_time) so /health stays responsive; on timeout the
@@ -551,7 +593,7 @@ async def _run_hermes_inner(
             cwd=tmpdir,
             stdout=asyncio.subprocess.PIPE,
             stderr=asyncio.subprocess.PIPE,
-            env=_hermes_child_env(),
+            env=child_env,
             start_new_session=True,
         )
         timed_out = False
