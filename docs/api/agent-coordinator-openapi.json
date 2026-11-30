@@ -1955,7 +1955,7 @@
           "agent-messaging"
         ],
         "summary": "Get Message History",
-        "description": "Get message history with optional filters.\n\nEnforce mode: an authenticated non-admin principal may only read its own\nrecords \u2014 ``sender_id``/``receiver_id`` filters must equal its agent_id,\nand an unfiltered query returns only messages it is a party to (never\n``get_all_messages``). Admin principals keep the full view. Advisory\nrequires a principal (#1846) but keeps the open record scope (mismatches\nare logged); disabled keeps the historical open behaviour.",
+        "description": "Get message history with optional filters.\n\nEnforce mode: an authenticated non-admin principal may only read its own\nrecords \u2014 single-sided ``sender_id``/``receiver_id`` filters must equal\nits agent_id, a pair filter is allowed when the caller is either side,\nand an unfiltered query returns only messages it is a party to (never\n``get_all_messages``). ``total`` is the filtered count, not the\nsystem-wide message count (#3444). Admin principals keep the full view.\nAdvisory requires a principal (#1846) but keeps the open record scope\n(mismatches are logged); disabled keeps the historical open behaviour.",
         "operationId": "get_message_history_api_v1_agent_messages_history_get",
         "parameters": [
           {
