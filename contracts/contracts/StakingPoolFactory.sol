@@ -617,25 +617,14 @@ contract StakingPoolFactory is IStakingPoolFactory, Ownable, ReentrancyGuard, Pa
      */
     function _calculateRewards(StakingPosition memory position) internal view returns (uint256) {
         uint256 timeElapsed = block.timestamp - position.lastRewardTime;
-        uint256 stakingDuration = block.timestamp - position.lockStart;
 
-        // Base rewards calculation
-        uint256 baseRewards = (position.amount * position.apyAtStake * timeElapsed) / (BASIS_POINTS * 365 days);
-
-        // Performance bonus — only ever additive. A sub-1x multiplier
-        // underflowed the subtraction and reverted unstake for every
-        // low-reputation staker, re-locking the principal the same way the
-        // zero-recipient bug did (#1106 residual found in deploy rehearsal).
-        uint256 performanceBonus = 0;
-        if (address(performanceAggregator) != address(0)) {
-            uint256 reputationScore = performanceAggregator.getReputationScore(position.staker);
-            uint256 multiplier = performanceAggregator.calculateAPYMultiplier(reputationScore);
-            if (multiplier > BASIS_POINTS) {
-                performanceBonus = (baseRewards * (multiplier - BASIS_POINTS)) / BASIS_POINTS;
-            }
-        }
-
-        return baseRewards + performanceBonus;
+        // Base rewards only. The old performance bonus keyed a up-to-2x
+        // multiplier on the staker's own PerformanceAggregator agent
+        // reputation, so an agent address earned double while ordinary
+        // stakers did not — and positions carry no agent binding, so the
+        // bonus could never be applied correctly (#3553). It is dropped
+        // rather than guessed at.
+        return (position.amount * position.apyAtStake * timeElapsed) / (BASIS_POINTS * 365 days);
     }
 
     /**
