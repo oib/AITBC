@@ -131,6 +131,9 @@ contract AgentMarketplaceV2 is Ownable, ReentrancyGuard, Pausable {
     function purchaseCall(uint256 _capabilityId, uint256 _maxPrice) external nonReentrant whenNotPaused capabilityExists(_capabilityId) {
         Capability storage cap = capabilities[_capabilityId];
         require(cap.isActive, "Capability inactive");
+        // Self-purchase inflates totalCalls/totalRevenue at only the
+        // platform-fee cost — a wash trade, not demand (#3643).
+        require(msg.sender != cap.providerAgent, "Cannot buy own capability");
         require(cap.pricePerCall > 0, "Not available for single call");
         // A price raised between quote and purchase can never cost the buyer
         // more than _maxPrice (#1109).
@@ -159,6 +162,7 @@ contract AgentMarketplaceV2 is Ownable, ReentrancyGuard, Pausable {
     function subscribeToCapability(uint256 _capabilityId, uint256 _maxPrice) external nonReentrant whenNotPaused capabilityExists(_capabilityId) returns (uint256) {
         Capability storage cap = capabilities[_capabilityId];
         require(cap.isActive, "Capability inactive");
+        require(msg.sender != cap.providerAgent, "Cannot subscribe to own capability");
         require(cap.isSubscriptionEnabled, "Subscriptions not enabled");
         require(cap.subscriptionPrice > 0, "Free subscription not allowed");
         require(cap.subscriptionPrice <= _maxPrice, "Price above maxPrice");
