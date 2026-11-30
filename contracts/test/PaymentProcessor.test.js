@@ -73,14 +73,13 @@ describe("PaymentProcessor", function () {
       ).to.be.revertedWith("payment token cannot be zero address");
     });
 
-    it("Should reject zero AI power rental", async function () {
+    it("Should deploy with the unused rental dep unset (#3528)", async function () {
       const PaymentProcessor = await ethers.getContractFactory("PaymentProcessor");
-      await expect(
-        PaymentProcessor.deploy(
-          await token.getAddress(),
-          ethers.ZeroAddress
-        )
-      ).to.be.revertedWith("AI power rental cannot be zero address");
+      const c = await PaymentProcessor.deploy(
+        await token.getAddress(),
+        ethers.ZeroAddress
+      );
+      await c.waitForDeployment();
     });
   });
 

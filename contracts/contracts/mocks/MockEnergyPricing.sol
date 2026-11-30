@@ -9,6 +9,10 @@ contract MockEnergyPricing is IEnergyPricing {
     uint256 public constant MAX_SETTLEMENT_UNIT_SCALE = 1e36;
     /// @dev The floor is denominated at the 18-decimal token's atomic-per-token scale.
     uint256 private constant TOKEN_SCALE = 1e18;
+    /// @dev _floor is the floor for the reference job: 1 GPU for 3600 s at
+    /// TOKEN_SCALE settlement units. Real jobs scale linearly in gpuCount
+    /// and durationSeconds, like DynamicPricing.
+    uint256 private constant REFERENCE_DURATION_SECONDS = 3600;
     EnergyProfile private _profile;
     EnergyRate private _rate;
     uint256 private _floor;
@@ -52,19 +56,29 @@ contract MockEnergyPricing is IEnergyPricing {
 
     function getEnergyFloor(
         string calldata,
-        uint256,
-        uint256,
+        uint256 _gpuCount,
+        uint256 _durationSeconds,
         uint256 _settlementUnitScale
     ) external view override returns (uint256 netFloor, bool valid, string memory reason) {
         // #3509: the mock used to ignore the scale entirely, so a caller could
         // pass scale=1 and receive the full floor — the exact collapse the
         // real DynamicPricing implementation prices correctly. Mirror its
-        // contract: out-of-range scales are invalid, in-range scales rescale
-        // the floor linearly (the real floor is proportional to the scale).
+        // contract: out-of-range inputs are invalid, and the floor is
+        // computed from gpuCount, durationSeconds and the settlement scale —
+        // an argument-blind mock would hide exactly the class of bug #3509
+        // fixed in EscrowService (#3528).
+        if (_gpuCount == 0) {
+            return (0, false, "invalid gpu count");
+        }
+        if (_durationSeconds == 0) {
+            return (0, false, "invalid duration");
+        }
         if (_settlementUnitScale == 0 || _settlementUnitScale > MAX_SETTLEMENT_UNIT_SCALE) {
             return (0, false, "invalid settlement scale");
         }
-        return (Math.mulDiv(_floor, _settlementUnitScale, TOKEN_SCALE), _floorValid, "");
+        uint256 gpuSeconds = Math.mulDiv(_floor, _gpuCount, 1);
+        gpuSeconds = Math.mulDiv(gpuSeconds, _durationSeconds, REFERENCE_DURATION_SECONDS);
+        return (Math.mulDiv(gpuSeconds, _settlementUnitScale, TOKEN_SCALE), _floorValid, "");
     }
 
     function setEnergyPublisher(address publisher) external override {
@@ -89,6 +103,8 @@ contract MockEnergyPricing is IEnergyPricing {
         _rate.aitPerEur = aitPerEur;
         _rate.observedAt = observedAt;
         _rate.sourceKind = sourceKind;
+        _rate.version += 1;
+        _rate.submittedAt = block.timestamp;
     }
 
     function setMaxRateAge(uint256) external override {}

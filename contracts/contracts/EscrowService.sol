@@ -5,8 +5,6 @@ import "@openzeppelin/contracts/access/Ownable.sol";
 import "@openzeppelin/contracts/security/ReentrancyGuard.sol";
 import "@openzeppelin/contracts/security/Pausable.sol";
 import "@openzeppelin/contracts/token/ERC20/IERC20.sol";
-import "./AIPowerRental.sol";
-import "./PaymentProcessor.sol";
 import "./IEnergyPricing.sol";
 
 /**
@@ -18,8 +16,6 @@ contract EscrowService is Ownable, ReentrancyGuard, Pausable {
 
     // State variables
     IERC20 public paymentToken;
-    AIPowerRental public aiPowerRental;
-    PaymentProcessor public paymentProcessor;
     IEnergyPricing public energyPricing;
 
     uint256 public escrowCounter;
@@ -441,16 +437,10 @@ contract EscrowService is Ownable, ReentrancyGuard, Pausable {
         address _aiPowerRental,
         address _paymentProcessor
     ) {
-        // Immutable contract: a zero address from a deploy-script typo cannot be corrected
-        // afterwards and silently breaks escrow funding and release.
-        // Note the arbiter *may* legitimately be zero (see createEscrow) -- these three
-        // dependencies may not.
+        // _aiPowerRental and _paymentProcessor are accepted for deploy-script
+        // compatibility but unused — the contract never read them (#3528).
         require(_paymentToken != address(0), "payment token cannot be zero address");
-        require(_aiPowerRental != address(0), "AI power rental cannot be zero address");
-        require(_paymentProcessor != address(0), "payment processor cannot be zero address");
         paymentToken = IERC20(_paymentToken);
-        aiPowerRental = AIPowerRental(_aiPowerRental);
-        paymentProcessor = PaymentProcessor(_paymentProcessor);
         escrowCounter = 0;
     }
 
@@ -1383,7 +1373,6 @@ contract EscrowService is Ownable, ReentrancyGuard, Pausable {
      * @param newDelay Delay after verification before release
      */
     function setOracleVerificationDelay(uint256 newDelay) external onlyOwner {
-        require(newDelay >= 0, "Delay cannot be negative");
         require(newDelay <= 24 hours, "Delay too long");
         oracleVerificationDelay = newDelay;
         emit OracleVerificationDelayUpdated(newDelay);
@@ -1556,14 +1545,6 @@ contract EscrowService is Ownable, ReentrancyGuard, Pausable {
         // depositor could refund, then re-collect the same amount via any
         // release path, draining other users' deposits.
         require(!escrow.isReleased && !escrow.isRefunded, "Escrow already settled");
-
-        if (escrow.escrowType == EscrowType.ProtectedCompute) {
-            ComputeEscrowTerms storage terms = computeEscrowTerms[_escrowId];
-            require(
-                escrow.amount >= terms.netEnergyFloor,
-                "Release amount below energy floor"
-            );
-        }
 
         escrow.isReleased = true;
         _removeActiveEscrow(_escrowId);

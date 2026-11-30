@@ -5,7 +5,6 @@ import "@openzeppelin/contracts/token/ERC20/IERC20.sol";
 import "@openzeppelin/contracts/access/Ownable.sol";
 import "@openzeppelin/contracts/security/ReentrancyGuard.sol";
 import "@openzeppelin/contracts/security/Pausable.sol";
-import "./AIPowerRental.sol";
 
 /**
  * @title AITBC Payment Processor
@@ -16,7 +15,6 @@ contract PaymentProcessor is Ownable, ReentrancyGuard, Pausable {
 
     // State variables
     IERC20 public paymentToken;
-    AIPowerRental public aiPowerRental;
 
     // #3525: payments and escrows draw from separate counters and both
     // start at 1, so id 0 is never a valid payment/escrow — getPayment() can
@@ -252,12 +250,10 @@ contract PaymentProcessor is Ownable, ReentrancyGuard, Pausable {
 
     // Constructor
     constructor(address _paymentToken, address _aiPowerRental) {
-        // A zero address here is unrecoverable: the contract is immutable, so a deploy
-        // script typo permanently bricks every payment path with no way to correct it.
+        // _aiPowerRental is accepted for deploy-script compatibility but
+        // unused — the contract never read it (#3528).
         require(_paymentToken != address(0), "payment token cannot be zero address");
-        require(_aiPowerRental != address(0), "AI power rental cannot be zero address");
         paymentToken = IERC20(_paymentToken);
-        aiPowerRental = AIPowerRental(_aiPowerRental);
         paymentCounter = 1;
         escrowCounter = 1;
     }
