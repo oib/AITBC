@@ -182,7 +182,8 @@ def verify_deposit(
     success = update_deposit_status(deposit["id"], "verified", expected_statuses={"pending"})
 
     if not success:
-        raise HTTPException(status_code=500, detail="Failed to update deposit status")
+        # CAS lost to a concurrent writer — the row moved on, not a server fault.
+        raise HTTPException(status_code=409, detail="Deposit status changed concurrently")
 
     return {"success": True, "message": "Deposit verified", "deposit_id": deposit["id"]}
 
@@ -223,7 +224,8 @@ def complete_deposit(
     success = update_deposit_status(deposit["id"], "completed", expected_statuses={"verified"})
 
     if not success:
-        raise HTTPException(status_code=500, detail="Failed to update deposit status")
+        # CAS lost to a concurrent writer — the row moved on, not a server fault.
+        raise HTTPException(status_code=409, detail="Deposit status changed concurrently")
 
     return {"success": True, "message": "Deposit completed", "deposit_id": deposit["id"]}
 
@@ -428,16 +430,38 @@ async def get_bridge_price() -> dict[str, Any]:
     }
 
 
+# Largest body amount the bridge will price: 1e18 units is already orders of
+# magnitude above any real ETH/AIT quantity, and anything bigger crashes
+# Decimal quantize() (context precision 28) downstream — a client-triggerable
+# 500 (#3318).
+_MAX_REASONABLE_AMOUNT = Decimal("1000000000000000000")
+
+
+def _positive_decimal_field(body: dict[str, Any], field: str) -> Decimal:
+    """Parse a required positive finite Decimal from a JSON body (#3318).
+
+    ``Decimal(str(...))`` accepts "NaN"/"sNaN"/"Infinity" — and arbitrarily
+    huge finite values — which then crash ``<=`` comparisons and
+    ``quantize()`` downstream. Reject anything non-finite, non-positive or
+    absurd here with a 400.
+    """
+    try:
+        value = Decimal(str(body.get(field, 0)))
+    except Exception as exc:
+        raise HTTPException(status_code=400, detail=f"{field} must be a number") from exc
+    if not value.is_finite():
+        raise HTTPException(status_code=400, detail=f"{field} must be a finite number")
+    if value <= 0:
+        raise HTTPException(status_code=400, detail=f"{field} must be positive")
+    if value >= _MAX_REASONABLE_AMOUNT:
+        raise HTTPException(status_code=400, detail=f"{field} is unreasonably large")
+    return value
+
+
 @bridge_router.post("/deposit")
 async def bridge_deposit(request: Request, body: dict[str, Any]) -> dict[str, Any]:
     """Calculate bridge deposit instructions and estimate."""
-    try:
-        eth_amount = Decimal(str(body.get("eth_amount", 0)))
-    except Exception as exc:
-        raise HTTPException(status_code=400, detail="eth_amount must be a number") from exc
-
-    if eth_amount <= 0:
-        raise HTTPException(status_code=400, detail="eth_amount must be positive")
+    eth_amount = _positive_decimal_field(body, "eth_amount")
 
     ait_address = body.get("ait_address") or ""
     if not ait_address:
@@ -549,7 +573,9 @@ async def exchange_price_json() -> dict[str, Any]:
     """Price ticker JSON used by the website."""
     rate_info = await get_exchange_rate()
     if not rate_info["success"]:
-        return {"error": rate_info.get("error", "Price unavailable")}
+        # #3318: a ticker endpoint answering 200 {"error": ...} hides an
+        # outage from monitors — surface it as a real error status.
+        raise HTTPException(status_code=503, detail=rate_info.get("error", "Price unavailable"))
     return {
         "price_usd": str(rate_info["ait_usd"]),
         "price_eur": str(rate_info.get("ait_eur") or AIT_REFERENCE_PRICE_EUR),
@@ -564,13 +590,7 @@ async def exchange_price_json() -> dict[str, Any]:
 @bridge_router.post("/withdraw/estimate")
 async def bridge_withdraw_estimate(body: dict[str, Any]) -> dict[str, Any]:
     """Estimate the ETH amount for a given AIT withdrawal."""
-    try:
-        ait_amount = Decimal(str(body.get("ait_amount", 0)))
-    except Exception as exc:
-        raise HTTPException(status_code=400, detail="ait_amount must be a number") from exc
-
-    if ait_amount <= 0:
-        raise HTTPException(status_code=400, detail="ait_amount must be positive")
+    ait_amount = _positive_decimal_field(body, "ait_amount")
 
     eth_address = body.get("eth_address") or ""
     if not eth_address:
@@ -608,16 +628,38 @@ def _configured_chain_id() -> str:
         raise HTTPException(status_code=503, detail="Chain id is not configured") from exc
 
 
+async def _resolve_withdraw_nonce(from_address: str, blockchain_rpc_url: str) -> int:
+    """Fetch the account nonce for an unsigned BRIDGE_WITHDRAW (#3318).
+
+    Upstream status maps through — an unknown from_address is a client
+    error (404), upstream 5xx is our bad gateway (502), timeouts 504 — and
+    the internal RPC URL never reaches the client.
+    """
+    try:
+        account_resp = await SharedHttpClient.get(f"{blockchain_rpc_url}/rpc/account/{from_address}", timeout=10.0)
+        account_resp.raise_for_status()
+        account_data = account_resp.json()
+        # #3044: a malformed 200 must not fabricate nonce 0 into the unsigned
+        # BRIDGE_WITHDRAW the caller is about to sign — require_account_nonce
+        # raises → the except below answers 503, fail closed.
+        return require_account_nonce(account_data, context=from_address)
+    except httpx.HTTPStatusError as exc:
+        if exc.response.status_code == 404:
+            raise HTTPException(status_code=404, detail="Unknown from_address") from exc
+        raise HTTPException(status_code=502, detail="Blockchain RPC error") from exc
+    except httpx.TimeoutException as exc:
+        raise HTTPException(status_code=504, detail="Blockchain RPC timed out") from exc
+    except httpx.TransportError as exc:
+        raise HTTPException(status_code=502, detail="Blockchain RPC unreachable") from exc
+    except _OPS_ERRORS as exc:
+        logger.exception("Failed to resolve account nonce for %s", from_address)
+        raise HTTPException(status_code=503, detail="Failed to build transaction") from exc
+
+
 @bridge_router.post("/withdraw/build")
 async def bridge_withdraw_build(body: dict[str, Any]) -> dict[str, Any]:
     """Build an unsigned BRIDGE_WITHDRAW transaction for the caller to sign."""
-    try:
-        ait_amount = Decimal(str(body.get("ait_amount", 0)))
-    except Exception as exc:
-        raise HTTPException(status_code=400, detail="ait_amount must be a number") from exc
-
-    if ait_amount <= 0:
-        raise HTTPException(status_code=400, detail="ait_amount must be positive")
+    ait_amount = _positive_decimal_field(body, "ait_amount")
 
     eth_address = body.get("eth_address") or ""
     if not eth_address:
@@ -646,17 +688,7 @@ async def bridge_withdraw_build(body: dict[str, Any]) -> dict[str, Any]:
     blockchain_rpc_url = os.getenv("BLOCKCHAIN_RPC_URL", "http://localhost:8202")
     chain_id = _configured_chain_id()
 
-    try:
-        account_resp = await SharedHttpClient.get(f"{blockchain_rpc_url}/rpc/account/{from_address}", timeout=10.0)
-        account_resp.raise_for_status()
-        account_data = account_resp.json()
-        # #3044: a malformed 200 must not fabricate nonce 0 into the unsigned
-        # BRIDGE_WITHDRAW the caller is about to sign — require_account_nonce
-        # raises → the except below answers 503, fail closed.
-        nonce = require_account_nonce(account_data, context=from_address)
-    except Exception as exc:
-        logger.exception("Unhandled exception")
-        raise HTTPException(status_code=503, detail="Internal server error") from exc
+    nonce = await _resolve_withdraw_nonce(from_address, blockchain_rpc_url)
 
     fee_ait = Decimal("0.01")
     amount_units = ait_to_units(ait_amount)
@@ -675,9 +707,11 @@ async def bridge_withdraw_build(body: dict[str, Any]) -> dict[str, Any]:
 
     return {
         "status": "ready",
-        "message": "Sign this transaction and submit it to the blockchain RPC",
+        "message": "Sign this transaction and submit it via /v1/bridge/withdraw/submit",
         "instructions": {
-            "submit_to": f"{blockchain_rpc_url}/rpc/transaction",
+            # #3318: the internal RPC URL stays server-side; the public relay
+            # route is the submit target clients should use.
+            "submit_to": "/v1/bridge/withdraw/submit",
             "method": "POST",
             "body": unsigned_tx,
         },
@@ -707,10 +741,28 @@ async def bridge_withdraw_submit(request: Request, body: dict[str, Any]) -> dict
             response = await client.post(f"{blockchain_rpc_url}/rpc/transaction", json=signed_tx)
             response.raise_for_status()
             result = response.json()
-    except Exception as exc:
-        raise HTTPException(status_code=400, detail=f"Failed to submit transaction: {exc}") from exc
+    except httpx.HTTPStatusError as exc:
+        # #3318: upstream 4xx means the signed tx itself was refused (client
+        # error); upstream 5xx is our bad gateway. The RPC error text — which
+        # embeds the internal URL — never reaches the client.
+        if exc.response.status_code < 500:
+            raise HTTPException(status_code=400, detail="Blockchain rejected the transaction") from exc
+        raise HTTPException(status_code=502, detail="Blockchain RPC error") from exc
+    except httpx.TimeoutException as exc:
+        raise HTTPException(status_code=504, detail="Blockchain RPC timed out") from exc
+    except httpx.TransportError as exc:
+        raise HTTPException(status_code=502, detail="Blockchain RPC unreachable") from exc
+    except _OPS_ERRORS as exc:
+        raise HTTPException(status_code=502, detail="Blockchain RPC returned an unreadable response") from exc
 
+    if not isinstance(result, dict):
+        raise HTTPException(status_code=502, detail="Blockchain RPC returned an unreadable response")
     tx_hash = result.get("transaction_hash") or result.get("tx_hash") or ""
+    if not tx_hash:
+        # #3318: 'submitted' with no hash is a lie — the relay cannot name
+        # what it submitted, so treat the upstream contract violation as a
+        # bad gateway rather than reporting success.
+        raise HTTPException(status_code=502, detail="Blockchain RPC returned no transaction hash")
     return {
         "status": "submitted",
         "ait_tx_hash": tx_hash,
@@ -804,12 +856,7 @@ from .bridge_routes_sell import (
 
 def _validate_sell_quote_params(body: dict[str, Any]) -> tuple[Decimal, str, str]:
     """Validate the sell-quote body; returns (ait_amount, eth_address, ait_address)."""
-    try:
-        ait_amount = Decimal(str(body.get("ait_amount", 0)))
-    except Exception as exc:
-        raise HTTPException(status_code=400, detail="ait_amount must be a number") from exc
-    if ait_amount <= 0:
-        raise HTTPException(status_code=400, detail="ait_amount must be positive")
+    ait_amount = _positive_decimal_field(body, "ait_amount")
 
     min_sell = Decimal(os.getenv("MIN_AIT_WITHDRAW", "0.01"))
     if ait_amount < min_sell:
