@@ -88,6 +88,7 @@ contract DynamicPricing is Ownable, ReentrancyGuard, Pausable, IEnergyPricing {
         bool isActive;
         uint256 lastTriggered;
         string notificationMethod;
+        address creator;
     }
 
     // Enums
@@ -136,16 +137,23 @@ contract DynamicPricing is Ownable, ReentrancyGuard, Pausable, IEnergyPricing {
     uint256 public forecastCounter;
     uint256 public alertCounter;
 
-    // Alert spam control (#1121): free uncapped alerts let anyone grow
-    // activePriceAlerts until _checkPriceAlerts inside updateMarketData ran
-    // out of gas and the oracle could no longer publish prices. Cap per
-    // subscriber, let subscribers cancel (swap-and-pop keeps the array
-    // short), and bound the per-update scan with a rotating cursor so a
-    // long queue defers, never blocks, the price update.
+    // Alert spam control (#1121, #3638): free uncapped alerts let anyone
+    // grow activePriceAlerts until _checkPriceAlerts inside
+    // updateMarketData ran out of gas and the oracle could no longer
+    // publish prices. Cap per subscriber AND per caller — the subscriber
+    // cap alone was keyed on a caller-chosen address, so one EOA could
+    // queue unlimited alerts under rotating subscriber ids. Subscribers
+    // cancel (swap-and-pop keeps the array short), and the per-update
+    // scan is bounded with a rotating cursor so a long queue defers,
+    // never blocks, the price update.
     uint256 public constant MAX_ALERTS_PER_SUBSCRIBER = 50;
+    uint256 public constant MAX_ALERTS_PER_CALLER = 50;
     uint256 public constant MAX_ALERT_CHECKS_PER_UPDATE = 100;
     uint256 public alertCheckCursor;
     mapping(address => uint256) public subscriberAlertCount;
+    // #3638: the cap is only meaningful when keyed on the caller — a
+    // caller-chosen _subscriber let one EOA queue unlimited alerts.
+    mapping(address => uint256) public creatorAlertCount;
     mapping(uint256 => uint256) public alertActiveIndex;
 
     // Events
@@ -468,7 +476,14 @@ contract DynamicPricing is Ownable, ReentrancyGuard, Pausable, IEnergyPricing {
     ) external nonReentrant whenNotPaused returns (uint256) {
         require(_subscriber != address(0), "Invalid subscriber");
         require(_thresholdPrice > 0, "Invalid threshold price");
+        // The scan only evaluates PriceAbove/PriceBelow — accepting the
+        // other types queued alerts that could never fire (#3638).
+        require(
+            _alertType == PriceAlertType.PriceAbove || _alertType == PriceAlertType.PriceBelow,
+            "Unsupported alert type"
+        );
         require(subscriberAlertCount[_subscriber] < MAX_ALERTS_PER_SUBSCRIBER, "Alert cap reached");
+        require(creatorAlertCount[msg.sender] < MAX_ALERTS_PER_CALLER, "Caller alert cap reached");
 
         uint256 alertId = alertCounter++;
 
@@ -480,12 +495,14 @@ contract DynamicPricing is Ownable, ReentrancyGuard, Pausable, IEnergyPricing {
             currentPrice: 0,
             isActive: true,
             lastTriggered: 0,
-            notificationMethod: _notificationMethod
+            notificationMethod: _notificationMethod,
+            creator: msg.sender
         });
 
         alertActiveIndex[alertId] = activePriceAlerts.length;
         activePriceAlerts.push(alertId);
         subscriberAlertCount[_subscriber]++;
+        creatorAlertCount[msg.sender]++;
 
         return alertId;
     }
@@ -502,6 +519,7 @@ contract DynamicPricing is Ownable, ReentrancyGuard, Pausable, IEnergyPricing {
 
         alert.isActive = false;
         subscriberAlertCount[alert.subscriber]--;
+        creatorAlertCount[alert.creator]--;
 
         uint256 index = alertActiveIndex[_alertId];
         uint256 lastId = activePriceAlerts[activePriceAlerts.length - 1];
