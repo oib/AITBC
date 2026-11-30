@@ -43,12 +43,14 @@ The target database is resolved through `aitbc_edge.config.settings` — the sam
 running service uses, so the two cannot disagree — and **printed to stderr before anything
 runs**. Check that line before letting a migration proceed.
 
-**The override variable is `URL`, not `DATABASE_URL`.** `DatabaseConfig` is a `BaseSettings`
-with no `env_prefix`, so its `url` field maps to the bare name; `DATABASE_URL` is silently
-ignored and the deployed database is used instead. To run against a copy:
+To override the Edge migration target, set both `DATABASE_ADAPTER` and
+`DATABASE_URL`. The URL scheme must match the adapter; bare `URL` and
+`ADAPTER` are ignored. A lone `DATABASE_URL` does not redirect Edge.
+To run against an existing scratch copy:
 
 ```bash
-URL=sqlite:///path/to/copy.db PYTHONPATH=src ../../venv/bin/python -m alembic upgrade head
+DATABASE_ADAPTER=sqlite DATABASE_URL=sqlite:////path/to/copy.db \
+  PYTHONPATH=src ../../venv/bin/python -m alembic upgrade head
 ```
 
 ## Paid compute admission
