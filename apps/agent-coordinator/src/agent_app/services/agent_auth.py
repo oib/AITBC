@@ -166,6 +166,24 @@ async def _bound_identity(agent_id: str) -> str | None:
     return agent.identity_address
 
 
+def _stored_admin(subject: Any, admin_roles: frozenset[str], claim_admin: bool) -> bool:
+    """#3432: reconcile an admin claim with the persisted RBAC store.
+
+    The store is the source of truth for users it knows, so a demoted
+    operator's still-valid JWT stops resolving admin here immediately.
+    Subjects the store does not know (agent tokens, pre-store users) keep
+    their token claim — stores that never saw an assignment stay empty.
+    """
+    if subject is None:
+        return claim_admin
+    from aitbc.auth.permissions import permission_manager
+
+    stored = permission_manager.get_user_role(str(subject))
+    if stored.get("status") != "success":
+        return claim_admin
+    return stored["role"] in admin_roles
+
+
 async def jwt_principal(token: str | None) -> AgentPrincipal | None:
     """Resolve a JWT bearer token to a principal, or ``None`` if invalid."""
     if not token:
@@ -202,14 +220,31 @@ async def jwt_principal(token: str | None) -> AgentPrincipal | None:
         if not wallet_matches:
             logger.warning("agent_auth=fail reason=wallet_binding_mismatch agent_id=%s", agent_id)
             return None
-        return AgentPrincipal(agent_id=agent_id, wallet=wallet, auth_type="jwt", is_admin=role == "admin")
+        subject = payload.get("sub") or payload.get("user_id")
+        return AgentPrincipal(
+            agent_id=agent_id,
+            wallet=wallet,
+            auth_type="jwt",
+            is_admin=_stored_admin(subject, frozenset({"admin"}), role == "admin"),
+        )
     if role in _OPERATOR_ROLES:
-        return AgentPrincipal(agent_id=OPERATOR_AGENT_ID, auth_type="jwt", is_admin=True)
+        subject = payload.get("sub") or payload.get("user_id")
+        return AgentPrincipal(
+            agent_id=OPERATOR_AGENT_ID,
+            auth_type="jwt",
+            is_admin=_stored_admin(subject, _OPERATOR_ROLES, True),
+        )
     subject = payload.get("sub") or payload.get("user_id")
     if subject:
         # A valid non-agent token is still *a* principal (enough for
         # /ws/status); it binds to its subject and matches no agent_id.
-        return AgentPrincipal(agent_id=str(subject), auth_type="jwt", is_admin=False)
+        # The store decides admin in both directions (#3432): a promotion
+        # takes effect on the stale low-role claim, a demotion revokes it.
+        return AgentPrincipal(
+            agent_id=str(subject),
+            auth_type="jwt",
+            is_admin=_stored_admin(subject, _OPERATOR_ROLES, False),
+        )
     return None
 
 
