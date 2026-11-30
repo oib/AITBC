@@ -33,6 +33,7 @@ from uuid import uuid4
 from fastapi import WebSocket
 
 from aitbc.constants import BLOCKCHAIN_RPC_URL
+from aitbc.crypto.transaction_service import FAUCET_SIGNER_LOCK
 from aitbc.utils.units import ait_to_units, format_ait
 
 from . import agent_stream as _agent_stream
@@ -592,18 +593,21 @@ def _sign_submit_claim(wallet_address: str, amount: int, claim_id: str) -> tuple
     (#3402) — the ledger must never show FAILED for a payout that may have
     landed.
     """
-    transaction = _agent_stream.TransactionService().generate_signed_transaction(wallet_address, amount)
-    if not transaction:
-        _finish_claimed_coin_request(claim_id, "", failed=True)
-        return "", {"action": "coin_request_failed", "error": "Failed to generate signed transaction"}
+    # FAUCET_SIGNER_LOCK serialises nonce read→sign→submit against the
+    # /execute path — both draw on the same faucet account (#3407).
+    with FAUCET_SIGNER_LOCK:
+        transaction = _agent_stream.TransactionService().generate_signed_transaction(wallet_address, amount)
+        if not transaction:
+            _finish_claimed_coin_request(claim_id, "", failed=True)
+            return "", {"action": "coin_request_failed", "error": "Failed to generate signed transaction"}
 
-    # #3402: record the attempt nonce on the claim BEFORE submit — if the
-    # outcome comes back ambiguous the row keeps enough to reconcile by
-    # nonce, the same convention /execute uses (#851).
-    if transaction.get("nonce") is not None:
-        _annotate_claim_nonce(claim_id, transaction["nonce"])
+        # #3402: record the attempt nonce on the claim BEFORE submit — if the
+        # outcome comes back ambiguous the row keeps enough to reconcile by
+        # nonce, the same convention /execute uses (#851).
+        if transaction.get("nonce") is not None:
+            _annotate_claim_nonce(claim_id, transaction["nonce"])
 
-    result = _agent_stream._submit_transaction(transaction)
+        result = _agent_stream._submit_transaction(transaction)
     outcome = result.get("_outcome") if isinstance(result, dict) else None
     if outcome is None:
         # Test doubles return the bare node payload — infer the old contract.
