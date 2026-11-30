@@ -462,6 +462,10 @@ contract AgentStaking is Ownable, ReentrancyGuard, Pausable, EIP712 {
         // #3550: autoCompound has had no effect since #1112 made stake APY
         // accrual informational — reject it instead of silently ignoring.
         require(!_autoCompound, "Auto-compound not supported");
+        // #3549: APY comes from lockPeriodMultipliers, which is populated
+        // only for the listed tiers (30/90/180/365 days). Any other in-range
+        // lock silently staked at 0 APY — reject it instead.
+        require(lockPeriodMultipliers[_lockPeriod] > 0, "Unsupported lock period");
 
         // Rate limiting checks
         if (userStakeCount[msg.sender] >= maxStakesPerUser) revert MaxStakesPerUserExceeded();
@@ -547,6 +551,13 @@ contract AgentStaking is Ownable, ReentrancyGuard, Pausable, EIP712 {
         // snapshot may lag a tier change, and both fields are refreshed here
         // so they stay meaningful until the stake's next touch.
         uint256 newTotalAmount = stake.amount + _additionalAmount;
+        // #3549: validStakeAmount bounds only the increment — the running
+        // total must stay under maxStakeAmount too.
+        require(newTotalAmount <= maxStakeAmount, "Invalid stake amount");
+        // #3549: checkpoint accrued rewards on the OLD amount before the
+        // top-up, otherwise the elapsed window is later computed on the
+        // enlarged amount (backdated accrual).
+        _calculateRewards(_stakeId);
         (uint256 newAPY, PerformanceTier liveTier) = _effectiveStakeTerms(stake);
 
         // Update stake
@@ -956,10 +967,15 @@ contract AgentStaking is Ownable, ReentrancyGuard, Pausable, EIP712 {
     }
 
     /**
-     * @dev Calculates current rewards for a stake
+     * @dev Calculates accrued (informational, unfunded) rewards for a stake
      * @param _stakeId Stake ID
+     *
+     * #3549: renamed from calculateRewards — since #1112 stake-level APY
+     * accrual is never paid out (funded rewards flow through
+     * distributeAgentEarnings -> claimPoolRewards), so the old name implied
+     * a claimable balance that does not exist.
      */
-    function calculateRewards(uint256 _stakeId) external view stakeExists(_stakeId) returns (uint256) {
+    function calculateAccruedRewards(uint256 _stakeId) external view stakeExists(_stakeId) returns (uint256) {
         Stake storage stake = stakes[_stakeId];
         if (stake.status != StakeStatus.ACTIVE) {
             return stake.accumulatedRewards;
