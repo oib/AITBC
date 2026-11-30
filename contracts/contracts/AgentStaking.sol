@@ -1471,7 +1471,8 @@ contract AgentStaking is Ownable, ReentrancyGuard, Pausable, EIP712 {
     }
 
     /**
-     * @dev Report a malicious agent and earn reward
+     * @dev Report a malicious agent; the slashed proceeds go to the owner,
+     *      including the share that would have been the reporter bounty (#3543)
      * @param _agentWallet Agent wallet address
      * @param _evidence Evidence of malicious behavior
      *
@@ -1514,8 +1515,14 @@ contract AgentStaking is Ownable, ReentrancyGuard, Pausable, EIP712 {
             // share is totalSlashed - reward and the reporter gets reward, so
             // the reward can never draw on the pooled principal of stakes the
             // report did not touch.
-            _payout(owner(), totalSlashed - reward);
-            _payout(msg.sender, reward);
+            //
+            // #3543: the reporter share goes to the owner, not msg.sender. The
+            // reporter is an authorized oracle -- the same role that writes
+            // averageAccuracy -- so paying the bounty to it let one oracle
+            // push an agent below the accuracy floor, report it, and collect a
+            // share of every staker's slash. The event still records the
+            // reporter and the redirected amount for accountability.
+            _payout(owner(), totalSlashed);
 
             emit MaliciousAgentReported(_agentWallet, msg.sender, reward);
         }
