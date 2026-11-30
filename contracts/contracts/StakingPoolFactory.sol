@@ -23,6 +23,9 @@ contract StakingPoolFactory is IStakingPoolFactory, Ownable, ReentrancyGuard, Pa
     ContractRegistry public registry;
     IPerformanceAggregator public performanceAggregator;
     IRewardDistributor public rewardDistributor;
+    // stakingToken earmarked for reward payouts only: grows via
+    // depositRewards, shrinks via the unstake rewards leg — never principal.
+    uint256 public rewardReserve;
 
     // Staking pool
     struct StakingPool {
@@ -101,6 +104,7 @@ contract StakingPoolFactory is IStakingPoolFactory, Ownable, ReentrancyGuard, Pa
     event RewardsDistributed(uint256 indexed poolId, uint256 totalAmount);
     event PoolDeactivated(uint256 indexed poolId);
     event PerformanceUpdated(uint256 indexed poolId, uint256 newAPY);
+    event RewardReserveDeposited(address indexed funder, uint256 amount);
 
     // Errors
     error InvalidAmount(uint256 amount);
@@ -480,7 +484,14 @@ contract StakingPoolFactory is IStakingPoolFactory, Ownable, ReentrancyGuard, Pa
         // Transfer tokens and rewards
         stakingToken.safeTransfer(msg.sender, amount);
 
-        if (rewards > 0 && address(rewardDistributor) != address(0)) {
+        // Rewards are paid only out of rewardReserve — the explicit pot
+        // funded by depositRewards. rewardReserve only grows via real
+        // deposits and only shrinks via a successful createRewardPool
+        // pull, so balance - sum(totalStaked) >= rewardReserve always;
+        // capping payouts at rewardReserve means this leg can never dip
+        // into stakers' principal (#3537).
+        uint256 rewardsPayable = rewards < rewardReserve ? rewards : rewardReserve;
+        if (rewardsPayable > 0 && address(rewardDistributor) != address(0)) {
             // Record a real claim for the staker in the distributor: the
             // returned pool id, the caller as recipient, the computed amount.
             // The old code distributed pool 1 to [address(0)] with amounts
@@ -488,18 +499,32 @@ contract StakingPoolFactory is IStakingPoolFactory, Ownable, ReentrancyGuard, Pa
             // unstake with rewards reverted and locked the principal. A
             // distributor-side failure must still never lock the
             // principal, so the whole leg is best-effort (#1106).
-            try stakingToken.approve(address(rewardDistributor), rewards) {
-                try rewardDistributor.createRewardPool(address(stakingToken), rewards) returns (uint256 rewardPoolId) {
+            try stakingToken.approve(address(rewardDistributor), rewardsPayable) {
+                try rewardDistributor.createRewardPool(address(stakingToken), rewardsPayable) returns (uint256 rewardPoolId) {
+                    rewardReserve -= rewardsPayable;
                     address[] memory recipients = new address[](1);
                     recipients[0] = msg.sender;
                     uint256[] memory amounts = new uint256[](1);
-                    amounts[0] = rewards;
+                    amounts[0] = rewardsPayable;
                     try rewardDistributor.distributeRewards(rewardPoolId, recipients, amounts) {} catch {}
                 } catch {}
             } catch {}
         }
 
         emit Unstaked(positionId, msg.sender, amount, rewards);
+    }
+
+    /**
+     * @dev Deposit stakingToken into the reward reserve
+     * @notice Permissionless: donations only ever help stakers — the reserve
+     *         is the only slice of the factory balance the unstake rewards
+     *         leg may pay out, so principal can never fund rewards (#3537).
+     */
+    function depositRewards(uint256 amount) external {
+        stakingToken.safeTransferFrom(msg.sender, address(this), amount);
+        rewardReserve += amount;
+
+        emit RewardReserveDeposited(msg.sender, amount);
     }
 
     /**

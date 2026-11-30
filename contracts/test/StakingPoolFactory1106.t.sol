@@ -52,10 +52,11 @@ contract StakingPoolFactory1106Test is Test {
 
         uint256 poolId = factory.createPool("p", 1000, 30 days);
         assertEq(poolId, 1);
-        // Reward pools are funded at creation now (#1105): the factory must
-        // hold a reward float on top of staked principal or the best-effort
-        // rewards leg silently skips claim creation.
-        token.transfer(address(factory), STAKE);
+        // Reward payouts come only out of the explicit rewardReserve
+        // (#3537): fund it via depositRewards — a raw transfer no longer
+        // counts and the rewards leg would silently skip claim creation.
+        token.approve(address(factory), STAKE);
+        factory.depositRewards(STAKE);
         token.transfer(staker, STAKE);
         vm.prank(staker);
         token.approve(address(factory), STAKE);
