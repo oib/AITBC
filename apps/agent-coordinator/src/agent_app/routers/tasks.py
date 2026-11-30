@@ -1446,7 +1446,7 @@ async def _verify_buyer_attestation(
             status_code=409,
             detail=(
                 f"Billed amount {billed_units} units exceeds the buyer-attested cost "
-                f"{attested_units} units — the accepted quote binds the release"
+                f"{attested_units} units — the release is capped at the attested actual_cost"
             ),
         )
     # Result binding: when the caller asserts the result hash it completed

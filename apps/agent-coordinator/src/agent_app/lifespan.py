@@ -390,6 +390,32 @@ def _attestation_release_entry(
         # expire path may refund on.
         return
     found[entry.task_id] = attestation.tx_hash
+    # #3393: entry.amount is the price locked at escrow creation — the only
+    # durable agreed price. A sealed attestation whose actual_cost falls
+    # below it is the buyer's post-delivery word unilaterally cutting the
+    # provider's pay, and no provider consent exists on this path (the
+    # provider's signed amount_units only arrives via /complete, which
+    # releases synchronously and never reaches the sweep). Auto-releasing
+    # min(attested, amount) here let a token attestation settle delivered
+    # work for ~nothing and refund the rest. An under-attested row stays
+    # LOCKED — still in ``found``, so never refunded — and is flagged for
+    # the operator settle path, which can release the agreed amount or the
+    # provider can still /complete with an explicit consented amount_units.
+    if attestation.attested_units < entry.amount:
+        entry.metadata["attestation_job_tx_hash"] = attestation.tx_hash
+        entry.metadata["unpaid_work_review"] = "attested_below_agreed_price"
+        entry.metadata["attested_units"] = str(attestation.attested_units)
+        entry.metadata.setdefault("unpaid_work_flagged_at", time.time())
+        mgr.persist_entry(entry)
+        logger.warning(
+            "UNPAID-WORK-RISK: attested escrow %s (task %s) attests %s units below "
+            "the %s-unit agreed price — holding for operator/provider resolution (#3393)",
+            entry.escrow_id,
+            entry.task_id,
+            attestation.attested_units,
+            entry.amount,
+        )
+        return
     billed_units = min(attestation.attested_units, entry.amount)
     if billed_units <= 0:
         return
