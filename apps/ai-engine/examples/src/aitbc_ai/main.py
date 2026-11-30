@@ -8,6 +8,7 @@ import hmac
 import json
 import math
 import os
+import re
 from contextlib import asynccontextmanager
 from datetime import UTC, datetime
 from typing import Annotated, Any
@@ -60,6 +61,15 @@ _SIMULATION_NOTICE = "This endpoint is a stub: it returns canned values and perf
 # is a comma-separated list of "api_key:client_id" pairs; each key maps to
 # exactly one tenant. AITBC_AI_REQUIRE_AUTH=false restores the legacy
 # unauthenticated dev mode where the client_id query param is honoured.
+#
+# #3753: this app IS the AI engine on :8005, and its only caller is the
+# coordinator's /v1/multi-modal-rl proxy, which fronts per-user tenants. A
+# single client key would collapse every user into one tenant (and leak the
+# job list across users), so AITBC_AI_PROXY_KEYS lists comma-separated bare
+# keys that may ASSERT the end-user client_id — the proxy's own auth layer
+# binds that id to the caller before it ever reaches the engine. Direct
+# callers keep the pinned key->tenant mapping; proxy keys are the only
+# credentials allowed to name a tenant.
 security = HTTPBearer(auto_error=False)
 REQUIRE_AUTH = os.getenv("AITBC_AI_REQUIRE_AUTH", "true").lower() == "true"
 
@@ -70,6 +80,16 @@ for _pair in os.getenv("AITBC_AI_CLIENT_KEYS", "").split(","):
         _CLIENT_KEYS[_key.strip()] = _cid.strip()
 del _pair, _key, _sep, _cid
 
+_PROXY_KEYS: frozenset[str] = frozenset(k.strip() for k in os.getenv("AITBC_AI_PROXY_KEYS", "").split(",") if k.strip())
+
+# A proxy-asserted tenant id lands in Job.client_id and every lookup
+# filter — bound its shape so a malformed value cannot wedge a query.
+_PROXY_CLIENT_ID_RE = re.compile(r"[A-Za-z0-9][A-Za-z0-9_.:@-]{0,127}")
+
+
+def _is_proxy_key(credential: str) -> bool:
+    return any(hmac.compare_digest(credential, key) for key in _PROXY_KEYS)
+
 
 async def get_client_id(
     credentials: Annotated[HTTPAuthorizationCredentials | None, Depends(security)],
@@ -79,17 +99,27 @@ async def get_client_id(
 
     With auth enabled the tenant comes only from the credential mapping —
     a caller-supplied client_id is ignored, which closes the cross-tenant
-    IDOR. With auth disabled (explicit dev opt-out) the query param is
-    honoured as before.
+    IDOR. The single exception is a credential listed in
+    AITBC_AI_PROXY_KEYS: it asserts the end-user client_id on behalf of a
+    trusted front (the coordinator proxy), validated and length-capped.
+    With auth disabled (explicit dev opt-out) the query param is honoured
+    as before.
     """
     if not REQUIRE_AUTH:
         return client_id
     if not credentials:
         raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="Missing authentication credentials")
-    if not _CLIENT_KEYS:
+    if not _CLIENT_KEYS and not _PROXY_KEYS:
         raise HTTPException(status_code=status.HTTP_500_INTERNAL_SERVER_ERROR, detail="AI service client keys not configured")
+    credential = credentials.credentials
+    if _is_proxy_key(credential):
+        if not _PROXY_CLIENT_ID_RE.fullmatch(client_id):
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST, detail="proxy-asserted client_id is missing or malformed"
+            )
+        return client_id
     for key, cid in _CLIENT_KEYS.items():
-        if hmac.compare_digest(credentials.credentials, key):
+        if hmac.compare_digest(credential, key):
             return cid
     raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Invalid authentication credentials")
 
@@ -615,4 +645,10 @@ async def optimization_health(client_id: Annotated[str, Depends(get_client_id)])
 if __name__ == "__main__":
     import uvicorn
 
-    uvicorn.run(app, host=os.getenv("BIND_HOST", "127.0.0.1"), port=8106)
+    # #3753: this app is the AI engine on :8005 — the old 8106 default
+    # collided with the exchange service's port.
+    uvicorn.run(
+        app,
+        host=os.getenv("BIND_HOST", "127.0.0.1"),
+        port=int(os.getenv("BIND_PORT", "8005")),
+    )
