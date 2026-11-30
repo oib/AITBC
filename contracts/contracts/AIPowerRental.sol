@@ -858,19 +858,28 @@ contract AIPowerRental is Ownable, ReentrancyGuard, Pausable {
         // distinction was accidental. Now every non-true outcome — revert,
         // malformed returndata, or an explicit false — lands in the same
         // unverified path: metrics recorded, withinSLA=false, no SLA credit.
-        bool proofValid = false;
-        try zkVerifier.verifyPerformanceProof(
-            _agreementId,
-            _responseTime,
-            _accuracy,
-            _availability,
-            _computePower,
-            _zkProof
-        ) returns (bool valid) {
-            proofValid = valid;
-        } catch {
-            proofValid = false;
-        }
+        // #3522: try/catch does not catch return-data decode failures — a
+        // verifier returning empty or short returndata reverts the whole
+        // submission despite the documented unverified path. The
+        // low-level staticcall + explicit length check treats any response
+        // shorter than a bool word as unverified.
+        (bool callOk, bytes memory ret) = address(zkVerifier).staticcall(
+            abi.encodeWithSignature(
+                "verifyPerformanceProof(uint256,uint256,uint256,uint256,uint256,bytes)",
+                _agreementId,
+                _responseTime,
+                _accuracy,
+                _availability,
+                _computePower,
+                _zkProof
+            )
+        );
+        // Compare the raw word instead of abi.decode: a malformed 32-byte
+        // word that is neither 0 nor 1 would make abi.decode itself revert,
+        // reintroducing the very hole this fixes. Only the canonical true
+        // encoding counts as verified.
+        bool proofValid =
+            callOk && ret.length >= 32 && abi.decode(ret, (bytes32)) == bytes32(uint256(1));
 
         if (!proofValid) {
             agreement.performance = PerformanceMetrics({
