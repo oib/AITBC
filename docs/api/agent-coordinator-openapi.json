@@ -90,6 +90,7 @@
     "/v1/agents/discover": {
       "post": {
         "summary": "Discover Agents",
+        "description": "Discover agents based on criteria",
         "operationId": "discover_agents_v1_agents_discover_post",
         "requestBody": {
           "content": {
@@ -433,6 +434,7 @@
     "/v1/agents/{agent_id}": {
       "get": {
         "summary": "Get Agent",
+        "description": "Get agent information by ID.\n\n#3424: the full record (endpoints, registered proof, load metrics,\nunfiltered metadata) goes only to an admin or the agent itself; any\nother authenticated caller gets the #3131 directory projection.",
         "operationId": "get_agent_v1_agents__agent_id__get",
         "parameters": [
           {
@@ -841,6 +843,7 @@
     "/v1/tasks/status": {
       "get": {
         "summary": "Get Task Status",
+        "description": "Get task distribution statistics",
         "operationId": "get_task_status_v1_tasks_status_get",
         "responses": {
           "200": {
@@ -881,6 +884,7 @@
     "/v1/tasks/queues": {
       "get": {
         "summary": "Get Queue Sizes",
+        "description": "Get task queue sizes",
         "operationId": "get_queue_sizes_v1_tasks_queues_get",
         "responses": {
           "200": {
@@ -993,6 +997,7 @@
     "/v1/tasks/queues/stats": {
       "get": {
         "summary": "Get Queue Stats",
+        "description": "Get detailed queue statistics",
         "operationId": "get_queue_stats_v1_tasks_queues_stats_get",
         "responses": {
           "200": {
@@ -1033,6 +1038,7 @@
     "/v1/tasks/escrow/{escrow_id}": {
       "get": {
         "summary": "Get Escrow Status",
+        "description": "Get payment escrow status by escrow ID.",
         "operationId": "get_escrow_status_v1_tasks_escrow__escrow_id__get",
         "parameters": [
           {
@@ -1456,6 +1462,7 @@
     "/v1/tasks/{task_id}/escrow": {
       "get": {
         "summary": "Get Task Escrow",
+        "description": "Get the payment escrow for a task (v0.25).",
         "operationId": "get_task_escrow_v1_tasks__task_id__escrow_get",
         "parameters": [
           {
@@ -1517,6 +1524,7 @@
     "/v1/tasks/escrow-config": {
       "get": {
         "summary": "Get Escrow Config",
+        "description": "Escrow settlement parameters for buyers (v0.25).\n\nReturns the node wallet the coordinator settles escrows through, so a\nremote buyer can sign its ESCROW_LOCK to the right custodian without\nknowing the hub's local RPC topology. The address is public on-chain.",
         "operationId": "get_escrow_config_v1_tasks_escrow_config_get",
         "responses": {
           "200": {
@@ -1859,7 +1867,7 @@
           "agent-messaging"
         ],
         "summary": "Get Inbox",
-        "description": "Get agent's inbox. Enforce mode: only the bound principal (or an admin)\nmay read an agent's inbox; advisory/disabled keep the open read.\n\n#3436: ``unread_only`` pages the dedicated unread index \u2014 filtering no\nlonger happens after ``limit`` newest rows, so read junk can never hide\nan older unread task_request/task_attest \u2014 and ``offset`` pages deeper\ninto either view.",
+        "description": "Get agent's inbox. Enforce mode: only the bound principal (or an admin)\nmay read an agent's inbox; ``disabled`` keeps the open read; ``advisory`` rejects anonymous callers (401) and logs-and-allows scope mismatches.\n\n#3436: ``unread_only`` pages the dedicated unread index \u2014 filtering no\nlonger happens after ``limit`` newest rows, so read junk can never hide\nan older unread task_request/task_attest \u2014 and ``offset`` pages deeper\ninto either view.",
         "operationId": "get_inbox_api_v1_agent_messages_inbox_get",
         "parameters": [
           {
@@ -2074,6 +2082,7 @@
           "agent-messaging"
         ],
         "summary": "Discover Agents",
+        "description": "Discover agents by criteria",
         "operationId": "discover_agents_api_v1_agent_messages_discover_get",
         "parameters": [
           {
@@ -2191,7 +2200,7 @@
           "agent-messaging"
         ],
         "summary": "Subscribe To Topic",
-        "description": "Subscribe agent to topic and persist the subscription.\n\nEnforce mode: only the bound principal (or an admin) may subscribe an\nagent; advisory/disabled keep the open behaviour.",
+        "description": "Subscribe agent to topic and persist the subscription.\n\nEnforce mode: only the bound principal (or an admin) may subscribe an\nagent; ``disabled`` keeps the open behaviour; ``advisory`` rejects anonymous callers (401) and logs-and-allows scope mismatches.",
         "operationId": "subscribe_to_topic_api_v1_agent_messages_subscribe_post",
         "requestBody": {
           "content": {
@@ -2265,7 +2274,7 @@
           "agent-messaging"
         ],
         "summary": "Unsubscribe From Topic",
-        "description": "Unsubscribe agent from topic and remove the persisted subscription.\n\nEnforce mode: only the bound principal (or an admin) may unsubscribe an\nagent; advisory/disabled keep the open behaviour.",
+        "description": "Unsubscribe agent from topic and remove the persisted subscription.\n\nEnforce mode: only the bound principal (or an admin) may unsubscribe an\nagent; ``disabled`` keeps the open behaviour; ``advisory`` rejects anonymous callers (401) and logs-and-allows scope mismatches.",
         "operationId": "unsubscribe_from_topic_api_v1_agent_messages_unsubscribe_post",
         "requestBody": {
           "content": {
@@ -2329,7 +2338,7 @@
           "agent-messaging"
         ],
         "summary": "Get Agent Subscriptions",
-        "description": "Get persisted topic subscriptions for an agent.\n\nEnforce mode: only the bound principal (or an admin) may read an agent's\nsubscriptions; advisory/disabled keep the open behaviour.",
+        "description": "Get persisted topic subscriptions for an agent.\n\nEnforce mode: only the bound principal (or an admin) may read an agent's\nsubscriptions; ``disabled`` keeps the open behaviour; ``advisory`` rejects anonymous callers (401) and logs-and-allows scope mismatches.",
         "operationId": "get_agent_subscriptions_api_v1_agent_messages_subscriptions__agent_id__get",
         "parameters": [
           {
@@ -2468,7 +2477,7 @@
           "agent-messaging"
         ],
         "summary": "Get Message",
-        "description": "Get a specific message by ID.\n\nEnforce mode: only a party to the message (sender or receiver \u2014 or an\nadmin) may read it; advisory/disabled keep the open read.",
+        "description": "Get a specific message by ID.\n\nEnforce mode: only a party to the message (sender or receiver \u2014 or an\nadmin) may read it; ``disabled`` keeps the open read; ``advisory`` rejects anonymous callers (401) and logs-and-allows scope mismatches.",
         "operationId": "get_message_api_v1_agent_messages_id__message_id__get",
         "parameters": [
           {
@@ -2563,7 +2572,7 @@
           "agent-messaging"
         ],
         "summary": "Mark Message Read",
-        "description": "Mark a specific message as read.\n\nEnforce mode: only the message's receiver (or an admin) may mark it read \u2014\nthe read flag is the receiver's state, so the sender may not flip it;\nadvisory/disabled keep the open behaviour.",
+        "description": "Mark a specific message as read.\n\nEnforce mode: only the message's receiver (or an admin) may mark it read \u2014\nthe read flag is the receiver's state, so the sender may not flip it;\n``disabled`` keeps the open behaviour; ``advisory`` rejects anonymous callers (401) and logs-and-allows scope mismatches.",
         "operationId": "mark_message_read_api_v1_agent_messages_id__message_id__read_post",
         "parameters": [
           {
@@ -2746,6 +2755,7 @@
           "agent-messaging"
         ],
         "summary": "Get Agents By Service",
+        "description": "Get agents that provide a specific service",
         "operationId": "get_agents_by_service_api_v1_agent_messages_agents_service__service__get",
         "parameters": [
           {
@@ -2848,6 +2858,7 @@
           "agent-messaging"
         ],
         "summary": "Get Agents By Capability",
+        "description": "Get agents that have a specific capability",
         "operationId": "get_agents_by_capability_api_v1_agent_messages_agents_capability__capability__get",
         "parameters": [
           {
@@ -3292,7 +3303,7 @@
           "agent-messaging"
         ],
         "summary": "Get Messages For Agent Compatibility",
-        "description": "Get messages for agent - AgentDaemon compatibility route.\n\nEnforce mode: only the bound principal (or an admin) may read the agent's\nmessages; advisory/disabled keep the open read.",
+        "description": "Get messages for agent - AgentDaemon compatibility route.\n\nEnforce mode: only the bound principal (or an admin) may read the agent's\nmessages; ``disabled`` keeps the open read; ``advisory`` rejects anonymous callers (401) and logs-and-allows scope mismatches.",
         "operationId": "get_messages_for_agent_compatibility_api_v1_agent_messages__agent_id__get",
         "parameters": [
           {

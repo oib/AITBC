@@ -104,8 +104,8 @@ async def get_agents_by_service(
     status: str | None = Query(default=None),
     limit: int = Query(default=100, ge=1, le=500),
 ) -> dict[str, Any]:
-    authorize_any_principal(principal, "messages_agents_by_service")
     """Get agents that provide a specific service"""
+    authorize_any_principal(principal, "messages_agents_by_service")
     try:
         if not _messages.state.agent_registry:
             raise HTTPException(status_code=503, detail="Agent registry not available")
@@ -137,8 +137,8 @@ async def get_agents_by_capability(
     status: str | None = Query(default=None),
     limit: int = Query(default=100, ge=1, le=500),
 ) -> dict[str, Any]:
-    authorize_any_principal(principal, "messages_agents_by_capability")
     """Get agents that have a specific capability"""
+    authorize_any_principal(principal, "messages_agents_by_capability")
     try:
         if not _messages.state.agent_registry:
             raise HTTPException(status_code=503, detail="Agent registry not available")
