@@ -21,7 +21,7 @@ from aitbc.rate_limiting import rate_limit
 from .. import state
 from ..config import settings
 from ..models import TaskPayment, TaskSubmission
-from ..routing.load_balancer import TaskPriority
+from ..routing.load_balancer import TaskPriority, refund_cleared_tasks
 from ..services.agent_auth import (
     AgentPrincipal,
     authorize_admin_scope,
@@ -796,12 +796,16 @@ def get_queue_sizes(
 
 @router.post("/tasks/queues/{priority}/clear")
 @rate_limit(rate=50, per=60)
-def clear_queue(request: Request, priority: str, principal: OptionalAgent) -> dict[str, Any]:
+async def clear_queue(request: Request, priority: str, principal: OptionalAgent) -> dict[str, Any]:
     """Clear a priority queue.
 
     Phase C admin/operator-only: ``enforce``/``advisory`` → 401 without a
     principal; ``enforce`` → 403 for a non-admin one while ``advisory`` logs
     ``scope_mismatch`` and allows; ``disabled`` is a no-op.
+
+    #3395: async so the drain runs on the event loop, and every cleared
+    task's refund runs — a queued task carrying a locked escrow must not
+    be stranded unpaid.
     """
     authorize_admin_scope(principal, "queues_clear")
     try:
@@ -813,7 +817,8 @@ def clear_queue(request: Request, priority: str, principal: OptionalAgent) -> di
             priority_enum = TaskPriority(priority)
         except ValueError:
             raise HTTPException(status_code=400, detail=f"Invalid priority: {priority}") from None
-        cleared_count = state.task_distributor.clear_queue(priority_enum)
+        cleared = state.task_distributor.clear_queue(priority_enum)
+        cleared_count = await refund_cleared_tasks(cleared, priority=priority)
         return {
             "status": "success",
             "message": f"Cleared {cleared_count} tasks from {priority} queue",
