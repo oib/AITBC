@@ -20,7 +20,8 @@ contract AgentStaking is Ownable, ReentrancyGuard, Pausable, EIP712 {
 
     // State variables
     IERC20 public paymentToken;
-    PerformanceVerifier public performanceVerifier;
+    // #3550: performanceVerifier was stored but never read — removed. The
+    // constructor keeps the parameter for deploy-script/ABI compatibility.
 
     uint256 public stakeCounter;
     uint256 public baseAPY = 500; // 5% base APY in basis points
@@ -28,7 +29,7 @@ contract AgentStaking is Ownable, ReentrancyGuard, Pausable, EIP712 {
     uint256 public minStakeAmount = 100 * 10**18; // 100 AITBC minimum
     uint256 public maxStakeAmount = 100000 * 10**18; // 100k AITBC maximum
     uint256 public unbondingPeriod = 7 days;
-    uint256 public rewardDistributionInterval = 1 days;
+    // #3550: rewardDistributionInterval removed — written once, never read.
     uint256 public platformFeePercentage = 100; // 1% platform fee
     // Deprecated (#3531): unbonding cannot begin before endTime, so no exit
     // is ever "early" — kept only so the public getter stays in the ABI.
@@ -196,7 +197,7 @@ contract AgentStaking is Ownable, ReentrancyGuard, Pausable, EIP712 {
     uint256 public defaultMinAccuracy = 50; // 50%
     uint256 public defaultMaxMissedJobs = 5;
     uint256 public defaultSlashingPercentage = 10; // 10%
-    uint256 public appealCooldown = 7 days;
+    // #3550: appealCooldown removed — declared but never enforced.
     uint256 public appealWindow = 3 days;
     uint256 public slashReporterReward = 500; // 5% of slashed amount
 
@@ -268,11 +269,13 @@ contract AgentStaking is Ownable, ReentrancyGuard, Pausable, EIP712 {
         uint256 platformFee
     );
 
-    event StakeUnbonded(
+    // #3550: StakeUnbonded removed — it fired at completion, 7+ days after
+    // unbonding actually started. UnbondingStarted now marks the real
+    // transition in unbondStake.
+    event UnbondingStarted(
         uint256 indexed stakeId,
         address indexed staker,
-        uint256 amount,
-        uint256 penalty
+        uint256 amount
     );
 
     event StakeCompleted(
@@ -410,7 +413,8 @@ contract AgentStaking is Ownable, ReentrancyGuard, Pausable, EIP712 {
         EIP712("AgentStaking", "1")
     {
         paymentToken = IERC20(_paymentToken);
-        performanceVerifier = PerformanceVerifier(_performanceVerifier);
+        // #3550: _performanceVerifier is accepted for deploy compatibility
+        // but no longer stored — nothing ever read it.
 
         // Set tier multipliers (in basis points)
         tierMultipliers[PerformanceTier.BRONZE] = 1000; // 1x
@@ -448,6 +452,9 @@ contract AgentStaking is Ownable, ReentrancyGuard, Pausable, EIP712 {
     {
         require(_lockPeriod >= 1 days, "Lock period too short");
         require(_lockPeriod <= 365 days, "Lock period too long");
+        // #3550: autoCompound has had no effect since #1112 made stake APY
+        // accrual informational — reject it instead of silently ignoring.
+        require(!_autoCompound, "Auto-compound not supported");
 
         // Rate limiting checks
         if (userStakeCount[msg.sender] >= maxStakesPerUser) revert MaxStakesPerUserExceeded();
@@ -570,6 +577,11 @@ contract AgentStaking is Ownable, ReentrancyGuard, Pausable, EIP712 {
 
         stake.status = StakeStatus.UNBONDING;
 
+        // #3550: unbonding is a real status change (stops slashing and
+        // accrual) — it must be visible to indexers, not silent until
+        // completion 7+ days later.
+        emit UnbondingStarted(_stakeId, msg.sender, stake.amount);
+
         // Remove from active stakes
         _removeFromActiveStakes(_stakeId);
         _removeAgentActiveStake(stake.agentWallet, _stakeId);
@@ -596,7 +608,6 @@ contract AgentStaking is Ownable, ReentrancyGuard, Pausable, EIP712 {
         // endTime + unbondingPeriod) while rewarding stakers who waited
         // 30+ days. earlyUnbondPenalty stays as a deprecated getter for
         // ABI compatibility but is no longer applied.
-        uint256 penalty = 0;
 
         // Settle principal: COMPLETED status, metrics/pool unwind, transfer.
         // Shared with withdrawSlashedStake via _settleStakeExit -- the contract
@@ -609,7 +620,6 @@ contract AgentStaking is Ownable, ReentrancyGuard, Pausable, EIP712 {
         // stakers' principal (#1112). Funded rewards flow exclusively through
         // distributeAgentEarnings -> pendingRewards -> claimPoolRewards.
         emit StakeCompleted(_stakeId, msg.sender, totalAmount, 0);
-        emit StakeUnbonded(_stakeId, msg.sender, totalAmount, penalty);
     }
 
     /**
@@ -1274,23 +1284,6 @@ contract AgentStaking is Ownable, ReentrancyGuard, Pausable, EIP712 {
     }
 
     /**
-     * @dev Slash the agent's stakes, bounded to maxSlashBatch per call
-     * @param _agentWallet Agent wallet address
-     * @param _slashingPercentage Percentage to slash
-     * @param _reason Reason for slashing
-     * @return slashedTotal Amount actually slashed by this call
-     *
-     * Two things changed here. The loop ran over every stake ever recorded for the agent
-     * with no bound, and made a token transfer inside each iteration -- so the cost grew
-     * without limit and an agent could make itself un-slashable simply by accumulating
-     * stakes. It now walks at most maxSlashBatch entries starting from slashProgress, and
-     * performs no token transfer at all: the caller moves the returned slashedTotal once,
-     * which also lets reportMaliciousAgent pay its reward out of the proceeds (#1460).
-     *
-     * When stakes remain, SlashingIncomplete is emitted and continueSlashing finishes the
-     * job. Nothing is lost: slashProgress only advances over stakes this call handled.
-     */
-    /**
      * @dev Shared tail of the two stake-exit paths (completeUnbonding and
      * withdrawSlashedStake): marks the stake COMPLETED, unwinds the stake's
      * remaining amount from agent metrics and pool accounting, and pays
@@ -1329,6 +1322,23 @@ contract AgentStaking is Ownable, ReentrancyGuard, Pausable, EIP712 {
         _updateStakingPool(stake.agentWallet, stake.staker, slashAmount, false);
     }
 
+    /**
+     * @dev Slash the agent's stakes, bounded to maxSlashBatch per call
+     * @param _agentWallet Agent wallet address
+     * @param _slashingPercentage Percentage to slash
+     * @param _reason Reason for slashing
+     * @return slashedTotal Amount actually slashed by this call
+     *
+     * Two things changed here. The loop ran over every stake ever recorded for the agent
+     * with no bound, and made a token transfer inside each iteration -- so the cost grew
+     * without limit and an agent could make itself un-slashable simply by accumulating
+     * stakes. It now walks at most maxSlashBatch entries starting from slashProgress, and
+     * performs no token transfer at all: the caller moves the returned slashedTotal once,
+     * which also lets reportMaliciousAgent pay its reward out of the proceeds (#1460).
+     *
+     * When stakes remain, SlashingIncomplete is emitted and continueSlashing finishes the
+     * job. Nothing is lost: slashProgress only advances over stakes this call handled.
+     */
     function _slashAllStakesForAgent(
         address _agentWallet,
         uint256 _slashingPercentage,
