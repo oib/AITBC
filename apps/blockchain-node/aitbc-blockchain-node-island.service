@@ -50,7 +50,7 @@ LockPersonality=yes
 MemoryDenyWriteExecute=no
 SystemCallArchitectures=native
 SystemCallFilter=@system-service
-ProtectSystem=full
-ReadWritePaths=/opt/aitbc /var/lib/aitbc /var/log/aitbc /run/aitbc
+ProtectSystem=strict
+ReadWritePaths=/var/lib/aitbc /var/log/aitbc /run/aitbc
 [Install]
 WantedBy=multi-user.target

@@ -37,7 +37,7 @@ LockPersonality=yes
 MemoryDenyWriteExecute=no
 SystemCallArchitectures=native
 SystemCallFilter=@system-service
-ProtectSystem=full
+ProtectSystem=strict
 
 [Install]
 WantedBy=multi-user.target
