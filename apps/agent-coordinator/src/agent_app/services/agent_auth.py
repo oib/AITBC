@@ -21,12 +21,14 @@ request. Three credential types resolve to one:
   without an ``agent_id`` claim resolve to the same identity.
 
 ``optional_agent`` returns ``None`` whenever no usable credential is present —
-including presented-but-invalid credentials, which are logged — so advisory
-mode keeps pre-auth behaviour byte-for-byte. ``require_agent`` raises 401
-instead, for endpoints that are authenticated in every mode. Per-endpoint
-scoping (agent_id ↔ principal matching) lives in :func:`authorize_agent_scope`,
-which is a no-op under ``AGENT_MSG_SIGNATURE_MODE=disabled``, logs mismatches
-under ``advisory``, and rejects under ``enforce``.
+including presented-but-invalid credentials, which are logged. ``require_agent``
+raises 401 instead, for endpoints that are authenticated in every mode.
+Per-endpoint scoping (agent_id ↔ principal matching) lives in
+:func:`authorize_agent_scope`, which is a no-op under
+``AGENT_MSG_SIGNATURE_MODE=disabled``; under ``advisory`` and ``enforce`` a
+missing principal is rejected (401 — #1846 made authentication
+mode-independent), a mismatched non-admin principal logs
+``agent_authz_mismatch`` under ``advisory`` and gets 403 under ``enforce``.
 """
 
 from __future__ import annotations

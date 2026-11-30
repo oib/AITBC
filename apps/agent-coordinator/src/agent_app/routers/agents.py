@@ -507,7 +507,8 @@ async def update_agent_status(
 
     Phase C agent-scoped: ``enforce`` requires a principal bound to
     ``agent_id`` (agent JWT or ``X-Agent-*`` signed headers) or an admin;
-    ``advisory`` logs and allows; ``disabled`` is a no-op.
+    ``advisory`` rejects anonymous callers (401) and logs-and-allows a
+    mismatched principal; ``disabled`` is a no-op.
     """
     authorize_agent_scope(principal, agent_id, "agent_status")
     try:
@@ -701,7 +702,8 @@ async def agent_heartbeat(request: Request, agent_id: str, principal: OptionalAg
 
     Phase C agent-scoped: ``enforce`` requires a principal bound to
     ``agent_id`` (agent JWT or ``X-Agent-*`` signed headers) or an admin;
-    ``advisory`` logs and allows; ``disabled`` is a no-op.
+    ``advisory`` rejects anonymous callers (401) and logs-and-allows a
+    mismatched principal; ``disabled`` is a no-op.
     """
     authorize_agent_scope(principal, agent_id, "heartbeat")
     try:

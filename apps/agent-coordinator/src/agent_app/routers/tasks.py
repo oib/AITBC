@@ -645,11 +645,11 @@ async def submit_task(
 ) -> dict[str, Any]:
     """Submit a task for distribution.
 
-    Phase C: in ``enforce`` mode the call must carry a resolvable credential —
-    a buyer agent JWT, ``X-Agent-*`` signed headers or the shared operator key
-    (``advisory`` logs ``admin_auth_missing`` and allows; ``disabled`` is a
-    no-op). Any resolved principal may submit; payment escrows are bound to
-    the buyer by the lock transaction's own signature, not by this check.
+    Phase C: in ``advisory`` and ``enforce`` the call must carry a resolvable
+    credential — a buyer agent JWT, ``X-Agent-*`` signed headers or the shared
+    operator key (``disabled`` is a no-op; a missing credential is 401 in both
+    gated modes). Any resolved principal may submit; payment escrows are bound
+    to the buyer by the lock transaction's own signature, not by this check.
     """
     authorize_any_principal(principal, "tasks_submit")
     try:
@@ -798,8 +798,9 @@ def get_queue_sizes(
 def clear_queue(request: Request, priority: str, principal: OptionalAgent) -> dict[str, Any]:
     """Clear a priority queue.
 
-    Phase C admin/operator-only: ``enforce`` → 401 without a principal, 403
-    for a non-admin one; ``advisory`` logs and allows; ``disabled`` is a no-op.
+    Phase C admin/operator-only: ``enforce``/``advisory`` → 401 without a
+    principal; ``enforce`` → 403 for a non-admin one while ``advisory`` logs
+    ``scope_mismatch`` and allows; ``disabled`` is a no-op.
     """
     authorize_admin_scope(principal, "queues_clear")
     try:
@@ -1790,8 +1791,9 @@ def get_escrow_config(
 async def expire_stale_escrows(request: Request, principal: OptionalAgent) -> dict[str, Any]:
     """Expire and refund all stale escrows that have passed their timeout (v0.6.5).
 
-    Phase C admin/operator-only: ``enforce`` → 401 without a principal, 403
-    for a non-admin one; ``advisory`` logs and allows; ``disabled`` is a no-op.
+    Phase C admin/operator-only: ``enforce``/``advisory`` → 401 without a
+    principal; ``enforce`` → 403 for a non-admin one while ``advisory`` logs
+    ``scope_mismatch`` and allows; ``disabled`` is a no-op.
     """
     authorize_admin_scope(principal, "escrow_expire_stale")
     if not state.payment_escrow:

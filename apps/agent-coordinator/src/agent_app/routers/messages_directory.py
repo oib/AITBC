@@ -42,8 +42,9 @@ router = APIRouter()
 def get_load_balancer_stats(request: Request, principal: OptionalAgent) -> dict[str, Any]:
     """Get load balancer statistics.
 
-    Phase C admin/operator-only: ``enforce`` → 401 without a principal, 403
-    for a non-admin one; ``advisory`` logs and allows; ``disabled`` is a no-op.
+    Phase C admin/operator-only: ``enforce``/``advisory`` → 401 without a
+    principal; ``enforce`` → 403 for a non-admin one while ``advisory`` logs
+    ``scope_mismatch`` and allows; ``disabled`` is a no-op.
     """
     authorize_admin_scope(principal, "load_balancer_stats")
     try:
@@ -65,8 +66,9 @@ def get_load_balancer_stats(request: Request, principal: OptionalAgent) -> dict[
 def get_registry_stats(request: Request, principal: OptionalAgent) -> dict[str, Any]:
     """Get agent registry statistics.
 
-    Phase C admin/operator-only: ``enforce`` → 401 without a principal, 403
-    for a non-admin one; ``advisory`` logs and allows; ``disabled`` is a no-op.
+    Phase C admin/operator-only: ``enforce``/``advisory`` → 401 without a
+    principal; ``enforce`` → 403 for a non-admin one while ``advisory`` logs
+    ``scope_mismatch`` and allows; ``disabled`` is a no-op.
     """
     authorize_admin_scope(principal, "registry_stats")
     try:
@@ -166,8 +168,9 @@ def set_load_balancing_strategy(
 ) -> dict[str, Any]:
     """Set load balancing strategy.
 
-    Phase C admin/operator-only: ``enforce`` → 401 without a principal, 403
-    for a non-admin one; ``advisory`` logs and allows; ``disabled`` is a no-op.
+    Phase C admin/operator-only: ``enforce``/``advisory`` → 401 without a
+    principal; ``enforce`` → 403 for a non-admin one while ``advisory`` logs
+    ``scope_mismatch`` and allows; ``disabled`` is a no-op.
     """
     authorize_admin_scope(principal, "load_balancer_strategy")
     try:
@@ -203,8 +206,9 @@ async def add_peer(
 ) -> dict[str, Any]:
     """Add a peer connection for an agent.
 
-    Phase C admin/operator-only: ``enforce`` → 401 without a principal, 403
-    for a non-admin one; ``advisory`` logs and allows; ``disabled`` is a no-op.
+    Phase C admin/operator-only: ``enforce``/``advisory`` → 401 without a
+    principal; ``enforce`` → 403 for a non-admin one while ``advisory`` logs
+    ``scope_mismatch`` and allows; ``disabled`` is a no-op.
     """
     authorize_admin_scope(principal, "peers_add")
     try:
@@ -242,8 +246,9 @@ async def remove_peer(
 ) -> dict[str, Any]:
     """Remove a peer connection for an agent.
 
-    Phase C admin/operator-only: ``enforce`` → 401 without a principal, 403
-    for a non-admin one; ``advisory`` logs and allows; ``disabled`` is a no-op.
+    Phase C admin/operator-only: ``enforce``/``advisory`` → 401 without a
+    principal; ``enforce`` → 403 for a non-admin one while ``advisory`` logs
+    ``scope_mismatch`` and allows; ``disabled`` is a no-op.
     """
     authorize_admin_scope(principal, "peers_remove")
     try:
@@ -274,8 +279,9 @@ async def remove_peer(
 async def get_agent_peers(request: Request, agent_id: str, principal: OptionalAgent) -> dict[str, Any]:
     """Get all peers for a specific agent.
 
-    Phase C admin/operator-only: ``enforce`` → 401 without a principal, 403
-    for a non-admin one; ``advisory`` logs and allows; ``disabled`` is a no-op.
+    Phase C admin/operator-only: ``enforce``/``advisory`` → 401 without a
+    principal; ``enforce`` → 403 for a non-admin one while ``advisory`` logs
+    ``scope_mismatch`` and allows; ``disabled`` is a no-op.
     """
     authorize_admin_scope(principal, "peers_get")
     try:
@@ -303,8 +309,9 @@ async def get_agent_peers(request: Request, agent_id: str, principal: OptionalAg
 async def get_all_peers(request: Request, principal: OptionalAgent) -> dict[str, Any]:
     """Get all peer connections in the system.
 
-    Phase C admin/operator-only: ``enforce`` → 401 without a principal, 403
-    for a non-admin one; ``advisory`` logs and allows; ``disabled`` is a no-op.
+    Phase C admin/operator-only: ``enforce``/``advisory`` → 401 without a
+    principal; ``enforce`` → 403 for a non-admin one while ``advisory`` logs
+    ``scope_mismatch`` and allows; ``disabled`` is a no-op.
     """
     authorize_admin_scope(principal, "peers_list")
     try:

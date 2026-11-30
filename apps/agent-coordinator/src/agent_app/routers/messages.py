@@ -915,10 +915,11 @@ async def _send_broadcast_to_agent(agent: Any, request: BroadcastRequest, messag
 async def broadcast_message(request_http: Request, request: BroadcastRequest, principal: OptionalAgent) -> dict[str, Any]:
     """Broadcast message to multiple agents.
 
-    Phase C admin/operator-only: ``enforce`` → 401 without a principal, 403
-    for a non-admin one; ``advisory`` logs and allows; ``disabled`` is a
-    no-op. The stored sender stays the derived ``agent-coordinator`` — the
-    broadcast speaks as the coordinator, never as the caller.
+    Phase C admin/operator-only: ``enforce``/``advisory`` → 401 without a
+    principal; ``enforce`` → 403 for a non-admin one while ``advisory`` logs
+    ``scope_mismatch`` and allows; ``disabled`` is a no-op. The stored sender
+    stays the derived ``agent-coordinator`` — the broadcast speaks as the
+    coordinator, never as the caller.
     """
     authorize_admin_scope(principal, "broadcast")
     try:
