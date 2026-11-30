@@ -59,6 +59,9 @@ contract PerformanceVerifier is Ownable, ReentrancyGuard, Pausable {
         VerificationStatus status;
         uint256 penaltyAmount;
         uint256 rewardAmount;
+        // #3554: finalize is one-shot — set when the dispute window closes
+        // and rewards/penalties are applied.
+        bool finalized;
     }
 
     struct SLAParameters {
@@ -142,6 +145,8 @@ contract PerformanceVerifier is Ownable, ReentrancyGuard, Pausable {
         uint256 penaltyAmount,
         uint256 rewardAmount
     );
+
+    event VerificationFinalized(uint256 indexed verificationId, bool rewarded);
 
     event PerformanceRejected(
         uint256 indexed verificationId,
@@ -277,7 +282,8 @@ contract PerformanceVerifier is Ownable, ReentrancyGuard, Pausable {
             groth16Proof: keccak256(_groth16Proof),
             status: VerificationStatus.Submitted,
             penaltyAmount: 0,
-            rewardAmount: 0
+            rewardAmount: 0,
+            finalized: false
         });
 
         agreementVerifications[_agreementId].push(verificationId);
@@ -763,6 +769,18 @@ function verifyPerformanceProof(
 
         // Setup optimistic rollup finalization time
         verificationFinalizedAt[_verificationId] = block.timestamp + disputeWindow;
+
+        // Score and SLA verdict are computed once, here — finalize must
+        // never compare an unset score (#3554). Score mirrors the reported
+        // accuracy on the same 0-100 scale the thresholds use; withinSLA
+        // applies the agreement's SLA parameters when set, else globals.
+        SLAParameters memory sla = slaParameters[metrics.agreementId];
+        bool hasSla = sla.isActive;
+        metrics.score = metrics.accuracy;
+        metrics.withinSLA = metrics.accuracy >= (hasSla ? sla.minAccuracy : minAccuracy)
+            && metrics.availability >= (hasSla ? sla.minAvailability : minAvailability)
+            && metrics.responseTime <= (hasSla ? sla.maxResponseTime : maxResponseTime);
+
         metrics.status = VerificationStatus.Verified;
 
         emit PerformanceVerified(_verificationId, metrics.withinSLA, metrics.penaltyAmount, metrics.rewardAmount);
@@ -775,19 +793,26 @@ function verifyPerformanceProof(
     function finalizeOptimisticVerification(uint256 _verificationId) external verificationExists(_verificationId) {
         PerformanceMetrics storage metrics = performanceMetrics[_verificationId];
         require(metrics.status == VerificationStatus.Verified, "Verification not in verified status");
+        require(!metrics.finalized, "Verification already finalized");
         require(block.timestamp >= verificationFinalizedAt[_verificationId], "Dispute window still open");
 
-        metrics.status = VerificationStatus.Verified;
+        metrics.finalized = true;
 
         // Get agreement details for reward/penalty
         (, address agreementProvider, , , , , , , , , , ) = aiPowerRental.getRentalAgreement(metrics.agreementId);
 
-        // Execute SLA logic (distribute rewards/penalties)
-        if (metrics.score >= minAccuracy) {
+        // Execute SLA logic against the agreement's threshold when one is
+        // configured, else the contract global — the score itself was
+        // computed at verification time (#3554).
+        SLAParameters memory sla = slaParameters[metrics.agreementId];
+        uint256 requiredAccuracy = sla.isActive ? sla.minAccuracy : minAccuracy;
+        bool rewarded = metrics.score >= requiredAccuracy;
+        if (rewarded) {
             _rewardProvider(agreementProvider, metrics.agreementId);
         } else {
             _penalizeProvider(agreementProvider, metrics.agreementId);
         }
+        emit VerificationFinalized(_verificationId, rewarded);
     }
 
     /**
