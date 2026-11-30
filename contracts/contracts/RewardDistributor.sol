@@ -583,7 +583,19 @@ contract RewardDistributor is IRewardDistributor, Ownable, ReentrancyGuard, Paus
      * @dev Deactivate a reward pool
      */
     function deactivatePool(uint256 poolId) external onlyAuthorized validPool(poolId) {
-        rewardPools[poolId].isActive = false;
+        RewardPool storage pool = rewardPools[poolId];
+        pool.isActive = false;
+
+        // Release the never-distributable remainder from the token reserve.
+        // Claims already created stay reserved until claimed (claimReward
+        // releases per claim); the undistributed tail can never be claimed
+        // once the pool is inactive, so holding it reserved would lock it
+        // forever (#3558). The tokens stay in the contract as unreserved
+        // surplus, retrievable via emergencyWithdraw.
+        uint256 undistributed = pool.totalRewards - pool.distributedRewards;
+        if (undistributed > 0) {
+            reservedByToken[pool.token] -= undistributed;
+        }
 
         // Remove from active pools
         for (uint256 i = 0; i < activePoolIds.length; i++) {
