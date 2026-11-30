@@ -56,6 +56,14 @@ _HERMES_MAX_TIME_LIMIT = int(os.getenv("HERMES_MAX_TIME_LIMIT", "3600"))
 _HERMES_RUN_API_KEY = os.getenv("HERMES_RUN_API_KEY", "")
 _HERMES_RUN_MAX_CONCURRENT = int(os.getenv("HERMES_RUN_MAX_CONCURRENT", "4"))
 _run_semaphore = asyncio.Semaphore(_HERMES_RUN_MAX_CONCURRENT)
+# AUDIT-HE-SAME-TOKEN-SECOND-RUN-SETTLES-FIRST-1 (#3774): the semaphore caps
+# total parallelism but nothing stopped one paid job from running several
+# prompts at once — whichever finished first posted the final billing
+# report and settled the escrow at that run's minutes while the longer
+# runs still delivered their output unbilled. One run per job_id at a
+# time, as ollama_gate does: a second /run for a job with a run in flight
+# (including one still queued on the semaphore) gets an immediate 429.
+_inflight_jobs: set[str] = set()
 _CONSERVATIVE_TOOLSETS = "web,memory,todo"
 # Post-kill drain bound (#1473): after the process group is SIGKILLed, a
 # descendant that escaped the group (setsid / double-fork) can keep the
@@ -491,23 +499,34 @@ async def run_hermes(
     _cred: None = Depends(_require_run_credential),
 ):
     """Run a one-shot Hermes prompt and return the result plus timing."""
-    await _run_semaphore.acquire()
+    job_id = str((job or {}).get("job_id") or (raw_request.headers.get("X-Job-Id") if raw_request is not None else "") or "")
+    # Check-and-add is atomic — no await between them — so two concurrent
+    # /run calls on the same paid job cannot both pass the guard.
+    if job_id:
+        if job_id in _inflight_jobs:
+            raise HTTPException(status_code=429, detail="job already has a run in flight")
+        _inflight_jobs.add(job_id)
     try:
-        return await _run_hermes_inner(request, raw_request, (job or {}).get("provider_address"))
-    except HTTPException:
-        # Deliberate answers (400 allowlist/reasoning rejections, 503
-        # unconfigured-offer, 502 nonzero exit, 504 timeout — all carrying a
-        # detail) are already specific — do not double-log them as faults.
-        raise
-    except Exception:
-        # A genuine service fault — subprocess spawn failure, tempfile
-        # errors, anything unexpected — stays a 500 but must leave a trace:
-        # uvicorn ran at log_level="critical" and paid-job failures were
-        # completely silent (#2320).
-        logger.exception("hermes run failed")
-        raise
+        await _run_semaphore.acquire()
+        try:
+            return await _run_hermes_inner(request, raw_request, (job or {}).get("provider_address"))
+        except HTTPException:
+            # Deliberate answers (400 allowlist/reasoning rejections, 503
+            # unconfigured-offer, 502 nonzero exit, 504 timeout — all carrying a
+            # detail) are already specific — do not double-log them as faults.
+            raise
+        except Exception:
+            # A genuine service fault — subprocess spawn failure, tempfile
+            # errors, anything unexpected — stays a 500 but must leave a trace:
+            # uvicorn ran at log_level="critical" and paid-job failures were
+            # completely silent (#2320).
+            logger.exception("hermes run failed")
+            raise
+        finally:
+            _run_semaphore.release()  # noqa: unawaited-async — Semaphore.release() is synchronous
     finally:
-        _run_semaphore.release()  # noqa: unawaited-async — Semaphore.release() is synchronous
+        if job_id:
+            _inflight_jobs.discard(job_id)
 
 
 async def _run_hermes_inner(
