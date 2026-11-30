@@ -953,6 +953,16 @@
                 }
               }
             }
+          },
+          "503": {
+            "description": "Transaction lookup unavailable",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
           }
         }
       }
