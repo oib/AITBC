@@ -190,6 +190,8 @@ contract PerformanceVerifier is Ownable, ReentrancyGuard, Pausable {
     );
 
     event VerificationChallenged(uint256 indexed verificationId, address indexed challenger, string challengeData);
+    event VerificationResolved(uint256 indexed verificationId, bool challengeValid, VerificationStatus outcome);
+    event VerificationExpired(uint256 indexed verificationId);
     event PerformanceThresholdUpdated(
         MetricType indexed metricType,
         uint256 oldValue,
@@ -261,6 +263,15 @@ contract PerformanceVerifier is Ownable, ReentrancyGuard, Pausable {
         // Get agreement details
         (, address agreementProvider, , , , , , , , , , ) = aiPowerRental.getRentalAgreement(_agreementId);
         require(agreementProvider != address(0), "Invalid agreement");
+        // #3556: anyone could previously submit metrics for any agreement —
+        // the record's provider is taken from the agreement, so a third
+        // party could mint "Verified" history for a provider that never
+        // reported. Only the agreement's provider or an authorized oracle
+        // may submit.
+        require(
+            msg.sender == agreementProvider || oracles[msg.sender].isAuthorized,
+            "Only agreement provider or authorized oracle may submit"
+        );
 
         uint256 verificationId = verificationCounter++;
 
@@ -827,11 +838,55 @@ function verifyPerformanceProof(
         PerformanceMetrics storage metrics = performanceMetrics[_verificationId];
         require(metrics.status == VerificationStatus.Verified, "Verification not in verified status");
         require(block.timestamp < verificationFinalizedAt[_verificationId], "Dispute window closed");
+        // #3556: anyone could push a Verified record into Disputed — a
+        // status with no exit — griefing the provider's finalized rewards.
+        // Challenges are restricted to authorized parties (oracles) or the
+        // owner; resolveDispute below is the exit.
+        require(
+            oracles[msg.sender].isAuthorized || msg.sender == owner(),
+            "Not authorized to challenge"
+        );
 
-        // A watcher node challenges the verification
-        // Switch to manual review or on-chain full ZK validation
         metrics.status = VerificationStatus.Disputed;
         emit VerificationChallenged(_verificationId, msg.sender, _challengeData);
+    }
+
+    /**
+     * @dev Resolve a disputed verification (#3556). Disputed had no exit:
+     * a successful challenge froze the record forever. The owner arbitrates:
+     * a valid challenge rejects the record; a dismissed one restores Verified
+     * and treats the dispute window as consumed so finalizeOptimisticVerification
+     * can run immediately.
+     * @param _verificationId ID of the disputed verification
+     * @param _challengeValid True if the challenge was upheld
+     */
+    function resolveDispute(uint256 _verificationId, bool _challengeValid) external onlyOwner verificationExists(_verificationId) {
+        PerformanceMetrics storage metrics = performanceMetrics[_verificationId];
+        require(metrics.status == VerificationStatus.Disputed, "Verification not disputed");
+
+        if (_challengeValid) {
+            metrics.status = VerificationStatus.Rejected;
+        } else {
+            metrics.status = VerificationStatus.Verified;
+            verificationFinalizedAt[_verificationId] = block.timestamp;
+        }
+        emit VerificationResolved(_verificationId, _challengeValid, metrics.status);
+    }
+
+    /**
+     * @dev Expire a Pending verification whose review window has elapsed
+     * (#3556). Pending records previously sat forever when no oracle ever
+     * called verifyPerformance. Permissionless: expiry is a timeout, not a
+     * judgement — anyone may trigger it once the window has passed.
+     * @param _verificationId ID of the pending verification
+     */
+    function expireVerification(uint256 _verificationId) external verificationExists(_verificationId) {
+        PerformanceMetrics storage metrics = performanceMetrics[_verificationId];
+        require(metrics.status == VerificationStatus.Pending, "Verification not pending");
+        require(block.timestamp - metrics.timestamp > verificationWindow, "Verification window not elapsed");
+
+        metrics.status = VerificationStatus.Expired;
+        emit VerificationExpired(_verificationId);
     }
 
     function _updateProviderHistory(address _provider, bool _withinSLA) internal {

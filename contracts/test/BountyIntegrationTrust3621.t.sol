@@ -88,6 +88,7 @@ contract BountyIntegrationTrust3621Test is Test {
     /// Submits performance and oracle-verifies it. ``verifyNow=false`` leaves
     /// the record Pending (usable for the not-yet-attested pin).
     function _attested(uint256 agreementId, uint256 accuracy, bool verifyNow) internal returns (uint256 verificationId) {
+        vm.prank(oracle); // #3556: only the agreement provider or an authorized oracle may submit
         verificationId = pv.submitPerformance(agreementId, 500, accuracy, 99, 1, 1, 1, 1, "", "");
         if (verifyNow) {
             vm.prank(oracle);
