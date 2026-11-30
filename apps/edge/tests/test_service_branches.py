@@ -7,10 +7,12 @@ stub RPC clients for the blockchain boundary. No network, no real DB files.
 
 from __future__ import annotations
 
+import asyncio
 import json
 from contextlib import asynccontextmanager
 from datetime import UTC, datetime, timedelta
 from typing import Any
+from uuid import UUID
 
 import httpx
 import pytest
@@ -325,6 +327,16 @@ async def test_init_database_success_does_not_500(monkeypatch, engine):
 
 
 @pytest.mark.asyncio
+async def test_init_database_commit_race_returns_one_duplicate(monkeypatch, engine):
+    _patch_sessions(monkeypatch, engine, db_svc_mod)
+    svc = DatabaseService()
+    outcomes = await asyncio.gather(svc.init_database("db-race", "island", 1), svc.init_database("db-race", "island", 2))
+    assert sorted(r["success"] for r in outcomes) == [False, True]
+    assert len(await svc.list_databases()) == 1
+    assert (await svc.get_database("db-race"))["id"] == next(r["id"] for r in outcomes if r["success"])
+
+
+@pytest.mark.asyncio
 async def test_database_lifecycle(monkeypatch, engine):
     _patch_sessions(monkeypatch, engine, db_svc_mod)
     svc = DatabaseService()
@@ -417,6 +429,24 @@ async def test_metrics_crud(monkeypatch, engine):
     assert await svc.delete_metrics(metric_id) is True
     assert await svc.delete_metrics(metric_id) is False
     assert await svc.get_metrics(metric_id) is None
+
+
+@pytest.mark.asyncio
+async def test_record_metrics_retries_metric_id_collision(monkeypatch, engine):
+    _patch_sessions(monkeypatch, engine, metrics_svc_mod)
+    uuids = iter([UUID(int=1), UUID(int=1), UUID(int=2)])
+    monkeypatch.setattr(metrics_svc_mod, "uuid4", lambda: next(uuids))
+    svc = MetricsService()
+
+    first = await svc.record_metrics("gpu-collision", {"payload": 1})
+    second = await svc.record_metrics("gpu-collision", {"payload": 2})
+
+    expected_first = f"metric_{UUID(int=1).hex}"
+    expected_second = f"metric_{UUID(int=2).hex}"
+    assert first["metric_id"] == expected_first
+    assert second["metric_id"] == expected_second
+    assert (await svc.get_metrics(expected_first))["metrics_data"] == {"payload": 1}
+    assert (await svc.get_metrics(expected_second))["metrics_data"] == {"payload": 2}
 
 
 @pytest.mark.asyncio

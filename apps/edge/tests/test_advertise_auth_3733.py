@@ -24,7 +24,7 @@ from aitbc_edge.services.gpu_service import GPUService
 
 
 class _StubGPUClient:
-    profiles: list[dict[str, Any]] = [{"model": "RTX", "memory_gb": 8}]
+    profiles: list[dict[str, Any]] = [{"id": "gpu-1", "model": "RTX", "memory_gb": 8}]
 
     def __init__(self, *a, **kw):
         pass
@@ -36,6 +36,9 @@ class _StubGPUClient:
         return False
 
     async def get_gpu_profiles(self, *a, **kw):
+        return list(self.profiles)
+
+    async def get_miner_gpus(self, *a, **kw):
         return list(self.profiles)
 
 

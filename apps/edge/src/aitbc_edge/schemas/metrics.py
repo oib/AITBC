@@ -14,8 +14,8 @@ class EdgeMetrics(SQLModel, table=True):
     __tablename__ = "edge_metrics"
     __table_args__ = {"extend_existing": True}
 
-    id: str = Field(default_factory=lambda: f"edge_metric_{uuid4().hex[:8]}", primary_key=True)
-    metric_id: str = Field(index=True)
+    id: str = Field(default_factory=lambda: f"edge_metric_{uuid4().hex}", primary_key=True)
+    metric_id: str = Field(index=True, unique=True)
     gpu_id: str = Field(index=True)
     metrics_data: dict[str, Any] = Field(default_factory=dict, sa_column=Column(JSON, nullable=False))
     created_at: datetime = Field(default_factory=lambda: datetime.now(UTC))
