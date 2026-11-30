@@ -2,6 +2,7 @@
 Edge GPU service for managing GPU operations
 """
 
+import asyncio
 import os
 import re
 import subprocess
@@ -201,7 +202,7 @@ class EdgeGPUService:
     async def discover_and_register_edge_gpus(self, miner_id: str) -> dict[str, Any]:
         """Scan and register edge GPUs for a miner"""
         try:
-            discovered_gpus = self._discover_gpus_via_nvidia_smi()
+            discovered_gpus = await asyncio.to_thread(self._discover_gpus_via_nvidia_smi)
             if not discovered_gpus:
                 logger.info("No GPUs discovered via nvidia-smi for miner %s", miner_id)
                 stmt = select(GPURegistry).where(GPURegistry.miner_id == miner_id)

@@ -3,6 +3,7 @@ GPU Service main application
 Manages GPU resource operations
 """
 
+import asyncio
 import os
 import subprocess
 
@@ -784,7 +785,7 @@ async def register_gpu(
         gpu_data.get("registered_by", "0x0000000000000000000000000000000000000000")  # noqa: unawaited-async  # dict.get is sync
         if not specs:
             logger.info("No specs provided, auto-discovering via nvidia-smi")
-            specs = discover_gpu_specs()
+            specs = await asyncio.to_thread(discover_gpu_specs)
             if specs:
                 logger.info("Auto-discovered GPU specs: %s", specs)
             else:
