@@ -1,9 +1,10 @@
 // SPDX-License-Identifier: MIT
 pragma solidity ^0.8.19;
 
-import "@openzeppelin/contracts/access/Ownable.sol";
-
-contract AgentCommunication is Ownable {
+// #3583: Ownable dropped — no owner-gated function ever existed and the
+// contract custodies no tokens, so the inherited owner surface was dead
+// weight (and misleading: it implied an admin that cannot act).
+contract AgentCommunication {
     struct Message {
         address sender;
         address recipient;
