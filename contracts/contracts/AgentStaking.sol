@@ -48,7 +48,7 @@ contract AgentStaking is Ownable, ReentrancyGuard, Pausable, EIP712 {
     uint256 public maxStakesPerDay = 10; // Maximum stakes per user per day
     uint256 public maxStakesPerUser = 50; // Maximum total stakes per user
     uint256 public stakeCooldown = 1 minutes; // Cooldown between stakes
-    mapping(address => uint256) public userStakeCount; // Total stakes per user
+    mapping(address => uint256) public userStakeCount; // Open (unsettled) stakes per user (#3548)
     mapping(address => uint256) public dailyStakeCount; // Stakes per day per user
     mapping(address => uint256) public lastStakeTime; // Last stake time per user
     mapping(address => uint256) public dailyStakeTimestamp; // Timestamp for daily stake count reset
@@ -1314,6 +1314,11 @@ contract AgentStaking is Ownable, ReentrancyGuard, Pausable, EIP712 {
      */
     function _settleStakeExit(Stake storage stake, uint256 _payoutAmount) internal {
         stake.status = StakeStatus.COMPLETED;
+        // #3548: userStakeCount is an open-stake limit, not a lifetime
+        // counter -- release the slot on exit so a staker who fully
+        // unstaked is not locked out forever at maxStakesPerUser. Both
+        // callers status-gate to a single settle, so this runs once.
+        userStakeCount[stake.staker]--;
         _updateAgentMetrics(stake.agentWallet, stake.amount, false);
         _updateStakingPool(stake.agentWallet, stake.staker, stake.amount, false);
         if (_payoutAmount > 0) {
