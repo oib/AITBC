@@ -106,7 +106,7 @@ contract AgentWallet is Ownable, ReentrancyGuard {
     ) internal {
         agentPolicyOwner[_agent] = _policyOwner;
         agents[_agent] = Agent({
-            owner: _agent,
+            owner: _policyOwner,
             balance: 0,
             spendingLimit: _lifetimeLimit,
             totalSpent: 0,
@@ -183,6 +183,12 @@ contract AgentWallet is Ownable, ReentrancyGuard {
     ) external {
         require(_agent != address(0), "Invalid agent address");
         require(agents[_agent].owner == address(0), "Agent already registered");
+        // A nonzero period limit with zero duration never rolls its window —
+        // it silently becomes a second lifetime cap on top of spendingLimit.
+        require(
+            (_periodLimit == 0) == (_periodDurationSeconds_ == 0),
+            "Period limit and duration must both be set or both be zero"
+        );
         pendingManagedRegistration[_agent] = PendingManagedRegistration({
             policyOwner: msg.sender,
             lifetimeLimit: _lifetimeLimit,
