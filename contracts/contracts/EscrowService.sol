@@ -860,17 +860,48 @@ contract EscrowService is Ownable, ReentrancyGuard, Pausable {
         EscrowAccount storage escrow = escrowAccounts[_escrowId];
         MultiSigRelease storage multiSig = multiSigReleases[_escrowId];
 
+        // #3518: only the stored signer set may sign — onlyParticipant
+        // alone let the arbiter (or either side) reach the threshold
+        // without the depositor's signature.
+        require(_isRequiredMultisigSigner(multiSig, escrow, msg.sender), "Not a required signer");
         require(!escrow.hasSigned[msg.sender], "Already signed");
         require(escrow.requiredSignatures > 0, "Multi-signature not setup");
 
         escrow.hasSigned[msg.sender] = true;
         escrow.currentSignatures++;
+        // Keep the MultiSigRelease record live — getMultiSigRelease read
+        // it and previously reported 0 signatures forever (#3518).
+        multiSig.currentSignatures = escrow.currentSignatures;
 
         emit SignatureSubmitted(_escrowId, msg.sender, escrow.currentSignatures, escrow.requiredSignatures);
 
         if (escrow.currentSignatures >= escrow.requiredSignatures) {
+            multiSig.isExecuted = true;
             _releaseEscrow(_escrowId, "Multi-signature requirement met");
         }
+    }
+
+    /**
+     * @dev #3518: membership check against the stored signer set. Records
+     * written before the set was persisted have an empty requiredSigners —
+     * _setupMultiSignature always meant depositor + beneficiary, so the
+     * legacy fallback is that implicit pair, never the whole participant
+     * set (the arbiter must not sign).
+     */
+    function _isRequiredMultisigSigner(
+        MultiSigRelease storage multiSig,
+        EscrowAccount storage escrow,
+        address signer
+    ) internal view returns (bool) {
+        if (multiSig.requiredSigners.length == 0) {
+            return signer == escrow.depositor || signer == escrow.beneficiary;
+        }
+        for (uint256 i = 0; i < multiSig.requiredSigners.length; i++) {
+            if (multiSig.requiredSigners[i] == signer) {
+                return true;
+            }
+        }
+        return false;
     }
 
     /**
@@ -1404,6 +1435,12 @@ contract EscrowService is Ownable, ReentrancyGuard, Pausable {
         multiSigReleases[_escrowId].currentSignatures = 0;
         multiSigReleases[_escrowId].deadline = block.timestamp + 7 days;
         multiSigReleases[_escrowId].isExecuted = false;
+        // #3518: persist the signer set — it lived only in this memory
+        // array, so submitSignature could not enforce it (any participant,
+        // arbiter included, counted toward the threshold) and
+        // getMultiSigRelease reported an empty record forever.
+        multiSigReleases[_escrowId].requiredSigners.push(escrow.depositor);
+        multiSigReleases[_escrowId].requiredSigners.push(escrow.beneficiary);
 
         escrow.requiredSignatures = 2;
 
