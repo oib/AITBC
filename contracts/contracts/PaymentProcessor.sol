@@ -207,6 +207,13 @@ contract PaymentProcessor is Ownable, ReentrancyGuard, Pausable {
         address indexed verifier
     );
 
+    event PayeeAuthorized(address indexed payee);
+    event PayeeRevoked(address indexed payee);
+    event PayerAuthorized(address indexed payer);
+    event PayerRevoked(address indexed payer);
+    event ReleaseVerifierAuthorized(address indexed verifier);
+    event ReleaseVerifierRevoked(address indexed verifier);
+    event PlatformFeeUpdated(uint256 feePercentage);
     event EscrowReleaseApproved(
         uint256 indexed escrowId,
         address indexed verifier
@@ -789,6 +796,7 @@ contract PaymentProcessor is Ownable, ReentrancyGuard, Pausable {
      */
     function authorizePayee(address _payee) external onlyOwner {
         authorizedPayees[_payee] = true;
+        emit PayeeAuthorized(_payee);
     }
 
     /**
@@ -797,6 +805,7 @@ contract PaymentProcessor is Ownable, ReentrancyGuard, Pausable {
      */
     function revokePayee(address _payee) external onlyOwner {
         authorizedPayees[_payee] = false;
+        emit PayeeRevoked(_payee);
     }
 
     /**
@@ -805,6 +814,7 @@ contract PaymentProcessor is Ownable, ReentrancyGuard, Pausable {
      */
     function authorizePayer(address _payer) external onlyOwner {
         authorizedPayers[_payer] = true;
+        emit PayerAuthorized(_payer);
     }
 
     /**
@@ -813,6 +823,7 @@ contract PaymentProcessor is Ownable, ReentrancyGuard, Pausable {
      */
     function revokePayer(address _payer) external onlyOwner {
         authorizedPayers[_payer] = false;
+        emit PayerRevoked(_payer);
     }
 
     /**
@@ -821,6 +832,7 @@ contract PaymentProcessor is Ownable, ReentrancyGuard, Pausable {
      */
     function authorizeReleaseVerifier(address _verifier) external onlyOwner {
         releaseVerifiers[_verifier] = true;
+        emit ReleaseVerifierAuthorized(_verifier);
     }
 
     /**
@@ -829,6 +841,7 @@ contract PaymentProcessor is Ownable, ReentrancyGuard, Pausable {
      */
     function revokeReleaseVerifier(address _verifier) external onlyOwner {
         releaseVerifiers[_verifier] = false;
+        emit ReleaseVerifierRevoked(_verifier);
     }
 
     /**
@@ -838,6 +851,7 @@ contract PaymentProcessor is Ownable, ReentrancyGuard, Pausable {
     function updatePlatformFee(uint256 _newFee) external onlyOwner {
         require(_newFee <= 1000, "Fee too high"); // Max 10%
         platformFeePercentage = _newFee;
+        emit PlatformFeeUpdated(_newFee);
     }
 
     /**

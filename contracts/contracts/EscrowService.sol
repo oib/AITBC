@@ -370,6 +370,15 @@ contract EscrowService is Ownable, ReentrancyGuard, Pausable {
     );
     event OracleAuthorized(address indexed oracle);
     event OracleRevoked(address indexed oracle);
+    event ArbiterAuthorized(address indexed arbiter);
+    event ArbiterRevoked(address indexed arbiter);
+    event OracleVerificationThresholdUpdated(uint256 threshold);
+    event OracleVerificationDelayUpdated(uint256 delay);
+    event OraclesAssigned(uint256 indexed escrowId, uint256 oracleCount);
+    event EmergencyReleaseVotingThresholdUpdated(uint256 threshold);
+    event EmergencyReleaseQuorumUpdated(uint256 quorum);
+    event EmergencyReleaseTimelockUpdated(uint256 timelock);
+    event EnergyPricingUpdated(address indexed energyPricing);
 
     // Modifiers
     modifier onlyAuthorizedOracle() {
@@ -1333,6 +1342,7 @@ contract EscrowService is Ownable, ReentrancyGuard, Pausable {
     function authorizeOracle(address _oracle) external onlyOwner {
         require(_oracle != address(0), "Invalid oracle address");
         authorizedOracles[_oracle] = true;
+        emit OracleAuthorized(_oracle);
     }
 
     /**
@@ -1352,6 +1362,7 @@ contract EscrowService is Ownable, ReentrancyGuard, Pausable {
         require(newThreshold >= 1, "Threshold must be at least 1");
         require(newThreshold <= 10, "Threshold too high");
         oracleVerificationThreshold = newThreshold;
+        emit OracleVerificationThresholdUpdated(newThreshold);
     }
 
     /**
@@ -1362,6 +1373,7 @@ contract EscrowService is Ownable, ReentrancyGuard, Pausable {
         require(newDelay >= 0, "Delay cannot be negative");
         require(newDelay <= 24 hours, "Delay too long");
         oracleVerificationDelay = newDelay;
+        emit OracleVerificationDelayUpdated(newDelay);
     }
 
     /**
@@ -1421,6 +1433,8 @@ contract EscrowService is Ownable, ReentrancyGuard, Pausable {
         condRelease.requiredVerifications = _oracles.length >= oracleVerificationThreshold
             ? oracleVerificationThreshold
             : _oracles.length;
+
+        emit OraclesAssigned(_escrowId, _oracles.length);
     }
 
     /**
@@ -1431,6 +1445,7 @@ contract EscrowService is Ownable, ReentrancyGuard, Pausable {
         require(newThreshold >= 51, "Threshold must be at least 51%");
         require(newThreshold <= 100, "Threshold cannot exceed 100%");
         emergencyReleaseVotingThreshold = newThreshold;
+        emit EmergencyReleaseVotingThresholdUpdated(newThreshold);
     }
 
     /**
@@ -1441,6 +1456,7 @@ contract EscrowService is Ownable, ReentrancyGuard, Pausable {
         require(newQuorum >= 1, "Quorum must be at least 1");
         require(newQuorum <= 10, "Quorum too high");
         emergencyReleaseQuorum = newQuorum;
+        emit EmergencyReleaseQuorumUpdated(newQuorum);
     }
 
     /**
@@ -1451,6 +1467,7 @@ contract EscrowService is Ownable, ReentrancyGuard, Pausable {
         require(newTimelock > 0, "Timelock must be positive");
         require(newTimelock <= 24 hours, "Timelock too long");
         emergencyReleaseTimelock = newTimelock;
+        emit EmergencyReleaseTimelockUpdated(newTimelock);
     }
 
     /**
@@ -1461,6 +1478,7 @@ contract EscrowService is Ownable, ReentrancyGuard, Pausable {
         require(_arbiter != address(0), "Invalid arbiter address");
         authorizedArbiters[_arbiter] = true;
         authorizedArbiterEpoch[_arbiter] = ++arbiterEpoch;
+        emit ArbiterAuthorized(_arbiter);
     }
 
     /**
@@ -1471,6 +1489,7 @@ contract EscrowService is Ownable, ReentrancyGuard, Pausable {
         authorizedArbiters[_arbiter] = false;
         authorizedArbiterEpoch[_arbiter] = 0;
         arbiterEpoch++;
+        emit ArbiterRevoked(_arbiter);
     }
 
     // Internal functions
@@ -1830,5 +1849,6 @@ contract EscrowService is Ownable, ReentrancyGuard, Pausable {
     function setEnergyPricing(address _energyPricing) external onlyOwner {
         require(_energyPricing != address(0), "Energy pricing cannot be zero address");
         energyPricing = IEnergyPricing(_energyPricing);
+        emit EnergyPricingUpdated(_energyPricing);
     }
 }

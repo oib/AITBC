@@ -268,6 +268,13 @@ contract AIPowerRental is Ownable, ReentrancyGuard, Pausable {
     event ConsumerRevoked(address indexed consumer);
     event AgreementAccepted(uint256 indexed agreementId, address indexed provider);
     event DisputeExpired(uint256 indexed agreementId, uint256 settledAt);
+    event RentalCancelled(uint256 indexed agreementId, address indexed cancelledBy);
+    event EnergyPricingUpdated(address indexed energyPricing);
+    event FeeRecipientUpdated(address indexed feeRecipient);
+    event PlatformFeeUpdated(uint256 feePercentage);
+    event SLAPenaltyUpdated(uint256 penaltyBps);
+    event PerformanceSubmissionWindowUpdated(uint256 windowSeconds);
+    event RequireProtectedRentalsUpdated(bool required);
 
     // Modifiers
     modifier onlyAuthorizedProvider() {
@@ -1061,6 +1068,7 @@ contract AIPowerRental is Ownable, ReentrancyGuard, Pausable {
     {
         RentalAgreement storage agreement = rentalAgreements[_agreementId];
         agreement.status = RentalStatus.Cancelled;
+        emit RentalCancelled(_agreementId, msg.sender);
     }
 
     /**
@@ -1084,6 +1092,7 @@ contract AIPowerRental is Ownable, ReentrancyGuard, Pausable {
     function setEnergyPricing(address _energyPricing) external onlyOwner {
         require(_energyPricing != address(0), "Energy pricing cannot be zero address");
         energyPricing = IEnergyPricing(_energyPricing);
+        emit EnergyPricingUpdated(_energyPricing);
     }
 
     /**
@@ -1107,6 +1116,7 @@ contract AIPowerRental is Ownable, ReentrancyGuard, Pausable {
     function setFeeRecipient(address _feeRecipient) external onlyOwner {
         require(_feeRecipient != address(0), "Fee recipient cannot be zero address");
         feeRecipient = _feeRecipient;
+        emit FeeRecipientUpdated(_feeRecipient);
     }
 
     /**
@@ -1116,6 +1126,7 @@ contract AIPowerRental is Ownable, ReentrancyGuard, Pausable {
     function updatePlatformFee(uint256 _newFee) external onlyOwner {
         require(_newFee <= 1000, "Fee too high"); // Max 10%
         platformFeePercentage = _newFee;
+        emit PlatformFeeUpdated(_newFee);
     }
 
     /**
@@ -1126,6 +1137,7 @@ contract AIPowerRental is Ownable, ReentrancyGuard, Pausable {
     function updateSLAPenaltyBps(uint256 _bps) external onlyOwner {
         require(_bps <= 10000, "Penalty too high");
         slaPenaltyBps = _bps;
+        emit SLAPenaltyUpdated(_bps);
     }
 
     /**
@@ -1136,6 +1148,7 @@ contract AIPowerRental is Ownable, ReentrancyGuard, Pausable {
     function updatePerformanceSubmissionWindow(uint256 _window) external onlyOwner {
         require(_window >= 1 hours && _window <= 30 days, "Window out of range");
         performanceSubmissionWindow = _window;
+        emit PerformanceSubmissionWindowUpdated(_window);
     }
 
     /**
@@ -1144,6 +1157,7 @@ contract AIPowerRental is Ownable, ReentrancyGuard, Pausable {
      */
     function setRequireProtectedRentals(bool _required) external onlyOwner {
         requireProtectedRentals = _required;
+        emit RequireProtectedRentalsUpdated(_required);
     }
 
     // View functions
