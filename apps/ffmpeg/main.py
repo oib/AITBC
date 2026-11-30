@@ -8,6 +8,7 @@ Port: 8230
 
 import asyncio
 import hashlib
+import json
 import os
 import re
 import subprocess
@@ -50,6 +51,18 @@ _hw_accel = os.getenv("FFMPEG_HW_ACCEL", "cuda")
 # fetch it, then the local file is deleted (#799). Same env name the miner's
 # task executor uses.
 _ISLAND_IPFS_API = os.getenv("ISLAND_IPFS_API", "http://127.0.0.1:5002")
+
+# AUDIT-FF-OUTPUT-PINS-NEVER-RELEASED-1 (#3765): #1786 pins every delivered
+# output so island-IPFS GC cannot drop it, but nothing ever unpinned — each
+# paid transcode added up to 4 GiB of permanent pins. Outputs now carry a
+# retention TTL: the pin is recorded with an unpin deadline in a state file
+# under the unit's ReadWritePaths, and a sweeper issues pin/rm once the
+# deadline passes. The file (not memory) is the source of truth so a service
+# restart does not strand already-delivered outputs as permanent pins.
+_OUTPUT_PIN_TTL_S = float(os.getenv("FFMPEG_OUTPUT_PIN_TTL_HOURS", "72")) * 3600
+_PIN_STATE_PATH = os.getenv("FFMPEG_PIN_STATE_FILE", "/var/lib/aitbc/ffmpeg-output-pins.json")
+_PIN_SWEEP_INTERVAL_S = float(os.getenv("FFMPEG_PIN_SWEEP_SECONDS", "300"))
+_pin_state_lock = asyncio.Lock()
 
 # Request limit. Per-request cost tracks upload size -- the transcode child and
 # the output read-back for hashing both scale with it -- so this bounds what a
@@ -148,7 +161,18 @@ async def lifespan(app: FastAPI):
     else:
         app.state.accelerator_error = None
         logger.info("FFmpeg service ready with %s hardware acceleration", _hw_accel)
-    yield
+    # Output-pin retention sweeper (#3765): releases island-IPFS pins whose
+    # TTL has passed. Started after the ffmpeg probe so a missing binary
+    # does not delay the sweep; cancelled cleanly on shutdown.
+    sweeper = asyncio.create_task(_pin_sweeper())
+    try:
+        yield
+    finally:
+        sweeper.cancel()
+        try:
+            await sweeper
+        except asyncio.CancelledError:
+            pass
 
 
 app = FastAPI(title="AITBC FFmpeg Service", version="1.0.0", lifespan=lifespan)
@@ -319,6 +343,96 @@ def _ipfs_add_file(path: str, filename: str) -> str:
         raise ValueError("IPFS add returned no Hash")
     _ipfs_pin_cid(cid)
     return cid
+
+
+def _ipfs_unpin_cid(cid: str) -> None:
+    """Drop the retention pin once the output's TTL has passed (#3765)."""
+    import requests
+
+    resp = requests.post(
+        f"{_ISLAND_IPFS_API.rstrip('/')}/api/v0/pin/rm",
+        params={"arg": cid},
+        timeout=120,
+    )
+    resp.raise_for_status()
+
+
+def _load_pin_state() -> dict[str, float]:
+    """Read the cid -> unpin-deadline map; missing/corrupt state is empty."""
+    try:
+        with open(_PIN_STATE_PATH, encoding="utf-8") as f:
+            data = json.load(f)
+    except (OSError, ValueError):
+        return {}
+    cids = data.get("cids") if isinstance(data, dict) else None
+    if not isinstance(cids, dict):
+        return {}
+    state: dict[str, float] = {}
+    for cid, deadline in cids.items():
+        try:
+            state[str(cid)] = float(deadline)
+        except (TypeError, ValueError):
+            continue
+    return state
+
+
+def _save_pin_state(state: dict[str, float]) -> None:
+    os.makedirs(os.path.dirname(_PIN_STATE_PATH) or ".", exist_ok=True)
+    tmp = f"{_PIN_STATE_PATH}.tmp"
+    with open(tmp, "w", encoding="utf-8") as f:
+        json.dump({"cids": state}, f)
+    os.replace(tmp, _PIN_STATE_PATH)
+
+
+async def _record_output_pin(cid: str) -> None:
+    """Persist the unpin deadline for a just-pinned output (#3765).
+
+    A state-file failure must not fail a paid job whose output already
+    uploaded — the pin simply outlives this process, the pre-#3765 status
+    quo, so the error is logged and swallowed."""
+    async with _pin_state_lock:
+        try:
+            state = _load_pin_state()
+            state[cid] = time.time() + _OUTPUT_PIN_TTL_S
+            _save_pin_state(state)
+        except OSError as e:
+            logger.warning("could not record output pin %s for TTL unpin: %s", cid, e)
+
+
+async def _unpin_due_outputs() -> None:
+    """Unpin every recorded output whose TTL has passed; failures stay queued."""
+    state = _load_pin_state()
+    now = time.time()
+    due = [cid for cid, deadline in state.items() if deadline <= now]
+    for cid in due:
+        try:
+            await asyncio.to_thread(_ipfs_unpin_cid, cid)
+        except _OPS_ERRORS as e:
+            # requests exceptions are OSError subclasses, so _OPS_ERRORS
+            # covers them; a daemon outage must not kill the sweeper or
+            # drop the cid — it retries next sweep.
+            logger.warning("IPFS unpin of expired output %s failed: %s", cid, e)
+            continue
+        async with _pin_state_lock:
+            state = _load_pin_state()
+            state.pop(cid, None)
+            try:
+                _save_pin_state(state)
+            except OSError as e:
+                logger.warning("could not persist pin-state after unpinning %s: %s", cid, e)
+
+
+async def _pin_sweeper() -> None:
+    """Periodically release expired output pins (#3765).
+
+    Sweeps immediately on start so pins that came due while the service was
+    down are released without waiting a full interval."""
+    while True:
+        try:
+            await _unpin_due_outputs()
+        except _OPS_ERRORS:
+            logger.exception("output-pin sweep failed")
+        await asyncio.sleep(_PIN_SWEEP_INTERVAL_S)
 
 
 async def _spool_upload(file: UploadFile, suffix: str) -> str:
@@ -742,6 +856,11 @@ async def process_video(
         # #3761: last gate before the money moves — the client may have left
         # during the IPFS upload; a gone buyer is never billed.
         _raise_if_client_gone(watcher)
+
+        # Retention bookkeeping (#3765): the pin above is permanent until the
+        # sweeper releases it — record the deadline now so a restart cannot
+        # strand it. Never fails the paid job; _record_output_pin logs.
+        await _record_output_pin(output_cid)
 
         # #3759: six decimals — a real transcode must never report a literal
         # 0 hours to settlement; 4 decimals rounded sub-0.36s work to zero.
