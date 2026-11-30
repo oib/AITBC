@@ -32,6 +32,13 @@ _model = None
 _model_name = os.getenv("WHISPER_MODEL", "base")
 _device = os.getenv("WHISPER_DEVICE", "cuda")
 _compute_type = os.getenv("WHISPER_COMPUTE_TYPE", "float16")
+# #3772: pin the HF snapshot revision — snapshot_download otherwise tracks
+# the repo's moving HEAD. The built-in pin covers faster-whisper-base (the
+# deployed model); a different WHISPER_MODEL resolves to its own repo, so
+# the operator must set WHISPER_MODEL_REVISION to a commit of THAT repo.
+# WHISPER_MODEL_REVISION="" is not a way to unpin — set a commit explicitly.
+_MODEL_REVISION_DEFAULT = "ebe41f70d5b6dfa9166e2c581c45c9c0cfc57b66"  # Systran/faster-whisper-base
+_model_revision = os.getenv("WHISPER_MODEL_REVISION") or (_MODEL_REVISION_DEFAULT if _model_name == "base" else None)
 
 # Request limits. Transcription cost is a direct function of audio length --
 # roughly 1G of transient allocation per ten minutes of it -- so these bound what
@@ -124,7 +131,7 @@ async def lifespan(app: FastAPI):
     from faster_whisper import WhisperModel  # type: ignore[import-untyped]
 
     logger.info(f"Loading Whisper model '{_model_name}' on {_device} ({_compute_type})...")
-    _model = WhisperModel(_model_name, device=_device, compute_type=_compute_type)
+    _model = WhisperModel(_model_name, device=_device, compute_type=_compute_type, revision=_model_revision)
     logger.info("Whisper model ready.")
     yield
     _model = None
