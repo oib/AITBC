@@ -33,6 +33,9 @@ interface ITreasuryManager is IModularContract {
  * @notice Handles reward pools, distribution, and claiming
  */
 interface IRewardDistributor is IModularContract {
+    // Minimum payout the distributor accepts — implementations expose it
+    // as a public constant getter (#3552).
+    function MIN_REWARD_AMOUNT() external view returns (uint256);
     function createRewardPool(address token, uint256 totalRewards) external returns (uint256);
     function distributeRewards(uint256 poolId, address[] memory recipients, uint256[] memory amounts) external;
     function claimReward(uint256 claimId) external;
