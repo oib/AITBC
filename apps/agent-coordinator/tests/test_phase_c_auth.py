@@ -36,6 +36,8 @@ os.environ.setdefault("JWT_SECRET", "test-secret-for-agent-coordinator-tests" * 
 pytest.importorskip("eth_account", reason="wallet-login tests need eth-account")
 pytest.importorskip("fastapi", reason="agent-coordinator app dependencies not installed")
 
+from cryptography.hazmat.primitives import serialization  # noqa: E402
+from cryptography.hazmat.primitives.asymmetric import rsa  # noqa: E402
 from eth_account import Account  # noqa: E402
 from fastapi import FastAPI  # noqa: E402
 from fastapi.testclient import TestClient  # noqa: E402
@@ -392,10 +394,18 @@ class TestAgentScopedRoutes:
 
 
 class TestKeyRegistration:
+    _PUBKEY_PEM = (
+        rsa.generate_private_key(public_exponent=65537, key_size=2048)
+        .public_key()
+        .public_bytes(serialization.Encoding.PEM, serialization.PublicFormat.SubjectPublicKeyInfo)
+    )
+
     def _body(self, agent_id: str) -> dict:
         import base64
 
-        return {"agent_id": agent_id, "public_key": base64.b64encode(b"fake-rsa-public-key").decode(), "key_id": "k1"}
+        # #3431: registrations are validated — payload must be a real
+        # PEM RSA public key.
+        return {"agent_id": agent_id, "public_key": base64.b64encode(self._PUBKEY_PEM).decode(), "key_id": "k1"}
 
     def test_enforce_own_key_registers_and_binds_identity(self, enforce):
         _register_bound(enforce, "agent-1", ACCOUNT)
