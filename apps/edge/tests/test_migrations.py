@@ -7,16 +7,16 @@ revision ``0001b2c3d4e5`` now ``create_all``s every table registered on
 ``SQLModel.metadata``.
 
 Runs on a temporary SQLite file — no live database, no PostgreSQL
-service. The edge env resolves its URL from ``aitbc_edge.config``
-settings whose ``url`` field maps to the bare ``URL`` env var (see the
-config comment on why ``DATABASE_URL`` alone does nothing here);
-``DATABASE_ADAPTER``+``DATABASE_URL`` are set too as the documented pair.
+service. The Edge settings require matching DATABASE_ADAPTER and
+DATABASE_URL environment variables to override the migration target.
 PostgreSQL coverage is a compile check under the postgresql dialect.
 """
 
 from __future__ import annotations
 
 import os
+import re
+import shlex
 import sqlite3
 import subprocess
 import sys
@@ -33,7 +33,6 @@ REPO_ROOT = EDGE_ROOT.parent.parent
 def _env(tmp_path: Path, db_name: str) -> dict[str, str]:
     env = os.environ.copy()
     url = f"sqlite:///{tmp_path / db_name}"
-    env["URL"] = url
     env["DATABASE_URL"] = url
     env["DATABASE_ADAPTER"] = "sqlite"
     env["PYTHONPATH"] = f"{EDGE_ROOT / 'src'}:{REPO_ROOT}"
@@ -168,3 +167,17 @@ def test_baseline_tables_render_postgresql_ddl() -> None:
             assert f"CREATE TABLE {name}" in ddl
     finally:
         sys.path.remove(str(EDGE_ROOT / "src"))
+
+
+def test_documented_scratch_migration_overrides() -> None:
+    readme = (EDGE_ROOT / "README.md").read_text(encoding="utf-8")
+    blocks = re.findall(r"^```bash\n(.*?)^```", readme, re.MULTILINE | re.DOTALL)
+    examples = [block for block in blocks if "/path/to/copy.db" in block]
+    assert len(examples) == 1
+    tokens = shlex.split(examples[0].replace("\\\n", ""))
+    interpreter = tokens.index("../../venv/bin/python")
+    assert tokens[interpreter + 1 :] == ["-m", "alembic", "upgrade", "head"]
+    overrides = dict(token.split("=", 1) for token in tokens[:interpreter])
+    assert "URL" not in overrides and "ADAPTER" not in overrides
+    assert overrides["DATABASE_URL"] == "sqlite:////path/to/copy.db"
+    assert overrides.get("DATABASE_ADAPTER") == "sqlite"
