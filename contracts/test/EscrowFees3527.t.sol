@@ -92,7 +92,7 @@ contract EscrowFees3527Test is Test {
             "pin"
         );
         assertEq(token.balanceOf(address(escrow)), ESCROW_TOTAL);
-        assertEq(id, 0);
+        assertEq(id, 1); // #3525: payment ids start at 1 — id 0 is never valid
     }
 
     // --- PaymentProcessor.createPayment (pulls amount + 2.5% + 1% fees) ---
@@ -117,6 +117,6 @@ contract EscrowFees3527Test is Test {
         vm.prank(user);
         uint256 id = processor.createPayment(payee, AMOUNT, bytes32(0), "pin", PaymentProcessor.ReleaseCondition.Immediate);
         assertEq(token.balanceOf(address(processor)), PAYMENT_TOTAL);
-        assertEq(id, 0);
+        assertEq(id, 1); // #3525: payment ids start at 1 — id 0 is never valid
     }
 }
