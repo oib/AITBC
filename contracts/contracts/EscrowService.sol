@@ -472,7 +472,20 @@ contract EscrowService is Ownable, ReentrancyGuard, Pausable {
         ReleaseCondition _releaseCondition,
         uint256 _releaseTime,
         string memory _conditionDescription
-    ) external sufficientBalance(msg.sender, _amount) sufficientAllowance(msg.sender, _amount) nonReentrant whenNotPaused returns (uint256) {
+    )
+        external
+        sufficientBalance(
+            msg.sender,
+            _amount + ((_amount * platformFeePercentage) / 10000)
+        )
+        sufficientAllowance(
+            msg.sender,
+            _amount + ((_amount * platformFeePercentage) / 10000)
+        )
+        nonReentrant
+        whenNotPaused
+        returns (uint256)
+    {
         require(_beneficiary != address(0), "Invalid beneficiary");
         require(_beneficiary != msg.sender, "Cannot be own beneficiary");
         require(_amount >= minEscrowAmount && _amount <= maxEscrowAmount, "Invalid amount");
