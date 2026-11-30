@@ -17,6 +17,7 @@ uncommitted prepaid still claimable by users.
 
 from __future__ import annotations
 
+import os
 import sqlite3
 from decimal import Decimal
 from pathlib import Path
@@ -150,6 +151,7 @@ class TestPrepaidFloatLiability:
         with pytest.raises(sqlite3.Error):
             esm.exchange_prepaid_float_liability()
 
+    @pytest.mark.skipif(os.geteuid() == 0, reason="chmod(0) cannot deny root — PermissionError unreachable (#3784)")
     def test_permission_denied_parent_is_unknown_not_zero(self, tmp_path, monkeypatch):
         """#3086: os.path.exists swallows PermissionError on the file or any
         parent directory and reports False — permission drift (a fault #3072
@@ -168,6 +170,7 @@ class TestPrepaidFloatLiability:
         finally:
             restricted.chmod(0o700)
 
+    @pytest.mark.skipif(os.geteuid() == 0, reason="chmod(0) cannot deny root — PermissionError unreachable (#3784)")
     def test_permission_denied_file_is_unknown_not_zero(self, tmp_path, monkeypatch):
         """#3086: same boundary on the file itself — an unreadable
         exchange.db is unknown liability, never the unprovisioned zero."""
