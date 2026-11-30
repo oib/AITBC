@@ -14,7 +14,6 @@ def _bridge(**overrides) -> tuple[BlockchainEventBridge, list[dict]]:
     settings = Settings(
         subscribe_blocks=False,
         subscribe_transactions=False,
-        subscribe_contracts=False,
         **overrides,
     )
     bridge = BlockchainEventBridge(settings)
@@ -106,5 +105,5 @@ async def test_missing_height_bypasses_gate():
 
 @pytest.mark.asyncio
 async def test_default_finality_depth_is_twelve():
-    """Default matches the contract subscriber's 12-block window."""
+    """Default matches the PBFT re-seal window."""
     assert Settings().block_finality_depth == 12

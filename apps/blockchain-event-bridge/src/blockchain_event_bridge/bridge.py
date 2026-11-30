@@ -1,4 +1,4 @@
-"""Core bridge logic for blockchain event to agent trigger mapping."""
+"""Core bridge logic for observing blockchain events."""
 
 import asyncio
 import inspect
@@ -11,7 +11,6 @@ from aitbc.async_tasks import create_task_with_logging
 
 from .config import Settings
 from .event_subscribers.blocks import BlockEventSubscriber
-from .event_subscribers.contracts import ContractEventSubscriber
 from .event_subscribers.transactions import TransactionEventSubscriber
 from .metrics import (
     event_processing_duration_seconds,
@@ -29,7 +28,7 @@ _MAX_PROCESSED_HEIGHTS = 4096
 
 
 class BlockchainEventBridge:
-    """Main bridge service connecting blockchain events to agent actions."""
+    """Main bridge service observing blockchain events."""
 
     def __init__(self, settings: Settings) -> None:
         self.settings = settings
@@ -47,7 +46,6 @@ class BlockchainEventBridge:
         self._head_height = -1
         self.block_subscriber: BlockEventSubscriber | None = None
         self.transaction_subscriber: TransactionEventSubscriber | None = None
-        self.contract_subscriber: ContractEventSubscriber | None = None
 
     async def start(self) -> None:
         """Start the bridge service."""
@@ -75,13 +73,6 @@ class BlockchainEventBridge:
             self._tasks.add(task)
             self._subscriber_tasks["transactions"] = task
             logger.info("Transaction event subscriber started")
-        if self.settings.subscribe_contracts:
-            self.contract_subscriber = ContractEventSubscriber(self.settings)
-            self.contract_subscriber.set_bridge(self)
-            task = create_task_with_logging(self.contract_subscriber.run(), name="contract-subscriber")
-            self._tasks.add(task)
-            self._subscriber_tasks["contracts"] = task
-            logger.info("Contract event subscriber started")
         self._running = True
         self._started_at = time.monotonic()
         logger.info("Blockchain event bridge started successfully")
@@ -101,14 +92,12 @@ class BlockchainEventBridge:
         self._started_at = None
         # BRIDGE-EVT-SUBSCRIBER-1 (#1431): cancelling the run tasks is not
         # enough — each subscriber's stop() releases its gossip
-        # Subscription/broker (or the contract subscriber's HTTP client and
-        # checkpoint flush) and clears its _running flag so a later start()
-        # is not refused as "already running". Await the async stops, call
-        # the sync contract one, and contain per-subscriber failures.
+        # Subscription/broker and clears its _running flag so a later
+        # start() is not refused as "already running". Await the async
+        # stops and contain per-subscriber failures.
         for subscriber in (
             self.block_subscriber,
             self.transaction_subscriber,
-            self.contract_subscriber,
         ):
             if subscriber is None:
                 continue
@@ -142,7 +131,6 @@ class BlockchainEventBridge:
         for name, subscriber in (
             ("blocks", self.block_subscriber),
             ("transactions", self.transaction_subscriber),
-            ("contracts", self.contract_subscriber),
         ):
             if subscriber is None:
                 continue
@@ -303,58 +291,3 @@ class BlockchainEventBridge:
             except Exception as e:
                 events_processed_total.labels(event_type=event_type, status="error").inc()
                 logger.error("Error processing transaction event: %s", e, exc_info=True)
-
-    async def handle_staking_event(self, event_log: dict[str, Any]) -> None:
-        """Handle AgentStaking contract event."""
-        event_type = "staking_event"
-        events_received_total.labels(event_type=event_type).inc()
-        with event_processing_duration_seconds.labels(event_type=event_type).time():
-            try:
-                events_processed_total.labels(event_type=event_type, status="success").inc()
-            except Exception as e:
-                events_processed_total.labels(event_type=event_type, status="error").inc()
-                logger.error("Error processing staking event: %s", e, exc_info=True)
-
-    async def handle_performance_event(self, event_log: dict[str, Any]) -> None:
-        """Handle PerformanceVerifier contract event."""
-        event_type = "performance_event"
-        events_received_total.labels(event_type=event_type).inc()
-        with event_processing_duration_seconds.labels(event_type=event_type).time():
-            try:
-                events_processed_total.labels(event_type=event_type, status="success").inc()
-            except Exception as e:
-                events_processed_total.labels(event_type=event_type, status="error").inc()
-                logger.error("Error processing performance event: %s", e, exc_info=True)
-
-    async def handle_market_event(self, event_log: dict[str, Any]) -> None:
-        """Handle AgentServiceMarket contract event."""
-        event_type = "market_event"
-        events_received_total.labels(event_type=event_type).inc()
-        with event_processing_duration_seconds.labels(event_type=event_type).time():
-            try:
-                events_processed_total.labels(event_type=event_type, status="success").inc()
-            except Exception as e:
-                events_processed_total.labels(event_type=event_type, status="error").inc()
-                logger.error("Error processing market event: %s", e, exc_info=True)
-
-    async def handle_bounty_event(self, event_log: dict[str, Any]) -> None:
-        """Handle BountyIntegration contract event."""
-        event_type = "bounty_event"
-        events_received_total.labels(event_type=event_type).inc()
-        with event_processing_duration_seconds.labels(event_type=event_type).time():
-            try:
-                events_processed_total.labels(event_type=event_type, status="success").inc()
-            except Exception as e:
-                events_processed_total.labels(event_type=event_type, status="error").inc()
-                logger.error("Error processing bounty event: %s", e, exc_info=True)
-
-    async def handle_bridge_event(self, event_log: dict[str, Any]) -> None:
-        """Handle CrossChainBridge contract event."""
-        event_type = "bridge_event"
-        events_received_total.labels(event_type=event_type).inc()
-        with event_processing_duration_seconds.labels(event_type=event_type).time():
-            try:
-                events_processed_total.labels(event_type=event_type, status="success").inc()
-            except Exception as e:
-                events_processed_total.labels(event_type=event_type, status="error").inc()
-                logger.error("Error processing bridge event: %s", e, exc_info=True)

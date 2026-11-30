@@ -61,7 +61,7 @@ async def test_transaction_subscription_disabled_by_default():
     by default — forged events are unauthenticated."""
     from blockchain_event_bridge.config import Settings
 
-    settings = Settings(subscribe_blocks=False, subscribe_contracts=False)
+    settings = Settings(subscribe_blocks=False)
     assert settings.subscribe_transactions is False
 
     bridge = BlockchainEventBridge(settings)
@@ -77,7 +77,7 @@ async def test_transaction_subscription_explicit_opt_in():
     """CE-009: the path remains available only as an explicit, warned opt-in."""
     from blockchain_event_bridge.config import Settings
 
-    settings = Settings(subscribe_blocks=False, subscribe_contracts=False, subscribe_transactions=True)
+    settings = Settings(subscribe_blocks=False, subscribe_transactions=True)
     bridge = BlockchainEventBridge(settings)
     await bridge.start()
     try:
