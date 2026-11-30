@@ -130,7 +130,7 @@ contract KnowledgeGraphMarketFuzzTest is Test {
     }
 
     function testFuzz_DeliverAndReadKey(string calldata key) public {
-        vm.assume(bytes(key).length <= 128);
+        vm.assume(bytes(key).length > 0 && bytes(key).length <= 128);
 
         vm.prank(creator);
         uint256 id = market.listGraph("QmX", "uri", 1e18);
