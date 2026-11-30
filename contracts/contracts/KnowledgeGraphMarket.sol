@@ -149,6 +149,9 @@ contract KnowledgeGraphMarket is Ownable, ReentrancyGuard {
 
         p.refunded = true;
         hasPurchased[_id][msg.sender] = false;
+        // A refunded purchase was never a sale — undo the purchase-time
+        // increment so buy→refund→buy nets one, not two (#3642).
+        graphs[p.graphId].totalSales--;
         uint256 amount = p.paid;
         p.paid = 0;
         paymentToken.safeTransfer(msg.sender, amount);
