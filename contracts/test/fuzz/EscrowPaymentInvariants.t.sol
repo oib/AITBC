@@ -327,10 +327,9 @@ contract PaymentProcessorInvariantFuzzTest is Test {
         uint256 minAmt = processor.minPaymentAmount();
         uint256 maxAmt = processor.maxPaymentAmount();
 
-        // Below-minimum amounts are rejected on both paths. Above-maximum
-        // amounts are covered separately below: createPayment enforces
-        // maxPaymentAmount but createEscrow does not — see
-        // testFuzz_PP_Escrow_AboveMax_IsAccepted defect pin.
+        // Below-minimum and above-maximum amounts are rejected on both
+        // paths — the above-maximum escrow bound was added by #1611 and is
+        // pinned by testFuzz_PP_Escrow_AboveMax_IsRejected below.
         uint256[2] memory badLow = [uint256(0), minAmt - 1];
         for (uint256 i = 0; i < badLow.length; i++) {
             vm.prank(payer);
@@ -368,14 +367,10 @@ contract PaymentProcessorInvariantFuzzTest is Test {
         }
     }
 
-    /// SUSPECTED DEFECT (evidence pin, not a known-issue number):
-    /// createPayment enforces `amount <= maxPaymentAmount` but createEscrow
-    /// only checks the minimum — an escrow of arbitrary size (bounded only
-    /// by the payer's balance/allowance) can be locked. The symmetric bound
-    /// is the correct invariant; this test FAILS on current code, proving
-    /// the missing check. Do not "fix" the test — the contract needs the
-    /// `require(_amount <= maxPaymentAmount)` line.
-    function testFuzz_PP_Escrow_AboveMax_IsAccepted(uint256 amountSeed) public {
+    /// #1611 regression pin (fixed by 76025aa544): createEscrow enforces the
+    /// same `amount <= maxPaymentAmount` bound as createPayment — an escrow
+    /// above the cap must revert, not lock arbitrary funds.
+    function testFuzz_PP_Escrow_AboveMax_IsRejected(uint256 amountSeed) public {
         uint256 overMax = processor.maxPaymentAmount() + 1 + (amountSeed % processor.maxPaymentAmount());
         // overMax <= 2 * maxPaymentAmount << FUZZ_BALANCE, so balance and
         // allowance always suffice — only the (missing) bound check can
