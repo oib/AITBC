@@ -124,6 +124,20 @@ contract StakingPoolFactory1106Test is Test {
         assertEq(token.balanceOf(staker), STAKE, "sub-1x multiplier must not lock principal");
     }
 
+    function test_PerformanceMultiplierClampedAt5x() public {
+        // #3562: a tier multiplier above the documented 5x cap must not
+        // over-pay — the factory clamps before applying the bonus, so a
+        // 20x tier pays exactly the 5x bonus.
+        agg.setMultiplier(200000); // 20x
+        vm.prank(staker);
+        factory.unstakeFromPool(1, STAKE);
+        uint256 claimId = _claimIdOf(staker);
+        uint256 baseRewards = (STAKE * 1000 * 31 days) / (10000 * 365 days);
+        uint256 expected = baseRewards + (baseRewards * (50000 - 10000)) / 10000;
+        (, , , uint256 amount, , , ) = distributor.rewardClaims(claimId);
+        assertEq(amount, expected, "bonus must be capped at the 5x multiplier");
+    }
+
     function test_SecondPositionUnstakeAfterFirst() public {
         // second stake from a topped-up staker, then unstake both positions
         token.transfer(staker, STAKE);
