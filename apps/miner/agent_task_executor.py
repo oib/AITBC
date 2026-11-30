@@ -382,8 +382,14 @@ def _signing_material(provider_wallet: str = "") -> tuple[str | None, str | None
                 result = (None, None)
             else:
                 result = (key, address)
-    _signing_cache_inputs = inputs
-    _signing_cache_value = result
+    # #3685: cache only a resolved key — caching a failed read as
+    # (None, None) pinned the executor to unsigned envelopes for the
+    # process lifetime even after the key file was repaired (e.g. the
+    # #2433 perms fix). An unresolved result is recomputed on the next
+    # call, so the file is re-read.
+    if result[0] is not None:
+        _signing_cache_inputs = inputs
+        _signing_cache_value = result
     return result
 
 
