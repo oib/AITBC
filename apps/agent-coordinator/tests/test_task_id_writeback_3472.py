@@ -103,16 +103,13 @@ def test_unpaid_submit_empty_task_id_mints_nonempty(client):
     assert _distributed_task_data(fake_state)["task_id"] == response_id
 
 
-def test_unpaid_submit_int_task_id_written_back_as_string(client):
+def test_unpaid_submit_int_task_id_rejected(client):
+    """#3397: non-string ids are refused at the edge — str() coercion split
+    the dedup tombstone across restart."""
     test_client, fake_state = client
     resp = test_client.post("/v1/tasks/submit", json={"task_data": {"task_id": 777, "task_type": "t"}})
-    assert resp.status_code == 200, resp.text
-
-    response_id = resp.json()["task_id"]
-    assert response_id == "777"
-    distributed = _distributed_task_data(fake_state)
-    assert distributed["task_id"] == "777"
-    assert isinstance(distributed["task_id"], str)
+    assert resp.status_code == 400
+    fake_state.task_distributor.submit_task.assert_not_awaited()
 
 
 def test_unpaid_submit_caller_id_preserved_verbatim(client):
