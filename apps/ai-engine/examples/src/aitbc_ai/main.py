@@ -16,7 +16,7 @@ from typing import Annotated, Any
 from fastapi import Depends, FastAPI, HTTPException, Query, status
 from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
 from pydantic import field_validator
-from sqlalchemy import func
+from sqlalchemy import func, update
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlmodel import Field, SQLModel, select
 
@@ -212,16 +212,30 @@ async def _expire_if_due(session: AsyncSession, job: Job) -> bool:
 
     Nothing else in this service reaches JobState.EXPIRED, so expiry is
     enforced on read (#1475). Returns True when the job was expired.
+
+    #3756: the write is a guarded UPDATE, not an ORM assignment — between
+    our SELECT snapshot and the commit the executor may have completed the
+    job; an unguarded write would flip a COMPLETED row (result and signed
+    receipt intact) to EXPIRED. When no row matches we re-read and report
+    the stored state, mirroring #2912's executor guards.
     """
     if job.state in _TERMINAL_STATES or job.expires_at is None:
         return False
     expires_at = job.expires_at if job.expires_at.tzinfo else job.expires_at.replace(tzinfo=UTC)
     if datetime.now(UTC) < expires_at:
         return False
-    job.state = JobState.EXPIRED
-    job.completed_at = datetime.now(UTC)
-    await session.commit()
-    return True
+    now = datetime.now(UTC)
+    result = await session.execute(
+        update(Job)
+        .where(Job.id == job.id, Job.state.notin_(list(_TERMINAL_STATES)))
+        .values(state=JobState.EXPIRED, completed_at=now)
+    )
+    if result.rowcount == 1:
+        await session.commit()
+    else:
+        await session.rollback()
+    await session.refresh(job)
+    return result.rowcount == 1
 
 
 @app.get("/health")
@@ -412,8 +426,24 @@ async def cancel_job(
         await _expire_if_due(session, job)
         if job.state in _TERMINAL_STATES:
             raise HTTPException(status_code=400, detail="Job already completed")
-        job.state = JobState.CANCELED
-        job.completed_at = datetime.now(UTC)
+        # #3756: guarded UPDATE — a job the executor completes between our
+        # SELECT and this write keeps its terminal state; rowcount==0 means
+        # the stored state already moved on, so re-read and report it.
+        result = await session.execute(
+            update(Job)
+            .where(
+                Job.id == job.id,
+                Job.client_id == client_id,
+                Job.state.in_([JobState.PENDING, JobState.RUNNING]),
+            )
+            .values(state=JobState.CANCELED, completed_at=datetime.now(UTC))
+        )
+        if result.rowcount != 1:
+            await session.rollback()
+            await session.refresh(job)
+            if job.state in _TERMINAL_STATES:
+                raise HTTPException(status_code=400, detail="Job already completed")
+            raise HTTPException(status_code=404, detail="Job not found")
         await session.commit()
         await session.refresh(job)
         return JobView(
