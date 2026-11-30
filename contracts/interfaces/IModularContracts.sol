@@ -38,6 +38,8 @@ interface IRewardDistributor is IModularContract {
     function MIN_REWARD_AMOUNT() external view returns (uint256);
     function createRewardPool(address token, uint256 totalRewards) external returns (uint256);
     function distributeRewards(uint256 poolId, address[] memory recipients, uint256[] memory amounts) external;
+    // Retires a fully-distributed pool; outstanding claims stay payable (#3559).
+    function deactivatePool(uint256 poolId) external;
     function claimReward(uint256 claimId) external;
     function getPoolBalance(uint256 poolId) external view returns (uint256);
     function getUserRewards(address user) external view returns (uint256);
