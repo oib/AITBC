@@ -31,14 +31,30 @@ def execute_jobs_enabled() -> bool:
 
 POLL_INTERVAL_SEC = float(os.getenv("AITBC_AI_EXECUTOR_POLL_SEC", "0.25"))
 EXAMPLE_MINER_ID = os.getenv("AITBC_AI_EXAMPLE_MINER_ID", "example-miner")
-_RECEIPT_SECRET = os.getenv("AITBC_AI_RECEIPT_SECRET", "example-receipt-secret")
 
 _TERMINAL_STATES = {JobState.COMPLETED, JobState.FAILED, JobState.CANCELED, JobState.EXPIRED}
 
 
+def receipt_secret() -> str:
+    """HMAC key for job receipts (#3757).
+
+    There is deliberately no shipped default: the previous fallback literal
+    was public, so anyone could produce the service's own signature for any
+    result — and nothing verifies receipts yet. The executor fails closed
+    instead of signing with a key the whole internet knows.
+    """
+    secret = os.getenv("AITBC_AI_RECEIPT_SECRET", "")
+    if not secret:
+        raise RuntimeError(
+            "AITBC_AI_RECEIPT_SECRET must be set when the ai-engine job executor runs "
+            "(receipts are HMAC-signed and no public default is shipped — #3757)"
+        )
+    return secret
+
+
 def receipt_signature(job_id: str, miner_id: str, result: dict) -> str:
     payload = f"{job_id}:{miner_id}:{json.dumps(result, sort_keys=True, separators=(',', ':'))}"
-    return hmac.new(_RECEIPT_SECRET.encode(), payload.encode(), hashlib.sha256).hexdigest()
+    return hmac.new(receipt_secret().encode(), payload.encode(), hashlib.sha256).hexdigest()
 
 
 def _job_expired(job: Job, now: datetime) -> bool:

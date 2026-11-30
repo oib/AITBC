@@ -23,7 +23,7 @@ from sqlmodel import Field, SQLModel, select
 from aitbc.aitbc_logging import get_logger
 
 from .domain.jobs import Job, JobState
-from .executor import ensure_schema, execute_jobs_enabled, run_executor_loop, schedule_job
+from .executor import ensure_schema, execute_jobs_enabled, receipt_secret, run_executor_loop, schedule_job
 from .storage import get_session
 
 logger = get_logger(__name__)
@@ -34,6 +34,10 @@ async def _lifespan(app: FastAPI):
     stop = asyncio.Event()
     task: asyncio.Task[None] | None = None
     if execute_jobs_enabled():
+        # #3757: fail closed at startup — receipts are HMAC-signed and there
+        # is no public default key, so an executor without
+        # AITBC_AI_RECEIPT_SECRET must not come up at all.
+        receipt_secret()
         await ensure_schema()
         task = asyncio.create_task(run_executor_loop(stop))
     yield
