@@ -26,6 +26,7 @@ from ..services.agent_auth import (
     optional_agent,
 )
 from ..services.nonce_store import get_nonce_store
+from ..storage.message_storage import StorageUnavailableError
 from ..websocket import MESSAGES_STREAM, get_connection_manager
 
 logger = get_logger(__name__)
@@ -482,6 +483,19 @@ def _prepare_message_data(req: SendMessageRequest, signature_status: str | None)
         "timestamp": datetime.now(UTC).isoformat(),
     }
     if req.encrypt:
+        # #3451: a missing key is caller state, not a server fault — answer
+        # 4xx so clients can tell "recipient never registered a key" apart
+        # from a genuine encryption failure (still 500 below).
+        if encryptor.get_public_key(req.recipient) is None:
+            raise HTTPException(
+                status_code=422,
+                detail=f"recipient '{req.recipient}' has no registered public key — cannot encrypt",
+            )
+        if not encryptor.has_private_key(req.sender):
+            raise HTTPException(
+                status_code=422,
+                detail=f"sender '{req.sender}' has no signing key on this coordinator — cannot encrypt",
+            )
         encrypted_msg = encryptor.encrypt_message(message=message_content, sender_id=req.sender, recipient_id=req.recipient)
         if not encrypted_msg:
             raise HTTPException(status_code=500, detail="Failed to encrypt message")
@@ -629,7 +643,8 @@ async def get_inbox(
     authorize_agent_scope(principal, agent_id, "inbox")
     try:
         if not state.message_storage:
-            return {"agent_id": agent_id, "messages": [], "count": 0, "timestamp": datetime.now(UTC).isoformat()}
+            # #3451: absent storage is an outage, not an empty inbox.
+            raise HTTPException(status_code=503, detail="Message storage not available")
         if unread_only:
             messages = await state.message_storage.get_unread_messages_by_receiver(agent_id, limit, offset)
         else:
@@ -783,6 +798,10 @@ async def subscribe_to_topic(request: Request, req: SubscribeRequest, principal:
         }
     except HTTPException:
         raise
+    except StorageUnavailableError as e:
+        # #3451: subscriptions are Redis-only — a missing/disconnected
+        # backend is 503, not a generic 500.
+        raise HTTPException(status_code=503, detail="Message storage backend unavailable") from e
     except _OPS_ERRORS as e:
         logger.error("Error subscribing to topic: %s", e)
         logger.exception("Unhandled exception")
@@ -821,6 +840,8 @@ async def unsubscribe_from_topic(request: Request, req: SubscribeRequest, princi
         }
     except HTTPException:
         raise
+    except StorageUnavailableError as e:
+        raise HTTPException(status_code=503, detail="Message storage backend unavailable") from e
     except _OPS_ERRORS as e:
         logger.error("Error unsubscribing from topic: %s", e)
         logger.exception("Unhandled exception")
@@ -849,6 +870,8 @@ async def get_agent_subscriptions(request: Request, agent_id: str, principal: Op
         }
     except HTTPException:
         raise
+    except StorageUnavailableError as e:
+        raise HTTPException(status_code=503, detail="Message storage backend unavailable") from e
     except _OPS_ERRORS as e:
         logger.error("Error retrieving subscriptions for %s: %s", agent_id, e)
         logger.exception("Unhandled exception")
@@ -1060,7 +1083,8 @@ async def get_messages_for_agent(request: Request, agent_id: str, principal: Age
     authorize_agent_scope(principal, agent_id, "inbox_compat")
     try:
         if not state.message_storage:
-            return {"agent_id": agent_id, "count": 0, "messages": [], "timestamp": datetime.now(UTC).isoformat()}
+            # #3451: absent storage is an outage, not an empty inbox.
+            raise HTTPException(status_code=503, detail="Message storage not available")
         messages = await state.message_storage.get_messages_by_receiver(agent_id, 100, 0)
         return {"agent_id": agent_id, "count": len(messages), "messages": messages, "timestamp": datetime.now(UTC).isoformat()}
     except _OPS_ERRORS as e:

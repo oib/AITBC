@@ -70,6 +70,14 @@ MAX_INDEXED_MESSAGES_PER_AGENT = 1_000
 MAX_TIMESTAMP_INDEX_ENTRIES = 100_000
 
 
+class StorageUnavailableError(RuntimeError):
+    """The subscription backend (Redis) is absent or unreachable.
+
+    Raised instead of returning ``[]``/``False`` so callers can answer 503
+    rather than reporting an empty result for a failed backend (#3451).
+    """
+
+
 class MessageStorage:
     """Redis-based message storage with a SQLite fallback."""
 
@@ -968,7 +976,7 @@ class MessageStorage:
     async def add_subscription(self, agent_id: str, topic: str, filter: dict[str, Any] | None = None) -> bool:
         """Persist a topic subscription for an agent."""
         if self.redis is None:
-            raise RuntimeError("Redis not connected")
+            raise StorageUnavailableError("Redis not connected")
         try:
             key = _subscription_key(agent_id, topic)
             await self.redis.hset(
@@ -987,6 +995,9 @@ class MessageStorage:
             await self.redis.expire(f"subscriptions:topic:{topic}", SUBSCRIPTION_TTL_SECONDS)
             logger.debug("Stored subscription %s:%s", agent_id, topic)
             return True
+        except RedisError as e:
+            logger.error("Error storing subscription %s:%s: %s", agent_id, topic, e)
+            raise StorageUnavailableError("subscription backend unavailable") from e
         except _OPS_ERRORS as e:
             logger.error("Error storing subscription %s:%s: %s", agent_id, topic, e)
             return False
@@ -994,13 +1005,16 @@ class MessageStorage:
     async def remove_subscription(self, agent_id: str, topic: str) -> bool:
         """Remove a topic subscription for an agent."""
         if self.redis is None:
-            raise RuntimeError("Redis not connected")
+            raise StorageUnavailableError("Redis not connected")
         try:
             await self.redis.srem(f"subscriptions:agent:{agent_id}", topic)
             await self.redis.srem(f"subscriptions:topic:{topic}", agent_id)
             await self.redis.delete(_subscription_key(agent_id, topic))
             logger.debug("Removed subscription %s:%s", agent_id, topic)
             return True
+        except RedisError as e:
+            logger.error("Error removing subscription %s:%s: %s", agent_id, topic, e)
+            raise StorageUnavailableError("subscription backend unavailable") from e
         except _OPS_ERRORS as e:
             logger.error("Error removing subscription %s:%s: %s", agent_id, topic, e)
             return False
@@ -1008,7 +1022,7 @@ class MessageStorage:
     async def get_subscriptions(self, agent_id: str) -> list[dict[str, Any]]:
         """Get all persisted topic subscriptions for an agent."""
         if self.redis is None:
-            raise RuntimeError("Redis not connected")
+            raise StorageUnavailableError("Redis not connected")
         try:
             # This client connects with decode_responses=True (see connect()), so
             # redis-py returns str; its stubs describe the undecoded bytes shape.
@@ -1024,21 +1038,27 @@ class MessageStorage:
                         sub["filter"] = json.loads(sub["filter"])
                     subscriptions.append(sub)
             return subscriptions
+        except RedisError as e:
+            logger.error("Error retrieving subscriptions for %s: %s", agent_id, e)
+            raise StorageUnavailableError("subscription backend unavailable") from e
         except _OPS_ERRORS as e:
             logger.error("Error retrieving subscriptions for %s: %s", agent_id, e)
-            return []
+            raise
 
     async def get_topic_subscribers(self, topic: str) -> list[str]:
         """Get all agents subscribed to a topic."""
         if self.redis is None:
-            raise RuntimeError("Redis not connected")
+            raise StorageUnavailableError("Redis not connected")
         try:
             raw = await self.redis.smembers(f"subscriptions:topic:{topic}")
             await self.redis.expire(f"subscriptions:topic:{topic}", SUBSCRIPTION_TTL_SECONDS)
             return [str(m) for m in raw]
+        except RedisError as e:
+            logger.error("Error retrieving subscribers for topic %s: %s", topic, e)
+            raise StorageUnavailableError("subscription backend unavailable") from e
         except _OPS_ERRORS as e:
             logger.error("Error retrieving subscribers for topic %s: %s", topic, e)
-            return []
+            raise
 
 
 class PeerStorage:
@@ -1067,7 +1087,7 @@ class PeerStorage:
     async def add_peer(self, agent_id: str, peer_id: str, metadata: dict[str, Any] | None = None) -> bool:
         """Add a peer connection for an agent"""
         if self.redis is None:
-            raise RuntimeError("Redis not connected")
+            raise StorageUnavailableError("Redis not connected")
         try:
             await self.redis.sadd(f"peers:{agent_id}", peer_id)
             await self.redis.expire(f"peers:{agent_id}", PEER_TTL_SECONDS)
@@ -1084,7 +1104,7 @@ class PeerStorage:
     async def remove_peer(self, agent_id: str, peer_id: str) -> bool:
         """Remove a peer connection for an agent"""
         if self.redis is None:
-            raise RuntimeError("Redis not connected")
+            raise StorageUnavailableError("Redis not connected")
         try:
             await self.redis.srem(f"peers:{agent_id}", peer_id)
             await self.redis.delete(f"peer_connection:{agent_id}:{peer_id}")
@@ -1097,7 +1117,7 @@ class PeerStorage:
     async def get_agent_peers(self, agent_id: str) -> list[str]:
         """Get all peers for a specific agent"""
         if self.redis is None:
-            raise RuntimeError("Redis not connected")
+            raise StorageUnavailableError("Redis not connected")
         try:
             peers_key = f"peers:{agent_id}"
             peer_ids_raw = await self.redis.smembers(peers_key)
@@ -1110,7 +1130,7 @@ class PeerStorage:
     async def get_peer_metadata(self, agent_id: str, peer_id: str) -> dict[str, Any] | None:
         """Get metadata for a specific peer connection"""
         if self.redis is None:
-            raise RuntimeError("Redis not connected")
+            raise StorageUnavailableError("Redis not connected")
         try:
             peer_key = f"peer_connection:{agent_id}:{peer_id}"
             metadata_raw: dict[str, Any] = await self.redis.hgetall(peer_key)  # type: ignore[assignment]
@@ -1124,7 +1144,7 @@ class PeerStorage:
     async def get_all_peer_connections(self) -> dict[str, list[str]]:
         """Get all peer connections in the system"""
         if self.redis is None:
-            raise RuntimeError("Redis not connected")
+            raise StorageUnavailableError("Redis not connected")
         try:
             # scan_iter keeps this off the O(keyspace) KEYS path (#1530);
             # batches are bounded by the SCAN COUNT hint.
