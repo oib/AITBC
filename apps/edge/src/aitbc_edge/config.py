@@ -92,6 +92,9 @@ class Settings(ServiceSettings):
     # v0.10.2: background compute worker settings
     edge_worker_enabled: bool = True
     edge_worker_poll_interval: int = 5
+    # #3735: bound the per-poll queue read — the worker used to load every
+    # queued row into memory on each poll.
+    edge_worker_batch_size: int = Field(default=100, ge=1)
     edge_worker_executor: str = "stub"  # stub or ollama
     ollama_url: str = "http://localhost:11434"
     island_id: str = "default"
