@@ -673,6 +673,43 @@ class MessageStorage:
         sqlite_ok = await self._sqlite_update_status(message_id, status)
         return redis_ok or sqlite_ok
 
+    async def mark_message_delivered(self, message_id: str) -> bool:
+        """#3445: flip a persisted record to ``delivered`` after the WebSocket
+        push — sets ``status`` and ``ws_delivered`` together so the stored
+        record matches what /send reported."""
+        redis_ok = False
+        if self.redis:
+            try:
+                message_key = f"message:{message_id}"
+                await self.redis.hset(message_key, mapping={"status": "delivered", "ws_delivered": "True"})
+                await self.redis.expire(message_key, MESSAGE_TTL_SECONDS)
+                redis_ok = True
+            except _OPS_ERRORS as e:
+                logger.error("Redis mark delivered failed for %s: %s", message_id, e)
+        sqlite_ok = await self._sqlite_mark_delivered(message_id)
+        return redis_ok or sqlite_ok
+
+    async def _sqlite_mark_delivered(self, message_id: str) -> bool:
+        if not self.sqlite_conn:
+            return False
+        try:
+            cursor = await self.sqlite_conn.execute("SELECT data FROM messages WHERE message_id = ?", (message_id,))
+            row = await cursor.fetchone()
+            if not row:
+                return False
+            data = json.loads(row[0])
+            data["status"] = "delivered"
+            data["ws_delivered"] = True
+            await self.sqlite_conn.execute(
+                "UPDATE messages SET data = ?, status = ? WHERE message_id = ?",
+                (json.dumps(data), "delivered", message_id),
+            )
+            await self.sqlite_conn.commit()
+            return True
+        except _OPS_ERRORS as e:
+            logger.error("SQLite mark delivered failed for %s: %s", message_id, e)
+            return False
+
     async def get_message_count(self) -> int:
         """Get total count of messages."""
         if self.redis:

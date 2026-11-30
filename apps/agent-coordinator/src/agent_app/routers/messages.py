@@ -538,7 +538,23 @@ async def send_encrypted_message(request: Request, req: SendMessageRequest) -> d
 
         message_data = _prepare_message_data(req, signature_status)
 
-        # Try real-time WebSocket delivery first; fall back to storage.
+        # #3445: persist FIRST and carry message_id in the WebSocket
+        # payload — a WS client can then correlate, dedupe against the
+        # inbox copy, and mark the message read without racing the store
+        # (previously the push went out id-less and before the record
+        # existed, so reactions could 404).
+        message_data["message_id"] = message_id
+        sent_at = datetime.now(UTC).isoformat()
+        message_data["ws_delivered"] = False
+        message_data["status"] = "pending"
+        message_data["sent_at"] = sent_at
+
+        stored = False
+        if state.message_storage:
+            redis_message_data = {k: str(v) if not isinstance(v, str) else v for k, v in message_data.items()}
+            redis_message_data["message_id"] = message_id
+            stored = await state.message_storage.store_message(message_id, redis_message_data)
+
         ws_delivered = False
         if req.recipient:
             try:
@@ -547,21 +563,9 @@ async def send_encrypted_message(request: Request, req: SendMessageRequest) -> d
             except _OPS_ERRORS as e:
                 logger.warning("Could not deliver message to %s over WebSocket: %s", req.recipient, e)
 
-        status = "delivered" if ws_delivered else "pending"
-        sent_at = datetime.now(UTC).isoformat()
-
-        message_data["ws_delivered"] = ws_delivered
-        message_data["status"] = status
-        message_data["sent_at"] = sent_at
-
-        stored = False
-        if state.message_storage:
-            redis_message_data = {k: str(v) if not isinstance(v, str) else v for k, v in message_data.items()}
-            redis_message_data["message_id"] = message_id
-            stored = await state.message_storage.store_message(message_id, redis_message_data)
-            # Update to delivered explicitly so the record reflects the actual outcome.
-            if ws_delivered:
-                await state.message_storage.update_message_status(message_id, "delivered")
+        # Mark the persisted record delivered now that the push is known.
+        if ws_delivered and stored and state.message_storage is not None:
+            await state.message_storage.mark_message_delivered(message_id)
 
         # #3439: a message that was neither WS-delivered nor persisted must
         # not answer 200 — and must not stamp escrow evidence for a send
@@ -580,7 +584,7 @@ async def send_encrypted_message(request: Request, req: SendMessageRequest) -> d
             "recipient": req.recipient,
             "encrypted": req.encrypt,
             "ws_delivered": ws_delivered,
-            "message_status": status,
+            "message_status": "delivered" if ws_delivered else "pending",
             "signature_status": signature_status,
             "sent_at": sent_at,
         }
