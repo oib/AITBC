@@ -88,6 +88,39 @@ _BITRATE_UNITS = {"k": 1_000, "m": 1_000_000, "g": 1_000_000_000}
 _MAX_CONCURRENT = int(os.getenv("FFMPEG_MAX_CONCURRENT", "2"))
 _inflight = 0
 
+# AUDIT-FF-SAME-TOKEN-SECOND-CALL-SETTLES-FIRST-1 (#3759): a paid-job token
+# must fund exactly one in-flight /process call. With no per-job guard a
+# buyer could start a long transcode and fire a tiny second call on the same
+# token; whichever finished first posted the billing report and settled the
+# escrow at its own usage, so the long output was delivered billed at the
+# tiny call's near-zero hours. Membership check-and-add has no await, so it
+# is atomic on the event loop like _inflight above.
+_inflight_jobs: set[str] = set()
+
+
+def _claim_job_slot(job_id: str | None) -> None:
+    """Admit one in-flight /process call per paid job (#3759).
+
+    Settlement prices the escrow from the billing report of whichever call
+    finishes, so a second concurrent call on the same token lets the cheapest
+    finisher settle the whole job. The membership check-and-add has no await,
+    so it is atomic on the event loop like ``_inflight``.
+    """
+    if job_id is None:
+        return
+    if job_id in _inflight_jobs:
+        raise HTTPException(
+            status_code=429,
+            detail="a /process call for this job is already in flight; retry after it completes",
+        )
+    _inflight_jobs.add(job_id)
+
+
+def _release_job_slot(job_id: str | None) -> None:
+    if job_id is not None:
+        _inflight_jobs.discard(job_id)
+
+
 # FFMPEG-OUT-1 (#1648): output_format is caller-controlled and lands in the
 # temp output's suffix, where ffmpeg picks the muxer from the extension. A
 # segmenting muxer (m3u8/hls/dash) writes sidecar files the finally-cleanup
@@ -519,11 +552,17 @@ async def process_video(
     # Validate GPU acceleration is available
     await _require_hwaccel()
 
+    # One in-flight call per paid job (#3759): a second /process on the same
+    # job token is refused until the first completes.
+    job_id = (job or {}).get("job_id")
+    _claim_job_slot(job_id)
+
     # FFMPEG-CONC-1 (#1459): admit at most _MAX_CONCURRENT transcodes. The
     # check-and-increment has no await between it and the increment, so it is
     # atomic on the event loop; the slot is released in the finally below.
     global _inflight
     if _inflight >= _MAX_CONCURRENT:
+        _release_job_slot(job_id)
         raise HTTPException(status_code=503, detail="FFmpeg service busy; retry later")
     _inflight += 1
 
@@ -542,6 +581,7 @@ async def process_video(
         # Setup failed after (or during) spooling — do not orphan the upload.
         if input_path is not None and os.path.exists(input_path):
             os.unlink(input_path)
+        _release_job_slot(job_id)
         _inflight -= 1
         raise
 
@@ -572,7 +612,9 @@ async def process_video(
             logger.error("IPFS upload of ffmpeg output failed: %s", e)
             raise HTTPException(status_code=502, detail="output upload to IPFS failed") from e
 
-        processing_time_hours = round(elapsed / 3600, 4)
+        # #3759: six decimals — a real transcode must never report a literal
+        # 0 hours to settlement; 4 decimals rounded sub-0.36s work to zero.
+        processing_time_hours = round(elapsed / 3600, 6)
         # #2365: attest the billed usage to the market service before
         # answering — settlement prices the escrow from this report, which
         # the provider wallet signs (provider_address comes from the
@@ -619,6 +661,7 @@ async def process_video(
         for _p in (input_path, output_path):
             if _p is not None and os.path.exists(_p):
                 os.unlink(_p)
+        _release_job_slot(job_id)
         _inflight -= 1
 
 
