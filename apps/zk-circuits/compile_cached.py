@@ -13,7 +13,7 @@ from pathlib import Path
 
 from aitbc.aitbc_logging import configure_logging, get_logger
 from aitbc.utils.env import subprocess_env
-from zk_cache import ZKCircuitCache
+from zk_cache import CIRCOM_LIBRARY_PATHS, ZKCircuitCache
 
 logger = get_logger(__name__)
 
@@ -41,7 +41,7 @@ def compile_circuit_cached(circuit_file: str, output_dir: str | None = None, use
 
     output_path = Path(output_dir)
 
-    cache = ZKCircuitCache()
+    cache = ZKCircuitCache(library_paths=CIRCOM_LIBRARY_PATHS)
     result = {
         "succeeded": False,
         "compilation_time": 0.0,
@@ -67,6 +67,8 @@ def compile_circuit_cached(circuit_file: str, output_dir: str | None = None, use
 
     # Build circom command
     cmd = ["circom", str(circuit_path), "--r1cs", "--wasm", "--sym", "--c", "-o", str(output_path)]
+    for library_path in CIRCOM_LIBRARY_PATHS:
+        cmd.extend(("-l", str(library_path)))
 
     # Execute compilation
     start_time = time.time()

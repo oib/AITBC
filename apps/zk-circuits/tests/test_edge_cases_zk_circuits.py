@@ -131,8 +131,8 @@ def test_find_dependencies_file_read_error(zk_cache, tmp_path):
     test_file = tmp_path / "test_deps_error.circom"
     test_file.write_text('include "dep.circom"')
 
-    with patch("builtins.open", side_effect=PermissionError("fixture denied")):
-        assert cache._find_dependencies(test_file) == []
+    with patch("pathlib.Path.open", side_effect=PermissionError("fixture denied")), pytest.raises(PermissionError):
+        cache._find_dependencies(test_file)
 
 
 @pytest.mark.unit
