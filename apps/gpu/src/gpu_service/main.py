@@ -443,6 +443,16 @@ async def get_consumer_gpu_profiles(
     return await svc.list_profiles(architecture=arch, edge_optimized=edge_optimized, min_memory_gb=min_memory_gb)
 
 
+# #3727: edge GPU metrics have a reader (EdgeGPUService.list_metrics /
+# EdgeGPUMetrics table) but no writer — create_metric has no caller and no
+# route, so this endpoint could only ever answer []. 501 is the honest
+# answer until a bounded, authenticated metrics writer exists.
+_EDGE_METRICS_NOT_IMPLEMENTED = (
+    "Edge GPU metrics collection is not implemented in the GPU service. "
+    "No metrics writer exists, so there is no data to return."
+)
+
+
 @app.get("/v1/market/edge-gpu/metrics/{gpu_id}")
 async def get_edge_gpu_metrics(
     gpu_id: str,
@@ -450,8 +460,8 @@ async def get_edge_gpu_metrics(
     authenticated: Annotated[dict[str, Any], Depends(require_gpu_api_key)],
     limit: int = 100,
 ):
-    """Get edge GPU metrics"""
-    return await svc.list_metrics(gpu_id=gpu_id, limit=limit)
+    """Get edge GPU metrics — not implemented (no writer exists)."""
+    raise HTTPException(status_code=501, detail=_EDGE_METRICS_NOT_IMPLEMENTED)
 
 
 @app.post("/v1/market/edge-gpu/scan/{miner_id}")
