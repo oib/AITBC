@@ -30,6 +30,7 @@ contract ContractRegistry is IContractRegistry, Ownable, ReentrancyGuard, Pausab
     // Errors
     error ContractAlreadyRegistered(bytes32 contractId);
     error ContractNotFound(bytes32 contractId);
+    error InvalidContractId(bytes32 contractId);
     error InvalidAddress(address contractAddress);
     error NoCodeAtAddress(address contractAddress);
     error AddressAliasedToOtherId(address contractAddress, bytes32 existingId);
@@ -112,6 +113,7 @@ contract ContractRegistry is IContractRegistry, Ownable, ReentrancyGuard, Pausab
         validAddress(contractAddress)
         nonReentrant
     {
+        if (contractId == bytes32(0)) revert InvalidContractId(contractId);
         if (contractAddresses[contractId] != address(0)) {
             revert ContractAlreadyRegistered(contractId);
         }
@@ -147,6 +149,7 @@ contract ContractRegistry is IContractRegistry, Ownable, ReentrancyGuard, Pausab
         validAddress(newAddress)
         nonReentrant
     {
+        if (contractId == bytes32(0)) revert InvalidContractId(contractId);
         address oldAddress = contractAddresses[contractId];
         if (oldAddress == address(0)) {
             revert ContractNotFound(contractId);
@@ -234,15 +237,18 @@ contract ContractRegistry is IContractRegistry, Ownable, ReentrancyGuard, Pausab
         require(_contractIds.length == _contractAddresses.length, "Array length mismatch");
 
         for (uint256 i = 0; i < _contractIds.length; i++) {
-            if (_contractAddresses[i] != address(0) && contractAddresses[_contractIds[i]] == address(0)) {
-                _checkRegisterable(_contractIds[i], _contractAddresses[i]);
-                contractAddresses[_contractIds[i]] = _contractAddresses[i];
-                contractVersions[_contractIds[i]] = 1;
-                addressToId[_contractAddresses[i]] = _contractIds[i];
-                contractIds.push(_contractIds[i]);
-
-                emit ContractRegistered(_contractIds[i], _contractAddresses[i], 1);
+            if (_contractIds[i] == bytes32(0)) revert InvalidContractId(_contractIds[i]);
+            if (_contractAddresses[i] == address(0)) revert InvalidAddress(_contractAddresses[i]);
+            if (contractAddresses[_contractIds[i]] != address(0)) {
+                revert ContractAlreadyRegistered(_contractIds[i]);
             }
+            _checkRegisterable(_contractIds[i], _contractAddresses[i]);
+            contractAddresses[_contractIds[i]] = _contractAddresses[i];
+            contractVersions[_contractIds[i]] = 1;
+            addressToId[_contractAddresses[i]] = _contractIds[i];
+            contractIds.push(_contractIds[i]);
+
+            emit ContractRegistered(_contractIds[i], _contractAddresses[i], 1);
         }
     }
 
