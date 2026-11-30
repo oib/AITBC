@@ -363,15 +363,59 @@ async def scoped_api_key_principal(token: str | None) -> AgentPrincipal | None:
 
 
 async def resolve_ws_principal(token: str | None) -> AgentPrincipal | None:
-    """Resolve the WS ``?token=`` credential to a principal, or ``None``.
+    """Resolve a WS auth-frame ``token`` credential to a principal, or ``None``.
 
     PI-API-004 (#1181): JWT only — the shared coordinator key is never
-    accepted via a query parameter (URL-borne credentials leak into logs
-    and history, and the shared key resolves to the cross-agent
+    accepted on the stream (URL-borne credentials leak into logs and
+    history, and the shared key resolves to the cross-agent
     ``hub-coordinator`` identity). Operator tooling uses an admin/operator
-    JWT instead.
+    JWT instead. #3427: the credential now arrives in the first auth frame,
+    never the ``?token=`` query string.
     """
     return await jwt_principal(token)
+
+
+def jwt_expiry(token: str | None) -> float | None:
+    """``exp`` (unix seconds) of a valid JWT, or ``None``.
+
+    #3427: the WS watchdog closes a stream when its credential expires —
+    the token itself is not retained, only this deadline.
+    """
+    if not token:
+        return None
+    try:
+        from aitbc.auth import get_jwt_handler
+
+        validation = get_jwt_handler().validate_token(token)
+    except _OPS_ERRORS:
+        return None
+    if not validation.get("valid"):
+        return None
+    exp = (validation.get("payload") or {}).get("exp")
+    try:
+        return float(exp) if exp is not None else None
+    except (TypeError, ValueError):
+        return None
+
+
+async def ws_binding_alive(principal: AgentPrincipal) -> bool:
+    """Re-check the registry binding behind a WS principal (#3427).
+
+    Agent JWTs resolve only while the agent stays registered and bound to
+    the wallet the token was minted for — the same check ``jwt_principal``
+    runs at accept time. Operator/admin JWTs carry no agent binding and
+    stay alive until expiry. A reaped or wallet-rotated agent loses its
+    stream on the next watchdog tick instead of holding it until restart.
+    """
+    if principal.auth_type != "jwt" or principal.agent_id == OPERATOR_AGENT_ID:
+        return True
+    wallet = await _bound_identity(principal.agent_id)
+    if wallet is None or principal.wallet is None:
+        return False
+    try:
+        return canonical_address(wallet) == canonical_address(principal.wallet)
+    except _OPS_ERRORS:
+        return False
 
 
 async def optional_agent(request: Request) -> AgentPrincipal | None:
