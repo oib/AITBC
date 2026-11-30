@@ -564,6 +564,11 @@ contract PerformanceAggregator is IPerformanceAggregator, Ownable, ReentrancyGua
         string memory name
     ) external onlyOwner {
         require(tierId > 0 && tierId <= tierCounter, "Invalid tier ID");
+        // Same bounds addPerformanceTier enforces — the update path used to
+        // skip them, letting a tier carry minScore > maxScore (dead range)
+        // or a multiplier above the documented 5x cap (#3562).
+        require(minScore <= maxScore, "Invalid score range");
+        require(apyMultiplier <= 50000, "Multiplier too high"); // Max 5x
 
         performanceTiers[tierId] = PerformanceTier({
             minScore: minScore,

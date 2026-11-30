@@ -102,6 +102,9 @@ contract StakingPoolFactory is IStakingPoolFactory, Ownable, ReentrancyGuard, Pa
     uint256 public constant DEFAULT_MAX_STAKE = 1000000 * 10**18; // 1M tokens
     uint256 public constant PERFORMANCE_UPDATE_INTERVAL = 1 days;
     uint256 public constant BASIS_POINTS = 10000;
+    /// @dev PerformanceAggregator caps tier multipliers at 5x; clamp here
+    /// too so a misconfigured tier can never over-pay the bonus (#3562).
+    uint256 public constant MAX_PERFORMANCE_MULTIPLIER = 50000;
 
     // Events
     event PoolCreated(uint256 indexed poolId, string poolName, uint256 baseAPY, uint256 lockPeriod);
