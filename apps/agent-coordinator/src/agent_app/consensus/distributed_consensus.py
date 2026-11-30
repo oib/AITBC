@@ -5,6 +5,7 @@ Implements various consensus algorithms for distributed decision making
 
 from __future__ import annotations
 
+import threading
 import uuid
 from collections import defaultdict
 from collections.abc import Callable
@@ -87,25 +88,64 @@ class DistributedConsensus:
         # Write-through persistence (#2164): ``store=None`` keeps the pure
         # in-memory path for tests; the module singleton gets a real store.
         self._store = store
-        if store is not None:
-            self._hydrate()
+        # #3463: hydration is deferred — the module singleton is constructed
+        # at import time and must not touch the DB there (ConsensusStore
+        # documents import-time DB access as forbidden). Lifespan calls
+        # ensure_hydrated(); public methods retry lazily so a transient DB
+        # outage at boot does not drop persistence for the process lifetime.
+        self._hydrated = store is None
+        self._hydrate_failed = False
+        self._hydrate_lock = threading.Lock()
 
-    def _hydrate(self) -> None:
+    def ensure_hydrated(self) -> None:
+        """Hydrate persisted state once; retry after a failed attempt.
+
+        Safe to call repeatedly — a no-op once hydrated or when running
+        store-less (tests). A failed hydrate keeps ``self._store`` so the
+        next call retries instead of dropping durable persistence for good.
+        """
+        if self._hydrated or self._store is None:
+            return
+        with self._hydrate_lock:
+            self._hydrate_locked()
+
+    def _hydrate_locked(self) -> None:
+        """Hydrate under ``_hydrate_lock``.
+
+        Re-checks state because a racing caller may have hydrated between
+        the lock-free fast path and lock acquisition — kept in a separate
+        method so mypy does not narrow the attributes to unreachable.
+        """
+        if self._hydrated or self._store is None:
+            return
+        if self._hydrate():
+            self._hydrated = True
+            self._hydrate_failed = False
+        else:
+            self._hydrate_failed = True
+
+    @property
+    def persistence_degraded(self) -> bool:
+        """True when a store exists but hydration has failed — writes are
+        currently in-memory only (#3463 health surfacing)."""
+        return self._store is not None and not self._hydrated and self._hydrate_failed
+
+    def _hydrate(self) -> bool:
         """Load persisted consensus state into the in-memory dicts.
 
-        Best-effort: if the store cannot be read (DB down, unwritable path),
-        the store is dropped so this process cannot overwrite good persisted
-        rows with state derived from an empty cache.
+        Best-effort: returns False when the store cannot be read (DB down,
+        unwritable path) so the caller can retry later. The store is kept —
+        dropping it would let this process overwrite good persisted rows
+        with state derived from an empty cache, permanently.
         """
         store = self._store
         if store is None:
-            return
+            return True
         try:
             state = store.load_all()
         except _PERSIST_ERRORS as e:
-            logger.error("Consensus persistence hydration failed; running without durable store: %s", e)
-            self._store = None
-            return
+            logger.error("Consensus persistence hydration failed; will retry on next access: %s", e)
+            return False
         for raw in state["nodes"]:
             self.nodes[raw["node_id"]] = ConsensusNode(
                 node_id=raw["node_id"],
@@ -130,9 +170,14 @@ class DistributedConsensus:
         algorithm = state.get("algorithm")
         if algorithm in _VALID_ALGORITHMS:
             self.current_algorithm = algorithm
+        return True
 
     def _persist(self, what: str, write: Callable[[], None]) -> None:
         """Run one store write, logging failures without breaking the API."""
+        if not self._hydrated:
+            # Never write through before a successful hydrate — an empty or
+            # partial cache must not overwrite good persisted rows (#3463).
+            return
         try:
             write()
         except _PERSIST_ERRORS as e:
@@ -166,6 +211,7 @@ class DistributedConsensus:
     def register_node(self, node_data: dict[str, Any]) -> dict[str, Any]:
         """Register a new node in the consensus network"""
         try:
+            self.ensure_hydrated()
             node_id = node_data.get("node_id", str(uuid.uuid4()))
             endpoint = node_data.get("endpoint", "")
             node = ConsensusNode(
@@ -191,6 +237,7 @@ class DistributedConsensus:
     def create_proposal(self, proposal_data: dict[str, Any]) -> dict[str, Any]:
         """Create a new consensus proposal"""
         try:
+            self.ensure_hydrated()
             proposal_id = str(uuid.uuid4())
             proposer_id = proposal_data.get("proposer_id", "")
             if self.current_algorithm == "majority_vote":
@@ -240,6 +287,7 @@ class DistributedConsensus:
     def cast_vote(self, proposal_id: str, node_id: str, vote: bool) -> dict[str, Any]:
         """Cast a vote for a proposal"""
         try:
+            self.ensure_hydrated()
             if proposal_id not in self.proposals:
                 return {"status": "error", "message": "Proposal not found"}
             proposal = self.proposals[proposal_id]
@@ -349,6 +397,7 @@ class DistributedConsensus:
     def get_proposal_status(self, proposal_id: str) -> dict[str, Any]:
         """Get the status of a proposal"""
         try:
+            self.ensure_hydrated()
             if proposal_id not in self.proposals:
                 return {"status": "error", "message": "Proposal not found"}
             proposal = self.proposals[proposal_id]
@@ -376,6 +425,7 @@ class DistributedConsensus:
     def set_consensus_algorithm(self, algorithm: str) -> dict[str, Any]:
         """Set the consensus algorithm"""
         try:
+            self.ensure_hydrated()
             if algorithm not in _VALID_ALGORITHMS:
                 return {"status": "error", "message": f"Invalid algorithm. Valid options: {list(_VALID_ALGORITHMS)}"}
             self.current_algorithm = algorithm
@@ -388,6 +438,7 @@ class DistributedConsensus:
     def get_consensus_statistics(self) -> dict[str, Any]:
         """Get comprehensive consensus statistics"""
         try:
+            self.ensure_hydrated()
             total_proposals = len(self.consensus_history)
             active_nodes = sum(1 for node in self.nodes.values() if node.is_active)
             if total_proposals == 0:
@@ -437,6 +488,7 @@ class DistributedConsensus:
     def update_node_status(self, node_id: str, is_active: bool) -> dict[str, Any]:
         """Update a node's active status"""
         try:
+            self.ensure_hydrated()
             if node_id not in self.nodes:
                 return {"status": "error", "message": "Node not found"}
             self.nodes[node_id].is_active = is_active
