@@ -276,7 +276,25 @@ contract PaymentProcessor is Ownable, ReentrancyGuard, Pausable {
         bytes32 _agreementId,
         string memory _paymentPurpose,
         ReleaseCondition _releaseCondition
-    ) external onlyAuthorizedPayer sufficientBalance(msg.sender, _amount) sufficientAllowance(msg.sender, _amount) nonReentrant whenNotPaused returns (uint256) {
+    )
+        external
+        onlyAuthorizedPayer
+        sufficientBalance(
+            msg.sender,
+            _amount +
+                ((_amount * platformFeePercentage) / 10000) +
+                ((_amount * disputeResolutionFee) / 10000)
+        )
+        sufficientAllowance(
+            msg.sender,
+            _amount +
+                ((_amount * platformFeePercentage) / 10000) +
+                ((_amount * disputeResolutionFee) / 10000)
+        )
+        nonReentrant
+        whenNotPaused
+        returns (uint256)
+    {
         require(_amount >= minPaymentAmount, "Amount below minimum");
         require(_amount <= maxPaymentAmount, "Amount above maximum");
         require(_to != address(0), "Invalid recipient");
