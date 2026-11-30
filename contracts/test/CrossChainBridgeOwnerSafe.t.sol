@@ -442,7 +442,7 @@ contract CrossChainBridgeOwnerSafeTest is Test {
         bridge.completeBridge(requestId, keccak256("unlock-tx"), proof);
 
         assertEq(targetToken.balanceOf(recipient), amount);
-        (, , , , , CrossChainBridge.BridgeStatus st, , ) = bridge.getBridgeRequest(requestId);
+        (, , , , , CrossChainBridge.BridgeStatus st, , , , , , , , , , ) = bridge.getBridgeRequest(requestId);
         assertEq(uint256(st), uint256(CrossChainBridge.BridgeStatus.COMPLETED));
     }
 
@@ -544,7 +544,7 @@ contract CrossChainBridgeOwnerSafeTest is Test {
         bridge.confirmBridge(requestId, realHash, _signValidator(V3_PK, requestId, realHash));
         vm.prank(validator4);
         bridge.confirmBridge(requestId, realHash, _signValidator(v4pk, requestId, realHash));
-        (, , , , , CrossChainBridge.BridgeStatus st, , ) = bridge.getBridgeRequest(requestId);
+        (, , , , , CrossChainBridge.BridgeStatus st, , , , , , , , , , ) = bridge.getBridgeRequest(requestId);
         assertEq(uint256(st), uint256(CrossChainBridge.BridgeStatus.PENDING)); // 3 < 4
 
         // The 4th real vote reaches quorum — BridgeFinalized publishes the
@@ -554,7 +554,7 @@ contract CrossChainBridgeOwnerSafeTest is Test {
         vm.prank(validator5);
         bridge.confirmBridge(requestId, realHash, _signValidator(v5pk, requestId, realHash));
 
-        (, , , , , st, , ) = bridge.getBridgeRequest(requestId);
+        (, , , , , st, , , , , , , , , , ) = bridge.getBridgeRequest(requestId);
         assertEq(uint256(st), uint256(CrossChainBridge.BridgeStatus.CONFIRMED));
     }
 

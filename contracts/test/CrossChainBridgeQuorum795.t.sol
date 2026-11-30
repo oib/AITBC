@@ -90,7 +90,7 @@ contract CrossChainBridgeQuorum795Test is Test {
     }
 
     function _status(uint256 requestId) internal view returns (CrossChainBridge.BridgeStatus) {
-        (, , , , , CrossChainBridge.BridgeStatus st, , ) = bridge.getBridgeRequest(requestId);
+        (, , , , , CrossChainBridge.BridgeStatus st, , , , , , , , , , ) = bridge.getBridgeRequest(requestId);
         return st;
     }
 
@@ -124,7 +124,7 @@ contract CrossChainBridgeQuorum795Test is Test {
     function test_QuorumSnapshot_IgnoresSetGrowth() public {
         _addValidators(4);
         uint256 requestId = _initiate();
-        (, , , , , , , uint256 required) = bridge.getBridgeRequest(requestId);
+        (, , , , , , , uint256 required, , , , , , , , ) = bridge.getBridgeRequest(requestId);
         assertEq(required, 3);
 
         bridge.addValidator(validators[4], 1); // live set now 5
@@ -339,7 +339,7 @@ contract CrossChainBridgeQuorum795Test is Test {
     }
 
     function _requiredSnapshot(uint256 requestId) internal view returns (uint256) {
-        (, , , , , , , uint256 required) = bridge.getBridgeRequest(requestId);
+        (, , , , , , , uint256 required, , , , , , , , ) = bridge.getBridgeRequest(requestId);
         return required;
     }
 }
