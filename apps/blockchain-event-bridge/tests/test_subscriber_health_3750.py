@@ -21,7 +21,6 @@ def _settings(**overrides) -> Settings:
     return Settings(
         subscribe_blocks=False,
         subscribe_transactions=False,
-        subscribe_contracts=False,
         **overrides,
     )
 
