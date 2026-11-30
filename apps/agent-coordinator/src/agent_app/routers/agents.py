@@ -516,9 +516,11 @@ async def update_agent_status(
             raise HTTPException(status_code=503, detail="Agent registry not available")
         from ..routing.agent_discovery import AgentStatus
 
-        success = await state.agent_registry.update_agent_status(
-            agent_id, AgentStatus(request_status.status), request_status.load_metrics
-        )
+        try:
+            status = AgentStatus(request_status.status)
+        except ValueError:
+            raise HTTPException(status_code=422, detail="Invalid agent status") from None
+        success = await state.agent_registry.update_agent_status(agent_id, status, request_status.load_metrics)
         if success:
             return {
                 "status": "success",
@@ -527,8 +529,7 @@ async def update_agent_status(
                 "new_status": request_status.status,
                 "updated_at": datetime.now(UTC).isoformat(),
             }
-        else:
-            raise HTTPException(status_code=500, detail="Failed to update agent status")
+        raise HTTPException(status_code=404, detail="Agent not found")
     except HTTPException:
         raise
     except Exception as e:

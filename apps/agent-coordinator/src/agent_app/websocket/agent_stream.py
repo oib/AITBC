@@ -428,12 +428,13 @@ class ConnectionManager:
         """Trigger all registered handlers for the message type"""
         content = message.get("content", "")
         message_type = "unknown"
-        if "PING" in content.upper():
-            message_type = "PING"
-        elif "REQUEST_COINS" in content.upper():
-            message_type = "REQUEST_COINS"
-        elif "HELLO" in content.upper():
-            message_type = "HELLO"
+        if isinstance(content, str) and content.strip():
+            # Exact-token dispatch on the first whitespace-separated token —
+            # substring matching fired PING on "STOPPING" and crashed the
+            # stream on non-str content (#3433).
+            token = content.strip().upper().split(maxsplit=1)[0]
+            if token in ("PING", "REQUEST_COINS", "HELLO"):
+                message_type = token
         handlers = self.message_handlers.get(message_type, [])
         results = []
         for handler in handlers:
@@ -500,7 +501,7 @@ class AgentStreamHandler:
             pass
         raise WebSocketDisconnect()
 
-    async def _dispatch_stream_message(self, websocket: WebSocket, agent_id: str, data: dict[str, Any]) -> None:
+    async def _dispatch_stream_message(self, websocket: WebSocket, agent_id: str, data: Any) -> None:
         """Handle one inbound stream message for ``agent_id``.
 
         Dispatches on ``data["type"]``: subscribe/unsubscribe update the
@@ -508,8 +509,12 @@ class AgentStreamHandler:
         to the recipient; ``broadcast`` fans out to the topic; ``heartbeat``
         acks; anything else logs a warning.
         """
+        if not isinstance(data, dict):
+            return
         message_type = data.get("type", "message")
         payload = data.get("payload", {})
+        if not isinstance(payload, dict):
+            payload = {}
         if message_type == "subscribe":
             topic = payload.get("topic")
             if topic:
@@ -525,57 +530,69 @@ class AgentStreamHandler:
                     {"type": "unsubscription_confirmed", "topic": topic, "timestamp": datetime.now(UTC).isoformat()}
                 )
         elif message_type == "message":
-            message_data = {
-                "sender_id": agent_id,
-                "content": payload.get("content", ""),
-                "recipient_id": payload.get("recipient_id"),
-                "timestamp": datetime.now(UTC).isoformat(),
-            }
-            handler_results = await self.connection_manager.trigger_handlers(message_data, websocket)
-            await websocket.send_json(
-                {
-                    "type": "handler_acknowledgment",
-                    "message_id": data.get("id"),
-                    "handler_results": handler_results,
-                    "timestamp": datetime.now(UTC).isoformat(),
-                }
-            )
-            recipient_id = payload.get("recipient_id")
-            if recipient_id:
-                forward_data = {
-                    "type": "message",
-                    "sender_id": agent_id,
-                    "recipient_id": recipient_id,
-                    "content": payload.get("content"),
-                    "timestamp": datetime.now(UTC).isoformat(),
-                }
-                await self.connection_manager.send_personal_message(forward_data, recipient_id)
+            await self._handle_message_frame(websocket, agent_id, data, payload)
         elif message_type == "broadcast":
-            # #3422: same admin gate as POST /messages/broadcast — a
-            # self-registered agent must not fan arbitrary frames out to
-            # every connected agent.
-            if not self.connection_manager.ws_admin_allowed(agent_id, "broadcast", stream=MESSAGES_STREAM):
-                await websocket.send_json(
-                    {
-                        "type": "broadcast_denied",
-                        "reason": "admin_required",
-                        "timestamp": datetime.now(UTC).isoformat(),
-                    }
-                )
-            else:
-                topic = payload.get("topic")
-                broadcast_data = {
-                    "type": "broadcast",
-                    "sender_id": agent_id,
-                    "content": payload.get("content"),
-                    "topic": topic,
-                    "timestamp": datetime.now(UTC).isoformat(),
-                }
-                await self.connection_manager.broadcast(broadcast_data, topic)
+            await self._handle_broadcast_frame(websocket, agent_id, payload)
         elif message_type == "heartbeat":
             await websocket.send_json({"type": "heartbeat_ack", "timestamp": datetime.now(UTC).isoformat()})
         else:
             logger.warning("Unknown message type: %s", message_type)
+
+    async def _handle_message_frame(
+        self, websocket: WebSocket, agent_id: str, data: dict[str, Any], payload: dict[str, Any]
+    ) -> None:
+        """``message`` frames: run handlers, ack, forward to the recipient."""
+        message_data = {
+            "sender_id": agent_id,
+            "content": payload.get("content", ""),
+            "recipient_id": payload.get("recipient_id"),
+            "timestamp": datetime.now(UTC).isoformat(),
+        }
+        handler_results = await self.connection_manager.trigger_handlers(message_data, websocket)
+        await websocket.send_json(
+            {
+                "type": "handler_acknowledgment",
+                "message_id": data.get("id"),
+                "handler_results": handler_results,
+                "timestamp": datetime.now(UTC).isoformat(),
+            }
+        )
+        recipient_id = payload.get("recipient_id")
+        if recipient_id:
+            forward_data = {
+                "type": "message",
+                "sender_id": agent_id,
+                "recipient_id": recipient_id,
+                "content": payload.get("content"),
+                "timestamp": datetime.now(UTC).isoformat(),
+            }
+            await self.connection_manager.send_personal_message(forward_data, recipient_id)
+
+    async def _handle_broadcast_frame(self, websocket: WebSocket, agent_id: str, payload: dict[str, Any]) -> None:
+        """``broadcast`` frames: admin-gated fan-out to the topic.
+
+        #3422: same admin gate as POST /messages/broadcast — a
+        self-registered agent must not fan arbitrary frames out to
+        every connected agent.
+        """
+        if not self.connection_manager.ws_admin_allowed(agent_id, "broadcast"):
+            await websocket.send_json(
+                {
+                    "type": "broadcast_denied",
+                    "reason": "admin_required",
+                    "timestamp": datetime.now(UTC).isoformat(),
+                }
+            )
+            return
+        topic = payload.get("topic")
+        broadcast_data = {
+            "type": "broadcast",
+            "sender_id": agent_id,
+            "content": payload.get("content"),
+            "topic": topic,
+            "timestamp": datetime.now(UTC).isoformat(),
+        }
+        await self.connection_manager.broadcast(broadcast_data, topic)
 
     async def handle_presence_stream(
         self, websocket: WebSocket, agent_id: str, principal: AgentPrincipal | None = None
@@ -672,7 +689,9 @@ async def ping_handler(message: dict[str, Any], connection_manager: ConnectionMa
     return {"action": "pong_sent", "recipient": sender, "original_ping": message.get("id")}
 
 
-def hello_handler(message: dict[str, Any], connection_manager: ConnectionManager, websocket: WebSocket) -> dict[str, Any]:
+async def hello_handler(
+    message: dict[str, Any], connection_manager: ConnectionManager, websocket: WebSocket
+) -> dict[str, Any]:
     """Handle HELLO messages"""
     sender = message.get("sender_id", "unknown")
     logger.info("HELLO received from %s", sender)
