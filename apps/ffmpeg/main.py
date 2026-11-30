@@ -133,6 +133,7 @@ def _release_job_slot(job_id: str | None) -> None:
 # generous for a legitimate 512MB-input transcode, small enough that two
 # concurrent jobs cannot exhaust a normal node disk.
 _OUTPUT_FORMATS = {"mp4", "mov", "mkv", "webm"}
+_OUTPUT_SIZES = {"1080p": (1920, 1080), "720p": (1280, 720), "480p": (854, 480)}
 _MAX_OUTPUT_BYTES = int(os.getenv("FFMPEG_MAX_OUTPUT_MB", "4096")) * 1024 * 1024
 
 
@@ -462,7 +463,18 @@ def _validate_process_params(codec: str, bitrate: str, output_format: str) -> tu
             status_code=400,
             detail=f"output_format must be one of {sorted(_OUTPUT_FORMATS)}",
         )
+    if _hw_accel == "cuda" and codec_key == "vp9":
+        raise HTTPException(status_code=400, detail="vp9 is not supported by the CUDA encoder")
+    if (output_format_key == "webm" and codec_key != "vp9") or (output_format_key == "mov" and codec_key == "vp9"):
+        raise HTTPException(status_code=400, detail=f"codec '{codec_key}' is not supported in '{output_format_key}'")
     return codec_key, bitrate_value, output_format_key
+
+
+def _normalize_resolution(resolution: str) -> str:
+    key = resolution.strip().lower()
+    if key not in _OUTPUT_SIZES and key != "original":
+        raise HTTPException(status_code=400, detail="resolution must be one of 1080p, 720p, 480p or original")
+    return key
 
 
 def _resolve_encoder(codec_key: str) -> str:
@@ -516,12 +528,9 @@ def _build_ffmpeg_cmd(codec_key: str, bitrate_value: str, resolution: str, input
     ]
 
     # Add resolution scaling if specified
-    if resolution == "1080p":
-        cmd.extend(["-vf", "scale=1920:1080"])
-    elif resolution == "720p":
-        cmd.extend(["-vf", "scale=1280:720"])
-    elif resolution == "480p":
-        cmd.extend(["-vf", "scale=854:480"])
+    if resolution != "original":
+        width, height = _OUTPUT_SIZES[resolution]
+        cmd.extend(["-vf", f"scale={width}:{height}:force_original_aspect_ratio=decrease:force_divisible_by=2"])
 
     # -fs bounds the output file itself (#1648): bitrate is capped but
     # duration is not, so without it a long input writes an unbounded
@@ -666,6 +675,7 @@ async def process_video(
         raise HTTPException(status_code=400, detail="No file provided")
 
     codec_key, bitrate_value, output_format_key = _validate_process_params(codec, bitrate, output_format)
+    resolution_key = _normalize_resolution(resolution)
 
     # One in-flight call per paid job (#3759): a second /process on the same
     # job token is refused until the first completes. Body-level so direct
@@ -702,7 +712,7 @@ async def process_video(
     try:
         t_start = time.time()
 
-        cmd = _build_ffmpeg_cmd(codec_key, bitrate_value, resolution, input_path, output_path)
+        cmd = _build_ffmpeg_cmd(codec_key, bitrate_value, resolution_key, input_path, output_path)
 
         input_duration = await _media_duration(input_path)
 
@@ -758,9 +768,9 @@ async def process_video(
                 "file_size_bytes": file_size,
                 "processing_time_seconds": elapsed,
                 "processing_time_hours": processing_time_hours,
-                "codec": codec,
-                "resolution": resolution,
-                "bitrate": bitrate,
+                "codec": codec_key,
+                "resolution": resolution_key,
+                "bitrate": bitrate_value,
                 "result_hash": file_hash,
                 "gpu_device": _device,
                 "hw_accel": _hw_accel,
