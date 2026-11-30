@@ -59,6 +59,25 @@ def _http_status(exc: BaseException) -> int | None:
     return getattr(exc, "status_code", None)
 
 
+@pytest.mark.parametrize(("returncode", "accelerators"), [(0, "cuda_extra\n"), (1, "cuda\n"), (0, "vaapi\n")])
+def test_health_and_process_agree_when_accelerator_unavailable(monkeypatch, returncode, accelerators):
+    async def fake_run(cmd, timeout):
+        if cmd == ["ffmpeg", "-version"]:
+            return subprocess.CompletedProcess(cmd, 0, "ffmpeg version\n", "")
+        assert cmd == ["ffmpeg", "-hwaccels"]
+        return subprocess.CompletedProcess(cmd, returncode, accelerators, "")
+
+    monkeypatch.setattr(ffmpeg_main, "_hw_accel", "cuda")
+    monkeypatch.setattr(ffmpeg_main, "_run_cmd", fake_run)
+    health = asyncio.run(ffmpeg_main.health())
+    assert (health["status"], health["ready"]) == ("error", False)
+    with pytest.raises(HTTPException) as refused:
+        _process()
+    assert refused.value.status_code == 503
+    assert "cuda" in refused.value.detail
+    assert health["error"] == refused.value.detail
+
+
 # --- FFMPEG-ARGV-1: codec / bitrate validation ---
 
 
