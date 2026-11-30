@@ -1953,6 +1953,16 @@
                 }
               }
             }
+          },
+          "503": {
+            "description": "Message storage not available",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
           }
         }
       }
@@ -2256,7 +2266,7 @@
             }
           },
           "503": {
-            "description": "Message storage not available",
+            "description": "Message storage not available / Message storage backend unavailable",
             "content": {
               "application/json": {
                 "schema": {
@@ -2320,7 +2330,7 @@
             }
           },
           "503": {
-            "description": "Message storage not available",
+            "description": "Message storage not available / Message storage backend unavailable",
             "content": {
               "application/json": {
                 "schema": {
@@ -2385,7 +2395,7 @@
             }
           },
           "503": {
-            "description": "Message storage not available",
+            "description": "Message storage not available / Message storage backend unavailable",
             "content": {
               "application/json": {
                 "schema": {

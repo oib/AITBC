@@ -161,6 +161,11 @@ class MessageEncryptor:
             return self.key_pairs[agent_id].public_key
         return public_keys.get_public_key(agent_id)
 
+    def has_private_key(self, agent_id: str) -> bool:
+        """True when this encryptor holds a private key that can sign as ``agent_id``."""
+        pair = self.key_pairs.get(agent_id)
+        return pair is not None and bool(pair.private_key)
+
     def register_public_key(self, agent_id: str, public_key: bytes) -> bool:
         """Register a public key for an agent (from other agents)"""
         key_id = f"{agent_id}_{datetime.now(UTC).strftime('%Y%m%d%H%M%S')}"
