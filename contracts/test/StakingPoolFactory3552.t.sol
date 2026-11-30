@@ -50,7 +50,14 @@ contract StakingPoolFactory3552Test is Test {
         // accrues ~0.82 AIT per cycle — below the 1 AIT distributor minimum.
         factory.createPool("p", 1000, 30 days);
 
-        token.transfer(address(factory), FLOAT);
+        // Composition with #3537: unstake rewards pay only out of the
+        // explicit rewardReserve, so these pins — written against the
+        // pre-#3537 general-balance payout — fund the reserve the way the
+        // post-#3537 world does. 100 AIT never binds the payout sizes
+        // exercised here (~1-2 AIT); the reserve cap itself is pinned by
+        // #3537's own pin file.
+        token.approve(address(factory), FLOAT);
+        factory.depositRewards(FLOAT);
         token.transfer(staker, 100 * STAKE);
         vm.prank(staker);
         token.approve(address(factory), type(uint256).max);
