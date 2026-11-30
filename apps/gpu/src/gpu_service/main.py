@@ -650,6 +650,79 @@ def _gpu_register_payload(signed_tx: dict[str, Any]) -> tuple[dict[str, Any], st
     return payload, gpu_id, miner_id
 
 
+def _existing_offer_refusal(existing_gpu: Any, miner_id: str) -> JSONResponse | None:
+    """409 refusal for a gpu_id that already has a mirror row (#3718).
+
+    The offer path upserts keyed on the signed ``gpu_id``, but a re-offer must
+    never reset committed capacity — the upsert writes status 'available',
+    which would silently un-book an in-flight reservation or resurrect a
+    deregistered GPU. Only uncommitted rows (``BOOKABLE_GPU_STATUSES``:
+    available/offline/online) may be refreshed. Returns ``None`` when the
+    same-owner row is safe to upsert.
+    """
+    if existing_gpu.miner_id != miner_id:
+        return JSONResponse(
+            status_code=409,
+            content={"error": "gpu_id already registered by a different miner"},
+        )
+    if existing_gpu.status not in BOOKABLE_GPU_STATUSES:
+        return JSONResponse(
+            status_code=409,
+            content={"error": (f"gpu_id re-offer refused: existing status {existing_gpu.status!r} is committed or terminal")},
+        )
+    return None
+
+
+async def _mirror_gpu_offer(
+    session: AsyncSession,
+    gpu_data: dict[str, Any],
+    existing_gpu: Any,
+    blockchain_tx_hash: str | None,
+) -> dict[str, Any] | JSONResponse:
+    """Upsert the local GPURegistry mirror after on-chain admission (#3718).
+
+    ``existing_gpu`` is the row the pre-admission check in
+    ``_handle_gpu_offer`` found for the signed ``gpu_id`` (``None`` on a first
+    registration). The upsert refreshes only offer-declared fields —
+    reputation (``average_rating``/``total_reviews``), ``hardware_uuid`` and
+    ``cuda_version`` survive a same-owner re-offer. Committed rows never reach
+    here: the caller refuses them before chain submission.
+
+    On commit failure the GPU_REGISTER was already admitted on-chain, so the
+    500 must carry ``blockchain_tx_hash`` — the caller needs it to reconcile
+    the missing mirror row.
+    """
+    from .domain.gpu_market import GPURegistry
+
+    if existing_gpu is None:
+        session.add(GPURegistry(**gpu_data))
+    else:
+        for key, value in gpu_data.items():
+            if key != "id":
+                setattr(existing_gpu, key, value)
+        session.add(existing_gpu)
+    try:
+        await session.commit()
+    except Exception:
+        await session.rollback()
+        logger.exception("GPU mirror write failed after on-chain admission (tx %s)", blockchain_tx_hash)
+        return JSONResponse(
+            status_code=500,
+            content={
+                "error": "blockchain admitted the offer but the local mirror write failed",
+                "blockchain_tx_hash": blockchain_tx_hash,
+            },
+        )
+    response_data: dict[str, Any] = {
+        "status": "success",
+        "transaction_id": gpu_data["id"],
+        "blockchain_registered": blockchain_tx_hash is not None,
+    }
+    if blockchain_tx_hash:
+        response_data["blockchain_tx_hash"] = blockchain_tx_hash
+    return response_data
+
+
 async def _handle_gpu_offer(session: AsyncSession, transaction_data: dict[str, Any]) -> dict[str, Any] | JSONResponse:
     """gpu_market/offer: relay a signed GPU_REGISTER envelope and mirror the
     listing locally (#1389 validation lives in ``_validate_gpu_offer``)."""
@@ -675,6 +748,21 @@ async def _handle_gpu_offer(session: AsyncSession, transaction_data: dict[str, A
     if isinstance(offer_validation, JSONResponse):
         return offer_validation
     offer_status, offer_price = offer_validation
+
+    # #3718: the mirror row is an upsert keyed on the signed gpu_id, but a
+    # re-offer must never reset committed capacity. Refuse BEFORE spending an
+    # on-chain GPU_REGISTER when the existing row belongs to a different miner
+    # or sits in a committed/terminal status (booked/in_use/deregistered).
+    # Only uncommitted rows (BOOKABLE_GPU_STATUSES) may be refreshed.
+    from sqlalchemy import select
+
+    from .domain.gpu_market import GPURegistry
+
+    existing_gpu = (await session.execute(select(GPURegistry).where(GPURegistry.id == gpu_id))).scalars().first()
+    if existing_gpu is not None:
+        offer_refusal = _existing_offer_refusal(existing_gpu, miner_id)
+        if offer_refusal is not None:
+            return offer_refusal
 
     logger.info(
         "Relaying signed GPU_REGISTER for %s from %s",
@@ -731,19 +819,7 @@ async def _handle_gpu_offer(session: AsyncSession, transaction_data: dict[str, A
         "capabilities": payload.get("capabilities", []),
         "chain_id": signed_tx.get("chain_id", settings.default_chain_id),
     }
-    from .domain.gpu_market import GPURegistry
-
-    gpu = GPURegistry(**gpu_data)
-    session.add(gpu)
-    await session.commit()
-    response_data: dict[str, Any] = {
-        "status": "success",
-        "transaction_id": gpu_id,
-        "blockchain_registered": blockchain_tx_hash is not None,
-    }
-    if blockchain_tx_hash:
-        response_data["blockchain_tx_hash"] = blockchain_tx_hash
-    return response_data
+    return await _mirror_gpu_offer(session, gpu_data, existing_gpu, blockchain_tx_hash)
 
 
 @app.post("/v1/transactions")
