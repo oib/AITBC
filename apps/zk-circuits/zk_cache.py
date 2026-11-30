@@ -7,6 +7,7 @@ Tracks file dependencies and invalidates cache when source files change.
 
 import hashlib
 import json
+import re
 import time
 from pathlib import Path
 
@@ -16,6 +17,11 @@ from aitbc.aitbc_logging import get_logger
 
 logger = get_logger(__name__)
 
+WORKSPACE = Path(__file__).resolve().parent
+CIRCOM_LIBRARY_PATHS = (WORKSPACE / "node_modules", WORKSPACE)
+_STRING_OR_COMMENT = re.compile(r""""(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'|//[^\n]*|/\*[\s\S]*?\*/""")
+_INCLUDE = re.compile(r"""\binclude\s+["']([^"']+)["']\s*;""")
+
 # Cache manifest/dependency scan failure surface: filesystem IO, JSON decode,
 # and the data-shape errors path/string handling can raise.
 _OPS_ERRORS = (OSError, ValueError, TypeError, KeyError, AttributeError, ArithmeticError)
@@ -24,8 +30,9 @@ _OPS_ERRORS = (OSError, ValueError, TypeError, KeyError, AttributeError, Arithme
 class ZKCircuitCache:
     """Cache system for ZK circuit compilation artifacts"""
 
-    def __init__(self, cache_dir: Path = Path(".zk_cache")):
+    def __init__(self, cache_dir: Path = Path(".zk_cache"), *, library_paths: tuple[Path, ...] = CIRCOM_LIBRARY_PATHS):
         self.cache_dir = cache_dir
+        self.library_paths = library_paths
         self.cache_dir.mkdir(exist_ok=True)
         self.cache_manifest = self.cache_dir / "manifest.json"
 
@@ -38,50 +45,46 @@ class ZKCircuitCache:
 
     def _get_cache_key(self, circuit_file: Path, output_dir: Path) -> str:
         """Generate cache key based on circuit file and dependencies"""
+        return self._source_snapshot(circuit_file, output_dir)[0]
+
+    def _source_snapshot(self, circuit_file: Path, output_dir: Path) -> tuple[str, str, dict[str, str]]:
         circuit_hash = self._calculate_file_hash(circuit_file)
-        dependencies = self._find_dependencies(circuit_file)
-        dep_hashes = [self._calculate_file_hash(dep) for dep in dependencies]
-        composite = f"{circuit_hash}|{'|'.join(dep_hashes)}|{output_dir}"
-        return hashlib.sha256(composite.encode()).hexdigest()[:16]
+        dep_hashes = {str(dep): self._calculate_file_hash(dep) for dep in self._find_dependencies(circuit_file)}
+        if not circuit_hash or not all(dep_hashes.values()):
+            raise FileNotFoundError(f"Circom input disappeared while hashing {circuit_file}")
+        composite = json.dumps(
+            [str(circuit_file.resolve()), circuit_hash, dep_hashes, str(output_dir.resolve())], sort_keys=True
+        )
+        key = hashlib.sha256(composite.encode()).hexdigest()[:16]
+        return key, circuit_hash, dep_hashes
 
     def _find_dependencies(self, circuit_file: Path) -> list[Path]:
-        """Find Circom include dependencies"""
-        dependencies = []
-        try:
-            with open(circuit_file) as f:
-                content = f.read()
-            import re
+        """Walk includes once per resolved file, in deterministic order."""
+        root = circuit_file.resolve()
+        visited = {root}
+        pending = [root]
+        while pending:
+            source = pending.pop()
+            with source.open(encoding="utf-8") as source_file:
+                content = source_file.read()
+            content = _STRING_OR_COMMENT.sub(lambda token: " " if token[0].startswith("/") else token[0], content)
+            for include in _INCLUDE.findall(content):
+                dependency = self._resolve_include(source, include)
+                if dependency not in visited:
+                    visited.add(dependency)
+                    pending.append(dependency)
+        return sorted(visited - {root})
 
-            includes = re.findall("include\\s+[\"\\']([^\"\\']+)[\"\\']", content)
-            circuit_dir = circuit_file.parent
-            for include in includes:
-                dep_path = circuit_dir / include
-                if dep_path.exists():
-                    dependencies.append(dep_path)
-                    dependencies.extend(self._find_dependencies(dep_path))
-        # intentional silent failure
-        except _OPS_ERRORS as exc:
-            logger.debug("dependency scan failed for %s: %s", circuit_file, exc)
-        return list(set(dependencies))
+    def _resolve_include(self, source: Path, include: str) -> Path:
+        for directory in (source.parent, *self.library_paths):
+            candidate = directory / include
+            if candidate.is_file():
+                return candidate.resolve()
+        raise FileNotFoundError(f"Unresolved Circom include {include!r} in {source}")
 
     def is_cache_valid(self, circuit_file: Path, output_dir: Path) -> bool:
         """Check if cached artifacts are still valid"""
-        cache_key = self._get_cache_key(circuit_file, output_dir)
-        cache_entry = self._load_cache_entry(cache_key)
-        if not cache_entry:
-            return False
-        circuit_hash = self._calculate_file_hash(circuit_file)
-        if circuit_hash != cache_entry.get("circuit_hash"):
-            return False
-        dependencies = self._find_dependencies(circuit_file)
-        cached_deps = cache_entry.get("dependencies", {})
-        if len(dependencies) != len(cached_deps):
-            return False
-        for dep in dependencies:
-            dep_hash = self._calculate_file_hash(dep)
-            if dep_hash != cached_deps.get(str(dep)):
-                return False
-        return self._cached_outputs_match(cache_entry)
+        return self.get_cached_artifacts(circuit_file, output_dir) is not None
 
     def _cached_outputs_match(self, cache_entry: dict) -> bool:
         paths = cache_entry.get("output_files")
@@ -129,15 +132,27 @@ class ZKCircuitCache:
 
     def get_cached_artifacts(self, circuit_file: Path, output_dir: Path) -> dict | None:
         """Retrieve cached artifacts if valid"""
-        if self.is_cache_valid(circuit_file, output_dir):
-            cache_key = self._get_cache_key(circuit_file, output_dir)
-            cache_entry = self._load_cache_entry(cache_key)
-            return cache_entry
-        return None
+        try:
+            cache_key, circuit_hash, dependencies = self._source_snapshot(circuit_file, output_dir)
+        except (OSError, ValueError, RuntimeError) as exc:
+            logger.debug("Unable to validate Circom cache inputs: %s", exc)
+            return None
+        entry = self._load_cache_entry(cache_key)
+        if (
+            not isinstance(entry, dict)
+            or entry.get("circuit_hash") != circuit_hash
+            or entry.get("dependencies") != dependencies
+        ):
+            return None
+        return entry if self._cached_outputs_match(entry) else None
 
     def cache_artifacts(self, circuit_file: Path, output_dir: Path, compilation_time: float):
         """Cache successful compilation artifacts"""
-        cache_key = self._get_cache_key(circuit_file, output_dir)
+        try:
+            cache_key, circuit_hash, dependencies = self._source_snapshot(circuit_file, output_dir)
+        except (OSError, ValueError, RuntimeError) as exc:
+            logger.debug("Not caching unverifiable Circom inputs: %s", exc)
+            return
         output_files = []
         if output_dir.exists():
             for ext in [".r1cs", ".wasm", ".sym", ".c", ".dat"]:
@@ -149,13 +164,11 @@ class ZKCircuitCache:
         except OSError as exc:
             logger.warning("Failed to hash compiled artifacts: %s", exc)
             return
-        dependencies = self._find_dependencies(circuit_file)
-        dep_hashes = {str(dep): self._calculate_file_hash(dep) for dep in dependencies}
         entry = {
             "circuit_file": str(circuit_file),
             "output_dir": str(output_dir),
-            "circuit_hash": self._calculate_file_hash(circuit_file),
-            "dependencies": dep_hashes,
+            "circuit_hash": circuit_hash,
+            "dependencies": dependencies,
             "output_files": output_files,
             "output_hashes": output_hashes,
             "compilation_time": compilation_time,

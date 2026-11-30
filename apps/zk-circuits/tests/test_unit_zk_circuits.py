@@ -52,7 +52,7 @@ def test_find_dependencies(zk_cache, tmp_path):
 
     # Create a test circuit file with includes
     test_file = tmp_path / "test_circuit.circom"
-    test_file.write_text('include "dependency.circom"')
+    test_file.write_text('include "dependency.circom";')
 
     dep_file = tmp_path / "dependency.circom"
     dep_file.write_text("pragma circom 2.0.0;")
@@ -81,10 +81,10 @@ def test_find_dependencies_recursive(zk_cache, tmp_path):
 
     # Create a chain of dependencies
     test_file = tmp_path / "test_main.circom"
-    test_file.write_text('include "dep1.circom"')
+    test_file.write_text('include "dep1.circom";')
 
     dep1 = tmp_path / "dep1.circom"
-    dep1.write_text('include "dep2.circom"')
+    dep1.write_text('include "dep2.circom";')
 
     dep2 = tmp_path / "dep2.circom"
     dep2.write_text("pragma circom 2.0.0;")

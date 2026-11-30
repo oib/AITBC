@@ -5,6 +5,7 @@ import subprocess
 import compile_cached
 import pytest
 from compile_cached import compile_circuit_cached
+from zk_cache import ZKCircuitCache
 
 
 @pytest.fixture
@@ -176,3 +177,56 @@ def test_fresh_compile_and_cache_hit_are_distinct(compile_input, monkeypatch, tm
     assert second["cache_hit"] is True
     assert "cached" not in first and "cached" not in second
     assert len(calls) == 1
+
+
+@pytest.mark.integration
+def test_library_includes_are_cycle_safe_cache_inputs(tmp_path):
+    source_dir = tmp_path / "src"
+    source_dir.mkdir()
+    main = source_dir / "main.circom"
+    main.write_text(
+        'include /* library dependency */ "circomlib/bitify.circom";\n'
+        '// include "missing-line.circom";\n'
+        '/* include "missing-block.circom"; */\n'
+    )
+    library = tmp_path / "node_modules" / "circomlib"
+    library.mkdir(parents=True)
+    bitify = library / "bitify.circom"
+    comparators = library / "comparators.circom"
+    bitify.write_text('include "comparators.circom";\n')
+    comparators.write_text('include "bitify.circom";\n')
+
+    cache = ZKCircuitCache(tmp_path / "cache", library_paths=(tmp_path / "node_modules",))
+    assert cache._find_dependencies(main) == sorted([bitify, comparators])
+
+    output_dir = tmp_path / "build"
+    output_dir.mkdir()
+    (output_dir / "main.r1cs").write_text("compiled")
+    cache.cache_artifacts(main, output_dir, 1.0)
+    assert cache.get_cached_artifacts(main, output_dir) is not None
+
+    comparators.write_text('include "bitify.circom";\n// extra constraint input\n')
+    assert cache.get_cached_artifacts(main, output_dir) is None
+
+    bitify.unlink()
+    assert cache.get_cached_artifacts(main, output_dir) is None
+    cache.cache_artifacts(main, output_dir, 1.0)
+    assert cache.get_cache_stats()["entries"] == 1
+
+
+@pytest.mark.integration
+def test_compiler_uses_workspace_library_paths(tmp_path, monkeypatch):
+    monkeypatch.setattr(compile_cached, "CIRCOM_LIBRARY_PATHS", (tmp_path / "library", tmp_path / "workspace"))
+    commands = []
+
+    def run_stub(cmd, *args, **kwargs):
+        commands.append(list(cmd))
+        return subprocess.CompletedProcess(cmd, 0)
+
+    monkeypatch.setattr(compile_cached.subprocess, "run", run_stub)
+    monkeypatch.chdir(tmp_path)
+    source = tmp_path / "fixture.circom"
+    source.write_text("pragma circom 2.0.0;")
+    compile_circuit_cached(str(source), use_cache=False)
+    assert len(commands) == 1
+    assert commands[0][-4:] == ["-l", str(tmp_path / "library"), "-l", str(tmp_path / "workspace")]
