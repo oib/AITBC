@@ -118,23 +118,39 @@ describe("AgentStaking Security Tests", function () {
       ).to.be.revertedWith("Ownable: caller is not the owner");
     });
 
-    it("should not allow slashing inactive stakes", async function () {
+    it("should slash an unbonding stake without changing its status", async function () {
+      // #3544: UNBONDING stakes stay slashable -- a staker past its lock used
+      // to escape every slash path by calling unbondStake first. The amount
+      // is reduced but the status stays UNBONDING so completeUnbonding pays
+      // the remainder on the normal schedule.
       const stakeId = 0;
 
       // Fast forward past lock period (30 days)
       await ethers.provider.send("evm_increaseTime", [30 * 24 * 60 * 60 + 1]);
       await ethers.provider.send("evm_mine");
 
-      // Unbond the stake first
       await agentStaking.connect(staker).unbondStake(stakeId);
 
+      await agentStaking.slashStake(stakeId, 10, "Test");
+
+      const stake = await agentStaking.stakes(stakeId);
+      expect(stake.status).to.equal(1); // UNBONDING
+      expect(stake.amount).to.equal(ethers.parseEther("900")); // 1000 - 10%
+    });
+
+    it("should not allow slashing completed stakes", async function () {
+      const stakeId = 0;
+
+      await ethers.provider.send("evm_increaseTime", [30 * 24 * 60 * 60 + 1]);
+      await ethers.provider.send("evm_mine");
+      await agentStaking.connect(staker).unbondStake(stakeId);
+      await ethers.provider.send("evm_increaseTime", [7 * 24 * 60 * 60 + 1]);
+      await ethers.provider.send("evm_mine");
+      await agentStaking.connect(staker).completeUnbonding(stakeId);
+
       await expect(
-        agentStaking.slashStake(
-          stakeId,
-          10,
-          "Test"
-        )
-      ).to.be.revertedWith("Stake not active");
+        agentStaking.slashStake(stakeId, 10, "Test")
+      ).to.be.revertedWith("Stake not slashable");
     });
 
     it("should not allow invalid slashing percentage", async function () {
