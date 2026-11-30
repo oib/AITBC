@@ -43,6 +43,7 @@ def fake_storage():
     storage.store_message = AsyncMock(return_value=True)
     storage.get_message = AsyncMock(return_value=None)
     storage.update_message_status = AsyncMock(return_value=True)
+    storage.mark_message_delivered = AsyncMock(return_value=True)  # #3445 send-path interface
     storage.add_subscription = AsyncMock(return_value=True)
     storage.remove_subscription = AsyncMock(return_value=True)
     storage.get_subscriptions = AsyncMock(return_value=[])

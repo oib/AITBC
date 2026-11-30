@@ -183,7 +183,11 @@ class ConnectionManager:
         await websocket.accept()
         self.active_connections[key] = websocket
         self.agent_topics[key] = set()
-        # #3446: do NOT touch agent_inboxes here — connect() runs before
+        # #3446: never WIPE agent_inboxes here — connect() runs before
+        # deliver_queued_messages(), and resetting the inbox made the offline
+        # queue undeliverable. setdefault only materializes the empty key; it
+        # cannot destroy queued entries.
+        self.agent_inboxes.setdefault(agent_id, [])
         # deliver_queued_messages() in handle_message_stream, so resetting the
         # inbox made the offline queue undeliverable. Entries queued while
         # the agent was offline drain on this connect; disconnect() still
