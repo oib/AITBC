@@ -243,8 +243,8 @@ async def discover_agents(
     principal: OptionalAgent,
     query: AgentDiscoveryQuery,
 ) -> dict[str, Any]:
-    authorize_any_principal(principal, "agents_discover")
     """Discover agents based on criteria"""
+    authorize_any_principal(principal, "agents_discover")
     try:
         if not state.agent_registry:
             raise HTTPException(status_code=503, detail="Agent registry not available")
@@ -473,13 +473,13 @@ def get_agent(
     principal: OptionalAgent,
     agent_id: str,
 ) -> dict[str, Any]:
-    authorize_any_principal(principal, "agents_get")
     """Get agent information by ID.
 
     #3424: the full record (endpoints, registered proof, load metrics,
     unfiltered metadata) goes only to an admin or the agent itself; any
     other authenticated caller gets the #3131 directory projection.
     """
+    authorize_any_principal(principal, "agents_get")
     try:
         if not state.agent_registry:
             raise HTTPException(status_code=503, detail="Agent registry not available")

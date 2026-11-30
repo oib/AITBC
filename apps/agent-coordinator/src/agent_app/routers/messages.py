@@ -368,8 +368,8 @@ async def _existing_message_response(message_id: str, req: SendMessageRequest) -
 
 async def _verify_and_gate_signature(req: SendMessageRequest, message_id: str) -> str | None:
     """Phase A envelope verification: advisory verifies-and-logs and stamps
-    ``signature_status``; enforce rejects. ``disabled`` (the in-code default)
-    changes nothing."""
+    ``signature_status``; enforce rejects. ``disabled`` is the explicit
+    opt-out — the in-code default is ``enforce``."""
     signature_mode = settings.agent_msg_signature_mode
     if signature_mode == "disabled":
         return None
@@ -536,7 +536,8 @@ async def send_encrypted_message(request: Request, req: SendMessageRequest) -> d
 
         # Phase A envelope verification (agent-signed-envelopes.md §5):
         # advisory verifies-and-logs and stamps ``signature_status``; enforce
-        # rejects. ``disabled`` (the in-code default) changes nothing.
+        # rejects. ``disabled`` is the explicit opt-out — the in-code default
+        # is ``enforce``.
         # #3442: verify BEFORE the idempotency lookup — previously an
         # anonymous caller could probe message_ids and read back the stored
         # sender/recipient/status of a message they never sent.
@@ -619,7 +620,7 @@ async def get_inbox(
     unread_only: bool = Query(False, description="Only unread messages"),
 ) -> dict[str, Any]:
     """Get agent's inbox. Enforce mode: only the bound principal (or an admin)
-    may read an agent's inbox; advisory/disabled keep the open read.
+    may read an agent's inbox; ``disabled`` keeps the open read; ``advisory`` rejects anonymous callers (401) and logs-and-allows scope mismatches.
 
     #3436: ``unread_only`` pages the dedicated unread index — filtering no
     longer happens after ``limit`` newest rows, so read junk can never hide
@@ -717,8 +718,8 @@ async def discover_agents(
     min_health_score: float = Query(0.0, description="Minimum health score"),
     limit: int = Query(50, ge=1, le=500, description="Maximum results"),
 ) -> dict[str, Any]:
-    authorize_any_principal(principal, "messages_discover")
     """Discover agents by criteria"""
+    authorize_any_principal(principal, "messages_discover")
     try:
         if not state.agent_registry:
             raise HTTPException(status_code=503, detail="Agent registry not available")
@@ -754,7 +755,7 @@ async def subscribe_to_topic(request: Request, req: SubscribeRequest, principal:
     """Subscribe agent to topic and persist the subscription.
 
     Enforce mode: only the bound principal (or an admin) may subscribe an
-    agent; advisory/disabled keep the open behaviour."""
+    agent; ``disabled`` keeps the open behaviour; ``advisory`` rejects anonymous callers (401) and logs-and-allows scope mismatches."""
     authorize_agent_scope(principal, req.agent_id, "subscribe")
     try:
         _assert_payload_within_message_size(req.filter, "subscription filter")
@@ -795,7 +796,7 @@ async def unsubscribe_from_topic(request: Request, req: SubscribeRequest, princi
     """Unsubscribe agent from topic and remove the persisted subscription.
 
     Enforce mode: only the bound principal (or an admin) may unsubscribe an
-    agent; advisory/disabled keep the open behaviour."""
+    agent; ``disabled`` keeps the open behaviour; ``advisory`` rejects anonymous callers (401) and logs-and-allows scope mismatches."""
     authorize_agent_scope(principal, req.agent_id, "unsubscribe")
     try:
         if not state.message_storage:
@@ -833,7 +834,7 @@ async def get_agent_subscriptions(request: Request, agent_id: str, principal: Op
     """Get persisted topic subscriptions for an agent.
 
     Enforce mode: only the bound principal (or an admin) may read an agent's
-    subscriptions; advisory/disabled keep the open behaviour."""
+    subscriptions; ``disabled`` keeps the open behaviour; ``advisory`` rejects anonymous callers (401) and logs-and-allows scope mismatches."""
     authorize_agent_scope(principal, agent_id, "subscriptions")
     try:
         if not state.message_storage:
@@ -984,7 +985,7 @@ async def get_message(request: Request, message_id: str, principal: OptionalAgen
     """Get a specific message by ID.
 
     Enforce mode: only a party to the message (sender or receiver — or an
-    admin) may read it; advisory/disabled keep the open read."""
+    admin) may read it; ``disabled`` keeps the open read; ``advisory`` rejects anonymous callers (401) and logs-and-allows scope mismatches."""
     try:
         _require_message_id_route_auth(principal)
         if not state.message_storage:
@@ -1010,7 +1011,7 @@ async def mark_message_read(request: Request, message_id: str, principal: Option
 
     Enforce mode: only the message's receiver (or an admin) may mark it read —
     the read flag is the receiver's state, so the sender may not flip it;
-    advisory/disabled keep the open behaviour."""
+    ``disabled`` keeps the open behaviour; ``advisory`` rejects anonymous callers (401) and logs-and-allows scope mismatches."""
     try:
         _require_message_id_route_auth(principal)
         if not state.message_storage:
@@ -1051,7 +1052,7 @@ async def get_messages_for_agent_compatibility(request: Request, agent_id: str, 
     """Get messages for agent - AgentDaemon compatibility route.
 
     Enforce mode: only the bound principal (or an admin) may read the agent's
-    messages; advisory/disabled keep the open read."""
+    messages; ``disabled`` keeps the open read; ``advisory`` rejects anonymous callers (401) and logs-and-allows scope mismatches."""
     return await get_messages_for_agent(request, agent_id, principal)
 
 

@@ -141,7 +141,8 @@ def _submitter_identity(principal: AgentPrincipal | None) -> str:
 
     Unpaid submissions carry no escrow requester to bind ownership to, so
     the resolved principal is the submitter; unauthenticated callers
-    (``advisory``/``disabled`` modes) share the ``anonymous`` identity.
+    (``disabled`` mode — ``advisory`` rejects anonymous callers since #1846)
+    share the ``anonymous`` identity.
     """
     return principal.agent_id if principal is not None else "anonymous"
 
@@ -755,8 +756,8 @@ def get_task_status(
     request: Request,
     principal: OptionalAgent,
 ) -> dict[str, Any]:
-    authorize_any_principal(principal, "tasks_status")
     """Get task distribution statistics"""
+    authorize_any_principal(principal, "tasks_status")
     try:
         if not state.task_distributor:
             raise HTTPException(status_code=503, detail="Task distributor not available")
@@ -777,8 +778,8 @@ def get_queue_sizes(
     request: Request,
     principal: OptionalAgent,
 ) -> dict[str, Any]:
-    authorize_any_principal(principal, "tasks_queues")
     """Get task queue sizes"""
+    authorize_any_principal(principal, "tasks_queues")
     try:
         if not state.task_distributor:
             raise HTTPException(status_code=503, detail="Task distributor not available")
@@ -835,8 +836,8 @@ def get_queue_stats(
     request: Request,
     principal: OptionalAgent,
 ) -> dict[str, Any]:
-    authorize_any_principal(principal, "tasks_queues_stats")
     """Get detailed queue statistics"""
+    authorize_any_principal(principal, "tasks_queues_stats")
     try:
         if not state.task_distributor:
             raise HTTPException(status_code=503, detail="Task distributor not available")
@@ -869,8 +870,8 @@ def get_escrow_status(
     principal: OptionalAgent,
     escrow_id: str,
 ) -> dict[str, Any]:
-    authorize_any_principal(principal, "tasks_escrow_status")
     """Get payment escrow status by escrow ID."""
+    authorize_any_principal(principal, "tasks_escrow_status")
     if not state.payment_escrow:
         raise HTTPException(status_code=503, detail="Payment escrow not available")
     entry = state.payment_escrow.get_escrow(escrow_id)
@@ -1714,8 +1715,8 @@ def get_task_escrow(
     principal: OptionalAgent,
     task_id: str,
 ) -> dict[str, Any]:
-    authorize_any_principal(principal, "tasks_task_escrow")
     """Get the payment escrow for a task (v0.25)."""
+    authorize_any_principal(principal, "tasks_task_escrow")
     if not state.payment_escrow:
         raise HTTPException(status_code=503, detail="Payment escrow not available")
     entry = state.payment_escrow.get_escrow_for_task(task_id)
@@ -1766,13 +1767,13 @@ def get_escrow_config(
     request: Request,
     principal: OptionalAgent,
 ) -> dict[str, Any]:
-    authorize_any_principal(principal, "tasks_escrow_config")
     """Escrow settlement parameters for buyers (v0.25).
 
     Returns the node wallet the coordinator settles escrows through, so a
     remote buyer can sign its ESCROW_LOCK to the right custodian without
     knowing the hub's local RPC topology. The address is public on-chain.
     """
+    authorize_any_principal(principal, "tasks_escrow_config")
     if not state.escrow_rpc:
         raise HTTPException(status_code=503, detail="On-chain escrow not configured")
     wallet = state.escrow_rpc.node_wallet()
