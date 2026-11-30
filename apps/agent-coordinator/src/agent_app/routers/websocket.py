@@ -15,7 +15,6 @@ from ..services.agent_auth import (
     authorize_admin_scope,
     require_agent,
     resolve_ws_principal,
-    shared_key_principal,
 )
 from ..websocket import AgentStreamHandler, get_connection_manager
 
@@ -45,9 +44,12 @@ def _authenticate_websocket(websocket: WebSocket | None, token: str | None) -> b
     scope tests pin this exact signature). The endpoints themselves use
     :func:`resolve_ws_principal`, which additionally yields the principal the
     ``agent_id`` query param is bound to.
+
+    JWT only — like ``resolve_ws_principal``, the shared operator key is
+    never accepted here: a URL-borne credential resolves to the cross-agent
+    ``hub-coordinator`` identity, which is exactly what PI-API-004 (#1181)
+    closed on the live endpoints.
     """
-    if shared_key_principal(token) is not None:
-        return True
     if not token:
         return False
     try:
@@ -92,13 +94,15 @@ async def _bind_ws_principal(websocket: WebSocket, agent_id: str, principal: Age
 async def websocket_message_stream(
     websocket: WebSocket,
     agent_id: str = Query(..., description="Agent ID"),
-    token: str | None = Query(None, description="API key or JWT bearer token for authentication"),
+    token: str | None = Query(None, description="JWT bearer token for authentication"),
 ) -> None:
     """WebSocket endpoint for real-time agent messaging with automatic handler triggering.
 
-    v0.6.5: Requires authentication via `token` query parameter (API key or JWT).
-    v2.0 B1: the token resolves to a principal; in enforce mode ``agent_id``
-    must equal it (shared key → ``hub-coordinator``, JWT → ``agent_id`` claim).
+    Requires authentication via the ``token`` query parameter — a JWT only.
+    The shared operator key and API keys are never accepted via ``?token=``
+    (PI-API-004, #1181): the token resolves to a principal and ``agent_id``
+    must equal it in EVERY signature mode (admin/operator JWTs resolve to
+    ``hub-coordinator`` and bypass the match).
     """
     principal = await resolve_ws_principal(token)
     if principal is None:
@@ -120,12 +124,13 @@ async def websocket_message_stream(
 async def websocket_presence_stream(
     websocket: WebSocket,
     agent_id: str = Query(..., description="Agent ID"),
-    token: str | None = Query(None, description="API key or JWT bearer token for authentication"),
+    token: str | None = Query(None, description="JWT bearer token for authentication"),
 ) -> None:
     """WebSocket endpoint for real-time agent presence tracking.
 
-    v0.6.5: Requires authentication via `token` query parameter (API key or JWT).
-    v2.0 B1: ``agent_id`` is bound to the token's principal like /messages/stream.
+    Requires a JWT via the ``token`` query parameter — the shared operator
+    key is never accepted there (PI-API-004, #1181). ``agent_id`` is bound
+    to the token's principal in every signature mode, like /messages/stream.
     """
     principal = await resolve_ws_principal(token)
     if principal is None:
@@ -148,8 +153,9 @@ def websocket_status(principal: Annotated[AgentPrincipal, Depends(require_agent)
     """Get WebSocket listener status.
 
     v2.0 B1: requires any valid principal — agent JWT, signed ``X-Agent-*``
-    headers, the shared operator key (``X-Api-Key``/``?token=``/Bearer), or an
-    admin/operator JWT — in every signature mode.
+    headers, the shared operator key (``X-Api-Key`` header or a Bearer
+    carrying the key itself — never ``?token=``, which is JWT-only on WS
+    and unread on HTTP), or an admin/operator JWT — in every signature mode.
 
     #3424: the payload (live connection keys, per-agent queue depths,
     registered handlers) is operator surface — admin-only under ``enforce``.
