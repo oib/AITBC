@@ -1,6 +1,7 @@
 """Search routes — advanced transaction and block search on the local chain.db."""
 
 from decimal import Decimal
+from pathlib import Path
 from typing import Any
 
 from fastapi import APIRouter, HTTPException
@@ -41,6 +42,51 @@ def _time_bound(value: str | None, *, end_of_day: bool = False) -> str | None:
     if end_of_day and len(bound) == 10:
         bound += " 23:59:59.999999"
     return bound
+
+
+def _window_clauses(column: str, since: str | None, until: str | None) -> tuple[list[str], list[Any]]:
+    """since/until predicates for a timestamp/text column."""
+    clauses: list[str] = []
+    params: list[Any] = []
+    since_bound = _time_bound(since)
+    if since_bound:
+        clauses.append(f"{column} >= ?")
+        params.append(since_bound)
+    until_bound = _time_bound(until, end_of_day=True)
+    if until_bound:
+        clauses.append(f"{column} <= ?")
+        params.append(until_bound)
+    return clauses, params
+
+
+async def _search_rows(
+    db_path: Path,
+    cid: str,
+    scope_table: str,
+    from_clause: str,
+    columns: str,
+    order_by: str,
+    clauses: list[str],
+    params: list[Any],
+    limit: int,
+    offset: int,
+) -> list[Any]:
+    """Run a chain-scoped search query; a failed read is a 503, never a silent empty."""
+    try:
+        async with chain_db_connect(db_path) as conn:
+            scope_sql, scope_params = await chain_scope(conn, scope_table, cid)
+            where, all_params = scoped_where(" AND ".join(clauses), scope_sql, params, scope_params)
+            where_clause = f"WHERE {where}" if where else ""
+            cursor = await conn.execute(
+                f"SELECT {columns} FROM {from_clause} {where_clause} ORDER BY {order_by} LIMIT ? OFFSET ?",  # nosec B608 # clauses are fixed literals; all values are bound parameters
+                [*all_params, limit, offset],
+            )
+            return list(await cursor.fetchall())
+    except HTTPException:
+        raise
+    except Exception:
+        logger.exception("Error searching %s", scope_table)
+        raise HTTPException(status_code=503, detail="chain database unavailable") from None
 
 
 @router.get("/api/search/transactions")
@@ -92,35 +138,22 @@ async def search_transactions(
     if tx_type:
         clauses.append("lower(type) = lower(?)")
         params.append(tx_type)
-    since_bound = _time_bound(since)
-    if since_bound:
-        clauses.append("created_at >= ?")
-        params.append(since_bound)
-    until_bound = _time_bound(until, end_of_day=True)
-    if until_bound:
-        clauses.append("created_at <= ?")
-        params.append(until_bound)
+    window_clauses, window_params = _window_clauses("created_at", since, until)
+    clauses += window_clauses
+    params += window_params
 
-    try:
-        async with chain_db_connect(db_path) as conn:
-            scope_sql, scope_params = await chain_scope(conn, "transaction", cid)
-            where, all_params = scoped_where(" AND ".join(clauses), scope_sql, params, scope_params)
-            where_clause = f"WHERE {where}" if where else ""
-            cursor = await conn.execute(
-                f"""
-                SELECT tx_hash, sender, recipient, payload, block_height, created_at, type, status, value, fee, nonce
-                FROM "transaction"
-                {where_clause}
-                ORDER BY created_at DESC, tx_hash DESC
-                LIMIT ? OFFSET ?
-            """,  # nosec # WHERE fragments are internally generated clause strings; all values are bound parameters
-                [*all_params, limit, offset],
-            )
-            rows = await cursor.fetchall()
-    except Exception:
-        logger.exception("Error searching transactions")
-        raise HTTPException(status_code=503, detail="chain database unavailable") from None
-
+    rows = await _search_rows(
+        db_path,
+        cid,
+        "transaction",
+        '"transaction"',
+        "tx_hash, sender, recipient, payload, block_height, created_at, type, status, value, fee, nonce",
+        "created_at DESC, tx_hash DESC",
+        clauses,
+        params,
+        limit,
+        offset,
+    )
     transactions = [
         {
             "tx_hash": tx_hash,
@@ -171,35 +204,22 @@ async def search_blocks(
     if min_tx is not None:
         clauses.append("tx_count >= ?")
         params.append(min_tx)
-    since_bound = _time_bound(since)
-    if since_bound:
-        clauses.append("timestamp >= ?")
-        params.append(since_bound)
-    until_bound = _time_bound(until, end_of_day=True)
-    if until_bound:
-        clauses.append("timestamp <= ?")
-        params.append(until_bound)
+    window_clauses, window_params = _window_clauses("timestamp", since, until)
+    clauses += window_clauses
+    params += window_params
 
-    try:
-        async with chain_db_connect(db_path) as conn:
-            scope_sql, scope_params = await chain_scope(conn, "block", cid)
-            where, all_params = scoped_where(" AND ".join(clauses), scope_sql, params, scope_params)
-            where_clause = f"WHERE {where}" if where else ""
-            cursor = await conn.execute(
-                f"""
-                SELECT height, hash, proposer, timestamp, tx_count, state_root
-                FROM block
-                {where_clause}
-                ORDER BY height DESC
-                LIMIT ? OFFSET ?
-            """,  # nosec # WHERE fragments are internally generated clause strings; all values are bound parameters
-                [*all_params, limit, offset],
-            )
-            rows = await cursor.fetchall()
-    except Exception:
-        logger.exception("Error searching blocks")
-        raise HTTPException(status_code=503, detail="chain database unavailable") from None
-
+    rows = await _search_rows(
+        db_path,
+        cid,
+        "block",
+        "block",
+        "height, hash, proposer, timestamp, tx_count, state_root",
+        "height DESC",
+        clauses,
+        params,
+        limit,
+        offset,
+    )
     blocks = [
         {
             "height": height,
