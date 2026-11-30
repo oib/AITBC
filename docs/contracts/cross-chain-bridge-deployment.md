@@ -153,9 +153,9 @@ SEPOLIA-REDEPLOY-2 (`0x29D59bb1Ceb83A894Cc5a41dd99eb80f28A38ed9`, deployed
 The deployed bytecode corresponds to commits `503e08e53` + `d215d1a8c` and
 **predates `d338967f3`** (#1460/#1461/#1463, committed 2026-11-10): the live
 contract still verifies the legacy (non-EIP-712) validator signature format,
-so validator tooling must keep signing the old format until a REDEPLOY-3.
-None of the remaining items is live-exploitable today because no mainnet
-deployment exists yet. A further redeploy is tracked under #1557
+so validator tooling must keep signing the old format until REDEPLOY-3
+(#3787). None of the remaining items is live-exploitable today because no
+mainnet deployment exists yet. A further redeploy is tracked under #3787
 (operator review gate; see
 [bridge-safe-redeploy-plan-795.md](bridge-safe-redeploy-plan-795.md)).
 
@@ -181,18 +181,23 @@ deployment exists yet. A further redeploy is tracked under #1557
   validator set, snapshotted per request (`requiredAtCreation`), counting
   only currently-active confirmers, with a permissionless
   `finalizeConfirmed` and a `MIN_QUORUM=2` floor (`removeValidator` cannot
-  shrink below it, `addValidator` caps at 16). **Pending REDEPLOY** — not
-  live on any deployment; pins in `test/CrossChainBridgeQuorum795.t.sol`.
+  shrink below it, `addValidator` caps at 16). **Pending REDEPLOY-3**
+  (#3787) — not live on any deployment; pins in
+  `test/CrossChainBridgeQuorum795.t.sol`.
 - `CONFIRMED` exit — **live on SEPOLIA-REDEPLOY-2** (`503e08e53`):
   `cancelBridge` accepts a CONFIRMED request past `confirmedAt +
   COMPLETION_TIMEOUT` (24h), caller sender-or-owner, principal-only refund.
-- Validator signature format — **pending REDEPLOY-3** (#1463, `d338967f3`):
-  `origin/main` verifies EIP-712 domain-separated validator signatures; the
-  live SEPOLIA-REDEPLOY-2 bytecode predates that commit and still accepts the
-  legacy format. Validator/off-chain signing tooling must keep producing the
-  legacy format until the redeploy, at which point the format flips — pins:
-  `CrossChainBridgeSig1463.test.js`, `test_ConfirmBridge_RejectsLockHashMismatch`
-  family.
+- Validator signature format — **pending REDEPLOY-3** (#3787; #1463,
+  `d338967f3`): `origin/main` verifies EIP-712 domain-separated validator
+  signatures; the live SEPOLIA-REDEPLOY-2 bytecode predates that commit and
+  still accepts the legacy format. Validator/off-chain signing tooling must
+  keep producing the legacy format until the redeploy, at which point the
+  format flips — pins: `CrossChainBridgeSig1463.test.js`,
+  `test_ConfirmBridge_RejectsLockHashMismatch` family. **Exposure grade:
+  view-only** — the residual cross-instance surface is the `eth_call`
+  view `validateBridgeRequest` replaying BR-1 `0xfbDd…`'s public request-1
+  signatures on the same chain/validators; that view has no consumer in
+  the repo, so no live state transition is reachable through it (#3568).
 - **RESOLVED product decision — fee forfeit on cancel** (operator ruling
   8 Nov 2026, #795; documented actual behavior, pinned by
   `test_CancelBridge_FeeForfeitIsActualBehavior`):
