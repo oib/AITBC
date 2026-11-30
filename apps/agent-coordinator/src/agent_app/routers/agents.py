@@ -253,10 +253,16 @@ async def discover_agents(
         # the dict body used to carry.
         query_dict = query.model_dump(exclude_none=True)
         agents = await state.agent_registry.discover_agents(query_dict)
+        # #3424: full records (endpoints, proofs, load metrics, unfiltered
+        # metadata) go only to an admin or to the agent's own record —
+        # everyone else gets the #3131 directory projection, same as the
+        # anonymous directory endpoints.
+        viewer = principal.agent_id if principal is not None else None
+        is_admin = principal is not None and principal.is_admin
         return {
             "status": "success",
             "query": query_dict,
-            "agents": [agent.to_dict() for agent in agents],
+            "agents": [agent.to_dict() if is_admin or agent.agent_id == viewer else _public_agent(agent) for agent in agents],
             "count": len(agents),
             "timestamp": datetime.now(UTC).isoformat(),
         }
@@ -468,14 +474,21 @@ def get_agent(
     agent_id: str,
 ) -> dict[str, Any]:
     authorize_any_principal(principal, "agents_get")
-    """Get agent information by ID"""
+    """Get agent information by ID.
+
+    #3424: the full record (endpoints, registered proof, load metrics,
+    unfiltered metadata) goes only to an admin or the agent itself; any
+    other authenticated caller gets the #3131 directory projection.
+    """
     try:
         if not state.agent_registry:
             raise HTTPException(status_code=503, detail="Agent registry not available")
         agent = state.agent_registry.get_agent_by_id(agent_id)
         if not agent:
             raise HTTPException(status_code=404, detail="Agent not found")
-        return {"status": "success", "agent": agent.to_dict(), "timestamp": datetime.now(UTC).isoformat()}
+        full = principal is not None and (principal.is_admin or principal.agent_id == agent_id)
+        record = agent.to_dict() if full else _public_agent(agent)
+        return {"status": "success", "agent": record, "timestamp": datetime.now(UTC).isoformat()}
     except HTTPException:
         raise
     except Exception as e:

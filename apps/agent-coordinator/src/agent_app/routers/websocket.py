@@ -10,7 +10,13 @@ from fastapi import APIRouter, Depends, Query, WebSocket, WebSocketDisconnect, s
 from aitbc.aitbc_logging import get_logger
 
 from ..config import settings
-from ..services.agent_auth import AgentPrincipal, require_agent, resolve_ws_principal, shared_key_principal
+from ..services.agent_auth import (
+    AgentPrincipal,
+    authorize_admin_scope,
+    require_agent,
+    resolve_ws_principal,
+    shared_key_principal,
+)
 from ..websocket import AgentStreamHandler, get_connection_manager
 
 logger = get_logger(__name__)
@@ -144,7 +150,11 @@ def websocket_status(principal: Annotated[AgentPrincipal, Depends(require_agent)
     v2.0 B1: requires any valid principal — agent JWT, signed ``X-Agent-*``
     headers, the shared operator key (``X-Api-Key``/``?token=``/Bearer), or an
     admin/operator JWT — in every signature mode.
+
+    #3424: the payload (live connection keys, per-agent queue depths,
+    registered handlers) is operator surface — admin-only under ``enforce``.
     """
+    authorize_admin_scope(principal, "ws_status")
     connection_manager = get_connection_manager()
     return {
         "active_connections": len(connection_manager.active_connections),
