@@ -22,7 +22,12 @@ contract PerformanceVerifier is Ownable, ReentrancyGuard, Pausable {
 
     uint256 public verificationCounter;
     uint256 public minResponseTime = 100; // 100ms minimum
-    uint256 public maxResponseTime = 5000; // 5 seconds maximum
+    // #3555: maxResponseTime is an SLA threshold (with per-agreement
+    // overrides), NOT a submission bound — submissions are sanity-bounded
+    // by maxSubmittableResponseTime so an SLA-violating response can still
+    // be recorded and penalised.
+    uint256 public maxResponseTime = 5000; // 5 seconds SLA default
+    uint256 public maxSubmittableResponseTime = 60000; // 60s submission sanity bound
     uint256 public minAccuracy = 90; // 90% minimum accuracy
     uint256 public minAvailability = 95; // 95% minimum availability
     uint256 public verificationWindow = 3600; // 1 hour verification window
@@ -244,7 +249,7 @@ contract PerformanceVerifier is Ownable, ReentrancyGuard, Pausable {
         bytes memory _zkProof,
         bytes memory _groth16Proof
     ) external nonReentrant whenNotPaused returns (uint256) {
-        require(_responseTime >= minResponseTime && _responseTime <= maxResponseTime, "Invalid response time");
+        require(_responseTime >= minResponseTime && _responseTime <= maxSubmittableResponseTime, "Invalid response time");
         require(_accuracy <= 100, "Invalid accuracy");
         require(_availability <= 100, "Invalid availability");
 
@@ -443,27 +448,7 @@ contract PerformanceVerifier is Ownable, ReentrancyGuard, Pausable {
         returns (uint256)
     {
         PerformanceMetrics memory metrics = performanceMetrics[_verificationId];
-
-        if (metrics.withinSLA) {
-            return 0;
-        }
-
-        // Get agreement details to calculate penalty amount
-        (, , , , uint256 agreementPrice, , , , , , , ) = aiPowerRental.getRentalAgreement(metrics.agreementId);
-
-        // Penalty based on severity of violation
-        uint256 penaltyAmount = (agreementPrice * penaltyPercentage) / 10000;
-
-        // Additional penalties for severe violations
-        if (metrics.responseTime > maxResponseTime * 2) {
-            penaltyAmount += (agreementPrice * 1000) / 10000; // Additional 10%
-        }
-
-        if (metrics.accuracy < minAccuracy - 10) {
-            penaltyAmount += (agreementPrice * 1000) / 10000; // Additional 10%
-        }
-
-        return penaltyAmount;
+        return _calcPenalty(metrics, _effectiveSLA(metrics.agreementId));
     }
 
     /**
@@ -477,27 +462,7 @@ contract PerformanceVerifier is Ownable, ReentrancyGuard, Pausable {
         returns (uint256)
     {
         PerformanceMetrics memory metrics = performanceMetrics[_verificationId];
-
-        if (!metrics.withinSLA) {
-            return 0;
-        }
-
-        // Get agreement details
-        (, , , , uint256 agreementPrice, , , , , , , ) = aiPowerRental.getRentalAgreement(metrics.agreementId);
-
-        // Reward based on performance quality
-        uint256 rewardAmount = (agreementPrice * rewardPercentage) / 10000;
-
-        // Additional rewards for exceptional performance
-        if (metrics.responseTime < maxResponseTime / 2) {
-            rewardAmount += (agreementPrice * 500) / 10000; // Additional 5%
-        }
-
-        if (metrics.accuracy > minAccuracy + 5) {
-            rewardAmount += (agreementPrice * 500) / 10000; // Additional 5%
-        }
-
-        return rewardAmount;
+        return _calcReward(metrics, _effectiveSLA(metrics.agreementId));
     }
 
     /**
@@ -684,8 +649,111 @@ function verifyPerformanceProof(
         revert("performance proof verifier not implemented");
     }
 
+    /// @dev The SLA in force for an agreement: per-agreement parameters when
+    ///      setSLAParameters marked them active (zero fields fall back to the
+    ///      globals — a partially written record must not zero the bar),
+    ///      otherwise the contract-wide thresholds (#3555).
+    struct EffectiveSLA {
+        uint256 maxResponseTime;
+        uint256 minAccuracy;
+        uint256 minAvailability;
+        uint256 maxMemoryUsage;
+        uint256 minEnergyEfficiency;
+    }
+
+    function _effectiveSLA(uint256 _agreementId) internal view returns (EffectiveSLA memory s) {
+        SLAParameters storage p = slaParameters[_agreementId];
+        s.maxResponseTime = p.isActive && p.maxResponseTime != 0 ? p.maxResponseTime : maxResponseTime;
+        s.minAccuracy = p.isActive && p.minAccuracy != 0 ? p.minAccuracy : minAccuracy;
+        s.minAvailability = p.isActive && p.minAvailability != 0 ? p.minAvailability : minAvailability;
+        s.maxMemoryUsage = p.isActive ? p.maxMemoryUsage : 0;
+        s.minEnergyEfficiency = p.isActive ? p.minEnergyEfficiency : 0;
+    }
+
+    function _metricsWithinSLA(PerformanceMetrics memory m, EffectiveSLA memory sla) internal pure returns (bool) {
+        if (m.responseTime > sla.maxResponseTime) return false;
+        if (m.accuracy < sla.minAccuracy) return false;
+        if (m.availability < sla.minAvailability) return false;
+        if (sla.maxMemoryUsage != 0 && m.memoryUsage > sla.maxMemoryUsage) return false;
+        if (sla.minEnergyEfficiency != 0 && m.energyEfficiency < sla.minEnergyEfficiency) return false;
+        return true;
+    }
+
+    /// @dev Composite 0-100 score: accuracy and availability contribute their
+    ///      percent values; response time scores 100 at/below the SLA bound
+    ///      and decays linearly to 0 at twice the bound (#3555).
+    function _performanceScore(PerformanceMetrics memory m, EffectiveSLA memory sla) internal pure returns (uint256) {
+        uint256 rtScore;
+        if (sla.maxResponseTime != 0) {
+            if (m.responseTime <= sla.maxResponseTime) {
+                rtScore = 100;
+            } else if (m.responseTime < sla.maxResponseTime * 2) {
+                rtScore = 100 - ((m.responseTime - sla.maxResponseTime) * 100) / sla.maxResponseTime;
+            }
+        }
+        return (m.accuracy + m.availability + rtScore) / 3;
+    }
+
+    function _calcPenalty(PerformanceMetrics memory metrics, EffectiveSLA memory sla) internal view returns (uint256) {
+        if (metrics.withinSLA) {
+            return 0;
+        }
+
+        // Get agreement details to calculate penalty amount
+        (, , , , uint256 agreementPrice, , , , , , , ) = aiPowerRental.getRentalAgreement(metrics.agreementId);
+
+        // Penalty based on severity of violation
+        uint256 penaltyAmount = (agreementPrice * penaltyPercentage) / 10000;
+
+        // Additional penalties for severe violations — comparisons are
+        // written overflow/underflow-safe (#3555: minAccuracy - 10 used to
+        // revert whenever the owner set minAccuracy < 10).
+        if (metrics.responseTime > sla.maxResponseTime * 2) {
+            penaltyAmount += (agreementPrice * 1000) / 10000; // Additional 10%
+        }
+
+        if (metrics.accuracy + 10 < sla.minAccuracy) {
+            penaltyAmount += (agreementPrice * 1000) / 10000; // Additional 10%
+        }
+
+        return penaltyAmount;
+    }
+
+    function _calcReward(PerformanceMetrics memory metrics, EffectiveSLA memory sla) internal view returns (uint256) {
+        if (!metrics.withinSLA) {
+            return 0;
+        }
+
+        // Get agreement details
+        (, , , , uint256 agreementPrice, , , , , , , ) = aiPowerRental.getRentalAgreement(metrics.agreementId);
+
+        // Reward based on performance quality
+        uint256 rewardAmount = (agreementPrice * rewardPercentage) / 10000;
+
+        // Additional rewards for exceptional performance
+        if (metrics.responseTime * 2 < sla.maxResponseTime) {
+            rewardAmount += (agreementPrice * 500) / 10000; // Additional 5%
+        }
+
+        if (metrics.accuracy > sla.minAccuracy + 5) {
+            rewardAmount += (agreementPrice * 500) / 10000; // Additional 5%
+        }
+
+        return rewardAmount;
+    }
+
     function _verifyPerformance(uint256 _verificationId) internal {
         PerformanceMetrics storage metrics = performanceMetrics[_verificationId];
+
+        // #3555: actually evaluate the SLA — per-agreement parameters with
+        // global fallbacks — and record the score, amounts and provider
+        // history the PerformanceVerified event always reported as zero.
+        EffectiveSLA memory sla = _effectiveSLA(metrics.agreementId);
+        metrics.withinSLA = _metricsWithinSLA(metrics, sla);
+        metrics.score = _performanceScore(metrics, sla);
+        metrics.penaltyAmount = _calcPenalty(metrics, sla);
+        metrics.rewardAmount = _calcReward(metrics, sla);
+        _updateProviderHistory(metrics.provider, metrics.withinSLA);
 
         // Setup optimistic rollup finalization time
         verificationFinalizedAt[_verificationId] = block.timestamp + disputeWindow;
