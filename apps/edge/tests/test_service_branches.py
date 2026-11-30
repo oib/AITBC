@@ -570,6 +570,7 @@ async def test_advertise_to_market_reports_failure_without_raising(monkeypatch):
 # ---------------------------------------------------------------------------
 
 
+@pytest.mark.usefixtures("compute_test_inventory")
 @pytest.mark.asyncio
 async def test_serve_request_lifecycle_and_owner_scope(monkeypatch, engine):
     _patch_sessions(monkeypatch, engine, serve_svc_mod)
@@ -603,6 +604,7 @@ async def test_serve_request_lifecycle_and_owner_scope(monkeypatch, engine):
         assert row.completed_at is not None
 
 
+@pytest.mark.usefixtures("compute_test_inventory")
 @pytest.mark.asyncio
 async def test_cancel_only_queued_or_running(monkeypatch, engine):
     _patch_sessions(monkeypatch, engine, serve_svc_mod)
@@ -619,6 +621,7 @@ async def test_cancel_only_queued_or_running(monkeypatch, engine):
     assert await svc.cancel_compute_request(rid) is False
 
 
+@pytest.mark.usefixtures("compute_test_inventory")
 @pytest.mark.asyncio
 async def test_get_compute_result_requires_owner_match(monkeypatch, engine):
     _patch_sessions(monkeypatch, engine, serve_svc_mod)
@@ -644,6 +647,7 @@ async def test_get_compute_result_requires_owner_match(monkeypatch, engine):
     assert await svc.get_compute_result(rid) is not None  # admin path
 
 
+@pytest.mark.usefixtures("compute_test_inventory")
 @pytest.mark.asyncio
 async def test_expired_compute_result_is_not_served(monkeypatch, engine):
     """#1386: ComputeResult.expires_at/cache_ttl are written by the worker but

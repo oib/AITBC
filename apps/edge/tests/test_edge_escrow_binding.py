@@ -27,6 +27,9 @@ from aitbc_edge.schemas.serve import ComputeRequest
 from aitbc_edge.services.serve_service import EscrowAlreadyUsedError, ServeService
 
 
+pytestmark = pytest.mark.usefixtures("compute_test_inventory")
+
+
 # ---------------------------------------------------------------------------
 # Service layer: persistence + single-use (in-memory sqlite, same convention
 # as test_service_branches.py)
