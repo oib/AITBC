@@ -971,6 +971,16 @@ contract AIPowerRental is Ownable, ReentrancyGuard, Pausable {
         disputes[_agreementId].resolutionAmount = _resolutionAmount;
         agreementPaidOut[_agreementId] = deposit;
 
+        // #3515: Disputed is not terminal — resolveDispute paid or refunded
+        // the whole deposit but left status Disputed, and the coordinator's
+        // funded-readback accepts status 3, so a dispute-refunded agreement
+        // could pass as still escrowed. Provider win settles like a completed
+        // rental; consumer win unwinds like a cancellation (the deposit was
+        // already distributed above).
+        agreement.status = _resolveInFavorOfProvider
+            ? RentalStatus.Completed
+            : RentalStatus.Cancelled;
+
         address winner = _resolveInFavorOfProvider ? agreement.provider : agreement.consumer;
 
         if (_resolutionAmount > 0) {
