@@ -816,8 +816,12 @@ contract EscrowService is Ownable, ReentrancyGuard, Pausable {
 
         emit OracleVerificationSubmitted(_escrowId, msg.sender, _conditionMet, _confidence);
 
-        // Check if threshold is met
-        if (condRelease.verificationCount >= condRelease.requiredVerifications) {
+        // Check if threshold is met. #3517: the met latch gates the whole
+        // block — without it every late panel vote re-evaluated the majority
+        // and re-stamped finalVerificationTime, pushing the beneficiary's
+        // release out by up to the full oracleVerificationDelay per vote.
+        // Verdicts still record above; only the first met verdict stamps.
+        if (condRelease.verificationCount >= condRelease.requiredVerifications && !condRelease.conditionMet) {
             // Count positive verdicts
             uint256 positiveVotes = 0;
             for (uint256 i = 0; i < condRelease.assignedOracles.length; i++) {
