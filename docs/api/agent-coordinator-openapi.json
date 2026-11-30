@@ -552,8 +552,18 @@
               }
             }
           },
+          "404": {
+            "description": "Agent not found",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
           "500": {
-            "description": "Failed to update agent status / Internal server error",
+            "description": "Internal server error",
             "content": {
               "application/json": {
                 "schema": {
@@ -4673,7 +4683,17 @@
             }
           },
           "500": {
-            "description": "ADMIN_PASSWORD environment variable not configured / OPERATOR_PASSWORD environment variable not configured / USER_PASSWORD environment variable not configured / Internal server error",
+            "description": "Internal server error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "Authentication is not configured",
             "content": {
               "application/json": {
                 "schema": {
