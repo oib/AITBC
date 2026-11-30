@@ -13,7 +13,7 @@ import re
 import subprocess
 import tempfile
 import time
-from contextlib import asynccontextmanager
+from contextlib import asynccontextmanager, suppress
 
 import uvicorn  # noqa: E402
 from fastapi import Depends, FastAPI, File, Form, HTTPException, Request, UploadFile  # noqa: E402
@@ -200,6 +200,13 @@ async def _run_cmd(cmd: list[str], timeout: float) -> subprocess.CompletedProces
     try:
         stdout, stderr = await asyncio.wait_for(proc.communicate(), timeout=timeout)
     except TimeoutError:
+        proc.kill()
+        await proc.wait()
+        raise
+    except asyncio.CancelledError:
+        # #3761: wait_for only cancels communicate() — without this the ffmpeg
+        # child keeps running orphaned after the caller (or the disconnect
+        # watcher) goes away.
         proc.kill()
         await proc.wait()
         raise
@@ -544,6 +551,54 @@ def _check_output_truncation(input_duration: float | None, output_duration: floa
         raise HTTPException(status_code=500, detail="ffmpeg output truncated at the output size cap")
 
 
+_DISCONNECT_POLL_SEC = float(os.getenv("FFMPEG_DISCONNECT_POLL_SEC", "1.0"))
+
+
+async def _disconnect_watcher(request: Request) -> None:
+    """Return once the HTTP client is gone; park forever otherwise (#3761).
+
+    Requests without ``is_disconnected`` (direct test doubles) get the
+    never-returning branch — the watcher is always cancelled by the caller.
+    """
+    is_disconnected = getattr(request, "is_disconnected", None)
+    if is_disconnected is None:
+        await asyncio.Event().wait()
+        return
+    while True:
+        await asyncio.sleep(_DISCONNECT_POLL_SEC)
+        if await is_disconnected():
+            return
+
+
+def _watcher_saw_disconnect(watcher: asyncio.Task[None]) -> bool:
+    """True only when the watcher finished cleanly — a watcher that died on
+    a broken disconnect probe must not be mistaken for a gone client."""
+    return watcher.done() and not watcher.cancelled() and watcher.exception() is None
+
+
+def _raise_if_client_gone(watcher: asyncio.Task[None]) -> None:
+    """499 when the disconnect watcher saw the client leave (#3761)."""
+    if _watcher_saw_disconnect(watcher):
+        raise HTTPException(status_code=499, detail="client disconnected")
+
+
+async def _run_ffmpeg_with_disconnect_watch(cmd: list[str], output_path: str, watcher: asyncio.Task[None]) -> float:
+    """#3761: run the transcode raced against the disconnect watcher. On
+    disconnect the task is cancelled — _run_cmd kills the child — and the
+    job fails 499 instead of billing a response nobody receives."""
+    ffmpeg_task = asyncio.ensure_future(_execute_ffmpeg(cmd, output_path))
+    done, _pending = await asyncio.wait({ffmpeg_task, watcher}, return_when=asyncio.FIRST_COMPLETED)
+    if ffmpeg_task in done:
+        return ffmpeg_task.result()
+    if _watcher_saw_disconnect(watcher):
+        ffmpeg_task.cancel()
+        with suppress(asyncio.CancelledError):
+            await ffmpeg_task
+        raise HTTPException(status_code=499, detail="client disconnected")
+    # The disconnect probe is unusable on this request — finish normally.
+    return await ffmpeg_task
+
+
 async def _execute_ffmpeg(cmd: list[str], output_path: str) -> float:
     """Run the transcode and validate the artifact.
 
@@ -619,6 +674,12 @@ async def process_video(
         _inflight -= 1
         raise
 
+    # #3761: watch for the client going away for the whole job — a gone buyer
+    # must not keep the concurrency slot, upload the output, or settle
+    # billing for a response nobody receives. Created before the main try so
+    # the finally below always owns its cancellation.
+    watcher = asyncio.ensure_future(_disconnect_watcher(request))
+
     try:
         t_start = time.time()
 
@@ -626,8 +687,8 @@ async def process_video(
 
         input_duration = await _media_duration(input_path)
 
-        # Run FFmpeg
-        output_duration = await _execute_ffmpeg(cmd, output_path)
+        # Run FFmpeg raced against the disconnect watcher (#3761).
+        output_duration = await _run_ffmpeg_with_disconnect_watch(cmd, output_path, watcher)
         _check_output_truncation(input_duration, output_duration)
 
         elapsed = round(time.time() - t_start, 2)
@@ -637,6 +698,10 @@ async def process_video(
 
         # Get file size
         file_size = os.path.getsize(output_path)
+
+        # #3761: a client that left during the transcode/hash gets no output
+        # upload and — critically — no billing report.
+        _raise_if_client_gone(watcher)
 
         # Deliver via the island IPFS like the other exec handlers (#799,
         # ruling 1A): the caller gets the CID and the local file is deleted in
@@ -648,6 +713,10 @@ async def process_video(
         except Exception as e:
             logger.error("IPFS upload of ffmpeg output failed: %s", e)
             raise HTTPException(status_code=502, detail="output upload to IPFS failed") from e
+
+        # #3761: last gate before the money moves — the client may have left
+        # during the IPFS upload; a gone buyer is never billed.
+        _raise_if_client_gone(watcher)
 
         # #3759: six decimals — a real transcode must never report a literal
         # 0 hours to settlement; 4 decimals rounded sub-0.36s work to zero.
@@ -694,7 +763,10 @@ async def process_video(
     finally:
         # Cleanup input and output files — the output is delivered through
         # IPFS, keeping it local was the #799 tmpfs leak. The concurrency
-        # slot is released here too (#1459).
+        # slot and the disconnect watcher are released here too (#1459/#3761).
+        watcher.cancel()
+        with suppress(asyncio.CancelledError):
+            await watcher
         for _p in (input_path, output_path):
             if _p is not None and os.path.exists(_p):
                 os.unlink(_p)
