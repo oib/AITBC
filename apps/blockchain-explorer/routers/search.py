@@ -1,14 +1,24 @@
-"""Search routes — advanced transaction and block search via data layer or RPC."""
+"""Search routes — advanced transaction and block search on the local chain.db."""
 
 from decimal import Decimal
 from typing import Any
 
-import httpx
 from fastapi import APIRouter, HTTPException
 
 from aitbc.aitbc_logging import get_logger
+from aitbc.utils.units import ait_to_units
 
-from chain_client import USE_DATA_LAYER, default_chain_id, get_data_layer, rpc_url_for
+from chain_client import (
+    USE_DATA_LAYER,
+    chain_db_connect,
+    chain_db_path,
+    chain_scope,
+    default_chain_id,
+    get_data_layer,
+    rpc_url_for,
+    scoped_where,
+)
+from .common import like_pattern
 from validation import check_page_offset, clamp_page_limit
 
 logger = get_logger(__name__)
@@ -16,58 +26,21 @@ logger = get_logger(__name__)
 router = APIRouter()
 
 
-def _tx_search_params(
-    address: str | None,
-    amount_min: Decimal | None,
-    amount_max: Decimal | None,
-    tx_type: str | None,
-    since: str | None,
-    until: str | None,
-    limit: int,
-    offset: int,
-    chain_id: str | None,
-) -> dict[str, str | int | float]:
-    params: dict[str, str | int | float] = {}
-    if address:
-        params["address"] = address
-    if amount_min:
-        params["amount_min"] = str(amount_min)
-    if amount_max:
-        params["amount_max"] = str(amount_max)
-    if tx_type:
-        params["type"] = tx_type
-    if since:
-        params["since"] = since
-    if until:
-        params["until"] = until
-    params["limit"] = limit
-    params["offset"] = offset
-    params["chain_id"] = chain_id if chain_id else default_chain_id()
-    return params
+def _time_bound(value: str | None, *, end_of_day: bool = False) -> str | None:
+    """Normalize a since/until bound to the chain.db 'YYYY-MM-DD HH:MM:SS' text format.
 
-
-def _block_search_params(
-    validator: str | None,
-    since: str | None,
-    until: str | None,
-    min_tx: int | None,
-    limit: int,
-    offset: int,
-    chain_id: str | None,
-) -> dict[str, str | int]:
-    params: dict[str, str | int] = {}
-    if validator:
-        params["validator"] = validator
-    if since:
-        params["since"] = since
-    if until:
-        params["until"] = until
-    if min_tx:
-        params["min_tx"] = min_tx
-    params["limit"] = limit
-    params["offset"] = offset
-    params["chain_id"] = chain_id if chain_id else default_chain_id()
-    return params
+    Timestamps compare lexically, so ISO 'T' separators and a trailing 'Z'
+    are folded to the stored shape; a bare date used as ``until`` extends to
+    the end of that day.
+    """
+    if not value:
+        return None
+    bound = value.strip().replace("T", " ")
+    if bound.endswith("Z"):
+        bound = bound[:-1]
+    if end_of_day and len(bound) == 10:
+        bound += " 23:59:59.999999"
+    return bound
 
 
 @router.get("/api/search/transactions")
@@ -82,45 +55,89 @@ async def search_transactions(
     offset: int = 0,
     chain_id: str | None = None,
 ) -> dict[str, Any]:
-    """Advanced transaction search"""
+    """Advanced transaction search over the local chain database.
+
+    ``amount_min``/``amount_max`` are AIT amounts; ``value`` is stored in
+    compute-units, so the bounds convert through ``ait_to_units``.
+    """
     limit = clamp_page_limit(limit)
     offset = check_page_offset(offset)
-    try:
-        if USE_DATA_LAYER:
-            # Use data layer with toggle support
-            data_layer = get_data_layer()
-            rpc_url = rpc_url_for(chain_id if chain_id else default_chain_id())
+    cid = chain_id or default_chain_id()
+    if USE_DATA_LAYER:
+        data_layer = get_data_layer()
+        if data_layer.use_mock_data:
             result = await data_layer.get_transactions(
-                address, amount_min, amount_max, tx_type, since, until, limit, offset, chain_id or "", rpc_url
+                address, amount_min, amount_max, tx_type, since, until, limit, offset, cid, rpc_url_for(cid)
             )
             return result if isinstance(result, dict) else {"transactions": result}  # type: ignore[unreachable]
-        else:
-            # Original implementation without data layer
-            params = _tx_search_params(address, amount_min, amount_max, tx_type, since, until, limit, offset, chain_id)
+    db_path = chain_db_path()
+    if db_path is None:
+        return {"transactions": []}
 
-            rpc_url = rpc_url_for(chain_id if chain_id else default_chain_id())
-            async with httpx.AsyncClient() as client:
-                response = await client.get(f"{rpc_url}/rpc/search/transactions", params=params)
-                if response.status_code == 200:
-                    result = response.json()
-                    return result if isinstance(result, dict) else {"transactions": result}
-                elif response.status_code == 404:
-                    return {"transactions": []}
-                else:
-                    raise HTTPException(
-                        status_code=response.status_code,
-                        detail=f"Failed to fetch transactions from blockchain RPC: {response.text}",
-                    )
-    except httpx.RequestError as e:
-        logger.exception("Unhandled exception")
+    clauses: list[str] = []
+    params: list[Any] = []
+    if address:
+        term = like_pattern(address)
+        clauses.append(
+            "(sender LIKE ? ESCAPE '|' OR recipient LIKE ? ESCAPE '|'"
+            " OR tx_hash LIKE ? ESCAPE '|' OR payload LIKE ? ESCAPE '|')"
+        )
+        params += [term, term, term, term]
+    if amount_min is not None:
+        clauses.append("value >= ?")
+        params.append(ait_to_units(amount_min))
+    if amount_max is not None:
+        clauses.append("value <= ?")
+        params.append(ait_to_units(amount_max))
+    if tx_type:
+        clauses.append("lower(type) = lower(?)")
+        params.append(tx_type)
+    since_bound = _time_bound(since)
+    if since_bound:
+        clauses.append("created_at >= ?")
+        params.append(since_bound)
+    until_bound = _time_bound(until, end_of_day=True)
+    if until_bound:
+        clauses.append("created_at <= ?")
+        params.append(until_bound)
 
-        raise HTTPException(status_code=503, detail="Internal server error") from e
-    except HTTPException:
-        raise
-    except Exception as e:
-        logger.exception("Unhandled exception")
+    try:
+        async with chain_db_connect(db_path) as conn:
+            scope_sql, scope_params = await chain_scope(conn, "transaction", cid)
+            where, all_params = scoped_where(" AND ".join(clauses), scope_sql, params, scope_params)
+            where_clause = f"WHERE {where}" if where else ""
+            cursor = await conn.execute(
+                f"""
+                SELECT tx_hash, sender, recipient, payload, block_height, created_at, type, status, value, fee, nonce
+                FROM "transaction"
+                {where_clause}
+                ORDER BY created_at DESC, tx_hash DESC
+                LIMIT ? OFFSET ?
+            """,  # nosec # WHERE fragments are internally generated clause strings; all values are bound parameters
+                [*all_params, limit, offset],
+            )
+            rows = await cursor.fetchall()
+    except Exception:
+        logger.exception("Error searching transactions")
+        raise HTTPException(status_code=503, detail="chain database unavailable") from None
 
-        raise HTTPException(status_code=500, detail="Internal server error") from e
+    transactions = [
+        {
+            "tx_hash": tx_hash,
+            "sender": sender,
+            "recipient": recipient,
+            "payload": payload,
+            "block_height": block_height,
+            "created_at": created_at,
+            "type": tx_type,
+            "status": status,
+            "value": value,
+            "fee": fee,
+            "nonce": nonce,
+        }
+        for tx_hash, sender, recipient, payload, block_height, created_at, tx_type, status, value, fee, nonce in rows
+    ]
+    return {"transactions": transactions}
 
 
 @router.get("/api/search/blocks")
@@ -133,39 +150,65 @@ async def search_blocks(
     offset: int = 0,
     chain_id: str | None = None,
 ) -> dict[str, Any]:
-    """Advanced block search"""
+    """Advanced block search over the local chain database."""
     limit = clamp_page_limit(limit)
     offset = check_page_offset(offset)
-    try:
-        if USE_DATA_LAYER:
-            # Use data layer with toggle support
-            data_layer = get_data_layer()
-            rpc_url = rpc_url_for(chain_id if chain_id else default_chain_id())
-            result = await data_layer.get_blocks(validator, since, until, min_tx, limit, offset, chain_id or "", rpc_url)
+    cid = chain_id or default_chain_id()
+    if USE_DATA_LAYER:
+        data_layer = get_data_layer()
+        if data_layer.use_mock_data:
+            result = await data_layer.get_blocks(validator, since, until, min_tx, limit, offset, cid, rpc_url_for(cid))
             return result if isinstance(result, dict) else {"blocks": result}  # type: ignore[unreachable]
-        else:
-            # Original implementation without data layer
-            params = _block_search_params(validator, since, until, min_tx, limit, offset, chain_id)
+    db_path = chain_db_path()
+    if db_path is None:
+        return {"blocks": []}
 
-            rpc_url = rpc_url_for(chain_id if chain_id else default_chain_id())
-            async with httpx.AsyncClient() as client:
-                response = await client.get(f"{rpc_url}/rpc/search/blocks", params=params)
-                if response.status_code == 200:
-                    result = response.json()
-                    return result if isinstance(result, dict) else {"blocks": result}
-                elif response.status_code == 404:
-                    return {"blocks": []}
-                else:
-                    raise HTTPException(
-                        status_code=response.status_code, detail=f"Failed to fetch blocks from blockchain RPC: {response.text}"
-                    )
-    except httpx.RequestError as e:
-        logger.exception("Unhandled exception")
+    clauses: list[str] = []
+    params: list[Any] = []
+    if validator:
+        clauses.append("lower(proposer) = lower(?)")
+        params.append(validator)
+    if min_tx is not None:
+        clauses.append("tx_count >= ?")
+        params.append(min_tx)
+    since_bound = _time_bound(since)
+    if since_bound:
+        clauses.append("timestamp >= ?")
+        params.append(since_bound)
+    until_bound = _time_bound(until, end_of_day=True)
+    if until_bound:
+        clauses.append("timestamp <= ?")
+        params.append(until_bound)
 
-        raise HTTPException(status_code=503, detail="Internal server error") from e
-    except HTTPException:
-        raise
-    except Exception as e:
-        logger.exception("Unhandled exception")
+    try:
+        async with chain_db_connect(db_path) as conn:
+            scope_sql, scope_params = await chain_scope(conn, "block", cid)
+            where, all_params = scoped_where(" AND ".join(clauses), scope_sql, params, scope_params)
+            where_clause = f"WHERE {where}" if where else ""
+            cursor = await conn.execute(
+                f"""
+                SELECT height, hash, proposer, timestamp, tx_count, state_root
+                FROM block
+                {where_clause}
+                ORDER BY height DESC
+                LIMIT ? OFFSET ?
+            """,  # nosec # WHERE fragments are internally generated clause strings; all values are bound parameters
+                [*all_params, limit, offset],
+            )
+            rows = await cursor.fetchall()
+    except Exception:
+        logger.exception("Error searching blocks")
+        raise HTTPException(status_code=503, detail="chain database unavailable") from None
 
-        raise HTTPException(status_code=500, detail="Internal server error") from e
+    blocks = [
+        {
+            "height": height,
+            "hash": block_hash,
+            "proposer": proposer,
+            "timestamp": timestamp,
+            "txCount": tx_count,
+            "stateRoot": state_root,
+        }
+        for height, block_hash, proposer, timestamp, tx_count, state_root in rows
+    ]
+    return {"blocks": blocks}

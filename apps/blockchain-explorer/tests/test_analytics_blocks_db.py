@@ -14,7 +14,6 @@ from fastapi.testclient import TestClient
 from chain_db_fixture import create_chain_db, insert_blocks, patch_chain_db
 from main import app
 from routers import analytics
-import routers.analytics as analytics_router
 import routers.blocks as blocks_router
 
 
@@ -143,29 +142,6 @@ def test_reputation_includes_provider_offer_and_only_sealed_positive_release(mon
         )
     out = asyncio.run(analytics.api_provider_reputation("0xprov"))
     assert (out["transactions"], out["gpu_offers"], out["total_volume"]) == (2, 1, 1.0)
-
-
-def test_analytics_overview_rpc_404_via_client(client, monkeypatch):
-    """501 intent when RPC has no overview now passes through unwrapped."""
-    monkeypatch.setattr(analytics_router, "USE_DATA_LAYER", False)
-
-    class FakeResponse:
-        status_code = 404
-        text = "n/a"
-
-    class FakeClient:
-        async def __aenter__(self):
-            return self
-
-        async def __aexit__(self, *_):
-            return None
-
-        async def get(self, url, params=None):
-            return FakeResponse()
-
-    monkeypatch.setattr(httpx, "AsyncClient", lambda *a, **k: FakeClient())
-    resp = client.get("/api/analytics/overview")
-    assert resp.status_code == 501
 
 
 def test_block_by_height_includes_transactions(client, monkeypatch, tmp_path):

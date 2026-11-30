@@ -44,12 +44,14 @@ Provides JSON API endpoints for blockchain data:
 - `GET /api/transactions/{tx_hash}` - Get transaction by hash
 - `GET /api/transactions/by-hash/{hash}` - Alias for transaction by hash
 - `GET /api/transactions/search?address=...` - Search transactions by sender, recipient, or payload
+- `GET /api/search/transactions` - Advanced transaction search (address, AIT amount range, type, time range) over chain.db
 
 ### Analytics
 - `GET /api/analytics/activity?days=30` - Daily transaction counts by type (for timeline charts)
 - `GET /api/analytics/network-stats` - Aggregate network stats (total AIT, distinct offers ever anchored on chain as `anchored_offers` — `active_offers` is a deprecated alias — unique nodes/providers, total TXs). A missing or unreadable chain database answers 503, never zeros.
 - `GET /api/analytics/top-addresses?limit=20` - Top addresses by transaction count and AIT volume
 - `GET /api/analytics/provider-reputation/{provider_id}` - Computed reputation score (0-100) with level from blockchain history
+- `GET /api/analytics/overview?period=24h` - Period overview (totals, volume, active addresses, avg block time, bucketed series) computed from chain.db; `period` is one of `1h`, `24h`, `7d`, `30d`
 
 ### Export
 - `GET /api/export/search` - Export search results as CSV or JSON

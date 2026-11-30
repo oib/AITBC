@@ -425,7 +425,7 @@
     "/api/analytics/overview": {
       "get": {
         "summary": "Analytics Overview",
-        "description": "Get analytics overview from blockchain RPC",
+        "description": "Network overview for the requested period, computed from chain.db.\n\nThe previous implementation proxied ``/rpc/analytics/overview``, a route\nthe chain node never served \u2014 the endpoint answered 500 (or mock/empty\ndata through the data layer) on every deployment. All figures are\nchain-scoped and count sealed transactions only (#2496 predicate).",
         "operationId": "analytics_overview_api_analytics_overview_get",
         "parameters": [
           {
@@ -462,18 +462,8 @@
               }
             }
           },
-          "500": {
-            "description": "Internal server error",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ErrorResponse"
-                }
-              }
-            }
-          },
-          "501": {
-            "description": "Analytics endpoint not available on blockchain RPC",
+          "400": {
+            "description": "period must be one of: 1h, 24h, 7d, 30d",
             "content": {
               "application/json": {
                 "schema": {
@@ -483,7 +473,7 @@
             }
           },
           "503": {
-            "description": "Internal server error",
+            "description": "chain database unavailable",
             "content": {
               "application/json": {
                 "schema": {
@@ -1132,7 +1122,7 @@
     "/api/search/transactions": {
       "get": {
         "summary": "Search Transactions",
-        "description": "Advanced transaction search",
+        "description": "Advanced transaction search over the local chain database.\n\n``amount_min``/``amount_max`` are AIT amounts; ``value`` is stored in\ncompute-units, so the bounds convert through ``ait_to_units``.",
         "operationId": "search_transactions_api_search_transactions_get",
         "parameters": [
           {
@@ -1299,18 +1289,8 @@
               }
             }
           },
-          "500": {
-            "description": "Internal server error",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ErrorResponse"
-                }
-              }
-            }
-          },
           "503": {
-            "description": "Internal server error",
+            "description": "chain database unavailable",
             "content": {
               "application/json": {
                 "schema": {
@@ -1325,7 +1305,7 @@
     "/api/search/blocks": {
       "get": {
         "summary": "Search Blocks",
-        "description": "Advanced block search",
+        "description": "Advanced block search over the local chain database.",
         "operationId": "search_blocks_api_search_blocks_get",
         "parameters": [
           {
@@ -1452,18 +1432,8 @@
               }
             }
           },
-          "500": {
-            "description": "Internal server error",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ErrorResponse"
-                }
-              }
-            }
-          },
           "503": {
-            "description": "Internal server error",
+            "description": "chain database unavailable",
             "content": {
               "application/json": {
                 "schema": {
