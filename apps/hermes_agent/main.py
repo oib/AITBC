@@ -456,6 +456,26 @@ async def _communicate_bounded(proc: asyncio.subprocess.Process, limit: int) -> 
     return out_b, err_b, out_trunc, err_trunc
 
 
+async def _watch_client_disconnect(request: Any, proc: asyncio.subprocess.Process, state: dict[str, bool]) -> None:
+    """AUDIT-HE-GONE-CALLER-STILL-RUNS-AND-BILLS-1 (#3775): a client disconnect
+    does NOT cancel the handler task — without a watcher the paid run would
+    continue to completion and still bill. Poll is_disconnected() and kill
+    the process group on disconnect; ``state["disconnected"]`` tells the
+    caller to answer 499 and skip billing."""
+    if request is None:
+        return
+    while True:
+        try:
+            gone = await request.is_disconnected()
+        except Exception:  # noqa: BLE001 — request doubles without the method just never disconnect
+            return
+        if gone:
+            state["disconnected"] = True
+            _kill_process_group(proc)
+            return
+        await asyncio.sleep(1.0)
+
+
 def _kill_process_group(proc: asyncio.subprocess.Process) -> None:
     """SIGKILL the child's whole process group (it is a session leader)."""
     try:
@@ -625,6 +645,155 @@ async def run_hermes(
             _inflight_jobs.discard(job_id)
 
 
+class _HermesRunOutcome:
+    """Result of one bounded hermes subprocess run."""
+
+    __slots__ = ("timed_out", "output_truncated", "stdout", "stderr", "returncode", "elapsed", "usage", "abandoned")
+
+    def __init__(
+        self,
+        *,
+        timed_out: bool,
+        output_truncated: bool,
+        stdout: str,
+        stderr: str,
+        returncode: int,
+        elapsed: float,
+        usage: dict[str, Any],
+        abandoned: bool,
+    ) -> None:
+        self.timed_out = timed_out
+        self.output_truncated = output_truncated
+        self.stdout = stdout
+        self.stderr = stderr
+        self.returncode = returncode
+        self.elapsed = elapsed
+        self.usage = usage
+        self.abandoned = abandoned
+
+
+def _read_usage_file(usage_path: str) -> dict[str, Any]:
+    """Try to read the hermes usage report if it was produced. Cap the slurp
+    (#1666): the file is written by the shop-controlled hermes binary, but an
+    oversized or malformed file must not be loaded wholesale."""
+    usage: dict[str, Any] = {}
+    try:
+        if os.path.getsize(usage_path) <= _USAGE_FILE_MAX_BYTES:
+            with open(usage_path) as f:
+                loaded = json.load(f)
+            if isinstance(loaded, dict):
+                usage = loaded
+    except (OSError, ValueError, TypeError) as exc:
+        logger.debug("usage stats unreadable, starting empty: %s", exc)
+    return usage
+
+
+async def _execute_hermes_run(
+    command: list[str],
+    cwd: str,
+    max_time: int,
+    usage_path: str,
+    raw_request: Request | None,
+    env: dict[str, str] | None = None,
+) -> _HermesRunOutcome:
+    """Spawn hermes, enforce the wall-clock bound, and collect capped output.
+
+    Async subprocess keeps the event loop free for the duration of the run
+    (up to max_time) so /health stays responsive; on timeout the child is
+    killed and whatever output it produced is still collected. A client
+    disconnect (watched via ``_watch_client_disconnect``) kills the process
+    group early and marks the outcome abandoned so the caller answers 499
+    and skips billing (#3775).
+    """
+    t_start = time.time()
+    proc = await asyncio.create_subprocess_exec(
+        *command,
+        cwd=cwd,
+        stdout=asyncio.subprocess.PIPE,
+        stderr=asyncio.subprocess.PIPE,
+        env=env or _hermes_child_env(),
+        start_new_session=True,
+    )
+    timed_out = False
+    output_truncated = False
+    run_state: dict[str, bool] = {"disconnected": False}
+    disconnect_watcher = asyncio.create_task(_watch_client_disconnect(raw_request, proc, run_state))
+    try:
+        out_b, err_b, out_trunc, err_trunc = await asyncio.wait_for(
+            _communicate_bounded(proc, _HERMES_MAX_OUTPUT_BYTES), timeout=max_time
+        )
+        output_truncated = out_trunc or err_trunc
+    except TimeoutError:
+        # The child is a session leader (start_new_session=True), so its
+        # pid is also its process-group id. Killing only the direct child
+        # leaves tool subprocesses alive holding the stdout/stderr pipes —
+        # a naive communicate() would then block until THEY exit, stretching
+        # the enforced max_time bound arbitrarily (#1473).
+        _kill_process_group(proc)
+        # Bounded reap: killpg covers the process group, but a descendant
+        # that escaped it (setsid / double-fork) keeps running — there is
+        # no cgroup containment (#1683 item 3, needs a design decision).
+        # proc.wait() only waits on the direct child, so the escapee
+        # cannot stretch this either; the 504 below discards output anyway.
+        await _reap_after_kill(proc)
+        out_b, err_b = b"", b""
+        timed_out = True
+    except asyncio.CancelledError:
+        # HERMES-RESIDUAL-1 (#1683): service shutdown or task cancellation
+        # (NOT a client disconnect — Starlette leaves this task running;
+        # #3775's watcher covers that case) — without an explicit kill the
+        # hermes child keeps running detached in its own session with NO
+        # timeout.
+        _kill_process_group(proc)
+        await _reap_after_kill(proc)
+        raise
+    except BaseException:
+        # Any other failure mid-run (e.g. pipe error) must not leak the
+        # child either — same kill+reap, then propagate.
+        _kill_process_group(proc)
+        await _reap_after_kill(proc)
+        raise
+    finally:
+        disconnect_watcher.cancel()
+    if run_state["disconnected"]:
+        # #3775: the caller is gone — the watcher already killed the process
+        # group. Report abandoned so the caller answers 499 and returns
+        # before billing: a dead client is never billed for a run it cannot
+        # collect.
+        logger.info("hermes run abandoned: client disconnected")
+        return _HermesRunOutcome(
+            timed_out=False,
+            output_truncated=False,
+            stdout="",
+            stderr="",
+            returncode=-1,
+            elapsed=time.time() - t_start,
+            usage={},
+            abandoned=True,
+        )
+    # HERMES-IPFS-DEPTH2-1 (#1633): communicate() returning only proves the
+    # pipe-holding processes exited — a grandchild that detached its fds
+    # (redirected stdout/stderr) survives in the group on the success and
+    # non-zero-exit paths too. killpg is harmless when the group is already
+    # gone (ProcessLookupError) and the pgid cannot be recycled while a
+    # member still lives, so sweep it on every exit path.
+    _kill_process_group(proc)
+    elapsed = time.time() - t_start
+    stdout = out_b.decode(errors="replace")
+    stderr = err_b.decode(errors="replace")
+    returncode = -1 if timed_out else (proc.returncode or 0)
+    return _HermesRunOutcome(
+        timed_out=timed_out,
+        output_truncated=output_truncated,
+        stdout=stdout,
+        stderr=stderr,
+        returncode=returncode,
+        elapsed=elapsed,
+        usage=_read_usage_file(usage_path),
+        abandoned=False,
+    )
+
+
 async def _run_hermes_inner(
     request: HermesRunRequest,
     raw_request: Request | None = None,
@@ -646,79 +815,14 @@ async def _run_hermes_inner(
         child_env = _hermes_child_env()
         child_env["HERMES_HOME"] = run_home
 
-        t_start = time.time()
-        # Async subprocess keeps the event loop free for the duration of the
-        # run (up to max_time) so /health stays responsive; on timeout the
-        # child is killed and whatever output it produced is still collected.
-        proc = await asyncio.create_subprocess_exec(
-            *command,
-            cwd=tmpdir,
-            stdout=asyncio.subprocess.PIPE,
-            stderr=asyncio.subprocess.PIPE,
-            env=child_env,
-            start_new_session=True,
+        outcome = await _execute_hermes_run(command, tmpdir, request.max_time, usage_path, raw_request, env=child_env)
+
+    if outcome.abandoned:
+        return JSONResponse(
+            status_code=499,
+            content={"status": "cancelled", "detail": "client disconnected"},
         )
-        timed_out = False
-        output_truncated = False
-        try:
-            out_b, err_b, out_trunc, err_trunc = await asyncio.wait_for(
-                _communicate_bounded(proc, _HERMES_MAX_OUTPUT_BYTES), timeout=request.max_time
-            )
-            output_truncated = out_trunc or err_trunc
-        except TimeoutError:
-            # The child is a session leader (start_new_session=True), so its
-            # pid is also its process-group id. Killing only the direct child
-            # leaves tool subprocesses alive holding the stdout/stderr pipes —
-            # a naive communicate() would then block until THEY exit, stretching
-            # the enforced max_time bound arbitrarily (#1473).
-            _kill_process_group(proc)
-            # Bounded reap: killpg covers the process group, but a descendant
-            # that escaped it (setsid / double-fork) keeps running — there is
-            # no cgroup containment (#1683 item 3, needs a design decision).
-            # proc.wait() only waits on the direct child, so the escapee
-            # cannot stretch this either; the 504 below discards output anyway.
-            await _reap_after_kill(proc)
-            out_b, err_b = b"", b""
-            timed_out = True
-        except asyncio.CancelledError:
-            # HERMES-RESIDUAL-1 (#1683): a client disconnect or service shutdown
-            # cancels this task — without an explicit kill the hermes child
-            # keeps running detached in its own session with NO timeout.
-            _kill_process_group(proc)
-            await _reap_after_kill(proc)
-            raise
-        except BaseException:
-            # Any other failure mid-run (e.g. pipe error) must not leak the
-            # child either — same kill+reap, then propagate.
-            _kill_process_group(proc)
-            await _reap_after_kill(proc)
-            raise
-        # HERMES-IPFS-DEPTH2-1 (#1633): communicate() returning only proves the
-        # pipe-holding processes exited — a grandchild that detached its fds
-        # (redirected stdout/stderr) survives in the group on the success and
-        # non-zero-exit paths too. killpg is harmless when the group is already
-        # gone (ProcessLookupError) and the pgid cannot be recycled while a
-        # member still lives, so sweep it on every exit path.
-        _kill_process_group(proc)
-        elapsed = time.time() - t_start
-        stdout = out_b.decode(errors="replace")
-        stderr = err_b.decode(errors="replace")
-        returncode = -1 if timed_out else (proc.returncode or 0)
-
-        # Try to read usage report if it was produced. Cap the slurp
-        # (#1666): the file is written by the shop-controlled hermes binary,
-        # but an oversized or malformed file must not be loaded wholesale.
-        usage: dict[str, Any] = {}
-        try:
-            if os.path.getsize(usage_path) <= _USAGE_FILE_MAX_BYTES:
-                with open(usage_path) as f:
-                    loaded = json.load(f)
-                if isinstance(loaded, dict):
-                    usage = loaded
-        except (OSError, ValueError, TypeError) as exc:
-            logger.debug("usage stats unreadable, starting empty: %s", exc)
-
-    if timed_out:
+    if outcome.timed_out:
         # A paid job that hits the wall-clock bound still needs a journal
         # line — the 504 detail only reaches the caller (#2320).
         logger.warning("hermes run exceeded max_time of %ss", request.max_time)
@@ -727,17 +831,17 @@ async def _run_hermes_inner(
             detail="Hermes run exceeded max_time of " + str(request.max_time) + "s",
         )
 
-    if returncode != 0:
-        logger.warning("Hermes exited with code %s: %s", returncode, stderr[:500])
+    if outcome.returncode != 0:
+        logger.warning("Hermes exited with code %s: %s", outcome.returncode, outcome.stderr[:500])
         raise HTTPException(
             status_code=502,
-            detail="Hermes run failed (exit " + str(returncode) + ")",
+            detail="Hermes run failed (exit " + str(outcome.returncode) + ")",
         )
 
-    result_text = stdout.strip()
+    result_text = outcome.stdout.strip()
     result_hash = hashlib.sha256(result_text.encode()).hexdigest()
-    elapsed_rounded = round(elapsed, 2)
-    duration_minutes = round(elapsed / 60, 4)
+    elapsed_rounded = round(outcome.elapsed, 2)
+    duration_minutes = round(outcome.elapsed / 60, 4)
 
     # #2365: attest the billed usage to the market service before answering —
     # settlement prices the escrow from this report, which the provider
@@ -751,7 +855,7 @@ async def _run_hermes_inner(
         {
             "text": result_text,
             "status": "completed",
-            "output_truncated": output_truncated,
+            "output_truncated": outcome.output_truncated,
             "elapsed_seconds": elapsed_rounded,
             "duration_minutes": duration_minutes,
             "result_hash": result_hash,
@@ -759,7 +863,7 @@ async def _run_hermes_inner(
             "provider": request.provider or _HERMES_DEFAULT_PROVIDER or None,
             "reasoning": request.reasoning or _HERMES_DEFAULT_REASONING,
             "toolsets": request.toolsets or _HERMES_DEFAULT_TOOLSETS or None,
-            "usage": usage,
+            "usage": outcome.usage,
         }
     )
 
