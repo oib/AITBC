@@ -93,6 +93,7 @@ def test_run_passes_bounded_env(monkeypatch):
         return _FakeProc()
 
     monkeypatch.setattr(hermes, "_HERMES_PATH", "/bin/hermes")
+    monkeypatch.setattr(hermes, "_HERMES_PYTHON", "/bin/python3")
     monkeypatch.setattr(hermes, "_HERMES_DEFAULT_MODEL", "m")
     monkeypatch.setattr(hermes, "_HERMES_DEFAULT_PROVIDER", "p")
     monkeypatch.setattr(hermes, "_HERMES_DEFAULT_TOOLSETS", "core")
