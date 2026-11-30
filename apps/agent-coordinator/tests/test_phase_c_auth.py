@@ -735,10 +735,13 @@ class TestEscrowDualSignature:
 
 class TestRequestCoinsWalletBinding:
     def _manager_with_wallet(self, agent_id: str, wallet: str | None):
+        from agent_app.websocket.agent_stream import MESSAGES_STREAM
+
         cm = agent_stream.ConnectionManager()
-        cm.active_connections[agent_id] = MagicMock()
+        key = (agent_id, MESSAGES_STREAM)
+        cm.active_connections[key] = MagicMock()
         if wallet is not None:
-            cm.connection_wallets[agent_id] = wallet
+            cm.connection_wallets[key] = wallet
         cm.send_personal_message = AsyncMock(return_value=True)
         return cm
 

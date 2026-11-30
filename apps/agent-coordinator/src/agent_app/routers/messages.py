@@ -26,7 +26,7 @@ from ..services.agent_auth import (
     optional_agent,
 )
 from ..services.nonce_store import get_nonce_store
-from ..websocket import get_connection_manager
+from ..websocket import MESSAGES_STREAM, get_connection_manager
 
 logger = get_logger(__name__)
 
@@ -708,8 +708,10 @@ async def subscribe_to_topic(request: Request, req: SubscribeRequest, principal:
         # If the agent is currently connected, also activate the subscription in memory.
         try:
             connection_manager = get_connection_manager()
-            if req.agent_id in connection_manager.active_connections:
-                connection_manager.subscribe(req.agent_id, req.topic)  # noqa: unawaited-async — sync method
+            if connection_manager.is_agent_connected(req.agent_id):
+                # Agent-level subscription, but frames belong on the message
+                # stream — the presence socket must not receive topic mail.
+                connection_manager.subscribe(req.agent_id, req.topic, stream=MESSAGES_STREAM)  # noqa: unawaited-async — sync method
         except _OPS_ERRORS as e:
             logger.warning("Could not activate online subscription for %s: %s", req.agent_id, e)
 
@@ -746,8 +748,8 @@ async def unsubscribe_from_topic(request: Request, req: SubscribeRequest, princi
         # If the agent is currently connected, also deactivate the subscription in memory.
         try:
             connection_manager = get_connection_manager()
-            if req.agent_id in connection_manager.active_connections:
-                connection_manager.unsubscribe(req.agent_id, req.topic)  # noqa: unawaited-async — sync method
+            if connection_manager.is_agent_connected(req.agent_id):
+                connection_manager.unsubscribe(req.agent_id, req.topic, stream=MESSAGES_STREAM)  # noqa: unawaited-async — sync method
         except _OPS_ERRORS as e:
             logger.warning("Could not deactivate online subscription for %s: %s", req.agent_id, e)
 
