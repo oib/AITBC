@@ -12,7 +12,7 @@ from contextlib import asynccontextmanager
 from decimal import Decimal, InvalidOperation
 from typing import Annotated, Any
 
-from fastapi import Depends, FastAPI, HTTPException
+from fastapi import Depends, FastAPI, HTTPException, Query
 from fastapi.responses import JSONResponse
 from pydantic import BaseModel
 from sqlalchemy.exc import SQLAlchemyError
@@ -716,35 +716,49 @@ async def get_transactions(
     action: str | None = None,
     status: str | None = None,
     island_id: str | None = None,
+    limit: int = Query(default=500, ge=1, le=1000),
 ):
-    """Query GPU market transactions"""
+    """Query GPU market transactions.
+
+    This service's transaction table is the GPU offer registry: every row is an
+    ``offer``. ``transaction_type`` must be ``gpu_market`` (same contract as
+    POST /v1/transactions); ``action`` values other than ``offer`` match nothing.
+    ``island_id`` filters on the row's ``miner_id`` — the registry has no separate
+    island column. Results are bounded by ``limit`` (max 1000).
+    """
     from sqlalchemy import select
 
     from .domain.gpu_market import GPURegistry
 
     try:
-        transactions = []
-        result = await session.execute(select(GPURegistry))
-        gpus = result.scalars().all()
-        for gpu in gpus:
-            transactions.append(
-                {
-                    "id": gpu.id,
-                    "action": "offer",
-                    "model": gpu.model,
-                    "memory_gb": gpu.memory_gb,
-                    "price_per_hour": str(gpu.price_per_hour),
-                    "status": gpu.status,
-                    "region": gpu.region,
-                    "miner_id": gpu.miner_id,
-                    "created_at": gpu.created_at.isoformat() if gpu.created_at else None,
-                }
-            )
+        if transaction_type is not None and transaction_type != "gpu_market":
+            return JSONResponse(status_code=400, content={"error": "Invalid transaction type for GPU service"})
+        if action is not None and action != "offer":
+            return []
+
+        stmt = select(GPURegistry)
         if status:
-            transactions = [t for t in transactions if t.get("status") == status]
+            stmt = stmt.where(GPURegistry.status == status)
         if island_id:
-            transactions = [t for t in transactions if t.get("miner_id") == island_id]
-        return transactions
+            stmt = stmt.where(GPURegistry.miner_id == island_id)
+        stmt = stmt.order_by(GPURegistry.created_at.desc()).limit(limit)
+
+        result = await session.execute(stmt)
+        gpus = result.scalars().all()
+        return [
+            {
+                "id": gpu.id,
+                "action": "offer",
+                "model": gpu.model,
+                "memory_gb": gpu.memory_gb,
+                "price_per_hour": str(gpu.price_per_hour),
+                "status": gpu.status,
+                "region": gpu.region,
+                "miner_id": gpu.miner_id,
+                "created_at": gpu.created_at.isoformat() if gpu.created_at else None,
+            }
+            for gpu in gpus
+        ]
     except Exception:
         logger.exception("Transaction query error")
         return JSONResponse(status_code=500, content={"error": "Internal server error"})
