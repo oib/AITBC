@@ -513,9 +513,11 @@ class TestWebSocketBinding:
     URL = "/api/v1/agent/messages/stream"
 
     def test_no_token_rejected(self, client):
-        with pytest.raises(WebSocketDisconnect):
-            with client.websocket_connect(f"{self.URL}?agent_id=agent-1"):
-                pass
+        """#3427: no ``?token=`` — the first frame must be an auth frame."""
+        with client.websocket_connect(f"{self.URL}?agent_id=agent-1") as ws:
+            ws.send_json({"type": "message", "payload": {"content": "hi"}})
+            with pytest.raises(WebSocketDisconnect):
+                ws.receive_json()
 
     def test_jwt_matching_agent_accepted(self, client, monkeypatch):
         from agent_app.config import settings
@@ -523,7 +525,8 @@ class TestWebSocketBinding:
         monkeypatch.setattr(settings, "agent_msg_signature_mode", "enforce")
         _register_bound(client, "agent-1", ACCOUNT)
         token = _login(client, "agent-1", ACCOUNT)
-        with client.websocket_connect(f"{self.URL}?agent_id=agent-1&token={token}") as ws:
+        with client.websocket_connect(f"{self.URL}?agent_id=agent-1") as ws:
+            ws.send_json({"type": "auth", "token": token})
             assert ws.receive_json()["type"] == "connection_established"
 
     def test_jwt_mismatch_rejected_in_enforce(self, client, monkeypatch):
@@ -532,22 +535,24 @@ class TestWebSocketBinding:
         monkeypatch.setattr(settings, "agent_msg_signature_mode", "enforce")
         _register_bound(client, "agent-1", ACCOUNT)
         token = _login(client, "agent-1", ACCOUNT)
-        with pytest.raises(WebSocketDisconnect) as raised:
-            with client.websocket_connect(f"{self.URL}?agent_id=agent-2&token={token}"):
-                pass
-        assert raised.value.code == 1008
+        with client.websocket_connect(f"{self.URL}?agent_id=agent-2") as ws:
+            ws.send_json({"type": "auth", "token": token})
+            with pytest.raises(WebSocketDisconnect) as raised:
+                ws.receive_json()
+            assert raised.value.code == 1008
 
-    def test_shared_key_rejected_via_query_param(self, client, monkeypatch):
-        """PI-API-004 (#1181): the shared coordinator key is never accepted via
-        ``?token=`` — URL-borne credentials leak into logs/history and resolve
+    def test_shared_key_rejected_via_auth_frame(self, client, monkeypatch):
+        """PI-API-004 (#1181): the shared coordinator key is never accepted on
+        the stream — URL-borne credentials leak into logs/history and resolve
         to the cross-agent hub-coordinator identity. Operator tooling uses an
-        admin/operator JWT."""
+        admin/operator JWT. #3427: the frame carries the credential now."""
         from agent_app.config import settings
 
         monkeypatch.setattr(settings, "agent_msg_signature_mode", "enforce")
-        with pytest.raises(WebSocketDisconnect):
-            with client.websocket_connect(f"{self.URL}?agent_id=hub-coordinator&token={OPERATOR_KEY}"):
-                pass
+        with client.websocket_connect(f"{self.URL}?agent_id=hub-coordinator") as ws:
+            ws.send_json({"type": "auth", "token": OPERATOR_KEY})
+            with pytest.raises(WebSocketDisconnect):
+                ws.receive_json()
 
     def test_advisory_mismatch_rejected(self, client, monkeypatch):
         """PI-API-004 (#1181): WS agent_id binding is enforced in every mode —
@@ -557,10 +562,11 @@ class TestWebSocketBinding:
         monkeypatch.setattr(settings, "agent_msg_signature_mode", "advisory")
         _register_bound(client, "agent-1", ACCOUNT)
         token = _login(client, "agent-1", ACCOUNT)
-        with pytest.raises(WebSocketDisconnect) as raised:
-            with client.websocket_connect(f"{self.URL}?agent_id=agent-2&token={token}"):
-                pass
-        assert raised.value.code == 1008
+        with client.websocket_connect(f"{self.URL}?agent_id=agent-2") as ws:
+            ws.send_json({"type": "auth", "token": token})
+            with pytest.raises(WebSocketDisconnect) as raised:
+                ws.receive_json()
+            assert raised.value.code == 1008
 
     def test_disabled_mismatch_rejected(self, client, monkeypatch):
         """PI-API-004 (#1181): even ``disabled`` signature mode enforces the WS
@@ -570,10 +576,11 @@ class TestWebSocketBinding:
         monkeypatch.setattr(settings, "agent_msg_signature_mode", "disabled")
         _register_bound(client, "agent-1", ACCOUNT)
         token = _login(client, "agent-1", ACCOUNT)
-        with pytest.raises(WebSocketDisconnect) as raised:
-            with client.websocket_connect(f"{self.URL}?agent_id=agent-2&token={token}"):
-                pass
-        assert raised.value.code == 1008
+        with client.websocket_connect(f"{self.URL}?agent_id=agent-2") as ws:
+            ws.send_json({"type": "auth", "token": token})
+            with pytest.raises(WebSocketDisconnect) as raised:
+                ws.receive_json()
+            assert raised.value.code == 1008
 
     def test_ws_status_requires_principal(self, client):
         assert client.get("/api/v1/agent/ws/status").status_code == 401
@@ -677,9 +684,10 @@ class TestJwtRotationRevocation:
         _rotate_identity(client, "agent-rot4", ACCOUNT, OTHER_ACCOUNT)
 
         for url in ("/api/v1/agent/messages/stream", "/api/v1/agent/presence/stream"):
-            with pytest.raises(WebSocketDisconnect):
-                with client.websocket_connect(f"{url}?agent_id=agent-rot4&token={token}"):
-                    pass
+            with client.websocket_connect(f"{url}?agent_id=agent-rot4") as ws:
+                ws.send_json({"type": "auth", "token": token})
+                with pytest.raises(WebSocketDisconnect):
+                    ws.receive_json()
 
     @pytest.mark.timeout(15)
     def test_open_stream_closed_by_rotation(self, client, monkeypatch):
@@ -690,7 +698,8 @@ class TestJwtRotationRevocation:
         monkeypatch.setattr(settings, "agent_msg_signature_mode", "enforce")
         _register_bound(client, "agent-rot5", ACCOUNT)
         token = _login(client, "agent-rot5", ACCOUNT)
-        with client.websocket_connect("/api/v1/agent/messages/stream?agent_id=agent-rot5&token=" + token) as ws:
+        with client.websocket_connect("/api/v1/agent/messages/stream?agent_id=agent-rot5") as ws:
+            ws.send_json({"type": "auth", "token": token})
             assert ws.receive_json()["type"] == "connection_established"
             _rotate_identity(client, "agent-rot5", ACCOUNT, OTHER_ACCOUNT)
             with pytest.raises(WebSocketDisconnect):
