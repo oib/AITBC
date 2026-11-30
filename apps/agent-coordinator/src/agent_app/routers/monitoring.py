@@ -102,7 +102,7 @@ def get_health_metrics(
         import psutil
 
         memory = psutil.virtual_memory()
-        cpu = psutil.cpu_percent(interval=1)
+        cpu = psutil.cpu_percent(interval=None)
         performance_monitor.update_system_metrics(memory.used, cpu)
         health_metrics = {
             "memory": {

@@ -169,7 +169,7 @@ def get_system_health(request: Request, current_user: Annotated[dict[str, Any], 
         import psutil
 
         memory = psutil.virtual_memory()
-        cpu = psutil.cpu_percent(interval=1)
+        cpu = psutil.cpu_percent(interval=None)
         status = {
             "overall": "healthy" if len(alerts) == 0 else "degraded",
             "performance": performance,
