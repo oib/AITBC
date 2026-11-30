@@ -57,6 +57,9 @@ contract PerformanceAggregator is IPerformanceAggregator, Ownable, ReentrancyGua
     mapping(address => PerformanceMetrics) public agentMetrics;
     mapping(uint256 => PerformanceRecord) public performanceRecords;
     mapping(address => uint256[]) public agentRecords;
+    // #3561: ring-buffer head — oldest live slot once history is full, so
+    // trimming costs O(1) instead of shifting MAX_HISTORY_RECORDS entries.
+    mapping(address => uint256) public agentHistoryHead;
     mapping(uint256 => address) public recordToAgent;
     mapping(uint256 => PerformanceTier) public performanceTiers;
 
@@ -237,13 +240,28 @@ contract PerformanceAggregator is IPerformanceAggregator, Ownable, ReentrancyGua
     {
         require(agents.length == scores.length, "Array length mismatch");
 
+        // Emit only the entries actually applied — skipped rows (zero
+        // address, score above MAX_REPUTATION) must not appear in the
+        // event (#3561).
+        uint256 valid;
+        for (uint256 i = 0; i < agents.length; i++) {
+            if (agents[i] != address(0) && scores[i] <= MAX_REPUTATION) {
+                valid++;
+            }
+        }
+        address[] memory appliedAgents = new address[](valid);
+        uint256[] memory appliedScores = new uint256[](valid);
+        uint256 applied;
         for (uint256 i = 0; i < agents.length; i++) {
             if (agents[i] != address(0) && scores[i] <= MAX_REPUTATION) {
                 _updatePerformance(agents[i], scores[i], 0, 0, "batch", true);
+                appliedAgents[applied] = agents[i];
+                appliedScores[applied] = scores[i];
+                applied++;
             }
         }
 
-        emit BatchPerformanceUpdated(agents, scores);
+        emit BatchPerformanceUpdated(appliedAgents, appliedScores);
     }
 
     /**
@@ -311,21 +329,21 @@ contract PerformanceAggregator is IPerformanceAggregator, Ownable, ReentrancyGua
             isPositive: isPositive
         });
 
-        agentRecords[agent].push(recordId);
+        uint256[] storage history = agentRecords[agent];
         recordToAgent[recordId] = agent;
         recordIds.push(recordId);
 
-        // Limit history size
-        if (agentRecords[agent].length > MAX_HISTORY_RECORDS) {
-            uint256 oldRecordId = agentRecords[agent][0];
+        // Limit history size — ring buffer: once full, overwrite the slot
+        // at the head index instead of shifting every entry (#3561).
+        if (history.length < MAX_HISTORY_RECORDS) {
+            history.push(recordId);
+        } else {
+            uint256 head = agentHistoryHead[agent];
+            uint256 oldRecordId = history[head];
             delete performanceRecords[oldRecordId];
             delete recordToAgent[oldRecordId];
-
-            // Shift array
-            for (uint256 i = 0; i < agentRecords[agent].length - 1; i++) {
-                agentRecords[agent][i] = agentRecords[agent][i + 1];
-            }
-            agentRecords[agent].pop();
+            history[head] = recordId;
+            agentHistoryHead[agent] = (head + 1) % MAX_HISTORY_RECORDS;
         }
 
         emit PerformanceUpdated(agent, score, newReputation);
@@ -445,7 +463,15 @@ contract PerformanceAggregator is IPerformanceAggregator, Ownable, ReentrancyGua
      * @dev Get performance history for agent
      */
     function getPerformanceHistory(address agent) external view override returns (uint256[] memory) {
-        return agentRecords[agent];
+        // Ring order: chronological entries start at the head index once
+        // the buffer is full (#3561).
+        uint256[] storage history = agentRecords[agent];
+        uint256 head = agentHistoryHead[agent];
+        uint256[] memory ordered = new uint256[](history.length);
+        for (uint256 i = 0; i < history.length; i++) {
+            ordered[i] = history[(head + i) % history.length];
+        }
+        return ordered;
     }
 
     /**
