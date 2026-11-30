@@ -398,7 +398,19 @@ contract PerformanceVerifier is Ownable, ReentrancyGuard, Pausable {
             accurateReports: 0
         });
 
-        authorizedOracles.push(_oracle);
+        // Re-authorization after a revoke must not list the address twice:
+        // getAuthorizedOracles filters on isAuthorized, so a duplicate
+        // entry would pass the filter and be returned twice (#3557).
+        bool alreadyListed;
+        for (uint256 i = 0; i < authorizedOracles.length; i++) {
+            if (authorizedOracles[i] == _oracle) {
+                alreadyListed = true;
+                break;
+            }
+        }
+        if (!alreadyListed) {
+            authorizedOracles.push(_oracle);
+        }
 
         emit OracleAuthorized(_oracle, _reputationScore);
     }
@@ -433,9 +445,6 @@ contract PerformanceVerifier is Ownable, ReentrancyGuard, Pausable {
         } else if (_metricType == MetricType.Availability) {
             oldValue = minAvailability;
             minAvailability = _newValue;
-        } else if (_metricType == MetricType.ComputePower) {
-            oldValue = _newValue;
-            _newValue = _newValue;
         } else {
             revert("Invalid metric type");
         }
@@ -471,10 +480,6 @@ contract PerformanceVerifier is Ownable, ReentrancyGuard, Pausable {
         return _calcReward(metrics, _effectiveSLA(metrics.agreementId));
     }
 
-    /**
-     * @dev Gets performance history for a provider
-     * @param _provider Address of the provider
-     */
     /**
      * @dev Returns the performance metrics record for a verification (core fields).
      * @param _verificationId The verification ID
@@ -544,6 +549,10 @@ contract PerformanceVerifier is Ownable, ReentrancyGuard, Pausable {
         );
     }
 
+    /**
+     * @dev Gets performance history for a provider
+     * @param _provider Address of the provider
+     */
     function getProviderHistory(address _provider)
         external
         view
@@ -851,9 +860,6 @@ function verifyPerformanceProof(
         _pause();
     }
 
-    /**
-     * @dev Unpause function
-     */
     function _rewardProvider(address _provider, uint256 _agreementId) internal {
         emit RewardIssued(_agreementId, _provider, 0);
     }
@@ -862,6 +868,9 @@ function verifyPerformanceProof(
         emit PenaltyApplied(_agreementId, _provider, 0);
     }
 
+    /**
+     * @dev Unpause function
+     */
     function unpause() external onlyOwner {
         _unpause();
     }
