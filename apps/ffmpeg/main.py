@@ -127,7 +127,8 @@ def _release_job_slot(job_id: str | None) -> None:
 # never deletes, and nothing bounded the output's size — bitrate is capped
 # but duration is not, so a long input yields an unbounded file in the
 # unit's PrivateTmp. Allowlist non-segmenting containers, and pass -fs so an
-# oversized transcode fails loudly instead of filling the disk. 4G default:
+# oversized transcode fails loudly (via the #3760 duration check — ffmpeg
+# exits 0 at the cap) instead of filling the disk. 4G default:
 # generous for a legitimate 512MB-input transcode, small enough that two
 # concurrent jobs cannot exhaust a normal node disk.
 _OUTPUT_FORMATS = {"mp4", "mov", "mkv", "webm"}
@@ -210,28 +211,49 @@ async def _run_cmd(cmd: list[str], timeout: float) -> subprocess.CompletedProces
     )
 
 
-async def _validate_output(path: str) -> None:
+def _ffprobe_duration_cmd(path: str) -> list[str]:
+    return [
+        "ffprobe",
+        "-v",
+        "error",
+        "-show_entries",
+        "format=duration",
+        "-of",
+        "default=noprint_wrappers=1:nokey=1",
+        path,
+    ]
+
+
+async def _media_duration(path: str) -> float | None:
+    """Container duration in seconds, or None when ffprobe cannot say.
+
+    Used for the input side of the -fs truncation check (#3760): ffmpeg
+    exits 0 after hitting the output cap, so a truncated transcode is only
+    visible by comparing what went in against what came out. An unprobeable
+    input yields None and the check is skipped rather than failing jobs on
+    media ffprobe cannot read.
+    """
+    probe = await _run_cmd(_ffprobe_duration_cmd(path), timeout=60)
+    if probe.returncode != 0:
+        return None
+    try:
+        duration = float(probe.stdout.strip())
+    except ValueError:
+        return None
+    return duration if duration > 0 else None
+
+
+async def _validate_output(path: str) -> float:
     """Post-run artifact check (#1818): ffmpeg exiting 0 does not prove a
     usable output — a failed or truncated transcode can still produce an
     empty, missing, or zero-duration file that would settle as success.
-    Fail loudly instead of hashing and delivering it."""
+    Fail loudly instead of hashing and delivering it. Returns the probed
+    output duration so the caller can compare it against the input's."""
     if not os.path.exists(path):
         raise HTTPException(status_code=500, detail="ffmpeg reported success but wrote no output file")
     if os.path.getsize(path) == 0:
         raise HTTPException(status_code=500, detail="ffmpeg produced an empty output file")
-    probe = await _run_cmd(
-        [
-            "ffprobe",
-            "-v",
-            "error",
-            "-show_entries",
-            "format=duration",
-            "-of",
-            "default=noprint_wrappers=1:nokey=1",
-            path,
-        ],
-        timeout=60,
-    )
+    probe = await _run_cmd(_ffprobe_duration_cmd(path), timeout=60)
     if probe.returncode != 0:
         raise HTTPException(status_code=500, detail="ffmpeg output failed ffprobe validation")
     try:
@@ -240,6 +262,7 @@ async def _validate_output(path: str) -> None:
         duration = 0.0
     if not duration > 0:
         raise HTTPException(status_code=500, detail="ffmpeg output has no playable duration")
+    return duration
 
 
 def _safe_suffix(filename: str | None) -> str:
@@ -495,7 +518,9 @@ def _build_ffmpeg_cmd(codec_key: str, bitrate_value: str, resolution: str, input
 
     # -fs bounds the output file itself (#1648): bitrate is capped but
     # duration is not, so without it a long input writes an unbounded
-    # file into PrivateTmp. ffmpeg exits non-zero when the limit hits.
+    # file into PrivateTmp. ffmpeg stops muxing at the limit and still exits
+    # 0 — the truncated artifact is caught by the input/output duration
+    # comparison in process_video (#3760), not by the exit code.
     cmd.extend(["-fs", str(_MAX_OUTPUT_BYTES), "-y", output_path])
     return cmd
 
@@ -510,7 +535,16 @@ def _hash_file(path: str) -> str:
     return digest.hexdigest()
 
 
-async def _execute_ffmpeg(cmd: list[str], output_path: str) -> None:
+def _check_output_truncation(input_duration: float | None, output_duration: float) -> None:
+    """#3760: -fs stops muxing at the cap and ffmpeg still exits 0, so a
+    truncated transcode is only visible by comparing the probed input
+    duration against the validated output's. An unprobeable input (None)
+    skips the check rather than failing media ffprobe cannot read."""
+    if input_duration is not None and output_duration < input_duration - max(1.0, input_duration * 0.05):
+        raise HTTPException(status_code=500, detail="ffmpeg output truncated at the output size cap")
+
+
+async def _execute_ffmpeg(cmd: list[str], output_path: str) -> float:
     """Run the transcode and validate the artifact.
 
     A non-zero exit conflates undecodable client media with encoder/hardware
@@ -519,15 +553,15 @@ async def _execute_ffmpeg(cmd: list[str], output_path: str) -> None:
     cause: stderr is the only diagnostic a failed paid transcode leaves
     (#2320). The old logger.exception() ran outside an except block and logged
     "NoneType: None". _validate_output's deliberate 500s (exit-0-but-bad-
-    artifact anomalies) warn-log their detail before re-raising.
-    """
+    artifact anomalies) warn-log their detail before re-raising. Returns the
+    validated output duration in seconds (#3760)."""
     process = await _run_cmd(cmd, timeout=3600)  # 1 hour timeout
     if process.returncode != 0:
         stderr_tail = (process.stderr or "").strip()[-1000:]
         logger.error("ffmpeg exited %s: %s", process.returncode, stderr_tail or "<no stderr>")
         raise HTTPException(status_code=500, detail="Internal server error")
     try:
-        await _validate_output(output_path)
+        return await _validate_output(output_path)
     except HTTPException as exc:
         logger.warning("ffmpeg output validation failed: %s", exc.detail)
         raise
@@ -590,8 +624,11 @@ async def process_video(
 
         cmd = _build_ffmpeg_cmd(codec_key, bitrate_value, resolution, input_path, output_path)
 
+        input_duration = await _media_duration(input_path)
+
         # Run FFmpeg
-        await _execute_ffmpeg(cmd, output_path)
+        output_duration = await _execute_ffmpeg(cmd, output_path)
+        _check_output_truncation(input_duration, output_duration)
 
         elapsed = round(time.time() - t_start, 2)
 
