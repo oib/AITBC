@@ -55,8 +55,6 @@ contract DAOGovernance is Ownable, ReentrancyGuard {
     uint256 public totalStaked;
 
     // Proposal Parameters
-    enum ProposalState { Pending, Active, Canceled, Defeated, Succeeded, Queued, Expired, Executed }
-
     struct Proposal {
         uint256 id;
         address proposer;
@@ -78,9 +76,11 @@ contract DAOGovernance is Ownable, ReentrancyGuard {
     uint256 public proposalCount;
     mapping(uint256 => Proposal) public proposals;
 
-    // Regional Councils
+    // Regional Councils — the array holds exactly the current members;
+    // regionalCouncilIndex gives O(1) swap-and-pop removal (#3615).
     mapping(string => mapping(address => bool)) public isRegionalCouncilMember;
     mapping(string => address[]) public regionalCouncilMembers;
+    mapping(string => mapping(address => uint256)) public regionalCouncilIndex;
 
     // Events
     event Staked(address indexed user, uint256 amount);
@@ -88,8 +88,13 @@ contract DAOGovernance is Ownable, ReentrancyGuard {
     event ProposalCreated(uint256 indexed id, address proposer, string region, string descriptionHash);
     event VoteCast(address indexed voter, uint256 indexed proposalId, bool support, uint256 weight);
     event ProposalExecuted(uint256 indexed id);
+    event ProposalCanceled(uint256 indexed id);
+    event CouncilMemberUpdated(string indexed region, address indexed member, bool status);
 
     constructor(address _governanceToken, uint256 _minStakeAmount) {
+        // #3615: a zero minimum lets an unstaked address propose while
+        // totalStaked == 0 — quorum snaps to 0 and any single vote carries it.
+        require(_minStakeAmount > 0, "Min stake must be > 0");
         governanceToken = IERC20(_governanceToken);
         minStakeAmount = _minStakeAmount;
     }
@@ -178,14 +183,9 @@ contract DAOGovernance is Ownable, ReentrancyGuard {
         // size snapshotted at creation — never token wei, which no council
         // vote could ever reach.
         if (bytes(_region).length > 0) {
-            // regionalCouncilMembers keeps removed members (removal only
-            // clears the flag), so count current members for the snapshot.
-            address[] storage members = regionalCouncilMembers[_region];
-            uint256 councilSize;
-            for (uint256 i; i < members.length; ++i) {
-                if (isRegionalCouncilMember[_region][members[i]]) councilSize++;
-            }
-            p.quorum = (councilSize * quorumPercentage) / 100;
+            // regionalCouncilMembers holds exactly the flagged members —
+            // setRegionalCouncilMember keeps array and flag in lockstep.
+            p.quorum = (regionalCouncilMembers[_region].length * quorumPercentage) / 100;
             if (p.quorum == 0) p.quorum = 1;
         } else {
             p.quorum = (totalStaked * quorumPercentage) / 100;
@@ -254,6 +254,18 @@ contract DAOGovernance is Ownable, ReentrancyGuard {
         emit ProposalExecuted(_proposalId);
     }
 
+    /// @notice Cancel a proposal while voting is still open (#3615). The
+    ///         proposer may retract their own; the owner may cancel any.
+    ///         executeProposal already refuses canceled proposals.
+    function cancelProposal(uint256 _proposalId) external {
+        Proposal storage p = proposals[_proposalId];
+        require(block.timestamp <= p.endTime, "Voting ended");
+        require(!p.executed && !p.canceled, "Already executed or canceled");
+        require(msg.sender == p.proposer || msg.sender == owner(), "Not proposer or owner");
+        p.canceled = true;
+        emit ProposalCanceled(_proposalId);
+    }
+
     // --- Admin Functions ---
 
     function setTargetAllowed(address _target, bool _allowed) external onlyOwner {
@@ -263,22 +275,22 @@ contract DAOGovernance is Ownable, ReentrancyGuard {
 
     function setRegionalCouncilMember(string calldata _region, address _member, bool _status) external onlyOwner {
         bool wasMember = isRegionalCouncilMember[_region][_member];
+        if (_status == wasMember) return;
         isRegionalCouncilMember[_region][_member] = _status;
-        // Only push on a fresh grant, and only if the address is not already
-        // in the array: removal keeps the entry (flag cleared), so a
-        // remove/re-add cycle would otherwise push a duplicate and inflate
-        // the council-size quorum snapshot.
-        if (_status && !wasMember) {
-            address[] storage members = regionalCouncilMembers[_region];
-            bool present;
-            for (uint256 i; i < members.length; ++i) {
-                if (members[i] == _member) {
-                    present = true;
-                    break;
-                }
-            }
-            if (!present) members.push(_member);
+        address[] storage members = regionalCouncilMembers[_region];
+        if (_status) {
+            regionalCouncilIndex[_region][_member] = members.length;
+            members.push(_member);
+        } else {
+            // Swap-and-pop via the index: the array lists current members
+            // only — no duplicates, no ex-members (#3615).
+            uint256 idx = regionalCouncilIndex[_region][_member];
+            address last = members[members.length - 1];
+            members[idx] = last;
+            regionalCouncilIndex[_region][last] = idx;
+            members.pop();
+            delete regionalCouncilIndex[_region][_member];
         }
-        // Simplified array management for hackathon/demo purposes
+        emit CouncilMemberUpdated(_region, _member, _status);
     }
 }
