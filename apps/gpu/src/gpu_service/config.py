@@ -26,7 +26,7 @@ class Settings(ServiceSettings):
     # Blockchain integration
     blockchain_rpc_url: str = BLOCKCHAIN_RPC_URL
     blockchain_rpc_api_key: str | None = Field(default=None, alias="BLOCKCHAIN_RPC_API_KEY")
-    default_chain_id: str = "ait-hub"
+    default_chain_id: str = "bc-2"
 
     # Service binding (kept for backward compat with GPU_BIND_HOST/PORT env vars;
     # ServiceSettings also provides app_host/app_port)

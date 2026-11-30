@@ -256,6 +256,7 @@ class EdgeGPUService:
                     existing.model = gpu_info["name"]
                     existing.memory_gb = gpu_info["memory_mb"] // 1024
                     existing.cuda_version = gpu_info.get("cuda_version") or "unknown"
+                    existing.chain_id = settings.default_chain_id
                     if hardware_uuid:
                         existing.hardware_uuid = hardware_uuid
                     # #1388: rediscovery must not un-commit a booked/in_use GPU.
@@ -275,6 +276,7 @@ class EdgeGPUService:
                     new_gpu = GPURegistry(
                         id=gpu_id,
                         miner_id=miner_id,
+                        chain_id=settings.default_chain_id,
                         model=gpu_info["name"],
                         memory_gb=gpu_info["memory_mb"] // 1024,
                         cuda_version=gpu_info.get("cuda_version") or "unknown",

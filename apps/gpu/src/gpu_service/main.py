@@ -894,6 +894,7 @@ async def register_gpu(
                 existing_gpu.memory_gb = specs.get("memory_gb", existing_gpu.memory_gb)
                 existing_gpu.cuda_version = specs.get("cuda_version", existing_gpu.cuda_version)
                 existing_gpu.region = specs.get("region", existing_gpu.region)
+                existing_gpu.chain_id = settings.default_chain_id
                 existing_gpu.capabilities = specs.get("capabilities", existing_gpu.capabilities)
                 if hardware_uuid:
                     existing_gpu.hardware_uuid = hardware_uuid
@@ -906,6 +907,7 @@ async def register_gpu(
             new_gpu = GPURegistry(
                 id=gpu_id,
                 miner_id=miner_id,
+                chain_id=settings.default_chain_id,
                 model=specs.get("model", "Unknown"),
                 memory_gb=specs.get("memory_gb", 0),
                 cuda_version=specs.get("cuda_version", ""),
