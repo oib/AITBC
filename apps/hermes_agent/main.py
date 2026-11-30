@@ -321,6 +321,30 @@ async def lifespan(app: FastAPI):
 
 app = FastAPI(title="AITBC Hermes Agent Service", version="1.0.0", lifespan=lifespan)
 
+# AUDIT-HE-ANON-BODY-PARSED-BEFORE-GATE-1 (#3780): the longest valid prompt
+# is 100,000 chars; worst-case JSON escaping (~6 bytes/char for control
+# characters) puts the largest legitimate body near 600 KiB. Anything
+# bigger is rejected here — before routing, dependencies, or body parsing —
+# so an anonymous POST cannot make the service buffer and parse tens of MB.
+_MAX_REQUEST_BODY_BYTES = 768 * 1024
+
+
+@app.middleware("http")
+async def _reject_oversized_bodies(request: Request, call_next):
+    if request.method in ("POST", "PUT", "PATCH"):
+        length = request.headers.get("content-length")
+        if length is not None:
+            try:
+                oversized = int(length) > _MAX_REQUEST_BODY_BYTES
+            except ValueError:
+                oversized = False  # malformed header — normal handling answers
+            if oversized:
+                return JSONResponse(
+                    status_code=413,
+                    content={"detail": "request body too large"},
+                )
+    return await call_next(request)
+
 
 class HermesRunRequest(BaseModel):
     """One-shot Hermes execution request."""
