@@ -144,7 +144,15 @@ async def run_executor_loop(stop: asyncio.Event) -> None:
         try:
             processed = await run_pending_once()
             if processed == 0:
-                await asyncio.wait([stop.wait()], timeout=POLL_INTERVAL_SEC)
+                # #3755: asyncio.wait() takes Tasks/Futures only — a bare
+                # stop.wait() coroutine raised TypeError on every idle tick
+                # (Python 3.11+), ~4 tracebacks per second at the default
+                # poll interval. wait_for on the coroutine is the portable
+                # idle wait; TimeoutError just means "keep polling".
+                try:
+                    await asyncio.wait_for(stop.wait(), timeout=POLL_INTERVAL_SEC)
+                except TimeoutError:
+                    pass
         except asyncio.CancelledError:
             raise
         except Exception:
@@ -155,6 +163,21 @@ async def run_executor_loop(stop: asyncio.Event) -> None:
 async def ensure_schema() -> None:
     async with engine.begin() as conn:
         await conn.run_sync(SQLModel.metadata.create_all)
+
+
+# #3755: scheduled one-shot tasks must stay referenced until they finish —
+# a bare loop.create_task() result can be garbage-collected mid-run, and an
+# unretrieved exception surfaces as 'Task exception was never retrieved'.
+_SCHEDULED_TASKS: set[asyncio.Task[None]] = set()
+
+
+def _reap_task(task: asyncio.Task[None], job_id: str) -> None:
+    _SCHEDULED_TASKS.discard(task)
+    if task.cancelled():
+        return
+    exc = task.exception()
+    if exc is not None:
+        logger.warning("scheduled executor task for job %s failed: %r", job_id, exc)
 
 
 def schedule_job(job_id: str) -> None:
@@ -169,6 +192,8 @@ def schedule_job(job_id: str) -> None:
 
     try:
         loop = asyncio.get_running_loop()
-        loop.create_task(_one())
+        task = loop.create_task(_one())
+        _SCHEDULED_TASKS.add(task)
+        task.add_done_callback(lambda t: _reap_task(t, job_id))
     except RuntimeError:
         pass
