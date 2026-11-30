@@ -104,7 +104,7 @@ contract CrossChainBridgePerHash3566Test is Test {
     }
 
     function _status(uint256 requestId) internal view returns (CrossChainBridge.BridgeStatus) {
-        (, , , , , CrossChainBridge.BridgeStatus st, , ) = bridge.getBridgeRequest(requestId);
+        (, , , , , CrossChainBridge.BridgeStatus st, , , , , , , , , , ) = bridge.getBridgeRequest(requestId);
         return st;
     }
 

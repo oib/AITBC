@@ -151,7 +151,6 @@ contract CrossChainBridge is Ownable, ReentrancyGuard, Pausable, EIP712 {
     );
     event BridgeConfirmed(uint256 indexed requestId, address indexed validator, bytes32 lockTxHash);
     event BridgeCompleted(uint256 indexed requestId, bytes32 unlockTxHash);
-    event BridgeFailed(uint256 indexed requestId, string reason);
     event BridgeCancelled(uint256 indexed requestId);
     // lockTxHash is the winning tally's hash — the observable record of
     // which lock transaction the quorum actually attested (#3566).
@@ -192,6 +191,10 @@ contract CrossChainBridge is Ownable, ReentrancyGuard, Pausable, EIP712 {
     }
 
     constructor(address _feeRecipient) EIP712("CrossChainBridge", "1") {
+        // A zero recipient would revert every fee-bearing deposit at the
+        // fee forward; reject it at deployment instead of discovering it
+        // on the first bridge (#3579).
+        require(_feeRecipient != address(0), "Invalid fee recipient");
         feeRecipient = _feeRecipient;
 
         // Initialize with Ethereum mainnet
@@ -422,11 +425,14 @@ contract CrossChainBridge is Ownable, ReentrancyGuard, Pausable, EIP712 {
         uint256 refundAmount = request.amount;
         IERC20(request.sourceToken).safeTransfer(request.sender, refundAmount);
 
-        // Update status
+        // Update status. Cancelled volume is not bridged volume — roll the
+        // principal back out of the counters so totalBridgedAmount reflects
+        // completed-or-in-flight principal only (#3579). The fee stays in
+        // totalFeesCollected: it was collected and kept by feeRecipient.
         request.status = BridgeStatus.CANCELLED;
+        totalBridgedAmount -= refundAmount;
 
         emit BridgeCancelled(requestId);
-        emit BridgeFailed(requestId, reason);
     }
 
     /**
@@ -439,6 +445,15 @@ contract CrossChainBridge is Ownable, ReentrancyGuard, Pausable, EIP712 {
      * @return recipient The recipient address
      * @return status The request status
      * @return createdAt The request timestamp
+     * @return requiredAtCreation The quorum snapshot taken at initiation
+     * @return targetToken The destination token address
+     * @return fee The bridge fee paid at initiation
+     * @return sender The request's sender
+     * @return lockTxHash The winning lock transaction hash (#3566)
+     * @return unlockTxHash The unlock transaction hash once completed
+     * @return confirmedAt The confirmation timestamp
+     * @return completedAt The completion timestamp
+     * @return confirmations The number of validator confirmations
      */
     function getBridgeRequest(uint256 requestId)
         external
@@ -452,7 +467,15 @@ contract CrossChainBridge is Ownable, ReentrancyGuard, Pausable, EIP712 {
             address recipient,
             BridgeStatus status,
             uint256 createdAt,
-            uint256 requiredAtCreation
+            uint256 requiredAtCreation,
+            address targetToken,
+            uint256 fee,
+            address sender,
+            bytes32 lockTxHash,
+            bytes32 unlockTxHash,
+            uint256 confirmedAt,
+            uint256 completedAt,
+            uint256 confirmations
         )
     {
         BridgeRequest storage request = bridgeRequests[requestId];
@@ -464,7 +487,15 @@ contract CrossChainBridge is Ownable, ReentrancyGuard, Pausable, EIP712 {
             request.recipient,
             request.status,
             request.createdAt,
-            request.requiredAtCreation
+            request.requiredAtCreation,
+            request.targetToken,
+            request.fee,
+            request.sender,
+            request.lockTxHash,
+            request.unlockTxHash,
+            request.confirmedAt,
+            request.completedAt,
+            request.confirmations
         );
     }
 
