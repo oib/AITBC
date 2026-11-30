@@ -541,18 +541,19 @@ def _reconcile_entry_lock(entry: Any) -> None:
     """Flip a LOCKED entry to REJECTED when its lock tx died on-chain (#2744).
 
     Best-effort and read-safe: probe failures leave the entry untouched, and
-    only a proven ``rejected`` chain record transitions it. Persisted so the
-    sweeper and later reads agree.
+    only a proven ``rejected`` chain record transitions it. The verdict is
+    applied through the manager's attempt-scoped CAS (#3390) — a stale probe
+    can never overwrite a newer attempt, and the CAS persists atomically.
     """
-    if state.payment_escrow is None or not reconcile_rejected_lock(state.escrow_rpc, entry):
+    if state.payment_escrow is None:
         return
-    state.payment_escrow.persist_entry(entry)
-    logger.warning(
-        "Escrow %s lock rejected on-chain for task %s: %s",
-        entry.escrow_id,
-        entry.task_id,
-        entry.metadata.get("lock_rejected_reason"),
-    )
+    if reconcile_rejected_lock(state.escrow_rpc, entry, state.payment_escrow):
+        logger.warning(
+            "Escrow %s lock rejected on-chain for task %s: %s",
+            entry.escrow_id,
+            entry.task_id,
+            entry.metadata.get("lock_rejected_reason"),
+        )
 
 
 def _reconcile_entry_settlement(entry: Any) -> None:
@@ -561,7 +562,9 @@ def _reconcile_entry_settlement(entry: Any) -> None:
     RELEASED/REFUNDED are recorded on mempool admission; a proven rejection
     restores LOCKED so the expire sweep and operator views see the funds as
     still held. Best-effort like the lock reconcile: probe failures leave
-    the entry untouched.
+    the entry untouched. Applies go through the #3035 attempt CAS (#3390) —
+    a settle cycle landing between probe and apply wins, never the stale
+    verdict.
     """
     if state.payment_escrow is None:
         return
@@ -569,8 +572,7 @@ def _reconcile_entry_settlement(entry: Any) -> None:
         (reconcile_rejected_release, "release_rejected_reason"),
         (reconcile_rejected_refund, "refund_rejected_reason"),
     ):
-        if reconcile(state.escrow_rpc, entry):
-            state.payment_escrow.persist_entry(entry)
+        if reconcile(state.escrow_rpc, entry, state.payment_escrow):
             logger.warning(
                 "Escrow %s %s rejected on-chain for task %s: %s",
                 entry.escrow_id,

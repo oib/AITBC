@@ -783,6 +783,7 @@ class PaymentEscrow:
         evidence: dict[str, Any] | None = None,
         tx_hash_lock: str | None = None,
         contract_id: str | None = None,
+        metadata_updates: dict[str, Any] | None = None,
     ) -> bool:
         """CAS-flip a terminal entry back to LOCKED when its settle tx never landed (#3026).
 
@@ -814,7 +815,10 @@ class PaymentEscrow:
         ``tx_hash_lock``/``contract_id`` optionally backfill the lock
         identity from a chain point-read (same contract as
         ``refund_orphaned``, #3006) for terminal rows that never recorded
-        one — only filled when empty.
+        one — only filled when empty. ``metadata_updates`` merges caller
+        keys into the demoted row's metadata inside the same CAS (#3390):
+        the rejected-settle reconcile lands its ``<leg>_rejected_reason``
+        there so the verdict and the transition commit atomically.
         """
         with self._lock:
             current = self._current_entry(entry.escrow_id)
@@ -833,6 +837,8 @@ class PaymentEscrow:
             current.metadata["settle_demoted_reason"] = reason
             current.metadata["settle_demote_evidence"] = dict(evidence or {})
             current.metadata["settle_demoted_at"] = time.time()
+            if metadata_updates:
+                current.metadata.update(metadata_updates)
             self._persist(current)
             # LOCKED is active bookkeeping — it belongs in the hot cache so
             # the expire sweep and settle paths see it without a store read.
@@ -845,6 +851,53 @@ class PaymentEscrow:
                 reason,
             )
             return True
+
+    def apply_lock_tx_probe(
+        self,
+        entry: EscrowEntry,
+        *,
+        expected_lock_tx_hash: str,
+        sealed: bool,
+        reason: str | None = None,
+    ) -> bool:
+        """CAS-apply a lock-tx probe verdict to a LOCKED entry (#3390).
+
+        ``reconcile_rejected_lock`` probes the chain outside the manager
+        lock; by apply time the row may have moved on (a settle landed, a
+        replacement lock recorded a new hash). The verdict belongs to the
+        *attempt* that was probed, so the stored entry must still be
+        LOCKED and still record ``expected_lock_tx_hash`` — anything else
+        loses and returns ``False`` with nothing written.
+
+        ``sealed=True`` stamps ``metadata["lock_tx_confirmed"]`` (the #3453
+        skip marker); ``sealed=False`` flips the row to REJECTED with
+        ``metadata["lock_rejected_reason"]`` — the proven-dead-lock
+        terminal state. Returns ``True`` only on the REJECTED flip; the
+        stamp is fire-and-forget like ``stamp_terminal``.
+        """
+        with self._lock:
+            current = self._current_entry(entry.escrow_id)
+            if current is None or current.status != EscrowStatus.LOCKED:
+                return False
+            if _normalize_tx_hash(current.tx_hash_lock) != _normalize_tx_hash(expected_lock_tx_hash):
+                return False
+            if sealed:
+                current.metadata["lock_tx_confirmed"] = str(expected_lock_tx_hash)
+            else:
+                current.status = EscrowStatus.REJECTED
+                current.metadata["lock_rejected_reason"] = reason or "lock transaction rejected on-chain"
+            self._persist(current)
+            # LOCKED/REJECTED are active bookkeeping (#1515) — keep the row
+            # in the hot cache whether it came from there or a store read.
+            self._escrows[current.escrow_id] = current
+            if not sealed:
+                logger.info(
+                    "Escrow %s (task %s) lock rejected on-chain: %s",
+                    current.escrow_id,
+                    current.task_id,
+                    current.metadata.get("lock_rejected_reason"),
+                )
+            return not sealed
 
     def _persist(self, entry: EscrowEntry, *, strict: bool = False) -> None:
         """Write ``entry`` through to the configured store (best effort).
