@@ -43,6 +43,9 @@ contract AgentWallet is Ownable, ReentrancyGuard {
 
     // State Variables
     uint256 public txCounter;
+    // Sum of all agents[].balance — lets the owner rescue prove which
+    // token balance is untracked (#3583).
+    uint256 public totalAgentBalances;
     mapping(address => Agent) public agents;
     mapping(uint256 => Transaction) public transactions;
     mapping(address => uint256[]) public agentTransactions;
@@ -77,6 +80,7 @@ contract AgentWallet is Ownable, ReentrancyGuard {
     event ManagedAgentProposalCancelled(address indexed agent, address indexed cancelledBy);
     event RecipientAllowlistUpdated(address indexed agent, address indexed recipient, bool allowed);
     event AllowlistEnforcementUpdated(address indexed agent, bool required);
+    event UntrackedTokensRescued(address indexed token, address indexed to, uint256 amount);
 
     // Modifiers
     modifier onlyAgentOwner(address _agent) {
@@ -284,6 +288,7 @@ contract AgentWallet is Ownable, ReentrancyGuard {
 
         // Update agent balance
         agents[_agent].balance += _amount;
+        totalAgentBalances += _amount;
 
         emit FundsDeposited(_agent, _amount);
     }
@@ -299,6 +304,7 @@ contract AgentWallet is Ownable, ReentrancyGuard {
 
         // Update agent balance
         agents[_agent].balance -= _amount;
+        totalAgentBalances -= _amount;
 
         // Transfer tokens back to the owner
         paymentToken.safeTransfer(msg.sender, _amount);
@@ -337,6 +343,7 @@ contract AgentWallet is Ownable, ReentrancyGuard {
         // Update agent balances
         agent.balance -= _amount;
         agent.totalSpent += _amount;
+        totalAgentBalances -= _amount;
 
         // Create transaction record
         uint256 txId = txCounter++;
@@ -365,5 +372,25 @@ contract AgentWallet is Ownable, ReentrancyGuard {
      */
     function getAgentTransactions(address _agent) external view returns (uint256[] memory) {
         return agentTransactions[_agent];
+    }
+
+    /**
+     * @dev #3583: sweep tokens the contract does not account for. Ownable
+     * had no owner-gated function, so anything sent here outside deposit()
+     * — direct transfers, airdrops, mistaken tokens — was stranded
+     * forever. For paymentToken the sweep is capped at the surplus over
+     * totalAgentBalances so tracked agent funds can never be touched;
+     * every other token is wholly untracked.
+     */
+    function rescueUntrackedTokens(address _token, address _to) external onlyOwner nonReentrant {
+        require(_to != address(0), "Invalid recipient");
+        uint256 balance = IERC20(_token).balanceOf(address(this));
+        uint256 untracked = balance;
+        if (_token == address(paymentToken)) {
+            untracked = balance > totalAgentBalances ? balance - totalAgentBalances : 0;
+        }
+        require(untracked > 0, "Nothing to rescue");
+        IERC20(_token).safeTransfer(_to, untracked);
+        emit UntrackedTokensRescued(_token, _to, untracked);
     }
 }

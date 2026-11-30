@@ -32,6 +32,11 @@ contract CrossChainAtomicSwap is ReentrancyGuard, Ownable {
 
     mapping(bytes32 => Swap) public swaps; // swapId => Swap mapping
 
+    // Escrowed totals per asset (#3583): lets the owner rescue prove which
+    // balance is untracked — OPEN swaps' amounts only.
+    mapping(address => uint256) public openTokenTotals;
+    uint256 public openNativeTotal;
+
     event SwapInitiated(
         bytes32 indexed swapId,
         address indexed initiator,
@@ -52,6 +57,8 @@ contract CrossChainAtomicSwap is ReentrancyGuard, Ownable {
         bytes32 indexed swapId,
         address indexed initiator
     );
+
+    event UntrackedTokensRescued(address indexed token, address indexed to, uint256 amount);
 
     /**
      * @dev Initiate an atomic swap. The amount is locked in this contract.
@@ -98,6 +105,12 @@ contract CrossChainAtomicSwap is ReentrancyGuard, Ownable {
             status: SwapStatus.OPEN
         });
 
+        if (_token == address(0)) {
+            openNativeTotal += received;
+        } else {
+            openTokenTotals[_token] += received;
+        }
+
         emit SwapInitiated(
             _swapId,
             msg.sender,
@@ -125,9 +138,11 @@ contract CrossChainAtomicSwap is ReentrancyGuard, Ownable {
         swap.status = SwapStatus.COMPLETED;
 
         if (swap.token == address(0)) {
+            openNativeTotal -= swap.amount;
             (bool success, ) = payable(swap.participant).call{value: swap.amount}("");
             require(success, "ETH transfer failed");
         } else {
+            openTokenTotals[swap.token] -= swap.amount;
             IERC20(swap.token).safeTransfer(swap.participant, swap.amount);
         }
 
@@ -146,12 +161,40 @@ contract CrossChainAtomicSwap is ReentrancyGuard, Ownable {
         swap.status = SwapStatus.REFUNDED;
 
         if (swap.token == address(0)) {
+            openNativeTotal -= swap.amount;
             (bool success, ) = payable(swap.initiator).call{value: swap.amount}("");
             require(success, "ETH transfer failed");
         } else {
+            openTokenTotals[swap.token] -= swap.amount;
             IERC20(swap.token).safeTransfer(swap.initiator, swap.amount);
         }
 
         emit SwapRefunded(_swapId, swap.initiator);
+    }
+
+    /**
+     * @dev #3583: sweep assets the contract does not account for. Ownable
+     * had no owner-gated function, so direct transfers were stranded
+     * forever. The sweep is capped at the surplus over the OPEN swaps'
+     * escrowed totals — in-flight swap funds can never be touched.
+     * Pass address(0) as _token for native currency.
+     */
+    function rescueUntrackedTokens(address _token, address _to) external onlyOwner nonReentrant {
+        require(_to != address(0), "Invalid recipient");
+        uint256 untracked;
+        if (_token == address(0)) {
+            uint256 bal = address(this).balance;
+            untracked = bal > openNativeTotal ? bal - openNativeTotal : 0;
+            require(untracked > 0, "Nothing to rescue");
+            (bool success, ) = _to.call{value: untracked}("");
+            require(success, "ETH transfer failed");
+        } else {
+            uint256 bal = IERC20(_token).balanceOf(address(this));
+            uint256 tracked = openTokenTotals[_token];
+            untracked = bal > tracked ? bal - tracked : 0;
+            require(untracked > 0, "Nothing to rescue");
+            IERC20(_token).safeTransfer(_to, untracked);
+        }
+        emit UntrackedTokensRescued(_token, _to, untracked);
     }
 }
