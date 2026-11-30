@@ -11,8 +11,10 @@ SupplementaryGroups=systemd-journal
 WorkingDirectory=/opt/aitbc
 Environment=PATH=/usr/bin:/usr/local/bin:/usr/bin:/bin
 Environment="PYTHONPATH=/opt/aitbc"
-EnvironmentFile=-/etc/aitbc/blockchain.env
-EnvironmentFile=-/etc/aitbc/node.env
+# Explorer-only env file: blockchain.env/node.env carry FOLLOWER_API_KEY and
+# every other service secret, none of which this read-only dashboard needs.
+# CHAIN_ID and the optional EXPLORER_*/PROMETHEUS_URL overrides live here.
+EnvironmentFile=-/etc/aitbc/%N.env
 # Bind policy: proxied backend (docs/deployment/NETWORK_POLICY.md). Loopback is
 # correct only when nginx runs on THIS host; where it does not, override
 # EXPLORER_BIND_HOST in /etc/aitbc/node.env with the private interface address.
@@ -29,7 +31,7 @@ SyslogIdentifier=aitbc-explorer
 # AITBC security hardening (v0.5.0)
 PrivateTmp=yes
 NoNewPrivileges=yes
-ProtectHome=read-only
+ProtectHome=yes
 ProtectKernelTunables=yes
 ProtectKernelModules=yes
 ProtectControlGroups=yes
@@ -40,8 +42,16 @@ LockPersonality=yes
 MemoryDenyWriteExecute=no
 SystemCallArchitectures=native
 SystemCallFilter=@system-service
-ProtectSystem=full
-ReadWritePaths=/opt/aitbc /var/lib/aitbc /var/log/aitbc /run/aitbc
+ProtectSystem=strict
+# strict makes the whole filesystem read-only. The explorer only reads
+# chain.db (kept writable so the sqlite WAL -shm fallback still works while
+# the node is stopped) and appends its rotating log; /run/aitbc is the
+# RuntimeDirectory. Everything else — including /opt/aitbc — stays read-only.
+ReadWritePaths=/var/lib/aitbc/data /var/log/aitbc /run/aitbc
+# The unit runs as the aitbc uid that owns the keystore and wallets: hide the
+# secret stores outright so a compromised explorer cannot reach them even
+# though it shares the uid.
+InaccessiblePaths=/var/lib/aitbc/keystore /var/lib/aitbc/wallets /var/lib/aitbc/wallets-retired /var/lib/aitbc/agent_keys /var/lib/aitbc/island_credentials.json /var/lib/aitbc/ops-signer /var/lib/aitbc/ops-signer-ledger
 # AITBC security hardening (v0.5.0)
 # WatchdogSec=30 # Disabled - requires application-level sd_notify support
 [Install]
