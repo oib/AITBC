@@ -13,6 +13,7 @@ import sqlite3
 import time
 from datetime import UTC, datetime
 from typing import Any, cast
+from urllib.parse import quote
 
 from redis.exceptions import RedisError
 
@@ -46,6 +47,21 @@ _OPS_ERRORS = (
 MESSAGE_TTL_SECONDS = 7 * 24 * 60 * 60
 SUBSCRIPTION_TTL_SECONDS = 30 * 24 * 60 * 60
 PEER_TTL_SECONDS = 24 * 60 * 60
+
+
+def _subscription_key(agent_id: str, topic: str) -> str:
+    """Unambiguous Redis key for one (agent, topic) subscription hash (#3449).
+
+    The raw ``subscription:{agent_id}:{topic}`` form collides whenever the
+    pair boundary is ambiguous — agent ``victim`` on topic ``t1:t2`` and
+    agent ``victim:t1`` on topic ``t2`` produce the same key, so one agent
+    could overwrite or delete the other's subscription. Percent-encoding
+    both parts makes the encoding injective: ``:`` becomes ``%3A`` and ``%``
+    becomes ``%25``, so no two distinct pairs share a key.
+    """
+    return f"subscription:{quote(agent_id, safe='')}:{quote(topic, safe='')}"
+
+
 # Per-agent index sets become zsets scored by message timestamp so reads can
 # paginate with ZREVRANGE instead of SMEMBERS + fetch-all (#1529). The rank
 # trim keeps only the newest entries per agent.
@@ -954,8 +970,9 @@ class MessageStorage:
         if self.redis is None:
             raise RuntimeError("Redis not connected")
         try:
+            key = _subscription_key(agent_id, topic)
             await self.redis.hset(
-                f"subscription:{agent_id}:{topic}",
+                key,
                 mapping={
                     "agent_id": agent_id,
                     "topic": topic,
@@ -963,7 +980,7 @@ class MessageStorage:
                     "subscribed_at": datetime.now(UTC).isoformat(),
                 },
             )
-            await self.redis.expire(f"subscription:{agent_id}:{topic}", SUBSCRIPTION_TTL_SECONDS)
+            await self.redis.expire(key, SUBSCRIPTION_TTL_SECONDS)
             await self.redis.sadd(f"subscriptions:agent:{agent_id}", topic)
             await self.redis.expire(f"subscriptions:agent:{agent_id}", SUBSCRIPTION_TTL_SECONDS)
             await self.redis.sadd(f"subscriptions:topic:{topic}", agent_id)
@@ -981,7 +998,7 @@ class MessageStorage:
         try:
             await self.redis.srem(f"subscriptions:agent:{agent_id}", topic)
             await self.redis.srem(f"subscriptions:topic:{topic}", agent_id)
-            await self.redis.delete(f"subscription:{agent_id}:{topic}")
+            await self.redis.delete(_subscription_key(agent_id, topic))
             logger.debug("Removed subscription %s:%s", agent_id, topic)
             return True
         except _OPS_ERRORS as e:
@@ -1001,7 +1018,7 @@ class MessageStorage:
             await self.redis.expire(f"subscriptions:agent:{agent_id}", SUBSCRIPTION_TTL_SECONDS)
             subscriptions = []
             for topic in topics:
-                sub = cast("dict[str, Any]", await self.redis.hgetall(f"subscription:{agent_id}:{topic}"))
+                sub = cast("dict[str, Any]", await self.redis.hgetall(_subscription_key(agent_id, topic)))
                 if sub:
                     if "filter" in sub:
                         sub["filter"] = json.loads(sub["filter"])
