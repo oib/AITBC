@@ -50,7 +50,7 @@ contract PerfReputation3560Test is Test {
 
     function test_DecayAppliesOnRead() public {
         agg.updateAgentPerformance(agent, 8000);
-        (, , , , , uint256 lastUpdated, uint256 storedRep, ) = _metrics(agent);
+        (, , , , , uint256 lastUpdated, uint256 storedRep, , ) = _metrics(agent);
         assertGt(storedRep, 0);
 
         vm.warp(lastUpdated + 30 days);
