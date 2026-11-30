@@ -35,6 +35,7 @@ configure_logging(level="INFO", service_name="hermes-agent", to_file=True)
 logger = get_logger(__name__)
 
 _HERMES_PATH: str | None = None
+_HERMES_PYTHON: str | None = None
 _HERMES_VERSION: str | None = None
 
 # Shop-controlled defaults and allowlists.  These are read from the systemd
@@ -141,11 +142,13 @@ _HERMES_HOME = os.getenv("HERMES_HOME", "/var/lib/aitbc/hermes")
 
 _REASONING_LEVELS = {"none", "minimal", "low", "medium", "high", "xhigh", "max", "ultra"}
 
-# AUDIT-EDGE-HERMES-E2BIG (#2807): prompt is capped at 100000 *chars* but
-# Linux MAX_ARG_STRLEN bounds each argv element at 131072 *bytes* — a
-# multibyte prompt (CJK etc.) overflowed exec into an OSError -> 500 on a
-# paid job. Validate the UTF-8 byte length and answer 400 instead.
-_MAX_ARG_STRLEN = 131072
+# AUDIT-EDGE-HERMES-PROMPT-ARGV (#3779): the buyer's prompt must never appear
+# in the child's argv — /proc/<pid>/cmdline is world-readable for the whole
+# run. The prompt travels via a 0600 file in the run tmpdir and
+# hermes_prompt_file.py (run under the hermes venv interpreter) injects it
+# into the child's own sys.argv. File transport also lifts the MAX_ARG_STRLEN
+# byte cap that #2807 had to enforce for argv.
+_LAUNCHER_PATH = os.path.join(os.path.dirname(os.path.abspath(__file__)), "hermes_prompt_file.py")
 
 
 def _find_hermes() -> str | None:
@@ -191,18 +194,80 @@ async def _discover_version() -> str | None:
     return None
 
 
+def _hermes_python_candidates() -> list[str]:
+    """Interpreter candidates that can import ``hermes_cli`` (#3779).
+
+    Order: explicit ``HERMES_PYTHON`` override, the sibling python of the
+    resolved hermes binary (venv console-script layout), then the stock
+    Nous install path. Each candidate is probe-verified before use — a
+    system python that happens to sit next to a wrapper script does not
+    have ``hermes_cli`` importable and is skipped.
+    """
+    candidates: list[str] = []
+    explicit = os.getenv("HERMES_PYTHON", "").strip()
+    if explicit:
+        candidates.append(explicit)
+    if _HERMES_PATH:
+        parent = os.path.dirname(_HERMES_PATH)
+        candidates.extend(os.path.join(parent, name) for name in ("python3", "python"))
+    candidates.extend(
+        (
+            "/usr/local/lib/hermes-agent/venv/bin/python3",
+            "/usr/local/lib/hermes-agent/venv/bin/python",
+        )
+    )
+    seen: set[str] = set()
+    return [c for c in candidates if not (c in seen or seen.add(c))]
+
+
+async def _probe_hermes_python(candidate: str) -> bool:
+    """True when ``candidate`` can import the hermes CLI entry point."""
+    try:
+        proc = await asyncio.create_subprocess_exec(
+            candidate,
+            "-c",
+            "from hermes_cli.main import main",
+            stdout=asyncio.subprocess.DEVNULL,
+            stderr=asyncio.subprocess.DEVNULL,
+            env=subprocess_env(),
+        )
+        try:
+            await asyncio.wait_for(proc.wait(), timeout=15)
+        except TimeoutError:
+            proc.kill()
+            await proc.wait()
+            return False
+        return proc.returncode == 0
+    except (OSError, subprocess.SubprocessError):
+        return False
+
+
+async def _discover_python() -> str | None:
+    """First probe-verified interpreter that can run the prompt-file launcher."""
+    for candidate in _hermes_python_candidates():
+        if not (os.path.isfile(candidate) and os.access(candidate, os.X_OK)):
+            continue
+        if await _probe_hermes_python(candidate):
+            return candidate
+    return None
+
+
 @asynccontextmanager
 async def lifespan(app: FastAPI):
     """Lifespan: locate hermes and pre-discover version if possible."""
-    global _HERMES_PATH, _HERMES_VERSION
+    global _HERMES_PATH, _HERMES_PYTHON, _HERMES_VERSION
     _HERMES_PATH = _find_hermes()
     if _HERMES_PATH:
         _HERMES_VERSION = await _discover_version()
+        _HERMES_PYTHON = await _discover_python()
         logger.info("Hermes agent service ready: %s", _HERMES_VERSION or _HERMES_PATH)
+        if not _HERMES_PYTHON:
+            logger.error("no python interpreter with hermes_cli found — /run will refuse")
     else:
         logger.error("hermes binary not found in PATH")
     yield
     _HERMES_PATH = None
+    _HERMES_PYTHON = None
     _HERMES_VERSION = None
 
 
@@ -368,14 +433,29 @@ def _resolve_requested_toolsets(request: HermesRunRequest) -> list[str]:
     return requested
 
 
-def _build_command(request: HermesRunRequest, usage_path: str) -> list[str]:
-    """Build the hermes one-shot command from the request and shop defaults."""
+def _write_prompt_file(directory: str, prompt: str) -> str:
+    """Write the buyer prompt to a 0600 file for the launcher (#3779)."""
+    path = os.path.join(directory, "hermes_prompt.txt")
+    fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+    with os.fdopen(fd, "w", encoding="utf-8") as fh:
+        fh.write(prompt)
+    return path
+
+
+def _build_command(request: HermesRunRequest, usage_path: str, prompt_path: str) -> list[str]:
+    """Build the hermes one-shot command from the request and shop defaults.
+
+    The command runs ``hermes_prompt_file.py`` under the hermes venv python
+    with the prompt-file path; the launcher injects the prompt into the
+    child's own sys.argv, so the buyer's prompt never reaches the OS-level
+    command line (#3779).
+    """
     if not _HERMES_PATH:
         raise HTTPException(status_code=503, detail="Hermes binary is not available")
-    if len(request.prompt.encode("utf-8")) > _MAX_ARG_STRLEN:
-        raise HTTPException(status_code=400, detail="prompt exceeds the 128 KiB argv limit")
+    if not _HERMES_PYTHON:
+        raise HTTPException(status_code=503, detail="Hermes python interpreter is not available")
 
-    command = [_HERMES_PATH, "-z", request.prompt, "--usage-file", usage_path]
+    command = [_HERMES_PYTHON, _LAUNCHER_PATH, prompt_path, "--usage-file", usage_path]
 
     allowed_models, allowed_providers = _validated_allowlists()
     _append_allowed_option(
@@ -440,7 +520,8 @@ async def _run_hermes_inner(
     with tempfile.TemporaryDirectory(prefix="hermes_run_") as tmpdir:
         usage_fd, usage_path = tempfile.mkstemp(prefix="hermes_usage_", suffix=".json", dir=tmpdir)
         os.close(usage_fd)  # noqa: unawaited-async — os.close() is synchronous
-        command = _build_command(request, usage_path)
+        prompt_path = _write_prompt_file(tmpdir, request.prompt)
+        command = _build_command(request, usage_path, prompt_path)
 
         t_start = time.time()
         # Async subprocess keeps the event loop free for the duration of the

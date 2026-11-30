@@ -28,6 +28,9 @@ HermesRunRequest = hermes.HermesRunRequest
 
 def _patch_hermes(monkeypatch: pytest.MonkeyPatch, fake: Path) -> None:
     monkeypatch.setattr(hermes, "_HERMES_PATH", str(fake))
+    # The spawned interpreter is the fake too — it ignores argv and just
+    # plays the process role (echo/sleep) the run path needs (#3779).
+    monkeypatch.setattr(hermes, "_HERMES_PYTHON", str(fake))
     monkeypatch.setattr(hermes, "_HERMES_DEFAULT_MODEL", "test-model")
     monkeypatch.setattr(hermes, "_HERMES_DEFAULT_PROVIDER", "test-provider")
     monkeypatch.setattr(hermes, "_HERMES_DEFAULT_TOOLSETS", "core")

@@ -51,6 +51,11 @@ HERMES_ALLOWED_TOOLSETS=core
 
 HERMES_MAX_TIME_DEFAULT=300
 HERMES_MAX_TIME_LIMIT=1800
+
+# Optional: python interpreter that can import hermes_cli, used to launch
+# runs via hermes_prompt_file.py so the buyer prompt travels by file, not
+# argv (#3779). Auto-detected from the hermes install when unset.
+# HERMES_PYTHON=/usr/local/lib/hermes-agent/venv/bin/python3
 ```
 
 ## Ports
