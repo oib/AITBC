@@ -1,5 +1,7 @@
 """Configuration for Edge API Service"""
 
+import os
+import socket
 from decimal import Decimal
 
 from pydantic import AliasChoices, Field
@@ -66,6 +68,15 @@ class Settings(ServiceSettings):
         default="http://localhost:8102",
         validation_alias="MARKET_URL",
     )
+    # #3733: X-Api-Key presented to the market on service calls. The
+    # operator-tier key satisfies both the route's require_market_api_key
+    # and the advertisement's operator identity (no wallet signature
+    # needed); the user-tier key still requires EDGE_WALLET_PRIVATE_KEY +
+    # CHAIN_ID for the route-bound signature.
+    market_api_key: str | None = Field(
+        default=None,
+        validation_alias=AliasChoices("MARKET_OPERATOR_API_KEY", "MARKET_API_KEY"),
+    )
 
     # #3078: agent_coordinator_url / agent_heartbeat_interval_seconds removed —
     # the coordinator heartbeat POSTed to /agents/heartbeat, a route that
@@ -92,3 +103,20 @@ class Settings(ServiceSettings):
 
 
 settings = Settings()
+
+
+def advertised_endpoint() -> str:
+    """Base URL this node advertises to peers (market edge-advertise and
+    /rpc/edge/register).
+
+    ``EDGE_PUBLIC_URL`` is the externally reachable form — e.g.
+    ``https://edge.example.net`` when a TLS reverse proxy fronts the
+    loopback-bound service. Without it we fall back to
+    ``http://<EDGE_ADVERTISE_HOST|hostname>:<app_port>``, which is only
+    correct when that port is directly reachable (#3733).
+    """
+    public = os.getenv("EDGE_PUBLIC_URL")
+    if public:
+        return public.rstrip("/")
+    host = os.getenv("EDGE_ADVERTISE_HOST") or socket.gethostname()
+    return f"http://{host}:{settings.app_port}"

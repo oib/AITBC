@@ -12,7 +12,7 @@ from sqlmodel import col, select
 from sqlalchemy.exc import SQLAlchemyError
 
 from ..clients.gpu_service import GPUServiceClient
-from ..config import settings
+from ..config import advertised_endpoint, settings
 from ..schemas.gpu import GPUListing
 from ..storage import get_session
 
@@ -260,15 +260,21 @@ class GPUService:
         #2621: the advertisement is signed with the node wallet when
         ``EDGE_WALLET_PRIVATE_KEY``/``AITBC_WALLET_PRIVATE_KEY`` is
         configured — unsigned writes are refused for non-operator callers.
+        #3733: the call carries ``X-Api-Key`` (``MARKET_OPERATOR_API_KEY``
+        preferred, ``MARKET_API_KEY`` fallback) — the route sits behind
+        ``require_market_api_key`` and a bare POST was always refused. A
+        refused advertisement propagates the upstream status instead of
+        masquerading as a soft ``failed`` result.
         """
         import os
         import socket
 
         import httpx
+        from fastapi import HTTPException
 
         profiles = await self._registered_gpus(_inventory_miner_id())
         node_id = os.getenv("EDGE_NODE_ID", os.getenv("NODE_ID", f"edge-{socket.gethostname()}"))
-        endpoint = f"http://{os.getenv('EDGE_ADVERTISE_HOST') or socket.gethostname()}:{settings.app_port}"
+        endpoint = advertised_endpoint()
         payload = {
             "node_id": node_id,
             "endpoint": endpoint,
@@ -287,11 +293,28 @@ class GPUService:
             ],
         }
         payload.update(self._advertise_identity(node_id, endpoint))
+        headers = {"X-Api-Key": settings.market_api_key} if settings.market_api_key else None
         try:
             async with httpx.AsyncClient(timeout=10) as client:
-                resp = await client.post(f"{settings.market_url}/v1/market/edge-advertise", json=payload)
-                resp.raise_for_status()
-                return {"status": "advertised", "gpu_count": len(profiles), "response": resp.json()}
+                resp = await client.post(
+                    f"{settings.market_url}/v1/market/edge-advertise",
+                    json=payload,
+                    headers=headers,
+                )
+            if resp.status_code >= 400:
+                # #3733: surface the refusal (401 missing key, 403 bad
+                # identity, 400 bad endpoint) — a 200 "failed" body hid
+                # the misconfiguration forever.
+                logger.warning(
+                    "Market refused edge advertisement: HTTP %s %s",
+                    resp.status_code,
+                    resp.text[:200],
+                )
+                raise HTTPException(
+                    status_code=resp.status_code,
+                    detail=f"market refused edge advertisement: {resp.text[:300]}",
+                )
+            return {"status": "advertised", "gpu_count": len(profiles), "response": resp.json()}
         except _OPS_ERRORS as e:
             logger.warning("Failed to advertise to market: %s", e)
             return {"status": "failed", "error": str(e), "gpu_count": len(profiles)}
