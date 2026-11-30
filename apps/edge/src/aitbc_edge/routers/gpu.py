@@ -84,7 +84,17 @@ async def get_gpu_metrics(
     limit: Annotated[int, Query(ge=1, le=1000)] = 100,
 ) -> dict[str, Any]:
     """Get GPU metrics"""
-    metrics = await svc.get_gpu_metrics(gpu_id, limit)
+    try:
+        metrics = await svc.get_gpu_metrics(gpu_id, limit)
+    except httpx.HTTPStatusError as exc:
+        # #3727: the gpu service answers 501 for metrics (no writer exists) —
+        # pass upstream client-side statuses through instead of the global
+        # handler's blanket 500; upstream 5xx maps to 502.
+        upstream = exc.response.status_code
+        raise HTTPException(
+            status_code=upstream if upstream < 500 or upstream == 501 else 502,
+            detail=f"GPU service metrics failed (HTTP {upstream})",
+        ) from exc
     return {"gpu_id": gpu_id, "metrics": metrics, "total": len(metrics)}
 
 
