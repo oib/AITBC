@@ -486,8 +486,13 @@ async def optimize_inference(
     # the placeholder grows real behavior.
     authenticated: Annotated[dict[str, Any], Depends(require_gpu_api_key)],
 ):
-    """Optimize ML inference request for edge GPU"""
-    return svc.optimize_inference_for_edge(gpu_id, request.model_name, request.request_data)
+    """Optimize ML inference request for edge GPU — not implemented.
+
+    #3723: the service method this delegated to always answered
+    ``optimized: true`` without doing any optimization. 501 until a real
+    optimizer exists.
+    """
+    raise HTTPException(status_code=501, detail=_JOB_DISPATCH_NOT_IMPLEMENTED)
 
 
 @app.post("/v1/gpu/queue")
@@ -887,7 +892,6 @@ async def register_miner(
 
     try:
         miner_id = miner_data.get("miner_id", f"miner_{uuid4().hex[:8]}")
-        session_token = f"token_{uuid4().hex[:16]}"
         result = await session.execute(select(GPURegistry).where(GPURegistry.miner_id == miner_id))
         existing_gpus = result.scalars().all()
         if existing_gpus:
@@ -895,7 +899,9 @@ async def register_miner(
                 if gpu.status in BOOKABLE_GPU_STATUSES:
                     gpu.status = "available"
             await session.commit()
-        return {"status": "ok", "miner_id": miner_id, "session_token": session_token, "gpu_count": len(existing_gpus)}
+        # #3723: no session_token — nothing stores or checks one, so handing
+        # one out implied an auth session that does not exist.
+        return {"status": "ok", "miner_id": miner_id, "gpu_count": len(existing_gpus)}
     except Exception:
         logger.exception("Miner registration error")
         return JSONResponse(status_code=500, content={"error": "Internal server error"})
@@ -1007,9 +1013,12 @@ def update_miner_capabilities(
     session: Annotated[AsyncSession, Depends(get_session_dep)],
     authenticated: Annotated[dict[str, Any], Depends(require_gpu_api_key)],
 ):
-    """Update miner capabilities"""
-    capabilities = capabilities_data.get("capabilities", {})
-    return {"status": "ok", "miner_id": miner_id, "capabilities": capabilities}
+    """Update miner capabilities — not implemented.
+
+    #3723: this route returned ``ok`` and discarded the payload. There is no
+    miner-capabilities store; 501 until one exists.
+    """
+    raise HTTPException(status_code=501, detail=_JOB_DISPATCH_NOT_IMPLEMENTED)
 
 
 @app.delete("/v1/miners/{miner_id}")

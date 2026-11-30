@@ -305,10 +305,6 @@ class EdgeGPUService:
             logger.error("Failed to discover GPUs for miner %s: %s", miner_id, e)
             return {"miner_id": miner_id, "gpus": [], "registered": 0, "edge_optimized": 0, "error": str(e)}
 
-    def optimize_inference_for_edge(self, gpu_id: str, model_name: str, request_data: dict[str, Any]) -> dict[str, Any]:
-        """Optimize ML inference request for edge GPU"""
-        return {"gpu_id": gpu_id, "model_name": model_name, "optimized": True, "latency_reduction": 0.0}
-
     async def queue_job(self, gpu_id: str, client_id: str, priority: int, payload: dict[str, Any]) -> GPUJobQueue:
         """Enqueue a GPU job with a dynamic priority.
 
