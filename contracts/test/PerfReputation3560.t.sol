@@ -60,7 +60,7 @@ contract PerfReputation3560Test is Test {
     }
 
     function _metrics(address a) internal view returns (
-        uint256, uint256, uint256, uint256, uint256, uint256, uint256, uint256
+        uint256, uint256, uint256, uint256, uint256, uint256, uint256, uint256, uint256
     ) {
         return agg.agentMetrics(a);
     }
