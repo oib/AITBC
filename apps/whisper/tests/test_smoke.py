@@ -287,12 +287,12 @@ def test_transcribe_decode_failure_returns_400_and_frees_slot(monkeypatch) -> No
     _patch_probe(monkeypatch)
     monkeypatch.setattr(whisper_main, "_inflight", 0)
 
-    real_sync = whisper_main._transcribe_sync
-
-    def bad_decode(path, language, task, beam_size, paid_seconds=None):
+    # #3768: the 400 mapping now covers only the decode step — a ValueError
+    # raised inside _decode_audio_guarded is wrapped as _UndecodableMedia.
+    def bad_decode(path):
         raise ValueError("Invalid data found when processing input")
 
-    monkeypatch.setattr(whisper_main, "_transcribe_sync", bad_decode)
+    monkeypatch.setattr(whisper_main, "_decode_audio_guarded", bad_decode)
 
     try:
         _transcribe()
@@ -305,7 +305,8 @@ def test_transcribe_decode_failure_returns_400_and_frees_slot(monkeypatch) -> No
     # is admitted instead of answering 503 forever.
     assert whisper_main._inflight == 0
 
-    monkeypatch.setattr(whisper_main, "_transcribe_sync", real_sync)
+    # Restore the _patch_probe decode stub for the follow-up job.
+    monkeypatch.setattr(whisper_main, "_decode_audio_guarded", lambda path: None)
     resp = _transcribe()
     assert resp.status_code == 200
     assert len(fake.calls) == 1
