@@ -25,8 +25,9 @@ contract EscrowComputeRefund3510Test is Test {
     address provider = makeAddr("provider");
     address owner = address(this);
 
-    uint256 constant FLOOR = 0.1e18;
-    uint256 constant AMOUNT = 1e18;
+    uint256 constant FLOOR = 0.1e18; // reference floor: 1 GPU × 3600 s (#3528)
+    // Mock floor now scales with duration: 1 day → 24 × FLOOR = 2.4e18.
+    uint256 constant AMOUNT = 10e18;
     uint256 constant DURATION = 1 days;
 
     function setUp() public {

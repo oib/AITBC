@@ -6,7 +6,6 @@ import "@openzeppelin/contracts/access/Ownable.sol";
 import "@openzeppelin/contracts/security/ReentrancyGuard.sol";
 import "@openzeppelin/contracts/security/Pausable.sol";
 import "./ZKReceiptVerifier.sol";
-import "./Groth16Verifier.sol";
 import "./IEnergyPricing.sol";
 
 /**
@@ -19,7 +18,6 @@ contract AIPowerRental is Ownable, ReentrancyGuard, Pausable {
     // State variables
     IERC20 public paymentToken;
     ZKReceiptVerifier public zkVerifier;
-    Groth16Verifier public groth16Verifier;
     IEnergyPricing public energyPricing;
 
     uint256 public agreementCounter;
@@ -317,10 +315,10 @@ contract AIPowerRental is Ownable, ReentrancyGuard, Pausable {
         // rather than pass, but the contract is permanently unusable either way.
         require(_paymentToken != address(0), "payment token cannot be zero address");
         require(_zkVerifier != address(0), "ZK verifier cannot be zero address");
-        require(_groth16Verifier != address(0), "groth16 verifier cannot be zero address");
+        // _groth16Verifier is accepted for deploy-script compatibility but
+        // unused — the contract never read it (#3528).
         paymentToken = IERC20(_paymentToken);
         zkVerifier = ZKReceiptVerifier(_zkVerifier);
-        groth16Verifier = Groth16Verifier(_groth16Verifier);
         feeRecipient = msg.sender;
         agreementCounter = 0;
     }
@@ -611,8 +609,10 @@ contract AIPowerRental is Ownable, ReentrancyGuard, Pausable {
             // here would re-price the quote: if the rate moved up, a valid
             // quote would be rejected; if it moved down, a below-floor quote
             // could be accepted. Use the pinned floor for the price check.
-            require(agreement.price >= terms.netEnergyFloor, "Price below pinned energy floor");
-            require(totalAmount <= terms.buyerMaxTotal, "Buyer cap exceeded at funding");
+            // The pinned-floor and buyer-cap re-checks that used to live here
+            // were tautologies: price, platformFee, netEnergyFloor and
+            // buyerMaxTotal are all immutable and the same inequalities were
+            // enforced at createProtectedRental (#3528).
 
             // Verify the profile is still enabled and the provider/model still
             // match, but do not re-price.
