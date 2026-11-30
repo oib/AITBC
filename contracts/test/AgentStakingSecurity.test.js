@@ -307,7 +307,7 @@ describe("AgentStaking Security Tests", function () {
       ).to.emit(agentStaking, "SlashAppealRejected");
     });
 
-    it("should allow reporting malicious agent with reward", async function () {
+    it("should allow reporting malicious agent; proceeds go to the owner", async function () {
       // Set low accuracy (as oracle)
       await agentStaking.connect(oracle).updateAgentPerformance(
         agentWallet.address,
@@ -315,9 +315,13 @@ describe("AgentStaking Security Tests", function () {
         false
       );
 
-      // #1460: only authorized oracles may report; the reward is paid to the
-      // reporting oracle out of the slashed proceeds.
-      const reporterBalanceBefore = await paymentToken.balanceOf(oracle.address);
+      // #3543: only authorized oracles may report, but the slashed proceeds --
+      // including the share that would have been the reporter bounty -- go to
+      // the owner. The reporter is the same role that writes averageAccuracy,
+      // so paying it the bounty let one oracle manufacture the report it
+      // then collected on.
+      const oracleBalanceBefore = await paymentToken.balanceOf(oracle.address);
+      const ownerBalanceBefore = await paymentToken.balanceOf(owner.address);
 
       await expect(
         agentStaking.connect(oracle).reportMaliciousAgent(
@@ -326,8 +330,8 @@ describe("AgentStaking Security Tests", function () {
         )
       ).to.emit(agentStaking, "MaliciousAgentReported");
 
-      const reporterBalanceAfter = await paymentToken.balanceOf(oracle.address);
-      expect(reporterBalanceAfter).to.be.gt(reporterBalanceBefore);
+      expect(await paymentToken.balanceOf(oracle.address)).to.equal(oracleBalanceBefore);
+      expect(await paymentToken.balanceOf(owner.address)).to.be.gt(ownerBalanceBefore);
     });
 
     it("should not allow a non-oracle to report a malicious agent", async function () {

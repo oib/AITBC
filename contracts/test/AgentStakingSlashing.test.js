@@ -200,23 +200,43 @@ describe("AgentStaking slashing (SC-06)", function () {
       await staking.connect(oracle).updateAgentPerformance(agent.address, accuracy, false);
     }
 
-    it("pays a share of what this report slashed", async function () {
+    it("pays the whole slashed total to the owner, nothing to the reporter oracle", async function () {
+      // #3543: the reporter is an authorized oracle -- the same role that
+      // writes averageAccuracy -- so paying it the bounty let one oracle push
+      // an agent below the floor, report it, and collect a share of every
+      // staker's slash. The share now goes to the owner.
       await makeStakes(3);
       await reportableAgent();
-      const before = await token.balanceOf(oracle.address);
+      const oracleBefore = await token.balanceOf(oracle.address);
+      const ownerBefore = await token.balanceOf(owner.address);
 
       await staking.connect(oracle).reportMaliciousAgent(agent.address, "bad output");
 
       const slashed = (STAKE * DEFAULT_SLASH_PCT) / 100n * 3n;
+      expect(await token.balanceOf(oracle.address)).to.equal(oracleBefore);
+      expect((await token.balanceOf(owner.address)) - ownerBefore).to.equal(slashed);
+    });
+
+    it("still emits the reporter and the redirected bounty amount", async function () {
+      await makeStakes(3);
+      await reportableAgent();
+
+      const slashed = (STAKE * DEFAULT_SLASH_PCT) / 100n * 3n;
       const expectedReward = (slashed * (await staking.slashReporterReward())) / 10000n;
 
-      expect((await token.balanceOf(oracle.address)) - before).to.equal(expectedReward);
+      await expect(
+        staking.connect(oracle).reportMaliciousAgent(agent.address, "bad output"),
+      )
+        .to.emit(staking, "MaliciousAgentReported")
+        .withArgs(agent.address, oracle.address, expectedReward);
     });
 
     it("pays the reward only out of the proceeds this report slashed", async function () {
       // #1460: the owner's share is totalSlashed - reward and the reporter's
       // is reward -- together exactly the slashed total, so the reward can
-      // never draw on pooled principal of untouched stakes.
+      // never draw on pooled principal of untouched stakes. #3543 redirects
+      // the reporter share to the owner: owner gets the full slashed total,
+      // the reporting oracle gets nothing.
       await makeStakes(3);
       await reportableAgent();
 
@@ -227,8 +247,11 @@ describe("AgentStaking slashing (SC-06)", function () {
       const slashed = (STAKE * DEFAULT_SLASH_PCT) / 100n * 3n;
       const expectedReward = (slashed * (await staking.slashReporterReward())) / 10000n;
 
-      expect((await token.balanceOf(oracle.address)) - oracleBefore).to.equal(expectedReward);
-      expect((await token.balanceOf(owner.address)) - ownerBefore).to.equal(slashed - expectedReward);
+      expect(await token.balanceOf(oracle.address)).to.equal(oracleBefore);
+      expect((await token.balanceOf(owner.address)) - ownerBefore).to.equal(slashed);
+      // Sanity: the redirected share is still nonzero, so this test would
+      // catch a regression that simply stopped paying out.
+      expect(expectedReward).to.be.gt(0n);
     });
 
     it("rejects reports from non-oracles", async function () {
