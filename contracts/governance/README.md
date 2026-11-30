@@ -28,8 +28,10 @@ forge test     # run test/*.t.sol suites
 If `lib/` is empty (fresh clone), populate the pinned submodules first:
 
 ```shell
-forge install   # or: git submodule update --init --recursive
+git submodule update --init --recursive
 ```
 
 OpenZeppelin contracts resolve via the remapping in `foundry.toml`
 (`@openzeppelin/contracts/=lib/openzeppelin-contracts/contracts/`).
+
+The repository-root GitHub and Gitea CI workflows run `forge test` in `contracts/governance` as a separate step from the top-level contracts suite. The nested workflow is not discovered by root CI.
