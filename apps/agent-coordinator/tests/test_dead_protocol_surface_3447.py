@@ -84,6 +84,7 @@ def messaging_app():
 def send_client(monkeypatch, messaging_app):
     storage = MagicMock()
     storage.store_message = AsyncMock(return_value=True)
+    storage.mark_message_delivered = AsyncMock(return_value=True)  # #3445 send-path interface
     storage.get_message = AsyncMock(return_value=None)
     storage.update_message_status = AsyncMock(return_value=True)
     cm = MagicMock()
