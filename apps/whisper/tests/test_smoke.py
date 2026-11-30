@@ -11,6 +11,7 @@ lifespan handler loads a faster-whisper model, which must not run in tests.
 from __future__ import annotations
 
 import asyncio
+from types import SimpleNamespace
 
 from fastapi import HTTPException
 import importlib.util
@@ -81,10 +82,11 @@ class _FakeUpload:
 
 
 class _FakeRequest:
-    """Minimal stand-in for fastapi.Request — only .headers is read (#2365)."""
+    """Minimal stand-in for fastapi.Request — only .headers and .state are read."""
 
     def __init__(self, headers: dict | None = None) -> None:
         self.headers = headers or {}
+        self.state = SimpleNamespace()
 
 
 def _patch_probe(monkeypatch, seconds: float | None = 60.0) -> None:
@@ -436,7 +438,8 @@ def test_transcribe_reports_duration_minutes_billing(monkeypatch) -> None:
             "X-Job-Id": "job-W1",
         }
     )
-    _transcribe(request=request, job={"provider_address": "0xProvider1"})
+    request.state.whisper_job = {"provider_address": "0xProvider1"}
+    _transcribe(request=request)
     report.assert_awaited_once()
     call = report.await_args
     assert call.args[0] is request
