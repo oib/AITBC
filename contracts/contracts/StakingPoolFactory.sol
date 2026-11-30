@@ -196,6 +196,16 @@ contract StakingPoolFactory is IStakingPoolFactory, Ownable, ReentrancyGuard, Pa
     }
 
     /**
+     * @dev #3575: re-resolve registry integrations after ContractRegistry
+     * updateContract repoints an id — initialize() caches these once and
+     * would otherwise keep calling the stale implementation.
+     */
+    function refreshDependencies() external onlyOwner {
+        performanceAggregator = IPerformanceAggregator(registry.getContract(keccak256(abi.encodePacked("PerformanceAggregator"))));
+        rewardDistributor = IRewardDistributor(registry.getContract(keccak256(abi.encodePacked("RewardDistributor"))));
+    }
+
+    /**
      * @dev Upgrade the contract
      */
     function upgrade(address newImplementation) external override onlyOwner {

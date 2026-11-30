@@ -9,7 +9,7 @@ import "../interfaces/IModularContracts.sol";
 /**
  * @title ContractRegistry
  * @dev Central registry for all modular puzzle pieces
- * @notice Enables seamless inter-contract communication and supports upgrades
+ * @notice Enables seamless inter-contract communication and tracks contract versions
  */
 contract ContractRegistry is IContractRegistry, Ownable, ReentrancyGuard, Pausable {
 
@@ -72,11 +72,16 @@ contract ContractRegistry is IContractRegistry, Ownable, ReentrancyGuard, Pausab
     }
 
     /**
-     * @dev Upgrade the registry version
+     * @dev #3575: not supported — the registry is not proxy-deployed, so
+     * there is no implementation slot to repoint. The previous body
+     * ignored `newImplementation` and bumped `version`, which desynced
+     * getVersion() from contractVersions[registryId] and told callers an
+     * upgrade had happened when nothing had changed. Required by
+     * IModularContracts, hence present.
      */
-    function upgrade(address /*newImplementation*/) external override onlyOwner {
-        version++;
-        emit ContractUpdated(keccak256(abi.encodePacked("ContractRegistry")), address(this), address(this));
+    function upgrade(address newImplementation) external override onlyOwner {
+        newImplementation; // silence unused-parameter warning
+        revert("upgrade not supported: registry is not proxy-deployed; redeploy and update dependents");
     }
 
     /**

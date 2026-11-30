@@ -174,6 +174,25 @@ contract RewardDistributor is IRewardDistributor, Ownable, ReentrancyGuard, Paus
     }
 
     /**
+     * @dev #3575: re-resolve registry integrations after ContractRegistry
+     * updateContract repoints an id — initialize() caches these once and
+     * would otherwise keep calling the stale implementation. A deregistered
+     * id resolves back to address(0).
+     */
+    function refreshDependencies() external onlyOwner {
+        try registry.getContract(keccak256(abi.encodePacked("PerformanceAggregator"))) returns (address perfAddress) {
+            performanceAggregator = perfAddress;
+        } catch {
+            performanceAggregator = address(0);
+        }
+        try registry.getContract(keccak256(abi.encodePacked("StakingPoolFactory"))) returns (address stakingAddress) {
+            stakingPoolFactory = stakingAddress;
+        } catch {
+            stakingPoolFactory = address(0);
+        }
+    }
+
+    /**
      * @dev Upgrade the contract
      */
     function upgrade(address newImplementation) external override onlyOwner {
