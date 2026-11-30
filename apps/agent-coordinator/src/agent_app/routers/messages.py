@@ -338,6 +338,11 @@ async def _existing_message_response(message_id: str, req: SendMessageRequest) -
         return None
     if not existing:
         return None
+    # #3442: the idempotent replay is only for the original sender — a
+    # different caller gets 409 so the lookup cannot be used to learn
+    # another message's sender/recipient/status (or squat its id).
+    if existing.get("sender") != req.sender:
+        raise HTTPException(status_code=409, detail="message_id already used by a different sender")
     return {
         "status": "success",
         "message_id": message_id,
@@ -508,15 +513,18 @@ async def send_encrypted_message(request: Request, req: SendMessageRequest) -> d
         _assert_payload_within_message_size(req.content, "message content")
         message_id = req.message_id or f"msg_{datetime.now(UTC).strftime('%Y%m%d%H%M%S')}_{uuid.uuid4().hex[:8]}"
 
+        # Phase A envelope verification (agent-signed-envelopes.md §5):
+        # advisory verifies-and-logs and stamps ``signature_status``; enforce
+        # rejects. ``disabled`` (the in-code default) changes nothing.
+        # #3442: verify BEFORE the idempotency lookup — previously an
+        # anonymous caller could probe message_ids and read back the stored
+        # sender/recipient/status of a message they never sent.
+        signature_status = await _verify_and_gate_signature(req, message_id)
+
         # Idempotency check: return the existing record if present.
         existing_response = await _existing_message_response(message_id, req)
         if existing_response is not None:
             return existing_response
-
-        # Phase A envelope verification (agent-signed-envelopes.md §5):
-        # advisory verifies-and-logs and stamps ``signature_status``; enforce
-        # rejects. ``disabled`` (the in-code default) changes nothing.
-        signature_status = await _verify_and_gate_signature(req, message_id)
 
         message_data = _prepare_message_data(req, signature_status)
 
@@ -923,6 +931,20 @@ async def broadcast_message(request_http: Request, request: BroadcastRequest, pr
         raise HTTPException(status_code=500, detail="Internal server error") from e
 
 
+def _require_message_id_route_auth(principal: AgentPrincipal | None) -> None:
+    """#3442: authenticate before any storage lookup on the /id routes.
+
+    Previously a missing id answered 404 while an existing one answered
+    401/403 — an existence oracle for anonymous callers. ``disabled`` mode
+    keeps the documented open read; advisory/enforce require a principal
+    up front, mirroring ``_authorize_message_party``.
+    """
+    if settings.agent_msg_signature_mode == "disabled":
+        return
+    if principal is None:
+        raise HTTPException(status_code=401, detail="agent authentication required", headers={"WWW-Authenticate": "Bearer"})
+
+
 @router.get("/id/{message_id}")
 @rate_limit(rate=200, per=60)
 async def get_message(request: Request, message_id: str, principal: OptionalAgent) -> dict[str, Any]:
@@ -931,6 +953,7 @@ async def get_message(request: Request, message_id: str, principal: OptionalAgen
     Enforce mode: only a party to the message (sender or receiver — or an
     admin) may read it; advisory/disabled keep the open read."""
     try:
+        _require_message_id_route_auth(principal)
         if not state.message_storage:
             raise HTTPException(status_code=503, detail="Message storage not available")
         message = await state.message_storage.get_message(message_id)
@@ -956,6 +979,7 @@ async def mark_message_read(request: Request, message_id: str, principal: Option
     the read flag is the receiver's state, so the sender may not flip it;
     advisory/disabled keep the open behaviour."""
     try:
+        _require_message_id_route_auth(principal)
         if not state.message_storage:
             raise HTTPException(status_code=503, detail="Message storage not available")
         message = await state.message_storage.get_message(message_id)
