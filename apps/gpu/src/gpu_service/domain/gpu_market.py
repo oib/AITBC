@@ -234,6 +234,7 @@ class GPUJobStatus(StrEnum):
     RUNNING = "running"
     COMPLETED = "completed"
     CANCELLED = "cancelled"
+    FAILED = "failed"
 
 
 class GPUJobQueue(GpuBase, table=True):

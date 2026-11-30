@@ -582,6 +582,46 @@ async def complete_gpu_queue(
     }
 
 
+@app.post("/v1/gpu/queue/{job_id}/fail")
+async def fail_gpu_queue(
+    job_id: str,
+    svc: Annotated[EdgeGPUService, Depends(get_edge_service)],
+    authenticated: Annotated[dict[str, Any], Depends(require_gpu_api_key)],
+) -> Any:
+    """Mark a running GPU job as failed (#3726)."""
+    try:
+        job = await svc.fail_job(job_id)
+    except JobStateError as e:
+        return JSONResponse(status_code=409, content={"error": str(e)})
+    if not job:
+        return JSONResponse(status_code=404, content={"error": "Job not found"})
+    return {
+        "job_id": job.id,
+        "status": job.status.value,
+        "completed_at": job.completed_at.isoformat() if job.completed_at else None,
+    }
+
+
+@app.post("/v1/gpu/queue/{job_id}/cancel")
+async def cancel_gpu_queue(
+    job_id: str,
+    svc: Annotated[EdgeGPUService, Depends(get_edge_service)],
+    authenticated: Annotated[dict[str, Any], Depends(require_gpu_api_key)],
+) -> Any:
+    """Cancel a queued or running GPU job (#3726)."""
+    try:
+        job = await svc.cancel_job(job_id)
+    except JobStateError as e:
+        return JSONResponse(status_code=409, content={"error": str(e)})
+    if not job:
+        return JSONResponse(status_code=404, content={"error": "Job not found"})
+    return {
+        "job_id": job.id,
+        "status": job.status.value,
+        "completed_at": job.completed_at.isoformat() if job.completed_at else None,
+    }
+
+
 def _gpu_register_payload(signed_tx: dict[str, Any]) -> tuple[dict[str, Any], str, str] | JSONResponse:
     if signed_tx.get("type") != "GPU_REGISTER":
         return JSONResponse(status_code=400, content={"error": "GPU offer requires a signed GPU_REGISTER transaction"})
