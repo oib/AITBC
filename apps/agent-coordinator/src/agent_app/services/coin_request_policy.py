@@ -189,15 +189,20 @@ def has_prior_grant(session: Session, sender: str, wallet_address: str) -> bool:
     The sender check stays as well. It costs one clause and catches an agent asking twice for
     two different wallets, which the destination check alone would allow.
 
-    Rows past their ``expires_at`` do not count: an approved grant that expired
-    unexecuted can never be spent, so treating it as a prior grant would block
-    the pair forever (#1579).
+    Rows past their ``expires_at`` do not count *unless they were paid*:
+    an approved grant that expired unexecuted can never be spent, so
+    treating it as a prior grant would block the pair forever (#1579).
+    A paid row (``transaction_hash`` set — a settled hash or an in-flight
+    ``claiming:`` marker) counts forever, matching the WS path's
+    ``_has_received_initial_coins`` — otherwise the same wallet or sender
+    is auto-granted again every day the row ages past ``expires_at``
+    (#3404).
     """
     return (
         session.query(CoinRequest)
         .filter(
             CoinRequest.status == CoinRequestStatus.APPROVED,
-            _unexpired(),
+            or_(_unexpired(), CoinRequest.transaction_hash.isnot(None)),
             or_(
                 CoinRequest.sender == sender,
                 func.lower(CoinRequest.wallet_address).in_(address_spellings(wallet_address)),
