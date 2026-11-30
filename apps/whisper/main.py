@@ -41,6 +41,14 @@ _compute_type = os.getenv("WHISPER_COMPUTE_TYPE", "float16")
 # throttling band. Raise MemoryMax and these together, or neither.
 _MAX_UPLOAD_BYTES = int(os.getenv("WHISPER_MAX_UPLOAD_MB", "100")) * 1024 * 1024
 _MAX_AUDIO_SECONDS = float(os.getenv("WHISPER_MAX_AUDIO_MINUTES", "15")) * 60
+# AUDIT-WH-DURATION-CAP-TRUSTS-CONTAINER-HEADER-1 (#3766): the header probe
+# only refuses early — a container whose Duration element lies (a plain
+# unchecksummed float in Matroska/WebM) used to decode whole: unbounded PCM
+# in memory and an attested duration the settlement then clamped to the
+# buyer-sized lock. The decode itself is now bounded: the resampler output
+# is 16 kHz mono float32, so the cap is a sample count.
+_MAX_AUDIO_SAMPLES = int(_MAX_AUDIO_SECONDS * 16000)
+_WHISPER_SAMPLE_RATE = 16000
 # Matches the bound coordinator-api already declares on WhisperRequest.beam_size
 # (ge=1, le=10). That contract existed; this service simply never enforced it.
 _MAX_BEAM_SIZE = int(os.getenv("WHISPER_MAX_BEAM_SIZE", "10"))
@@ -338,6 +346,18 @@ def _audio_seconds(path: str) -> float | None:
         return None
 
 
+class _AudioTooLongError(Exception):
+    """Decoded PCM exceeded ``_MAX_AUDIO_SECONDS`` — mapped to 413.
+
+    Deliberately not a ``ValueError``: ``_decode_errors`` would relabel it
+    a generic 400 'Undecodable audio' and hide the real refusal.
+    """
+
+
+class _PaidAllowanceExceeded(Exception):
+    """Decoded audio exceeds what the job's escrow covers — mapped to 402."""
+
+
 def _decode_audio_guarded(path: str):
     """Decode the upload to 16 kHz mono float32 PCM under the media guard.
 
@@ -354,28 +374,75 @@ def _decode_audio_guarded(path: str):
     import numpy as np
 
     chunks: list[Any] = []
+    total_samples = 0
     with av.open(path, options=pyav_open_options()) as container:
         stream = next((s for s in container.streams if s.type == "audio"), None)
         if stream is None:
             raise ValueError("container has no audio stream")
-        resampler = av.AudioResampler(format="fltp", layout="mono", rate=16000)
+        resampler = av.AudioResampler(format="fltp", layout="mono", rate=_WHISPER_SAMPLE_RATE)
+
+        def _drain(resampled_frames: Any) -> None:
+            nonlocal total_samples
+            for resampled in resampled_frames:
+                chunk = resampled.to_ndarray().reshape(-1)
+                total_samples += chunk.size
+                if total_samples > _MAX_AUDIO_SAMPLES:
+                    raise _AudioTooLongError(f"decoded audio exceeds the {_MAX_AUDIO_SECONDS / 60:.0f} minute limit")
+                chunks.append(chunk)
+
         for frame in container.decode(stream):
-            for resampled in resampler.resample(frame):
-                chunks.append(resampled.to_ndarray().reshape(-1))
-        for resampled in resampler.resample(None):
-            chunks.append(resampled.to_ndarray().reshape(-1))
+            _drain(resampler.resample(frame))
+        _drain(resampler.resample(None))
     if not chunks:
         raise ValueError("container decoded to zero audio frames")
     return np.concatenate(chunks).astype(np.float32)
 
 
-def _transcribe_sync(path: str, language: str | None, task: str, beam_size: int) -> dict:
+def _paid_audio_seconds(job: dict[str, Any] | None) -> float | None:
+    """Seconds of audio the job's escrow covers at the offer's audio-minute price.
+
+    #3766: the CLI sizes the escrow from the container's *declared* duration,
+    which the buyer controls — a WebM whose header says 60 s locks ~1 minute
+    while decoding 30. The market verify response now carries the locked
+    amount and the offer's unit price, so the service can refuse decoded
+    audio that costs more than was paid *before* running the model. Returns
+    None when the job cannot price audio per minute (flat-price offers have
+    no underbilling vector) or the fields are absent — older market builds
+    simply keep the previous behaviour.
+    """
+    job = job or {}
+    if job.get("price_unit") != "per_audio_min":
+        return None
+    try:
+        from decimal import Decimal, InvalidOperation
+
+        lock = Decimal(str(job.get("escrow_amount")))
+        price = Decimal(str(job.get("unit_price")))
+    except (InvalidOperation, ValueError, TypeError):
+        return None
+    if not lock.is_finite() or not price.is_finite() or lock <= 0 or price <= 0:
+        return None
+    return float(lock / price) * 60
+
+
+def _transcribe_sync(path: str, language: str | None, task: str, beam_size: int, paid_seconds: float | None = None) -> dict:
     """Decode under the guard, run the blocking model call, drain segments.
 
     Everything in here is synchronous and CPU/GPU-bound; callers must run it
     via ``asyncio.to_thread`` so the event loop stays responsive (#1422).
     """
     audio = _decode_audio_guarded(path)
+    # Tests stub the decode with non-ndarray sentinels; the real path always
+    # returns a 1-D float32 array, so an unmeasurable shape simply skips the
+    # paid-allowance comparison rather than breaking the caller.
+    shape = getattr(audio, "shape", None)
+    real_seconds = shape[0] / _WHISPER_SAMPLE_RATE if shape else 0.0
+    if paid_seconds is not None and real_seconds > paid_seconds:
+        # #3766: the decoded length — not the buyer-written header — decides
+        # whether the escrow covers this job. Refuse before the model runs.
+        raise _PaidAllowanceExceeded(
+            f"decoded audio is {real_seconds / 60:.1f} minutes; the job escrow covers {paid_seconds / 60:.1f}"
+        )
     segments, info = _model.transcribe(
         audio,
         beam_size=beam_size,
@@ -402,7 +469,9 @@ def _transcribe_sync(path: str, language: str | None, task: str, beam_size: int)
     }
 
 
-async def _transcribe_job(tmp_path: str, language: str | None, task: str, beam_size: int) -> dict:
+async def _transcribe_job(
+    tmp_path: str, language: str | None, task: str, beam_size: int, job: dict[str, Any] | None = None
+) -> dict:
     """Probe, decode and clean up — owning ``tmp_path`` and the ``_inflight``
     slot for the whole worker-thread lifetime.
 
@@ -443,7 +512,14 @@ async def _transcribe_job(tmp_path: str, language: str | None, task: str, beam_s
                 detail=(f"Audio is {seconds / 60:.1f} minutes; the limit is {_MAX_AUDIO_SECONDS / 60:.0f} minutes"),
             )
         try:
-            return await asyncio.to_thread(_transcribe_sync, tmp_path, language, task, beam_size)
+            return await asyncio.to_thread(_transcribe_sync, tmp_path, language, task, beam_size, _paid_audio_seconds(job))
+        except _AudioTooLongError:
+            raise HTTPException(
+                status_code=413,
+                detail=(f"Audio is over the {_MAX_AUDIO_SECONDS / 60:.0f} minute limit"),
+            ) from None
+        except _PaidAllowanceExceeded as exc:
+            raise HTTPException(status_code=402, detail=str(exc)) from None
         except _decode_errors() as exc:
             # The container probe passed but the decoder still could not turn
             # the upload into PCM — a corrupt or truncated stream, or a track
@@ -511,7 +587,7 @@ async def transcribe(
     # times out — the client is gone either way, but the slot must not be
     # recycled under a still-running decode. wait_for only abandons the await;
     # the shielded job keeps the slot until the thread returns.
-    decode = asyncio.ensure_future(_transcribe_job(tmp_path, language, task, beam_size))
+    decode = asyncio.ensure_future(_transcribe_job(tmp_path, language, task, beam_size, job))
     decode.add_done_callback(_consume_task_exception)
     t_start = time.time()
     try:
