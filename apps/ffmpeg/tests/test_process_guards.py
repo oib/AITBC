@@ -9,10 +9,12 @@ from __future__ import annotations
 
 import asyncio
 import importlib.util
+import json
 import subprocess
 from pathlib import Path
 
 import pytest
+from fastapi import HTTPException
 from fastapi.testclient import TestClient
 
 import aitbc.shop_gate as shop_gate
@@ -189,6 +191,38 @@ def test_process_releases_slot_on_ffmpeg_failure(monkeypatch) -> None:
     assert ffmpeg_main._inflight == 0
 
 
+@pytest.mark.parametrize("overrides", [{"codec": "vp9"}, {"output_format": "webm"}, {"resolution": "900p"}])
+def test_process_rejects_unservable_codec_format_or_resolution(monkeypatch, overrides):
+    async def hwaccel_ready():
+        return None
+
+    async def fail_spool(*args):
+        raise AssertionError("invalid request reached spool")
+
+    monkeypatch.setattr(ffmpeg_main, "_hw_accel", "cuda")
+    monkeypatch.setattr(ffmpeg_main, "_require_hwaccel", hwaccel_ready)
+    monkeypatch.setattr(ffmpeg_main, "_spool_upload", fail_spool)
+    with pytest.raises(HTTPException) as refused:
+        _process(**overrides)
+    assert refused.value.status_code == 400
+
+
+def test_process_normalizes_used_parameter_values(monkeypatch) -> None:
+    monkeypatch.setattr(ffmpeg_main, "_hw_accel", "cuda")
+    _fake_ffmpeg_run(monkeypatch)
+    resp = _process(codec=" H264 ", resolution=" 720P ", bitrate="5")
+    assert resp.status_code == 200
+    body = json.loads(resp.body)
+    assert body["codec"] == "h264"
+    assert body["resolution"] == "720p"
+    assert body["bitrate"] == "5M"
+
+    cmd = ffmpeg_main._build_ffmpeg_cmd("h264", "5M", "720p", "in.mp4", "out.mp4")
+    assert cmd[cmd.index("-vf") + 1] == "scale=1280:720:force_original_aspect_ratio=decrease:force_divisible_by=2"
+    original = ffmpeg_main._build_ffmpeg_cmd("h264", "5M", "original", "in.mp4", "out.mp4")
+    assert "-vf" not in original
+
+
 # --- argv shape ---
 
 
@@ -209,7 +243,7 @@ def test_process_builds_expected_argv(monkeypatch) -> None:
     monkeypatch.setattr(ffmpeg_main, "_run_cmd", fake_run)
     monkeypatch.setattr(ffmpeg_main, "_ipfs_add_file", lambda path, name: "bafycid")
 
-    resp = _process(codec="hevc", bitrate="2500k", output_format="webm")
+    resp = _process(codec="hevc", bitrate="2500k", output_format="mkv")
     assert resp.status_code == 200
     cmd = next(c for c in captured if "-c:v" in c)
     assert cmd[cmd.index("-c:v") + 1] == "hevc_nvenc"
@@ -350,7 +384,8 @@ def test_validate_process_params_rejects_unknown_codec_label() -> None:
     assert _http_status(ei.value) == 400
 
 
-def test_validate_process_params_accepts_documented_codecs() -> None:
+def test_validate_process_params_accepts_documented_codecs(monkeypatch) -> None:
+    monkeypatch.setattr(ffmpeg_main, "_hw_accel", "none")
     for codec in ("h264", "hevc", "vp9"):
         key, _bitrate, _fmt = ffmpeg_main._validate_process_params(codec, "5M", "mp4")
         assert key == codec

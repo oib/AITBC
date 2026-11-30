@@ -18,6 +18,8 @@ island
 
 **Optional**
 
+Resolution accepts `1080p` (the default), `720p`, `480p`, or `original`. Named resolutions fit the video inside that width-and-height box while preserving aspect ratio and rounding to encoder-compatible even dimensions; `original` disables scaling. CUDA encoding supports `h264` and `hevc` only. WebM requires `vp9`, so WebM output is not available under the default CUDA configuration.
+
 ## Service
 
 1 systemd service(s): aitbc-ffmpeg.service
