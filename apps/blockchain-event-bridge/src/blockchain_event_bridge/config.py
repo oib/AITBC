@@ -44,10 +44,6 @@ class Settings(ServiceSettings):
     # 0 restores act-on-first-delivery (dedup still applies).
     block_finality_depth: int = Field(default=12, ge=0)
 
-    # Coordinator API
-    coordinator_api_url: str = Field(default="http://localhost:8203")
-    coordinator_api_key: str | None = Field(default=None)
-
     # Event subscription filters
     subscribe_blocks: bool = Field(default=True)
     # CE-009: the gossip "transactions" topic is PUBLIC_GOSSIP_TOPICS —
@@ -65,11 +61,6 @@ class Settings(ServiceSettings):
     market_address: str | None = Field(default=None)
     bounty_address: str | None = Field(default=None)
     bridge_address: str | None = Field(default=None)
-
-    # Action handler enable/disable flags
-    enable_agent_daemon_trigger: bool = Field(default=True)
-    enable_coordinator_api_trigger: bool = Field(default=True)
-    enable_market_trigger: bool = Field(default=True)
 
     # Polling interval for contract event subscriber sleep
     polling_interval_seconds: int = Field(default=60)
