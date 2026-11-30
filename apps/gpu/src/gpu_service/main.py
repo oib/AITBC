@@ -33,7 +33,7 @@ from aitbc.middleware import (
 )
 
 from .config import settings  # noqa: E402
-from .domain.gpu_market import BOOKABLE_GPU_STATUSES  # noqa: E402
+from .domain.gpu_market import BOOKABLE_GPU_STATUSES, GPUArchitecture  # noqa: E402
 from .services.edge_gpu_service import EdgeGPUService, JobStateError, probe_cuda_version
 from .storage import get_session, init_db
 
@@ -432,15 +432,12 @@ async def update_gpu(
 async def get_consumer_gpu_profiles(
     svc: Annotated[EdgeGPUService, Depends(get_edge_service)],
     authenticated: Annotated[dict[str, Any], Depends(require_gpu_api_key)],
-    architecture: str | None = None,
+    architecture: GPUArchitecture | None = None,
     edge_optimized: bool | None = None,
     min_memory_gb: int | None = None,
 ):
     """Get consumer GPU profiles"""
-    from .domain.gpu_market import GPUArchitecture
-
-    arch = GPUArchitecture(architecture) if architecture else None
-    return await svc.list_profiles(architecture=arch, edge_optimized=edge_optimized, min_memory_gb=min_memory_gb)
+    return await svc.list_profiles(architecture=architecture, edge_optimized=edge_optimized, min_memory_gb=min_memory_gb)
 
 
 # #3727: edge GPU metrics have a reader (EdgeGPUService.list_metrics /
