@@ -61,6 +61,10 @@ contract AgentStaking is Ownable, ReentrancyGuard, Pausable, EIP712 {
         StakeStatus status;
         uint256 accumulatedRewards;
         uint256 lastRewardTime;
+        // APY/tier snapshot (#3535): for an ACTIVE stake the live values are
+        // derived from the agent's current tier at read time; these fields
+        // are written at creation and refreshed on addToStake, and are the
+        // historical record once the stake leaves ACTIVE.
         uint256 currentAPY;
         PerformanceTier agentTier;
         bool autoCompound;
@@ -114,12 +118,12 @@ contract AgentStaking is Ownable, ReentrancyGuard, Pausable, EIP712 {
     mapping(address => uint256[]) public stakerStakes;
     mapping(address => uint256[]) public agentStakes;
     // Active stakes per agent (#1465). agentStakes is append-only history --
-    // completed, unbonded and slashed ids are never removed -- so iterating it
-    // to refresh stake APYs on a tier change grows without bound and can
-    // exceed the block gas limit, permanently freezing tier/APY updates for
-    // that agent. agentActiveStakes holds only stakes that can still accrue
-    // APY and is kept in sync on every status transition by
-    // _addAgentActiveStake / _removeAgentActiveStake (O(1) swap-remove).
+    // completed, unbonded and slashed ids are never removed. agentActiveStakes
+    // holds only stakes that can still accrue APY and is kept in sync on
+    // every status transition by _addAgentActiveStake / _removeAgentActiveStake
+    // (O(1) swap-remove); it backs getAgentActiveStakes. The tier-change loop
+    // it was built for was removed in #3535 -- stake APY/tier are now derived
+    // lazily at read time, so no refresh pass exists to bound.
     mapping(address => uint256[]) public agentActiveStakes;
     // Position of stakeId inside agentActiveStakes[stakes[stakeId].agentWallet].
     // A stake belongs to exactly one agent, so a single index map suffices.
@@ -453,13 +457,16 @@ contract AgentStaking is Ownable, ReentrancyGuard, Pausable, EIP712 {
         Stake storage stake = stakes[_stakeId];
         require(stake.status == StakeStatus.ACTIVE, "Stake not active");
 
-        // Calculate new APY
+        // Calculate new APY against the agent's live tier (#3535): the stored
+        // snapshot may lag a tier change, and both fields are refreshed here
+        // so they stay meaningful until the stake's next touch.
         uint256 newTotalAmount = stake.amount + _additionalAmount;
-        uint256 newAPY = _calculateAPY(stake.agentWallet, stake.lockPeriod, stake.agentTier);
+        (uint256 newAPY, PerformanceTier liveTier) = _effectiveStakeTerms(stake);
 
         // Update stake
         stake.amount = newTotalAmount;
         stake.currentAPY = newAPY;
+        stake.agentTier = liveTier;
 
         // Update agent metrics
         _updateAgentMetrics(stake.agentWallet, _additionalAmount, true);
@@ -776,6 +783,9 @@ contract AgentStaking is Ownable, ReentrancyGuard, Pausable, EIP712 {
         bool autoCompound
     ) {
         Stake storage stake = stakes[_stakeId];
+        // ACTIVE stakes report the agent's live tier/APY (#3535); settled
+        // stakes keep the stored historical snapshot.
+        (uint256 apy, PerformanceTier tier) = _effectiveStakeTerms(stake);
         return (
             stake.staker,
             stake.agentWallet,
@@ -785,8 +795,8 @@ contract AgentStaking is Ownable, ReentrancyGuard, Pausable, EIP712 {
             stake.endTime,
             stake.status,
             stake.accumulatedRewards,
-            stake.currentAPY,
-            stake.agentTier,
+            apy,
+            tier,
             stake.autoCompound
         );
     }
@@ -848,7 +858,8 @@ contract AgentStaking is Ownable, ReentrancyGuard, Pausable, EIP712 {
         }
 
         uint256 timeElapsed = block.timestamp - stake.lastRewardTime;
-        uint256 yearlyRewards = (stake.amount * stake.currentAPY) / 10000;
+        (uint256 apy,) = _effectiveStakeTerms(stake);
+        uint256 yearlyRewards = (stake.amount * apy) / 10000;
         uint256 currentRewards = (yearlyRewards * timeElapsed) / 365 days;
 
         return stake.accumulatedRewards + currentRewards;
@@ -929,7 +940,8 @@ contract AgentStaking is Ownable, ReentrancyGuard, Pausable, EIP712 {
         }
 
         uint256 timeElapsed = block.timestamp - stake.lastRewardTime;
-        uint256 yearlyRewards = (stake.amount * stake.currentAPY) / 10000;
+        (uint256 apy,) = _effectiveStakeTerms(stake);
+        uint256 yearlyRewards = (stake.amount * apy) / 10000;
         uint256 currentRewards = (yearlyRewards * timeElapsed) / 365 days;
 
         stake.accumulatedRewards += currentRewards;
@@ -946,6 +958,25 @@ contract AgentStaking is Ownable, ReentrancyGuard, Pausable, EIP712 {
     function _getAgentTier(address _agentWallet) internal view returns (PerformanceTier) {
         AgentMetrics storage metrics = agentMetrics[_agentWallet];
         return metrics.currentTier;
+    }
+
+    /**
+     * @dev The APY and tier a stake effectively accrues at (#3535). ACTIVE
+     * stakes follow the agent's live tier: tier changes no longer rewrite
+     * every stake's stored fields, so stake.currentAPY/agentTier are only a
+     * snapshot refreshed at creation and on addToStake. Non-ACTIVE stakes
+     * return their stored historical values -- they can no longer accrue.
+     */
+    function _effectiveStakeTerms(
+        Stake storage stake
+    ) internal view returns (uint256 apy, PerformanceTier tier) {
+        if (stake.status == StakeStatus.ACTIVE) {
+            tier = _getAgentTier(stake.agentWallet);
+            apy = _calculateAPY(stake.agentWallet, stake.lockPeriod, tier);
+        } else {
+            apy = stake.currentAPY;
+            tier = stake.agentTier;
+        }
     }
 
     function _calculateAgentTier(address _agentWallet) internal view returns (PerformanceTier) {
@@ -1551,20 +1582,14 @@ contract AgentStaking is Ownable, ReentrancyGuard, Pausable, EIP712 {
         if (newTier != oldTier) {
             metrics.currentTier = newTier;
 
-            // Update APY for all active stakes on this agent. Walks
-            // agentActiveStakes (#1465) -- only stakes that can still accrue
-            // APY -- instead of the append-only agentStakes history, so the
-            // cost no longer grows with an agent's lifetime stake count.
-            uint256[] storage stakesForAgent = agentActiveStakes[_agentWallet];
-            for (uint256 i = 0; i < stakesForAgent.length; i++) {
-                uint256 stakeId = stakesForAgent[i];
-                Stake storage stake = stakes[stakeId];
-                if (stake.status == StakeStatus.ACTIVE) {
-                    stake.currentAPY = _calculateAPY(_agentWallet, stake.lockPeriod, newTier);
-                    stake.agentTier = newTier;
-                }
-            }
-
+            // #3535: no per-stake refresh here. Rewriting currentAPY/agentTier
+            // on every ACTIVE stake cost ~35k gas per stake, so a few hundred
+            // staked positions could push a tier change past the block gas
+            // limit and freeze the agent's tier. ACTIVE stakes now derive
+            // APY/tier lazily from the agent's live tier at read time
+            // (_effectiveStakeTerms), which yields identical reward values --
+            // the old loop applied the new APY retroactively to the whole
+            // lastRewardTime window anyway.
             emit AgentTierUpdated(_agentWallet, oldTier, newTier, metrics.tierScore);
         }
     }
