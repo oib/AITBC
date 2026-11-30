@@ -1,6 +1,7 @@
 import asyncio
 import inspect
 import json
+import math
 import os
 import re
 import time
@@ -1256,9 +1257,15 @@ def _legacy_provider_signature_covered(agent: str, action: str, task_id: str, bo
     if not (isinstance(signature, str) and signature and signed_at is not None):
         return None
     try:
-        skew = abs(datetime.now(UTC).timestamp() - float(signed_at))
+        signed_at_value = float(signed_at)
     except (TypeError, ValueError):
         raise HTTPException(status_code=403, detail="Invalid signed_at") from None
+    # #3391: NaN parses fine and makes the skew NaN — ``nan > skew`` is
+    # False, so a non-finite signed_at would never go stale. Only a finite
+    # timestamp can prove freshness.
+    if not math.isfinite(signed_at_value):
+        raise HTTPException(status_code=403, detail="Invalid signed_at")
+    skew = abs(datetime.now(UTC).timestamp() - signed_at_value)
     if skew > _CALLER_SIG_MAX_SKEW_SECONDS:
         raise HTTPException(status_code=403, detail="Stale caller signature")
     base_signed: dict[str, Any] = {"action": action, "task_id": task_id, "signed_at": signed_at}
@@ -1284,6 +1291,12 @@ async def _require_provider_signature(entry: Any, action: str, task_id: str, bod
     Returns True when the accepted proof also covers a presented
     ``result_ref``. Legacy callers that sign the pre-#3389 shape remain
     accepted, but their unsigned ref is ignored for the proxy.
+
+    #3391: a body carrying ``agent_signature`` commits to the req-v1 form —
+    it is verified FIRST so its nonce is always consumed. Checking the
+    nonce-less legacy form first let a dual-signed body replay forever:
+    every retry took the legacy path and the req-v1 nonce was never spent.
+    A presented-but-invalid req-v1 signature gets no legacy fallback.
     """
     agent = (entry.agent or "").strip()
     if not agent:
@@ -1293,11 +1306,11 @@ async def _require_provider_signature(entry: Any, action: str, task_id: str, bod
                 detail="Chain-locked escrow requires a provider signature even with an empty agent field",
             )
         return False
+    if body.get("agent_signature"):
+        return await _verify_agent_req_signature(agent, action, task_id, body)
     legacy_covered = _legacy_provider_signature_covered(agent, action, task_id, body)
     if legacy_covered is not None:
         return legacy_covered
-    if body.get("agent_signature"):
-        return await _verify_agent_req_signature(agent, action, task_id, body)
     raise HTTPException(
         status_code=403,
         detail="Provider signature required (signature + signed_at, or agent_signature + timestamp + nonce)",
@@ -1537,11 +1550,12 @@ async def complete_task(request: Request, task_id: str, principal: OptionalAgent
     # #2967/#3389: the completing provider may report the result CID it
     # pinned on its own daemon. Only a ref covered by the provider signature
     # is durable proxy material; legacy signatures that omit it still complete
-    # but leave the proxy without a servable ref.
+    # but leave the proxy without a servable ref. #3391: the ref is written
+    # only AFTER the release commits — persisting it before the state check
+    # let a replayed signed body rewrite the result CID on a row whose
+    # settle then failed.
     result_ref = body.get("result_ref")
-    if result_ref_signed and isinstance(result_ref, str) and _PAYLOAD_CID_RE.fullmatch(result_ref):
-        entry.metadata["result_ref_signed"] = result_ref
-        await asyncio.to_thread(escrow_mgr.persist_entry, entry)
+    record_result_ref = result_ref_signed and isinstance(result_ref, str) and _PAYLOAD_CID_RE.fullmatch(result_ref) is not None
     try:
         # On-chain release only when the lock actually settled on-chain;
         # bookkeeping-only escrows stay off-chain.
@@ -1567,6 +1581,9 @@ async def complete_task(request: Request, task_id: str, principal: OptionalAgent
         # The chain reports the reinvestment it performed; record it on the
         # entry so the escrow/task views can show it after the fact.
         await asyncio.to_thread(_record_reinvest_outcome, escrow_mgr, entry, submitter)
+        if record_result_ref:
+            entry.metadata["result_ref_signed"] = result_ref
+            await asyncio.to_thread(escrow_mgr.persist_entry, entry)
         # #1749: release the load-balancer assignment's pending_tasks slot.
         _settle_load_balancer_assignment(task_id, success=True)
     except ValueError as e:
