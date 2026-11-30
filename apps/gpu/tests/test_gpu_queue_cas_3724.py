@@ -4,7 +4,7 @@ SQLite drops ``SELECT ... FOR UPDATE``, so two concurrent
 ``POST /v1/gpu/queue/{gpu_id}/next`` calls could both read the same QUEUED
 row and both mark it RUNNING — double dispatch. The claim is now a
 conditional ``UPDATE ... WHERE status='queued'``; exactly one caller gets
-rowcount 1, on both the Redis-member and DB-fallback paths.
+rowcount 1 on the database-backed dispatch path.
 """
 
 from __future__ import annotations
@@ -39,6 +39,9 @@ class _FakeRedis:
             del members[member]
         return [(m, s) for m, s in ordered]
 
+    async def zrem(self, key, member):
+        return int(self.sets.get(key, {}).pop(member, None) is not None)
+
     async def aclose(self):
         return None
 
@@ -60,7 +63,7 @@ async def test_claim_job_is_compare_and_set(fake_redis):
     """The second claim on the same job must lose — rowcount 0, no write."""
     svc, session = await _svc()
     job = await svc.queue_job("gpu-cas-1", "client", 5, {})
-    fake_redis.sets.clear()  # force the DB fallback path
+    fake_redis.sets.clear()  # mirror state is not authoritative for claims
 
     first = await svc._claim_job(job.id)
     assert first is not None and first.status == GPUJobStatus.RUNNING
@@ -91,9 +94,8 @@ async def test_two_workers_dispatch_each_job_once(fake_redis):
 
 @pytest.mark.asyncio
 async def test_stale_redis_member_cannot_redispatch(fake_redis):
-    """A Redis member pointing at an already-RUNNING job loses the CAS and
-    must not hand the job out again (it also must not fall into an
-    infinite drain loop)."""
+    """A stale mirror member for an already-RUNNING job is ignored; database
+    state, not the mirror, controls redispatch."""
     svc, session = await _svc()
     gpu_id = "gpu-cas-stale"
     job = await svc.queue_job(gpu_id, "client", 5, {})

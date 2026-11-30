@@ -7,7 +7,7 @@ import os
 import re
 import subprocess
 from datetime import UTC, datetime
-from typing import Any, cast
+from typing import Any
 
 from redis.asyncio import Redis
 from redis.exceptions import RedisError
@@ -89,11 +89,7 @@ def _gpu_queue_key(gpu_id: str) -> str:
 
 
 def _gpu_queue_member(job: GPUJobQueue) -> str:
-    """Redis sorted-set member: queued_at|job_id.
-
-    Score is -priority (higher priority = lower/more negative score), so ZPOPMIN
-    returns the highest-priority, oldest-queued job first.
-    """
+    """Redis mirror member: queued_at|job_id (score is negative priority)."""
     return f"{job.created_at.isoformat()}|{job.id}"
 
 
@@ -363,36 +359,8 @@ class EdgeGPUService:
         return job
 
     async def get_next_queued_job(self, gpu_id: str) -> GPUJobQueue | None:
-        """Return the highest-priority queued job for a GPU and mark it running.
-
-        Pops the next candidate from the Redis sorted set for this GPU, then marks it
-        running in the database. If the Redis queue is empty or its members are stale,
-        falls back to a SELECT ... FOR UPDATE on the database.
-        """
+        """Claim the highest-priority queued row from the database, not the Redis mirror."""
         await self._sweep_stale_running_jobs(gpu_id)
-        redis = _redis()
-        key = _gpu_queue_key(gpu_id)
-        try:
-            while True:
-                members = await redis.zpopmin(key, count=1)
-                if not members:
-                    break
-                member = cast(str, members[0][0])
-                job_id = member.rsplit("|", 1)[-1]
-                job = await self._claim_job(job_id)
-                if job is not None:
-                    return job
-                # Lost the claim race or stale member — keep draining.
-                if await self.session.get(GPUJobQueue, job_id) is None:
-                    logger.warning("Redis GPU queue member %s has no DB row", member)
-        except _OPS_ERRORS as e:
-            logger.warning("Redis GPU queue lookup failed for %s: %s", gpu_id, e)
-        finally:
-            await redis.aclose()
-
-        # Fallback to the DB queue (used when Redis is empty/unavailable).
-        # Same CAS claim as the Redis path — a lost race just moves on to
-        # the next queued row (#3724).
         while True:
             stmt = (
                 select(GPUJobQueue.id)
@@ -405,7 +373,18 @@ class EdgeGPUService:
                 return None
             job = await self._claim_job(job_id)
             if job is not None:
+                await self._remove_queue_mirror(job)
                 return job
+
+    async def _remove_queue_mirror(self, job: GPUJobQueue) -> None:
+        try:
+            redis = _redis()
+            try:
+                await redis.zrem(_gpu_queue_key(job.gpu_id), _gpu_queue_member(job))
+            finally:
+                await redis.aclose()
+        except _OPS_ERRORS as exc:
+            logger.warning("Failed to remove claimed GPU job from Redis mirror: %s", exc)
 
     async def complete_job(self, job_id: str) -> GPUJobQueue | None:
         """Mark a running GPU job as completed.
