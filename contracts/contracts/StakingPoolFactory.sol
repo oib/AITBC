@@ -84,6 +84,9 @@ contract StakingPoolFactory is IStakingPoolFactory, Ownable, ReentrancyGuard, Pa
     // Counters
     uint256 public poolCounter;
     uint256 public positionCounter;
+    // #3551: principal held for open positions across all pools —
+    // emergencyWithdraw may only take the surplus above this.
+    uint256 public totalPrincipalStaked;
     uint256[] public activePoolIds;
 
     // Constants
@@ -411,6 +414,7 @@ contract StakingPoolFactory is IStakingPoolFactory, Ownable, ReentrancyGuard, Pa
 
         // Update pool
         pool.totalStaked += amount;
+        totalPrincipalStaked += amount;
         pool.totalStakers++;
         poolStakers[poolId].push(positionId);
         stakerPositions[msg.sender].push(positionId);
@@ -484,6 +488,7 @@ contract StakingPoolFactory is IStakingPoolFactory, Ownable, ReentrancyGuard, Pa
         // Update pool
         StakingPool storage pool = stakingPools[poolId];
         pool.totalStaked -= amount;
+        totalPrincipalStaked -= amount;
         if (position.amount == 0) {
             pool.totalStakers--;
         }
@@ -717,6 +722,12 @@ contract StakingPoolFactory is IStakingPoolFactory, Ownable, ReentrancyGuard, Pa
      */
     function emergencyWithdraw(address token, uint256 amount) external onlyOwner {
         if (token == address(stakingToken)) {
+            // Stakers' principal is reserved: only the surplus above
+            // totalPrincipalStaked may leave through this path, matching
+            // the RewardDistributor guard from #1105 (#3551).
+            uint256 balance = stakingToken.balanceOf(address(this));
+            uint256 unreserved = balance > totalPrincipalStaked ? balance - totalPrincipalStaked : 0;
+            if (amount > unreserved) revert InsufficientBalance(amount, unreserved);
             stakingToken.safeTransfer(msg.sender, amount);
         } else {
             IERC20(token).safeTransfer(msg.sender, amount);
