@@ -31,6 +31,7 @@ _spec.loader.exec_module(hermes)
 
 def _patch_hermes(monkeypatch: pytest.MonkeyPatch, fake: Path) -> None:
     monkeypatch.setattr(hermes, "_HERMES_PATH", str(fake))
+    monkeypatch.setattr(hermes, "_HERMES_PYTHON", str(fake))
     monkeypatch.setattr(hermes, "_HERMES_DEFAULT_MODEL", "test-model")
     monkeypatch.setattr(hermes, "_HERMES_DEFAULT_PROVIDER", "test-provider")
     monkeypatch.setattr(hermes, "_HERMES_DEFAULT_TOOLSETS", "core")
