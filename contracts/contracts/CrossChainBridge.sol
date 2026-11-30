@@ -80,6 +80,10 @@ contract CrossChainBridge is Ownable, ReentrancyGuard, Pausable, EIP712 {
         // policy changes never rewrite an in-flight request's threshold.
         uint256 requiredAtCreation;
         mapping(address => bool) hasConfirmed;
+        // Which lockTxHash each validator actually signed (#3566). Quorum is
+        // tallied per hash across the live validator set, so the first
+        // confirmer can no longer pin request.lockTxHash for everyone else.
+        mapping(address => bytes32) confirmedHash;
     }
 
     struct SupportedToken {
@@ -149,7 +153,9 @@ contract CrossChainBridge is Ownable, ReentrancyGuard, Pausable, EIP712 {
     event BridgeCompleted(uint256 indexed requestId, bytes32 unlockTxHash);
     event BridgeFailed(uint256 indexed requestId, string reason);
     event BridgeCancelled(uint256 indexed requestId);
-    event BridgeFinalized(uint256 indexed requestId);
+    // lockTxHash is the winning tally's hash — the observable record of
+    // which lock transaction the quorum actually attested (#3566).
+    event BridgeFinalized(uint256 indexed requestId, bytes32 lockTxHash);
     event ValidatorAdded(address indexed validator, uint256 weight);
     event ValidatorRemoved(address indexed validator);
     event TokenSupported(address indexed token, uint256 bridgeLimit, uint256 fee);
@@ -299,15 +305,16 @@ contract CrossChainBridge is Ownable, ReentrancyGuard, Pausable, EIP712 {
         bytes32 digest = _confirmationDigest(requestId, lockTxHash);
         require(_verifySignature(digest, signature, msg.sender), "Invalid signature");
 
-        // Record confirmation. Every confirmer must sign the SAME lock tx
-        // hash — each signature binds (requestId, lockTxHash, chainId), so
-        // without this check a quorum could be assembled across two
-        // different lock hashes with the last confirmer's value winning
-        // (#795 residual, BRIDGE-RESIDUALS-1).
-        require(request.confirmations == 0 || request.lockTxHash == lockTxHash, "Confirmations must agree on lock tx hash");
+        // Record the vote. Votes are tallied PER lockTxHash (#3566): each
+        // signature binds (requestId, lockTxHash, chainId) and
+        // _winningLockHash crowns the hash with the most active-validator
+        // votes, so a fast confirmer signing a junk hash adds one vote to a
+        // losing tally instead of pinning the request for every later
+        // confirmer (the old first-confirmer agreement rule let one racer
+        // force honest validators to attest a junk hash or stall forever).
         request.hasConfirmed[msg.sender] = true;
+        request.confirmedHash[msg.sender] = lockTxHash;
         request.confirmations++;
-        request.lockTxHash = lockTxHash;
         validators[msg.sender].lastValidation = block.timestamp;
         validators[msg.sender].totalValidations++;
 
@@ -679,36 +686,75 @@ contract CrossChainBridge is Ownable, ReentrancyGuard, Pausable, EIP712 {
         return digest.recover(signature) == signer;
     }
 
-    /// @dev Effective confirmations = active validators that confirmed.
-    /// A validator removed after confirming stops counting on pending
-    /// requests immediately (gap 3, #795); the raw `confirmations` counter
-    /// is kept only for the first-confirmer lock-hash check.
-    function _effectiveConfirmations(BridgeRequest storage request)
+    /// @dev Confirmation threshold = the request's creation snapshot,
+    /// clamped to the current live set (the floor guard keeps that >=
+    /// MIN_QUORUM). Same clamp the pre-#3566 _quorumMet applied.
+    function _confirmationThreshold(BridgeRequest storage request)
         internal
         view
-        returns (uint256 count)
+        returns (uint256)
     {
-        for (uint256 i = 0; i < activeValidators.length; i++) {
-            if (request.hasConfirmed[activeValidators[i]]) {
-                count++;
+        uint256 live = activeValidators.length;
+        return request.requiredAtCreation < live ? request.requiredAtCreation : live;
+    }
+
+    /// @dev Winning lockTxHash = the hash with the most votes among CURRENTLY
+    /// active validators (#3566). Only activeValidators are scanned, so a
+    /// validator removed after confirming stops counting on every hash —
+    /// removing a racer unpins the request instead of preserving their vote
+    /// (gap 3, #795 semantics, now per-hash). Ties go to the hash whose first
+    /// vote sits earliest in activeValidators order (strictly-greater scan,
+    /// so the first max encountered wins).
+    function _winningLockHash(BridgeRequest storage request)
+        internal
+        view
+        returns (bytes32 winner, uint256 winnerVotes)
+    {
+        uint256 live = activeValidators.length;
+        bytes32[] memory hashes = new bytes32[](live);
+        uint256[] memory tally = new uint256[](live);
+        uint256 distinct;
+        for (uint256 i = 0; i < live; i++) {
+            address validator = activeValidators[i];
+            if (!request.hasConfirmed[validator]) continue;
+            bytes32 h = request.confirmedHash[validator];
+            uint256 j = 0;
+            for (; j < distinct; j++) {
+                if (hashes[j] == h) break;
+            }
+            if (j == distinct) {
+                hashes[distinct] = h;
+                tally[distinct] = 1;
+                distinct++;
+            } else {
+                tally[j]++;
+            }
+        }
+        for (uint256 i = 0; i < distinct; i++) {
+            if (tally[i] > winnerVotes) {
+                winner = hashes[i];
+                winnerVotes = tally[i];
             }
         }
     }
 
-    /// @dev Threshold is the request's creation snapshot, clamped to the
-    /// current live set (which the floor guard keeps >= MIN_QUORUM).
+    /// @dev Quorum is per-lockTxHash (#3566): met when the winning hash's
+    /// active-vote count reaches the threshold. A quorum can never be
+    /// assembled across two hashes — the winner is a single tally.
     function _quorumMet(BridgeRequest storage request) internal view returns (bool) {
-        uint256 live = activeValidators.length;
-        uint256 threshold = request.requiredAtCreation < live
-            ? request.requiredAtCreation
-            : live;
-        return _effectiveConfirmations(request) >= threshold;
+        (, uint256 votes) = _winningLockHash(request);
+        return votes >= _confirmationThreshold(request);
     }
 
     function _setConfirmed(uint256 requestId, BridgeRequest storage request) internal {
+        // Store the WINNING tally's hash — not any individual confirmer's —
+        // and publish it so observers can see which lock tx the quorum
+        // attested (#3566).
+        (bytes32 winner,) = _winningLockHash(request);
+        request.lockTxHash = winner;
         request.status = BridgeStatus.CONFIRMED;
         request.confirmedAt = block.timestamp;
-        emit BridgeFinalized(requestId);
+        emit BridgeFinalized(requestId, winner);
     }
 
     function _addChain(

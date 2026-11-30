@@ -87,6 +87,11 @@ contract MockSafe {
 }
 
 contract CrossChainBridgeOwnerSafeTest is Test {
+    // Mirror declaration so expectEmit can match the bridge's
+    // BridgeFinalized topic/data (#3566 — the event now carries the
+    // winning lockTxHash).
+    event BridgeFinalized(uint256 indexed requestId, bytes32 lockTxHash);
+
     uint256 internal constant V1_PK = 0x1001;
     uint256 internal constant V2_PK = 0x1002;
     uint256 internal constant V3_PK = 0x1003;
@@ -503,31 +508,52 @@ contract CrossChainBridgeOwnerSafeTest is Test {
         return id;
     }
 
-    /// @dev Every confirmer must sign the SAME lockTxHash: a quorum cannot be
-    /// assembled across two different lock hashes (#795 residual — the last
-    /// confirmer's hash used to win the stored field).
-    function test_ConfirmBridge_RejectsLockHashMismatch() public {
+    /// @dev #3566 per-hash tally: the FIRST confirmer no longer pins
+    /// lockTxHash. A junk-hash racer adds one vote to a losing tally; the
+    /// hash with the most active-validator votes wins and is published on
+    /// BridgeFinalized. (Replaces the pre-#3566 pin that expected a revert
+    /// on any second distinct hash — "Confirmations must agree on lock tx
+    /// hash" is gone.)
+    function test_ConfirmBridge_PerHashTally_JunkVoteCannotPin() public {
+        // Grow the live set to 5 (quorum 4) so four honest votes can
+        // outvote the racer's single junk vote. Owner is this test
+        // contract, so addValidator is directly callable; validators must
+        // be added BEFORE _initiate so requiredAtCreation snapshots 4.
+        uint256 v4pk = 0x1004;
+        uint256 v5pk = 0x1005;
+        address validator4 = vm.addr(v4pk);
+        address validator5 = vm.addr(v5pk);
+        bridge.addValidator(validator4, 1);
+        bridge.addValidator(validator5, 1);
+
         uint256 amount = 100 * 10**18;
         uint256 requestId = _initiate(sourceToken, amount, TARGET_CHAIN, recipient);
 
-        bytes32 hashA = keccak256("lock-tx-A");
-        bytes32 hashB = keccak256("lock-tx-B");
+        bytes32 junkHash = keccak256("junk-lock-tx");
+        bytes32 realHash = keccak256("real-lock-tx");
 
+        // Racer confirms FIRST with a junk hash — accepted, one vote only.
         vm.prank(validator1);
-        bridge.confirmBridge(requestId, hashA, _signValidator(V1_PK, requestId, hashA));
+        bridge.confirmBridge(requestId, junkHash, _signValidator(V1_PK, requestId, junkHash));
 
-        // validator2 signs a DIFFERENT lock hash — must revert, not count.
+        // Every remaining validator signs the real hash — the old agreement
+        // require used to revert here; now each vote tallies separately.
         vm.prank(validator2);
-        vm.expectRevert("Confirmations must agree on lock tx hash");
-        bridge.confirmBridge(requestId, hashB, _signValidator(V2_PK, requestId, hashB));
-
-        // the stored hash is still hashA; agreeing confirmers proceed.
-        (, , , , , CrossChainBridge.BridgeStatus st, , ) = bridge.getBridgeRequest(requestId);
-        assertEq(uint256(st), uint256(CrossChainBridge.BridgeStatus.PENDING));
-        vm.prank(validator2);
-        bridge.confirmBridge(requestId, hashA, _signValidator(V2_PK, requestId, hashA));
+        bridge.confirmBridge(requestId, realHash, _signValidator(V2_PK, requestId, realHash));
         vm.prank(validator3);
-        bridge.confirmBridge(requestId, hashA, _signValidator(V3_PK, requestId, hashA));
+        bridge.confirmBridge(requestId, realHash, _signValidator(V3_PK, requestId, realHash));
+        vm.prank(validator4);
+        bridge.confirmBridge(requestId, realHash, _signValidator(v4pk, requestId, realHash));
+        (, , , , , CrossChainBridge.BridgeStatus st, , ) = bridge.getBridgeRequest(requestId);
+        assertEq(uint256(st), uint256(CrossChainBridge.BridgeStatus.PENDING)); // 3 < 4
+
+        // The 4th real vote reaches quorum — BridgeFinalized publishes the
+        // WINNING hash (realHash), not the first confirmer's junk hash.
+        vm.expectEmit(true, false, false, true, address(bridge));
+        emit BridgeFinalized(requestId, realHash);
+        vm.prank(validator5);
+        bridge.confirmBridge(requestId, realHash, _signValidator(v5pk, requestId, realHash));
+
         (, , , , , st, , ) = bridge.getBridgeRequest(requestId);
         assertEq(uint256(st), uint256(CrossChainBridge.BridgeStatus.CONFIRMED));
     }
