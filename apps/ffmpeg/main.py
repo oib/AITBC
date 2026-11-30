@@ -16,8 +16,9 @@ import time
 from contextlib import asynccontextmanager, suppress
 
 import uvicorn  # noqa: E402
-from fastapi import Depends, FastAPI, File, Form, HTTPException, Request, UploadFile  # noqa: E402
+from fastapi import APIRouter, Depends, FastAPI, File, Form, HTTPException, Request, UploadFile  # noqa: E402
 from fastapi.responses import JSONResponse  # noqa: E402
+from fastapi.routing import APIRoute  # noqa: E402
 
 from aitbc.aitbc_logging import configure_logging, get_logger  # noqa: E402
 from aitbc.health_checks import create_simple_health_response  # noqa: E402
@@ -138,15 +139,14 @@ _MAX_OUTPUT_BYTES = int(os.getenv("FFMPEG_MAX_OUTPUT_MB", "4096")) * 1024 * 1024
 @asynccontextmanager
 async def lifespan(app: FastAPI):
     """Lifespan context manager for FFmpeg service"""
-    # Verify FFmpeg with GPU support is available
     try:
-        result = await _run_cmd(["ffmpeg", "-hwaccels"], timeout=15)
-        if _hw_accel not in result.stdout:
-            logger.warning(f"{_hw_accel} hardware acceleration not available in FFmpeg")
-        else:
-            logger.info(f"FFmpeg service ready with {_hw_accel} hardware acceleration")
-    except _OPS_ERRORS as e:
-        logger.warning(f"FFmpeg not available: {e}")
+        await _require_hwaccel()
+    except HTTPException as exc:
+        app.state.accelerator_error = exc.detail
+        logger.warning("FFmpeg not ready: %s", exc.detail)
+    else:
+        app.state.accelerator_error = None
+        logger.info("FFmpeg service ready with %s hardware acceleration", _hw_accel)
     yield
 
 
@@ -622,7 +622,36 @@ async def _execute_ffmpeg(cmd: list[str], output_path: str) -> float:
         raise
 
 
-@app.post("/process")
+class _PaidUploadRoute(APIRoute):
+    def get_route_handler(self):
+        handle = super().get_route_handler()
+
+        async def admit(request: Request):
+            global _inflight
+            request.state.verified_job = await require_job_access(request)
+            if _inflight >= _MAX_CONCURRENT:
+                raise HTTPException(status_code=503, detail="FFmpeg service busy; retry later")
+            error = getattr(request.app.state, "accelerator_error", "FFmpeg startup probe has not run")
+            if error is not None:
+                raise HTTPException(status_code=503, detail=error)
+            # Reserve before FastAPI reads the form, and release even on malformed input.
+            _inflight += 1
+            try:
+                return await handle(request)
+            finally:
+                _inflight -= 1
+
+        return admit
+
+
+async def _verified_job(request: Request) -> dict[str, Any]:
+    return request.state.verified_job
+
+
+_paid_uploads = APIRouter(route_class=_PaidUploadRoute)
+
+
+@_paid_uploads.post("/process")
 async def process_video(
     request: Request,
     file: Annotated[UploadFile, File(...)],
@@ -630,7 +659,7 @@ async def process_video(
     codec: str = Form(default="h264"),
     resolution: str = Form(default="1080p"),
     bitrate: str = Form(default="5M"),
-    job: Annotated[dict[str, Any] | None, Depends(require_job_access)] = None,
+    job: Annotated[dict[str, Any] | None, Depends(_verified_job)] = None,
 ):
     """Process video with GPU acceleration"""
     if not file.filename:
@@ -638,22 +667,13 @@ async def process_video(
 
     codec_key, bitrate_value, output_format_key = _validate_process_params(codec, bitrate, output_format)
 
-    # Validate GPU acceleration is available
-    await _require_hwaccel()
-
     # One in-flight call per paid job (#3759): a second /process on the same
-    # job token is refused until the first completes.
+    # job token is refused until the first completes. Body-level so direct
+    # invocations are guarded too; the route-class admission (#3762) owns
+    # auth, the accelerator gate and the concurrency slot before the body
+    # is even parsed.
     job_id = (job or {}).get("job_id")
     _claim_job_slot(job_id)
-
-    # FFMPEG-CONC-1 (#1459): admit at most _MAX_CONCURRENT transcodes. The
-    # check-and-increment has no await between it and the increment, so it is
-    # atomic on the event loop; the slot is released in the finally below.
-    global _inflight
-    if _inflight >= _MAX_CONCURRENT:
-        _release_job_slot(job_id)
-        raise HTTPException(status_code=503, detail="FFmpeg service busy; retry later")
-    _inflight += 1
 
     # Create temporary files. The upload is spooled, never buffered whole --
     # see _spool_upload for why. Both suffixes go through _safe_suffix: the
@@ -671,7 +691,6 @@ async def process_video(
         if input_path is not None and os.path.exists(input_path):
             os.unlink(input_path)
         _release_job_slot(job_id)
-        _inflight -= 1
         raise
 
     # #3761: watch for the client going away for the whole job — a gone buyer
@@ -762,8 +781,9 @@ async def process_video(
         raise
     finally:
         # Cleanup input and output files — the output is delivered through
-        # IPFS, keeping it local was the #799 tmpfs leak. The concurrency
-        # slot and the disconnect watcher are released here too (#1459/#3761).
+        # IPFS, keeping it local was the #799 tmpfs leak. The disconnect
+        # watcher is released here (#3761), the per-job slot below (#3759);
+        # the concurrency slot is owned by the route-class admission (#3762).
         watcher.cancel()
         with suppress(asyncio.CancelledError):
             await watcher
@@ -771,7 +791,9 @@ async def process_video(
             if _p is not None and os.path.exists(_p):
                 os.unlink(_p)
         _release_job_slot(job_id)
-        _inflight -= 1
+
+
+app.include_router(_paid_uploads)
 
 
 if __name__ == "__main__":

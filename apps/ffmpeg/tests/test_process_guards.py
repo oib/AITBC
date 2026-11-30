@@ -1,8 +1,8 @@
 """Tests for the /process input guards (FFMPEG-ARGV-1 #1456, FFMPEG-CONC-1 #1459).
 
-The endpoint is invoked directly — no TestClient, no lifespan — with the
-subprocess boundary (``_run_cmd``) and the IPFS uploader mocked, per the
-no-real-ffmpeg rule.
+Most input guards invoke the endpoint directly — no lifespan — while the
+concurrency admissions go through TestClient. The subprocess boundary
+(``_run_cmd``) and the IPFS uploader are mocked, per the no-real-ffmpeg rule.
 """
 
 from __future__ import annotations
@@ -13,6 +13,9 @@ import subprocess
 from pathlib import Path
 
 import pytest
+from fastapi.testclient import TestClient
+
+import aitbc.shop_gate as shop_gate
 
 _spec = importlib.util.spec_from_file_location("aitbc_ffmpeg_main_guards", Path(__file__).resolve().parents[1] / "main.py")
 ffmpeg_main = importlib.util.module_from_spec(_spec)
@@ -133,35 +136,56 @@ def test_process_passes_fs_output_cap(monkeypatch) -> None:
 
 # --- FFMPEG-CONC-1: admission bound ---
 
+_AUTH_HEADERS = {"X-Access-Key": "a" * 32, "X-Access-Secret": "secret", "X-Job-Id": "job"}
+
+
+def _admit_one_job(monkeypatch) -> None:
+    async def fake_verify(access_key, access_secret):
+        return {"job_id": "job", "provider_address": "wallet"}
+
+    monkeypatch.setattr(shop_gate, "_verify", fake_verify)
+    monkeypatch.setattr(ffmpeg_main.app.state, "accelerator_error", None, raising=False)
+    monkeypatch.setattr(ffmpeg_main, "_inflight", 0)
+
+
+def _post_process(client: TestClient):
+    return client.post(
+        "/process",
+        files={"file": ("clip.mp4", b"fakevideo", "video/mp4")},
+        data={"output_format": "mp4", "codec": "h264", "resolution": "1080p", "bitrate": "5M"},
+        headers=_AUTH_HEADERS,
+    )
+
 
 def test_process_busy_returns_503(monkeypatch) -> None:
-    _fake_ffmpeg_run(monkeypatch)
+    _admit_one_job(monkeypatch)
     monkeypatch.setattr(ffmpeg_main, "_inflight", ffmpeg_main._MAX_CONCURRENT)
-    with pytest.raises(Exception) as ei:
-        _process()
-    assert _http_status(ei.value) == 503
+    resp = _post_process(TestClient(ffmpeg_main.app))
+    assert resp.status_code == 503
     assert ffmpeg_main._inflight == ffmpeg_main._MAX_CONCURRENT
 
 
 def test_process_releases_slot_after_job(monkeypatch) -> None:
+    from unittest.mock import AsyncMock
+
+    _admit_one_job(monkeypatch)
     _fake_ffmpeg_run(monkeypatch)
-    _process()
+    monkeypatch.setattr(ffmpeg_main, "report_request_billing", AsyncMock(return_value=True))
+    client = TestClient(ffmpeg_main.app)
+    assert _post_process(client).status_code == 200
     assert ffmpeg_main._inflight == 0
-    _process()
+    assert _post_process(client).status_code == 200
     assert ffmpeg_main._inflight == 0
 
 
 def test_process_releases_slot_on_ffmpeg_failure(monkeypatch) -> None:
     async def failing_run(cmd, timeout):
-        if "-i" not in cmd:
-            # hwaccels probe must report cuda support.
-            return subprocess.CompletedProcess(cmd, 0, "cuda\n", "")
         return subprocess.CompletedProcess(cmd, 1, "", "boom")
 
+    _admit_one_job(monkeypatch)
     monkeypatch.setattr(ffmpeg_main, "_run_cmd", failing_run)
-    with pytest.raises(Exception) as ei:
-        _process()
-    assert _http_status(ei.value) == 500
+    resp = _post_process(TestClient(ffmpeg_main.app))
+    assert resp.status_code == 500
     assert ffmpeg_main._inflight == 0
 
 

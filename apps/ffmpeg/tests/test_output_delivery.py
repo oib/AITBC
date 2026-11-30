@@ -10,9 +10,12 @@ from __future__ import annotations
 import importlib.util
 import subprocess
 from pathlib import Path
+from unittest.mock import AsyncMock
 
 import pytest
 from fastapi.testclient import TestClient
+
+import aitbc.shop_gate as shop_gate
 
 _spec = importlib.util.spec_from_file_location("aitbc_ffmpeg_main", Path(__file__).resolve().parents[1] / "main.py")
 ffmpeg_main = importlib.util.module_from_spec(_spec)
@@ -38,13 +41,18 @@ def client(monkeypatch):
 
     monkeypatch.setattr(ffmpeg_main, "_run_cmd", fake_run_cmd)
     monkeypatch.setattr(ffmpeg_main, "_ipfs_add_file", lambda path, filename: "bafyTESTCID")
-    # /process sits behind the per-job access gate (#803); the gate itself is
-    # covered by tests/shop_gate, so this fixture only stands in for a valid job.
-    ffmpeg_main.app.dependency_overrides[ffmpeg_main.require_job_access] = lambda: {"job_id": "test-job"}
+    monkeypatch.setattr(ffmpeg_main, "report_request_billing", AsyncMock(return_value=True))
 
-    yield TestClient(ffmpeg_main.app), created
+    async def fake_verify(access_key, access_secret):
+        return {"job_id": "test-job"}
 
-    ffmpeg_main.app.dependency_overrides.pop(ffmpeg_main.require_job_access, None)
+    monkeypatch.setattr(shop_gate, "_verify", fake_verify)
+    monkeypatch.setattr(ffmpeg_main.app.state, "accelerator_error", None, raising=False)
+    monkeypatch.setattr(ffmpeg_main, "_inflight", 0)
+
+    client = TestClient(ffmpeg_main.app)
+    client.headers.update({"X-Access-Key": "a" * 32, "X-Access-Secret": "secret", "X-Job-Id": "test-job"})
+    yield client, created
 
 
 def test_process_returns_cid_and_cleans_both_files(client):
