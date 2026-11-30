@@ -1,5 +1,4 @@
 from typing import Annotated, Any
-import hmac
 
 from fastapi import APIRouter, Body, Depends, Header, HTTPException, Request
 
@@ -43,12 +42,15 @@ def _resolve_demo_credentials(username: str, password: str) -> tuple[str, Role]:
         "user": user_password,
     }
 
-    # Validate credentials (timing-safe password comparison)
-    if username == "admin" and hmac.compare_digest(password, demo_users["admin"]):
+    # Validate credentials (timing-safe password comparison; #3428: bytes
+    # compare so a non-ASCII password can never raise TypeError -> 500)
+    from ..services.agent_auth import const_time_text_eq
+
+    if username == "admin" and const_time_text_eq(password, demo_users["admin"]):
         return "admin_001", Role.ADMIN
-    if username == "operator" and hmac.compare_digest(password, demo_users["operator"]):
+    if username == "operator" and const_time_text_eq(password, demo_users["operator"]):
         return "operator_001", Role.OPERATOR
-    if username == "user" and hmac.compare_digest(password, demo_users["user"]):
+    if username == "user" and const_time_text_eq(password, demo_users["user"]):
         return "user_001", Role.USER
     raise HTTPException(status_code=401, detail="Invalid credentials")
 

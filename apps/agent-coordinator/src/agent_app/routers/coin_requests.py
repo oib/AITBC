@@ -21,7 +21,6 @@ is approved and the island keeps working unattended, outside it the request wait
 an operator. See `services.coin_request_policy`.
 """
 
-import hmac
 import os
 import re
 from datetime import UTC, datetime, timedelta
@@ -140,7 +139,7 @@ def _require_api_key(x_api_key: str | None) -> None:
     hatch; the dedicated `FOLLOWER_API_KEY` is the only key these routes
     trust by default.
     """
-    from ..services.agent_auth import legacy_shared_keys_allowed
+    from ..services.agent_auth import const_time_text_eq, legacy_shared_keys_allowed
 
     offered = x_api_key or ""
     names = ["FOLLOWER_API_KEY"]
@@ -149,7 +148,8 @@ def _require_api_key(x_api_key: str | None) -> None:
     accepted = [os.getenv(name) or "" for name in names]
     # Constant-time across every configured key; the number of keys is not secret and
     # comparing them one at a time with `==` leaks where the first mismatch is.
-    if not offered or not any(hmac.compare_digest(offered, candidate) for candidate in accepted if candidate):
+    # #3428: bytes compare — a non-ASCII X-Api-Key must 401, not 500.
+    if not offered or not any(const_time_text_eq(offered, candidate) for candidate in accepted if candidate):
         raise HTTPException(status_code=401, detail="Invalid or missing API key")
 
 
