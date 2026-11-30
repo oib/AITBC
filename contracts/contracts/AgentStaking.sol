@@ -161,6 +161,13 @@ contract AgentStaking is Ownable, ReentrancyGuard, Pausable, EIP712 {
     // A stake belongs to exactly one agent, so a single index map suffices.
     mapping(uint256 => uint256) public agentActiveStakeIndex;
     mapping(address => AgentMetrics) public agentMetrics;
+    // Consecutive failed submissions per agent (#3541). checkAndSlashAgent's
+    // missed-jobs branch used to compute lifetime failures
+    // (totalSubmissions - successfulSubmissions), so an agent with 6 misses
+    // scattered across 100 jobs stayed slashable forever. This counter
+    // resets on every successful submission. Kept out of AgentMetrics so
+    // getAgentMetrics' return tuple is unchanged.
+    mapping(address => uint256) public consecutiveMissedJobs;
     mapping(address => StakingPool) public stakingPools;
     mapping(PerformanceTier => uint256) public tierMultipliers;
     mapping(uint256 => uint256) public lockPeriodMultipliers;
@@ -1260,6 +1267,11 @@ contract AgentStaking is Ownable, ReentrancyGuard, Pausable, EIP712 {
      */
     function checkAndSlashAgent(address _agentWallet) external onlyOwner whenNotPaused {
         if (agentMetrics[_agentWallet].agentWallet == address(0)) revert AgentNotFound();
+        // #3541: same guard reportMaliciousAgent already had (#1460). A fresh
+        // agent's averageAccuracy is 0 purely by initialization, so without
+        // this every stake on a just-listed agent was slashed on the first
+        // owner check with no evidence of misbehaviour.
+        require(agentMetrics[_agentWallet].totalSubmissions > 0, "No performance submissions");
 
         AgentMetrics storage metrics = agentMetrics[_agentWallet];
 
@@ -1272,7 +1284,10 @@ contract AgentStaking is Ownable, ReentrancyGuard, Pausable, EIP712 {
         if (metrics.averageAccuracy < minAccuracy) {
             slashedTotal = _slashAllStakesForAgent(_agentWallet, slashPct, "Low accuracy");
         } else {
-            uint256 missedJobs = metrics.totalSubmissions - metrics.successfulSubmissions;
+            // #3541: consecutive misses, not lifetime failures -- a success
+            // resets the counter, so a mostly-reliable agent is not
+            // permanently slashable for old scattered failures.
+            uint256 missedJobs = consecutiveMissedJobs[_agentWallet];
             if (missedJobs > maxMissed) {
                 slashedTotal = _slashAllStakesForAgent(_agentWallet, slashPct, "Too many missed jobs");
             }
@@ -1693,6 +1708,9 @@ contract AgentStaking is Ownable, ReentrancyGuard, Pausable, EIP712 {
         metrics.totalSubmissions++;
         if (_successful) {
             metrics.successfulSubmissions++;
+            consecutiveMissedJobs[_agentWallet] = 0;
+        } else {
+            consecutiveMissedJobs[_agentWallet]++;
         }
 
         // Update average accuracy (weighted average)

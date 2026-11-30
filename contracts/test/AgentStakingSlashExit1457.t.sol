@@ -20,6 +20,7 @@ contract AgentStakingSlashExit1457Test is Test {
     address agent = makeAddr("agent");
     address staker = makeAddr("staker");
     address other = makeAddr("other");
+    address oracle = makeAddr("oracle");
 
     uint256 constant STAKE_AMOUNT = 1000e18;
     uint256 constant SLASH_PCT = 10; // percent
@@ -115,7 +116,13 @@ contract AgentStakingSlashExit1457Test is Test {
         uint256 idA = _stake(staker, STAKE_AMOUNT);
         uint256 idB = _stake(other, STAKE_AMOUNT);
 
-        // Fresh agent: averageAccuracy is 0 (< defaultMinAccuracy), so the
+        // #3541: checkAndSlashAgent requires >=1 submission; one low-accuracy
+        // oracle report makes the agent slashable (avg 30 < defaultMinAccuracy).
+        staking.addOracle(oracle);
+        vm.prank(oracle);
+        staking.updateAgentPerformance(agent, 30, false);
+
+        // Slashable agent: averageAccuracy 30 (< defaultMinAccuracy), so the
         // owner's check slashes every stake at defaultSlashingPercentage.
         uint256 slashPct = staking.defaultSlashingPercentage();
         uint256 slashEach = (STAKE_AMOUNT * slashPct) / 100;
