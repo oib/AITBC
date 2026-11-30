@@ -206,6 +206,9 @@ contract DynamicPricing is Ownable, ReentrancyGuard, Pausable, IEnergyPricing {
         string reason
     );
 
+    event EnergyProfileDisabled(string indexed resourceId);
+    event EnergyRateDisabled(uint256 indexed version);
+
     // Modifiers
     modifier onlyAuthorizedPriceOracle() {
         require(authorizedPriceOracles[msg.sender], "Not authorized price oracle");
@@ -751,6 +754,31 @@ contract DynamicPricing is Ownable, ReentrancyGuard, Pausable, IEnergyPricing {
         emit MaxRateAgeUpdated(_maxRateAge);
     }
 
+    /// @notice Disable an energy profile so getEnergyFloor stops quoting it.
+    /// @dev Re-enable by calling registerEnergyProfile again for the same
+    /// resourceId (it always writes enabled = true).
+    function disableEnergyProfile(string calldata _resourceId) external onlyOwner {
+        IEnergyPricing.EnergyProfile storage profile = energyProfiles[_resourceId];
+        require(profile.revision > 0, "Profile not found");
+        require(profile.enabled, "Profile already disabled");
+
+        profile.enabled = false;
+
+        emit EnergyProfileDisabled(_resourceId);
+        emit EnergyProfileUpdated(_resourceId, profile.revision);
+    }
+
+    /// @notice Disable the published energy rate so getEnergyFloor reports
+    /// the rate as disabled. The publisher re-enables it by publishing a
+    /// fresh rate.
+    function disableEnergyRate() external onlyOwner {
+        require(energyRate.enabled, "Rate already disabled");
+
+        energyRate.enabled = false;
+
+        emit EnergyRateDisabled(energyRate.version);
+    }
+
     function registerEnergyProfile(
         string calldata _resourceId,
         address _provider,
@@ -788,7 +816,7 @@ contract DynamicPricing is Ownable, ReentrancyGuard, Pausable, IEnergyPricing {
     function setResourceTariff(
         string calldata _resourceId,
         uint256 _eurPerKwh
-    ) external override {
+    ) external override whenNotPaused {
         IEnergyPricing.EnergyProfile storage profile = energyProfiles[_resourceId];
         require(profile.enabled, "Profile not found or disabled");
         require(
@@ -811,7 +839,7 @@ contract DynamicPricing is Ownable, ReentrancyGuard, Pausable, IEnergyPricing {
         uint256 _aitPerEur,
         uint256 _observedAt,
         string calldata _sourceKind
-    ) external override onlyEnergyPublisher {
+    ) external override onlyEnergyPublisher whenNotPaused {
         require(
             _aitPerEur > 0 && _aitPerEur <= MAX_AIT_PER_EUR_WHOLE * ENERGY_FIXED_POINT_SCALE,
             "Invalid AIT/EUR"
