@@ -44,16 +44,24 @@ describe("AgentStaking slashing (SC-06)", function () {
     await staking.addSupportedAgent(agent.address, 0); // BRONZE
     // #1460: reportMaliciousAgent is oracle-gated.
     await staking.addOracle(oracle.address);
+    // #3541: checkAndSlashAgent now requires >=1 performance submission and
+    // performanceUpdateDelay throttles repeat oracle updates. Zero the
+    // delay and give the agent one low-accuracy report so it is slashable
+    // through the accuracy branch; tests needing a truly fresh agent
+    // register their own.
+    await staking.setPerformanceUpdateDelay(0);
+    await staking.connect(oracle).updateAgentPerformance(agent.address, 30, false);
   });
 
-  async function makeStakes(count, amount = STAKE) {
+  async function makeStakes(count, amount = STAKE, agentAddr = agent.address) {
     for (let i = 0; i < count; i++) {
-      await staking.connect(staker).stakeOnAgent(agent.address, amount, LOCK, false);
+      await staking.connect(staker).stakeOnAgent(agentAddr, amount, LOCK, false);
     }
   }
 
   // A fresh agent has averageAccuracy 0, below the default minimum of 50, so
-  // checkAndSlashAgent slashes on the first call.
+  // checkAndSlashAgent slashes on the first call -- provided it has at least
+  // one submission (#3541).
   const DEFAULT_SLASH_PCT = 10n;
 
   describe("bounded work per call", function () {
@@ -105,6 +113,10 @@ describe("AgentStaking slashing (SC-06)", function () {
       await staking2.setStakeCooldown(0);
       await staking2.setMaxStakesPerDay(100);
       await staking2.addSupportedAgent(agent.address, 0);
+      // #3541: the second deployment needs its own oracle + submission.
+      await staking2.addOracle(oracle.address);
+      await staking2.setPerformanceUpdateDelay(0);
+      await staking2.connect(oracle).updateAgentPerformance(agent.address, 30, false);
       await staking2.setMaxSlashBatch(2);
       for (let i = 0; i < 4; i++) {
         await staking2.connect(staker).stakeOnAgent(agent.address, STAKE, LOCK, false);
@@ -269,10 +281,16 @@ describe("AgentStaking slashing (SC-06)", function () {
     it("rejects a report on an agent with no performance submissions", async function () {
       // Fresh agent: averageAccuracy is 0 (< defaultMinAccuracy 50) purely by
       // initialization. Before #1460 anyone could slash all its stakes here.
-      await makeStakes(1);
+      // #3541: the shared agent already has a submission from beforeEach, so
+      // this test registers a genuinely fresh one.
+      await staking.addSupportedAgent(attacker.address, 0);
+      await makeStakes(1, STAKE, attacker.address);
 
       await expect(
-        staking.connect(oracle).reportMaliciousAgent(agent.address, "fresh agent"),
+        staking.connect(oracle).reportMaliciousAgent(attacker.address, "fresh agent"),
+      ).to.be.revertedWith("No performance submissions");
+      await expect(
+        staking.checkAndSlashAgent(attacker.address),
       ).to.be.revertedWith("No performance submissions");
     });
 
