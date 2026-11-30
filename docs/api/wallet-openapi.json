@@ -796,8 +796,8 @@
               }
             }
           },
-          "500": {
-            "description": "Failed to update deposit status",
+          "409": {
+            "description": "Deposit status changed concurrently",
             "content": {
               "application/json": {
                 "schema": {
@@ -889,8 +889,8 @@
               }
             }
           },
-          "500": {
-            "description": "Failed to update deposit status",
+          "409": {
+            "description": "Deposit status changed concurrently",
             "content": {
               "application/json": {
                 "schema": {
@@ -1239,7 +1239,7 @@
             }
           },
           "400": {
-            "description": "eth_amount must be a number / eth_amount must be positive / ait_address is required / Invalid ait_address: {exc} / \u2026",
+            "description": "{field} must be a number / {field} must be a finite number / {field} must be positive / {field} is unreasonably large / \u2026",
             "content": {
               "application/json": {
                 "schema": {
@@ -1569,7 +1569,7 @@
             }
           },
           "400": {
-            "description": "ait_amount must be a number / ait_amount must be positive / eth_address is required / Invalid eth_address: {exc} / \u2026",
+            "description": "{field} must be a number / {field} must be a finite number / {field} must be positive / {field} is unreasonably large / \u2026",
             "content": {
               "application/json": {
                 "schema": {
@@ -1635,7 +1635,27 @@
             }
           },
           "400": {
-            "description": "ait_amount must be a number / ait_amount must be positive / eth_address is required / Invalid eth_address: {exc} / \u2026",
+            "description": "{field} must be a number / {field} must be a finite number / {field} must be positive / {field} is unreasonably large / \u2026",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Unknown from_address",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "502": {
+            "description": "Blockchain RPC error / Blockchain RPC unreachable",
             "content": {
               "application/json": {
                 "schema": {
@@ -1645,7 +1665,17 @@
             }
           },
           "503": {
-            "description": "Failed to calculate ETH amount / Chain id is not configured / Internal server error",
+            "description": "Failed to calculate ETH amount / Chain id is not configured / Failed to build transaction",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "504": {
+            "description": "Blockchain RPC timed out",
             "content": {
               "application/json": {
                 "schema": {
@@ -1701,7 +1731,27 @@
             }
           },
           "400": {
-            "description": "signed_tx is required / signed_tx must be a BRIDGE_WITHDRAW transaction / Failed to submit transaction: {exc}",
+            "description": "signed_tx is required / signed_tx must be a BRIDGE_WITHDRAW transaction / Blockchain rejected the transaction",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "502": {
+            "description": "Blockchain RPC error / Blockchain RPC unreachable / Blockchain RPC returned an unreadable response / Blockchain RPC returned no transaction hash",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "504": {
+            "description": "Blockchain RPC timed out",
             "content": {
               "application/json": {
                 "schema": {
@@ -1884,7 +1934,7 @@
             }
           },
           "400": {
-            "description": "ait_amount must be a number / ait_amount must be positive / Minimum sell is {min_sell} AIT / eth_address is required / \u2026",
+            "description": "Minimum sell is {min_sell} AIT / eth_address is required / Invalid eth_address: {exc} / ait_address is required / \u2026",
             "content": {
               "application/json": {
                 "schema": {
@@ -2190,6 +2240,16 @@
                   "additionalProperties": true,
                   "type": "object",
                   "title": "Response Exchange Price Json Exchange Price Json Get"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "Service Unavailable",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
                 }
               }
             }
