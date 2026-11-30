@@ -34,11 +34,12 @@ from sqlalchemy.exc import SQLAlchemyError
 from aitbc.aitbc_logging import get_logger
 from aitbc.crypto import FaucetTransactionService as TransactionService  # #3406: FAUCET_*-only, no GENESIS_* treasury fallback
 from aitbc.crypto.signature_recovery import canonical_address
+from aitbc.crypto.transaction_service import FAUCET_SIGNER_LOCK
 from aitbc.exceptions import AITBCError
 from aitbc.rate_limiting import rate_limit
 from aitbc.db import get_db_session
 from aitbc.models import CoinRequest, CoinRequestStatus
-from aitbc.utils.units import format_ait
+from aitbc.utils.units import DEFAULT_TX_FEE_UNITS, format_ait
 
 from ..services import coin_request_policy
 
@@ -63,8 +64,12 @@ _OPS_ERRORS = (
 
 router = APIRouter(prefix="/api/v1/agent/coin-requests", tags=["coin-requests"])
 
-# Canonical blockchain fee (matches RPC default, v0.5.8 fee fix)
-TRANSACTION_FEE = 10
+# Canonical blockchain fee — the same DEFAULT_TX_FEE_UNITS (0.01 AIT) the
+# WS coin grant and the CLI signer pay. The old literal 10 signed /execute
+# payouts at a near-zero fee on the same faucet nonce, so a WS grant
+# replaced the pending /execute tx in the mempool and the coin-request row
+# kept the dropped hash as paid (#3407).
+TRANSACTION_FEE = DEFAULT_TX_FEE_UNITS
 
 # Written to transaction_hash to claim a request before signing, so two concurrent
 # calls cannot both pass the "not yet executed" check and pay twice. Recognisable on
@@ -566,8 +571,11 @@ def remote_execute_coin_request(
         raise HTTPException(status_code=409, detail=f"Coin request {req.request_id} is already being executed")
 
     try:
-        claim, signed_tx = _prepare_attempt(tx_service, req.request_id, claim, amount, recipient)
-        tx_hash = _submit_signed_tx(tx_service, signed_tx)
+        # FAUCET_SIGNER_LOCK serialises nonce read→sign→submit against the
+        # WS grant path — both draw on the same faucet account (#3407).
+        with FAUCET_SIGNER_LOCK:
+            claim, signed_tx = _prepare_attempt(tx_service, req.request_id, claim, amount, recipient)
+            tx_hash = _submit_signed_tx(tx_service, signed_tx)
     except HTTPException:
         # Only failures from BEFORE the nonce claim may release it: a signing
         # failure means nothing was ever submitted. Once `_prepare_attempt`
