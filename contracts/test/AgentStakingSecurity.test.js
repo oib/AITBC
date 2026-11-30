@@ -487,6 +487,7 @@ describe("AgentStaking Security Tests", function () {
       const timestamp = block.timestamp;
 
       // Signature is valid for staking2's domain but submitted to staking1.
+      // #3542: the recovered signer is not an authorized oracle here.
       const signature = await signPerformanceUpdate(
         oracle, staking2, agentWallet.address, accuracy, successful, timestamp, nonce
       );
@@ -495,7 +496,7 @@ describe("AgentStaking Security Tests", function () {
         agentStaking.connect(oracle).updateAgentPerformanceWithSignature(
           agentWallet.address, accuracy, successful, timestamp, nonce, signature
         )
-      ).to.be.revertedWith("Invalid signature");
+      ).to.be.revertedWith("Signer not authorized oracle");
     });
 
     it("should rate-limit signed performance updates like the oracle path", async function () {
@@ -631,7 +632,7 @@ describe("AgentStaking Security Tests", function () {
         agentStaking.connect(oracle).updateAgentPerformanceWithSignature(
           agentWallet.address, accuracy, successful, timestamp, nonce, badSignature
         )
-      ).to.be.revertedWith("Invalid signature");
+      ).to.be.revertedWith("Signer not authorized oracle");
 
       // The nonce and the rate-limit clock are untouched by the failure.
       expect(await agentStaking.oracleNonces(oracle.address)).to.equal(nonce);

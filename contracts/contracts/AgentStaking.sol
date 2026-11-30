@@ -766,11 +766,14 @@ contract AgentStaking is Ownable, ReentrancyGuard, Pausable, EIP712 {
     }
 
     /**
-     * @dev Updates agent performance metrics and tier (DEPRECATED - use updateAgentPerformanceWithSignature)
+     * @dev Updates agent performance metrics and tier -- the direct oracle
+     * path. Contract callers (BountyIntegration) authenticate through
+     * onlyAuthorizedOracle and cannot produce ECDSA signatures, so this
+     * path stays; off-chain oracles that want relayable submissions use
+     * updateAgentPerformanceWithSignature instead.
      * @param _agentWallet Agent wallet address
-     * @param _accuracy Latest accuracy score
+     * @param _accuracy Latest accuracy score (percent, 0-100)
      * @param _successful Whether the submission was successful
-     * @dev This function is deprecated and will be removed in future version
      */
     function updateAgentPerformance(
         address _agentWallet,
@@ -1639,6 +1642,12 @@ contract AgentStaking is Ownable, ReentrancyGuard, Pausable, EIP712 {
      * per-oracle nonce sequence (oracleNonces), and the same
      * performanceUpdateDelay throttle as updateAgentPerformance applies so an
      * authorized oracle cannot submit unlimited updates per block.
+     *
+     * #3542: this is the relayer path -- msg.sender may be anyone (a relayer,
+     * or the oracle itself); the recovered signer must be an authorized
+     * oracle. The old version required signer == msg.sender AND
+     * onlyAuthorizedOracle, so the signature proved nothing the caller's own
+     * oracle status did not already prove.
      * @param _agentWallet Agent wallet address
      * @param _accuracy Accuracy score
      * @param _successful Whether submission was successful
@@ -1655,16 +1664,10 @@ contract AgentStaking is Ownable, ReentrancyGuard, Pausable, EIP712 {
         bytes memory _signature
     ) external
         supportedAgent(_agentWallet)
-        onlyAuthorizedOracle
         whenNotPaused
     {
         require(block.timestamp <= _timestamp + 1 hours, "Signature expired");
         require(_timestamp <= block.timestamp, "Signature timestamp in future");
-        require(oracleNonces[msg.sender] == _nonce, "Invalid nonce");
-        require(
-            block.timestamp >= lastPerformanceUpdateTime[_agentWallet] + performanceUpdateDelay,
-            "Update too frequent"
-        );
 
         // EIP-712 digest: domain separator carries chainid + address(this).
         bytes32 structHash = keccak256(abi.encode(
@@ -1676,20 +1679,27 @@ contract AgentStaking is Ownable, ReentrancyGuard, Pausable, EIP712 {
             _nonce
         ));
         address signer = ECDSA.recover(_hashTypedDataV4(structHash), _signature);
-        require(signer == msg.sender, "Invalid signature");
+        // The signature IS the authorization now: the signer must be an
+        // authorized oracle; msg.sender only relays the payload.
+        require(authorizedOracles[signer], "Signer not authorized oracle");
+        require(oracleNonces[signer] == _nonce, "Invalid nonce");
+        require(
+            block.timestamp >= lastPerformanceUpdateTime[_agentWallet] + performanceUpdateDelay,
+            "Update too frequent"
+        );
 
         // Update nonce and rate-limit timestamp only after the signature is
         // verified, so a failed call does not consume the oracle's nonce.
-        oracleNonces[msg.sender]++;
+        oracleNonces[signer]++;
         lastPerformanceUpdateTime[_agentWallet] = block.timestamp;
 
         // Update reputation
-        updateOracleReputation(msg.sender, true);
+        updateOracleReputation(signer, true);
 
         // Call internal update function
         _updateAgentPerformanceInternal(_agentWallet, _accuracy, _successful);
 
-        emit PerformanceUpdateWithSignature(msg.sender, _agentWallet);
+        emit PerformanceUpdateWithSignature(signer, _agentWallet);
     }
 
     /**
@@ -1703,6 +1713,12 @@ contract AgentStaking is Ownable, ReentrancyGuard, Pausable, EIP712 {
         uint256 _accuracy,
         bool _successful
     ) internal {
+        // #3542: accuracy is a percent (0-100). Unbounded values let one
+        // basis-point-scale report (e.g. 9500) pin averageAccuracy -- and
+        // therefore the tier -- for hundreds of subsequent updates, keeping
+        // the agent above the accuracy-slash threshold on bad evidence.
+        require(_accuracy <= 100, "Accuracy out of range");
+
         AgentMetrics storage metrics = agentMetrics[_agentWallet];
 
         metrics.totalSubmissions++;
