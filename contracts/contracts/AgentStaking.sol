@@ -174,8 +174,10 @@ contract AgentStaking is Ownable, ReentrancyGuard, Pausable, EIP712 {
 
     // Index into agentStakes[agent] of the first stake not yet considered for slashing.
     // Forward-only: every stake below this index has already been slashed or was not
-    // eligible, and stakes only ever move ACTIVE -> SLASHED/WITHDRAWN, so they cannot
-    // become eligible again. New stakes are appended above it.
+    // eligible. A stake reinstated by an approved appeal moves SLASHED -> ACTIVE
+    // again, so resolveSlashAppeal re-appends its id to the end of agentStakes --
+    // below this cursor it would be skipped by every future slash round (#3540).
+    // New stakes are appended above it.
     mapping(address => uint256) public slashProgress;
 
     // Open slash rounds (#3530), internal not public: the auto-getter costs
@@ -1325,6 +1327,13 @@ contract AgentStaking is Ownable, ReentrancyGuard, Pausable, EIP712 {
             require(stake.status == StakeStatus.SLASHED, "Stake no longer slashed");
             stake.status = StakeStatus.ACTIVE;
             _addAgentActiveStake(stake.agentWallet, _stakeId);
+            // #3540: slashProgress only moves forward through agentStakes, so
+            // without this re-append the reinstated stake sits below the cursor
+            // and no future checkAndSlashAgent/reportMaliciousAgent/
+            // continueSlashing round ever reaches it again. Appending also
+            // keeps round-endIndex snapshot semantics: a round already open
+            // does not include it, the next one does.
+            agentStakes[stake.agentWallet].push(_stakeId);
             emit SlashAppealApproved(_stakeId);
         } else {
             emit SlashAppealRejected(_stakeId);
