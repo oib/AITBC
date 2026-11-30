@@ -565,6 +565,10 @@ contract StakingPoolFactory is IStakingPoolFactory, Ownable, ReentrancyGuard, Pa
                 uint256[] memory amounts = new uint256[](1);
                 amounts[0] = amount;
                 try rewardDistributor.distributeRewards(rewardPoolId, recipients, amounts) {
+                    // #3559: one pool per unstake would grow the distributor's
+                    // activePoolIds forever; claims stay payable after
+                    // deactivation, so retire it immediately.
+                    try rewardDistributor.deactivatePool(rewardPoolId) {} catch {}
                     return amount;
                 } catch {
                     // The pool was funded but claims failed — the tokens
