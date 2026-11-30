@@ -58,6 +58,11 @@ contract EscrowService is Ownable, ReentrancyGuard, Pausable {
     /// of principal+fee one second before the rental window ends.
     uint256 public constant COMPUTE_CANCELLATION_WINDOW = 15 minutes;
 
+    /// @dev A freeze is a brake, not a lock (#3520): after this window the
+    /// frozen escrow's release/refund paths reopen so a quiet arbiter or
+    /// owner key cannot strand funds forever.
+    uint256 public constant FREEZE_TIMEOUT = 30 days;
+
     // Structs
     struct EscrowAccount {
         uint256 escrowId;
@@ -71,6 +76,7 @@ contract EscrowService is Ownable, ReentrancyGuard, Pausable {
         bool isReleased;
         bool isRefunded;
         bool isFrozen;
+        uint256 frozenAt;
         EscrowType escrowType;
         ReleaseCondition releaseCondition;
         bytes32 conditionHash;
@@ -396,7 +402,11 @@ contract EscrowService is Ownable, ReentrancyGuard, Pausable {
     }
 
     modifier escrowNotFrozen(uint256 _escrowId) {
-        require(!escrowAccounts[_escrowId].isFrozen, "Escrow is frozen");
+        EscrowAccount storage account = escrowAccounts[_escrowId];
+        require(
+            !account.isFrozen || block.timestamp >= account.frozenAt + FREEZE_TIMEOUT,
+            "Escrow is frozen"
+        );
         _;
     }
 
@@ -1223,8 +1233,11 @@ contract EscrowService is Ownable, ReentrancyGuard, Pausable {
     function freezeEscrow(uint256 _escrowId, string memory _reason)
         external
         escrowExists(_escrowId)
-        escrowNotFrozen(_escrowId)
     {
+        // Strict check, not escrowNotFrozen: the timeout-aware modifier
+        // would let a still-frozen escrow be re-frozen post-timeout and
+        // reset frozenAt, turning the brake back into an indefinite lock.
+        require(!escrowAccounts[_escrowId].isFrozen, "Escrow is frozen");
         require(
             msg.sender == escrowAccounts[_escrowId].arbiter ||
             msg.sender == owner(),
@@ -1232,6 +1245,7 @@ contract EscrowService is Ownable, ReentrancyGuard, Pausable {
         );
 
         escrowAccounts[_escrowId].isFrozen = true;
+        escrowAccounts[_escrowId].frozenAt = block.timestamp;
 
         emit EscrowFrozen(_escrowId, msg.sender, _reason);
     }
@@ -1252,6 +1266,7 @@ contract EscrowService is Ownable, ReentrancyGuard, Pausable {
         );
 
         escrowAccounts[_escrowId].isFrozen = false;
+        escrowAccounts[_escrowId].frozenAt = 0;
 
         emit EscrowUnfrozen(_escrowId, msg.sender, _reason);
     }
