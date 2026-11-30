@@ -198,15 +198,22 @@ contract AgentMarketplaceV2 is Ownable, ReentrancyGuard, Pausable {
     }
 
     /**
-     * @dev Check if the caller holds a live subscription for the given
-     *      capability. Bound to the service id and the subscriber — a
-     *      subscription for capability A can no longer be presented as access
-     *      to capability B (#1109).
+     * @dev Check whether _subscriber holds a live subscription for the
+     *      given capability. The subscriber is an explicit parameter —
+     *      msg.sender authenticates nothing here: eth_call can set any
+     *      from, and an on-chain gate contract checking a third party's
+     *      subscription needs to name that subscriber (#3644). Bound to
+     *      the service id as well — a subscription for capability A can
+     *      not be presented as access to capability B (#1109).
      */
-    function checkSubscription(uint256 _capabilityId, uint256 _subscriptionId) external view returns (bool) {
+    function checkSubscription(
+        uint256 _capabilityId,
+        uint256 _subscriptionId,
+        address _subscriber
+    ) external view returns (bool) {
         Subscription memory sub = subscriptions[_subscriptionId];
         return sub.capabilityId == _capabilityId
-            && sub.subscriberAgent == msg.sender
+            && sub.subscriberAgent == _subscriber
             && sub.isActive
             && (block.timestamp < sub.expiryTimestamp);
     }
