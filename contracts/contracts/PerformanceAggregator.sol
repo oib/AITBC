@@ -31,6 +31,9 @@ contract PerformanceAggregator is IPerformanceAggregator, Ownable, ReentrancyGua
         uint256 lastUpdated;
         uint256 reputationScore;
         uint256 performanceTier; // 0-5 performance tiers
+        // #3563: accuracy is only sampled on detailed updates — dividing by
+        // totalTasks diluted it with every plain update.
+        uint256 accuracySamples;
     }
 
     // Performance history
@@ -68,6 +71,14 @@ contract PerformanceAggregator is IPerformanceAggregator, Ownable, ReentrancyGua
     uint256 public tierCounter;
     uint256[] public recordIds;
 
+    // #3563: real aggregator stats — maintained incrementally so
+    // getAggregatorStats never has to iterate every agent.
+    uint256 public totalAgents;
+    uint256 public reputationScoreSum;
+    uint256 public activeWindowStart;
+    mapping(address => uint256) public agentLastActiveEpoch;
+    uint256 public agentsActiveInWindow;
+
     // Constants
     uint256 public constant INITIAL_REPUTATION = 5000; // 50% initial reputation
     uint256 public constant MAX_REPUTATION = 10000; // 100% max reputation
@@ -75,6 +86,7 @@ contract PerformanceAggregator is IPerformanceAggregator, Ownable, ReentrancyGua
     uint256 public constant REPUTATION_DECAY_RATE = 100; // 1% decay per day
     uint256 public constant DECAY_INTERVAL = 1 days;
     uint256 public constant MAX_HISTORY_RECORDS = 1000; // Max records per agent
+    uint256 public constant ACTIVE_WINDOW_SECONDS = 30 days; // stats "active" window
 
     // Events
     event PerformanceUpdated(address indexed agent, uint256 score, uint256 reputation);
@@ -142,10 +154,19 @@ contract PerformanceAggregator is IPerformanceAggregator, Ownable, ReentrancyGua
             registry.registerContract(contractId, address(this));
         }
 
-        // Get integration addresses from registry
-        performanceVerifier = registry.getContract(keccak256(abi.encodePacked("PerformanceVerifier")));
-        agentBounty = registry.getContract(keccak256(abi.encodePacked("AgentBounty")));
-        agentStaking = registry.getContract(keccak256(abi.encodePacked("AgentStaking")));
+        // Get integration addresses from registry — each is optional:
+        // unregistered ids leave the slot unset instead of reverting
+        // initialize, and onlyAuthorized then admits just the owner
+        // until the dependency is registered (#3563).
+        try registry.getContract(keccak256(abi.encodePacked("PerformanceVerifier"))) returns (address a) {
+            performanceVerifier = a;
+        } catch {}
+        try registry.getContract(keccak256(abi.encodePacked("AgentBounty"))) returns (address a) {
+            agentBounty = a;
+        } catch {}
+        try registry.getContract(keccak256(abi.encodePacked("AgentStaking"))) returns (address a) {
+            agentStaking = a;
+        } catch {}
     }
 
     /**
@@ -286,6 +307,11 @@ contract PerformanceAggregator is IPerformanceAggregator, Ownable, ReentrancyGua
             metrics.totalEarnings = 0;
             metrics.reputationScore = INITIAL_REPUTATION;
             metrics.performanceTier = 0;
+            metrics.accuracySamples = 0;
+            // The agent enters the stats sums at its initial reputation —
+            // later updates adjust by delta so the sum stays exact.
+            totalAgents++;
+            reputationScoreSum += INITIAL_REPUTATION;
         }
 
         // Update metrics
@@ -296,9 +322,13 @@ contract PerformanceAggregator is IPerformanceAggregator, Ownable, ReentrancyGua
             metrics.failedTasks++;
         }
 
-        // Update average accuracy
+        // Update average accuracy over accuracy samples only — plain
+        // updates carry accuracy == 0 and must not dilute the mean (#3563).
         if (accuracy > 0) {
-            metrics.averageAccuracy = (metrics.averageAccuracy * (metrics.totalTasks - 1) + accuracy) / metrics.totalTasks;
+            metrics.averageAccuracy = metrics.accuracySamples == 0
+                ? accuracy
+                : (metrics.averageAccuracy * metrics.accuracySamples + accuracy) / (metrics.accuracySamples + 1);
+            metrics.accuracySamples++;
         }
 
         // Update earnings
@@ -312,9 +342,23 @@ contract PerformanceAggregator is IPerformanceAggregator, Ownable, ReentrancyGua
         uint256 newTier = _getPerformanceTier(newReputation);
 
         // Update reputation and tier
+        reputationScoreSum = reputationScoreSum - metrics.reputationScore + newReputation;
         metrics.reputationScore = newReputation;
         metrics.performanceTier = newTier;
         metrics.lastUpdated = block.timestamp;
+
+        // Active-window accounting: one slot per agent per window epoch.
+        // +1 keeps epoch >= 1 so the unset agentLastActiveEpoch (0) never
+        // collides with a real epoch.
+        uint256 epoch = block.timestamp / ACTIVE_WINDOW_SECONDS + 1;
+        if (epoch != activeWindowStart && activeWindowStart != 0) {
+            agentsActiveInWindow = 0;
+        }
+        if (agentLastActiveEpoch[agent] != epoch) {
+            agentLastActiveEpoch[agent] = epoch;
+            agentsActiveInWindow++;
+            activeWindowStart = epoch;
+        }
 
         // Add performance record
         uint256 recordId = ++recordCounter;
@@ -652,23 +696,19 @@ contract PerformanceAggregator is IPerformanceAggregator, Ownable, ReentrancyGua
      * @dev Get aggregator statistics
      */
     function getAggregatorStats() external view returns (
-        uint256 totalAgents,
-        uint256 totalRecords,
-        uint256 averageReputation,
-        uint256 activeAgents
+        uint256 _totalAgents,
+        uint256 _totalRecords,
+        uint256 _averageReputation,
+        uint256 _activeAgents
     ) {
-        uint256 _totalAgents = 0;
-        uint256 _totalReputation = 0;
-        uint256 _activeAgents = 0;
-
-        // This would require iterating through all agents, which is gas-intensive
-        // For production, consider using a different approach or off-chain calculation
-
+        // The active window expires lazily — a stale epoch reports zero
+        // actives until the next update re-arms the counter.
+        uint256 currentEpoch = block.timestamp / ACTIVE_WINDOW_SECONDS + 1;
         return (
-            _totalAgents,
+            totalAgents,
             recordCounter,
-            _totalReputation,
-            _activeAgents
+            totalAgents > 0 ? reputationScoreSum / totalAgents : 0,
+            currentEpoch == activeWindowStart ? agentsActiveInWindow : 0
         );
     }
 }
