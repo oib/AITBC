@@ -1485,7 +1485,7 @@ async def complete_task(request: Request, task_id: str, principal: OptionalAgent
     try:
         # On-chain release only when the lock actually settled on-chain;
         # bookkeeping-only escrows stay off-chain.
-        submitter = _release_submitter(entry, task_id, job_tx_hash, amount_units)
+        submitter = _release_submitter(entry, task_id, job_tx_hash, amount_units, state.escrow_rpc)
         # #1750: the release submitter is synchronous httpx — off the loop.
         entry = await asyncio.to_thread(escrow_mgr.release, entry.escrow_id, submitter=submitter)
     except ValueError as e:
@@ -1788,7 +1788,7 @@ async def admin_release_escrow(
     if job_tx_hash is not None:
         await _verify_buyer_attestation(entry, entry.task_id, job_tx_hash, body.amount_units, {})
     try:
-        submitter = _release_submitter(entry, entry.task_id, job_tx_hash, body.amount_units)
+        submitter = _release_submitter(entry, entry.task_id, job_tx_hash, body.amount_units, state.escrow_rpc)
         # #1750: the release submitter is synchronous httpx — off the loop.
         entry = await asyncio.to_thread(escrow_mgr.release, entry.escrow_id, submitter=submitter)
     except ValueError as e:
