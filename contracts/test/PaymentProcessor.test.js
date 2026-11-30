@@ -98,9 +98,9 @@ describe("PaymentProcessor", function () {
 
       await expect(tx)
         .to.emit(paymentProcessor, "EscrowCreated")
-        .withArgs(0, payer.address, payee.address, paymentAmount, ESCROW_TYPE.Standard);
+        .withArgs(1, payer.address, payee.address, paymentAmount, ESCROW_TYPE.Standard);
 
-      const account = await paymentProcessor.escrowAccounts(0);
+      const account = await paymentProcessor.escrowAccounts(1);
       expect(account.beneficiary).to.equal(payee.address);
       expect(account.amount).to.equal(paymentAmount);
       expect(account.isReleased).to.equal(false);
@@ -207,35 +207,35 @@ describe("PaymentProcessor", function () {
     });
 
     it("Should allow beneficiary to release", async function () {
-      const tx = await paymentProcessor.connect(payee).releaseEscrow(0);
+      const tx = await paymentProcessor.connect(payee).releaseEscrow(1);
       await expect(tx)
         .to.emit(paymentProcessor, "EscrowReleased")
-        .withArgs(0, paymentAmount, ethers.encodeBytes32String("manual"));
+        .withArgs(1, paymentAmount, ethers.encodeBytes32String("manual"));
 
-      const account = await paymentProcessor.escrowAccounts(0);
+      const account = await paymentProcessor.escrowAccounts(1);
       expect(account.isReleased).to.equal(true);
     });
 
     it("Should allow payer to release", async function () {
-      const tx = await paymentProcessor.connect(payer).releaseEscrow(0);
+      const tx = await paymentProcessor.connect(payer).releaseEscrow(1);
       await expect(tx).to.emit(paymentProcessor, "EscrowReleased");
     });
 
     it("Should allow owner to release", async function () {
-      const tx = await paymentProcessor.connect(deployer).releaseEscrow(0);
+      const tx = await paymentProcessor.connect(deployer).releaseEscrow(1);
       await expect(tx).to.emit(paymentProcessor, "EscrowReleased");
     });
 
     it("Should reject release by a stranger", async function () {
       await expect(
-        paymentProcessor.connect(stranger).releaseEscrow(0)
+        paymentProcessor.connect(stranger).releaseEscrow(1)
       ).to.be.revertedWith("Not authorized to release");
     });
 
     it("Should reject double release", async function () {
-      await paymentProcessor.connect(payee).releaseEscrow(0);
+      await paymentProcessor.connect(payee).releaseEscrow(1);
       await expect(
-        paymentProcessor.connect(payee).releaseEscrow(0)
+        paymentProcessor.connect(payee).releaseEscrow(1)
       ).to.be.revertedWith("Escrow already released");
     });
   });
@@ -254,34 +254,34 @@ describe("PaymentProcessor", function () {
     });
 
     it("Should allow payer to refund", async function () {
-      const tx = await paymentProcessor.connect(payer).refundEscrow(0, "changed mind");
+      const tx = await paymentProcessor.connect(payer).refundEscrow(1, "changed mind");
       await expect(tx)
         .to.emit(paymentProcessor, "EscrowRefunded")
-        .withArgs(0, payer.address, paymentAmount, "changed mind");
+        .withArgs(1, payer.address, paymentAmount, "changed mind");
 
-      const account = await paymentProcessor.escrowAccounts(0);
+      const account = await paymentProcessor.escrowAccounts(1);
       expect(account.isRefunded).to.equal(true);
     });
 
     it("Should allow owner to refund", async function () {
-      const tx = await paymentProcessor.connect(deployer).refundEscrow(0, "dispute");
+      const tx = await paymentProcessor.connect(deployer).refundEscrow(1, "dispute");
       await expect(tx).to.emit(paymentProcessor, "EscrowRefunded");
     });
 
     it("Should reject refund by beneficiary or stranger", async function () {
       await expect(
-        paymentProcessor.connect(payee).refundEscrow(0, "not allowed")
+        paymentProcessor.connect(payee).refundEscrow(1, "not allowed")
       ).to.be.revertedWith("Only depositor or owner can refund");
 
       await expect(
-        paymentProcessor.connect(stranger).refundEscrow(0, "not allowed")
+        paymentProcessor.connect(stranger).refundEscrow(1, "not allowed")
       ).to.be.revertedWith("Only depositor or owner can refund");
     });
 
     it("Should reject double refund", async function () {
-      await paymentProcessor.connect(payer).refundEscrow(0, "changed mind");
+      await paymentProcessor.connect(payer).refundEscrow(1, "changed mind");
       await expect(
-        paymentProcessor.connect(payer).refundEscrow(0, "again")
+        paymentProcessor.connect(payer).refundEscrow(1, "again")
       ).to.be.revertedWith("Escrow already refunded");
     });
   });
@@ -320,28 +320,28 @@ describe("PaymentProcessor", function () {
 
       // Neither beneficiary nor depositor can release without approval.
       await expect(
-        paymentProcessor.connect(payee).releaseEscrow(0)
+        paymentProcessor.connect(payee).releaseEscrow(1)
       ).to.be.revertedWith("Escrow release not approved by verifier");
       await expect(
-        paymentProcessor.connect(payer).releaseEscrow(0)
+        paymentProcessor.connect(payer).releaseEscrow(1)
       ).to.be.revertedWith("Escrow release not approved by verifier");
 
       // A non-verifier cannot approve.
       await expect(
-        paymentProcessor.connect(payee).approveEscrowRelease(0)
+        paymentProcessor.connect(payee).approveEscrowRelease(1)
       ).to.be.revertedWith("Not a release verifier");
 
       // An authorized verifier approves; then release succeeds.
       await paymentProcessor.connect(deployer).authorizeReleaseVerifier(stranger.address);
-      const approveTx = await paymentProcessor.connect(stranger).approveEscrowRelease(0);
+      const approveTx = await paymentProcessor.connect(stranger).approveEscrowRelease(1);
       await expect(approveTx)
         .to.emit(paymentProcessor, "EscrowReleaseApproved")
-        .withArgs(0, stranger.address);
+        .withArgs(1, stranger.address);
 
-      const releaseTx = await paymentProcessor.connect(payee).releaseEscrow(0);
+      const releaseTx = await paymentProcessor.connect(payee).releaseEscrow(1);
       await expect(releaseTx).to.emit(paymentProcessor, "EscrowReleased");
 
-      const account = await paymentProcessor.escrowAccounts(0);
+      const account = await paymentProcessor.escrowAccounts(1);
       expect(account.isReleased).to.equal(true);
     });
 
@@ -351,9 +351,9 @@ describe("PaymentProcessor", function () {
         .createEscrow(payee.address, paymentAmount, 0, ESCROW_TYPE.PerformanceBased, CONDITION_HASH);
 
       await paymentProcessor.connect(deployer).authorizeReleaseVerifier(stranger.address);
-      await paymentProcessor.connect(stranger).approveEscrowRelease(0);
+      await paymentProcessor.connect(stranger).approveEscrowRelease(1);
 
-      const tx = await paymentProcessor.connect(payee).releaseEscrow(0);
+      const tx = await paymentProcessor.connect(payee).releaseEscrow(1);
       await expect(tx).to.emit(paymentProcessor, "EscrowReleased");
     });
 
@@ -364,11 +364,11 @@ describe("PaymentProcessor", function () {
 
       await paymentProcessor.connect(deployer).authorizeReleaseVerifier(stranger.address);
       await expect(
-        paymentProcessor.connect(stranger).approveEscrowRelease(0)
+        paymentProcessor.connect(stranger).approveEscrowRelease(1)
       ).to.be.revertedWith("Escrow type does not need verifier approval");
 
       // Standard escrows still release without any approval.
-      const tx = await paymentProcessor.connect(payee).releaseEscrow(0);
+      const tx = await paymentProcessor.connect(payee).releaseEscrow(1);
       await expect(tx).to.emit(paymentProcessor, "EscrowReleased");
     });
 
@@ -379,11 +379,11 @@ describe("PaymentProcessor", function () {
         .createEscrow(payee.address, paymentAmount, releaseTime, ESCROW_TYPE.TimeBased, CONDITION_HASH);
 
       await expect(
-        paymentProcessor.connect(payee).releaseEscrow(0)
+        paymentProcessor.connect(payee).releaseEscrow(1)
       ).to.be.revertedWith("Release time not reached");
 
       await time.increase(3700);
-      const tx = await paymentProcessor.connect(payee).releaseEscrow(0);
+      const tx = await paymentProcessor.connect(payee).releaseEscrow(1);
       await expect(tx).to.emit(paymentProcessor, "EscrowReleased");
     });
   });
@@ -402,9 +402,9 @@ describe("PaymentProcessor", function () {
 
       await expect(tx)
         .to.emit(paymentProcessor, "PaymentCreated")
-        .withArgs(0, payer.address, payee.address, paymentAmount, ethers.encodeBytes32String("agreement-1"), "test payment");
+        .withArgs(1, payer.address, payee.address, paymentAmount, ethers.encodeBytes32String("agreement-1"), "test payment");
 
-      const payment = await paymentProcessor.getPayment(0);
+      const payment = await paymentProcessor.getPayment(1);
       expect(payment.from).to.equal(payer.address);
       expect(payment.to).to.equal(payee.address);
       expect(payment.status).to.equal(0); // Created
@@ -439,33 +439,33 @@ describe("PaymentProcessor", function () {
 
       await paymentProcessor
         .connect(payer)
-        .confirmPayment(0, ethers.encodeBytes32String("tx-hash"));
+        .confirmPayment(1, ethers.encodeBytes32String("tx-hash"));
     });
 
     it("Should allow payer to manually release", async function () {
-      const tx = await paymentProcessor.connect(payer).releasePayment(0);
+      const tx = await paymentProcessor.connect(payer).releasePayment(1);
       await expect(tx).to.emit(paymentProcessor, "PaymentReleased");
 
-      const payment = await paymentProcessor.getPayment(0);
+      const payment = await paymentProcessor.getPayment(1);
       expect(payment.status).to.equal(3); // Released
     });
 
     it("Should reject manual release by payee", async function () {
       await expect(
-        paymentProcessor.connect(payee).releasePayment(0)
+        paymentProcessor.connect(payee).releasePayment(1)
       ).to.be.revertedWith("Only payer can release manually");
     });
 
     it("Should reject release by a stranger", async function () {
       await expect(
-        paymentProcessor.connect(stranger).releasePayment(0)
+        paymentProcessor.connect(stranger).releasePayment(1)
       ).to.be.revertedWith("Not authorized to release");
     });
 
     it("Should reject double release", async function () {
-      await paymentProcessor.connect(payer).releasePayment(0);
+      await paymentProcessor.connect(payer).releasePayment(1);
       await expect(
-        paymentProcessor.connect(payer).releasePayment(0)
+        paymentProcessor.connect(payer).releasePayment(1)
       ).to.be.revertedWith("Payment not ready for release");
     });
   });
@@ -484,22 +484,22 @@ describe("PaymentProcessor", function () {
 
       await paymentProcessor
         .connect(payer)
-        .confirmPayment(0, ethers.encodeBytes32String("tx-hash"));
+        .confirmPayment(1, ethers.encodeBytes32String("tx-hash"));
     });
 
     it("Should allow payee to release after the hold period", async function () {
       await time.increase(3700);
 
-      const tx = await paymentProcessor.connect(payee).releasePayment(0);
+      const tx = await paymentProcessor.connect(payee).releasePayment(1);
       await expect(tx).to.emit(paymentProcessor, "PaymentReleased");
 
-      const payment = await paymentProcessor.getPayment(0);
+      const payment = await paymentProcessor.getPayment(1);
       expect(payment.status).to.equal(3); // Released
     });
 
     it("Should reject release before the hold period", async function () {
       await expect(
-        paymentProcessor.connect(payee).releasePayment(0)
+        paymentProcessor.connect(payee).releasePayment(1)
       ).to.be.revertedWith("Release time not reached");
     });
 
@@ -507,7 +507,7 @@ describe("PaymentProcessor", function () {
       await time.increase(3700);
 
       await expect(
-        paymentProcessor.connect(stranger).releasePayment(0)
+        paymentProcessor.connect(stranger).releasePayment(1)
       ).to.be.revertedWith("Not authorized to release");
     });
   });

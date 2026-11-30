@@ -79,18 +79,18 @@ describe("PaymentProcessor refund gates (#3512)", function () {
         ESCROW_TYPE.PerformanceBased,
         CONDITION_HASH
       );
-    await paymentProcessor.connect(verifier).approveEscrowRelease(0);
+    await paymentProcessor.connect(verifier).approveEscrowRelease(1);
 
     await expect(
-      paymentProcessor.connect(payer).refundEscrow(0, "changed mind")
+      paymentProcessor.connect(payer).refundEscrow(1, "changed mind")
     ).to.be.revertedWith("Escrow release approved, cannot refund");
     await expect(
-      paymentProcessor.connect(deployer).refundEscrow(0, "dispute")
+      paymentProcessor.connect(deployer).refundEscrow(1, "dispute")
     ).to.be.revertedWith("Escrow release approved, cannot refund");
 
     // The approved payout still lands.
     const before = await token.balanceOf(payee.address);
-    await paymentProcessor.connect(payee).releaseEscrow(0);
+    await paymentProcessor.connect(payee).releaseEscrow(1);
     expect(await token.balanceOf(payee.address) - before).to.equal(paymentAmount);
   });
 
@@ -112,11 +112,11 @@ describe("PaymentProcessor refund gates (#3512)", function () {
     await time.increaseTo(BigInt(releaseTime) + 1n);
 
     await expect(
-      paymentProcessor.connect(payer).refundEscrow(0, "too late")
+      paymentProcessor.connect(payer).refundEscrow(1, "too late")
     ).to.be.revertedWith("Release time passed, cannot refund");
 
     const before = await token.balanceOf(payee.address);
-    await paymentProcessor.connect(payee).releaseEscrow(0);
+    await paymentProcessor.connect(payee).releaseEscrow(1);
     expect(await token.balanceOf(payee.address) - before).to.equal(paymentAmount);
   });
 
@@ -134,8 +134,8 @@ describe("PaymentProcessor refund gates (#3512)", function () {
         ESCROW_TYPE.PerformanceBased,
         CONDITION_HASH
       );
-    await paymentProcessor.connect(payer).refundEscrow(0, "no verdict yet");
-    expect((await paymentProcessor.escrowAccounts(0)).isRefunded).to.equal(true);
+    await paymentProcessor.connect(payer).refundEscrow(1, "no verdict yet");
+    expect((await paymentProcessor.escrowAccounts(1)).isRefunded).to.equal(true);
 
     // TimeBased inside the window.
     const releaseTime = (await time.latest()) + 3600;
@@ -148,7 +148,7 @@ describe("PaymentProcessor refund gates (#3512)", function () {
         ESCROW_TYPE.TimeBased,
         CONDITION_HASH
       );
-    await paymentProcessor.connect(payer).refundEscrow(1, "inside window");
-    expect((await paymentProcessor.escrowAccounts(1)).isRefunded).to.equal(true);
+    await paymentProcessor.connect(payer).refundEscrow(2, "inside window");
+    expect((await paymentProcessor.escrowAccounts(2)).isRefunded).to.equal(true);
   });
 });
