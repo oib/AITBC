@@ -15,7 +15,6 @@ from aitbc.rate_limiting import rate_limit
 
 from .. import state
 from ..config import settings
-from ..encryption import get_encryptor
 from ..models import BroadcastRequest
 from ..protocols.communication import MessageType
 from ..services.agent_auth import (
@@ -169,13 +168,16 @@ def _resolve_history_scope(
 
 
 class SendMessageRequest(BaseModel):
-    """Request to send encrypted message"""
+    """Request to send a message"""
 
     sender: str = Field(..., description="Sender agent ID")
     recipient: str = Field(..., description="Recipient agent ID")
     content: dict[str, Any] = Field(..., description="Message content")
     message_type: str = Field(default="direct", description="Message type")
-    encrypt: bool = Field(default=True, description="Whether to encrypt message")
+    encrypt: bool = Field(
+        default=False,
+        description="Deprecated: coordinator-side message encryption is not supported — encrypt=true is rejected with 422",
+    )
     priority: str = Field(default="normal", description="Message priority")
     ttl: int = Field(default=300, description="Time to live in seconds")
     message_id: str | None = Field(default=None, description="Client-provided message ID for idempotency")
@@ -473,51 +475,31 @@ def _bound_escrow_entry(req: SendMessageRequest) -> Any:
         return None
 
 
+def _assert_encryption_unsupported(req: SendMessageRequest) -> None:
+    """#3429: coordinator-side "end-to-end" encryption is dead — no
+    production path creates sender key pairs, so the option could only ever
+    fail. Reject it before signature checks or the idempotency lookup so a
+    replayed message_id cannot smuggle an encrypt=true request through as a
+    200."""
+    if req.encrypt:
+        raise HTTPException(
+            status_code=422,
+            detail="message encryption is not supported by this coordinator",
+        )
+
+
 def _prepare_message_data(req: SendMessageRequest, signature_status: str | None) -> dict[str, Any]:
-    """Build the stored/delivered payload: encrypt when asked, then stamp
-    the index/forwarding keys and envelope signature fields."""
-    encryptor = get_encryptor()
-    message_content = {
-        "content": req.content,
+    """Build the stored/delivered payload and stamp the envelope signature
+    fields."""
+    message_data = {
+        "sender": req.sender,
+        "recipient": req.recipient,
+        "content": json.dumps(req.content),
         "message_type": req.message_type,
+        "encrypted": False,
+        "priority": req.priority,
         "timestamp": datetime.now(UTC).isoformat(),
     }
-    if req.encrypt:
-        # #3451: a missing key is caller state, not a server fault — answer
-        # 4xx so clients can tell "recipient never registered a key" apart
-        # from a genuine encryption failure (still 500 below).
-        if encryptor.get_public_key(req.recipient) is None:
-            raise HTTPException(
-                status_code=422,
-                detail=f"recipient '{req.recipient}' has no registered public key — cannot encrypt",
-            )
-        if not encryptor.has_private_key(req.sender):
-            raise HTTPException(
-                status_code=422,
-                detail=f"sender '{req.sender}' has no signing key on this coordinator — cannot encrypt",
-            )
-        encrypted_msg = encryptor.encrypt_message(message=message_content, sender_id=req.sender, recipient_id=req.recipient)
-        if not encrypted_msg:
-            raise HTTPException(status_code=500, detail="Failed to encrypt message")
-        message_data = encrypted_msg.to_dict()
-        message_data["encrypted"] = True
-    else:
-        message_data = {
-            "sender": req.sender,
-            "recipient": req.recipient,
-            "content": json.dumps(req.content),
-            "message_type": req.message_type,
-            "encrypted": False,
-            "priority": req.priority,
-            "timestamp": datetime.now(UTC).isoformat(),
-        }
-
-    # Ensure encrypted payloads also carry the index/forwarding keys
-    # used by the WebSocket layer and MessageStorage.
-    message_data.setdefault("sender", req.sender)
-    message_data.setdefault("recipient", req.recipient)
-    message_data.setdefault("message_type", req.message_type)
-    message_data.setdefault("priority", req.priority)
 
     _stamp_envelope_fields(message_data, req, signature_status)
     return message_data
@@ -525,8 +507,8 @@ def _prepare_message_data(req: SendMessageRequest, signature_status: str | None)
 
 @router.post("/send")
 @rate_limit(rate=50, per=60)
-async def send_encrypted_message(request: Request, req: SendMessageRequest) -> dict[str, Any]:
-    """Send encrypted message to agent, trying WebSocket first then storage.
+async def send_message(request: Request, req: SendMessageRequest) -> dict[str, Any]:
+    """Send a message to an agent, trying WebSocket first then storage.
 
     A client-provided ``message_id`` makes the call idempotent: if a message
     with that ID already exists, the existing record is returned without
@@ -534,6 +516,7 @@ async def send_encrypted_message(request: Request, req: SendMessageRequest) -> d
     the WebSocket layer confirms delivery (``delivered``).
     """
     try:
+        _assert_encryption_unsupported(req)
         _assert_payload_within_message_size(req.content, "message content")
         # #3447: the paid-delegation payload models existed but /send never
         # applied them — a malformed task_* envelope was stored and
@@ -608,7 +591,7 @@ async def send_encrypted_message(request: Request, req: SendMessageRequest) -> d
             "message_id": message_id,
             "sender": req.sender,
             "recipient": req.recipient,
-            "encrypted": req.encrypt,
+            "encrypted": False,
             "ws_delivered": ws_delivered,
             "message_status": "delivered" if ws_delivered else "pending",
             "signature_status": signature_status,
@@ -617,7 +600,7 @@ async def send_encrypted_message(request: Request, req: SendMessageRequest) -> d
     except HTTPException:
         raise
     except _OPS_ERRORS as e:
-        logger.error("Error sending encrypted message: %s", e)
+        logger.error("Error sending message: %s", e)
         logger.exception("Unhandled exception")
 
         raise HTTPException(status_code=500, detail="Internal server error") from e

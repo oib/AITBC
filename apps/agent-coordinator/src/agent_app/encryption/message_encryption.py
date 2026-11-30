@@ -5,6 +5,7 @@ Implements end-to-end message encryption using agent public/private keys
 
 import json
 import os
+import re
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from typing import Any
@@ -319,9 +320,16 @@ class MessageEncryptor:
 
     def _load_keys(self) -> None:
         """Load key pairs from disk"""
+        # #3429: rotation backups are named ``{agent}_old_{key_id}.json``
+        # where key_id ends in a 14-digit timestamp — the old
+        # ``endswith("_old_")`` check never matched them, so a rotated-out
+        # private key could win the dict slot over the current key depending
+        # on listdir order. Match the timestamp-anchored backup shape
+        # instead; agent ids containing a literal ``_old_`` still load.
+        backup_re = re.compile(r"_old_.+_\d{14}\.json$")
         try:
             for filename in os.listdir(self.keys_dir):
-                if filename.endswith(".json") and (not filename.endswith("_old_")):
+                if filename.endswith(".json") and not backup_re.search(filename):
                     filepath = os.path.join(self.keys_dir, filename)
                     with open(filepath) as f:
                         data = json.load(f)

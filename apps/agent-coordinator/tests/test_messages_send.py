@@ -106,43 +106,6 @@ class TestMessageSend:
         assert data["ws_delivered"] is False
         fake_storage.store_message.assert_called_once()
 
-    def test_send_indexes_encrypted_payload(self, client, fake_storage, fake_connection_manager, monkeypatch):
-        """Encrypted messages carry sender/recipient/priority keys for storage and delivery."""
-        from agent_app.encryption import EncryptedMessage
-
-        fake_encryptor = MagicMock()
-        fake_encryptor.encrypt_message.return_value = EncryptedMessage(
-            ciphertext=b"ciphertext",
-            session_key=b"session-key",
-            nonce=b"nonce",
-            signature=b"signature",
-            sender_id="agent-a",
-        )
-        monkeypatch.setattr(messages_router, "get_encryptor", lambda: fake_encryptor)
-
-        payload = {
-            "sender": "agent-a",
-            "recipient": "agent-b",
-            "content": {"text": "secret"},
-            "message_type": "direct",
-            "encrypt": True,
-            "priority": "critical",
-        }
-
-        response = client.post("/api/v1/agent/messages/send", json=payload)
-
-        assert response.status_code == 200
-        data = response.json()
-        assert data["ws_delivered"] is True
-        assert data["encrypted"] is True
-
-        fake_storage.store_message.assert_called_once()
-        stored_message_id, stored_data = fake_storage.store_message.call_args[0]
-        assert stored_data["sender"] == "agent-a"
-        assert stored_data["recipient"] == "agent-b"
-        assert stored_data["priority"] == "critical"
-        assert stored_data["encrypted"] == "True"  # stringified for Redis hash
-
 
 class TestMessageStorageIndexing:
     """MessageStorage indexes by sender_id/receiver_id as well as sender/recipient."""
