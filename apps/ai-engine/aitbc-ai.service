@@ -14,9 +14,17 @@ Environment="PYTHONPATH=/opt/aitbc:/opt/aitbc/apps/ai-engine:$PYTHONPATH"
 EnvironmentFile=/etc/aitbc/blockchain.env
 EnvironmentFile=-/etc/aitbc/blockchain-secrets.env
 EnvironmentFile=/etc/aitbc/node.env
+# #3753: the engine is the examples job service (aitbc_ai), not the retired
+# src/ai_service stub. It requires AI_SERVICE_DATABASE_URL plus its bearer
+# keys — put them in /etc/aitbc/ai-engine.env:
+#   AI_SERVICE_DATABASE_URL=postgresql+asyncpg://aitbc_ai:...@localhost/aitbc_ai
+#   AITBC_AI_PROXY_KEYS=<coordinator proxy bearer>   (tenant-asserting keys)
+#   AITBC_AI_CLIENT_KEYS=key:client_id,...           (optional direct keys)
+#   AITBC_AI_RECEIPT_SECRET=<random>                (job receipt signatures)
+EnvironmentFile=-/etc/aitbc/ai-engine.env
 RuntimeDirectory=aitbc
 RuntimeDirectoryPreserve=yes
-ExecStart=/opt/aitbc/venv/bin/python -m uvicorn src.ai_service:app --host 127.0.0.1 --port 8005 --no-access-log --log-level critical
+ExecStart=/opt/aitbc/venv/bin/python -m uvicorn --app-dir examples/src aitbc_ai.main:app --host 127.0.0.1 --port 8005 --no-access-log --log-level critical
 Restart=on-failure
 RestartSec=10
 StandardOutput=journal
