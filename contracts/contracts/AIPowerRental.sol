@@ -142,6 +142,18 @@ contract AIPowerRental is Ownable, ReentrancyGuard, Pausable {
         bool isProtected;
         uint256 createdAt;
         uint256 fundedAt;
+        /// @dev Funding-time oracle observations (#3523). The creation-time
+        /// fields above stay immutable so the stored energy terms remain
+        /// internally consistent with netEnergyFloor and quoteDigest; the
+        /// funding-time values are recorded here for auditability only.
+        uint256 fundedTbpWatts;
+        uint256 fundedEurPerKwh;
+        uint256 fundedAitPerEur;
+        uint256 fundedRateVersion;
+        uint256 fundedRateObservedAt;
+        uint256 fundedRateSubmittedAt;
+        string fundedRateSourceKind;
+        uint256 fundedProfileRevision;
         /// @dev Digest of the signed energy quote this agreement was created
         /// from (#3070 CRIT-1 chain side). The coordinator reads it back and
         /// compares it against the quote digest it verified, binding the
@@ -494,6 +506,14 @@ contract AIPowerRental is Ownable, ReentrancyGuard, Pausable {
             isProtected: true,
             createdAt: block.timestamp,
             fundedAt: 0,
+            fundedTbpWatts: 0,
+            fundedEurPerKwh: 0,
+            fundedAitPerEur: 0,
+            fundedRateVersion: 0,
+            fundedRateObservedAt: 0,
+            fundedRateSubmittedAt: 0,
+            fundedRateSourceKind: "",
+            fundedProfileRevision: 0,
             quoteDigest: _quoteDigest,
             fundingDeadline: block.timestamp + MAX_FUNDING_DELAY
         });
@@ -614,16 +634,19 @@ contract AIPowerRental is Ownable, ReentrancyGuard, Pausable {
             IEnergyPricing.EnergyRate memory rate = energyPricing.getEnergyRate();
             require(rate.enabled, "Energy rate disabled at funding");
 
-            // Snapshot the funding-time energy terms. The price and platform fee
-            // were frozen at creation and are not changed here.
-            terms.tbpWatts = profile.tbpWatts;
-            terms.eurPerKwh = profile.eurPerKwh;
-            terms.aitPerEur = rate.aitPerEur;
-            terms.rateVersion = rate.version;
-            terms.rateObservedAt = rate.observedAt;
-            terms.rateSubmittedAt = rate.submittedAt;
-            terms.rateSourceKind = rate.sourceKind;
-            terms.profileRevision = profile.revision;
+            // Snapshot the funding-time energy terms into the separate
+            // funded* fields (#3523). The creation-time snapshot, the pinned
+            // floor, and the quote digest stay immutable so the stored terms
+            // remain internally consistent; the price and platform fee were
+            // frozen at creation and are not changed here.
+            terms.fundedTbpWatts = profile.tbpWatts;
+            terms.fundedEurPerKwh = profile.eurPerKwh;
+            terms.fundedAitPerEur = rate.aitPerEur;
+            terms.fundedRateVersion = rate.version;
+            terms.fundedRateObservedAt = rate.observedAt;
+            terms.fundedRateSubmittedAt = rate.submittedAt;
+            terms.fundedRateSourceKind = rate.sourceKind;
+            terms.fundedProfileRevision = profile.revision;
             terms.fundedAt = block.timestamp;
         }
 
