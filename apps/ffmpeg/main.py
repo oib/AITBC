@@ -353,28 +353,20 @@ async def _spool_upload(file: UploadFile, suffix: str) -> str:
 @app.get("/health")
 async def health():
     """Health check endpoint"""
+    error = None
     try:
-        result = await _run_cmd(["ffmpeg", "-version"], timeout=15)
-        return create_simple_health_response(
-            "ffmpeg",
-            # The binary probe is the service's only real dependency; a
-            # non-zero exit means every transcode would fail, so the status
-            # must not stay "ok" just because the process is alive.
-            status="ok" if result.returncode == 0 else "error",
-            gpu_device=_device,
-            hw_accel=_hw_accel,
-            ready=result.returncode == 0,
-            # Effective paid-job verify target (#2318).
-            market_verify_url=MARKET_VERIFY_URL,
-        )
-    except _OPS_ERRORS as e:
-        return create_simple_health_response(
-            "ffmpeg",
-            status="error",
-            error=str(e),
-            ready=False,
-            market_verify_url=MARKET_VERIFY_URL,
-        )
+        await _require_hwaccel()
+    except HTTPException as exc:
+        error = exc.detail
+    return create_simple_health_response(
+        "ffmpeg",
+        status="ok" if error is None else "error",
+        gpu_device=_device,
+        hw_accel=_hw_accel,
+        ready=error is None,
+        market_verify_url=MARKET_VERIFY_URL,
+        **({"error": error} if error is not None else {}),
+    )
 
 
 @app.get("/capabilities")
@@ -421,14 +413,12 @@ async def _require_hwaccel() -> None:
     """Probe `ffmpeg -hwaccels`; 503 when the configured accelerator is absent."""
     try:
         result = await _run_cmd(["ffmpeg", "-hwaccels"], timeout=15)
-        if _hw_accel not in result.stdout:
-            logger.exception("Unhandled exception")
-
-            raise HTTPException(status_code=503, detail="Internal server error")
-    except Exception as e:
-        logger.exception("Unhandled exception")
-
-        raise HTTPException(status_code=503, detail="Internal server error") from e
+    except _OPS_ERRORS as exc:
+        raise HTTPException(status_code=503, detail=f"Unable to check FFmpeg accelerator '{_hw_accel}'") from exc
+    if result.returncode != 0:
+        raise HTTPException(status_code=503, detail=f"Unable to check FFmpeg accelerator '{_hw_accel}'")
+    if _hw_accel not in {line.strip() for line in result.stdout.splitlines()}:
+        raise HTTPException(status_code=503, detail=f"FFmpeg accelerator '{_hw_accel}' is not available")
 
 
 def _validate_process_params(codec: str, bitrate: str, output_format: str) -> tuple[str, str, str]:
@@ -682,6 +672,12 @@ async def process_video(
     # invocations are guarded too; the route-class admission (#3762) owns
     # auth, the accelerator gate and the concurrency slot before the body
     # is even parsed.
+    # Live accelerator probe (#3764): readiness and admission must agree, so
+    # both call the same probe — health at request time, the endpoint here.
+    # Direct invocations bypass the route-class admission entirely, so this
+    # body-level gate is the authoritative one.
+    await _require_hwaccel()
+
     job_id = (job or {}).get("job_id")
     _claim_job_slot(job_id)
 
