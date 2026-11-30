@@ -47,7 +47,10 @@ contract RewardDistributorFactory3559Test is Test {
         token.approve(address(distributor), type(uint256).max);
 
         factory.createPool("p", 1000, 30 days);
-        token.transfer(address(factory), 100e18); // reward float
+        // Composition with #3537: reward payouts draw only on the explicit
+        // rewardReserve — fund it instead of parking a loose float.
+        token.approve(address(factory), 100e18);
+        factory.depositRewards(100e18);
         token.transfer(staker, STAKE);
         vm.prank(staker);
         token.approve(address(factory), STAKE);
