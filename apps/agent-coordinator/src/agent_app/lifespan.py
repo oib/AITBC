@@ -795,7 +795,6 @@ def _wire_distributor_escrow_tombstones() -> None:
 async def lifespan(app: FastAPI) -> AsyncIterator[None]:
     logger.info("Starting AITBC Agent Coordinator...")
     from .protocols.communication import CommunicationManager
-    from .protocols.message_types import MessageProcessor
     from .routing.agent_discovery import AgentRegistry
     from .routing.load_balancer import LoadBalancer, LoadBalancingStrategy, TaskDistributor
     from .storage.assignment_store import TaskAssignmentStore
@@ -818,10 +817,9 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
     state.load_balancer.set_strategy(LoadBalancingStrategy.LEAST_CONNECTIONS)
     state.task_distributor = TaskDistributor(state.load_balancer)
     state.communication_manager = CommunicationManager("agent-coordinator")
-    from .protocols.communication import create_protocol
+    from .protocols.communication import BroadcastProtocol
 
-    state.communication_manager.add_protocol("broadcast", create_protocol("broadcast", "agent-coordinator"))
-    state.message_processor = MessageProcessor("agent-coordinator")
+    state.communication_manager.add_protocol("broadcast", BroadcastProtocol("agent-coordinator"))
     state.message_storage = MessageStorage(redis_url=redis_url, database_url=database_url)
     state.peer_storage = PeerStorage(redis_url=redis_url)
     await state.message_storage.start()
@@ -841,7 +839,6 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
     connection_manager.message_storage = state.message_storage
 
     _task_registry.create_task(state.task_distributor.start_distribution, name="task_distribution")
-    _task_registry.create_task(state.message_processor.start_processing, name="message_processing")
 
     # v0.6.5: Initialize payment escrow (feature-flagged via settings)
     if settings.task_payment_escrow_enabled:
