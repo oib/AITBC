@@ -55,6 +55,11 @@ _HERMES_MAX_TIME_LIMIT = int(os.getenv("HERMES_MAX_TIME_LIMIT", "3600"))
 # fallthrough below stops leaking the full profile, and a semaphore caps parallel runs.
 _HERMES_RUN_API_KEY = os.getenv("HERMES_RUN_API_KEY", "")
 _HERMES_RUN_MAX_CONCURRENT = int(os.getenv("HERMES_RUN_MAX_CONCURRENT", "4"))
+# AUDIT-HE-OVER-CAP-RUNS-QUEUE-UNBOUNDED-1 (#3776): an unbounded acquire let
+# unlimited requests pile up as semaphore waiters — each holding a parsed
+# request — long after every paid slot was taken. Waiters now get a bounded
+# queue and a 503 + Retry-After instead.
+_HERMES_RUN_QUEUE_TIMEOUT = float(os.getenv("HERMES_RUN_QUEUE_TIMEOUT", "30"))
 _run_semaphore = asyncio.Semaphore(_HERMES_RUN_MAX_CONCURRENT)
 # AUDIT-HE-SAME-TOKEN-SECOND-RUN-SETTLES-FIRST-1 (#3774): the semaphore caps
 # total parallelism but nothing stopped one paid job from running several
@@ -541,7 +546,14 @@ async def run_hermes(
             raise HTTPException(status_code=429, detail="job already has a run in flight")
         _inflight_jobs.add(job_id)
     try:
-        await _run_semaphore.acquire()
+        try:
+            await asyncio.wait_for(_run_semaphore.acquire(), timeout=_HERMES_RUN_QUEUE_TIMEOUT)
+        except TimeoutError:
+            raise HTTPException(
+                status_code=503,
+                detail="Hermes run queue is full; retry later",
+                headers={"Retry-After": "30"},
+            ) from None
         try:
             return await _run_hermes_inner(request, raw_request, (job or {}).get("provider_address"))
         except HTTPException:
