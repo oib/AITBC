@@ -57,6 +57,9 @@ class _FakeRedis:
     async def delete(self, key):
         self.sets.pop(key, None)
 
+    async def zrem(self, key, member):
+        return int(self.sets.get(key, {}).pop(member, None) is not None)
+
     async def aclose(self):
         return None
 
@@ -132,12 +135,12 @@ async def test_queue_list_and_pop_priority_order(fake_redis):
 
 
 @pytest.mark.asyncio
-async def test_get_next_queued_job_falls_back_to_db(fake_redis):
-    """With an empty Redis queue the DB SELECT ... FOR UPDATE path serves."""
-    gpu_id = "gpu-q-fallback"
+async def test_get_next_queued_job_reads_db_when_mirror_empty(fake_redis):
+    """Queue claiming is database-sourced even when the Redis mirror is empty."""
+    gpu_id = "gpu-q-empty-mirror"
     async with AsyncSession(engine, expire_on_commit=False) as session:
         svc = EdgeGPUService(session)
-        # queue_job mirrors to Redis; pop it so only the DB row remains queued.
+        # queue_job mirrors to Redis; clear it so only the DB row remains queued.
         job = await svc.queue_job(gpu_id, "client", 5, {})
         fake_redis.sets.clear()
 
