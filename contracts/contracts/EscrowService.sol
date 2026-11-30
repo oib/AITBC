@@ -1742,6 +1742,17 @@ contract EscrowService is Ownable, ReentrancyGuard, Pausable {
     }
 
     /**
+     * @dev Ownership renunciation is disabled (#3519). Platform fees are
+     * paid to ``owner()`` on every release — after a renounce, owner()
+     * is address(0), the fee transfer reverts, and every escrow release
+     * (including matured TimeBased and oracle-verified escrows) bricks
+     * permanently. Transfer ownership deliberately instead.
+     */
+    function renounceOwnership() public view override onlyOwner {
+        revert("EscrowService: renounceOwnership disabled; transfer ownership instead");
+    }
+
+    /**
      * @dev Sets the energy pricing contract used for protected compute escrows
      * @param _energyPricing Address of the IEnergyPricing implementation
      */

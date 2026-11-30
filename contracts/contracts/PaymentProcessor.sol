@@ -838,6 +838,17 @@ contract PaymentProcessor is Ownable, ReentrancyGuard, Pausable {
         _unpause();
     }
 
+    /**
+     * @dev Ownership renunciation is disabled (#3519). Platform fees are
+     * paid to ``owner()`` on release and dispute payout — after a
+     * renounce, owner() is address(0), the fee transfer reverts, and
+     * every payment release bricks permanently. Transfer ownership
+     * deliberately instead.
+     */
+    function renounceOwnership() public view override onlyOwner {
+        revert("PaymentProcessor: renounceOwnership disabled; transfer ownership instead");
+    }
+
     // Internal functions
 
     function _releasePayment(uint256 _paymentId) internal {
