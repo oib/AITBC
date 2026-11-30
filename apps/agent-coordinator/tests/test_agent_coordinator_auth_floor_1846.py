@@ -23,6 +23,8 @@ import sys
 from pathlib import Path
 
 import pytest
+from cryptography.hazmat.primitives import serialization
+from cryptography.hazmat.primitives.asymmetric import rsa
 
 from agent_app.config import settings
 from agent_app.encryption import public_keys
@@ -68,8 +70,17 @@ def _clear_nonce_store():
     nonce_store.get_nonce_store()._memory.clear()
 
 
+_TEST_PUBKEY_PEM = (
+    rsa.generate_private_key(public_exponent=65537, key_size=2048)
+    .public_key()
+    .public_bytes(serialization.Encoding.PEM, serialization.PublicFormat.SubjectPublicKeyInfo)
+)
+
+
 def _pubkey_b64() -> str:
-    return base64.b64encode(b"\x00" * 32).decode()
+    # #3431: registrations are validated — the payload must be a real
+    # PEM RSA public key, not arbitrary bytes.
+    return base64.b64encode(_TEST_PUBKEY_PEM).decode()
 
 
 class TestDefaultMode:
