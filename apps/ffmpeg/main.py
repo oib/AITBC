@@ -744,7 +744,10 @@ class _PaidUploadRoute(APIRoute):
             request.state.verified_job = await require_job_access(request)
             if _inflight >= _MAX_CONCURRENT:
                 raise HTTPException(status_code=503, detail="FFmpeg service busy; retry later")
-            error = getattr(request.app.state, "accelerator_error", "FFmpeg startup probe has not run")
+            # None when the probe never ran (embedded/test use without the
+            # lifespan): the body-level live probe (#3764) is the authoritative
+            # gate, so only a positively-probed startup failure rejects here.
+            error = getattr(request.app.state, "accelerator_error", None)
             if error is not None:
                 raise HTTPException(status_code=503, detail=error)
             # Reserve before FastAPI reads the form, and release even on malformed input.
