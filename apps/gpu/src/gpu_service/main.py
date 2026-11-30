@@ -100,7 +100,6 @@ _GPU_STATUS_TO_OFFER: dict[str, OfferStatus] = {
     "available": OfferStatus.AVAILABLE,
     "booked": OfferStatus.RESERVED,
     "online": OfferStatus.AVAILABLE,
-    "offline": OfferStatus.DELISTED,
     # AUDIT-EDGE-GPU-DELIST-RESURRECT (#2904): operator/deregister delists
     # get a terminal spelling outside BOOKABLE_GPU_STATUSES so the next
     # heartbeat cannot flip deliberately removed capacity back to
@@ -183,8 +182,17 @@ def _validate_gpu_status_transition(current: str, new: str) -> str:
     transitions or on status strings outside the OfferFSM map (#3715) — an
     unknown current state must not be treated as AVAILABLE (that let a
     deregistered GPU walk back to booked) and an unknown new status must not
-    be stored verbatim.
+    be stored verbatim. ``offline`` is a local nonterminal liveness state;
+    the existing terminal ``deregistered`` state remains terminal.
     """
+    if current == "offline" or new == "offline":
+        if current == "offline" and new in ("available", "online"):
+            return "available"
+        if current == "offline" and new == "deregistered":
+            return "deregistered"
+        if current in BOOKABLE_GPU_STATUSES and new == "offline":
+            return "offline"
+        raise ValueError(f"Invalid GPU status transition: {current!r} -> {new!r}")
     current_offer = _GPU_STATUS_TO_OFFER.get(current)
     new_offer = _GPU_STATUS_TO_OFFER.get(new)
     if current_offer is None or new_offer is None:
