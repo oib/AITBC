@@ -39,6 +39,7 @@ from .payments_helpers import (
     _computation_is_correct,
     _find_http_status_error,
     _parse_settled_at,
+    _reject_evm_coordinator_settlement,
     get_receipt_of_record,
 )
 
@@ -559,6 +560,11 @@ class PaymentReleaseMixin(PaymentCoreMixin):
         if payment is None or payment.job_id != job_id:
             return False
         await run_in_threadpool(self._require_owned_job, payment.job_id, client_id)
+        # #3070 CRIT-2: an EVM rental payment has no coordinator escrow to
+        # release — settlement is participant-only on-chain. 409 before the
+        # state check so even a `disputed` EVM row cannot reach the escrow
+        # release path.
+        _reject_evm_coordinator_settlement(payment)
         # G3: "pending_acceptance" and "disputed" are escrowed money under another
         # name -- the funds are still locked -- so a release from either is the same
         # on-chain operation. Anything outside HELD_STATES has already settled.
