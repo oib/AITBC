@@ -935,7 +935,7 @@
     "/v1/tasks/queues/{priority}/clear": {
       "post": {
         "summary": "Clear Queue",
-        "description": "Clear a priority queue.\n\nPhase C admin/operator-only: ``enforce``/``advisory`` \u2192 401 without a\nprincipal; ``enforce`` \u2192 403 for a non-admin one while ``advisory`` logs\n``scope_mismatch`` and allows; ``disabled`` is a no-op.",
+        "description": "Clear a priority queue.\n\nPhase C admin/operator-only: ``enforce``/``advisory`` \u2192 401 without a\nprincipal; ``enforce`` \u2192 403 for a non-admin one while ``advisory`` logs\n``scope_mismatch`` and allows; ``disabled`` is a no-op.\n\n#3395: async so the drain runs on the event loop, and every cleared\ntask's refund runs \u2014 a queued task carrying a locked escrow must not\nbe stranded unpaid.",
         "operationId": "clear_queue_v1_tasks_queues__priority__clear_post",
         "parameters": [
           {
