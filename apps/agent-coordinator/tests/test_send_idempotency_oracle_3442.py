@@ -35,6 +35,7 @@ def client(monkeypatch, messaging_app):
     storage.store_message = AsyncMock(return_value=True)
     storage.get_message = AsyncMock(return_value=None)
     storage.update_message_status = AsyncMock(return_value=True)
+    storage.mark_message_delivered = AsyncMock(return_value=True)  # #3445 send-path interface
     cm = MagicMock()
     cm.send_personal_message = AsyncMock(return_value=True)
     monkeypatch.setattr(messages_router, "state", MagicMock(message_storage=storage))
