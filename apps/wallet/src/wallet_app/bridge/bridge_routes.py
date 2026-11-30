@@ -52,7 +52,9 @@ _OPS_ERRORS = (
 
 from .bridge_db import (
     _ETH_DEPOSIT_STATUSES,
+    _WITHDRAWAL_STATUSES,
     _money_str,
+    count_withdrawals,
     get_all_deposits,
     get_all_sell_locks,
     get_all_sell_quotes,
@@ -65,6 +67,7 @@ from .bridge_db import (
     get_sell_lock_by_quote_id,
     get_sell_quote,
     get_withdrawal_by_ait_tx_hash,
+    get_withdrawals_by_status,
     insert_sell_quote,
     update_deposit_status,
     update_deposit_tx_hash,
@@ -773,13 +776,19 @@ async def bridge_get_withdraw(ait_tx_hash: str) -> dict[str, Any]:
 def bridge_list_withdrawals(status: str | None = None, limit: int = 50, offset: int = 0) -> dict[str, Any]:
     """List AIT->ETH withdrawals."""
     limit = max(0, min(limit, 500))
-    withdrawals = get_all_withdrawals(limit=limit, offset=offset)
-    if status:
-        withdrawals = [w for w in withdrawals if w.get("status") == status]
+    if status is not None and status not in _WITHDRAWAL_STATUSES:
+        raise HTTPException(
+            status_code=422,
+            detail=f"unknown withdrawal status: {status!r} (valid: {', '.join(sorted(_WITHDRAWAL_STATUSES))})",
+        )
+    if status is None:
+        withdrawals = get_all_withdrawals(limit=limit, offset=offset)
+    else:
+        withdrawals = get_withdrawals_by_status(status, limit=limit, offset=offset)
     return {
         "withdrawals": [_normalize_withdrawal(w) for w in withdrawals],
         "count": len(withdrawals),
-        "total": len(withdrawals),
+        "total": count_withdrawals(status),
         "limit": limit,
         "offset": offset,
     }

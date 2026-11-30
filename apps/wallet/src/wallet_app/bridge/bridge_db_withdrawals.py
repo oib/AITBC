@@ -365,6 +365,94 @@ def get_all_withdrawals(limit: int = 50, offset: int = 0) -> list[dict[str, Any]
     return [dict(zip(keys, row, strict=False)) for row in rows]
 
 
+# Withdrawal lifecycle statuses — the ?status= whitelist for
+# GET /v1/bridge/withdrawals (#3319). Mirrors the vocabulary written by
+# insert_withdrawal/update_withdrawal_status, the withdraw monitor, and the
+# admin CLI ('orphaned' is the #3326 terminal verdict for a reorg-un-burned
+# AIT leg).
+_WITHDRAWAL_STATUSES = frozenset(
+    {
+        "pending",
+        "awaiting_depth",
+        "insufficient_reserve",
+        "releasing",
+        "releasing_retry",
+        "released",
+        "needs_review",
+        "needs_review_release",
+        "completed",
+        "refunded",
+        "failed",
+        "orphaned",
+    }
+)
+
+_WITHDRAWAL_SELECT_COLS = """
+    id, ait_tx_hash, from_address, eth_address, amount_ait, fee_ait, net_ait,
+    amount_eth, status, eth_tx_hash, refund_tx_hash, error, created_at,
+    released_at, completed_at, refunded_at, release_nonce,
+    ait_block_height, ait_block_hash
+"""
+
+_WITHDRAWAL_KEYS = [
+    "id",
+    "ait_tx_hash",
+    "from_address",
+    "eth_address",
+    "amount_ait",
+    "fee_ait",
+    "net_ait",
+    "amount_eth",
+    "status",
+    "eth_tx_hash",
+    "refund_tx_hash",
+    "error",
+    "created_at",
+    "released_at",
+    "completed_at",
+    "refunded_at",
+    "release_nonce",
+    "ait_block_height",
+    "ait_block_hash",
+]
+
+
+def get_withdrawals_by_status(status: str, limit: int = 50, offset: int = 0) -> list[dict[str, Any]]:
+    """Get withdrawals filtered to one lifecycle status, newest first (#3319).
+
+    ``status`` is bound as a parameter; callers validate it against
+    ``_WITHDRAWAL_STATUSES`` before reaching the route layer.
+    """
+    conn = _connect_db()
+    cursor = conn.cursor()
+    cursor.execute(
+        f"""
+        SELECT {_WITHDRAWAL_SELECT_COLS}
+        FROM eth_withdrawals
+        WHERE status = ?
+        ORDER BY created_at DESC
+        LIMIT ? OFFSET ?
+        """,  # nosec
+        (status, limit, offset),
+    )
+    rows = cursor.fetchall()
+    conn.close()
+    return [dict(zip(_WITHDRAWAL_KEYS, row, strict=False)) for row in rows]
+
+
+def count_withdrawals(status: str | None = None) -> int:
+    """COUNT(*) over eth_withdrawals, optionally narrowed to one status (#3319)."""
+    conn = _connect_db()
+    cursor = conn.cursor()
+    if status is None:
+        cursor.execute("SELECT COUNT(*) FROM eth_withdrawals")
+    else:
+        cursor.execute("SELECT COUNT(*) FROM eth_withdrawals WHERE status = ?", (status,))
+    total = cursor.fetchone()[0]
+    conn.close()
+    return int(total)
+
+
 def update_withdrawal_status(
     ait_tx_hash: str,
     status: str,
