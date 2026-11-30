@@ -1254,7 +1254,10 @@ contract AgentStaking is Ownable, ReentrancyGuard, Pausable, EIP712 {
     ) external onlyOwner whenNotPaused {
         Stake storage stake = stakes[_stakeId];
         require(stake.status == StakeStatus.ACTIVE, "Stake not active");
-        require(_slashingPercentage <= 100, "Invalid percentage");
+        // #3545: a 0% manual slash used to flip the stake to SLASHED while
+        // taking nothing -- the staker then exited via withdrawSlashedStake
+        // after 7 days, bypassing the lock and the exit penalty for free.
+        require(_slashingPercentage > 0 && _slashingPercentage <= 100, "Invalid percentage");
         if (stake.amount == 0) revert NoAmountToSlash();
 
         uint256 slashAmount = _applySlash(stake, _slashingPercentage);
@@ -1281,17 +1284,18 @@ contract AgentStaking is Ownable, ReentrancyGuard, Pausable, EIP712 {
         SlashingCondition storage conditions = slashingConditions[_agentWallet];
         uint256 minAccuracy = conditions.minAccuracyThreshold > 0 ? conditions.minAccuracyThreshold : defaultMinAccuracy;
         uint256 maxMissed = conditions.maxMissedJobs > 0 ? conditions.maxMissedJobs : defaultMaxMissedJobs;
-        uint256 slashPct = conditions.slashingPercentage > 0 ? conditions.slashingPercentage : defaultSlashingPercentage;
+        uint256 slashPct = _slashPct(_agentWallet);
 
         uint256 slashedTotal;
-        if (metrics.averageAccuracy < minAccuracy) {
+        if (slashPct > 0 && metrics.averageAccuracy < minAccuracy) {
             slashedTotal = _slashAllStakesForAgent(_agentWallet, slashPct, "Low accuracy");
         } else {
             // #3541: consecutive misses, not lifetime failures -- a success
             // resets the counter, so a mostly-reliable agent is not
             // permanently slashable for old scattered failures.
+            // #3545: gated on slashPct -- a configured 0% disables slashing.
             uint256 missedJobs = consecutiveMissedJobs[_agentWallet];
-            if (missedJobs > maxMissed) {
+            if (slashPct > 0 && missedJobs > maxMissed) {
                 slashedTotal = _slashAllStakesForAgent(_agentWallet, slashPct, "Too many missed jobs");
             }
         }
@@ -1315,6 +1319,22 @@ contract AgentStaking is Ownable, ReentrancyGuard, Pausable, EIP712 {
         if (_payoutAmount > 0) {
             if (!paymentToken.transfer(stake.staker, _payoutAmount)) revert TransferFailed();
         }
+    }
+
+    /**
+     * @dev Effective slashing percentage for an agent (#3545). Storage uses
+     * type(uint256).max as the "explicitly disabled" sentinel written by
+     * setSlashingConditions when the owner passes 0 -- a configured 0% used to
+     * fall through to the 10% default, so disabling slashing was impossible.
+     * Returns 0 when disabled; callers must not pass 0 to
+     * _slashAllStakesForAgent (0 selects continue-mode there, #3530).
+     */
+    function _slashPct(address _agentWallet) internal view returns (uint256) {
+        uint256 configured = slashingConditions[_agentWallet].slashingPercentage;
+        if (configured == type(uint256).max) {
+            return 0;
+        }
+        return configured > 0 ? configured : defaultSlashingPercentage;
     }
 
     /**
@@ -1523,9 +1543,9 @@ contract AgentStaking is Ownable, ReentrancyGuard, Pausable, EIP712 {
 
         SlashingCondition storage conditions = slashingConditions[_agentWallet];
         uint256 minAccuracy = conditions.minAccuracyThreshold > 0 ? conditions.minAccuracyThreshold : defaultMinAccuracy;
-        uint256 slashPct = conditions.slashingPercentage > 0 ? conditions.slashingPercentage : defaultSlashingPercentage;
+        uint256 slashPct = _slashPct(_agentWallet);
 
-        if (metrics.averageAccuracy < minAccuracy) {
+        if (slashPct > 0 && metrics.averageAccuracy < minAccuracy) {
             // The reward is a share of what this report actually caused to be slashed.
             // It used to come from _calculateTotalSlashed, which re-derived a figure by
             // walking every SLASHED stake the agent had ever accumulated and applying
@@ -1573,7 +1593,7 @@ contract AgentStaking is Ownable, ReentrancyGuard, Pausable, EIP712 {
      * @param _agentWallet Agent wallet address
      * @param _minAccuracy Minimum accuracy threshold
      * @param _maxMissedJobs Maximum missed jobs
-     * @param _slashingPercentage Slashing percentage
+     * @param _slashingPercentage Slashing percentage (0 disables slashing for the agent)
      */
     function setSlashingConditions(
         address _agentWallet,
@@ -1588,7 +1608,9 @@ contract AgentStaking is Ownable, ReentrancyGuard, Pausable, EIP712 {
         slashingConditions[_agentWallet] = SlashingCondition({
             minAccuracyThreshold: _minAccuracy,
             maxMissedJobs: _maxMissedJobs,
-            slashingPercentage: _slashingPercentage
+            // #3545: 0 is a real configuration (slashing disabled), stored as
+            // a sentinel because the readers' "unset" state is also 0.
+            slashingPercentage: _slashingPercentage == 0 ? type(uint256).max : _slashingPercentage
         });
     }
 
