@@ -981,7 +981,7 @@
           "exchange"
         ],
         "summary": "Get Price History",
-        "description": "Get price history and all-time averages.",
+        "description": "Get current exchange rates.\n\nThe all-time averages branch is gone (#3317): ``price_history`` never\nhad a writer, the averages it served were fabricated constants\n(``ait_usd: 1.0`` against the \u20ac0.25 reference model), its EUR maths\nmultiplied a float by a Decimal, and a failed fetch answered 200 with\n``success: false``. Rate-fetch failure is now a 502.",
         "operationId": "get_price_history_v1_exchange_history_get",
         "responses": {
           "200": {
@@ -992,6 +992,16 @@
                   "additionalProperties": true,
                   "type": "object",
                   "title": "Response Get Price History V1 Exchange History Get"
+                }
+              }
+            }
+          },
+          "502": {
+            "description": "Failed to fetch exchange rates",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
                 }
               }
             }
