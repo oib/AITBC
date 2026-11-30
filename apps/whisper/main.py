@@ -592,6 +592,46 @@ async def _transcribe_job(
             _inflight -= 1
 
 
+def _model_binding_error(job: dict[str, Any] | None, form_model: str | None) -> str | None:
+    """AUDIT-WH-PAID-MODEL-AND-DECODE-OPTIONS-IGNORED-1 (#3769): the paid job's
+    verified model must be the model this instance actually loaded, and a
+    caller-supplied ``model`` field must agree with it — the same binding
+    ollama_gate applies (APIGW-OLLAMA-DEPTH2-1, #1613). Returns the refusal
+    detail, or None when the request may proceed. Jobs minted before the
+    market verify response carried ``model`` have nothing to bind against;
+    a form ``model`` claiming anything but the loaded model is still
+    refused rather than silently swapped."""
+    paid_model = (job or {}).get("model")
+    if paid_model and form_model and form_model != paid_model:
+        return "model does not match the paid job"
+    requested = paid_model or form_model
+    if requested and requested != _model_name:
+        return f"model '{requested}' is not served by this instance (loaded: '{_model_name}')"
+    return None
+
+
+def _validate_transcribe_options(job: dict[str, Any] | None, model: Any, deterministic: Any, seed: Any) -> None:
+    """AUDIT-WH-PAID-MODEL-AND-DECODE-OPTIONS-IGNORED-1 (#3769): bind the paid
+    job's verified model (and any caller-supplied ``model``) to the loaded
+    model — the ollama_gate pattern — and refuse ``deterministic``/``seed``
+    loudly since faster-whisper has no equivalent. Direct (non-FastAPI)
+    invocations leave the Form() sentinels in place; anything not of the
+    parsed type is treated as unset. Raises HTTPException on refusal."""
+    if not isinstance(model, str):
+        model = None
+    deterministic = deterministic is True
+    if not isinstance(seed, int):
+        seed = None
+    bind_error = _model_binding_error(job, model)
+    if bind_error:
+        raise HTTPException(status_code=403, detail=bind_error)
+    if deterministic or seed is not None:
+        raise HTTPException(
+            status_code=400,
+            detail="deterministic decoding and decode seed are not supported by this backend",
+        )
+
+
 def _consume_task_exception(task: "asyncio.Task[dict]") -> None:
     """Retrieve a finished decode task's exception so a cancelled request does
     not leave an unretrieved-exception warning behind."""
@@ -622,6 +662,9 @@ async def transcribe(
     language: str | None = Form(default=None),
     task: str = Form(default="transcribe"),
     beam_size: int = Form(default=5),
+    model: str | None = Form(default=None),
+    deterministic: bool = Form(default=False),
+    seed: int | None = Form(default=None),
 ):
     """Transcribe audio file. Returns transcript, duration, language, and segments."""
     # #3770: auth already ran in _gate_transcribe_pre_body before the body was
@@ -645,6 +688,10 @@ async def transcribe(
         codes = _language_codes()
         if codes and language not in codes:
             raise HTTPException(status_code=400, detail=f"unsupported language code '{language}'")
+    # #3769: the miner sends model/deterministic/seed for paid jobs — they
+    # used to be silently dropped, so a job bought as large-v3 was served by
+    # base and billed under the requested name.
+    _validate_transcribe_options(job, model, deterministic, seed)
 
     # Refuse before spooling when the temp filesystem cannot hold the upload.
     _ensure_temp_disk_space()
