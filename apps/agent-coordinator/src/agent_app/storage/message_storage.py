@@ -264,6 +264,59 @@ class MessageStorage:
             logger.error("SQLite query failed for %s=%s: %s", field, value, e)
             return []
 
+    async def _sqlite_get_by_pair(self, sender_id: str, receiver_id: str, limit: int, offset: int) -> list[dict[str, Any]]:
+        """#3444: SQLite fallback for ``get_messages_by_pair``."""
+        if not self.sqlite_conn:
+            return []
+        try:
+            cursor = await self.sqlite_conn.execute(
+                "SELECT data FROM messages WHERE sender = ? AND receiver = ? ORDER BY timestamp DESC LIMIT ? OFFSET ?",
+                (sender_id, receiver_id, limit, offset),
+            )
+            rows = await cursor.fetchall()
+            messages = []
+            for row in rows:
+                data = json.loads(row[0])
+                if "payload" in data:
+                    data["payload"] = json.loads(data["payload"])
+                messages.append(data)
+            return messages
+        except _OPS_ERRORS as e:
+            logger.error("SQLite pair query failed for %s->%s: %s", sender_id, receiver_id, e)
+            return []
+
+    async def _sqlite_count_by_field(self, field: str, value: str) -> int:
+        """#3444: SQLite fallback for the per-agent filtered totals."""
+        if not self.sqlite_conn:
+            return 0
+        if field not in {"sender", "receiver"}:
+            raise ValueError(f"invalid message query field: {field}")
+        try:
+            cursor = await self.sqlite_conn.execute(
+                f"SELECT COUNT(*) FROM messages WHERE {field} = ?",  # nosec
+                (value,),
+            )
+            row = await cursor.fetchone()
+            return row[0] if row else 0
+        except _OPS_ERRORS as e:
+            logger.error("SQLite count failed for %s=%s: %s", field, value, e)
+            return 0
+
+    async def _sqlite_count_by_pair(self, sender_id: str, receiver_id: str) -> int:
+        """#3444: SQLite fallback for the pair-filtered total."""
+        if not self.sqlite_conn:
+            return 0
+        try:
+            cursor = await self.sqlite_conn.execute(
+                "SELECT COUNT(*) FROM messages WHERE sender = ? AND receiver = ?",
+                (sender_id, receiver_id),
+            )
+            row = await cursor.fetchone()
+            return row[0] if row else 0
+        except _OPS_ERRORS as e:
+            logger.error("SQLite pair count failed for %s->%s: %s", sender_id, receiver_id, e)
+            return 0
+
     async def _sqlite_get_unread_by_field(self, receiver_id: str, limit: int, offset: int) -> list[dict[str, Any]]:
         """SQLite fallback for ``get_unread_messages_by_receiver`` (#3436)."""
         if not self.sqlite_conn:
@@ -628,6 +681,92 @@ class MessageStorage:
             except _OPS_ERRORS as e:
                 logger.error("Redis count failed: %s", e)
         return await self._sqlite_count()
+
+    async def get_message_count_by_sender(self, sender_id: str) -> int:
+        """#3444: filtered total for ``/history?sender_id=`` — the sender
+        index zcard, not the system-wide message count."""
+        await self._maybe_migrate_sqlite_backlog()
+        if self.redis:
+            try:
+                key = f"messages:sender:{sender_id}"
+                await self._upgrade_legacy_message_index(key)
+                return int(await self.redis.zcard(key))
+            except _OPS_ERRORS as e:
+                logger.error("Redis sender count failed for %s: %s", sender_id, e)
+        return await self._sqlite_count_by_field("sender", sender_id)
+
+    async def get_message_count_by_receiver(self, receiver_id: str) -> int:
+        """#3444: filtered total for ``/history?receiver_id=``."""
+        await self._maybe_migrate_sqlite_backlog()
+        if self.redis:
+            try:
+                key = f"messages:receiver:{receiver_id}"
+                await self._upgrade_legacy_message_index(key)
+                return int(await self.redis.zcard(key))
+            except _OPS_ERRORS as e:
+                logger.error("Redis receiver count failed for %s: %s", receiver_id, e)
+        return await self._sqlite_count_by_field("receiver", receiver_id)
+
+    async def get_message_count_by_pair(self, sender_id: str, receiver_id: str) -> int:
+        """#3444: filtered total for ``/history?sender_id=&receiver_id=`` —
+        the intersection of the two per-agent indexes."""
+        await self._maybe_migrate_sqlite_backlog()
+        if self.redis:
+            try:
+                sender_key = f"messages:sender:{sender_id}"
+                receiver_key = f"messages:receiver:{receiver_id}"
+                await self._upgrade_legacy_message_index(sender_key)
+                await self._upgrade_legacy_message_index(receiver_key)
+                # execute_command: the typed zintercard stub returns
+                # ``int | Awaitable[int]`` even on the async client, which
+                # mypy cannot await.
+                return int(await self.redis.execute_command("ZINTERCARD", 2, sender_key, receiver_key))
+            except _OPS_ERRORS as e:
+                logger.error("Redis pair count failed for %s->%s: %s", sender_id, receiver_id, e)
+        return await self._sqlite_count_by_pair(sender_id, receiver_id)
+
+    async def get_own_message_count(self, agent_id: str) -> int:
+        """#3444: true total for the enforce-mode own-history view —
+        sent + received minus self-addressed duplicates."""
+        sent = await self.get_message_count_by_sender(agent_id)
+        received = await self.get_message_count_by_receiver(agent_id)
+        self_count = await self.get_message_count_by_pair(agent_id, agent_id)
+        return sent + received - self_count
+
+    async def get_messages_by_pair(
+        self, sender_id: str, receiver_id: str, limit: int = 100, offset: int = 0
+    ) -> list[dict[str, Any]]:
+        """#3444: messages where BOTH sender and receiver match — the
+        ``/history?sender_id=&receiver_id=`` page. The intersection is
+        materialized in a temp zset (ZINTERSTORE works on legacy indexes
+        after upgrade and needs no write-path pair index)."""
+        await self._maybe_migrate_sqlite_backlog()
+        redis = self.redis
+        if redis is not None:
+            tmp_key = f"messages:pairq:{time.time_ns()}"
+            try:
+                sender_key = f"messages:sender:{sender_id}"
+                receiver_key = f"messages:receiver:{receiver_id}"
+                await self._upgrade_legacy_message_index(sender_key)
+                await self._upgrade_legacy_message_index(receiver_key)
+                # execute_command for the same ``int | Awaitable[int]``
+                # stub reason as ZINTERCARD above.
+                await redis.execute_command("ZINTERSTORE", tmp_key, 2, sender_key, receiver_key)
+                message_ids_raw = await redis.zrevrange(tmp_key, offset, offset + limit - 1)
+                messages = []
+                for mid in message_ids_raw:
+                    data = await self.get_message(str(mid))
+                    if data:
+                        messages.append(data)
+                return messages
+            except _OPS_ERRORS as e:
+                logger.error("Redis pair query failed for %s->%s: %s", sender_id, receiver_id, e)
+            finally:
+                try:
+                    await redis.delete(tmp_key)
+                except _OPS_ERRORS:
+                    pass
+        return await self._sqlite_get_by_pair(sender_id, receiver_id, limit, offset)
 
     async def _messages_for_index(self, index_key: str, limit: int, offset: int) -> list[dict[str, Any]]:
         """Paginate a per-agent message index zset (newest first).

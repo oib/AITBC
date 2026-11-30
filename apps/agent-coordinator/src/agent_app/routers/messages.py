@@ -118,7 +118,11 @@ async def _agent_own_history(agent_id: str, limit: int, offset: int) -> tuple[li
             continue
         seen.add(key)
         merged.append(message)
-    return merged[offset : offset + limit], len(merged)
+    # #3444: the merged fetch is capped at limit+offset per side, so
+    # len(merged) is a page size, not a total — read the real count from
+    # the storage indexes (sent + received − self-addressed duplicates).
+    total = await storage.get_own_message_count(agent_id)
+    return merged[offset : offset + limit], total
 
 
 def _resolve_history_scope(
@@ -139,9 +143,15 @@ def _resolve_history_scope(
     """
     if mode != "disabled" and principal is not None and not principal.is_admin:
         scoped_agent = principal.agent_id
-        if sender_id is not None and sender_id != scoped_agent:
+        if sender_id is not None and receiver_id is not None:
+            # #3444: a pair filter is legitimate when the caller is either
+            # side — peer→me history must not 403. Only a pair involving a
+            # third party on both ends is out of scope.
+            if scoped_agent != sender_id and scoped_agent != receiver_id:
+                authorize_agent_scope(principal, f"{sender_id}->{receiver_id}", "history")
+        elif sender_id is not None and sender_id != scoped_agent:
             authorize_agent_scope(principal, sender_id, "history")
-        if receiver_id is not None and receiver_id != scoped_agent:
+        elif receiver_id is not None and receiver_id != scoped_agent:
             authorize_agent_scope(principal, receiver_id, "history")
         if sender_id is None and receiver_id is None and mode == "advisory":
             logger.warning(
@@ -635,11 +645,13 @@ async def get_message_history(
     """Get message history with optional filters.
 
     Enforce mode: an authenticated non-admin principal may only read its own
-    records — ``sender_id``/``receiver_id`` filters must equal its agent_id,
+    records — single-sided ``sender_id``/``receiver_id`` filters must equal
+    its agent_id, a pair filter is allowed when the caller is either side,
     and an unfiltered query returns only messages it is a party to (never
-    ``get_all_messages``). Admin principals keep the full view. Advisory
-    requires a principal (#1846) but keeps the open record scope (mismatches
-    are logged); disabled keeps the historical open behaviour.
+    ``get_all_messages``). ``total`` is the filtered count, not the
+    system-wide message count (#3444). Admin principals keep the full view.
+    Advisory requires a principal (#1846) but keeps the open record scope
+    (mismatches are logged); disabled keeps the historical open behaviour.
     """
     mode = settings.agent_msg_signature_mode
     scoped_agent = _resolve_history_scope(principal, sender_id, receiver_id, mode)
@@ -648,12 +660,17 @@ async def get_message_history(
             raise HTTPException(status_code=503, detail="Message storage not available")
         if scoped_agent is not None and sender_id is None and receiver_id is None and mode == "enforce":
             messages, total = await _agent_own_history(scoped_agent, limit, offset)
+        elif sender_id and receiver_id:
+            # #3444: both filters together — previously receiver_id was
+            # silently dropped and total was the system-wide count.
+            messages = await state.message_storage.get_messages_by_pair(sender_id, receiver_id, limit, offset)
+            total = await state.message_storage.get_message_count_by_pair(sender_id, receiver_id)
         elif sender_id:
             messages = await state.message_storage.get_messages_by_sender(sender_id, limit, offset)
-            total = await state.message_storage.get_message_count()
+            total = await state.message_storage.get_message_count_by_sender(sender_id)
         elif receiver_id:
             messages = await state.message_storage.get_messages_by_receiver(receiver_id, limit, offset)
-            total = await state.message_storage.get_message_count()
+            total = await state.message_storage.get_message_count_by_receiver(receiver_id)
         else:
             messages = await state.message_storage.get_all_messages(limit, offset)
             total = await state.message_storage.get_message_count()
