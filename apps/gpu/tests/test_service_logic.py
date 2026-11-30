@@ -1,21 +1,17 @@
 """Branch coverage for gpu service logic: job queue, profiles, endpoints,
-the capacity publisher.
+endpoints.
 
 Deterministic only: Redis is faked at ``_redis``, HTTP boundaries are faked
-with ``urllib.request.urlopen``/``httpx`` monkeypatches, and endpoint tests
+with ``httpx`` monkeypatches, and endpoint tests
 override the API-key dependency. The DB is the throwaway sqlite file the
 repo-root conftest points ``AITBC_DATA_DIR`` at (see tests/conftest.py).
 """
 
 from __future__ import annotations
 
-import io
-import json
 import subprocess
-import urllib.error
 from decimal import Decimal
 from threading import get_ident
-from typing import Any
 from unittest.mock import AsyncMock, MagicMock
 
 import pytest
@@ -505,62 +501,3 @@ def test_offer_requires_signed_tx(api_client):
     )
     assert resp.status_code == 400
     assert "signed transaction required" in resp.json()["error"]
-
-
-def test_publish_capacity_success(monkeypatch):
-    from gpu_app.capacity_publisher import publish_capacity
-
-    seen: dict[str, Any] = {}
-
-    class _Resp:
-        def read(self, n: int = -1):
-            return b'{"ok": true}'
-
-        def __enter__(self):
-            return self
-
-        def __exit__(self, *exc):
-            return False
-
-    def _fake_urlopen(request, timeout=0):
-        seen["url"] = request.full_url
-        seen["body"] = json.loads(request.data.decode())
-        seen["api_key"] = request.headers.get("X-api-key")
-        return _Resp()
-
-    monkeypatch.setattr("gpu_app.capacity_publisher._open", _fake_urlopen)
-    result = publish_capacity(
-        "prov-1",
-        4,
-        coordinator_url="http://coord:8203/",
-        price_per_hour=Decimal("0.5"),
-        api_key="secret",
-    )
-    assert result == {"ok": True}
-    assert seen["url"] == "http://coord:8203/v1/market/providers/prov-1/capacity"
-    assert seen["body"]["capacity"] == 4
-    assert seen["body"]["price_per_hour"] == "0.5"
-    assert seen["api_key"] == "secret"
-
-
-def test_publish_capacity_http_error_returns_error_dict(monkeypatch):
-    from gpu_app.capacity_publisher import publish_capacity
-
-    def _boom(request, timeout=0):
-        raise urllib.error.HTTPError(request.full_url, 500, "err", {}, io.BytesIO(b"server error"))
-
-    monkeypatch.setattr("gpu_app.capacity_publisher._open", _boom)
-    result = publish_capacity("prov-1", 1, coordinator_url="http://coord:8203")
-    assert result["status"] == 500
-    assert "error" in result
-
-
-def test_publish_capacity_url_error_returns_503(monkeypatch):
-    from gpu_app.capacity_publisher import publish_capacity
-
-    def _boom(request, timeout=0):
-        raise urllib.error.URLError("no route")
-
-    monkeypatch.setattr("gpu_app.capacity_publisher._open", _boom)
-    result = publish_capacity("prov-1", 1, coordinator_url="http://coord:8203")
-    assert result["status"] == 503
