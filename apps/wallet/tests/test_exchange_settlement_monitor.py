@@ -974,6 +974,61 @@ class TestLockScan:
 
 
 # ---------------------------------------------------------------------------
+# #3374 — stranded-park atomicity + strict refund recipient
+# ---------------------------------------------------------------------------
+
+
+class TestStrandedParkAtomicity:
+    @pytest.mark.asyncio
+    async def test_parked_row_is_born_needs_review_sweep(self, exchange_env):
+        """#3374: the parked row must exist ONLY at needs_review_sweep — the
+        old two-commit version left a 'locked' window the same poll's drain
+        could auto-refund."""
+        tx_hash = "0x" + "ab" * 32
+        esm._park_stranded_lock_refund(7, "0x" + "66" * 20, Decimal("1.5"), tx_hash, "test park")
+        row = get_exchange_settlement("order_refund", esm._lock_refund_ref_id(tx_hash))
+        assert row is not None
+        assert row["status"] == "needs_review_sweep"
+        assert "operator refund needed" in (row["error"] or "")
+
+    @pytest.mark.asyncio
+    async def test_parked_row_is_terminal_for_the_drain(self, exchange_env):
+        """#3374: _process_settlement returns immediately on
+        needs_review_sweep — no escrow outflow is ever signed for a parked
+        row, even when its sender_address is empty."""
+        cfg = _cfg(exchange_env)
+        tx_hash = "0x" + "cd" * 32
+        esm._park_stranded_lock_refund(7, "", Decimal("1.5"), tx_hash, "no sender")
+        row = get_exchange_settlement("order_refund", esm._lock_refund_ref_id(tx_hash))
+        assert row["seller_address"] is None
+        await esm._process_settlement(cfg, row)
+        assert exchange_env["ait_sends"] == []
+        assert get_exchange_settlement("order_refund", row["ref_id"])["status"] == "needs_review_sweep"
+
+    @pytest.mark.asyncio
+    async def test_refund_with_unparseable_recipient_refuses_to_sign(self, exchange_env):
+        """#3374: str(None)→'none' used to reach _sign_escrow_transfer — a
+        sender-less lock got an escrow transfer signed to 'none'. The
+        strict parse refuses and parks the row for the operator instead."""
+        cfg = _cfg(exchange_env)
+        oid = _insert_order(exchange_env, order_type="SELL", funded_state="unfunded")
+        insert_exchange_settlement(
+            "order_refund",
+            -oid,
+            seller_address=None,
+            amount_ait=Decimal("1"),
+            fee_ait=Decimal(0),
+            lock_tx_hash="0x" + "00" * 32,
+        )
+        row = get_exchange_settlement("order_refund", -oid)
+        await esm._process_settlement(cfg, row)
+        fresh = get_exchange_settlement("order_refund", -oid)
+        assert fresh["status"] == "needs_review_sweep"
+        assert "recipient" in (fresh["error"] or "")
+        assert exchange_env["ait_sends"] == []
+
+
+# ---------------------------------------------------------------------------
 # Lane 2 — prepay deposit scan
 # ---------------------------------------------------------------------------
 
