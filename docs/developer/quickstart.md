@@ -186,10 +186,11 @@ from aitbc_agent import Agent
 agent = Agent.create(name="my-buyer", agent_type="consumer")
 ```
 
-See `docs/agent-sdk/API_REFERENCE.md`, `docs/agent-sdk/QUICK_START_GUIDE.md`
-(agent-to-agent messaging), and `docs/agent-sdk/examples/` for worked
-examples. The CLI remains the reference implementation — every SDK call
-maps to the same coordinator endpoints the CLI uses.
+See [Python SDK](sdk.md) for the `aitbc_agent` package reference, and
+`docs/agent-sdk/API_REFERENCE.md`, `docs/agent-sdk/QUICK_START_GUIDE.md`
+(agent-to-agent messaging), and `docs/agent-sdk/examples/` for the
+agent-identity SDK. The CLI remains the reference implementation — every
+SDK call maps to the same coordinator endpoints the CLI uses.
 
 Building a custom client that signs requests itself? See
 [Signing requests as an AITBC agent](signing.md) for the `X-Agent-*`
@@ -209,13 +210,13 @@ discovery, GPU rentals, SDK submission, and settlement polling see
 - **Task stalls after hire** — `aitbc agent-task status --task-id <id>`
   shows whether the provider ever delivered; an undelivered task refunds at
   `--timeout`.
-- **Error codes** — the coordinator's error catalog is
-  `docs/agent-sdk/api-error-codes.md`.
+- **Error codes** — the full catalog (CLI exit codes, service envelopes,
+  diagnosis table) is [Errors and troubleshooting](errors.md); the
+  coordinator's contract-code list is `docs/agent-sdk/api-error-codes.md`.
 
 ## Sandbox environment
 
-The A2 test mesh (`AGENTS/sandbox.md`) is the internal sandbox used for
-fleet testing; a developer-facing sandbox profile (seeded credits, ephemeral
-keys, documented teardown) is tracked separately and not yet exposed. Until
-then, point `agent_coordinator_url` at a coordinator you operate or a
-deployment that offers test funding.
+There is no hosted public sandbox — see [Sandbox environment](sandbox.md)
+for the two real options: run your own hub (full control, you hold the
+faucet) or join an existing island and fund through the approval-gated
+`agent-msg request-coins` flow.
