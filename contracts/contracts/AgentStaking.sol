@@ -248,6 +248,12 @@ contract AgentStaking is Ownable, ReentrancyGuard, Pausable, EIP712 {
     // Arrays
     address[] public supportedAgents;
     uint256[] public activeStakeIds;
+    // Position of stakeId inside the GLOBAL activeStakeIds list (#3534).
+    // activeStakeIds spans every agent's stakes, so the per-agent
+    // agentActiveStakeIndex cannot be reused; this map plays the same role
+    // for the global list and is kept in sync by _addActiveStakeId /
+    // _removeActiveStakeId (O(1) swap-remove).
+    mapping(uint256 => uint256) public activeStakeIndex;
 
     // Events
     event StakeCreated(
@@ -534,7 +540,7 @@ contract AgentStaking is Ownable, ReentrancyGuard, Pausable, EIP712 {
         stakerStakes[msg.sender].push(stakeId);
         agentStakes[_agentWallet].push(stakeId);
         _addAgentActiveStake(_agentWallet, stakeId);
-        activeStakeIds.push(stakeId);
+        _addActiveStakeId(stakeId);
 
         // Transfer tokens to contract
         if (!paymentToken.transferFrom(msg.sender, address(this), _amount)) revert TransferFailed();
@@ -622,7 +628,7 @@ contract AgentStaking is Ownable, ReentrancyGuard, Pausable, EIP712 {
         emit UnbondingStarted(_stakeId, msg.sender, stake.amount);
 
         // Remove from active stakes
-        _removeFromActiveStakes(_stakeId);
+        _removeActiveStakeId(_stakeId);
         _removeAgentActiveStake(stake.agentWallet, _stakeId);
     }
 
@@ -1217,14 +1223,37 @@ contract AgentStaking is Ownable, ReentrancyGuard, Pausable, EIP712 {
         }
     }
 
-    function _removeFromActiveStakes(uint256 _stakeId) internal {
-        for (uint256 i = 0; i < activeStakeIds.length; i++) {
-            if (activeStakeIds[i] == _stakeId) {
-                activeStakeIds[i] = activeStakeIds[activeStakeIds.length - 1];
-                activeStakeIds.pop();
-                break;
-            }
+    /**
+     * @dev Adds a stake to the global active-stake list (#3534). Idempotent:
+     * a stake already present is left untouched. Same stale-index guard
+     * style as _addAgentActiveStake.
+     */
+    function _addActiveStakeId(uint256 _stakeId) internal {
+        uint256 existing = activeStakeIndex[_stakeId];
+        if (existing < activeStakeIds.length && activeStakeIds[existing] == _stakeId) {
+            return;
         }
+        activeStakeIndex[_stakeId] = activeStakeIds.length;
+        activeStakeIds.push(_stakeId);
+    }
+
+    /**
+     * @dev Removes a stake from the global active-stake list (#3534) via
+     * swap-with-last, O(1). Tolerates stakes that were never added or already
+     * removed so every status transition can call it unconditionally. Same
+     * stale-index guard style as _removeAgentActiveStake.
+     */
+    function _removeActiveStakeId(uint256 _stakeId) internal {
+        uint256 idx = activeStakeIndex[_stakeId];
+        if (idx >= activeStakeIds.length || activeStakeIds[idx] != _stakeId) {
+            return;
+        }
+        uint256 lastIdx = activeStakeIds.length - 1;
+        uint256 movedId = activeStakeIds[lastIdx];
+        activeStakeIds[idx] = movedId;
+        activeStakeIndex[movedId] = idx;
+        activeStakeIds.pop();
+        delete activeStakeIndex[_stakeId];
     }
 
     /**
@@ -1352,6 +1381,11 @@ contract AgentStaking is Ownable, ReentrancyGuard, Pausable, EIP712 {
      */
     function _settleStakeExit(Stake storage stake, uint256 _payoutAmount) internal {
         stake.status = StakeStatus.COMPLETED;
+        // #3534: idempotent global-list removal -- the unbond path already
+        // removed the id at unbondStake and the slashed path at _applySlash,
+        // so this is a guaranteed no-op today but keeps the list correct if a
+        // future exit path ever reaches here without one of those.
+        _removeActiveStakeId(stake.stakeId);
         // #3548: userStakeCount is an open-stake limit, not a lifetime
         // counter -- release the slot on exit so a staker who fully
         // unstaked is not locked out forever at maxStakesPerUser. Both
@@ -1398,6 +1432,10 @@ contract AgentStaking is Ownable, ReentrancyGuard, Pausable, EIP712 {
         stake.amount -= slashAmount;
         stake.status = StakeStatus.SLASHED;
         stake.slashedAt = block.timestamp;
+        // #3534: a slashed stake is no longer ACTIVE -- drop it from the
+        // global list too, not just the per-agent one. Covers slashStake,
+        // checkAndSlashAgent and the _slashAllStakesForAgent batch path.
+        _removeActiveStakeId(stake.stakeId);
         _removeAgentActiveStake(stake.agentWallet, stake.stakeId);
         _updateAgentMetrics(stake.agentWallet, slashAmount, false);
         _updateStakingPool(stake.agentWallet, stake.staker, slashAmount, false);
@@ -1554,6 +1592,9 @@ contract AgentStaking is Ownable, ReentrancyGuard, Pausable, EIP712 {
             // phantom balance the staker could unbond a second time.
             if (stake.status != StakeStatus.SLASHED) revert StakeNoLongerSlashed();
             stake.status = StakeStatus.ACTIVE;
+            // #3534: re-add to the global list the slash removed -- the
+            // per-agent list alone would leave getActiveStakes() short.
+            _addActiveStakeId(_stakeId);
             _addAgentActiveStake(stake.agentWallet, _stakeId);
             emit SlashAppealApproved(_stakeId);
         } else {
