@@ -15,7 +15,7 @@ import httpx
 from aitbc.aitbc_logging import get_logger
 from aitbc.async_tasks import create_task_with_logging
 from aitbc.network import SharedHttpClient
-from aitbc.utils import ait_to_units
+from aitbc.utils import ait_to_units, resolve_secret
 from aitbc.utils.chain_id import resolve_chain_id
 
 from aitbc.crypto.signature_recovery import canonical_address
@@ -65,6 +65,8 @@ _OPS_ERRORS = (
 # Configuration
 ETH_RPC_URL = os.getenv("ETH_RPC_URL", "https://eth.llamarpc.com")
 ETH_WALLET_ADDRESS = os.getenv("ETH_WALLET_ADDRESS", "")
+ETH_WALLET_PRIVATE_KEY = resolve_secret("ETH_WALLET_PRIVATE_KEY")
+BRIDGE_ADMIN_PRIVATE_KEY = resolve_secret("BRIDGE_ADMIN_PRIVATE_KEY")
 POLL_INTERVAL = int(os.getenv("BRIDGE_POLL_INTERVAL", "30"))  # seconds
 if POLL_INTERVAL <= 0:
     # <=0 makes the sleep loop below a busy-spin against the ETH RPC (#3321).
@@ -78,7 +80,7 @@ DEPOSIT_MONITOR_ENABLED = os.getenv("BRIDGE_DEPOSIT_MONITOR_ENABLED", "false").l
 
 BLOCKCHAIN_RPC_URL = os.getenv("BLOCKCHAIN_RPC_URL", "http://localhost:8202")
 GENESIS_WALLET_ADDRESS = os.getenv("GENESIS_WALLET_ADDRESS", "")
-GENESIS_WALLET_PRIVATE_KEY = os.getenv("GENESIS_WALLET_PRIVATE_KEY", "")
+GENESIS_WALLET_PRIVATE_KEY = resolve_secret("GENESIS_WALLET_PRIVATE_KEY")
 DEFAULT_RECIPIENT = os.getenv("WALLET_ADDRESS", "")
 MIN_ETH_DEPOSIT = Decimal(os.getenv("MIN_ETH_DEPOSIT", "0.001"))
 
