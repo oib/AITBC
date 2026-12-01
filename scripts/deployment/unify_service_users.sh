@@ -23,9 +23,6 @@ LIB_DIR="${AITBC_LIB_DIR:-/var/lib/aitbc}"
 AITBC_UNITS=(
     aitbc-agent-coordinator.service
     aitbc-ai.service
-    aitbc-learning.service
-    aitbc-modality-optimization.service
-    aitbc-multimodal.service
     aitbc-api-gateway.service
     aitbc-blockchain-event-bridge.service
     aitbc-blockchain-explorer.service

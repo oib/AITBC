@@ -34,10 +34,7 @@ async def test_bridge_start_stop():
 @pytest.mark.asyncio
 async def test_bridge_handle_block_event():
     """Test bridge handling a block event."""
-    settings = Settings(
-        enable_coordinator_api_trigger=False,
-        enable_market_trigger=False,
-    )
+    settings = Settings()
     bridge = BlockchainEventBridge(settings)
 
     block_data = {"height": 100, "hash": "0x123", "transactions": []}
@@ -49,10 +46,7 @@ async def test_bridge_handle_block_event():
 @pytest.mark.asyncio
 async def test_bridge_handle_transaction_event():
     """Test bridge handling a transaction event."""
-    settings = Settings(
-        enable_agent_daemon_trigger=False,
-        enable_coordinator_api_trigger=False,
-    )
+    settings = Settings()
     bridge = BlockchainEventBridge(settings)
 
     tx_data = {"hash": "0x456", "type": "transfer"}
@@ -64,10 +58,10 @@ async def test_bridge_handle_transaction_event():
 @pytest.mark.asyncio
 async def test_transaction_subscription_disabled_by_default():
     """CE-009: the public gossip 'transactions' topic must not be subscribed
-    by default — forged events would reach action handlers unauthenticated."""
+    by default — forged events are unauthenticated."""
     from blockchain_event_bridge.config import Settings
 
-    settings = Settings(subscribe_blocks=False, subscribe_contracts=False)
+    settings = Settings(subscribe_blocks=False)
     assert settings.subscribe_transactions is False
 
     bridge = BlockchainEventBridge(settings)
@@ -83,7 +77,7 @@ async def test_transaction_subscription_explicit_opt_in():
     """CE-009: the path remains available only as an explicit, warned opt-in."""
     from blockchain_event_bridge.config import Settings
 
-    settings = Settings(subscribe_blocks=False, subscribe_contracts=False, subscribe_transactions=True)
+    settings = Settings(subscribe_blocks=False, subscribe_transactions=True)
     bridge = BlockchainEventBridge(settings)
     await bridge.start()
     try:

@@ -28,11 +28,48 @@ contract AITBCGovernanceToken is ERC20 {
     }
     mapping(address => PowerCheckpoint[]) private _powerCheckpoints;
 
+    // #3586: global stake checkpoints so getPastTotalSupply can answer
+    // "total possible voting power strictly before a timestamp" for the
+    // OZ Governor quorum/5%-cap reads. Appended by the only two mutators
+    // of totalStakedTokens — stake() and unstake().
+    struct TotalStakeCheckpoint {
+        uint256 timestamp;
+        uint256 totalStaked;
+    }
+    TotalStakeCheckpoint[] private _totalStakeCheckpoints;
+
     /// @dev The 2x multiplier applies only while block.timestamp is before
     /// the stake's lock end — afterwards the position is fully liquid and
     /// must not keep double weight forever.
     function _multiplierFor(uint256 lockEnd, uint256 timestamp) internal pure returns (uint256) {
         return timestamp < lockEnd ? STAKING_MULTIPLIER : 1;
+    }
+
+    function _checkpointTotalStaked() internal {
+        TotalStakeCheckpoint[] storage cps = _totalStakeCheckpoints;
+        uint256 len = cps.length;
+        if (len > 0 && cps[len - 1].timestamp == block.timestamp) {
+            cps[len - 1].totalStaked = totalStakedTokens;
+        } else {
+            cps.push(TotalStakeCheckpoint(block.timestamp, totalStakedTokens));
+        }
+    }
+
+    /// @dev Total staked strictly BEFORE a timestamp — same strictly-before
+    /// binary search as getPastVotingPower. Before the first checkpoint
+    /// the answer is 0 (nothing was staked yet).
+    function _pastTotalStaked(uint256 timestamp) internal view returns (uint256) {
+        TotalStakeCheckpoint[] storage cps = _totalStakeCheckpoints;
+        uint256 len = cps.length;
+        if (len == 0 || cps[0].timestamp >= timestamp) return 0;
+        uint256 lo = 0;
+        uint256 hi = len - 1;
+        while (lo < hi) {
+            uint256 mid = (lo + hi + 1) / 2;
+            if (cps[mid].timestamp < timestamp) lo = mid;
+            else hi = mid - 1;
+        }
+        return cps[lo].totalStaked;
     }
 
     function _setVotingPower(address account) internal {
@@ -63,6 +100,10 @@ contract AITBCGovernanceToken is ERC20 {
     /// lock expired before the snapshot reads at 1x even if the account
     /// never transacted again (#3608).
     function getPastVotingPower(address account, uint256 timestamp) external view returns (uint256) {
+        return _pastVotingPower(account, timestamp);
+    }
+
+    function _pastVotingPower(address account, uint256 timestamp) internal view returns (uint256) {
         PowerCheckpoint[] storage cps = _powerCheckpoints[account];
         uint256 len = cps.length;
         if (len == 0 || cps[0].timestamp >= timestamp) return 0;
@@ -102,6 +143,7 @@ contract AITBCGovernanceToken is ERC20 {
         _transfer(msg.sender, address(this), amount);
         stakedTokens[msg.sender] = amount;
         totalStakedTokens += amount;
+        _checkpointTotalStaked();
         stakeLockEnd[msg.sender] = block.timestamp + lockPeriod;
 
         _setVotingPower(msg.sender);
@@ -115,6 +157,7 @@ contract AITBCGovernanceToken is ERC20 {
 
         stakedTokens[msg.sender] -= amount;
         totalStakedTokens -= amount;
+        _checkpointTotalStaked();
         _transfer(address(this), msg.sender, amount);
 
         _setVotingPower(msg.sender);
@@ -126,9 +169,65 @@ contract AITBCGovernanceToken is ERC20 {
     /// expires (the stored votingPower mapping only updates on writes).
     /// The token contract itself holds pooled stake and is not a voter.
     function getVotingPower(address account) external view returns (uint256) {
+        return _votingPower(account);
+    }
+
+    function _votingPower(address account) internal view returns (uint256) {
         if (account == address(this)) return 0;
         return balanceOf(account) +
             stakedTokens[account] * _multiplierFor(stakeLockEnd[account], block.timestamp);
+    }
+
+    // ------------------------------------------------------------------
+    // #3586: ERC-6372 / IERC5805 read surface so the OZ Governor stack in
+    // AgentDAO can govern with this token. The power model is own-balance
+    // plus own-stake — there is NO delegation, so delegates()/delegate()/
+    // delegateBySig() deliberately do not exist (they would double-count
+    // or fabricate a second power source). This surface is read-only
+    // governance compatibility: every function forwards to the existing
+    // checkpoint machinery, nothing about power computation changes.
+    // ------------------------------------------------------------------
+
+    /// @dev ERC-6372 clock. The checkpoint machinery is timestamp-native
+    /// (PowerCheckpoint.timestamp, strictly-before lookups, #3608's
+    /// multiplier-at-query-timestamp), so the Governor's delay/period are
+    /// SECONDS, not block counts.
+    function clock() external view returns (uint48) {
+        return uint48(block.timestamp);
+    }
+
+    /// @dev ERC-6372 machine-readable clock mode — timestamp from the
+    /// default (block.timestamp) source.
+    // solhint-disable-next-line func-name-mixedcase
+    function CLOCK_MODE() external pure returns (string memory) {
+        return "mode=timestamp&from=default";
+    }
+
+    /// @dev Current (live) voting power — same answer as getVotingPower,
+    /// including the address(this) == 0 rule.
+    function getVotes(address account) external view returns (uint256) {
+        return _votingPower(account);
+    }
+
+    /// @dev Voting power strictly BEFORE `timepoint` — same semantics as
+    /// getPastVotingPower: checkpoints at exactly `timepoint` are excluded
+    /// (#1118 anti-flash-loan). NOTE: unlike OZ ERC20Votes this does NOT
+    /// revert when `timepoint >= clock()` — it returns the latest
+    /// checkpoint before the timepoint. Governor only ever queries past
+    /// timepoints (voteStart snapshots), so the deviation is unreachable
+    /// in-protocol and keeps quorum()/getPastTotalSupply views total.
+    function getPastVotes(address account, uint256 timepoint) external view returns (uint256) {
+        return _pastVotingPower(account, timepoint);
+    }
+
+    /// @dev Total possible voting power strictly BEFORE `timepoint`:
+    /// the fixed TOTAL_SUPPLY (minted once in the constructor, never
+    /// burned — there is no burn path) plus staked tokens at the
+    /// multiplier, using the past total-stake series. Mirrors
+    /// getTotalVotingPower() at a past timestamp; same no-future-revert
+    /// deviation as getPastVotes.
+    function getPastTotalSupply(uint256 timepoint) external view returns (uint256) {
+        return TOTAL_SUPPLY + _pastTotalStaked(timepoint) * (STAKING_MULTIPLIER - 1);
     }
 
     function _update(address from, address to, uint256 value) internal override {

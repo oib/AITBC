@@ -153,7 +153,6 @@ _SETTLEMENT_STATES = (
     "refunding",
     "refund_pending",
     "needs_review",
-    "needs_review_release",
     "needs_review_sweep",
     "queued_reserve",
     "queued_fee_settle",

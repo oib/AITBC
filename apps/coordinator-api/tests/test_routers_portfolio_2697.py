@@ -31,7 +31,6 @@ def _portfolio_payload() -> dict:
         "exchange": {},
         "market": {},
         "trading": {},
-        "ai_signals": {},
         "summary": {},
     }
 

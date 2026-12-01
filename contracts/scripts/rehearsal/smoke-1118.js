@@ -53,6 +53,7 @@ const sfAbi = parseAbi([
   "function createPool(string,uint256,uint256) returns (uint256)",
   "function stakeInPool(uint256,uint256)",
   "function unstakeFromPool(uint256,uint256)",
+  "function depositRewards(uint256)",
 ]);
 const rdAbi = parseAbi(["function getUserClaims(address) view returns (uint256[])"]);
 const pvAbi = parseAbi(["function verifyPerformanceProof(bytes,bytes32) returns (bool)"]);
@@ -120,6 +121,10 @@ const claimsBefore = (await call(A("RewardDistributor"), rdAbi, "getUserClaims",
 // warp: local evm accepts evm_increaseTime
 await pc.request({ method: "evm_increaseTime", params: [31 * 86400] });
 await pc.request({ method: "evm_mine" });
+// #3537: reward payouts draw only from the explicit reserve — fund it so
+// the unstake rewards leg can still file a claim (allowance from the
+// stake approve above covers this pull).
+await send(A("StakingPoolFactory"), sfAbi, "depositRewards", [1000n * 10n ** 18n]);
 await send(A("StakingPoolFactory"), sfAbi, "unstakeFromPool", [1n, 100n * 10n ** 18n]);
 const claims = await call(A("RewardDistributor"), rdAbi, "getUserClaims", [deployer]);
 ok("unstake no revert + claim filed", claims.length > claimsBefore);

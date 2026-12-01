@@ -31,6 +31,7 @@ from ..domain.reputation import (
     ReputationEvent,
     ReputationLevel,
 )
+from ..services.reputation_derivation import ProviderSubscoreService
 from ..services.reputation_engine import CrossChainReputationEngine
 from ..services.reputation_service import ReputationService
 
@@ -135,6 +136,49 @@ class TrustScoreResponse(BaseModel):
     security_score: float = Field(description="Security component, 0-1000")
     economic_score: float = Field(description="Economic component, 0-1000")
     reputation_level: str
+    calculated_at: str
+
+
+class ProviderSubscore(BaseModel):
+    """One measurable provider subscore (#3135).
+
+    ``score`` is 0–100 when ``status`` is ``"ok"`` and ``null`` when
+    ``"insufficient_data"`` — the sample count is always reported so callers can
+    see how thin the evidence is. ``detail`` carries subscore-specific evidence
+    (counts, averages, heartbeat age) for auditability.
+    """
+
+    score: float | None = Field(default=None, ge=0.0, le=100.0, description="Subscore 0-100; null when insufficient_data")
+    samples: int = Field(ge=0, description="Ground-truth observations behind this subscore")
+    status: str = Field(description="'ok' or 'insufficient_data'")
+    detail: dict[str, Any] | None = Field(default=None, description="Subscore-specific evidence")
+
+
+class ProviderSubscoresResponse(BaseModel):
+    """Measurable subscores for one provider (#3135 REP-DERIVE-1).
+
+    ``provider_key`` accepts a wallet address (``Job.provider_address`` /
+    miner ``wallet_address`` capability) or a miner/agent id
+    (``Job.assigned_miner_id``); ``resolved_*`` echo the identity cluster the
+    key expanded to. ``performance_score`` is a weighted mean of the ``ok``
+    subscores — deliberately separate from the legacy ``trust_score``
+    composite, which this layer does not feed.
+    """
+
+    provider_key: str
+    provider_kind: str = Field(description="'wallet_address', 'miner_id' or 'unknown'")
+    resolved_miner_ids: list[str]
+    resolved_wallet_addresses: list[str]
+    success_rate: ProviderSubscore
+    settlement_rate: ProviderSubscore
+    exec_time: ProviderSubscore
+    uptime: ProviderSubscore
+    verified_hw: ProviderSubscore
+    performance_score: float | None = Field(
+        default=None, ge=0.0, le=100.0, description="Weighted mean of ok subscores; null when none are measurable"
+    )
+    min_samples: int = Field(description="Sample floor below which event-derived subscores report insufficient_data")
+    jobs_evaluated: int = Field(description="Provider job rows the derivation saw")
     calculated_at: str
 
 
@@ -367,6 +411,44 @@ def get_trust_score_breakdown(
         raise
     except Exception as e:
         logger.error("Error getting trust score breakdown for %s: %s", agent_id, str(e))
+        logger.exception("Unhandled exception")
+        raise HTTPException(status_code=500, detail="Internal server error") from e
+
+
+@router.get("/provider/{provider_key}/subscores", response_model=ProviderSubscoresResponse)
+@rate_limit(rate=200, per=60)
+def get_provider_subscores(
+    request: Request, provider_key: str, session: Annotated[Session, Depends(get_session)]
+) -> ProviderSubscoresResponse:
+    """Get measurable performance subscores for a provider (#3135).
+
+    Public read like the profile endpoints: the key is either a wallet address
+    or a miner/agent id, resolved to the provider's job/payment/miner/GPU
+    ground truth. Always answers 200 — a provider with no measurable history
+    gets ``insufficient_data`` subscores, not a 404.
+    """
+    try:
+        result = ProviderSubscoreService(session).derive(provider_key)  # type: ignore[arg-type]
+        subs = result["subscores"]
+        return ProviderSubscoresResponse(
+            provider_key=result["provider_key"],
+            provider_kind=result["provider_kind"],
+            resolved_miner_ids=result["resolved_miner_ids"],
+            resolved_wallet_addresses=result["resolved_wallet_addresses"],
+            success_rate=ProviderSubscore(**subs["success_rate"]),
+            settlement_rate=ProviderSubscore(**subs["settlement_rate"]),
+            exec_time=ProviderSubscore(**subs["exec_time"]),
+            uptime=ProviderSubscore(**subs["uptime"]),
+            verified_hw=ProviderSubscore(**subs["verified_hw"]),
+            performance_score=result["performance_score"],
+            min_samples=result["min_samples"],
+            jobs_evaluated=result["jobs_evaluated"],
+            calculated_at=datetime.now(UTC).isoformat(),
+        )
+    except HTTPException:
+        raise
+    except Exception as e:
+        logger.error("Error deriving provider subscores for %s: %s", provider_key, str(e))
         logger.exception("Unhandled exception")
         raise HTTPException(status_code=500, detail="Internal server error") from e
 

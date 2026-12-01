@@ -17,12 +17,15 @@ credential at all. Pins:
 from __future__ import annotations
 
 import base64
+import json
 import os
 import subprocess
 import sys
 from pathlib import Path
 
 import pytest
+from cryptography.hazmat.primitives import serialization
+from cryptography.hazmat.primitives.asymmetric import rsa
 
 from agent_app.config import settings
 from agent_app.encryption import public_keys
@@ -68,8 +71,17 @@ def _clear_nonce_store():
     nonce_store.get_nonce_store()._memory.clear()
 
 
+_TEST_PUBKEY_PEM = (
+    rsa.generate_private_key(public_exponent=65537, key_size=2048)
+    .public_key()
+    .public_bytes(serialization.Encoding.PEM, serialization.PublicFormat.SubjectPublicKeyInfo)
+)
+
+
 def _pubkey_b64() -> str:
-    return base64.b64encode(b"\x00" * 32).decode()
+    # #3431: registrations are validated — the payload must be a real
+    # PEM RSA public key, not arbitrary bytes.
+    return base64.b64encode(_TEST_PUBKEY_PEM).decode()
 
 
 class TestDefaultMode:
@@ -121,7 +133,10 @@ class TestAdvisoryAuthFloor:
         """Advisory's remaining job: an authenticated agent acting outside
         its scope is logged, not rejected."""
         _register_bound(advisory, "agent-1", ACCOUNT)
-        resp = advisory.get("/api/v1/agent/messages/inbox?agent_id=agent-2", headers=_signed_headers("agent-1", ACCOUNT))
+        resp = advisory.get(
+            "/api/v1/agent/messages/inbox?agent_id=agent-2",
+            headers=_signed_headers("agent-1", ACCOUNT, path="/api/v1/agent/messages/inbox"),
+        )
         assert resp.status_code == 200
 
     def test_advisory_admin_route_accepts_operator_key(self, advisory, fake_state):
@@ -140,35 +155,40 @@ class TestKeyRegistrationOverwrite:
         monkeypatch.setattr(settings, "agent_msg_signature_mode", "advisory")
         return client
 
-    def _register_key(self, client, agent_id: str, headers: dict | None = None) -> object:
-        return client.post(
-            "/api/v1/agent/keys/register",
-            json={"agent_id": agent_id, "public_key": _pubkey_b64(), "key_id": "k1"},
-            headers=headers or {},
-        )
+    def _register_key(self, client, agent_id: str, headers: dict | None = None, signed: tuple | None = None) -> object:
+        body = {"agent_id": agent_id, "public_key": _pubkey_b64(), "key_id": "k1"}
+        if signed is not None:
+            headers = _signed_headers(
+                signed[0],
+                signed[1],
+                method="POST",
+                path="/api/v1/agent/keys/register",
+                body=json.dumps(body, ensure_ascii=False, separators=(",", ":")),
+            )
+        return client.post("/api/v1/agent/keys/register", json=body, headers=headers or {})
 
     def test_first_registration_by_bound_agent_ok(self, advisory):
         _register_bound(advisory, "agent-1", ACCOUNT)
-        resp = self._register_key(advisory, "agent-1", _signed_headers("agent-1", ACCOUNT))
+        resp = self._register_key(advisory, "agent-1", signed=("agent-1", ACCOUNT))
         assert resp.status_code == 200, resp.text
 
     def test_overwrite_by_other_agent_403(self, advisory):
         _register_bound(advisory, "agent-1", ACCOUNT)
         _register_bound(advisory, "agent-2", OTHER_ACCOUNT)
-        assert self._register_key(advisory, "agent-1", _signed_headers("agent-1", ACCOUNT)).status_code == 200
-        resp = self._register_key(advisory, "agent-1", _signed_headers("agent-2", OTHER_ACCOUNT))
+        assert self._register_key(advisory, "agent-1", signed=("agent-1", ACCOUNT)).status_code == 200
+        resp = self._register_key(advisory, "agent-1", signed=("agent-2", OTHER_ACCOUNT))
         assert resp.status_code == 403
         assert resp.json()["detail"] == "key_rotation_requires_admin_or_bound_agent"
 
     def test_overwrite_by_admin_ok(self, advisory):
         _register_bound(advisory, "agent-1", ACCOUNT)
-        assert self._register_key(advisory, "agent-1", _signed_headers("agent-1", ACCOUNT)).status_code == 200
+        assert self._register_key(advisory, "agent-1", signed=("agent-1", ACCOUNT)).status_code == 200
         resp = self._register_key(advisory, "agent-1", _admin_headers())
         assert resp.status_code == 200, resp.text
 
     def test_overwrite_anonymous_401(self, advisory):
         _register_bound(advisory, "agent-1", ACCOUNT)
-        assert self._register_key(advisory, "agent-1", _signed_headers("agent-1", ACCOUNT)).status_code == 200
+        assert self._register_key(advisory, "agent-1", signed=("agent-1", ACCOUNT)).status_code == 200
         resp = self._register_key(advisory, "agent-1")
         assert resp.status_code == 401
 

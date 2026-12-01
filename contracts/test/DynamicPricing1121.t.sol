@@ -60,10 +60,15 @@ contract DynamicPricing1121Test is Test {
 
     function test_BoundedScanKeepsUpdateAlive() public {
         // 150 triggering alerts across 3 subscribers — more than one update's
-        // batch (100) — must not stall the oracle update.
-        _spam(sub1, 50);
-        _spam(sub2, 50);
-        _spam(sub3, 50);
+        // batch (100) — must not stall the oracle update. #3638: the caller
+        // cap is 50, so each batch needs a distinct creator.
+        address[3] memory creators = [address(0xC1), address(0xC2), address(0xC3)];
+        address[3] memory subs = [sub1, sub2, sub3];
+        for (uint256 c = 0; c < 3; c++) {
+            vm.startPrank(creators[c]);
+            _spam(subs[c], 50);
+            vm.stopPrank();
+        }
 
         _update(); // used to iterate all 150+; now bounded
         assertEq(pricing.alertCheckCursor(), 100);
@@ -73,7 +78,7 @@ contract DynamicPricing1121Test is Test {
         // every alert got its trigger across the two updates
         uint256 triggered;
         for (uint256 i = 0; i < 150; i++) {
-            (, , , , , , uint256 lastTriggered, ) = pricing.priceAlerts(i);
+            (, , , , , , uint256 lastTriggered, , ) = pricing.priceAlerts(i);
             if (lastTriggered > 0) triggered++;
         }
         assertEq(triggered, 150);

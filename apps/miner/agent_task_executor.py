@@ -382,8 +382,14 @@ def _signing_material(provider_wallet: str = "") -> tuple[str | None, str | None
                 result = (None, None)
             else:
                 result = (key, address)
-    _signing_cache_inputs = inputs
-    _signing_cache_value = result
+    # #3685: cache only a resolved key — caching a failed read as
+    # (None, None) pinned the executor to unsigned envelopes for the
+    # process lifetime even after the key file was repaired (e.g. the
+    # #2433 perms fix). An unresolved result is recomputed on the next
+    # call, so the file is re-read.
+    if result[0] is not None:
+        _signing_cache_inputs = inputs
+        _signing_cache_value = result
     return result
 
 
@@ -796,16 +802,29 @@ def _payload_local_timeout() -> int:
         return _PAYLOAD_LOCAL_DEFAULT_TIMEOUT
 
 
-def _coordinator_payload_cat(task_id: str, timeout: int = 120, max_bytes: int | None = None) -> bytes:
-    """Fetch the task payload through the coordinator's escrow-party proxy (#2955)."""
+def _coordinator_payload_cat(task_id: str, cid: str, timeout: int = 120, max_bytes: int | None = None) -> bytes:
+    """Fetch the task payload through the coordinator's escrow-party proxy (#2955).
+
+    #3138: the proxy is transport, not authority — pass the CID the task
+    named so the server refuses to substitute a different escrow-bound ref
+    (409), and assert the echoed ``X-Aitbc-Served-Ref`` when the server
+    provides it. Kubo's ``cat`` already verifies each block against its
+    multihash during resolution, so ref-equality closes the remaining
+    "proxy chooses what to serve" gap.
+    """
     cap = _task_max_payload_bytes() if max_bytes is None else max_bytes
+    params = {"expect": cid} if cid else None
     resp = requests.get(
         f"{COORDINATOR_URL}/v1/tasks/{_url_id(task_id)}/payload",
         headers=_agent_request_headers(AGENT_EXECUTOR_ID),
+        params=params,
         timeout=timeout,
         stream=True,
     )
     resp.raise_for_status()
+    served_ref = resp.headers.get("X-Aitbc-Served-Ref")
+    if served_ref and cid and served_ref != cid:
+        raise ValueError(f"coordinator proxy served ref {served_ref}, expected {cid}")
     return _bounded_content(resp, cap)
 
 
@@ -821,7 +840,7 @@ def _fetch_task_payload(task_id: str, cid: str) -> bytes:
             local_error,
         )
         try:
-            return _coordinator_payload_cat(task_id)
+            return _coordinator_payload_cat(task_id, cid)
         except _OPS_ERRORS as proxy_error:
             raise RuntimeError(
                 f"payload {cid} unavailable: local IPFS ({local_error}); coordinator proxy ({proxy_error})"
@@ -847,8 +866,8 @@ def _ipfs_add(data: bytes, filename: str = "result.bin") -> str:
 # Generation bounds (#1614): the payload itself is already capped at
 # _task_max_payload_bytes(), but a ~500 MiB prompt or an unbounded
 # num_predict would still pin the GPU for the whole 600 s timeout —
-# production_miner bounds the same call (num_predict + short prompt), so the
-# executor mirrors it.
+# miner_job_execution bounds the paid-job call the same way (#3684:
+# num_predict clamp + prompt cap), so the executor mirrors it.
 _OLLAMA_MAX_PROMPT_CHARS = int(os.environ.get("AGENT_EXECUTOR_OLLAMA_MAX_PROMPT_CHARS", "32000"))
 _OLLAMA_MAX_NUM_PREDICT = int(os.environ.get("AGENT_EXECUTOR_OLLAMA_MAX_NUM_PREDICT", "512"))
 

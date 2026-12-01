@@ -100,8 +100,9 @@ describe("AgentStaking unbonding slash escape (#3544)", function () {
     await warp(8 * DAY);
     await staking.connect(staker).completeUnbonding(0);
 
-    await expect(staking.slashStake(0, 10, "too late")).to.be.revertedWith(
-      "Stake not slashable",
+    await expect(staking.slashStake(0, 10, "too late")).to.be.revertedWithCustomError(
+      staking,
+      "StakeNotSlashable",
     );
   });
 });

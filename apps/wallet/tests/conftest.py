@@ -148,3 +148,23 @@ def keystore(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Iterator[Persis
 @pytest.fixture
 def encryption() -> EncryptionSuite:
     return EncryptionSuite()
+
+
+@pytest.fixture(autouse=True)
+def _restore_environ() -> Iterator[None]:
+    """#3784: ``os.environ`` is process-global and nothing restored it.
+
+    Admin CLIs load env files via ``os.environ.setdefault``
+    (``withdraw_admin._load_env_files`` — also used by
+    ``exchange_settlement_admin``/``sell_admin`` mains invoked without
+    ``--env-file``). On nodes where ``/etc/aitbc/*.env`` exists, every
+    key in those files — real RPC URLs, wallet keys, ledger paths —
+    leaked into ``os.environ`` for the rest of the session, and later
+    tests' own env files lost the ``setdefault`` race. Snapshot per
+    test and restore after; the conftest's own isolating vars were set
+    at import and are inside every snapshot.
+    """
+    saved = os.environ.copy()
+    yield
+    os.environ.clear()
+    os.environ.update(saved)

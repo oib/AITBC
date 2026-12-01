@@ -42,6 +42,7 @@ async def test_timeout_kills_process_group(tmp_path: Path, monkeypatch: pytest.M
     fake.chmod(0o755)
 
     monkeypatch.setattr(hermes, "_HERMES_PATH", str(fake))
+    monkeypatch.setattr(hermes, "_HERMES_PYTHON", str(fake))
     # Non-empty shop defaults so _validated_allowlists() (#1804) resolves a
     # non-empty allow set — an empty default + empty allowlist is a 503 by
     # design, and these tests exercise the post-spawn timeout paths.
@@ -77,6 +78,7 @@ async def test_timeout_bounds_drain_past_group_escape(tmp_path: Path, monkeypatc
     fake.chmod(0o755)
 
     monkeypatch.setattr(hermes, "_HERMES_PATH", str(fake))
+    monkeypatch.setattr(hermes, "_HERMES_PYTHON", str(fake))
     # Non-empty shop defaults so _validated_allowlists() (#1804) resolves a
     # non-empty allow set — an empty default + empty allowlist is a 503 by
     # design, and these tests exercise the post-spawn timeout paths.

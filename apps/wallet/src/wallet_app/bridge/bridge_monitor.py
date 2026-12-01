@@ -7,6 +7,7 @@ import asyncio
 import json
 import os
 import sqlite3
+import threading
 from decimal import Decimal, InvalidOperation
 from typing import Any
 
@@ -14,7 +15,7 @@ import httpx
 from aitbc.aitbc_logging import get_logger
 from aitbc.async_tasks import create_task_with_logging
 from aitbc.network import SharedHttpClient
-from aitbc.utils import ait_to_units
+from aitbc.utils import ait_to_units, resolve_secret
 from aitbc.utils.chain_id import resolve_chain_id
 
 from aitbc.crypto.signature_recovery import canonical_address
@@ -27,6 +28,7 @@ from .bridge_db import (
     insert_deposit,
     insert_exchange_prepay_deposit,
     set_deposit_scan_cursor,
+    set_monitor_state,
     update_deposit_status,
     update_deposit_tx_hash,
 )
@@ -63,29 +65,37 @@ _OPS_ERRORS = (
 # Configuration
 ETH_RPC_URL = os.getenv("ETH_RPC_URL", "https://eth.llamarpc.com")
 ETH_WALLET_ADDRESS = os.getenv("ETH_WALLET_ADDRESS", "")
-ETH_WALLET_PRIVATE_KEY = os.getenv("ETH_WALLET_PRIVATE_KEY", "")
-BRIDGE_ADMIN_PRIVATE_KEY = os.getenv("BRIDGE_ADMIN_PRIVATE_KEY", "")
 POLL_INTERVAL = int(os.getenv("BRIDGE_POLL_INTERVAL", "30"))  # seconds
+if POLL_INTERVAL <= 0:
+    # <=0 makes the sleep loop below a busy-spin against the ETH RPC (#3321).
+    raise ValueError(f"BRIDGE_POLL_INTERVAL must be a positive integer, got {POLL_INTERVAL}")
 BRIDGE_ENABLED = os.getenv("BRIDGE_ENABLED", "false").lower() == "true"
 # The wallet's embedded ETH-deposit watcher is a legacy duplicate of the
 # dedicated aitbc-bridge-monitor service — two monitors pay deposits twice.
 # It stays off unless explicitly enabled, and it should never hold a payout
 # key (see the key-split plan).
 DEPOSIT_MONITOR_ENABLED = os.getenv("BRIDGE_DEPOSIT_MONITOR_ENABLED", "false").lower() == "true"
-WITHDRAW_ENABLED = os.getenv("BRIDGE_WITHDRAW_ENABLED", "true").lower() == "true"
-WITHDRAW_POLL_INTERVAL = int(os.getenv("BRIDGE_WITHDRAW_POLL_INTERVAL", "30"))  # seconds
 
 BLOCKCHAIN_RPC_URL = os.getenv("BLOCKCHAIN_RPC_URL", "http://localhost:8202")
 GENESIS_WALLET_ADDRESS = os.getenv("GENESIS_WALLET_ADDRESS", "")
-GENESIS_WALLET_PRIVATE_KEY = os.getenv("GENESIS_WALLET_PRIVATE_KEY", "")
-DEFAULT_RECIPIENT = os.getenv("WALLET_ADDRESS", "")
+GENESIS_WALLET_PRIVATE_KEY = resolve_secret("GENESIS_WALLET_PRIVATE_KEY")
+# #3312: ETH-side sender allowlist whose inflows are operator float
+# top-ups, not customer deposits — mirrors aitbc-bridge-monitor's
+# BRIDGE_FUNDING_SOURCES. Case-insensitive on both sides.
+_FUNDING_SOURCES = frozenset(a.strip().lower() for a in os.getenv("BRIDGE_FUNDING_SOURCES", "").split(",") if a.strip())
 MIN_ETH_DEPOSIT = Decimal(os.getenv("MIN_ETH_DEPOSIT", "0.001"))
-MIN_AIT_WITHDRAW = Decimal(os.getenv("MIN_AIT_WITHDRAW", "0.01"))
-ETH_WITHDRAW_MIN_RESERVE = Decimal(os.getenv("ETH_WITHDRAW_MIN_RESERVE", "0.005"))
 
 _db_initialized = False
 _bridge_polling_enabled: bool = True
+_bridge_monitor_task: asyncio.Task[None] | None = None
+_bridge_monitor_thread: threading.Thread | None = None
 _LAST_SCANNED_BLOCK: int | None = None
+
+# Persisted auto-poll toggle (#3321) — survives restart via the shared
+# bridge_monitor_state channel. Loaded lazily by monitor_loop so a status
+# read never creates the ledger DB as a side effect.
+_POLLING_STATE_KEY = "wallet_deposit_auto_poll"
+_polling_pref_loaded = False
 
 
 def _ensure_db() -> None:
@@ -96,30 +106,72 @@ def _ensure_db() -> None:
         _db_initialized = True
 
 
+def _load_polling_pref() -> None:
+    """Restore the persisted auto-poll toggle once per process (#3321)."""
+    global _bridge_polling_enabled, _polling_pref_loaded
+    if _polling_pref_loaded:
+        return
+    _polling_pref_loaded = True
+    try:
+        _ensure_db()
+        raw = get_monitor_state(_POLLING_STATE_KEY)
+        if raw is not None:
+            _bridge_polling_enabled = raw == "true"
+            logger.info("Bridge auto-poll restored from ledger state: %s", _bridge_polling_enabled)
+    except Exception as e:  # noqa: BLE001 - the pref is best-effort; the default stands
+        logger.debug("bridge auto-poll state read failed: %s", e)
+
+
 def is_bridge_polling_enabled() -> bool:
-    """Return whether the automatic bridge polling loop is enabled."""
+    """Return the auto-poll toggle state (not whether a watcher runs —
+    see ``bridge_auto_poll_active``)."""
     return _bridge_polling_enabled
 
 
+def bridge_auto_poll_active() -> bool:
+    """True only when auto-poll is actually running: toggle on AND a live
+    monitor task/thread (#3321 — the fleet default has no watcher, so the
+    bare toggle used to misreport ``auto_poll: true``)."""
+    if not _bridge_polling_enabled:
+        return False
+    task_alive = _bridge_monitor_task is not None and not _bridge_monitor_task.done()
+    thread_alive = _bridge_monitor_thread is not None and _bridge_monitor_thread.is_alive()
+    return task_alive or thread_alive
+
+
 def set_bridge_polling_enabled(enabled: bool) -> bool:
-    """Enable or disable the automatic bridge polling loop at runtime."""
-    global _bridge_polling_enabled
+    """Enable or disable the automatic bridge polling loop at runtime.
+
+    Persists the toggle to ``bridge_monitor_state`` so a restart does not
+    silently re-enable polling (#3321); the in-memory value stays
+    authoritative when the ledger write fails.
+    """
+    global _bridge_polling_enabled, _polling_pref_loaded
     _bridge_polling_enabled = enabled
+    _polling_pref_loaded = True
     logger.info("Bridge auto-poll %s", "enabled" if enabled else "disabled")
+    try:
+        _ensure_db()
+        set_monitor_state(_POLLING_STATE_KEY, "true" if enabled else "false")
+    except Exception as e:  # noqa: BLE001 - the toggle must not fail on a ledger write
+        logger.warning("Could not persist bridge auto-poll state: %s", e)
     return _bridge_polling_enabled
 
 
 def _canonical_address(address: str) -> str | None:
     """Normalize a 0x address to its canonical EIP-55 form.
 
+    Strict EVM check (#3323): the lenient ``canonical_address`` plus a
+    0x/42-length test accepted ``0x`` + 40 non-hex chars, so a junk
+    recipient parsed "successfully" and only failed later at mint time.
     Legacy ait1/aitbc1 spellings are rejected.
     """
     if not address:
         return None
-    normalized = canonical_address(address)
-    if normalized.startswith("0x") and len(normalized) == 42:
-        return normalized
-    return None
+    try:
+        return canonical_address(address, strict=True)
+    except ValueError:
+        return None
 
 
 def _parse_exchange_deposit_tag(tx_input: str | None) -> str | None:
@@ -425,6 +477,16 @@ async def process_transaction(tx: dict[str, Any]) -> str:
         return "skipped"
     amount_eth = Decimal(value_wei) / Decimal(10**18)  # Convert wei to ETH
 
+    # #3312: operator funding sources are float top-ups, not deposits —
+    # ledger them terminal so no poll can mint them. Mirrors
+    # aitbc-bridge-monitor's FUNDING lane; the wallet vocabulary cannot
+    # write 'funding' (monitor-only, #1919) so the row lands 'failed'
+    # with the reason in error_message. Checked before the dust floor and
+    # the exchange tag: a top-up is owed nothing at any size.
+    funding_outcome = _funding_source_outcome(tx_hash, from_address, amount_eth)
+    if funding_outcome is not None:
+        return funding_outcome
+
     # Exchange-prepay lane (ETH-8 phase 3): an EXCHANGE_DEPOSIT tag routes
     # the ETH to the buyer's prepaid exchange balance via the settlement
     # monitor — it must never take the AIT mint path. Recorded atomically
@@ -458,7 +520,9 @@ async def process_transaction(tx: dict[str, Any]) -> str:
         logger.error("Failed to calculate AIT amount for tx %s — holding scan cursor", tx_hash)
         return "error"
 
-    # Resolve recipient: tx data first, then default configured wallet.
+    # Resolve recipient: tx data only — #3312 removed the WALLET_ADDRESS
+    # fallback; an absent or unparseable recipient ledgers 'failed' with
+    # an ALERT rather than crediting the operator wallet.
     recipient = _resolve_deposit_recipient(tx_input, tx_hash)
     if recipient is None:
         return _record_failed_deposit(
@@ -466,10 +530,18 @@ async def process_transaction(tx: dict[str, Any]) -> str:
             from_address,
             amount_eth,
             amount_ait,
-            "no AIT recipient in tx data and no valid WALLET_ADDRESS configured",
+            "no parseable AIT recipient in tx data",
         )
 
     # Record deposit
+    return await _insert_and_mint_deposit(tx_hash, from_address, amount_eth, amount_ait, recipient)
+
+
+async def _insert_and_mint_deposit(
+    tx_hash: str, from_address: str, amount_eth: Decimal, amount_ait: Decimal, recipient: str
+) -> str:
+    """Insert the 'pending' deposit row and run auto-mint; returns the
+    process_transaction outcome ('recorded'/'duplicate'/'error')."""
     try:
         deposit_id = insert_deposit(
             tx_hash, from_address, amount_eth, amount_ait, recipient=recipient, deposit_address=ETH_WALLET_ADDRESS or None
@@ -492,6 +564,20 @@ async def process_transaction(tx: dict[str, Any]) -> str:
 
     await _maybe_auto_mint(deposit_id, recipient, amount_ait)
     return "recorded"
+
+
+def _funding_source_outcome(tx_hash: str, from_address: str, amount_eth: Decimal) -> str | None:
+    """#3312: 'failed'-row outcome for a BRIDGE_FUNDING_SOURCES sender's
+    inflow (a float top-up, owed nothing), else None to continue."""
+    if not from_address or from_address.lower() not in _FUNDING_SOURCES:
+        return None
+    return _record_failed_deposit(
+        tx_hash,
+        from_address,
+        amount_eth,
+        Decimal("0"),
+        "operator funding source (BRIDGE_FUNDING_SOURCES) — float top-up, no payout owed",
+    )
 
 
 def _record_failed_deposit(tx_hash: str, from_address: str, amount_eth: Decimal, amount_ait: Decimal, reason: str) -> str:
@@ -543,19 +629,21 @@ def _record_exchange_prepay(tx_hash: str, from_address: str, amount_eth: Decimal
 
 
 def _resolve_deposit_recipient(tx_input: str, tx_hash: str) -> str | None:
-    """Recipient for a deposit: parsed from tx input, else the configured
-    default wallet; None (already logged) when neither resolves."""
+    """Recipient for a deposit: parsed from tx input only.
+
+    #3312: the WALLET_ADDRESS fallback is gone — recipient data that is
+    absent or not understood (EXCHANGE_DEPOSIT tag with the flag off,
+    32-byte ABI-padded address, NUL padding, legacy ait1…) must never
+    credit the operator wallet; the caller ledgers the deposit 'failed'
+    with an ALERT instead — the same fail-closed rule aitbc-bridge-monitor
+    and CLI #2547 apply. None is already logged."""
     recipient = _parse_recipient_from_input(tx_input)
     if recipient:
         return recipient
-    if DEFAULT_RECIPIENT:
-        recipient = _canonical_address(DEFAULT_RECIPIENT)
-        if not recipient:
-            logger.error("Default WALLET_ADDRESS is not a valid 0x address: %s", DEFAULT_RECIPIENT)
-            return None
-        logger.info("No AIT address in tx %s data; using default recipient %s", tx_hash, recipient)
-        return recipient
-    logger.error("No AIT recipient for tx %s and no WALLET_ADDRESS configured", tx_hash)
+    logger.error(
+        "ALERT: no parseable AIT recipient in tx %s input — deposit will be ledgered FAILED, not credited to WALLET_ADDRESS",
+        tx_hash,
+    )
     return None
 
 
@@ -725,10 +813,12 @@ async def _mint_deposit(deposit_id: str, recipient: str, amount_ait: Decimal) ->
 
         # 4. Submit — once the POST is attempted the outcome is ambiguous:
         # ReadTimeout/5xx/"no tx hash" can all fire AFTER the chain accepted
-        # the TRANSFER. Reverting to 'pending' would let get_pending_deposits
-        # re-pick the row and mint a second time (#1975). Only pre-connect
-        # failures (nothing was sent) may re-pend; everything else parks the
-        # row at 'failed' for operator reconcile.
+        # the TRANSFER. Re-pending would file an ambiguous send as retryable
+        # — nothing re-drives 'pending' rows (the rescan dedupes on
+        # tx_hash), so the row would sit there misreporting state while the
+        # TRANSFER may already have landed. Only pre-connect failures
+        # (nothing was sent) may re-pend; everything else parks the row at
+        # 'failed' for operator reconcile.
         try:
             tx_hash = await _submit_transfer(tx_payload)
         except _OPS_ERRORS as e:
@@ -783,12 +873,12 @@ def _resolve_mint_failure(deposit_id: str, submitted_tx_hash: str | None, exc: B
     """Disposition a failed ``_mint_deposit`` attempt (#3040).
 
     Before ``_submit_transfer`` returns a chain hash nothing was sent —
-    re-pending is safe. After it, the TRANSFER may be in flight or already
-    landed: re-pending would let this watcher mint again AND hand the
-    bridge-monitor a 'pending' row it may adopt (the deterministic
-    double-pay). Post-broadcast failures park the row at 'failed' —
-    terminal for both vocabularies — exactly like the ambiguous-submit
-    path; if even that write loses, the row stays 'verified': still not
+    re-pending is safe and honest (the row was never paid). After it, the
+    TRANSFER may be in flight or already landed: the row's true state is
+    unknowable here, so it parks at 'failed' — terminal in both the
+    wallet and bridge-monitor vocabularies — for operator reconcile,
+    rather than sitting 'pending' under a vocabulary nothing re-drives.
+    If even that write loses, the row stays 'verified': still not
     re-mintable, still not adoptable, and the stranded-row alert owns
     visibility.
     """
@@ -917,12 +1007,20 @@ async def monitor_loop() -> None:
     logger.info("Starting bridge monitor for address %s", ETH_WALLET_ADDRESS)
     logger.info("Polling interval: %ss", POLL_INTERVAL)
 
+    _load_polling_pref()
     _ensure_db()
 
     while True:
-        if not _bridge_polling_enabled:
-            logger.info("Bridge auto-poll disabled, sleeping")
-            await asyncio.sleep(1)
+        if not is_bridge_polling_enabled():
+            # Disabled: sleep the full poll interval between flag checks —
+            # no per-second INFO spam (#3321). Re-enabling lands within one
+            # interval; the inner loop exits the moment the flag flips.
+            # (Accessor call, not the bare global — mypy would narrow the
+            # global to False and call the exit path unreachable.)
+            logger.info("Bridge auto-poll disabled; re-checking in %ss", POLL_INTERVAL)
+            while not is_bridge_polling_enabled():
+                await asyncio.sleep(POLL_INTERVAL)
+            logger.info("Bridge auto-poll re-enabled")
             continue
 
         try:
@@ -938,7 +1036,7 @@ async def monitor_loop() -> None:
 
         for _ in range(POLL_INTERVAL):
             if not _bridge_polling_enabled:
-                break  # type: ignore[unreachable]
+                break
             await asyncio.sleep(1)
 
 
@@ -949,20 +1047,22 @@ def start_monitoring() -> asyncio.Task[None] | None:
     Returns the task if bridge monitoring is enabled, None otherwise.
     The caller is responsible for running an event loop.
     """
+    global _bridge_monitor_task, _bridge_monitor_thread
     if not BRIDGE_ENABLED or not DEPOSIT_MONITOR_ENABLED:
         return None
 
     try:
         task = create_task_with_logging(monitor_loop(), name="bridge_deposit_monitor")
+        _bridge_monitor_task = task
         return task
     except RuntimeError:
         # No event loop running — fall back to running in a thread
         logger.debug("No event loop running; starting bridge monitor in a thread", exc_info=True)
-        import threading
 
         def _run_sync() -> None:
             asyncio.run(monitor_loop())
 
         monitor_thread = threading.Thread(target=_run_sync, daemon=True)
+        _bridge_monitor_thread = monitor_thread
         monitor_thread.start()
         return None

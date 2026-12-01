@@ -57,13 +57,14 @@ def _toolsets_arg(cmd):
 
 def test_empty_toolsets_uses_default(monkeypatch):
     monkeypatch.setattr(hermes, "_HERMES_PATH", "/bin/hermes")
+    monkeypatch.setattr(hermes, "_HERMES_PYTHON", "/bin/python3")
     monkeypatch.setattr(hermes, "_HERMES_DEFAULT_MODEL", "shop-model")
     monkeypatch.setattr(hermes, "_HERMES_DEFAULT_PROVIDER", "shopprov")
     monkeypatch.setattr(hermes, "_HERMES_DEFAULT_TOOLSETS", "web,memory")
     monkeypatch.setattr(hermes, "_HERMES_ALLOWED_TOOLSETS", ["web", "memory"])
-    assert _toolsets_arg(hermes._build_command(_req(toolsets=","), "/tmp/u")) == "web,memory"
-    assert _toolsets_arg(hermes._build_command(_req(toolsets=" , , "), "/tmp/u")) == "web,memory"
-    assert _toolsets_arg(hermes._build_command(_req(toolsets=""), "/tmp/u")) == "web,memory"
+    assert _toolsets_arg(hermes._build_command(_req(toolsets=","), "/tmp/u", "/tmp/p")) == "web,memory"
+    assert _toolsets_arg(hermes._build_command(_req(toolsets=" , , "), "/tmp/u", "/tmp/p")) == "web,memory"
+    assert _toolsets_arg(hermes._build_command(_req(toolsets=""), "/tmp/u", "/tmp/p")) == "web,memory"
 
 
 def test_unconfigured_env_fail_closed(monkeypatch):
@@ -72,6 +73,7 @@ def test_unconfigured_env_fail_closed(monkeypatch):
     from fastapi import HTTPException
 
     monkeypatch.setattr(hermes, "_HERMES_PATH", "/bin/hermes")
+    monkeypatch.setattr(hermes, "_HERMES_PYTHON", "/bin/python3")
     monkeypatch.setattr(hermes, "_HERMES_DEFAULT_MODEL", "")
     monkeypatch.setattr(hermes, "_HERMES_DEFAULT_PROVIDER", "")
     monkeypatch.setattr(hermes, "_HERMES_DEFAULT_TOOLSETS", "")
@@ -79,7 +81,7 @@ def test_unconfigured_env_fail_closed(monkeypatch):
     monkeypatch.setattr(hermes, "_HERMES_ALLOWED_PROVIDERS", [])
     monkeypatch.setattr(hermes, "_HERMES_ALLOWED_TOOLSETS", [])
     with pytest.raises(HTTPException) as exc:
-        hermes._build_command(_req(), "/tmp/u")
+        hermes._build_command(_req(), "/tmp/u", "/tmp/p")
     assert exc.value.status_code == 503
 
 
@@ -106,6 +108,7 @@ def test_run_semaphore_limits_concurrency():
 
 def _base_env(monkeypatch):
     monkeypatch.setattr(hermes, "_HERMES_PATH", "/bin/hermes")
+    monkeypatch.setattr(hermes, "_HERMES_PYTHON", "/bin/python3")
     monkeypatch.setattr(hermes, "_HERMES_DEFAULT_MODEL", "shop/default-model")
     monkeypatch.setattr(hermes, "_HERMES_DEFAULT_PROVIDER", "shopprov")
     monkeypatch.setattr(hermes, "_HERMES_DEFAULT_TOOLSETS", "core")
@@ -121,13 +124,13 @@ def test_empty_allowlist_rejects_nondefault_model(monkeypatch):
 
     _base_env(monkeypatch)
     with pytest.raises(HTTPException) as exc:
-        hermes._build_command(_req(model="buyer/chosen"), "/tmp/u")
+        hermes._build_command(_req(model="buyer/chosen"), "/tmp/u", "/tmp/p")
     assert exc.value.status_code == 400
 
 
 def test_empty_allowlist_accepts_default_model(monkeypatch):
     _base_env(monkeypatch)
-    cmd = hermes._build_command(_req(model="shop/default-model"), "/tmp/u")
+    cmd = hermes._build_command(_req(model="shop/default-model"), "/tmp/u", "/tmp/p")
     assert "--model" in cmd
 
 
@@ -137,7 +140,7 @@ def test_empty_allowlist_rejects_nondefault_provider(monkeypatch):
 
     _base_env(monkeypatch)
     with pytest.raises(HTTPException) as exc:
-        hermes._build_command(_req(provider="evilprov"), "/tmp/u")
+        hermes._build_command(_req(provider="evilprov"), "/tmp/u", "/tmp/p")
     assert exc.value.status_code == 400
 
 
@@ -148,9 +151,9 @@ def test_empty_allowlist_toolsets_bounded_by_default(monkeypatch):
 
     _base_env(monkeypatch)
     with pytest.raises(HTTPException) as exc:
-        hermes._build_command(_req(toolsets="core,shell"), "/tmp/u")
+        hermes._build_command(_req(toolsets="core,shell"), "/tmp/u", "/tmp/p")
     assert exc.value.status_code == 400
-    cmd = hermes._build_command(_req(toolsets="core"), "/tmp/u")
+    cmd = hermes._build_command(_req(toolsets="core"), "/tmp/u", "/tmp/p")
     assert _toolsets_arg(cmd) == "core"
 
 
@@ -164,7 +167,7 @@ def test_no_allowlist_no_default_rejects_buyer_toolsets(monkeypatch):
     monkeypatch.setattr(hermes, "_HERMES_DEFAULT_MODEL", "")
     monkeypatch.setattr(hermes, "_HERMES_DEFAULT_PROVIDER", "")
     with pytest.raises(HTTPException) as exc:
-        hermes._build_command(_req(toolsets="shell"), "/tmp/u")
+        hermes._build_command(_req(toolsets="shell"), "/tmp/u", "/tmp/p")
     assert exc.value.status_code == 503
 
 
@@ -177,6 +180,7 @@ def test_fail_closed_when_only_toolsets_missing(monkeypatch):
     from fastapi import HTTPException
 
     monkeypatch.setattr(hermes, "_HERMES_PATH", "/bin/hermes")
+    monkeypatch.setattr(hermes, "_HERMES_PYTHON", "/bin/python3")
     monkeypatch.setattr(hermes, "_HERMES_DEFAULT_MODEL", "shop/model")
     monkeypatch.setattr(hermes, "_HERMES_DEFAULT_PROVIDER", "shopprov")
     monkeypatch.setattr(hermes, "_HERMES_DEFAULT_TOOLSETS", "")
@@ -184,7 +188,7 @@ def test_fail_closed_when_only_toolsets_missing(monkeypatch):
     monkeypatch.setattr(hermes, "_HERMES_ALLOWED_PROVIDERS", [])
     monkeypatch.setattr(hermes, "_HERMES_ALLOWED_TOOLSETS", [])
     with pytest.raises(HTTPException) as exc:
-        hermes._build_command(_req(), "/tmp/u")
+        hermes._build_command(_req(), "/tmp/u", "/tmp/p")
     assert exc.value.status_code == 503
     assert "Toolsets" in exc.value.detail
 
@@ -194,7 +198,7 @@ def test_nonempty_allowlist_unrequested_emits_bounded_toolsets(monkeypatch):
     _base_env(monkeypatch)
     monkeypatch.setattr(hermes, "_HERMES_DEFAULT_TOOLSETS", "")
     monkeypatch.setattr(hermes, "_HERMES_ALLOWED_TOOLSETS", ["alpha", "beta"])
-    cmd = hermes._build_command(_req(), "/tmp/u")
+    cmd = hermes._build_command(_req(), "/tmp/u", "/tmp/p")
     arg = _toolsets_arg(cmd)
     assert arg is not None, "no --toolsets — hermes would use its full profile"
     assert set(arg.split(",")) <= {"alpha", "beta"}
@@ -240,6 +244,7 @@ def test_run_timeout_is_logged(monkeypatch, caplog, tmp_path):
 
     _base_env(monkeypatch)
     monkeypatch.setattr(hermes, "_HERMES_PATH", str(fake))
+    monkeypatch.setattr(hermes, "_HERMES_PYTHON", str(fake))
 
     with caplog.at_level(logging.WARNING):
         with pytest.raises(HTTPException) as exc:
@@ -248,25 +253,49 @@ def test_run_timeout_is_logged(monkeypatch, caplog, tmp_path):
     assert any("exceeded max_time" in r.getMessage() for r in caplog.records)
 
 
-def test_prompt_over_argv_byte_limit_is_400(monkeypatch):
-    """AUDIT-EDGE-HERMES-E2BIG (#2807): 100000 chars of multibyte text is
-    ~400KB UTF-8 — over MAX_ARG_STRLEN (131072 B/argv element). Must 400,
-    not OSError -> 500 inside create_subprocess_exec."""
+def test_large_multibyte_prompt_builds_via_file_channel(monkeypatch):
+    """#3779 supersedes the #2807 argv byte cap: the prompt travels by file,
+    so a ~150KB-UTF-8 prompt (50000 chars, under the 100000-char pydantic
+    cap) builds a command instead of answering 400 — and never lands in
+    argv where /proc/<pid>/cmdline would expose it."""
+    monkeypatch.setattr(hermes, "_HERMES_PATH", "/bin/hermes")
+    monkeypatch.setattr(hermes, "_HERMES_PYTHON", "/bin/python3")
+    monkeypatch.setattr(hermes, "_HERMES_DEFAULT_MODEL", "m")
+    monkeypatch.setattr(hermes, "_HERMES_DEFAULT_PROVIDER", "p")
+    monkeypatch.setattr(hermes, "_HERMES_DEFAULT_TOOLSETS", "web")
+    req = hermes.HermesRunRequest(prompt="\u20ac" * 50000)
+    cmd = hermes._build_command(req, "/tmp/u", "/tmp/p")
+    assert "\u20ac" * 50000 not in cmd
+    assert cmd[cmd.index("--usage-file") + 1] == "/tmp/u"
+
+
+def test_prompt_never_in_argv(monkeypatch):
+    """#3779: cmdline carries only paths — python, launcher, prompt-file,
+    then the hermes passthrough flags. No '-z'/prompt element remains."""
+    monkeypatch.setattr(hermes, "_HERMES_PATH", "/bin/hermes")
+    monkeypatch.setattr(hermes, "_HERMES_PYTHON", "/venv/bin/python3")
+    monkeypatch.setattr(hermes, "_HERMES_DEFAULT_MODEL", "m")
+    monkeypatch.setattr(hermes, "_HERMES_DEFAULT_PROVIDER", "p")
+    monkeypatch.setattr(hermes, "_HERMES_DEFAULT_TOOLSETS", "web")
+    cmd = hermes._build_command(hermes.HermesRunRequest(prompt="secret buyer prompt"), "/tmp/u", "/tmp/run/hermes_prompt.txt")
+    assert cmd[0] == "/venv/bin/python3"
+    assert cmd[1].endswith("hermes_prompt_file.py")
+    assert cmd[2] == "/tmp/run/hermes_prompt.txt"
+    assert "secret buyer prompt" not in cmd
+    assert "-z" not in cmd
+
+
+def test_missing_python_interpreter_is_503(monkeypatch):
+    """#3779: no probe-verified interpreter -> fail closed, never fall back
+    to putting the prompt back on argv."""
     import pytest
     from fastapi import HTTPException
 
     monkeypatch.setattr(hermes, "_HERMES_PATH", "/bin/hermes")
-    req = hermes.HermesRunRequest(prompt="\u20ac" * 50000)  # 150000 bytes UTF-8, under the 100000-char cap
-    with pytest.raises(HTTPException) as exc:
-        hermes._build_command(req, "/tmp/u")
-    assert exc.value.status_code == 400
-
-
-def test_prompt_under_argv_byte_limit_builds(monkeypatch):
-
-    monkeypatch.setattr(hermes, "_HERMES_PATH", "/bin/hermes")
+    monkeypatch.setattr(hermes, "_HERMES_PYTHON", None)
     monkeypatch.setattr(hermes, "_HERMES_DEFAULT_MODEL", "m")
     monkeypatch.setattr(hermes, "_HERMES_DEFAULT_PROVIDER", "p")
     monkeypatch.setattr(hermes, "_HERMES_DEFAULT_TOOLSETS", "web")
-    cmd = hermes._build_command(hermes.HermesRunRequest(prompt="ascii prompt"), "/tmp/u")
-    assert "ascii prompt" in cmd
+    with pytest.raises(HTTPException) as exc:
+        hermes._build_command(hermes.HermesRunRequest(prompt="x"), "/tmp/u", "/tmp/p")
+    assert exc.value.status_code == 503

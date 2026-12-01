@@ -139,6 +139,7 @@ contract DAOGovernanceEnhanced is IModularContract, Ownable, ReentrancyGuard, Pa
     event ExecutionDelayUpdated(uint256 executionDelay);
     event TargetAllowedUpdated(address indexed target, bool allowed);
     event CouncilMemberUpdated(string indexed region, address indexed member, bool status);
+    event CrossChainGovernanceUpdated(address indexed previous, address indexed current);
 
     // Errors
     error InvalidAmount(uint256 amount);
@@ -209,16 +210,33 @@ contract DAOGovernanceEnhanced is IModularContract, Ownable, ReentrancyGuard, Pa
         // Get integration addresses from registry. #3604: each lookup is
         // optional — ContractRegistry.getContract reverts ContractNotFound
         // for an unregistered id, which used to make initialize impossible
-        // unless every integration (incl. the nonexistent
-        // CrossChainGovernance) was registered.
+        // unless every integration was registered.
+        // #3585: CrossChainGovernance has no canonical implementation, so
+        // it is deliberately NOT resolved here — see
+        // setCrossChainGovernance().
         treasuryManager = ITreasuryManager(_resolveIntegration("TreasuryManager"));
-        crossChainGovernance = ICrossChainGovernance(_resolveIntegration("CrossChainGovernance"));
         performanceAggregator = IPerformanceAggregator(_resolveIntegration("PerformanceAggregator"));
 
-        // The registry-resolved integrations are the legitimate proposal
-        // targets; everything else needs an explicit setTargetAllowed call.
+        // The registry-resolved treasury integration is a legitimate
+        // proposal target; everything else needs an explicit
+        // setTargetAllowed (or setCrossChainGovernance) call.
         if (address(treasuryManager) != address(0)) allowedTargets[address(treasuryManager)] = true;
-        if (address(crossChainGovernance) != address(0)) allowedTargets[address(crossChainGovernance)] = true;
+    }
+
+    /**
+     * @dev #3575: re-resolve registry integrations after ContractRegistry
+     * updateContract repoints an id — initialize() caches these once and
+     * would otherwise keep calling the stale implementation.
+     */
+    function refreshDependencies() external onlyOwner {
+        treasuryManager = ITreasuryManager(_resolveIntegration("TreasuryManager"));
+        performanceAggregator = IPerformanceAggregator(_resolveIntegration("PerformanceAggregator"));
+
+        if (address(treasuryManager) != address(0)) allowedTargets[address(treasuryManager)] = true;
+        // #3585: crossChainGovernance is bound explicitly by the owner via
+        // setCrossChainGovernance and is deliberately untouched here — an
+        // owner-set binding must persist across registry repoints, and a
+        // registry id must never silently (re)bind it.
     }
 
     /**
@@ -496,7 +514,8 @@ contract DAOGovernanceEnhanced is IModularContract, Ownable, ReentrancyGuard, Pa
 
     /// #3604: resolves a registry integration id to an address, or
     /// address(0) when the id is not registered — integrations are
-    /// optional, only the cross-chain path requires its contract.
+    /// optional. #3585: crossChainGovernance is not resolved through
+    /// here; the owner binds it explicitly via setCrossChainGovernance.
     function _resolveIntegration(string memory _id) internal view returns (address) {
         try registry.getContract(keccak256(abi.encodePacked(_id))) returns (address a) {
             return a;
@@ -709,6 +728,44 @@ contract DAOGovernanceEnhanced is IModularContract, Ownable, ReentrancyGuard, Pa
         require(_target != address(governanceToken), "Governance token is not a proposal target");
         allowedTargets[_target] = _allowed;
         emit TargetAllowedUpdated(_target, _allowed);
+    }
+
+    /**
+     * @dev #3585: bind the cross-chain governance integration explicitly.
+     * No canonical CrossChainGovernance implementation ships, and the
+     * registry id is unimplemented, so initialize()/refreshDependencies()
+     * must not auto-resolve it: any contract registered under
+     * keccak256("CrossChainGovernance") would otherwise become an
+     * owner-allowlisted proposal target plus the validateCrossChainVote
+     * passthrough with no on-chain interface-conformance check. Binding
+     * is therefore an explicit owner opt-in; the default unset state
+     * leaves the feature off (every use is gated on != address(0)).
+     *
+     * A nonzero binding is also allowlisted because CROSS_CHAIN proposals
+     * execute submitCrossChainProposal(uint256,bytes32) on this contract.
+     * Passing address(0) disables the feature and revokes the allowlist
+     * entry of the previously bound address; rebinding to a different
+     * nonzero address leaves the previous entry untouched (revoke it via
+     * setTargetAllowed if needed).
+     */
+    function setCrossChainGovernance(address _cc) external onlyOwner {
+        require(_cc != address(governanceToken), "Governance token is not a proposal target");
+        address prev = address(crossChainGovernance);
+        if (_cc == address(0)) {
+            // Clear the allowlist entry for the outgoing binding before
+            // zeroing — afterwards the address is no longer reachable.
+            if (prev != address(0)) {
+                allowedTargets[prev] = false;
+                emit TargetAllowedUpdated(prev, false);
+            }
+        } else {
+            // CROSS_CHAIN proposals execute on the bound contract, so the
+            // binding must be an allowed proposal target.
+            allowedTargets[_cc] = true;
+            emit TargetAllowedUpdated(_cc, true);
+        }
+        crossChainGovernance = ICrossChainGovernance(_cc);
+        emit CrossChainGovernanceUpdated(prev, _cc);
     }
 
     function emergencyPause() external onlyOwner {

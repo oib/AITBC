@@ -1,6 +1,7 @@
 import os
 from typing import Any
 
+from sqlalchemy.exc import IntegrityError
 from sqlmodel import delete, select
 
 from ..schemas.database import EdgeDatabase
@@ -39,17 +40,6 @@ class DatabaseService:
     async def init_database(self, database_id: str, island_id: str, capacity_gb: int) -> dict[str, Any]:
         """Initialize edge database"""
         async with get_session() as session:
-            # Check if database already exists
-            result = await session.execute(select(EdgeDatabase).where(EdgeDatabase.database_id == database_id))
-            existing_db = result.scalar_one_or_none()
-
-            if existing_db:
-                return {
-                    "success": False,
-                    "message": f"Database {database_id} already exists",
-                    "database": existing_db.database_id,
-                }
-
             # Create new database record
             db = EdgeDatabase(
                 database_id=database_id,
@@ -65,7 +55,14 @@ class DatabaseService:
             # so reading db.id afterwards raises MissingGreenlet (#1390). The
             # default_factory populates id client-side, so it is set already.
             db_id = db.id
-            await session.commit()
+            try:
+                await session.commit()
+            except IntegrityError:
+                await session.rollback()
+                existing = await session.execute(select(EdgeDatabase).where(EdgeDatabase.database_id == database_id))
+                if existing.scalar_one_or_none() is None:
+                    raise
+                return {"success": False, "message": f"Database {database_id} already exists", "database": database_id}
 
             return {"success": True, "message": f"Database {database_id} initialized", "database": database_id, "id": db_id}
 

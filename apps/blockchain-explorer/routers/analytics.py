@@ -2,10 +2,11 @@
 
 import hashlib
 import time
-from datetime import UTC, datetime
+from collections import OrderedDict
+from collections.abc import Callable, Iterable
+from datetime import UTC, datetime, timedelta
 from typing import Any
 
-import httpx
 from fastapi import APIRouter, HTTPException
 
 from aitbc.aitbc_logging import get_logger
@@ -21,7 +22,7 @@ from chain_client import (
     rpc_url_for,
     scoped_where,
 )
-from validation import clamp_analytics_days, clamp_page_limit
+from validation import MAX_PAGE_LIMIT, clamp_analytics_days, clamp_page_limit
 
 logger = get_logger(__name__)
 
@@ -42,7 +43,7 @@ _SEALED_TX_PREDICATE = "status = 'confirmed' AND block_height IS NOT NULL"
 # payloads are stored.
 _ANALYTICS_TTL_SECONDS = 60.0
 _TOP_ADDRESSES_CACHE_MAX = 32
-_top_addresses_cache: dict[tuple[str, str, int], tuple[float, dict[str, Any]]] = {}
+_top_addresses_cache: OrderedDict[tuple[str, str], tuple[float, list[dict[str, Any]]]] = OrderedDict()
 _network_stats_cache: dict[tuple[str, str], tuple[float, dict[str, Any]]] = {}
 
 
@@ -291,11 +292,12 @@ async def api_top_addresses(
         if db_path is None:
             return {"addresses": []}
 
-        cache_key = (str(db_path), cid, limit)
+        cache_key = (str(db_path), cid)
         now = time.monotonic()
         hit = _top_addresses_cache.get(cache_key)
         if hit is not None and now - hit[0] < _ANALYTICS_TTL_SECONDS:
-            return hit[1]
+            _top_addresses_cache.move_to_end(cache_key)
+            return {"addresses": hit[1][:limit]}
 
         async with chain_db_connect(db_path) as conn:
             cursor = await conn.cursor()
@@ -307,7 +309,7 @@ async def api_top_addresses(
                 [],
                 scope_params,
             )
-            params = [*params, limit]
+            params = [*params, MAX_PAGE_LIMIT]
             await cursor.execute(
                 f"""
                 SELECT
@@ -337,11 +339,11 @@ async def api_top_addresses(
                     }
                 )
 
-        payload = {"addresses": addresses}
-        if len(_top_addresses_cache) >= _TOP_ADDRESSES_CACHE_MAX:
-            _top_addresses_cache.clear()
-        _top_addresses_cache[cache_key] = (time.monotonic(), payload)
-        return payload
+        _top_addresses_cache[cache_key] = (time.monotonic(), addresses)
+        _top_addresses_cache.move_to_end(cache_key)
+        if len(_top_addresses_cache) > _TOP_ADDRESSES_CACHE_MAX:
+            _top_addresses_cache.popitem(last=False)
+        return {"addresses": addresses[:limit]}
     except Exception:
         logger.exception("Error getting top addresses")
         return {"addresses": []}
@@ -349,7 +351,7 @@ async def api_top_addresses(
 
 @router.get("/api/analytics/provider-reputation/{provider_id}")
 async def api_provider_reputation(provider_id: str, chain_id: str | None = None) -> dict[str, Any]:
-    """Compute provider reputation score from blockchain history"""
+    """Compute reputation from provider-originated activity and sealed escrow proceeds."""
     try:
         cid = chain_id or default_chain_id()
         db_path = chain_db_path()
@@ -361,11 +363,12 @@ async def api_provider_reputation(provider_id: str, chain_id: str | None = None)
 
             # All reputation inputs are aggregates — COUNT/SUM/MIN run in SQL
             # instead of fetching every transaction for the address
-            # unbounded (#1621), and the read is chain-scoped (#1620). The
-            # OR-group keeps sender/recipient matching unambiguous.
+            # unbounded (#1621), and the read is chain-scoped (#1620).
+            # Receiving a transfer or offer is not provider activity. A
+            # positive sealed ESCROW_RELEASE is a payout to its beneficiary.
             scope_sql, scope_params = await chain_scope(conn, "transaction", cid)
             where, params = scoped_where(
-                f"(sender = ? OR recipient = ?) AND {_SEALED_TX_PREDICATE}",
+                f"(sender = ? OR (recipient = ? AND type = 'ESCROW_RELEASE' AND value > 0)) AND {_SEALED_TX_PREDICATE}",
                 scope_sql,
                 [provider_id, provider_id],
                 scope_params,
@@ -431,38 +434,115 @@ async def api_provider_reputation(provider_id: str, chain_id: str | None = None)
         return {"provider_id": provider_id, "score": 0, "level": "New", "transactions": 0, "days_active": 0}
 
 
+# /api/analytics/overview buckets: period -> (window seconds, bucket seconds,
+# bucket count, bucket-start label). Labels read the bucket start in UTC,
+# matching the naive-UTC text timestamps chain.db stores.
+_OVERVIEW_PERIODS: dict[str, tuple[int, int, int, Callable[[datetime], str]]] = {
+    "1h": (3600, 300, 12, lambda dt: dt.strftime("%H:%M")),
+    "24h": (86400, 3600, 24, lambda dt: dt.strftime("%H:00")),
+    "7d": (604800, 86400, 7, lambda dt: dt.strftime("%a")),
+    "30d": (2592000, 86400, 30, lambda dt: dt.strftime("%m-%d")),
+}
+
+
+def _overview_series(rows: Iterable[Any], period: str) -> tuple[list[str], list[float], list[int]]:
+    """Bucket (created_at, value) rows into the period's volume/activity series."""
+    window_secs, bucket_secs, bucket_count, label_fn = _OVERVIEW_PERIODS[period]
+    start = datetime.now(UTC).replace(tzinfo=None) - timedelta(seconds=window_secs)
+    volume = [0.0] * bucket_count
+    activity = [0] * bucket_count
+    for row in rows:
+        created_at, value = row
+        try:
+            ts = datetime.strptime(str(created_at)[:19], "%Y-%m-%d %H:%M:%S")
+        except ValueError:
+            continue
+        idx = int((ts - start).total_seconds() // bucket_secs)
+        if 0 <= idx < bucket_count:
+            volume[idx] += float(units_to_ait(value or 0))
+            activity[idx] += 1
+    labels = [label_fn(start + timedelta(seconds=bucket_secs * i)) for i in range(bucket_count)]
+    return labels, [round(v, 2) for v in volume], activity
+
+
 @router.get("/api/analytics/overview")
 async def analytics_overview(period: str = "24h") -> dict[str, Any]:
-    """Get analytics overview from blockchain RPC"""
+    """Network overview for the requested period, computed from chain.db.
+
+    The previous implementation proxied ``/rpc/analytics/overview``, a route
+    the chain node never served — the endpoint answered 500 (or mock/empty
+    data through the data layer) on every deployment. All figures are
+    chain-scoped and count sealed transactions only (#2496 predicate).
+    """
+    period = (period or "24h").strip().lower()
+    if USE_DATA_LAYER:
+        data_layer = get_data_layer()
+        if data_layer.use_mock_data:
+            return await data_layer.get_analytics_overview(period, rpc_url_for(default_chain_id()))
+    if period not in _OVERVIEW_PERIODS:
+        raise HTTPException(status_code=400, detail="period must be one of: 1h, 24h, 7d, 30d")
+    window_secs = _OVERVIEW_PERIODS[period][0]
+    db_path = chain_db_path()
+    if db_path is None:
+        raise HTTPException(status_code=503, detail="chain database unavailable")
+    cid = default_chain_id()
+    cutoff = (datetime.now(UTC).replace(tzinfo=None) - timedelta(seconds=window_secs)).strftime("%Y-%m-%d %H:%M:%S")
     try:
-        if USE_DATA_LAYER:
-            # Use data layer with toggle support
-            data_layer = get_data_layer()
-            rpc_url = rpc_url_for(default_chain_id())
-            return await data_layer.get_analytics_overview(period, rpc_url)
-        else:
-            # Original implementation without data layer
-            rpc_url = rpc_url_for(default_chain_id())
-            params = {"period": period}
+        async with chain_db_connect(db_path) as conn:
+            cursor = await conn.cursor()
+            tx_scope, tx_scope_params = await chain_scope(conn, "transaction", cid)
+            window_where, window_params = scoped_where(
+                f"created_at >= ? AND {_SEALED_TX_PREDICATE}", tx_scope, [cutoff], tx_scope_params
+            )
 
-            async with httpx.AsyncClient() as client:
-                response = await client.get(f"{rpc_url}/rpc/analytics/overview", params=params)
-                if response.status_code == 200:
-                    return response.json()  # type: ignore[no-any-return]
-                elif response.status_code == 404:
-                    raise HTTPException(status_code=501, detail="Analytics endpoint not available on blockchain RPC")
-                else:
-                    raise HTTPException(
-                        status_code=response.status_code,
-                        detail=f"Failed to fetch analytics from blockchain RPC: {response.text}",
-                    )
-    except httpx.RequestError as e:
-        logger.exception("Unhandled exception")
+            await cursor.execute(
+                f'SELECT COUNT(*), COALESCE(SUM(value), 0) FROM "transaction" WHERE {window_where}',  # nosec B608 # WHERE fragments are internally generated clause strings; all values are bound parameters
+                window_params,
+            )
+            total_tx, total_units = (await cursor.fetchone()) or (0, 0)
 
-        raise HTTPException(status_code=503, detail="Internal server error") from e
+            await cursor.execute(
+                f"""
+                SELECT COUNT(DISTINCT addr) FROM (
+                    SELECT sender AS addr FROM "transaction" WHERE {window_where}
+                    UNION
+                    SELECT recipient AS addr FROM "transaction" WHERE {window_where}
+                )
+                """,  # nosec B608 # WHERE fragments are internally generated clause strings; all values are bound parameters
+                [*window_params, *window_params],
+            )
+            active_addresses = (await cursor.fetchone() or [0])[0]
+
+            await cursor.execute(
+                f'SELECT created_at, value FROM "transaction" WHERE {window_where}',  # nosec B608 # WHERE fragments are internally generated clause strings; all values are bound parameters
+                window_params,
+            )
+            series_rows = list(await cursor.fetchall())
+
+            block_scope, block_scope_params = await chain_scope(conn, "block", cid)
+            block_where, block_params = scoped_where("timestamp >= ?", block_scope, [cutoff], block_scope_params)
+            await cursor.execute(
+                f"""
+                SELECT COUNT(*), COALESCE(
+                    (julianday(MAX(timestamp)) - julianday(MIN(timestamp))) * 86400.0
+                        / NULLIF(COUNT(*) - 1, 0), 0)
+                FROM block WHERE {block_where}
+                """,  # nosec B608 # WHERE fragments are internally generated clause strings; all values are bound parameters
+                block_params,
+            )
+            _block_count, avg_block = (await cursor.fetchone()) or (0, 0.0)
     except HTTPException:
         raise
-    except Exception as e:
-        logger.exception("Unhandled exception")
+    except Exception:
+        logger.exception("Error getting analytics overview")
+        raise HTTPException(status_code=503, detail="chain database unavailable") from None
 
-        raise HTTPException(status_code=500, detail="Internal server error") from e
+    labels, volume_values, activity_values = _overview_series(series_rows, period)
+    return {
+        "total_transactions": f"{int(total_tx):,}",
+        "transaction_volume": f"{float(units_to_ait(total_units or 0)):,.2f} AITBC",
+        "active_addresses": f"{int(active_addresses):,}",
+        "avg_block_time": f"{float(avg_block or 0):.1f}s",
+        "volume_data": {"labels": labels, "values": volume_values},
+        "activity_data": {"labels": labels, "values": activity_values},
+    }

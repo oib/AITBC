@@ -101,3 +101,27 @@ def test_valid_status_transition_still_accepted(client) -> None:
     resp = client.put(f"/v1/gpu/{gpu_id}", json={"status": "booked"})
     assert resp.status_code == 200, resp.text
     assert asyncio.run(_row(gpu_id))["status"] == "booked"
+
+
+def test_offline_status_round_trip(client) -> None:
+    gpu_id = asyncio.run(_seed_gpu(status="available"))
+    for status in ("offline", "available"):
+        resp = client.put(f"/v1/gpu/{gpu_id}", json={"status": status})
+        assert resp.status_code == 200, resp.text
+        assert asyncio.run(_row(gpu_id))["status"] == status
+
+
+@pytest.mark.parametrize(
+    ("current", "requested"),
+    [
+        ("booked", "offline"),
+        ("in_use", "offline"),
+        ("deregistered", "offline"),
+        ("offline", "booked"),
+    ],
+)
+def test_offline_transitions_do_not_bypass_lifecycle(client, current, requested) -> None:
+    gpu_id = asyncio.run(_seed_gpu(status=current))
+    resp = client.put(f"/v1/gpu/{gpu_id}", json={"status": requested})
+    assert resp.status_code == 400, resp.text
+    assert asyncio.run(_row(gpu_id))["status"] == current

@@ -38,6 +38,7 @@ class Job(SQLModel, table=True):
     # Payment information
     payment_id: str | None = Field(default=None, index=True)
     payment_amount: float = Field(default=0.0)
+    payment_currency: str = Field(default="aitbc_token")
     payment_status: str = Field(default="none", index=True)
 
     # Timestamps

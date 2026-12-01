@@ -19,6 +19,7 @@ from __future__ import annotations
 
 import pytest
 
+from agent_app.routers import coin_requests
 from agent_app.services import coin_request_policy
 
 from .conftest import API_KEY, PAYOUT, signed_transactions, stored_request
@@ -182,7 +183,7 @@ def test_a_registered_request_can_then_be_executed(bare_client) -> None:
     response = _execute(bare_client)
 
     assert response.status_code == 200
-    assert signed_transactions() == [{"to": WALLET, "amount": PAYOUT, "fee": 10}]
+    assert signed_transactions() == [{"to": WALLET, "amount": PAYOUT, "fee": coin_requests.TRANSACTION_FEE}]
 
 
 def test_a_pending_registration_cannot_be_executed(bare_client) -> None:
@@ -202,7 +203,7 @@ def test_registering_does_not_let_the_body_pick_the_amount_at_execution(bare_cli
     response = _execute(bare_client, amount=TREASURY_DRAIN, wallet_address=ATTACKER_WALLET)
 
     assert response.status_code == 200
-    assert signed_transactions()[0] == {"to": WALLET, "amount": PAYOUT, "fee": 10}
+    assert signed_transactions()[0] == {"to": WALLET, "amount": PAYOUT, "fee": coin_requests.TRANSACTION_FEE}
 
 
 @pytest.mark.parametrize("attempt", [1, 2, 3])

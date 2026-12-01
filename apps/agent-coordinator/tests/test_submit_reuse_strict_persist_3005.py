@@ -62,6 +62,10 @@ def _app_with_escrow(escrow: PaymentEscrow, monkeypatch):
     fake_state.task_distributor.submit_task = MagicMock()
     fake_state.payment_escrow = escrow
     fake_state.escrow_rpc = MagicMock()
+    fake_state.escrow_rpc.node_chain_info.return_value = {
+        "chain_id": settings.default_chain_id,
+        "supported_chains": [settings.default_chain_id],
+    }
     fake_state.escrow_rpc.create = MagicMock(return_value={"lock_tx_hash": "0x" + "ab" * 32, "contract_id": "c-1"})
     app = FastAPI()
     app.include_router(tasks_router.router, prefix="/v1")

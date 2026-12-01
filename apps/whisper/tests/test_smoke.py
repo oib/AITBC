@@ -11,6 +11,7 @@ lifespan handler loads a faster-whisper model, which must not run in tests.
 from __future__ import annotations
 
 import asyncio
+from types import SimpleNamespace
 
 from fastapi import HTTPException
 import importlib.util
@@ -81,10 +82,11 @@ class _FakeUpload:
 
 
 class _FakeRequest:
-    """Minimal stand-in for fastapi.Request — only .headers is read (#2365)."""
+    """Minimal stand-in for fastapi.Request — only .headers and .state are read."""
 
     def __init__(self, headers: dict | None = None) -> None:
         self.headers = headers or {}
+        self.state = SimpleNamespace()
 
 
 def _patch_probe(monkeypatch, seconds: float | None = 60.0) -> None:
@@ -110,11 +112,11 @@ def test_transcribe_runs_model_off_event_loop(monkeypatch) -> None:
     real_sync = whisper_main._transcribe_sync
     worker_threads: list[int] = []
 
-    def spy_sync(path, language, task, beam_size):
+    def spy_sync(path, language, task, beam_size, paid_seconds=None):
         import threading
 
         worker_threads.append(threading.get_ident())
-        return real_sync(path, language, task, beam_size)
+        return real_sync(path, language, task, beam_size, paid_seconds)
 
     monkeypatch.setattr(whisper_main, "_transcribe_sync", spy_sync)
 
@@ -180,7 +182,7 @@ def test_transcribe_timeout_returns_504(monkeypatch) -> None:
     monkeypatch.setattr(whisper_main, "_TRANSCRIBE_TIMEOUT_SECONDS", 0.05)
     monkeypatch.setattr(whisper_main, "_inflight", 0)
 
-    def slow_sync(path, language, task, beam_size):
+    def slow_sync(path, language, task, beam_size, paid_seconds=None):
         time.sleep(0.4)
         return {"segment_list": [], "full_text": [], "language": "en", "language_probability": 0.9, "duration": 1.0}
 
@@ -232,7 +234,7 @@ def test_cancelled_request_keeps_slot_until_worker_done(monkeypatch) -> None:
     started = threading.Event()
     finish = threading.Event()
 
-    def blocking_sync(path, language, task, beam_size):
+    def blocking_sync(path, language, task, beam_size, paid_seconds=None):
         started.set()
         finish.wait(timeout=10)
         return {"segment_list": [], "full_text": [], "language": "en", "language_probability": 0.9, "duration": 1.0}
@@ -287,12 +289,12 @@ def test_transcribe_decode_failure_returns_400_and_frees_slot(monkeypatch) -> No
     _patch_probe(monkeypatch)
     monkeypatch.setattr(whisper_main, "_inflight", 0)
 
-    real_sync = whisper_main._transcribe_sync
-
-    def bad_decode(path, language, task, beam_size):
+    # #3768: the 400 mapping now covers only the decode step — a ValueError
+    # raised inside _decode_audio_guarded is wrapped as _UndecodableMedia.
+    def bad_decode(path):
         raise ValueError("Invalid data found when processing input")
 
-    monkeypatch.setattr(whisper_main, "_transcribe_sync", bad_decode)
+    monkeypatch.setattr(whisper_main, "_decode_audio_guarded", bad_decode)
 
     try:
         _transcribe()
@@ -305,7 +307,8 @@ def test_transcribe_decode_failure_returns_400_and_frees_slot(monkeypatch) -> No
     # is admitted instead of answering 503 forever.
     assert whisper_main._inflight == 0
 
-    monkeypatch.setattr(whisper_main, "_transcribe_sync", real_sync)
+    # Restore the _patch_probe decode stub for the follow-up job.
+    monkeypatch.setattr(whisper_main, "_decode_audio_guarded", lambda path: None)
     resp = _transcribe()
     assert resp.status_code == 200
     assert len(fake.calls) == 1
@@ -318,7 +321,7 @@ def test_transcribe_unexpected_failure_is_not_a_client_error(monkeypatch) -> Non
     _patch_probe(monkeypatch)
     monkeypatch.setattr(whisper_main, "_inflight", 0)
 
-    def boom(path, language, task, beam_size):
+    def boom(path, language, task, beam_size, paid_seconds=None):
         raise RuntimeError("backend exploded")
 
     monkeypatch.setattr(whisper_main, "_transcribe_sync", boom)
@@ -435,7 +438,8 @@ def test_transcribe_reports_duration_minutes_billing(monkeypatch) -> None:
             "X-Job-Id": "job-W1",
         }
     )
-    _transcribe(request=request, job={"provider_address": "0xProvider1"})
+    request.state.whisper_job = {"provider_address": "0xProvider1"}
+    _transcribe(request=request)
     report.assert_awaited_once()
     call = report.await_args
     assert call.args[0] is request

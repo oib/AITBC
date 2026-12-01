@@ -7,8 +7,8 @@ PI-API-001 (#1177) hub-side rollout.
 
 ## What it covers
 
-The generic `location /explorer-api/` proxies every explorer read route —
-blocks, transaction search, analytics, alerts, advanced search — to
+The generic `location /explorer-api/` proxies public explorer read routes —
+blocks, transaction search, analytics, public status, and advanced search — to
 `blockchain_explorer`. Before this change only the three
 `/api/messages*` exact locations had `limit_req` (the `messaging_rpc`
 zone); the rest of the surface had no nginx-layer throttle.
@@ -25,6 +25,17 @@ location /explorer-api/ {
     # ...unchanged proxy headers...
 }
 ```
+
+## Operator diagnostics
+
+The reference vhost requires HTTPS Basic authentication for `/operator-alerts.html`
+and the `/explorer-api/api/alerts` and `/explorer-api/api/journal` route families.
+Provision `/etc/nginx/aitbc-operator-alerts.htpasswd` outside the repository, readable
+by the nginx worker and restricted from other users, before applying the template.
+The operator UI uses same-origin requests; the proxy strips the Authorization header
+before forwarding to the loopback explorer. `/alerts.html` and
+`/explorer-api/api/status/public` remain anonymous. Apply and verify the same rule in
+any custom deployed vhost, and do not publish the explorer listener directly.
 
 ## Keying
 

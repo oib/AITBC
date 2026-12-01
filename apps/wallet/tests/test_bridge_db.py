@@ -1,7 +1,7 @@
 """Tests for wallet bridge database helpers.
 
 Covers:
-- init_db creates the required tables (eth_deposits, price_history, eth_withdrawals)
+- init_db creates the required tables (eth_deposits, eth_withdrawals)
 - insert_withdrawal and round-trip lookup
 - get_pending_withdrawals status filtering
 - get_all_withdrawals pagination

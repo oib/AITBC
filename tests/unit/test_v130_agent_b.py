@@ -19,23 +19,6 @@ def _import_module(module_path: str, package_dir: Path) -> ModuleType:
     return __import__(module_path, fromlist=["__name__"])
 
 
-def test_reinvestment_worker_dispatches_and_publishes_capacity() -> None:
-    """The worker plans actions and best-effort publishes capacity."""
-    reinvestment = _import_module("miner_app.reinvestment", REPO_ROOT / "apps/miner")
-    worker_mod = _import_module("miner_app.worker", REPO_ROOT / "apps/miner")
-    agent_economics = _import_module("aitbc.agent_economics", REPO_ROOT)
-
-    budget = agent_economics.Budget(budget_id="b1", agent_id="agent-1", chain_id="ait-hub", token="AITBC", total=10)
-    policy = reinvestment.ReinvestmentPolicy(staking_contract="0xSTAKE", reserve_address="0xRESERVE")
-    engine = reinvestment.ReinvestmentEngine(budget, policy)
-    actions = worker_mod.ReinvestmentWorker(
-        engine,
-        agent_id="agent-1",
-        earnings_source=lambda: Decimal("4"),
-    ).run_once()
-    assert len(actions) == 2
-
-
 def test_yield_adapter_registry_and_harvest() -> None:
     """The yield registry returns adapters and the demo adapter compounds rewards."""
     pytest.importorskip("coordinator_api.contexts.agent_economics.yield_adapter")

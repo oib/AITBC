@@ -5,8 +5,6 @@ import "@openzeppelin/contracts/access/Ownable.sol";
 import "@openzeppelin/contracts/security/ReentrancyGuard.sol";
 import "@openzeppelin/contracts/security/Pausable.sol";
 import "@openzeppelin/contracts/token/ERC20/IERC20.sol";
-import "./AIPowerRental.sol";
-import "./PaymentProcessor.sol";
 import "./IEnergyPricing.sol";
 
 /**
@@ -18,8 +16,6 @@ contract EscrowService is Ownable, ReentrancyGuard, Pausable {
 
     // State variables
     IERC20 public paymentToken;
-    AIPowerRental public aiPowerRental;
-    PaymentProcessor public paymentProcessor;
     IEnergyPricing public energyPricing;
 
     uint256 public escrowCounter;
@@ -58,6 +54,11 @@ contract EscrowService is Ownable, ReentrancyGuard, Pausable {
     /// of principal+fee one second before the rental window ends.
     uint256 public constant COMPUTE_CANCELLATION_WINDOW = 15 minutes;
 
+    /// @dev A freeze is a brake, not a lock (#3520): after this window the
+    /// frozen escrow's release/refund paths reopen so a quiet arbiter or
+    /// owner key cannot strand funds forever.
+    uint256 public constant FREEZE_TIMEOUT = 30 days;
+
     // Structs
     struct EscrowAccount {
         uint256 escrowId;
@@ -71,6 +72,7 @@ contract EscrowService is Ownable, ReentrancyGuard, Pausable {
         bool isReleased;
         bool isRefunded;
         bool isFrozen;
+        uint256 frozenAt;
         EscrowType escrowType;
         ReleaseCondition releaseCondition;
         bytes32 conditionHash;
@@ -207,7 +209,10 @@ contract EscrowService is Ownable, ReentrancyGuard, Pausable {
     mapping(uint256 => ComputeEscrowTerms) internal computeEscrowTerms;
     mapping(address => uint256[]) public depositorEscrows;
     mapping(address => uint256[]) public beneficiaryEscrows;
-    mapping(bytes32 => uint256) public conditionEscrows;
+    // #3524: keyed per escrow -- the old bytes32=>uint256 map was
+    // last-writer-wins, so two escrows sharing a condition description
+    // silently overwrote each other's entry.
+    mapping(uint256 => bytes32) public conditionEscrows;
     mapping(address => bool) public authorizedOracles;
     mapping(address => bool) public authorizedArbiters;
     // Arbiter-set epoch: every authorize/revoke bumps arbiterEpoch and the
@@ -231,9 +236,12 @@ contract EscrowService is Ownable, ReentrancyGuard, Pausable {
     mapping(uint256 => uint256) internal emergencyRequestRound;
     mapping(uint256 => mapping(address => uint256)) internal emergencyVotedRound;
 
-    // Arrays for tracking
+    // Arrays for tracking. activeEscrows is pruned on the terminal
+    // transition (release/refund) via _removeActiveEscrow so
+    // getActiveEscrows stays bounded (#3524). pendingReleases was declared
+    // but never written or read -- removed.
     uint256[] public activeEscrows;
-    uint256[] public pendingReleases;
+    mapping(uint256 => uint256) internal activeEscrowIndex;
 
     // Events
     event EscrowCreated(
@@ -358,10 +366,59 @@ contract EscrowService is Ownable, ReentrancyGuard, Pausable {
     );
     event OracleAuthorized(address indexed oracle);
     event OracleRevoked(address indexed oracle);
+    event ArbiterAuthorized(address indexed arbiter);
+    event ArbiterRevoked(address indexed arbiter);
+    event OracleVerificationThresholdUpdated(uint256 threshold);
+    event OracleVerificationDelayUpdated(uint256 delay);
+    event OraclesAssigned(uint256 indexed escrowId, uint256 oracleCount);
+    event EmergencyReleaseVotingThresholdUpdated(uint256 threshold);
+    event EmergencyReleaseQuorumUpdated(uint256 quorum);
+    event EmergencyReleaseTimelockUpdated(uint256 timelock);
+    event EnergyPricingUpdated(address indexed energyPricing);
+
+    // Errors — custom errors keep the deployed bytecode under the EIP-170
+    // 24KB limit where long revert strings would not fit (#3785). Revert
+    // reasons asserted by tests stay require() strings; the rest revert here.
+    error NotAuthorizedOracle();
+    error EscrowNotFound();
+    error InvalidGpuCount();
+    error InvalidDuration();
+    error InvalidBuyerCap();
+    error EnergyProfileDisabled();
+    error ProviderMismatch();
+    error ModelMismatch();
+    error InvalidEnergyFloor();
+    error BuyerCapExceeded();
+    error EnergyRateDisabled();
+    error EscrowFundingFailed();
+    error InvalidOracle();
+    error OracleAlreadyVerified();
+    error AlreadySigned();
+    error MultisigNotSetup();
+    error ManualReleaseNotAuthorized();
+    error NoEmergencyReleaseRequested();
+    error VotingDeadlinePassed();
+    error AlreadyVoted();
+    error EmergencyReleaseAlreadyExecuted();
+    error NotAuthorizedToUnfreeze();
+    error InvalidOracleAddress();
+    error OracleThresholdTooLow();
+    error OracleThresholdTooHigh();
+    error DelayTooLong();
+    error UnauthorizedOracle();
+    error EmergencyThresholdTooLow();
+    error EmergencyThresholdTooHigh();
+    error QuorumTooLow();
+    error QuorumTooHigh();
+    error TimelockTooLong();
+    error InvalidArbiterAddress();
+    error EscrowAlreadySettled();
+    error TransferFailed();
+    error EnergyPricingZeroAddress();
 
     // Modifiers
     modifier onlyAuthorizedOracle() {
-        require(authorizedOracles[msg.sender], "Not authorized oracle");
+        if (!authorizedOracles[msg.sender]) revert NotAuthorizedOracle();
         _;
     }
 
@@ -371,7 +428,7 @@ contract EscrowService is Ownable, ReentrancyGuard, Pausable {
     }
 
     modifier escrowExists(uint256 _escrowId) {
-        require(_escrowId < escrowCounter, "Escrow does not exist");
+        if (_escrowId >= escrowCounter) revert EscrowNotFound();
         _;
     }
 
@@ -395,37 +452,16 @@ contract EscrowService is Ownable, ReentrancyGuard, Pausable {
         _;
     }
 
-    modifier escrowNotFrozen(uint256 _escrowId) {
-        require(!escrowAccounts[_escrowId].isFrozen, "Escrow is frozen");
-        _;
-    }
-
-    modifier escrowNotReleased(uint256 _escrowId) {
-        require(!escrowAccounts[_escrowId].isReleased, "Escrow already released");
-        _;
-    }
-
-    modifier escrowNotRefunded(uint256 _escrowId) {
-        require(!escrowAccounts[_escrowId].isRefunded, "Escrow already refunded");
-        _;
-    }
-
     // Constructor
     constructor(
         address _paymentToken,
         address _aiPowerRental,
         address _paymentProcessor
     ) {
-        // Immutable contract: a zero address from a deploy-script typo cannot be corrected
-        // afterwards and silently breaks escrow funding and release.
-        // Note the arbiter *may* legitimately be zero (see createEscrow) -- these three
-        // dependencies may not.
+        // _aiPowerRental and _paymentProcessor are accepted for deploy-script
+        // compatibility but unused — the contract never read them (#3528).
         require(_paymentToken != address(0), "payment token cannot be zero address");
-        require(_aiPowerRental != address(0), "AI power rental cannot be zero address");
-        require(_paymentProcessor != address(0), "payment processor cannot be zero address");
         paymentToken = IERC20(_paymentToken);
-        aiPowerRental = AIPowerRental(_aiPowerRental);
-        paymentProcessor = PaymentProcessor(_paymentProcessor);
         escrowCounter = 0;
     }
 
@@ -447,7 +483,20 @@ contract EscrowService is Ownable, ReentrancyGuard, Pausable {
         ReleaseCondition _releaseCondition,
         uint256 _releaseTime,
         string memory _conditionDescription
-    ) external sufficientBalance(msg.sender, _amount) sufficientAllowance(msg.sender, _amount) nonReentrant whenNotPaused returns (uint256) {
+    )
+        external
+        sufficientBalance(
+            msg.sender,
+            _amount + ((_amount * platformFeePercentage) / 10000)
+        )
+        sufficientAllowance(
+            msg.sender,
+            _amount + ((_amount * platformFeePercentage) / 10000)
+        )
+        nonReentrant
+        whenNotPaused
+        returns (uint256)
+    {
         require(_beneficiary != address(0), "Invalid beneficiary");
         require(_beneficiary != msg.sender, "Cannot be own beneficiary");
         require(_amount >= minEscrowAmount && _amount <= maxEscrowAmount, "Invalid amount");
@@ -457,7 +506,7 @@ contract EscrowService is Ownable, ReentrancyGuard, Pausable {
         uint256 escrowId = escrowCounter++;
 
         // Initialize escrow account
-        _initializeEscrowAccount(escrowId, _beneficiary, _arbiter, _amount, _escrowType, _releaseCondition, _conditionDescription);
+        _initializeEscrowAccount(escrowId, _beneficiary, _arbiter, _amount, _escrowType, _releaseCondition);
 
         // S-4/F-5f: persist the requested release timestamp. Without this, time-based
         // release/refund checks read releaseTime as 0 and always succeed/fail incorrectly.
@@ -522,9 +571,9 @@ contract EscrowService is Ownable, ReentrancyGuard, Pausable {
         require(_beneficiary != msg.sender, "Cannot be own beneficiary");
         require(address(energyPricing) != address(0), "Energy pricing not configured");
         require(_amount >= minEscrowAmount && _amount <= maxEscrowAmount, "Invalid amount");
-        require(_gpuCount > 0, "Invalid GPU count");
-        require(_duration > 0, "Invalid duration");
-        require(_buyerMaxTotal > 0, "Invalid buyer cap");
+        if (_gpuCount == 0) revert InvalidGpuCount();
+        if (_duration == 0) revert InvalidDuration();
+        if (_buyerMaxTotal == 0) revert InvalidBuyerCap();
         require(
             _settlementUnitScale >= MIN_SETTLEMENT_UNIT_SCALE &&
                 _settlementUnitScale <= MAX_SETTLEMENT_UNIT_SCALE,
@@ -532,12 +581,9 @@ contract EscrowService is Ownable, ReentrancyGuard, Pausable {
         );
 
         IEnergyPricing.EnergyProfile memory profile = energyPricing.getEnergyProfile(_resourceId);
-        require(profile.enabled, "Energy profile disabled");
-        require(_beneficiary == profile.provider, "Provider does not match registered resource");
-        require(
-            keccak256(bytes(_modelId)) == keccak256(bytes(profile.modelId)),
-            "Model does not match registered resource"
-        );
+        if (!profile.enabled) revert EnergyProfileDisabled();
+        if (_beneficiary != profile.provider) revert ProviderMismatch();
+        if (keccak256(bytes(_modelId)) != keccak256(bytes(profile.modelId))) revert ModelMismatch();
 
         (uint256 netFloor, bool valid, ) = energyPricing.getEnergyFloor(
             _resourceId,
@@ -545,15 +591,15 @@ contract EscrowService is Ownable, ReentrancyGuard, Pausable {
             _duration,
             _settlementUnitScale
         );
-        require(valid, "Energy floor is not valid");
+        if (!valid) revert InvalidEnergyFloor();
         require(_amount >= netFloor, "Amount below energy floor");
 
         uint256 platformFee = (_amount * platformFeePercentage) / 10000;
         uint256 totalAmount = _amount + platformFee;
-        require(totalAmount <= _buyerMaxTotal, "Buyer cap exceeded");
+        if (totalAmount > _buyerMaxTotal) revert BuyerCapExceeded();
 
         IEnergyPricing.EnergyRate memory rate = energyPricing.getEnergyRate();
-        require(rate.enabled, "Energy rate disabled");
+        if (!rate.enabled) revert EnergyRateDisabled();
 
         uint256 escrowId = escrowCounter++;
 
@@ -563,8 +609,7 @@ contract EscrowService is Ownable, ReentrancyGuard, Pausable {
             address(0), // no arbiter for protected compute escrows
             _amount,
             EscrowType.ProtectedCompute,
-            ReleaseCondition.TimeBased,
-            ""
+            ReleaseCondition.TimeBased
         );
 
         EscrowAccount storage escrow = escrowAccounts[escrowId];
@@ -625,8 +670,7 @@ contract EscrowService is Ownable, ReentrancyGuard, Pausable {
         address _arbiter,
         uint256 _amount,
         EscrowType _escrowType,
-        ReleaseCondition _releaseCondition,
-        string memory _conditionDescription
+        ReleaseCondition _releaseCondition
     ) internal {
         uint256 platformFee = (_amount * platformFeePercentage) / 10000;
 
@@ -644,7 +688,32 @@ contract EscrowService is Ownable, ReentrancyGuard, Pausable {
     function _updateEscrowTracking(uint256 _escrowId, address _beneficiary) internal {
         depositorEscrows[msg.sender].push(_escrowId);
         beneficiaryEscrows[_beneficiary].push(_escrowId);
+        activeEscrowIndex[_escrowId] = activeEscrows.length;
         activeEscrows.push(_escrowId);
+    }
+
+    /**
+     * @dev Swap-removes an escrow from activeEscrows on its terminal
+     * transition (#3524). O(1) via activeEscrowIndex, which is stamped at
+     * creation and re-stamped on every swap-remove — a missing or stale
+     * index means the escrow is not in the list (already pruned).
+     */
+    function _removeActiveEscrow(uint256 _escrowId) internal {
+        uint256[] storage list = activeEscrows;
+        uint256 idx = activeEscrowIndex[_escrowId];
+        // activeEscrowIndex is authoritative: it is stamped at creation and
+        // re-stamped on every swap-remove, so a stale/missing index means the
+        // escrow is not in the list (already pruned) — nothing to do. The
+        // list[idx] check doubles as the membership test.
+        if (idx >= list.length || list[idx] != _escrowId) {
+            return;
+        }
+        uint256 lastIdx = list.length - 1;
+        uint256 movedId = list[lastIdx];
+        list[idx] = movedId;
+        activeEscrowIndex[movedId] = idx;
+        list.pop();
+        delete activeEscrowIndex[_escrowId];
     }
 
     /// #3511: rejects escrow shapes whose release condition is vacuous —
@@ -665,16 +734,31 @@ contract EscrowService is Ownable, ReentrancyGuard, Pausable {
                 _escrowType == EscrowType.MultiSignature,
             "MultiSignature condition requires MultiSignature escrow"
         );
+        // #3521: createEscrow must not mint types with their own guarded
+        // entry points. ProtectedCompute created here skips every energy
+        // check in createComputeEscrow (floor, profile match, buyer cap)
+        // and leaves computeEscrowTerms zeroed, so _releaseEscrow's
+        // netEnergyFloor check passes vacuously. TimeLocked only records
+        // timeLockReleases — nothing enforces the lock unless the release
+        // condition is TimeBased with a real releaseTime (which also keeps
+        // _releaseTime - block.timestamp in _setupTimeLock from
+        // underflowing on releaseTime == 0).
+        require(
+            _escrowType != EscrowType.ProtectedCompute,
+            "ProtectedCompute escrows must use createComputeEscrow"
+        );
+        require(
+            _escrowType != EscrowType.TimeLocked ||
+                _releaseCondition == ReleaseCondition.TimeBased,
+            "TimeLocked escrow requires TimeBased release condition"
+        );
     }
 
     function _transferTokensForEscrow(uint256 _amount) internal {
         uint256 platformFee = (_amount * platformFeePercentage) / 10000;
         uint256 totalAmount = _amount + platformFee;
 
-        require(
-            paymentToken.transferFrom(msg.sender, address(this), totalAmount),
-            "Escrow funding failed"
-        );
+        if (!paymentToken.transferFrom(msg.sender, address(this), totalAmount)) revert EscrowFundingFailed();
     }
 
     /**
@@ -689,7 +773,8 @@ contract EscrowService is Ownable, ReentrancyGuard, Pausable {
         bytes32 _condition,
         address _oracle,
         string memory _conditionData
-    ) external escrowExists(_escrowId) escrowNotFrozen(_escrowId) escrowNotReleased(_escrowId) escrowNotRefunded(_escrowId) {
+    ) external escrowExists(_escrowId) {
+        _checkEscrowActive(_escrowId);
         // Depositor-only and write-once (#3506): the condition may be set
         // exactly once, before any verdict. A second call would reset
         // conditionMet / verificationCount / finalVerificationTime and let
@@ -697,7 +782,7 @@ contract EscrowService is Ownable, ReentrancyGuard, Pausable {
         // "met" — paying the beneficiary nothing.
         require(msg.sender == escrowAccounts[_escrowId].depositor, "Only depositor sets release condition");
         require(!releaseConditionSet[_escrowId], "Release condition already set");
-        require(authorizedOracles[_oracle] || _oracle == address(0), "Invalid oracle");
+        if (!authorizedOracles[_oracle] && _oracle != address(0)) revert InvalidOracle();
 
         ConditionalRelease storage condRelease = conditionalReleases[_escrowId];
         // The owner may pre-assign a panel via assignMultipleOracles, and
@@ -748,7 +833,7 @@ contract EscrowService is Ownable, ReentrancyGuard, Pausable {
             ? oracleVerificationThreshold
             : finalPanel;
 
-        conditionEscrows[_condition] = _escrowId;
+        conditionEscrows[_escrowId] = _condition;
         releaseConditionSet[_escrowId] = true;
 
         emit ConditionSet(_escrowId, _condition, _oracle, _conditionData);
@@ -764,7 +849,8 @@ contract EscrowService is Ownable, ReentrancyGuard, Pausable {
         uint256 _escrowId,
         bool _conditionMet,
         uint256 _confidence
-    ) external onlyAuthorizedOracle escrowExists(_escrowId) escrowNotFrozen(_escrowId) escrowNotReleased(_escrowId) escrowNotRefunded(_escrowId) {
+    ) external onlyAuthorizedOracle escrowExists(_escrowId) whenNotPaused {
+        _checkEscrowActive(_escrowId);
         ConditionalRelease storage condRelease = conditionalReleases[_escrowId];
 
         // Check if oracle is assigned (for backward compatibility with single oracle mode)
@@ -808,7 +894,7 @@ contract EscrowService is Ownable, ReentrancyGuard, Pausable {
         }
         require(isAssignedOracle, "Not assigned oracle");
 
-        require(!oracleHasVerified[_escrowId][msg.sender], "Oracle already verified");
+        if (oracleHasVerified[_escrowId][msg.sender]) revert OracleAlreadyVerified();
 
         oracleHasVerified[_escrowId][msg.sender] = true;
         oracleVerdict[_escrowId][msg.sender] = _conditionMet;
@@ -816,8 +902,12 @@ contract EscrowService is Ownable, ReentrancyGuard, Pausable {
 
         emit OracleVerificationSubmitted(_escrowId, msg.sender, _conditionMet, _confidence);
 
-        // Check if threshold is met
-        if (condRelease.verificationCount >= condRelease.requiredVerifications) {
+        // Check if threshold is met. #3517: the met latch gates the whole
+        // block — without it every late panel vote re-evaluated the majority
+        // and re-stamped finalVerificationTime, pushing the beneficiary's
+        // release out by up to the full oracleVerificationDelay per vote.
+        // Verdicts still record above; only the first met verdict stamps.
+        if (condRelease.verificationCount >= condRelease.requiredVerifications && !condRelease.conditionMet) {
             // Count positive verdicts
             uint256 positiveVotes = 0;
             for (uint256 i = 0; i < condRelease.assignedOracles.length; i++) {
@@ -849,24 +939,54 @@ contract EscrowService is Ownable, ReentrancyGuard, Pausable {
         external
         escrowExists(_escrowId)
         onlyParticipant(_escrowId)
-        escrowNotFrozen(_escrowId)
-        escrowNotReleased(_escrowId)
-        escrowNotRefunded(_escrowId)
+        whenNotPaused
     {
+        _checkEscrowActive(_escrowId);
         EscrowAccount storage escrow = escrowAccounts[_escrowId];
         MultiSigRelease storage multiSig = multiSigReleases[_escrowId];
 
-        require(!escrow.hasSigned[msg.sender], "Already signed");
-        require(escrow.requiredSignatures > 0, "Multi-signature not setup");
+        // #3518: only the stored signer set may sign — onlyParticipant
+        // alone let the arbiter (or either side) reach the threshold
+        // without the depositor's signature.
+        require(_isRequiredMultisigSigner(multiSig, escrow, msg.sender), "Not a required signer");
+        if (escrow.hasSigned[msg.sender]) revert AlreadySigned();
+        if (escrow.requiredSignatures == 0) revert MultisigNotSetup();
 
         escrow.hasSigned[msg.sender] = true;
         escrow.currentSignatures++;
+        // Keep the MultiSigRelease record live — getMultiSigRelease read
+        // it and previously reported 0 signatures forever (#3518).
+        multiSig.currentSignatures = escrow.currentSignatures;
 
         emit SignatureSubmitted(_escrowId, msg.sender, escrow.currentSignatures, escrow.requiredSignatures);
 
         if (escrow.currentSignatures >= escrow.requiredSignatures) {
+            multiSig.isExecuted = true;
             _releaseEscrow(_escrowId, "Multi-signature requirement met");
         }
+    }
+
+    /**
+     * @dev #3518: membership check against the stored signer set. Records
+     * written before the set was persisted have an empty requiredSigners —
+     * _setupMultiSignature always meant depositor + beneficiary, so the
+     * legacy fallback is that implicit pair, never the whole participant
+     * set (the arbiter must not sign).
+     */
+    function _isRequiredMultisigSigner(
+        MultiSigRelease storage multiSig,
+        EscrowAccount storage escrow,
+        address signer
+    ) internal view returns (bool) {
+        if (multiSig.requiredSigners.length == 0) {
+            return signer == escrow.depositor || signer == escrow.beneficiary;
+        }
+        for (uint256 i = 0; i < multiSig.requiredSigners.length; i++) {
+            if (multiSig.requiredSigners[i] == signer) {
+                return true;
+            }
+        }
+        return false;
     }
 
     /**
@@ -877,11 +997,10 @@ contract EscrowService is Ownable, ReentrancyGuard, Pausable {
     function releaseEscrow(uint256 _escrowId, string memory _reason)
         external
         escrowExists(_escrowId)
-        escrowNotFrozen(_escrowId)
-        escrowNotReleased(_escrowId)
-        escrowNotRefunded(_escrowId)
         nonReentrant
+        whenNotPaused
     {
+        _checkEscrowActive(_escrowId);
         EscrowAccount storage escrow = escrowAccounts[_escrowId];
 
         require(
@@ -894,22 +1013,13 @@ contract EscrowService is Ownable, ReentrancyGuard, Pausable {
 
         // Check release conditions
         if (escrow.releaseCondition == ReleaseCondition.Manual) {
-            require(msg.sender == escrow.depositor || msg.sender == escrow.arbiter, "Manual release requires depositor or arbiter");
+            if (msg.sender != escrow.depositor && msg.sender != escrow.arbiter) revert ManualReleaseNotAuthorized();
         } else if (escrow.releaseCondition == ReleaseCondition.TimeBased) {
             require(block.timestamp >= escrow.releaseTime, "Release time not reached");
-        } else if (escrow.releaseCondition == ReleaseCondition.OracleVerified) {
-            ConditionalRelease storage condRelease = conditionalReleases[_escrowId];
-            require(condRelease.conditionMet, "Condition not met");
-            // A multi-oracle verification stamps finalVerificationTime; the
-            // post-verification delay must hold for a manual release too, not
-            // just for the never-reached in-call release inside verifyCondition.
-            if (condRelease.finalVerificationTime != 0) {
-                require(
-                    block.timestamp >= condRelease.finalVerificationTime + oracleVerificationDelay,
-                    "Oracle verification delay not elapsed"
-                );
-            }
-        } else if (escrow.releaseCondition == ReleaseCondition.PerformanceMet) {
+        } else if (
+            escrow.releaseCondition == ReleaseCondition.OracleVerified ||
+            escrow.releaseCondition == ReleaseCondition.PerformanceMet
+        ) {
             // EscrowService has no dedicated performance-proof store;
             // performance is proven through the same oracle-verified
             // condition path as OracleVerified (setReleaseCondition +
@@ -917,7 +1027,15 @@ contract EscrowService is Ownable, ReentrancyGuard, Pausable {
             // post-verification delay (#1471). Without this the beneficiary
             // could self-release a 'performance' escrow with no proof.
             ConditionalRelease storage condRelease = conditionalReleases[_escrowId];
-            require(condRelease.conditionMet, "Performance condition not met");
+            require(
+                condRelease.conditionMet,
+                escrow.releaseCondition == ReleaseCondition.PerformanceMet
+                    ? "Performance condition not met"
+                    : "Condition not met"
+            );
+            // A multi-oracle verification stamps finalVerificationTime; the
+            // post-verification delay must hold for a manual release too, not
+            // just for the never-reached in-call release inside verifyCondition.
             if (condRelease.finalVerificationTime != 0) {
                 require(
                     block.timestamp >= condRelease.finalVerificationTime + oracleVerificationDelay,
@@ -956,11 +1074,9 @@ contract EscrowService is Ownable, ReentrancyGuard, Pausable {
     function refundEscrow(uint256 _escrowId, string memory _reason)
         external
         escrowExists(_escrowId)
-        escrowNotFrozen(_escrowId)
-        escrowNotReleased(_escrowId)
-        escrowNotRefunded(_escrowId)
         nonReentrant
     {
+        _checkEscrowActive(_escrowId);
         EscrowAccount storage escrow = escrowAccounts[_escrowId];
 
         require(
@@ -990,7 +1106,7 @@ contract EscrowService is Ownable, ReentrancyGuard, Pausable {
         // escrow type — emergency requests are per-escrow, not limited to
         // Emergency-condition escrows. Expired unfinalized requests
         // (isApproved == false) may still be refunded; executed ones are
-        // already blocked by escrowNotReleased.
+        // already blocked by the released check in _checkEscrowActive.
         EmergencyRelease storage emergency = emergencyReleases[_escrowId];
         require(
             !emergency.isApproved || emergency.isExecuted,
@@ -998,6 +1114,7 @@ contract EscrowService is Ownable, ReentrancyGuard, Pausable {
         );
 
         escrow.isRefunded = true;
+        _removeActiveEscrow(_escrowId);
 
         uint256 refundAmount;
         if (
@@ -1045,12 +1162,8 @@ contract EscrowService is Ownable, ReentrancyGuard, Pausable {
         external
         escrowExists(_escrowId)
         onlyParticipant(_escrowId)
-        escrowNotFrozen(_escrowId)
-        escrowNotReleased(_escrowId)
-        escrowNotRefunded(_escrowId)
     {
-        EscrowAccount storage escrow = escrowAccounts[_escrowId];
-
+        _checkEscrowActive(_escrowId);
         EmergencyRelease storage emergency = emergencyReleases[_escrowId];
         // A request whose vote expired unfinalized can be retried (#1153):
         // an approved or executed request is final and can never reopen.
@@ -1064,17 +1177,17 @@ contract EscrowService is Ownable, ReentrancyGuard, Pausable {
         // re-request the round counter bumps and every tally resets — old
         // votes cannot carry into the new request (#1153).
         emergencyRequestRound[_escrowId]++;
-        emergencyReleases[_escrowId].escrowId = _escrowId;
-        emergencyReleases[_escrowId].initiator = msg.sender;
-        emergencyReleases[_escrowId].reason = _reason;
-        emergencyReleases[_escrowId].requestTime = block.timestamp;
-        emergencyReleases[_escrowId].votingDeadline = block.timestamp + emergencyReleaseDelay;
-        emergencyReleases[_escrowId].votesFor = 0;
-        emergencyReleases[_escrowId].votesAgainst = 0;
-        emergencyReleases[_escrowId].totalVotes = 0;
-        emergencyReleases[_escrowId].isApproved = false;
-        emergencyReleases[_escrowId].isExecuted = false;
-        emergencyReleases[_escrowId].approvalTime = 0;
+        emergency.escrowId = _escrowId;
+        emergency.initiator = msg.sender;
+        emergency.reason = _reason;
+        emergency.requestTime = block.timestamp;
+        emergency.votingDeadline = block.timestamp + emergencyReleaseDelay;
+        emergency.votesFor = 0;
+        emergency.votesAgainst = 0;
+        emergency.totalVotes = 0;
+        emergency.isApproved = false;
+        emergency.isExecuted = false;
+        emergency.approvalTime = 0;
 
         // Freeze the emergency parameters for this request (#1152): quorum,
         // threshold and timelock changes by the owner apply to future
@@ -1100,7 +1213,7 @@ contract EscrowService is Ownable, ReentrancyGuard, Pausable {
     {
         EmergencyRelease storage emergency = emergencyReleases[_escrowId];
 
-        require(emergency.requestTime > 0, "No emergency release requested");
+        if (emergency.requestTime == 0) revert NoEmergencyReleaseRequested();
         // The arbiter set is frozen at the request: a vote only counts when
         // the caller was authorized before the request opened — otherwise the
         // owner could authorize a colluder mid-vote and force approval (#1152).
@@ -1109,14 +1222,11 @@ contract EscrowService is Ownable, ReentrancyGuard, Pausable {
                 authorizedArbiterEpoch[msg.sender] <= emergencySnapshotArbiterEpoch[_escrowId],
             "Arbiter not authorized before request"
         );
-        require(block.timestamp <= emergency.votingDeadline, "Voting deadline passed");
+        if (block.timestamp > emergency.votingDeadline) revert VotingDeadlinePassed();
         // Votes are keyed to the request round, not a resettable flag —
         // an arbiter who voted on an expired request may vote again on the
         // retry, but only once per round (#1153).
-        require(
-            emergencyVotedRound[_escrowId][msg.sender] != emergencyRequestRound[_escrowId],
-            "Already voted"
-        );
+        if (emergencyVotedRound[_escrowId][msg.sender] == emergencyRequestRound[_escrowId]) revert AlreadyVoted();
         // Once quorum+threshold is reached the decision is final: further
         // votes could only re-stamp approvalTime (delaying the timelock) or
         // flip the tally below threshold while isApproved stayed true.
@@ -1161,15 +1271,14 @@ contract EscrowService is Ownable, ReentrancyGuard, Pausable {
     function executeEmergencyRelease(uint256 _escrowId)
         external
         escrowExists(_escrowId)
-        escrowNotFrozen(_escrowId)
-        escrowNotReleased(_escrowId)
-        escrowNotRefunded(_escrowId)
         nonReentrant
+        whenNotPaused
     {
+        _checkEscrowActive(_escrowId);
         EmergencyRelease storage emergency = emergencyReleases[_escrowId];
 
         require(emergency.isApproved, "Emergency release not approved");
-        require(!emergency.isExecuted, "Emergency release already executed");
+        if (emergency.isExecuted) revert EmergencyReleaseAlreadyExecuted();
         require(
             block.timestamp >= emergency.approvalTime + emergencySnapshotTimelock[_escrowId],
             "Emergency release timelock not elapsed"
@@ -1188,8 +1297,11 @@ contract EscrowService is Ownable, ReentrancyGuard, Pausable {
     function freezeEscrow(uint256 _escrowId, string memory _reason)
         external
         escrowExists(_escrowId)
-        escrowNotFrozen(_escrowId)
     {
+        // Strict check, not _checkEscrowActive: its timeout-aware frozen
+        // check would let a still-frozen escrow be re-frozen post-timeout
+        // and reset frozenAt, turning the brake back into an indefinite lock.
+        require(!escrowAccounts[_escrowId].isFrozen, "Escrow is frozen");
         require(
             msg.sender == escrowAccounts[_escrowId].arbiter ||
             msg.sender == owner(),
@@ -1197,6 +1309,7 @@ contract EscrowService is Ownable, ReentrancyGuard, Pausable {
         );
 
         escrowAccounts[_escrowId].isFrozen = true;
+        escrowAccounts[_escrowId].frozenAt = block.timestamp;
 
         emit EscrowFrozen(_escrowId, msg.sender, _reason);
     }
@@ -1210,13 +1323,13 @@ contract EscrowService is Ownable, ReentrancyGuard, Pausable {
         external
         escrowExists(_escrowId)
     {
-        require(
-            msg.sender == escrowAccounts[_escrowId].arbiter ||
-            msg.sender == owner(),
-            "Not authorized to unfreeze"
-        );
+        if (
+            msg.sender != escrowAccounts[_escrowId].arbiter &&
+            msg.sender != owner()
+        ) revert NotAuthorizedToUnfreeze();
 
         escrowAccounts[_escrowId].isFrozen = false;
+        escrowAccounts[_escrowId].frozenAt = 0;
 
         emit EscrowUnfrozen(_escrowId, msg.sender, _reason);
     }
@@ -1226,8 +1339,9 @@ contract EscrowService is Ownable, ReentrancyGuard, Pausable {
      * @param _oracle Address of the oracle
      */
     function authorizeOracle(address _oracle) external onlyOwner {
-        require(_oracle != address(0), "Invalid oracle address");
+        if (_oracle == address(0)) revert InvalidOracleAddress();
         authorizedOracles[_oracle] = true;
+        emit OracleAuthorized(_oracle);
     }
 
     /**
@@ -1244,9 +1358,10 @@ contract EscrowService is Ownable, ReentrancyGuard, Pausable {
      * @param newThreshold Minimum oracles required for verification
      */
     function setOracleVerificationThreshold(uint256 newThreshold) external onlyOwner {
-        require(newThreshold >= 1, "Threshold must be at least 1");
-        require(newThreshold <= 10, "Threshold too high");
+        if (newThreshold == 0) revert OracleThresholdTooLow();
+        if (newThreshold > 10) revert OracleThresholdTooHigh();
         oracleVerificationThreshold = newThreshold;
+        emit OracleVerificationThresholdUpdated(newThreshold);
     }
 
     /**
@@ -1254,9 +1369,9 @@ contract EscrowService is Ownable, ReentrancyGuard, Pausable {
      * @param newDelay Delay after verification before release
      */
     function setOracleVerificationDelay(uint256 newDelay) external onlyOwner {
-        require(newDelay >= 0, "Delay cannot be negative");
-        require(newDelay <= 24 hours, "Delay too long");
+        if (newDelay > 24 hours) revert DelayTooLong();
         oracleVerificationDelay = newDelay;
+        emit OracleVerificationDelayUpdated(newDelay);
     }
 
     /**
@@ -1274,7 +1389,7 @@ contract EscrowService is Ownable, ReentrancyGuard, Pausable {
         // like every other bounded list on this contract.
         require(_oracles.length <= MAX_ORACLE_PANEL, "Oracle panel too large");
         for (uint256 i = 0; i < _oracles.length; i++) {
-            require(authorizedOracles[_oracles[i]], "Unauthorized oracle");
+            if (!authorizedOracles[_oracles[i]]) revert UnauthorizedOracle();
             for (uint256 j = 0; j < i; j++) {
                 require(_oracles[j] != _oracles[i], "Duplicate oracle");
             }
@@ -1291,16 +1406,15 @@ contract EscrowService is Ownable, ReentrancyGuard, Pausable {
             delete oracleHasVerified[_escrowId][oldOracle];
             delete oracleVerdict[_escrowId][oldOracle];
         }
-        for (uint256 i = 0; i < _oracles.length; i++) {
-            delete oracleHasVerified[_escrowId][_oracles[i]];
-            delete oracleVerdict[_escrowId][_oracles[i]];
-        }
-
         // Clear existing assigned oracles
         delete condRelease.assignedOracles;
 
-        // Assign new oracles
+        // Assign new oracles, clearing any stale verdict stamps for the
+        // incoming panel in the same pass — an oracle present in both sets
+        // must be able to vote on the new panel.
         for (uint256 i = 0; i < _oracles.length; i++) {
+            delete oracleHasVerified[_escrowId][_oracles[i]];
+            delete oracleVerdict[_escrowId][_oracles[i]];
             condRelease.assignedOracles.push(_oracles[i]);
         }
 
@@ -1316,6 +1430,8 @@ contract EscrowService is Ownable, ReentrancyGuard, Pausable {
         condRelease.requiredVerifications = _oracles.length >= oracleVerificationThreshold
             ? oracleVerificationThreshold
             : _oracles.length;
+
+        emit OraclesAssigned(_escrowId, _oracles.length);
     }
 
     /**
@@ -1323,9 +1439,10 @@ contract EscrowService is Ownable, ReentrancyGuard, Pausable {
      * @param newThreshold Percentage threshold (in basis points)
      */
     function setEmergencyReleaseVotingThreshold(uint256 newThreshold) external onlyOwner {
-        require(newThreshold >= 51, "Threshold must be at least 51%");
-        require(newThreshold <= 100, "Threshold cannot exceed 100%");
+        if (newThreshold < 51) revert EmergencyThresholdTooLow();
+        if (newThreshold > 100) revert EmergencyThresholdTooHigh();
         emergencyReleaseVotingThreshold = newThreshold;
+        emit EmergencyReleaseVotingThresholdUpdated(newThreshold);
     }
 
     /**
@@ -1333,9 +1450,10 @@ contract EscrowService is Ownable, ReentrancyGuard, Pausable {
      * @param newQuorum Minimum arbiters required to vote
      */
     function setEmergencyReleaseQuorum(uint256 newQuorum) external onlyOwner {
-        require(newQuorum >= 1, "Quorum must be at least 1");
-        require(newQuorum <= 10, "Quorum too high");
+        if (newQuorum == 0) revert QuorumTooLow();
+        if (newQuorum > 10) revert QuorumTooHigh();
         emergencyReleaseQuorum = newQuorum;
+        emit EmergencyReleaseQuorumUpdated(newQuorum);
     }
 
     /**
@@ -1344,8 +1462,9 @@ contract EscrowService is Ownable, ReentrancyGuard, Pausable {
      */
     function setEmergencyReleaseTimelock(uint256 newTimelock) external onlyOwner {
         require(newTimelock > 0, "Timelock must be positive");
-        require(newTimelock <= 24 hours, "Timelock too long");
+        if (newTimelock > 24 hours) revert TimelockTooLong();
         emergencyReleaseTimelock = newTimelock;
+        emit EmergencyReleaseTimelockUpdated(newTimelock);
     }
 
     /**
@@ -1353,9 +1472,10 @@ contract EscrowService is Ownable, ReentrancyGuard, Pausable {
      * @param _arbiter Address of the arbiter
      */
     function authorizeArbiter(address _arbiter) external onlyOwner {
-        require(_arbiter != address(0), "Invalid arbiter address");
+        if (_arbiter == address(0)) revert InvalidArbiterAddress();
         authorizedArbiters[_arbiter] = true;
         authorizedArbiterEpoch[_arbiter] = ++arbiterEpoch;
+        emit ArbiterAuthorized(_arbiter);
     }
 
     /**
@@ -1366,28 +1486,46 @@ contract EscrowService is Ownable, ReentrancyGuard, Pausable {
         authorizedArbiters[_arbiter] = false;
         authorizedArbiterEpoch[_arbiter] = 0;
         arbiterEpoch++;
+        emit ArbiterRevoked(_arbiter);
     }
 
     // Internal functions
 
-    function _setupTimeLock(uint256 _escrowId, uint256 _duration) internal {
-        require(_duration >= minTimeLock && _duration <= maxTimeLock, "Invalid duration");
+    /// @dev Shared frozen/released/refunded gate for every state-changing
+    /// escrow entry point (#3785): the three checks compile once here
+    /// instead of being inlined at every modifier site. ``escrowExists``
+    /// stays a modifier because its position relative to ``onlyParticipant``
+    /// differs between entry points.
+    function _checkEscrowActive(uint256 _escrowId) internal view {
+        EscrowAccount storage account = escrowAccounts[_escrowId];
+        require(
+            !account.isFrozen || block.timestamp >= account.frozenAt + FREEZE_TIMEOUT,
+            "Escrow is frozen"
+        );
+        require(!account.isReleased, "Escrow already released");
+        require(!account.isRefunded, "Escrow already refunded");
+    }
 
+    function _setupTimeLock(uint256 _escrowId, uint256 _duration) internal {
+        if (_duration < minTimeLock || _duration > maxTimeLock) revert InvalidDuration();
+
+        uint256 releaseWindow = _duration / 10; // 10% of lock duration as release window
         timeLockReleases[_escrowId] = TimeLockRelease({
             escrowId: _escrowId,
             lockStartTime: block.timestamp,
             lockDuration: _duration,
-            releaseWindow: _duration / 10, // 10% of lock duration as release window
+            releaseWindow: releaseWindow,
             canEarlyRelease: false,
             earlyReleaseFee: 1000, // 10% fee for early release
             isReleased: false
         });
 
-        emit TimeLockSet(_escrowId, _duration, _duration / 10, false);
+        emit TimeLockSet(_escrowId, _duration, releaseWindow, false);
     }
 
     function _setupMultiSignature(uint256 _escrowId) internal {
         EscrowAccount storage escrow = escrowAccounts[_escrowId];
+        MultiSigRelease storage multiSig = multiSigReleases[_escrowId];
 
         // Default to requiring depositor + beneficiary signatures
         address[] memory requiredSigners = new address[](2);
@@ -1395,11 +1533,17 @@ contract EscrowService is Ownable, ReentrancyGuard, Pausable {
         requiredSigners[1] = escrow.beneficiary;
 
         // Initialize multi-sig release without nested mapping
-        multiSigReleases[_escrowId].escrowId = _escrowId;
-        multiSigReleases[_escrowId].signaturesRequired = 2;
-        multiSigReleases[_escrowId].currentSignatures = 0;
-        multiSigReleases[_escrowId].deadline = block.timestamp + 7 days;
-        multiSigReleases[_escrowId].isExecuted = false;
+        multiSig.escrowId = _escrowId;
+        multiSig.signaturesRequired = 2;
+        multiSig.currentSignatures = 0;
+        multiSig.deadline = block.timestamp + 7 days;
+        multiSig.isExecuted = false;
+        // #3518: persist the signer set — it lived only in this memory
+        // array, so submitSignature could not enforce it (any participant,
+        // arbiter included, counted toward the threshold) and
+        // getMultiSigRelease reported an empty record forever.
+        multiSig.requiredSigners.push(escrow.depositor);
+        multiSig.requiredSigners.push(escrow.beneficiary);
 
         escrow.requiredSignatures = 2;
 
@@ -1412,17 +1556,10 @@ contract EscrowService is Ownable, ReentrancyGuard, Pausable {
         // #3504: a refunded escrow must never pay out again — without this a
         // depositor could refund, then re-collect the same amount via any
         // release path, draining other users' deposits.
-        require(!escrow.isReleased && !escrow.isRefunded, "Escrow already settled");
-
-        if (escrow.escrowType == EscrowType.ProtectedCompute) {
-            ComputeEscrowTerms storage terms = computeEscrowTerms[_escrowId];
-            require(
-                escrow.amount >= terms.netEnergyFloor,
-                "Release amount below energy floor"
-            );
-        }
+        if (escrow.isReleased || escrow.isRefunded) revert EscrowAlreadySettled();
 
         escrow.isReleased = true;
+        _removeActiveEscrow(_escrowId);
 
         // Transfer amount to beneficiary
         _payout(escrow.beneficiary, escrow.amount);
@@ -1440,7 +1577,7 @@ contract EscrowService is Ownable, ReentrancyGuard, Pausable {
     /// @dev Single payout path for every escrow disbursement — keeps the
     /// runtime code under the contract size cap.
     function _payout(address to, uint256 amount) internal {
-        require(paymentToken.transfer(to, amount), "Transfer failed");
+        if (!paymentToken.transfer(to, amount)) revert TransferFailed();
     }
 
     // View functions
@@ -1666,21 +1803,24 @@ contract EscrowService is Ownable, ReentrancyGuard, Pausable {
         view
         returns (uint256[] memory)
     {
-        uint256[] memory active = new uint256[](activeEscrows.length);
         uint256 activeCount = 0;
-
         for (uint256 i = 0; i < activeEscrows.length; i++) {
             EscrowAccount storage escrow = escrowAccounts[activeEscrows[i]];
             if (!escrow.isReleased && !escrow.isRefunded) {
-                active[activeCount] = activeEscrows[i];
                 activeCount++;
             }
         }
 
-        // Create correctly sized array and copy elements
         uint256[] memory result = new uint256[](activeCount);
-        for (uint256 i = 0; i < activeCount; i++) {
-            result[i] = active[i];
+        uint256 j = 0;
+        for (uint256 i = 0; i < activeEscrows.length; i++) {
+            if (
+                !escrowAccounts[activeEscrows[i]].isReleased &&
+                !escrowAccounts[activeEscrows[i]].isRefunded
+            ) {
+                result[j] = activeEscrows[i];
+                j++;
+            }
         }
 
         return result;
@@ -1701,11 +1841,23 @@ contract EscrowService is Ownable, ReentrancyGuard, Pausable {
     }
 
     /**
+     * @dev Ownership renunciation is disabled (#3519). Platform fees are
+     * paid to ``owner()`` on every release — after a renounce, owner()
+     * is address(0), the fee transfer reverts, and every escrow release
+     * (including matured TimeBased and oracle-verified escrows) bricks
+     * permanently. Transfer ownership deliberately instead.
+     */
+    function renounceOwnership() public view override onlyOwner {
+        revert("EscrowService: renounceOwnership disabled; transfer ownership instead");
+    }
+
+    /**
      * @dev Sets the energy pricing contract used for protected compute escrows
      * @param _energyPricing Address of the IEnergyPricing implementation
      */
     function setEnergyPricing(address _energyPricing) external onlyOwner {
-        require(_energyPricing != address(0), "Energy pricing cannot be zero address");
+        if (_energyPricing == address(0)) revert EnergyPricingZeroAddress();
         energyPricing = IEnergyPricing(_energyPricing);
+        emit EnergyPricingUpdated(_energyPricing);
     }
 }

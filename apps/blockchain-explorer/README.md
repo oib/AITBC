@@ -17,7 +17,7 @@ Provides JSON API endpoints for blockchain data:
 
 - **Agent-First**: Pure JSON API (no HTML UI in this service)
 - **UI Location**: Human interface at `/opt/aitbc/website/explorer.html`, `/block.html`, `/tx.html`
-- **API Endpoints**: All endpoints under `/api/*` prefix
+- **API Endpoints**: Data routes are under `/api/`; service health is at `/health`.
 - **Backend**: Reads directly from blockchain SQLite database (`/var/lib/aitbc/data/*/chain.db`)
 - **Access**: Nginx proxies `/explorer-api/` → `http://localhost:8100`
 - **Port**: 8100 (internal), accessed via nginx proxy in production
@@ -33,33 +33,63 @@ Provides JSON API endpoints for blockchain data:
 - `GET /api/chain/head` - Get current chain head
 
 ### Blocks
-- `GET /api/blocks/{height}` - Get block by height (includes full transaction list)
+- `GET /api/blocks/{height}` - Get block by height (includes transactions up to the embed limit)
 - `GET /api/blocks/latest` - Get latest blocks (paginated)
 - `GET /api/blocks/non-empty` - Get latest blocks that contain transactions
 - `GET /api/blocks/by-hash/{hash}` - Get block by hash
 - `GET /api/blocks/by-address/{address}` - Get all blocks containing transactions for an address
-- `GET /api/search/blocks` - Advanced block search
+
+The legacy `/api/search/blocks` route exists, but is not a reliable search path; use the block lookup or listing routes above.
 
 ### Transactions
 - `GET /api/transactions/{tx_hash}` - Get transaction by hash
 - `GET /api/transactions/by-hash/{hash}` - Alias for transaction by hash
 - `GET /api/transactions/search?address=...` - Search transactions by sender, recipient, or payload
+- `GET /api/search/transactions` - Advanced transaction search (address, AIT amount range, type, time range) over chain.db
 
 ### Analytics
 - `GET /api/analytics/activity?days=30` - Daily transaction counts by type (for timeline charts)
 - `GET /api/analytics/network-stats` - Aggregate network stats (total AIT, distinct offers ever anchored on chain as `anchored_offers` — `active_offers` is a deprecated alias — unique nodes/providers, total TXs). A missing or unreadable chain database answers 503, never zeros.
 - `GET /api/analytics/top-addresses?limit=20` - Top addresses by transaction count and AIT volume
 - `GET /api/analytics/provider-reputation/{provider_id}` - Computed reputation score (0-100) with level from blockchain history
+- `GET /api/analytics/overview?period=24h` - Period overview (totals, volume, active addresses, avg block time, bucketed series) computed from chain.db; `period` is one of `1h`, `24h`, `7d`, `30d`
 
 ### Export
 - `GET /api/export/search` - Export search results as CSV or JSON
 - `GET /api/export/blocks` - Export latest blocks as CSV or JSON
 
+### Messages
+- `GET /api/messages`
+- `GET /api/messages/state`
+- `GET /api/messages/topics`
+- `GET /api/messages/search`
+- `GET /api/messages/reputation/{address}`
+- `GET /api/messages/topics/{slug}/moderation`
+- `GET /api/messages/{tx_hash}/votes`
+- `GET /api/messages/{tx_hash}`
+
+### Status and Diagnostics
+- `GET /health`
+- `GET /api/status/public` - Sanitized summary
+- `GET /api/alerts` and `/api/alerts/history`
+- `GET /api/journal/recent` and `/api/journal/counts`
+- `POST /api/csp-report` - 204 receiver
+
+Alert and journal routes are operator diagnostics; keep them private in proxy deployments.
+
 ## Configuration
 
 Environment variables:
-- `CHAIN_ID` - Chain ID (default: `ait-localnet`)
-- `BLOCKCHAIN_RPC_URL` - Blockchain RPC URL (default: `http://localhost:8202`)
+- `AITBC_CHAIN_ID` then `CHAIN_ID` - First non-empty value selects the default chain for chain-dependent reads; required for those reads, with no fallback chain.
+- `MAINNET_RPC_URL` - RPC override for `ait-mainnet` only; default local RPC.
+- `EXPLORER_BIND_HOST` - Bind host (`127.0.0.1`).
+- `EXPLORER_BIND_PORT` - Bind port (`8100` when launched with main.py).
+- `EXPLORER_RATE_LIMIT` - Rate limit (`120/minute`; `/health` exempt).
+- `PROMETHEUS_URL` - Prometheus URL (`http://127.0.0.1:9090`).
+- `AITBC_ALERT_LOG` - Alert log path (`/var/log/aitbc/alerts.log`).
+- `USE_MOCK_DATA` - Synthetic search data only for development (`false`).
+
+`BLOCKCHAIN_RPC_URL` is a code constant (`http://127.0.0.1:8202`), not an Explorer environment override.
 
 ## Usage
 
@@ -68,7 +98,7 @@ Environment variables:
 # Get chain head
 curl http://localhost:8100/api/chain/head
 
-# Get block by height (includes transactions)
+# Get block by height (includes transactions up to the embed limit)
 curl http://localhost:8100/api/blocks/29656
 
 # Get transaction by hash
@@ -94,7 +124,7 @@ curl "http://localhost:8100/api/analytics/provider-reputation/0x1234567890123456
 ```
 
 ### For Humans (Web UI)
-Visit: `https://hub.example.net/explorer.html`
+Open `/explorer.html` on your configured website host.
 
 The web UI provides:
 - Real-time blockchain visualization with live feed ticker
@@ -120,6 +150,3 @@ The web UI provides:
 cd /opt/aitbc/apps/blockchain-explorer
 /opt/aitbc/venv/bin/python -m pytest tests/ -v -o addopts=""
 ```
-
----
-*Last updated: 2026-06-20*

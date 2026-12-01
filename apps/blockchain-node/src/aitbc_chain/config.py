@@ -33,6 +33,20 @@ from .config_infra import InfraConfig
 from .config_node import NodeConfig
 
 
+# AUDIT-KEYCUSTODY-1 (#3140): crown-jewel signing secrets resolve from
+# systemd credentials (LoadCredentialEncrypted + systemd-creds decrypt
+# fallback) before env/env_file values, so the keys can leave the
+# plaintext env files without a code change. A mounted credential wins
+# over a stale env copy; unmigrated hosts are unaffected
+# (credential_secret returns None and the env value stands).
+_CREDENTIAL_SECRET_FIELDS = {
+    "PROPOSER_KEY": "proposer_key",
+    "VALIDATOR_KEYS": "validator_keys",
+    "GENESIS_PRIVATE_KEY": "genesis_private_key",
+    "BRIDGE_RELEASE_PRIVATE_KEY": "bridge_release_private_key",
+}
+
+
 class ChainSettings(ConsensusConfig, InfraConfig, BridgeConfig, SyncConfig, NodeConfig, BaseSettings):
     model_config = SettingsConfigDict(
         env_file=_CHAIN_ENV_FILES, env_file_encoding="utf-8", case_sensitive=False, extra="ignore"
@@ -397,6 +411,19 @@ class ChainSettings(ConsensusConfig, InfraConfig, BridgeConfig, SyncConfig, Node
         # AITBC_DATA_DIR, keeping it would have been worse than dead: a run pointed at a
         # temporary directory would have fallen back to the deployed one (V23-73).
         return DATA_DIR / "data" / resolved_chain_id / "chain.db"
+
+    @model_validator(mode="before")
+    @classmethod
+    def _inject_credential_secrets(cls, data: Any) -> Any:
+        from aitbc.utils.credentials import credential_secret
+
+        if not isinstance(data, dict):
+            return data
+        for env_name, field_name in _CREDENTIAL_SECRET_FIELDS.items():
+            secret = credential_secret(env_name)
+            if secret is not None:
+                data[field_name] = secret
+        return data
 
     @model_validator(mode="after")
     def _default_supported_chains(self) -> ChainSettings:
