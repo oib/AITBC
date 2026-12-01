@@ -1037,6 +1037,14 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
     # agent_alert_eval_seconds so lifespan stays under the c901 cap.
     _task_registry.create_task(evaluate_alert_rules, name="alert_rule_evaluator")
 
+    # #3463: hydrate consensus persistence here — the module singleton is
+    # built at import time and must not touch the DB there; a boot-time DB
+    # outage retries lazily on first consensus call instead of dropping
+    # the store for the process lifetime.
+    from .consensus.distributed_consensus import distributed_consensus
+
+    distributed_consensus.ensure_hydrated()
+
     # Initialize coin requests DB and start background expiration task (v0.5.9 §3)
     init_db()
     _task_registry.create_task(expire_old_requests, name="expire_old_requests")

@@ -276,6 +276,12 @@ class PerformanceMonitor:
         self.registry = registry
         self.start_time = time.time()
         self.request_times: deque[float] = deque(maxlen=1000)
+        # #3460: error_rate must be computed over the SAME bounded window as
+        # request_times. error_counts is lifetime-cumulative per endpoint, so
+        # dividing it by the last-1000 request count let the rate climb past
+        # 1.0 forever. request_outcomes mirrors request_times 1:1 (True =
+        # the request errored) so numerator and denominator share a window.
+        self.request_outcomes: deque[bool] = deque(maxlen=1000)
         self.error_counts: defaultdict[str, int] = defaultdict(int)
 
         # Initialize metrics
@@ -353,8 +359,10 @@ class PerformanceMonitor:
         ).observe(duration, method=method, endpoint=endpoint)
 
         self.request_times.append(duration)
+        errored = status_code >= 400
+        self.request_outcomes.append(errored)
 
-        if status_code >= 400:
+        if errored:
             self.error_counts[f"{method}_{endpoint}"] += 1
 
     def record_agent_registration(self) -> None:
@@ -465,12 +473,15 @@ class PerformanceMonitor:
         sorted_times = sorted(self.request_times)
         total_requests = len(self.request_times)
         total_errors = sum(self.error_counts.values())
+        # Windowed error count: same 1000-request window as the denominator
+        # (#3460). total_errors stays lifetime-cumulative for detail.
+        windowed_errors = sum(self.request_outcomes)
 
         return {
             "avg_response_time": sum(sorted_times) / len(sorted_times),
             "p95_response_time": sorted_times[int(len(sorted_times) * 0.95)],
             "p99_response_time": sorted_times[int(len(sorted_times) * 0.99)],
-            "error_rate": total_errors / total_requests if total_requests > 0 else 0,
+            "error_rate": windowed_errors / total_requests if total_requests > 0 else 0,
             "total_requests": total_requests,
             "total_errors": total_errors,
             "uptime_seconds": time.time() - self.start_time,

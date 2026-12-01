@@ -52,7 +52,7 @@
       "withdraw_test": {
         "emergencyWithdraw_exec": "0xbed1b36ecf268d8aa9cf64a058c3d5deb08a80ebc669cebc61be4f6e2df83869",
         "result": "10 AIT swept to Safe; bridge drained",
-        "note": "completeBridge cannot run on a single chain by construction \u2014 initiate forbids same-chain targets while complete requires target==block.chainid; the sweep exercises the funds-recovery owner path"
+        "note": "completeBridge could not run on a single chain by construction at rehearsal time \u2014 initiate forbids same-chain targets; the sweep exercises the funds-recovery owner path. completeBridge was removed entirely by #3565 (completion is now quorum-attested markReleased)"
       }
     },
     "deprecated": true,

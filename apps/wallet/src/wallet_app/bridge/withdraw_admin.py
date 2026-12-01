@@ -172,6 +172,11 @@ def _sync_wdm_env(wdm: Any) -> None:
     The package __init__ imports bridge_withdraw_monitor before --env-file
     is read, so its module-level os.getenv() results must be refreshed here.
     """
+    # #3140: signing keys may arrive as systemd credentials — resolve those
+    # before the env var so a migrated unit's SIGHUP reload picks them up.
+    from aitbc.utils import credential_secret
+
+    _SECRET_NAMES = {"ETH_WALLET_PRIVATE_KEY", "BRIDGE_ADMIN_PRIVATE_KEY", "GENESIS_WALLET_PRIVATE_KEY"}
     for name in (
         "ETH_RPC_URL",
         "ETH_WALLET_ADDRESS",
@@ -183,7 +188,10 @@ def _sync_wdm_env(wdm: Any) -> None:
         "GENESIS_WALLET_ADDRESS",
         "GENESIS_WALLET_PRIVATE_KEY",
     ):
-        val = os.getenv(name)
+        if name in _SECRET_NAMES:
+            val = credential_secret(name) or os.getenv(name)
+        else:
+            val = os.getenv(name)
         if val is not None:
             setattr(wdm, name, val)
     wdm.ETH_WITHDRAW_GAS_MARGIN = Decimal(os.getenv("ETH_WITHDRAW_GAS_MARGIN", "1.25"))
@@ -780,7 +788,7 @@ async def _release_retry_locked(wdm: Any, db: Any, args: argparse.Namespace) -> 
     plan = await _release_retry_preflight(wdm, row, args.verify_rpc)
     if plan is None:
         return None
-    nonce, _gas_limit, _gas_price = plan
+    nonce, gas_limit, gas_price = plan
 
     operator = args.operator or getpass.getuser()
     attempt_id = db.record_release_attempt(ait_tx_hash, resolved_by=operator, operator_note=args.note.strip())
@@ -793,6 +801,8 @@ async def _release_retry_locked(wdm: Any, db: Any, args: argparse.Namespace) -> 
             Decimal(str(row["amount_eth"])),
             intent_status="releasing_retry",
             nonce=nonce,
+            gas_limit=gas_limit,
+            gas_price=gas_price,
             expected_statuses={row["status"]},
         )
     except Exception as e:  # noqa: BLE001 - attempt containment — a failed broadcast is recorded, never raised
@@ -819,22 +829,35 @@ async def _await_retry_outcome(wdm: Any, db: Any, row: dict[str, Any], tx_hash: 
         outcome = await wdm._verify_release_outcome(ait_tx_hash)
         if outcome == "sent":
             # The retry left the row 'releasing_retry' — CAS on it (#1918).
-            await wdm._update_status_with_retry(
+            completed = await wdm._update_status_with_retry(
                 ait_tx_hash, "completed", eth_tx_hash=tx_hash, expected_statuses={"releasing_retry"}
             )
             db.update_release_attempt(attempt_id, outcome="sent")
-            click.echo(f"withdrawal {row['id']} completed — receipt verified at depth")
+            if completed:
+                click.echo(f"withdrawal {row['id']} completed — receipt verified at depth")
+            else:
+                # #3342: the CAS lost — another writer owns the row now;
+                # do not claim a completion that was never persisted.
+                click.echo(
+                    f"receipt verified at depth but the 'completed' write lost CAS — row {row['id']} moved on; check its status"
+                )
             return 0
         if outcome == "not_sent":
-            db.update_withdrawal_status(
+            parked = db.update_withdrawal_status(
                 ait_tx_hash,
                 "needs_review_release",
                 error="release retry proven unsent — operator decision required",
                 expected_statuses={"releasing_retry"},
             )
             db.update_release_attempt(attempt_id, outcome="not_sent")
-            click.echo("retry proven unsent — row parked at needs_review_release")
-            click.echo("fallback: mark-review for the AIT refund path, or retry again once provable")
+            if parked:
+                click.echo("retry proven unsent — row parked at needs_review_release")
+                click.echo("fallback: mark-review for the AIT refund path, or retry again once provable")
+            else:
+                # #3342: CAS lost — the row moved on under another writer.
+                click.echo(
+                    "retry proven unsent but the 'needs_review_release' write lost CAS — row moved on; check its status"
+                )
             return 1
         if waited >= _RETRY_OUTCOME_WAIT_SECONDS:
             break
@@ -927,8 +950,15 @@ async def _cmd_mark_review(wdm: Any, db: Any, args: argparse.Namespace) -> int:
         return 0
     # CAS on the status this command read and gated on (#1918) — an admin
     # write must not clobber a status the monitor moved since.
-    db.update_withdrawal_status(ait_tx_hash, "needs_review", error=args.note.strip(), expected_statuses={row["status"]})
-    click.echo("row → needs_review; next monitor poll proves the release unsent and refunds the AIT")
+    marked = db.update_withdrawal_status(
+        ait_tx_hash, "needs_review", error=args.note.strip(), expected_statuses={row["status"]}
+    )
+    if marked:
+        click.echo("row → needs_review; next monitor poll proves the release unsent and refunds the AIT")
+    else:
+        # #3342: the write lost — the row moved on since the proofs ran.
+        click.echo("refusing: 'needs_review' write lost CAS — the row moved on since it was read; re-run to inspect")
+        return 1
     return 0
 
 
@@ -1186,10 +1216,16 @@ def main(argv: list[str] | None = None) -> int:
     from . import bridge_withdraw_monitor as wdm
 
     _sync_wdm_env(wdm)
+    # #3337: bridge_db computed DB_PATH at import — before --env-file was
+    # read — so re-resolve it from the loaded env set, then refuse a
+    # missing ledger rather than let init_db create an empty one (and its
+    # .eth_release.lock) at the shell-env default, like sell_admin does.
+    db.DB_PATH = db.default_db_path()
+    db_target = args.db or db.DB_PATH
+    if not os.path.exists(db_target):
+        click.echo(f"refusing: no bridge ledger at {db_target} — the command runs where the ledger exists")
+        return 2
     if args.db:
-        if not os.path.exists(args.db):
-            click.echo(f"no such db: {args.db}")
-            return 2
         db.DB_PATH = args.db
     db.init_db()
     args.verify_rpc = args.verify_rpc or os.getenv("ETH_VERIFY_RPC_URL")

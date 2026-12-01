@@ -16,6 +16,7 @@ carry CIDs and prices, not secrets. Escrow settlement goes through the same
 from __future__ import annotations
 
 import hashlib
+import json
 import os
 import time
 import uuid
@@ -181,7 +182,7 @@ def _ensure_buyer_agent_binding(
     silent rebind attempt. Transient lookup failures stay soft: advisory
     coordinators still accept unsigned traffic.
     """
-    headers = signed_request_headers(agent_id, private_key)
+    headers = signed_request_headers(agent_id, private_key, method="GET", path=f"/v1/agents/{agent_id}")
     try:
         data = client.get(f"/v1/agents/{agent_id}", headers=headers)
     except _OPS_ERRORS as e:
@@ -259,7 +260,11 @@ def _inbox(
     params: dict[str, Any] = {"agent_id": agent_id, "limit": limit}
     if unread_only:
         params["unread_only"] = "true"
-    headers = signed_request_headers(agent_id, signing_key) if signing_key else None
+    headers = (
+        signed_request_headers(agent_id, signing_key, method="GET", path="/api/v1/agent/messages/inbox")
+        if signing_key
+        else None
+    )
     try:
         data = client.get("/api/v1/agent/messages/inbox", params=params, headers=headers)
     except _OPS_ERRORS as e:
@@ -282,7 +287,11 @@ def _task_escrow(
     signing is configured. Unsigned stays unsigned — the coordinator still
     answers 401 under enabled auth rather than exposing escrow metadata.
     """
-    headers = signed_request_headers(agent_id, signing_key) if signing_key else None
+    headers = (
+        signed_request_headers(agent_id, signing_key, method="GET", path=f"/v1/tasks/{task_id}/escrow")
+        if signing_key
+        else None
+    )
     data = client.get(f"/v1/tasks/{task_id}/escrow", headers=headers)
     escrow = data.get("escrow") if isinstance(data, dict) else None
     return escrow if isinstance(escrow, dict) else None
@@ -328,7 +337,11 @@ def _resolve_provider_wallet(
     buyer's own registered agent — via ``X-Agent-*`` headers; without it
     the call stays unsigned for disabled/advisory coordinators.
     """
-    headers = signed_request_headers(signing_agent_id, signing_key) if signing_agent_id and signing_key else None
+    headers = (
+        signed_request_headers(signing_agent_id, signing_key, method="GET", path=f"/v1/agents/{agent_id}")
+        if signing_agent_id and signing_key
+        else None
+    )
     try:
         data = client.get(f"/v1/agents/{agent_id}", headers=headers)
     except _OPS_ERRORS as e:
@@ -583,33 +596,46 @@ def _submit_task(
         raise click.Abort() from e
 
     amount_units = ait_to_units(max_price_ait)
+    submit_payload = {
+        "task_data": {
+            "task_id": task_id,
+            "service_type": service_type,
+            "model": model,
+            "payload_ref": payload_ref,
+            "to_agent": to_agent,
+            "buyer_agent": buyer_agent,
+        },
+        "priority": "normal",
+        "payment": {
+            "requester": buyer_address,
+            "agent": provider_wallet,
+            "amount": amount_units,
+            "timeout_seconds": timeout_seconds,
+            # Same shape market escrow uses: signature embedded in the tx.
+            "lock_tx": {**lock_tx, "signature": lock_signature},
+            "lock_signature": lock_signature,
+        },
+    }
     # Enforce mode requires a resolvable principal; the buyer's X-Agent-* signed
     # headers carry the same wallet that signs the escrow lock and envelopes.
-    headers = signed_request_headers(buyer_agent, signing_key) if signing_key else None
+    # #3425: the signature binds the exact wire body — ``requests`` serializes
+    # ``json=`` with ``json.dumps(..., allow_nan=False)``, so sign those bytes.
+    headers = (
+        signed_request_headers(
+            buyer_agent,
+            signing_key,
+            method="POST",
+            path="/v1/tasks/submit",
+            body=json.dumps(submit_payload, allow_nan=False),
+        )
+        if signing_key
+        else None
+    )
     try:
         submission = client.post(
             "/v1/tasks/submit",
             headers=headers,
-            json={
-                "task_data": {
-                    "task_id": task_id,
-                    "service_type": service_type,
-                    "model": model,
-                    "payload_ref": payload_ref,
-                    "to_agent": to_agent,
-                    "buyer_agent": buyer_agent,
-                },
-                "priority": "normal",
-                "payment": {
-                    "requester": buyer_address,
-                    "agent": provider_wallet,
-                    "amount": amount_units,
-                    "timeout_seconds": timeout_seconds,
-                    # Same shape market escrow uses: signature embedded in the tx.
-                    "lock_tx": {**lock_tx, "signature": lock_signature},
-                    "lock_signature": lock_signature,
-                },
-            },
+            json=submit_payload,
         )
     except _OPS_ERRORS as e:
         # #2738: a 502 here can still leave a persisted escrow (and sometimes a
@@ -687,6 +713,7 @@ def _fetch_result_via_coordinator(
     task_id: str,
     agent_id: str,
     signing_key: str | None,
+    result_ref: str | None = None,
 ) -> bytes:
     """Fetch the result through the coordinator's party-scoped proxy (#2967).
 
@@ -694,15 +721,22 @@ def _fetch_result_via_coordinator(
     daemon — the propagation-independent path when the direct buyer↔provider
     bitswap leg is broken. Signed with the same ``X-Agent-*`` headers as the
     inbox poll; the read is streamed and capped exactly like the local cat.
+    #3138: ``result_ref`` is sent as ``?expect=`` so the proxy refuses to
+    substitute a different escrow-bound ref, and the echoed served-ref
+    header is asserted when present.
     """
     import requests as _requests
 
     headers = dict(client.headers or {})
     if signing_key:
-        headers.update(signed_request_headers(agent_id, signing_key))
+        headers.update(signed_request_headers(agent_id, signing_key, method="GET", path=f"/v1/tasks/{task_id}/result"))
+    params = {"expect": result_ref} if result_ref else None
     url = f"{client.base_url}/v1/tasks/{task_id}/result"
-    with _requests.get(url, headers=headers, timeout=(5, 120), stream=True) as resp:
+    with _requests.get(url, headers=headers, params=params, timeout=(5, 120), stream=True) as resp:
         resp.raise_for_status()
+        served_ref = resp.headers.get("X-Aitbc-Served-Ref")
+        if result_ref and served_ref and served_ref != result_ref:
+            raise ValueError(f"coordinator proxy served ref {served_ref}, expected {result_ref}")
         chunks: list[bytes] = []
         total = 0
         for chunk in resp.iter_content(chunk_size=65536):
@@ -830,16 +864,29 @@ def _maybe_attest_task_result(
     provider_wallet: str,
     private_key: str | None,
     signing: tuple[str, str] | None,
+    signing_key: str | None = None,
 ) -> None:
     """#3080 (CRIT-1): seal the buyer's software_job record and send
     ``task_attest`` for a successful result so the provider can release the
     on-chain escrow. Without a signing key there is nothing to attest with;
-    the escrow refunds on expiry instead of paying out unverified work."""
+    the escrow refunds on expiry instead of paying out unverified work.
+
+    #3138 (AUDIT-IPFS-1): attestation is the payment trigger, so it now
+    requires the review it claims to prove — the result bytes are fetched
+    and ``result_hash`` recomputed first. A provider that cannot produce
+    matching bytes does not get paid; the escrow refunds on expiry."""
     if result.get("status") != "success" or not result.get("result_hash"):
         return
     if not private_key:
         warning(
             "No buyer signing key (--no-sign or wallet without key) — cannot attest the result; "
+            "the escrow will refund on expiry instead of releasing payment"
+        )
+        return
+    verified, reason = _result_verified_for_attestation(client, task_id, buyer_agent, signing_key, result)
+    if not verified:
+        warning(
+            f"Result for task {task_id} failed verification ({reason}) — NOT attesting; "
             "the escrow will refund on expiry instead of releasing payment"
         )
         return
@@ -925,6 +972,7 @@ def _wait_for_task_result(
                 provider_wallet=provider_wallet,
                 private_key=private_key,
                 signing=signing,
+                signing_key=signing_key,
             )
             # #2955: a failed task refunds through the provider-signed fail
             # path (or the timeout sweeper as a backstop) — surface the
@@ -958,6 +1006,39 @@ def _wait_for_task_result(
     output({"task_id": task_id, "escrow_id": escrow_id, "status": "waiting"}, ctx.obj.get("output_format", "table"))
 
 
+def _try_retrieve_result_bytes(
+    client: AITBCHTTPClient,
+    task_id: str,
+    buyer_agent: str,
+    signing_key: str | None,
+    result_ref: str,
+) -> tuple[bytes | None, str, str | None]:
+    """Non-aborting variant of ``_retrieve_result_bytes`` (#3138).
+
+    Returns ``(data, served_by, error)`` — the attestation gate needs the
+    failure as a value, not a ``click.Abort`` that would kill the wait loop.
+    """
+    ipfs_api = _resolve_ipfs_api({})
+    data: bytes | None = None
+    served_by = ""
+    local_error: Exception | None = None
+    if _daemon_available(ipfs_api):
+        try:
+            data = _fetch_result_capped(ipfs_api, result_ref)
+            served_by = "local-swarm"
+        except _OPS_ERRORS as e:
+            local_error = e
+    if data is None:
+        try:
+            data = _fetch_result_via_coordinator(client, task_id, buyer_agent, signing_key, result_ref=result_ref)
+            served_by = "coordinator-proxy"
+        except _OPS_ERRORS as e:
+            if local_error is not None:
+                return None, "", f"local swarm failed ({local_error}); proxy failed ({e})"
+            return None, "", f"proxy failed ({e})"
+    return data, served_by, None
+
+
 def _retrieve_result_bytes(
     client: AITBCHTTPClient,
     task_id: str,
@@ -974,28 +1055,37 @@ def _retrieve_result_bytes(
     at the call site is path-independent. Returns ``(data, served_by)``;
     aborts when both paths fail.
     """
-    ipfs_api = _resolve_ipfs_api({})
-    data: bytes | None = None
-    served_by = ""
-    local_error: Exception | None = None
-    if _daemon_available(ipfs_api):
-        try:
-            data = _fetch_result_capped(ipfs_api, result_ref)
-            served_by = "local-swarm"
-        except _OPS_ERRORS as e:
-            local_error = e
-            warning(f"Local swarm read failed ({e}) — falling back to the coordinator proxy")
-    try:
-        if data is None:
-            data = _fetch_result_via_coordinator(client, task_id, buyer_agent, signing_key)
-            served_by = "coordinator-proxy"
-    except _OPS_ERRORS as e:
-        if local_error is not None:
-            error(f"Could not fetch result {result_ref}: local swarm failed ({local_error}); proxy failed ({e})")
-        else:
-            error(f"Could not fetch result {result_ref} via coordinator proxy: {e}")
-        raise click.Abort() from e
+    data, served_by, fetch_error = _try_retrieve_result_bytes(client, task_id, buyer_agent, signing_key, result_ref)
+    if data is None:
+        error(f"Could not fetch result {result_ref}: {fetch_error}")
+        raise click.Abort() from None
     return data, served_by
+
+
+def _result_verified_for_attestation(
+    client: AITBCHTTPClient,
+    task_id: str,
+    buyer_agent: str,
+    signing_key: str | None,
+    result: dict[str, Any],
+) -> tuple[bool, str]:
+    """#3138 (AUDIT-IPFS-1 CRIT): the buyer-review gate, made real.
+
+    Attestation releases escrowed funds, so it may only follow an actual
+    review: fetch the result bytes and recompute ``result_hash``. Returns
+    ``(ok, reason)`` — ``reason`` is empty on success.
+    """
+    result_ref = result.get("result_ref")
+    expected = result.get("result_hash")
+    if not result_ref or not expected:
+        return False, "task_result carries no result_ref/result_hash to verify against"
+    data, _served_by, fetch_error = _try_retrieve_result_bytes(client, task_id, buyer_agent, signing_key, str(result_ref))
+    if data is None:
+        return False, f"result fetch failed: {fetch_error}"
+    actual = hashlib.sha256(data).hexdigest()
+    if actual != str(expected):
+        return False, f"sha256 mismatch — result_hash={expected}, fetched bytes hash to {actual}"
+    return True, ""
 
 
 @click.group(
@@ -1281,7 +1371,13 @@ def result(
     expected = task_result.get("result_hash")
     actual = hashlib.sha256(data).hexdigest()
     if expected and expected != actual:
-        warning(f"Result hash mismatch: expected {expected}, got {actual}")
+        # #3138: a mismatched fetch is NOT the attested result — presenting
+        # it as such would let substituted bytes pass review. Refuse.
+        error(
+            f"Result hash mismatch: expected {expected}, fetched bytes hash to {actual}. "
+            "The delivered bytes are not the provider-attested result — do not attest them."
+        )
+        raise click.Abort()
     if out_path:
         Path(out_path).write_bytes(data)
         success(f"Result written to {out_path} ({len(data)} bytes, sha256={actual[:16]}…)")
@@ -1360,6 +1456,13 @@ def _attest_cost_and_payee(
 @click.option("--wallet", "wallet_name", default=None, help="Buyer wallet that signed the escrow lock")
 @wallet_password_options
 @click.option("--sign/--no-sign", default=True, show_default=True, help="Sign the task_attest envelope")
+@click.option(
+    "--allow-unverified",
+    is_flag=True,
+    default=False,
+    help="Attest without fetching and hash-verifying the result bytes — "
+    "only for content reviewed out-of-band; skips the #3138 review gate",
+)
 @click.option("--coordinator-url", default=None, help="Agent coordinator URL")
 @click.pass_context
 def attest(
@@ -1371,6 +1474,7 @@ def attest(
     password_file: str | None,
     password_stdin: bool,
     sign: bool,
+    allow_unverified: bool,
     coordinator_url: str | None,
 ):
     """Attest a delivered task result so the provider can release the escrow (#3080).
@@ -1410,6 +1514,21 @@ def attest(
     if not provider_agent:
         error("Cannot determine the provider agent — pass --to-agent")
         raise click.Abort()
+
+    # #3138 (AUDIT-IPFS-1): attestation releases escrowed funds — it requires
+    # the review it claims to prove. Fetch the result and recompute
+    # result_hash; --allow-unverified is the explicit out-of-band escape.
+    if not allow_unverified:
+        verified, reason = _result_verified_for_attestation(client, task_id, buyer_agent, signing_key, result)
+        if not verified:
+            error(
+                f"Result for task {task_id} failed verification ({reason}) — refusing to attest. "
+                "Review the bytes via `agent-task result`, or pass --allow-unverified if the "
+                "content was verified out-of-band. The escrow refunds on expiry."
+            )
+            raise click.Abort()
+    else:
+        warning("--allow-unverified: attesting WITHOUT hash-verifying the result bytes")
 
     actual_cost, provider_wallet = _attest_cost_and_payee(client, task_id, buyer_agent, signing_key, quote_price)
     signing = (buyer_address, private_key) if sign else None

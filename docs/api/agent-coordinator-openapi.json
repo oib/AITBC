@@ -1121,6 +1121,22 @@
               "type": "string",
               "title": "Task Id"
             }
+          },
+          {
+            "name": "expect",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Expect"
+            }
           }
         ],
         "responses": {
@@ -1148,6 +1164,16 @@
               }
             }
           },
+          "400": {
+            "description": "malformed expect {what} ref",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
           "404": {
             "description": "Task not found / No signed payload ref recorded in the sealed lock",
             "content": {
@@ -1159,7 +1185,7 @@
             }
           },
           "409": {
-            "description": "proxy requires an escrow with an on-chain lock / escrow lock is not sealed on-chain yet",
+            "description": "proxy requires an escrow with an on-chain lock / escrow lock is not sealed on-chain yet / expect {what} ref does not match the escrow-bound ref",
             "content": {
               "application/json": {
                 "schema": {
@@ -1205,6 +1231,22 @@
               "type": "string",
               "title": "Task Id"
             }
+          },
+          {
+            "name": "expect",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Expect"
+            }
           }
         ],
         "responses": {
@@ -1232,6 +1274,16 @@
               }
             }
           },
+          "400": {
+            "description": "malformed expect {what} ref",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
           "404": {
             "description": "Task not found / No signed result ref recorded for task",
             "content": {
@@ -1243,7 +1295,7 @@
             }
           },
           "409": {
-            "description": "proxy requires an escrow with an on-chain lock / escrow lock is not sealed on-chain yet",
+            "description": "proxy requires an escrow with an on-chain lock / escrow lock is not sealed on-chain yet / expect {what} ref does not match the escrow-bound ref",
             "content": {
               "application/json": {
                 "schema": {
@@ -1782,9 +1834,9 @@
         "tags": [
           "agent-messaging"
         ],
-        "summary": "Send Encrypted Message",
-        "description": "Send encrypted message to agent, trying WebSocket first then storage.\n\nA client-provided ``message_id`` makes the call idempotent: if a message\nwith that ID already exists, the existing record is returned without\nre-sending.  After the first call the message status is ``pending`` until\nthe WebSocket layer confirms delivery (``delivered``).",
-        "operationId": "send_encrypted_message_api_v1_agent_messages_send_post",
+        "summary": "Send Message",
+        "description": "Send a message to an agent, trying WebSocket first then storage.\n\nA client-provided ``message_id`` makes the call idempotent: if a message\nwith that ID already exists, the existing record is returned without\nre-sending.  After the first call the message status is ``pending`` until\nthe WebSocket layer confirms delivery (``delivered``).",
+        "operationId": "send_message_api_v1_agent_messages_send_post",
         "requestBody": {
           "content": {
             "application/json": {
@@ -1803,7 +1855,7 @@
                 "schema": {
                   "additionalProperties": true,
                   "type": "object",
-                  "title": "Response Send Encrypted Message Api V1 Agent Messages Send Post"
+                  "title": "Response Send Message Api V1 Agent Messages Send Post"
                 }
               }
             }
@@ -1849,7 +1901,7 @@
             }
           },
           "500": {
-            "description": "Failed to encrypt message / Internal server error",
+            "description": "Internal server error",
             "content": {
               "application/json": {
                 "schema": {
@@ -6199,6 +6251,16 @@
               }
             }
           },
+          "403": {
+            "description": "Insufficient permissions",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
           "429": {
             "description": "Rate limit exceeded",
             "content": {
@@ -8416,8 +8478,8 @@
           "encrypt": {
             "type": "boolean",
             "title": "Encrypt",
-            "description": "Whether to encrypt message",
-            "default": true
+            "description": "Deprecated: coordinator-side message encryption is not supported \u2014 encrypt=true is rejected with 422",
+            "default": false
           },
           "priority": {
             "type": "string",
@@ -8505,7 +8567,7 @@
           "content"
         ],
         "title": "SendMessageRequest",
-        "description": "Request to send encrypted message"
+        "description": "Request to send a message"
       },
       "SubscribeRequest": {
         "properties": {

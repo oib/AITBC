@@ -167,6 +167,32 @@ class TestResultProxy:
         assert resp.status_code == 409
         assert calls == []
 
+    def test_expect_match_serves_bytes_and_ref_header(self, client, monkeypatch):
+        test_client, fake_state = client
+        _mk_entry(fake_state, "t-exp1", signed_ref=RESULT_REF)
+        _install_fake_ipfs(monkeypatch, cat_content=b"result-bytes")
+        resp = test_client.get(f"/v1/tasks/t-exp1/result?expect={RESULT_REF}")
+        assert resp.status_code == 200, resp.text
+        assert resp.content == b"result-bytes"
+        assert resp.headers["x-aitbc-served-ref"] == RESULT_REF
+
+    def test_expect_mismatch_409_never_reaches_kubo(self, client, monkeypatch):
+        """HEADLINE PIN: the proxy refuses to serve a different ref than asked."""
+        test_client, fake_state = client
+        _mk_entry(fake_state, "t-exp2", signed_ref=RESULT_REF)
+        calls = _install_fake_ipfs(monkeypatch)
+        resp = test_client.get("/v1/tasks/t-exp2/result?expect=QmSubstituted")
+        assert resp.status_code == 409
+        assert calls == []
+
+    def test_malformed_expect_400(self, client, monkeypatch):
+        test_client, fake_state = client
+        _mk_entry(fake_state, "t-exp3", signed_ref=RESULT_REF)
+        calls = _install_fake_ipfs(monkeypatch)
+        resp = test_client.get("/v1/tasks/t-exp3/result?expect=bad!!ref")
+        assert resp.status_code == 400
+        assert calls == []
+
 
 class TestCompleteRecordsResultRef:
     """The write path records only a provider-signed result_ref."""

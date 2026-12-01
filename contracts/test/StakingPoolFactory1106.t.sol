@@ -124,6 +124,21 @@ contract StakingPoolFactory1106Test is Test {
         assertEq(token.balanceOf(staker), STAKE, "sub-1x multiplier must not lock principal");
     }
 
+    function test_PerformanceMultiplierClampedAt5x() public {
+        // Composition of #3562 with #3553: the reputation-keyed performance
+        // bonus is dropped entirely (#3553 — positions carry no agent
+        // binding, so the bonus could never be applied correctly), making the
+        // factory-side half of the #3562 clamp moot. A 20x tier must
+        // therefore pay exactly the base rewards — no bonus at any multiplier.
+        agg.setMultiplier(200000); // 20x
+        vm.prank(staker);
+        factory.unstakeFromPool(1, STAKE);
+        uint256 claimId = _claimIdOf(staker);
+        uint256 baseRewards = (STAKE * 1000 * 31 days) / (10000 * 365 days);
+        (, , , uint256 amount, , , ) = distributor.rewardClaims(claimId);
+        assertEq(amount, baseRewards, "no reputation-keyed bonus post-#3553");
+    }
+
     function test_SecondPositionUnstakeAfterFirst() public {
         // second stake from a topped-up staker, then unstake both positions
         token.transfer(staker, STAKE);

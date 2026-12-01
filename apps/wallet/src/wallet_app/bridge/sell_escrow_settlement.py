@@ -6,7 +6,8 @@ lock handlers. ``sell_escrow_monitor`` re-exports every name here, so
 ``sell_escrow_monitor.<name>`` keeps resolving for callers and tests.
 
 Cross-module seam: the handful of helpers this lane shares with the
-monitor's lifecycle side (the RPC readers ``_fetch_transfers`` /
+monitor's lifecycle side (the RPC readers ``_fetch_transfers_scan`` /
+``_fetch_escrow_below`` /
 ``_account_view`` / ``_broadcast_ait_tx`` / ``_chain_height``, the patched
 DB write ``update_sell_lock_status``, the price feed ``get_eth_prices_fresh``,
 ``_lock_age_seconds`` and the key-slot loader ``_load_escrow_key``) stay
@@ -38,7 +39,7 @@ from .bridge_db import (
     get_sell_eth_committed_since,
     get_sell_inflight_sweep,
     get_sell_lock_by_ait_tx_hash,
-    get_sell_lock_by_quote_id,
+    get_sell_lock_bound_to_quote,
     get_sell_quote,
     update_sell_lock_block,
     update_sell_quote_status,
@@ -68,11 +69,18 @@ async def get_eth_prices_fresh() -> dict[str, Any] | None:
     return await _sem.get_eth_prices_fresh()
 
 
-async def _fetch_transfers(address: str, limit: int = 0) -> list[dict[str, Any]]:
-    """Deferred delegate to ``sell_escrow_monitor._fetch_transfers``."""
+async def _fetch_transfers_scan(address: str) -> list[dict[str, Any]]:
+    """Deferred delegate to ``sell_escrow_monitor._fetch_transfers_scan``."""
     from . import sell_escrow_monitor as _sem
 
-    return await _sem._fetch_transfers(address, limit=limit)
+    return await _sem._fetch_transfers_scan(address)
+
+
+async def _fetch_escrow_below(address: str, before_id: int) -> list[dict[str, Any]]:
+    """Deferred delegate to ``sell_escrow_monitor._fetch_escrow_below``."""
+    from . import sell_escrow_monitor as _sem
+
+    return await _sem._fetch_escrow_below(address, before_id)
 
 
 async def _fetch_tx_by_hash(tx_hash: str) -> dict[str, Any] | None:
@@ -163,6 +171,34 @@ _SELL_BINDING_STATUSES = (
 # a re-parked row recovers its original reason instead of accumulating
 # deficit text.
 _FEE_FLOAT_DEFICIT_MARK = "; escrow fee float deficit"
+
+# #3354: ``payload.reason`` is signed into the escrow outflow — public,
+# permanent chain data readable by anyone. Only this fixed vocabulary may
+# go on the wire; free-form detail (exception strings, operator notes,
+# float-deficit balances) stays in the private ledger ``error`` column.
+# ``sell_admin._sweep_lane`` only tests ``reason == "sell_settle"`` vs
+# truthy, so tokens keep the settle/refund split intact for old and new
+# blobs alike.
+_SIGNED_SWEEP_REASONS = {
+    "sell_settle": "sell_settle",
+    "release deadline passed": "release_deadline",
+    "release deadline passed while feed stale": "release_deadline",
+    "orphan lock — no matching quote": "orphan_lock",
+    "release never reached the chain": "release_unsettled",
+    "release transaction dropped or reverted": "release_unsettled",
+}
+_SIGNED_SWEEP_REASON_FALLBACK = "refund"
+
+
+def _signed_sweep_reason(reason: str) -> str:
+    """Coarse on-chain reason token for an escrow sweep outflow (#3354)."""
+    r = str(reason).strip()
+    if r in _SIGNED_SWEEP_REASONS:
+        return _SIGNED_SWEEP_REASONS[r]
+    if r.lower().startswith("release failed"):
+        return "release_unsettled"
+    return _SIGNED_SWEEP_REASON_FALLBACK
+
 
 # Warned-once fee-float deficits: (ait_tx_hash, deficit, park_status). A
 # parked row retries every poll — the WARNING must fire once per deficit
@@ -319,13 +355,46 @@ async def _find_escrow_outflow(
     ``payload.sell_ref``, so a different transaction at the same nonce (a
     manual send, another row's sweep) can never be credited to this row.
     Mempool-pending txs (no ``block_height``) and failed-sealed txs
-    (``status != 'confirmed'``) do not count as sealed (#1916)."""
-    txs = await _fetch_transfers(cfg.escrow_address)
+    (``status != 'confirmed'``) do not count as sealed (#1916).
+
+    #3349: the search is cursor-bounded — the shared scan window first,
+    then a bounded deep continuation below its floor for an outflow the
+    window has aged out (a sustained escrow-tx flood). A match older than
+    the deep bound falls through to the nonce logic, which resolves or
+    escalates on chain state — never a blind re-send."""
+    txs = await _fetch_transfers_scan(cfg.escrow_address)
+    outflow = _match_escrow_outflow(txs, cfg.escrow_address, nonce, to_address, amount_units, sell_ref)
+    if outflow is not None:
+        return outflow
+    floor = _escrow_window_floor(txs)
+    if floor is None:
+        return None
+    deep = await _fetch_escrow_below(cfg.escrow_address, floor)
+    return _match_escrow_outflow(deep, cfg.escrow_address, nonce, to_address, amount_units, sell_ref)
+
+
+def _escrow_window_floor(txs: list[dict[str, Any]]) -> int | None:
+    """Deferred delegate to ``sell_escrow_monitor._escrow_window_floor`` —
+    lowest ``transaction_id`` in a fetched window, the ``before_id`` a deep
+    continuation resumes from."""
+    from . import sell_escrow_monitor as _sem
+
+    return _sem._escrow_window_floor(txs)
+
+
+def _match_escrow_outflow(
+    txs: list[dict[str, Any]],
+    escrow_address: str,
+    nonce: int,
+    to_address: str,
+    amount_units: int,
+    sell_ref: str,
+) -> dict[str, Any] | None:
     for tx in txs:
         if not wdm.tx_sealed_confirmed(tx):
             continue
         sender = (tx.get("sender") or tx.get("from") or "").lower()
-        if sender != cfg.escrow_address.lower():
+        if sender != escrow_address.lower():
             continue
         tx_nonce = tx.get("nonce")
         if tx_nonce is None or int(tx_nonce) != nonce:
@@ -341,6 +410,15 @@ async def _find_escrow_outflow(
     return None
 
 
+# #3347: a single 404 from /rpc/transaction is not proof of a reorg — the
+# canonical view can lag a re-seal or the node can be mid-sync. 'reorged'
+# is terminal (no worklist revisits it), so absence must repeat across
+# polls before it is trusted. A failed-sealed canonical tx stays
+# immediately terminal — that is chain data, not absence.
+_INBOUND_ABSENT_POLLS = 3
+_inbound_absent_counts: dict[str, int] = {}
+
+
 async def _check_inbound_lock(row: dict[str, Any]) -> tuple[str, dict[str, Any] | None]:
     """Canonical recheck of the inbound lock tx before any spend (#2889).
 
@@ -348,10 +426,10 @@ async def _check_inbound_lock(row: dict[str, Any]) -> tuple[str, dict[str, Any] 
     removed the lock tx after the row was recorded. Before ETH is released
     or escrowed AIT is swept out, the tx must still be canonically sealed
     ``confirmed``. Returns ``("ok", tx)`` when it is, ``("wait", tx|None)``
-    for a transient view (RPC error, or the tx back in the mempool after a
-    reorg — recheck next poll), and ``("reorged", tx|None)`` when the chain
-    no longer seals it confirmed — the AIT never arrived, so nothing may be
-    paid out against it.
+    for a transient view (RPC error, the tx back in the mempool after a
+    reorg, or a not-yet-repeated 404 — #3347), and ``("reorged", tx|None)``
+    when the chain no longer seals it confirmed — the AIT never arrived,
+    so nothing may be paid out against it.
     """
     try:
         tx = await _fetch_tx_by_hash(str(row["ait_tx_hash"]))
@@ -359,7 +437,20 @@ async def _check_inbound_lock(row: dict[str, Any]) -> tuple[str, dict[str, Any] 
         logger.error("Canonical recheck of sell lock %s failed: %s", row["ait_tx_hash"], e)
         return "wait", None
     if tx is None:
+        lock_hash = str(row["ait_tx_hash"])
+        seen = _inbound_absent_counts.get(lock_hash, 0) + 1
+        _inbound_absent_counts[lock_hash] = seen
+        if seen < _INBOUND_ABSENT_POLLS:
+            logger.warning(
+                "Sell lock %s: canonical tx absent (%s/%s polls) — waiting before the reorg verdict",
+                lock_hash,
+                seen,
+                _INBOUND_ABSENT_POLLS,
+            )
+            return "wait", None
+        _inbound_absent_counts.pop(lock_hash, None)
         return "reorged", None
+    _inbound_absent_counts.pop(str(row["ait_tx_hash"]), None)
     if wdm.tx_sealed_confirmed(tx):
         return "ok", tx
     # Present but not sealed-confirmed: mempool-pending means a reorg
@@ -448,15 +539,17 @@ async def _escrow_sweep(
                 )
             return "fee_parked"
 
-        payload_extra = {"sell_ref": row["ait_tx_hash"], "reason": reason}
+        payload_extra = {"sell_ref": row["ait_tx_hash"], "reason": _signed_sweep_reason(reason)}
         signed_tx = await _sign_escrow_transfer(cfg, to_address, amount_ait, payload_extra, nonce)
         persisted = await _update_lock_status_with_retry(
             row["ait_tx_hash"],
             intent_status,
             escrow_out_nonce=nonce,
             escrow_out_tx=json.dumps(signed_tx),
-            # A fresh intent starts a fresh re-broadcast budget (#3043).
+            # A fresh intent starts a fresh re-broadcast budget (#3043)
+            # and a fresh height baseline (#3355).
             sweep_rebroadcasts=0,
+            sweep_last_height=0,
             expected_statuses={row["status"]},
         )
         if not persisted:
@@ -612,14 +705,29 @@ async def _resolve_escrow_sweep(cfg: SellConfig, row: dict[str, Any]) -> None:
             int(row.get("sweep_rebroadcasts") or 0),
         )
         return
+    # #3355: the budget counts chain advancements the blob failed to seal
+    # at — not polls. ``sweep_last_height`` is the high-water head already
+    # observed against this intent; a stalled chain leaves it untouched,
+    # so an outage cannot burn the budget. A missing mark (fresh intent,
+    # pre-#3355 row, operator requeue) only records the baseline — the
+    # count starts at the NEXT observed advancement. A reorg (head <
+    # mark) counts nothing and never lowers the mark, so re-mined heights
+    # cannot double-count.
+    head = await _chain_height()
+    last_height = int(row.get("sweep_last_height") or 0)
+    rebroadcasts = int(row.get("sweep_rebroadcasts") or 0)
+    if last_height and head > last_height:
+        rebroadcasts += 1
     # Persist the consumed re-broadcast BEFORE broadcasting — the same
     # intent-before-send discipline as the sweep itself: a crash between
     # broadcast and count-write must not lose budget and loop unbounded.
-    rebroadcasts = int(row.get("sweep_rebroadcasts") or 0) + 1
+    # The write lands every poll (counted or not) so it doubles as the
+    # CAS guard: a row that moved on is never re-broadcast for.
     if not update_sell_lock_status(
         row["ait_tx_hash"],
         row["status"],
         sweep_rebroadcasts=rebroadcasts,
+        sweep_last_height=max(last_height, head),
         expected_statuses={row["status"]},
     ):
         logger.warning(
@@ -740,31 +848,6 @@ async def _release_eth_for_lock(cfg: SellConfig, row: dict[str, Any], amount_eth
     gas_limit = await wdm._release_gas_limit(eth_address, amount_eth)
     gas_cost = Decimal(gas_price * gas_limit) / Decimal(10**18)
     required = amount_eth + gas_cost
-    balance = await wdm._eth_balance(wdm.ETH_WALLET_ADDRESS)
-    # #2894: exclude this lock's own eth_amount — it is already inside
-    # `required` below; counting it in the reserve double-charges the row
-    # and a max-size release queues forever on a small float.
-    available = balance - wdm._pending_eth_reserve(exclude_sell_lock=str(row["ait_tx_hash"]))
-    # The stricter of SELL_MAX_ETH_PER_TX and BRIDGE_MAX_PAYOUT_FRACTION binds
-    # (the fraction shrinks as the float drains — operator decision (c)).
-    fraction_cap = balance * cfg.max_payout_fraction
-    if amount_eth > fraction_cap:
-        update_sell_lock_status(
-            row["ait_tx_hash"],
-            "queued_reserve",
-            error=f"{amount_eth} ETH exceeds BRIDGE_MAX_PAYOUT_FRACTION={cfg.max_payout_fraction} of float {balance}",
-            expected_statuses={prior_status},
-        )
-        return
-    if available - required < cfg.min_reserve_eth:
-        deficit = required + cfg.min_reserve_eth - available
-        update_sell_lock_status(
-            row["ait_tx_hash"],
-            "queued_reserve",
-            error=f"deficit {deficit} ETH — need {required} + {cfg.min_reserve_eth} reserve, have {available}",
-            expected_statuses={prior_status},
-        )
-        return
 
     from eth_account import Account as EthAccount
 
@@ -776,6 +859,40 @@ async def _release_eth_for_lock(cfg: SellConfig, row: dict[str, Any], amount_eth
         # #1921: cross-process flock — an admin release-retry signs from the
         # same ETH_WALLET_ADDRESS nonce space; wait for it, never collide.
         async with wdm._eth_release_file_lock():
+            # #3353: the float gates are the admission decision — they must
+            # run inside the nonce lock. Read outside it, two lanes (or an
+            # admin release-retry in another process) could pass on one
+            # balance/reserve snapshot and together breach the min reserve.
+            balance = await wdm._eth_balance(wdm.ETH_WALLET_ADDRESS)
+            # #2894: exclude this lock's own eth_amount — it is already
+            # inside `required` below; counting it in the reserve
+            # double-charges the row and a max-size release queues forever
+            # on a small float.
+            available = balance - wdm._pending_eth_reserve(exclude_sell_lock=str(row["ait_tx_hash"]))
+            # The stricter of SELL_MAX_ETH_PER_TX and BRIDGE_MAX_PAYOUT_FRACTION binds
+            # (the fraction shrinks as the float drains — operator decision (c)).
+            # #3353: the fraction binds on AVAILABLE float (balance minus the
+            # pending reserve), not the gross balance — sizing against the
+            # gross lets a release claim float already committed to other
+            # lanes.
+            fraction_cap = available * cfg.max_payout_fraction
+            if amount_eth > fraction_cap:
+                update_sell_lock_status(
+                    row["ait_tx_hash"],
+                    "queued_reserve",
+                    error=f"{amount_eth} ETH exceeds BRIDGE_MAX_PAYOUT_FRACTION={cfg.max_payout_fraction} of available float {available}",
+                    expected_statuses={prior_status},
+                )
+                return
+            if available - required < cfg.min_reserve_eth:
+                deficit = required + cfg.min_reserve_eth - available
+                update_sell_lock_status(
+                    row["ait_tx_hash"],
+                    "queued_reserve",
+                    error=f"deficit {deficit} ETH — need {required} + {cfg.min_reserve_eth} reserve, have {available}",
+                    expected_statuses={prior_status},
+                )
+                return
             nonce = await wdm._eth_nonce(wdm.ETH_WALLET_ADDRESS)
             raw, eth_tx_hash = wdm._sign_release_tx(account, eth_address, amount_eth, nonce, gas_price, gas_limit)
 
@@ -866,17 +983,24 @@ def _quote_admits_lock(row: dict[str, Any], quote: dict[str, Any]) -> bool:
     """Whether this row's quote admits it: 'expired' quotes still admit their
     lock — at the re-quoted live rate. A 'locked' quote is already bound:
     admission only when the bound lock IS this row (a queued_reserve/
-    stale_price re-entry). Otherwise the earliest live sibling wins; a later
-    'locked' sibling never blocks."""
+    stale_price re-entry). Otherwise the earliest bound sibling wins; a
+    later 'locked' sibling never blocks.
+
+    #3351: "bound" means *ever* bound — a sibling that was admitted
+    (``eth_amount`` persisted) consumes the quote even after it settles or
+    is refunded, so a terminal first lock can never free the quote for a
+    second lock at the frozen rate. Siblings that never reached admission
+    (orphaned, reorged pre-pricing) carry no ``eth_amount`` and no binding
+    status, so they still do not consume it."""
     quote_id = str(quote["id"])
-    bound_lock = get_sell_lock_by_quote_id(quote_id, statuses=_SELL_BINDING_STATUSES)
+    bound_lock = get_sell_lock_bound_to_quote(quote_id, _SELL_BINDING_STATUSES)
     bound_is_self = bool(bound_lock and bound_lock["ait_tx_hash"] == row["ait_tx_hash"])
     quote_ok = quote.get("status") in ("quoted", "expired") or (quote.get("status") == "locked" and bound_is_self)
     if quote_ok and quote.get("status") != "locked":
-        live_sibling = get_sell_lock_by_quote_id(
+        live_sibling = get_sell_lock_bound_to_quote(
             quote_id,
+            _SELL_BINDING_STATUSES,
             exclude_ait_tx_hash=row["ait_tx_hash"],
-            statuses=_SELL_BINDING_STATUSES,
             before_created_at=str(row.get("created_at") or ""),
         )
         quote_ok = not live_sibling
