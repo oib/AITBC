@@ -27,6 +27,11 @@ contract DAOGovernance is Ownable, ReentrancyGuard {
     /// DAOGovernanceEnhanced's MAX_VOTING_PERIOD.
     uint256 public constant MAX_VOTING_PERIOD = 30 days;
     // Quorum as percent of totalStaked snapshotted at proposal creation.
+    // #3603: creation is the correct denominator — post-start stake cannot
+    // vote (castVote rejects lastStakeBlock >= startBlock), so live
+    // totalStaked would count non-voters and be flash-stake manipulable.
+    // Stake that arrives or leaves after creation was never in this
+    // proposal's electorate; the snapshot keeps quorum honest.
     uint256 public quorumPercentage = 10;
 
     // #3587: port of the #1110 DAOGovernanceEnhanced guards. The DAO must
@@ -81,6 +86,11 @@ contract DAOGovernance is Ownable, ReentrancyGuard {
     mapping(string => mapping(address => bool)) public isRegionalCouncilMember;
     mapping(string => address[]) public regionalCouncilMembers;
     mapping(string => mapping(address => uint256)) public regionalCouncilIndex;
+    // #3603: council membership eligible to vote on a regional proposal,
+    // snapshotted at creation — the quorum base is the creation-time
+    // member count, so mid-vote grants/removals must not sway the
+    // electorate (same rule as DAOGovernanceEnhanced #3590).
+    mapping(uint256 => mapping(address => bool)) public proposalCouncilMembers;
 
     // Events
     event Staked(address indexed user, uint256 amount);
@@ -187,6 +197,12 @@ contract DAOGovernance is Ownable, ReentrancyGuard {
             // setRegionalCouncilMember keeps array and flag in lockstep.
             p.quorum = (regionalCouncilMembers[_region].length * quorumPercentage) / 100;
             if (p.quorum == 0) p.quorum = 1;
+            // #3603: snapshot the council electorate — only members at
+            // creation may vote on this proposal, each with weight 1.
+            address[] storage members = regionalCouncilMembers[_region];
+            for (uint256 i; i < members.length; ++i) {
+                proposalCouncilMembers[proposalCount][members[i]] = true;
+            }
         } else {
             p.quorum = (totalStaked * quorumPercentage) / 100;
         }
@@ -213,9 +229,10 @@ contract DAOGovernance is Ownable, ReentrancyGuard {
         uint256 weight = stakers[msg.sender].amount;
         require(weight > 0, "No voting weight");
 
-        // If regional, must be a council member
+        // If regional, must be a council member — the creation-time
+        // snapshot, not live membership (#3603).
         if (bytes(p.region).length > 0) {
-            require(isRegionalCouncilMember[p.region][msg.sender], "Not a council member");
+            require(proposalCouncilMembers[_proposalId][msg.sender], "Not a council member");
             weight = 1; // 1 member = 1 vote in council
         }
 
