@@ -18,7 +18,9 @@ contract MockToken3614 is ERC20 {
 ///  - the dead reserveCounted lazy-migration branch is gone
 ///  - reactivateCategory restores a deactivated category
 ///  - TreasuryWithdrawn carries the token
-///  - a vested release is not blocked by pause
+///  - a vested release is not blocked by pause — superseded by #3797:
+///    pause now gates the release, so this pin asserts the revert and
+///    that the claim survives unpause
 contract TreasuryManager3614Test is Test {
     // Mirror declaration so expectEmit can encode the expected topics.
     event TreasuryWithdrawnMirror(address indexed token, address indexed recipient, uint256 amount);
@@ -79,8 +81,10 @@ contract TreasuryManager3614Test is Test {
         assertEq(available, BALANCE - ALLOC);
     }
 
-    /// Pause halts new risk but must not trap already-vested claims.
-    function test_VestedReleaseRunsWhilePaused() public {
+    /// #3797 superseded the #3614 ruling: pause gates value-moving
+    /// completions, so a vested release reverts while paused — but the
+    /// claim is not lost, it pays out after unpause.
+    function test_VestedReleaseBlockedWhilePaused() public {
         vm.prank(owner);
         treasury.allocateFundsWithVesting("ops", user1, ALLOC, 30 days);
 
@@ -88,6 +92,13 @@ contract TreasuryManager3614Test is Test {
         vm.prank(owner);
         treasury.pause();
 
+        vm.prank(user1);
+        vm.expectRevert("Pausable: paused");
+        treasury.releaseVestedFunds(1);
+        assertEq(token.balanceOf(user1), 0);
+
+        vm.prank(owner);
+        treasury.unpause();
         vm.prank(user1);
         treasury.releaseVestedFunds(1);
         assertEq(token.balanceOf(user1), ALLOC);
