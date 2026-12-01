@@ -13,13 +13,11 @@ import asyncio
 import math
 from datetime import timedelta
 import os
-import sqlite3
-import time
 from collections.abc import AsyncIterator, Collection
 from contextlib import asynccontextmanager
 from wallet_app.rpc_parse import require_account_nonce  # noqa: F401 — re-export: bridge_refund/tests resolve via this module
-from wallet_app.utc_time import parse_stored, utc_now
-from decimal import Decimal, InvalidOperation
+from wallet_app.utc_time import utc_now
+from decimal import Decimal
 from typing import Any, cast
 
 import httpx
@@ -49,34 +47,40 @@ from .bridge_db import (
     update_withdrawal_pricing,
     update_withdrawal_status,
 )
+
+# #3803: reserve/float accounting and leaf helpers live in sibling modules
+# (module-size ratchet); every name is re-exported so wdm.* callers and
+# monkeypatch sites resolve exactly as before.
+from .bridge_float_reserve import (
+    ReserveQueuedError,
+    ReserveUnknownError,
+    _pending_eth_reserve,
+)
+from .bridge_withdraw_shared import (
+    BLOCKCHAIN_RPC_URL,  # noqa: F401 — re-export for wdm.* readers
+    ETH_NETWORK,  # noqa: F401 — re-export for wdm.* readers
+    _MAX_PAGES_PER_POLL,
+    _NETWORK_CHAIN_IDS,  # noqa: F401 — re-export for wdm.* readers
+    _OPS_ERRORS,
+    _WITHDRAW_PAGE_SIZE,
+    _eth_chain_id,
+    _fetch_chain_head_height,
+    _fetch_withdraw_tx,
+    _is_valid_eth_address,
+    _receipt_status,
+    _release_intent_age_seconds,
+    _withdrawal_release_intent_recorded,
+    PollSkipWarner,  # noqa: F401 — re-export for wdm.* readers
+    canonical_recheck_verdict,
+    get_bridge_withdraw_transactions,
+    is_transient_rpc_error,
+    tx_sealed_confirmed,
+)
 from .price_api import calculate_eth_amount
 from .url_redact import redact_text
-from aitbc_errors import AITBCError
-from eth_keys.exceptions import BadSignature
-from eth_utils.exceptions import ValidationError as EthValidationError
 
 logger = get_logger(__name__)
 
-# Expected failure surface below: ETH/EVM RPC HTTP I/O (httpx), lazy eth_*
-# imports (ImportError), key/address decode (ValueError/TypeError),
-# sqlite bridge-store errors, Decimal/JSON decode, and data-shape errors.
-# RuntimeError covers abort-style raises; genuine BaseExceptions still
-# propagate (#1862).
-_OPS_ERRORS = (
-    ImportError,
-    OSError,
-    ValueError,
-    InvalidOperation,
-    KeyError,
-    TypeError,
-    AttributeError,
-    RuntimeError,
-    httpx.HTTPError,
-    sqlite3.Error,
-    AITBCError,
-    BadSignature,
-    EthValidationError,
-)
 
 # Configuration
 ETH_RPC_URL = os.getenv("ETH_RPC_URL", "https://eth.llamarpc.com")
@@ -85,12 +89,10 @@ ETH_RPC_URL = os.getenv("ETH_RPC_URL", "https://eth.llamarpc.com")
 # release absent with the nonce unspent. Unset means absence never
 # earns 'not_sent' — rows park for the operator instead.
 ETH_VERIFY_RPC_URL = os.getenv("ETH_VERIFY_RPC_URL", "")
-ETH_NETWORK = os.getenv("ETH_NETWORK", "sepolia")
 ETH_WALLET_ADDRESS = os.getenv("ETH_WALLET_ADDRESS", "")
 ETH_WALLET_PRIVATE_KEY = resolve_secret("ETH_WALLET_PRIVATE_KEY")
 BRIDGE_ADMIN_PRIVATE_KEY = resolve_secret("BRIDGE_ADMIN_PRIVATE_KEY")
 
-BLOCKCHAIN_RPC_URL = os.getenv("BLOCKCHAIN_RPC_URL", "http://localhost:8202")
 GENESIS_WALLET_ADDRESS = os.getenv("GENESIS_WALLET_ADDRESS", "")
 GENESIS_WALLET_PRIVATE_KEY = resolve_secret("GENESIS_WALLET_PRIVATE_KEY")
 
@@ -221,21 +223,9 @@ _REFUND_FEE_AIT = Decimal("0.01")
 _REFUND_NONCE_LOCK = asyncio.Lock()
 _REFUND_NONCE_ATTEMPTS = 2
 _REFUND_MEMPOOL_LIMIT = 500
-# F3: page size for the BRIDGE_WITHDRAW scan and a per-poll page cap — a
-# backlog deeper than the cap drains over subsequent polls because every
-# fetched row is ledgered before the next page is fetched.
-_WITHDRAW_PAGE_SIZE = 50
-_MAX_PAGES_PER_POLL = 20
 
 _db_initialized = False
 _withdraw_polling_enabled: bool = True
-
-_NETWORK_CHAIN_IDS = {
-    "mainnet": 1,
-    "sepolia": 11155111,
-    "goerli": 5,
-    "holesky": 17000,
-}
 
 
 def _ensure_db() -> None:
@@ -244,14 +234,6 @@ def _ensure_db() -> None:
     if not _db_initialized:
         init_db()
         _db_initialized = True
-
-
-def _eth_chain_id() -> int:
-    """Return the Ethereum chain id for the configured network."""
-    try:
-        return int(ETH_NETWORK)
-    except _OPS_ERRORS:
-        return _NETWORK_CHAIN_IDS.get(ETH_NETWORK.lower(), 11155111)
 
 
 def _release_private_key() -> str:
@@ -276,15 +258,6 @@ def _validate_release_key() -> tuple[str, str] | tuple[None, str]:
     if canonical_address(derived).lower() != canonical_address(ETH_WALLET_ADDRESS).lower():
         return (None, f"Release key derives to {derived}, expected {ETH_WALLET_ADDRESS}")
     return (key, "")
-
-
-def _is_valid_eth_address(address: str) -> bool:
-    """Return True if ``address`` is a canonical 42-character 0x address."""
-    try:
-        normalized = canonical_address(address)
-    except _OPS_ERRORS:
-        return False
-    return normalized.startswith("0x") and len(normalized) == 42
 
 
 async def _post_eth_rpc(payload: Any, timeout: float, *, url: str | None = None) -> httpx.Response:
@@ -389,120 +362,6 @@ async def _release_gas_limit(to_address: str, amount_eth: Decimal) -> int:
     return limit
 
 
-class ReserveUnknownError(RuntimeError):
-    """#3072: a reserve term could not be read — the float gate must fail
-    closed. An unknown reserve is an operator page, not a zero."""
-
-
-class ReserveQueuedError(RuntimeError):
-    """#3331: a reserve/cap gate refused the release — the row was parked
-    in 'insufficient_reserve' and must be retried later, never resolved
-    as a release failure. Supersedes #3328's InsufficientReserveError:
-    same park-and-retry mechanism, now covering the whole cap family."""
-
-
-def _reserve_unknown(term: str, exc: BaseException) -> None:
-    logger.critical(
-        "ETH float reserve term %r UNKNOWN (%s: %s) — outgoing ETH payouts fail closed this pass",
-        term,
-        type(exc).__name__,
-        exc,
-    )
-    raise ReserveUnknownError(f"ETH reserve term {term!r} unreadable: {exc}") from exc
-
-
-def _reserve_term(term: str, reader: Any, *args: Any, missing_table_zero: bool = True, **kwargs: Any) -> Decimal:
-    """#3072: classify one reserve term as unprovisioned / healthy / unknown.
-
-    ``missing_table_zero`` covers pre-feature databases that legitimately
-    lack the term's tables (pre-ETH-10 sell locks, pre-phase-3 exchange
-    settlements) — ``no such table`` is zero liability there. Every other
-    read failure — lock contention, corrupt file, permission drift, a
-    missing table where the schema should exist — is UNKNOWN and
-    propagates as :class:`ReserveUnknownError` so payout lanes fail
-    closed instead of paying out custodied funds they cannot see.
-    """
-    try:
-        return cast(Decimal, reader(*args, **kwargs))
-    except sqlite3.OperationalError as e:
-        if missing_table_zero and "no such table" in str(e).lower():
-            return Decimal("0")
-        _reserve_unknown(term, e)
-    except Exception as e:  # noqa: BLE001 - any read fault is unknown, never zero
-        _reserve_unknown(term, e)
-    raise AssertionError("unreachable")  # pragma: no cover
-
-
-def _pending_eth_reserve(
-    exclude_sell_lock: str | None = None,
-    exclude_settlement: str | None = None,
-    exclude_withdrawal: str | None = None,
-) -> Decimal:
-    """Sum of ETH currently allocated to pending or insufficient-reserve withdrawals.
-
-    Includes pending sell-escrow locks (ETH-10), open exchange
-    settlements (ETH-8 phase 3), and uncommitted exchange prepaid
-    deposits (#3045): all lanes draw from the same bridge-wallet float,
-    so each side's reserve check must see the others' claims. The
-    sell-side sum excludes 'failed' rows.
-
-    ``exclude_sell_lock``/``exclude_settlement`` (#2894) let a release
-    pass discount the row it is about to pay — that row's eth_amount is
-    already inside the payment's ``required``, so leaving it in the
-    reserve double-counts it and max-size releases can never clear the
-    available-balance gate. ``exclude_withdrawal`` (#3329) is the same
-    discount for the withdrawals term: the row being released is 'pending'
-    and its amount_eth sits in both ``required`` and this sum.
-
-    #3072: every term is three-state — unprovisioned (zero), healthy
-    (value), unknown (read failure). Unknown raises
-    :class:`ReserveUnknownError`; the payout lanes let it propagate so a
-    database fault blocks releases instead of silently spending custodied
-    liabilities.
-    """
-    from .bridge_db import get_exchange_pending_eth_reserve, get_pending_withdrawals, get_sell_pending_eth_reserve
-
-    withdraw_sum = _reserve_term(
-        "withdrawals",
-        lambda: Decimal(
-            sum(
-                (
-                    Decimal(w["amount_eth"])
-                    for w in get_pending_withdrawals()
-                    if exclude_withdrawal is None or w["ait_tx_hash"] != exclude_withdrawal
-                ),
-                Decimal("0"),
-            )
-        ),
-        missing_table_zero=True,
-    )
-    sell_sum = _reserve_term(
-        "sell_locks",
-        get_sell_pending_eth_reserve,
-        exclude_ait_tx_hash=exclude_sell_lock,
-    )
-    exchange_sum = _reserve_term(
-        "exchange_settlements",
-        get_exchange_pending_eth_reserve,
-        exclude_id=exclude_settlement,
-    )
-    # #3045: open funded BUY debits are prepaid ETH sitting in this same
-    # float — deposits minus committed trade cost is still claimable
-    # backing, invisible to the settlement-rows term until a trade
-    # matches. Lazy import: exchange_settlement_monitor imports this
-    # module, so a top-level import would cycle. missing_table_zero=False:
-    # an exchange.db that exists but lacks the prepaid tables is a schema
-    # mismatch — unknown, not unprovisioned.
-    from .exchange_settlement_monitor import exchange_prepaid_float_liability
-
-    prepaid_sum = _reserve_term(
-        "exchange_prepaid",
-        exchange_prepaid_float_liability,
-        missing_table_zero=False,
-    )
-    return withdraw_sum + sell_sum + exchange_sum + prepaid_sum
-
-
 def _sign_release_tx(
     account: Any,
     to_address: str,
@@ -603,25 +462,6 @@ async def _update_status_with_retry(
             if attempt < _STATUS_PERSIST_ATTEMPTS - 1:
                 await asyncio.sleep(_STATUS_PERSIST_DELAYS[attempt])
     raise RuntimeError(f"could not persist withdrawal {ait_tx_hash} status {status}: {last_exc}")
-
-
-def _withdrawal_release_intent_recorded(ait_tx_hash: str) -> bool:
-    """#3327/#3328: True when the row carries a persisted release intent.
-
-    The intent write (``eth_tx_hash`` + ``release_nonce``) lands before
-    broadcast; only a failure AFTER it may reach the not-sent resolver.
-    A pre-intent failure — gas/estimate RPC, balance read, low float,
-    release-key or flock fault — left nothing on chain, so the row must
-    stay open for retry, never be refunded as 'not_sent'. An unreadable
-    row answers False: leaving it is always the safe side.
-    """
-    try:
-        row = get_withdrawal_by_ait_tx_hash(ait_tx_hash)
-    except Exception:  # noqa: BLE001 - unreadable row: do not resolve blind
-        return False
-    if not row:
-        return False
-    return bool(row.get("eth_tx_hash") or row.get("release_nonce") is not None)
 
 
 async def _release_eth_for_withdrawal(
@@ -775,91 +615,6 @@ async def _record_rejected_withdrawal(
     if gross_ait >= _REFUND_FEE_AIT:
         # The row was just inserted 'rejected' — CAS on that observed status.
         await _refund_withdrawal(ait_tx_hash, sender, gross_ait, reason, expected_statuses={"rejected"})
-
-
-def is_transient_rpc_error(exc: BaseException) -> bool:
-    """True for httpx transport-level failures against the chain RPC.
-
-    Connect/timeout/pool/protocol errors mean the request never got a
-    response — the expected shape of a co-located ``aitbc-blockchain-rpc``
-    restart during a deploy, or a dropped connection. They self-heal on the
-    next poll and are warning-class (#2753: a routine restart produced four
-    ERROR lines in one cycle and tripped AITBCJournalErrors). A real RPC
-    outage still surfaces through the rpc unit's own alerting.
-    """
-    return isinstance(exc, httpx.TransportError)
-
-
-class PollSkipWarner:
-    """Rate-limits 'poll skipped' warnings for the bridge monitor loops.
-
-    A skipped poll used to be invisible: the summary only reaches the loop's
-    DEBUG path, so a dead key slot or config drift stalled the settlement and
-    refund lanes for ~2 days with zero log lines (#2354 — the 19→21 Nov
-    ait-sell-escrow outage). The first skip warns immediately; while skips
-    persist it re-warns every ``interval_seconds`` with the consecutive count.
-    """
-
-    def __init__(self, log: Any, *, interval_seconds: float = 900.0) -> None:
-        self._log = log
-        self._interval = interval_seconds
-        self._last_warn = 0.0
-        self.streak = 0
-
-    def note(self, summary: dict[str, Any], label: str) -> None:
-        """Record one poll summary; warn on the skip transition and periodically."""
-        if not summary.get("skipped"):
-            self.streak = 0
-            return
-        self.streak += 1
-        now = time.monotonic()
-        if now - self._last_warn < self._interval:
-            return
-        self._last_warn = now
-        self._log.warning(
-            "%s poll skipped (%d consecutive): %s",
-            label,
-            self.streak,
-            summary.get("reason", "unknown"),
-        )
-
-
-def tx_sealed_confirmed(tx: dict[str, Any]) -> bool:
-    """#1916: sealed-for-money-movement means ``status == 'confirmed'`` AND a
-    ``block_height``. ``sync_block_import`` stores apply-failed txs as
-    ``status='failed'`` WITH a block_height — height alone is not proof the
-    AIT leg applied, and a failed leg must never release real value."""
-    return tx.get("block_height") is not None and (tx.get("status") or "") == "confirmed"
-
-
-def canonical_recheck_verdict(canonical: dict[str, Any] | None) -> tuple[str, str | None]:
-    """#2920: classify the canonical re-check view before release.
-
-    Returns ``("orphaned", reason)`` when the tx provably left the chain or
-    its AIT leg failed, ``("pending", None)`` for the unsealed views —
-    ``state == 'pending'`` (pooled but unsealed, a reorged-out withdraw
-    awaiting re-seal) and ``status == 'rejected'`` (apply-rejected, a
-    documented NON-terminal listing: the identical tx can still seal,
-    #2745/#3326) — and ``("confirmed", None)`` when the sealed canonical
-    row may proceed to the depth check."""
-    if canonical is None:
-        return "orphaned", "withdraw tx no longer sealed in the canonical chain — the reorg un-burned the AIT"
-    if canonical.get("state") == "pending" or (canonical.get("status") or "") in ("pending", "rejected"):
-        return "pending", None
-    if (canonical.get("status") or "") != "confirmed":
-        return "orphaned", f"canonical AIT leg status {canonical.get('status')!r} — the burn never applied"
-    return "confirmed", None
-
-
-async def _fetch_withdraw_tx(ait_tx_hash: str) -> dict[str, Any] | None:
-    """Canonical view of a BRIDGE_WITHDRAW tx, or None if the chain no longer seals it."""
-    async with httpx.AsyncClient(timeout=10.0) as client:
-        response = await client.get(f"{BLOCKCHAIN_RPC_URL}/rpc/transaction/{ait_tx_hash}")
-        if response.status_code == 404:
-            return None
-        response.raise_for_status()
-        data = response.json()
-        return cast(dict[str, Any], data) if isinstance(data, dict) else None
 
 
 async def _supersede_orphaned_withdrawal(tx: dict[str, Any]) -> str:
@@ -1172,12 +927,6 @@ async def _price_record_and_release(
         return "released"
 
 
-def _receipt_status(receipt: dict[str, Any]) -> int:
-    """Normalize an eth_getTransactionReceipt status (hex string or int) to int."""
-    status = receipt.get("status")
-    return int(status, 16) if isinstance(status, str) else int(status or 0)
-
-
 async def _release_receipt_outcome(eth_tx_hash: str) -> str | None:
     """Outcome for the recorded hash: 'sent'/'not_sent'/'unknown', or None
     when the hash is absent from the chain entirely (fall back to nonce)."""
@@ -1255,25 +1004,6 @@ async def _release_nonce_outcome(row: dict[str, Any]) -> tuple[str | None, str |
     if pending > nonce:
         return "unknown", "nonce_pending"
     return None, None
-
-
-def _release_intent_age_seconds(row: dict[str, Any]) -> float:
-    """Seconds since the release intent was persisted for this row.
-
-    ``released_at`` is refreshed by every non-terminal status write on both
-    withdrawal rows and sell locks — for an in-flight row it is the moment
-    the 'releasing'/'releasing_retry' intent (nonce + deterministic hash)
-    was written, i.e. the broadcast time. A missing or unparseable value
-    means infinitely old — no grace — so crash-recovery rows keep their
-    previous resolution.
-    """
-    raw = row.get("released_at")
-    if not raw:
-        return float("inf")
-    try:
-        return (utc_now() - parse_stored(raw)).total_seconds()
-    except (TypeError, ValueError):
-        return float("inf")
 
 
 async def _confirm_release_absence(row: dict[str, Any]) -> bool:
@@ -1534,40 +1264,6 @@ async def _resume_unfinished_releases() -> dict[str, int]:
             resolved["still_open"] += 1
             logger.error("Resume check failed for withdrawal %s: %s", row.get("ait_tx_hash"), e)
     return resolved
-
-
-async def get_bridge_withdraw_transactions(before_id: int | None = None) -> list[dict[str, Any]]:
-    """Fetch a page of BRIDGE_WITHDRAW transactions, newest first.
-
-    ``before_id`` pages backwards: pass the lowest ``transaction_id`` seen
-    so far to fetch the next-older page (F3 — a burst larger than the page
-    size must not strand rows beyond the first 50).
-    """
-    async with httpx.AsyncClient(timeout=10.0) as client:
-        url = f"{BLOCKCHAIN_RPC_URL}/rpc/transactions"
-        params: dict[str, str | int] = {
-            "transaction_type": "BRIDGE_WITHDRAW",
-            "limit": _WITHDRAW_PAGE_SIZE,
-        }
-        if before_id is not None:
-            params["before_id"] = before_id
-        response = await client.get(url, params=params)
-        response.raise_for_status()
-        data = response.json()
-        if isinstance(data, dict):
-            return cast(list[dict[str, Any]], data.get("transactions", []))
-        if isinstance(data, list):
-            return cast(list[dict[str, Any]], data)
-        return []
-
-
-async def _fetch_chain_head_height() -> int | None:
-    """Current chain head height, or None when the RPC cannot say."""
-    async with httpx.AsyncClient(timeout=10.0) as client:
-        response = await client.get(f"{BLOCKCHAIN_RPC_URL}/rpc/height")
-        response.raise_for_status()
-        height = response.json().get("height")
-        return int(height) if height is not None else None
 
 
 async def _awaiting_row_pricing_and_gate(

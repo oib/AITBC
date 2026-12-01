@@ -1,0 +1,243 @@
+"""Shared helpers for the bridge withdrawal monitor (#3803 split).
+
+Leaf utilities extracted from ``bridge_withdraw_monitor`` under the
+module-size ratchet: pure predicates, chain-RPC read helpers, the
+skip-warning rate limiter, and small config constants. Everything here is
+self-contained — no imports back into the monitor — and the monitor
+re-exports every name so ``wdm.X`` callers and monkeypatch sites resolve
+exactly as before.
+"""
+
+from __future__ import annotations
+
+import os
+import sqlite3
+import time
+from decimal import InvalidOperation
+from typing import Any, cast
+
+import httpx
+from eth_keys.exceptions import BadSignature
+from eth_utils.exceptions import ValidationError as EthValidationError
+
+from aitbc.crypto.signature_recovery import canonical_address
+from aitbc_errors import AITBCError
+from wallet_app.utc_time import parse_stored, utc_now
+
+from .bridge_db import get_withdrawal_by_ait_tx_hash
+
+# Expected failure surface: ETH/EVM RPC HTTP I/O (httpx), lazy eth_*
+# imports (ImportError), key/address decode (ValueError/TypeError),
+# sqlite bridge-store errors, Decimal/JSON decode, and data-shape errors.
+# RuntimeError covers abort-style raises; genuine BaseExceptions still
+# propagate (#1862).
+_OPS_ERRORS = (
+    ImportError,
+    OSError,
+    ValueError,
+    InvalidOperation,
+    KeyError,
+    TypeError,
+    AttributeError,
+    RuntimeError,
+    httpx.HTTPError,
+    sqlite3.Error,
+    AITBCError,
+    BadSignature,
+    EthValidationError,
+)
+
+ETH_NETWORK = os.getenv("ETH_NETWORK", "sepolia")
+BLOCKCHAIN_RPC_URL = os.getenv("BLOCKCHAIN_RPC_URL", "http://localhost:8202")
+# F3: page size for the BRIDGE_WITHDRAW scan and a per-poll page cap — a
+# backlog deeper than the cap drains over subsequent polls because every
+# fetched row is ledgered before the next page is fetched.
+_WITHDRAW_PAGE_SIZE = 50
+_MAX_PAGES_PER_POLL = 20
+
+_NETWORK_CHAIN_IDS = {
+    "mainnet": 1,
+    "sepolia": 11155111,
+    "goerli": 5,
+    "holesky": 17000,
+}
+
+
+def _eth_chain_id() -> int:
+    """Return the Ethereum chain id for the configured network."""
+    try:
+        return int(ETH_NETWORK)
+    except _OPS_ERRORS:
+        return _NETWORK_CHAIN_IDS.get(ETH_NETWORK.lower(), 11155111)
+
+
+def _is_valid_eth_address(address: str) -> bool:
+    """Return True if ``address`` is a canonical 42-character 0x address."""
+    try:
+        normalized = canonical_address(address)
+    except _OPS_ERRORS:
+        return False
+    return normalized.startswith("0x") and len(normalized) == 42
+
+
+def is_transient_rpc_error(exc: BaseException) -> bool:
+    """True for httpx transport-level failures against the chain RPC.
+
+    Connect/timeout/pool/protocol errors mean the request never got a
+    response — the expected shape of a co-located ``aitbc-blockchain-rpc``
+    restart during a deploy, or a dropped connection. They self-heal on the
+    next poll and are warning-class (#2753: a routine restart produced four
+    ERROR lines in one cycle and tripped AITBCJournalErrors). A real RPC
+    outage still surfaces through the rpc unit's own alerting.
+    """
+    return isinstance(exc, httpx.TransportError)
+
+
+class PollSkipWarner:
+    """Rate-limits 'poll skipped' warnings for the bridge monitor loops.
+
+    A skipped poll used to be invisible: the summary only reaches the loop's
+    DEBUG path, so a dead key slot or config drift stalled the settlement and
+    refund lanes for ~2 days with zero log lines (#2354 — the 19→21 Nov
+    ait-sell-escrow outage). The first skip warns immediately; while skips
+    persist it re-warns every ``interval_seconds`` with the consecutive count.
+    """
+
+    def __init__(self, log: Any, *, interval_seconds: float = 900.0) -> None:
+        self._log = log
+        self._interval = interval_seconds
+        self._last_warn = 0.0
+        self.streak = 0
+
+    def note(self, summary: dict[str, Any], label: str) -> None:
+        """Record one poll summary; warn on the skip transition and periodically."""
+        if not summary.get("skipped"):
+            self.streak = 0
+            return
+        self.streak += 1
+        now = time.monotonic()
+        if now - self._last_warn < self._interval:
+            return
+        self._last_warn = now
+        self._log.warning(
+            "%s poll skipped (%d consecutive): %s",
+            label,
+            self.streak,
+            summary.get("reason", "unknown"),
+        )
+
+
+def tx_sealed_confirmed(tx: dict[str, Any]) -> bool:
+    """#1916: sealed-for-money-movement means ``status == 'confirmed'`` AND a
+    ``block_height``. ``sync_block_import`` stores apply-failed txs as
+    ``status='failed'`` WITH a block_height — height alone is not proof the
+    AIT leg applied, and a failed leg must never release real value."""
+    return tx.get("block_height") is not None and (tx.get("status") or "") == "confirmed"
+
+
+def canonical_recheck_verdict(canonical: dict[str, Any] | None) -> tuple[str, str | None]:
+    """#2920: classify the canonical re-check view before release.
+
+    Returns ``("orphaned", reason)`` when the tx provably left the chain or
+    its AIT leg failed, ``("pending", None)`` for the unsealed views —
+    ``state == 'pending'`` (pooled but unsealed, a reorged-out withdraw
+    awaiting re-seal) and ``status == 'rejected'`` (apply-rejected, a
+    documented NON-terminal listing: the identical tx can still seal,
+    #2745/#3326) — and ``("confirmed", None)`` when the sealed canonical
+    row may proceed to the depth check."""
+    if canonical is None:
+        return "orphaned", "withdraw tx no longer sealed in the canonical chain — the reorg un-burned the AIT"
+    if canonical.get("state") == "pending" or (canonical.get("status") or "") in ("pending", "rejected"):
+        return "pending", None
+    if (canonical.get("status") or "") != "confirmed":
+        return "orphaned", f"canonical AIT leg status {canonical.get('status')!r} — the burn never applied"
+    return "confirmed", None
+
+
+async def _fetch_withdraw_tx(ait_tx_hash: str) -> dict[str, Any] | None:
+    """Canonical view of a BRIDGE_WITHDRAW tx, or None if the chain no longer seals it."""
+    async with httpx.AsyncClient(timeout=10.0) as client:
+        response = await client.get(f"{BLOCKCHAIN_RPC_URL}/rpc/transaction/{ait_tx_hash}")
+        if response.status_code == 404:
+            return None
+        response.raise_for_status()
+        data = response.json()
+        return cast(dict[str, Any], data) if isinstance(data, dict) else None
+
+
+def _withdrawal_release_intent_recorded(ait_tx_hash: str) -> bool:
+    """#3327/#3328: True when the row carries a persisted release intent.
+
+    The intent write (``eth_tx_hash`` + ``release_nonce``) lands before
+    broadcast; only a failure AFTER it may reach the not-sent resolver.
+    A pre-intent failure — gas/estimate RPC, balance read, low float,
+    release-key or flock fault — left nothing on chain, so the row must
+    stay open for retry, never be refunded as 'not_sent'. An unreadable
+    row answers False: leaving it is always the safe side.
+    """
+    try:
+        row = get_withdrawal_by_ait_tx_hash(ait_tx_hash)
+    except Exception:  # noqa: BLE001 - unreadable row: do not resolve blind
+        return False
+    if not row:
+        return False
+    return bool(row.get("eth_tx_hash") or row.get("release_nonce") is not None)
+
+
+def _receipt_status(receipt: dict[str, Any]) -> int:
+    """Normalize an eth_getTransactionReceipt status (hex string or int) to int."""
+    status = receipt.get("status")
+    return int(status, 16) if isinstance(status, str) else int(status or 0)
+
+
+def _release_intent_age_seconds(row: dict[str, Any]) -> float:
+    """Seconds since the release intent was persisted for this row.
+
+    ``released_at`` is refreshed by every non-terminal status write on both
+    withdrawal rows and sell locks — for an in-flight row it is the moment
+    the 'releasing'/'releasing_retry' intent (nonce + deterministic hash)
+    was written, i.e. the broadcast time. A missing or unparseable value
+    means infinitely old — no grace — so crash-recovery rows keep their
+    previous resolution.
+    """
+    raw = row.get("released_at")
+    if not raw:
+        return float("inf")
+    try:
+        return (utc_now() - parse_stored(raw)).total_seconds()
+    except (TypeError, ValueError):
+        return float("inf")
+
+
+async def get_bridge_withdraw_transactions(before_id: int | None = None) -> list[dict[str, Any]]:
+    """Fetch a page of BRIDGE_WITHDRAW transactions, newest first.
+
+    ``before_id`` pages backwards: pass the lowest ``transaction_id`` seen
+    so far to fetch the next-older page (F3 — a burst larger than the page
+    size must not strand rows beyond the first 50).
+    """
+    async with httpx.AsyncClient(timeout=10.0) as client:
+        url = f"{BLOCKCHAIN_RPC_URL}/rpc/transactions"
+        params: dict[str, str | int] = {
+            "transaction_type": "BRIDGE_WITHDRAW",
+            "limit": _WITHDRAW_PAGE_SIZE,
+        }
+        if before_id is not None:
+            params["before_id"] = before_id
+        response = await client.get(url, params=params)
+        response.raise_for_status()
+        data = response.json()
+        if isinstance(data, dict):
+            return cast(list[dict[str, Any]], data.get("transactions", []))
+        if isinstance(data, list):
+            return cast(list[dict[str, Any]], data)
+        return []
+
+
+async def _fetch_chain_head_height() -> int | None:
+    """Current chain head height, or None when the RPC cannot say."""
+    async with httpx.AsyncClient(timeout=10.0) as client:
+        response = await client.get(f"{BLOCKCHAIN_RPC_URL}/rpc/height")
+        response.raise_for_status()
+        height = response.json().get("height")
+        return int(height) if height is not None else None
