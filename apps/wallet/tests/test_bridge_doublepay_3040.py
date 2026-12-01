@@ -21,8 +21,9 @@ import pytest
 
 
 class _Resp:
-    def __init__(self, data):
+    def __init__(self, data, status_code: int = 200):
         self._data = data
+        self.status_code = status_code
 
     def raise_for_status(self):
         pass
@@ -35,6 +36,38 @@ class _NonceClient:
     @staticmethod
     async def get(url, **kwargs):
         return _Resp({"nonce": 0})
+
+
+class _SealClient:
+    """SharedHttpClient fake for the #3314 verified-mint drain: account
+    view, empty mempool, sealed-tx tag lookup, per-hash seal status."""
+
+    account: dict = {"nonce": 0, "balance": 10**30}
+    tx_status: dict = {}
+    sealed_txs: list = []
+
+    @staticmethod
+    async def get(url, **kwargs):
+        if "/rpc/account/" in url:
+            return _Resp(_SealClient.account)
+        if url.endswith("/mempool"):
+            return _Resp({"transactions": []})
+        if "/rpc/transactions" in url:
+            return _Resp(list(_SealClient.sealed_txs))
+        if "/rpc/transaction/" in url:
+            tx_hash = url.rsplit("/", 1)[-1]
+            entry = _SealClient.tx_status.get(tx_hash)
+            if entry is None:
+                return _Resp({}, status_code=404)
+            return _Resp(entry, status_code=200)
+        return _Resp({})
+
+
+@pytest.fixture(autouse=True)
+def _reset_seal_client():
+    _SealClient.account = {"nonce": 0, "balance": 10**30}
+    _SealClient.tx_status = {}
+    _SealClient.sealed_txs = []
 
 
 class _PostClient:
@@ -168,43 +201,57 @@ def _arm_mint(monkeypatch, tmp_path: Path, post_outcome):
 
 class TestPostSubmitNeverRePends:
     """Once _submit_transfer returns a chain hash the TRANSFER may already
-    be broadcast — the completed/tx-hash CAS region must obey the same
-    ambiguity rule as the submit path: park 'failed', never 'pending'."""
+    be broadcast — the row must sit 'verified' (not re-mintable, not
+    adoptable) until the #3314 drain sees a confirmed seal. A DB fault in
+    the drain's completion write retries next poll; it must never re-pend
+    or park 'failed' on a paid transfer."""
 
     @pytest.mark.asyncio
-    async def test_completed_cas_sqlite_failure_parks_failed(self, tmp_path, monkeypatch):
-        """The deterministic #3040 shape: 'database is locked' on the
-        completed-CAS after broadcast. Unfixed code re-pends the row —
+    async def test_completed_cas_sqlite_failure_stays_verified(self, tmp_path, monkeypatch):
+        """The deterministic #3040 shape moved to the drain: 'database is
+        locked' on the completed CAS after a confirmed seal. The row must
+        stay 'verified' for the next poll — unfixed code would re-pend it,
         which the monitor then adopts and pays a second time."""
         bm, bridge_db, _db_path, deposit_id, recipient = _arm_mint(
             monkeypatch, tmp_path, _Resp({"transaction_hash": "0xpaid3040"})
         )
+        monkeypatch.setattr(bm, "SharedHttpClient", _SealClient)
+        tx_hash = "0xpaid3040"
+        _SealClient.tx_status = {tx_hash: {"status": "confirmed", "block_height": 9}}
+
+        await bm._mint_deposit(deposit_id, recipient, Decimal("100"))
+        assert bridge_db.get_deposit_by_id(deposit_id)["status"] == "verified"
 
         real_update = bm.update_deposit_status
 
-        def locked_on_completed(deposit_id_arg, status, **kwargs):
+        def locked_on_completed(dep_id, status, **kwargs):
             if status == "completed":
                 raise sqlite3.OperationalError("database is locked")
-            return real_update(deposit_id_arg, status, **kwargs)
+            return real_update(dep_id, status, **kwargs)
 
         monkeypatch.setattr(bm, "update_deposit_status", locked_on_completed)
 
-        await bm._mint_deposit(deposit_id, recipient, Decimal("100"))
+        counts = await bm._drain_verified_mints()
 
+        assert counts["error"] == 1
         row = bridge_db.get_deposit_by_id(deposit_id)
-        assert row["status"] == "failed"
+        assert row["status"] == "verified"
         assert deposit_id not in {d["id"] for d in bridge_db.get_pending_deposits()}
 
     @pytest.mark.asyncio
-    async def test_tx_hash_write_failure_keeps_completed(self, tmp_path, monkeypatch):
-        """The completed CAS landed but the tx-hash write hit the lock —
-        the row must stay 'completed' (paid marker kept), never 'failed'
-        or 'pending'."""
+    async def test_lost_hash_write_recovered_by_tag_lookup(self, tmp_path, monkeypatch):
+        """#3314: the best-effort hash write can lose — the drain then finds
+        the sealed mint by its payload.deposit_id tag, records the hash,
+        and completes. The paid deposit is never stranded 'verified'."""
         bm, bridge_db, _db_path, deposit_id, recipient = _arm_mint(
             monkeypatch, tmp_path, _Resp({"transaction_hash": "0xpaid3040"})
         )
+        monkeypatch.setattr(bm, "SharedHttpClient", _SealClient)
+        tx_hash = "0xpaid3040"
+        _SealClient.sealed_txs = [{"tx_hash": tx_hash, "payload": {"deposit_id": deposit_id}}]
+        _SealClient.tx_status = {tx_hash: {"status": "confirmed", "block_height": 9}}
 
-        def locked_tx_hash(deposit_id_arg, ait_tx_hash, **kwargs):
+        def locked_tx_hash(dep_id, ait_tx_hash, **kwargs):
             raise sqlite3.OperationalError("database is locked")
 
         monkeypatch.setattr(bm, "update_deposit_tx_hash", locked_tx_hash)
@@ -212,28 +259,44 @@ class TestPostSubmitNeverRePends:
         await bm._mint_deposit(deposit_id, recipient, Decimal("100"))
 
         row = bridge_db.get_deposit_by_id(deposit_id)
+        assert row["status"] == "verified"
+        assert not row.get("ait_tx_hash")
+
+        # Restore the real writer for the drain's recovery persist.
+        monkeypatch.setattr(bm, "update_deposit_tx_hash", bridge_db.update_deposit_tx_hash)
+
+        counts = await bm._drain_verified_mints()
+
+        assert counts["completed"] == 1
+        row = bridge_db.get_deposit_by_id(deposit_id)
         assert row["status"] == "completed"
+        assert row["ait_tx_hash"] == tx_hash
 
     @pytest.mark.asyncio
-    async def test_failed_park_write_failure_stays_verified(self, tmp_path, monkeypatch):
-        """Even the 'failed' park write can hit the lock — the row then
-        stays 'verified': still not re-mintable, still not adoptable by
-        the monitor (WALLET_LIFECYCLE), visible to the stranded alert."""
+    async def test_drain_write_failures_stay_verified(self, tmp_path, monkeypatch):
+        """Even the drain's terminal writes can hit the lock — the row
+        then stays 'verified': still not re-mintable, still not adoptable
+        by the monitor (WALLET_LIFECYCLE), visible to the stranded alert."""
         bm, bridge_db, _db_path, deposit_id, recipient = _arm_mint(
             monkeypatch, tmp_path, _Resp({"transaction_hash": "0xpaid3040"})
         )
-
-        real_update = bm.update_deposit_status
-
-        def locked_on_terminal(deposit_id_arg, status, **kwargs):
-            if status in ("completed", "failed"):
-                raise sqlite3.OperationalError("database is locked")
-            return real_update(deposit_id_arg, status, **kwargs)
-
-        monkeypatch.setattr(bm, "update_deposit_status", locked_on_terminal)
+        monkeypatch.setattr(bm, "SharedHttpClient", _SealClient)
+        _SealClient.tx_status = {"0xpaid3040": {"status": "confirmed", "block_height": 9}}
 
         await bm._mint_deposit(deposit_id, recipient, Decimal("100"))
 
+        real_update = bm.update_deposit_status
+
+        def locked_on_terminal(dep_id, status, **kwargs):
+            if status in ("completed", "failed"):
+                raise sqlite3.OperationalError("database is locked")
+            return real_update(dep_id, status, **kwargs)
+
+        monkeypatch.setattr(bm, "update_deposit_status", locked_on_terminal)
+
+        counts = await bm._drain_verified_mints()
+
+        assert counts["error"] == 1
         row = bridge_db.get_deposit_by_id(deposit_id)
         assert row["status"] == "verified"
         assert deposit_id not in {d["id"] for d in bridge_db.get_pending_deposits()}
