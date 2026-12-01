@@ -343,7 +343,10 @@ contract CrossChainBridge is Ownable, ReentrancyGuard, Pausable, EIP712 {
     }
 
     /**
-     * @dev Confirms a bridge request by a validator
+     * @dev Confirms a bridge request by a validator. #3578: gated by
+     * whenNotPaused like the rest of the bridge — during an emergency pause
+     * even a leaked validator key must not move PENDING requests to
+     * CONFIRMED.
      * @param requestId The bridge request ID
      * @param lockTxHash The transaction hash of the lock transaction
      * @param signature Validator signature
@@ -355,6 +358,7 @@ contract CrossChainBridge is Ownable, ReentrancyGuard, Pausable, EIP712 {
     )
         external
         onlyActiveValidator
+        whenNotPaused
         validRequest(requestId)
     {
         BridgeRequest storage request = bridgeRequests[requestId];
@@ -398,10 +402,13 @@ contract CrossChainBridge is Ownable, ReentrancyGuard, Pausable, EIP712 {
      * stuck-request case: validators may stop confirming once the threshold
      * was already reachable (e.g. a validator was removed after confirming),
      * and no further confirmBridge call may ever arrive to flip the state.
+     * #3578: gated by whenNotPaused — the permissionless path must not move
+     * requests to CONFIRMED during an emergency pause either.
      */
     function finalizeConfirmed(uint256 requestId)
         external
         nonReentrant
+        whenNotPaused
         validRequest(requestId)
     {
         BridgeRequest storage request = bridgeRequests[requestId];
