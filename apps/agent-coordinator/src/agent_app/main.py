@@ -1,4 +1,6 @@
+import argparse
 import os
+from ipaddress import ip_address
 
 import uvicorn
 from fastapi import FastAPI
@@ -85,7 +87,17 @@ if _install_auth_reload_signal is not None:
     _install_auth_reload_signal()
 
 
-def main() -> None:
+def _is_loopback(host: str) -> bool:
+    try:
+        return ip_address(host).is_loopback
+    except ValueError:
+        return False
+
+
+def main(*, bind_host: str | None = None, allow_non_loopback: bool = False) -> None:
+    host = settings.host if bind_host is None else bind_host
+    if not allow_non_loopback and not _is_loopback(host):
+        raise SystemExit("Non-loopback binds require --allow-non-loopback")
     # #3467: pass the already-built app object so uvicorn does not re-import
     # ``agent_app.main`` — the import-string form ran ``create_app()``,
     # ``configure_logging()`` and the SIGHUP install a second time and leaked
@@ -93,7 +105,7 @@ def main() -> None:
     reload_enabled = os.getenv("UVICORN_RELOAD", "false").lower() in ("true", "1", "yes")
     uvicorn.run(
         "agent_app.main:app" if reload_enabled else app,
-        host=settings.host,
+        host=host,
         port=settings.port,
         reload=reload_enabled,
         log_level="warning",
@@ -102,4 +114,8 @@ def main() -> None:
 
 
 if __name__ == "__main__":
-    main()
+    parser = argparse.ArgumentParser()
+    parser.add_argument("--bind-host")
+    parser.add_argument("--allow-non-loopback", action="store_true")
+    args = parser.parse_args()
+    main(bind_host=args.bind_host, allow_non_loopback=args.allow_non_loopback)

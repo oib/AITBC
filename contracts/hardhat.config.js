@@ -83,7 +83,10 @@ const config = {
   },
 
   paths: {
-    sources: "./contracts",
+    // test/mocks holds test-only contracts (e.g. MockVerifier) that must stay
+    // out of contracts/contracts/ — the production source tree forge treats as
+    // src. Hardhat still compiles them so mocha tests can deployContract them.
+    sources: ["./contracts", "./test/mocks"],
     artifacts: "./artifacts",
     // Hardhat 3 compiles and runs Solidity tests natively, and its default test path is
     // ./test -- which is Foundry's (`test = "test"` in foundry.toml). Left at the default,

@@ -32,6 +32,7 @@ import asyncio
 import json
 import os
 from dataclasses import dataclass
+from datetime import timedelta
 
 from wallet_app.rpc_parse import require_account_view
 from wallet_app.utc_time import parse_stored, utc_now
@@ -56,6 +57,7 @@ from .bridge_db import (
     init_db,
     insert_sell_lock,
     monitor_mark,
+    purge_old_sell_quotes,
     update_sell_lock_status as update_sell_lock_status,
     update_sell_quote_status,
 )
@@ -68,6 +70,7 @@ from .sell_escrow_settlement import (
     _FEE_FLOAT_DEFICIT_MARK as _FEE_FLOAT_DEFICIT_MARK,
     _SELL_BINDING_STATUSES as _SELL_BINDING_STATUSES,
     _SELL_STATUS_HANDLERS as _SELL_STATUS_HANDLERS,
+    _check_inbound_lock as _check_inbound_lock,
     _eth_for_lock_at_quote as _eth_for_lock_at_quote,
     _escrow_sweep as _escrow_sweep,
     _exchange_inflight_sweep as _exchange_inflight_sweep,
@@ -104,6 +107,24 @@ logger = get_logger(__name__)
 _db_initialized = False
 _sell_polling_enabled: bool = True
 
+# #3350: loop liveness for the status document and the quote gate.
+# ``alive`` is tri-state: None = the loop has never run in this process
+# (tests, CLI probes — liveness unknown, not proven dead), True = inside
+# sell_monitor_loop, False = the loop ran and exited. ``last_poll_at`` is
+# the last completed poll_sells_once attempt.
+_sell_monitor_state: dict[str, Any] = {"alive": None, "last_poll_at": None}
+
+# Startup-validation retry: a transient key-slot failure (credential
+# runtime dir not ready, decrypt timeout) must not end the lane — the loop
+# retries with exponential backoff capped at the poll interval's scale.
+_SELL_STARTUP_RETRY_INITIAL_SECONDS = 5.0
+_SELL_STARTUP_RETRY_MAX_SECONDS = 300.0
+
+
+def sell_monitor_liveness() -> dict[str, Any]:
+    """Monitor-loop liveness for status surfaces — see ``_sell_monitor_state``."""
+    return dict(_sell_monitor_state)
+
 
 # A row in one of these statuses holds a persisted sweep intent (escrow
 # nonce + signed blob). Sweep serialization: at most one may exist; a new
@@ -131,6 +152,7 @@ class SellConfig:
     orphan_blocks: int
     sell_seal_depth: int
     quote_expiry_seconds: int
+    quote_retention_seconds: int
     poll_interval: int
 
 
@@ -161,6 +183,18 @@ def _positive_int_env(env: str, default: str) -> int:
     return value
 
 
+def _payout_fraction_env() -> Decimal:
+    """``BRIDGE_MAX_PAYOUT_FRACTION`` is a fraction: ``0 < f <= 1`` (#3357).
+
+    ``_decimal_env`` already refuses non-finite/non-positive; a value above
+    # 1 would size releases off more than the whole float.
+    """
+    value = _decimal_env("BRIDGE_MAX_PAYOUT_FRACTION", "0.5")
+    if value > 1:
+        raise ValueError(f"BRIDGE_MAX_PAYOUT_FRACTION={value} must be <= 1")
+    return value
+
+
 def _sell_config() -> SellConfig:
     """Parse and validate sell-escrow env config.
 
@@ -188,29 +222,59 @@ def _sell_config() -> SellConfig:
     if not chain_id:
         raise ValueError("CHAIN_ID not configured — refusing to sign escrow sweeps")
 
+    escrow_addr = canonical_address(escrow_address)
+    treasury_addr = canonical_address(treasury)
+    # #3357: treasury == escrow turns every orphan refund into an
+    # escrow→escrow sweep that locks again and refunds again — an endless
+    # loop burning the 0.01 AIT sweep fee each cycle.
+    if escrow_addr.lower() == treasury_addr.lower():
+        raise ValueError("SELL_TREASURY_ADDRESS must differ from AIT_SELL_ESCROW — escrow→escrow refunds loop forever")
+
+    max_eth_per_tx = _decimal_env("SELL_MAX_ETH_PER_TX", "0.01")
+    max_eth_per_day = _decimal_env("SELL_MAX_ETH_PER_DAY", "0.03")
+    min_reserve_eth = _decimal_env("ETH_WITHDRAW_MIN_RESERVE", "0.005")
+    max_payout_fraction = _payout_fraction_env()
+    release_deadline_seconds = _positive_int_env("SELL_RELEASE_DEADLINE", "3600")
+    orphan_blocks = _positive_int_env("SELL_LOCK_ORPHAN_BLOCKS", "150")
+    # #1269: AIT-side seal depth a sell lock must reach before the monitor
+    # spends anything on it (ETH release or AIT refund). Same convention as
+    # bridge_withdraw_monitor.WITHDRAW_SEAL_DEPTH: defaults to the
+    # deposit-side BRIDGE_CONFIRMATIONS (3); a tip-height lock can still
+    # reorg out, which would leave ETH released against un-sealed AIT.
+    # #2895: route through _positive_int_env — a raw int() accepted
+    # SELL_SEAL_DEPTH=0/-1, silently disabling the reorg gate.
+    sell_seal_depth = _positive_int_env("SELL_SEAL_DEPTH", os.getenv("BRIDGE_CONFIRMATIONS", "3"))
+    # #3357: an orphan window shorter than the seal depth refunds locks
+    # before the depth gate has had its say.
+    if orphan_blocks < sell_seal_depth:
+        raise ValueError(
+            f"SELL_LOCK_ORPHAN_BLOCKS ({orphan_blocks}) must be >= the sell seal depth ({sell_seal_depth}) — "
+            "a shorter orphan window refunds before the depth gate"
+        )
+    quote_expiry_seconds = _positive_int_env("SELL_QUOTE_EXPIRY_SECONDS", "900")
+    # #3363: dead quotes ('expired'/'locked', unreferenced by an open
+    # lock) are purged past this age — the table was never pruned, so
+    # every per-shop quote request and poll full-scanned history.
+    quote_retention_seconds = _positive_int_env("SELL_QUOTE_RETENTION_SECONDS", "604800")
+    poll_interval = _positive_int_env("SELL_POLL_INTERVAL", "30")
+
     return SellConfig(
-        escrow_address=canonical_address(escrow_address),
+        escrow_address=escrow_addr,
         escrow_wallet_path=wallet_path,
         escrow_credential_file=credential_file,
         escrow_credential_name=credential_name,
-        treasury_address=canonical_address(treasury),
+        treasury_address=treasury_addr,
         chain_id=chain_id,
-        max_eth_per_tx=_decimal_env("SELL_MAX_ETH_PER_TX", "0.01"),
-        max_eth_per_day=_decimal_env("SELL_MAX_ETH_PER_DAY", "0.03"),
-        min_reserve_eth=_decimal_env("ETH_WITHDRAW_MIN_RESERVE", "0.005"),
-        max_payout_fraction=_decimal_env("BRIDGE_MAX_PAYOUT_FRACTION", "0.5"),
-        release_deadline_seconds=_positive_int_env("SELL_RELEASE_DEADLINE", "3600"),
-        orphan_blocks=_positive_int_env("SELL_LOCK_ORPHAN_BLOCKS", "150"),
-        # #1269: AIT-side seal depth a sell lock must reach before the monitor
-        # spends anything on it (ETH release or AIT refund). Same convention as
-        # bridge_withdraw_monitor.WITHDRAW_SEAL_DEPTH: defaults to the
-        # deposit-side BRIDGE_CONFIRMATIONS (3); a tip-height lock can still
-        # reorg out, which would leave ETH released against un-sealed AIT.
-        # #2895: route through _positive_int_env — a raw int() accepted
-        # SELL_SEAL_DEPTH=0/-1, silently disabling the reorg gate.
-        sell_seal_depth=_positive_int_env("SELL_SEAL_DEPTH", os.getenv("BRIDGE_CONFIRMATIONS", "3")),
-        quote_expiry_seconds=_positive_int_env("SELL_QUOTE_EXPIRY_SECONDS", "900"),
-        poll_interval=_positive_int_env("SELL_POLL_INTERVAL", "30"),
+        max_eth_per_tx=max_eth_per_tx,
+        max_eth_per_day=max_eth_per_day,
+        min_reserve_eth=min_reserve_eth,
+        max_payout_fraction=max_payout_fraction,
+        release_deadline_seconds=release_deadline_seconds,
+        orphan_blocks=orphan_blocks,
+        sell_seal_depth=sell_seal_depth,
+        quote_expiry_seconds=quote_expiry_seconds,
+        quote_retention_seconds=quote_retention_seconds,
+        poll_interval=poll_interval,
     )
 
 
@@ -229,6 +293,8 @@ def sell_config_status() -> tuple[bool, str]:
         _sell_config()
     except ValueError as e:
         return (False, str(e))
+    if not wdm.release_lane_role_allows():
+        return (False, "BLOCKCHAIN_MODE is not 'hub' — release lanes are hub-only (#3336)")
     return (True, "")
 
 
@@ -244,11 +310,13 @@ def sell_status_document() -> dict[str, Any]:
     doc: dict[str, Any] = {
         "enabled": enabled,
         "reason": reason,
+        "auto_poll": is_sell_polling_enabled(),
         "feature_enabled": sell_feature_enabled(),
         "flags": {
             "bridge_enabled": bool(wdm.BRIDGE_ENABLED),
             "sell_escrow_enabled": os.getenv("SELL_ESCROW_ENABLED", "false").lower() == "true",
         },
+        "monitor": sell_monitor_liveness(),
         "config": None,
     }
     try:
@@ -266,6 +334,7 @@ def sell_status_document() -> dict[str, Any]:
         "release_deadline_seconds": cfg.release_deadline_seconds,
         "orphan_blocks": cfg.orphan_blocks,
         "quote_expiry_seconds": cfg.quote_expiry_seconds,
+        "quote_retention_seconds": cfg.quote_retention_seconds,
         "poll_interval": cfg.poll_interval,
         "escrow_wallet_configured": bool(cfg.escrow_wallet_path),
         "escrow_credential_configured": bool(cfg.escrow_credential_file and cfg.escrow_credential_name),
@@ -368,25 +437,49 @@ def _escrow_credential_password(cfg: SellConfig) -> str:
     return _credential_via_systemd_creds(cfg)
 
 
+def _check_key_slot_file(path: Any, what: str) -> None:
+    """The escrow wallet JSON gets the same custody check as the sealed
+    credential: absolute path, owned by root or the service account, and
+    readable by nobody else (#3358 — only the credential file was checked,
+    the key slot itself was not)."""
+    import stat
+    from pathlib import Path
+
+    path = Path(path)
+    if not path.is_absolute():
+        raise _CredentialMissing(f"{what} path not absolute")
+    try:
+        st = path.stat()
+    except OSError:
+        raise _CredentialMissing(f"{what} file missing or unreadable") from None
+    if st.st_uid not in (0, os.geteuid()):
+        raise _CredentialMissing(f"{what} file not owned by root or the service user")
+    if stat.S_IMODE(st.st_mode) != 0o600:
+        raise _CredentialMissing(f"{what} file mode not 0600")
+
+
 def _load_escrow_key(cfg: SellConfig) -> Any:
     """Decrypt the escrow key slot and return the private key object.
 
-    Mirrors aitbc_ops_signer.signer._load_wallet/_private_key: wallet JSON
-    carries ``address`` + ``private_key`` (``decrypt_value``-sealed dict or
-    hex). The key exists only inside the caller's frame.
+    Mirrors aitbc_ops_signer.signer._load_wallet/_private_key, tightened for
+    the escrow slot (#3358): the wallet JSON must be owner-only 0600, and
+    ``private_key`` must be a ``decrypt_value``-sealed dict — a plaintext
+    hex key in the slot is refused outright. The decrypted key exists only
+    inside the caller's frame.
     """
     from pathlib import Path
 
     from aitbc.security.encryption import decrypt_value
     from eth_keys import keys as eth_keys
 
-    data: dict[str, Any] = json.loads(Path(cfg.escrow_wallet_path).read_text())
+    wallet_path = Path(cfg.escrow_wallet_path)
+    _check_key_slot_file(wallet_path, "escrow wallet")
+    data: dict[str, Any] = json.loads(wallet_path.read_text())
     priv = data.get("private_key")
-    if isinstance(priv, dict):
-        priv = decrypt_value(priv, _escrow_credential_password(cfg))
-    if not isinstance(priv, str):
-        raise ValueError("escrow wallet carries no private_key")
-    hexkey = priv[2:] if priv.startswith("0x") else priv
+    if not isinstance(priv, dict):
+        raise ValueError("escrow wallet private_key must be credential-sealed — plaintext key material refused")
+    hexkey = decrypt_value(priv, _escrow_credential_password(cfg))
+    hexkey = hexkey[2:] if hexkey.startswith("0x") else hexkey
     key = eth_keys.PrivateKey(bytes.fromhex(hexkey))
     derived = key.public_key.to_checksum_address()
     if canonical_address(derived).lower() != cfg.escrow_address.lower():
@@ -421,16 +514,65 @@ async def _chain_height() -> int:
 
 # /rpc/transactions clamps ``limit`` server-side to at most 500 rows and an
 # omitted/0 limit now yields only the newest 100 (#1057/#2632). The escrow
-# scan contract is still "complete history" — paging backwards with
-# ``before_id`` cursors (the withdraw lane's #2918 pattern) restores it:
-# every poll walks to the oldest escrow-touching tx, so a burst of any
-# size can never evict an unprocessed lock from the scan window (#3042).
+# scan contract is "everything since the last poll, plus a bounded
+# re-check window" — paging backwards with ``before_id`` cursors (the
+# withdraw lane's #2918 pattern) restores coverage without re-walking
+# history: a persisted transaction_id high-water mark bounds the steady
+# state, a bounded window below it catches reorgs and in-place status
+# flips, and an owed-before_id cursor drains any tail a page cap or a
+# first-run oversized history leaves behind (#3349).
 _ESCROW_TX_PAGE_SIZE = 500
-# 200 pages = 100k escrow-touching transfers — orders of magnitude beyond
-# real escrow volume. Hitting the cap means the history is pathological;
-# the scan fails closed (the poll is skipped) rather than silently
-# truncating and stranding a lock the way the 100-row clamp did.
+# 200 pages = 100k escrow-touching transfers per fetch — orders of
+# magnitude beyond real per-poll volume. Hitting the cap no longer fails
+# the scan: the owed cursor records the unscanned tail and the next poll
+# drains it, so a dust-spam burst can never halt the lane permanently.
 _ESCROW_TX_MAX_PAGES = 200
+# Steady-state re-check window below the high-water mark, counted in
+# escrow-touching rows: enough to absorb a reorg's delete+reseat and any
+# in-place status upgrade (rejected->confirmed keeps its transaction_id)
+# without re-reading history.
+_ESCROW_SCAN_RECHECK_ROWS = 2_000
+# Owed-history drain budget per poll (40 pages = 20k rows) — a first-run
+# or flood-truncated tail drains over subsequent polls instead of
+# blocking the recent window.
+_ESCROW_SCAN_BACKLOG_PAGES = 40
+# Read-only probes (_find_escrow_outflow, _lock_sender) that miss inside
+# the scan window continue this many pages deeper looking for their one
+# target before giving the row back to the nonce/ledger logic.
+_ESCROW_DEEP_MAX_PAGES = 40
+
+_ESCROW_SCAN_HW_KEY = "escrow_transfer_scan_high_water"
+_ESCROW_SCAN_OWED_KEY = "escrow_transfer_scan_owed_before_id"
+
+
+def _monitor_state_int(key: str) -> int | None:
+    from .bridge_db import get_monitor_state
+
+    raw = get_monitor_state(key)
+    if raw is None:
+        return None
+    try:
+        return int(raw)
+    except (TypeError, ValueError):
+        return None
+
+
+def _escrow_scan_high_water() -> int | None:
+    """Highest transaction_id the escrow scan has observed (None = never)."""
+    return _monitor_state_int(_ESCROW_SCAN_HW_KEY)
+
+
+def _escrow_scan_owed() -> int | None:
+    """Deepest ``before_id`` the escrow scan still owes a first pass, or
+    None when every known row has been offered to the lanes."""
+    return _monitor_state_int(_ESCROW_SCAN_OWED_KEY)
+
+
+def _set_escrow_scan_state(high_water: int | None, owed: int | None) -> None:
+    from .bridge_db import set_monitor_state
+
+    set_monitor_state(_ESCROW_SCAN_HW_KEY, None if high_water is None else str(high_water))
+    set_monitor_state(_ESCROW_SCAN_OWED_KEY, None if owed is None else str(owed))
 
 
 async def _fetch_transfers_page(address: str, *, limit: int, before_id: int | None = None) -> list[dict[str, Any]]:
@@ -450,38 +592,135 @@ async def _fetch_transfers_page(address: str, *, limit: int, before_id: int | No
     return cast(list[dict[str, Any]], txs) if isinstance(txs, list) else []
 
 
-async def _fetch_transfers(address: str, limit: int = 0) -> list[dict[str, Any]]:
-    """TRANSFERs touching ``address`` (sender or recipient), newest first.
+def _escrow_page_min_id(page: list[dict[str, Any]]) -> int:
+    """Lowest ``transaction_id`` in a page — every row must carry one, or
+    the page cannot be paged past and the scan must fail closed."""
+    ids = [i for i in (t.get("transaction_id") for t in page) if isinstance(i, int) and not isinstance(i, bool)]
+    if len(ids) != len(page):
+        raise RuntimeError(
+            "escrow transfer page is missing transaction_id — cannot page backwards; refusing a possibly-truncated scan"
+        )
+    return min(ids)
 
-    ``limit=0`` (the default every escrow scan relies on) returns the
-    *complete* history: the server clamps a single request to its newest
-    page, so the fetch walks backwards with ``before_id`` cursors until a
-    short page proves history exhausted — the same cursor-paging the
-    withdraw lane adopted in #2918. Dedupe is by tx hash, so re-scanning
-    the full history every poll stays cheap, and a busy window with more
-    than a page of new transfers can never silently drop a lock. A page
-    missing ``transaction_id`` or the page cap aborts the fetch — a
-    truncated history must fail the scan, not hide a lock.
+
+async def _fetch_transfers_scan(address: str) -> list[dict[str, Any]]:
+    """This poll's escrow-transfer window — cursor-bounded (#3349).
+
+    Three regions, all newest-first ``before_id`` paging that terminates
+    on an *empty* page (``no more rows``), never on a short page — the
+    server's clamp may sit below the requested size, so only an empty
+    page proves the bottom:
+
+    1. Owed backlog — when ``escrow_transfer_scan_owed_before_id`` is set
+       (a first run or a cap-truncated tail), up to
+       ``_ESCROW_SCAN_BACKLOG_PAGES`` pages drain it per poll.
+    2. Recent window — every row newer than the persisted high-water
+       mark, plus ``_ESCROW_SCAN_RECHECK_ROWS`` rows below it for reorgs
+       and in-place upgrades.
+    3. Bottom — an empty page ends either walk; ``_ESCROW_TX_MAX_PAGES``
+       bounds each walk and a cap-hit persists the owed cursor instead of
+       raising, so the lane can never halt permanently on history size.
+
+    Cursor state is written only after both walks return — a mid-fetch
+    RPC failure persists nothing and the next poll simply re-covers the
+    same window.
     """
-    if limit:
-        # Explicit bounded read — one server-clamped page, no paging.
-        return await _fetch_transfers_page(address, limit=limit)
-    txs: list[dict[str, Any]] = []
+    hw = _escrow_scan_high_water()
+    owed = _escrow_scan_owed()
+    rows: list[dict[str, Any]] = []
+    max_seen = hw or 0
+
+    # Phase 1 — owed backlog (oldest region first; bounded per poll).
+    if owed is not None:
+        owed, max_seen = await _drain_escrow_backlog(address, owed, rows, max_seen)
+
+    # Phase 2 — recent window from the top.
+    floor, covered, max_seen = await _fetch_escrow_window(address, hw, rows, max_seen)
+    if not covered and (hw is None or owed is not None) and floor is not None:
+        # Cap-hit with coverage still owed: first run (hw None) or mid-drain.
+        # With hw set and no owed backlog, history was already fully covered
+        # once, so a cap-hit only truncates the re-check window (bounded by
+        # design) — nothing new is owed.
+        owed = floor if owed is None else min(owed, floor)
+
+    _set_escrow_scan_state(max_seen or None, owed)
+    return rows
+
+
+async def _drain_escrow_backlog(address: str, owed: int, rows: list[dict[str, Any]], max_seen: int) -> tuple[int | None, int]:
+    """Phase 1 of ``_fetch_transfers_scan`` — drain up to
+    ``_ESCROW_SCAN_BACKLOG_PAGES`` pages below the owed ``before_id``.
+    Returns the new owed cursor (None when the empty page proves the
+    backlog fully drained) and the highest transaction_id seen."""
+    before_id = owed
+    for _ in range(_ESCROW_SCAN_BACKLOG_PAGES):
+        page = await _fetch_transfers_page(address, limit=_ESCROW_TX_PAGE_SIZE, before_id=before_id)
+        if not page:
+            return None, max_seen  # bottom reached — backlog fully drained
+        rows.extend(page)
+        before_id = _escrow_page_min_id(page)
+        for t in page:
+            tid = t.get("transaction_id")
+            if isinstance(tid, int) and not isinstance(tid, bool) and tid > max_seen:
+                max_seen = tid
+    return before_id, max_seen
+
+
+async def _fetch_escrow_window(
+    address: str, hw: int | None, rows: list[dict[str, Any]], max_seen: int
+) -> tuple[int | None, bool, int]:
+    """Phase 2 of ``_fetch_transfers_scan`` — page from the top until the
+    empty page (bottom), the re-check window below ``hw`` is covered, or
+    ``_ESCROW_TX_MAX_PAGES`` caps the walk. Returns ``(floor, covered,
+    max_seen)``: ``floor`` is the deepest page's min transaction_id (None
+    when the very first page was empty), ``covered`` is False only when
+    the page cap hit — the caller decides whether that tail is owed."""
     before_id: int | None = None
+    page_min: int | None = None
+    recheck = 0
     for _ in range(_ESCROW_TX_MAX_PAGES):
         page = await _fetch_transfers_page(address, limit=_ESCROW_TX_PAGE_SIZE, before_id=before_id)
-        txs.extend(page)
-        if len(page) < _ESCROW_TX_PAGE_SIZE:
-            return txs
-        page_ids = [i for i in (t.get("transaction_id") for t in page) if isinstance(i, int) and not isinstance(i, bool)]
-        if len(page_ids) != len(page):
-            raise RuntimeError(
-                "escrow transfer page is missing transaction_id — cannot page backwards; refusing a possibly-truncated scan"
-            )
-        before_id = min(page_ids)
-    raise RuntimeError(
-        f"escrow transfer history exceeds {_ESCROW_TX_MAX_PAGES * _ESCROW_TX_PAGE_SIZE} rows — refusing a truncated scan"
-    )
+        if not page:
+            return page_min, True, max_seen  # empty page — reached the bottom
+        rows.extend(page)
+        page_min = _escrow_page_min_id(page)
+        before_id = page_min
+        for t in page:
+            tid = t.get("transaction_id")
+            if isinstance(tid, int) and not isinstance(tid, bool):
+                if tid > max_seen:
+                    max_seen = tid
+                if hw is not None and tid <= hw:
+                    recheck += 1
+        if hw is not None and page_min <= hw and recheck >= _ESCROW_SCAN_RECHECK_ROWS:
+            return page_min, True, max_seen  # window covered — steady state
+    return page_min, False, max_seen
+
+
+def _escrow_window_floor(txs: list[dict[str, Any]]) -> int | None:
+    """Lowest ``transaction_id`` in a fetched window — the ``before_id`` a
+    deep continuation (``_fetch_escrow_below``) resumes from. None when the
+    window is empty."""
+    ids = [t.get("transaction_id") for t in txs]
+    valid = [i for i in ids if isinstance(i, int) and not isinstance(i, bool)]
+    return min(valid) if valid else None
+
+
+async def _fetch_escrow_below(
+    address: str, before_id: int, *, max_pages: int = _ESCROW_DEEP_MAX_PAGES
+) -> list[dict[str, Any]]:
+    """Deep continuation for read-only probes that missed inside the scan
+    window — pages strictly older than ``before_id`` until an empty page,
+    ``max_pages``, or the target is found by the caller. Cursor-free: the
+    probe's coverage claim is the scan's, not this walk's."""
+    rows: list[dict[str, Any]] = []
+    for _ in range(max_pages):
+        page = await _fetch_transfers_page(address, limit=_ESCROW_TX_PAGE_SIZE, before_id=before_id)
+        if not page:
+            break
+        rows.extend(page)
+        before_id = _escrow_page_min_id(page)
+    return rows
 
 
 async def _fetch_tx_by_hash(tx_hash: str) -> dict[str, Any] | None:
@@ -578,72 +817,90 @@ def _exchange_lock_lane(quote_value: Any, ait_tx_hash: str | None = None) -> boo
 async def _scan_escrow_locks(cfg: SellConfig) -> dict[str, int]:
     """Record confirmed TRANSFERs to the escrow address as sell locks.
 
-    The fetch is deliberately unbounded (``limit=0`` — see
-    ``_fetch_transfers``): the scan sees the complete escrow history every
-    poll, so a burst of any size cannot hide a lock behind a page limit.
+    The fetch is cursor-bounded (``_fetch_transfers_scan``): each poll sees
+    every escrow-touching tx newer than the persisted high-water mark plus
+    a bounded re-check window — the scan cursor, not a page limit, is what
+    bounds the walk (#3349).
     """
-    txs = await _fetch_transfers(cfg.escrow_address, limit=0)
+    txs = await _fetch_transfers_scan(cfg.escrow_address)
     funding = _funding_sources()
     scanned = 0
     recorded = 0
     for tx in txs:
-        recipient = tx.get("recipient") or tx.get("to") or ""
-        if recipient.lower() != cfg.escrow_address.lower():
+        try:
+            candidate, did_record = _handle_escrow_lock_tx(cfg, tx, funding)
+        except Exception as e:  # noqa: BLE001 - row containment — one bad tx must not strand the scan tail behind the cursor
+            logger.error("Sell lock scan failed on tx %s: %s", tx.get("tx_hash") or tx.get("hash"), e)
             continue
-        if not wdm.tx_sealed_confirmed(tx):
-            continue  # not sealed, or sealed-but-failed — no value moved (#1916)
-        ait_tx_hash = tx.get("tx_hash") or tx.get("hash") or ""
-        if not ait_tx_hash:
-            continue
-        sender = tx.get("sender") or tx.get("from") or ""
-        if sender.lower() in funding:
-            continue  # operator seed/float top-up — not a sell lock
-        scanned += 1
-        if get_sell_lock_by_ait_tx_hash(ait_tx_hash):
-            continue
-
-        amount_ait = units_to_ait(int(tx.get("value", 0) or 0))
-        payload = tx.get("payload") or {}
-        if payload.get("sell_float"):
-            # Operator float top-up marked in-band — never a sell lock,
-            # regardless of sender (complements the funding-source allowlist).
-            continue
-        quote_id = payload.get("sell_quote")
-        if _exchange_lock_lane(quote_id, ait_tx_hash):
-            # A positive order id in sell_quote belongs to the exchange
-            # settlement lane (ETH-8 phase 3) — this lane owns everything
-            # else, including non-positive digit-ish values the exchange
-            # intake rejects, so no lock is ever ownerless (#3050).
-            continue
-        quote = get_sell_quote(str(quote_id)) if quote_id else None
-        error = None
-        if quote and sender.lower() != str(quote.get("shop_ait_address") or "").lower():
-            # A lock is bound to the quoting shop: anyone else paying into a
-            # live quote id gets the orphan path — refunded to the *actual*
-            # sender, never releasing against somebody else's quote.
-            quote = None
-            error = "lock sender does not match quote's shop_ait_address"
-        status = "locked" if quote else "orphaned"
-        insert_sell_lock(
-            ait_tx_hash=ait_tx_hash,
-            shop_ait_address=sender,
-            shop_eth_address=(quote or {}).get("shop_eth_address"),
-            amount_ait=amount_ait,
-            quote_id=str(quote_id) if quote_id else None,
-            status=status,
-            locked_height=int(tx["block_height"]),
-            lock_block_hash=tx.get("block_hash"),
-            error=error,
-        )
-        recorded += 1
-        logger.info(
-            "Recorded sell lock %s: %s AIT from %s (quote %s)",
-            ait_tx_hash,
-            amount_ait,
-            sender,
-            quote_id or "none — orphaned",
-        )
+        scanned += int(candidate)
+        recorded += int(did_record)
     return {"scanned": scanned, "recorded": recorded}
+
+
+def _handle_escrow_lock_tx(cfg: SellConfig, tx: dict[str, Any], funding: set[str]) -> tuple[bool, bool]:
+    """Classify and ledger one escrow-touching tx. Returns
+    ``(candidate, recorded)`` — candidate counts rows that are sealed
+    escrow inflows from a non-funding sender (the ``scanned`` stat),
+    recorded counts newly inserted sell locks."""
+    recipient = tx.get("recipient") or tx.get("to") or ""
+    if recipient.lower() != cfg.escrow_address.lower():
+        return False, False
+    if not wdm.tx_sealed_confirmed(tx):
+        return False, False  # not sealed, or sealed-but-failed — no value moved (#1916)
+    ait_tx_hash = tx.get("tx_hash") or tx.get("hash") or ""
+    if not ait_tx_hash:
+        return False, False
+    sender = tx.get("sender") or tx.get("from") or ""
+    if sender.lower() in funding:
+        return False, False  # operator seed/float top-up — not a sell lock
+    if get_sell_lock_by_ait_tx_hash(ait_tx_hash):
+        return True, False
+
+    amount_ait = units_to_ait(int(tx.get("value", 0) or 0))
+    payload = tx.get("payload") or {}
+    if payload.get("sell_float"):
+        # Operator float top-up marked in-band — never a sell lock,
+        # regardless of sender (complements the funding-source allowlist).
+        return True, False
+    quote_id = payload.get("sell_quote")
+    if _exchange_lock_lane(quote_id, ait_tx_hash):
+        # A positive order id in sell_quote belongs to the exchange
+        # settlement lane (ETH-8 phase 3) — this lane owns everything
+        # else, including non-positive digit-ish values the exchange
+        # intake rejects, so no lock is ever ownerless (#3050).
+        return True, False
+    quote = get_sell_quote(str(quote_id)) if quote_id else None
+    error = None
+    if quote and sender.lower() != str(quote.get("shop_ait_address") or "").lower():
+        # A lock is bound to the quoting shop: anyone else paying into a
+        # live quote id gets the orphan path — refunded to the *actual*
+        # sender, never releasing against somebody else's quote.
+        quote = None
+        error = "lock sender does not match quote's shop_ait_address"
+    status = "locked" if quote else "orphaned"
+    lock_id = insert_sell_lock(
+        ait_tx_hash=ait_tx_hash,
+        shop_ait_address=sender,
+        shop_eth_address=(quote or {}).get("shop_eth_address"),
+        amount_ait=amount_ait,
+        quote_id=str(quote_id) if quote_id else None,
+        status=status,
+        locked_height=int(tx["block_height"]),
+        lock_block_hash=tx.get("block_hash"),
+        error=error,
+    )
+    if lock_id is None:
+        # ait_tx_hash dedupe or PK collision handled inside insert_sell_lock —
+        # still a scanned candidate, just not a new record (#3362).
+        return True, False
+    logger.info(
+        "Recorded sell lock %s: %s AIT from %s (quote %s)",
+        ait_tx_hash,
+        amount_ait,
+        sender,
+        quote_id or "none — orphaned",
+    )
+    return True, True
 
 
 async def _broadcast_ait_tx(signed_tx: dict[str, Any]) -> str:
@@ -671,8 +928,9 @@ def _lock_age_seconds(row: dict[str, Any]) -> float:
         return 0.0
 
 
-def _expire_stale_quotes() -> int:
-    """Mark 'quoted' rows past their expiry 'expired' — bookkeeping only."""
+def _expire_stale_quotes(cfg: SellConfig) -> int:
+    """Mark 'quoted' rows past their expiry 'expired' — bookkeeping only —
+    then purge dead quotes past the retention horizon (#3363)."""
     expired = 0
     for quote in get_sell_quotes_by_status(("quoted",)):
         try:
@@ -681,6 +939,11 @@ def _expire_stale_quotes() -> int:
                 expired += 1
         except Exception:  # noqa: BLE001 - bad quote row skipped — expired count stays accurate
             continue
+    cutoff = (utc_now() - timedelta(seconds=cfg.quote_retention_seconds)).isoformat()
+    try:
+        purge_old_sell_quotes(cutoff)
+    except Exception as e:  # noqa: BLE001 - purge failure must not kill the poll
+        logger.warning("Sell quote purge failed — skipping this cycle: %s", e)
     return expired
 
 
@@ -695,9 +958,13 @@ async def poll_sells_once() -> dict[str, Any]:
     except ValueError as e:
         return {"scanned": 0, "recorded": 0, "processed": 0, "skipped": True, "reason": str(e)}
 
-    key_error = _validate_escrow_key(cfg)
-    if key_error:
-        return {"scanned": 0, "recorded": 0, "processed": 0, "skipped": True, "reason": key_error}
+    # Cheap per-poll gate: the slot's presence/ownership/mode is stat-only —
+    # no decrypt, no systemd-creds spawn. Full key validation runs once at
+    # startup and inside every signing call (#3358).
+    try:
+        _check_key_slot_file(cfg.escrow_wallet_path, "escrow wallet")
+    except _CredentialMissing as e:
+        return {"scanned": 0, "recorded": 0, "processed": 0, "skipped": True, "reason": f"escrow key slot unusable: {e}"}
     # #3328: the ETH release key is preflighted too — a bad/missing key
     # must park the whole lane, not fail row-by-row into the refund path.
     release_key, release_key_error = wdm._validate_release_key()
@@ -707,7 +974,7 @@ async def poll_sells_once() -> dict[str, Any]:
         return {"scanned": 0, "recorded": 0, "processed": 0, "skipped": True, "reason": "ETH_WALLET_ADDRESS not set"}
 
     _ensure_db()
-    _expire_stale_quotes()
+    _expire_stale_quotes(cfg)
 
     try:
         scanned = await _scan_escrow_locks(cfg)
@@ -736,45 +1003,75 @@ async def poll_sells_once() -> dict[str, Any]:
 
 
 async def sell_monitor_loop() -> None:
-    """Main loop for the escrowed sell monitor."""
-    enabled, reason = sell_config_status()
-    if not enabled:
-        logger.info("Sell escrow monitor disabled: %s", reason)
-        return
+    """Main loop for the escrowed sell monitor.
+
+    #3350: startup validation retries with backoff instead of returning —
+    ``poll_sells_once`` already skips softly on the same conditions, so a
+    transient key-slot failure (credential runtime dir not ready yet,
+    decrypt timeout) heals on the next attempt instead of leaving the lane
+    dead until a service restart while quotes keep issuing. Liveness is
+    published through ``_sell_monitor_state`` for the status document and
+    the quote gate."""
+    _sell_monitor_state["alive"] = True
     try:
-        cfg = _sell_config()
-    except ValueError as e:
-        logger.error("Sell escrow monitor refused to start: %s", e)
-        return
+        cfg = await _validate_startup_with_retry()
+        if cfg is None:
+            return  # feature disabled — nothing to monitor
+        _ensure_db()
+        logger.info("Starting AIT->ETH sell escrow monitor (escrow %s)", cfg.escrow_address)
+        logger.info("Sell poll interval: %ss", cfg.poll_interval)
 
-    key_error = _validate_escrow_key(cfg)
-    if key_error:
-        logger.error("Sell escrow monitor disabled: %s", key_error)
-        return
-
-    _ensure_db()
-    logger.info("Starting AIT->ETH sell escrow monitor (escrow %s)", cfg.escrow_address)
-    logger.info("Sell poll interval: %ss", cfg.poll_interval)
-
-    skip_warner = wdm.PollSkipWarner(logger)
-    while True:
-        if not _sell_polling_enabled:
-            logger.info("Sell auto-poll disabled, sleeping")
-            await asyncio.sleep(1)
-            continue
-        try:
-            summary = await poll_sells_once()
-            skip_warner.note(summary, "Sell escrow monitor")
-            if not summary.get("skipped"):
-                did_work = summary.get("recorded", 0) > 0 or summary.get("processed", 0) > 0
-                log = logger.info if did_work else logger.debug
-                log("Sell poll completed: %s", summary)
-        except Exception as e:  # noqa: BLE001 - poll containment — a failed pass must not end the monitor loop
-            logger.error("Error in sell monitor loop: %s", e)
-        for _ in range(cfg.poll_interval):
+        skip_warner = wdm.PollSkipWarner(logger)
+        while True:
             if not _sell_polling_enabled:
-                break  # type: ignore[unreachable]
-            await asyncio.sleep(1)
+                logger.info("Sell auto-poll disabled, sleeping")
+                await asyncio.sleep(1)
+                continue
+            try:
+                summary = await poll_sells_once()
+                _sell_monitor_state["last_poll_at"] = utc_now().isoformat()
+                skip_warner.note(summary, "Sell escrow monitor")
+                if not summary.get("skipped"):
+                    did_work = summary.get("recorded", 0) > 0 or summary.get("processed", 0) > 0
+                    log = logger.info if did_work else logger.debug
+                    log("Sell poll completed: %s", summary)
+            except Exception as e:  # noqa: BLE001 - poll containment — a failed pass must not end the monitor loop
+                logger.error("Error in sell monitor loop: %s", e)
+            for _ in range(cfg.poll_interval):
+                if not _sell_polling_enabled:
+                    break  # type: ignore[unreachable]
+                await asyncio.sleep(1)
+    finally:
+        _sell_monitor_state["alive"] = False
+
+
+async def _validate_startup_with_retry() -> SellConfig | None:
+    """Config + escrow-key validation with exponential backoff (#3350).
+
+    Returns the validated config, or None only when the feature was
+    disabled — a permanently invalid config retries forever (the lane is
+    fail-closed anyway: ``sell_config_status`` reports disabled and the
+    quote gate refuses), which is strictly better than the old silent
+    exit."""
+    delay = _SELL_STARTUP_RETRY_INITIAL_SECONDS
+    while True:
+        enabled, reason = sell_config_status()
+        if not enabled:
+            logger.info("Sell escrow monitor disabled: %s", reason)
+            return None
+        try:
+            cfg = _sell_config()
+        except ValueError as e:
+            logger.error("Sell escrow monitor config invalid: %s — retrying in %.0fs", e, delay)
+            await asyncio.sleep(delay)
+            delay = min(delay * 2, _SELL_STARTUP_RETRY_MAX_SECONDS)
+            continue
+        key_error = _validate_escrow_key(cfg)
+        if not key_error:
+            return cfg
+        logger.error("Sell escrow monitor key slot invalid: %s — retrying in %.0fs", key_error, delay)
+        await asyncio.sleep(delay)
+        delay = min(delay * 2, _SELL_STARTUP_RETRY_MAX_SECONDS)
 
 
 def start_sell_monitoring() -> asyncio.Task[None] | None:
@@ -792,18 +1089,20 @@ def start_sell_monitoring() -> asyncio.Task[None] | None:
         return None
 
     try:
-        task = create_task_with_logging(sell_monitor_loop(), name="sell_escrow_monitor")
-        return task
+        return create_task_with_logging(sell_monitor_loop(), name="sell_escrow_monitor")
     except RuntimeError:
-        logger.debug("No event loop running; starting sell monitor in a thread", exc_info=True)
-        import threading
-
-        def _run_sync() -> None:
-            asyncio.run(sell_monitor_loop())
-
-        monitor_thread = threading.Thread(target=_run_sync, daemon=True)
-        monitor_thread.start()
+        # #3362: no fallback thread — the lane shares AIT_ESCROW_SWEEP_LOCK
+        # with the exchange settlement lane and that asyncio.Lock is
+        # loop-bound; a second loop in a spawned thread would split its
+        # exclusion. The only caller is the app lifespan, which always has
+        # a running loop; anything else is a wiring bug and must be loud.
+        logger.error("No running event loop — sell escrow monitor not started")
         return None
+
+
+def is_sell_polling_enabled() -> bool:
+    """Return whether the sell escrow auto-poll loop is enabled."""
+    return _sell_polling_enabled
 
 
 def set_sell_polling_enabled(enabled: bool) -> None:

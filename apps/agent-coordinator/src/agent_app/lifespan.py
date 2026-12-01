@@ -1,7 +1,9 @@
 import asyncio
+import functools
 import os
+import threading
 import time
-from collections.abc import AsyncIterator
+from collections.abc import AsyncIterator, Callable
 from contextlib import asynccontextmanager
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
@@ -163,17 +165,78 @@ async def expire_old_requests() -> None:
         await asyncio.sleep(3600)
 
 
-def _escrow_refund_submitter(entry: Any) -> Any:
+# #3456: sweep passes run via ``asyncio.to_thread`` — cancelling the asyncio
+# task does NOT stop the worker thread, so a pass can outlive shutdown and
+# keep submitting chain refunds while lifespan closes ``state.escrow_rpc``.
+# Every sweep entry point registers its worker thread here; shutdown joins
+# the set (bounded) before touching the client.
+_SWEEP_THREADS: set[threading.Thread] = set()
+_SWEEP_THREADS_LOCK = threading.Lock()
+_SWEEP_JOIN_TIMEOUT_SECONDS = 5.0
+
+
+def _sweep_thread[**SweepFnP, SweepFnR](fn: Callable[SweepFnP, SweepFnR]) -> Callable[SweepFnP, SweepFnR]:
+    """Register the calling worker thread for the duration of a sweep pass."""
+
+    @functools.wraps(fn)
+    def wrapper(*args: SweepFnP.args, **kwargs: SweepFnP.kwargs) -> SweepFnR:
+        thread = threading.current_thread()
+        with _SWEEP_THREADS_LOCK:
+            _SWEEP_THREADS.add(thread)
+        try:
+            return fn(*args, **kwargs)
+        finally:
+            with _SWEEP_THREADS_LOCK:
+                _SWEEP_THREADS.discard(thread)
+
+    return wrapper
+
+
+def _join_sweep_threads(timeout: float = _SWEEP_JOIN_TIMEOUT_SECONDS) -> None:
+    """Wait (bounded) for in-flight sweep worker threads before client close."""
+    deadline = time.monotonic() + timeout
+    while True:
+        with _SWEEP_THREADS_LOCK:
+            alive = [t for t in _SWEEP_THREADS if t.is_alive()]
+        if not alive:
+            return
+        remaining = deadline - time.monotonic()
+        if remaining <= 0:
+            logger.warning(
+                "Sweep worker thread(s) still running at shutdown after %.1fs — "
+                "closing the escrow client underneath them (#3456)",
+                timeout,
+            )
+            return
+        for thread in alive:
+            thread.join(timeout=remaining)
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                break
+
+
+_ESCROW_RPC_UNSET = object()
+
+
+def _escrow_refund_submitter(entry: Any, rpc: Any = _ESCROW_RPC_UNSET) -> Any:
     """Return a chain refund submitter for escrows that locked on-chain.
 
     Bookkeeping-only escrows (no ``tx_hash_lock``) get no submitter so their
-    refund stays off-chain.
+    refund stays off-chain. ``rpc`` is the client captured at pass start —
+    never re-read from ``state`` mid-pass (#3456); the default sentinel keeps
+    the legacy single-argument callers reading ``state.escrow_rpc``.
     """
-    if state.escrow_rpc is None or not entry.tx_hash_lock:
+    client = state.escrow_rpc if rpc is _ESCROW_RPC_UNSET else rpc
+    if client is None or not entry.tx_hash_lock:
         return None
     from .services.chain_escrow import make_refund_submitter
 
-    return make_refund_submitter(state.escrow_rpc, entry.task_id, reason="expired", entry=entry)
+    return make_refund_submitter(client, entry.task_id, reason="expired", entry=entry)
+
+
+def _refund_submitter_factory(rpc: Any) -> Any:
+    """``refund_submitter_for`` callable bound to this pass's captured client."""
+    return lambda entry: _escrow_refund_submitter(entry, rpc)
 
 
 # #3085: an attested escrow whose release keeps failing is deferred from the
@@ -293,7 +356,12 @@ def _lock_seal_position(client: Any, entry: Any) -> tuple[tuple[int, int] | None
     return None, dead
 
 
-def _attestation_release_pass(mgr: Any, *, only_entries: list[Any] | None = None) -> AttestationPassResult:
+_ATTESTATION_CLIENT_UNSET = object()
+
+
+def _attestation_release_pass(
+    mgr: Any, *, only_entries: list[Any] | None = None, client: Any = _ATTESTATION_CLIENT_UNSET
+) -> AttestationPassResult:
     """Release LOCKED on-chain escrows that carry a sealed buyer attestation (#3085).
 
     Post-#3080 an escrow releases only on the buyer's ``software_job``
@@ -320,7 +388,10 @@ def _attestation_release_pass(mgr: Any, *, only_entries: list[Any] | None = None
     found: dict[str, str] = {}
     probe_failed: set[str] = set()
     released_task_ids: list[str] = []
-    client = state.escrow_rpc
+    # #3456: callers inside a sweep pass pass the pass-start snapshot so the
+    # whole pass uses one client; direct callers keep reading state live.
+    if client is _ATTESTATION_CLIENT_UNSET:
+        client = state.escrow_rpc
     if client is None or mgr is None or not _settings.task_payment_attest_release_enabled:
         return AttestationPassResult(attested=found, probe_failed=frozenset(), released=())
     if only_entries is not None:
@@ -566,6 +637,7 @@ def _reconcile_candidates(mgr: Any) -> list[Any]:
     return rotated[:batch]
 
 
+@_sweep_thread
 def _escrow_sweep_pass(mgr: Any) -> tuple[list[Any], tuple[str, ...]]:
     """One expire/refund pass, preceded by the #2744 lock reconcile.
 
@@ -573,14 +645,23 @@ def _escrow_sweep_pass(mgr: Any) -> tuple[list[Any], tuple[str, ...]]:
     are synchronous httpx and must stay off the event loop. Returns
     ``(expired entries, attestation-released task_ids)`` — the caller
     settles the balancer side on the event loop (#3477).
+
+    #3456: the chain client is captured ONCE per pass. Shutdown clears
+    ``state.escrow_rpc`` while this thread may still be running; every chain
+    touch below uses the snapshot, and when the snapshot is ``None`` every
+    on-chain (``tx_hash_lock``) row is deferred — a local-only "refund"
+    would record REFUNDED with no chain tx while the lock stays live.
     """
+    from aitbc.crypto.payment_escrow import EscrowStatus
+
     from .services.chain_escrow import (
         reconcile_rejected_lock,
         reconcile_rejected_refund,
         reconcile_rejected_release,
     )
 
-    if state.escrow_rpc is not None:
+    rpc = state.escrow_rpc
+    if rpc is not None:
         for esc in _reconcile_candidates(mgr):
             # #2926: settle txs admitted to the mempool can still be
             # apply-rejected — a falsely-RELEASED/REFUNDED row strands the
@@ -594,7 +675,7 @@ def _escrow_sweep_pass(mgr: Any) -> tuple[list[Any], tuple[str, ...]]:
                 (reconcile_rejected_release, "release_rejected_reason"),
                 (reconcile_rejected_refund, "refund_rejected_reason"),
             ):
-                if reconcile(state.escrow_rpc, esc, mgr):
+                if reconcile(rpc, esc, mgr):
                     logger.warning(
                         "Escrow %s %s rejected on-chain for task %s: %s",
                         esc.escrow_id,
@@ -602,7 +683,7 @@ def _escrow_sweep_pass(mgr: Any) -> tuple[list[Any], tuple[str, ...]]:
                         esc.task_id,
                         esc.metadata.get(reason_key),
                     )
-            if reconcile_rejected_lock(state.escrow_rpc, esc, mgr):
+            if reconcile_rejected_lock(rpc, esc, mgr):
                 logger.warning(
                     "Escrow %s lock rejected on-chain for task %s: %s",
                     esc.escrow_id,
@@ -615,10 +696,22 @@ def _escrow_sweep_pass(mgr: Any) -> tuple[list[Any], tuple[str, ...]]:
     # back to LOCKED (#3049 convergence). ``skip_task_ids`` keeps every
     # attested (release retried next sweep) and probe-unknown (re-probed
     # next sweep) expired entry out of the refund path in this pass.
-    pass_result = _attestation_release_pass(mgr)
+    pass_result = _attestation_release_pass(mgr, client=rpc)
+    skip_task_ids = set(pass_result.attested) | set(pass_result.probe_failed)
+    if rpc is None:
+        # #3456: no chain client this pass — defer every on-chain row so
+        # expire_stale can only take the local refund path for bookkeeping
+        # entries. They stay LOCKED and are retried by a later pass/restart.
+        deferred = {e.task_id for e in mgr.get_escrows_by_status(EscrowStatus.LOCKED) if getattr(e, "tx_hash_lock", None)}
+        if deferred:
+            logger.warning(
+                "Escrow RPC client unavailable — deferring %d on-chain escrow refund(s) this pass (#3456)",
+                len(deferred),
+            )
+        skip_task_ids |= deferred
     expired: list[Any] = mgr.expire_stale(
-        refund_submitter_for=_escrow_refund_submitter,
-        skip_task_ids=set(pass_result.attested) | set(pass_result.probe_failed),
+        refund_submitter_for=_refund_submitter_factory(rpc),
+        skip_task_ids=skip_task_ids,
     )
     _flag_unattested_expiries(mgr, expired, pass_result.attested)
     return expired, pass_result.released
@@ -657,6 +750,7 @@ async def sweep_stale_escrows() -> None:
         await asyncio.sleep(max(_settings.task_payment_sweep_seconds, 5.0))
 
 
+@_sweep_thread
 def _orphan_sweep_once() -> dict[str, int]:
     """One orphaned-escrow reconcile pass (#2998), run in a worker thread.
 
@@ -703,6 +797,7 @@ async def sweep_orphaned_task_escrows() -> None:
         await asyncio.sleep(max(_settings.task_payment_orphan_sweep_seconds, 5.0))
 
 
+@_sweep_thread
 def _terminal_sweep_once() -> dict[str, int]:
     """One terminal-settle reconcile pass (#3026), run in a worker thread.
 
@@ -780,6 +875,55 @@ async def _start_workflow_orchestrator(redis_url: str) -> None:
     await state.workflow_orchestrator.start()
 
 
+def _collect_alert_metrics() -> dict[str, Any]:
+    """Real metrics for one alert-evaluation cycle (#3459).
+
+    Sourced from the same performance summary ``/system/health`` reports
+    plus live registry/process readings — the values the default rules and
+    SLA feeds are scaled for (error_rate fraction, seconds, 0-100 percents).
+    """
+    import psutil
+
+    from .monitoring.prometheus_metrics import performance_monitor
+
+    performance = performance_monitor.get_performance_summary()
+    registry = state.agent_registry
+    agents = getattr(registry, "agents", None) or {}
+    return {
+        "error_rate": float(performance.get("error_rate", 0.0)),
+        "avg_response_time": float(performance.get("avg_response_time", 0.0)),
+        "active_agents": len(agents),
+        "memory_usage_percent": float(psutil.virtual_memory().percent),
+        "cpu_usage_percent": float(psutil.cpu_percent()),
+    }
+
+
+def _evaluate_alert_cycle(alert_manager: Any) -> None:
+    try:
+        # Cheap synchronous pass — rule eval is dict work; triggered
+        # notifications are scheduled via create_task_with_logging.
+        alert_manager.evaluate_cycle(_collect_alert_metrics())
+    except _OPS_ERRORS as e:
+        logger.error("Error evaluating alert rules: %s", e)
+
+
+async def evaluate_alert_rules() -> None:
+    """Background task: feed real metrics into the alert/SLA engine (#3459).
+
+    ``evaluate_rules`` had no caller, so ``/v1/alerts`` was structurally
+    empty and ``/system/health`` always reported healthy. Sleeps
+    ``settings.agent_alert_eval_seconds`` between cycles; 0 disables.
+    """
+    from .config import settings as _settings
+    from .monitoring.alerting import alert_manager
+
+    while True:
+        interval = max(_settings.agent_alert_eval_seconds, 5.0)
+        if _settings.agent_alert_eval_seconds > 0:
+            _evaluate_alert_cycle(alert_manager)
+        await asyncio.sleep(interval)
+
+
 def _wire_distributor_escrow_tombstones() -> None:
     """#3027: escrow init runs after the distributor is built — wire it now so
     each created assignment tombstones the task's escrow rows. The orphan
@@ -795,7 +939,6 @@ def _wire_distributor_escrow_tombstones() -> None:
 async def lifespan(app: FastAPI) -> AsyncIterator[None]:
     logger.info("Starting AITBC Agent Coordinator...")
     from .protocols.communication import CommunicationManager
-    from .protocols.message_types import MessageProcessor
     from .routing.agent_discovery import AgentRegistry
     from .routing.load_balancer import LoadBalancer, LoadBalancingStrategy, TaskDistributor
     from .storage.assignment_store import TaskAssignmentStore
@@ -818,10 +961,9 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
     state.load_balancer.set_strategy(LoadBalancingStrategy.LEAST_CONNECTIONS)
     state.task_distributor = TaskDistributor(state.load_balancer)
     state.communication_manager = CommunicationManager("agent-coordinator")
-    from .protocols.communication import create_protocol
+    from .protocols.communication import BroadcastProtocol
 
-    state.communication_manager.add_protocol("broadcast", create_protocol("broadcast", "agent-coordinator"))
-    state.message_processor = MessageProcessor("agent-coordinator")
+    state.communication_manager.add_protocol("broadcast", BroadcastProtocol("agent-coordinator"))
     state.message_storage = MessageStorage(redis_url=redis_url, database_url=database_url)
     state.peer_storage = PeerStorage(redis_url=redis_url)
     await state.message_storage.start()
@@ -841,7 +983,6 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
     connection_manager.message_storage = state.message_storage
 
     _task_registry.create_task(state.task_distributor.start_distribution, name="task_distribution")
-    _task_registry.create_task(state.message_processor.start_processing, name="message_processing")
 
     # v0.6.5: Initialize payment escrow (feature-flagged via settings)
     if settings.task_payment_escrow_enabled:
@@ -890,6 +1031,20 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
     # tasks have no escrow sweeper to fail them.
     _task_registry.create_task(sweep_stale_assignments, name="stale_assignment_sweeper")
 
+    # #3459: the alerting/SLA engine is only live if something feeds it —
+    # evaluate_cycle had no caller, leaving /v1/alerts empty and
+    # /system/health permanently "healthy". The task self-gates on
+    # agent_alert_eval_seconds so lifespan stays under the c901 cap.
+    _task_registry.create_task(evaluate_alert_rules, name="alert_rule_evaluator")
+
+    # #3463: hydrate consensus persistence here — the module singleton is
+    # built at import time and must not touch the DB there; a boot-time DB
+    # outage retries lazily on first consensus call instead of dropping
+    # the store for the process lifetime.
+    from .consensus.distributed_consensus import distributed_consensus
+
+    distributed_consensus.ensure_hydrated()
+
     # Initialize coin requests DB and start background expiration task (v0.5.9 §3)
     init_db()
     _task_registry.create_task(expire_old_requests, name="expire_old_requests")
@@ -912,6 +1067,10 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
         await state.message_storage.stop()
     if state.peer_storage:
         await state.peer_storage.stop()
+    # #3456: sweep worker threads survive task cancellation — join them
+    # (bounded) before closing the chain client so no in-flight pass can
+    # submit a refund against a closed client or record REFUNDED with no tx.
+    _join_sweep_threads()
     if state.escrow_rpc:
         state.escrow_rpc.close()  # noqa: unawaited-async — ChainEscrowClient.close() is synchronous
         state.escrow_rpc = None

@@ -142,10 +142,10 @@ describe("Fuzz bounds: PaymentProcessor + EscrowService + AgentStaking", functio
 
         // Every 4th payment goes through confirm + release to exercise the
         // settle path under fuzzed amounts. paymentCounter increments by 1
-        // per createPayment and nothing else touches it in this test, so
-        // the id equals the number of payments created so far.
+        // per createPayment and ids start at 1 (#3525), so the id equals
+        // the number of payments created so far plus one.
         if (i % 4 === 0) {
-          const paymentId = i;
+          const paymentId = i + 1;
           const payeeBefore = await token.balanceOf(payee.address);
           await paymentProcessor.connect(payer).confirmPayment(paymentId, hash32(`tx-${i}`));
           if (condition === RELEASE_CONDITION.TimeBased) {
@@ -519,12 +519,17 @@ describe("Fuzz bounds: PaymentProcessor + EscrowService + AgentStaking", functio
       }
 
       const N = 24;
+      // #3549: only the listed lock tiers carry an APY multiplier —
+      // stakeOnAgent now rejects any other in-range period.
+      const listedLocks = [30n, 90n, 180n, 365n].map((d) => d * 86400n);
       for (let i = 0; i < N; i++) {
         const staker = pool[i % pool.length];
         const amount = minStake + randBigInt(span);
-        const lockPeriod = (1n + randBigInt(364n)) * 86400n; // 1..364 days in seconds
+        const lockPeriod = listedLocks[randInt(listedLocks.length)];
+        // #3550 rejects autoCompound=true unconditionally — the dimension is
+        // outside the accepted input space now, so the fuzz fixes it false.
         await agentStaking.connect(staker).stakeOnAgent(
-          agentWallet.address, amount, lockPeriod, randInt(2) === 0
+          agentWallet.address, amount, lockPeriod, false
         );
         // stakeCooldown is 1 minute — stay ahead of it.
         await time.increase(61);
@@ -535,18 +540,25 @@ describe("Fuzz bounds: PaymentProcessor + EscrowService + AgentStaking", functio
       for (const amount of badAmounts) {
         await expect(
           agentStaking.connect(pool[0]).stakeOnAgent(agentWallet.address, amount, 30n * 86400n, false)
-        ).to.be.revertedWith("Invalid stake amount");
+        ).to.be.revertedWithCustomError(agentStaking, "InvalidStakeAmount");
       }
 
       // Invalid lock periods revert (valid bounds: 1..365 days).
       for (const lp of [0n, 86399n]) {
         await expect(
           agentStaking.connect(pool[0]).stakeOnAgent(agentWallet.address, minStake, lp, false)
-        ).to.be.revertedWith("Lock period too short");
+        ).to.be.revertedWithCustomError(agentStaking, "LockPeriodTooShort");
       }
       await expect(
         agentStaking.connect(pool[0]).stakeOnAgent(agentWallet.address, minStake, 366n * 86400n, false)
-      ).to.be.revertedWith("Lock period too long");
+      ).to.be.revertedWithCustomError(agentStaking, "LockPeriodTooLong");
+
+      // #3549: in-range but unlisted lock periods carry no APY multiplier.
+      for (const lp of [45n * 86400n, 364n * 86400n]) {
+        await expect(
+          agentStaking.connect(pool[0]).stakeOnAgent(agentWallet.address, minStake, lp, false)
+        ).to.be.revertedWith("Unsupported lock period");
+      }
     });
   });
 });

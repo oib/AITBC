@@ -18,6 +18,7 @@ from starlette.websockets import WebSocketDisconnect
 import agent_app.websocket.agent_stream as agent_stream
 from agent_app.services.agent_auth import AgentPrincipal
 from agent_app.websocket.agent_stream import (
+    MESSAGES_STREAM,
     PRESENCE_TOPIC,
     AgentStreamHandler,
     ConnectionManager,
@@ -65,7 +66,7 @@ class TestBroadcastAdminGate:
 
         assert "broadcast_denied" in _sent_types(ws_a)
         assert "broadcast" not in _sent_types(ws_b)
-        assert cm.active_connections["agent-a"] is ws_a  # stream stays up
+        assert cm.active_connections[("agent-a", MESSAGES_STREAM)] is ws_a  # stream stays up
 
     @pytest.mark.asyncio
     async def test_admin_broadcast_reaches_everyone(self, monkeypatch):
@@ -141,7 +142,7 @@ class TestBroadcastFanout:
 
         assert "broadcast" in _sent_types(ws_ok1)
         assert "broadcast" in _sent_types(ws_ok2)
-        assert "bad" not in cm.active_connections  # failed send disconnected it
+        assert ("bad", MESSAGES_STREAM) not in cm.active_connections  # failed send disconnected it
 
     @pytest.mark.asyncio
     async def test_stuck_reader_dropped_after_timeout(self, monkeypatch):
@@ -159,7 +160,7 @@ class TestBroadcastFanout:
 
         await asyncio.wait_for(cm.broadcast({"type": "broadcast", "content": "m"}), timeout=5)
 
-        assert "stuck" not in cm.active_connections
+        assert ("stuck", MESSAGES_STREAM) not in cm.active_connections
         assert "broadcast" in _sent_types(ws_ok)
 
 
@@ -187,7 +188,7 @@ class TestFrameRateLimit:
 
         await handler.handle_message_stream(ws, "agent-a", _principal("agent-a"))
 
-        assert "agent-a" not in cm.active_connections
+        assert ("agent-a", MESSAGES_STREAM) not in cm.active_connections
         assert any(c.args and c.args[0].get("detail") == "rate_limited" for c in ws.send_json.await_args_list)
 
 

@@ -267,7 +267,7 @@ class TestExecution:
         proxy_calls = []
         seen_payloads = []
         monkeypatch.setattr(ate, "_ipfs_cat", swarm_broken)
-        monkeypatch.setattr(ate, "_coordinator_payload_cat", lambda tid: proxy_calls.append(tid) or b"proxy-audio")
+        monkeypatch.setattr(ate, "_coordinator_payload_cat", lambda tid, cid="": proxy_calls.append(tid) or b"proxy-audio")
         monkeypatch.setattr(ate, "_ipfs_add", lambda data, filename="r": "bafyResult")
         monkeypatch.setitem(
             ate.SERVICE_HANDLERS, "whisper", lambda req, payload: seen_payloads.append(payload) or b'{"text":"hi"}'
@@ -289,7 +289,7 @@ class TestExecution:
         self._setup_accept(executor, monkeypatch, task_id)
         proxy_calls = []
         monkeypatch.setattr(ate, "_ipfs_cat", lambda cid, **k: b"local-audio")
-        monkeypatch.setattr(ate, "_coordinator_payload_cat", lambda tid: proxy_calls.append(tid) or b"proxy")
+        monkeypatch.setattr(ate, "_coordinator_payload_cat", lambda tid, cid="": proxy_calls.append(tid) or b"proxy")
         monkeypatch.setattr(ate, "_ipfs_add", lambda data, filename="r": "bafyResult")
         monkeypatch.setitem(ate.SERVICE_HANDLERS, "whisper", lambda req, payload: b'{"text":"hi"}')
         monkeypatch.setattr(

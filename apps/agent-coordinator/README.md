@@ -54,6 +54,8 @@ no
 1 systemd service(s): aitbc-agent-coordinator.service
 (wrapper: `aitbc-agent-coordinator-wrapper.py`)
 
+Production `ExecStart` pins the bind to loopback with `--bind-host 127.0.0.1`; direct starts also default to loopback and a non-loopback bind requires the explicit `--allow-non-loopback` override.
+
 ## Core Service
 
 no

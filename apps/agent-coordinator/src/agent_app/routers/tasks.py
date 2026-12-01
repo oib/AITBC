@@ -19,9 +19,10 @@ from aitbc.crypto.payment_escrow import EscrowStatus
 from aitbc.rate_limiting import rate_limit
 
 from .. import state
+from .tasks_escrow import _record_reinvest_outcome, _release_submitter
 from ..config import settings
 from ..models import TaskPayment, TaskSubmission
-from ..routing.load_balancer import TaskPriority
+from ..routing.load_balancer import TaskPriority, refund_cleared_tasks
 from ..services.agent_auth import (
     AgentPrincipal,
     authorize_admin_scope,
@@ -38,6 +39,7 @@ from ..services.chain_escrow import (
 )
 from ..services.escrow_chain_binding import paid_escrow_can_anchor, resolve_escrow_chain_id
 from ..services.nonce_store import get_nonce_store
+from ..services.task_escrow_submit import escrow_for_task_submit
 
 logger = get_logger(__name__)
 router = APIRouter()
@@ -48,15 +50,23 @@ router = APIRouter()
 # coordinator-api ``sw_job_*`` escrow on the shared chain.
 _TASK_ID_RE = re.compile(r"^atask_[A-Za-z0-9_]{1,64}$")
 
+# #3397: unpaid ids never reach the chain, but they key the assignment and
+# dedup stores — non-string values normalized differently across restart
+# (int → str coercion split the tombstone) and unbounded/unsafe strings
+# are pure surface. Charset covers uuid/atask_ defaults and every legacy
+# caller id seen in tests and the CLI.
+_UNPAID_TASK_ID_RE = re.compile(r"^[A-Za-z0-9._-]{1,128}$")
+
 
 def _resolve_task_id(request: TaskSubmission) -> str:
     """Caller-chosen task id, namespace-checked when it addresses the chain.
 
     Only submissions carrying ``payment`` reach ``/rpc/escrow/{task_id}``;
     those must match ``^atask_[A-Za-z0-9_]{1,64}$`` and get an ``atask_``
-    default when absent. Non-payment tasks keep the historical free-form
-    id — they never touch the escrow rail (#3381; the general
-    type/charset/path-quoting hardening is #3397's row).
+    default when absent. Non-payment tasks keep a free-form id — they never
+    touch the escrow rail — but it must be a string matching
+    ``^[A-Za-z0-9._-]{1,128}$`` (#3397; the ``atask_`` namespace for paid
+    ids is #3381).
 
     #3472: the resolved id is always a non-empty string — an absent,
     ``None``, or empty caller value mints a fresh id rather than falling
@@ -64,9 +74,21 @@ def _resolve_task_id(request: TaskSubmission) -> str:
     re-mint, splitting the escrow key from the assignment id).
     """
     raw = request.task_data.get("task_id")
+    if raw is not None and not isinstance(raw, str):
+        # #3397: int/dict/list ids coerced via str() split the dedup
+        # tombstone across restart and surfaced as misleading 502s —
+        # refuse them at the edge instead of normalizing.
+        raise HTTPException(status_code=400, detail="task_id must be a string")
     if request.payment is None:
-        candidate = "" if raw is None else str(raw).strip()
-        return candidate or str(uuid.uuid4())
+        candidate = "" if raw is None else raw.strip()
+        if not candidate:
+            return str(uuid.uuid4())
+        if not _UNPAID_TASK_ID_RE.fullmatch(candidate):
+            raise HTTPException(
+                status_code=400,
+                detail="task_id must match ^[A-Za-z0-9._-]{1,128}$",
+            )
+        return candidate
     if raw is None:
         return f"atask_{uuid.uuid4().hex}"
     task_id = str(raw)
@@ -121,7 +143,8 @@ def _submitter_identity(principal: AgentPrincipal | None) -> str:
 
     Unpaid submissions carry no escrow requester to bind ownership to, so
     the resolved principal is the submitter; unauthenticated callers
-    (``advisory``/``disabled`` modes) share the ``anonymous`` identity.
+    (``disabled`` mode — ``advisory`` rejects anonymous callers since #1846)
+    share the ``anonymous`` identity.
     """
     return principal.agent_id if principal is not None else "anonymous"
 
@@ -367,93 +390,7 @@ def _create_task_escrow(
     lock_payload_ref = lock_payload.get("payload_ref") if isinstance(lock_payload, dict) else None
     if isinstance(lock_payload_ref, str) and task_payload_ref is not None and lock_payload_ref != task_payload_ref:
         raise ValueError("payment.lock_tx payload.payload_ref must match task_data.payload_ref")
-    # #1553: task_id is the caller-visible natural key — a retry after a lost
-    # response must not mint a second escrow and POST a second on-chain lock.
-    # Reuse the still-active escrow for this task; a terminal one refuses the
-    # resubmission (#3382 — the chain escrow id is the task_id, so a fresh
-    # row would collide with the settled chain record).
-    existing = state.payment_escrow.get_escrow_for_task(task_id)
-    if existing is not None and existing.status in (EscrowStatus.PENDING, EscrowStatus.LOCKED):
-        # The replay is scoped to identical payment terms: task_id is
-        # caller-chosen, so a different requester/agent/amount reusing it must
-        # not inherit the first submission's escrow — that would let one
-        # buyer's retry key hijack (or be hijacked by) another buyer's
-        # payment. Mismatched terms are a conflict, not a replay.
-        p = request.payment
-        # #2864: timeout_seconds and auto_reinvest_pct are escrow terms too —
-        # omitting them let a retry with different terms silently inherit the
-        # first submission's escrow. Both are recorded on the entry metadata
-        # at create time (auto_reinvest_pct already was; timeout_seconds is
-        # new). Entries written before this fix lack the keys and compare as
-        # None — a mismatched retry conflicts rather than replaying wrong
-        # terms, which is the safe direction for a money path.
-        same_terms = (
-            existing.requester == p.requester
-            and existing.agent == p.agent
-            and existing.amount == p.amount
-            and existing.fee == p.fee
-            and existing.chain_id == chain_id
-            and existing.metadata.get("timeout_seconds") == str(p.timeout_seconds)
-            and existing.metadata.get("auto_reinvest_pct")
-            == (str(p.auto_reinvest_pct) if p.auto_reinvest_pct is not None else None)
-        )
-        if not same_terms:
-            raise ValueError(f"task_id {task_id} already has an active escrow with different payment terms")
-        escrow = existing
-        # #3389: task_data is caller-controlled, so neither a first submit nor
-        # a replay may copy payload_ref onto the escrow row. The payload proxy
-        # reads the buyer-signed sealed lock instead.
-        # #3005: a reused PENDING entry that reaches the chain lock must
-        # prove the durable row first — the same contract the new-entry
-        # path enforces below. A first submit whose strict write failed
-        # leaves a poisoned in-memory PENDING; without this check a retry
-        # would seal a funded escrow with no payment row — the orphan
-        # failure #2998 exists to prevent.
-        if escrow.status == EscrowStatus.PENDING:
-            state.payment_escrow.persist_entry(escrow, strict=True)
-    elif existing is not None:
-        # #3382: the newest row for this task_id is terminal — the chain
-        # escrow id IS the task_id, so a "fresh" escrow would collide with
-        # the settled chain record: create answers duplicate:true with the
-        # OLD lock hash and the old attestation can "release" the new row
-        # while no AIT moves. task_id is single-use per chain escrow —
-        # resubmit under a new id.
-        raise HTTPException(
-            status_code=409,
-            detail=(
-                f"task_id {task_id} already had an escrow that reached "
-                f"'{existing.status.value}' — resubmission under the same id is refused; "
-                "submit with a new task_id"
-            ),
-        )
-    else:
-        escrow = state.payment_escrow.create_escrow(
-            task_id=task_id,
-            chain_id=chain_id,
-            requester=request.payment.requester,
-            agent=request.payment.agent,
-            amount=request.payment.amount,
-            fee=request.payment.fee,
-            timeout=request.payment.timeout_seconds,
-        )
-        # #2864: record the full payment terms on the entry so the replay
-        # check above can prove identical terms — timeout_seconds joins
-        # auto_reinvest_pct here (P2.4/GAP-43: the release path reads
-        # auto_reinvest_pct back off the entry and forwards it to the chain;
-        # keep it on the entry so it survives a restart between submit and
-        # complete — the store serialises metadata).
-        escrow.metadata["timeout_seconds"] = str(request.payment.timeout_seconds)
-        if request.payment.auto_reinvest_pct is not None:
-            escrow.metadata["auto_reinvest_pct"] = str(request.payment.auto_reinvest_pct)
-        # #3388: record the submitting principal so a same-terms replay can
-        # be bound to the original submitter once the escrow is live.
-        if submitter is not None:
-            escrow.metadata["submitter"] = submitter
-        # #2998: the durable row must exist BEFORE the chain lock is
-        # submitted — a swallowed store failure here is how a funded escrow
-        # ends up with no payment row at all. Strict: a write failure aborts
-        # the submit before any on-chain side effect.
-        state.payment_escrow.persist_entry(escrow, strict=True)
+    escrow = escrow_for_task_submit(state.payment_escrow, request.payment, task_id, chain_id, submitter)
     contract_id = _lock_escrow_on_chain_with_retry(escrow, request.payment, task_id)
     return escrow.escrow_id, contract_id, escrow.status.value
 
@@ -625,11 +562,11 @@ async def submit_task(
 ) -> dict[str, Any]:
     """Submit a task for distribution.
 
-    Phase C: in ``enforce`` mode the call must carry a resolvable credential —
-    a buyer agent JWT, ``X-Agent-*`` signed headers or the shared operator key
-    (``advisory`` logs ``admin_auth_missing`` and allows; ``disabled`` is a
-    no-op). Any resolved principal may submit; payment escrows are bound to
-    the buyer by the lock transaction's own signature, not by this check.
+    Phase C: in ``advisory`` and ``enforce`` the call must carry a resolvable
+    credential — a buyer agent JWT, ``X-Agent-*`` signed headers or the shared
+    operator key (``disabled`` is a no-op; a missing credential is 401 in both
+    gated modes). Any resolved principal may submit; payment escrows are bound
+    to the buyer by the lock transaction's own signature, not by this check.
     """
     authorize_any_principal(principal, "tasks_submit")
     try:
@@ -735,8 +672,8 @@ def get_task_status(
     request: Request,
     principal: OptionalAgent,
 ) -> dict[str, Any]:
-    authorize_any_principal(principal, "tasks_status")
     """Get task distribution statistics"""
+    authorize_any_principal(principal, "tasks_status")
     try:
         if not state.task_distributor:
             raise HTTPException(status_code=503, detail="Task distributor not available")
@@ -757,8 +694,8 @@ def get_queue_sizes(
     request: Request,
     principal: OptionalAgent,
 ) -> dict[str, Any]:
-    authorize_any_principal(principal, "tasks_queues")
     """Get task queue sizes"""
+    authorize_any_principal(principal, "tasks_queues")
     try:
         if not state.task_distributor:
             raise HTTPException(status_code=503, detail="Task distributor not available")
@@ -775,11 +712,16 @@ def get_queue_sizes(
 
 @router.post("/tasks/queues/{priority}/clear")
 @rate_limit(rate=50, per=60)
-def clear_queue(request: Request, priority: str, principal: OptionalAgent) -> dict[str, Any]:
+async def clear_queue(request: Request, priority: str, principal: OptionalAgent) -> dict[str, Any]:
     """Clear a priority queue.
 
-    Phase C admin/operator-only: ``enforce`` → 401 without a principal, 403
-    for a non-admin one; ``advisory`` logs and allows; ``disabled`` is a no-op.
+    Phase C admin/operator-only: ``enforce``/``advisory`` → 401 without a
+    principal; ``enforce`` → 403 for a non-admin one while ``advisory`` logs
+    ``scope_mismatch`` and allows; ``disabled`` is a no-op.
+
+    #3395: async so the drain runs on the event loop, and every cleared
+    task's refund runs — a queued task carrying a locked escrow must not
+    be stranded unpaid.
     """
     authorize_admin_scope(principal, "queues_clear")
     try:
@@ -791,7 +733,8 @@ def clear_queue(request: Request, priority: str, principal: OptionalAgent) -> di
             priority_enum = TaskPriority(priority)
         except ValueError:
             raise HTTPException(status_code=400, detail=f"Invalid priority: {priority}") from None
-        cleared_count = state.task_distributor.clear_queue(priority_enum)
+        cleared = state.task_distributor.clear_queue(priority_enum)
+        cleared_count = await refund_cleared_tasks(cleared, priority=priority)
         return {
             "status": "success",
             "message": f"Cleared {cleared_count} tasks from {priority} queue",
@@ -814,8 +757,8 @@ def get_queue_stats(
     request: Request,
     principal: OptionalAgent,
 ) -> dict[str, Any]:
-    authorize_any_principal(principal, "tasks_queues_stats")
     """Get detailed queue statistics"""
+    authorize_any_principal(principal, "tasks_queues_stats")
     try:
         if not state.task_distributor:
             raise HTTPException(status_code=503, detail="Task distributor not available")
@@ -848,8 +791,8 @@ def get_escrow_status(
     principal: OptionalAgent,
     escrow_id: str,
 ) -> dict[str, Any]:
-    authorize_any_principal(principal, "tasks_escrow_status")
     """Get payment escrow status by escrow ID."""
+    authorize_any_principal(principal, "tasks_escrow_status")
     if not state.payment_escrow:
         raise HTTPException(status_code=503, detail="Payment escrow not available")
     entry = state.payment_escrow.get_escrow(escrow_id)
@@ -1128,7 +1071,25 @@ async def _proxy_streaming_response(cid: str, slot: tuple[str, int]) -> Streamin
         await client.aclose()
         await _PROXY_LIMITER.release(slot)
         raise
-    return StreamingResponse(_stream_capped(upstream, cap, client, slot), media_type="application/octet-stream")
+    # #3138: echo the resolved ref so clients can assert the proxy served the
+    # CID they asked for, not just whatever the escrow row happened to name.
+    return StreamingResponse(
+        _stream_capped(upstream, cap, client, slot),
+        media_type="application/octet-stream",
+        headers={"X-Aitbc-Served-Ref": cid},
+    )
+
+
+def _require_expected_ref(expect: str | None, served_ref: str, what: str) -> None:
+    """#3138: when the caller names the ref it expects, the escrow-bound ref
+    must match — the proxy may not substitute a different CID's bytes."""
+    if expect is None:
+        return
+    expected = _valid_proxy_cid(expect)
+    if expected is None:
+        raise HTTPException(status_code=400, detail=f"malformed expect {what} ref")
+    if expected != served_ref:
+        raise HTTPException(status_code=409, detail=f"expect {what} ref does not match the escrow-bound ref")
 
 
 async def _acquire_proxy_slot(principal: AgentPrincipal | None) -> tuple[str, int]:
@@ -1144,6 +1105,7 @@ async def get_task_payload(
     request: Request,
     principal: OptionalAgent,
     task_id: str,
+    expect: str | None = None,
 ) -> StreamingResponse:
     """Stream the payload CID bound into the task's buyer-signed sealed lock."""
     authorize_any_principal(principal, "tasks_payload")
@@ -1158,6 +1120,7 @@ async def get_task_payload(
     payload_ref = _payload_ref_from_lock_info(lock_info)
     if payload_ref is None:
         raise HTTPException(status_code=404, detail="No signed payload ref recorded in the sealed lock")
+    _require_expected_ref(expect, payload_ref, "payload")
     slot = await _acquire_proxy_slot(principal)
     return await _proxy_streaming_response(payload_ref, slot)
 
@@ -1168,6 +1131,7 @@ async def get_task_result(
     request: Request,
     principal: OptionalAgent,
     task_id: str,
+    expect: str | None = None,
 ) -> StreamingResponse:
     """Stream the result CID recorded from a provider-signed completion."""
     authorize_any_principal(principal, "tasks_result")
@@ -1181,6 +1145,7 @@ async def get_task_result(
     if result_ref is None:
         raise HTTPException(status_code=404, detail="No signed result ref recorded for task")
     await _require_sealed_lock_info(entry)
+    _require_expected_ref(expect, result_ref, "result")
     slot = await _acquire_proxy_slot(principal)
     return await _proxy_streaming_response(result_ref, slot)
 
@@ -1321,29 +1286,6 @@ async def _require_provider_signature(entry: Any, action: str, task_id: str, bod
         status_code=403,
         detail="Provider signature required (signature + signed_at, or agent_signature + timestamp + nonce)",
     )
-
-
-def _record_reinvest_outcome(escrow_mgr: Any, entry: Any, submitter: Any) -> None:
-    """Copy the chain's reinvest result onto the escrow entry, then persist it.
-
-    The chain reports what it staked in the release response, which the
-    submitter keeps on ``last_response``. Writing it to ``entry.metadata`` is
-    what lets the escrow/task views show the outcome after the fact -- the
-    entry is the durable record the status endpoints read.
-    """
-    if submitter is None:
-        return
-    last = submitter.last_response
-    reinvest_stake_id = last.get("reinvest_stake_id")
-    reinvest_amount = last.get("reinvest_amount")
-    if not (reinvest_stake_id or reinvest_amount):
-        return
-    if reinvest_stake_id:
-        entry.metadata["reinvest_stake_id"] = str(reinvest_stake_id)
-    if reinvest_amount:
-        entry.metadata["reinvest_amount"] = str(reinvest_amount)
-    entry.metadata["reinvest_status"] = "staked" if reinvest_stake_id else "scheduled"
-    escrow_mgr.persist_entry(entry)
 
 
 _JOB_TX_HASH_RE = re.compile(r"0x[0-9a-fA-F]{64}")
@@ -1565,33 +1507,9 @@ async def complete_task(request: Request, task_id: str, principal: OptionalAgent
     try:
         # On-chain release only when the lock actually settled on-chain;
         # bookkeeping-only escrows stay off-chain.
-        submitter = None
-        if state.escrow_rpc and entry.tx_hash_lock:
-            from ..services.chain_escrow import make_release_submitter
-
-            # P2.4/GAP-43: a submission may have asked for a share of the release
-            # to be auto-staked for the provider; the chain derives the stake
-            # address from the escrow contract, so forwarding the percentage is
-            # all this side has to do.
-            auto_reinvest_pct = entry.metadata.get("auto_reinvest_pct")
-            submitter = make_release_submitter(
-                state.escrow_rpc,
-                task_id,
-                job_tx_hash=job_tx_hash,
-                amount_units=amount_units,
-                auto_reinvest_pct=float(auto_reinvest_pct) if auto_reinvest_pct is not None else None,
-                entry=entry,
-            )
+        submitter = _release_submitter(entry, task_id, job_tx_hash, amount_units, state.escrow_rpc)
         # #1750: the release submitter is synchronous httpx — off the loop.
         entry = await asyncio.to_thread(escrow_mgr.release, entry.escrow_id, submitter=submitter)
-        # The chain reports the reinvestment it performed; record it on the
-        # entry so the escrow/task views can show it after the fact.
-        await asyncio.to_thread(_record_reinvest_outcome, escrow_mgr, entry, submitter)
-        if record_result_ref:
-            entry.metadata["result_ref_signed"] = result_ref
-            await asyncio.to_thread(escrow_mgr.persist_entry, entry)
-        # #1749: release the load-balancer assignment's pending_tasks slot.
-        _settle_load_balancer_assignment(task_id, success=True)
     except ValueError as e:
         raise HTTPException(status_code=409, detail=str(e)) from None
     except Exception:
@@ -1600,6 +1518,19 @@ async def complete_task(request: Request, task_id: str, principal: OptionalAgent
             status_code=502,
             detail="On-chain escrow release failed; the payment was not released",
         ) from None
+    # Post-release bookkeeping — the release already committed; a failure
+    # here must not answer 502 'not released' for a paid escrow (#3399).
+    try:
+        # The chain reports the reinvestment it performed; record it on the
+        # entry so the escrow/task views can show it after the fact.
+        await asyncio.to_thread(_record_reinvest_outcome, escrow_mgr, entry, submitter)
+        if record_result_ref:
+            entry.metadata["result_ref_signed"] = result_ref
+            await asyncio.to_thread(escrow_mgr.persist_entry, entry)
+        # #1749: release the load-balancer assignment's pending_tasks slot.
+        _settle_load_balancer_assignment(task_id, success=True)
+    except Exception:  # noqa: BLE001 - bookkeeping is best-effort post-release
+        logger.exception("Post-release bookkeeping failed for task %s (release committed)", task_id)
     return {
         "status": "success",
         "message": f"Task {task_id} completed, payment released",
@@ -1693,8 +1624,8 @@ def get_task_escrow(
     principal: OptionalAgent,
     task_id: str,
 ) -> dict[str, Any]:
-    authorize_any_principal(principal, "tasks_task_escrow")
     """Get the payment escrow for a task (v0.25)."""
+    authorize_any_principal(principal, "tasks_task_escrow")
     if not state.payment_escrow:
         raise HTTPException(status_code=503, detail="Payment escrow not available")
     entry = state.payment_escrow.get_escrow_for_task(task_id)
@@ -1745,13 +1676,13 @@ def get_escrow_config(
     request: Request,
     principal: OptionalAgent,
 ) -> dict[str, Any]:
-    authorize_any_principal(principal, "tasks_escrow_config")
     """Escrow settlement parameters for buyers (v0.25).
 
     Returns the node wallet the coordinator settles escrows through, so a
     remote buyer can sign its ESCROW_LOCK to the right custodian without
     knowing the hub's local RPC topology. The address is public on-chain.
     """
+    authorize_any_principal(principal, "tasks_escrow_config")
     if not state.escrow_rpc:
         raise HTTPException(status_code=503, detail="On-chain escrow not configured")
     wallet = state.escrow_rpc.node_wallet()
@@ -1770,8 +1701,9 @@ def get_escrow_config(
 async def expire_stale_escrows(request: Request, principal: OptionalAgent) -> dict[str, Any]:
     """Expire and refund all stale escrows that have passed their timeout (v0.6.5).
 
-    Phase C admin/operator-only: ``enforce`` → 401 without a principal, 403
-    for a non-admin one; ``advisory`` logs and allows; ``disabled`` is a no-op.
+    Phase C admin/operator-only: ``enforce``/``advisory`` → 401 without a
+    principal; ``enforce`` → 403 for a non-admin one while ``advisory`` logs
+    ``scope_mismatch`` and allows; ``disabled`` is a no-op.
     """
     authorize_admin_scope(principal, "escrow_expire_stale")
     if not state.payment_escrow:
@@ -1833,7 +1765,7 @@ class EscrowAdminSettleRequest(BaseModel):
     )
 
 
-def _admin_settle_entry(escrow_id: str, action: str) -> Any:
+def _admin_settle_entry(escrow_id: str) -> Any:
     """Resolve a LOCKED escrow entry for an operator settle call."""
     if state.payment_escrow is None:
         raise HTTPException(status_code=503, detail="Payment escrow not available")
@@ -1873,38 +1805,31 @@ async def admin_release_escrow(
     escrow_mgr = state.payment_escrow
     if escrow_mgr is None:  # pragma: no cover - _admin_settle_entry raises first
         raise HTTPException(status_code=503, detail="Payment escrow not available")
-    entry = await asyncio.to_thread(_admin_settle_entry, escrow_id, "release")
+    entry = await asyncio.to_thread(_admin_settle_entry, escrow_id)
     job_tx_hash = _validate_admin_settle_body(body, entry)
     if job_tx_hash is not None:
         await _verify_buyer_attestation(entry, entry.task_id, job_tx_hash, body.amount_units, {})
-    submitter = None
-    if state.escrow_rpc and entry.tx_hash_lock:
-        from ..services.chain_escrow import make_release_submitter
-
-        auto_reinvest_pct = entry.metadata.get("auto_reinvest_pct")
-        submitter = make_release_submitter(
-            state.escrow_rpc,
-            entry.task_id,
-            job_tx_hash=job_tx_hash,
-            amount_units=body.amount_units,
-            auto_reinvest_pct=float(auto_reinvest_pct) if auto_reinvest_pct is not None else None,
-            entry=entry,
-        )
     try:
+        submitter = _release_submitter(entry, entry.task_id, job_tx_hash, body.amount_units, state.escrow_rpc)
         # #1750: the release submitter is synchronous httpx — off the loop.
         entry = await asyncio.to_thread(escrow_mgr.release, entry.escrow_id, submitter=submitter)
-        await asyncio.to_thread(_record_reinvest_outcome, escrow_mgr, entry, submitter)
     except ValueError as e:
         raise HTTPException(status_code=409, detail=str(e)) from None
     except Exception:
         logger.exception("Operator escrow release failed for %s", escrow_id)
         raise HTTPException(status_code=502, detail="On-chain escrow release failed; the payment was not released") from None
-    entry.metadata["operator_release_reason"] = body.reason
-    entry.metadata["operator_release_at"] = time.time()
-    if job_tx_hash:
-        entry.metadata["attestation_job_tx_hash"] = job_tx_hash
-    await asyncio.to_thread(escrow_mgr.persist_entry, entry)
-    _settle_load_balancer_assignment(entry.task_id, success=True)
+    # Post-release bookkeeping — the payment already landed on-chain; a
+    # failure here must not report the release as failed (#3399).
+    try:
+        await asyncio.to_thread(_record_reinvest_outcome, escrow_mgr, entry, submitter)
+        entry.metadata["operator_release_reason"] = body.reason
+        entry.metadata["operator_release_at"] = time.time()
+        if job_tx_hash:
+            entry.metadata["attestation_job_tx_hash"] = job_tx_hash
+        await asyncio.to_thread(escrow_mgr.persist_entry, entry)
+        _settle_load_balancer_assignment(entry.task_id, success=True)
+    except Exception:  # noqa: BLE001 - bookkeeping is best-effort post-release
+        logger.exception("Post-release bookkeeping failed for escrow %s (release committed)", escrow_id)
     logger.warning(
         "Operator released escrow %s (task %s) without provider /complete: %s",
         escrow_id,
@@ -1938,7 +1863,7 @@ async def admin_refund_escrow(
     escrow_mgr = state.payment_escrow
     if escrow_mgr is None:  # pragma: no cover - _admin_settle_entry raises first
         raise HTTPException(status_code=503, detail="Payment escrow not available")
-    entry = await asyncio.to_thread(_admin_settle_entry, escrow_id, "refund")
+    entry = await asyncio.to_thread(_admin_settle_entry, escrow_id)
     submitter = None
     if state.escrow_rpc and entry.tx_hash_lock:
         from ..services.chain_escrow import make_refund_submitter

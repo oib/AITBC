@@ -58,6 +58,8 @@ class TestSellConfigStatusRead:
         monkeypatch.setenv("AIT_SELL_ESCROW", "0x" + "11" * 20)
         monkeypatch.setenv("SELL_TREASURY_ADDRESS", "0x" + "22" * 20)
         monkeypatch.setenv("CHAIN_ID", "ait-testnet")
+        # #3336: release lanes report enabled only on the hub role.
+        monkeypatch.setenv("BLOCKCHAIN_MODE", "hub")
         resp = client.get("/v1/bridge/sell/config-status", headers={"X-Api-Key": _TEST_KEY})
         body = resp.json()
         assert body["enabled"] is True

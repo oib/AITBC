@@ -88,7 +88,7 @@ contract EscrowRefundGates3507Test is Test {
     /// died. Dies on revert unfixed (the refund goes through).
     function test_PerformanceMetVerdictBlocksRefund() public {
         uint256 id = _create(
-            EscrowService.EscrowType.ProtectedCompute,
+            EscrowService.EscrowType.PerformanceBased,
             EscrowService.ReleaseCondition.PerformanceMet
         );
         _metVerdict(id);
@@ -108,7 +108,7 @@ contract EscrowRefundGates3507Test is Test {
     /// conditionMet only, mirroring OracleVerified semantics.
     function test_PerformanceNotMetStillRefundable() public {
         uint256 id = _create(
-            EscrowService.EscrowType.ProtectedCompute,
+            EscrowService.EscrowType.PerformanceBased,
             EscrowService.ReleaseCondition.PerformanceMet
         );
         vm.prank(depositor);

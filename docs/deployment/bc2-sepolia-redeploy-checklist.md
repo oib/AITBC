@@ -112,8 +112,8 @@ signer). `<nonce>` = the Safe's next nonce at sign time.
 Not needed for bc-2: `addSupportedChain` — bc-2 is not a contract-side
 chain; the constructor already seeds the EVM target config (chain 1).
 `setFeeRecipient`, `removeValidator`, `emergencyWithdraw`,
-`emergencyPause`, `updateMerkleRoot` exist as owner calls but are not
-part of the activation.
+`emergencyPause` exist as owner calls but are not part of the activation
+(`updateMerkleRoot` was removed with `completeBridge` by #3565).
 
 Pre-sign checks per exec: Safe nonce read converges (the stale-nonce
 path in `lib.js` retries; a nonce that never reaches the expected value
@@ -158,12 +158,18 @@ Measured carriers — **edit each only on the operator's word**:
 
 ## 7. Withdraw-leg note
 
-There is **no `completeBridge` path on Sepolia** by construction:
-`initiateBridge` forbids same-chain targets while `completeBridge`
-requires `target == block.chainid`. The withdraw leg is the owner
-`emergencyWithdraw(token, amount)` sweep to the Safe — proven end-to-end
-in the BR-1 record (`0xbed1…83869`). The bc-2-side withdrawal direction
-is a chain-side lock, not an EVM call.
+`completeBridge` no longer exists (#3565): it was unreachable on every
+deployment — `initiateBridge` forbids same-chain targets while it
+required `target == block.chainid` — and its CONFIRMED-expiry refund was
+a double-spend. Completion is now the source-side, quorum-attested
+`markReleased(requestId, releaseTxHash, signature)` (EIP-712
+`BridgeRelease` digest via `releaseDigest()`), which flips the request
+to COMPLETED with the principal staying locked in the contract; the
+CONFIRMED-expiry refund additionally requires a quorum-signed
+`attestNotReleased`. For bc-2 the withdraw direction is a chain-side
+lock, not an EVM call; the owner `emergencyWithdraw(token, amount)`
+sweep to the Safe remains the funds-recovery path — proven end-to-end
+in the BR-1 record (`0xbed1…83869`).
 
 ## 8. Out of scope (restating the gates)
 

@@ -88,7 +88,9 @@ def _load_keystore_password() -> str:
     pwd_file = settings.keystore_password_file
     if pwd_file.exists():
         return pwd_file.read_text().strip()
-    env_pwd = os.getenv("KEYSTORE_PASSWORD")
+    from aitbc.utils import resolve_secret
+
+    env_pwd = resolve_secret("KEYSTORE_PASSWORD")
     if env_pwd:
         return env_pwd
     raise RuntimeError(f"Keystore password not found. Set in {pwd_file} or KEYSTORE_PASSWORD env.")

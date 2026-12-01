@@ -586,20 +586,51 @@ class AgentRegistry:
         """Get agent information by ID"""
         return self.agents.get(agent_id)
 
-    def get_agents_by_service(self, service: str) -> list[AgentInfo]:
+    async def _agents_from_index(
+        self,
+        index: dict[Any, set[str]],
+        key: Any,
+        *,
+        status: AgentStatus | None = None,
+        limit: int = _DISCOVER_DEFAULT_LIMIT,
+    ) -> list[AgentInfo]:
+        """Snapshot an index lookup under the registry lock (#3448).
+
+        These feeds select agents for callers the same way ``discover_agents``
+        does, so they share its contract: INACTIVE (heartbeat-reaped, retained
+        only for read auth) agents are excluded unless a ``status`` is
+        explicitly requested, and the result is sorted by health and clamped
+        to the discovery bounds. Reading the index sets and ``self.agents``
+        without the lock let a sync handler iterate a registry the event loop
+        was mutating.
+        """
+        async with self._lock:
+            agent_ids = index.get(key, set())
+            snapshot = [self.agents[agent_id] for agent_id in agent_ids if agent_id in self.agents]
+        if status is None:
+            snapshot = [a for a in snapshot if a.status != AgentStatus.INACTIVE]
+        else:
+            snapshot = [a for a in snapshot if a.status == status]
+        snapshot.sort(key=lambda a: a.health_score, reverse=True)
+        return snapshot[: max(1, min(limit, _DISCOVER_MAX_LIMIT))]
+
+    async def get_agents_by_service(
+        self, service: str, *, status: AgentStatus | None = None, limit: int = _DISCOVER_DEFAULT_LIMIT
+    ) -> list[AgentInfo]:
         """Get agents that provide a specific service"""
-        agent_ids = self.service_index.get(service, set())
-        return [self.agents[agent_id] for agent_id in agent_ids if agent_id in self.agents]
+        return await self._agents_from_index(self.service_index, service, status=status, limit=limit)
 
-    def get_agents_by_capability(self, capability: str) -> list[AgentInfo]:
+    async def get_agents_by_capability(
+        self, capability: str, *, status: AgentStatus | None = None, limit: int = _DISCOVER_DEFAULT_LIMIT
+    ) -> list[AgentInfo]:
         """Get agents that have a specific capability"""
-        agent_ids = self.capability_index.get(capability, set())
-        return [self.agents[agent_id] for agent_id in agent_ids if agent_id in self.agents]
+        return await self._agents_from_index(self.capability_index, capability, status=status, limit=limit)
 
-    def get_agents_by_type(self, agent_type: AgentType) -> list[AgentInfo]:
+    async def get_agents_by_type(
+        self, agent_type: AgentType, *, status: AgentStatus | None = None, limit: int = _DISCOVER_DEFAULT_LIMIT
+    ) -> list[AgentInfo]:
         """Get agents of a specific type"""
-        agent_ids = self.type_index.get(agent_type, set())
-        return [self.agents[agent_id] for agent_id in agent_ids if agent_id in self.agents]
+        return await self._agents_from_index(self.type_index, agent_type, status=status, limit=limit)
 
     def get_registry_stats(self) -> dict[str, Any]:
         """Get registry statistics"""

@@ -11,7 +11,8 @@ from __future__ import annotations
 from pathlib import Path
 
 GPU_SRC = Path(__file__).resolve().parents[1] / "src"
-MINER_WORKER = Path(__file__).resolve().parents[2] / "miner" / "src" / "miner_app" / "worker.py"
+MINER_SRC = Path(__file__).resolve().parents[2] / "miner" / "src"
+MINER_WORKER = MINER_SRC / "miner_app" / "worker.py"
 
 
 def test_gpu_app_package_dir_is_gone() -> None:
@@ -30,7 +31,17 @@ def test_no_test_imports_the_dead_module() -> None:
     assert offenders == []
 
 
-def test_miner_worker_has_no_capacity_publish_hook() -> None:
-    src = MINER_WORKER.read_text()
-    assert "capacity_publisher" not in src
-    assert "publish_capacity" not in src
+def test_miner_worker_module_is_gone() -> None:
+    # #3687 deleted worker.py wholesale (unwired ReinvestmentWorker
+    # skeleton) — the capacity-publish hook went with it. Pin the
+    # deletion shape: the module stays gone (#3786).
+    assert not MINER_WORKER.exists()
+
+
+def test_no_miner_source_references_capacity_publisher() -> None:
+    offenders = [
+        str(p.relative_to(MINER_SRC))
+        for p in MINER_SRC.rglob("*.py")
+        if "capacity_publisher" in p.read_text() or "publish_capacity" in p.read_text()
+    ]
+    assert offenders == []

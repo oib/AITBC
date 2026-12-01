@@ -243,6 +243,44 @@ class TestPayloadEndpoint:
         assert resp.status_code == 401
 
 
+class TestExpectBinding:
+    """#3138: ?expect= binds the served ref — the proxy may not substitute."""
+
+    def test_expect_match_serves_bytes_and_ref_header(self, client, monkeypatch):
+        test_client, fake_state = client
+        _mk_entry(fake_state, "t-exp1")
+        _install_fake_ipfs(monkeypatch, cat_content=b"payload-bytes")
+        resp = test_client.get(f"/v1/tasks/t-exp1/payload?expect={PAYLOAD_REF}")
+        assert resp.status_code == 200, resp.text
+        assert resp.content == b"payload-bytes"
+        assert resp.headers["x-aitbc-served-ref"] == PAYLOAD_REF
+
+    def test_expect_mismatch_409_never_reaches_kubo(self, client, monkeypatch):
+        """HEADLINE PIN: a caller naming a different CID gets refused."""
+        test_client, fake_state = client
+        _mk_entry(fake_state, "t-exp2")
+        calls = _install_fake_ipfs(monkeypatch)
+        resp = test_client.get("/v1/tasks/t-exp2/payload?expect=QmNotThePayload")
+        assert resp.status_code == 409
+        assert calls == []
+
+    def test_malformed_expect_400(self, client, monkeypatch):
+        test_client, fake_state = client
+        _mk_entry(fake_state, "t-exp3")
+        calls = _install_fake_ipfs(monkeypatch)
+        resp = test_client.get("/v1/tasks/t-exp3/payload?expect=../../etc/passwd")
+        assert resp.status_code == 400
+        assert calls == []
+
+    def test_no_expect_keeps_legacy_behavior(self, client, monkeypatch):
+        test_client, fake_state = client
+        _mk_entry(fake_state, "t-exp4")
+        _install_fake_ipfs(monkeypatch, cat_content=b"legacy-ok")
+        resp = test_client.get("/v1/tasks/t-exp4/payload")
+        assert resp.status_code == 200
+        assert resp.content == b"legacy-ok"
+
+
 @pytest.mark.asyncio
 async def test_keyed_concurrency_limiter_rejects_over_cap():
     limiter = tasks_router._KeyedConcurrencyLimiter(1)

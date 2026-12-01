@@ -2,7 +2,7 @@
 
 **Complete catalog of all documentation files and directories**
 
-**Last Updated**: 2026-11-30
+**Last Updated**: 2026-12-02
 
 ---
 
@@ -27,6 +27,7 @@ docs/
 ├── decisions/
 ├── deployment/
 ├── design/
+├── developer/
 ├── development/
 ├── features/
 ├── getting-started/
@@ -57,8 +58,8 @@ docs/
 
 ## Directory stats
 
-- **Top-level directories**: 35
-- **Markdown files under docs/**: 1511
+- **Top-level directories**: 36
+- **Markdown files under docs/**: 1518
 
 | Directory | Files | Description |
 |---|---|---|
@@ -77,8 +78,9 @@ docs/
 | [contracts](contracts/) | 14 | Smart contract and ZK verification docs |
 | [database](database/) | 1 | Database schema, RLS, and migration docs |
 | [decisions](decisions/) | 3 | Decision log — dated choices with recorded reasons |
-| [deployment](deployment/) | 30 | Deployment and infrastructure setup |
+| [deployment](deployment/) | 31 | Deployment and infrastructure setup |
 | [design](design/) | 22 | Design documents and decisions |
+| [developer](developer/) | 6 | Developer-facing quickstarts and integration guides |
 | [development](development/) | 23 | Developer guides and workflow |
 | [features](features/) | 92 | Feature specifications and deep dives |
 | [getting-started](getting-started/) | 29 | New-user onboarding and setup |
@@ -926,6 +928,7 @@ Inbound markdown links per document (top referrers).
 | [deployment/multi-server.md](deployment/multi-server.md) | [deployment/README.md](deployment/README.md) |
 | [deployment/reset2-runbook.md](deployment/reset2-runbook.md) | — |
 | [deployment/script-environment.md](deployment/script-environment.md) | [deployment/README.md](deployment/README.md), [deployment/configuration.md](deployment/configuration.md) |
+| [deployment/sepolia-redeploy-3-checklist.md](deployment/sepolia-redeploy-3-checklist.md) | [deployment/README.md](deployment/README.md) |
 | [deployment/single-server.md](deployment/single-server.md) | [deployment/DEPENDENCIES.md](deployment/DEPENDENCIES.md), [deployment/README.md](deployment/README.md), [deployment/STAGING.md](deployment/STAGING.md), +1 more |
 | [deployment/sla-monitoring.md](deployment/sla-monitoring.md) | [README.md](README.md) |
 | [design/DESIGN_SYSTEM.md](design/DESIGN_SYSTEM.md) | [README.md](README.md), [design/README.md](design/README.md) |
@@ -950,6 +953,12 @@ Inbound markdown links per document (top referrers).
 | [design/v18-deterministic-committed-apply.md](design/v18-deterministic-committed-apply.md) | [decisions/README.md](decisions/README.md), [design/README.md](design/README.md), [ops/v18-activation-runbook.md](ops/v18-activation-runbook.md) |
 | [design/v3-side-table-root-shadow.md](design/v3-side-table-root-shadow.md) | [decisions/README.md](decisions/README.md), [design/README.md](design/README.md), [design/v14-aux-root-nondeterminism.md](design/v14-aux-root-nondeterminism.md), +1 more |
 | [design/v9-unsigned-protocol-transfers.md](design/v9-unsigned-protocol-transfers.md) | [api/README.md](api/README.md), [decisions/README.md](decisions/README.md), [decisions/v1-v9-live-exercise-waivers.md](decisions/v1-v9-live-exercise-waivers.md), +8 more |
+| [developer/errors.md](developer/errors.md) | [developer/examples.md](developer/examples.md), [developer/quickstart.md](developer/quickstart.md), [developer/sandbox.md](developer/sandbox.md), +1 more |
+| [developer/examples.md](developer/examples.md) | [developer/quickstart.md](developer/quickstart.md), [developer/sdk.md](developer/sdk.md), [getting-started/README.md](getting-started/README.md) |
+| [developer/quickstart.md](developer/quickstart.md) | [developer/errors.md](developer/errors.md), [developer/sandbox.md](developer/sandbox.md), [developer/sdk.md](developer/sdk.md), +1 more |
+| [developer/sandbox.md](developer/sandbox.md) | [developer/errors.md](developer/errors.md), [developer/examples.md](developer/examples.md), [developer/quickstart.md](developer/quickstart.md), +1 more |
+| [developer/sdk.md](developer/sdk.md) | [developer/errors.md](developer/errors.md), [developer/examples.md](developer/examples.md), [developer/quickstart.md](developer/quickstart.md), +1 more |
+| [developer/signing.md](developer/signing.md) | [developer/errors.md](developer/errors.md), [developer/quickstart.md](developer/quickstart.md), [getting-started/README.md](getting-started/README.md) |
 | [development/10_ethereum-wallet-setup.md](development/10_ethereum-wallet-setup.md) | [development/README.md](development/README.md) |
 | [development/12_market-extensions.md](development/12_market-extensions.md) | [development/README.md](development/README.md) |
 | [development/15_ecosystem-initiatives.md](development/15_ecosystem-initiatives.md) | [development/README.md](development/README.md) |

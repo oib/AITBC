@@ -46,7 +46,10 @@ def test_example_ports_match_the_unit() -> None:
     unit = _unit_env()
     example = _example_keys()
     assert example["BLOCKCHAIN_RPC_URL"] == unit["BLOCKCHAIN_RPC_URL"]
-    assert example["COORDINATOR_API_URL"] == unit["COORDINATOR_API_URL"]
+    # COORDINATOR_API_URL is retired with the action-handler layer (#3745):
+    # parity now means absent from both.
+    assert "COORDINATOR_API_URL" not in example
+    assert "COORDINATOR_API_URL" not in unit
 
 
 def test_example_gossip_backend_reaches_the_node() -> None:

@@ -93,7 +93,15 @@ def get_operations_ledger() -> OperationLedger:
     """
     global _operations_ledger
     if _operations_ledger is None:
-        _operations_ledger = OperationLedger(operations_db_path(), service="wallet")
+        db_path = operations_db_path()
+        _operations_ledger = OperationLedger(db_path, service="wallet")
+        # #3292: the ops ledger stores request hashes + results — owner-only,
+        # same treatment keystore.db already gets (persistent_service.py).
+        # Best-effort: a deferred-schema shared file may not exist yet.
+        try:
+            os.chmod(db_path, 0o600)
+        except OSError:
+            pass
     return _operations_ledger
 
 
@@ -415,7 +423,10 @@ def _begin_send_operation(
     begin = get_operations_ledger().begin(
         idempotency_key,
         "send_transaction",
-        request_hash({"wallet_id": wallet_id, "body": tx_request.model_dump()}),
+        # #3292: exclude the password — the idempotency binding does not
+        # need the secret, and hashing it stored an unsalted SHA-256
+        # password oracle in wallet_operations.db (0644 on the fleet).
+        request_hash({"wallet_id": wallet_id, "body": tx_request.model_dump(exclude={"password"})}),
         allow_adopt=False,
     )
     if begin.status is BeginStatus.REPLAY:
