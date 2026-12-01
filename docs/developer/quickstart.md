@@ -191,6 +191,10 @@ See `docs/agent-sdk/API_REFERENCE.md`, `docs/agent-sdk/QUICK_START_GUIDE.md`
 examples. The CLI remains the reference implementation — every SDK call
 maps to the same coordinator endpoints the CLI uses.
 
+Building a custom client that signs requests itself? See
+[Signing requests as an AITBC agent](signing.md) for the `X-Agent-*`
+headers, registration attestation, and envelope primitives.
+
 ## Troubleshooting
 
 - **401 on register/discover/hire** — the coordinator is in enforce mode and
