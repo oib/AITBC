@@ -172,6 +172,11 @@ def _sync_wdm_env(wdm: Any) -> None:
     The package __init__ imports bridge_withdraw_monitor before --env-file
     is read, so its module-level os.getenv() results must be refreshed here.
     """
+    # #3140: signing keys may arrive as systemd credentials — resolve those
+    # before the env var so a migrated unit's SIGHUP reload picks them up.
+    from aitbc.utils import credential_secret
+
+    _SECRET_NAMES = {"ETH_WALLET_PRIVATE_KEY", "BRIDGE_ADMIN_PRIVATE_KEY", "GENESIS_WALLET_PRIVATE_KEY"}
     for name in (
         "ETH_RPC_URL",
         "ETH_WALLET_ADDRESS",
@@ -183,7 +188,10 @@ def _sync_wdm_env(wdm: Any) -> None:
         "GENESIS_WALLET_ADDRESS",
         "GENESIS_WALLET_PRIVATE_KEY",
     ):
-        val = os.getenv(name)
+        if name in _SECRET_NAMES:
+            val = credential_secret(name) or os.getenv(name)
+        else:
+            val = os.getenv(name)
         if val is not None:
             setattr(wdm, name, val)
     wdm.ETH_WITHDRAW_GAS_MARGIN = Decimal(os.getenv("ETH_WITHDRAW_GAS_MARGIN", "1.25"))

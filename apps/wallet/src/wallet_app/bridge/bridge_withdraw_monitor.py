@@ -27,7 +27,7 @@ import httpx
 from aitbc.aitbc_logging import get_logger
 from aitbc.async_tasks import create_task_with_logging
 from aitbc.network import SharedHttpClient
-from aitbc.utils import ait_to_units, units_to_ait  # noqa: F401 — ait_to_units re-exported for bridge_refund/withdraw_admin via this module
+from aitbc.utils import ait_to_units, resolve_secret, units_to_ait  # noqa: F401 — ait_to_units re-exported for bridge_refund/withdraw_admin via this module
 from aitbc.utils.chain_id import resolve_chain_id  # noqa: F401 — re-export: bridge_refund/tests patch monitor_env.resolve_chain_id
 from aitbc.crypto.signature_recovery import canonical_address
 
@@ -87,12 +87,12 @@ ETH_RPC_URL = os.getenv("ETH_RPC_URL", "https://eth.llamarpc.com")
 ETH_VERIFY_RPC_URL = os.getenv("ETH_VERIFY_RPC_URL", "")
 ETH_NETWORK = os.getenv("ETH_NETWORK", "sepolia")
 ETH_WALLET_ADDRESS = os.getenv("ETH_WALLET_ADDRESS", "")
-ETH_WALLET_PRIVATE_KEY = os.getenv("ETH_WALLET_PRIVATE_KEY", "")
-BRIDGE_ADMIN_PRIVATE_KEY = os.getenv("BRIDGE_ADMIN_PRIVATE_KEY", "")
+ETH_WALLET_PRIVATE_KEY = resolve_secret("ETH_WALLET_PRIVATE_KEY")
+BRIDGE_ADMIN_PRIVATE_KEY = resolve_secret("BRIDGE_ADMIN_PRIVATE_KEY")
 
 BLOCKCHAIN_RPC_URL = os.getenv("BLOCKCHAIN_RPC_URL", "http://localhost:8202")
 GENESIS_WALLET_ADDRESS = os.getenv("GENESIS_WALLET_ADDRESS", "")
-GENESIS_WALLET_PRIVATE_KEY = os.getenv("GENESIS_WALLET_PRIVATE_KEY", "")
+GENESIS_WALLET_PRIVATE_KEY = resolve_secret("GENESIS_WALLET_PRIVATE_KEY")
 
 BRIDGE_ENABLED = os.getenv("BRIDGE_ENABLED", "false").lower() == "true"
 WITHDRAW_ENABLED = os.getenv("BRIDGE_WITHDRAW_ENABLED", "true").lower() == "true"

@@ -11,6 +11,7 @@ from aitbc.aitbc_logging import configure_logging, get_logger
 from aitbc.crypto.signature_recovery import canonical_address
 from aitbc.ethereum_rpc import EthereumRPCClient
 from aitbc.oracles.price_oracle import get_price_oracle
+from aitbc.utils import resolve_secret
 from aitbc.utils.chain_id import resolve_chain_id
 from aitbc.utils.units import DEFAULT_TX_FEE_UNITS, ait_to_units
 
@@ -143,9 +144,11 @@ class BridgeMonitor(BridgeMonitorRuntime):
                 f"payout address env is not a valid EVM address (0x + 40 hex): {self.genesis_wallet_address!r}"
             ) from e
         self.genesis_private_key = os.getenv("BRIDGE_PAYOUT_PRIVATE_KEY") or os.getenv("GENESIS_WALLET_PRIVATE_KEY")
+        payout_key = resolve_secret("BRIDGE_PAYOUT_PRIVATE_KEY")
+        self.genesis_private_key = payout_key or resolve_secret("GENESIS_WALLET_PRIVATE_KEY")
         if not self.genesis_private_key:
             logger.warning("BRIDGE_PAYOUT_PRIVATE_KEY not set - cannot sign AIT transfers")
-        elif not os.getenv("BRIDGE_PAYOUT_PRIVATE_KEY"):
+        elif not payout_key:
             logger.warning("Payouts signed with GENESIS_WALLET_PRIVATE_KEY; configure a dedicated BRIDGE_PAYOUT_PRIVATE_KEY")
         # The wallet-side deposit watcher mints from GENESIS_WALLET_ADDRESS
         # and reads the same fleet env files, so this process sees the
