@@ -78,7 +78,13 @@ from .bridge_monitor import (
     poll_once,
     set_bridge_polling_enabled,
 )
-from .price_api import AIT_REFERENCE_PRICE_EUR, calculate_ait_amount, calculate_eth_amount, get_exchange_rate
+from .price_api import (
+    AIT_REFERENCE_PRICE_EUR,
+    calculate_ait_amount,
+    calculate_eth_amount,
+    decimal_env,
+    get_exchange_rate,
+)
 from .url_redact import redact_text
 
 # Router objects live in bridge_routes_common so the route-section siblings
@@ -327,7 +333,7 @@ def get_bridge_v1_status() -> dict[str, Any]:
         "rpc_url": _public_rpc_url(),
         "poll_interval": int(os.getenv("BRIDGE_POLL_INTERVAL", "30")),
         "auto_poll": bridge_auto_poll_active(),
-        "fee_rate": float(os.getenv("BRIDGE_FEE_RATE", "0.005")),
+        "fee_rate": float(decimal_env("BRIDGE_FEE_RATE", "0.005", minimum=Decimal("0"), maximum=Decimal("1"))),
         "min_deposit": os.getenv("MIN_ETH_DEPOSIT", "0.001"),
     }
 
@@ -497,7 +503,7 @@ async def bridge_deposit(request: Request, body: dict[str, Any]) -> dict[str, An
     if not bridge_eth_address:
         raise HTTPException(status_code=503, detail="Bridge ETH address not configured")
 
-    min_deposit = Decimal(os.getenv("MIN_ETH_DEPOSIT", "0.001"))
+    min_deposit = decimal_env("MIN_ETH_DEPOSIT", "0.001", minimum=Decimal("0"))
     if eth_amount < min_deposit:
         raise HTTPException(status_code=400, detail=f"Minimum deposit is {min_deposit} ETH")
 
@@ -606,7 +612,7 @@ async def bridge_withdraw_estimate(body: dict[str, Any]) -> dict[str, Any]:
     except Exception as exc:
         raise HTTPException(status_code=400, detail=f"Invalid eth_address: {exc}") from exc
 
-    min_withdraw = Decimal(os.getenv("MIN_AIT_WITHDRAW", "0.01"))
+    min_withdraw = decimal_env("MIN_AIT_WITHDRAW", "0.01", minimum=Decimal("0"))
     if ait_amount < min_withdraw:
         raise HTTPException(status_code=400, detail=f"Minimum withdrawal is {min_withdraw} AIT")
 
@@ -683,7 +689,7 @@ async def bridge_withdraw_build(body: dict[str, Any]) -> dict[str, Any]:
     except Exception as exc:
         raise HTTPException(status_code=400, detail=f"Invalid from_address: {exc}") from exc
 
-    min_withdraw = Decimal(os.getenv("MIN_AIT_WITHDRAW", "0.01"))
+    min_withdraw = decimal_env("MIN_AIT_WITHDRAW", "0.01", minimum=Decimal("0"))
     if ait_amount < min_withdraw:
         raise HTTPException(status_code=400, detail=f"Minimum withdrawal is {min_withdraw} AIT")
 
@@ -866,7 +872,7 @@ def _validate_sell_quote_params(body: dict[str, Any]) -> tuple[Decimal, str, str
     """Validate the sell-quote body; returns (ait_amount, eth_address, ait_address)."""
     ait_amount = _positive_decimal_field(body, "ait_amount")
 
-    min_sell = Decimal(os.getenv("MIN_AIT_WITHDRAW", "0.01"))
+    min_sell = decimal_env("MIN_AIT_WITHDRAW", "0.01", minimum=Decimal("0"))
     # #3356: a sale at/below the refund sweep fee can never be refunded —
     # _refund_lock parks it 'below_fee' with the AIT stranded in escrow.
     # The minimum sell must sit strictly above the fee (one chain unit of
