@@ -18,6 +18,7 @@ Covers:
 
 from __future__ import annotations
 
+import json
 import os
 from datetime import UTC, datetime
 from unittest.mock import AsyncMock, MagicMock
@@ -89,11 +90,29 @@ def _registration_fields(agent_id: str, account, nonce: str, chain_id: str = CHA
     }
 
 
-def _signed_headers(agent_id: str, account, nonce: str | None = None, timestamp: str | None = None) -> dict[str, str]:
-    """A valid X-Agent-* header set signed by ``account``."""
+def _signed_headers(
+    agent_id: str,
+    account,
+    nonce: str | None = None,
+    timestamp: str | None = None,
+    *,
+    method: str = "GET",
+    path: str = "",
+    body: bytes | str | None = None,
+) -> dict[str, str]:
+    """A valid X-Agent-* header set signed by ``account`` for one request (#3425)."""
+    from aitbc.crypto.agent_envelope import request_body_digest
+
     ts = timestamp or datetime.now(UTC).isoformat()
     nc = nonce or uuid4().hex
-    claim = request_claim(agent_id=agent_id, timestamp=ts, nonce=nc)
+    claim = request_claim(
+        agent_id=agent_id,
+        timestamp=ts,
+        nonce=nc,
+        method=method,
+        path=path,
+        body_sha256=request_body_digest(body),
+    )
     return {
         "X-Agent-Id": agent_id,
         "X-Agent-Timestamp": ts,
@@ -306,7 +325,9 @@ class TestAgentLogin:
 class TestSignedHeaderAuth:
     def test_signed_headers_accepted(self, client):
         _register_bound(client, "agent-1", ACCOUNT)
-        resp = client.get("/api/v1/agent/auth/session", headers=_signed_headers("agent-1", ACCOUNT))
+        resp = client.get(
+            "/api/v1/agent/auth/session", headers=_signed_headers("agent-1", ACCOUNT, path="/api/v1/agent/auth/session")
+        )
         assert resp.status_code == 200
         body = resp.json()
         assert body["agent_id"] == "agent-1"
@@ -315,18 +336,20 @@ class TestSignedHeaderAuth:
 
     def test_bad_signature_rejected(self, client):
         _register_bound(client, "agent-1", ACCOUNT)
-        headers = _signed_headers("agent-1", OTHER_ACCOUNT)  # valid sig, wrong key
+        headers = _signed_headers("agent-1", OTHER_ACCOUNT, path="/api/v1/agent/auth/session")  # valid sig, wrong key
         resp = client.get("/api/v1/agent/auth/session", headers=headers)
         assert resp.status_code == 401
 
     def test_unbound_agent_headers_rejected(self, client):
         _register_unbound(client, "agent-plain")
-        resp = client.get("/api/v1/agent/auth/session", headers=_signed_headers("agent-plain", ACCOUNT))
+        resp = client.get(
+            "/api/v1/agent/auth/session", headers=_signed_headers("agent-plain", ACCOUNT, path="/api/v1/agent/auth/session")
+        )
         assert resp.status_code == 401
 
     def test_signed_headers_replay_rejected(self, client):
         _register_bound(client, "agent-1", ACCOUNT)
-        headers = _signed_headers("agent-1", ACCOUNT, nonce="fixed-nonce")
+        headers = _signed_headers("agent-1", ACCOUNT, nonce="fixed-nonce", path="/api/v1/agent/auth/session")
         assert client.get("/api/v1/agent/auth/session", headers=headers).status_code == 200
         # Same header set replayed inside the skew window → nonce dedup fires.
         resp = client.get("/api/v1/agent/auth/session", headers=headers)
@@ -334,7 +357,7 @@ class TestSignedHeaderAuth:
 
     def test_stale_timestamp_rejected(self, client):
         _register_bound(client, "agent-1", ACCOUNT)
-        headers = _signed_headers("agent-1", ACCOUNT, timestamp="2020-01-01T00:00:00+00:00")
+        headers = _signed_headers("agent-1", ACCOUNT, timestamp="2020-01-01T00:00:00+00:00", path="/api/v1/agent/auth/session")
         assert client.get("/api/v1/agent/auth/session", headers=headers).status_code == 401
 
     def test_agent_jwt_accepted(self, client):
@@ -377,7 +400,10 @@ class TestInboxAuthorization:
 
         monkeypatch.setattr(settings, "agent_msg_signature_mode", "enforce")
         _register_bound(client, "agent-1", ACCOUNT)
-        resp = client.get("/api/v1/agent/messages/inbox?agent_id=agent-1", headers=_signed_headers("agent-1", ACCOUNT))
+        resp = client.get(
+            "/api/v1/agent/messages/inbox?agent_id=agent-1",
+            headers=_signed_headers("agent-1", ACCOUNT, path="/api/v1/agent/messages/inbox"),
+        )
         assert resp.status_code == 200
         fake_storage.get_messages_by_receiver.assert_called_once_with("agent-1", 100, 0)
 
@@ -386,7 +412,10 @@ class TestInboxAuthorization:
 
         monkeypatch.setattr(settings, "agent_msg_signature_mode", "enforce")
         _register_bound(client, "agent-1", ACCOUNT)
-        resp = client.get("/api/v1/agent/messages/inbox?agent_id=agent-2", headers=_signed_headers("agent-1", ACCOUNT))
+        resp = client.get(
+            "/api/v1/agent/messages/inbox?agent_id=agent-2",
+            headers=_signed_headers("agent-1", ACCOUNT, path="/api/v1/agent/messages/inbox"),
+        )
         assert resp.status_code == 403
         # #2271: the detail must name both ids so a --from-agent/wallet
         # binding mistake is diagnosable from the error alone.
@@ -408,7 +437,10 @@ class TestInboxAuthorization:
 
         monkeypatch.setattr(settings, "agent_msg_signature_mode", "advisory")
         _register_bound(client, "agent-1", ACCOUNT)
-        resp = client.get("/api/v1/agent/messages/inbox?agent_id=agent-2", headers=_signed_headers("agent-1", ACCOUNT))
+        resp = client.get(
+            "/api/v1/agent/messages/inbox?agent_id=agent-2",
+            headers=_signed_headers("agent-1", ACCOUNT, path="/api/v1/agent/messages/inbox"),
+        )
         assert resp.status_code == 200
 
     def test_disabled_open_read(self, client, monkeypatch):
@@ -426,7 +458,14 @@ class TestInboxAuthorization:
         resp = client.post(
             "/api/v1/agent/messages/subscribe",
             json={"agent_id": "agent-2", "topic": "jobs"},
-            headers=_signed_headers("agent-1", ACCOUNT),
+            headers=_signed_headers(
+                "agent-1",
+                ACCOUNT,
+                method="POST",
+                path="/api/v1/agent/messages/subscribe",
+                # TestClient (httpx) serializes json= compactly — sign those bytes.
+                body=json.dumps({"agent_id": "agent-2", "topic": "jobs"}, ensure_ascii=False, separators=(",", ":")),
+            ),
         )
         assert resp.status_code == 403
 
@@ -437,7 +476,10 @@ class TestInboxAuthorization:
         _register_bound(client, "agent-1", ACCOUNT)
         fake_storage.get_message = AsyncMock(return_value={"sender": "agent-1", "recipient": "agent-2"})
         # agent-1 is the sender, not the receiver — cannot mark read.
-        resp = client.post("/api/v1/agent/messages/id/msg-1/read", headers=_signed_headers("agent-1", ACCOUNT))
+        resp = client.post(
+            "/api/v1/agent/messages/id/msg-1/read",
+            headers=_signed_headers("agent-1", ACCOUNT, method="POST", path="/api/v1/agent/messages/id/msg-1/read"),
+        )
         assert resp.status_code == 403
         fake_storage.update_message_status.assert_not_called()
 
@@ -447,7 +489,10 @@ class TestInboxAuthorization:
         monkeypatch.setattr(settings, "agent_msg_signature_mode", "enforce")
         _register_bound(client, "agent-2", OTHER_ACCOUNT)
         fake_storage.get_message = AsyncMock(return_value={"sender": "agent-1", "recipient": "agent-2"})
-        resp = client.post("/api/v1/agent/messages/id/msg-1/read", headers=_signed_headers("agent-2", OTHER_ACCOUNT))
+        resp = client.post(
+            "/api/v1/agent/messages/id/msg-1/read",
+            headers=_signed_headers("agent-2", OTHER_ACCOUNT, method="POST", path="/api/v1/agent/messages/id/msg-1/read"),
+        )
         assert resp.status_code == 200
         fake_storage.update_message_status.assert_called_once_with("msg-1", "read")
 
@@ -463,7 +508,10 @@ class TestHistoryAuthorization:
         fake_storage.get_messages_by_sender = AsyncMock(return_value=[own])
         fake_storage.get_messages_by_receiver = AsyncMock(return_value=[])
 
-        resp = client.get("/api/v1/agent/messages/history", headers=_signed_headers("agent-1", ACCOUNT))
+        resp = client.get(
+            "/api/v1/agent/messages/history",
+            headers=_signed_headers("agent-1", ACCOUNT, path="/api/v1/agent/messages/history"),
+        )
 
         assert resp.status_code == 200
         assert resp.json()["count"] == 1
@@ -474,7 +522,10 @@ class TestHistoryAuthorization:
 
         monkeypatch.setattr(settings, "agent_msg_signature_mode", "enforce")
         _register_bound(client, "agent-1", ACCOUNT)
-        resp = client.get("/api/v1/agent/messages/history?sender_id=agent-2", headers=_signed_headers("agent-1", ACCOUNT))
+        resp = client.get(
+            "/api/v1/agent/messages/history?sender_id=agent-2",
+            headers=_signed_headers("agent-1", ACCOUNT, path="/api/v1/agent/messages/history"),
+        )
         assert resp.status_code == 403
 
     def test_enforce_history_anonymous_401(self, client, monkeypatch):
@@ -671,10 +722,15 @@ class TestJwtRotationRevocation:
 
         dead = client.get("/api/v1/agent/auth/session", headers={"Authorization": f"Bearer {old_token}"})
         assert dead.status_code == 401
-        dead_headers = client.get("/api/v1/agent/auth/session", headers=_signed_headers("agent-rot3", ACCOUNT))
+        dead_headers = client.get(
+            "/api/v1/agent/auth/session", headers=_signed_headers("agent-rot3", ACCOUNT, path="/api/v1/agent/auth/session")
+        )
         assert dead_headers.status_code == 401
 
-        live_headers = client.get("/api/v1/agent/auth/session", headers=_signed_headers("agent-rot3", OTHER_ACCOUNT))
+        live_headers = client.get(
+            "/api/v1/agent/auth/session",
+            headers=_signed_headers("agent-rot3", OTHER_ACCOUNT, path="/api/v1/agent/auth/session"),
+        )
         assert live_headers.status_code == 200
         assert live_headers.json()["auth_type"] == "signed_headers"
 
