@@ -146,11 +146,16 @@ contract AgentStaking3534Test is Test {
         assertEq(active.length, 3);
         assertFalse(_contains(active, idA));
 
-        // Batch path on agent2 (fresh agent: averageAccuracy 0 <
-        // defaultMinAccuracy). maxSlashBatch=1 forces the round across two
-        // calls: checkAndSlashAgent opens it and slashes one stake,
+        // Batch path on agent2. #3541: checkAndSlashAgent refuses agents
+        // with zero performance submissions, so give agent2 one
+        // low-accuracy submission first -- averageAccuracy 10 <
+        // defaultMinAccuracy 50 keeps the slash decision identical.
+        // maxSlashBatch=1 forces the round across two calls:
+        // checkAndSlashAgent opens it and slashes one stake,
         // continueSlashing finishes the second -- both via _applySlash.
         staking.setMaxSlashBatch(1);
+        vm.prank(oracle);
+        staking.updateAgentPerformance(agent2, 10, false);
         vm.prank(address(this));
         staking.checkAndSlashAgent(agent2);
         // First batch slashed idC (agentStakes order) only; idD is still
@@ -254,7 +259,10 @@ contract AgentStaking3534Test is Test {
         vm.prank(address(this));
         staking.resolveSlashAppeal(idC, true);
 
-        // idE: batch-slash path on agent2; left SLASHED.
+        // idE: batch-slash path on agent2; left SLASHED. Same #3541
+        // submission prerequisite as above.
+        vm.prank(oracle);
+        staking.updateAgentPerformance(agent2, 10, false);
         vm.prank(address(this));
         staking.checkAndSlashAgent(agent2);
 
