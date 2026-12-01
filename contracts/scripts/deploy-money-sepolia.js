@@ -252,15 +252,22 @@ function resolveArgs(step, deployed) {
 }
 
 /** Post-deploy calls per contract, executed while the deployer is still owner. */
-function postDeployCalls(step, env) {
+function postDeployCalls(step, env, deployerAddress) {
   const calls = [];
   switch (step.name) {
     case "ZKReceiptVerifier": {
-      // No Ownable: the deployer is the only authorizedVerifier at birth.
-      // OWNER_ADDRESS must be added explicitly or the disposable key is
-      // the sole admin forever.
+      // #3570: the deployer starts as admin and must hand everything to
+      // the Safe — add the Safe + zk admins as authorized verifiers,
+      // strip the deployer from the verifier set, then setAdmin(owner).
+      // Without the last two calls the disposable key keeps full admin.
       calls.push({ fn: "addAuthorizedVerifier", args: [env.owner] });
       for (const a of env.zkAdmins) calls.push({ fn: "addAuthorizedVerifier", args: [a] });
+      if (
+        deployerAddress &&
+        deployerAddress.toLowerCase() !== env.owner.toLowerCase()
+      )
+        calls.push({ fn: "removeAuthorizedVerifier", args: [deployerAddress] });
+      calls.push({ fn: "setAdmin", args: [env.owner] });
       break;
     }
     case "PaymentProcessor":
@@ -324,8 +331,8 @@ async function authorizationInPlace(step, call, c) {
 }
 
 /** Run post-deploy calls, skipping authorizations already in place. */
-async function runPostDeployCalls(step, c, address, sendCall, env) {
-  for (const call of postDeployCalls(step, env)) {
+async function runPostDeployCalls(step, c, address, sendCall, env, deployerAddress) {
+  for (const call of postDeployCalls(step, env, deployerAddress)) {
     if (await authorizationInPlace(step, call, c)) {
       console.log(`${step.name}.${call.fn}(${call.args.join(", ")}): already in place — skipping`);
       continue;
@@ -442,7 +449,7 @@ async function main() {
     if (s.resolvedArgs.length) {
       console.log(`    args: ${s.argNames.map((n, i) => `${n}=${s.resolvedArgs[i]}`).join(", ")}`);
     }
-    const calls = postDeployCalls(s, env);
+    const calls = postDeployCalls(s, env, deployer ? deployer.address : "<deployer>");
     for (const c of calls) {
       console.log(`    post: ${c.fn}(${c.args.join(", ")})`);
     }
@@ -507,7 +514,9 @@ async function main() {
       contract: step.contractName,
       address,
       deployer: deployer.address,
-      owner,
+      // #3570: only Ownable contracts have an owner — the verifiers use an
+      // admin/verifier-set model, so recording "owner" for them was false.
+      ...(step.ownable ? { owner } : {}),
       network: "sepolia",
       chainId: SEPOLIA_CHAIN_ID.toString(),
       timestamp: new Date().toISOString(),
@@ -530,7 +539,32 @@ async function main() {
     contracts[step.name] = c;
 
     if (step.name === "ZKReceiptVerifier") {
-      await runPostDeployCalls(step, c, address, sendCall, env);
+      // #3570: admin (not the flat verifier set) gates these calls. Once
+      // setAdmin(safe) lands the deployer can no longer call them — skip
+      // on resume instead of sending calls that revert, mirroring the
+      // owner() guard for Ownable contracts below.
+      let currentAdmin;
+      let adminReadErr;
+      for (let i = 0; i < 5 && currentAdmin === undefined; i++) {
+        try {
+          currentAdmin = await c.admin();
+        } catch (e) {
+          adminReadErr = e;
+          await new Promise((r) => setTimeout(r, 3000));
+        }
+      }
+      if (currentAdmin === undefined) {
+        throw new Error(
+          `ZKReceiptVerifier: admin() read failed after retries: ${adminReadErr}`
+        );
+      }
+      if (currentAdmin.toLowerCase() !== deployer.address.toLowerCase()) {
+        console.log(
+          `ZKReceiptVerifier: admin is ${currentAdmin} — skipping authorisations/setAdmin`
+        );
+      } else {
+        await runPostDeployCalls(step, c, address, sendCall, env, deployer.address);
+      }
       continue; // no Ownable / no transferOwnership
     }
     if (!step.ownable) {
@@ -561,7 +595,7 @@ async function main() {
       continue;
     }
 
-    await runPostDeployCalls(step, c, address, sendCall, env);
+    await runPostDeployCalls(step, c, address, sendCall, env, deployer.address);
     await sendCall(
       `${step.name}.transferOwnership`,
       address,

@@ -227,7 +227,18 @@ def test_requeue_refuses_non_gated_status(ledger):
     assert rc == 1
 
 
-def test_write_off_only_pre_release(ledger):
+def _lock_state(monkeypatch, state):
+    """Stub the driver's inbound-lock proof for write-off tests (#3366)."""
+    from wallet_app.bridge import exchange_settlement_driver as drv
+
+    async def _fake(tx_hash):
+        return state, {"tx_hash": tx_hash} if state == "ok" else None
+
+    monkeypatch.setattr(drv, "_inbound_lock_state", _fake)
+
+
+def test_write_off_only_pre_release(ledger, monkeypatch):
+    _lock_state(monkeypatch, "reorged")
     sid = _insert()
     rc = asyncio.run(admin._cmd_write_off(bridge_db, _args(ref=sid, confirm=True)))
     assert rc == 0
@@ -240,11 +251,42 @@ def test_write_off_only_pre_release(ledger):
     assert _by_id(sid2)["status"] == "released"
 
 
-def test_write_off_refuses_parked_row(ledger):
+def test_write_off_refuses_parked_row(ledger, monkeypatch):
+    _lock_state(monkeypatch, "reorged")
     sid = _parked_row()
     rc = asyncio.run(admin._cmd_write_off(bridge_db, _args(ref=sid, confirm=True)))
     assert rc == 1
     assert _by_id(sid)["status"] == "needs_review_sweep"
+
+
+def test_write_off_refuses_order_refund_kind(ledger, monkeypatch):
+    """#3366: an order_refund row IS the owed leg — write-off would
+    abandon a refund the sender is still owed."""
+    _lock_state(monkeypatch, "reorged")
+    sid = _insert(kind="order_refund", ref_id=-5)
+    rc = asyncio.run(admin._cmd_write_off(bridge_db, _args(ref=sid, confirm=True)))
+    assert rc == 1
+    assert _by_id(sid)["status"] == "locked"
+
+
+def test_write_off_requires_proven_gone_lock(ledger, monkeypatch):
+    """#3366: a still-sealed or unverifiable inbound lock means escrowed
+    AIT is owed a refund — the abandon must refuse."""
+    sid = _insert()
+    for state in ("ok", "wait"):
+        _lock_state(monkeypatch, state)
+        rc = asyncio.run(admin._cmd_write_off(bridge_db, _args(ref=sid, confirm=True)))
+        assert rc == 1, state
+        assert _by_id(sid)["status"] == "locked"
+
+
+def test_write_off_refuses_missing_lock_anchor(ledger, monkeypatch):
+    """#3366: no lock_tx_hash — the inbound lock cannot be proven gone."""
+    _lock_state(monkeypatch, "reorged")
+    sid = _insert(lock_tx_hash=None)
+    rc = asyncio.run(admin._cmd_write_off(bridge_db, _args(ref=sid, confirm=True)))
+    assert rc == 1
+    assert _by_id(sid)["status"] == "locked"
 
 
 def test_confirm_swept_verifies_then_requeues_lane(ledger):
@@ -299,3 +341,250 @@ def test_confirm_swept_refuses_unsealed_gate(ledger):
     rc = asyncio.run(admin._cmd_confirm_swept(bridge_db, fake_mon, fake_drv, fake_sellmon, _args(ref=sid, confirm=True)))
     assert rc == 1
     assert _by_id(sid)["status"] == "needs_review_sweep"
+
+
+# --- redrive (#3365): dead-intent proof + fresh-intent recovery ------------
+
+
+def _cfg_ns():
+    return SimpleNamespace(escrow=SimpleNamespace(treasury_address=TREASURY, escrow_address="0x" + "55" * 20), seal_depth=3)
+
+
+def _fake_drv(find=None):
+    drv = SimpleNamespace()
+
+    async def _find(cfg, nonce, to, amount, ref):
+        return await find(cfg, nonce, to, amount, ref) if find else None
+
+    drv._find_escrow_outflow = _find
+    return drv
+
+
+def _fake_sellmon(account_nonce):
+    sellmon = SimpleNamespace()
+
+    async def _view(address):
+        return account_nonce, Decimal("10")
+
+    sellmon._account_view = _view
+    return sellmon
+
+
+def _parked_blobless(**over):
+    """needs_review_sweep with NO recorded intent — the pre-intent
+    reorg/anchor refusal shape (#3365)."""
+    sid = _insert(**over)
+    bridge_db.update_exchange_settlement(sid, "needs_review_sweep", error="parked", expected_statuses={"locked"})
+    return sid
+
+
+def test_clear_escrow_intent_nulls_fields(ledger):
+    sid = _parked_row()
+    ok = bridge_db.update_exchange_settlement(
+        sid, "settling", clear_escrow_intent=True, sweep_rebroadcasts=0, expected_statuses={"needs_review_sweep"}
+    )
+    assert ok
+    row = _by_id(sid)
+    assert row["escrow_out_nonce"] is None and row["escrow_out_tx"] is None
+    assert row["sweep_rebroadcasts"] == 0
+    with pytest.raises(ValueError):
+        bridge_db.update_exchange_settlement(sid, "settling", clear_escrow_intent=True, escrow_out_nonce=3)
+
+
+def test_redrive_consumed_nonce_clears_and_refreshes(ledger):
+    """The audit repro: nonce consumed by a foreign tx + exhausted counter —
+    redrive proves the intent dead, clears escrow_out_*, fresh budget."""
+    sid = _parked_row()
+    bridge_db.update_exchange_settlement(
+        sid, "needs_review_sweep", sweep_rebroadcasts=20, expected_statuses={"needs_review_sweep"}
+    )
+    fake_mon = SimpleNamespace(_exchange_config=_cfg_ns)
+    rc = asyncio.run(admin._cmd_redrive(bridge_db, fake_mon, _fake_drv(), _fake_sellmon(8), _args(ref=sid, confirm=True)))
+    assert rc == 0
+    row = _by_id(sid)
+    assert row["status"] == "settling"
+    assert row["escrow_out_nonce"] is None and row["escrow_out_tx"] is None
+    assert row["sweep_rebroadcasts"] == 0
+    assert "operator:redrive" in (row["error"] or "")
+
+
+def test_redrive_refuses_live_blob_free_nonce(ledger):
+    """Nonce still free + blob present — the old intent may still seal;
+    requeue (same-nonce rebroadcast) is the exit, not a fresh sign."""
+    sid = _parked_row()
+    fake_mon = SimpleNamespace(_exchange_config=_cfg_ns)
+    rc = asyncio.run(admin._cmd_redrive(bridge_db, fake_mon, _fake_drv(), _fake_sellmon(7), _args(ref=sid, confirm=True)))
+    assert rc == 1
+    row = _by_id(sid)
+    assert row["status"] == "needs_review_sweep" and row["escrow_out_nonce"] == 7
+
+
+def test_redrive_refuses_sealed_outflow(ledger):
+    """A matching sealed outflow means the intent DID land — confirm-swept
+    territory, never a fresh sign (double-pay)."""
+    sid = _parked_row()
+    fake_mon = SimpleNamespace(_exchange_config=_cfg_ns)
+
+    async def _find(cfg, nonce, to, amount, ref):
+        return {"tx_hash": "0x" + "77" * 32, "nonce": nonce}
+
+    rc = asyncio.run(admin._cmd_redrive(bridge_db, fake_mon, _fake_drv(_find), _fake_sellmon(8), _args(ref=sid, confirm=True)))
+    assert rc == 1
+    assert _by_id(sid)["status"] == "needs_review_sweep"
+
+
+def test_redrive_blobless_order_refund(ledger):
+    """Blob-less park on an order_refund row — refund lane inferred from
+    kind, no chain probes needed (no recorded nonce)."""
+    sid = _parked_blobless(kind="order_refund", ref_id=-9)
+    fake_mon = SimpleNamespace(_exchange_config=_cfg_ns)
+    rc = asyncio.run(admin._cmd_redrive(bridge_db, fake_mon, _fake_drv(), _fake_sellmon(0), _args(ref=sid, confirm=True)))
+    assert rc == 0
+    row = _by_id(sid)
+    assert row["status"] == "refunding"
+
+
+def test_redrive_blobless_settle_hash_lane(ledger):
+    """Blob-less trade park with a recorded settle leg hash → settle lane."""
+    sid = _insert()
+    bridge_db.update_exchange_settlement(
+        sid,
+        "needs_review_sweep",
+        settle_ait_tx_hash="0x" + "aa" * 32,
+        error="parked",
+        expected_statuses={"locked"},
+    )
+    fake_mon = SimpleNamespace(_exchange_config=_cfg_ns)
+    rc = asyncio.run(admin._cmd_redrive(bridge_db, fake_mon, _fake_drv(), _fake_sellmon(0), _args(ref=sid, confirm=True)))
+    assert rc == 0
+    assert _by_id(sid)["status"] == "settling"
+
+
+def test_redrive_blobless_requires_lane_assertion(ledger):
+    """No blob, no settle hash — the lane is underdetermined; --lane is
+    the operator's assertion."""
+    sid = _parked_blobless()
+    fake_mon = SimpleNamespace(_exchange_config=_cfg_ns)
+    rc = asyncio.run(admin._cmd_redrive(bridge_db, fake_mon, _fake_drv(), _fake_sellmon(0), _args(ref=sid, confirm=True)))
+    assert rc == 1
+    assert _by_id(sid)["status"] == "needs_review_sweep"
+
+    rc = asyncio.run(
+        admin._cmd_redrive(bridge_db, fake_mon, _fake_drv(), _fake_sellmon(0), _args(ref=sid, lane="refund", confirm=True))
+    )
+    assert rc == 0
+    assert _by_id(sid)["status"] == "refunding"
+
+
+def test_redrive_rejects_wrong_lane_on_order_refund(ledger):
+    sid = _parked_blobless(kind="order_refund", ref_id=-10)
+    fake_mon = SimpleNamespace(_exchange_config=_cfg_ns)
+    rc = asyncio.run(
+        admin._cmd_redrive(bridge_db, fake_mon, _fake_drv(), _fake_sellmon(0), _args(ref=sid, lane="settle", confirm=True))
+    )
+    assert rc == 1
+    assert _by_id(sid)["status"] == "needs_review_sweep"
+
+
+def test_redrive_dry_run_writes_nothing(ledger):
+    sid = _parked_row()
+    fake_mon = SimpleNamespace(_exchange_config=_cfg_ns)
+    rc = asyncio.run(admin._cmd_redrive(bridge_db, fake_mon, _fake_drv(), _fake_sellmon(8), _args(ref=sid)))
+    assert rc == 0
+    row = _by_id(sid)
+    assert row["status"] == "needs_review_sweep" and row["escrow_out_nonce"] == 7
+
+
+# --- #3369: prepay redrive / refund verbs ---------------------------------
+
+PREPAY_TX = "0x" + "5a" * 32
+PREPAY_NODE = "0x" + "66" * 20
+
+
+def _prepay_deposit(tx_hash=PREPAY_TX, amount="0.5"):
+    return bridge_db.insert_exchange_prepay_deposit(tx_hash, "0xfrom", Decimal(amount), PREPAY_NODE)
+
+
+def _exchange_db_stub(tmp_path, credited_txs=()):
+    """Minimal exchange.db stand-in: only the prepaid_deposits table the
+    refund guard reads."""
+    path = tmp_path / "exchange.db"
+    conn = sqlite3.connect(path)
+    conn.execute("CREATE TABLE prepaid_deposits (node_address TEXT, amount_eth TEXT, eth_tx_hash TEXT)")
+    for tx in credited_txs:
+        conn.execute("INSERT INTO prepaid_deposits VALUES ('n', '1', ?)", (tx,))
+    conn.commit()
+    conn.close()
+    return str(path)
+
+
+def _prepay_args(**kw):
+    base = {"tx_hash": PREPAY_TX, "note": "operator note", "operator": "op", "confirm": False}
+    base.update(kw)
+    return SimpleNamespace(**base)
+
+
+def test_prepay_redrive_dry_run_then_confirm(ledger):
+    _prepay_deposit()
+    bridge_db.insert_monitor_mark(f"credit:{PREPAY_TX}", detail=PREPAY_NODE, outcome="unattributable")
+    rc = asyncio.run(admin._cmd_prepay_redrive(bridge_db, _prepay_args()))
+    assert rc == 0
+    assert bridge_db.monitor_mark(f"credit:{PREPAY_TX}") is not None
+    rc = asyncio.run(admin._cmd_prepay_redrive(bridge_db, _prepay_args(confirm=True)))
+    assert rc == 0
+    assert bridge_db.monitor_mark(f"credit:{PREPAY_TX}") is None
+
+
+def test_prepay_redrive_refuses_credited_and_missing_mark(ledger):
+    _prepay_deposit()
+    # No mark at all — the scan still sees the deposit; nothing to redrive.
+    rc = asyncio.run(admin._cmd_prepay_redrive(bridge_db, _prepay_args(confirm=True)))
+    assert rc == 0
+    bridge_db.insert_monitor_mark(f"credit:{PREPAY_TX}", detail=PREPAY_NODE, outcome="credited")
+    rc = asyncio.run(admin._cmd_prepay_redrive(bridge_db, _prepay_args(confirm=True)))
+    assert rc == 1
+    assert bridge_db.monitor_mark(f"credit:{PREPAY_TX}")["outcome"] == "credited"
+
+
+def test_prepay_refund_marks_rejected_and_drops_reserve(ledger, tmp_path):
+    _prepay_deposit()
+    bridge_db.insert_monitor_mark(f"credit:{PREPAY_TX}", detail=PREPAY_NODE, outcome="unattributable")
+    exdb = _exchange_db_stub(tmp_path)
+    fake_mon = SimpleNamespace(_exchange_config=lambda: SimpleNamespace(exchange_db_path=exdb))
+    rc = asyncio.run(admin._cmd_prepay_refund(bridge_db, fake_mon, _prepay_args()))
+    assert rc == 0
+    dep = bridge_db.get_deposit_by_tx_hash(PREPAY_TX)
+    assert dep["status"] == "exchange_prepay"
+    rc = asyncio.run(admin._cmd_prepay_refund(bridge_db, fake_mon, _prepay_args(confirm=True)))
+    assert rc == 0
+    dep = bridge_db.get_deposit_by_tx_hash(PREPAY_TX)
+    assert dep["status"] == "rejected"
+    assert bridge_db.get_exchange_prepay_eth_reserve() == Decimal(0)
+
+
+def test_prepay_refund_refuses_when_exchange_credited(ledger, tmp_path):
+    _prepay_deposit()
+    # No monitor mark yet — but exchange.db already holds the credit.
+    exdb_credited = _exchange_db_stub(tmp_path, credited_txs=[PREPAY_TX])
+    fake_mon = SimpleNamespace(_exchange_config=lambda: SimpleNamespace(exchange_db_path=exdb_credited))
+    rc = asyncio.run(admin._cmd_prepay_refund(bridge_db, fake_mon, _prepay_args(confirm=True)))
+    assert rc == 1
+    assert bridge_db.get_deposit_by_tx_hash(PREPAY_TX)["status"] == "exchange_prepay"
+
+
+def test_prepay_refund_refuses_marked_credited(ledger, tmp_path):
+    _prepay_deposit()
+    bridge_db.insert_monitor_mark(f"credit:{PREPAY_TX}", detail=PREPAY_NODE, outcome="credited")
+    exdb = _exchange_db_stub(tmp_path)
+    fake_mon = SimpleNamespace(_exchange_config=lambda: SimpleNamespace(exchange_db_path=exdb))
+    rc = asyncio.run(admin._cmd_prepay_refund(bridge_db, fake_mon, _prepay_args(confirm=True)))
+    assert rc == 1
+    assert bridge_db.get_deposit_by_tx_hash(PREPAY_TX)["status"] == "exchange_prepay"
+
+
+def test_prepay_refund_refuses_unreadable_exchange_db(ledger):
+    _prepay_deposit()
+    fake_mon = SimpleNamespace(_exchange_config=lambda: (_ for _ in ()).throw(ValueError("no config")))
+    rc = asyncio.run(admin._cmd_prepay_refund(bridge_db, fake_mon, _prepay_args(confirm=True)))
+    assert rc == 1
+    assert bridge_db.get_deposit_by_tx_hash(PREPAY_TX)["status"] == "exchange_prepay"

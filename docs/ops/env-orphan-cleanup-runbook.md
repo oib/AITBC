@@ -88,7 +88,7 @@ them is an ops change. Director decision per row:
 
 | unit(s) | repo path | note |
 |---|---|---|
-| `aitbc-ai`, `aitbc-learning`, `aitbc-modality-optimization`, `aitbc-multimodal` | `apps/ai-engine/` | ai-engine stack never deployed |
+| `aitbc-ai` | `apps/ai-engine/` | examples job service; phantom learning/modality/multimodal units removed (#3752) |
 | `aitbc-edge` | `apps/edge/` | edge compute service never deployed |
 | `aitbc-ffmpeg`, `aitbc-whisper` | `apps/ffmpeg/`, `apps/whisper/` | media pipeline never deployed |
 | `aitbc-gpu` | `apps/gpu/` | gpu service never deployed |

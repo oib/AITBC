@@ -18,6 +18,7 @@ from __future__ import annotations
 
 from decimal import Decimal, InvalidOperation
 from typing import Any
+from urllib.parse import quote
 
 import httpx
 
@@ -50,6 +51,16 @@ class EscrowDegradedError(_IslandDegradedError, EscrowRPCError):
     """Deferred submit under island-degraded — dual-typed below so existing
     `except EscrowRPCError` paths log + retry (that IS the deferral) while
     code that must distinguish catches IslandDegradedError."""
+
+
+def _quote_job_id(job_id: str) -> str:
+    """URL-quote an escrow job id for path interpolation (#3397).
+
+    ``job_id`` is the task id — caller-influenced on legacy rows. Raw
+    interpolation let ``J/refund?`` turn a release POST into a refund of
+    job ``J``; quoting keeps every byte inside one path segment.
+    """
+    return quote(str(job_id), safe="")
 
 
 class ChainEscrowClient:
@@ -115,6 +126,29 @@ class ChainEscrowClient:
             raise EscrowRPCError(f"escrow RPC {path} returned unexpected payload: {data!r}")
         return data
 
+    def node_chain_info(self) -> dict[str, Any]:
+        """``GET /proposer`` — the escrow node's primary ``chain_id`` and ``supported_chains``.
+
+        The create route always settles on the node's primary chain
+        (``_chain_id()`` — it takes no ``chain_id``), so this answer is the
+        authority for which chain an escrow lock — and every later probe —
+        actually addresses (#3394).
+        """
+        try:
+            response = self._client.get("/proposer", timeout=10.0)
+        except httpx.HTTPError as e:
+            raise EscrowRPCError(f"escrow RPC /proposer unreachable: {e}") from e
+        if response.status_code >= 400:
+            raise EscrowRPCError(
+                f"escrow RPC /proposer returned {response.status_code}: {response.text[:300]}",
+                status_code=response.status_code,
+            )
+        try:
+            data = response.json()
+        except ValueError as e:
+            raise EscrowRPCError("escrow RPC /proposer returned non-JSON response") from e
+        return data if isinstance(data, dict) else {}
+
     def create(
         self,
         *,
@@ -126,6 +160,7 @@ class ChainEscrowClient:
         lock_signature: str | None = None,
         lock_nonce: int | None = None,
         lock_fee: int | None = None,
+        chain_id: str | None = None,
     ) -> dict[str, Any]:
         """Create the on-chain escrow; returns the RPC response dict.
 
@@ -150,6 +185,11 @@ class ChainEscrowClient:
             body["lock_nonce"] = lock_nonce
         if lock_fee is not None:
             body["lock_fee"] = lock_fee
+        if chain_id:
+            # #3394: declare the chain the escrow row was validated against —
+            # the route ignores it today but the lock and later probes must
+            # never diverge.
+            body["chain_id"] = chain_id
         result = self._post("/rpc/escrow/create", body)
         logger.info(
             "On-chain escrow created: job_id=%s contract=%s lock_tx=%s",
@@ -183,14 +223,14 @@ class ChainEscrowClient:
             body["amount"] = str(units_to_ait(amount_units))
         if auto_reinvest_pct is not None:
             body["auto_reinvest_pct"] = str(auto_reinvest_pct)
-        result = self._post(f"/rpc/escrow/{job_id}/release", body, settlement=True)
+        result = self._post(f"/rpc/escrow/{_quote_job_id(job_id)}/release", body, settlement=True)
         tx_hash = result.get("tx_hash") or result.get("release_tx_hash")
         logger.info("On-chain escrow released: job_id=%s tx=%s", job_id, tx_hash)
         return result
 
     def refund(self, job_id: str, *, reason: str = "timeout") -> str | None:
         """Refund escrow to the buyer; returns the refund tx hash."""
-        result = self._post(f"/rpc/escrow/{job_id}/refund", {"reason": reason}, settlement=True)
+        result = self._post(f"/rpc/escrow/{_quote_job_id(job_id)}/refund", {"reason": reason}, settlement=True)
         tx_hash = result.get("refund_tx_hash") or result.get("tx_hash")
         logger.info("On-chain escrow refunded: job_id=%s tx=%s", job_id, tx_hash)
         return str(tx_hash) if tx_hash else None
@@ -205,7 +245,7 @@ class ChainEscrowClient:
         ``make_lock_submitter`` submits ``job_id=task_id``.
         """
         try:
-            response = self._client.get(f"/rpc/escrow/{job_id}", timeout=10.0)
+            response = self._client.get(f"/rpc/escrow/{_quote_job_id(job_id)}", timeout=10.0)
         except httpx.HTTPError as e:
             raise EscrowRPCError(f"escrow RPC get {job_id} unreachable: {e}") from e
         if response.status_code == 404:
@@ -297,6 +337,7 @@ class ChainEscrowClient:
         job_id: str,
         chain_id: str | None = None,
         limit: int = 50,
+        before_id: int | None = None,
     ) -> list[dict[str, Any]] | None:
         """Query sealed transactions filtered by type + ``payload.job_id`` (#3085).
 
@@ -315,6 +356,8 @@ class ChainEscrowClient:
         }
         if chain_id:
             params["chain_id"] = chain_id
+        if before_id is not None:
+            params["before_id"] = before_id
         try:
             response = self._client.get("/rpc/transactions", params=params, timeout=10.0)
         except httpx.HTTPError:
@@ -435,6 +478,7 @@ def make_lock_submitter(
             amount_units=amount,
             lock_tx=lock_tx,
             lock_signature=lock_signature,
+            chain_id=chain_id,
         )
         last_response.update(result)
         if result.get("duplicate"):
@@ -490,7 +534,7 @@ def make_release_submitter(
     return _submit
 
 
-def reconcile_rejected_lock(escrow_rpc: ChainEscrowClient | None, entry: Any) -> bool:
+def reconcile_rejected_lock(escrow_rpc: ChainEscrowClient | None, entry: Any, mgr: Any) -> bool:
     """Mark ``entry`` REJECTED when its lock transaction is dead on-chain (#2744).
 
     ``PaymentEscrow.lock`` records LOCKED on mempool admission, not on seal —
@@ -499,7 +543,13 @@ def reconcile_rejected_lock(escrow_rpc: ChainEscrowClient | None, entry: Any) ->
     ``status == "rejected"`` flips the entry to the terminal REJECTED state
     with the reason in ``metadata["lock_rejected_reason"]``. Unknown answers
     (probe failure, still pending, confirmed) leave the entry untouched —
-    only a proven rejection reconciles. The caller persists the entry.
+    only a proven rejection reconciles.
+
+    The probe runs outside the manager lock but the verdict is applied
+    through ``mgr.apply_lock_tx_probe`` — an attempt-scoped CAS (#3390): a
+    concurrent transition or a replacement lock hash between probe and
+    apply loses instead of letting a stale rejection clobber newer
+    bookkeeping. Returns ``True`` only when the REJECTED flip committed.
     """
     if escrow_rpc is None or getattr(entry, "status", None) != EscrowStatus.LOCKED:
         return False
@@ -513,16 +563,14 @@ def reconcile_rejected_lock(escrow_rpc: ChainEscrowClient | None, entry: Any) ->
         return False
     info = _settle_tx_info(escrow_rpc, tx_hash, getattr(entry, "chain_id", None))
     if _tx_sealed_forever(info):
-        entry.metadata["lock_tx_confirmed"] = str(tx_hash)
+        mgr.apply_lock_tx_probe(entry, expected_lock_tx_hash=tx_hash, sealed=True)
         return False
     # The endpoint's mempool fallback tags pending views with state="pending";
     # only a durable rejected row (no pending marker) proves the lock is dead.
     if info is None or info.get("status") != "rejected" or info.get("state") == "pending":
         return False
-    entry.status = EscrowStatus.REJECTED
-    reason = info.get("rejected_reason") or "lock transaction rejected on-chain"
-    entry.metadata["lock_rejected_reason"] = str(reason)
-    return True
+    reason = str(info.get("rejected_reason") or "lock transaction rejected on-chain")
+    return bool(mgr.apply_lock_tx_probe(entry, expected_lock_tx_hash=tx_hash, sealed=False, reason=reason))
 
 
 def _settle_tx_info(escrow_rpc: ChainEscrowClient, tx_hash: Any, chain_id: Any) -> dict[str, Any] | None:
@@ -563,7 +611,7 @@ def _tx_sealed_forever(info: dict[str, Any] | None) -> bool:
     )
 
 
-def reconcile_rejected_release(escrow_rpc: ChainEscrowClient | None, entry: Any) -> bool:
+def reconcile_rejected_release(escrow_rpc: ChainEscrowClient | None, entry: Any, mgr: Any) -> bool:
     """Revert a RELEASED entry to LOCKED when its release tx died on-chain (#2926).
 
     ``PaymentEscrow.release`` records RELEASED on mempool admission, not on
@@ -574,54 +622,93 @@ def reconcile_rejected_release(escrow_rpc: ChainEscrowClient | None, entry: Any)
     ``released_at``, and records ``metadata["release_rejected_reason"]`` so
     the expire sweep can refund or an operator can retry the release. The
     dead ``tx_hash_release`` is kept for audit; a later successful release
-    overwrites it. The caller persists the entry.
+    overwrites it.
+
+    The probe runs outside the manager lock; the verdict lands through
+    ``mgr.demote_unsealed_settle`` — the #3035 attempt-scoped CAS (#3390).
+    A settle cycle that replaced ``tx_hash_release`` (or moved the row off
+    RELEASED) between probe and apply loses the CAS instead of letting the
+    stale "old release died" verdict demote the newer attempt. Returns
+    ``True`` only when the demote committed.
     """
     if escrow_rpc is None or getattr(entry, "status", None) != EscrowStatus.RELEASED:
         return False
     tx_hash = getattr(entry, "tx_hash_release", None)
+    if not tx_hash:
+        return False
     # #3453: skip legs already proven sealed — the stamp is the tx hash, so a
     # replacement release attempt (new hash) probes again on its own.
-    if tx_hash and entry.metadata.get("release_tx_confirmed") == str(tx_hash):
+    if entry.metadata.get("release_tx_confirmed") == str(tx_hash):
         return False
     info = _settle_tx_info(escrow_rpc, tx_hash, getattr(entry, "chain_id", None))
     if _tx_sealed_forever(info):
-        entry.metadata["release_tx_confirmed"] = str(tx_hash)
+        mgr.stamp_terminal(
+            entry,
+            {"release_tx_confirmed": str(tx_hash)},
+            expected_status=EscrowStatus.RELEASED,
+            expected_settle_tx_hash=tx_hash,
+        )
         return False
     reason = _settle_tx_rejected_reason(info)
     if reason is None:
         return False
-    entry.status = EscrowStatus.LOCKED
-    entry.released_at = None
-    entry.metadata["release_rejected_reason"] = reason
-    return True
+    return bool(
+        mgr.demote_unsealed_settle(
+            entry,
+            expected_status=EscrowStatus.RELEASED,
+            expected_settle_tx_hash=tx_hash,
+            reason=reason,
+            evidence={"settle_tx_hash": str(tx_hash), "rejected_reason": reason},
+            metadata_updates={"release_rejected_reason": reason},
+        )
+    )
 
 
-def reconcile_rejected_refund(escrow_rpc: ChainEscrowClient | None, entry: Any) -> bool:
+def reconcile_rejected_refund(escrow_rpc: ChainEscrowClient | None, entry: Any, mgr: Any) -> bool:
     """Revert a REFUNDED entry to LOCKED when its refund tx died on-chain (#2926).
 
     Same mempool-admission asymmetry as the release path: a proven-rejected
     refund means the buyer was never made whole and the funds remain locked.
     Restoring LOCKED hands the row back to the expire sweep (which retries
     the refund) and to operator inspection. ``metadata["refund_rejected_reason"]``
-    carries the chain's reason; ``tx_hash_refund`` is kept for audit. The
-    caller persists the entry.
+    carries the chain's reason; ``tx_hash_refund`` is kept for audit.
+
+    Same #3390 contract as the release leg: the probe runs outside the
+    manager lock and the verdict lands through
+    ``mgr.demote_unsealed_settle`` — attempt-scoped, so a replacement
+    refund attempt between probe and apply is never demoted by a stale
+    rejection. Returns ``True`` only when the demote committed.
     """
     if escrow_rpc is None or getattr(entry, "status", None) != EscrowStatus.REFUNDED:
         return False
     tx_hash = getattr(entry, "tx_hash_refund", None)
+    if not tx_hash:
+        return False
     # #3453: same sealed-forever skip as the release leg.
-    if tx_hash and entry.metadata.get("refund_tx_confirmed") == str(tx_hash):
+    if entry.metadata.get("refund_tx_confirmed") == str(tx_hash):
         return False
     info = _settle_tx_info(escrow_rpc, tx_hash, getattr(entry, "chain_id", None))
     if _tx_sealed_forever(info):
-        entry.metadata["refund_tx_confirmed"] = str(tx_hash)
+        mgr.stamp_terminal(
+            entry,
+            {"refund_tx_confirmed": str(tx_hash)},
+            expected_status=EscrowStatus.REFUNDED,
+            expected_settle_tx_hash=tx_hash,
+        )
         return False
     reason = _settle_tx_rejected_reason(info)
     if reason is None:
         return False
-    entry.status = EscrowStatus.LOCKED
-    entry.metadata["refund_rejected_reason"] = reason
-    return True
+    return bool(
+        mgr.demote_unsealed_settle(
+            entry,
+            expected_status=EscrowStatus.REFUNDED,
+            expected_settle_tx_hash=tx_hash,
+            reason=reason,
+            evidence={"settle_tx_hash": str(tx_hash), "rejected_reason": reason},
+            metadata_updates={"refund_rejected_reason": reason},
+        )
+    )
 
 
 def lock_tx_sealed(escrow_rpc: ChainEscrowClient | None, tx_hash: Any, chain_id: Any) -> bool | None:

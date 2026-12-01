@@ -52,7 +52,6 @@ class PortfolioSummaryResponse(BaseModel):
     exchange: dict[str, Any]
     market: dict[str, Any]
     trading: dict[str, Any]
-    ai_signals: dict[str, Any]
     summary: dict[str, Any]
 
 
@@ -107,7 +106,6 @@ async def get_unified_portfolio(
     - Exchange service (8106): Exchange rates
     - Market service (8102): Market stats
     - Trading service (8104): Trading analytics
-    - AI service (8005): AI trade signals (simulation-labelled)
     """
     try:
         allowed = await _caller_wallet_scope(session, user, agent_address)
@@ -131,7 +129,6 @@ async def get_portfolio_health(request: Request) -> PortfolioHealthResponse:
         ("exchange", portfolio_service._get_exchange_rates),
         ("market", portfolio_service._get_market_stats),
         ("trading", portfolio_service._get_trading_analytics),
-        ("ai", portfolio_service._get_ai_trade_signals),
     )
     for name, fetch in probes:
         dep_status, degraded = await _probe_portfolio_dependency(fetch)

@@ -19,7 +19,7 @@ from sqlalchemy.exc import SQLAlchemyError
 configure_logging(level="INFO", service_name="edge", to_file=True)
 
 from .clients.blockchain_rpc import BlockchainRPCClient
-from .config import settings
+from .config import advertised_endpoint, settings
 from .routers import database_router as database
 from .routers import edge_gpu_router as edge_gpu
 from .routers import gpu_router as gpu
@@ -61,9 +61,9 @@ async def _register_edge_node_on_blockchain() -> None:
         "node_id": node_id,
         # The address OTHER hosts use to reach this node -- deliberately not
         # settings.app_host, which is the local bind and is normally loopback.
-        # Defaults to this host's name; set EDGE_ADVERTISE_HOST where that does
-        # not resolve for peers.
-        "endpoint": f"http://{os.getenv('EDGE_ADVERTISE_HOST') or socket.gethostname()}:{settings.app_port}",
+        # EDGE_PUBLIC_URL wins when a TLS proxy fronts the service; otherwise
+        # EDGE_ADVERTISE_HOST/hostname + app_port (#3733).
+        "endpoint": advertised_endpoint(),
         "region": os.getenv("EDGE_REGION", ""),
         "gpu_count": 0,
         "total_vram": 0,

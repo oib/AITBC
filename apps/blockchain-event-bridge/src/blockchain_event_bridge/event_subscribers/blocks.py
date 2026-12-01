@@ -1,6 +1,7 @@
 """Block event subscriber for gossip broker."""
 
 import asyncio
+import time
 from typing import TYPE_CHECKING, Any, Protocol, cast
 from collections.abc import Awaitable
 
@@ -14,6 +15,12 @@ if TYPE_CHECKING:
     from ..bridge import BlockchainEventBridge
 
 logger = get_logger(__name__)
+
+# Reconnect backoff for gossip connect failures (#3750): a startup broker
+# error must not end the subscriber task for good — /health would keep
+# reporting a dead bridge as healthy.
+_RECONNECT_MIN_SECONDS = 1.0
+_RECONNECT_MAX_SECONDS = 30.0
 
 
 class SubscriptionProtocol(Protocol):
@@ -33,6 +40,9 @@ class BlockEventSubscriber:
         self._subscription: SubscriptionProtocol | None = None
         self._broker: Any = None
         self._topic: str = ""
+        self._metric_counted = False
+        # monotonic timestamp of the last delivered block message (#3750)
+        self.last_event_at: float | None = None
 
     def set_bridge(self, bridge: "BlockchainEventBridge") -> None:
         """Set the bridge instance for event handling."""
@@ -45,47 +55,64 @@ class BlockEventSubscriber:
             return
         self._running = True
         logger.info("Starting block event subscriber...")
-        if not await self._connect_gossip():
-            return
-        while self._running:
-            outcome = await read_gossip_with_recovery(
-                self._broker,
-                self._topic,
-                self._subscription,
-                label="Block",
-                max_queue_size=100,
-            )
-            self._subscription = outcome.subscription
-            if outcome.kind == "cancelled":
-                break
-            if outcome.kind == "retry":
-                continue
-            await self._handle_block_message(outcome.message or {})
-
-    async def _connect_gossip(self) -> bool:
+        reconnect_delay = _RECONNECT_MIN_SECONDS
         try:
-            from aitbc_chain.gossip import GossipBroker, create_backend
+            while self._running:
+                if self._subscription is None:
+                    try:
+                        await self._connect_gossip()
+                        reconnect_delay = _RECONNECT_MIN_SECONDS
+                    except Exception as exc:  # noqa: BLE001 - any connect failure retries; the subscriber must not die (#3750)
+                        logger.error(
+                            "Block gossip connect failed: %s; retrying in %.0fs",
+                            exc,
+                            reconnect_delay,
+                            exc_info=True,
+                        )
+                        await asyncio.sleep(reconnect_delay)
+                        reconnect_delay = min(reconnect_delay * 2, _RECONNECT_MAX_SECONDS)
+                        continue
+                outcome = await read_gossip_with_recovery(
+                    self._broker,
+                    self._topic,
+                    self._subscription,
+                    label="Block",
+                    max_queue_size=100,
+                    idle_timeout=self.settings.gossip_idle_timeout_seconds,
+                )
+                self._subscription = outcome.subscription
+                if outcome.kind == "cancelled":
+                    break
+                if outcome.kind == "retry":
+                    continue
+                await self._handle_block_message(outcome.message or {})
+        finally:
+            self._running = False
+            if self._metric_counted:
+                gossip_subscribers_total.dec()
+                self._metric_counted = False
+            logger.info("Block event subscriber stopped")
 
-            backend = create_backend(self.settings.gossip_backend, broadcast_url=self.settings.gossip_broadcast_url)
-            self._broker = GossipBroker(backend)
-            self._topic = f"blocks.{self.settings.chain_id}" if self.settings.chain_id else "blocks"
-            self._subscription = await cast(
-                Awaitable[Any],
-                self._broker.subscribe(self._topic, max_queue_size=100),
-            )
-            gossip_subscribers_total.set(1)  # noqa: unawaited-async
-            logger.info("Successfully subscribed to %s topic", self._topic)
-            return True
-        except ImportError as e:
-            logger.error("Failed to import gossip broker: %s", e)
-            logger.info("Using mock implementation for development")
-            await self._run_mock()
-            return False
+    async def _connect_gossip(self) -> None:
+        from aitbc_chain.gossip import GossipBroker, create_backend
+
+        backend = create_backend(self.settings.gossip_backend, broadcast_url=self.settings.gossip_broadcast_url)
+        self._broker = GossipBroker(backend)
+        self._topic = f"blocks.{self.settings.chain_id}" if self.settings.chain_id else "blocks"
+        self._subscription = await cast(
+            Awaitable[Any],
+            self._broker.subscribe(self._topic, max_queue_size=100),
+        )
+        if not self._metric_counted:
+            gossip_subscribers_total.inc()
+            self._metric_counted = True
+        logger.info("Successfully subscribed to %s topic", self._topic)
 
     async def _handle_block_message(self, block_data: dict[str, Any]) -> None:
         try:
             if self._subscription is None:
                 return
+            self.last_event_at = time.monotonic()
             event_queue_size.labels(topic="blocks").set(self._subscription.queue.qsize())  # noqa: unawaited-async
             logger.info("Received block event: height=%s hash=%s", block_data.get("height"), block_data.get("hash"))
             if self._bridge:
@@ -94,20 +121,17 @@ class BlockEventSubscriber:
             logger.error("Error processing block event: %s", e, exc_info=True)
             await asyncio.sleep(1)
 
-    async def _run_mock(self) -> None:
-        """Run a mock subscriber for development/testing when gossip broker is unavailable."""
-        logger.warning("Using mock block event subscriber - no real events will be processed")
-        await asyncio.sleep(60)
-
     async def stop(self) -> None:
-        """Stop the block event subscriber."""
-        if not self._running:
-            return
+        """Stop the block event subscriber (idempotent)."""
         logger.info("Stopping block event subscriber...")
         self._running = False
-        if self._subscription:
-            self._subscription.close()  # noqa: unawaited-async — SubscriptionProtocol.close() is synchronous
-        if self._broker is not None:
-            await self._broker.shutdown()
-        gossip_subscribers_total.set(0)  # noqa: unawaited-async — prometheus Gauge.set() is synchronous
+        subscription, self._subscription = self._subscription, None
+        if subscription is not None:
+            try:
+                subscription.close()  # noqa: unawaited-async — SubscriptionProtocol.close() is synchronous
+            except Exception as exc:  # noqa: BLE001 - close containment: shutdown must not fail on a dead handle
+                logger.debug("Ignoring error while closing block subscription: %s", exc)
+        broker, self._broker = self._broker, None
+        if broker is not None:
+            await broker.shutdown()
         logger.info("Block event subscriber stopped")

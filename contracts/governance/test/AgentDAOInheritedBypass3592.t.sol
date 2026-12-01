@@ -31,7 +31,8 @@ contract AgentDAOInheritedBypass3592Test is Test {
         token.mint(voter, 4_000e18);
         token.mint(challenger, 2_000e18);
         token.mint(address(0x99), 96_000e18);
-        vm.roll(block.number + 1);
+        // #3586: timestamp clock — age checkpoints past clock()-1.
+        vm.warp(block.timestamp + 10);
     }
 
     function _propose() internal returns (uint256 pid) {
@@ -55,7 +56,7 @@ contract AgentDAOInheritedBypass3592Test is Test {
         dao.challengeProposal(pid);
         vm.stopPrank();
 
-        vm.roll(block.number + 8000); // Active, still inside challenge window
+        vm.warp(block.timestamp + 90_000); // Active, still inside challenge window
         vm.prank(voter);
         vm.expectRevert("Proposal challenged");
         dao.castVoteWithReasonAndParams(pid, 1, "sneaky", hex"");
@@ -65,7 +66,7 @@ contract AgentDAOInheritedBypass3592Test is Test {
     // funnel guard does not break legitimate params votes.
     function test_ParamsVoteCountsOnLiveProposal() public {
         uint256 pid = _propose();
-        vm.roll(block.number + 8000);
+        vm.warp(block.timestamp + 90_000);
         vm.prank(voter);
         uint256 votes = dao.castVoteWithReasonAndParams(pid, 1, "yes", hex"0123");
         assertEq(votes, 4_000e18);

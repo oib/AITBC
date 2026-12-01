@@ -29,7 +29,7 @@ Send a message to a specific agent using a specified communication protocol.
   "recipient": "string (required) — recipient agent ID",
   "content": {"any": "message content (required)"},
   "message_type": "direct",
-  "encrypt": true,
+  "encrypt": false,
   "priority": "normal",
   "ttl": 300,
   "message_id": "optional client ID for idempotent resend",
@@ -44,6 +44,9 @@ Send a message to a specific agent using a specified communication protocol.
 Signed-envelope semantics and the signature scheme are documented in
 `agent-signed-envelopes.md`. In `AGENT_MSG_SIGNATURE_MODE=enforce` the
 `signer`/`signature`/`timestamp`/`nonce` fields are required.
+
+`encrypt` is deprecated: coordinator-side message encryption is not
+supported, and `encrypt=true` is rejected with 422.
 
 **Response (200 OK):**
 

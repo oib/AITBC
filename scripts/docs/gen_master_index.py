@@ -34,6 +34,7 @@ DESCRIPTIONS = {
     "database": "Database schema, RLS, and migration docs",
     "decisions": "Decision log — dated choices with recorded reasons",
     "deployment": "Deployment and infrastructure setup",
+    "developer": "Developer-facing quickstarts and integration guides",
     "design": "Design documents and decisions",
     "development": "Developer guides and workflow",
     "features": "Feature specifications and deep dives",

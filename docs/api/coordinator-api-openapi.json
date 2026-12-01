@@ -9688,7 +9688,7 @@
           "portfolio"
         ],
         "summary": "Get Unified Portfolio",
-        "description": "Get unified portfolio view aggregating data from all AITBC services\n\nAggregates data from:\n- Wallet service (8108): Wallet balances\n- Exchange service (8106): Exchange rates\n- Market service (8102): Market stats\n- Trading service (8104): Trading analytics\n- AI service (8005): AI trade signals (simulation-labelled)",
+        "description": "Get unified portfolio view aggregating data from all AITBC services\n\nAggregates data from:\n- Wallet service (8108): Wallet balances\n- Exchange service (8106): Exchange rates\n- Market service (8102): Market stats\n- Trading service (8104): Trading analytics",
         "operationId": "get_unified_portfolio_v1_portfolio_unified_get",
         "parameters": [
           {
@@ -31284,6 +31284,59 @@
         }
       }
     },
+    "/v1/reputation/provider/{provider_key}/subscores": {
+      "get": {
+        "tags": [
+          "reputation"
+        ],
+        "summary": "Get Provider Subscores",
+        "description": "Get measurable performance subscores for a provider (#3135).\n\nPublic read like the profile endpoints: the key is either a wallet address\nor a miner/agent id, resolved to the provider's job/payment/miner/GPU\nground truth. Always answers 200 \u2014 a provider with no measurable history\ngets ``insufficient_data`` subscores, not a 404.",
+        "operationId": "get_provider_subscores_v1_reputation_provider__provider_key__subscores_get",
+        "parameters": [
+          {
+            "name": "provider_key",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Provider Key"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProviderSubscoresResponse"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "Internal server error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/v1/reputation/leaderboard": {
       "get": {
         "tags": [
@@ -43904,6 +43957,11 @@
             "type": "string",
             "title": "Provider"
           },
+          "provider_kind": {
+            "type": "string",
+            "title": "Provider Kind",
+            "default": "compute_gpu"
+          },
           "capacity": {
             "type": "integer",
             "title": "Capacity"
@@ -44384,6 +44442,18 @@
               }
             ],
             "title": "Region"
+          },
+          "provider_kind": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Provider Kind",
+            "description": "Provider kind: compute_gpu, software_service, or hybrid"
           },
           "wallet_address": {
             "anyOf": [
@@ -45147,11 +45217,6 @@
             "type": "object",
             "title": "Trading"
           },
-          "ai_signals": {
-            "additionalProperties": true,
-            "type": "object",
-            "title": "Ai Signals"
-          },
           "summary": {
             "additionalProperties": true,
             "type": "object",
@@ -45166,7 +45231,6 @@
           "exchange",
           "market",
           "trading",
-          "ai_signals",
           "summary"
         ],
         "title": "PortfolioSummaryResponse",
@@ -45460,6 +45524,142 @@
           "cancelled"
         ],
         "title": "ProposalStatus"
+      },
+      "ProviderSubscore": {
+        "properties": {
+          "score": {
+            "anyOf": [
+              {
+                "type": "number",
+                "maximum": 100.0,
+                "minimum": 0.0
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Score",
+            "description": "Subscore 0-100; null when insufficient_data"
+          },
+          "samples": {
+            "type": "integer",
+            "minimum": 0.0,
+            "title": "Samples",
+            "description": "Ground-truth observations behind this subscore"
+          },
+          "status": {
+            "type": "string",
+            "title": "Status",
+            "description": "'ok' or 'insufficient_data'"
+          },
+          "detail": {
+            "anyOf": [
+              {
+                "additionalProperties": true,
+                "type": "object"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Detail",
+            "description": "Subscore-specific evidence"
+          }
+        },
+        "type": "object",
+        "required": [
+          "samples",
+          "status"
+        ],
+        "title": "ProviderSubscore",
+        "description": "One measurable provider subscore (#3135).\n\n``score`` is 0\u2013100 when ``status`` is ``\"ok\"`` and ``null`` when\n``\"insufficient_data\"`` \u2014 the sample count is always reported so callers can\nsee how thin the evidence is. ``detail`` carries subscore-specific evidence\n(counts, averages, heartbeat age) for auditability."
+      },
+      "ProviderSubscoresResponse": {
+        "properties": {
+          "provider_key": {
+            "type": "string",
+            "title": "Provider Key"
+          },
+          "provider_kind": {
+            "type": "string",
+            "title": "Provider Kind",
+            "description": "'wallet_address', 'miner_id' or 'unknown'"
+          },
+          "resolved_miner_ids": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array",
+            "title": "Resolved Miner Ids"
+          },
+          "resolved_wallet_addresses": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array",
+            "title": "Resolved Wallet Addresses"
+          },
+          "success_rate": {
+            "$ref": "#/components/schemas/ProviderSubscore"
+          },
+          "settlement_rate": {
+            "$ref": "#/components/schemas/ProviderSubscore"
+          },
+          "exec_time": {
+            "$ref": "#/components/schemas/ProviderSubscore"
+          },
+          "uptime": {
+            "$ref": "#/components/schemas/ProviderSubscore"
+          },
+          "verified_hw": {
+            "$ref": "#/components/schemas/ProviderSubscore"
+          },
+          "performance_score": {
+            "anyOf": [
+              {
+                "type": "number",
+                "maximum": 100.0,
+                "minimum": 0.0
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Performance Score",
+            "description": "Weighted mean of ok subscores; null when none are measurable"
+          },
+          "min_samples": {
+            "type": "integer",
+            "title": "Min Samples",
+            "description": "Sample floor below which event-derived subscores report insufficient_data"
+          },
+          "jobs_evaluated": {
+            "type": "integer",
+            "title": "Jobs Evaluated",
+            "description": "Provider job rows the derivation saw"
+          },
+          "calculated_at": {
+            "type": "string",
+            "title": "Calculated At"
+          }
+        },
+        "type": "object",
+        "required": [
+          "provider_key",
+          "provider_kind",
+          "resolved_miner_ids",
+          "resolved_wallet_addresses",
+          "success_rate",
+          "settlement_rate",
+          "exec_time",
+          "uptime",
+          "verified_hw",
+          "min_samples",
+          "jobs_evaluated",
+          "calculated_at"
+        ],
+        "title": "ProviderSubscoresResponse",
+        "description": "Measurable subscores for one provider (#3135 REP-DERIVE-1).\n\n``provider_key`` accepts a wallet address (``Job.provider_address`` /\nminer ``wallet_address`` capability) or a miner/agent id\n(``Job.assigned_miner_id``); ``resolved_*`` echo the identity cluster the\nkey expanded to. ``performance_score`` is a weighted mean of the ``ok``\nsubscores \u2014 deliberately separate from the legacy ``trust_score``\ncomposite, which this layer does not feed."
       },
       "ReceiptListResponse": {
         "properties": {

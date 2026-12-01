@@ -1,17 +1,18 @@
 """Edge serve operations router for Edge API Service"""
 
 from decimal import Decimal, InvalidOperation
-from typing import Annotated, Any
+from typing import Annotated, Any, Literal
 
+import httpx
 from fastapi import APIRouter, Depends, HTTPException, Query
 
 from aitbc.auth import AuthDep
 from aitbc.crypto.signature_recovery import canonical_address
-from pydantic import BaseModel, Field
+from pydantic import BaseModel
 from sqlalchemy.exc import DataError
 
 from ..config import settings
-from ..services.serve_service import EscrowAlreadyUsedError, ServeService
+from ..services.serve_service import EscrowAlreadyUsedError, ServeService, UnknownGpuError
 
 router = APIRouter()
 
@@ -22,7 +23,9 @@ class SubmitComputeRequest(BaseModel):
     gpu_id: str
     model_name: str
     input_data: dict[str, Any]
-    priority: str = Field(default="normal")
+    # #3735: priority is a real scheduling input — the worker orders the
+    # queue by it, so only the supported levels are accepted.
+    priority: Literal["low", "normal", "high", "urgent"] = "normal"
     # v0.6.6: optional escrow ID for payment verification
     escrow_id: str | None = None
     # v0.10.1: job_id is the preferred parameter (matches blockchain escrow endpoint).
@@ -160,6 +163,10 @@ async def submit_compute_request(
         )
     except EscrowAlreadyUsedError:
         raise HTTPException(status_code=409, detail="Escrow already bound to a compute request") from None
+    except UnknownGpuError as exc:
+        raise HTTPException(status_code=422, detail=f"Unknown gpu_id: {exc}") from None
+    except httpx.HTTPStatusError as exc:
+        raise HTTPException(status_code=503, detail="GPU inventory is unavailable") from exc
     except DataError:
         # #2779: a value that still cannot fit its column (defensive — the
         # boundary check above should have caught escrow_amount) is a

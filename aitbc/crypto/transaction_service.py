@@ -14,6 +14,7 @@ the signed message is the keccak256 hash of the canonical JSON
 
 import json
 import os
+import threading
 from typing import Any
 
 from aitbc.aitbc_logging import get_logger
@@ -212,6 +213,15 @@ class TransactionService:
             return None
 
 
+# One process-wide lock serialising faucet sign→submit across the
+# coordinator's two payout paths (/execute and the WS coin grant,
+# #3407). Nonce selection is pending-aware (see
+# FaucetTransactionService.get_nonce), but two callers that read the
+# mempool in the same instant still pick the same slot — the lock makes
+# the read-modify-submit sequence atomic within this process.
+FAUCET_SIGNER_LOCK = threading.Lock()
+
+
 class FaucetTransactionService(TransactionService):
     """FAUCET_*-only signer for the agent-coordinator faucet (#3406).
 
@@ -234,3 +244,46 @@ class FaucetTransactionService(TransactionService):
                 "FAUCET_PRIVATE_KEY/FAUCET_ADDRESS not configured — faucet signing fails closed "
                 "(GENESIS_* treasury fallback disabled for the coordinator faucet)"
             )
+
+    def get_nonce(self, address: str) -> int:
+        """Next free nonce: sealed account nonce plus occupied mempool slots.
+
+        ``/rpc/account`` reports only confirmed nonces — a faucet payout
+        still pending in the mempool does not advance it, so signing at
+        the sealed value collides with the in-flight transaction and the
+        node's replacement rule evicts one of them (#3407). The node's
+        ``nonce_view`` mempool listing excludes durably rejected/sealed
+        entries, so ``max(pending nonce) + 1`` is the next free slot.
+
+        A probe failure or an incomplete classification degrades to the
+        sealed nonce — the same convention as the escrow settlement
+        nonce floor; the submit retry covers the admitted-but-unlisted
+        window.
+        """
+        sealed = super().get_nonce(address)
+        try:
+            from aitbc.network import AITBCHTTPClient
+
+            client = AITBCHTTPClient(base_url=self.rpc_url, timeout=5)
+            data = client.get(
+                "/mempool",
+                params={"chain_id": self.chain_id, "limit": 500, "nonce_view": 1},
+            )
+            if not isinstance(data, dict) or data.get("nonce_view_complete") is not True:
+                self.logger.warning("mempool nonce view incomplete — signing at sealed nonce %s", sealed)
+                return sealed
+            txs = data.get("transactions")
+            if not isinstance(txs, list):
+                return sealed
+            pending = [
+                tx["nonce"]
+                for tx in txs
+                if isinstance(tx, dict)
+                and str(tx.get("from") or tx.get("sender") or "").lower() == address.lower()
+                and isinstance(tx.get("nonce"), int)
+                and not isinstance(tx.get("nonce"), bool)
+            ]
+            return int(max([sealed] + [n + 1 for n in pending]))
+        except Exception as e:  # noqa: BLE001 - probe containment: a mempool miss must not block signing
+            self.logger.warning("mempool nonce probe failed for %s: %s — signing at sealed nonce", address, e)
+            return sealed

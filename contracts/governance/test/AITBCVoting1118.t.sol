@@ -91,6 +91,7 @@ contract AITBCVoting1118Test is Test {
         vm.prank(whale);
         voting.vote(pid, true);
         vm.warp(block.timestamp + 7 days + EXEC_DELAY());
+        voting.finalizeProposal(pid); // #3609: must reach Passed first
         voting.executeProposal(pid);
         assertEq(target.calls(), 1, "the encoded call actually ran");
     }
@@ -101,6 +102,7 @@ contract AITBCVoting1118Test is Test {
         vm.prank(whale);
         voting.vote(pid, true);
         vm.warp(block.timestamp + 7 days + EXEC_DELAY());
+        voting.finalizeProposal(pid); // #3609: Passed, then the call itself fails
         vm.expectRevert(); // undecodable value cannot be marked Executed
         voting.executeProposal(pid);
         AITBCVoting.Proposal memory p = voting.getProposal(pid);

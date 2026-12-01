@@ -139,7 +139,7 @@ describe("AgentStaking High-Priority Tests", function () {
       await ethers.provider.send("evm_mine");
 
       // Calculate rewards before unbonding
-      const rewardsBefore = await agentStaking.calculateRewards(stakeId);
+      const rewardsBefore = await agentStaking.calculateAccruedRewards(stakeId);
 
       // Initiate unbonding
       const tx = await agentStaking.connect(staker).unbondStake(stakeId);
@@ -151,7 +151,7 @@ describe("AgentStaking High-Priority Tests", function () {
 
 
       // Verify rewards were calculated
-      const rewardsAfter = await agentStaking.calculateRewards(stakeId);
+      const rewardsAfter = await agentStaking.calculateAccruedRewards(stakeId);
       expect(rewardsAfter).to.be.greaterThanOrEqual(rewardsBefore);
     });
 
@@ -159,7 +159,7 @@ describe("AgentStaking High-Priority Tests", function () {
       // Try to unbond immediately
       await expect(
         agentStaking.connect(staker).unbondStake(stakeId)
-      ).to.be.revertedWith("Lock period not ended");
+      ).to.be.revertedWithCustomError(agentStaking, "LockPeriodNotEnded");
     });
   });
 

@@ -3,6 +3,7 @@ Alerting System for AITBC Agent Coordinator
 Implements comprehensive alerting with multiple channels and SLA monitoring
 """
 
+import asyncio
 import json
 import logging
 import smtplib
@@ -230,7 +231,9 @@ class NotificationManager:
         self.slack_config: dict[str, Any] = {}
         self.webhook_configs: dict[str, Any] = {}
 
-    def configure_email(self, smtp_server: str, smtp_port: int, username: str, password: str, from_email: str) -> Any:
+    def configure_email(
+        self, smtp_server: str, smtp_port: int, username: str, password: str, from_email: str, to_email: str = ""
+    ) -> Any:
         """Configure email notifications"""
         self.email_config = {
             "smtp_server": smtp_server,
@@ -238,6 +241,7 @@ class NotificationManager:
             "username": username,
             "password": password,
             "from_email": from_email,
+            "to_email": to_email,
         }
 
     def configure_slack(self, webhook_url: str, channel: str) -> Any:
@@ -261,7 +265,8 @@ class NotificationManager:
         """Send notification through specified channel"""
         try:
             if channel == NotificationChannel.EMAIL:
-                self._send_email(alert, message)
+                # #3459: smtplib is blocking — keep it off the event loop.
+                await asyncio.to_thread(self._send_email, alert, message)
             elif channel == NotificationChannel.SLACK:
                 await self._send_slack(alert, message)
             elif channel == NotificationChannel.WEBHOOK:
@@ -283,7 +288,7 @@ class NotificationManager:
         try:
             msg = MIMEMultipart()
             msg["From"] = self.email_config["from_email"]
-            msg["To"] = "admin@aitbc.local"
+            msg["To"] = self.email_config.get("to_email") or "admin@aitbc.local"
             msg["Subject"] = f"[{alert.severity.value.upper()}] {alert.name}"
             body = (
                 f"\nAlert: {alert.name}\n"
@@ -377,6 +382,7 @@ class AlertManager:
         self.sla_monitor = SLAMonitor()
         self.active_conditions: dict[str, Any] = {}
         self._initialize_default_rules()
+        self._initialize_default_slas()
 
     def _initialize_default_rules(self) -> None:
         """Initialize default alert rules"""
@@ -421,7 +427,8 @@ class AlertManager:
                 description="Memory usage exceeds threshold",
                 severity=AlertSeverity.WARNING,
                 condition="memory_usage > threshold",
-                threshold=0.85,
+                # #3459: metrics feed psutil percentages (0-100), not fractions.
+                threshold=85.0,
                 duration=timedelta(minutes=5),
                 labels={"component": "system"},
                 notification_channels=[NotificationChannel.LOG],
@@ -432,7 +439,8 @@ class AlertManager:
                 description="CPU usage exceeds threshold",
                 severity=AlertSeverity.WARNING,
                 condition="cpu_usage > threshold",
-                threshold=0.8,
+                # #3459: metrics feed psutil percentages (0-100), not fractions.
+                threshold=80.0,
                 duration=timedelta(minutes=5),
                 labels={"component": "system"},
                 notification_channels=[NotificationChannel.LOG],
@@ -440,6 +448,38 @@ class AlertManager:
         ]
         for rule in default_rules:
             self.rules[rule.rule_id] = rule
+
+    def _initialize_default_slas(self) -> None:
+        """#3459: real SLA rules fed by the evaluation loop's metrics.
+
+        ``record_metric`` counts a violation when ``value > target`` — every
+        feed below is a "lower is better" measure in the unit named, so the
+        targets read as ceilings.
+        """
+        self.sla_monitor.add_sla_rule("api_error_rate_sla", "API error rate <= 5%", 5.0, timedelta(hours=1), "error_rate_pct")
+        self.sla_monitor.add_sla_rule(
+            "api_latency_sla", "API mean latency <= 2000ms", 2000.0, timedelta(hours=1), "latency_ms"
+        )
+        self.sla_monitor.add_sla_rule("system_memory_sla", "Memory usage <= 90%", 90.0, timedelta(hours=1), "memory_pct")
+        self._sla_feeds = {
+            "api_error_rate_sla": lambda m: float(m.get("error_rate", 0.0)) * 100.0,
+            "api_latency_sla": lambda m: float(m.get("avg_response_time", 0.0)) * 1000.0,
+            "system_memory_sla": lambda m: float(m.get("memory_usage_percent", 0.0)),
+        }
+
+    def evaluate_cycle(self, metrics: dict[str, Any]) -> None:
+        """One evaluation period: alert rules plus the SLA metric feeds (#3459).
+
+        The lifespan loop calls this with real collected metrics — it is
+        what makes ``/v1/alerts`` and ``/v1/sla`` report live data instead of
+        structural empties.
+        """
+        self.evaluate_rules(metrics)
+        for sla_id, feed in self._sla_feeds.items():
+            try:
+                self.sla_monitor.record_metric(sla_id, feed(metrics))
+            except _OPS_ERRORS as e:
+                logger.error("Error recording SLA metric %s: %s", sla_id, e)
 
     def add_rule(self, rule: AlertRule) -> None:
         """Add alert rule"""

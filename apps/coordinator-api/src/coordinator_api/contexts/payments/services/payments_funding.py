@@ -73,6 +73,25 @@ _EVM_RENTAL_READBACK_ABI: list[dict[str, Any]] = [
         "stateMutability": "view",
         "type": "function",
     },
+    {
+        # #3515: public mapping getter for the agreement's DisputeInfo —
+        # (exists, initiator, reason, disputeTime, resolved, resolutionAmount).
+        # Read only when the agreement status is Disputed (3): a resolved
+        # dispute means the deposit already moved, so the agreement is no
+        # longer escrowed even though the pre-#3515 contract leaves status 3.
+        "inputs": [{"name": "", "type": "uint256"}],
+        "name": "disputes",
+        "outputs": [
+            {"name": "exists", "type": "bool"},
+            {"name": "initiator", "type": "address"},
+            {"name": "reason", "type": "string"},
+            {"name": "disputeTime", "type": "uint256"},
+            {"name": "resolved", "type": "bool"},
+            {"name": "resolutionAmount", "type": "uint256"},
+        ],
+        "stateMutability": "view",
+        "type": "function",
+    },
 ]
 
 # RentalStatus values that prove the agreement was actually funded (the
@@ -756,6 +775,33 @@ class PaymentFundingMixin(PaymentEscrowMixin):
             return False
         agreement, onchain_digest = readback
 
+        # #3515: status Disputed (3) only proves the deposit is still held
+        # while the dispute is unresolved. The patched contract leaves a
+        # terminal status after resolveDispute, but the live pre-#3515
+        # deployment keeps status 3 forever — there a resolved dispute means
+        # the funds already moved (refund or award) and the agreement must
+        # not pass as escrowed. Unreadable dispute state stays pending,
+        # matching the fail-closed readback convention.
+        try:
+            agreement_status = int(agreement[8])
+        except (IndexError, TypeError, ValueError):
+            agreement_status = -1
+        if agreement_status == 3:
+            dispute_open = self._evm_dispute_open(rpc, contract, agreement_id)
+            if dispute_open is None:
+                logger.warning(
+                    "EVM payment %s: dispute state for agreement %s unreadable — leaving pending",
+                    payment.id,
+                    agreement_id,
+                )
+                payment.status = "pending"
+                return False
+            if not dispute_open:
+                _fail_evm_payment(
+                    payment,
+                    f"EVM agreement {agreement_id} dispute already resolved — deposit no longer escrowed",
+                )
+
         mismatches = _evm_agreement_mismatches(agreement, onchain_digest, payment, payment_data, quote)
         if mismatches is None:
             logger.warning(
@@ -796,3 +842,29 @@ class PaymentFundingMixin(PaymentEscrowMixin):
             )
             return None
         return agreement, onchain_digest
+
+    @staticmethod
+    def _evm_dispute_open(rpc: Any, contract: str, agreement_id: int) -> bool | None:
+        """#3515: True while the agreement's dispute is unresolved.
+
+        Returns None when the dispute state cannot be read or decoded —
+        the caller treats that as pending, never confirmed. Only called for
+        status-Disputed agreements, so ``disputes`` always exists on-chain;
+        ``exists == false`` is still reported as closed (fail-closed).
+        """
+        try:
+            dispute = rpc.call_contract(contract, _EVM_RENTAL_READBACK_ABI, "disputes", [agreement_id])
+        except _OPS_ERRORS as exc:
+            logger.warning(
+                "EVM dispute readback for agreement %s on %s failed: %s",
+                agreement_id,
+                contract,
+                exc,
+            )
+            return None
+        try:
+            exists = bool(dispute[0])
+            resolved = bool(dispute[4])
+        except (IndexError, TypeError):
+            return None
+        return exists and not resolved

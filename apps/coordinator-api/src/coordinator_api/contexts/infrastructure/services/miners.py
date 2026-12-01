@@ -13,7 +13,7 @@ from uuid import uuid4
 
 from sqlmodel import Session, select
 
-from ..domain import Miner
+from ..domain import Miner, resolve_provider_kind
 from ...payments.provider_binding import WALLET_CAPABILITY_KEY
 from ....schemas import AssignedJob, MinerHeartbeat, MinerRegister
 from .jobs import JobService
@@ -34,12 +34,16 @@ class MinerService:
         if payload.wallet_address:
             capabilities[WALLET_CAPABILITY_KEY] = payload.wallet_address
         concurrency = max(1, min(payload.concurrency, _MAX_MINER_CONCURRENCY))
+        # #3133 MKT-PROVTYPE-1: explicit provider_kind wins, then
+        # capabilities["provider_kind"], then capability-marker inference.
+        provider_kind = resolve_provider_kind(payload.provider_kind, capabilities)
         if miner is None:
             miner = Miner(
                 id=miner_id,
                 capabilities=capabilities,
                 concurrency=concurrency,
                 region=payload.region,
+                provider_kind=provider_kind,
                 session_token=session_token,
             )
             self.session.add(miner)
@@ -47,6 +51,7 @@ class MinerService:
             miner.capabilities = capabilities
             miner.concurrency = concurrency
             miner.region = payload.region
+            miner.provider_kind = provider_kind
             miner.session_token = session_token
         miner.inflight = 0
         miner.last_heartbeat = datetime.now(UTC)

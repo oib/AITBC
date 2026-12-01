@@ -8,7 +8,7 @@
 
 ## Description
 
-Multi-service AI platform providing learning, multimodal processing, and modality optimization. Includes ai-service, learning-service, modality-optimization-service, and multimodal-service. Requires GPU for model inference and training.
+Reference AI job service (`aitbc_ai`, `examples/`): paid-job intake, SQLite job store, executor loop, and HMAC-signed receipts behind the coordinator proxy on :8005. The earlier learning / modality-optimization / multimodal unit files targeted coordinator-api modules that do not exist and were removed (#3752).
 
 ## Node Type
 
@@ -16,11 +16,11 @@ island, hub
 
 ## GPU Required
 
-**Yes**
+**No**
 
 ## Service
 
-4 systemd service(s): aitbc-ai.service, aitbc-learning.service, aitbc-modality-optimization.service, aitbc-multimodal.service
+1 systemd service(s): aitbc-ai.service
 
 ## Core Service
 
@@ -28,7 +28,7 @@ no
 
 ## Source
 
-`src/` directory with 2 Python file(s)
+`examples/src/aitbc_ai/` job service + `tests/`
 
 ---
 *Last updated: 2026-06-17*

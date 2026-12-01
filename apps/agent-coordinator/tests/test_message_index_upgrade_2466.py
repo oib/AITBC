@@ -62,6 +62,17 @@ class _FakeRedis:
     async def zremrangebyrank(self, key: str, start: int, stop: int) -> int:
         return 0
 
+    async def zremrangebyscore(self, key: str, min_score, max_score) -> int:
+        zset = self.zsets.get(key)
+        if not zset:
+            return 0
+        lo = float("-inf") if min_score == "-inf" else float(min_score)
+        hi = float("inf") if max_score in ("+inf", "inf") else float(max_score)
+        removed = [m for m, s in zset.items() if lo <= s <= hi]
+        for m in removed:
+            zset.pop(m, None)
+        return len(removed)
+
     async def hset(self, key: str, mapping: dict) -> int:
         self.hashes[key] = dict(mapping)
         return len(mapping)

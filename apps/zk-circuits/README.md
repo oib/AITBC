@@ -41,13 +41,12 @@ read out of the `.zkey` files rather than reconstructed from memory.
 |---|---|
 | Powers of tau | `pot12_*.ptau` — a locally generated 2^12 phase 1, not a public ceremony transcript |
 | Phase-2 contributions | One or two per circuit |
-| Contributor identities | The placeholder strings from `package.json`: **`"1st Contributor Name"`**, `"2nd Contributor Name"`, `"Test Contributor"`, `"AITBC Phase1"` |
+| Contributor identities | Historical placeholder names recorded in the keys: **`"1st Contributor Name"`**, `"2nd Contributor Name"`, `"Test Contributor"`, `"AITBC Phase1"` |
 | Published transcripts | None |
 | Attestations | None |
 | Toxic waste handling | Not recorded |
 
-The contributor names are not a documentation gap — they are the literal defaults in the
-`contribute-zkey` npm script below, which means whoever ran it did not edit the command.
+These names were placeholders used by the old tooling, not authenticated contributor identities.
 
 ### What that means
 
@@ -72,16 +71,24 @@ There are two copies of this circuit tree, and they are **not** mirrors of each 
 
 | Tree | Role |
 |---|---|
-| `apps/zk-circuits/` (here) | Where circuits are authored and compiled. Holds the `.circom` sources and the npm scripts. |
-| `apps/coordinator-api/src/coordinator_api/contexts/zk_applications/zk-circuits/` | **What `ZKProofService` actually loads at runtime.** |
+| `apps/zk-circuits/` (here) | Where circuits are authored and compiled. Holds the `.circom` sources and the npm dependency manifest. |
+| `apps/coordinator-api/src/coordinator_api/contexts/zk_applications/zk-circuits/` | Default runtime tree. |
 
-They diverged, in both directions and undetectably, because these are binary files that no
-review reads:
+The receipt circuits are `receipt_public` (the default) and `receipt_model`.
+The old `receipt_simple` circuit is retired and is not in either tree.
+The ML circuits are for offline experiments, not coordinator proving or verification.
 
-- `receipt_simple` is the *same circuit* in both trees (identical `.circom`, `.r1cs`,
+`scripts/ci/check-zk-circuit-sync.sh` checks that the `.circom` sources match
+across the two trees. Matching sources do not make independently generated
+proving and verification keys interchangeable. Use a matching artifact set
+from one tree; do not mix the workspace keys with the service keys.
+`COORDINATOR_ZK_CIRCUITS_DIR` overrides the coordinator's default tree.
+
+- `receipt_simple` was the *same circuit* in both trees (identical `.circom`, `.r1cs`,
   `.wasm`) with **different key material under identical filenames** — two independent
-  `groth16 setup` runs. A proof made with one tree's key does not verify against the other's
-  verification key. Still true.
+  `groth16 setup` runs, so a proof made with one tree's key did not verify against the
+  other's verification key. The circuit and its keys have since been removed from both
+  trees entirely.
 - `modular_ml_components` and `ml_training_verification` **were** different circuits in each
   tree, and the `.zkey` files committed here were for a different circuit again:
   `circuit_0000/0001.zkey` are 741-variable keys, the shape of `receipt_simple`, sitting beside
@@ -90,7 +97,9 @@ review reads:
   generic name; nothing in the repository references them. They are left in place rather than
   deleted — key material cannot be regenerated identically once its entropy is gone — but they
   are not a key for anything in this directory that lacks one. As of V23-95 the ML sources are
-  byte-identical across both trees and this tree has its own contributed keys for both.
+  byte-identical across both trees; as of #3739 the key material is too — this tree's
+  `.zkey`/`verification_key.json` files are byte-identical copies of the service tree's
+  canonical keys (`build-circuits.sh` installs there only), never a second ceremony.
 
 `tests/security/test_v2326_zk_artifacts.py` reads the binary headers and fails on both
 classes of mismatch, and `tests/unit/test_v2395_zk_circuit_tree_parity.py` fails if the two
@@ -98,7 +107,9 @@ trees' ML sources or compiled artifacts stop matching — so the next divergence
 the suite rather than in production.
 
 To point the service at this tree instead of its in-package copy, set
-`COORDINATOR_ZK_CIRCUITS_DIR`.
+`COORDINATOR_ZK_CIRCUITS_DIR`. Key material is byte-identical across both trees and the
+parity test fails on a divergence — do not let that lapse, since a key swap silently
+invalidates every proof made with the other tree's keys (#3739).
 
 ### This tree's two ML circuits were unsatisfiable (V23-94, fixed in V23-95)
 
@@ -144,18 +155,20 @@ CIRCUITS_DIR=apps/zk-circuits PTAU=$SVC/pot12_final.ptau CIRCOM=/path/to/circom 
   bash scripts/zk/build-circuits.sh --install --ceremony
 ```
 
+Keep the `.circom` sources in sync across both trees. The build uses an external
+Circom 2.x binary (`CIRCOM` or `PATH`); `npm ci` in `apps/zk-circuits/` installs
+`snarkjs` and `circomlib`, not Circom itself.
+
 Both trees must be rebuilt from the same sources, or `tests/unit/test_v2395_zk_circuit_tree_parity.py`
 fails — deliberately. The artifacts are byte-identical when the sources are, so a diff there
-means one side was edited and not rebuilt.
+means one side was edited and not rebuilt. The same applies to key material: the ceremony
+writes only into the service tree, and its `.zkey`/`verification_key.json` outputs are copied
+into this tree — never re-run the ceremony per tree (#3739). The parity test covers the keys
+too, so a silent key swap fails the suite.
 
-**circom 2.x is required and is not in this repository.** `node_modules/.bin/circom` is
-0.5.46, which predates `pragma circom 2.0.0` and cannot compile a single circuit in either
-tree; the script refuses it by version rather than failing obscurely. snarkjs comes from this
-directory's `node_modules`, the same install `NODE_PATH` points at.
-
-`--ceremony` replaces key material, so every proof made with the old proving key stops
-verifying. It belongs with a circuit change and nowhere else. Without it the script installs
-the constraint system and says plainly that the existing key is now for a different one.
+`--install` updates compiled artifacts but does not update existing keys.
+`--ceremony` replaces key material and invalidates compatibility with old
+proofs and verification keys. The bundled setup is development-only.
 
 The script also compiles the templates no `main` reaches, in a generated harness. circom only
 compiles what is reachable from `main`, which is how `LossConstraint` sat in the tree containing
@@ -172,32 +185,24 @@ will do: a global `npm install -g snarkjs` is not on the default require path ei
 (V23-91).
 
 ```bash
-npm install
+cd apps/zk-circuits
+npm ci
 ```
 
 `node_modules/` is gitignored, so a deployment that has never run this proves nothing —
 the service logs an error at startup saying so. `COORDINATOR_SNARKJS_NODE_PATH` overrides
 the location if snarkjs lives elsewhere.
 
-`npm install` used to fail here regardless: a script named `prepare` is an npm lifecycle
-hook, so every install ran `powersoftau prepare` against a gitignored `.ptau` that is not
-in the tree. The ceremony step is now `prepare-phase2`.
+The workspace has no npm ceremony scripts. The repository build script above handles the optional development-only key setup.
 
 ## Regenerating a verification key
 
-Three of the four service-tree keys were missing or placeholders (V23-26a / V23-91). They
-are exported from the proving key the service actually loads — the `_0001` in the
-coordinator-api tree — and live next to that circuit's `.wasm`:
+Export a verification key from the usable proving key in the same artifact tree
+as the circuit's WASM. For example, when the selected proving key is `_0001`:
 
 ```bash
 snarkjs zkey export verificationkey <circuit>_0001.zkey <circuit>_js/verification_key.json
 ```
-
-All four service-tree circuits now carry one. `modular_ml_components_0001.zkey` was a
-`groth16 setup` output under a `_0001` name — zero phase-2 contributions, and
-`snarkjs zkey verify` rejected it with `Invalid alpha1` — so the circuit was withheld
-rather than given a key exported from broken material. It has since been regenerated from
-the `.r1cs` and `pot12_final.ptau` in the service tree, with a real `zkey contribute`.
 
 Before trusting any regenerated key, ask snarkjs rather than the filename:
 
@@ -228,6 +233,3 @@ Gradients are deliberately unscaled: `learning_rate * gradient` then lands at 10
 the parameters. Scaling them too would put the product at 10^12.
 
 These circuits are available for offline experiments only. The coordinator does not expose them for proving or verification, and GET /v1/ml-zk/circuits returns an empty list.
-
----
-*Last updated: 2026-08-17*

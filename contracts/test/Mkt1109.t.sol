@@ -59,14 +59,11 @@ contract Mkt1109Test is Test {
         uint256 subA = market.subscribeToCapability(idA, type(uint256).max);
         vm.stopPrank();
         // Wrong capability id -> false.
-        vm.prank(buyer);
-        assertFalse(market.checkSubscription(idB, subA));
-        // Right capability -> true for the subscriber.
-        vm.prank(buyer);
-        assertTrue(market.checkSubscription(idA, subA));
+        assertFalse(market.checkSubscription(idB, subA, buyer));
+        // Right capability -> true for the subscriber, from any caller.
+        assertTrue(market.checkSubscription(idA, subA, buyer));
         // A stranger cannot present the sub as theirs.
         address stranger = makeAddr("stranger");
-        vm.prank(stranger);
-        assertFalse(market.checkSubscription(idA, subA));
+        assertFalse(market.checkSubscription(idA, subA, stranger));
     }
 }

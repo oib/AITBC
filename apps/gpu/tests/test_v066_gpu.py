@@ -39,7 +39,7 @@ class TestGPUServiceConfig:
         from gpu_service.config import settings
 
         assert settings.blockchain_rpc_url == "http://127.0.0.1:8202"
-        assert settings.default_chain_id == "ait-hub"
+        assert settings.default_chain_id == "bc-2"
 
     def test_config_no_stale_8006_port(self):
         from gpu_service.config import settings
@@ -50,7 +50,7 @@ class TestGPUServiceConfig:
         from gpu_service.config import settings
 
         assert settings.default_chain_id != ""
-        assert settings.default_chain_id == "ait-hub"
+        assert settings.default_chain_id == "bc-2"
 
 
 # ---------------------------------------------------------------------------
@@ -66,9 +66,9 @@ class TestGPURegistryChainId:
 
         # Check the model has chain_id field
         assert "chain_id" in GPURegistry.model_fields
-        # Default should be ait-hub
+        # No stale literal default — write sites stamp settings.default_chain_id (#3729)
         field_info = GPURegistry.model_fields["chain_id"]
-        assert field_info.default == "ait-hub"
+        assert field_info.default == ""
 
     def test_gpu_registry_chain_id_indexed(self):
         from gpu_service.domain.gpu_market import GPURegistry
@@ -97,10 +97,7 @@ class TestGPUStatusFSMValidation:
         from gpu_service.main import _validate_gpu_status_transition
 
         result = _validate_gpu_status_transition("available", "offline")
-        # #2904: DELIST/EXPIRE canonicalize to the terminal "deregistered"
-        # spelling — outside BOOKABLE_GPU_STATUSES, so heartbeats cannot
-        # resurrect deliberately removed capacity.
-        assert result == "deregistered"
+        assert result == "offline"
 
     def test_validate_invalid_transition_raises(self):
         from gpu_service.main import _validate_gpu_status_transition

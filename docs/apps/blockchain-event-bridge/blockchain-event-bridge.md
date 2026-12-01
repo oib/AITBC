@@ -1,14 +1,21 @@
 # Blockchain Event Bridge
 
-Bridge between AITBC blockchain events and agent agent triggers using a hybrid event-driven and polling approach.
+Bridge between AITBC blockchain events and agent triggers.
 
 ## Overview
 
-This service connects AITBC blockchain events (blocks, transactions, smart contract events) to agent agent actions through:
+This service subscribes to blockchain events (blocks, transactions, smart contract events) through:
 
-- **Event-driven**: Subscribe to gossip broker topics for real-time critical triggers
+- **Event-driven**: Subscribe to gossip broker topics for real-time delivery
 - **Polling**: Periodic checks for batch operations and conditions
 - **Smart Contract Events**: Monitor contract events via blockchain RPC (Phase 2)
+
+> **#3745**: the action-handler layer (coordinator API / agent daemon / market
+> triggers) was retired — it matched tx types and payload fields the chain
+> never emits and called coordinator routes that do not exist. The bridge is
+> now an event observer: it deduplicates and finality-gates block deliveries
+> (#3749) and records Prometheus metrics. If a real consumer is built, wire it
+> behind a new handler module rather than reviving the retired paths.
 
 ## Features
 
@@ -20,10 +27,8 @@ This service connects AITBC blockchain events (blocks, transactions, smart contr
   - AgentServiceMarket (service listings, purchases)
   - BountyIntegration (bounty creation, completion)
   - CrossChainBridge (bridge initiation, completion)
-- Triggers coordinator API actions based on blockchain events
-- Triggers agent daemon actions for agent wallet transactions
-- Triggers market state updates
-- Configurable action handlers (enable/disable per type)
+- Deduplicates gossiped blocks by (height, hash) and holds them until
+  `BLOCK_FINALITY_DEPTH` confirming heights arrive (#3749)
 - Prometheus metrics for monitoring
 - Health check endpoint
 
@@ -41,14 +46,9 @@ Environment variables:
 - `BLOCKCHAIN_RPC_URL` - Blockchain RPC endpoint (default: `http://localhost:8202`)
 - `GOSSIP_BACKEND` - Gossip broker backend: `memory`, `broadcast`, or `redis` (default: `memory`)
 - `GOSSIP_BROADCAST_URL` - Broadcast URL for Redis backend (optional)
-- `COORDINATOR_API_URL` - Coordinator API endpoint (default: `http://localhost:8203`)
-- `COORDINATOR_API_KEY` - Coordinator API key (optional)
 - `SUBSCRIBE_BLOCKS` - Subscribe to block events (default: `true`)
-- `SUBSCRIBE_TRANSACTIONS` - Subscribe to transaction events (default: `true`)
-- `ENABLE_AGENT_DAEMON_TRIGGER` - Enable agent daemon triggers (default: `true`)
-- `ENABLE_COORDINATOR_API_TRIGGER` - Enable coordinator API triggers (default: `true`)
-- `ENABLE_MARKET_TRIGGER` - Enable market triggers (default: `true`)
-- ~~``ENABLE_POLLING` — fictional env var (silently ignored by Settings)
+- `SUBSCRIBE_TRANSACTIONS` - Subscribe to transaction events (default: `false`, CE-009)
+- `BLOCK_FINALITY_DEPTH` - Heights a block must sit behind the head before processing (default: `12`)
 - `POLLING_INTERVAL_SECONDS` - Polling interval in seconds (default: `60`)
 
 ## Running
@@ -82,8 +82,6 @@ blockchain-event-bridge/
 │   ├── bridge.py            # Core bridge logic
 │   ├── metrics.py           # Prometheus metrics
 │   ├── event_subscribers/   # Event subscription modules
-│   ├── action_handlers/     # Action handler modules
-│   └── polling/             # Polling modules
 └── tests/
 ```
 
@@ -91,13 +89,10 @@ blockchain-event-bridge/
 
 1. Blockchain publishes block event to gossip broker (topic: "blocks")
 2. Block event subscriber receives event
-3. Bridge parses block data and extracts transactions
-4. Bridge triggers appropriate action handlers:
-   - Coordinator API handler for AI jobs, agent messages
-   - Agent daemon handler for agent wallet transactions
-   - Market handler for market listings
-5. Action handlers make HTTP calls to respective services
-6. Metrics are recorded for monitoring
+3. Bridge deduplicates by (height, hash) and buffers until finality
+4. Confirmed blocks are logged and counted in event metrics
+5. (Retired in #3745: coordinator/agent-daemon/market action handlers —
+   they matched fields and routes that do not exist.)
 
 ## CLI Commands
 

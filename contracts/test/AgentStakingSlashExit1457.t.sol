@@ -20,6 +20,7 @@ contract AgentStakingSlashExit1457Test is Test {
     address agent = makeAddr("agent");
     address staker = makeAddr("staker");
     address other = makeAddr("other");
+    address oracle = makeAddr("oracle");
 
     uint256 constant STAKE_AMOUNT = 1000e18;
     uint256 constant SLASH_PCT = 10; // percent
@@ -80,7 +81,7 @@ contract AgentStakingSlashExit1457Test is Test {
         // Too early: the unbonding delay measured from slashedAt still applies.
         vm.warp(block.timestamp + 6 days);
         vm.prank(staker);
-        vm.expectRevert("Unbonding period not ended");
+        vm.expectRevert(AgentStaking.UnbondingPeriodNotEnded.selector);
         staking.withdrawSlashedStake(id);
 
         vm.warp(block.timestamp + 2 days);
@@ -102,10 +103,10 @@ contract AgentStakingSlashExit1457Test is Test {
 
         // Terminal: no second withdrawal, no unbonding path.
         vm.prank(staker);
-        vm.expectRevert("Stake not slashed");
+        vm.expectRevert(AgentStaking.StakeNotSlashed.selector);
         staking.withdrawSlashedStake(id);
         vm.prank(staker);
-        vm.expectRevert("Stake not active");
+        vm.expectRevert(AgentStaking.StakeNotActive.selector);
         staking.unbondStake(id);
     }
 
@@ -115,7 +116,13 @@ contract AgentStakingSlashExit1457Test is Test {
         uint256 idA = _stake(staker, STAKE_AMOUNT);
         uint256 idB = _stake(other, STAKE_AMOUNT);
 
-        // Fresh agent: averageAccuracy is 0 (< defaultMinAccuracy), so the
+        // #3541: checkAndSlashAgent requires >=1 submission; one low-accuracy
+        // oracle report makes the agent slashable (avg 30 < defaultMinAccuracy).
+        staking.addOracle(oracle);
+        vm.prank(oracle);
+        staking.updateAgentPerformance(agent, 30, false);
+
+        // Slashable agent: averageAccuracy 30 (< defaultMinAccuracy), so the
         // owner's check slashes every stake at defaultSlashingPercentage.
         uint256 slashPct = staking.defaultSlashingPercentage();
         uint256 slashEach = (STAKE_AMOUNT * slashPct) / 100;
@@ -157,13 +164,13 @@ contract AgentStakingSlashExit1457Test is Test {
         staking.slashStake(id, SLASH_PCT, "test");
 
         vm.prank(other);
-        vm.expectRevert("Not stake owner");
+        vm.expectRevert(AgentStaking.NotStakeOwner.selector);
         staking.withdrawSlashedStake(id);
 
         // An ACTIVE stake cannot use the slashed-exit path.
         uint256 id2 = _stake(other, STAKE_AMOUNT);
         vm.prank(other);
-        vm.expectRevert("Stake not slashed");
+        vm.expectRevert(AgentStaking.StakeNotSlashed.selector);
         staking.withdrawSlashedStake(id2);
     }
 
@@ -182,7 +189,7 @@ contract AgentStakingSlashExit1457Test is Test {
         staking.withdrawSlashedStake(id);
 
         vm.prank(address(this));
-        vm.expectRevert("Stake no longer slashed");
+        vm.expectRevert(AgentStaking.StakeNoLongerSlashed.selector);
         staking.resolveSlashAppeal(id, true);
     }
 

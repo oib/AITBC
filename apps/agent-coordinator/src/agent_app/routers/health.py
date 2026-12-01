@@ -70,17 +70,7 @@ async def health_check(request: Request, response: Response, principal: Optional
     # Preserve the version field expected by callers
     result["version"] = service_version()
 
-    if not await _registry_redis_ok():
-        logger.warning("Health check: agent registry Redis ping failed")
-        result["status"] = HealthStatus.UNHEALTHY
-        result["message"] = "Unhealthy: redis"
-        details = dict(result.get("details") or {})
-        details["redis"] = {
-            "status": HealthStatus.UNHEALTHY.value,
-            "message": "Redis ping failed",
-            "details": None,
-        }
-        result["details"] = details
+    await _apply_dependency_details(result)
 
     if result.get("status") == HealthStatus.UNHEALTHY:
         response.status_code = 503
@@ -92,6 +82,49 @@ async def health_check(request: Request, response: Response, principal: Optional
             "timestamp": result.get("timestamp"),
         }
     return result
+
+
+async def _apply_dependency_details(result: dict[str, Any]) -> None:
+    """Fold live dependency state into ``result['details']``.
+
+    Redis down flips the whole check unhealthy (it carries the agent
+    registry). A degraded consensus store is surfaced as a detail only —
+    persistence loss must not 503 the service (#3463).
+    """
+    if not await _registry_redis_ok():
+        logger.warning("Health check: agent registry Redis ping failed")
+        result["status"] = HealthStatus.UNHEALTHY
+        result["message"] = "Unhealthy: redis"
+        details = dict(result.get("details") or {})
+        details["redis"] = {
+            "status": HealthStatus.UNHEALTHY.value,
+            "message": "Redis ping failed",
+            "details": None,
+        }
+        result["details"] = details
+    consensus_detail = _consensus_store_detail()
+    if consensus_detail is not None:
+        details = dict(result.get("details") or {})
+        details["consensus_store"] = consensus_detail
+        result["details"] = details
+
+
+def _consensus_store_detail() -> dict[str, Any] | None:
+    """#3463: report a degraded consensus store, else ``None``.
+
+    ``None`` covers both the healthy case and store-less instances (tests
+    build ``DistributedConsensus()`` with no store — nothing to report).
+    """
+    try:
+        from ..consensus.distributed_consensus import distributed_consensus
+    except _OPS_ERRORS:
+        return None
+    if not distributed_consensus.persistence_degraded:
+        return None
+    return {
+        "status": "degraded",
+        "message": "consensus persistence hydrate failed — state is in-memory only until retry succeeds",
+    }
 
 
 def _registry_redis_client() -> Any:

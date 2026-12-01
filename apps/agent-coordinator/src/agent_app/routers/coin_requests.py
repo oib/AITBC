@@ -21,7 +21,6 @@ is approved and the island keeps working unattended, outside it the request wait
 an operator. See `services.coin_request_policy`.
 """
 
-import hmac
 import os
 import re
 from datetime import UTC, datetime, timedelta
@@ -35,11 +34,12 @@ from sqlalchemy.exc import SQLAlchemyError
 from aitbc.aitbc_logging import get_logger
 from aitbc.crypto import FaucetTransactionService as TransactionService  # #3406: FAUCET_*-only, no GENESIS_* treasury fallback
 from aitbc.crypto.signature_recovery import canonical_address
+from aitbc.crypto.transaction_service import FAUCET_SIGNER_LOCK
 from aitbc.exceptions import AITBCError
 from aitbc.rate_limiting import rate_limit
 from aitbc.db import get_db_session
 from aitbc.models import CoinRequest, CoinRequestStatus
-from aitbc.utils.units import format_ait
+from aitbc.utils.units import DEFAULT_TX_FEE_UNITS, format_ait
 
 from ..services import coin_request_policy
 
@@ -64,8 +64,12 @@ _OPS_ERRORS = (
 
 router = APIRouter(prefix="/api/v1/agent/coin-requests", tags=["coin-requests"])
 
-# Canonical blockchain fee (matches RPC default, v0.5.8 fee fix)
-TRANSACTION_FEE = 10
+# Canonical blockchain fee — the same DEFAULT_TX_FEE_UNITS (0.01 AIT) the
+# WS coin grant and the CLI signer pay. The old literal 10 signed /execute
+# payouts at a near-zero fee on the same faucet nonce, so a WS grant
+# replaced the pending /execute tx in the mempool and the coin-request row
+# kept the dropped hash as paid (#3407).
+TRANSACTION_FEE = DEFAULT_TX_FEE_UNITS
 
 # Written to transaction_hash to claim a request before signing, so two concurrent
 # calls cannot both pass the "not yet executed" check and pay twice. Recognisable on
@@ -140,7 +144,7 @@ def _require_api_key(x_api_key: str | None) -> None:
     hatch; the dedicated `FOLLOWER_API_KEY` is the only key these routes
     trust by default.
     """
-    from ..services.agent_auth import legacy_shared_keys_allowed
+    from ..services.agent_auth import const_time_text_eq, legacy_shared_keys_allowed
 
     offered = x_api_key or ""
     names = ["FOLLOWER_API_KEY"]
@@ -149,7 +153,8 @@ def _require_api_key(x_api_key: str | None) -> None:
     accepted = [os.getenv(name) or "" for name in names]
     # Constant-time across every configured key; the number of keys is not secret and
     # comparing them one at a time with `==` leaks where the first mismatch is.
-    if not offered or not any(hmac.compare_digest(offered, candidate) for candidate in accepted if candidate):
+    # #3428: bytes compare — a non-ASCII X-Api-Key must 401, not 500.
+    if not offered or not any(const_time_text_eq(offered, candidate) for candidate in accepted if candidate):
         raise HTTPException(status_code=401, detail="Invalid or missing API key")
 
 
@@ -566,8 +571,11 @@ def remote_execute_coin_request(
         raise HTTPException(status_code=409, detail=f"Coin request {req.request_id} is already being executed")
 
     try:
-        claim, signed_tx = _prepare_attempt(tx_service, req.request_id, claim, amount, recipient)
-        tx_hash = _submit_signed_tx(tx_service, signed_tx)
+        # FAUCET_SIGNER_LOCK serialises nonce read→sign→submit against the
+        # WS grant path — both draw on the same faucet account (#3407).
+        with FAUCET_SIGNER_LOCK:
+            claim, signed_tx = _prepare_attempt(tx_service, req.request_id, claim, amount, recipient)
+            tx_hash = _submit_signed_tx(tx_service, signed_tx)
     except HTTPException:
         # Only failures from BEFORE the nonce claim may release it: a signing
         # failure means nothing was ever submitted. Once `_prepare_attempt`
@@ -725,6 +733,15 @@ def _entry_is_our_payout(entry: dict, body: dict, amount: int) -> bool:
     TRANSFER of exactly the approved amount. Fee is deliberately not
     compared — a same-amount replacement may legitimately vary it.
     """
+    # #3405: /rpc/transactions history rows carry ``status``/``block_height``;
+    # a proposer-rejected tx has status='rejected' and block_height NULL —
+    # it consumed the nonce slot but never paid out, so adopting it would
+    # finalize the request as paid while the recipient got nothing. Only a
+    # sealed (block_height set), non-rejected history row may match.
+    # Mempool entries carry neither field and pass through untouched.
+    if "status" in entry or "block_height" in entry:
+        if entry.get("block_height") is None or str(entry.get("status") or "").lower() == "rejected":
+            return False
     tx_type = body.get("type") or entry.get("type")
     if tx_type is not None and str(tx_type).upper() != "TRANSFER":
         return False

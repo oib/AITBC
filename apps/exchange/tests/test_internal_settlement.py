@@ -572,6 +572,33 @@ def test_refunded_trade_releases_commitment(exchange_db, settlement_on):
     assert Decimal(deb[0]) == 0 and deb[1] == "open"  # commitment released; debit still open
 
 
+def test_failed_trade_releases_commitment(exchange_db, settlement_on):
+    """#3366: 'failed' is the operator write-off terminal — reachable only
+    from the pre-release states. Like 'refunded' it returns the buyer's
+    committed ETH to spendable; the trade is then terminal."""
+    h, buy_doc, _buyer, _sid, trade_id = _make_filled_buy(exchange_db, settlement_on)
+    _post(h, exchange_db, {"event": "trade_state", "trade_id": trade_id, "state": "failed"})
+    resp = _last_json(h)
+    assert resp["ok"] and resp["settlement_state"] == "failed"
+    assert Decimal(resp["released_eth"]) == Decimal("0.01")
+    deb = _row(exchange_db, "SELECT committed_eth, state FROM prepaid_debits WHERE order_id = ?", (buy_doc["id"],))
+    # Full fill leaves the debit 'consumed'; committed_eth is what gates
+    # spendable — zeroed here exactly like the refunded path.
+    assert Decimal(deb[0]) == 0
+    # Terminal: nothing moves out of 'failed'.
+    _post(h, exchange_db, {"event": "trade_state", "trade_id": trade_id, "state": "releasing"})
+    assert "cannot move" in _last_json(h).get("error", "")
+
+
+def test_failed_refused_past_release_decision(exchange_db, settlement_on):
+    """#3366: write-off abandons pre-release rows only — once the release
+    decision is made there is no edge into 'failed'."""
+    h, _b, _buyer, _sid, trade_id = _make_filled_buy(exchange_db, settlement_on)
+    _post(h, exchange_db, {"event": "trade_state", "trade_id": trade_id, "state": "releasing"})
+    _post(h, exchange_db, {"event": "trade_state", "trade_id": trade_id, "state": "failed"})
+    assert "cannot move" in _last_json(h).get("error", "")
+
+
 # --- fee cumulative difference ------------------------------------------------
 
 

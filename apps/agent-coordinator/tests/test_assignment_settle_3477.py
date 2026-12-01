@@ -159,7 +159,9 @@ async def test_attestation_pass_collects_released_ids(monkeypatch):
     monkeypatch.setattr(state_mod, "escrow_rpc", _Rpc())
     monkeypatch.setattr(state_mod, "load_balancer", None)
 
-    fake_attestation = types.SimpleNamespace(tx_hash="0xjob", attested_units=50)
+    # #3393: attested_units must cover the 100-unit agreed price for the
+    # sweep to release — an under-attestation now holds for review.
+    fake_attestation = types.SimpleNamespace(tx_hash="0xjob", attested_units=150)
     monkeypatch.setattr("agent_app.services.attestation.find_sealed_attestation", lambda *a, **k: fake_attestation)
     monkeypatch.setattr("agent_app.services.chain_escrow.make_release_submitter", lambda *a, **k: _Submitter())
     from agent_app.config import settings
