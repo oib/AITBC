@@ -840,7 +840,8 @@ contract EscrowService is Ownable, ReentrancyGuard, Pausable {
         uint256 _escrowId,
         bool _conditionMet,
         uint256 _confidence
-    ) external onlyAuthorizedOracle escrowExists(_escrowId) escrowNotFrozen(_escrowId) escrowNotReleased(_escrowId) escrowNotRefunded(_escrowId) {
+    ) external onlyAuthorizedOracle escrowExists(_escrowId) escrowNotFrozen(_escrowId) escrowNotReleased(_escrowId) escrowNotRefunded(_escrowId) whenNotPaused {
+        _checkEscrowActive(_escrowId);
         ConditionalRelease storage condRelease = conditionalReleases[_escrowId];
 
         // Check if oracle is assigned (for backward compatibility with single oracle mode)
@@ -932,6 +933,7 @@ contract EscrowService is Ownable, ReentrancyGuard, Pausable {
         escrowNotFrozen(_escrowId)
         escrowNotReleased(_escrowId)
         escrowNotRefunded(_escrowId)
+        whenNotPaused
     {
         EscrowAccount storage escrow = escrowAccounts[_escrowId];
         MultiSigRelease storage multiSig = multiSigReleases[_escrowId];
@@ -992,6 +994,7 @@ contract EscrowService is Ownable, ReentrancyGuard, Pausable {
         escrowNotReleased(_escrowId)
         escrowNotRefunded(_escrowId)
         nonReentrant
+        whenNotPaused
     {
         EscrowAccount storage escrow = escrowAccounts[_escrowId];
 
@@ -1277,6 +1280,7 @@ contract EscrowService is Ownable, ReentrancyGuard, Pausable {
         escrowNotReleased(_escrowId)
         escrowNotRefunded(_escrowId)
         nonReentrant
+        whenNotPaused
     {
         EmergencyRelease storage emergency = emergencyReleases[_escrowId];
 
@@ -1495,6 +1499,16 @@ contract EscrowService is Ownable, ReentrancyGuard, Pausable {
     }
 
     // Internal functions
+
+    function _checkEscrowActive(uint256 _escrowId) internal view {
+        EscrowAccount storage account = escrowAccounts[_escrowId];
+        require(
+            !account.isFrozen || block.timestamp >= account.frozenAt + FREEZE_TIMEOUT,
+            "Escrow is frozen"
+        );
+        require(!account.isReleased, "Escrow already released");
+        require(!account.isRefunded, "Escrow already refunded");
+    }
 
     function _setupTimeLock(uint256 _escrowId, uint256 _duration) internal {
         require(_duration >= minTimeLock && _duration <= maxTimeLock, "Invalid duration");
