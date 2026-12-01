@@ -13,7 +13,12 @@
 > at 07:56 CET by pointing the env at a 1000 AIT wallet — no payout
 > happened while it was treasury-backed. Since #609 the service reads
 > `FAUCET_*` first, so the treasury key stays only under `GENESIS_*`.
-> (FAUCET-KEY-NAMING-1, #609; website wording #607.)
+> Since #3406 the coordinator faucet reads **`FAUCET_*` only** — the
+> `GENESIS_*` fallback is gone from its signing paths, so a missing,
+> empty or misspelled `FAUCET_*` line fails closed (503) instead of
+> silently turning the capped grant into a treasury-funded one. The
+> treasury key must not be provisioned in the coordinator env at all.
+> (FAUCET-KEY-NAMING-1, #609; website wording #607; fail-closed #3406.)
 >
 > **Env edits and executes need the operator's typed line.** Everything
 > below is read-only unless marked otherwise; never run a coin request
@@ -49,11 +54,14 @@ node                CLI                     hub agent-coordinator
 
 | env | wallet | read at |
 |---|---|---|
-| `FAUCET_PRIVATE_KEY`, `FAUCET_ADDRESS` | capped faucet wallet — the grant source | `aitbc/crypto/transaction_service.py:49-50` |
-| `GENESIS_PRIVATE_KEY`, `GENESIS_ADDRESS` | treasury — fallback only | same lines |
+| `FAUCET_PRIVATE_KEY`, `FAUCET_ADDRESS` | capped faucet wallet — the grant source | `aitbc/crypto/transaction_service.py` (`FaucetTransactionService`) |
+| `GENESIS_PRIVATE_KEY`, `GENESIS_ADDRESS` | treasury — **not read by the coordinator faucet** (#3406); must be absent from `aitbc-agent-coordinator.env` | same lines |
 
-`FAUCET_*` wins when both are set (`genesis_private_key = FAUCET_PRIVATE_KEY
-or GENESIS_PRIVATE_KEY`). The paying faucet wallet is
+The coordinator's grant paths (`/execute` and the WS coin grant) construct
+`FaucetTransactionService`, which resolves `FAUCET_*` alone — the base
+`TransactionService`'s `FAUCET_*` → `GENESIS_*` fallback still exists for
+treasury-keyed services elsewhere, but never for the faucet. The paying
+faucet wallet is
 `0xD295d709481b65867F0950b720601B8bf0d52B12`; the treasury is
 `0x4aF8F36d91ff6b0125D18A76f242184e4F083EE0`
 (`docs/deployment/bc2-genesis/README.md`). Note that the `faucet` entry in
@@ -80,17 +88,23 @@ the paying wallet. No key values anywhere.
 
 A second grant path exists on the agent WebSocket (`agent_stream.py`)
 with the same 3 AIT amount — its prior-grant check counts executed rows
-because it signs immediately.
+because it signs immediately. Repeat requests there go through
+`AutomaticApprovalStrategy`, whose `COIN_AUTOMATIC_APPROVAL_AMOUNT` env is
+an **AIT** amount (decimals allowed, default 3; `0` parks every repeat at
+manual review) — the same unit convention as the `COIN_REQUEST_AUTO_*`
+knobs above.
 
 ## Pause and open
 
 - **Pause**: stop paying — clear `FAUCET_PRIVATE_KEY`/`FAUCET_ADDRESS`
   (operator's typed env edit, then the service restart that carries it).
-- **Effect of a missing or blank key**: `TransactionService` falls back
-  to `GENESIS_*`; if neither is set, `/execute` answers **503**
-  "FAUCET_PRIVATE_KEY or GENESIS_PRIVATE_KEY not configured on this node"
-  (`routers/coin_requests.py:261-271`; a blank string counts as missing).
-  Register/approve still work — requests queue PENDING.
+- **Effect of a missing or blank `FAUCET_*`**: `/execute` answers **503**
+  "FAUCET_PRIVATE_KEY not configured on this node" (or the `FAUCET_ADDRESS`
+  variant; a blank string counts as missing). `GENESIS_*` in the same env
+  file does **not** rescue it — that is the #3406 fail-closed contract —
+  and its presence is itself a misconfiguration to remove. The service
+  logs a warning on every signing-path construction while `FAUCET_*` is
+  unset. Register/approve still work — requests queue PENDING.
 - **Soft pause without touching keys**: `COIN_REQUEST_AUTO_APPROVE_MAX=0`
   turns every request into a manual-approval PENDING.
 - **Open**: set the `FAUCET_*` pair and restart; funded-balance check

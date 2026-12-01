@@ -189,6 +189,14 @@ class PaymentEscrow:
         # concurrent endpoint/sweeper threads. RLock: expire_stale re-enters
         # refund() while holding it.
         self._lock = threading.RLock()
+        # #3387: escrow_id -> leg name for an in-flight chain transition.
+        # lock/release/refund claim under ``self._lock``, run the submitter
+        # RPC *outside* it, then compare-and-commit — so a 15 s chain call
+        # no longer freezes every other manager operation. Process-local by
+        # design: a restart mid-RPC loses the claim, but the entry status is
+        # unchanged so the next transition simply retries (the possibly
+        # submitted tx is reconciled by the #2926/#3026 probes).
+        self._transition_claims: dict[str, str] = {}
         self._lock_callback = lock_callback
         self._release_callback = release_callback
         self._refund_callback = refund_callback
@@ -258,6 +266,79 @@ class PaymentEscrow:
             )
             return entry
 
+    def _claim_transition(
+        self,
+        escrow_id: str,
+        expected_statuses: tuple[EscrowStatus, ...],
+        leg: str,
+        expected_desc: str,
+        prepare: Callable[[EscrowEntry], None] | None = None,
+    ) -> EscrowEntry:
+        """Claim an escrow for a chain transition without holding the lock over the RPC (#3387).
+
+        Under ``self._lock``: verify the entry is in one of
+        ``expected_statuses`` and has no in-flight claim, run ``prepare``
+        (pre-RPC bookkeeping that must land before the submitter, e.g. the
+        orphan lock-identity backfill), then stamp the claim. The caller
+        runs the chain submitter *after this returns* — the manager lock is
+        free for every other operation during the RPC — and finishes with
+        :meth:`_commit_transition`. ``expected_desc`` keeps the historical
+        ValueError wording ("not pending"/"not locked"/"not orphan-eligible").
+        """
+        with self._lock:
+            entry = self._get_entry(escrow_id)
+            if entry.status not in expected_statuses:
+                raise ValueError(f"Escrow {escrow_id} is not {expected_desc} (status={entry.status})")
+            if escrow_id in self._transition_claims:
+                raise ValueError(f"Escrow {escrow_id} already has a {self._transition_claims[escrow_id]} transition in flight")
+            if prepare is not None:
+                prepare(entry)
+            self._transition_claims[escrow_id] = leg
+            return entry
+
+    def _drop_transition_claim(self, escrow_id: str) -> None:
+        """Release a claim after a failed submitter — the entry keeps its status for retry."""
+        with self._lock:
+            self._transition_claims.pop(escrow_id, None)
+
+    def _commit_transition(
+        self,
+        escrow_id: str,
+        expected_statuses: tuple[EscrowStatus, ...],
+        leg: str,
+        tx_hash: str | None,
+        apply: Callable[[EscrowEntry], None],
+    ) -> EscrowEntry:
+        """Compare-and-commit a claimed transition (#3387).
+
+        Consumes the claim, re-reads the live entry, and applies the
+        mutation only while the row still sits in ``expected_statuses``.
+        If another path moved the row while the RPC was in flight, the
+        submitted leg may still seal — its hash is recorded under
+        ``metadata[<leg>_orphaned_tx_hash]`` for reconcile and the call
+        raises rather than overwriting the newer state.
+        """
+        with self._lock:
+            self._transition_claims.pop(escrow_id, None)
+            entry = self._current_entry(escrow_id)
+            if entry is None:
+                logger.error("Escrow %s vanished before %s commit (tx=%s)", escrow_id, leg, tx_hash)
+                raise ValueError(f"Escrow {escrow_id} not found")
+            if entry.status not in expected_statuses:
+                if tx_hash:
+                    entry.metadata[f"{leg}_orphaned_tx_hash"] = tx_hash
+                    self._persist(entry)
+                logger.error(
+                    "Escrow %s %s submitted (tx=%s) but status moved to %s mid-RPC — recorded for reconcile (#3387)",
+                    escrow_id,
+                    leg,
+                    tx_hash,
+                    entry.status,
+                )
+                raise ValueError(f"Escrow {escrow_id} changed state during {leg}")
+            apply(entry)
+            return entry
+
     def lock(self, escrow_id: str, submitter: EscrowCallback | None = None) -> EscrowEntry:
         """Lock funds on-chain for an escrow.
 
@@ -265,18 +346,24 @@ class PaymentEscrow:
         given) to submit a blockchain transaction.
         Raises ValueError if escrow not found or not in PENDING status.
         """
-        with self._lock:
-            entry = self._get_entry(escrow_id)
-            if entry.status != EscrowStatus.PENDING:
-                raise ValueError(f"Escrow {escrow_id} is not pending (status={entry.status})")
-            callback = submitter or self._lock_callback
+        entry = self._claim_transition(escrow_id, (EscrowStatus.PENDING,), "lock", "pending")
+        callback = submitter or self._lock_callback
+        tx_hash: str | None = None
+        try:
             if callback:
-                entry.tx_hash_lock = callback(entry.chain_id, entry.requester, entry.agent, entry.amount)
-            entry.status = EscrowStatus.LOCKED
-            entry.locked_at = time.time()
-            self._persist(entry)
-            logger.info("Locked escrow %s (tx=%s)", escrow_id, entry.tx_hash_lock)
-            return entry
+                tx_hash = callback(entry.chain_id, entry.requester, entry.agent, entry.amount)
+        except Exception:
+            self._drop_transition_claim(escrow_id)
+            raise
+
+        def _apply(current: EscrowEntry) -> None:
+            current.tx_hash_lock = tx_hash
+            current.status = EscrowStatus.LOCKED
+            current.locked_at = time.time()
+            self._persist(current)
+            logger.info("Locked escrow %s (tx=%s)", escrow_id, current.tx_hash_lock)
+
+        return self._commit_transition(escrow_id, (EscrowStatus.PENDING,), "lock", tx_hash, _apply)
 
     def release(self, escrow_id: str, submitter: EscrowCallback | None = None) -> EscrowEntry:
         """Release funds to agent on task completion.
@@ -285,23 +372,29 @@ class PaymentEscrow:
         given) to submit a blockchain transaction.
         Raises ValueError if escrow not found or not in LOCKED status.
         """
-        with self._lock:
-            entry = self._get_entry(escrow_id)
-            if entry.status != EscrowStatus.LOCKED:
-                raise ValueError(f"Escrow {escrow_id} is not locked (status={entry.status})")
-            callback = submitter or self._release_callback
+        entry = self._claim_transition(escrow_id, (EscrowStatus.LOCKED,), "release", "locked")
+        callback = submitter or self._release_callback
+        tx_hash: str | None = None
+        try:
             if callback:
-                entry.tx_hash_release = callback(
+                tx_hash = callback(
                     entry.chain_id,
                     entry.requester,
                     entry.agent,
                     entry.amount,
                 )
-            entry.status = EscrowStatus.RELEASED
-            entry.released_at = time.time()
-            self._persist(entry)
-            logger.info("Released escrow %s (tx=%s)", escrow_id, entry.tx_hash_release)
-            return entry
+        except Exception:
+            self._drop_transition_claim(escrow_id)
+            raise
+
+        def _apply(current: EscrowEntry) -> None:
+            current.tx_hash_release = tx_hash
+            current.status = EscrowStatus.RELEASED
+            current.released_at = time.time()
+            self._persist(current)
+            logger.info("Released escrow %s (tx=%s)", escrow_id, current.tx_hash_release)
+
+        return self._commit_transition(escrow_id, (EscrowStatus.LOCKED,), "release", tx_hash, _apply)
 
     def refund(self, escrow_id: str, submitter: EscrowCallback | None = None) -> EscrowEntry:
         """Refund funds to requester on task failure/timeout.
@@ -310,26 +403,32 @@ class PaymentEscrow:
         given) to submit a blockchain transaction.
         Raises ValueError if escrow not found or not in LOCKED status.
         """
-        with self._lock:
-            entry = self._get_entry(escrow_id)
-            if entry.status != EscrowStatus.LOCKED:
-                raise ValueError(f"Escrow {escrow_id} is not locked (status={entry.status})")
-            callback = submitter or self._refund_callback
+        entry = self._claim_transition(escrow_id, (EscrowStatus.LOCKED,), "refund", "locked")
+        callback = submitter or self._refund_callback
+        tx_hash: str | None = None
+        try:
             if callback:
-                entry.tx_hash_refund = callback(
+                tx_hash = callback(
                     entry.chain_id,
                     entry.agent,
                     entry.requester,
                     entry.amount,
                 )
-            entry.status = EscrowStatus.REFUNDED
+        except Exception:
+            self._drop_transition_claim(escrow_id)
+            raise
+
+        def _apply(current: EscrowEntry) -> None:
+            current.tx_hash_refund = tx_hash
+            current.status = EscrowStatus.REFUNDED
             # #3026: stamp the refund time — there is no ``refunded_at``
             # column, and the terminal-settle sweep needs the settle
             # timestamp to apply its grace horizon.
-            entry.metadata["refunded_at"] = time.time()
-            self._persist(entry)
-            logger.info("Refunded escrow %s (tx=%s)", escrow_id, entry.tx_hash_refund)
-            return entry
+            current.metadata["refunded_at"] = time.time()
+            self._persist(current)
+            logger.info("Refunded escrow %s (tx=%s)", escrow_id, current.tx_hash_refund)
+
+        return self._commit_transition(escrow_id, (EscrowStatus.LOCKED,), "refund", tx_hash, _apply)
 
     def expire_stale(
         self,
@@ -352,26 +451,39 @@ class PaymentEscrow:
         Returns list of expired/refunded entries.
         """
         now = time.time()
-        expired: list[EscrowEntry] = []
+        # #3387: snapshot candidates under the lock, then refund each
+        # through the claim/RPC/commit path — the manager lock is NOT held
+        # across the per-entry chain submitters (a slow RPC used to freeze
+        # every other escrow operation for the whole expire loop).
         with self._lock:
-            for entry in list(self._escrows.values()):
-                if entry.status == EscrowStatus.LOCKED and entry.expires_at and now > entry.expires_at:
-                    if skip_task_ids and entry.task_id in skip_task_ids:
-                        continue
-                    try:
-                        submitter = refund_submitter_for(entry) if refund_submitter_for else None
-                        self.refund(entry.escrow_id, submitter=submitter)
-                        expired.append(entry)
-                    except Exception as e:  # noqa: BLE001 - per-entry containment: any refund failure keeps entry LOCKED for the next sweep
-                        # Keep the entry LOCKED so the next sweep retries the
-                        # refund; a transient RPC failure must not strand funds.
-                        logger.error("Failed to refund expired escrow %s: %s", entry.escrow_id, e)
+            candidates = [
+                entry
+                for entry in self._escrows.values()
+                if entry.status == EscrowStatus.LOCKED
+                and entry.expires_at
+                and now > entry.expires_at
+                and not (skip_task_ids and entry.task_id in skip_task_ids)
+            ]
+        expired: list[EscrowEntry] = []
+        for entry in candidates:
+            # expires_at can only shrink concurrently (the failed-distribution
+            # path pulls it to now), but re-check anyway — a row that moved
+            # off LOCKED fails inside refund()'s own status claim.
+            if entry.expires_at is None or time.time() <= entry.expires_at:
+                continue
+            try:
+                submitter = refund_submitter_for(entry) if refund_submitter_for else None
+                expired.append(self.refund(entry.escrow_id, submitter=submitter))
+            except Exception as e:  # noqa: BLE001 - per-entry containment: any refund failure keeps entry LOCKED for the next sweep
+                # Keep the entry LOCKED so the next sweep retries the
+                # refund; a transient RPC failure must not strand funds.
+                logger.error("Failed to refund expired escrow %s: %s", entry.escrow_id, e)
         return expired
 
     def get_escrow(self, escrow_id: str) -> EscrowEntry | None:
         """Get an escrow entry by ID.
 
-        ``load_all`` only rehydrates active (PENDING/LOCKED) rows, so a
+        ``load_all`` only rehydrates active (PENDING/LOCKED/REJECTED) rows, so a
         terminal escrow misses the in-memory dict after a restart — fall back
         to the store's point lookup and cache the hit (#1515).
         """
@@ -519,13 +631,13 @@ class PaymentEscrow:
         needs ``tx_hash_lock`` to build a real chain submitter instead of
         reading the row as bookkeeping-only and marking it REFUNDED with
         no transaction.
+
+        #3387: same claim/RPC/commit shape as :meth:`refund` — the backfill
+        lands inside the claim, the submitter runs unlocked, and the commit
+        compare-and-commits on status.
         """
-        with self._lock:
-            current = self._escrows.get(entry.escrow_id)
-            if current is None:
-                raise ValueError(f"Escrow {entry.escrow_id} not found")
-            if current.status not in (EscrowStatus.PENDING, EscrowStatus.REJECTED):
-                raise ValueError(f"Escrow {entry.escrow_id} is not orphan-eligible (status={current.status})")
+
+        def _backfill(current: EscrowEntry) -> None:
             if tx_hash_lock and not current.tx_hash_lock:
                 current.tx_hash_lock = str(tx_hash_lock)
             if contract_id and not current.contract_id:
@@ -533,20 +645,43 @@ class PaymentEscrow:
                 current.metadata["contract_id"] = str(contract_id)
             if tx_hash_lock or contract_id:
                 self._persist(current)
-            callback = submitter or self._refund_callback
+
+        claimed = self._claim_transition(
+            entry.escrow_id,
+            (EscrowStatus.PENDING, EscrowStatus.REJECTED),
+            "orphan_refund",
+            "orphan-eligible",
+            prepare=_backfill,
+        )
+        callback = submitter or self._refund_callback
+        tx_hash: str | None = None
+        try:
             if callback:
-                current.tx_hash_refund = callback(
-                    current.chain_id,
-                    current.agent,
-                    current.requester,
-                    current.amount,
+                tx_hash = callback(
+                    claimed.chain_id,
+                    claimed.agent,
+                    claimed.requester,
+                    claimed.amount,
                 )
+        except Exception:
+            self._drop_transition_claim(entry.escrow_id)
+            raise
+
+        def _apply(current: EscrowEntry) -> None:
+            current.tx_hash_refund = tx_hash
             current.status = EscrowStatus.REFUNDED
             current.metadata["orphan_refund"] = True
             current.metadata["refunded_at"] = time.time()
             self._persist(current)
             logger.info("Refunded orphaned escrow %s (tx=%s)", current.escrow_id, current.tx_hash_refund)
-            return current
+
+        return self._commit_transition(
+            entry.escrow_id,
+            (EscrowStatus.PENDING, EscrowStatus.REJECTED),
+            "orphan_refund",
+            tx_hash,
+            _apply,
+        )
 
     def get_terminal_escrows(
         self,
@@ -554,7 +689,7 @@ class PaymentEscrow:
     ) -> list[EscrowEntry]:
         """Return terminal entries in ``statuses`` — hot cache plus store-only rows.
 
-        ``load_all`` rehydrates only active rows (#1515), so a terminal
+        ``load_all`` rehydrates only active rows — PENDING/LOCKED/REJECTED (#1515, #3383), so a terminal
         entry written by a previous process never reaches ``_escrows``.
         Stores may implement the optional ``load_terminal`` hook; its rows
         are merged in as detached copies — the hot-cache entry always wins.
@@ -648,6 +783,7 @@ class PaymentEscrow:
         evidence: dict[str, Any] | None = None,
         tx_hash_lock: str | None = None,
         contract_id: str | None = None,
+        metadata_updates: dict[str, Any] | None = None,
     ) -> bool:
         """CAS-flip a terminal entry back to LOCKED when its settle tx never landed (#3026).
 
@@ -679,7 +815,10 @@ class PaymentEscrow:
         ``tx_hash_lock``/``contract_id`` optionally backfill the lock
         identity from a chain point-read (same contract as
         ``refund_orphaned``, #3006) for terminal rows that never recorded
-        one — only filled when empty.
+        one — only filled when empty. ``metadata_updates`` merges caller
+        keys into the demoted row's metadata inside the same CAS (#3390):
+        the rejected-settle reconcile lands its ``<leg>_rejected_reason``
+        there so the verdict and the transition commit atomically.
         """
         with self._lock:
             current = self._current_entry(entry.escrow_id)
@@ -698,6 +837,8 @@ class PaymentEscrow:
             current.metadata["settle_demoted_reason"] = reason
             current.metadata["settle_demote_evidence"] = dict(evidence or {})
             current.metadata["settle_demoted_at"] = time.time()
+            if metadata_updates:
+                current.metadata.update(metadata_updates)
             self._persist(current)
             # LOCKED is active bookkeeping — it belongs in the hot cache so
             # the expire sweep and settle paths see it without a store read.
@@ -710,6 +851,53 @@ class PaymentEscrow:
                 reason,
             )
             return True
+
+    def apply_lock_tx_probe(
+        self,
+        entry: EscrowEntry,
+        *,
+        expected_lock_tx_hash: str,
+        sealed: bool,
+        reason: str | None = None,
+    ) -> bool:
+        """CAS-apply a lock-tx probe verdict to a LOCKED entry (#3390).
+
+        ``reconcile_rejected_lock`` probes the chain outside the manager
+        lock; by apply time the row may have moved on (a settle landed, a
+        replacement lock recorded a new hash). The verdict belongs to the
+        *attempt* that was probed, so the stored entry must still be
+        LOCKED and still record ``expected_lock_tx_hash`` — anything else
+        loses and returns ``False`` with nothing written.
+
+        ``sealed=True`` stamps ``metadata["lock_tx_confirmed"]`` (the #3453
+        skip marker); ``sealed=False`` flips the row to REJECTED with
+        ``metadata["lock_rejected_reason"]`` — the proven-dead-lock
+        terminal state. Returns ``True`` only on the REJECTED flip; the
+        stamp is fire-and-forget like ``stamp_terminal``.
+        """
+        with self._lock:
+            current = self._current_entry(entry.escrow_id)
+            if current is None or current.status != EscrowStatus.LOCKED:
+                return False
+            if _normalize_tx_hash(current.tx_hash_lock) != _normalize_tx_hash(expected_lock_tx_hash):
+                return False
+            if sealed:
+                current.metadata["lock_tx_confirmed"] = str(expected_lock_tx_hash)
+            else:
+                current.status = EscrowStatus.REJECTED
+                current.metadata["lock_rejected_reason"] = reason or "lock transaction rejected on-chain"
+            self._persist(current)
+            # LOCKED/REJECTED are active bookkeeping (#1515) — keep the row
+            # in the hot cache whether it came from there or a store read.
+            self._escrows[current.escrow_id] = current
+            if not sealed:
+                logger.info(
+                    "Escrow %s (task %s) lock rejected on-chain: %s",
+                    current.escrow_id,
+                    current.task_id,
+                    current.metadata.get("lock_rejected_reason"),
+                )
+            return not sealed
 
     def _persist(self, entry: EscrowEntry, *, strict: bool = False) -> None:
         """Write ``entry`` through to the configured store (best effort).

@@ -32,10 +32,6 @@ contract AIPowerRentalFuzzTest is Test {
         rental.authorizeConsumer(renter);
     }
 
-    function invariant_balanceInvariant() public {
-        assertEq(address(rental).balance, 0, "Contract should hold no stray ETH");
-    }
-
     function testFuzz_RentalFlow(uint256 duration, uint256 price) public {
         duration = bound(duration, rental.minRentalDuration(), rental.maxRentalDuration());
         price = bound(price, 1, 1_000_000 ether);
@@ -98,7 +94,7 @@ contract AIPowerRentalProtectedTest is Test {
             address(groth16Verifier)
         );
 
-        energyPricing = new DynamicPricing(address(0), address(0), address(paymentToken));
+        energyPricing = new DynamicPricing();
         energyPricing.setEnergyPublisher(publisher);
         rental.setEnergyPricing(address(energyPricing));
 
@@ -306,7 +302,7 @@ contract AIPowerRentalOverflowTest is Test {
         publisher = makeAddr("publisher");
         paymentToken = new AIToken(0);
         vm.warp(block.timestamp + 2 days);
-        energyPricing = new DynamicPricing(address(0), address(0), address(paymentToken));
+        energyPricing = new DynamicPricing();
         energyPricing.setEnergyPublisher(publisher);
     }
 
@@ -393,7 +389,7 @@ contract AIPowerRentalPinnedFloorTest is Test {
             address(groth16Verifier)
         );
 
-        energyPricing = new DynamicPricing(address(0), address(0), address(paymentToken));
+        energyPricing = new DynamicPricing();
         energyPricing.setEnergyPublisher(publisher);
         rental.setEnergyPricing(address(energyPricing));
 
@@ -536,5 +532,134 @@ contract AIPowerRentalPinnedFloorTest is Test {
         vm.expectRevert("Insufficient token allowance");
         rental.startRental(agreementId);
         vm.stopPrank();
+    }
+}
+
+/// #3529: drives rental create/accept/start/submit/complete/dispute/cancel
+/// so the conservation invariant below has teeth (the old ETH-balance
+/// check was vacuous — the contract has no payable entry).
+contract AIPowerRentalConservationHandler is Test {
+    AIPowerRental public rental;
+    AIToken public token;
+    address public provider;
+    address public consumer;
+
+    constructor(AIPowerRental _rental, AIToken _token, address _provider, address _consumer) {
+        rental = _rental;
+        token = _token;
+        provider = _provider;
+        consumer = _consumer;
+        vm.prank(consumer);
+        token.approve(address(rental), type(uint256).max);
+    }
+
+    function create(uint256 durSeed, uint256 priceSeed) external {
+        uint256 duration = bound(durSeed, rental.minRentalDuration(), rental.maxRentalDuration());
+        uint256 price = bound(priceSeed, 1, 1_000 ether);
+        vm.prank(consumer);
+        try rental.createRental(provider, consumer, duration, price, "gpu-1", 1) {} catch {}
+    }
+
+    function passTime(uint256 secs) external {
+        vm.warp(block.timestamp + bound(secs, 1, 45 days));
+    }
+
+    function accept(uint256 idSeed) external {
+        uint256 n = rental.agreementCounter();
+        if (n == 0) return;
+        uint256 id = idSeed % n;
+        vm.prank(provider);
+        try rental.acceptAgreement(id) {} catch {}
+    }
+
+    function start(uint256 idSeed) external {
+        uint256 n = rental.agreementCounter();
+        if (n == 0) return;
+        uint256 id = idSeed % n;
+        vm.prank(consumer);
+        try rental.startRental(id) {} catch {}
+    }
+
+    function submit(uint256 idSeed) external {
+        uint256 n = rental.agreementCounter();
+        if (n == 0) return;
+        uint256 id = idSeed % n;
+        vm.prank(provider);
+        try rental.submitPerformance(id, 100, 90, 90, 100, "") {} catch {}
+    }
+
+    function complete(uint256 idSeed) external {
+        uint256 n = rental.agreementCounter();
+        if (n == 0) return;
+        uint256 id = idSeed % n;
+        vm.prank(consumer);
+        try rental.completeRental(id) {} catch {}
+    }
+
+    function dispute(uint256 idSeed) external {
+        uint256 n = rental.agreementCounter();
+        if (n == 0) return;
+        uint256 id = idSeed % n;
+        vm.prank(consumer);
+        try rental.disputeRental(id, "fuzz") {} catch {}
+    }
+
+    function cancel(uint256 idSeed) external {
+        uint256 n = rental.agreementCounter();
+        if (n == 0) return;
+        uint256 id = idSeed % n;
+        vm.prank(consumer);
+        try rental.cancelRental(id) {} catch {}
+    }
+
+}
+
+contract AIPowerRentalConservationInvariantTest is Test {
+    AIToken token;
+    AIPowerRental rental;
+    AIPowerRentalConservationHandler handler;
+    address provider = makeAddr("provider");
+    address consumer = makeAddr("consumer");
+
+    function setUp() public {
+        token = new AIToken(0);
+        vm.warp(block.timestamp + 2 days); // AIToken minting cooldown
+        ZKReceiptVerifier zkVerifier = new ZKReceiptVerifier();
+        Groth16Verifier groth16Verifier = new Groth16Verifier();
+        rental = new AIPowerRental(
+            address(token),
+            address(zkVerifier),
+            address(groth16Verifier)
+        );
+        rental.authorizeProvider(provider);
+        rental.authorizeConsumer(consumer);
+        token.mint(consumer, 1_000_000_000 ether);
+        handler = new AIPowerRentalConservationHandler(rental, token, provider, consumer);
+        targetContract(address(handler));
+    }
+
+    /// Token conservation: the contract must always hold at least the
+    /// unpaid deposit (price + platformFee - paidOut) of every funded,
+    /// unsettled agreement. Created/Cancelled agreements never pulled
+    /// funds, so they carry no obligation.
+    function invariant_openDepositsAreHeld() public {
+        uint256 open;
+        uint256 n = rental.agreementCounter();
+        for (uint256 i = 0; i < n; i++) {
+            (, , , , uint256 price, , , uint256 platformFee, AIPowerRental.RentalStatus status, , , ) =
+                rental.getRentalAgreement(i);
+            if (status == AIPowerRental.RentalStatus.Created ||
+                status == AIPowerRental.RentalStatus.Cancelled) {
+                continue;
+            }
+            uint256 deposit = price + platformFee;
+            uint256 paid = rental.agreementPaidOut(i);
+            if (paid < deposit) open += deposit - paid;
+        }
+        assertGe(
+            token.balanceOf(address(rental)),
+            open,
+            "rental token balance below open deposits"
+        );
     }
 }

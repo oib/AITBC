@@ -13,7 +13,15 @@ os.environ.setdefault("SECRET_KEY", "test-secret-key")
 import pytest
 from fastapi.testclient import TestClient
 
+from agent_app.config import settings
 from agent_app.main import app
+
+
+@pytest.fixture(autouse=True)
+def _ai_routes_enabled(monkeypatch):
+    # #3487: /v1/ai routes are default-off; these pins cover their auth
+    # behavior, so enable the flag.
+    monkeypatch.setattr(settings, "agent_ai_routes_enabled", True)
 
 
 @pytest.fixture

@@ -45,7 +45,16 @@ def session():
         yield open_session
 
 
-def _tx(session, tx_type: str, action: str, value: int, tx_hash: str, at: datetime) -> None:
+def _tx(
+    session,
+    tx_type: str,
+    action: str,
+    value: int,
+    tx_hash: str,
+    at: datetime,
+    status: str = "confirmed",
+    block_height: int | None = 200,
+) -> None:
     session.add(
         Transaction(
             chain_id=CHAIN,
@@ -54,6 +63,8 @@ def _tx(session, tx_type: str, action: str, value: int, tx_hash: str, at: dateti
             recipient=PROVIDER,
             type=tx_type,
             value=value,
+            status=status,
+            block_height=block_height,
             created_at=at,
             payload={"action": action, "job_id": JOB},
         )
@@ -159,6 +170,7 @@ class TestSettlementLegsFromChain:
                 sender=BUYER,
                 recipient=PROVIDER,
                 type="ESCROW_RELEASE",
+                status="confirmed",
                 value=999,
                 created_at=T0,
                 payload={"action": "escrow_release", "job_id": "sw_job_someone_else"},
@@ -180,6 +192,7 @@ class TestSettlementLegsFromChain:
                 sender=BUYER,
                 recipient=PROVIDER,
                 type="ESCROW_RELEASE",
+                status="confirmed",
                 value=PAID,
                 created_at=T0 + timedelta(seconds=2),
                 block_height=36000,
@@ -193,6 +206,7 @@ class TestSettlementLegsFromChain:
                 sender=BUYER,
                 recipient=PROVIDER,
                 type="ESCROW_RELEASE",
+                status="confirmed",
                 value=1,
                 created_at=T0 - timedelta(days=30),
                 block_height=100,
@@ -219,6 +233,7 @@ class TestSettlementLegsFromChain:
                 sender=BUYER,
                 recipient=PROVIDER,
                 type="ESCROW_RELEASE",
+                status="confirmed",
                 value=PAID,
                 created_at=T0 + timedelta(seconds=2),
                 block_height=36000,
@@ -232,6 +247,7 @@ class TestSettlementLegsFromChain:
                 sender=BUYER,
                 recipient=PROVIDER,
                 type="ESCROW_REFUND",
+                status="confirmed",
                 value=1,
                 created_at=T0 - timedelta(days=30),
                 block_height=None,
@@ -245,6 +261,39 @@ class TestSettlementLegsFromChain:
         assert legs is not None
         assert legs["null_settlement_height"] is True
         assert legs["min_settlement_height"] == 36000
+
+    def test_failed_release_leg_is_not_a_settlement(self, session):
+        """#3156: a failed leg carries a block_height (it sealed and the apply
+        reverted) but moved no value — it must not derive settlement state."""
+        _lock(session)
+        _tx(
+            session,
+            "ESCROW_RELEASE",
+            "escrow_release",
+            PAID,
+            "0xfailed",
+            T0 + timedelta(seconds=2),
+            status="failed",
+            block_height=201,
+        )
+
+        assert settlement_legs_from_chain(session, JOB) is None
+
+    def test_rejected_release_leg_is_not_a_settlement(self, session):
+        """#3156: a rejected row is a durable dead letter — same exclusion."""
+        _lock(session)
+        _tx(
+            session,
+            "ESCROW_RELEASE",
+            "escrow_release",
+            PAID,
+            "0xrejected",
+            T0 + timedelta(seconds=2),
+            status="rejected",
+            block_height=None,
+        )
+
+        assert settlement_legs_from_chain(session, JOB) is None
 
 
 class TestBackfillSettlementLegs:
@@ -381,6 +430,26 @@ class TestPromoteSettledRowFromChain:
 
     def test_genuinely_locked_row_is_untouched(self, session):
         _lock(session)
+        record = self._stale_row(session)
+
+        assert promote_settled_row_from_chain(session, record) is False
+        session.refresh(record)
+        assert record.status == "locked"
+        assert record.released_at is None
+
+    def test_failed_release_leg_does_not_promote(self, session):
+        """#3156: promote derives terminal state from confirmed legs only —
+        a failed release moved no value, so the row stays locked."""
+        _lock(session)
+        _tx(
+            session,
+            "ESCROW_RELEASE",
+            "escrow_release",
+            PAID,
+            "0xfailed",
+            T0 + timedelta(seconds=2),
+            status="failed",
+        )
         record = self._stale_row(session)
 
         assert promote_settled_row_from_chain(session, record) is False

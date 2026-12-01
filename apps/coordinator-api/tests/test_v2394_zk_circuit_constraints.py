@@ -49,7 +49,7 @@ UNIT_GRADIENTS = [["1", "1", "1", "1"], ["1", "1", "1", "1"], ["1", "1", "1", "1
 @pytest.fixture
 def service(monkeypatch):
     monkeypatch.setattr(zk_module, "ENABLE_ZK_VERIFICATION", True)
-    return ZKProofService()
+    return ZKProofService(include_experimental_ml=True)
 
 
 def training_inputs(learning_rate, parameters=None) -> dict:
@@ -177,35 +177,35 @@ def inference_inputs(x: str, w: str, b: str, expected: str) -> dict[str, str]:
     return {"x": x, "w": w, "b": b, "expected": expected}
 
 
-class TestTheInferenceCircuitVerifiesCorrectness:
+class TestInferenceCircuitSuccessSignal:
     """V23-94 follow-up: ``ml_inference_verification`` had ``verified <== 1 - diff*diff``,
     which is 1 at diff == 0 but is not enforced by an ``===`` constraint and accepts many
     non-zero diffs in the field. It was replaced with ``IsZero``.
 
     A correct proof with ``expected == x*w+b`` must have public signal ``verified == 1``;
-    an incorrect proof must have ``verified == 0``.  The verifier must decode the public
-    success signal, not just check Groth16 validity.
+    an incorrect proof must have ``verified == 0``. The success bit describes the private
+    witness only; it does not bind a specific run.
     """
 
     @pytest.mark.asyncio
-    async def test_a_correct_inference_proves_and_is_computationally_correct(self, service):
+    async def test_matching_witness_proves_but_does_not_attest_a_run(self, service):
         proof = await service.generate_proof("ml_inference_verification", inference_inputs("1", "2", "3", "5"))
         assert proof is not None, "correct inference (1*2+3 == 5) must be provable"
         assert proof["public_signals"] == ["1"]
 
         result = await service.verify_proof(proof["proof"], proof["public_signals"], circuit_name="ml_inference_verification")
         assert result["verified"] is True
-        assert result["computation_correct"] is True
+        assert result["computation_correct"] is False
 
     @pytest.mark.asyncio
-    async def test_a_wrong_inference_is_not_computationally_correct(self, service):
+    async def test_nonmatching_witness_has_a_zero_success_signal(self, service):
         proof = await service.generate_proof("ml_inference_verification", inference_inputs("1", "2", "3", "10"))
         assert proof is not None, "the circuit must still be able to compute an incorrect result"
         assert proof["public_signals"] == ["0"], "mismatched expected output must set verified=0"
 
         result = await service.verify_proof(proof["proof"], proof["public_signals"], circuit_name="ml_inference_verification")
         assert result["verified"] is True, "Groth16 proof is valid even though the statement is false"
-        assert result["computation_correct"] is False, "verifier must read the public success signal"
+        assert result["computation_correct"] is False
 
     @pytest.mark.asyncio
     async def test_tampering_with_public_signals_breaks_verification(self, service):

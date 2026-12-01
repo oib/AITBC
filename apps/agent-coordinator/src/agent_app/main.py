@@ -1,4 +1,6 @@
+import argparse
 import os
+from ipaddress import ip_address
 
 import uvicorn
 from fastapi import FastAPI
@@ -14,6 +16,7 @@ from .lifespan import lifespan
 from .middleware import register_middleware
 from .routers import ROUTERS
 from .routers.health import router as health_router
+from .version import service_version
 
 configure_logging(level="INFO", service_name="agent-coordinator", to_file=True)
 logger = get_logger(__name__)
@@ -23,11 +26,11 @@ def create_app() -> FastAPI:
     app = FastAPI(
         title="AITBC Agent Coordinator",
         description="Advanced multi-agent coordination and management system",
-        version="1.0.0",
+        version=service_version(),
         lifespan=lifespan,
     )
 
-    setup_cors(app, allow_origins=validated_cors_origins(settings.cors_origins))
+    setup_cors(app, allow_origins=validated_cors_origins(settings.cors_origins_list))
 
     # #3078: ALLOWED_HOSTS was parsed from env but never consumed — every
     # Host header was accepted regardless of the setting. Wire it so the
@@ -84,16 +87,35 @@ if _install_auth_reload_signal is not None:
     _install_auth_reload_signal()
 
 
-def main() -> None:
+def _is_loopback(host: str) -> bool:
+    try:
+        return ip_address(host).is_loopback
+    except ValueError:
+        return False
+
+
+def main(*, bind_host: str | None = None, allow_non_loopback: bool = False) -> None:
+    host = settings.host if bind_host is None else bind_host
+    if not allow_non_loopback and not _is_loopback(host):
+        raise SystemExit("Non-loopback binds require --allow-non-loopback")
+    # #3467: pass the already-built app object so uvicorn does not re-import
+    # ``agent_app.main`` — the import-string form ran ``create_app()``,
+    # ``configure_logging()`` and the SIGHUP install a second time and leaked
+    # the first file log handler. ``reload`` still needs the import string.
+    reload_enabled = os.getenv("UVICORN_RELOAD", "false").lower() in ("true", "1", "yes")
     uvicorn.run(
-        "agent_app.main:app",
-        host=settings.host,
+        "agent_app.main:app" if reload_enabled else app,
+        host=host,
         port=settings.port,
-        reload=os.getenv("UVICORN_RELOAD", "false").lower() in ("true", "1", "yes"),
-        log_level="critical",
+        reload=reload_enabled,
+        log_level="warning",
         access_log=False,
     )
 
 
 if __name__ == "__main__":
-    main()
+    parser = argparse.ArgumentParser()
+    parser.add_argument("--bind-host")
+    parser.add_argument("--allow-non-loopback", action="store_true")
+    args = parser.parse_args()
+    main(bind_host=args.bind_host, allow_non_loopback=args.allow_non_loopback)

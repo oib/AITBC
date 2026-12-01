@@ -643,6 +643,23 @@ def test_escrow_lock_env_chain_id_wins(monkeypatch):
     assert lock_tx["chain_id"] == "env-chain"
 
 
+def test_build_escrow_lock_tx_binds_payload_ref():
+    from aitbc_cli.utils import escrow as escrow_mod
+
+    lock_tx = escrow_mod.build_escrow_lock_tx(
+        _ctx(),
+        "job-1",
+        ESCROW_ADDR,
+        "0x1234567890abcdef1234567890abcdef12345678",
+        "0x9999999999999999999999999999999999999999",
+        Decimal("1"),
+        0,
+        chain_id="chain-1",
+        payload_ref="QmInputCid",
+    )
+    assert lock_tx["payload"]["payload_ref"] == "QmInputCid"
+
+
 def test_build_escrow_lock_tx_aborts_without_chain_id():
     from aitbc_cli.utils import escrow as escrow_mod
     from aitbc_cli.utils.error_handling import CLIError

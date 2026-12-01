@@ -47,8 +47,8 @@ def _write_csv(output: io.StringIO, results: list, type: str) -> None:
                 [
                     sanitize_csv_value(block.get("height", "")),
                     sanitize_csv_value(block.get("hash", "")),
-                    sanitize_csv_value(block.get("validator", "")),
-                    sanitize_csv_value(block.get("tx_count", "")),
+                    sanitize_csv_value(block.get("proposer", block.get("validator", ""))),
+                    sanitize_csv_value(block.get("txCount", block.get("tx_count", ""))),
                     sanitize_csv_value(block.get("timestamp", "")),
                 ]
             )
@@ -110,19 +110,7 @@ async def export_blocks(format: str = "csv") -> StreamingResponse:
 
         if format == "csv":
             output = io.StringIO()
-            writer = csv.writer(output)
-            writer.writerow(["Height", "Hash", "Validator", "Transactions", "Timestamp"])
-            for block in blocks:
-                writer.writerow(
-                    [
-                        sanitize_csv_value(block.get("height", "")),
-                        sanitize_csv_value(block.get("hash", "")),
-                        sanitize_csv_value(block.get("validator", "")),
-                        sanitize_csv_value(block.get("tx_count", "")),
-                        sanitize_csv_value(block.get("timestamp", "")),
-                    ]
-                )
-
+            _write_csv(output, blocks, "blocks")
             output.seek(0)
             return StreamingResponse(
                 io.BytesIO(output.getvalue().encode()),

@@ -35,11 +35,20 @@ class FakeEscrowRPC:
     def create(self, **_kwargs) -> dict:
         return {"lock_tx_hash": "0x" + "ab" * 32, "contract_id": "contract-1"}
 
+    def node_chain_info(self) -> dict:
+        # #3394: submit validates the caller chain against the served chain.
+        return {"chain_id": settings.default_chain_id, "supported_chains": [settings.default_chain_id]}
+
     def refund(self, job_id: str, *, reason: str = "timeout") -> str:
         self.refund_calls.append((job_id, reason))
         if self._refund_error is not None:
             raise self._refund_error
         return f"0xrefund_{job_id}"
+
+    def get_escrow_record(self, job_id: str):
+        # #3381: bound submitters probe the escrow record first; None means
+        # "no record" — the settle POST's own state machine answers.
+        return None
 
 
 @pytest.fixture
@@ -70,15 +79,15 @@ class TestDistributionFailureRefund:
         test_client, fake_state = client
         resp = test_client.post(
             "/v1/tasks/submit",
-            json=_submission("t-df", lock_tx={"type": "ESCROW_LOCK"}, lock_signature="0xsig"),
+            json=_submission("atask_df", lock_tx={"type": "ESCROW_LOCK"}, lock_signature="0xsig"),
         )
         assert resp.status_code == 500
 
-        entry = fake_state.payment_escrow.get_escrow_for_task("t-df")
+        entry = fake_state.payment_escrow.get_escrow_for_task("atask_df")
         assert entry is not None
         assert entry.status == EscrowStatus.REFUNDED
-        assert entry.tx_hash_refund == "0xrefund_t-df"
-        assert fake_state.escrow_rpc.refund_calls == [("t-df", "distribution_failed")]
+        assert entry.tx_hash_refund == "0xrefund_atask_df"
+        assert fake_state.escrow_rpc.refund_calls == [("atask_df", "distribution_failed")]
 
     def test_refund_failure_expires_escrow_for_sweeper(self, client, monkeypatch):
         """When the immediate refund fails, expires_at is pulled to now so the
@@ -88,11 +97,11 @@ class TestDistributionFailureRefund:
 
         resp = test_client.post(
             "/v1/tasks/submit",
-            json=_submission("t-df2", lock_tx={"type": "ESCROW_LOCK"}, lock_signature="0xsig"),
+            json=_submission("atask_df2", lock_tx={"type": "ESCROW_LOCK"}, lock_signature="0xsig"),
         )
         assert resp.status_code == 500
 
-        entry = fake_state.payment_escrow.get_escrow_for_task("t-df2")
+        entry = fake_state.payment_escrow.get_escrow_for_task("atask_df2")
         assert entry is not None
         assert entry.status == EscrowStatus.LOCKED  # refund failed — still locked
         # expires_at was ~3600s out; it must now be ~now for the sweeper.
@@ -103,10 +112,10 @@ class TestDistributionFailureRefund:
         """Guard: a bookkeeping-only (PENDING) escrow has no on-chain funds —
         the failure path must not touch it; a same-task_id retry reuses it."""
         test_client, fake_state = client
-        resp = test_client.post("/v1/tasks/submit", json=_submission("t-df3"))
+        resp = test_client.post("/v1/tasks/submit", json=_submission("atask_df3"))
         assert resp.status_code == 500
 
-        entry = fake_state.payment_escrow.get_escrow_for_task("t-df3")
+        entry = fake_state.payment_escrow.get_escrow_for_task("atask_df3")
         assert entry is not None
         assert entry.status == EscrowStatus.PENDING
         assert fake_state.escrow_rpc.refund_calls == []
@@ -118,11 +127,11 @@ class TestDistributionFailureRefund:
 
         resp = test_client.post(
             "/v1/tasks/submit",
-            json=_submission("t-df4", lock_tx={"type": "ESCROW_LOCK"}, lock_signature="0xsig"),
+            json=_submission("atask_df4", lock_tx={"type": "ESCROW_LOCK"}, lock_signature="0xsig"),
         )
         assert resp.status_code == 200, resp.text
 
-        entry = fake_state.payment_escrow.get_escrow_for_task("t-df4")
+        entry = fake_state.payment_escrow.get_escrow_for_task("atask_df4")
         assert entry is not None
         assert entry.status == EscrowStatus.LOCKED
         assert fake_state.escrow_rpc.refund_calls == []

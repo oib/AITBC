@@ -21,10 +21,6 @@ contract EscrowServiceFuzzTest is Test {
         escrow = new EscrowService(address(paymentToken), address(1), address(2));
     }
 
-    function invariant_balanceInvariant() public {
-        assertEq(address(escrow).balance, 0, "Escrow should hold no stray ETH after operations");
-    }
-
     function testFuzz_EscrowFlow(uint256 amount) public {
         amount = bound(amount, escrow.minEscrowAmount(), escrow.maxEscrowAmount());
         uint256 total = amount + (amount * escrow.platformFeePercentage()) / 10000;
@@ -73,7 +69,7 @@ contract EscrowServiceProtectedTest is Test {
         vm.warp(block.timestamp + 2 days);
 
         escrow = new EscrowService(address(paymentToken), address(1), address(2));
-        energyPricing = new DynamicPricing(address(0), address(0), address(paymentToken));
+        energyPricing = new DynamicPricing();
         energyPricing.setEnergyPublisher(publisher);
         escrow.setEnergyPricing(address(energyPricing));
     }
@@ -223,5 +219,121 @@ contract EscrowServiceProtectedTest is Test {
         assertFalse(isReleased);
         assertTrue(isRefunded);
         assertEq(paymentToken.balanceOf(client), totalAmount);
+    }
+}
+
+/// #3529: drives escrow create/release/refund/sign so the conservation
+/// invariant below has teeth (the old ETH-balance check was vacuous — the
+/// contract has no payable entry).
+contract EscrowServiceConservationHandler is Test {
+    EscrowService public escrow;
+    AIToken public token;
+    address public client;
+    address public provider;
+
+    constructor(EscrowService _escrow, AIToken _token, address _client, address _provider) {
+        escrow = _escrow;
+        token = _token;
+        client = _client;
+        provider = _provider;
+        vm.prank(client);
+        token.approve(address(escrow), type(uint256).max);
+    }
+
+    function create(uint256 amountSeed, uint256 kindSeed) external {
+        uint256 amount = bound(amountSeed, escrow.minEscrowAmount(), escrow.maxEscrowAmount());
+        if (kindSeed % 4 == 0) {
+            _createMulti(amount);
+        } else {
+            _createStandard(amount);
+        }
+    }
+
+    function _createStandard(uint256 amount) internal {
+        vm.prank(client);
+        try escrow.createEscrow(
+            provider,
+            address(0),
+            amount,
+            EscrowService.EscrowType.Standard,
+            EscrowService.ReleaseCondition.Manual,
+            0,
+            "fuzz"
+        ) {} catch {}
+    }
+
+    function _createMulti(uint256 amount) internal {
+        vm.prank(client);
+        try escrow.createEscrow(
+            provider,
+            address(0),
+            amount,
+            EscrowService.EscrowType.MultiSignature,
+            EscrowService.ReleaseCondition.Manual,
+            0,
+            "fuzz"
+        ) {} catch {}
+    }
+
+    function release(uint256 idSeed) external {
+        uint256 n = escrow.escrowCounter();
+        if (n == 0) return;
+        uint256 id = idSeed % n;
+        vm.prank(client);
+        try escrow.releaseEscrow(id, "fuzz") {} catch {}
+    }
+
+    function refund(uint256 idSeed) external {
+        uint256 n = escrow.escrowCounter();
+        if (n == 0) return;
+        uint256 id = idSeed % n;
+        vm.prank(client);
+        try escrow.refundEscrow(id, "fuzz") {} catch {}
+    }
+
+    /// Multi-signature escrows release once depositor + beneficiary sign —
+    /// the refund-then-sign drain path the old invariant could not see.
+    function sign(uint256 idSeed, uint256 whoSeed) external {
+        uint256 n = escrow.escrowCounter();
+        if (n == 0) return;
+        uint256 id = idSeed % n;
+        address who = whoSeed % 2 == 0 ? client : provider;
+        vm.prank(who);
+        try escrow.submitSignature(id) {} catch {}
+    }
+}
+
+contract EscrowServiceConservationInvariantTest is Test {
+    AIToken token;
+    EscrowService escrow;
+    EscrowServiceConservationHandler handler;
+    address client = makeAddr("client");
+    address provider = makeAddr("provider");
+
+    function setUp() public {
+        token = new AIToken(0);
+        vm.warp(block.timestamp + 2 days); // AIToken minting cooldown
+        escrow = new EscrowService(address(token), address(1), address(2));
+        token.mint(client, 1_000_000_000 ether);
+        handler = new EscrowServiceConservationHandler(escrow, token, client, provider);
+        targetContract(address(handler));
+    }
+
+    /// Token conservation: the contract must always hold at least the
+    /// principal of every unsettled escrow. A refund-then-sign double-pay
+    /// (or any leak) drops the balance below this bound.
+    function invariant_openPrincipalIsHeld() public {
+        uint256 open;
+        uint256 n = escrow.escrowCounter();
+        for (uint256 i = 0; i < n; i++) {
+            (,,,, uint256 amount, , , bool isReleased, bool isRefunded) =
+                escrow.getEscrowAccount(i);
+            if (!isReleased && !isRefunded) open += amount;
+        }
+        assertGe(
+            token.balanceOf(address(escrow)),
+            open,
+            "escrow token balance below open principal"
+        );
     }
 }

@@ -103,13 +103,18 @@ OPS_SIGNER_ALLOW_FILE=/etc/aitbc/ops-signer.allow
 OPS_MAX_PER_TX=36000000
 OPS_MAX_PER_DAY=180000000
 OPS_FEE_UNITS=3600
-OPS_LEDGER_PATH=/var/lib/aitbc/ops-signer-ledger.db
-OPS_AUDIT_LOG=/var/lib/aitbc/ops-signer-audit.log
+OPS_LEDGER_PATH=/var/lib/aitbc-ops-signer/ledger.db
+OPS_AUDIT_LOG=/var/lib/aitbc-ops-signer/audit.log
 OPS_WALLET_PATH=/var/lib/aitbc/wallets/ops.json
 OPS_SIGNER_RPC_URL=http://127.0.0.1:8202
 EOF
 # OPS_WALLET_PATH must match where step 1 put the wallet — it must be
 # under /var/lib/aitbc (the unit's ProtectHome=yes hides /root).
+
+# The unit's StateDirectory=aitbc-ops-signer creates /var/lib/aitbc-ops-signer
+# (root:root 0700) and ReadWritePaths covers only it plus /run — the service
+# creates the ledger and audit log itself on first write. Existing installs
+# migrate per "Upgrading an existing install" below BEFORE enabling.
 
 groupadd --system aitbc-ops   # the agent/operator client accounts join this group
 install -m 644 -o root -g root \
@@ -155,6 +160,10 @@ s.sendall(json.dumps({"op":"sign_payment","to":"<allow-listed addr>",
 print(s.recv(4096).decode()); s.close()
 EOF
 # expect: {"ok": true, "result": "signed", "tx_hash": "0x…"}
+# re-sending the identical memo+to+amount answers
+#   {"ok": true, "result": "replay", "tx_hash": "0x…"} — the SAME hash,
+#   marked replay in the reply and the audit line so it is not counted
+#   as a second transfer (#3492)
 ```
 
 Verify on-chain (read-only, on hub):
@@ -164,7 +173,7 @@ sqlite3 "file:/var/lib/aitbc/data/ait-hub.example.net/chain.db?mode=ro" \
   "SELECT block_height,type,sender,recipient,value,fee FROM \"transaction\"
     WHERE tx_hash='<pasted hash>'"
 # expect TRANSFER, sender = ops address, value = 1, fee = 3600
-tail -3 /var/lib/aitbc/ops-signer-audit.log   # one line, tx hash only
+tail -3 /var/lib/aitbc-ops-signer/audit.log   # one line, tx hash only
 ```
 
 ## Diagnosing `error`/`internal` on the canary
@@ -214,6 +223,42 @@ A plain root shell reproduces the unit's credential view on hub's LXC —
 # amount > cap      -> {"ok":false,"result":"refused","reason":"over_tx_cap"}
 ```
 
+## Host notes
+
+- **hub1 LXC drop-in:** hub1's container cannot apply several sandbox
+  directives, so a *global* drop-in
+  (`/run/systemd/system/service.d/zzz-lxc-service.conf`) disables
+  `NoNewPrivileges`, `ProtectProc`/`ProcSubset`, `ProtectControlGroups`,
+  `ProtectKernelTunables` and `PrivateNetwork` for **every** unit there.
+  That is a host limitation, not a policy choice — the shipped unit
+  keeps the full set regardless, and the directives the drop-in does
+  not name (capability bounding, `ReadWritePaths`, `InaccessiblePaths`,
+  `SystemCallFilter`, `Restrict*`, `UMask`, `PrivateDevices`) still
+  apply on hub1. Re-check `systemctl cat aitbc-ops-signer` after host
+  updates and remove the drop-in as soon as the platform allows.
+- **State dir:** `/var/lib/aitbc-ops-signer/` (the unit's
+  `StateDirectory`, root:root 0700) holds `ledger.db` and `audit.log`
+  at 0600. It sits outside `/var/lib/aitbc` deliberately — any AITBC
+  service can rename entries inside the aitbc-owned tree, so even a
+  root-owned subdirectory there is swappable (#3496). The unit can
+  write nothing else and cannot even see `/var/lib/aitbc/data` (chain
+  dbs).
+- **Plaintext keys refused (#3497):** `_load_wallet` requires the
+  wallet's `private_key` to be the encrypted dict produced by
+  `aitbc wallet create`. A wallet file carrying a bare hex key — the
+  shape hub1 was found running — is refused at load, before any node
+  contact. To repair such a wallet, recreate it with the CLI (which
+  encrypts) and re-fund, or re-encrypt the key in place with
+  `aitbc.security.encryption.encrypt_value` under the ops password.
+- **hub1 decision (#3497):** hub1's signer was unusable by construction
+  — plaintext wallet, no `/etc/aitbc/ops-signer.allow`, no
+  `ops-wallet-pass` credential, and no client env referencing the
+  socket — and hub1 is a demoted follower that originates no ops
+  payments. It was disabled there (`systemctl disable --now
+  aitbc-ops-signer`); the signer runs on hub only. If hub1 ever needs
+  one, install it fully per this runbook — encrypted wallet, credential,
+  allow-list — never by copying hub's wallet.
+
 ## Rollback
 
 ```bash
@@ -226,6 +271,36 @@ in place (nothing is deleted). If the wallet itself is ever suspect:
 sweep its balance back to the funding wallet (normal operator send),
 then re-run steps 1–5 with a fresh `ops-2` wallet and an updated
 `OPS_WALLET_PATH`.
+
+### Upgrading an existing install (#3496)
+
+The ledger and audit trail moved out of `/var/lib/aitbc` (writable by
+unprivileged AITBC services) into the unit's `StateDirectory` —
+`/var/lib/aitbc-ops-signer/`, root-only 0700, files 0600. To migrate a
+live install:
+
+```bash
+systemctl stop aitbc-ops-signer
+install -d -m 700 -o root -g root /var/lib/aitbc-ops-signer
+# ledger — pick whichever source exists (#3498-era dir or the original
+# /var/lib/aitbc/data location):
+for src in /var/lib/aitbc/ops-signer/ledger.db /var/lib/aitbc/data/ops-signer-ledger.db; do
+  [ -f "$src" ] && mv "$src" /var/lib/aitbc-ops-signer/ledger.db && break
+done
+# audit log — same, whichever source exists:
+for src in /var/lib/aitbc/ops-signer/audit.log /var/lib/aitbc/ops-signer-audit.log; do
+  [ -f "$src" ] && mv "$src" /var/lib/aitbc-ops-signer/audit.log && break
+done
+chown root:root /var/lib/aitbc-ops-signer/* 2>/dev/null; chmod 600 /var/lib/aitbc-ops-signer/* 2>/dev/null
+# update OPS_LEDGER_PATH/OPS_AUDIT_LOG in /etc/aitbc/ops-signer.env, install the
+# new unit file (StateDirectory + UMask), then:
+systemctl daemon-reload && systemctl start aitbc-ops-signer
+# verify the dedupe survived: an identical retry must answer result=replay,
+# not sign a second transfer.
+```
+
+Do NOT delete the old ledger without moving it — the spends rows are
+the day-cap state and the #2827/#3491 dedupe/reconcile handle.
 
 ## What stays operator-owned
 

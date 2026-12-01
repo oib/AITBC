@@ -142,6 +142,19 @@ def get_operation_ledger() -> OperationLedger:
     return ledger
 
 
+class BodyRejected(BaseException):
+    """Control-flow signal: the request body was rejected and the error
+    response has already been sent by ``_read_json_body`` (#3232).
+
+    Deliberately a ``BaseException`` (the ``asyncio.CancelledError``
+    pattern): handler-level ``except Exception`` cleanup — e.g. the
+    bridge estimate/withdraw wrappers — must not swallow it and continue
+    into a second response write. It is caught exactly once, in
+    ``main._dispatch``, which then returns the already-buffered error
+    response.
+    """
+
+
 class BaseHandler(BaseHTTPRequestHandler):
     """Shared base handler with common JSON/CORS helpers."""
 
@@ -235,24 +248,42 @@ class BaseHandler(BaseHTTPRequestHandler):
         self.end_headers()
 
     def _read_json_body(self):
+        """Parsed JSON object body.
+
+        #3232: on any read/parse failure this sends the error response
+        itself and then raises :class:`BodyRejected` — it used to return
+        ``{}``, so callers treated the empty dict as "no body" and wrote a
+        *second* error into the same response (two concatenated JSON
+        objects, unparseable) or crashed on it with a 500. Raising instead
+        of a None sentinel keeps the guarantee structural: no caller —
+        including the ones wrapped in broad ``except Exception`` cleanup —
+        can continue with a body that was never read, and no caller needs
+        to remember a check. A non-object JSON value (list/str/number/
+        null/bool) is rejected here too: every caller indexes the body as
+        a dict.
+        """
         length_header = self.headers.get("Content-Length")
         if length_header is None:
             self.send_error(411, "Content-Length required")
-            return {}
+            raise BodyRejected() from None
         try:
             length = int(length_header)
         except ValueError:
             self.send_error(400, "Invalid Content-Length")
-            return {}
+            raise BodyRejected() from None
         if length < 0:
             self.send_error(400, "Invalid Content-Length")
-            return {}
+            raise BodyRejected() from None
         if length > MAX_BODY_BYTES:
             self.send_error(413, f"Request body too large (max {MAX_BODY_BYTES} bytes)")
-            return {}
+            raise BodyRejected() from None
         raw = self.rfile.read(length)
         try:
-            return json.loads(raw) if raw else {}
+            data = json.loads(raw) if raw else {}
         except json.JSONDecodeError:
             self.send_error(400, "Invalid JSON body")
-            return {}
+            raise BodyRejected() from None
+        if not isinstance(data, dict):
+            self.send_error(400, "JSON body must be an object")
+            raise BodyRejected() from None
+        return data

@@ -88,9 +88,29 @@ class FakeTransactionService:
         return payload
 
 
+class _FakeGetResponse:
+    """Minimal requests.Response stand-in for the #3400 direct tx lookup."""
+
+    status_code = 404
+
+    def json(self):  # noqa: ANN201
+        return {}
+
+
+class _FakeSession:
+    """GET surface for AITBCHTTPClient.session — every lookup 404s by default;
+    tests that need a hit override ``get``."""
+
+    def get(self, _url: str, timeout: float | None = None, **_kwargs):  # noqa: ANN202
+        return _FakeGetResponse()
+
+
 class FakeHttpClient:
     def __init__(self, *_args, **_kwargs) -> None:
-        pass
+        self.session = _FakeSession()
+
+    def _build_url(self, endpoint: str) -> str:
+        return endpoint
 
     def post(self, _path: str, json: dict) -> dict:  # noqa: A002
         return {"transaction_hash": TX_HASH}
@@ -128,6 +148,28 @@ def store_request(session, spec: dict, status: CoinRequestStatus, sender: str = 
     )
 
 
+def record_claiming_coin_request(
+    sender: str, amount: int, wallet_address: str, *, first_grant: bool = False
+) -> tuple[str | None, bool]:
+    """Claim a coin-request row through the LIVE claim path (#3415).
+
+    Returns the retired ``_record_claiming_coin_request`` contract —
+    ``(request_id, already_granted)`` — mapped from
+    ``_budgeted_claim_coin_request``, which is what production actually
+    calls: ``claimed`` → ``(id, False)``, ``prior_grant`` → ``(None, True)``,
+    and ``budget``/``unavailable`` → ``(None, False)`` (the old "ledger
+    unwritable, do not pay" answer).
+    """
+    from agent_app.websocket import agent_stream
+
+    rid, outcome, _reason = agent_stream._budgeted_claim_coin_request(sender, amount, wallet_address, first_grant=first_grant)
+    if outcome == "prior_grant":
+        return None, True
+    if outcome == "claimed":
+        return rid, False
+    return None, False
+
+
 @pytest.fixture(autouse=True)
 def _rate_limiting_off(monkeypatch):
     """Disable the shared rate-limit middleware for this suite — and only for it.
@@ -157,6 +199,33 @@ def _signature_mode_advisory(monkeypatch):
     from agent_app.config import settings
 
     monkeypatch.setattr(settings, "agent_msg_signature_mode", "advisory")
+
+
+class _AllBoundWallets:
+    """#3401 test stub: answers ``True`` for ``wallet in bound`` on any item.
+
+    ``wallet_binding_block_reason`` asks ``canonical_address(wallet) in bound``;
+    this container makes every wallet bound so suites written before the
+    registered-agent binding keep exercising their own subject. The #3401 pin
+    file overrides ``_registered_identity_wallets`` per-test.
+    """
+
+    def __contains__(self, item: object) -> bool:
+        return True
+
+
+@pytest.fixture(autouse=True)
+def _coin_wallet_binding_stub(monkeypatch):
+    """#3401: stub the registered-agent wallet binding open suite-wide.
+
+    Auto-approval now requires ``wallet_address`` to match a registered
+    agent's proven ``identity_address``; most coin suites predate the binding
+    and exercise unrelated paths (expiry, idempotency, execute claiming).
+    The #3401 pin file installs real registries per-test.
+    """
+    from agent_app.services import coin_request_policy
+
+    monkeypatch.setattr(coin_request_policy, "_registered_identity_wallets", lambda: _AllBoundWallets())
 
 
 @pytest.fixture

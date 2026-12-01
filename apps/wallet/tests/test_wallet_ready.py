@@ -4,6 +4,7 @@ send/balance routes broadcast through. The coordinator URL is deliberately
 not required — it only serves receipt verification."""
 
 import sqlite3
+from pathlib import Path
 
 import httpx
 import pytest
@@ -13,6 +14,15 @@ from wallet_app.main import app, _wallet_readiness_checks
 from wallet_app.settings import settings
 
 
+def _make_db(path: Path, ddl: str) -> None:
+    conn = sqlite3.connect(path)
+    try:
+        conn.executescript(ddl)
+        conn.commit()
+    finally:
+        conn.close()
+
+
 @pytest.fixture
 def client(tmp_path, monkeypatch):
     """The app with every local store under tmp_path and RPC stubbed healthy."""
@@ -20,6 +30,11 @@ def client(tmp_path, monkeypatch):
     monkeypatch.setenv("DATABASE_FILENAME", str(ledger))
     monkeypatch.setenv("WALLET_OPERATIONS_DB", str(tmp_path / "wallet_operations.db"))
     monkeypatch.setattr(type(settings), "ledger_db_path", property(lambda self: ledger))
+    # /ready probes the stores read-only and requires their tables (#3307) —
+    # create them the way the services would.
+    _make_db(tmp_path / "keystore.db", "CREATE TABLE wallets (id INTEGER); CREATE TABLE wallet_access_log (id INTEGER);")
+    _make_db(ledger, "CREATE TABLE wallets (id INTEGER); CREATE TABLE wallet_events (id INTEGER);")
+    _make_db(tmp_path / "wallet_operations.db", "CREATE TABLE operations (id INTEGER);")
     yield TestClient(app)
 
 
@@ -71,9 +86,46 @@ def test_not_ready_when_rpc_unreachable(client, monkeypatch):
 def test_sqlite_check_fails_on_directory(tmp_path):
     from wallet_app.main import _sqlite_check
 
-    check = _sqlite_check(tmp_path)  # a directory is not a sqlite file
+    check = _sqlite_check(tmp_path, {"wallets"})  # a directory is not a sqlite file
     with pytest.raises(sqlite3.OperationalError):
         check()
+
+
+def test_sqlite_check_fails_on_missing_db_without_creating_it(tmp_path):
+    from wallet_app.main import _sqlite_check
+
+    missing = tmp_path / "absent.db"
+    check = _sqlite_check(missing, {"wallets"})
+    with pytest.raises(sqlite3.OperationalError):
+        check()
+    # The probe opens mode=ro — a missing file must stay missing (#3307).
+    assert not missing.exists()
+
+
+def test_sqlite_check_fails_on_missing_tables(tmp_path):
+    from wallet_app.main import _sqlite_check
+
+    db = tmp_path / "wrong_schema.db"
+    _make_db(db, "CREATE TABLE other (id INTEGER);")
+    check = _sqlite_check(db, {"wallets"})
+    with pytest.raises(RuntimeError, match="missing tables"):
+        check()
+
+
+def test_sqlite_check_passes_on_expected_tables(tmp_path):
+    from wallet_app.main import _sqlite_check
+
+    db = tmp_path / "ok.db"
+    _make_db(db, "CREATE TABLE wallets (id INTEGER);")
+    _sqlite_check(db, {"wallets"})()
+
+
+def test_not_ready_when_keystore_missing(client, tmp_path, monkeypatch):
+    _stub_rpc(monkeypatch)
+    (tmp_path / "keystore.db").unlink()
+    resp = client.get("/ready")
+    assert resp.status_code == 503
+    assert "keystore_db" in resp.json()["failed"]
 
 
 def test_readiness_checks_cover_the_ledger(tmp_path, monkeypatch):

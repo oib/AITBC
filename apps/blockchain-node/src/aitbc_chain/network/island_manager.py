@@ -21,6 +21,7 @@ from sqlalchemy.exc import SQLAlchemyError
 from aitbc.aitbc_logging import get_logger
 from aitbc.async_tasks import create_task_with_logging
 
+from ..atomic_file import atomic_write_text
 from ..config import settings
 
 logger = get_logger(__name__)
@@ -215,10 +216,9 @@ class IslandManager:
             "islands": {iid: self._membership_to_dict(m) for iid, m in self.islands.items()},
         }
         try:
-            path.parent.mkdir(parents=True, exist_ok=True)
-            tmp = path.with_name(path.name + ".tmp")
-            tmp.write_text(json.dumps(payload))
-            os.replace(tmp, path)
+            # #3137: pid-unique tmp — the unlocked fallback path can still
+            # race a second writer during restart overlap.
+            atomic_write_text(path, json.dumps(payload))
         except OSError as e:
             logger.error("Failed to persist island state to %s: %s", path, e)
 

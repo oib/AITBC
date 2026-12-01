@@ -1,185 +1,239 @@
+#!/usr/bin/env node
+/**
+ * Deploy the mainnet contract set on chainId 1 — rebuilt on the
+ * deploy-guards discipline (#3655). The previous version had no chain-id
+ * check, no ownership handoff (every Ownable stayed with the disposable
+ * deployer), deployed a 1B-supply "(Mock)" AIToken, and overwrote
+ * deployments.json in the working directory.
+ *
+ * Required env:
+ *   DEPLOYER_KEY_FILE      - mode-0600 key file (or PRIVATE_KEY fallback via
+ *                            the hardhat network account).
+ *   BRIDGE_REQUIRE_CHAIN_ID - must be "1"; checked before any key is read.
+ *   OWNER_SAFE             - the multisig that takes ownership of every
+ *                            Ownable contract; ownership is transferred and
+ *                            read back per contract before the next deploy.
+ *   PAYMENT_TOKEN          - the existing payment token address. There is
+ *                            NO mock-token path: a mainnet deploy never
+ *                            mints a placeholder token.
+ *   CONFIRM_MAINNET_DEPLOY - must be "yes".
+ *
+ * Optional:
+ *   MAINNET_DEPLOY_RECORD  - record path (default
+ *                            contracts/deployments-mainnet.json; sibling
+ *                            deployments-* records are refused).
+ *   MAINNET_RPC_URL        - RPC for the `mainnet` hardhat network
+ *                            (hardhat.config.js; key-file-only accounts).
+ *   AITBC_DEPLOY_COMMIT / AITBC_DEPLOY_NOTE - record metadata.
+ *
+ *   npx hardhat run scripts/deploy-mainnet.js --network mainnet
+ */
 import { network as hardhatNetwork } from "hardhat";
+import { execSync } from "node:child_process";
+import fs from "node:fs";
+import path from "node:path";
+import { fileURLToPath } from "node:url";
+import {
+  padPostDeployGas,
+  readDeployerKeyFile,
+  requireChainIdForKeyFile,
+} from "./rehearsal/deploy-guards.js";
+
 const connection = await hardhatNetwork.getOrCreate();
 const { ethers } = connection;
-import fs from "fs";
-import readline from "readline";
 
-// Deploying to mainnet spends real funds and cannot be undone. This script previously
-// ran straight through with no confirmation, and the first thing it deploys is a token
-// it labels "(Mock)" with a 1B supply -- see the AIToken step below (SC-10).
-async function confirmMainnetDeploy(networkName) {
-    if (process.env.CONFIRM_MAINNET_DEPLOY === "yes") {
-        console.log("CONFIRM_MAINNET_DEPLOY=yes set; skipping interactive confirmation.");
-        return;
-    }
-    if (!process.stdin.isTTY) {
-        throw new Error(
-            "Refusing to deploy to " + networkName + " non-interactively. " +
-            "Set CONFIRM_MAINNET_DEPLOY=yes if this is intentional."
-        );
-    }
-    const rl = readline.createInterface({ input: process.stdin, output: process.stdout });
-    const answer = await new Promise((resolve) =>
-        rl.question(
-            `\nAbout to deploy to '${networkName}' with real funds.\n` +
-            `Note: the AIToken step deploys a contract labelled "(Mock)" with a 1,000,000,000 supply.\n` +
-            `Type the network name to continue: `,
-            resolve
-        )
-    );
-    rl.close();
-    if (answer.trim() !== networkName) {
-        throw new Error("Confirmation did not match network name; aborting.");
-    }
+const MAINNET_CHAIN_ID = 1;
+const CONTRACTS_DIR = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
+const OWNER_ABI = [
+  "function owner() view returns (address)",
+  "function transferOwnership(address newOwner)",
+];
+
+function requireEnvAddress(name) {
+  const value = process.env[name];
+  if (!value || !ethers.isAddress(value)) {
+    throw new Error(`${name} must be a valid address (got ${JSON.stringify(value)})`);
+  }
+  return ethers.getAddress(value);
+}
+
+/** Record path: default contracts/deployments-mainnet.json. Refuses paths
+ *  that would clobber sibling deployment records. */
+function resolveMainnetRecord(env) {
+  const record = env.MAINNET_DEPLOY_RECORD;
+  if (!record) return `${CONTRACTS_DIR}/deployments-mainnet.json`;
+  const resolved = path.resolve(record);
+  if (path.basename(resolved).startsWith("deployments-") && resolved !== path.resolve(`${CONTRACTS_DIR}/deployments-mainnet.json`)) {
+    throw new Error(`refusing a record path that looks like a sibling deployments record: ${resolved}`);
+  }
+  return resolved;
 }
 
 async function main() {
-    console.log("🚀 Deploying AITBC Smart Contracts to Mainnet");
-    console.log("==============================================");
+  requireChainIdForKeyFile(process.env);
+  const network = await ethers.provider.getNetwork();
+  if (BigInt(network.chainId) !== BigInt(MAINNET_CHAIN_ID)) {
+    throw new Error(`deploy-mainnet is chainId-1 only: refusing chainId ${network.chainId}`);
+  }
+  if (process.env.CONFIRM_MAINNET_DEPLOY !== "yes") {
+    throw new Error("set CONFIRM_MAINNET_DEPLOY=yes — a mainnet deploy spends real funds");
+  }
 
-    const [deployer] = await ethers.getSigners();
-    const balance = await ethers.provider.getBalance(deployer.address);
+  const owner = requireEnvAddress("OWNER_SAFE");
+  const paymentToken = requireEnvAddress("PAYMENT_TOKEN");
+  const deployFile = resolveMainnetRecord(process.env);
 
-    console.log(`Deployer: ${deployer.address}`);
-    console.log(`Balance: ${ethers.formatEther(balance)} ETH`);
+  let deployer;
+  const keyFile = process.env.DEPLOYER_KEY_FILE;
+  if (keyFile) {
+    deployer = new ethers.Wallet(readDeployerKeyFile(keyFile), ethers.provider);
+  } else {
+    [deployer] = await ethers.getSigners();
+  }
+  if (!deployer) throw new Error("no deployer account (set DEPLOYER_KEY_FILE)");
 
-    if (balance < ethers.parseEther("1")) {
-        throw new Error("Insufficient ETH balance. Minimum 1 ETH recommended for deployment.");
+  const balance = await ethers.provider.getBalance(deployer.address);
+  console.log(`Network:      ${network.name} (chainId ${network.chainId})`);
+  console.log(`Deployer:     ${deployer.address} (${ethers.formatEther(balance)} ETH)`);
+  console.log(`Owner (Safe): ${owner}`);
+  console.log(`Payment token:${paymentToken}`);
+  console.log(`Record:       ${deployFile}`);
+  if (balance < ethers.parseEther("0.05")) {
+    throw new Error("insufficient balance for a mainnet deploy");
+  }
+
+  const sendCall = async (label, to, data) => {
+    let lastErr;
+    for (let attempt = 0; attempt < 4; attempt++) {
+      try {
+        const estimate = await ethers.provider.estimateGas({ from: deployer.address, to, data });
+        const tx = await deployer.sendTransaction({ to, data, gasLimit: padPostDeployGas(estimate) });
+        const receipt = await tx.wait();
+        if (!receipt || receipt.status !== 1) throw new Error(`${label} reverted: ${tx.hash}`);
+        console.log(`${label}: ${tx.hash}`);
+        return receipt;
+      } catch (e) {
+        lastErr = e;
+        if (attempt === 3 || !/nonce too low|replacement transaction underpriced|already known|transaction underpriced/i.test(String(e))) throw e;
+        await new Promise((r) => setTimeout(r, 4000));
+      }
     }
+    throw lastErr;
+  };
 
-    await confirmMainnetDeploy(connection.networkName);
+  const deploy = async (name, args = []) => {
+    const Factory = await ethers.getContractFactory(name, deployer);
+    const contract = await Factory.deploy(...args);
+    await contract.waitForDeployment();
+    const address = await contract.getAddress();
+    const tx = contract.deploymentTransaction();
+    console.log(`${name} deployed: ${address} (${tx ? tx.hash : "?"})`);
+    return { name, address, contract, txHash: tx ? tx.hash : null, args };
+  };
 
-    console.log("");
-    console.log("Proceeding with contract deployment...");
-
-    // Deployment configuration
-    const deployedContracts = {
-        network: connection.networkName,
-        deployer: deployer.address,
-        timestamp: new Date().toISOString(),
-        contracts: {}
-    };
-
+  /** transferOwnership + read-back for Ownable contracts; skips non-Ownable. */
+  const handoff = async (step) => {
+    const probe = new ethers.Contract(step.address, OWNER_ABI, ethers.provider);
+    let current;
     try {
-        // Deploy prerequisites first
-        console.log("📦 Deploying AIToken (Mock)...");
-        const AIToken = await ethers.getContractFactory("AIToken");
-        const initialSupply = ethers.parseEther("1000000000"); // 1B tokens
-        const aiToken = await AIToken.deploy(initialSupply);
-        await aiToken.waitForDeployment();
-        const paymentTokenAddr = await aiToken.getAddress();
-        deployedContracts.contracts.AIToken = paymentTokenAddr;
-        console.log(`✅ AIToken deployed: ${paymentTokenAddr}`);
-
-        console.log("📦 Deploying ZKReceiptVerifier...");
-        const ZKReceiptVerifier = await ethers.getContractFactory("ZKReceiptVerifier");
-        const zkVerifier = await ZKReceiptVerifier.deploy();
-        await zkVerifier.waitForDeployment();
-        const zkVerifierAddr = await zkVerifier.getAddress();
-        deployedContracts.contracts.ZKReceiptVerifier = zkVerifierAddr;
-        console.log(`✅ ZKReceiptVerifier deployed: ${zkVerifierAddr}`);
-
-        console.log("📦 Deploying Groth16Verifier...");
-        const Groth16Verifier = await ethers.getContractFactory("Groth16Verifier");
-        const groth16Verifier = await Groth16Verifier.deploy();
-        await groth16Verifier.waitForDeployment();
-        const groth16VerifierAddr = await groth16Verifier.getAddress();
-        deployedContracts.contracts.Groth16Verifier = groth16VerifierAddr;
-        console.log(`✅ Groth16Verifier deployed: ${groth16VerifierAddr}`);
-
-        // Deploy core contracts with correct arguments
-        console.log("📦 Deploying AgentWallet...");
-        const AgentWallet = await ethers.getContractFactory("AgentWallet");
-        const agentWallet = await AgentWallet.deploy(paymentTokenAddr);
-        await agentWallet.waitForDeployment();
-        const agentWalletAddr = await agentWallet.getAddress();
-        deployedContracts.contracts.AgentWallet = agentWalletAddr;
-        console.log(`✅ AgentWallet deployed: ${agentWalletAddr}`);
-
-        console.log("📦 Deploying AIPowerRental...");
-        const AIPowerRental = await ethers.getContractFactory("AIPowerRental");
-        const aiPowerRental = await AIPowerRental.deploy(
-            paymentTokenAddr,
-            zkVerifierAddr,
-            groth16VerifierAddr
-        );
-        await aiPowerRental.waitForDeployment();
-        const aiPowerRentalAddr = await aiPowerRental.getAddress();
-        deployedContracts.contracts.AIPowerRental = aiPowerRentalAddr;
-        console.log(`✅ AIPowerRental deployed: ${aiPowerRentalAddr}`);
-
-        console.log("📦 Deploying PerformanceVerifier...");
-        const PerformanceVerifier = await ethers.getContractFactory("PerformanceVerifier");
-        const performanceVerifier = await PerformanceVerifier.deploy(
-            zkVerifierAddr,
-            groth16VerifierAddr,
-            aiPowerRentalAddr
-        );
-        await performanceVerifier.waitForDeployment();
-        const performanceVerifierAddr = await performanceVerifier.getAddress();
-        deployedContracts.contracts.PerformanceVerifier = performanceVerifierAddr;
-        console.log(`✅ PerformanceVerifier deployed: ${performanceVerifierAddr}`);
-
-        console.log("📦 Deploying AgentBounty...");
-        const AgentBounty = await ethers.getContractFactory("AgentBounty");
-        const agentBounty = await AgentBounty.deploy(
-            paymentTokenAddr,
-            performanceVerifierAddr
-        );
-        await agentBounty.waitForDeployment();
-        const agentBountyAddr = await agentBounty.getAddress();
-        deployedContracts.contracts.AgentBounty = agentBountyAddr;
-        console.log(`✅ AgentBounty deployed: ${agentBountyAddr}`);
-
-        console.log("📦 Deploying DynamicPricing...");
-        const DynamicPricing = await ethers.getContractFactory("DynamicPricing");
-        const dynamicPricing = await DynamicPricing.deploy(
-            aiPowerRentalAddr,
-            performanceVerifierAddr,
-            paymentTokenAddr
-        );
-        await dynamicPricing.waitForDeployment();
-        const dynamicPricingAddr = await dynamicPricing.getAddress();
-        deployedContracts.contracts.DynamicPricing = dynamicPricingAddr;
-        console.log(`✅ DynamicPricing deployed: ${dynamicPricingAddr}`);
-
-        console.log("📦 Deploying AgentStaking...");
-        const AgentStaking = await ethers.getContractFactory("AgentStaking");
-        const agentStaking = await AgentStaking.deploy(
-            paymentTokenAddr,
-            performanceVerifierAddr
-        );
-        await agentStaking.waitForDeployment();
-        const agentStakingAddr = await agentStaking.getAddress();
-        deployedContracts.contracts.AgentStaking = agentStakingAddr;
-        console.log(`✅ AgentStaking deployed: ${agentStakingAddr}`);
-
-        // Save deployment info
-        fs.writeFileSync("deployments.json", JSON.stringify(deployedContracts, null, 2));
-
-        console.log("");
-        console.log("🎉 Deployment Summary:");
-        console.log("====================");
-        console.log(`Network: ${deployedContracts.network}`);
-        console.log(`Deployer: ${deployedContracts.deployer}`);
-        console.log(`Timestamp: ${deployedContracts.timestamp}`);
-        console.log("");
-        console.log("Deployed Contracts:");
-        for (const [name, address] of Object.entries(deployedContracts.contracts)) {
-            console.log(`  ${name}: ${address}`);
-        }
-
-        console.log("");
-        console.log("✅ All contracts deployed successfully!");
-        console.log("📁 Deployment saved to: deployments.json");
-
-    } catch (error) {
-        console.error("❌ Deployment failed:", error);
-        process.exitCode = 1;
+      current = await probe.owner();
+    } catch {
+      console.log(`${step.name}: not Ownable — no handoff`);
+      return;
     }
+    if (current.toLowerCase() !== deployer.address.toLowerCase()) {
+      console.log(`${step.name}: owner is ${current} — skipping handoff`);
+      return;
+    }
+    await sendCall(
+      `${step.name}.transferOwnership`,
+      step.address,
+      probe.interface.encodeFunctionData("transferOwnership", [owner])
+    );
+    let nowOwner = await probe.owner();
+    for (let i = 0; i < 5 && nowOwner.toLowerCase() !== owner.toLowerCase(); i++) {
+      await new Promise((r) => setTimeout(r, 2000));
+      nowOwner = await probe.owner();
+    }
+    if (nowOwner.toLowerCase() !== owner.toLowerCase()) {
+      throw new Error(`${step.name}: owner read-back is ${nowOwner}, expected ${owner} — aborting before further deploys`);
+    }
+    console.log(`${step.name}: owner -> ${owner} (read back)`);
+  };
+
+  const gitCommit = (() => {
+    try {
+      return execSync("git rev-parse HEAD", { cwd: CONTRACTS_DIR, encoding: "utf8" }).trim();
+    } catch {
+      return process.env.AITBC_DEPLOY_COMMIT || "unknown";
+    }
+  })();
+
+  // Deploy order: verifiers first, then the money set. Every step is
+  // recorded; the verifiers are not Ownable so handoff() skips them.
+  const argNameSets = {
+    ZKReceiptVerifier: [],
+    Groth16Verifier: [],
+    AgentWallet: ["_paymentToken"],
+    AIPowerRental: ["_paymentToken", "_zkVerifier", "_groth16Verifier"],
+    PerformanceVerifier: ["_zkVerifier", "_groth16Verifier", "_aiPowerRental"],
+    AgentBounty: ["_paymentToken", "_performanceVerifier"],
+    DynamicPricing: [],
+    AgentStaking: ["_paymentToken", "_performanceVerifier"],
+  };
+
+  const steps = [];
+  const recordStep = async (name, args) => {
+    const step = await deploy(name, args);
+    await handoff(step);
+    steps.push(step);
+    return step.address;
+  };
+
+  const zkVerifier = await recordStep("ZKReceiptVerifier", []);
+  const groth16Verifier = await recordStep("Groth16Verifier", []);
+  await recordStep("AgentWallet", [paymentToken]);
+  const aiPowerRental = await recordStep("AIPowerRental", [paymentToken, zkVerifier, groth16Verifier]);
+  const performanceVerifier = await recordStep("PerformanceVerifier", [zkVerifier, groth16Verifier, aiPowerRental]);
+  await recordStep("AgentBounty", [paymentToken, performanceVerifier]);
+  await recordStep("DynamicPricing", []);
+  await recordStep("AgentStaking", [paymentToken, performanceVerifier]);
+
+  // Record: append/upsert one entry per contract, same shape as
+  // deployments-money-sepolia.json.
+  const list = fs.existsSync(deployFile)
+    ? JSON.parse(fs.readFileSync(deployFile, "utf8"))
+    : [];
+  const rows = Array.isArray(list) ? list : [list];
+  for (const step of steps) {
+    const names = argNameSets[step.name] || [];
+    const constructorArgs = {};
+    names.forEach((n, i) => (constructorArgs[n] = step.args[i]));
+    const entry = {
+      contract: step.name,
+      address: step.address,
+      deployer: deployer.address,
+      owner,
+      paymentToken,
+      network: network.name,
+      chainId: MAINNET_CHAIN_ID.toString(),
+      timestamp: new Date().toISOString(),
+      txHash: step.txHash,
+      gitCommit,
+      constructorArgs,
+      note: process.env.AITBC_DEPLOY_NOTE || "mainnet deploy — ownership handed to OWNER_SAFE at deploy time",
+    };
+    const idx = rows.findIndex((r) => r.contract === step.name && r.address === step.address);
+    if (idx >= 0) rows[idx] = entry; else rows.push(entry);
+  }
+  fs.writeFileSync(deployFile, JSON.stringify(rows, null, 2) + "\n");
+
+  console.log("\nDeployment Summary:");
+  for (const step of steps) console.log(`  ${step.name}: ${step.address} owner=${owner}`);
+  console.log(`Record: ${deployFile}`);
 }
 
 main().catch((error) => {
-    console.error(error);
-    process.exitCode = 1;
+  console.error(error);
+  process.exitCode = 1;
 });

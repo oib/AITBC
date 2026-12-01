@@ -8,6 +8,7 @@ their own `main.py` — so the module is loaded under a unique name instead of
 from __future__ import annotations
 
 import importlib.util
+import subprocess
 from pathlib import Path
 
 from fastapi.testclient import TestClient
@@ -34,13 +35,20 @@ def test_safe_suffix_rejects_non_alnum_extension() -> None:
     assert ffmpeg_main._safe_suffix("clip.tar.gz") == ".gz"
 
 
-def test_health_endpoint_responds() -> None:
+def test_health_endpoint_responds(monkeypatch) -> None:
+    async def fake_run(cmd, timeout):
+        assert cmd == ["ffmpeg", "-hwaccels"]
+        return subprocess.CompletedProcess(cmd, 0, "cuda\n", "")
+
+    monkeypatch.setattr(ffmpeg_main, "_hw_accel", "cuda")
+    monkeypatch.setattr(ffmpeg_main, "_run_cmd", fake_run)
     client = TestClient(ffmpeg_main.app)
     resp = client.get("/health")
     assert resp.status_code == 200
     body = resp.json()
     assert body["service"] == "ffmpeg"
-    assert "ready" in body
+    assert body["ready"] is True
+    assert body["status"] == "ok"
 
 
 def test_uvicorn_launch_log_level_is_info() -> None:

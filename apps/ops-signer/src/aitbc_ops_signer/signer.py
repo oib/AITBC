@@ -13,9 +13,11 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import stat
 import subprocess
-from dataclasses import dataclass
+import threading
+from dataclasses import dataclass, field
 
 from aitbc.exceptions import AmbiguousRequestError
 from aitbc.utils.env import subprocess_env
@@ -26,9 +28,20 @@ from .config import CREDENTIAL_NAME, Config
 
 _CREDENTIAL_TIMEOUT_S = 10.0
 
+# The node's tx hash is "0x" + sha256 hex (mempool_common.compute_tx_hash).
+# Anything else is not a hash this service can trust into the ledger or
+# the audit line (#3500).
+_TX_HASH_RE = re.compile(r"0x[0-9a-fA-F]{64}")
+
 
 class CredentialMissing(Exception):
     """The systemd credential file is absent or empty -- refuse to sign."""
+
+
+class SubmissionRejected(Exception):
+    """The node definitively refused the transaction (HTTP 4xx before
+    acceptance) — nothing was sent. Distinct from a lost response: the
+    caller gets an actionable refusal, not error/internal (#3495)."""
 
 
 def _check_credential_file(path: Path) -> None:
@@ -90,15 +103,20 @@ def _credential_password(credential_file: str | Path) -> str:
 
 
 def _load_wallet(path: str | Path, password: str) -> dict[str, Any]:
-    """Same wallet JSON the CLI reads: address + private_key (encrypted or hex)."""
+    """Same wallet JSON the CLI reads: address + encrypted private_key.
+
+    #3497: the private_key MUST be the encrypted dict — a bare hex string
+    # would silently degrade the "password only via systemd credential"
+    # design into a plaintext key file (exactly what hub1 ran). Refuse it
+    # loudly instead of signing with it.
+    """
     from aitbc.security.encryption import decrypt_value  # repo path
 
     data: dict[str, Any] = json.loads(Path(path).read_text())
     priv = data.get("private_key")
-    if isinstance(priv, dict):
-        data["private_key"] = decrypt_value(priv, password)
-    elif not isinstance(priv, str):
-        raise ValueError("wallet carries no private_key")
+    if not isinstance(priv, dict):
+        raise ValueError("wallet private_key is not encrypted — refusing plaintext key material")
+    data["private_key"] = decrypt_value(priv, password)
     return data
 
 
@@ -151,10 +169,32 @@ def sign_transaction(tx: dict[str, Any], private_key: Any) -> dict[str, Any]:
     return tx
 
 
+def _http_rejection_status(exc: BaseException) -> int | None:
+    """HTTP status of a definitive node refusal anywhere in the cause
+    chain (the sync client wraps requests.HTTPError in NetworkError),
+    else None."""
+    seen: BaseException | None = exc
+    while seen is not None:
+        status = getattr(getattr(seen, "response", None), "status_code", None)
+        if isinstance(status, int):
+            return status
+        seen = seen.__cause__ or seen.__context__
+    return None
+
+
 @dataclass
 class Signer:
     config: Config
     http_factory: Any = None  # injectable for tests: () -> http client
+    # #3495: sign_and_send is serialized and the nonce tracked locally —
+    # every payment used to sign with the CONFIRMED account nonce, so a
+    # second payment while the first was pending reused its slot and the
+    # node refused it. _next_nonce survives across calls in-process;
+    # after a restart it resets to the confirmed nonce, and a still-
+    # pending pre-restart tx surfaces as a node_rejected refusal (the
+    # 4xx mapping below) instead of error/internal.
+    _send_lock: threading.Lock = field(default_factory=threading.Lock, repr=False, compare=False)
+    _next_nonce: int | None = field(default=None, repr=False, compare=False)
 
     def _http(self) -> Any:
         if self.http_factory is not None:
@@ -168,27 +208,44 @@ class Signer:
 
         The private key and password exist only inside this call frame.
         """
-        password = _credential_password(self.config.credential_file)
-        wallet = _load_wallet(self.config.wallet_path, password)
-        key = _private_key(wallet)
-        http = self._http()
-        sender = wallet["address"]
-        chain_id = self.config.chain_id or resolve_chain_id(http)
-        nonce = fetch_nonce(http, sender)
-        tx = build_transfer(
-            chain_id=chain_id,
-            sender=sender,
-            to=to,
-            amount_units=amount_units,
-            nonce=nonce,
-            fee_units=self.config.fee_units,
-        )
-        sign_transaction(tx, key)
-        result = http.post("/rpc/transaction", json=tx)
+        with self._send_lock:
+            password = _credential_password(self.config.credential_file)
+            wallet = _load_wallet(self.config.wallet_path, password)
+            key = _private_key(wallet)
+            http = self._http()
+            sender = wallet["address"]
+            chain_id = self.config.chain_id or resolve_chain_id(http)
+            # max(confirmed, last used + 1): a still-pending earlier send
+            # has not advanced the confirmed nonce yet, so the account
+            # nonce alone would hand this payment the same slot (#3495).
+            nonce = max(fetch_nonce(http, sender), self._next_nonce or 0)
+            self._next_nonce = nonce + 1
+            tx = build_transfer(
+                chain_id=chain_id,
+                sender=sender,
+                to=to,
+                amount_units=amount_units,
+                nonce=nonce,
+                fee_units=self.config.fee_units,
+            )
+            sign_transaction(tx, key)
+            try:
+                result = http.post("/rpc/transaction", json=tx)
+            except Exception as e:
+                status = _http_rejection_status(e)
+                if status is not None and 400 <= status < 500:
+                    raise SubmissionRejected(f"node refused transaction (HTTP {status})") from e
+                raise
         tx_hash = result.get("transaction_hash")
-        if not tx_hash:
+        if tx_hash is None:
             # The node answered 2xx but gave no hash: the request arrived,
             # its outcome is unknown — treat it like a lost response, never
             # a clean refusal.
             raise AmbiguousRequestError("submission returned no transaction_hash")
-        return str(tx_hash)
+        tx_hash = str(tx_hash)
+        if not _TX_HASH_RE.fullmatch(tx_hash):
+            # #3500: a malformed hash (e.g. carrying a line break) must not
+            # reach the ledger row or the audit line — and the transfer may
+            # still have committed, so this is ambiguous, not a refusal.
+            raise AmbiguousRequestError("submission returned a malformed transaction_hash")
+        return tx_hash

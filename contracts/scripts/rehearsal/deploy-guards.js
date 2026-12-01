@@ -9,11 +9,13 @@
  * contracts/). When DEPLOYER_KEY_FILE is unset the historical behaviour is
  * byte-identical.
  */
-import fs from "node:fs";
 import path from "node:path";
-import { assertKeyFileMode } from "./lib.js";
 
-const KEY_RE = /^(0x)?[0-9a-fA-F]{64}$/;
+// Re-exported for the deploy scripts that import it from this module; the
+// implementation lives in ../deployer-key-file.js so hardhat.config.js can
+// use the same key-file discipline without loading this file's deps.
+export { readDeployerKeyFile } from "../deployer-key-file.js";
+
 const REAL_RECORD_RE = /^deployments-bridge-.*\.json$/;
 
 /**
@@ -67,19 +69,4 @@ export function resolveDeployRecord(env, contractsDir, networkName) {
     throw new Error(`refusing a record path inside contracts/ next to the real records: ${resolved}`);
   }
   return resolved;
-}
-
-/**
- * Read DEPLOYER_KEY_FILE into memory: mode 0600 required, content must be a
- * bare or 0x-prefixed 64-hex key. Validation happens BEFORE ethers.Wallet so
- * a malformed file cannot echo its content through an ethers error. Error
- * messages never carry file content.
- */
-export function readDeployerKeyFile(keyFile) {
-  assertKeyFileMode(keyFile);
-  const raw = fs.readFileSync(keyFile, "utf8").trim();
-  if (!KEY_RE.test(raw)) {
-    throw new Error("DEPLOYER_KEY_FILE does not contain a single 64-hex secp256k1 key");
-  }
-  return raw.startsWith("0x") ? raw : `0x${raw}`;
 }

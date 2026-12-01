@@ -52,6 +52,8 @@ def monitor_env(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
     monkeypatch.setenv("GENESIS_WALLET_PRIVATE_KEY", TEST_ETH_PRIVATE_KEY)
     monkeypatch.setenv("BRIDGE_ADMIN_PRIVATE_KEY", TEST_ETH_PRIVATE_KEY)
     monkeypatch.setenv("ETH_RPC_URL", "http://localhost:0")
+    # #3336: release lanes are hub-only — tests play the hub role.
+    monkeypatch.setenv("BLOCKCHAIN_MODE", "hub")
 
     with patch("wallet_app.bridge.bridge_db.DB_PATH", str(db_path)):
         init_db()
@@ -200,14 +202,17 @@ class TestReleaseEthForWithdrawal:
 
     @pytest.mark.asyncio
     async def test_release_fails_when_reserve_insufficient(self, monitor_env, seed_withdrawal, monkeypatch):
-        # balance 0.00015 ETH, gas price 1 gwei -> required 0.0002 ETH
+        # #3331: balance 0.002 ETH clears the payout-fraction cap (0.001 <=
+        # 0.5*0.002) but required 0.0011 + min reserve 0.005 cannot be met —
+        # the row parks 'insufficient_reserve' instead of raising a bare
+        # RuntimeError that the caller would resolve as a release failure.
         async def _coro(value):
             return value
 
         monkeypatch.setattr(
             monitor_env,
             "_eth_balance",
-            lambda address: asyncio.ensure_future(_coro(Decimal("0.00015"))),
+            lambda address: asyncio.ensure_future(_coro(Decimal("0.002"))),
         )
         monkeypatch.setattr(
             monitor_env,
@@ -215,7 +220,7 @@ class TestReleaseEthForWithdrawal:
             lambda: asyncio.ensure_future(_coro(1_000_000_000)),
         )
 
-        with pytest.raises(RuntimeError, match="Insufficient ETH reserve"):
+        with pytest.raises(monitor_env.ReserveQueuedError):
             await monitor_env._release_eth_for_withdrawal(
                 withdrawal_id="withdrawal_abc",
                 ait_tx_hash=seed_withdrawal,
@@ -224,9 +229,55 @@ class TestReleaseEthForWithdrawal:
             )
 
         record = get_withdrawal_by_ait_tx_hash(seed_withdrawal)
-        # The release function currently raises before updating status; the caller
-        # (process_withdrawal) is expected to retry and eventually mark failed.
-        assert record["status"] == "pending"
+        # #3328: a low float parks the row in 'insufficient_reserve' —
+        # reserve-counted and re-driven by the pending-release drain —
+        # never resolved as a release failure.
+        assert record["status"] == "insufficient_reserve"
+
+    @pytest.mark.asyncio
+    async def test_release_does_not_double_count_own_row(self, monitor_env, seed_withdrawal, monkeypatch):
+        """#3329: the row being released must be excluded from the reserve —
+        its amount_eth is already inside `required`. Post-#3331 the gate
+        also requires ETH_WITHDRAW_MIN_RESERVE headroom: balance 0.0065
+        gives available 0.0065 >= required 0.0011 + reserve 0.005, while
+        counting the own row drops available to 0.0055 < 0.0061."""
+
+        async def _coro(value):
+            return value
+
+        monkeypatch.setattr(
+            monitor_env,
+            "_eth_balance",
+            lambda address: asyncio.ensure_future(_coro(Decimal("0.0065"))),
+        )
+        monkeypatch.setattr(
+            monitor_env,
+            "_eth_gas_price",
+            lambda: asyncio.ensure_future(_coro(1_000_000_000)),
+        )
+        # ETH_WITHDRAW_GAS=100000 -> gas 0.0001; required = 0.001 + 0.0001.
+        # Without the exclude the reserve adds the row's own 0.001:
+        # available = 0.0065 - 0.001 = 0.0055 < 0.0011 + 0.005 reserve -> refused.
+
+        async def _nonce(address):
+            return 7
+
+        async def _broadcast(raw):
+            return "0x" + "ee" * 32
+
+        monkeypatch.setattr(monitor_env, "_eth_nonce", _nonce)
+        monkeypatch.setattr(monitor_env, "_broadcast_release_tx", _broadcast)
+
+        eth_tx_hash = await monitor_env._release_eth_for_withdrawal(
+            withdrawal_id="withdrawal_abc",
+            ait_tx_hash=seed_withdrawal,
+            eth_address="0x2222222222222222222222222222222222222222",
+            amount_eth=Decimal("0.001"),
+        )
+        assert eth_tx_hash.startswith("0x") and len(eth_tx_hash) == 66
+        record = get_withdrawal_by_ait_tx_hash(seed_withdrawal)
+        assert record["status"] == "releasing"
+        assert record["eth_tx_hash"] == eth_tx_hash
 
     @pytest.mark.asyncio
     async def test_reserve_guard_accounts_for_pending_withdrawals(self, monitor_env, monkeypatch):
@@ -267,7 +318,7 @@ class TestReleaseEthForWithdrawal:
             amount_eth=Decimal("0.001"),
         )
 
-        with pytest.raises(RuntimeError, match="Insufficient ETH reserve"):
+        with pytest.raises(monitor_env.ReserveQueuedError):
             await monitor_env._release_eth_for_withdrawal(
                 withdrawal_id="withdrawal_abc",
                 ait_tx_hash="0xa" * 64,
@@ -275,13 +326,137 @@ class TestReleaseEthForWithdrawal:
                 amount_eth=Decimal("0.001"),
             )
 
+        record = get_withdrawal_by_ait_tx_hash("0xa" * 64)
+        assert record["status"] == "insufficient_reserve"
+
+
+class TestWithdrawPayoutCaps:
+    """#3331: per-tx / per-day / payout-fraction caps + min-reserve enforcement
+    on the permissionless withdraw lane — over-cap parks 'insufficient_reserve',
+    never refunds; the pending-release drain retries."""
+
+    def _stub_chain(self, monitor_env, monkeypatch, balance=Decimal("0.1")):
+        async def _coro(value):
+            return value
+
+        monkeypatch.setattr(monitor_env, "_eth_balance", lambda a: asyncio.ensure_future(_coro(balance)))
+        monkeypatch.setattr(monitor_env, "_eth_gas_price", lambda: asyncio.ensure_future(_coro(1_000_000_000)))
+
+    @pytest.mark.asyncio
+    async def test_per_tx_cap_parks_row(self, monitor_env, seed_withdrawal, monkeypatch):
+        self._stub_chain(monitor_env, monkeypatch)
+        monkeypatch.setattr(monitor_env, "WITHDRAW_MAX_ETH_PER_TX", Decimal("0.0005"))
+        monkeypatch.setattr(monitor_env, "WITHDRAW_MAX_ETH_PER_DAY", Decimal("10"))
+        monkeypatch.setattr(monitor_env, "WITHDRAW_MAX_PAYOUT_FRACTION", Decimal("1"))
+
+        with pytest.raises(monitor_env.ReserveQueuedError, match="MAX_ETH_PER_TX"):
+            await monitor_env._release_eth_for_withdrawal(
+                withdrawal_id="withdrawal_abc",
+                ait_tx_hash=seed_withdrawal,
+                eth_address="0x2222222222222222222222222222222222222222",
+                amount_eth=Decimal("0.001"),
+            )
+        assert get_withdrawal_by_ait_tx_hash(seed_withdrawal)["status"] == "insufficient_reserve"
+
+    @pytest.mark.asyncio
+    async def test_daily_cap_parks_row(self, monitor_env, seed_withdrawal, monkeypatch):
+        self._stub_chain(monitor_env, monkeypatch)
+        monkeypatch.setattr(monitor_env, "WITHDRAW_MAX_ETH_PER_TX", Decimal("10"))
+        monkeypatch.setattr(monitor_env, "WITHDRAW_MAX_ETH_PER_DAY", Decimal("0.0015"))
+        monkeypatch.setattr(monitor_env, "WITHDRAW_MAX_PAYOUT_FRACTION", Decimal("1"))
+        monkeypatch.setattr(
+            monitor_env,
+            "get_withdrawal_eth_committed_since",
+            lambda since: Decimal("0.001"),
+        )
+
+        with pytest.raises(monitor_env.ReserveQueuedError, match="MAX_ETH_PER_DAY"):
+            await monitor_env._release_eth_for_withdrawal(
+                withdrawal_id="withdrawal_abc",
+                ait_tx_hash=seed_withdrawal,
+                eth_address="0x2222222222222222222222222222222222222222",
+                amount_eth=Decimal("0.001"),
+            )
+        assert get_withdrawal_by_ait_tx_hash(seed_withdrawal)["status"] == "insufficient_reserve"
+
+    @pytest.mark.asyncio
+    async def test_fraction_cap_parks_row(self, monitor_env, seed_withdrawal, monkeypatch):
+        # balance 0.0015 -> fraction cap 0.00075 < amount 0.001
+        self._stub_chain(monitor_env, monkeypatch, balance=Decimal("0.0015"))
+        monkeypatch.setattr(monitor_env, "WITHDRAW_MAX_ETH_PER_TX", Decimal("10"))
+        monkeypatch.setattr(monitor_env, "WITHDRAW_MAX_ETH_PER_DAY", Decimal("10"))
+
+        with pytest.raises(monitor_env.ReserveQueuedError, match="PAYOUT_FRACTION"):
+            await monitor_env._release_eth_for_withdrawal(
+                withdrawal_id="withdrawal_abc",
+                ait_tx_hash=seed_withdrawal,
+                eth_address="0x2222222222222222222222222222222222222222",
+                amount_eth=Decimal("0.001"),
+            )
+        assert get_withdrawal_by_ait_tx_hash(seed_withdrawal)["status"] == "insufficient_reserve"
+
+    @pytest.mark.asyncio
+    async def test_parked_row_released_by_drain_when_window_clears(self, monitor_env, monkeypatch):
+        insert_withdrawal(
+            ait_tx_hash="0xc" * 64,
+            from_address="0x1111111111111111111111111111111111111111",
+            eth_address="0x2222222222222222222222222222222222222222",
+            amount_ait=Decimal("10"),
+            fee_ait=Decimal("0.05"),
+            net_ait=Decimal("9.95"),
+            amount_eth=Decimal("0.001"),
+            status="insufficient_reserve",
+        )
+        self._stub_chain(monitor_env, monkeypatch)
+
+        sent = []
+
+        async def _nonce(address):
+            return 3
+
+        async def _broadcast(raw: str) -> str:
+            sent.append(raw)
+            return "0xeth_release_tx"
+
+        monkeypatch.setattr(monitor_env, "_eth_nonce", _nonce)
+        monkeypatch.setattr(monitor_env, "_broadcast_release_tx", _broadcast)
+
+        drained = await monitor_env._drain_pending_releases()
+        assert drained["released"] == 1
+        assert len(sent) == 1
+        record = get_withdrawal_by_ait_tx_hash("0xc" * 64)
+        assert record["status"] == "releasing"
+
+    @pytest.mark.asyncio
+    async def test_parked_row_stays_queued_while_cap_held(self, monitor_env, monkeypatch):
+        insert_withdrawal(
+            ait_tx_hash="0xd" * 64,
+            from_address="0x1111111111111111111111111111111111111111",
+            eth_address="0x2222222222222222222222222222222222222222",
+            amount_ait=Decimal("10"),
+            fee_ait=Decimal("0.05"),
+            net_ait=Decimal("9.95"),
+            amount_eth=Decimal("0.001"),
+            status="insufficient_reserve",
+        )
+        self._stub_chain(monitor_env, monkeypatch)
+        monkeypatch.setattr(monitor_env, "WITHDRAW_MAX_ETH_PER_TX", Decimal("0.0005"))
+        monkeypatch.setattr(monitor_env, "WITHDRAW_MAX_ETH_PER_DAY", Decimal("10"))
+        monkeypatch.setattr(monitor_env, "WITHDRAW_MAX_PAYOUT_FRACTION", Decimal("1"))
+
+        drained = await monitor_env._drain_pending_releases()
+        assert drained["released"] == 0
+        assert drained["still_waiting"] == 1
+        record = get_withdrawal_by_ait_tx_hash("0xd" * 64)
+        assert record["status"] == "insufficient_reserve"
+
 
 class TestRefundWithdrawal:
     """_refund_withdrawal AIT refund path."""
 
     @pytest.mark.asyncio
     async def test_refund_success_updates_record(self, monitor_env, seed_withdrawal, monkeypatch):
-        async def _submit_bridge_refund(recipient: str, amount_ait: Decimal) -> str:
+        async def _submit_bridge_refund(recipient: str, amount_ait: Decimal, **kwargs) -> str:
             assert recipient == "0x1111111111111111111111111111111111111111"
             assert amount_ait == Decimal("10")
             return "0xait_refund_tx"
@@ -302,7 +477,7 @@ class TestRefundWithdrawal:
 
     @pytest.mark.asyncio
     async def test_refund_failure_marks_record_failed(self, monitor_env, seed_withdrawal, monkeypatch):
-        async def _submit_bridge_refund(recipient: str, amount_ait: Decimal) -> str:
+        async def _submit_bridge_refund(recipient: str, amount_ait: Decimal, **kwargs) -> str:
             raise RuntimeError("refund transaction rejected")
 
         monkeypatch.setattr(monitor_env, "_submit_bridge_refund", _submit_bridge_refund)
@@ -501,6 +676,16 @@ def _patch_rpc(monitor_env, monkeypatch, responses: dict):
     monkeypatch.setattr(monitor_env, "_eth_rpc", _fake_rpc)
 
 
+def _patch_absence_confirmed(monitor_env, monkeypatch, confirmed: bool = True):
+    """#3333: stub the second-endpoint absence proof — tests that exercise
+    the proven-absent refund path confirm it explicitly."""
+
+    async def _confirm(row):
+        return confirmed
+
+    monkeypatch.setattr(monitor_env, "_confirm_release_absence", _confirm)
+
+
 def _patch_release_path(monitor_env, monkeypatch, broadcast_error=None):
     async def _coro(value):
         return value
@@ -592,7 +777,7 @@ class TestDuplicateReleaseSafety:
 
         refunded = []
 
-        async def _refund(recipient, amount):
+        async def _refund(recipient, amount, **kwargs):
             refunded.append((recipient, amount))
             return "0xrefund"
 
@@ -647,7 +832,7 @@ class TestDuplicateReleaseSafety:
 
         refunded = []
 
-        async def _refund(recipient, amount):
+        async def _refund(recipient, amount, **kwargs):
             refunded.append((recipient, amount))
             return "0xait_refund"
 
@@ -661,6 +846,7 @@ class TestDuplicateReleaseSafety:
         # The absence grace covers young rows only — backdate past it so
         # the proven-absent refund path is what this test exercises.
         _backdate_release(seed_withdrawal, monitor_env.ETH_RELEASE_ABSENCE_GRACE_SECONDS + 60)
+        _patch_absence_confirmed(monitor_env, monkeypatch)
         await monitor_env._resolve_release_failure(
             seed_withdrawal,
             "0x1111111111111111111111111111111111111111",
@@ -688,7 +874,7 @@ class TestDuplicateReleaseSafety:
 
         calls = []
 
-        async def _refund(recipient, amount):
+        async def _refund(recipient, amount, **kwargs):
             calls.append((recipient, amount))
             raise RuntimeError("refund tx rejected")
 
@@ -699,6 +885,7 @@ class TestDuplicateReleaseSafety:
                 "w1", seed_withdrawal, "0x2222222222222222222222222222222222222222", Decimal("0.001")
             )
         _backdate_release(seed_withdrawal, monitor_env.ETH_RELEASE_ABSENCE_GRACE_SECONDS + 60)
+        _patch_absence_confirmed(monitor_env, monkeypatch)
         await monitor_env._resolve_release_failure(
             seed_withdrawal,
             "0x1111111111111111111111111111111111111111",
@@ -727,7 +914,7 @@ class TestDuplicateReleaseSafety:
 
         refunded = []
 
-        async def _refund(recipient, amount):
+        async def _refund(recipient, amount, **kwargs):
             refunded.append((recipient, amount))
             return "0xait_refund"
 
@@ -746,6 +933,7 @@ class TestDuplicateReleaseSafety:
         # A crash-recovery row is naturally older than the absence grace —
         # absence-only 'not_sent' resolves exactly as before.
         _backdate_release("0x" + "ef" * 32, monitor_env.ETH_RELEASE_ABSENCE_GRACE_SECONDS + 60)
+        _patch_absence_confirmed(monitor_env, monkeypatch)
         _patch_rpc(
             monitor_env,
             monkeypatch,
@@ -758,7 +946,7 @@ class TestDuplicateReleaseSafety:
 
         refunded = []
 
-        async def _refund(recipient, amount):
+        async def _refund(recipient, amount, **kwargs):
             refunded.append((recipient, amount))
             return "0xait_refund"
 
@@ -783,7 +971,7 @@ class TestDuplicateReleaseSafety:
 
         refunded = []
 
-        async def _refund(recipient, amount):
+        async def _refund(recipient, amount, **kwargs):
             refunded.append((recipient, amount))
             return "0xait_refund"
 
@@ -820,7 +1008,7 @@ class TestDuplicateReleaseSafety:
         )
         refunded = []
 
-        async def _refund(recipient, amount):
+        async def _refund(recipient, amount, **kwargs):
             refunded.append((recipient, amount))
             return "0xait_refund"
 
@@ -875,7 +1063,7 @@ class TestDuplicateReleaseSafety:
         )
         refunded = []
 
-        async def _refund(recipient, amount):
+        async def _refund(recipient, amount, **kwargs):
             refunded.append((recipient, amount))
             return "0xait_refund"
 
@@ -989,7 +1177,7 @@ class TestReleaseGasPolicy:
         monkeypatch.setattr(monitor_env, "_eth_rpc", _rpc)
         refunded = []
 
-        async def _refund(recipient, amount):
+        async def _refund(recipient, amount, **kwargs):
             refunded.append((recipient, amount))
             return "0xait_refund"
 
@@ -1089,7 +1277,7 @@ class TestRetryResumeStatuses:
         )
         refunded = []
 
-        async def _refund(recipient, amount):
+        async def _refund(recipient, amount, **kwargs):
             refunded.append((recipient, amount))
             return "0xait_refund"
 
@@ -1149,6 +1337,32 @@ class TestAbsenceGrace:
 
         refunded = []
 
+        async def _refund(recipient, amount, **kwargs):
+            refunded.append((recipient, amount))
+            return "0xait_refund"
+
+        monkeypatch.setattr(monitor_env, "_submit_bridge_refund", _refund)
+
+        result = await monitor_env._resume_unfinished_releases()
+        assert result["still_open"] == 1
+        assert result["failed"] == 0
+        assert refunded == []
+        assert get_withdrawal_by_ait_tx_hash(ait)["status"] == "releasing"
+
+    @pytest.mark.asyncio
+    async def test_old_absent_release_needs_second_endpoint_to_refund(self, monitor_env, monkeypatch):
+        """#3333: past the grace window a single endpoint's absence is NOT
+        'not_sent' — the signed blob stays valid at a still-free nonce and
+        a copy in another txpool could seal on top of the refund. Without
+        ETH_VERIFY_RPC_URL agreement the row stays open, never refunded."""
+        ait = "0x" + "e2" * 32
+        _seed_releasing(ait)
+        _backdate_release(ait, monitor_env.ETH_RELEASE_ABSENCE_GRACE_SECONDS + 60)
+        _patch_rpc(monitor_env, monkeypatch, dict(self._ABSENT_RPC))
+        monkeypatch.setattr(monitor_env, "ETH_VERIFY_RPC_URL", "")
+
+        refunded = []
+
         async def _refund(recipient, amount):
             refunded.append((recipient, amount))
             return "0xait_refund"
@@ -1162,15 +1376,18 @@ class TestAbsenceGrace:
         assert get_withdrawal_by_ait_tx_hash(ait)["status"] == "releasing"
 
     @pytest.mark.asyncio
-    async def test_old_absent_release_reports_not_sent_refunds(self, monitor_env, monkeypatch):
-        ait = "0x" + "e2" * 32
+    async def test_old_absent_release_refunds_when_second_endpoint_confirms(self, monitor_env, monkeypatch):
+        """#3333: both endpoints agreeing the release is absent earns
+        'not_sent' — the refund runs exactly as before."""
+        ait = "0x" + "e6" * 32
         _seed_releasing(ait)
         _backdate_release(ait, monitor_env.ETH_RELEASE_ABSENCE_GRACE_SECONDS + 60)
         _patch_rpc(monitor_env, monkeypatch, dict(self._ABSENT_RPC))
+        _patch_absence_confirmed(monitor_env, monkeypatch)
 
         refunded = []
 
-        async def _refund(recipient, amount):
+        async def _refund(recipient, amount, **kwargs):
             refunded.append((recipient, amount))
             return "0xait_refund"
 
@@ -1199,7 +1416,7 @@ class TestAbsenceGrace:
         )
         refunded = []
 
-        async def _refund(recipient, amount):
+        async def _refund(recipient, amount, **kwargs):
             refunded.append((recipient, amount))
             return "0xait_refund"
 
@@ -1238,6 +1455,7 @@ class TestAbsenceGrace:
         ait = "0x" + "e5" * 32
         _seed_releasing(ait, nonce=8, status="releasing_retry")
         _backdate_release(ait, monitor_env.ETH_RELEASE_ABSENCE_GRACE_SECONDS + 60)
+        _patch_absence_confirmed(monitor_env, monkeypatch)
         _patch_rpc(
             monitor_env,
             monkeypatch,
@@ -1249,7 +1467,7 @@ class TestAbsenceGrace:
         )
         refunded = []
 
-        async def _refund(recipient, amount):
+        async def _refund(recipient, amount, **kwargs):
             refunded.append((recipient, amount))
             return "0xait_refund"
 
@@ -1970,7 +2188,7 @@ class TestShallowRevertedReceipt:
         _seed_releasing("0x" + "b7" * 32, nonce=7)
         refunded = []
 
-        async def _refund(recipient, amount):
+        async def _refund(recipient, amount, **kwargs):
             refunded.append((recipient, amount))
             return "0xait_refund"
 
@@ -1999,7 +2217,7 @@ class TestShallowRevertedReceipt:
         _seed_releasing("0x" + "b8" * 32, nonce=7)
         refunded = []
 
-        async def _refund(recipient, amount):
+        async def _refund(recipient, amount, **kwargs):
             refunded.append((recipient, amount))
             return "0xait_refund"
 
@@ -2025,6 +2243,7 @@ class TestShallowRevertedReceipt:
         assert second["failed"] == 1
         assert len(refunded) == 1
         assert get_withdrawal_by_ait_tx_hash("0x" + "b8" * 32)["status"] == "refunded"
+
 
 class TestMempoolPendingCanonical:
     """#2920: the canonical re-check treated a mempool-pending view
@@ -2090,3 +2309,754 @@ class TestMempoolPendingCanonical:
         await monitor_env._drain_awaiting_depth(200)
         assert len(released) == 1
         assert get_withdrawal_by_ait_tx_hash(ait)["status"] == "releasing"
+
+
+class TestErrorRowLedger(TestWithdrawSealDepth):
+    """#3335: an 'error' outcome must still leave a resumable ledger row —
+    without one the scan cursor forgets the tx once newer withdrawals fill
+    page 1, and the burned AIT has no row, no release and no refund."""
+
+    @pytest.mark.asyncio
+    async def test_pricing_error_ledgers_awaiting_depth_and_drain_heals(self, monitor_env, monkeypatch):
+        released = self._wire_poll(monitor_env, monkeypatch, head=100)
+        tx = self._tx(1, 50)
+
+        async def _fetch(before_id=None):
+            return [tx] if before_id is None else []
+
+        async def _canonical(h):
+            return {"block_height": 50, "block_hash": tx["block_hash"], "status": "confirmed"}
+
+        async def _price_fails(gross):
+            raise RuntimeError("pricing rpc down")
+
+        monkeypatch.setattr(monitor_env, "get_bridge_withdraw_transactions", _fetch)
+        monkeypatch.setattr(monitor_env, "_fetch_withdraw_tx", _canonical)
+        monkeypatch.setattr(monitor_env, "calculate_eth_amount", _price_fails)
+
+        summary = await monitor_env.poll_withdrawals_once()
+        assert summary["error"] == 1
+        row = get_withdrawal_by_ait_tx_hash(tx["tx_hash"])
+        assert row is not None
+        assert row["status"] == "awaiting_depth"
+        assert released == []
+
+        # Next poll the row dedupes; the awaiting-depth drain owns the retry
+        # and releases once pricing recovers.
+        async def _price_ok(gross):
+            return {"amount_eth": Decimal("0.001"), "fee_ait": Decimal("0.05"), "net_ait": gross - Decimal("0.05")}
+
+        monkeypatch.setattr(monitor_env, "calculate_eth_amount", _price_ok)
+        # The next poll's awaiting-depth drain (which runs before the scan)
+        # owns the retry: re-price, CAS pending, release — while the scan
+        # itself dedupes the row.
+        summary2 = await monitor_env.poll_withdrawals_once()
+        assert summary2["duplicate"] == 1
+        assert len(released) == 1
+        assert get_withdrawal_by_ait_tx_hash(tx["tx_hash"])["status"] == "releasing"
+
+    @pytest.mark.asyncio
+    async def test_processing_exception_ledgers_row(self, monitor_env, monkeypatch):
+        self._wire_poll(monitor_env, monkeypatch, head=100)
+        tx = self._tx(2, 50)
+
+        async def _fetch(before_id=None):
+            return [tx] if before_id is None else []
+
+        async def _canonical_boom(h):
+            raise RuntimeError("canonical rpc down")
+
+        monkeypatch.setattr(monitor_env, "get_bridge_withdraw_transactions", _fetch)
+        monkeypatch.setattr(monitor_env, "_fetch_withdraw_tx", _canonical_boom)
+
+        summary = await monitor_env.poll_withdrawals_once()
+        assert summary["error"] == 1
+        row = get_withdrawal_by_ait_tx_hash(tx["tx_hash"])
+        assert row is not None
+        assert row["status"] == "awaiting_depth"
+        # #3338 composition: even scan-error rows carry the best-effort
+        # reserve estimate when pricing itself is healthy.
+        assert Decimal(str(row["amount_eth"])) == Decimal("0.001")
+
+    @pytest.mark.asyncio
+    async def test_existing_row_left_authoritative(self, monitor_env):
+        """A row that already exists (e.g. a priced 'pending' row whose
+        release raised mid-flight) is left untouched — the error-ledger
+        must not downgrade it to awaiting_depth."""
+        tx_hash = "0x" + "33" * 32
+        insert_withdrawal(
+            ait_tx_hash=tx_hash,
+            from_address="0x" + "11" * 20,
+            eth_address="0x" + "22" * 20,
+            amount_ait=Decimal("10"),
+            fee_ait=Decimal("0.05"),
+            net_ait=Decimal("9.95"),
+            amount_eth=Decimal("0.001"),
+            status="pending",
+        )
+        await monitor_env._ledger_error_withdrawal(
+            {
+                "tx_hash": tx_hash,
+                "sender": "0x" + "11" * 20,
+                "payload": {"eth_address": "0x" + "22" * 20},
+                "value": 10**18,
+                "block_height": 50,
+            }
+        )
+        row = get_withdrawal_by_ait_tx_hash(tx_hash)
+        assert row["status"] == "pending"
+        assert Decimal(str(row["amount_eth"])) == Decimal("0.001")
+
+
+class TestRejectedThenSealed:
+    """#3326/AUDIT-WALLET-WITHDRAW-REJECTED-THEN-SEALED-ORPHANED-1: an
+    apply-rejected listing (status 'rejected', no block_height — documented
+    non-terminal) was ledgered 'orphaned' for good; when the identical tx
+    later sealed (#2745 flips the chain row to confirmed) the scan deduped
+    it 'duplicate' — the burned AIT was never paid out or refunded."""
+
+    def _unsealed_tx(self, tx_id: int, status: str) -> dict:
+        return {
+            "transaction_id": tx_id,
+            "tx_hash": f"0x{tx_id:064x}",
+            "hash": f"0x{tx_id:064x}",
+            "block_height": None,
+            "block_hash": None,
+            "status": status,
+            "sender": "0x" + "11" * 20,
+            "from": "0x" + "11" * 20,
+            "payload": {"eth_address": "0x" + "22" * 20},
+            "value": 10**18,
+            "type": "BRIDGE_WITHDRAW",
+        }
+
+    @pytest.mark.parametrize("bad_status", ["rejected", "pending", None])
+    @pytest.mark.asyncio
+    async def test_unsealed_nonconfirmed_listing_not_ledgered(self, monitor_env, bad_status):
+        """An unsealed non-confirmed listing is skipped entirely — no
+        ledger row, so the next scan re-evaluates it. 'rejected' is
+        documented non-terminal; 'pending'/missing-status unsealed rows
+        are the same class."""
+        tx = self._unsealed_tx(1, bad_status)
+        outcome = await monitor_env._process_withdrawal(tx, head_height=200)
+        assert outcome == "awaiting_seal"
+        assert get_withdrawal_by_ait_tx_hash(tx["tx_hash"]) is None
+
+    @pytest.mark.asyncio
+    async def test_sealed_nonconfirmed_still_orphans(self, monitor_env):
+        """The orphan rule narrows, it does not disappear: a SEALED
+        non-confirmed row ('failed' carries a block_height — terminal)
+        still ledgers 'orphaned' with no refund."""
+        tx = self._unsealed_tx(2, "failed")
+        tx["block_height"] = 100
+        tx["block_hash"] = "0x" + "ab" * 32
+        outcome = await monitor_env._process_withdrawal(tx, head_height=200)
+        assert outcome == "orphaned"
+        assert get_withdrawal_by_ait_tx_hash(tx["tx_hash"])["status"] == "orphaned"
+
+    @pytest.mark.asyncio
+    async def test_rejected_canonical_view_parks_awaiting_depth(self, monitor_env, monkeypatch):
+        """canonical_recheck_verdict treats 'rejected' like 'pending': the
+        apply-rejected canonical view is unsealed, not a dead burn — the
+        row waits for re-seal instead of orphaning."""
+        monkeypatch.setattr(monitor_env, "WITHDRAW_SEAL_DEPTH", 3)
+        tx = TestWithdrawSealDepth()._tx(3, 50)
+
+        async def _rejected(h):
+            return {"tx_hash": tx["tx_hash"], "status": "rejected"}
+
+        monkeypatch.setattr(monitor_env, "_fetch_withdraw_tx", _rejected)
+        outcome = await monitor_env._process_withdrawal(tx, head_height=100)
+        assert outcome == "awaiting_depth"
+        row = get_withdrawal_by_ait_tx_hash(tx["tx_hash"])
+        assert row["status"] == "awaiting_depth"
+
+    @pytest.mark.asyncio
+    async def test_drain_keeps_rejected_canonical_row_waiting(self, monitor_env, monkeypatch):
+        """An awaiting_depth row whose canonical view reads 'rejected'
+        stays put — never orphaned while the tx may still seal."""
+        released = TestWithdrawSealDepth()._wire_poll(monitor_env, monkeypatch, head=200)
+        ait = f"0x{8:064x}"
+        insert_withdrawal(
+            ait_tx_hash=ait,
+            from_address="0x" + "11" * 20,
+            eth_address="0x" + "22" * 20,
+            amount_ait=Decimal("1"),
+            fee_ait=Decimal("0"),
+            net_ait=Decimal("1"),
+            amount_eth=Decimal("0"),
+            status="awaiting_depth",
+            ait_block_height=190,
+            ait_block_hash="0x" + "ab" * 32,
+        )
+
+        async def _rejected(h):
+            return {"tx_hash": ait, "status": "rejected"}
+
+        async def _fetch(before_id=None):
+            return []
+
+        monkeypatch.setattr(monitor_env, "_fetch_withdraw_tx", _rejected)
+        monkeypatch.setattr(monitor_env, "get_bridge_withdraw_transactions", _fetch)
+
+        drained = await monitor_env._drain_awaiting_depth(200)
+        assert drained["still_waiting"] == 1
+        assert drained["orphaned"] == 0
+        assert get_withdrawal_by_ait_tx_hash(ait)["status"] == "awaiting_depth"
+        assert released == []
+
+    @pytest.mark.asyncio
+    async def test_confirmed_row_supersedes_orphaned(self, monitor_env, monkeypatch):
+        """The audit's core: a row orphaned on the rejected listing is
+        corrected in place when the identical tx seals confirmed — it
+        re-enters awaiting_depth and releases through the normal path."""
+        released = TestWithdrawSealDepth()._wire_poll(monitor_env, monkeypatch, head=100)
+        tx = TestWithdrawSealDepth()._tx(4, 50)
+        # The stale row the old code left behind.
+        insert_withdrawal(
+            ait_tx_hash=tx["tx_hash"],
+            from_address=tx["sender"],
+            eth_address="0x" + "22" * 20,
+            amount_ait=Decimal("1"),
+            fee_ait=Decimal("0"),
+            net_ait=Decimal("1"),
+            amount_eth=Decimal("0"),
+            status="orphaned",
+            error="AIT leg sealed with status 'rejected' — no value moved, nothing owed",
+            ait_block_height=None,
+            ait_block_hash=None,
+        )
+
+        async def _canonical(h):
+            return {"block_height": 50, "block_hash": tx["block_hash"], "status": "confirmed"}
+
+        monkeypatch.setattr(monitor_env, "_fetch_withdraw_tx", _canonical)
+        outcome = await monitor_env._process_withdrawal(tx, head_height=100)
+        assert outcome == "awaiting_depth"
+        row = get_withdrawal_by_ait_tx_hash(tx["tx_hash"])
+        assert row["status"] == "awaiting_depth"
+        assert row["ait_block_height"] == 50
+        assert "superseded" in (row["error"] or "")
+
+        # The drain promotes and releases it — the payout is no longer lost.
+        async def _fetch(before_id=None):
+            return []
+
+        monkeypatch.setattr(monitor_env, "get_bridge_withdraw_transactions", _fetch)
+        await monitor_env.poll_withdrawals_once()
+        assert len(released) == 1
+        assert get_withdrawal_by_ait_tx_hash(tx["tx_hash"])["status"] == "releasing"
+
+    @pytest.mark.asyncio
+    async def test_orphaned_row_not_superseded_by_unconfirmed_tx(self, monitor_env):
+        """Supersede is confirmed-only: an orphaned row meeting a still-
+        unconfirmed listing stays 'duplicate' — terminal stays terminal
+        until the chain proves the burn."""
+        tx = self._unsealed_tx(5, "rejected")
+        insert_withdrawal(
+            ait_tx_hash=tx["tx_hash"],
+            from_address=tx["sender"],
+            eth_address="0x" + "22" * 20,
+            amount_ait=Decimal("1"),
+            fee_ait=Decimal("0"),
+            net_ait=Decimal("1"),
+            amount_eth=Decimal("0"),
+            status="orphaned",
+        )
+        outcome = await monitor_env._process_withdrawal(tx, head_height=200)
+        assert outcome == "duplicate"
+        assert get_withdrawal_by_ait_tx_hash(tx["tx_hash"])["status"] == "orphaned"
+
+
+class TestAwaitingDepthPreIntentFailures:
+    """#3327: a transient failure BEFORE any release intent persists must
+    leave the row for the next poll — never reach _resolve_release_failure,
+    which reads 'no intent recorded' as proven not_sent and refunds a burn
+    that may still be shallow or reorgable (the double credit)."""
+
+    @staticmethod
+    def _awaiting_row(ait: str) -> None:
+        insert_withdrawal(
+            ait_tx_hash=ait,
+            from_address="0x" + "11" * 20,
+            eth_address="0x" + "22" * 20,
+            amount_ait=Decimal("1"),
+            fee_ait=Decimal("0"),
+            net_ait=Decimal("1"),
+            amount_eth=Decimal("0"),
+            status="awaiting_depth",
+            ait_block_height=100,
+            ait_block_hash="0x" + "ab" * 32,
+        )
+
+    @staticmethod
+    def _confirmed(h):
+        async def _c(h_):
+            return {"block_height": 100, "block_hash": "0x" + "ab" * 32, "status": "confirmed"}
+
+        return _c
+
+    @pytest.mark.asyncio
+    async def test_connect_error_leaves_row_and_never_resolves(self, monitor_env, monkeypatch):
+        """The audit pin: ConnectError inside _fetch_withdraw_tx — the row
+        stays awaiting_depth, the resolver is never invoked, and the next
+        healthy poll releases normally."""
+        import httpx
+        from unittest.mock import AsyncMock
+
+        from wallet_app.bridge.bridge_db import update_withdrawal_status
+
+        ait = "0x" + "f" * 64
+        self._awaiting_row(ait)
+        resolve = AsyncMock()
+        monkeypatch.setattr(monitor_env, "_resolve_release_failure", resolve)
+
+        async def _down(h):
+            raise httpx.ConnectError("rpc down", request=httpx.Request("GET", "http://localhost:0/rpc"))
+
+        released = []
+
+        async def _release(wid, h, addr, amt, **kw):
+            released.append(h)
+            update_withdrawal_status(h, "releasing", eth_tx_hash="0x" + "cc" * 32, release_nonce=7)
+            return "0x" + "cc" * 32
+
+        monkeypatch.setattr(monitor_env, "_fetch_withdraw_tx", _down)
+        monkeypatch.setattr(monitor_env, "_release_eth_for_withdrawal", _release)
+
+        async def _price(gross):
+            return {"amount_eth": Decimal("0.001"), "fee_ait": Decimal("0.05"), "net_ait": gross - Decimal("0.05")}
+
+        monkeypatch.setattr(monitor_env, "calculate_eth_amount", _price)
+
+        drained = await monitor_env._drain_awaiting_depth(200)
+        assert drained["still_waiting"] == 1
+        assert drained["orphaned"] == 0
+        row = get_withdrawal_by_ait_tx_hash(ait)
+        assert row["status"] == "awaiting_depth"
+        resolve.assert_not_awaited()
+        assert released == []
+
+        # RPC recovers — the next drain promotes and releases the same row.
+        monkeypatch.setattr(monitor_env, "_fetch_withdraw_tx", self._confirmed(200))
+        await monitor_env._drain_awaiting_depth(200)
+        assert get_withdrawal_by_ait_tx_hash(ait)["status"] == "releasing"
+        assert released == [ait]
+
+    @pytest.mark.asyncio
+    async def test_pricing_fault_leaves_awaiting_depth_row(self, monitor_env, monkeypatch):
+        """A price-oracle fault inside the gate is pre-intent too — the
+        row keeps waiting instead of being failed+refunded."""
+        from unittest.mock import AsyncMock
+
+        ait = "0x" + "e" * 64
+        self._awaiting_row(ait)
+        resolve = AsyncMock()
+        monkeypatch.setattr(monitor_env, "_resolve_release_failure", resolve)
+        monkeypatch.setattr(monitor_env, "_fetch_withdraw_tx", self._confirmed(200))
+
+        async def _price_boom(gross):
+            raise RuntimeError("price oracle down")
+
+        monkeypatch.setattr(monitor_env, "calculate_eth_amount", _price_boom)
+
+        drained = await monitor_env._drain_awaiting_depth(200)
+        assert drained["still_waiting"] == 1
+        assert get_withdrawal_by_ait_tx_hash(ait)["status"] == "awaiting_depth"
+        resolve.assert_not_awaited()
+
+    @pytest.mark.asyncio
+    async def test_pre_intent_release_fault_leaves_pending_row(self, monitor_env, monkeypatch):
+        """The gate CAS'd the row to 'pending', then the release attempt
+        died before persisting an intent (gas oracle down) — the row must
+        stay 'pending' for the pending-release drain, not fail+refund."""
+        from unittest.mock import AsyncMock
+
+        from wallet_app.bridge.bridge_db import update_withdrawal_status
+
+        ait = "0x" + "d" * 64
+        self._awaiting_row(ait)
+        resolve = AsyncMock()
+        monkeypatch.setattr(monitor_env, "_resolve_release_failure", resolve)
+        monkeypatch.setattr(monitor_env, "_fetch_withdraw_tx", self._confirmed(200))
+
+        async def _price(gross):
+            return {"amount_eth": Decimal("0.001"), "fee_ait": Decimal("0.05"), "net_ait": gross - Decimal("0.05")}
+
+        monkeypatch.setattr(monitor_env, "calculate_eth_amount", _price)
+
+        async def _release_no_intent(wid, h, addr, amt, **kw):
+            raise RuntimeError("gas oracle down")
+
+        monkeypatch.setattr(monitor_env, "_release_eth_for_withdrawal", _release_no_intent)
+
+        drained = await monitor_env._drain_awaiting_depth(200)
+        assert drained["still_waiting"] == 1
+        row = get_withdrawal_by_ait_tx_hash(ait)
+        assert row["status"] == "pending"  # priced + CAS'd, awaiting retry
+        assert row["release_nonce"] is None and not row["eth_tx_hash"]
+        resolve.assert_not_awaited()
+
+        # The pending-release drain owns the retry once the fault clears.
+        released = []
+
+        async def _release_ok(wid, h, addr, amt, **kw):
+            released.append(h)
+            update_withdrawal_status(h, "releasing", eth_tx_hash="0x" + "cc" * 32, release_nonce=7)
+            return "0x" + "cc" * 32
+
+        monkeypatch.setattr(monitor_env, "_release_eth_for_withdrawal", _release_ok)
+        await monitor_env._drain_pending_releases()
+        assert released == [ait]
+
+    @pytest.mark.asyncio
+    async def test_post_intent_failure_still_reaches_resolver(self, monitor_env, monkeypatch):
+        """Control: once the intent persisted (nonce + deterministic hash),
+        a broadcast failure legitimately reaches _resolve_release_failure —
+        the on-chain verifier owns the outcome from there."""
+        from unittest.mock import AsyncMock
+
+        from wallet_app.bridge.bridge_db import update_withdrawal_status
+
+        ait = "0x" + "c" * 64
+        self._awaiting_row(ait)
+        resolve = AsyncMock()
+        monkeypatch.setattr(monitor_env, "_resolve_release_failure", resolve)
+        monkeypatch.setattr(monitor_env, "_fetch_withdraw_tx", self._confirmed(200))
+
+        async def _price(gross):
+            return {"amount_eth": Decimal("0.001"), "fee_ait": Decimal("0.05"), "net_ait": gross - Decimal("0.05")}
+
+        monkeypatch.setattr(monitor_env, "calculate_eth_amount", _price)
+
+        async def _release_post_intent(wid, h, addr, amt, **kw):
+            update_withdrawal_status(h, "releasing", eth_tx_hash="0x" + "cc" * 32, release_nonce=7)
+            raise RuntimeError("broadcast dropped")
+
+        monkeypatch.setattr(monitor_env, "_release_eth_for_withdrawal", _release_post_intent)
+
+        drained = await monitor_env._drain_awaiting_depth(200)
+        assert drained["still_waiting"] == 1
+        resolve.assert_awaited_once()
+        assert resolve.await_args.args[0] == ait
+
+
+class TestPreIntentReleaseFailures:
+    """#3328: a transient pre-intent failure (gas/estimate RPC, balance
+    read, release key, flock) must never reach the not-sent resolver —
+    the row stays open and a later poll retries the release."""
+
+    def _wire_real_release(self, monitor_env, monkeypatch, head=100):
+        """Poll wiring like TestWithdrawSealDepth._wire_poll but keeps the
+        REAL _release_eth_for_withdrawal — the failure under test lives
+        inside it."""
+        monkeypatch.setattr(monitor_env, "BRIDGE_ENABLED", True)
+        monkeypatch.setattr(monitor_env, "WITHDRAW_ENABLED", True)
+        monkeypatch.setattr(monitor_env, "WITHDRAW_SEAL_DEPTH", 3)
+
+        async def _resume():
+            return {"completed": 0, "failed": 0, "parked": 0, "still_open": 0}
+
+        async def _head():
+            return head
+
+        monkeypatch.setattr(monitor_env, "_resume_unfinished_releases", _resume)
+        monkeypatch.setattr(monitor_env, "_fetch_chain_head_height", _head)
+
+        async def _price(gross):
+            return {"amount_eth": Decimal("0.001"), "fee_ait": Decimal("0.05"), "net_ait": gross - Decimal("0.05")}
+
+        monkeypatch.setattr(monitor_env, "calculate_eth_amount", _price)
+
+        async def _canonical(h):
+            return {"block_height": 50, "block_hash": "0x" + "ab" * 32, "status": "confirmed"}
+
+        monkeypatch.setattr(monitor_env, "_fetch_withdraw_tx", _canonical)
+
+        async def _fetch(before_id=None):
+            if before_id is None:
+                return [
+                    {
+                        "transaction_id": 1,
+                        "tx_hash": "0x" + "01" * 32,
+                        "hash": "0x" + "01" * 32,
+                        "block_height": 50,
+                        "block_hash": "0x" + "ab" * 32,
+                        "status": "confirmed",
+                        "sender": "0x" + "11" * 20,
+                        "from": "0x" + "11" * 20,
+                        "payload": {"eth_address": "0x" + "22" * 20},
+                        "value": 10**18,
+                        "type": "BRIDGE_WITHDRAW",
+                    }
+                ]
+            return []
+
+        monkeypatch.setattr(monitor_env, "get_bridge_withdraw_transactions", _fetch)
+
+    @pytest.mark.asyncio
+    async def test_transient_gas_rpc_leaves_row_pending_for_retry(self, monitor_env, monkeypatch):
+        import httpx
+
+        self._wire_real_release(monitor_env, monkeypatch)
+
+        async def _coro(value):
+            return value
+
+        monkeypatch.setattr(monitor_env, "_eth_balance", lambda address: asyncio.ensure_future(_coro(Decimal("0.1"))))
+
+        async def _gas_down():
+            raise httpx.ConnectError("rpc down")
+
+        monkeypatch.setattr(monitor_env, "_eth_gas_price", _gas_down)
+
+        resolved = []
+
+        async def _resolve_spy(*args, **kwargs):
+            resolved.append(args)
+
+        monkeypatch.setattr(monitor_env, "_resolve_release_failure", _resolve_spy)
+
+        await monitor_env.poll_withdrawals_once()
+        row = get_withdrawal_by_ait_tx_hash("0x" + "01" * 32)
+        # Pre-intent failure: the row stays 'pending' — ledgered, never
+        # refunded, never resolved as not_sent.
+        assert row["status"] == "pending"
+        assert not row["eth_tx_hash"] and row["release_nonce"] is None
+        assert not row["refund_tx_hash"]
+        assert resolved == []
+
+        # RPC heals — the pending-release drain retries and releases.
+        monkeypatch.setattr(monitor_env, "_eth_gas_price", lambda: asyncio.ensure_future(_coro(1_000_000_000)))
+
+        async def _nonce(address):
+            return 7
+
+        async def _broadcast(raw):
+            return "0x" + "ee" * 32
+
+        monkeypatch.setattr(monitor_env, "_eth_nonce", _nonce)
+        monkeypatch.setattr(monitor_env, "_broadcast_release_tx", _broadcast)
+
+        await monitor_env.poll_withdrawals_once()
+        row = get_withdrawal_by_ait_tx_hash("0x" + "01" * 32)
+        assert row["status"] == "releasing"
+        assert row["eth_tx_hash"]
+
+    @pytest.mark.asyncio
+    async def test_low_float_parks_insufficient_reserve_and_drains(self, monitor_env, monkeypatch):
+        self._wire_real_release(monitor_env, monkeypatch)
+
+        async def _coro(value):
+            return value
+
+        # Float passes the payout-fraction cap (0.001 <= 0.004*0.5) but not
+        # the reserve floor: required = 0.001 + gas ~= 0.0011 and
+        # available - required = 0.0029 < ETH_WITHDRAW_MIN_RESERVE 0.005.
+        monkeypatch.setattr(monitor_env, "_eth_balance", lambda address: asyncio.ensure_future(_coro(Decimal("0.004"))))
+        monkeypatch.setattr(monitor_env, "_eth_gas_price", lambda: asyncio.ensure_future(_coro(1_000_000_000)))
+
+        await monitor_env.poll_withdrawals_once()
+        row = get_withdrawal_by_ait_tx_hash("0x" + "01" * 32)
+        assert row["status"] == "insufficient_reserve"
+        assert "insufficient ETH reserve" in (row["error"] or "")
+
+        # The pending-release drain picks the parked row up once the
+        # float recovers.
+        monkeypatch.setattr(monitor_env, "_eth_balance", lambda address: asyncio.ensure_future(_coro(Decimal("0.1"))))
+
+        async def _nonce(address):
+            return 7
+
+        async def _broadcast(raw):
+            return "0x" + "ee" * 32
+
+        monkeypatch.setattr(monitor_env, "_eth_nonce", _nonce)
+        monkeypatch.setattr(monitor_env, "_broadcast_release_tx", _broadcast)
+
+        await monitor_env.poll_withdrawals_once()
+        row = get_withdrawal_by_ait_tx_hash("0x" + "01" * 32)
+        assert row["status"] == "releasing"
+        assert row["eth_tx_hash"]
+
+
+class TestRefundIntentPersist:
+    """#3330: the deterministic refund envelope hash persists BEFORE
+    broadcast; a chain_probe adopts an existing refund instead of
+    double-paying."""
+
+    @pytest.mark.asyncio
+    async def test_intent_hash_persisted_when_submit_fails(self, monitor_env, seed_withdrawal, monkeypatch):
+        import wallet_app.bridge.bridge_db as bridge_db
+
+        bridge_db.update_withdrawal_status(seed_withdrawal, "failed", error="refund failed: rpc down")
+
+        monkeypatch.setattr(monitor_env, "_refund_nonce", lambda: _coro_value(5))
+        monkeypatch.setattr(monitor_env, "resolve_chain_id", lambda: "test-chain")
+
+        def _post(json_payload):
+            return _FakeHttpResp({"detail": "node error"}, status_code=500)
+
+        def _factory(timeout=None, **kwargs):
+            return _FakeHttpClient({("POST", "/rpc/transaction"): _post})
+
+        monkeypatch.setattr(monitor_env.httpx, "AsyncClient", _factory)
+
+        await monitor_env._refund_withdrawal(
+            ait_tx_hash=seed_withdrawal,
+            user="0x1111111111111111111111111111111111111111",
+            gross_ait=Decimal("10"),
+            reason="release failed",
+            expected_statuses={"failed"},
+        )
+
+        record = get_withdrawal_by_ait_tx_hash(seed_withdrawal)
+        # 'failed' keeps the persisted intent hash — refund-retry can now
+        # prove on chain whether the refund exists instead of paying twice.
+        assert record["status"] == "failed"
+        assert record["refund_tx_hash"] is not None
+        assert record["refund_tx_hash"].startswith("0x") and len(record["refund_tx_hash"]) == 66
+        assert "refund failed" in (record["error"] or "")
+
+    @pytest.mark.asyncio
+    async def test_chain_probe_adopts_existing_refund(self, monitor_env, seed_withdrawal, monkeypatch):
+        import wallet_app.bridge.bridge_db as bridge_db
+
+        bridge_db.update_withdrawal_status(seed_withdrawal, "failed", error="refund failed: rpc down")
+
+        async def _no_submit(*args, **kwargs):
+            raise AssertionError("must not submit — refund already on chain")
+
+        monkeypatch.setattr(monitor_env, "_submit_bridge_refund", _no_submit)
+
+        async def _probe():
+            return "0x" + "77" * 32
+
+        await monitor_env._refund_withdrawal(
+            ait_tx_hash=seed_withdrawal,
+            user="0x1111111111111111111111111111111111111111",
+            gross_ait=Decimal("10"),
+            reason="operator refund-retry",
+            expected_statuses={"failed"},
+            chain_probe=_probe,
+        )
+
+        record = get_withdrawal_by_ait_tx_hash(seed_withdrawal)
+        assert record["status"] == "refunded"
+        assert record["refund_tx_hash"] == "0x" + "77" * 32
+
+    @pytest.mark.asyncio
+    async def test_intent_cas_loss_aborts_broadcast(self, monitor_env, monkeypatch):
+        posts = []
+
+        def _post(json_payload):
+            posts.append(dict(json_payload))
+            return _FakeHttpResp({"transaction_hash": "0x" + "ee" * 32})
+
+        monkeypatch.setattr(monitor_env, "_refund_nonce", lambda: _coro_value(5))
+        monkeypatch.setattr(monitor_env, "resolve_chain_id", lambda: "test-chain")
+
+        def _factory(timeout=None, **kwargs):
+            return _FakeHttpClient({("POST", "/rpc/transaction"): _post})
+
+        monkeypatch.setattr(monitor_env.httpx, "AsyncClient", _factory)
+
+        with pytest.raises(RuntimeError, match="intent"):
+            await monitor_env._submit_bridge_refund("0x" + "22" * 20, Decimal("1"), on_intent=lambda h: False)
+        assert posts == []
+
+
+class TestUnresolvableLogOnce:
+    """#3332: an unresolvable row reports ERROR once per process, then
+    stays at debug — the resume pass must not spam every poll."""
+
+    @pytest.mark.asyncio
+    async def test_nonce_consumed_errors_once_then_quiet(self, monitor_env, monkeypatch, caplog):
+        row = {
+            "ait_tx_hash": "0x" + "77" * 32,
+            "eth_tx_hash": "0x" + "88" * 32,
+            "release_nonce": 5,
+        }
+
+        async def _rpc(method: str, params: list):
+            return hex(9)  # latest=9 > nonce=5 -> consumed, every call
+
+        monkeypatch.setattr(monitor_env, "_eth_rpc", _rpc)
+        monitor_env._UNRESOLVABLE_LOGGED.clear()
+
+        with caplog.at_level(logging.DEBUG, logger="wallet_app.bridge.bridge_withdraw_monitor"):
+            for _ in range(3):
+                outcome, reason = await monitor_env._release_nonce_outcome(row)
+        assert (outcome, reason) == ("unknown", "nonce_consumed")
+        errors = [r for r in caplog.records if r.levelno >= logging.ERROR]
+        assert len(errors) == 1
+        assert "nonce 5 consumed" in errors[0].getMessage()
+
+    def test_log_unresolvable_dedupes_per_row_and_reason(self, monitor_env, caplog):
+        monitor_env._UNRESOLVABLE_LOGGED.clear()
+        with caplog.at_level(logging.DEBUG, logger="wallet_app.bridge.bridge_withdraw_monitor"):
+            monitor_env._log_unresolvable("0xh1", "nonce_consumed", "first %s", "x")
+            monitor_env._log_unresolvable("0xh1", "nonce_consumed", "repeat %s", "x")
+            monitor_env._log_unresolvable("0xh1", "verify_error", "other reason %s", "x")
+            monitor_env._log_unresolvable("0xh2", "nonce_consumed", "other row %s", "x")
+        errors = [r for r in caplog.records if r.levelno >= logging.ERROR]
+        assert len(errors) == 3  # first, new reason, new row — the repeat stayed debug
+
+
+class TestConfirmReleaseAbsence:
+    """#3333: the second-endpoint absence proof behind absent_expired."""
+
+    _ROW = {"ait_tx_hash": "0xh", "eth_tx_hash": "0x" + "ab" * 32, "release_nonce": 7}
+
+    @pytest.mark.asyncio
+    async def test_unset_verify_url_confirms_nothing(self, monitor_env, monkeypatch):
+        monkeypatch.setattr(monitor_env, "ETH_VERIFY_RPC_URL", "")
+        assert await monitor_env._confirm_release_absence(self._ROW) is False
+
+    @pytest.mark.asyncio
+    async def test_agreeing_absence_confirms(self, monitor_env, monkeypatch):
+        monkeypatch.setattr(monitor_env, "ETH_VERIFY_RPC_URL", "http://verify.test")
+
+        async def _rpc_url(url, method, params):
+            if method == "eth_getTransactionCount":
+                return hex(7)  # nonce 7 still free on both tags
+            return None  # no receipt, no tx
+
+        monkeypatch.setattr(monitor_env, "_eth_rpc_url", _rpc_url)
+        assert await monitor_env._confirm_release_absence(self._ROW) is True
+
+    @pytest.mark.asyncio
+    async def test_visible_tx_on_second_endpoint_refuses(self, monitor_env, monkeypatch):
+        monkeypatch.setattr(monitor_env, "ETH_VERIFY_RPC_URL", "http://verify.test")
+
+        async def _rpc_url(url, method, params):
+            if method == "eth_getTransactionByHash":
+                return {"hash": self._ROW["eth_tx_hash"]}
+            if method == "eth_getTransactionCount":
+                return hex(7)
+            return None
+
+        monkeypatch.setattr(monitor_env, "_eth_rpc_url", _rpc_url)
+        assert await monitor_env._confirm_release_absence(self._ROW) is False
+
+    @pytest.mark.asyncio
+    async def test_consumed_nonce_on_second_endpoint_refuses(self, monitor_env, monkeypatch):
+        monkeypatch.setattr(monitor_env, "ETH_VERIFY_RPC_URL", "http://verify.test")
+
+        async def _rpc_url(url, method, params):
+            if method == "eth_getTransactionCount":
+                return hex(9)  # latest=9 > recorded nonce 7
+            return None
+
+        monkeypatch.setattr(monitor_env, "_eth_rpc_url", _rpc_url)
+        assert await monitor_env._confirm_release_absence(self._ROW) is False
+
+    @pytest.mark.asyncio
+    async def test_rpc_error_confirms_nothing(self, monitor_env, monkeypatch):
+        monkeypatch.setattr(monitor_env, "ETH_VERIFY_RPC_URL", "http://verify.test")
+
+        async def _rpc_url(url, method, params):
+            raise RuntimeError("endpoint down")
+
+        monkeypatch.setattr(monitor_env, "_eth_rpc_url", _rpc_url)
+        assert await monitor_env._confirm_release_absence(self._ROW) is False

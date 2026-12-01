@@ -33,6 +33,7 @@ from agent_app.services.chain_escrow import reconcile_rejected_refund  # noqa: E
 from agent_app.services.orphan_escrow_sweeper import OrphanedTaskEscrowSweeper  # noqa: E402
 
 from aitbc.crypto import EscrowStatus, PaymentEscrow  # noqa: E402
+from aitbc.utils.units import units_to_ait  # noqa: E402
 
 CHAIN_ID = "ait-test-chain"
 TASK_ID = "atask_3006_orphan"
@@ -50,7 +51,7 @@ def _live_record() -> dict:
         "status": "locked",
         "buyer": "0xBuyer",
         "provider": "0xAgent",
-        "amount": "0.05",
+        "amount": str(units_to_ait(100)),  # #3381: record must match the row
         "released_amount": "0",
         "lock_tx_hash": LOCK_TX,
         "created_at": "2026-11-26T15:00:00+00:00",
@@ -151,7 +152,7 @@ def test_rejected_orphan_refund_retries_on_chain(monkeypatch):
 
     # The refund tx dies on-chain; the reconcile proves it and restores LOCKED.
     rejected_rpc = _StubChain(tx_status={REFUND_TX: {"status": "rejected", "rejected_reason": "nonce too low"}})
-    assert reconcile_rejected_refund(rejected_rpc, entry) is True
+    assert reconcile_rejected_refund(rejected_rpc, entry, escrow) is True
     refreshed = escrow.get_escrow(entry.escrow_id)
     assert refreshed.status == EscrowStatus.LOCKED
     assert refreshed.tx_hash_lock == LOCK_TX  # the backfill survived the transition

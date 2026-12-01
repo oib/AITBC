@@ -557,6 +557,55 @@ async def _find_existing_refund(job_id: str) -> str | None:
     return None
 
 
+def _seal_tx_payload(tx: dict) -> dict:
+    payload = tx.get("payload") or {}
+    if isinstance(payload, str):
+        try:
+            payload = _er.json.loads(payload)
+        except (TypeError, ValueError):
+            payload = {}
+    return payload if isinstance(payload, dict) else {}
+
+
+def _seal_state_from_tx(tx: dict, tx_type: str, job_id: str) -> str:
+    if tx.get("type") != tx_type or _seal_tx_payload(tx).get("job_id") != job_id:
+        return "absent"
+    status = tx.get("status")
+    if status == "confirmed" and tx.get("block_height") is not None:
+        return "sealed"
+    if status == "rejected":
+        return "rejected"
+    return "pending"
+
+
+async def _settlement_tx_seal_state(tx_hash: str, job_id: str, tx_type: str) -> str:
+    """Seal state of one settlement tx hash: ``sealed``/``rejected``/``pending``/``absent``/``unknown``.
+
+    #3502: the release route marks the escrow row only for a leg that
+    sealed — mempool acceptance is not settlement. ``sealed`` requires a
+    confirmed row bound to this job and tx type; ``rejected``/``absent``
+    mean the leg is dead (apply refusal or never admitted); ``pending``
+    covers mempool-held entries; ``unknown`` is a probe failure the
+    caller must not confuse with "not sealed".
+    """
+    try:
+        r = await _er.SharedHttpClient.get(f"{_er._HUB_RPC_URL}/transaction/{tx_hash}?chain_id={_chain_id()}", timeout=5.0)
+    except _er._HTTP_PROBE_ERRORS as e:
+        _er._logger.warning("%s seal probe failed for %s: %s", tx_type, tx_hash, e)
+        return "unknown"
+    if r.status_code == 404:
+        return "absent"
+    if r.status_code != 200:
+        return "unknown"
+    try:
+        tx = r.json() or {}
+    except (TypeError, ValueError):
+        return "unknown"
+    if not isinstance(tx, dict):
+        return "unknown"
+    return _seal_state_from_tx(tx, tx_type, job_id)
+
+
 def _fee_sweep_enabled() -> bool:
     return _er.os.getenv("ESCROW_FEE_SWEEP_ENABLED", "").strip().lower() in ("1", "true", "yes", "on")
 

@@ -9,6 +9,7 @@ the monitor's field names; callers see one consistent dict shape.
 import logging
 import os
 import sqlite3
+import time
 import uuid
 from collections.abc import Collection
 from contextlib import closing
@@ -17,12 +18,43 @@ from decimal import ROUND_DOWN, Decimal
 from enum import StrEnum
 from typing import Any
 
+
 # AITBC_DATA_DIR wins over the operator-facing DATA_DIR override (admin.py
 # documents bare DATA_DIR for pointing admin commands at a copied DB): the
 # namespaced var is what test isolation and service env files set, so a suite
 # must bind the scratch dir, not the live deposits file.
-DATA_DIR = os.getenv("AITBC_DATA_DIR", os.getenv("DATA_DIR", "/var/lib/aitbc"))
-DB_PATH = (os.getenv("BRIDGE_DEPOSITS_DB") or "").strip() or os.path.join(DATA_DIR, "data", "bridge_deposits.db")
+def _resolve_paths() -> tuple[str, str]:
+    data_dir = os.getenv("AITBC_DATA_DIR", os.getenv("DATA_DIR", "/var/lib/aitbc"))
+    db_path = (os.getenv("BRIDGE_DEPOSITS_DB") or "").strip() or os.path.join(data_dir, "data", "bridge_deposits.db")
+    return data_dir, db_path
+
+
+DATA_DIR, DB_PATH = _resolve_paths()
+
+
+_PATH_ENV_VARS = ("BRIDGE_DEPOSITS_DB", "AITBC_DATA_DIR", "DATA_DIR")
+
+
+def refresh_paths(applied_env: dict[str, str] | None = None) -> None:
+    """Re-resolve ``DATA_DIR``/``DB_PATH`` from the environment (#3699).
+
+    The module-level constants are computed once at import, but
+    ``bridge_monitor.admin`` loads ``--env-file`` *after* importing this
+    module — without a refresh an env-file ``BRIDGE_DEPOSITS_DB`` /
+    ``AITBC_DATA_DIR`` / ``DATA_DIR`` is silently ignored and admin
+    commands hit the default (live) ledger. Every storage function reads
+    these globals at call time, so rebinding them here is sufficient.
+
+    ``applied_env`` is the set of variables the env file actually
+    populated (``_load_env_file``'s return). When it contains no path
+    variable the refresh is a no-op — an env file that only carries
+    keys/oracle settings must not clobber a ``DB_PATH`` pinned by the
+    caller (tests, embeds). ``None`` forces an unconditional re-resolve.
+    """
+    global DATA_DIR, DB_PATH
+    if applied_env is not None and not any(k in applied_env for k in _PATH_ENV_VARS):
+        return
+    DATA_DIR, DB_PATH = _resolve_paths()
 
 
 def try_admin_lock() -> int | None:
@@ -37,19 +69,56 @@ def try_admin_lock() -> int | None:
     at call time, so ``BRIDGE_DEPOSITS_DB``/``DATA_DIR`` overrides (and
     test monkeypatching) relocate it with the ledger.
 
-    Returns the lock fd (close to release) or None when another holder
-    has it — the sweep treats that as "skip this payout pass, retry next
-    cycle"; one-shot admin commands refuse outright.
+    Returns the lock fd (close to release) or None when the lock is
+    unavailable — another holder has it, or the file cannot be opened at
+    all (e.g. a root:root 0600 file left by a root-run admin command, #3698).
+    Both cases mean "defer": the sweep retries next cycle and one-shot
+    admin commands refuse outright. An unopenable lock additionally raises
+    a throttled CRITICAL naming the path and owner — it used to raise
+    OSError through the payout paths, burning deposit retry budgets.
     """
     import fcntl
 
-    fd = os.open(f"{DB_PATH}.admin.lock", os.O_RDWR | os.O_CREAT, 0o600)
+    lock_path = f"{DB_PATH}.admin.lock"
+    try:
+        fd = os.open(lock_path, os.O_RDWR | os.O_CREAT, 0o600)
+    except OSError as e:
+        _alert_admin_lock_unopenable(lock_path, e)
+        return None
     try:
         fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
     except OSError:
         os.close(fd)
         return None
     return fd
+
+
+_ADMIN_LOCK_ALERT_INTERVAL_S = 300.0
+_admin_lock_alert_last: dict[str, float] = {}
+
+
+def _alert_admin_lock_unopenable(lock_path: str, err: OSError) -> None:
+    """Throttled CRITICAL for an unopenable admin lock (#3698): the file
+    may be owned by another uid with mode 0600, which no amount of retry
+    fixes — an operator has to chown/chmod it."""
+    now = time.monotonic()
+    if now - _admin_lock_alert_last.get(lock_path, -_ADMIN_LOCK_ALERT_INTERVAL_S) < _ADMIN_LOCK_ALERT_INTERVAL_S:
+        return
+    _admin_lock_alert_last[lock_path] = now
+    owner = "unknown"
+    try:
+        import pwd
+
+        owner = pwd.getpwuid(os.stat(lock_path).st_uid).pw_name
+    except (ImportError, KeyError, OSError):
+        pass
+    logging.getLogger(__name__).critical(
+        "ALERT: admin lock %s cannot be opened (%s: %s, owner %s) — payout paths will defer every cycle until it is fixed",
+        lock_path,
+        err.__class__.__name__,
+        err,
+        owner,
+    )
 
 
 class BridgeDepositStatus(StrEnum):
@@ -448,23 +517,27 @@ def _validate_update_args(
 
 
 def _build_update_query(
-    updates: list[str], expected_statuses: Collection[BridgeDepositStatus | str] | None
+    updates: list[str],
+    expected_statuses: Collection[BridgeDepositStatus | str] | None,
+    expected_owner: str | None = None,
 ) -> tuple[str, list[Any]] | None:
     """Assemble the UPDATE ... WHERE clause. Returns (query, extra_params)
     or None when there is nothing to update."""
+    owner_clause = " AND owner = ?" if expected_owner is not None else ""
+    owner_params = [expected_owner] if expected_owner is not None else []
     if expected_statuses:
         expected = tuple(s.value if isinstance(s, BridgeDepositStatus) else str(s) for s in expected_statuses)
         query = (
             f"UPDATE eth_deposits SET {', '.join(updates)} "  # nosec
-            f"WHERE lower(tx_hash) IN (?, ?) AND status IN ({', '.join('?' for _ in expected)})"
+            f"WHERE lower(tx_hash) IN (?, ?) AND status IN ({', '.join('?' for _ in expected)}){owner_clause}"
         )
-        return query, list(expected)
+        return query, list(expected) + owner_params
     if not updates:
         return None
     # every `updates` entry is a hardcoded "column = ?" literal above; values are bound via params
     # lower() + both spellings: legacy rows may hold a bare or mixed-case hash (#668)
-    query = f"UPDATE eth_deposits SET {', '.join(updates)} WHERE lower(tx_hash) IN (?, ?)"  # nosec
-    return query, []
+    query = f"UPDATE eth_deposits SET {', '.join(updates)} WHERE lower(tx_hash) IN (?, ?){owner_clause}"  # nosec
+    return query, owner_params
 
 
 def update_deposit(
@@ -483,6 +556,7 @@ def update_deposit(
     rebroadcast_count: int | None = None,
     clear_fields: list[str] | None = None,
     expected_statuses: Collection[BridgeDepositStatus | str] | None = None,
+    expected_owner: str | None = None,
 ) -> bool:
     """Update bridge deposit record.
 
@@ -491,6 +565,9 @@ def update_deposit(
     so a stale writer cannot resurrect a row another writer already moved
     terminal (e.g. flip a written-off deposit back to SUBMITTED). rowcount
     0 -> False. Status values may be passed as the enum or its ``.value``.
+    ``expected_owner`` (#3696) additionally pins the row's ``owner`` column
+    so a gate decision taken on a just-created monitor row cannot land on a
+    wallet-owned row that raced into the same tx hash.
     """
     if status is not None:
         # #1919: wallet-vocabulary states ('verified', 'rejected') are not
@@ -538,7 +615,7 @@ def update_deposit(
 
         params.extend(_tx_hash_keys(eth_tx_hash))
 
-        built = _build_update_query(updates, expected_statuses)
+        built = _build_update_query(updates, expected_statuses, expected_owner)
         if built is None:
             return False
         query, extra_params = built
@@ -801,17 +878,25 @@ def record_outbound(
         return cursor.rowcount > 0
 
 
-def depositor_tx_hashes() -> dict[str, str]:
-    """Lowercased ``from_address`` -> ``tx_hash`` of every recorded deposit.
-
-    The refund-recipient set for outbound classification: a send from the
-    bridge wallet back to a recorded depositor is a refund, and the deposit
-    tx hash is the match evidence.
-    """
+def match_outbound_refund(to_address: str, value_wei: int) -> str | None:
+    """Match a positive send against a terminal unpaid deposit, not a payout in flight."""
+    if value_wei <= 0 or not to_address:
+        return None
     with closing(_db_connection()) as conn:
-        cursor = conn.cursor()
-        cursor.execute("SELECT from_address, tx_hash FROM eth_deposits")
-        return {str(addr).lower(): canon_tx_hash(str(tx)) for addr, tx in cursor.fetchall()}
+        rows = conn.execute(
+            """
+            SELECT tx_hash, amount_eth FROM eth_deposits
+            WHERE lower(from_address) = ? AND status IN (?, ?)
+              AND (ait_tx_hash IS NULL OR ait_tx_hash = '')
+              AND signed_tx IS NULL
+            ORDER BY created_at DESC, tx_hash DESC
+            """,
+            (to_address.lower(), BridgeDepositStatus.FAILED, BridgeDepositStatus.WRITTEN_OFF),
+        )
+        for tx_hash, amount_eth in rows:
+            if value_wei <= _outbound_row_wei(None, amount_eth):
+                return canon_tx_hash(tx_hash)
+    return None
 
 
 # Fixed literals only — never user input — so the identifier interpolation
@@ -878,6 +963,33 @@ def release_sources() -> dict[str, str]:
             for (h,) in cursor.fetchall():
                 out.setdefault(canon_tx_hash(h), label)
     return out
+
+
+def reclassify_outbound_releases() -> int:
+    """Upgrade provisional outbound rows when wallet-side release evidence arrives."""
+    sources = release_sources()
+    if not sources:
+        return 0
+    with closing(_db_connection()) as conn:
+        candidates = conn.execute("SELECT tx_hash FROM bridge_outbound WHERE kind IN ('refund', 'unidentified')").fetchall()
+        updates = []
+        for (tx_hash,) in candidates:
+            source = sources.get(canon_tx_hash(tx_hash))
+            if source is not None:
+                updates.append((source, source, source, tx_hash))
+        result = conn.executemany(
+            """
+            UPDATE bridge_outbound
+            SET kind = 'withdrawal', matched_deposit_tx = NULL,
+                note = CASE WHEN ? = '' THEN note
+                            WHEN COALESCE(note, '') = '' THEN ?
+                            ELSE note || '; ' || ? END
+            WHERE tx_hash = ? AND kind IN ('refund', 'unidentified')
+            """,
+            updates,
+        )
+        conn.commit()
+        return result.rowcount
 
 
 def release_tx_hashes() -> set[str]:

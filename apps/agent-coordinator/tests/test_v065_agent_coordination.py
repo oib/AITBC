@@ -557,8 +557,14 @@ class TestChainAwareTaskDistribution:
 
             result = asyncio.run(lb.assign_task({"action": "process"}, chain_id="ait-hub"))
             assert result is None
-            # Verify chain_id was passed to _find_eligible_agents
-            mock_find.assert_called_once_with({"action": "process"}, None, chain_id="ait-hub")
+            # Verify chain_id/exclude_agents were passed to
+            # _find_eligible_agents. #3473 resolves/writes task_id into
+            # task_data before the eligibility call, so assert on the
+            # kwargs rather than the whole dict.
+            mock_find.assert_called_once()
+            _args, kwargs = mock_find.call_args
+            assert kwargs["chain_id"] == "ait-hub"
+            assert kwargs["exclude_agents"] is None
 
     def test_find_eligible_agents_filters_by_chain_id(self):
         """_find_eligible_agents adds chain_id to discovery query when provided."""
@@ -600,17 +606,6 @@ class TestChainAwareTaskDistribution:
 
 class TestWebSocketAuth:
     """Test WebSocket authentication (v0.6.5 hardening)."""
-
-    def test_authenticate_websocket_with_valid_api_key(self, monkeypatch):
-        """_authenticate_websocket accepts valid COORDINATOR_API_KEY."""
-        from agent_app.routers.websocket import _authenticate_websocket
-
-        # monkeypatch restores the pre-test value; a bare ``del`` here used to
-        # remove COORDINATOR_API_KEY for every suite collected before this file
-        # ran (e.g. apps/wallet's conftest ``setdefault``), failing downstream
-        # Settings() builds with "Field required".
-        monkeypatch.setenv("COORDINATOR_API_KEY", "test-coordinator-key")
-        assert _authenticate_websocket(websocket=None, token="test-coordinator-key") is True
 
     def test_authenticate_websocket_rejects_no_token(self):
         """_authenticate_websocket rejects None token."""

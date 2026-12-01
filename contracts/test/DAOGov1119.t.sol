@@ -38,6 +38,8 @@ contract DAOGov1119Test is Test {
     }
 
     function _prop() internal returns (uint256 id) {
+        // #3587 snapshot rule: stake must predate the proposal's start block.
+        vm.roll(block.number + 1);
         vm.prank(alice);
         id = gov.createProposal("", "h", 2 days);
     }
@@ -70,11 +72,19 @@ contract DAOGov1119Test is Test {
 
     function test_ExecProposalReallyCalls() public {
         T1119Target target = new T1119Target();
+        // #3587: exec targets must be owner-allowlisted; the governance
+        // token itself can never be one.
+        gov.setTargetAllowed(address(target), true);
+        vm.expectRevert("Governance token is not a proposal target");
+        gov.setTargetAllowed(address(token), true);
+        // Stake must predate the proposal's start block (snapshot rule).
+        vm.roll(block.number + 1);
         vm.prank(alice);
         uint256 id = gov.createProposalExec("", "h", 2 days, address(target), abi.encodeCall(T1119Target.poke, ()));
         vm.prank(bob);
         gov.castVote(id, true);
-        vm.warp(block.timestamp + 2 days + 1);
+        // Execution waits out executionDelay (> unbondingPeriod, #3587).
+        vm.warp(block.timestamp + 2 days + gov.executionDelay() + 1);
         gov.executeProposal(id);
         assertEq(target.calls(), 1);
     }

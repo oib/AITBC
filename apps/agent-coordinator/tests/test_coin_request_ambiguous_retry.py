@@ -21,6 +21,7 @@ from .conftest import (
     FakeTransactionService,
     PAYOUT,
     TX_HASH,
+    _FakeSession,
     signed_transactions,
     store_request,
     stored_request,
@@ -38,7 +39,10 @@ class _AmbiguousHttpClient:
     sealed: list[dict] = []
 
     def __init__(self, *_args, **_kwargs) -> None:
-        pass
+        self.session = _FakeSession()
+
+    def _build_url(self, endpoint: str) -> str:
+        return endpoint
 
     def post(self, _path, json):  # noqa: A002
         raise ConnectionError("response lost after the node accepted")
@@ -65,6 +69,10 @@ def client(bare_client, coin_request_env, monkeypatch):
     _AmbiguousHttpClient.sealed.clear()
     monkeypatch.setattr(FakeTransactionService, "generate_signed_transaction", _sign_with_nonce)
     monkeypatch.setattr("aitbc.network.AITBCHTTPClient", _AmbiguousHttpClient, raising=False)
+    # #3400: claims younger than EXECUTION_CLAIM_LIVE_SECONDS are never
+    # released — these pins exercise the STALE-claim release path, so age
+    # every claim out instantly. The live-window behavior has its own pins.
+    monkeypatch.setattr(coin_requests, "EXECUTION_CLAIM_LIVE_SECONDS", 0)
 
     from aitbc.db import agent_db
 

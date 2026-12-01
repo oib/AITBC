@@ -155,6 +155,8 @@ async def test_a_row_rebuilt_from_the_chain_carries_the_columns(session):
             recipient=PROVIDER,
             type="ESCROW_LOCK",
             value=LOCKED,
+            status="confirmed",
+            block_height=10,
             created_at=T0,
             payload={"action": "escrow_lock", "job_id": "job-rebuilt", "buyer": BUYER, "provider": PROVIDER},
         )

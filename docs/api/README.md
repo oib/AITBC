@@ -70,7 +70,10 @@ connectivity always, plus per-service required dependencies:
   `GATEWAY_REQUIRED_SERVICES`.
 
 A failing check reports only its name; the reason is logged server-side,
-since `/ready` is unauthenticated and dependency errors can carry DSNs.
+since `/ready` is unauthenticated and dependency errors can carry DSNs —
+with one exception: the **api-gateway's** `/ready` sits behind
+`verify_auth` (`X-Gateway-Key`), so its readiness probe needs the gateway
+credential.
 
 ## Authentication
 

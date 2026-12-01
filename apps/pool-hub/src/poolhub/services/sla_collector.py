@@ -17,7 +17,16 @@ from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 from aitbc.aitbc_logging import get_logger
 from aitbc.async_tasks import create_task_with_logging
 
-from ..models import CapacitySnapshot, Feedback, MatchResult, Miner, MinerStatus, SLAMetric, SLAViolation
+from ..models import (
+    CapacitySnapshot,
+    Feedback,
+    MatchRequest,
+    MatchResult,
+    Miner,
+    MinerStatus,
+    SLAMetric,
+    SLAViolation,
+)
 from ..settings import settings
 
 logger = get_logger(__name__)
@@ -320,44 +329,23 @@ class SLACollector:
         if silent_ids:
             results["silent_miners"] = silent_ids
 
-        # Batch 2: recent match results for all miners (for response time)
-        match_results = (
-            (
-                await self.db.execute(
-                    select(MatchResult)
-                    .where(MatchResult.miner_id.in_(active_ids))
-                    .where(MatchResult.created_at >= week_ago)
-                    .order_by(desc(MatchResult.created_at))
-                )
-            )
-            .scalars()
-            .all()
+        # Batch 2: recent match results for all miners (for response time).
+        # #3217: the per-miner cap runs in SQL — anonymous POST /v1/match
+        # grows match_results without bound, so materialising the whole
+        # week window as ORM objects is an O(table) memory spike every pass.
+        match_results = await self._recent_per_miner(
+            MatchResult, MatchResult.miner_id, MatchResult.created_at, active_ids, week_ago
         )
-        # Group by miner_id, keep latest 100 per miner
+        # Group by miner_id (each list is already the newest <=100, newest-first)
         match_by_miner: dict[str, list[MatchResult]] = {}
         for mr in match_results:
             match_by_miner.setdefault(mr.miner_id, []).append(mr)
-        for mid in list(match_by_miner):
-            match_by_miner[mid] = match_by_miner[mid][:100]
 
         # Batch 3: recent feedback for all miners (for completion rate)
-        feedback_records = (
-            (
-                await self.db.execute(
-                    select(Feedback)
-                    .where(Feedback.miner_id.in_(active_ids))
-                    .where(Feedback.created_at >= week_ago)
-                    .order_by(Feedback.created_at.desc())
-                )
-            )
-            .scalars()
-            .all()
-        )
+        feedback_records = await self._recent_per_miner(Feedback, Feedback.miner_id, Feedback.created_at, active_ids, week_ago)
         feedback_by_miner: dict[str, list[Feedback]] = {}
         for fb in feedback_records:
             feedback_by_miner.setdefault(fb.miner_id, []).append(fb)
-        for mid in list(feedback_by_miner):
-            feedback_by_miner[mid] = feedback_by_miner[mid][:100]
 
         # Currently-open violations, keyed (miner_id, violation_type): a metric
         # below threshold opens one violation only when none is open, and a
@@ -398,6 +386,27 @@ class SLACollector:
             violation_counts["resolved"],
         )
         return results
+
+    async def _recent_per_miner(
+        self,
+        model: Any,
+        miner_col: Any,
+        ts_col: Any,
+        miner_ids: Sequence[str],
+        cutoff: datetime,
+        *,
+        limit: int = 100,
+    ) -> Sequence[Any]:
+        """Newest ``limit`` rows per miner since ``cutoff``, capped in SQL.
+
+        #3217: ROW_NUMBER() OVER (PARTITION BY miner ...) keeps the week-window
+        scan from materialising every row anonymous /v1/match traffic writes.
+        Rows come back newest-first overall; each miner's slice is newest-first.
+        """
+        rn = func.row_number().over(partition_by=miner_col, order_by=desc(ts_col)).label("rn")
+        subq = select(model.id.label("row_id"), rn).where(miner_col.in_(miner_ids)).where(ts_col >= cutoff).subquery()
+        stmt = select(model).join(subq, model.id == subq.c.row_id).where(subq.c.rn <= limit).order_by(desc(ts_col))
+        return (await self.db.execute(stmt)).scalars().all()
 
     @staticmethod
     def _split_active_silent(
@@ -641,6 +650,19 @@ class SLACollector:
                 CapacitySnapshot,
                 CapacitySnapshot.timestamp,
                 now - timedelta(days=settings.capacity_snapshots_retention_days),
+            ),
+            # #3217: anonymous /v1/match writes match_requests/match_results
+            # with no retention — bound them here. Results purge before
+            # requests so no child row outlives its parent window.
+            "match_results": await self._purge_batch(
+                MatchResult,
+                MatchResult.created_at,
+                now - timedelta(days=settings.match_data_retention_days),
+            ),
+            "match_requests": await self._purge_batch(
+                MatchRequest,
+                MatchRequest.created_at,
+                now - timedelta(days=settings.match_data_retention_days),
             ),
         }
         if any(deleted.values()):

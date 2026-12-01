@@ -54,6 +54,26 @@
                 }
               }
             }
+          },
+          "502": {
+            "description": "receipt service unavailable",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "Service Unavailable",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
           }
         }
       }
@@ -94,6 +114,26 @@
               "application/json": {
                 "schema": {
                   "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          },
+          "502": {
+            "description": "receipt service unavailable",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "Service Unavailable",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
                 }
               }
             }
@@ -169,6 +209,16 @@
                 }
               }
             }
+          },
+          "409": {
+            "description": "Conflict",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
           }
         }
       }
@@ -215,8 +265,28 @@
               }
             }
           },
+          "400": {
+            "description": "Bad Request",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
           "404": {
             "description": "Wallet not found",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "502": {
+            "description": "Bad Gateway",
             "content": {
               "application/json": {
                 "schema": {
@@ -461,7 +531,7 @@
               "schema": {
                 "additionalProperties": true,
                 "type": "object",
-                "title": "Request"
+                "title": "Payload"
               }
             }
           },
@@ -486,6 +556,16 @@
               "application/json": {
                 "schema": {
                   "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          },
+          "429": {
+            "description": "Rate limit exceeded",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
                 }
               }
             }
@@ -716,8 +796,8 @@
               }
             }
           },
-          "500": {
-            "description": "Failed to update deposit status",
+          "409": {
+            "description": "Deposit status changed concurrently",
             "content": {
               "application/json": {
                 "schema": {
@@ -809,8 +889,8 @@
               }
             }
           },
-          "500": {
-            "description": "Failed to update deposit status",
+          "409": {
+            "description": "Deposit status changed concurrently",
             "content": {
               "application/json": {
                 "schema": {
@@ -901,7 +981,7 @@
           "exchange"
         ],
         "summary": "Get Price History",
-        "description": "Get price history and all-time averages.",
+        "description": "Get current exchange rates.\n\nThe all-time averages branch is gone (#3317): ``price_history`` never\nhad a writer, the averages it served were fabricated constants\n(``ait_usd: 1.0`` against the \u20ac0.25 reference model), its EUR maths\nmultiplied a float by a Decimal, and a failed fetch answered 200 with\n``success: false``. Rate-fetch failure is now a 502.",
         "operationId": "get_price_history_v1_exchange_history_get",
         "responses": {
           "200": {
@@ -912,6 +992,16 @@
                   "additionalProperties": true,
                   "type": "object",
                   "title": "Response Get Price History V1 Exchange History Get"
+                }
+              }
+            }
+          },
+          "502": {
+            "description": "Failed to fetch exchange rates",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
                 }
               }
             }
@@ -1031,7 +1121,7 @@
           "bridge"
         ],
         "summary": "Set Bridge Polling",
-        "description": "Enable or disable the automatic bridge polling loop (admin operation).",
+        "description": "Enable or disable the automatic bridge polling loops (admin operation).",
         "operationId": "set_bridge_polling_v1_bridge_polling_post",
         "requestBody": {
           "content": {
@@ -1149,7 +1239,7 @@
             }
           },
           "400": {
-            "description": "eth_amount must be a number / eth_amount must be positive / ait_address is required / Invalid ait_address: {exc} / \u2026",
+            "description": "{field} must be a number / {field} must be a finite number / {field} must be positive / {field} is unreasonably large / \u2026",
             "content": {
               "application/json": {
                 "schema": {
@@ -1479,7 +1569,7 @@
             }
           },
           "400": {
-            "description": "ait_amount must be a number / ait_amount must be positive / eth_address is required / Invalid eth_address: {exc} / \u2026",
+            "description": "{field} must be a number / {field} must be a finite number / {field} must be positive / {field} is unreasonably large / \u2026",
             "content": {
               "application/json": {
                 "schema": {
@@ -1545,7 +1635,27 @@
             }
           },
           "400": {
-            "description": "ait_amount must be a number / ait_amount must be positive / eth_address is required / Invalid eth_address: {exc} / \u2026",
+            "description": "{field} must be a number / {field} must be a finite number / {field} must be positive / {field} is unreasonably large / \u2026",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Unknown from_address",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "502": {
+            "description": "Blockchain RPC error / Blockchain RPC unreachable",
             "content": {
               "application/json": {
                 "schema": {
@@ -1555,7 +1665,17 @@
             }
           },
           "503": {
-            "description": "Failed to calculate ETH amount / Chain id is not configured / Internal server error",
+            "description": "Failed to calculate ETH amount / Chain id is not configured / Failed to build transaction",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "504": {
+            "description": "Blockchain RPC timed out",
             "content": {
               "application/json": {
                 "schema": {
@@ -1611,7 +1731,27 @@
             }
           },
           "400": {
-            "description": "signed_tx is required / signed_tx must be a BRIDGE_WITHDRAW transaction / Failed to submit transaction: {exc}",
+            "description": "signed_tx is required / signed_tx must be a BRIDGE_WITHDRAW transaction / Blockchain rejected the transaction",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "502": {
+            "description": "Blockchain RPC error / Blockchain RPC unreachable / Blockchain RPC returned an unreadable response / Blockchain RPC returned no transaction hash",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "504": {
+            "description": "Blockchain RPC timed out",
             "content": {
               "application/json": {
                 "schema": {
@@ -1794,7 +1934,17 @@
             }
           },
           "400": {
-            "description": "ait_amount must be a number / ait_amount must be positive / Minimum sell is {min_sell} AIT / eth_address is required / \u2026",
+            "description": "Minimum sell is {min_sell} AIT / eth_address is required / Invalid eth_address: {exc} / ait_address is required / \u2026",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "Sell quote insert rejected",
             "content": {
               "application/json": {
                 "schema": {
@@ -1804,7 +1954,7 @@
             }
           },
           "429": {
-            "description": "Too many open sell quotes for this shop (max {max_open}) \u2014 let one expire or lock first / Quote rate limit: wait {int(min_interval - waited) + 1}s between quotes",
+            "description": "Too many sell quotes from this client (max {max_per_client}/hour) / Too many open sell quotes for this shop (max {max_open}) \u2014 let one expire or lock first / Quote rate limit: wait {int(min_interval - waited) + 1}s between quotes / Quote rate limit: wait {min_interval}s between quotes",
             "content": {
               "application/json": {
                 "schema": {
@@ -1814,7 +1964,7 @@
             }
           },
           "503": {
-            "description": "Sell escrow disabled / Price feed unavailable or stale",
+            "description": "Sell escrow disabled / Sell escrow monitor is not running / Price feed unavailable or stale",
             "content": {
               "application/json": {
                 "schema": {
@@ -2103,6 +2253,16 @@
                 }
               }
             }
+          },
+          "503": {
+            "description": "Service Unavailable",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
           }
         }
       }
@@ -2225,6 +2385,13 @@
           "all_valid": {
             "type": "boolean",
             "title": "All Valid"
+          },
+          "policy_reasons": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array",
+            "title": "Policy Reasons"
           }
         },
         "type": "object",

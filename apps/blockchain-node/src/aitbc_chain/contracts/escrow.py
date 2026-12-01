@@ -364,10 +364,21 @@ def settlement_legs_from_chain(session: Any, job_id: str) -> dict[str, Any] | No
         return None
 
     try:
+        # #3156: only legs whose apply succeeded count — a failed leg
+        # carries a block_height but moved no value, and a rejected leg is
+        # a dead letter (tx_sealed_for_money's status half). Height stays
+        # visible so a confirmed leg with NULL height still trips the
+        # null_settlement_height fail-closed below.
         stmt = (
             select(Transaction)
             .where(Transaction.type.in_(("ESCROW_LOCK", "ESCROW_RELEASE", "ESCROW_REFUND")))  # type: ignore[attr-defined]
+            .where(Transaction.status == "confirmed")
             .where(Transaction.payload["job_id"].as_string() == job_id)
+            # #3502: only confirmed applies moved value — a rejected row
+            # (apply-time refusal, e.g. the obligation bound) must not
+            # inflate the settled sums the release delta and row
+            # backfills derive from.
+            .where(Transaction.status == "confirmed")
             .order_by(Transaction.id)  # type: ignore[arg-type]
         )
         legs: dict[str, Any] = {
@@ -708,9 +719,13 @@ class EscrowManager:
             return None
 
         try:
+            # #3156: a failed/rejected lock moved no funds — it must not
+            # reconstruct a funded row (tx_sealed_for_money predicate).
             lock_stmt = (
                 select(Transaction)
                 .where(Transaction.type == "ESCROW_LOCK")
+                .where(Transaction.status == "confirmed")
+                .where(Transaction.block_height.is_not(None))  # type: ignore[union-attr]
                 .where(Transaction.payload["job_id"].as_string() == job_id)
                 .order_by(Transaction.id.desc())  # type: ignore[union-attr]
             )

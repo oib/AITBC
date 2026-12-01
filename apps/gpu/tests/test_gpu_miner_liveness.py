@@ -37,11 +37,11 @@ from gpu_service.storage import get_session  # noqa: E402
 _STATUSES = ("available", "offline", "online", "booked", "in_use", "bogus", "deregistered")
 
 
-async def _seed_miner_gpus(miner_id: str) -> dict[str, str]:
+async def _seed_miner_gpus(miner_id: str, statuses: tuple[str, ...] = _STATUSES) -> dict[str, str]:
     """Insert one GPU per status for the miner; return {gpu_id: status}."""
     rows: dict[str, str] = {}
     async with get_session() as session:
-        for status in _STATUSES:
+        for status in statuses:
             gpu_id = f"gpu_{miner_id}_{status}_{uuid.uuid4().hex[:6]}"
             session.add(GPURegistry(id=gpu_id, miner_id=miner_id, model="TestGPU", status=status))
             rows[gpu_id] = status
@@ -172,9 +172,11 @@ def test_miner_register_preserves_committed_status(client) -> None:
 
 def test_deregistered_gpu_survives_heartbeat(client) -> None:
     """#2904: DELETE /v1/miners/{id} must write the terminal 'deregistered'
-    spelling — the miner's own heartbeat cannot resurrect removed capacity."""
+    spelling — the miner's own heartbeat cannot resurrect removed capacity.
+    #3717: committed rows (booked/in_use) now refuse the whole deregistration
+    with 409, so this seeds only uncommitted/terminal rows."""
     miner_id = f"miner_del_{uuid.uuid4().hex[:8]}"
-    rows = asyncio.run(_seed_miner_gpus(miner_id))
+    rows = asyncio.run(_seed_miner_gpus(miner_id, ("available", "offline", "online", "bogus", "deregistered")))
     resp = client.delete(f"/v1/miners/{miner_id}")
     assert resp.status_code == 200, resp.text
     after_del = asyncio.run(_statuses(list(rows)))

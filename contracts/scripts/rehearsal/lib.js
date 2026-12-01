@@ -11,6 +11,9 @@ import fs from "node:fs";
 import path from "node:path";
 import Safe from "@safe-global/protocol-kit";
 import { createPublicClient, custom, decodeErrorResult, getAddress, http } from "viem";
+import { assertKeyFileMode } from "../deployer-key-file.js";
+
+export { assertKeyFileMode };
 
 export const SEPOLIA_CHAIN_ID = 11155111;
 export const SIGNER_COUNT = 3;
@@ -72,13 +75,6 @@ export function readSignerKey(keysDir, n) {
     throw new Error(`${file} does not look like a raw secp256k1 key`);
   }
   return `0x${raw}`;
-}
-
-/** A key file must be mode 0600 — any group or other bit refuses the read. */
-export function assertKeyFileMode(file) {
-  if (fs.statSync(file).mode & 0o077) {
-    throw new Error(`${file} has group/other permission bits set — key files must be mode 0600`);
-  }
 }
 
 /**
@@ -348,15 +344,19 @@ const MISSING_SIGNATURE_ERRORS = [
   /GS0(20|26)/,
 ];
 
-export async function assertSingleSigCannotExecute(kit, transactions, rpcUrl) {
+export async function assertSingleSigCannotExecute(kit, transactions, rpcUrl, receiptWaiter) {
   const safeTx = await kit.signTransaction(await kit.createTransaction({ transactions }));
   try {
     const res = await kit.executeTransaction(safeTx);
     const hash = res.hash ?? res.transactionResponse?.hash;
     if (hash) {
-      const client = publicClient(rpcUrl);
-      const receipt = await client.waitForTransactionReceipt({ hash }).catch(() => null);
-      if (receipt && receipt.status === "success") {
+      // No .catch(() => null): a missing receipt (RPC error/timeout) is not
+      // proof of refusal — let it throw so the check fails loudly (#3663).
+      // Only an actual on-chain revert counts as the expected refusal.
+      // receiptWaiter is injectable for tests; production callers omit it.
+      const wait = receiptWaiter ?? ((h) => publicClient(rpcUrl).waitForTransactionReceipt({ hash: h }));
+      const receipt = await wait(hash);
+      if (receipt.status === "success") {
         throw new Error("single-signature Safe transaction EXECUTED — threshold not enforced");
       }
       return new Error(`single-signature tx reverted on-chain (${hash})`);

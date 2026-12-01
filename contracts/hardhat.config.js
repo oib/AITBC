@@ -1,5 +1,7 @@
 import hardhatToolboxMochaEthers from "@nomicfoundation/hardhat-toolbox-mocha-ethers";
+import hardhatVerify from "@nomicfoundation/hardhat-verify";
 import dotenv from "dotenv";
+import { readDeployerKeyFile } from "./scripts/deployer-key-file.js";
 dotenv.config();
 
 const PRIVATE_KEY = process.env.PRIVATE_KEY || "0x" + "0".repeat(64);
@@ -19,7 +21,13 @@ const compilerSettings = {
 
 const config = {
   // Hardhat 3 loads plugins from an explicit list rather than by import side effect.
-  plugins: [hardhatToolboxMochaEthers],
+  plugins: [hardhatToolboxMochaEthers, hardhatVerify],
+
+  verify: {
+    etherscan: {
+      apiKey: process.env.ETHERSCAN_API_KEY || ""
+    }
+  },
 
   solidity: {
     // Two compilers, not one. The config pinned 0.8.19 while AgentIdentity.sol declares
@@ -58,11 +66,27 @@ const config = {
       url: ETH_RPC_URL || `https://sepolia.infura.io/v3/${INFURA_PROJECT_ID}`,
       accounts: PRIVATE_KEY !== "0x" + "0".repeat(64) ? [PRIVATE_KEY] : [],
       chainId: 11155111
+    },
+    mainnet: {
+      type: "http",
+      url: process.env.MAINNET_RPC_URL || `https://mainnet.infura.io/v3/${INFURA_PROJECT_ID}`,
+      // Key-file-only (#3668): the deployer key comes from DEPLOYER_KEY_FILE
+      // (0600, format-validated) — never from a PRIVATE_KEY env var, which
+      // would land the key in shell history and `env` output. With no key
+      // file the account list is empty and scripts must use their own
+      // DEPLOYER_KEY_FILE path.
+      accounts: process.env.DEPLOYER_KEY_FILE
+        ? [readDeployerKeyFile(process.env.DEPLOYER_KEY_FILE)]
+        : [],
+      chainId: 1
     }
   },
 
   paths: {
-    sources: "./contracts",
+    // test/mocks holds test-only contracts (e.g. MockVerifier) that must stay
+    // out of contracts/contracts/ — the production source tree forge treats as
+    // src. Hardhat still compiles them so mocha tests can deployContract them.
+    sources: ["./contracts", "./test/mocks"],
     artifacts: "./artifacts",
     // Hardhat 3 compiles and runs Solidity tests natively, and its default test path is
     // ./test -- which is Foundry's (`test = "test"` in foundry.toml). Left at the default,

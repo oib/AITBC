@@ -12,8 +12,11 @@
  *   5  signer1: token.approve(bridge, 100e18) then
  *      initiateBridge(token, token, 100e18, targetChainId=1, signer1)
  *      — target chain 1 is the constructor-seeded Ethereum config; the
- *      contract refuses target == own chain and completeBridge can never
- *      run on Sepolia, so the withdraw leg is the owner emergency path.
+ *      contract refuses target == own chain. completeBridge was removed
+ *      by #3565 (it could never run on any single chain and its
+ *      CONFIRMED-expiry refund was a double-spend); completion is now
+ *      quorum-attested markReleased on the source chain, so the withdraw
+ *      leg here remains the owner emergency path.
  *   6  each signerN sends confirmBridge(requestId, lockTxHash, sig) from its
  *      own EOA — sig = EIP-712 signature over the BridgeConfirmation struct
  *      (requestId, lockTxHash) in the "CrossChainBridge"/"1" domain
@@ -23,9 +26,16 @@
  *      account can submit on a validator's behalf. After quorumFor(3)=3
  *      confirms the request is CONFIRMED (#795: quorum is derived from the
  *      live validator set, floored at MIN_QUORUM=2).
- *   7  Safe exec: emergencyWithdraw(token, held)   — funds to the Safe
- *   8  Safe exec: token.transfer(signer1, held)    — funds home to deployer
+ *   7  Safe exec: emergencyWithdraw(token, min(held, DEPOSIT))
+ *      — funds to the Safe; sweeps ONLY this rehearsal's deposit, never
+ *      the bridge's whole token balance (#3650)
+ *   8  Safe exec: token.transfer(signer1, swept)
+ *      — only what step 7 moved, never the Safe's pre-existing balance
  *   9  Safe exec: pause()                          — back to paused
+ *
+ * BRIDGE_ADDRESS must not be a live deployment listed in
+ * contracts/deployments-bridge-sepolia.json — the script refuses it unless
+ * REHEARSAL_BRIDGE_ALLOWLIST names the address (#3650).
  *
  * Default is DRY RUN: all reads and the full plan print, no key file is
  * read and nothing is sent. --live performs the sends.
@@ -52,6 +62,7 @@ import {
   resolveKeysDir,
   signAndExecute,
 } from "./lib.js";
+import { assertRehearsalBridgeTarget } from "./guards.js";
 
 const LIVE = process.argv.includes("--live");
 // --token / --resume-token reuse an already-deployed MockToken (resume path).
@@ -82,6 +93,9 @@ const bridgeAddress = process.env.BRIDGE_ADDRESS && getAddress(process.env.BRIDG
 for (const [name, v] of [["SEPOLIA_RPC_URL", rpcUrl], ["SAFE_ADDRESS", safeAddress], ["BRIDGE_ADDRESS", bridgeAddress]]) {
   if (!v) throw new Error(`${name} is required`);
 }
+// #3650: refuse a live-deployment bridge before any read or key load —
+// every step below sends Safe-signed owner calls to BRIDGE_ADDRESS.
+assertRehearsalBridgeTarget(bridgeAddress);
 
 const BRIDGE_ABI = [
   "function paused() view returns (bool)",
@@ -452,19 +466,26 @@ note(`read-back: request ${requestId} status CONFIRMED`);
 
 // 7-9 — withdraw via owner emergency path, repatriate, re-pause (each resume-aware)
 const held = await token.balanceOf(bridgeAddress, at());
-if (held === 0n) {
+// #3650: sweep only this rehearsal's deposit — `held` is the bridge's whole
+// token balance, which on a mis-pointed (live) bridge would drain every
+// token it custodies to the Safe and on to signer1.
+const sweepAmount = held > DEPOSIT ? DEPOSIT : held;
+let swept = 0n;
+if (sweepAmount === 0n) {
   note("skip: bridge holds no tokens — nothing to withdraw");
 } else {
-  await safeExec(bridgeAddress, iface.encodeFunctionData("emergencyWithdraw", [tokenAddress, held]), `emergencyWithdraw ${held}`);
-  await pollRead(() => token.balanceOf(bridgeAddress, at()), (b) => b === 0n,
+  await safeExec(bridgeAddress, iface.encodeFunctionData("emergencyWithdraw", [tokenAddress, sweepAmount]), `emergencyWithdraw ${sweepAmount}`);
+  await pollRead(() => token.balanceOf(bridgeAddress, at()), (b) => b <= held - sweepAmount,
     { label: "bridge token balance after emergencyWithdraw" });
+  swept = sweepAmount;
 }
 const safeHeld = await token.balanceOf(safeAddress, at());
-if (safeHeld === 0n) {
-  note("skip: Safe holds no tokens — nothing to repatriate");
+const repatriate = safeHeld > swept ? swept : safeHeld;
+if (repatriate === 0n) {
+  note("skip: Safe holds no rehearsal proceeds — nothing to repatriate");
 } else {
-  await safeExec(tokenAddress, iface.encodeFunctionData("transfer", [signerAddresses[0], safeHeld]), "token.transfer -> signer1");
-  await pollRead(() => token.balanceOf(safeAddress, at()), (b) => b === 0n,
+  await safeExec(tokenAddress, iface.encodeFunctionData("transfer", [signerAddresses[0], repatriate]), `token.transfer -> signer1 (${repatriate})`);
+  await pollRead(() => token.balanceOf(safeAddress, at()), (b) => b <= safeHeld - repatriate,
     { label: "Safe token balance after repatriate" });
 }
 if (await ro.paused()) {

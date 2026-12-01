@@ -42,6 +42,25 @@ _MEMPOOL_PROBE_LIMIT = 2000
 _SETTLED_STATUSES = ("released", "refunded", "settlement_failed")
 
 
+def _where_tx_confirmed(stmt):
+    """#3156: restrict a ``Transaction`` select to rows whose apply
+    succeeded — ``status='confirmed'``. Leg-membership readers use this:
+    a ``failed`` leg carries a ``block_height`` but moved no value, and a
+    ``rejected`` leg is a durable dead letter; neither is a settlement
+    leg. Height stays visible to the callers' own floor gates — a
+    confirmed leg with NULL height must still trip ``null_settlement_height``
+    fail-closed, not vanish."""
+    return stmt.where(Transaction.status == "confirmed")
+
+
+def _where_money_sealed(stmt):
+    """#3156: the SQL twin of ``aitbc.utils.tx_status.tx_sealed_for_money``
+    for "did this hash land" probes — ``status='confirmed'`` AND a
+    ``block_height``. Used where the question is landing proof, not leg
+    membership."""
+    return _where_tx_confirmed(stmt).where(Transaction.block_height.is_not(None))  # type: ignore[union-attr]
+
+
 def _proposer_rpc_url() -> str:
     """The proposer's RPC URL: ``HUB_BLOCKCHAIN_RPC_URL`` where set, else the
     settlement routes' hub URL. ``HUB_BLOCKCHAIN_RPC_URL`` conventionally
@@ -103,7 +122,9 @@ def _sealed_by_hashes(session, hashes: set[str]) -> dict[str, Transaction]:
     """One indexed probe: every stored claim hash that is actually sealed."""
     if not hashes:
         return {}
-    found = session.exec(select(Transaction).where(Transaction.tx_hash.in_(hashes)))  # type: ignore[attr-defined]
+    found = session.exec(
+        _where_money_sealed(select(Transaction).where(Transaction.tx_hash.in_(hashes)))  # type: ignore[attr-defined]
+    )
     return {tx.tx_hash: tx for tx in found}
 
 
@@ -116,7 +137,8 @@ def _sealed_by_jobs(session, legs: list[tuple[str, str]]) -> dict[tuple[str, str
     if not types:
         return {}
     resolved: dict[tuple[str, str], Transaction] = {}
-    for tx in session.exec(select(Transaction).where(Transaction.type.in_(types))):  # type: ignore[attr-defined]
+    stmt = _where_money_sealed(select(Transaction).where(Transaction.type.in_(types)))  # type: ignore[attr-defined]
+    for tx in session.exec(stmt):
         job_id = (tx.payload or {}).get("job_id")
         if isinstance(job_id, str) and (job_id, tx.type) in legs and (job_id, tx.type) not in resolved:
             resolved[(job_id, tx.type)] = tx
@@ -380,9 +402,14 @@ def _escrow_legs_by_job(session, job_ids: list[str]) -> dict[str, dict]:
     """
     wanted = set(job_ids)
     jid = Transaction.payload["job_id"].as_string()
-    stmt = select(Transaction).where(
-        Transaction.type.in_(_ESCROW_TX_TYPES),  # type: ignore[attr-defined]
-        jid.in_(wanted),
+    # #3502/#3156: parity with settlement_legs_from_chain — only confirmed
+    # applies moved value; a rejected row must not feed the fee/change
+    # proofs.
+    stmt = _where_tx_confirmed(
+        select(Transaction).where(
+            Transaction.type.in_(_ESCROW_TX_TYPES),  # type: ignore[attr-defined]
+            jid.in_(wanted),
+        )
     )
     by_job: dict[str, dict] = {}
     for tx in session.exec(stmt):
@@ -440,6 +467,7 @@ def _floor_eligible_job_ids(
     stmt = (
         select(jid)
         .where(Transaction.type.in_(("ESCROW_RELEASE", "ESCROW_REFUND")))  # type: ignore[attr-defined]
+        .where(Transaction.status == "confirmed")
         .where(Transaction.block_height.is_not(None))  # type: ignore[union-attr]
         .where(Transaction.block_height >= min_height)  # type: ignore[operator]
     )
@@ -806,6 +834,7 @@ def _orphan_lock_ids(session, after_job_id: str, limit: int, through_job_id: str
         select(jid)
         .where(Transaction.type == "ESCROW_LOCK")
         .where(jid.like(f"{_ORPHAN_JOB_PREFIX}%"))
+        .where(Transaction.status == "confirmed")
         .where(Transaction.block_height.is_not(None))  # type: ignore[union-attr]
     )
     if after_job_id:
@@ -856,9 +885,11 @@ def orphan_refund_candidates(
     locks: dict[str, list[Transaction]] = {}
     settled: set[str] = set()
     for tx in session.exec(
-        select(Transaction).where(
-            Transaction.type.in_(("ESCROW_LOCK", "ESCROW_RELEASE", "ESCROW_REFUND")),  # type: ignore[attr-defined]
-            jid.in_(wanted_set),
+        _where_tx_confirmed(
+            select(Transaction).where(
+                Transaction.type.in_(("ESCROW_LOCK", "ESCROW_RELEASE", "ESCROW_REFUND")),  # type: ignore[attr-defined]
+                jid.in_(wanted_set),
+            )
         )
     ):
         job_id = (tx.payload or {}).get("job_id")

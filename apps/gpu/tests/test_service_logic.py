@@ -1,19 +1,18 @@
 """Branch coverage for gpu service logic: job queue, profiles, endpoints,
-the capacity publisher.
+endpoints.
 
 Deterministic only: Redis is faked at ``_redis``, HTTP boundaries are faked
-with ``urllib.request.urlopen``/``httpx`` monkeypatches, and endpoint tests
+with ``httpx`` monkeypatches, and endpoint tests
 override the API-key dependency. The DB is the throwaway sqlite file the
 repo-root conftest points ``AITBC_DATA_DIR`` at (see tests/conftest.py).
 """
 
 from __future__ import annotations
 
-import io
-import json
-import urllib.error
+import subprocess
 from decimal import Decimal
-from typing import Any
+from threading import get_ident
+from unittest.mock import AsyncMock, MagicMock
 
 import pytest
 from fastapi.testclient import TestClient
@@ -26,6 +25,7 @@ from gpu_service.domain.gpu_market import (
     GPURegistry,
 )
 from gpu_service.services import edge_gpu_service as egs_mod
+from gpu_service.main import register_gpu
 from gpu_service.services.edge_gpu_service import EdgeGPUService, JobStateError
 from gpu_service.storage import DATABASE_URL, engine
 
@@ -56,6 +56,9 @@ class _FakeRedis:
 
     async def delete(self, key):
         self.sets.pop(key, None)
+
+    async def zrem(self, key, member):
+        return int(self.sets.get(key, {}).pop(member, None) is not None)
 
     async def aclose(self):
         return None
@@ -132,12 +135,12 @@ async def test_queue_list_and_pop_priority_order(fake_redis):
 
 
 @pytest.mark.asyncio
-async def test_get_next_queued_job_falls_back_to_db(fake_redis):
-    """With an empty Redis queue the DB SELECT ... FOR UPDATE path serves."""
-    gpu_id = "gpu-q-fallback"
+async def test_get_next_queued_job_reads_db_when_mirror_empty(fake_redis):
+    """Queue claiming is database-sourced even when the Redis mirror is empty."""
+    gpu_id = "gpu-q-empty-mirror"
     async with AsyncSession(engine, expire_on_commit=False) as session:
         svc = EdgeGPUService(session)
-        # queue_job mirrors to Redis; pop it so only the DB row remains queued.
+        # queue_job mirrors to Redis; clear it so only the DB row remains queued.
         job = await svc.queue_job(gpu_id, "client", 5, {})
         fake_redis.sets.clear()
 
@@ -198,6 +201,37 @@ async def test_complete_job_refuses_queued_job(fake_redis):
 # ---------------------------------------------------------------------------
 # nvidia-smi discovery parsing (subprocess faked)
 # ---------------------------------------------------------------------------
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("operation", ["register", "scan"])
+async def test_gpu_probes_run_outside_event_loop(monkeypatch, operation):
+    loop_thread = get_ident()
+    probe_threads = []
+
+    def fake_run(args, **kwargs):
+        probe_threads.append(get_ident())
+        if len(args) == 1:
+            stdout = "CUDA Version: 12.4"
+        elif operation == "register":
+            stdout = "0, Test Card, 8192, 1.0, 8.9, GPU-test"
+        else:
+            stdout = "0, Test Card, 8192, 1.0, GPU-test"
+        return subprocess.CompletedProcess(args, 0, stdout=stdout, stderr="")
+
+    monkeypatch.setattr(subprocess, "run", fake_run)
+    session = MagicMock(spec=AsyncSession)
+    result = MagicMock()
+    result.scalar_one_or_none.return_value = None
+    session.execute = AsyncMock(return_value=result)
+    if operation == "register":
+        registered = await register_gpu({"gpu_id": "gpu-test", "miner_id": "test"}, session, {})
+        assert registered["status"] == "registered"
+    else:
+        registered = await EdgeGPUService(session).discover_and_register_edge_gpus("test")
+        assert registered["discovery_method"] == "nvidia_smi"
+    assert len(probe_threads) == 2
+    assert all(thread != loop_thread for thread in probe_threads)
 
 
 def test_discover_gpus_parses_nvidia_smi(monkeypatch):
@@ -388,8 +422,7 @@ def test_heartbeat_marks_offline_available(api_client):
 
 
 def test_offer_rejects_invalid_status(api_client, monkeypatch):
-    """#1389: PUT /v1/gpu/{id} validates status via OfferFSM; the offer path
-    writes transaction_data['status'] verbatim, so 'bogus_status' is stored."""
+    """#1389: a signed offer payload may only enter the FSM legal initial state."""
     from gpu_service import main as main_mod
 
     async def _transport_fail(self, *a, **kw):
@@ -405,11 +438,17 @@ def test_offer_rejects_invalid_status(api_client, monkeypatch):
             "type": "gpu_market",
             "action": "offer",
             "offer_id": "gpu-bogus-1",
-            "status": "bogus_status",
             "tx": {
                 "from": "0xabc",
+                "type": "GPU_REGISTER",
                 "chain_id": "ait-hub",
-                "payload": {"gpu_id": "gpu-bogus-1", "miner_id": "miner-bogus", "model": "M", "price_per_hour": "1.0"},
+                "payload": {
+                    "gpu_id": "gpu-bogus-1",
+                    "miner_id": "miner-bogus",
+                    "model": "M",
+                    "price_per_hour": "1.0",
+                    "status": "bogus_status",
+                },
             },
         },
     )
@@ -436,6 +475,7 @@ def test_offer_fails_closed_on_transport_failure(api_client, monkeypatch):
             "status": "available",
             "tx": {
                 "from": "0xabc",
+                "type": "GPU_REGISTER",
                 "chain_id": "ait-hub",
                 "payload": {"gpu_id": "gpu-local-1", "miner_id": "miner-local", "model": "M", "price_per_hour": "1.0"},
             },
@@ -464,62 +504,3 @@ def test_offer_requires_signed_tx(api_client):
     )
     assert resp.status_code == 400
     assert "signed transaction required" in resp.json()["error"]
-
-
-def test_publish_capacity_success(monkeypatch):
-    from gpu_app.capacity_publisher import publish_capacity
-
-    seen: dict[str, Any] = {}
-
-    class _Resp:
-        def read(self, n: int = -1):
-            return b'{"ok": true}'
-
-        def __enter__(self):
-            return self
-
-        def __exit__(self, *exc):
-            return False
-
-    def _fake_urlopen(request, timeout=0):
-        seen["url"] = request.full_url
-        seen["body"] = json.loads(request.data.decode())
-        seen["api_key"] = request.headers.get("X-api-key")
-        return _Resp()
-
-    monkeypatch.setattr("gpu_app.capacity_publisher._open", _fake_urlopen)
-    result = publish_capacity(
-        "prov-1",
-        4,
-        coordinator_url="http://coord:8203/",
-        price_per_hour=Decimal("0.5"),
-        api_key="secret",
-    )
-    assert result == {"ok": True}
-    assert seen["url"] == "http://coord:8203/v1/market/providers/prov-1/capacity"
-    assert seen["body"]["capacity"] == 4
-    assert seen["body"]["price_per_hour"] == "0.5"
-    assert seen["api_key"] == "secret"
-
-
-def test_publish_capacity_http_error_returns_error_dict(monkeypatch):
-    from gpu_app.capacity_publisher import publish_capacity
-
-    def _boom(request, timeout=0):
-        raise urllib.error.HTTPError(request.full_url, 500, "err", {}, io.BytesIO(b"server error"))
-
-    monkeypatch.setattr("gpu_app.capacity_publisher._open", _boom)
-    result = publish_capacity("prov-1", 1, coordinator_url="http://coord:8203")
-    assert result["status"] == 500
-    assert "error" in result
-
-
-def test_publish_capacity_url_error_returns_503(monkeypatch):
-    from gpu_app.capacity_publisher import publish_capacity
-
-    def _boom(request, timeout=0):
-        raise urllib.error.URLError("no route")
-
-    monkeypatch.setattr("gpu_app.capacity_publisher._open", _boom)
-    result = publish_capacity("prov-1", 1, coordinator_url="http://coord:8203")
-    assert result["status"] == 503

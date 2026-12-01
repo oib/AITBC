@@ -47,13 +47,14 @@ case where a local row exists in a non-LOCKED state; the strict persist in
 from __future__ import annotations
 
 import time
+from datetime import datetime
 from decimal import Decimal, InvalidOperation
 from typing import Any
 
 from aitbc.aitbc_logging import get_logger
 from aitbc.crypto.payment_escrow import META_WAS_DISTRIBUTED_AT, EscrowEntry, EscrowStatus
 
-from .chain_escrow import ChainEscrowClient, EscrowRPCError, make_refund_submitter
+from .chain_escrow import ChainEscrowClient, EscrowRPCError, make_refund_submitter, record_matches_entry
 
 logger = get_logger(__name__)
 
@@ -75,6 +76,14 @@ _SETTLED_ESCROW_STATES = frozenset({"released", "refunded"})
 # Metadata key stamping the last definitive chain probe, so skipped
 # candidates re-probe on the grace cadence instead of every sweep.
 META_ORPHAN_PROBE_AT = "orphan_probe_at"
+
+# Metadata key counting definitive lock-less chain proofs (#3386): a 404
+# record or an already-settled record can never grow a live lock later, so
+# each stamps a miss. After _MAX_LOCKLESS_PROOFS misses the row is proven
+# bookkeeping-only and leaves the candidate set for good — it stays PENDING
+# (harmless: no on-chain funds can exist) but stops consuming batch slots.
+META_ORPHAN_PROBE_MISSES = "orphan_probe_misses"
+_MAX_LOCKLESS_PROOFS = 3
 
 ORPHAN_REFUND_REASON = "orphaned_lock_no_payment_row"
 
@@ -123,6 +132,69 @@ def escrow_record_is_stranded(record: dict[str, Any] | None) -> bool:
     if not state and not status:
         return False
     return state in _STRANDED_ESCROW_STATES and status in _STRANDED_ESCROW_STATUSES
+
+
+# Local rows that can no longer act on a live chain lock. A sibling in any
+# other state — including REJECTED, whose recorded lock tx may itself have
+# been misrejected — still counts as a potential owner of the lock (#3383).
+_TERMINAL_LOCAL_STATUSES = frozenset({EscrowStatus.RELEASED, EscrowStatus.REFUNDED, EscrowStatus.EXPIRED})
+
+
+def chain_lock_owned_by_sibling(mgr: Any, entry: EscrowEntry, record: dict[str, Any] | None) -> bool:
+    """True when another row for the same ``task_id`` already owns the chain
+    lock ``record`` describes (#3383).
+
+    A same-task resubmission gets a fresh escrow row; when its lock seals
+    while an older sibling is still sweep-eligible, the record's lock hash /
+    contract id belong to the NEWER row. Adopting through the older row
+    would steal the sibling's lock bookkeeping and refunding would drain
+    its escrow.
+    """
+    if mgr is None or not isinstance(record, dict):
+        return False
+    lock_hash = record.get("lock_tx_hash")
+    contract_id = record.get("contract_id")
+    if not lock_hash and not contract_id:
+        return False
+    for other in mgr.get_all_escrows():
+        if other.escrow_id == entry.escrow_id or other.task_id != entry.task_id:
+            continue
+        if other.status in _TERMINAL_LOCAL_STATUSES:
+            continue
+        if lock_hash and other.tx_hash_lock and str(other.tx_hash_lock) == str(lock_hash):
+            return True
+        if contract_id and other.contract_id and str(other.contract_id) == str(contract_id):
+            return True
+    return False
+
+
+def chain_lock_postdates_candidate(mgr: Any, entry: EscrowEntry, record: dict[str, Any] | None) -> bool:
+    """True when a NEWER same-task sibling row was created before the chain
+    lock's ``created_at`` — the lock can only be that sibling's (#3383).
+
+    ``record["created_at"]`` is the chain-side escrow record creation (the
+    lock's apply time). A sibling created between this candidate and the
+    lock's creation submitted the lock this candidate is now reading.
+    Unparseable timestamps fail open — no sibling proof, no refusal.
+    """
+    if mgr is None or not isinstance(record, dict) or entry.created_at is None:
+        return False
+    raw = record.get("created_at")
+    if not raw:
+        return False
+    try:
+        lock_ts = datetime.fromisoformat(str(raw).replace("Z", "+00:00")).timestamp()
+    except (TypeError, ValueError):
+        return False
+    for other in mgr.get_all_escrows():
+        if other.escrow_id == entry.escrow_id or other.task_id != entry.task_id:
+            continue
+        if other.status in _TERMINAL_LOCAL_STATUSES:
+            continue
+        created = other.created_at
+        if created is not None and entry.created_at < created <= lock_ts:
+            return True
+    return False
 
 
 class OrphanedTaskEscrowSweeper:
@@ -200,7 +272,7 @@ class OrphanedTaskEscrowSweeper:
         except Exception:  # noqa: BLE001 - the stamp is best-effort bookkeeping
             logger.debug("Could not stamp distributed tombstone for escrow %s", entry.escrow_id)
 
-    def _stamp_probe(self, entry: EscrowEntry) -> None:
+    def _stamp_probe(self, entry: EscrowEntry, *, lockless: bool = False) -> None:
         """Record the probe attempt so still-eligible candidates rotate out
         of the batch (#3012).
 
@@ -209,6 +281,14 @@ class OrphanedTaskEscrowSweeper:
         skips — so a full batch of persistent entry-specific failures cannot
         starve later recoverable escrows, and retries stay bounded to one
         probe per grace cadence. ``dry_run`` persists nothing.
+
+        ``lockless=True`` (#3386) is reserved for outcomes that can never
+        grow a live lock later — a 404 record or an already-settled record —
+        and additionally counts a lock-less proof. Mid-flight states, RPC
+        failures and ambiguous records pass ``False``: the lock may still be
+        sealing. After ``_MAX_LOCKLESS_PROOFS`` proofs the row leaves the
+        candidate set for good — it stays PENDING (harmless: no on-chain
+        funds can exist) but stops consuming batch slots.
         """
         if self.dry_run:
             return
@@ -217,6 +297,12 @@ class OrphanedTaskEscrowSweeper:
             return
         try:
             entry.metadata[META_ORPHAN_PROBE_AT] = time.time()
+            if lockless:
+                try:
+                    misses = int(entry.metadata.get(META_ORPHAN_PROBE_MISSES) or 0) + 1
+                except (TypeError, ValueError):
+                    misses = 1
+                entry.metadata[META_ORPHAN_PROBE_MISSES] = misses
             mgr.persist_entry(entry)
         except Exception:  # noqa: BLE001 - the stamp is best-effort bookkeeping
             logger.debug("Could not stamp orphan probe for escrow %s", entry.escrow_id)
@@ -235,6 +321,14 @@ class OrphanedTaskEscrowSweeper:
         # waits ~grace_seconds before the next chain read.
         return last_probe_f < cutoff
 
+    def _lockless_proven(self, entry: EscrowEntry) -> bool:
+        """True when the row has been proven lock-less often enough to retire
+        from the candidate set (#3386)."""
+        try:
+            return int(entry.metadata.get(META_ORPHAN_PROBE_MISSES) or 0) >= _MAX_LOCKLESS_PROOFS
+        except (TypeError, ValueError):
+            return False
+
     def _reconcile_candidate(self, entry: EscrowEntry, client: ChainEscrowClient, counts: dict[str, int]) -> None:
         """Point-read the chain for one candidate and adopt or refund it."""
         try:
@@ -248,9 +342,76 @@ class OrphanedTaskEscrowSweeper:
             return
         if not escrow_record_is_stranded(record):
             counts["skipped"] += 1
-            self._stamp_probe(entry)
+            # #3386: a 404 or an already-settled record can never grow a live
+            # lock later — count it as a lock-less proof so bookkeeping-only
+            # PENDING rows retire from the candidate set instead of re-probing
+            # forever. Ambiguous non-stranded records only stamp the probe.
+            lockless = record is None or _record_is_settled(record)
+            self._stamp_probe(entry, lockless=lockless)
             return
-        if self._task_was_distributed(entry.task_id, entry):
+        if not record_matches_entry(record, entry):
+            # #3381: the chain record under this task_id names different
+            # parties/amount/lock than the local row — it is a FOREIGN
+            # escrow (market job, coordinator-api job, another task). Neither
+            # adopt nor refund may touch it; flag for operator review.
+            counts["skipped"] += 1
+            self._stamp_probe(entry)
+            rec = record if isinstance(record, dict) else {}
+            entry.metadata["foreign_escrow_suspect"] = True
+            entry.metadata["foreign_escrow_record"] = {
+                "buyer": rec.get("buyer"),
+                "provider": rec.get("provider"),
+                "amount": rec.get("amount"),
+                "lock_tx_hash": rec.get("lock_tx_hash"),
+            }
+            try:
+                self._payment_escrow.persist_entry(entry)
+            except Exception:  # noqa: BLE001 - the flag is best-effort; the skip already held
+                logger.debug("Could not flag foreign-escrow suspect on %s", entry.escrow_id)
+            logger.error(
+                "Orphan sweep refused to act on FOREIGN escrow record for task %s (escrow %s): "
+                "record buyer=%s provider=%s amount=%s lock=%s vs row requester=%s agent=%s amount=%s",
+                entry.task_id,
+                entry.escrow_id,
+                rec.get("buyer"),
+                rec.get("provider"),
+                rec.get("amount"),
+                rec.get("lock_tx_hash"),
+                entry.requester,
+                entry.agent,
+                entry.amount,
+            )
+            return
+        if chain_lock_owned_by_sibling(self._payment_escrow, entry, record) or chain_lock_postdates_candidate(
+            self._payment_escrow, entry, record
+        ):
+            # #3383: the live chain lock belongs to a NEWER same-task row
+            # (resubmission), not this candidate — adopting would steal the
+            # sibling's lock bookkeeping and refunding would drain its
+            # escrow. Skip and re-probe on cadence.
+            counts["skipped"] += 1
+            self._stamp_probe(entry)
+            entry.metadata["chain_lock_owned_by_sibling"] = True
+            try:
+                self._payment_escrow.persist_entry(entry)
+            except Exception:  # noqa: BLE001 - the flag is best-effort; the skip already held
+                logger.debug("Could not flag sibling-owned chain lock on %s", entry.escrow_id)
+            logger.error(
+                "Orphan sweep refused to act on chain lock for task %s (escrow %s): "
+                "lock is owned by / postdates a same-task sibling row",
+                entry.task_id,
+                entry.escrow_id,
+            )
+            return
+        distributed = self._task_was_distributed(entry.task_id, entry)
+        # #3383: a REJECTED row may adopt only when it recorded the very
+        # lock hash the chain record carries — proof the rejection verdict
+        # was wrong. A REJECTED row with no lock hash can never prove the
+        # live lock is its own, so the REJECTED arm is refund-only.
+        adoptable = entry.status == EscrowStatus.PENDING or (
+            entry.status == EscrowStatus.REJECTED and entry.tx_hash_lock is not None
+        )
+        if distributed and adoptable:
             self._adopt_candidate(entry, record, counts)
         else:
             self._refund_candidate(entry, record, client, counts)
@@ -339,9 +500,25 @@ class OrphanedTaskEscrowSweeper:
         if mgr is None or client is None:
             return counts
         cutoff = time.time() - self.grace_seconds
+
+        def _last_probe(entry: EscrowEntry) -> float:
+            try:
+                return float(entry.metadata.get(META_ORPHAN_PROBE_AT) or 0.0)
+            except (TypeError, ValueError):
+                return 0.0
+
+        # #3386: rows proven lock-less leave the candidate set, and the batch
+        # is ordered by last-probe time (never-probed first, created_at as
+        # tiebreak) instead of created_at — bookkeeping-only PENDING rows that
+        # can never strand a lock no longer pin the head of every batch ahead
+        # of real orphans.
         candidates = sorted(
-            (e for e in mgr.get_all_escrows() if e.status in _ORPHAN_ELIGIBLE_STATUSES and self._probe_due(e, cutoff)),
-            key=lambda e: e.created_at or 0.0,
+            (
+                e
+                for e in mgr.get_all_escrows()
+                if e.status in _ORPHAN_ELIGIBLE_STATUSES and self._probe_due(e, cutoff) and not self._lockless_proven(e)
+            ),
+            key=lambda e: (_last_probe(e), e.created_at or 0.0),
         )[: self.batch_size]
         for entry in candidates:
             counts["candidates"] += 1

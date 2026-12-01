@@ -1,11 +1,10 @@
 """#1678: exchange mutating routes outside the signed-order paths are bounded.
 
-Before this change only order placement, node register/payout and the read
-endpoints had ``_rate_limit_hit`` buckets — POST /api/orders/{id}/cancel,
-the marketplace mutations, the bridge mutations and /api/wallet/connect were
-unlimited. These pins drive the real handlers with tiny per-minute budgets
-and assert the 429 fires before the expensive work (body read / verify /
-wallet lookup) runs.
+Only the signed-order cancel path remains of the originally-audited
+surface — the marketplace, bridge and wallet-connect mutations were removed
+in #3234 (dead, unrouted-by-nginx handlers). This pin still drives the real
+cancel handler with a tiny per-minute budget and asserts the 429 fires
+before the expensive verify runs.
 """
 
 from unittest.mock import MagicMock
@@ -13,9 +12,7 @@ from unittest.mock import MagicMock
 import pytest
 
 from apps.exchange.simple_exchange.handlers import base as base_mod
-from apps.exchange.simple_exchange.handlers.bridge import BridgeMixin
 from apps.exchange.simple_exchange.handlers.exchange import ExchangeMixin
-from apps.exchange.simple_exchange.handlers.market import MarketMixin
 
 
 @pytest.fixture(autouse=True)
@@ -41,64 +38,6 @@ def _handler() -> MagicMock:
 
 def _statuses(handler) -> list:
     return [c.kwargs.get("status") for c in handler.send_json_response.call_args_list]
-
-
-def test_market_create_offer_rate_limited() -> None:
-    h = _handler()
-    h._require_api_key = MagicMock(return_value=False)
-    h._read_json_body = MagicMock(return_value={})
-    bound = MarketMixin.handle_market_create_offer.__get__(h, MarketMixin)
-
-    bound()  # under budget -> reaches the API-key check
-    bound()
-    bound()  # third hit inside the window -> 429 before any work
-
-    assert _statuses(h)[-1] == 429
-    # The limiter fired before auth/body: the key check ran only twice.
-    assert h._require_api_key.call_count == 2
-
-
-def test_market_delete_offer_rate_limited() -> None:
-    h = _handler()
-    h._require_api_key = MagicMock(return_value=False)
-    parsed = MagicMock()
-    parsed.path = "/v1/market/offers/of-1"
-    parsed.query = "wallet=0xw"
-    bound = MarketMixin.handle_market_delete_offer.__get__(h, MarketMixin)
-
-    bound(parsed)
-    bound(parsed)
-    bound(parsed)
-
-    assert _statuses(h)[-1] == 429
-    assert h._require_api_key.call_count == 2
-
-
-def test_bridge_deposit_rate_limited() -> None:
-    h = _handler()
-    h._require_api_key = MagicMock(return_value=False)
-    bound = BridgeMixin.handle_bridge_deposit.__get__(h, BridgeMixin)
-
-    bound()
-    bound()
-    bound()
-
-    assert _statuses(h)[-1] == 429
-    assert h._require_api_key.call_count == 2
-
-
-def test_wallet_connect_rate_limited() -> None:
-    h = _handler()
-    h._require_api_key = MagicMock(return_value=False)
-    h._read_json_body = MagicMock(return_value={})
-    bound = ExchangeMixin.handle_wallet_connect.__get__(h, ExchangeMixin)
-
-    bound()
-    bound()
-    bound()
-
-    assert _statuses(h)[-1] == 429
-    assert h._require_api_key.call_count == 2
 
 
 def test_cancel_order_ip_bucket_fires_before_verify() -> None:

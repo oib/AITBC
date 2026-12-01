@@ -301,3 +301,54 @@ class TestModeCopyEndToEnd:
         assert dest.is_symlink()
         # Shebang still names the cache path — correct for a symlinked venv.
         assert (dest / "bin" / "aitbc").read_text().splitlines()[0] == f"#!{cache_venv}/bin/python3"
+
+
+class TestExtraPackagesContentHash:
+    """#3200: the cached-venv key must hash -r file *content*, not the arg
+    string — a requirements-dev.txt bump has to bust the cache."""
+
+    def _hash(self, spec: str, cwd: Path | None = None) -> str:
+        r = _sourced('extra_packages_content_hash "$SPEC"', SPEC=spec)
+        assert r.returncode == 0, r.stderr
+        return r.stdout.strip()
+
+    def test_content_change_changes_hash(self, tmp_path):
+        req = tmp_path / "requirements-dev.txt"
+        req.write_text("ruff==0.1.0\n")
+        before = self._hash(f"-r {req}")
+        req.write_text("ruff==0.2.0\nmypy==1.0.0\n")
+        after = self._hash(f"-r {req}")
+        assert before != after
+
+    def test_arg_string_alone_would_not_change(self, tmp_path):
+        # The old behavior hashed the literal arg — pin that the new hash
+        # actually depends on file bytes, not just the spec text.
+        req = tmp_path / "requirements-dev.txt"
+        req.write_text("ruff==0.1.0\n")
+        h1 = self._hash(f"-r {req}")
+        h2 = self._hash(f"--requirement {req}")
+        h3 = self._hash(f"--requirement={req}")
+        h4 = self._hash(f"-r{req}")
+        # Equivalent spellings of the same file hash identically.
+        assert h1 == h2 == h3 == h4
+
+    def test_non_requirement_args_still_verbatim(self, tmp_path):
+        req = tmp_path / "requirements-dev.txt"
+        req.write_text("ruff==0.1.0\n")
+        base = self._hash(f"-r {req} pytest-cov")
+        bumped = self._hash(f"-r {req} pytest-cov==9.9.9")
+        assert base != bumped
+
+    def test_missing_requirements_file_still_keys(self, tmp_path):
+        # An unreadable -r target must not crash key computation — pip fails
+        # the build later; the path token still feeds the hash.
+        missing = tmp_path / "nope.txt"
+        h = self._hash(f"-r {missing}")
+        assert len(h) == 16
+        assert h != self._hash("")
+
+    def test_empty_spec_matches_legacy_empty_hash_input(self):
+        # Empty EXTRA_PACKAGES must keep a stable key (was sha256 of "").
+        r = _sourced('extra_packages_content_hash "$SPEC"', SPEC="")
+        assert r.returncode == 0
+        assert len(r.stdout.strip()) == 16

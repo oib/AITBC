@@ -268,3 +268,63 @@ class TestNonceBalanceFailClosed:
 
         self._patch_http(monkeypatch, exc=AITBCError("rpc down"))
         assert svc.generate_signed_transaction(TO_ADDR, 100) is None
+
+
+class TestFaucetTransactionService:
+    """#3406: the coordinator faucet signer is FAUCET_*-only.
+
+    The base class's ``FAUCET_*`` → ``GENESIS_*`` fallback exists for
+    treasury-keyed services; the agent-coordinator grant paths bind
+    ``FaucetTransactionService`` instead, so a missing/empty/misspelled
+    ``FAUCET_*`` line fails closed rather than silently paying grants from
+    the treasury wallet.
+    """
+
+    def test_genesis_only_env_fails_closed(self, monkeypatch: pytest.MonkeyPatch, caplog) -> None:
+        """GENESIS_* present, FAUCET_* absent → empty keys + warning + no signature."""
+        monkeypatch.delenv("FAUCET_PRIVATE_KEY", raising=False)
+        monkeypatch.delenv("FAUCET_ADDRESS", raising=False)
+        monkeypatch.setenv("GENESIS_PRIVATE_KEY", PK_HEX)
+        monkeypatch.setenv("GENESIS_ADDRESS", ADDR)
+        from aitbc.crypto.transaction_service import FaucetTransactionService
+
+        svc = FaucetTransactionService()
+        assert svc.genesis_private_key == ""
+        assert svc.genesis_address == ""
+        assert "FAUCET_PRIVATE_KEY" in caplog.text
+        monkeypatch.setattr(svc, "get_nonce", lambda _addr: 0)
+        assert svc.generate_signed_transaction(TO_ADDR, 100) is None
+
+    def test_faucet_wins_over_genesis(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        """FAUCET_* still takes precedence when both pairs are configured."""
+        monkeypatch.setenv("FAUCET_PRIVATE_KEY", FAUCET_PK_HEX)
+        monkeypatch.setenv("FAUCET_ADDRESS", FAUCET_ADDR)
+        monkeypatch.setenv("GENESIS_PRIVATE_KEY", PK_HEX)
+        monkeypatch.setenv("GENESIS_ADDRESS", ADDR)
+        from aitbc.crypto.transaction_service import FaucetTransactionService
+
+        svc = FaucetTransactionService()
+        assert svc.genesis_private_key == FAUCET_PK_HEX
+        assert svc.genesis_address == FAUCET_ADDR
+
+    def test_blank_faucet_key_counts_as_missing(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        """An empty-string FAUCET_PRIVATE_KEY is missing, not a fallback trigger."""
+        monkeypatch.setenv("FAUCET_PRIVATE_KEY", "")
+        monkeypatch.setenv("FAUCET_ADDRESS", FAUCET_ADDR)
+        monkeypatch.setenv("GENESIS_PRIVATE_KEY", PK_HEX)
+        monkeypatch.setenv("GENESIS_ADDRESS", ADDR)
+        from aitbc.crypto.transaction_service import FaucetTransactionService
+
+        svc = FaucetTransactionService()
+        assert svc.genesis_private_key == ""
+
+    def test_blank_faucet_address_counts_as_missing(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        """An empty-string FAUCET_ADDRESS is missing even with a valid key."""
+        monkeypatch.setenv("FAUCET_PRIVATE_KEY", FAUCET_PK_HEX)
+        monkeypatch.setenv("FAUCET_ADDRESS", "")
+        monkeypatch.setenv("GENESIS_PRIVATE_KEY", PK_HEX)
+        monkeypatch.setenv("GENESIS_ADDRESS", ADDR)
+        from aitbc.crypto.transaction_service import FaucetTransactionService
+
+        svc = FaucetTransactionService()
+        assert svc.genesis_address == ""

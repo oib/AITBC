@@ -6,7 +6,7 @@ import "../../contracts/EscrowService.sol";
 import "../../contracts/PaymentProcessor.sol";
 import "../../contracts/AIPowerRental.sol";
 import "../../contracts/AIToken.sol";
-import "../../contracts/MockVerifier.sol";
+import "../mocks/MockVerifier.sol";
 
 /// @title PaymentProcessor + EscrowService core-invariant fuzz tests (batch v3, items 14-15)
 /// @dev Encodes the *correct* escrow/payment invariants and fuzzes the amount,
@@ -80,10 +80,9 @@ contract PaymentProcessorInvariantFuzzTest is Test {
         vm.prank(payer);
         uint256 escrowId = processor.createEscrow(payee, amount, releaseTime, escrowType, condition);
 
-        if (escrowType == PaymentProcessor.EscrowType.TimeBased) {
-            vm.warp(releaseTime + 1);
-        }
-
+        // #3512: the releaseTime warp belongs to the release path only —
+        // once releaseTime passes, refundEscrow is gated and the refund
+        // branch below must run inside the window.
         if (refundFirst) {
             // (c) refund path: depositor may refund an unsettled escrow; once
             // refunded the escrow can never release.
@@ -104,6 +103,9 @@ contract PaymentProcessorInvariantFuzzTest is Test {
             assertEq(token.balanceOf(payee), 0, "refund must not pay beneficiary");
             assertEq(token.balanceOf(payer), FUZZ_BALANCE, "refund must restore depositor exactly");
         } else {
+            if (escrowType == PaymentProcessor.EscrowType.TimeBased) {
+                vm.warp(releaseTime + 1);
+            }
             // (a) release path: verifier-gated types need approval first (#1466).
             if (
                 escrowType == PaymentProcessor.EscrowType.PerformanceBased ||
@@ -325,10 +327,9 @@ contract PaymentProcessorInvariantFuzzTest is Test {
         uint256 minAmt = processor.minPaymentAmount();
         uint256 maxAmt = processor.maxPaymentAmount();
 
-        // Below-minimum amounts are rejected on both paths. Above-maximum
-        // amounts are covered separately below: createPayment enforces
-        // maxPaymentAmount but createEscrow does not — see
-        // testFuzz_PP_Escrow_AboveMax_IsAccepted defect pin.
+        // Below-minimum and above-maximum amounts are rejected on both
+        // paths — the above-maximum escrow bound was added by #1611 and is
+        // pinned by testFuzz_PP_Escrow_AboveMax_IsRejected below.
         uint256[2] memory badLow = [uint256(0), minAmt - 1];
         for (uint256 i = 0; i < badLow.length; i++) {
             vm.prank(payer);
@@ -366,14 +367,10 @@ contract PaymentProcessorInvariantFuzzTest is Test {
         }
     }
 
-    /// SUSPECTED DEFECT (evidence pin, not a known-issue number):
-    /// createPayment enforces `amount <= maxPaymentAmount` but createEscrow
-    /// only checks the minimum — an escrow of arbitrary size (bounded only
-    /// by the payer's balance/allowance) can be locked. The symmetric bound
-    /// is the correct invariant; this test FAILS on current code, proving
-    /// the missing check. Do not "fix" the test — the contract needs the
-    /// `require(_amount <= maxPaymentAmount)` line.
-    function testFuzz_PP_Escrow_AboveMax_IsAccepted(uint256 amountSeed) public {
+    /// #1611 regression pin (fixed by 76025aa544): createEscrow enforces the
+    /// same `amount <= maxPaymentAmount` bound as createPayment — an escrow
+    /// above the cap must revert, not lock arbitrary funds.
+    function testFuzz_PP_Escrow_AboveMax_IsRejected(uint256 amountSeed) public {
         uint256 overMax = processor.maxPaymentAmount() + 1 + (amountSeed % processor.maxPaymentAmount());
         // overMax <= 2 * maxPaymentAmount << FUZZ_BALANCE, so balance and
         // allowance always suffice — only the (missing) bound check can

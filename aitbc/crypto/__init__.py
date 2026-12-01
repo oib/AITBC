@@ -79,7 +79,7 @@ from .tokens import (
     validate_api_key,
     validate_token_format,
 )
-from .transaction_service import TransactionService
+from .transaction_service import FaucetTransactionService, TransactionService
 
 __all__ = [
     # Canonical signature recovery (V23-01..05)
@@ -102,6 +102,7 @@ __all__ = [
     "SecretManager",
     "SessionManager",
     # Transaction service
+    "FaucetTransactionService",
     "TransactionService",
     # Consensus signing (v0.7.5)
     "sign_block_hash",

@@ -91,7 +91,9 @@ describe("AgentBounty statistics (SC-12)", function () {
     await createOne();
     expect(await bounty.activeBountyCount()).to.equal(1);
 
-    await ethers.provider.send("evm_increaseTime", [86401]);
+    // #3618: expiry now requires deadline + VERIFICATION_GRACE_PERIOD (1 day)
+    // and no PENDING submissions — warp past both.
+    await ethers.provider.send("evm_increaseTime", [172801]);
     await ethers.provider.send("evm_mine", []);
     await bounty.expireBounty(0);
 

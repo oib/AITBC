@@ -26,29 +26,52 @@ Commands:
                                           'refunding' for a refund) — the monitor re-drives
                                           the STORED nonce+blob next poll, never a fresh
                                           sweep at a new nonce
+    resweep <ait_tx_hash> [--lane L]      exit for a 'needs_review_sweep' row whose
+                                          recorded intent is provably dead (missing
+                                          nonce/blob, or nonce consumed by a foreign
+                                          tx): proves no escrow outflow carries the
+                                          lock's sell_ref and the recorded nonce is
+                                          consumed, then returns the row to a fresh
+                                          sweep at a NEW nonce — --lane declares the
+                                          leg when the intent blob is unreadable
     write-off <ait_tx_hash> --reason …    terminal abandon; the ETH leg stays recorded,
                                           the AIT leg is marked abandoned
-    sweep-now <ait_tx_hash>               queued_fee_settle/queued_fee_refund only: run
-                                          the monitor's own _escrow_sweep once now — an
+    revive <ait_tx_hash> --to STATUS      re-drive a machine-terminal 'reorged' or
+                                          'below_fee' row (STATUS: locked | released |
+                                          refund_pending) — only after the inbound
+                                          lock re-proves canonically sealed; a
+                                          genuinely absent lock has nothing to
+                                          re-drive and refuses
+    sweep-now <ait_tx_hash>               queued_fee_settle/queued_fee_refund: run the
+                                          monitor's own _escrow_sweep once now — an
                                           accelerator for "I just funded the escrow",
-                                          not an override (a short float re-parks)
+                                          not an override (a short float re-parks).
+                                          'below_fee' rows may also sweep-now: the
+                                          operator accepts the fee-float cost to
+                                          recover AIT the auto-refund refused (#3356)
 
 Safety rules (ETH-13):
 - Root on the hub host only: the command refuses when euid != 0 and when
   BLOCKCHAIN_MODE != 'hub' in the loaded env set — the check is env-derived,
   no hostname is hardcoded. It also refuses when the ledger DB does not
   exist rather than let init_db create an empty one elsewhere.
-- 'needs_review_sweep' is the only operator-gated status: confirm-swept and
-  requeue refuse any other row, and plain 'needs_review' (the ETH-release
-  path) is never matched — the monitor still auto-resumes it.
+- 'needs_review_sweep' is the only operator-gated status: confirm-swept,
+  requeue and resweep refuse any other row, and plain 'needs_review' (the
+  ETH-release path) is never matched — the monitor still auto-resumes it.
 - Every status change goes through bridge_db.update_sell_lock_status — the
   same write path the monitor uses. Nothing here writes raw SQL.
 - Nothing here signs or broadcasts except 'sweep-now', which runs the
   monitor's own _escrow_sweep — the one place nonce+blob are persisted
   before broadcast. 'requeue' only returns the row to the monitor's
   in-flight resolver, which re-broadcasts the stored blob; the monitor
-  signs nothing new. 'confirm-swept' verifies, it never sends.
-- Serialization holds: 'requeue' and 'sweep-now' refuse while a
+  signs nothing new. 'resweep' is the dead-intent exit: it proves no
+  outflow carries the lock's sell_ref and the recorded nonce is consumed
+  before returning the row to a fresh sweep at a NEW nonce. 'confirm-swept'
+  verifies, it never sends. 'revive'
+  only flips a machine-terminal row back to a monitor status — the
+  monitor's own gates (canonical recheck, ETH-outcome verify, fee bound)
+  decide what actually happens next.
+- Serialization holds: 'requeue', 'resweep', 'revive' and 'sweep-now' refuse while a
   'settling'/'refunding' row is in flight — the one-sweep rule applies to
   manual actions too.
 - write-off is a pre-release abandon only: it refuses every status past
@@ -57,11 +80,11 @@ Safety rules (ETH-13):
   'orphaned'/'needs_review*' still owe an AIT leg, and 'releasing'/
   'settling'/'refunding' have a live send in flight. Abandoning those
   strands money with no sweep owner (#2923); resolve the open leg
-  (confirm-swept / requeue / sweep-now) instead.
+  (confirm-swept / requeue / resweep / sweep-now) instead.
 - Every mutating verb is a dry-run by default; --confirm requires a
   non-empty --note. Resolutions stamp resolved_by/resolved_at/operator_note
   and carry 'operator:<verb>' in the row's error field (confirm-swept,
-  requeue, write-off).
+  requeue, revive, write-off).
 - SELL_ESCROW_ENABLED is not required: operator duties exist even while
   the feature flag is dark. What is required for chain-touching verbs is
   the sell config (AIT_SELL_ESCROW / SELL_TREASURY_ADDRESS / CHAIN_ID) and,
@@ -90,14 +113,23 @@ import click
 # ETH-release path) stays machine-owned — it still auto-resumes.
 _OPERATOR_GATED_STATUS = "needs_review_sweep"
 
-# Fee-parked rows sweep-now may accelerate.
+# Fee-parked rows sweep-now may accelerate; 'below_fee' is the operator
+# exit for locks the auto-refund refused as unpayable (#3356).
 _FEE_QUEUED_STATUSES = ("queued_fee_settle", "queued_fee_refund")
+_SWEEP_NOW_STATUSES = _FEE_QUEUED_STATUSES + ("below_fee",)
 
 # write-off is allowed only before the release decision: nothing has left
 # and no AIT leg is owed yet. Every later status either already spent ETH
 # or still owes a settle/refund — terminally abandoning it would strand
 # the money outside every worklist (#2923).
 _WRITE_OFF_STATUSES = ("locked", "stale_price", "queued_reserve")
+
+# revive (#3347) accepts only the two machine-terminal statuses no verb
+# could move: 'reorged' (inbound lock absent/failed on the canonical
+# view) and 'below_fee' (refund parked under the sweep-fee bound). Both
+# keep their escrowed AIT — or an already-released ETH leg — with no
+# worklist owner until an operator re-drives them.
+_REVIVE_SOURCES = ("reorged", "below_fee")
 
 # Literal requeue targets (decided 14 Oct, corrected #3344): the row returns
 # to the IN-FLIGHT status its intent was in — 'settling'/'refunding' — so the
@@ -108,6 +140,10 @@ _WRITE_OFF_STATUSES = ("locked", "stale_price", "queued_reserve")
 # 'released'/'refund_pending' instead would run a fresh _escrow_sweep at a
 # NEW nonce — the old blob could still seal later and pay the same AIT twice.
 _LANE_REQUEUE_TARGET = {"settle": "settling", "refund": "refunding"}
+
+# resweep targets: same pre-sweep statuses, but reached only after the
+# absence proof — the monitor then signs a FRESH intent at a new nonce.
+_RESWEEP_TARGET = {"settle": "released", "refund": "refund_pending"}
 _LANE_FINAL_STATUS = {"settle": "settled", "refund": "refunded"}
 _LANE_HASH_FIELD = {"settle": "settle_tx_hash", "refund": "refund_tx_hash"}
 
@@ -337,7 +373,7 @@ async def _cmd_confirm_swept(db: Any, sellmon: Any, args: argparse.Namespace) ->
         return 1
     nonce = row.get("escrow_out_nonce")
     if nonce is None:
-        click.echo("refusing: no recorded sweep nonce — the match rule cannot run; use write-off")
+        click.echo("refusing: no recorded sweep nonce — the match rule cannot run; use resweep if the intent is dead")
         return 1
     cfg = _load_sell_config(sellmon)
     if cfg is None:
@@ -387,7 +423,8 @@ async def _cmd_requeue(db: Any, sellmon: Any, args: argparse.Namespace) -> int:
     if lane is None:
         click.echo(
             "refusing: sweep intent blob missing/unreadable — cannot tell which lane the row was in "
-            "(settle→released, refund→refund_pending). Use write-off, or restore the intent and retry."
+            "(settle→settling, refund→refunding). Use resweep --lane … if the intent is dead, "
+            "or restore the intent and retry."
         )
         return 1
     if _inflight_refusal(db) is not None:
@@ -413,6 +450,9 @@ async def _cmd_requeue(db: Any, sellmon: Any, args: argparse.Namespace) -> int:
         # blob case it exists for. Re-broadcasts of the identical blob
         # cannot double-pay (same nonce, chain dedups).
         sweep_rebroadcasts=0,
+        # Fresh height baseline too (#3355) — the stored mark belongs to
+        # the previous intent's observation window.
+        sweep_last_height=0,
         error=f"operator:requeue {note}",
         expected_statuses={row["status"]},
         **_audit_fields(args),
@@ -421,6 +461,124 @@ async def _cmd_requeue(db: Any, sellmon: Any, args: argparse.Namespace) -> int:
         click.echo("refusing: ledger write touched no row")
         return 1
     click.echo(f"row → {target}; the monitor re-drives the stored sweep intent at its next poll")
+    return 0
+
+
+async def _resweep_absence_proof(sellmon: Any, cfg: Any, row: dict[str, Any]) -> str | None:
+    """Refusal text unless the row's recorded sweep intent is provably dead.
+
+    Two live-chain checks (#3346):
+    1. sell_ref scan — any non-failed escrow outflow carrying this lock's
+       ``payload.sell_ref`` means a sweep paid (or a broadcast could still
+       land); the row is not resweep-able.
+    2. nonce liveness — a recorded nonce (column, or carried inside a
+       parseable blob) the account has not yet consumed means the stored
+       blob can still seal; requeue is the exit, not a fresh sweep.
+    """
+    ait_tx_hash = str(row["ait_tx_hash"])
+    txs = await sellmon._fetch_transfers_scan(cfg.escrow_address)
+    for tx in txs:
+        sender = (tx.get("sender") or tx.get("from") or "").lower()
+        if sender != cfg.escrow_address.lower():
+            continue
+        payload = tx.get("payload") or {}
+        if payload.get("sell_ref") != ait_tx_hash:
+            continue
+        if str(tx.get("status") or "") == "failed":
+            continue  # a failed sweep moved no value — does not block
+        return (
+            f"escrow outflow {tx.get('tx_hash') or tx.get('hash')} carries this lock's sell_ref "
+            "— the recorded intent may have landed; resolve with confirm-swept or investigate"
+        )
+    nonce = row.get("escrow_out_nonce")
+    if nonce is None:
+        meta = _intent_metadata(row)
+        if meta and not meta.get("unparseable"):
+            nonce = meta.get("nonce")
+    if nonce is not None:
+        account_nonce, _balance = await sellmon._account_view(cfg.escrow_address)
+        if account_nonce <= int(nonce):
+            return (
+                f"recorded escrow nonce {nonce} is still unconsumed — the stored sweep blob can still "
+                "seal; use requeue so the monitor re-drives the same intent"
+            )
+    return None
+
+
+def _resweep_lane(row: dict[str, Any], cfg: Any, requested: str | None) -> str | None:
+    """The sweep lane for a resweep — the intent blob's lane, or the
+    operator's --lane declaration when the blob is unreadable. Prints the
+    refusal and returns None on conflict/indeterminate."""
+    lane = _sweep_lane(row, cfg.treasury_address)
+    if requested:
+        if lane is not None and lane != requested:
+            click.echo(f"refusing: --lane {requested} conflicts with the intent blob's lane ({lane})")
+            return None
+        return requested
+    if lane is None:
+        click.echo(
+            "refusing: sweep lane indeterminate (intent blob missing/unreadable) — "
+            "pass --lane settle|refund to declare which leg the fresh sweep should run"
+        )
+    return lane
+
+
+async def _cmd_resweep(db: Any, sellmon: Any, args: argparse.Namespace) -> int:
+    """Exit for needs_review_sweep rows whose recorded intent is dead.
+
+    confirm-swept needs a recorded nonce + a sealed matching outflow;
+    requeue needs a parseable intent blob AND a nonce the account already
+    consumed (otherwise the stored blob could still seal and a fresh sweep
+    would double-pay). Rows missing either — or parked because a foreign
+    tx took the nonce — had no exit (#3346). resweep proves absence first:
+    no escrow outflow carries the lock's sell_ref, and every recorded
+    nonce is consumed. Only then does the row return to a fresh sweep.
+    """
+    ait_tx_hash = args.ait_tx_hash
+    row = _review_row_or_refuse(db, ait_tx_hash)
+    if row is None:
+        return 1
+    cfg = _load_sell_config(sellmon)
+    if cfg is None:
+        return 1
+
+    lane = _resweep_lane(row, cfg, getattr(args, "lane", None))
+    if lane is None:
+        return 1
+    if _inflight_refusal(db) is not None:
+        return 1
+
+    refusal = await _resweep_absence_proof(sellmon, cfg, row)
+    if refusal is not None:
+        click.echo(f"refusing: {refusal}")
+        return 1
+
+    target = _RESWEEP_TARGET[lane]
+    click.echo(
+        f"planned write: status={target} ({lane} lane) — the monitor runs a FRESH sweep at a new "
+        "escrow nonce next poll (recorded intent proven absent: no sell_ref outflow, nonce dead)"
+    )
+    if not args.confirm:
+        click.echo("dry-run: no write. Re-run with --confirm --note '…' to resweep.")
+        return 0
+    note = _require_note(args)
+    if note is None:
+        return 2
+    ok = db.update_sell_lock_status(
+        ait_tx_hash,
+        target,
+        sweep_rebroadcasts=0,
+        # Fixed marker, not the free-text note: for the refund lane this
+        # error becomes the on-chain payload reason — operator prose must
+        # not leak into chain data.
+        error="operator:resweep",
+        expected_statuses={row["status"]},
+        **_audit_fields(args),
+    )
+    if not ok:
+        click.echo("refusing: ledger write touched no row")
+        return 1
+    click.echo(f"row → {target}; the monitor sweeps fresh at a new nonce on its next poll")
     return 0
 
 
@@ -438,13 +596,11 @@ async def _cmd_write_off(db: Any, args: argparse.Namespace) -> int:
         click.echo(
             f"refusing: status={row['status']} is past the release decision — "
             "write-off abandons pre-release rows only; resolve the open leg "
-            "(confirm-swept / requeue / sweep-now) or let the monitor decide"
+            "(confirm-swept / requeue / resweep / sweep-now) or let the monitor decide"
         )
         return 1
 
     click.echo(f"planned write: status=written_off reason={args.reason}")
-    if row.get("eth_tx_hash") or row.get("released_at"):
-        click.echo("note: the ETH leg already left — the write-off records the AIT leg as abandoned")
     if not args.confirm:
         click.echo("dry-run: no write. Re-run with --confirm --note '…' to write off.")
         return 0
@@ -465,12 +621,77 @@ async def _cmd_write_off(db: Any, args: argparse.Namespace) -> int:
     return 0
 
 
+async def _cmd_revive(db: Any, sellmon: Any, args: argparse.Namespace) -> int:
+    """Re-drive a 'reorged'/'below_fee' row — the only exit for the two
+    machine-terminal statuses (#3347).
+
+    'reorged' is written when the inbound lock leaves the canonical view
+    (now only after repeated absence, #3347) or seals failed; 'below_fee'
+    parks a refund whose amount cannot cover the sweep fee. Neither is on
+    any worklist, so escrowed AIT — or an already-released ETH leg — has
+    no owner. revive returns the row to a monitor status, but ONLY after
+    the inbound lock re-proves canonically sealed 'confirmed': a
+    genuinely absent lock has nothing to re-drive and refuses.
+    """
+    ait_tx_hash = args.ait_tx_hash
+    row = db.get_sell_lock_by_ait_tx_hash(ait_tx_hash)
+    if not row:
+        click.echo(f"no sell lock {ait_tx_hash}")
+        return 1
+    _print_lock(row)
+    if row["status"] not in _REVIVE_SOURCES:
+        click.echo(f"refusing: status={row['status']} — revive only accepts {list(_REVIVE_SOURCES)}")
+        return 1
+    target = args.to
+    if target == "locked" and (row.get("eth_tx_hash") or row.get("released_at")):
+        click.echo(
+            "refusing: --to locked re-runs the ETH release path but this row's ETH leg already "
+            "left — use --to released (settle owed) or --to refund_pending (refund owed)"
+        )
+        return 1
+    cfg = _load_sell_config(sellmon)
+    if cfg is None:
+        return 1
+    state, _canonical = await sellmon._check_inbound_lock(row)
+    if state != "ok":
+        click.echo(f"refusing: inbound lock is not canonically sealed ({state}) — nothing to re-drive")
+        return 1
+    if _inflight_refusal(db) is not None:
+        return 1
+
+    click.echo(f"planned write: status={target} — the monitor re-drives the {target} lane next poll")
+    if not args.confirm:
+        click.echo("dry-run: no write. Re-run with --confirm --note '…' to revive.")
+        return 0
+    note = _require_note(args)
+    if note is None:
+        return 2
+    ok = db.update_sell_lock_status(
+        ait_tx_hash,
+        target,
+        sweep_rebroadcasts=0,
+        # Fixed marker, not the free-text note: a refund_pending target
+        # makes this error the on-chain payload reason.
+        error="operator:revive",
+        expected_statuses={row["status"]},
+        **_audit_fields(args),
+    )
+    if not ok:
+        click.echo("refusing: ledger write touched no row")
+        return 1
+    click.echo(f"row → {target}; the monitor re-drives it on its next poll")
+    return 0
+
+
 def _sweep_plan(sellmon: Any, cfg: Any, row: dict[str, Any]) -> tuple[str, str, str, str, Decimal]:
     """(to_address, reason, intent_status, fee_park_status, required) for a
     queued_fee_* row — the same values the monitor's own wrappers pass."""
     lane = "settle" if row["status"] == "queued_fee_settle" else "refund"
     to_address, _units, _ref = sellmon._expected_sweep(cfg, row, lane)
-    reason = "sell_settle" if lane == "settle" else sellmon._parked_refund_reason(row)
+    if row["status"] == "below_fee":
+        reason = "below_fee_refund"
+    else:
+        reason = "sell_settle" if lane == "settle" else sellmon._parked_refund_reason(row)
     intent_status = "settling" if lane == "settle" else "refunding"
     required = Decimal(str(row["amount_ait"])) + sellmon._sweep_fee_ait()
     return to_address, reason, intent_status, str(row["status"]), required
@@ -483,8 +704,8 @@ async def _cmd_sweep_now(db: Any, sellmon: Any, args: argparse.Namespace) -> int
         click.echo(f"no sell lock {ait_tx_hash}")
         return 1
     _print_lock(row)
-    if row["status"] not in _FEE_QUEUED_STATUSES:
-        click.echo(f"refusing: status={row['status']} — sweep-now only accelerates {list(_FEE_QUEUED_STATUSES)}")
+    if row["status"] not in _SWEEP_NOW_STATUSES:
+        click.echo(f"refusing: status={row['status']} — sweep-now only accelerates {list(_SWEEP_NOW_STATUSES)}")
         return 1
     if _inflight_refusal(db) is not None:
         return 1
@@ -571,12 +792,42 @@ def _build_parser() -> argparse.ArgumentParser:
     p_requeue.add_argument("--operator", default=None, help="recorded operator name (default: current user)")
     p_requeue.add_argument("--confirm", action="store_true", help="perform the status write")
 
+    p_resweep = sub.add_parser(
+        "resweep",
+        help="needs_review_sweep exit for dead intents: prove absence, then fresh sweep at a new nonce (dry-run default)",
+    )
+    p_resweep.add_argument("ait_tx_hash")
+    p_resweep.add_argument(
+        "--lane",
+        choices=["settle", "refund"],
+        default=None,
+        help="declare the sweep lane when the intent blob is missing/unreadable",
+    )
+    p_resweep.add_argument("--note", default=None, help="written justification — mandatory with --confirm")
+    p_resweep.add_argument("--operator", default=None, help="recorded operator name (default: current user)")
+    p_resweep.add_argument("--confirm", action="store_true", help="perform the status write")
+
     p_off = sub.add_parser("write-off", help="terminal abandon of a sell lock (dry-run default)")
     p_off.add_argument("ait_tx_hash")
     p_off.add_argument("--reason", required=True, help="abandon reason — recorded in the row's error field")
     p_off.add_argument("--note", default=None, help="written justification — mandatory with --confirm")
     p_off.add_argument("--operator", default=None, help="recorded operator name (default: current user)")
     p_off.add_argument("--confirm", action="store_true", help="perform the status write")
+
+    p_revive = sub.add_parser(
+        "revive",
+        help="reorged/below_fee only: re-drive a machine-terminal row once the inbound lock re-proves sealed (dry-run default)",
+    )
+    p_revive.add_argument("ait_tx_hash")
+    p_revive.add_argument(
+        "--to",
+        required=True,
+        choices=["locked", "released", "refund_pending"],
+        help="monitor status to re-drive into",
+    )
+    p_revive.add_argument("--note", default=None, help="written justification — mandatory with --confirm")
+    p_revive.add_argument("--operator", default=None, help="recorded operator name (default: current user)")
+    p_revive.add_argument("--confirm", action="store_true", help="perform the status write")
 
     p_sweep = sub.add_parser("sweep-now", help="queued_fee_* only: run the monitor's own _escrow_sweep once (dry-run default)")
     p_sweep.add_argument("ait_tx_hash")
@@ -603,6 +854,9 @@ def main(argv: list[str] | None = None) -> int:
         click.echo(json.dumps(sellmon.sell_status_document(), indent=2, default=str))
         return 0
 
+    # #3337: DB_PATH was computed at import, before --env-file loaded —
+    # re-resolve so the ledger check below hits the env-file path.
+    db.DB_PATH = db.default_db_path()
     db_target = args.db or db.DB_PATH
     if not os.path.exists(db_target):
         click.echo(f"refusing: no bridge ledger at {db_target} — the command runs where the ledger exists")
@@ -616,7 +870,9 @@ def main(argv: list[str] | None = None) -> int:
         "inspect": lambda: _cmd_inspect(db, sellmon, args.ait_tx_hash),
         "confirm-swept": lambda: _cmd_confirm_swept(db, sellmon, args),
         "requeue": lambda: _cmd_requeue(db, sellmon, args),
+        "resweep": lambda: _cmd_resweep(db, sellmon, args),
         "write-off": lambda: _cmd_write_off(db, args),
+        "revive": lambda: _cmd_revive(db, sellmon, args),
         "sweep-now": lambda: _cmd_sweep_now(db, sellmon, args),
     }
     handler = handlers.get(args.command)

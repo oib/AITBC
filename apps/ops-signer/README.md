@@ -12,8 +12,8 @@ exactly one request:
 ```
 
 Replies `{ok, result, tx_hash|reason}` where `result` is `signed`,
-`dry_run_pass`, `refused` (+ `reason`), or `error`. It never returns a
-key, a password, or a signed blob.
+`dry_run_pass`, `dry_run_replay` (+ `tx_hash`), `refused` (+ `reason`),
+or `error`. It never returns a key, a password, or a signed blob.
 
 ## Policy (enforced inside the service, not by the caller)
 
@@ -26,14 +26,25 @@ key, a password, or a signed blob.
   kept in a local sqlite counter under `BEGIN IMMEDIATE` so two
   concurrent requests cannot both pass;
 - `memo` required, pattern `^[A-Z]{1,8}-[0-9]{1,4}$` (a task id);
-- peer must be uid 0 or in group `OPS_SIGNER_GROUP` (default
-  `aitbc-ops`) via `SO_PEERCRED`;
-- `dry_run: true` runs all checks and reports the verdict without
-  signing, sending, or consuming day headroom.
+- peer must be uid 0 or a member of group `OPS_SIGNER_GROUP` (default
+  `aitbc-ops`) — primary gid via `SO_PEERCRED` or a supplementary
+  membership resolved with `getgrouplist` (the documented
+  `usermod -aG` onboarding);
+- `dry_run: true` runs all checks — including the `(memo, to, amount)`
+  dedupe — and reports the verdict without signing, sending, or
+  consuming day headroom: `dry_run_pass` when the payment would be
+  admitted fresh, `dry_run_replay` when an identical payment already
+  completed, `refused`/`send_in_flight` when an identical send's outcome
+  is still unknown.
 
 The wallet password is read only from the systemd credential
 `ops-wallet-pass` in `$CREDENTIALS_DIRECTORY` — never env, argv, or
 logs. A missing credential makes signing refuse, not start.
+
+The wallet's `private_key` must be the encrypted dict written by
+`aitbc wallet create` (`PBKDF2-SHA256-Fernet`). A bare hex string is
+plaintext key material and `_load_wallet` refuses it — a wallet that
+"works" without the credential is a bug, not a fallback (#3497).
 
 ## Flag
 
@@ -43,7 +54,7 @@ default: shipped code, nothing installed, nothing running.
 ## Audit
 
 Append-only `OPS_AUDIT_LOG` (default
-`/var/lib/aitbc/ops-signer-audit.log`): time, memo, recipient, amount,
+`/var/lib/aitbc-ops-signer/audit.log`): time, memo, recipient, amount,
 result, reason, tx hash, peer uid. No key material.
 
 ## Operator rollout

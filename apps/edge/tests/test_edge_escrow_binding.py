@@ -27,6 +27,9 @@ from aitbc_edge.schemas.serve import ComputeRequest
 from aitbc_edge.services.serve_service import EscrowAlreadyUsedError, ServeService
 
 
+pytestmark = pytest.mark.usefixtures("compute_test_inventory")
+
+
 # ---------------------------------------------------------------------------
 # Service layer: persistence + single-use (in-memory sqlite, same convention
 # as test_service_branches.py)
@@ -112,8 +115,13 @@ async def test_get_request_exposes_escrow_binding(engine, monkeypatch):
 # ---------------------------------------------------------------------------
 
 
-def _token(sub: str = "user-1", role: str = "client") -> str:
-    return create_access_token(sub, role)
+BUYER = "0x" + "ab" * 20
+PROVIDER = "0x" + "cd" * 20
+OTHER = "0x" + "ef" * 20
+
+
+def _token(sub: str = "user-1", role: str = "client", wallet: str | None = BUYER) -> str:
+    return create_access_token(sub, role, extra_claims={"wallet": wallet} if wallet is not None else None)
 
 
 class _CapturingServeService:
@@ -131,7 +139,13 @@ class _CapturingServeService:
 class _StubEscrowRPC:
     """Stands in for aitbc.market.BlockchainRPCClient (imported lazily)."""
 
-    reply: dict[str, Any] | None = {"status": "locked", "amount": "5.0", "job_id": "job_1"}
+    reply: dict[str, Any] | None = {
+        "status": "locked",
+        "amount": "5.0",
+        "job_id": "job_1",
+        "buyer": BUYER.upper(),
+        "provider": PROVIDER.upper(),
+    }
     calls: list[str] = []
 
     def __init__(self, **kwargs: Any) -> None:
@@ -145,7 +159,15 @@ class _StubEscrowRPC:
 @pytest.fixture
 def router_env(monkeypatch):
     monkeypatch.setattr(serve_router_mod.settings, "require_payment_verification", True)
-    _StubEscrowRPC.reply = {"status": "locked", "amount": "5.0", "job_id": "job_1"}
+    monkeypatch.setattr(serve_router_mod.settings, "edge_escrow_provider_wallet", PROVIDER)
+    monkeypatch.setattr(serve_router_mod.settings, "edge_min_escrow_ait", Decimal("1.5"))
+    _StubEscrowRPC.reply = {
+        "status": "locked",
+        "amount": "5.0",
+        "job_id": "job_1",
+        "buyer": BUYER.upper(),
+        "provider": PROVIDER.upper(),
+    }
     _StubEscrowRPC.calls = []
     monkeypatch.setattr("aitbc.market.BlockchainRPCClient", _StubEscrowRPC)
     app = FastAPI()
@@ -156,11 +178,11 @@ def router_env(monkeypatch):
     app.dependency_overrides.clear()
 
 
-def _post(client: TestClient, body: dict[str, Any], sub: str = "user-1"):
+def _post(client: TestClient, body: dict[str, Any], sub: str = "user-1", *, wallet: str | None = BUYER):
     return client.post(
         "/v1/serve/requests",
         json={"gpu_id": "g1", "model_name": "m", "input_data": {}, **body},
-        headers={"Authorization": f"Bearer {_token(sub)}"},
+        headers={"Authorization": f"Bearer {_token(sub, wallet=wallet)}"},
     )
 
 
@@ -217,14 +239,45 @@ def test_malformed_expected_amount_rejected(router_env):
     assert not svc.calls
 
 
-def test_escrow_reuse_maps_to_409(router_env, monkeypatch):
-    monkeypatch.setattr(serve_router_mod.settings, "require_payment_verification", True)
-    _StubEscrowRPC.reply = {"status": "locked", "amount": "5.0", "job_id": "job_1"}
-    monkeypatch.setattr("aitbc.market.BlockchainRPCClient", _StubEscrowRPC)
-    app = FastAPI()
-    app.include_router(serve_router_mod.router, prefix="/v1/serve")
-    app_svc = _CapturingServeService(error=EscrowAlreadyUsedError("job_1"))
-    app.dependency_overrides[serve_router_mod.get_serve_service] = lambda: app_svc
-    r = _post(TestClient(app), {"job_id": "job_1"})
+@pytest.mark.parametrize(
+    ("leg", "value"),
+    [
+        ("buyer", OTHER),
+        ("provider", OTHER),
+        ("amount", "0.00000001"),
+        ("amount", "NaN"),
+    ],
+)
+def test_wrong_parties_and_subminimum_or_invalid_amounts_are_rejected(router_env, leg, value):
+    client, svc = router_env
+    reply = dict(_StubEscrowRPC.reply or {})
+    reply[leg] = value
+    _StubEscrowRPC.reply = reply
+    r = _post(client, {"job_id": "job_1", "expected_amount": "0"})
+    assert r.status_code == 402
+    assert not svc.calls
+
+
+def test_wallet_less_jwt_is_rejected_before_rpc_or_enqueue(router_env):
+    client, svc = router_env
+    r = _post(client, {"job_id": "job_1"}, wallet=None)
+    assert r.status_code == 403
+    assert _StubEscrowRPC.calls == []
+    assert not svc.calls
+
+
+@pytest.mark.parametrize("field", ["edge_escrow_provider_wallet", "edge_min_escrow_ait"])
+def test_missing_payment_policy_config_fails_closed(router_env, monkeypatch, field):
+    client, svc = router_env
+    monkeypatch.setattr(serve_router_mod.settings, field, None)
+    r = _post(client, {"job_id": "job_1"})
+    assert r.status_code == 503
+    assert _StubEscrowRPC.calls == []
+    assert not svc.calls
+
+
+def test_escrow_reuse_maps_to_409(router_env):
+    client, svc = router_env
+    svc._error = EscrowAlreadyUsedError("job_1")
+    r = _post(client, {"job_id": "job_1"})
     assert r.status_code == 409
-    app.dependency_overrides.clear()

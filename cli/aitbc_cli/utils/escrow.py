@@ -115,6 +115,7 @@ def build_escrow_lock_tx(
     settlement_asset: str | None = None,
     settlement_unit_scale: int | None = None,
     market_job_id: str | None = None,
+    payload_ref: str | None = None,
 ) -> dict[str, Any]:
     """Build an unsigned ESCROW_LOCK transaction dict for the given job."""
     if not chain_id:
@@ -150,6 +151,8 @@ def build_escrow_lock_tx(
         # via payload.escrow_job_id — the market service refuses alias claims
         # whose lock tx does not name the claiming job id.
         payload["market_job_id"] = market_job_id
+    if payload_ref:
+        payload["payload_ref"] = payload_ref
     return {
         "from": buyer_canon,
         "to": node_canon,
@@ -191,6 +194,7 @@ def create_signed_escrow_lock(
     settlement_asset: str | None = None,
     settlement_unit_scale: int | None = None,
     market_job_id: str | None = None,
+    payload_ref: str | None = None,
 ) -> tuple[dict[str, Any], str]:
     """Build and sign a complete ESCROW_LOCK transaction.
 
@@ -235,6 +239,7 @@ def create_signed_escrow_lock(
         settlement_asset=settlement_asset,
         settlement_unit_scale=settlement_unit_scale,
         market_job_id=market_job_id,
+        payload_ref=payload_ref,
     )
     signature = sign_escrow_lock_tx(lock_tx, private_key)
     return lock_tx, signature

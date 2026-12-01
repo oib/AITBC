@@ -18,6 +18,7 @@ Covers:
 
 from __future__ import annotations
 
+import json
 import os
 from datetime import UTC, datetime
 from unittest.mock import AsyncMock, MagicMock
@@ -89,11 +90,29 @@ def _registration_fields(agent_id: str, account, nonce: str, chain_id: str = CHA
     }
 
 
-def _signed_headers(agent_id: str, account, nonce: str | None = None, timestamp: str | None = None) -> dict[str, str]:
-    """A valid X-Agent-* header set signed by ``account``."""
+def _signed_headers(
+    agent_id: str,
+    account,
+    nonce: str | None = None,
+    timestamp: str | None = None,
+    *,
+    method: str = "GET",
+    path: str = "",
+    body: bytes | str | None = None,
+) -> dict[str, str]:
+    """A valid X-Agent-* header set signed by ``account`` for one request (#3425)."""
+    from aitbc.crypto.agent_envelope import request_body_digest
+
     ts = timestamp or datetime.now(UTC).isoformat()
     nc = nonce or uuid4().hex
-    claim = request_claim(agent_id=agent_id, timestamp=ts, nonce=nc)
+    claim = request_claim(
+        agent_id=agent_id,
+        timestamp=ts,
+        nonce=nc,
+        method=method,
+        path=path,
+        body_sha256=request_body_digest(body),
+    )
     return {
         "X-Agent-Id": agent_id,
         "X-Agent-Timestamp": ts,
@@ -121,9 +140,15 @@ def fake_storage():
     storage.get_message = AsyncMock(return_value=None)
     storage.update_message_status = AsyncMock(return_value=True)
     storage.get_messages_by_receiver = AsyncMock(return_value=[])
+    storage.get_unread_messages_by_receiver = AsyncMock(return_value=[])
     storage.get_messages_by_sender = AsyncMock(return_value=[])
     storage.get_all_messages = AsyncMock(return_value=[])
     storage.get_message_count = AsyncMock(return_value=0)
+    storage.get_message_count_by_sender = AsyncMock(return_value=0)
+    storage.get_message_count_by_receiver = AsyncMock(return_value=0)
+    storage.get_message_count_by_pair = AsyncMock(return_value=0)
+    storage.get_own_message_count = AsyncMock(return_value=0)
+    storage.get_messages_by_pair = AsyncMock(return_value=[])
     storage.add_subscription = AsyncMock(return_value=True)
     storage.remove_subscription = AsyncMock(return_value=True)
     storage.get_subscriptions = AsyncMock(return_value=[])
@@ -300,7 +325,9 @@ class TestAgentLogin:
 class TestSignedHeaderAuth:
     def test_signed_headers_accepted(self, client):
         _register_bound(client, "agent-1", ACCOUNT)
-        resp = client.get("/api/v1/agent/auth/session", headers=_signed_headers("agent-1", ACCOUNT))
+        resp = client.get(
+            "/api/v1/agent/auth/session", headers=_signed_headers("agent-1", ACCOUNT, path="/api/v1/agent/auth/session")
+        )
         assert resp.status_code == 200
         body = resp.json()
         assert body["agent_id"] == "agent-1"
@@ -309,18 +336,20 @@ class TestSignedHeaderAuth:
 
     def test_bad_signature_rejected(self, client):
         _register_bound(client, "agent-1", ACCOUNT)
-        headers = _signed_headers("agent-1", OTHER_ACCOUNT)  # valid sig, wrong key
+        headers = _signed_headers("agent-1", OTHER_ACCOUNT, path="/api/v1/agent/auth/session")  # valid sig, wrong key
         resp = client.get("/api/v1/agent/auth/session", headers=headers)
         assert resp.status_code == 401
 
     def test_unbound_agent_headers_rejected(self, client):
         _register_unbound(client, "agent-plain")
-        resp = client.get("/api/v1/agent/auth/session", headers=_signed_headers("agent-plain", ACCOUNT))
+        resp = client.get(
+            "/api/v1/agent/auth/session", headers=_signed_headers("agent-plain", ACCOUNT, path="/api/v1/agent/auth/session")
+        )
         assert resp.status_code == 401
 
     def test_signed_headers_replay_rejected(self, client):
         _register_bound(client, "agent-1", ACCOUNT)
-        headers = _signed_headers("agent-1", ACCOUNT, nonce="fixed-nonce")
+        headers = _signed_headers("agent-1", ACCOUNT, nonce="fixed-nonce", path="/api/v1/agent/auth/session")
         assert client.get("/api/v1/agent/auth/session", headers=headers).status_code == 200
         # Same header set replayed inside the skew window → nonce dedup fires.
         resp = client.get("/api/v1/agent/auth/session", headers=headers)
@@ -328,7 +357,7 @@ class TestSignedHeaderAuth:
 
     def test_stale_timestamp_rejected(self, client):
         _register_bound(client, "agent-1", ACCOUNT)
-        headers = _signed_headers("agent-1", ACCOUNT, timestamp="2020-01-01T00:00:00+00:00")
+        headers = _signed_headers("agent-1", ACCOUNT, timestamp="2020-01-01T00:00:00+00:00", path="/api/v1/agent/auth/session")
         assert client.get("/api/v1/agent/auth/session", headers=headers).status_code == 401
 
     def test_agent_jwt_accepted(self, client):
@@ -371,7 +400,10 @@ class TestInboxAuthorization:
 
         monkeypatch.setattr(settings, "agent_msg_signature_mode", "enforce")
         _register_bound(client, "agent-1", ACCOUNT)
-        resp = client.get("/api/v1/agent/messages/inbox?agent_id=agent-1", headers=_signed_headers("agent-1", ACCOUNT))
+        resp = client.get(
+            "/api/v1/agent/messages/inbox?agent_id=agent-1",
+            headers=_signed_headers("agent-1", ACCOUNT, path="/api/v1/agent/messages/inbox"),
+        )
         assert resp.status_code == 200
         fake_storage.get_messages_by_receiver.assert_called_once_with("agent-1", 100, 0)
 
@@ -380,7 +412,10 @@ class TestInboxAuthorization:
 
         monkeypatch.setattr(settings, "agent_msg_signature_mode", "enforce")
         _register_bound(client, "agent-1", ACCOUNT)
-        resp = client.get("/api/v1/agent/messages/inbox?agent_id=agent-2", headers=_signed_headers("agent-1", ACCOUNT))
+        resp = client.get(
+            "/api/v1/agent/messages/inbox?agent_id=agent-2",
+            headers=_signed_headers("agent-1", ACCOUNT, path="/api/v1/agent/messages/inbox"),
+        )
         assert resp.status_code == 403
         # #2271: the detail must name both ids so a --from-agent/wallet
         # binding mistake is diagnosable from the error alone.
@@ -402,7 +437,10 @@ class TestInboxAuthorization:
 
         monkeypatch.setattr(settings, "agent_msg_signature_mode", "advisory")
         _register_bound(client, "agent-1", ACCOUNT)
-        resp = client.get("/api/v1/agent/messages/inbox?agent_id=agent-2", headers=_signed_headers("agent-1", ACCOUNT))
+        resp = client.get(
+            "/api/v1/agent/messages/inbox?agent_id=agent-2",
+            headers=_signed_headers("agent-1", ACCOUNT, path="/api/v1/agent/messages/inbox"),
+        )
         assert resp.status_code == 200
 
     def test_disabled_open_read(self, client, monkeypatch):
@@ -420,7 +458,14 @@ class TestInboxAuthorization:
         resp = client.post(
             "/api/v1/agent/messages/subscribe",
             json={"agent_id": "agent-2", "topic": "jobs"},
-            headers=_signed_headers("agent-1", ACCOUNT),
+            headers=_signed_headers(
+                "agent-1",
+                ACCOUNT,
+                method="POST",
+                path="/api/v1/agent/messages/subscribe",
+                # TestClient (httpx) serializes json= compactly — sign those bytes.
+                body=json.dumps({"agent_id": "agent-2", "topic": "jobs"}, ensure_ascii=False, separators=(",", ":")),
+            ),
         )
         assert resp.status_code == 403
 
@@ -431,7 +476,10 @@ class TestInboxAuthorization:
         _register_bound(client, "agent-1", ACCOUNT)
         fake_storage.get_message = AsyncMock(return_value={"sender": "agent-1", "recipient": "agent-2"})
         # agent-1 is the sender, not the receiver — cannot mark read.
-        resp = client.post("/api/v1/agent/messages/id/msg-1/read", headers=_signed_headers("agent-1", ACCOUNT))
+        resp = client.post(
+            "/api/v1/agent/messages/id/msg-1/read",
+            headers=_signed_headers("agent-1", ACCOUNT, method="POST", path="/api/v1/agent/messages/id/msg-1/read"),
+        )
         assert resp.status_code == 403
         fake_storage.update_message_status.assert_not_called()
 
@@ -441,7 +489,10 @@ class TestInboxAuthorization:
         monkeypatch.setattr(settings, "agent_msg_signature_mode", "enforce")
         _register_bound(client, "agent-2", OTHER_ACCOUNT)
         fake_storage.get_message = AsyncMock(return_value={"sender": "agent-1", "recipient": "agent-2"})
-        resp = client.post("/api/v1/agent/messages/id/msg-1/read", headers=_signed_headers("agent-2", OTHER_ACCOUNT))
+        resp = client.post(
+            "/api/v1/agent/messages/id/msg-1/read",
+            headers=_signed_headers("agent-2", OTHER_ACCOUNT, method="POST", path="/api/v1/agent/messages/id/msg-1/read"),
+        )
         assert resp.status_code == 200
         fake_storage.update_message_status.assert_called_once_with("msg-1", "read")
 
@@ -457,7 +508,10 @@ class TestHistoryAuthorization:
         fake_storage.get_messages_by_sender = AsyncMock(return_value=[own])
         fake_storage.get_messages_by_receiver = AsyncMock(return_value=[])
 
-        resp = client.get("/api/v1/agent/messages/history", headers=_signed_headers("agent-1", ACCOUNT))
+        resp = client.get(
+            "/api/v1/agent/messages/history",
+            headers=_signed_headers("agent-1", ACCOUNT, path="/api/v1/agent/messages/history"),
+        )
 
         assert resp.status_code == 200
         assert resp.json()["count"] == 1
@@ -468,7 +522,10 @@ class TestHistoryAuthorization:
 
         monkeypatch.setattr(settings, "agent_msg_signature_mode", "enforce")
         _register_bound(client, "agent-1", ACCOUNT)
-        resp = client.get("/api/v1/agent/messages/history?sender_id=agent-2", headers=_signed_headers("agent-1", ACCOUNT))
+        resp = client.get(
+            "/api/v1/agent/messages/history?sender_id=agent-2",
+            headers=_signed_headers("agent-1", ACCOUNT, path="/api/v1/agent/messages/history"),
+        )
         assert resp.status_code == 403
 
     def test_enforce_history_anonymous_401(self, client, monkeypatch):
@@ -507,9 +564,11 @@ class TestWebSocketBinding:
     URL = "/api/v1/agent/messages/stream"
 
     def test_no_token_rejected(self, client):
-        with pytest.raises(WebSocketDisconnect):
-            with client.websocket_connect(f"{self.URL}?agent_id=agent-1"):
-                pass
+        """#3427: no ``?token=`` — the first frame must be an auth frame."""
+        with client.websocket_connect(f"{self.URL}?agent_id=agent-1") as ws:
+            ws.send_json({"type": "message", "payload": {"content": "hi"}})
+            with pytest.raises(WebSocketDisconnect):
+                ws.receive_json()
 
     def test_jwt_matching_agent_accepted(self, client, monkeypatch):
         from agent_app.config import settings
@@ -517,7 +576,8 @@ class TestWebSocketBinding:
         monkeypatch.setattr(settings, "agent_msg_signature_mode", "enforce")
         _register_bound(client, "agent-1", ACCOUNT)
         token = _login(client, "agent-1", ACCOUNT)
-        with client.websocket_connect(f"{self.URL}?agent_id=agent-1&token={token}") as ws:
+        with client.websocket_connect(f"{self.URL}?agent_id=agent-1") as ws:
+            ws.send_json({"type": "auth", "token": token})
             assert ws.receive_json()["type"] == "connection_established"
 
     def test_jwt_mismatch_rejected_in_enforce(self, client, monkeypatch):
@@ -526,22 +586,24 @@ class TestWebSocketBinding:
         monkeypatch.setattr(settings, "agent_msg_signature_mode", "enforce")
         _register_bound(client, "agent-1", ACCOUNT)
         token = _login(client, "agent-1", ACCOUNT)
-        with pytest.raises(WebSocketDisconnect) as raised:
-            with client.websocket_connect(f"{self.URL}?agent_id=agent-2&token={token}"):
-                pass
-        assert raised.value.code == 1008
+        with client.websocket_connect(f"{self.URL}?agent_id=agent-2") as ws:
+            ws.send_json({"type": "auth", "token": token})
+            with pytest.raises(WebSocketDisconnect) as raised:
+                ws.receive_json()
+            assert raised.value.code == 1008
 
-    def test_shared_key_rejected_via_query_param(self, client, monkeypatch):
-        """PI-API-004 (#1181): the shared coordinator key is never accepted via
-        ``?token=`` — URL-borne credentials leak into logs/history and resolve
+    def test_shared_key_rejected_via_auth_frame(self, client, monkeypatch):
+        """PI-API-004 (#1181): the shared coordinator key is never accepted on
+        the stream — URL-borne credentials leak into logs/history and resolve
         to the cross-agent hub-coordinator identity. Operator tooling uses an
-        admin/operator JWT."""
+        admin/operator JWT. #3427: the frame carries the credential now."""
         from agent_app.config import settings
 
         monkeypatch.setattr(settings, "agent_msg_signature_mode", "enforce")
-        with pytest.raises(WebSocketDisconnect):
-            with client.websocket_connect(f"{self.URL}?agent_id=hub-coordinator&token={OPERATOR_KEY}"):
-                pass
+        with client.websocket_connect(f"{self.URL}?agent_id=hub-coordinator") as ws:
+            ws.send_json({"type": "auth", "token": OPERATOR_KEY})
+            with pytest.raises(WebSocketDisconnect):
+                ws.receive_json()
 
     def test_advisory_mismatch_rejected(self, client, monkeypatch):
         """PI-API-004 (#1181): WS agent_id binding is enforced in every mode —
@@ -551,10 +613,11 @@ class TestWebSocketBinding:
         monkeypatch.setattr(settings, "agent_msg_signature_mode", "advisory")
         _register_bound(client, "agent-1", ACCOUNT)
         token = _login(client, "agent-1", ACCOUNT)
-        with pytest.raises(WebSocketDisconnect) as raised:
-            with client.websocket_connect(f"{self.URL}?agent_id=agent-2&token={token}"):
-                pass
-        assert raised.value.code == 1008
+        with client.websocket_connect(f"{self.URL}?agent_id=agent-2") as ws:
+            ws.send_json({"type": "auth", "token": token})
+            with pytest.raises(WebSocketDisconnect) as raised:
+                ws.receive_json()
+            assert raised.value.code == 1008
 
     def test_disabled_mismatch_rejected(self, client, monkeypatch):
         """PI-API-004 (#1181): even ``disabled`` signature mode enforces the WS
@@ -564,10 +627,11 @@ class TestWebSocketBinding:
         monkeypatch.setattr(settings, "agent_msg_signature_mode", "disabled")
         _register_bound(client, "agent-1", ACCOUNT)
         token = _login(client, "agent-1", ACCOUNT)
-        with pytest.raises(WebSocketDisconnect) as raised:
-            with client.websocket_connect(f"{self.URL}?agent_id=agent-2&token={token}"):
-                pass
-        assert raised.value.code == 1008
+        with client.websocket_connect(f"{self.URL}?agent_id=agent-2") as ws:
+            ws.send_json({"type": "auth", "token": token})
+            with pytest.raises(WebSocketDisconnect) as raised:
+                ws.receive_json()
+            assert raised.value.code == 1008
 
     def test_ws_status_requires_principal(self, client):
         assert client.get("/api/v1/agent/ws/status").status_code == 401
@@ -658,10 +722,15 @@ class TestJwtRotationRevocation:
 
         dead = client.get("/api/v1/agent/auth/session", headers={"Authorization": f"Bearer {old_token}"})
         assert dead.status_code == 401
-        dead_headers = client.get("/api/v1/agent/auth/session", headers=_signed_headers("agent-rot3", ACCOUNT))
+        dead_headers = client.get(
+            "/api/v1/agent/auth/session", headers=_signed_headers("agent-rot3", ACCOUNT, path="/api/v1/agent/auth/session")
+        )
         assert dead_headers.status_code == 401
 
-        live_headers = client.get("/api/v1/agent/auth/session", headers=_signed_headers("agent-rot3", OTHER_ACCOUNT))
+        live_headers = client.get(
+            "/api/v1/agent/auth/session",
+            headers=_signed_headers("agent-rot3", OTHER_ACCOUNT, path="/api/v1/agent/auth/session"),
+        )
         assert live_headers.status_code == 200
         assert live_headers.json()["auth_type"] == "signed_headers"
 
@@ -671,9 +740,10 @@ class TestJwtRotationRevocation:
         _rotate_identity(client, "agent-rot4", ACCOUNT, OTHER_ACCOUNT)
 
         for url in ("/api/v1/agent/messages/stream", "/api/v1/agent/presence/stream"):
-            with pytest.raises(WebSocketDisconnect):
-                with client.websocket_connect(f"{url}?agent_id=agent-rot4&token={token}"):
-                    pass
+            with client.websocket_connect(f"{url}?agent_id=agent-rot4") as ws:
+                ws.send_json({"type": "auth", "token": token})
+                with pytest.raises(WebSocketDisconnect):
+                    ws.receive_json()
 
     @pytest.mark.timeout(15)
     def test_open_stream_closed_by_rotation(self, client, monkeypatch):
@@ -684,7 +754,8 @@ class TestJwtRotationRevocation:
         monkeypatch.setattr(settings, "agent_msg_signature_mode", "enforce")
         _register_bound(client, "agent-rot5", ACCOUNT)
         token = _login(client, "agent-rot5", ACCOUNT)
-        with client.websocket_connect("/api/v1/agent/messages/stream?agent_id=agent-rot5&token=" + token) as ws:
+        with client.websocket_connect("/api/v1/agent/messages/stream?agent_id=agent-rot5") as ws:
+            ws.send_json({"type": "auth", "token": token})
             assert ws.receive_json()["type"] == "connection_established"
             _rotate_identity(client, "agent-rot5", ACCOUNT, OTHER_ACCOUNT)
             with pytest.raises(WebSocketDisconnect):

@@ -161,8 +161,13 @@ async def _open_chain_db(db_path: Path) -> aiosqlite.Connection:
             with suppress(Exception):
                 await conn.close()
     conn = aiosqlite.connect(str(db_path), timeout=_CHAIN_DB_TIMEOUT_SECS)
-    await conn
-    await conn.execute("SELECT name FROM sqlite_master LIMIT 1")
+    try:
+        await conn
+        await conn.execute("SELECT name FROM sqlite_master LIMIT 1")
+    except BaseException:
+        with suppress(Exception):
+            await conn.close()
+        raise
     return conn
 
 
@@ -332,6 +337,11 @@ async def get_transaction(tx_hash: str, chain_id: str | None = None) -> dict[str
     if not validate_tx_hash(tx_hash):
         logger.warning("Invalid tx_hash format")
         return {}
+    # #3708: callers hand us bare or uppercase hashes (search box, tx.html);
+    # canonical storage is 0x-prefixed lowercase. Try both spellings like
+    # /api/transactions/by-hash/, with the legacy case-insensitive scan for
+    # non-canonical rows.
+    bare_hash = (tx_hash[2:] if tx_hash.startswith("0x") else tx_hash).lower()
     try:
         db_path = chain_db_path()
         if db_path is not None:
@@ -339,7 +349,7 @@ async def get_transaction(tx_hash: str, chain_id: str | None = None) -> dict[str
                 cursor = await conn.cursor()
 
                 scope_sql, scope_params = await chain_scope(conn, "transaction", chain_id)
-                where, params = scoped_where("tx_hash = ?", scope_sql, [tx_hash], scope_params)
+                where, params = scoped_where("tx_hash IN (?, ?)", scope_sql, [f"0x{bare_hash}", bare_hash], scope_params)
                 await cursor.execute(
                     f"""
                     SELECT tx_hash, sender, recipient, payload, block_height, created_at, type, status, value, fee, nonce
@@ -350,6 +360,19 @@ async def get_transaction(tx_hash: str, chain_id: str | None = None) -> dict[str
                 )
 
                 result = await cursor.fetchone()
+                if result is None:
+                    legacy_where, legacy_params = scoped_where(
+                        "lower(replace(tx_hash, '0x', '')) = ?", scope_sql, [bare_hash], scope_params
+                    )
+                    await cursor.execute(
+                        f"""
+                        SELECT tx_hash, sender, recipient, payload, block_height, created_at, type, status, value, fee, nonce
+                        FROM "transaction"
+                        WHERE {legacy_where}
+                    """,  # nosec # WHERE fragments are internally generated clause strings; all values are bound parameters
+                        legacy_params,
+                    )
+                    result = await cursor.fetchone()
 
             if result:
                 tx_hash_db, sender, recipient, payload, block_height, created_at, tx_type, status, value, fee, nonce = result
@@ -372,10 +395,12 @@ async def get_transaction(tx_hash: str, chain_id: str | None = None) -> dict[str
                     "nonce": nonce,
                 }
 
-        # Fallback to RPC if DB lookup fails
+        # Fallback to RPC if DB lookup fails — canonical spelling (#3708).
+        # #3709: the route is /rpc/transaction/{tx_hash}; /rpc/tx/<hash>
+        # never existed, so every DB miss 404'd.
         rpc_url = rpc_url_for(chain_id)
         async with httpx.AsyncClient() as client:
-            response = await client.get(f"{rpc_url}/rpc/tx/{tx_hash}", params={"chain_id": chain_id})
+            response = await client.get(f"{rpc_url}/rpc/transaction/0x{bare_hash}", params={"chain_id": chain_id})
             if response.status_code == 200:
                 return response.json()  # type: ignore[no-any-return]
     except Exception:
@@ -593,7 +618,7 @@ async def get_latest_blocks_page(
                         return [], None
                     # Fetch real blocks from blockchain DB via blocks-range —
                     # wide enough to cover offset + one sentinel row.
-                    start_height = max(1, end_height - limit - offset + 1)
+                    start_height = max(1, end_height - limit - offset)
                     range_response = await client.get(
                         f"{rpc_url}/rpc/blocks-range",
                         params={

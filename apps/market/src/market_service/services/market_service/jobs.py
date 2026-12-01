@@ -1353,6 +1353,13 @@ class _JobsMixin(_CoreMixin):
             # #2365 respin-2: provider_address is caller-writable on the job
             # row (_JOB_WRITABLE), so it cannot name the billing signer —
             # resolve the offer-listed provider instead.
+            # #3766: the gated service also needs the locked amount and the
+            # offer's unit price so it can refuse decoded work that costs
+            # more than the escrow covers — the CLI sizes that lock from a
+            # buyer-controlled container header.
+            from .billing import _find_software_service
+
+            service = await _find_software_service(self.session, job)
             return {
                 "job_id": job.id,
                 "cid": job.payload.get("cid"),
@@ -1365,6 +1372,9 @@ class _JobsMixin(_CoreMixin):
                 # to it (APIGW-OLLAMA-DEPTH2-1, #1613). Column first, payload
                 # fallback for rows that only recorded it in the payload.
                 "model": job.model or (job.payload or {}).get("model"),
+                "escrow_amount": str(payment.amount) if payment is not None else None,
+                "unit_price": str(service.price) if service is not None else None,
+                "price_unit": service.price_unit if service is not None else None,
             }
         except Exception as e:
             logger.error("Error in get_market_job_access_token: %s: %s", type(e).__name__, e)

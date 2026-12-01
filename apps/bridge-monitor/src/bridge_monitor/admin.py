@@ -21,7 +21,11 @@ Commands:
     abandon-and-resign <tx_hash>     abandon a stuck SUBMITTED payout —
                                      refuses unless the payout account's
                                      on-chain nonce has passed the
-                                     envelope's nonce AND the envelope's
+                                     envelope's nonce (the #1721
+                                     nonce-slot proof: a passed nonce
+                                     means the stored tx can never be
+                                     mined, so resigning cannot
+                                     double-pay) AND the envelope's
                                      hash is not sealed on chain. The row
                                      then goes to PENDING_RETRY and a
                                      fresh payout is built ledger-first.
@@ -55,8 +59,13 @@ from .storage import BridgeDepositStatus, create_deposit, get_deposit, get_depos
 import click
 
 
-def _load_env_file(path: str, *, warn_missing: bool = True) -> None:
-    """Populate os.environ from an EnvironmentFile-style env file."""
+def _load_env_file(path: str, *, warn_missing: bool = True) -> dict[str, str]:
+    """Populate os.environ from an EnvironmentFile-style env file.
+
+    Returns the {key: value} pairs actually applied — variables already
+    present in the environment win (setdefault semantics), so the dict
+    only contains keys the file newly supplied (#3699)."""
+    applied: dict[str, str] = {}
     try:
         for line in open(path):
             line = line.strip()
@@ -65,10 +74,13 @@ def _load_env_file(path: str, *, warn_missing: bool = True) -> None:
             key, _, val = line.partition("=")
             key = key.strip()
             val = val.strip().strip('"').strip("'")
-            os.environ.setdefault(key, val)
+            if key not in os.environ:
+                os.environ[key] = val
+                applied[key] = val
     except OSError as e:
         if warn_missing:
             click.echo(f"warning: cannot read env file {path}: {e}", err=True)
+    return applied
 
 
 def _valid_recipient(addr: object) -> bool:
@@ -337,7 +349,15 @@ def main() -> int:
     # (#2444). Warn only when the file was explicitly requested — via
     # --env-file or BRIDGE_MONITOR_ENV — and still cannot be read.
     env_file_explicit = "--env-file" in sys.argv[1:] or "BRIDGE_MONITOR_ENV" in os.environ
-    _load_env_file(ns.env_file, warn_missing=env_file_explicit)
+    applied_env = _load_env_file(ns.env_file, warn_missing=env_file_explicit)
+
+    # #3699: storage resolved DATA_DIR/DB_PATH at import time — before the
+    # env file above was read. Re-resolve when the file supplied a path
+    # variable so BRIDGE_DEPOSITS_DB/DATA_DIR actually selects the ledger
+    # (previously admin commands silently hit the default live DB).
+    from . import storage as _storage
+
+    _storage.refresh_paths(applied_env)
 
     # Storage path comes from DATA_DIR like the service; allow override so
     # an operator can point at a copied DB for inspection. init_db() runs
@@ -350,6 +370,9 @@ def main() -> int:
     # envelopes. Read commands stay lock-free.
     lock_fd = None
     if ns.command in {"write-off", "abandon-and-resign", "manual-payout"}:
+        # #3699: name the ledger being mutated — an env-file override that
+        # silently missed used to write the live DB with no trace.
+        click.echo(f"ledger: {_storage.DB_PATH}", err=True)
         lock_fd = _admin_lock()
         if lock_fd is None:
             click.echo("another bridge-admin mutation is in progress — refusing to run concurrently", err=True)

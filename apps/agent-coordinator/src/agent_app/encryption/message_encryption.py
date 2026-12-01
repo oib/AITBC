@@ -5,6 +5,7 @@ Implements end-to-end message encryption using agent public/private keys
 
 import json
 import os
+import re
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from typing import Any
@@ -161,6 +162,11 @@ class MessageEncryptor:
             return self.key_pairs[agent_id].public_key
         return public_keys.get_public_key(agent_id)
 
+    def has_private_key(self, agent_id: str) -> bool:
+        """True when this encryptor holds a private key that can sign as ``agent_id``."""
+        pair = self.key_pairs.get(agent_id)
+        return pair is not None and bool(pair.private_key)
+
     def register_public_key(self, agent_id: str, public_key: bytes) -> bool:
         """Register a public key for an agent (from other agents)"""
         key_id = f"{agent_id}_{datetime.now(UTC).strftime('%Y%m%d%H%M%S')}"
@@ -314,9 +320,16 @@ class MessageEncryptor:
 
     def _load_keys(self) -> None:
         """Load key pairs from disk"""
+        # #3429: rotation backups are named ``{agent}_old_{key_id}.json``
+        # where key_id ends in a 14-digit timestamp — the old
+        # ``endswith("_old_")`` check never matched them, so a rotated-out
+        # private key could win the dict slot over the current key depending
+        # on listdir order. Match the timestamp-anchored backup shape
+        # instead; agent ids containing a literal ``_old_`` still load.
+        backup_re = re.compile(r"_old_.+_\d{14}\.json$")
         try:
             for filename in os.listdir(self.keys_dir):
-                if filename.endswith(".json") and (not filename.endswith("_old_")):
+                if filename.endswith(".json") and not backup_re.search(filename):
                     filepath = os.path.join(self.keys_dir, filename)
                     with open(filepath) as f:
                         data = json.load(f)

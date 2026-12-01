@@ -82,13 +82,18 @@ then runs the 425 gate, then the **v2-era guard**
 (`_find_existing_release`/`_find_existing_refund`: a sealed settlement for
 the same `job_id` returns that tx instead of re-paying), then signs the
 settlement tx with the settlement-authority key and submits it to the hub
-RPC. On acceptance the local escrow row is **marked at once** —
-`released_at`/`refunded_at` set to now, `status` to `released`/`refunded`,
-the leg's `*_tx_hash` stored. The mark claims settled from RPC acceptance
-onward; it is *not* proof the transaction sealed. From v11 the release
-route can also append an `ESCROW_FEE_SWEEP` leg for the job's custody
-residue — see §1.7; the leg is advisory (flag-gated, failure-invisible to
-the release) and leaves no row mark.
+RPC. Since #3502 the release leg's amount is the *unpaid delta* — the
+cumulative entitlement minus already-sealed release legs, bounded by the
+chain's remaining obligation — and the local escrow row is marked only
+after the submitted hash verifies **sealed** (confirmed in a block): a
+leg still in the mempool answers `425` and the caller retries, where the
+dedup lookups adopt the in-flight hash. A leg the apply side rejects
+returns `unsettled` and the row stays unmarked — no dead hash is ever
+recorded as `release_tx_hash`. (The refund route still marks at
+acceptance; the sweeper demotes unsealed marks there.) From v11 the
+release route can also append an `ESCROW_FEE_SWEEP` leg for the job's
+custody residue — see §1.7; the leg is advisory (flag-gated,
+failure-invisible to the release) and leaves no row mark.
 
 ### 1.4 The v2/v3 boundary (`state_transition_v3_height`)
 

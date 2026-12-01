@@ -176,7 +176,9 @@ class TestNoBypassLane:
         root = Path(wdm.__file__).parent
         guards = (
             ("bridge_withdraw_monitor.py", "except ReserveUnknownError", "await _resolve_release_failure("),
-            ("sell_escrow_settlement.py", "except wdm.ReserveUnknownError", "await _resolve_lock_release_failure("),
+            # #3328: the sell lane routes through the intent-guarded wrapper —
+            # the ReserveUnknownError guard must precede THAT entry point.
+            ("sell_escrow_settlement.py", "except wdm.ReserveUnknownError", "await _resolve_release_failure_guarded("),
             ("exchange_settlement_driver.py", "except wdm.ReserveUnknownError", "await _resolve_release_failure("),
         )
         for name, guard, resolver in guards:

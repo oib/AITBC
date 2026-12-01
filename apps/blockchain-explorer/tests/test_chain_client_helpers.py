@@ -139,3 +139,33 @@ def test_get_chain_head_network_error_returns_empty(monkeypatch):
 
     monkeypatch.setattr(httpx, "AsyncClient", lambda *a, **k: FakeClient())
     assert asyncio.run(chain_client.get_chain_head()) == {}
+
+
+def test_rpc_latest_blocks_paginates_with_sentinel(monkeypatch):
+    head = 7
+
+    class FakeClient:
+        async def __aenter__(self):
+            return self
+
+        async def __aexit__(self, *exc):
+            return False
+
+        async def get(self, url, *, params):
+            if url.endswith("/rpc/head"):
+                return httpx.Response(200, json={"height": head})
+            assert url.endswith("/rpc/blocks-range")
+            return httpx.Response(200, json={"blocks": [{"height": n} for n in range(params["start"], params["end"] + 1)]})
+
+    monkeypatch.setattr(chain_client, "chain_db_path", lambda: None)
+    monkeypatch.setattr(chain_client.httpx, "AsyncClient", FakeClient)
+    first, cursor = asyncio.run(chain_client.get_latest_blocks_page(limit=2, offset=1))
+    assert [row["height"] for row in first] == [6, 5]
+    assert cursor == "5"
+    head = 8
+    second, cursor = asyncio.run(chain_client.get_latest_blocks_page(limit=2, cursor=cursor))
+    assert [row["height"] for row in second] == [4, 3]
+    assert cursor == "3"
+    last, cursor = asyncio.run(chain_client.get_latest_blocks_page(limit=2, cursor=cursor))
+    assert [row["height"] for row in last] == [2, 1]
+    assert cursor is None

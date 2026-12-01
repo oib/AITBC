@@ -39,11 +39,21 @@ contract DisputeResolutionFuzzTest is Test {
         vm.prank(consumer);
         agreementId = rental.createRental(provider, consumer, 1 days, 100e18, "GPU", 1);
 
-        disputes_ = new DisputeResolution(
-            address(rental),
-            address(0xB1), // PaymentProcessor stand-in (unused in tested paths)
-            address(0xB2)  // PerformanceVerifier stand-in
-        );
+        // #3631: fileDispute now requires the rental to be Disputed —
+        // drive the agreement through accept/start/dispute first.
+        token.mint(consumer, 200e18);
+        vm.startPrank(consumer);
+        token.approve(address(rental), 200e18);
+        vm.stopPrank();
+        vm.prank(provider);
+        rental.acceptAgreement(agreementId);
+        vm.startPrank(consumer);
+        rental.startRental(agreementId);
+        vm.stopPrank();
+        vm.prank(provider);
+        rental.disputeRental(agreementId, "bad service");
+
+        disputes_ = new DisputeResolution(address(rental));
 
         disputes_.authorizeArbitrator(arb1, 100);
         disputes_.authorizeArbitrator(arb2, 100);
@@ -59,6 +69,23 @@ contract DisputeResolutionFuzzTest is Test {
 
     function _fileAndAssign() internal returns (uint256 disputeId) {
         disputeId = _file();
+        address[] memory arbs = new address[](3);
+        arbs[0] = arb1;
+        arbs[1] = arb2;
+        arbs[2] = arb3;
+        disputes_.assignArbitrators(disputeId, arbs);
+    }
+
+    /// Evidence can only be filed while the dispute is Filed/
+    /// EvidenceSubmitted — i.e. BEFORE a panel is assigned (#3633 tests
+    /// need evidence + panel, so file and submit first, then assign).
+    function _fileSubmitEvidence() internal returns (uint256 disputeId) {
+        disputeId = _file();
+        vm.prank(provider);
+        disputes_.submitEvidence(disputeId, "Documents", "x");
+    }
+
+    function _assignDefaultPanel(uint256 disputeId) internal {
         address[] memory arbs = new address[](3);
         arbs[0] = arb1;
         arbs[1] = arb2;
@@ -183,10 +210,9 @@ contract DisputeResolutionFuzzTest is Test {
     }
 
     function testFuzz_VerifyEvidence(uint256 score) public {
-        uint256 disputeId = _file();
-
-        vm.prank(provider);
-        disputes_.submitEvidence(disputeId, "Documents", "x");
+        vm.assume(score <= 100); // #3633: scores are bounded 0-100
+        uint256 disputeId = _fileSubmitEvidence();
+        _assignDefaultPanel(disputeId);
 
         vm.prank(arb1);
         disputes_.verifyEvidence(disputeId, 0, true, score);
@@ -195,6 +221,105 @@ contract DisputeResolutionFuzzTest is Test {
         assertTrue(ev[0].isValid);
         assertEq(ev[0].verificationScore, score);
         assertEq(ev[0].verifiedBy, arb1);
+    }
+
+    // ---------- #3633 pins: panel-gated evidence scoring, bounded score,
+    //          re-authorization keeps one list entry and the stats ----------
+
+    /// An authorized arbitrator who is NOT on the dispute's panel cannot
+    /// score its evidence — pre-fix any authorized arbitrator could.
+    function test_VerifyEvidenceRequiresPanelMembership() public {
+        address arb4 = makeAddr("arb4");
+        disputes_.authorizeArbitrator(arb4, 100);
+
+        uint256 disputeId = _fileSubmitEvidence();
+        _assignDefaultPanel(disputeId);
+
+        vm.prank(arb4);
+        vm.expectRevert("Arbitrator not assigned");
+        disputes_.verifyEvidence(disputeId, 0, true, 80);
+    }
+
+    /// Panel membership is per-dispute: arb1 sits on dispute 0's panel but
+    /// must not score evidence on a second agreement's dispute whose
+    /// panel excludes it.
+    function test_VerifyEvidencePanelIsPerDispute() public {
+        _fileAndAssign(); // dispute 0: panel arb1, arb2, arb3 (no evidence needed)
+
+        // Second agreement driven to Disputed (fileDispute requires it
+        // and allows only one unresolved panel dispute per agreement).
+        vm.warp(block.timestamp + 1 days + 1);
+        token.mint(consumer, 200e18);
+        vm.prank(consumer);
+        uint256 agreementId2 = rental.createRental(provider, consumer, 1 days, 100e18, "GPU", 1);
+        vm.startPrank(consumer);
+        token.approve(address(rental), 200e18);
+        vm.stopPrank();
+        vm.prank(provider);
+        rental.acceptAgreement(agreementId2);
+        vm.startPrank(consumer);
+        rental.startRental(agreementId2);
+        vm.stopPrank();
+        vm.prank(provider);
+        rental.disputeRental(agreementId2, "bad service");
+
+        address arb4 = makeAddr("arb4");
+        address arb5 = makeAddr("arb5");
+        disputes_.authorizeArbitrator(arb4, 100);
+        disputes_.authorizeArbitrator(arb5, 100);
+
+        vm.prank(provider);
+        uint256 disputeId = disputes_.fileDispute(
+            agreementId2, consumer, DisputeResolution.DisputeType.ServiceQuality, "bad service", keccak256("e2")
+        );
+        vm.prank(provider);
+        disputes_.submitEvidence(disputeId, "Documents", "x");
+        address[] memory arbs = new address[](3);
+        arbs[0] = arb2;
+        arbs[1] = arb4;
+        arbs[2] = arb5;
+        disputes_.assignArbitrators(disputeId, arbs);
+
+        vm.prank(arb1);
+        vm.expectRevert("Arbitrator not assigned");
+        disputes_.verifyEvidence(disputeId, 0, true, 80);
+    }
+
+    /// Scores are a 0-100 scale — an unbounded score let one verification
+    /// outweigh the whole panel's evidence.
+    function test_VerifyEvidenceRejectsScoreAbove100() public {
+        uint256 disputeId = _fileSubmitEvidence();
+        _assignDefaultPanel(disputeId);
+
+        vm.prank(arb1);
+        vm.expectRevert("Score exceeds 100");
+        disputes_.verifyEvidence(disputeId, 0, true, 101);
+    }
+
+    /// Re-authorizing a revoked arbitrator must keep a single entry in
+    /// authorizedArbitratorList and preserve totalDisputes /
+    /// successfulResolutions — pre-fix it pushed a duplicate and zeroed
+    /// the record.
+    function test_ReauthorizeKeepsSingleEntryAndStats() public {
+        uint256 disputeId = _fileAndAssign();
+
+        // One vote bumps arb1.totalDisputes to 1 (not all three vote, so
+        // the dispute stays in arbitration).
+        vm.prank(arb1);
+        disputes_.submitArbitrationVote(disputeId, true, 80, "looks right");
+        assertEq(disputes_.getArbitrator(arb1).totalDisputes, 1);
+
+        disputes_.revokeArbitrator(arb1, "misconduct");
+        disputes_.authorizeArbitrator(arb1, 90);
+
+        // Still exactly the three setup arbitrators — a duplicate list
+        // entry would surface as a fourth active arbitrator.
+        assertEq(disputes_.getAuthorizedArbitrators().length, 3);
+        DisputeResolution.Arbitrator memory a = disputes_.getArbitrator(arb1);
+        assertEq(a.totalDisputes, 1);
+        assertEq(a.reputationScore, 90);
+        assertEq(uint256(a.status), uint256(DisputeResolution.ArbitratorStatus.Active));
+        assertTrue(disputes_.authorizedArbitrators(arb1));
     }
 
     // ---------- arbitrators ----------
@@ -419,6 +544,64 @@ contract DisputeResolutionFuzzTest is Test {
         vm.prank(provider);
         vm.expectRevert("Pausable: paused");
         disputes_.fileDispute(agreementId, consumer, DisputeResolution.DisputeType.Payment, "r", bytes32(0));
+        disputes_.unpause();
+    }
+
+    // ---------- #3647 pins ----------
+
+    /// The only wired dependency is the rental — a zero address must fail
+    /// at construction.
+    function test_ConstructorRejectsZeroRental() public {
+        vm.expectRevert("aiPowerRental cannot be zero address");
+        new DisputeResolution(address(0));
+    }
+
+    /// Terminal transitions prune activeDisputes: a fully-voted dispute
+    /// resolves and leaves the live set.
+    function test_ActiveDisputesPrunedOnResolve() public {
+        uint256 disputeId = _fileAndAssign();
+        assertEq(disputes_.getActiveDisputes().length, 1);
+
+        vm.prank(arb1);
+        disputes_.submitArbitrationVote(disputeId, true, 80, "a");
+        vm.prank(arb2);
+        disputes_.submitArbitrationVote(disputeId, true, 80, "b");
+        vm.prank(arb3);
+        disputes_.submitArbitrationVote(disputeId, true, 80, "c");
+
+        (, , , , DisputeResolution.DisputeStatus st, , , , , , ) = disputes_.getDispute(disputeId);
+        assertEq(uint256(st), uint256(DisputeResolution.DisputeStatus.Resolved));
+        assertEq(disputes_.getActiveDisputes().length, 0);
+    }
+
+    /// Same pruning on the no-panel expiry path.
+    function test_ActiveDisputesPrunedOnExpire() public {
+        _file();
+        assertEq(disputes_.getActiveDisputes().length, 1);
+
+        // arbitrationDeadline = filing + evidence(3d) + arbitration(7d).
+        vm.warp(block.timestamp + 11 days);
+        disputes_.resolveDisputeAfterDeadline(0);
+
+        assertEq(disputes_.getActiveDisputes().length, 0);
+    }
+
+    /// Pause used to gate only fileDispute — the fund-moving paths
+    /// (vote-driven resolution and deadline resolution both pay the
+    /// winner through the rental) now revert while paused.
+    function test_PauseBlocksFundMovingPaths() public {
+        uint256 disputeId = _fileAndAssign();
+        disputes_.pause();
+
+        vm.prank(arb1);
+        vm.expectRevert("Pausable: paused");
+        disputes_.submitArbitrationVote(disputeId, true, 80, "a");
+
+        // Deadline resolution is gated too — whenNotPaused runs before
+        // the status/deadline checks inside.
+        vm.expectRevert("Pausable: paused");
+        disputes_.resolveDisputeAfterDeadline(disputeId);
+
         disputes_.unpause();
     }
 }

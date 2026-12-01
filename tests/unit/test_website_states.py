@@ -479,8 +479,6 @@ class TestStatesBrowser(unittest.TestCase):
             "estimated_ait_amount": "1234.5",
             "ait_recipient": "0x" + "aa" * 20,
             "eth_amount": "0.5",
-            "fee_eth": "0.01",
-            "net_eth": "0.49",
             "eth_usd_price": "-",
             "ait_usd_price": "-",
         },

@@ -1,10 +1,10 @@
-from typing import Annotated, Any
+"""AITBC Whisper Transcription Service.
 
-"""
-AITBC Whisper Transcription Service
 Minimal FastAPI service wrapping faster-whisper for the software market.
-Port: 8210
+Port: 8110 (WHISPER_BIND_PORT).
 """
+
+from typing import Annotated, Any
 
 import asyncio
 import hashlib
@@ -17,7 +17,7 @@ import time
 from contextlib import asynccontextmanager
 
 import uvicorn  # noqa: E402
-from fastapi import Depends, FastAPI, File, Form, HTTPException, Request, UploadFile  # noqa: E402
+from fastapi import FastAPI, File, Form, HTTPException, Request, UploadFile  # noqa: E402
 from fastapi.responses import JSONResponse  # noqa: E402
 
 from aitbc.aitbc_logging import configure_logging, get_logger  # noqa: E402
@@ -32,6 +32,13 @@ _model = None
 _model_name = os.getenv("WHISPER_MODEL", "base")
 _device = os.getenv("WHISPER_DEVICE", "cuda")
 _compute_type = os.getenv("WHISPER_COMPUTE_TYPE", "float16")
+# #3772: pin the HF snapshot revision — snapshot_download otherwise tracks
+# the repo's moving HEAD. The built-in pin covers faster-whisper-base (the
+# deployed model); a different WHISPER_MODEL resolves to its own repo, so
+# the operator must set WHISPER_MODEL_REVISION to a commit of THAT repo.
+# WHISPER_MODEL_REVISION="" is not a way to unpin — set a commit explicitly.
+_MODEL_REVISION_DEFAULT = "ebe41f70d5b6dfa9166e2c581c45c9c0cfc57b66"  # Systran/faster-whisper-base
+_model_revision = os.getenv("WHISPER_MODEL_REVISION") or (_MODEL_REVISION_DEFAULT if _model_name == "base" else None)
 
 # Request limits. Transcription cost is a direct function of audio length --
 # roughly 1G of transient allocation per ten minutes of it -- so these bound what
@@ -41,6 +48,14 @@ _compute_type = os.getenv("WHISPER_COMPUTE_TYPE", "float16")
 # throttling band. Raise MemoryMax and these together, or neither.
 _MAX_UPLOAD_BYTES = int(os.getenv("WHISPER_MAX_UPLOAD_MB", "100")) * 1024 * 1024
 _MAX_AUDIO_SECONDS = float(os.getenv("WHISPER_MAX_AUDIO_MINUTES", "15")) * 60
+# AUDIT-WH-DURATION-CAP-TRUSTS-CONTAINER-HEADER-1 (#3766): the header probe
+# only refuses early — a container whose Duration element lies (a plain
+# unchecksummed float in Matroska/WebM) used to decode whole: unbounded PCM
+# in memory and an attested duration the settlement then clamped to the
+# buyer-sized lock. The decode itself is now bounded: the resampler output
+# is 16 kHz mono float32, so the cap is a sample count.
+_MAX_AUDIO_SAMPLES = int(_MAX_AUDIO_SECONDS * 16000)
+_WHISPER_SAMPLE_RATE = 16000
 # Matches the bound coordinator-api already declares on WhisperRequest.beam_size
 # (ge=1, le=10). That contract existed; this service simply never enforced it.
 _MAX_BEAM_SIZE = int(os.getenv("WHISPER_MAX_BEAM_SIZE", "10"))
@@ -73,8 +88,13 @@ _UPLOAD_CHUNK = 1024 * 1024
 # restart; the timeout answers 504 instead. The to_thread worker cannot be
 # killed mid-decode — the slot frees for the next request while the orphan
 # finishes in the background (same limitation noted for asyncio.to_thread in
-# ffmpeg's _run_cmd comment). 1h matches ffmpeg's transcode timeout.
-_TRANSCRIBE_TIMEOUT_SECONDS = float(os.getenv("WHISPER_TRANSCRIBE_TIMEOUT_SECONDS", "3600"))
+# ffmpeg's _run_cmd comment).
+# WHISPER-GONE-CALLER-1 (#3767): 3600s let a decode run far past every
+# caller's own timeout — miner 180s, CLI 300s, A2A executor 600s, node2
+# nginx proxy_read_timeout 600s — so work finished for callers that had
+# already given up. 600s is the outermost bound in that chain; earlier
+# give-ups are handled by the disconnect check before billing.
+_TRANSCRIBE_TIMEOUT_SECONDS = float(os.getenv("WHISPER_TRANSCRIBE_TIMEOUT_SECONDS", "600"))
 # The whole request body, not just the file part: multipart adds boundaries and
 # the other form fields on top, so the header check needs slack the per-file
 # limit does not.
@@ -111,7 +131,7 @@ async def lifespan(app: FastAPI):
     from faster_whisper import WhisperModel  # type: ignore[import-untyped]
 
     logger.info(f"Loading Whisper model '{_model_name}' on {_device} ({_compute_type})...")
-    _model = WhisperModel(_model_name, device=_device, compute_type=_compute_type)
+    _model = WhisperModel(_model_name, device=_device, compute_type=_compute_type, revision=_model_revision)
     logger.info("Whisper model ready.")
     yield
     _model = None
@@ -151,6 +171,38 @@ async def _reject_oversized_body(request: Request, call_next):
     return await call_next(request)
 
 
+@app.middleware("http")
+async def _gate_transcribe_pre_body(request: Request, call_next):
+    """WHISPER-UPLOAD-PREAUTH-1 (#3770): run every /transcribe check that does
+    not need the body — paid-job auth, busy slot, temp-disk floor — before
+    ``request.form()`` spools the multipart upload to tmpfs.
+
+    FastAPI resolves the endpoint's ``UploadFile``/``Form`` params by
+    awaiting ``request.form()``, which consumes the entire body to disk
+    during dependency solving — so the endpoint's own "refuse before
+    spooling" checks only ran after the bytes were already written, and an
+    unauthenticated caller could still fill tmpfs. Middleware is the only
+    layer that sees the request early enough. The verified job is handed
+    to the endpoint via ``request.state`` so the market token is verified
+    once, not twice. Registered after ``_reject_oversized_body`` so it is
+    the outermost layer (Starlette wraps last-registered first): an
+    unauthenticated caller gets 401 before any size handling.
+    """
+    if request.method != "POST" or request.url.path != "/transcribe":
+        return await call_next(request)
+    try:
+        request.state.whisper_job = await require_job_access(request)
+    except HTTPException as exc:
+        return JSONResponse(status_code=exc.status_code, content={"detail": exc.detail})
+    if _inflight >= _MAX_CONCURRENT:
+        return JSONResponse(status_code=503, content={"detail": "Transcription service busy; retry later"})
+    try:
+        _ensure_temp_disk_space()
+    except HTTPException as exc:
+        return JSONResponse(status_code=exc.status_code, content={"detail": exc.detail})
+    return await call_next(request)
+
+
 @app.get("/health")
 async def health():
     return create_simple_health_response(
@@ -167,14 +219,17 @@ async def health():
 
 @app.get("/models")
 async def list_models():
+    # #3771: this service loads exactly one model (WHISPER_MODEL) — the old
+    # static catalog advertised five models the instance cannot serve, and
+    # disagreed with /health's ready flag. Report only what is loaded.
     return {
         "models": [
-            {"name": "tiny", "params": "39M", "vram_gb": 1},
-            {"name": "base", "params": "74M", "vram_gb": 1},
-            {"name": "small", "params": "244M", "vram_gb": 2},
-            {"name": "medium", "params": "769M", "vram_gb": 5},
-            {"name": "large", "params": "1550M", "vram_gb": 10},
-            {"name": "turbo", "params": "809M", "vram_gb": 6},
+            {
+                "name": _model_name,
+                "device": _device,
+                "loaded": _model is not None,
+                "ready": _model is not None,
+            }
         ],
         "loaded": _model_name,
     }
@@ -300,6 +355,16 @@ def _ffprobe_duration(path: str) -> float | None:
     return seconds if seconds > 0 else None
 
 
+def _language_codes() -> frozenset[str]:
+    """faster-whisper's accepted language codes, resolved lazily — the package
+    is a runtime dep of the service, not of this module's import (#3768)."""
+    try:
+        from faster_whisper.tokenizer import _LANGUAGE_CODES
+    except (ImportError, AttributeError):
+        return frozenset()
+    return frozenset(_LANGUAGE_CODES)
+
+
 def _av_ffmpeg_error() -> tuple[type[BaseException], ...]:
     """PyAV's failure type, resolved lazily — ``av`` is an optional runtime dep
     that ships with faster-whisper rather than with the service's declared deps."""
@@ -338,6 +403,18 @@ def _audio_seconds(path: str) -> float | None:
         return None
 
 
+class _AudioTooLongError(Exception):
+    """Decoded PCM exceeded ``_MAX_AUDIO_SECONDS`` — mapped to 413.
+
+    Deliberately not a ``ValueError``: ``_decode_errors`` would relabel it
+    a generic 400 'Undecodable audio' and hide the real refusal.
+    """
+
+
+class _PaidAllowanceExceeded(Exception):
+    """Decoded audio exceeds what the job's escrow covers — mapped to 402."""
+
+
 def _decode_audio_guarded(path: str):
     """Decode the upload to 16 kHz mono float32 PCM under the media guard.
 
@@ -354,28 +431,85 @@ def _decode_audio_guarded(path: str):
     import numpy as np
 
     chunks: list[Any] = []
+    total_samples = 0
     with av.open(path, options=pyav_open_options()) as container:
         stream = next((s for s in container.streams if s.type == "audio"), None)
         if stream is None:
             raise ValueError("container has no audio stream")
-        resampler = av.AudioResampler(format="fltp", layout="mono", rate=16000)
+        resampler = av.AudioResampler(format="fltp", layout="mono", rate=_WHISPER_SAMPLE_RATE)
+
+        def _drain(resampled_frames: Any) -> None:
+            nonlocal total_samples
+            for resampled in resampled_frames:
+                chunk = resampled.to_ndarray().reshape(-1)
+                total_samples += chunk.size
+                if total_samples > _MAX_AUDIO_SAMPLES:
+                    raise _AudioTooLongError(f"decoded audio exceeds the {_MAX_AUDIO_SECONDS / 60:.0f} minute limit")
+                chunks.append(chunk)
+
         for frame in container.decode(stream):
-            for resampled in resampler.resample(frame):
-                chunks.append(resampled.to_ndarray().reshape(-1))
-        for resampled in resampler.resample(None):
-            chunks.append(resampled.to_ndarray().reshape(-1))
+            _drain(resampler.resample(frame))
+        _drain(resampler.resample(None))
     if not chunks:
         raise ValueError("container decoded to zero audio frames")
     return np.concatenate(chunks).astype(np.float32)
 
 
-def _transcribe_sync(path: str, language: str | None, task: str, beam_size: int) -> dict:
+def _paid_audio_seconds(job: dict[str, Any] | None) -> float | None:
+    """Seconds of audio the job's escrow covers at the offer's audio-minute price.
+
+    #3766: the CLI sizes the escrow from the container's *declared* duration,
+    which the buyer controls — a WebM whose header says 60 s locks ~1 minute
+    while decoding 30. The market verify response now carries the locked
+    amount and the offer's unit price, so the service can refuse decoded
+    audio that costs more than was paid *before* running the model. Returns
+    None when the job cannot price audio per minute (flat-price offers have
+    no underbilling vector) or the fields are absent — older market builds
+    simply keep the previous behaviour.
+    """
+    job = job or {}
+    if job.get("price_unit") != "per_audio_min":
+        return None
+    try:
+        from decimal import Decimal, InvalidOperation
+
+        lock = Decimal(str(job.get("escrow_amount")))
+        price = Decimal(str(job.get("unit_price")))
+    except (InvalidOperation, ValueError, TypeError):
+        return None
+    if not lock.is_finite() or not price.is_finite() or lock <= 0 or price <= 0:
+        return None
+    return float(lock / price) * 60
+
+
+class _UndecodableMedia(Exception):
+    """Decode-step failure sentinel (#3768): only errors raised while turning
+    the upload into PCM may answer 400 "Undecodable audio". A ValueError or
+    TypeError from the model backend — e.g. a language tag the regex admits
+    but faster-whisper rejects — is a server-side fault and must stay a 500."""
+
+
+def _transcribe_sync(path: str, language: str | None, task: str, beam_size: int, paid_seconds: float | None = None) -> dict:
     """Decode under the guard, run the blocking model call, drain segments.
 
     Everything in here is synchronous and CPU/GPU-bound; callers must run it
     via ``asyncio.to_thread`` so the event loop stays responsive (#1422).
     """
-    audio = _decode_audio_guarded(path)
+    try:
+        audio = _decode_audio_guarded(path)
+    except _decode_errors() as exc:
+        raise _UndecodableMedia(str(exc)) from exc
+    # Tests stub the decode with non-ndarray sentinels; the real path always
+    # returns a 1-D float32 array, so an unmeasurable shape simply skips the
+    # paid-allowance comparison rather than breaking the caller.
+    shape = getattr(audio, "shape", None)
+    real_seconds = shape[0] / _WHISPER_SAMPLE_RATE if shape else 0.0
+    if paid_seconds is not None and real_seconds > paid_seconds:
+        # #3766: the decoded length — not the buyer-written header — decides
+        # whether the escrow covers this job. Refuse before the model runs.
+        raise _PaidAllowanceExceeded(
+            f"decoded audio is {real_seconds / 60:.1f} minutes; the job escrow covers {paid_seconds / 60:.1f}"
+        )
     segments, info = _model.transcribe(
         audio,
         beam_size=beam_size,
@@ -402,7 +536,9 @@ def _transcribe_sync(path: str, language: str | None, task: str, beam_size: int)
     }
 
 
-async def _transcribe_job(tmp_path: str, language: str | None, task: str, beam_size: int) -> dict:
+async def _transcribe_job(
+    tmp_path: str, language: str | None, task: str, beam_size: int, job: dict[str, Any] | None = None
+) -> dict:
     """Probe, decode and clean up — owning ``tmp_path`` and the ``_inflight``
     slot for the whole worker-thread lifetime.
 
@@ -443,13 +579,15 @@ async def _transcribe_job(tmp_path: str, language: str | None, task: str, beam_s
                 detail=(f"Audio is {seconds / 60:.1f} minutes; the limit is {_MAX_AUDIO_SECONDS / 60:.0f} minutes"),
             )
         try:
-            return await asyncio.to_thread(_transcribe_sync, tmp_path, language, task, beam_size)
-        except _decode_errors() as exc:
-            # The container probe passed but the decoder still could not turn
-            # the upload into PCM — a corrupt or truncated stream, or a track
-            # PyAV opens but cannot decode. That is bad client input, not a
-            # server fault, so it must not answer 500 (#2319).
-            logger.warning("transcription decode failed: %s", exc, exc_info=True)
+            return await asyncio.to_thread(_transcribe_sync, tmp_path, language, task, beam_size, _paid_audio_seconds(job))
+        except _PaidAllowanceExceeded as exc:
+            raise HTTPException(status_code=402, detail=str(exc)) from None
+        except _UndecodableMedia as exc:
+            # Only the decode step maps to 400 — the container probe passed
+            # but the decoder still could not turn the upload into PCM. That
+            # is bad client input, not a server fault (#2319); model-backend
+            # errors are no longer caught here and stay 500s (#3768).
+            logger.warning("transcription decode failed: %s", exc)
             raise HTTPException(status_code=400, detail="Undecodable audio") from None
         except Exception:
             # A genuine service fault stays a 500 — but it must leave a trace:
@@ -466,11 +604,103 @@ async def _transcribe_job(tmp_path: str, language: str | None, task: str, beam_s
             _inflight -= 1
 
 
+def _model_binding_error(job: dict[str, Any] | None, form_model: str | None) -> str | None:
+    """AUDIT-WH-PAID-MODEL-AND-DECODE-OPTIONS-IGNORED-1 (#3769): the paid job's
+    verified model must be the model this instance actually loaded, and a
+    caller-supplied ``model`` field must agree with it — the same binding
+    ollama_gate applies (APIGW-OLLAMA-DEPTH2-1, #1613). Returns the refusal
+    detail, or None when the request may proceed. Jobs minted before the
+    market verify response carried ``model`` have nothing to bind against;
+    a form ``model`` claiming anything but the loaded model is still
+    refused rather than silently swapped."""
+    paid_model = (job or {}).get("model")
+    if paid_model and form_model and form_model != paid_model:
+        return "model does not match the paid job"
+    requested = paid_model or form_model
+    if requested and requested != _model_name:
+        return f"model '{requested}' is not served by this instance (loaded: '{_model_name}')"
+    return None
+
+
+def _validate_transcribe_options(job: dict[str, Any] | None, model: Any, deterministic: Any, seed: Any) -> None:
+    """AUDIT-WH-PAID-MODEL-AND-DECODE-OPTIONS-IGNORED-1 (#3769): bind the paid
+    job's verified model (and any caller-supplied ``model``) to the loaded
+    model — the ollama_gate pattern — and refuse ``deterministic``/``seed``
+    loudly since faster-whisper has no equivalent. Direct (non-FastAPI)
+    invocations leave the Form() sentinels in place; anything not of the
+    parsed type is treated as unset. Raises HTTPException on refusal."""
+    if not isinstance(model, str):
+        model = None
+    deterministic = deterministic is True
+    if not isinstance(seed, int):
+        seed = None
+    bind_error = _model_binding_error(job, model)
+    if bind_error:
+        raise HTTPException(status_code=403, detail=bind_error)
+    if deterministic or seed is not None:
+        raise HTTPException(
+            status_code=400,
+            detail="deterministic decoding and decode seed are not supported by this backend",
+        )
+
+
 def _consume_task_exception(task: "asyncio.Task[dict]") -> None:
     """Retrieve a finished decode task's exception so a cancelled request does
     not leave an unretrieved-exception warning behind."""
     if not task.cancelled():
         task.exception()
+
+
+async def _billing_gate(request: Request, metrics: dict[str, Any], provider_address: str | None):
+    """WHISPER-GONE-CALLER-1 (#3767): a caller that already gave up must not
+    receive a *final* billing attestation — settlement would price a result
+    nobody collected. Post a non-final report instead (metrics on record,
+    escrow unsettled) and answer 499. Returns the 499 response, or None when
+    the caller is still connected and the normal final report should run."""
+    try:
+        gone = await request.is_disconnected()
+    except Exception:  # noqa: BLE001 — request doubles without the method just never disconnect
+        gone = False
+    if not gone:
+        return None
+    await report_request_billing(request, metrics, provider_address=provider_address, final=False)
+    return JSONResponse(status_code=499, content={"detail": "client disconnected"})
+
+
+def _validate_transcribe_inputs(
+    task: str,
+    beam_size: int,
+    language: str | None,
+    job: dict[str, Any] | None,
+    model: Any,
+    deterministic: Any,
+    seed: Any,
+) -> str | None:
+    """Pre-spool input validation for /transcribe; returns normalized language.
+
+    #3768: the regex admits tags faster-whisper rejects ('en-US', 'EN', 'zz'),
+    which used to fail only after the whole clip was decoded and its features
+    computed — then surface as a mislabeled 400. Validate against the
+    backend's own code list before spooling; 'EN' normalizes to 'en' rather
+    than failing late. #3769: the miner sends model/deterministic/seed for
+    paid jobs — they used to be silently dropped, so a job bought as large-v3
+    was served by base and billed under the requested name.
+    """
+    if _model is None:
+        raise HTTPException(status_code=503, detail="Model not loaded")
+    if task not in ("transcribe", "translate"):
+        raise HTTPException(status_code=400, detail="task must be 'transcribe' or 'translate'")
+    if not 1 <= beam_size <= _MAX_BEAM_SIZE:
+        raise HTTPException(status_code=400, detail=f"beam_size must be between 1 and {_MAX_BEAM_SIZE}")
+    if language is not None and not _LANGUAGE_RE.fullmatch(language):
+        raise HTTPException(status_code=400, detail="language must be a language tag like 'en'")
+    if language is not None:
+        language = language.lower()
+        codes = _language_codes()
+        if codes and language not in codes:
+            raise HTTPException(status_code=400, detail=f"unsupported language code '{language}'")
+    _validate_transcribe_options(job, model, deterministic, seed)
+    return language
 
 
 @app.post("/transcribe")
@@ -480,17 +710,15 @@ async def transcribe(
     language: str | None = Form(default=None),
     task: str = Form(default="transcribe"),
     beam_size: int = Form(default=5),
-    job: Annotated[dict[str, Any] | None, Depends(require_job_access)] = None,
+    model: str | None = Form(default=None),
+    deterministic: bool = Form(default=False),
+    seed: int | None = Form(default=None),
 ):
     """Transcribe audio file. Returns transcript, duration, language, and segments."""
-    if _model is None:
-        raise HTTPException(status_code=503, detail="Model not loaded")
-    if task not in ("transcribe", "translate"):
-        raise HTTPException(status_code=400, detail="task must be 'transcribe' or 'translate'")
-    if not 1 <= beam_size <= _MAX_BEAM_SIZE:
-        raise HTTPException(status_code=400, detail=f"beam_size must be between 1 and {_MAX_BEAM_SIZE}")
-    if language is not None and not _LANGUAGE_RE.fullmatch(language):
-        raise HTTPException(status_code=400, detail="language must be a language tag like 'en'")
+    # #3770: auth already ran in _gate_transcribe_pre_body before the body was
+    # read; direct (test) invocations bypass middleware and simply get no job.
+    job = getattr(getattr(request, "state", None), "whisper_job", None)
+    language = _validate_transcribe_inputs(task, beam_size, language, job, model, deterministic, seed)
 
     # Refuse before spooling when the temp filesystem cannot hold the upload.
     _ensure_temp_disk_space()
@@ -511,7 +739,7 @@ async def transcribe(
     # times out — the client is gone either way, but the slot must not be
     # recycled under a still-running decode. wait_for only abandons the await;
     # the shielded job keeps the slot until the thread returns.
-    decode = asyncio.ensure_future(_transcribe_job(tmp_path, language, task, beam_size))
+    decode = asyncio.ensure_future(_transcribe_job(tmp_path, language, task, beam_size, job))
     decode.add_done_callback(_consume_task_exception)
     t_start = time.time()
     try:
@@ -531,11 +759,13 @@ async def transcribe(
     # record so the report is signed by the provider wallet, never the
     # buyer-held access token. Never raises; a missed report degrades to
     # full-lock settlement.
-    await report_request_billing(
-        request,
-        {"duration_minutes": duration_minutes},
-        provider_address=(job or {}).get("provider_address"),
-    )
+    metrics = {"duration_minutes": duration_minutes}
+    provider_address = (job or {}).get("provider_address")
+    # #3767: gone caller -> non-final report + 499, never a final attestation.
+    gated = await _billing_gate(request, metrics, provider_address)
+    if gated is not None:
+        return gated
+    await report_request_billing(request, metrics, provider_address=provider_address)
 
     return JSONResponse(
         {

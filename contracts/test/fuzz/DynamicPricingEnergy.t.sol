@@ -13,7 +13,7 @@ contract DynamicPricingEnergyTest is Test {
     function setUp() public {
         publisher = makeAddr("publisher");
         provider = makeAddr("provider");
-        pricing = new DynamicPricing(address(1), address(2), address(3));
+        pricing = new DynamicPricing();
         pricing.setEnergyPublisher(publisher);
     }
 
@@ -198,5 +198,72 @@ contract DynamicPricingEnergyTest is Test {
         );
         assertFalse(valid);
         assertEq(netFloor, 0);
+    }
+
+    // #3673: publishEnergyRate must refuse observations that getEnergyFloor
+    // would immediately reject, so a bad publish cannot evict a valid rate
+    // and block every protected rental until the next publish.
+    function test_PublishEnergyRate_RejectsFutureObservedAt() public {
+        vm.prank(publisher);
+        vm.expectRevert("Observed at is in the future");
+        pricing.publishEnergyRate(
+            4_000_000_000_000_000_000,
+            block.timestamp + 1,
+            "operator_reference"
+        );
+    }
+
+    function test_PublishEnergyRate_RejectsStaleObservedAt() public {
+        vm.warp(1_700_000_000);
+        vm.prank(publisher);
+        vm.expectRevert("Observed at is stale");
+        pricing.publishEnergyRate(
+            4_000_000_000_000_000_000,
+            block.timestamp - 301,
+            "operator_reference"
+        );
+    }
+
+    function test_PublishEnergyRate_RejectsRegressionBehindStoredRate() public {
+        vm.warp(1_700_000_000);
+        vm.prank(publisher);
+        pricing.publishEnergyRate(
+            4_000_000_000_000_000_000,
+            block.timestamp,
+            "operator_reference"
+        );
+
+        // Fresh enough for maxRateAge but older than the stored observation.
+        vm.prank(publisher);
+        vm.expectRevert("Observed at regresses stored rate");
+        pricing.publishEnergyRate(
+            5_000_000_000_000_000_000,
+            block.timestamp - 60,
+            "operator_reference"
+        );
+    }
+
+    function test_PublishEnergyRate_StillReplacesStaleRate() public {
+        vm.warp(1_700_000_000);
+        vm.prank(publisher);
+        pricing.publishEnergyRate(
+            4_000_000_000_000_000_000,
+            block.timestamp,
+            "operator_reference"
+        );
+
+        // Once the stored rate itself is stale, a fresh observation must
+        // still be publishable.
+        vm.warp(block.timestamp + 301);
+        vm.prank(publisher);
+        pricing.publishEnergyRate(
+            5_000_000_000_000_000_000,
+            block.timestamp,
+            "operator_reference"
+        );
+
+        IEnergyPricing.EnergyRate memory rate = pricing.getEnergyRate();
+        assertEq(rate.version, 2);
+        assertEq(rate.aitPerEur, 5_000_000_000_000_000_000);
     }
 }

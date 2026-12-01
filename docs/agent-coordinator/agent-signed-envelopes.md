@@ -17,6 +17,29 @@ operator decisions; this document is the agreed shape and the landing record:
   `agent_signature` body field.
 * Phase C (this phase): the remaining server-side authorization — see §9b.
 
+**Implementation-status corrections (#3450).** Three places where this spec
+drifted from the shipped code have been corrected in place:
+
+* `AGENT_MSG_SIGNATURE_MODE` defaults to **`enforce`** in code
+  (`config.py`), not `disabled` — `disabled`/`advisory` are explicit
+  env opt-downs. Since #1846 authentication is mode-independent: `advisory`
+  rejects anonymous callers (401) exactly like `enforce`; the modes differ
+  only on scope/party mismatches (advisory logs-and-allows, enforce 403s).
+* The signature covers `SendMessageRequest.signing_payload()` — the request
+  fields including the **plaintext** `content` — not the stored ciphertext.
+  `encrypt=true` wraps the content in the RSA layer *after* signing, so the
+  envelope signature authenticates the plaintext claim; it does not bind the
+  ciphertext bytes (§4).
+* Stored message records carry `signer` / `signature_version` /
+  `signature`-or-`envelope_signature` / `signature_status` for audit, but
+  they do **not** retain the full signed request payload, so recipients
+  cannot re-run envelope verification today — and never could for
+  `encrypt=true` records, whose plaintext is not stored (§5). Re-verifiable
+  stored envelopes are a deliberate non-goal for v2.0, not an implemented
+  feature; `signature_status` is coordinator-attested metadata. If
+  tamper-evidence for stored records is wanted it needs a follow-up that
+  stores the signed payload (or a content digest) alongside the record.
+
 One piece shipped even earlier (commit `23ad910d6`, 2026-09-14):
 `POST /v1/tasks/{id}/complete` and `/fail` require a secp256k1 signature from
 the escrow's provider wallet (`entry.agent`) over
@@ -156,11 +179,15 @@ changes are not ambiguous; unknown versions are rejected in enforce mode.
 (re-targeting a quote to a different task, replaying into a different
 correlation). Everything but `signature` is inside the signed bytes.
 
-**Encrypted messages:** sign the *outer* envelope including the ciphertext
-(`content` = ciphertext blob for `encrypt=true`). The coordinator can then
-authenticate without reading plaintext. True end-to-end inner signatures
-(sign-then-encrypt) are a v2.1 consideration; the delegation protocol uses
-`encrypt=false` today and is fully covered by outer-envelope signing.
+**Encrypted messages:** as implemented, the signature is computed over
+`SendMessageRequest.signing_payload()` — the request fields, including the
+plaintext `content` — *before* `encrypt=true` wraps the content in the RSA
+`MessageEncryptor` layer. The stored/delivered record therefore holds RSA
+ciphertext whose bytes are not themselves signed; the signature authenticates
+the plaintext claim the coordinator received, and the RSA layer provides
+confidentiality on top. True sign-then-encrypt (signature inside the
+ciphertext, or a signature over the ciphertext blob) is a v2.1 consideration;
+the delegation protocol uses `encrypt=false` today.
 
 ## 5. Verification
 
@@ -180,11 +207,21 @@ Failure handling: `advisory` → accept, log `msg_sig_verify=fail`, stamp
 `signature_status` on the stored record; `enforce` → HTTP 403 with
 `invalid_signature` / `identity_mismatch` / `stale_timestamp`.
 
-**Recipient re-verification:** inbox/history return the stored envelope
-verbatim (including `signature`/`signer`), so the receiver can re-run the same
-check. `agent_task_executor` and `agent_task` should verify inbound envelopes
-and ignore `signature_status=invalid` messages in enforce mode. This is what
-makes coordinator tampering *detectable* rather than silently authoritative.
+**Recipient re-verification — not implemented (decision, #3450).** Inbox and
+history return the stored record, which carries `signer`,
+`signature_version`, the envelope signature (under `signature`, or
+`envelope_signature` when the RSA layer already owns `signature`) and the
+coordinator-stamped `signature_status` — but not the full
+`SendMessageRequest` the signature was computed over, so a recipient cannot
+re-run the §5 check verbatim. For `encrypt=true` records the plaintext is not
+stored at all, so re-verification is impossible by construction. This is a
+deliberate v2.0 scope decision: the coordinator remains the trust point for
+stored-record integrity, `signature_status` is audit metadata rather than
+proof, and tamper-evidence for stored envelopes is deferred to a follow-up
+that would persist the signed payload or a digest of it. Clients should
+still *display* `signature_status` for triage, and `agent_task_executor` /
+`agent_task` may ignore `signature_status=invalid` traffic in enforce mode —
+but they must not treat a `verified` stamp as independently re-checkable.
 
 ## 6. Replay protection
 
@@ -226,8 +263,9 @@ makes coordinator tampering *detectable* rather than silently authoritative.
 | C | `enforce` for all | `sender_id` must be registry-bound to `signer`; unsigned sends rejected |
 
 Config flag `AGENT_MSG_SIGNATURE_MODE` (env `AGENT_MSG_SIGNATURE_MODE`),
-default `disabled` in code, staged via env per node. Hub's coordinator is the
-only enforcement point that matters while it is the sole coordinator.
+default **`enforce`** in code (`disabled`/`advisory` are explicit env
+opt-downs), staged via env per node. Hub's coordinator is the only
+enforcement point that matters while it is the sole coordinator.
 
 ## 9. Phase B1 — session auth and principal binding
 
@@ -256,17 +294,21 @@ envelopes and from each other:
 `COORDINATOR_API_KEY`/`SECRET_KEY`, which maps to the fixed operator identity
 `hub-coordinator`, and admin/operator JWTs) to an `AgentPrincipal`.
 `optional_agent` never raises — absent or invalid credentials degrade to
-anonymous with a log line, keeping `disabled`/`advisory` byte-for-byte
-compatible. `require_agent` 401s instead (used by `GET
+anonymous with a log line. Since #1846 `advisory` is **not** byte-for-byte
+compatible with `disabled`: the `authorize_*` gates reject anonymous callers
+(401) in both `advisory` and `enforce`; the modes differ only on scope/party
+mismatches (advisory logs-and-allows, enforce 403s). `require_agent` 401s
+instead (used by `GET
 /api/v1/agent/ws/status` and `GET /api/v1/agent/auth/session`, which accept
 any valid principal in every mode).
 
 **WebSocket binding.** `?token=` on `/messages/stream` and `/presence/stream`
-resolves to a principal; in `enforce` the `agent_id` query param must equal
-the principal's identity (the shared key may only open `hub-coordinator`
-streams — other agents connect with their own login JWT), in `advisory` a
-mismatch logs `ws_binding_mismatch` and is allowed, in `disabled` it is not
-checked.
+resolves to a principal; anonymous connections are rejected in **every**
+mode, and the `agent_id` query param must equal the principal's identity in
+**every** mode too (PI-API-004 — `disabled`/`advisory` do not open
+cross-agent streams; a mismatch logs `ws_binding_mismatch` and is rejected).
+The shared key may only open `hub-coordinator` streams — other agents connect
+with their own login JWT — and `is_admin` principals bypass the match.
 
 **Inbox/history authorization.** In `enforce`, `GET /inbox`, the `/{agent_id}`
 compat route, `GET /history`, `POST /id/{id}/read`, `GET /id/{id}`,
@@ -275,7 +317,8 @@ principal and scope it to its own `agent_id` (message-id routes require the
 principal be a party — receiver-only for `mark_read`). Unfiltered `/history`
 for a non-admin principal returns only records it is a party to and never
 reaches `get_all_messages`; `is_admin` principals (operator key, admin JWT)
-keep the full view. `advisory` logs `agent_authz_mismatch` and allows.
+keep the full view. `advisory` rejects anonymous callers (401, #1846) and
+logs-and-allows `agent_authz_mismatch` for authenticated mismatches.
 
 ## 9b. Phase C — server-side authorization and signature reconciliation
 
@@ -304,16 +347,17 @@ buyer-side refunds still arrive via the timeout sweeper.
 `POST /v1/tasks/queues/{priority}/clear` take an `optional_agent` principal.
 In `enforce`: no principal → 401, non-`is_admin` principal → 403 (`is_admin`
 is held by the shared operator key and admin/operator JWTs). In `advisory`:
-a missing principal logs `admin_auth_missing`, a non-admin one logs
-`scope_mismatch`, and the call is allowed. `disabled` changes nothing. The
+a missing principal is rejected (401, #1846 — authentication is
+mode-independent); a non-admin one logs `scope_mismatch` and the call is
+allowed. `disabled` changes nothing. The
 broadcast's stored `sender_id` stays the derived `agent-coordinator` — the
 call speaks as the coordinator, never as the authenticated caller.
 
 **Agent-scoped routes.** `PUT /v1/agents/{id}/status` and
 `POST /v1/agents/{id}/heartbeat` go through `authorize_agent_scope`:
 `enforce` requires the principal's `agent_id` to equal the path's (or an
-admin); `advisory` logs `admin_auth_missing` (anonymous) /
-`agent_authz_mismatch` (wrong agent) and allows. `POST
+admin); `advisory` rejects anonymous callers (401, #1846) and logs-and-allows
+`agent_authz_mismatch` for authenticated mismatches. `POST
 /api/v1/agent/keys/register` adds one rule on top: a non-admin principal must
 carry an `identity_address` binding (every agent credential does; a bare user
 JWT does not), and the stored key record is stamped with that address so the

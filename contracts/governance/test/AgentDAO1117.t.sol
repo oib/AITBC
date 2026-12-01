@@ -8,6 +8,9 @@ import "@openzeppelin/contracts/governance/utils/IVotes.sol";
 
 /// Minimal IVotes token: checkpointed power = balance recorded at mint.
 /// The DAO's GovernorVotes base requires an IVotes token (#1117).
+/// #3586: timestamp clock to mirror the production AITBCGovernanceToken —
+/// AgentDAO's delay/period/challenge constants are now SECONDS, so tests
+/// must vm.warp() (not vm.roll()) to move Governor time.
 contract MockVotesToken is IERC20, IVotes {
     string public constant name = "Mock";
     string public constant symbol = "MCK";
@@ -15,15 +18,16 @@ contract MockVotesToken is IERC20, IVotes {
     uint256 public totalSupply;
     mapping(address => uint256) public balanceOf;
     mapping(address => mapping(address => uint256)) public allowance;
-    mapping(address => uint256[]) _ckBlocks;
+    mapping(address => uint256[]) _ckTimes;
     mapping(address => uint256[]) _ckVotes;
-    uint256[] _supBlocks;
+    uint256[] _supTimes;
     uint256[] _supValues;
 
     function _checkpointVotes(address acct) internal {
-        _ckBlocks[acct].push(block.number);
+        uint256 t = block.timestamp;
+        _ckTimes[acct].push(t);
         _ckVotes[acct].push(balanceOf[acct]);
-        _supBlocks.push(block.number);
+        _supTimes.push(t);
         _supValues.push(totalSupply);
     }
 
@@ -48,25 +52,26 @@ contract MockVotesToken is IERC20, IVotes {
         balanceOf[to] += amount;
         return true;
     }
-    // IVotes
-    function clock() public view returns (uint48) { return uint48(block.number); }
-    function CLOCK_MODE() public pure returns (string memory) { return "mode=blocknumber"; }
+    // IVotes — timestamp clock, strictly-before lookups, no future
+    // revert: mirrors AITBCGovernanceToken's #3586 surface.
+    function clock() public view returns (uint48) { return uint48(block.timestamp); }
+    // solhint-disable-next-line func-name-mixedcase
+    function CLOCK_MODE() public pure returns (string memory) { return "mode=timestamp&from=default"; }
     function getVotes(address account) external view returns (uint256) { return balanceOf[account]; }
-    function getPastVotes(address account, uint256 blockNumber) public view returns (uint256) {
-        require(blockNumber < block.number, "future lookup");
+    function getPastVotes(address account, uint256 timepoint) public view returns (uint256) {
         uint256[] storage votes = _ckVotes[account];
-        uint256[] storage blocks = _ckBlocks[account];
-        uint256 i = blocks.length;
+        uint256[] storage times = _ckTimes[account];
+        uint256 i = times.length;
         while (i > 0) {
-            if (blocks[i - 1] <= blockNumber) return votes[i - 1];
+            if (times[i - 1] < timepoint) return votes[i - 1];
             i--;
         }
         return 0;
     }
-    function getPastTotalSupply(uint256 blockNumber) external view returns (uint256) {
-        uint256 i = _supBlocks.length;
+    function getPastTotalSupply(uint256 timepoint) external view returns (uint256) {
+        uint256 i = _supTimes.length;
         while (i > 0) {
-            if (_supBlocks[i - 1] <= blockNumber) return _supValues[i - 1];
+            if (_supTimes[i - 1] < timepoint) return _supValues[i - 1];
             i--;
         }
         return 0;
@@ -96,7 +101,9 @@ contract AgentDAO1117Test is Test {
         // voter holds 4% (< 5% cap); filler holders make up quorum supply
         token.mint(voter, 4_000e18);
         token.mint(address(0x99), 96_000e18);
-        vm.roll(block.number + 1); // power must be strictly before the snapshot
+        // #3586: timestamp clock — checkpoints must be strictly before
+        // clock()-1 when propose() runs its threshold read.
+        vm.warp(block.timestamp + 10);
     }
 
     function _propose(AgentDAO.ProposalType t) internal returns (uint256 pid) {
@@ -115,7 +122,7 @@ contract AgentDAO1117Test is Test {
     // through the custom entrypoint actually succeeds.
     function test_VoteSucceedsWithRealSnapshotPower() public {
         uint256 pid = _propose(AgentDAO.ProposalType.PARAMETER_CHANGE);
-        vm.roll(block.number + 86401);
+        vm.warp(block.timestamp + 90_000); // past the 86400s votingDelay, inside the period
         vm.prank(voter);
         uint256 votes = dao.castVoteWithReason(pid, 1, "yes");
         assertGt(votes, 0);
@@ -129,7 +136,7 @@ contract AgentDAO1117Test is Test {
         token.approve(address(dao), 1000e18);
         vm.prank(voter);
         dao.challengeProposal(pid);
-        vm.roll(block.number + 86401);
+        vm.warp(block.timestamp + 90_000); // past the 86400s votingDelay, inside the period + challenge window
         vm.prank(voter);
         vm.expectRevert("Proposal challenged");
         dao.castVote(pid, 1);
@@ -138,7 +145,7 @@ contract AgentDAO1117Test is Test {
     // Pin 2b: inherited castVote still enforces real snapshot power.
     function test_InheritedCastVoteRejectsNoPower() public {
         uint256 pid = _propose(AgentDAO.ProposalType.PARAMETER_CHANGE);
-        vm.roll(block.number + 86401);
+        vm.warp(block.timestamp + 90_000); // past the 86400s votingDelay, inside the period
         vm.prank(noPower);
         vm.expectRevert("No voting power");
         dao.castVote(pid, 1);
@@ -149,7 +156,10 @@ contract AgentDAO1117Test is Test {
     function test_MultiSigCountGatesEmergencyExecute() public {
         uint256 pid = _propose(AgentDAO.ProposalType.EMERGENCY_ACTION);
         assertEq(dao.getMultiSigApprovals(pid), 0);
+        // #3601: owner is the timelock — signer admin goes through it.
+        vm.prank(address(timelock));
         dao.addMultiSigSigner(address(0xA1));
+        vm.prank(address(timelock));
         dao.addMultiSigSigner(address(0xA2));
         vm.prank(address(0xA1));
         dao.approveMultiSig(pid);
@@ -178,6 +188,7 @@ contract AgentDAO1117Test is Test {
         // Signer proposer: legitimately occupies one counted seat. The
         // description must differ — an identical proposal hash would
         // collide with pid above.
+        vm.prank(address(timelock));
         dao.addMultiSigSigner(voter);
         address[] memory targets = new address[](1);
         targets[0] = address(this);
@@ -202,10 +213,10 @@ contract AgentDAO1117Test is Test {
 
     function _succeeded(AgentDAO.ProposalType t) internal returns (uint256 pid) {
         pid = _propose(t);
-        vm.roll(block.number + 86401); // past votingDelay
+        vm.warp(block.timestamp + 90_000); // past the 86400s votingDelay, inside the period
         vm.prank(voter);
         dao.castVote(pid, 1);
-        vm.roll(block.number + 604800); // past votingPeriod -> Succeeded
+        vm.warp(block.timestamp + 620_000); // past votingPeriod -> Succeeded
     }
 
     function _args(uint256 pid)
@@ -227,10 +238,10 @@ contract AgentDAO1117Test is Test {
         uint256 pid = _propose(AgentDAO.ProposalType.EMERGENCY_ACTION);
         (address[] memory t, uint256[] memory v, bytes[] memory c, bytes32 h) = _args(pid);
         // make it succeed: vote + roll past the period
-        vm.roll(block.number + 86401);
+        vm.warp(block.timestamp + 90_000); // past the 86400s votingDelay, inside the period
         vm.prank(voter);
         dao.castVote(pid, 1);
-        vm.roll(block.number + 604800);
+        vm.warp(block.timestamp + 620_000);
         vm.expectRevert("Insufficient multi-sig approvals");
         dao.execute(t, v, c, h);
     }
@@ -244,20 +255,29 @@ contract AgentDAO1117Test is Test {
         dao.execute(t, v, c, keccak256(bytes("never proposed")));
     }
 
-    // Pin 4c: a proposal inside its challenge window cannot be executed
-    // through the 4-arg entrypoint either.
-    function test_FourArgExecuteRejectsChallenged() public {
+    // Pin 4c (#3596/#3586): the challenge window is a timestamp range
+    // ending inside the voting period — once it lapses a challenged
+    // proposal executes normally (it reaches the multi-sig gate, not
+    // "Proposal challenged").
+    function test_FourArgExecuteAfterChallengeWindowLapses() public {
         uint256 pid = _propose(AgentDAO.ProposalType.EMERGENCY_ACTION);
         (address[] memory t, uint256[] memory v, bytes[] memory c, bytes32 h) = _args(pid);
-        vm.roll(block.number + 86401);
-        vm.prank(voter);
-        dao.castVote(pid, 1);
-        vm.roll(block.number + 604800);
         vm.prank(voter);
         token.approve(address(dao), 1000e18);
         vm.prank(voter);
-        dao.challengeProposal(pid);
-        vm.expectRevert("Proposal challenged");
+        dao.challengeProposal(pid); // inside the window
+        // challengeEnd = snapshot.timestamp + 86400 + 172800 = +259200;
+        // voting deadline = +86400 + 604800 = +691200. +300000 is past
+        // the window, still inside voting.
+        vm.warp(block.timestamp + 300_000);
+        vm.prank(voter);
+        dao.castVote(pid, 1);
+        vm.warp(block.timestamp + 450_000); // past votingPeriod -> Succeeded
+        // #3595: an unresolved challenge blocks execution until the owner
+        // rules or the resolution timeout (challengeEnd + 2592000s)
+        // lapses — warp past it so the multi-sig gate is reached.
+        vm.warp(block.timestamp + 2_200_000);
+        vm.expectRevert("Insufficient multi-sig approvals");
         dao.execute(t, v, c, h);
     }
 }

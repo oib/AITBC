@@ -1,25 +1,23 @@
-"""Read-side exchange handlers — order book, trades, my-orders, treasury,
-history/price, and wallet balance/connect.
+"""Read-side exchange handlers — order book, trades, my-orders, and
+history/price.
 
 Split out of ``exchange.py`` verbatim; ``ExchangeMixin`` in the facade
 inherits this mixin so every method stays reachable (and patchable) as
 ``ExchangeMixin.<name>``.
 """
 
-import http.client
 import urllib.parse
-from decimal import Decimal, InvalidOperation
+from decimal import Decimal
 from pathlib import Path
 
 from aitbc.aitbc_logging import get_logger
 from aitbc.utils.decimal import to_decimal as _to_decimal
-from aitbc_errors import AITBCError
 
-# File-relative repo root — see handlers/bridge.py for why (no /opt/aitbc hardcode).
+# File-relative repo root — resolved from this file's location (no /opt/aitbc hardcode).
 _REPO_ROOT = str(Path(__file__).resolve().parents[4])
 
 from ..db import connect_db
-from .base import RPC_BASE_URL, RPC_TIMEOUT, _env_int, _rate_limit_hit, mutating_rate_limit_reached
+from .base import _env_int, _rate_limit_hit
 from .exchange_helpers import (
     _MAX_PAGE_ROWS,
     _MAX_REGISTRY_ROWS,
@@ -30,25 +28,6 @@ from .exchange_helpers import (
 )
 
 logger = get_logger(__name__)
-
-# Expected failure surface for the handler-level fallbacks below: lazy
-# imports (ImportError), RPC/filesystem I/O (OSError covers urllib errors,
-# socket and timeout failures), request/JSON decode and Decimal conversion
-# (ValueError/InvalidOperation), and data-shape errors. RuntimeError covers
-# abort-style raises a handler re-aborts with; genuine BaseExceptions still
-# propagate (#1862).
-_OPS_ERRORS = (
-    ImportError,
-    OSError,
-    ValueError,
-    InvalidOperation,
-    KeyError,
-    TypeError,
-    AttributeError,
-    RuntimeError,
-    http.client.HTTPException,
-    AITBCError,
-)
 
 
 def _oracle_price(result) -> Decimal | None:
@@ -67,7 +46,7 @@ def _oracle_price(result) -> Decimal | None:
 
 
 class ExchangeQueriesMixin:
-    """Order-book/trade reads, account reads, treasury, history, wallet."""
+    """Order-book/trade reads, account reads, and price history."""
 
     def _registry_labels(self, cursor) -> dict[str, str]:
         """address -> label for registered/seeded nodes (display on the board)."""
@@ -277,42 +256,6 @@ class ExchangeQueriesMixin:
             }
         )
 
-    def handle_treasury_balance(self):
-        """Get exchange treasury balance from blockchain"""
-        if not self._require_api_key():  # type: ignore[attr-defined]
-            return
-        try:
-            import json
-            import urllib.request
-
-            # Treasury address from genesis
-            treasury_address = "aitbcexchange00000000000000000000000000000000"
-            blockchain_url = f"{RPC_BASE_URL}/rpc/getBalance/{treasury_address}"
-
-            try:
-                # RPC_BASE_URL is validated (module-level startswith http(s):// check in base.py) before this call
-                with urllib.request.urlopen(blockchain_url, timeout=RPC_TIMEOUT) as response:  # nosec B310
-                    balance_data = json.loads(response.read().decode())
-                    treasury_balance = balance_data.get("balance", 0)
-
-                self.send_json_response(  # type: ignore[attr-defined]
-                    {
-                        "address": treasury_address,
-                        "balance": str(treasury_balance),
-                        "available_for_sale": str(treasury_balance),  # All treasury tokens available
-                        "source": "blockchain",
-                    }
-                )
-            except _OPS_ERRORS:
-                # No fabricated fallback: a treasury figure must come from the chain or not
-                # be served at all.
-                self.send_json_response(  # type: ignore[attr-defined]
-                    {"error": "Treasury balance unavailable — blockchain RPC unreachable"}, status=503
-                )
-
-        except _OPS_ERRORS:
-            self.send_error(500, "Internal server error")  # type: ignore[attr-defined]
-
     def handle_exchange_history(self, parsed):
         """GET /v1/exchange/history — return current ETH and AIT prices for USD and EUR"""
         try:
@@ -405,93 +348,3 @@ class ExchangeQueriesMixin:
         except Exception:
             logger.exception("AIT price fetch failed")
             self.send_json_response({"error": "Price unavailable"}, status=503)  # type: ignore[attr-defined]
-
-    def handle_wallet_balance(self):
-        """Handle wallet balance request"""
-        if not self._require_api_key():  # type: ignore[attr-defined]
-            return
-        from urllib.parse import parse_qs, urlparse
-
-        parsed = urlparse(self.path)  # type: ignore[attr-defined]
-        params = parse_qs(parsed.query)
-        address = params.get("address", [""])[0]
-
-        if not address:
-            self.send_json_response({"error": "Wallet address is required"}, status=400)  # type: ignore[attr-defined]
-            return
-
-        try:
-            # Query real blockchain for balance
-            import json
-            import urllib.request
-
-            # Get AITBC balance from blockchain
-            blockchain_url = f"{RPC_BASE_URL}/rpc/balance/{address}"
-            # RPC_BASE_URL is validated (module-level startswith http(s):// check in base.py) before this call
-            with urllib.request.urlopen(blockchain_url, timeout=RPC_TIMEOUT) as response:  # nosec B310
-                balance_data = json.loads(response.read().decode())
-
-            # ETH balance is not queried — no Ethereum RPC is wired to this service, so no
-            # `eth` field is returned rather than a fabricated zero.
-            self.send_json_response(  # type: ignore[attr-defined]
-                {
-                    "aitbc": str(balance_data.get("balance", 0)),
-                    "address": address,
-                    "nonce": balance_data.get("nonce", 0),
-                }
-            )
-        except _OPS_ERRORS:
-            # Fail loudly if the blockchain is unreachable — no fabricated fallback.
-            self.send_json_response(  # type: ignore[attr-defined]
-                {"error": "Failed to fetch balance from blockchain", "address": address}, status=503
-            )
-
-    def handle_wallet_connect(self):
-        """Handle wallet connection request.
-
-        Requires the client to provide their wallet address in the request
-        body. No mock address is generated.
-        """
-        # #1678: outbound wallet-service lookup per call — bound it.
-        if mutating_rate_limit_reached(self, "wallet-connect", _env_int("EXCHANGE_MUTATING_PER_MIN", 60)):
-            return
-        if not self._require_api_key():  # type: ignore[attr-defined]
-            return
-
-        body = self._read_json_body()  # type: ignore[attr-defined]
-        if body is None:
-            return
-
-        address = body.get("address")
-        if not address:
-            self.send_json_response({"error": "Wallet address is required in request body"}, status=400)  # type: ignore[attr-defined]
-            return
-
-        # Verify the wallet exists via the wallet service
-        import os
-
-        wallet_url = os.getenv("WALLET_SERVICE_URL", "http://localhost:8108")
-        try:
-            import httpx
-
-            from .wallet import wallet_auth_headers
-
-            with httpx.Client(timeout=10) as client:
-                resp = client.get(f"{wallet_url}/v1/wallets", params={"address": address}, headers=wallet_auth_headers())
-                if resp.status_code == 200:
-                    wallets = resp.json().get("wallets", [])
-                    if wallets:
-                        self.send_json_response(  # type: ignore[attr-defined]
-                            {
-                                "address": address,
-                                "status": "connected",
-                                "wallet_id": wallets[0].get("wallet_id", ""),
-                            }
-                        )
-                    else:
-                        self.send_json_response({"error": "Wallet not found", "address": address}, status=404)  # type: ignore[attr-defined]
-                else:
-                    self.send_json_response({"error": f"Wallet service error: {resp.status_code}"}, status=502)  # type: ignore[attr-defined]
-        except Exception:
-            logger.exception("Wallet service call failed")
-            self.send_json_response({"error": "Wallet service unavailable"}, status=503)  # type: ignore[attr-defined]

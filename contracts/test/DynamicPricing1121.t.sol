@@ -8,6 +8,9 @@ import "../contracts/DynamicPricing.sol";
 /// update-time scan is bounded — a spammed alert queue can no longer
 /// gas-starve updateMarketData and freeze the oracle price feed.
 contract DynamicPricing1121Test is Test {
+    // Mirrors IEnergyPricing.MaxRateAgeUpdated (same signature → same topic).
+    event MaxRateAgeUpdated(uint256 maxRateAge);
+
     DynamicPricing pricing;
     address oracle = address(0x0A);
     address sub1 = address(0xB1);
@@ -15,7 +18,7 @@ contract DynamicPricing1121Test is Test {
     address sub3 = address(0xB3);
 
     function setUp() public {
-        pricing = new DynamicPricing(address(0), address(0), address(0));
+        pricing = new DynamicPricing();
         pricing.authorizePriceOracle(oracle);
     }
 
@@ -57,10 +60,15 @@ contract DynamicPricing1121Test is Test {
 
     function test_BoundedScanKeepsUpdateAlive() public {
         // 150 triggering alerts across 3 subscribers — more than one update's
-        // batch (100) — must not stall the oracle update.
-        _spam(sub1, 50);
-        _spam(sub2, 50);
-        _spam(sub3, 50);
+        // batch (100) — must not stall the oracle update. #3638: the caller
+        // cap is 50, so each batch needs a distinct creator.
+        address[3] memory creators = [address(0xC1), address(0xC2), address(0xC3)];
+        address[3] memory subs = [sub1, sub2, sub3];
+        for (uint256 c = 0; c < 3; c++) {
+            vm.startPrank(creators[c]);
+            _spam(subs[c], 50);
+            vm.stopPrank();
+        }
 
         _update(); // used to iterate all 150+; now bounded
         assertEq(pricing.alertCheckCursor(), 100);
@@ -70,7 +78,7 @@ contract DynamicPricing1121Test is Test {
         // every alert got its trigger across the two updates
         uint256 triggered;
         for (uint256 i = 0; i < 150; i++) {
-            (, , , , , , uint256 lastTriggered, ) = pricing.priceAlerts(i);
+            (, , , , , , uint256 lastTriggered, , ) = pricing.priceAlerts(i);
             if (lastTriggered > 0) triggered++;
         }
         assertEq(triggered, 150);
@@ -83,5 +91,20 @@ contract DynamicPricing1121Test is Test {
         pricing.cancelPriceAlert(1); // middle entry swap-pops
         assertEq(pricing.activePriceAlertCount(), 2);
         assertEq(pricing.activePriceAlerts(1), 2); // last id moved into the gap
+    }
+
+    // #3648: setMaxRateAge is bounded (a huge value would make every published
+    // rate permanently "fresh") and emits MaxRateAgeUpdated.
+    function test_SetMaxRateAgeBoundedAndEmits() public {
+        uint256 maxAge = pricing.MAX_RATE_AGE();
+        vm.expectEmit(true, false, false, true);
+        emit MaxRateAgeUpdated(maxAge);
+        pricing.setMaxRateAge(maxAge);
+        assertEq(pricing.maxRateAge(), maxAge);
+
+        vm.expectRevert("Max rate age out of bounds");
+        pricing.setMaxRateAge(maxAge + 1);
+        vm.expectRevert("Max rate age out of bounds");
+        pricing.setMaxRateAge(0);
     }
 }

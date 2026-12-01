@@ -10,8 +10,11 @@ import "./AIToken.sol";
 
 /**
  * @title Agent Bounty System
- * @dev Automated bounty board for AI agent capabilities with ZK-proof verification
- * @notice Allows DAO and users to create bounties that are automatically completed when agents submit valid ZK-proofs
+ * @dev Bounty board for AI agent capabilities with verifier-attested scoring
+ * @notice Creators post token-backed bounties; submissions are scored by
+ * authorized verifiers (owner or authorizedVerifiers, e.g. BountyIntegration).
+ * There is NO on-chain ZK-proof verification: ``zkProof`` is an opaque blob
+ * recorded for the verifier's off-chain checks (#3645).
  */
 contract AgentBounty is Ownable, ReentrancyGuard, Pausable {
 
@@ -25,6 +28,16 @@ contract AgentBounty is Ownable, ReentrancyGuard, Pausable {
     uint256 public successFeePercentage = 200; // 2% in basis points
     uint256 public disputeFeePercentage = 10; // 0.1% in basis points
     uint256 public platformFeePercentage = 100; // 1% in basis points
+    // #3625: a verified winner's payout is held for this challenge period
+    // (measured from verification time) so a dispute can still target it.
+    uint256 public challengePeriod = 86400; // 24 hours
+
+    /// @dev Recipient of platform fees (creation + success/platform). Kept
+    /// separate from ``owner()`` so fee payout never depends on the owner
+    /// key remaining non-zero, and so ownership can move to an operational
+    /// contract without trapping accrued fees (#3627, same pattern as
+    /// AIPowerRental #3070).
+    address public feeRecipient;
 
     // Bounty tiers
     enum BountyTier { BRONZE, SILVER, GOLD, PLATINUM }
@@ -52,6 +65,11 @@ contract AgentBounty is Ownable, ReentrancyGuard, Pausable {
         uint256 submissionCount;
         address winningSubmission;
         bool requiresZKProof;
+        // #3626: success/platform fee rates snapshotted at creation —
+        // updateFees must not retroactively change what an
+        // already-funded bounty pays its winner.
+        uint256 successFeeBps;
+        uint256 platformFeeBps;
         mapping(address => bool) authorizedSubmitters;
     }
 
@@ -91,6 +109,11 @@ contract AgentBounty is Ownable, ReentrancyGuard, Pausable {
     // #1469: records who filed a dispute so resolveDispute can refund the
     // dispute fee to the disputer rather than to the resolving owner.
     mapping(uint256 => address) public submissionDisputer;
+    // #3625: submissionId -> timestamp at which its held payout becomes
+    // claimable. Non-zero means a winner payout is pending for that
+    // submission and the bounty sits in VERIFIED until claimBountyPayout
+    // or a dispute resolves it.
+    mapping(uint256 => uint256) public payoutChallengeDeadline;
     // Verifiers allowed to settle submissions: the owner and any address the
     // owner authorizes (e.g. the BountyIntegration contract).
     mapping(address => bool) public authorizedVerifiers;
@@ -155,6 +178,12 @@ contract AgentBounty is Ownable, ReentrancyGuard, Pausable {
         string reason
     );
 
+    event BountyPayoutPending(
+        uint256 indexed bountyId,
+        uint256 indexed submissionId,
+        uint256 claimableAt
+    );
+
     event PlatformFeeCollected(
         uint256 indexed bountyId,
         uint256 feeAmount,
@@ -163,6 +192,21 @@ contract AgentBounty is Ownable, ReentrancyGuard, Pausable {
 
     event VerifierAuthorized(address indexed verifier);
     event VerifierRevoked(address indexed verifier);
+
+    // #3645: admin mutations were silent — indexers could not track
+    // creator/verifier/fee/tier/challenge-period/fee-recipient changes.
+    event CreatorAuthorized(address indexed creator);
+    event CreatorRevoked(address indexed creator);
+    event FeesUpdated(uint256 creationFeeBps, uint256 successFeeBps, uint256 platformFeeBps);
+    event ChallengePeriodUpdated(uint256 challengePeriod);
+    event TierRequirementUpdated(BountyTier indexed tier, uint256 minimumReward);
+    event FeeRecipientUpdated(address indexed feeRecipient);
+
+    // #3618: submissions may be made up to `deadline`, but a verifier still
+    // needs time to act on them. Without a grace window the creator (or
+    // anyone) could expire the bounty one second after the deadline and
+    // refund the reward while a qualifying submission sits PENDING.
+    uint256 public constant VERIFICATION_GRACE_PERIOD = 1 days;
 
     // Modifiers
     modifier bountyExists(uint256 _bountyId) {
@@ -197,6 +241,7 @@ contract AgentBounty is Ownable, ReentrancyGuard, Pausable {
         require(_performanceVerifier != address(0), "performance verifier cannot be zero address");
         paymentToken = IERC20(_paymentToken);
         performanceVerifier = PerformanceVerifier(_performanceVerifier);
+        feeRecipient = msg.sender;
 
         // Set tier requirements (minimum reward amounts)
         tierRequirements[BountyTier.BRONZE] = 100 * 10**18;   // 100 AITBC
@@ -215,7 +260,8 @@ contract AgentBounty is Ownable, ReentrancyGuard, Pausable {
      * @param _minAccuracy Minimum accuracy required
      * @param _deadline Bounty deadline
      * @param _maxSubmissions Maximum number of submissions allowed
-     * @param _requiresZKProof Whether ZK-proof is required
+     * @param _requiresZKProof Whether a non-empty proof blob is required
+     *        (recorded only — no on-chain ZK verification exists, #3645)
      */
     function createBounty(
         string memory _title,
@@ -231,6 +277,7 @@ contract AgentBounty is Ownable, ReentrancyGuard, Pausable {
         onlyAuthorizedCreator
         sufficientBalance(_rewardAmount)
         beforeDeadline(_deadline)
+        whenNotPaused
         nonReentrant
         returns (uint256)
     {
@@ -256,6 +303,8 @@ contract AgentBounty is Ownable, ReentrancyGuard, Pausable {
         bounty.maxSubmissions = _maxSubmissions;
         bounty.submissionCount = 0;
         bounty.requiresZKProof = _requiresZKProof;
+        bounty.successFeeBps = successFeePercentage;
+        bounty.platformFeeBps = platformFeePercentage;
 
         // Calculate and collect creation fee
         uint256 creationFee = (_rewardAmount * creationFeePercentage) / 10000;
@@ -266,10 +315,10 @@ contract AgentBounty is Ownable, ReentrancyGuard, Pausable {
         // Transfer tokens to contract
         require(paymentToken.transferFrom(msg.sender, address(this), totalRequired), "Transfer failed");
 
-        // Transfer creation fee to DAO treasury (owner for now)
+        // Transfer creation fee to the fee recipient
         if (creationFee > 0) {
-            require(paymentToken.transfer(owner(), creationFee), "Fee transfer failed");
-            emit PlatformFeeCollected(bountyId, creationFee, owner());
+            require(paymentToken.transfer(feeRecipient, creationFee), "Fee transfer failed");
+            emit PlatformFeeCollected(bountyId, creationFee, feeRecipient);
         }
 
         // Update tracking arrays
@@ -287,7 +336,8 @@ contract AgentBounty is Ownable, ReentrancyGuard, Pausable {
     /**
      * @dev Submits a solution to a bounty
      * @param _bountyId Bounty ID
-     * @param _zkProof Zero-knowledge proof (if required)
+     * @param _zkProof Opaque proof blob recorded for the verifier — never
+     *        verified on-chain (#3645; requiresZKProof only forces it non-empty)
      * @param _performanceHash Hash of performance metrics
      * @param _accuracy Achieved accuracy
      * @param _responseTime Response time in milliseconds
@@ -302,6 +352,7 @@ contract AgentBounty is Ownable, ReentrancyGuard, Pausable {
         bountyExists(_bountyId)
         validBountyStatus(_bountyId, BountyStatus.ACTIVE)
         beforeDeadline(bounties[_bountyId].deadline)
+        whenNotPaused
         nonReentrant
         returns (uint256)
     {
@@ -358,9 +409,14 @@ contract AgentBounty is Ownable, ReentrancyGuard, Pausable {
         address _verifier
     ) external
         bountyExists(_bountyId)
+        whenNotPaused
         nonReentrant
     {
         Bounty storage bounty = bounties[_bountyId];
+        // #3645: without an existence check a phantom id reads as a blank
+        // Submission — status PENDING(0), bountyId 0, accuracy 0 — which
+        // passes every gate below and gets marked VERIFIED.
+        require(_submissionId < submissionCounter, "Submission does not exist");
         Submission storage submission = submissions[_submissionId];
 
         require(msg.sender == owner() || authorizedVerifiers[msg.sender], "Not an authorized verifier");
@@ -375,10 +431,33 @@ contract AgentBounty is Ownable, ReentrancyGuard, Pausable {
         _verifier; // kept for ABI compatibility; the recorded verifier is the caller
         submission.verifier = msg.sender;
 
+        if (!_verified) {
+            // #3620: a rejected submission must not burn its slot forever —
+            // otherwise a sybil set fills maxSubmissions with junk and locks
+            // every honest rival out. Free the count and let the submitter
+            // resubmit.
+            _freeSubmissionSlot(bounty, submission);
+        }
+
         if (_verified) {
-            // Check if this meets the bounty requirements
+            // Check if this meets the bounty requirements. #3625: the
+            // payout is not sent here — it is held for challengePeriod
+            // from verification time so disputeSubmission can still
+            // target a real payout (previously only non-paying
+            // sub-threshold verifications were disputable, so a dispute
+            // could never change what the winner receives).
             if (submission.accuracy >= bounty.minAccuracy) {
-                _completeBounty(_bountyId, _submissionId);
+                // Same gate _completeBounty enforced: verifying a winning
+                // submission on a bounty that is not open (DISPUTED,
+                // VERIFIED-pending, COMPLETED, ...) reverts rather than
+                // stranding the submission VERIFIED with no payout path.
+                require(
+                    bounty.status == BountyStatus.ACTIVE || bounty.status == BountyStatus.SUBMITTED,
+                    "Bounty not completable"
+                );
+                payoutChallengeDeadline[_submissionId] = block.timestamp + challengePeriod;
+                _setBountyStatus(bounty, BountyStatus.VERIFIED);
+                emit BountyPayoutPending(_bountyId, _submissionId, payoutChallengeDeadline[_submissionId]);
             }
         }
 
@@ -397,13 +476,20 @@ contract AgentBounty is Ownable, ReentrancyGuard, Pausable {
         string memory _reason
     ) external
         bountyExists(_bountyId)
+        whenNotPaused
         nonReentrant
     {
         Bounty storage bounty = bounties[_bountyId];
         Submission storage submission = submissions[_submissionId];
 
+        // #3617: bind the submission to THIS bounty. Without it a verified
+        // submission from bounty A could be disputed against bounty B — the
+        // participant gate then passes on submission.submitter while the
+        // dispute fee and the frozen escrow are bounty B's.
+        require(_submissionId < submissionCounter, "Submission does not exist");
+        require(submission.bountyId == _bountyId, "Submission bounty mismatch");
+
         require(submission.status == SubmissionStatus.VERIFIED, "Can only dispute verified submissions");
-        require(block.timestamp - submission.submissionTime <= 86400, "Dispute window expired"); // 24 hours
 
         // #1469: only bounty participants may dispute — the permissionless
         // version let any address freeze a verified payout for the price of
@@ -413,11 +499,18 @@ contract AgentBounty is Ownable, ReentrancyGuard, Pausable {
             msg.sender == bounty.creator || msg.sender == submission.submitter,
             "Only bounty participants can dispute"
         );
-        // Only an still-open bounty can be disputed: a COMPLETED bounty has
-        // already paid its winner, and dragging it back to DISPUTED would
-        // let a later resolution pay out a second time from other bounties'
-        // escrowed funds.
-        require(bounty.status == BountyStatus.ACTIVE, "Bounty not disputable");
+        // #3625: two disputable shapes. A submission holding a pending
+        // payout (bounty VERIFIED) is disputable until its challenge
+        // deadline; a verified sub-threshold submission on an still-open
+        // bounty keeps the legacy 24 h window from submission time.
+        uint256 challengeDeadline = payoutChallengeDeadline[_submissionId];
+        if (challengeDeadline != 0) {
+            require(bounty.status == BountyStatus.VERIFIED, "Bounty not disputable");
+            require(block.timestamp <= challengeDeadline, "Challenge period over");
+        } else {
+            require(bounty.status == BountyStatus.ACTIVE, "Bounty not disputable");
+            require(block.timestamp - submission.submissionTime <= 86400, "Dispute window expired"); // 24 hours
+        }
 
         submission.status = SubmissionStatus.DISPUTED;
         submission.disputeReason = _reason;
@@ -447,12 +540,19 @@ contract AgentBounty is Ownable, ReentrancyGuard, Pausable {
         Bounty storage bounty = bounties[_bountyId];
         Submission storage submission = submissions[_submissionId];
 
+        // #3617: same binding as disputeSubmission — a resolution must act on
+        // a submission that actually belongs to this bounty.
+        require(_submissionId < submissionCounter, "Submission does not exist");
+        require(submission.bountyId == _bountyId, "Submission bounty mismatch");
+
         require(bounty.status == BountyStatus.DISPUTED, "No dispute to resolve");
         require(submission.status == SubmissionStatus.DISPUTED, "Submission not disputed");
 
         if (_upholdDispute) {
-            // Reject the submission
+            // Reject the submission — any held payout for it is forfeit.
             submission.status = SubmissionStatus.REJECTED;
+            _freeSubmissionSlot(bounty, submission);
+            delete payoutChallengeDeadline[_submissionId];
             _setBountyStatus(bounty, BountyStatus.ACTIVE);
 
             // Return dispute fee to the recorded disputer — the owner who
@@ -465,17 +565,59 @@ contract AgentBounty is Ownable, ReentrancyGuard, Pausable {
                 require(paymentToken.transfer(disputer, disputeFee), "Dispute fee return failed");
             }
         } else {
-            // Reject the dispute: the submission stands. Restore ACTIVE
-            // first — _completeBounty requires it and would otherwise
-            // revert on the DISPUTED status (#1469 residual: the reject
-            // path could never succeed). Mirror verifySubmission: only a
-            // submission meeting minAccuracy completes the bounty.
+            // Reject the dispute: the submission stands. #3625: a
+            // submission that meets minAccuracy gets the same
+            // challenge-period hold as a fresh verification — a rejected
+            // dispute re-arms the payout instead of paying instantly.
+            // Sub-threshold verifications restore ACTIVE as before.
             submission.status = SubmissionStatus.VERIFIED;
-            _setBountyStatus(bounty, BountyStatus.ACTIVE);
-            if (submission.accuracy >= bounty.minAccuracy) {
-                _completeBounty(_bountyId, _submissionId);
+            // #3624: a rejected dispute still consumed the fee — pay it to
+            // the treasury/fee recipient like PaymentProcessor.resolveDispute
+            // (#1103) instead of stranding it in the contract forever.
+            uint256 disputeFee = (bounty.rewardAmount * disputeFeePercentage) / 10000;
+            if (disputeFee > 0) {
+                require(paymentToken.transfer(feeRecipient, disputeFee), "Dispute fee payout failed");
+            }
+            if (payoutChallengeDeadline[_submissionId] != 0) {
+                // Pending payout survives — claimable at its original
+                // deadline, not restarted by the dispute round.
+                _setBountyStatus(bounty, BountyStatus.VERIFIED);
+            } else if (submission.accuracy >= bounty.minAccuracy) {
+                payoutChallengeDeadline[_submissionId] = block.timestamp + challengePeriod;
+                _setBountyStatus(bounty, BountyStatus.VERIFIED);
+                emit BountyPayoutPending(_bountyId, _submissionId, payoutChallengeDeadline[_submissionId]);
+            } else {
+                _setBountyStatus(bounty, BountyStatus.ACTIVE);
             }
         }
+    }
+
+    /**
+     * @dev Pays out a verified winner once its challenge period has ended.
+     * Permissionless: anyone may trigger the payout after the deadline so
+     * a winner cannot be frozen by an unclaimed balance.
+     * @param _bountyId Bounty ID
+     * @param _submissionId Submission ID holding the pending payout
+     */
+    function claimBountyPayout(uint256 _bountyId, uint256 _submissionId) external
+        bountyExists(_bountyId)
+        whenNotPaused
+        nonReentrant
+    {
+        Bounty storage bounty = bounties[_bountyId];
+        Submission storage submission = submissions[_submissionId];
+
+        require(_submissionId < submissionCounter, "Submission does not exist");
+        require(submission.bountyId == _bountyId, "Submission bounty mismatch");
+        require(bounty.status == BountyStatus.VERIFIED, "No payout pending");
+        require(submission.status == SubmissionStatus.VERIFIED, "Submission not verified");
+
+        uint256 claimableAt = payoutChallengeDeadline[_submissionId];
+        require(claimableAt != 0, "No payout pending");
+        require(block.timestamp >= claimableAt, "Challenge period not over");
+
+        delete payoutChallengeDeadline[_submissionId];
+        _completeBounty(_bountyId, _submissionId);
     }
 
     /**
@@ -486,7 +628,21 @@ contract AgentBounty is Ownable, ReentrancyGuard, Pausable {
         Bounty storage bounty = bounties[_bountyId];
 
         require(bounty.status == BountyStatus.ACTIVE, "Bounty not active");
-        require(block.timestamp > bounty.deadline, "Deadline not passed");
+        require(
+            block.timestamp > bounty.deadline + VERIFICATION_GRACE_PERIOD,
+            "Verification grace not passed"
+        );
+
+        // #3618: never expire while a submission is still awaiting a verdict —
+        // expiry refunds the creator and strands the pending entry forever.
+        // A verifier can always reject the pending submission to unblock.
+        uint256[] storage submissionIds = bountySubmissions[_bountyId];
+        for (uint256 i = 0; i < submissionIds.length; i++) {
+            require(
+                submissions[submissionIds[i]].status != SubmissionStatus.PENDING,
+                "Pending submissions exist"
+            );
+        }
 
         _setBountyStatus(bounty, BountyStatus.EXPIRED);
 
@@ -510,6 +666,7 @@ contract AgentBounty is Ownable, ReentrancyGuard, Pausable {
 
         authorizedCreators.push(_creator);
         bounties[0].authorizedSubmitters[_creator] = true; // Use bounty 0 as storage
+        emit CreatorAuthorized(_creator);
     }
 
     /**
@@ -529,6 +686,7 @@ contract AgentBounty is Ownable, ReentrancyGuard, Pausable {
                 break;
             }
         }
+        emit CreatorRevoked(_creator);
     }
 
     /**
@@ -570,6 +728,19 @@ contract AgentBounty is Ownable, ReentrancyGuard, Pausable {
         creationFeePercentage = _creationFee;
         successFeePercentage = _successFee;
         platformFeePercentage = _platformFee;
+        emit FeesUpdated(_creationFee, _successFee, _platformFee);
+    }
+
+    /**
+     * @dev Sets the winner-payout challenge period (#3625). Bounded so a
+     * misconfiguration cannot freeze payouts indefinitely or make the
+     * window meaningless.
+     * @param _challengePeriod New challenge period in seconds
+     */
+    function setChallengePeriod(uint256 _challengePeriod) external onlyOwner {
+        require(_challengePeriod >= 1 hours && _challengePeriod <= 30 days, "Invalid challenge period");
+        challengePeriod = _challengePeriod;
+        emit ChallengePeriodUpdated(_challengePeriod);
     }
 
     /**
@@ -579,6 +750,7 @@ contract AgentBounty is Ownable, ReentrancyGuard, Pausable {
      */
     function updateTierRequirement(BountyTier _tier, uint256 _minimumReward) external onlyOwner {
         tierRequirements[_tier] = _minimumReward;
+        emit TierRequirementUpdated(_tier, _minimumReward);
     }
 
     // View functions
@@ -672,6 +844,17 @@ contract AgentBounty is Ownable, ReentrancyGuard, Pausable {
     }
 
     /**
+     * @dev Gets the winning submitter's address for a completed bounty
+     * (#3645). ``Bounty.winningSubmission`` stores the winner ADDRESS
+     * (despite the name) and was write-only before this getter.
+     * @param _bountyId Bounty ID
+     * @return Winner address, or address(0) while no winner is recorded
+     */
+    function getBountyWinner(uint256 _bountyId) external view bountyExists(_bountyId) returns (address) {
+        return bounties[_bountyId].winningSubmission;
+    }
+
+    /**
      * @dev Gets all active bounty IDs
      */
     function getActiveBounties() external view returns (uint256[] memory) {
@@ -691,25 +874,40 @@ contract AgentBounty is Ownable, ReentrancyGuard, Pausable {
             return;
         }
 
-        // Withdraw the bounty's contribution under its old status.
-        if (previous == BountyStatus.ACTIVE) {
-            activeBountyCount--;
+        // trackedBountyValue is the escrowed TVL: the reward stays in the
+        // contract while the bounty is open (ACTIVE/SUBMITTED/VERIFIED —
+        // a VERIFIED bounty still holds the pending payout) or frozen in
+        // DISPUTED. COMPLETED paid the winner out and EXPIRED refunded the
+        // creator, so neither contributes (#3645: it used to count
+        // COMPLETED, i.e. money that already left).
+        if (_isEscrowedStatus(previous)) {
             trackedBountyValue -= _bounty.rewardAmount;
-        } else if (previous == BountyStatus.COMPLETED) {
-            completedBountyCount--;
-            trackedBountyValue -= _bounty.rewardAmount;
+        }
+        if (_isEscrowedStatus(_newStatus)) {
+            trackedBountyValue += _bounty.rewardAmount;
         }
 
         _bounty.status = _newStatus;
 
-        // Re-apply it under the new one.
+        // Withdraw/re-apply the open-bounty counters under their own rules.
+        if (previous == BountyStatus.ACTIVE) {
+            activeBountyCount--;
+        } else if (previous == BountyStatus.COMPLETED) {
+            completedBountyCount--;
+        }
         if (_newStatus == BountyStatus.ACTIVE) {
             activeBountyCount++;
-            trackedBountyValue += _bounty.rewardAmount;
         } else if (_newStatus == BountyStatus.COMPLETED) {
             completedBountyCount++;
-            trackedBountyValue += _bounty.rewardAmount;
         }
+    }
+
+    /// @dev Statuses whose rewardAmount is still escrowed in this contract.
+    function _isEscrowedStatus(BountyStatus _status) internal pure returns (bool) {
+        return _status == BountyStatus.ACTIVE
+            || _status == BountyStatus.SUBMITTED
+            || _status == BountyStatus.VERIFIED
+            || _status == BountyStatus.DISPUTED;
     }
 
     /**
@@ -746,14 +944,20 @@ contract AgentBounty is Ownable, ReentrancyGuard, Pausable {
         Bounty storage bounty = bounties[_bountyId];
         Submission storage submission = submissions[_submissionId];
 
-        require(bounty.status == BountyStatus.ACTIVE || bounty.status == BountyStatus.SUBMITTED, "Bounty not active");
+        // VERIFIED: a pending payout claimed via claimBountyPayout (#3625).
+        require(
+            bounty.status == BountyStatus.ACTIVE || bounty.status == BountyStatus.SUBMITTED || bounty.status == BountyStatus.VERIFIED,
+            "Bounty not active"
+        );
 
         _setBountyStatus(bounty, BountyStatus.COMPLETED);
         bounty.winningSubmission = submission.submitter;
 
-        // Calculate fees
-        uint256 successFee = (bounty.rewardAmount * successFeePercentage) / 10000;
-        uint256 platformFee = (bounty.rewardAmount * platformFeePercentage) / 10000;
+        // Calculate fees — the bounty-local snapshot, not the live
+        // globals, so an owner fee change cannot retroactively shrink an
+        // already-funded payout (#3626).
+        uint256 successFee = (bounty.rewardAmount * bounty.successFeeBps) / 10000;
+        uint256 platformFee = (bounty.rewardAmount * bounty.platformFeeBps) / 10000;
         uint256 totalFees = successFee + platformFee;
         uint256 winnerReward = bounty.rewardAmount - totalFees;
 
@@ -762,16 +966,31 @@ contract AgentBounty is Ownable, ReentrancyGuard, Pausable {
             require(paymentToken.transfer(submission.submitter, winnerReward), "Reward transfer failed");
         }
 
-        // Transfer fees to treasury
+        // Transfer fees to the fee recipient
         if (totalFees > 0) {
-            require(paymentToken.transfer(owner(), totalFees), "Fee transfer failed");
-            emit PlatformFeeCollected(_bountyId, totalFees, owner());
+            require(paymentToken.transfer(feeRecipient, totalFees), "Fee transfer failed");
+            emit PlatformFeeCollected(_bountyId, totalFees, feeRecipient);
         }
 
         // Remove from active bounties
         _removeFromActiveBounties(_bountyId);
 
         emit BountyCompleted(_bountyId, submission.submitter, winnerReward, block.timestamp);
+    }
+
+    /**
+     * @dev Frees a submission's slot when it is rejected (#3620).
+     *
+     * ``submissionCount`` gates ``submitBountySolution`` and
+     * ``hasSubmitted`` blocks the same submitter — both were permanent, so
+     * rejected submissions (verifier reject or upheld dispute) burned slots
+     * forever and a sybil set could fill ``maxSubmissions`` and lock every
+     * rival out. The status machine makes each submission rejectable at
+     * most once, so the decrement cannot underflow.
+     */
+    function _freeSubmissionSlot(Bounty storage _bounty, Submission storage _submission) internal {
+        _bounty.submissionCount--;
+        hasSubmitted[_bounty.bountyId][_submission.submitter] = false;
     }
 
     function _removeFromActiveBounties(uint256 _bountyId) internal {
@@ -785,7 +1004,9 @@ contract AgentBounty is Ownable, ReentrancyGuard, Pausable {
     }
 
     /**
-     * @dev Emergency pause function
+     * @dev Emergency pause function. Gates new bounties, submissions,
+     * verifications and disputes; expireBounty and resolveDispute stay open
+     * so a pause can never trap creator refunds or in-flight dispute escrow.
      */
     function pause() external onlyOwner {
         _pause();
@@ -796,5 +1017,29 @@ contract AgentBounty is Ownable, ReentrancyGuard, Pausable {
      */
     function unpause() external onlyOwner {
         _unpause();
+    }
+
+    /**
+     * @dev Ownership renunciation is disabled (#3627). ``renounceOwnership``
+     * is a supported OZ end state, but here every fee used to pay
+     * ``owner()`` — after renouncement a zero ``owner()`` makes every
+     * fee-bearing ``createBounty``/``_completeBounty`` revert on the
+     * ERC-20 zero-address transfer and DISPUTED escrow can never resolve
+     * (``resolveDispute``/``expireBounty`` stay onlyOwner-gated). Transfer
+     * ownership deliberately instead; it is visible on-chain.
+     */
+    function renounceOwnership() public view override onlyOwner {
+        revert("AgentBounty: renounceOwnership disabled; transfer ownership instead");
+    }
+
+    /**
+     * @dev Sets the platform-fee recipient. Separate from owner() so fee
+     * payout never depends on the owner key remaining non-zero (#3627).
+     * @param _feeRecipient New fee recipient (non-zero)
+     */
+    function setFeeRecipient(address _feeRecipient) external onlyOwner {
+        require(_feeRecipient != address(0), "Fee recipient cannot be zero address");
+        feeRecipient = _feeRecipient;
+        emit FeeRecipientUpdated(_feeRecipient);
     }
 }

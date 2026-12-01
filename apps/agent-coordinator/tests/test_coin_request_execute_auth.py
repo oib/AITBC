@@ -123,7 +123,9 @@ def test_a_payout_above_the_treasury_balance_is_refused(client, monkeypatch) -> 
 
     response = _execute(client)
 
-    assert response.status_code == 400
+    # #3416: an empty faucet is a server-side condition — 503, not a 400
+    # that makes the follower think its request was malformed.
+    assert response.status_code == 503
     assert signed_transactions() == []
 
 
@@ -212,6 +214,9 @@ def test_a_failed_submission_leaves_the_request_executable(client, monkeypatch) 
             return {"transactions": []} if path == "/rpc/mempool" else []
 
     monkeypatch.setattr("aitbc.network.AITBCHTTPClient", _RejectingHttpClient, raising=False)
+    # #3400: a fresh claim is never released — this pin exercises the
+    # stale-claim release path, so age the claim out instantly.
+    monkeypatch.setattr(coin_requests, "EXECUTION_CLAIM_LIVE_SECONDS", 0)
     assert _execute(client).status_code == 502
 
     stored = stored_request(APPROVED["id"])

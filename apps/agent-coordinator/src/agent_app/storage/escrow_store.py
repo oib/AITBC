@@ -58,15 +58,21 @@ class TaskEscrowStore:
     # Statuses rehydrated at boot. Terminal rows (RELEASED/REFUNDED/EXPIRED)
     # can never transition again — the sweeper and state machine only ever
     # act on PENDING/LOCKED — so loading them made every restart pay for the
-    # entire escrow history and grow memory monotonically (#1515). Terminal
-    # rows remain reachable through the point lookups below.
-    _ACTIVE_STATUSES = (EscrowStatus.PENDING.name, EscrowStatus.LOCKED.name)
+    # entire escrow history and grow memory monotonically (#1515). REJECTED
+    # rows rehydrate too: the orphan sweeper's refund arm needs them after a
+    # restart, and before #3383 they silently vanished from the sweep (#3383).
+    # Terminal rows remain reachable through the point lookups below.
+    _ACTIVE_STATUSES = (
+        EscrowStatus.PENDING.name,
+        EscrowStatus.LOCKED.name,
+        EscrowStatus.REJECTED.name,
+    )
 
     def load_all(self) -> list[EscrowEntry]:
         """Return persisted *active* escrows as ``EscrowEntry``s.
 
-        Only PENDING/LOCKED rows are rehydrated into the in-memory cache;
-        terminal rows are fetched on demand via :meth:`load` /
+        PENDING/LOCKED/REJECTED rows are rehydrated into the in-memory
+        cache; terminal rows are fetched on demand via :meth:`load` /
         :meth:`load_by_task`.
         """
         with get_db_session() as session:

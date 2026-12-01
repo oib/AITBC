@@ -23,6 +23,7 @@ logger = logging.getLogger(__name__)
 
 from aitbc.utils import ait_to_units, units_to_ait
 from aitbc.utils.chain_id import ChainIdNotConfigured, resolve_chain_id
+from aitbc.utils.units import DEFAULT_TX_FEE_AIT, UNITS_PER_AIT
 from aitbc.utils.validation import validate_address_strict
 
 # Forward-compatible import used in "/v1/bridge/status"
@@ -52,7 +53,9 @@ _OPS_ERRORS = (
 
 from .bridge_db import (
     _ETH_DEPOSIT_STATUSES,
+    _WITHDRAWAL_STATUSES,
     _money_str,
+    count_withdrawals,
     get_all_deposits,
     get_all_sell_locks,
     get_all_sell_quotes,
@@ -65,16 +68,23 @@ from .bridge_db import (
     get_sell_lock_by_quote_id,
     get_sell_quote,
     get_withdrawal_by_ait_tx_hash,
-    insert_sell_quote,
+    get_withdrawals_by_status,
+    insert_sell_quote_capped,
     update_deposit_status,
     update_deposit_tx_hash,
 )
 from .bridge_monitor import (
-    is_bridge_polling_enabled,
+    bridge_auto_poll_active,
     poll_once,
     set_bridge_polling_enabled,
 )
-from .price_api import AIT_REFERENCE_PRICE_EUR, calculate_ait_amount, calculate_eth_amount, get_exchange_rate
+from .price_api import (
+    AIT_REFERENCE_PRICE_EUR,
+    calculate_ait_amount,
+    calculate_eth_amount,
+    decimal_env,
+    get_exchange_rate,
+)
 from .url_redact import redact_text
 
 # Router objects live in bridge_routes_common so the route-section siblings
@@ -179,7 +189,8 @@ def verify_deposit(
     success = update_deposit_status(deposit["id"], "verified", expected_statuses={"pending"})
 
     if not success:
-        raise HTTPException(status_code=500, detail="Failed to update deposit status")
+        # CAS lost to a concurrent writer — the row moved on, not a server fault.
+        raise HTTPException(status_code=409, detail="Deposit status changed concurrently")
 
     return {"success": True, "message": "Deposit verified", "deposit_id": deposit["id"]}
 
@@ -220,7 +231,8 @@ def complete_deposit(
     success = update_deposit_status(deposit["id"], "completed", expected_statuses={"verified"})
 
     if not success:
-        raise HTTPException(status_code=500, detail="Failed to update deposit status")
+        # CAS lost to a concurrent writer — the row moved on, not a server fault.
+        raise HTTPException(status_code=409, detail="Deposit status changed concurrently")
 
     return {"success": True, "message": "Deposit completed", "deposit_id": deposit["id"]}
 
@@ -246,48 +258,24 @@ async def calculate_exchange(eth_amount: Decimal) -> dict[str, Any]:
 
 @router.get("/history")
 async def get_price_history() -> dict[str, Any]:
+    """Get current exchange rates.
+
+    The all-time averages branch is gone (#3317): ``price_history`` never
+    had a writer, the averages it served were fabricated constants
+    (``ait_usd: 1.0`` against the €0.25 reference model), its EUR maths
+    multiplied a float by a Decimal, and a failed fetch answered 200 with
+    ``success: false``. Rate-fetch failure is now a 502.
     """
-    Get price history and all-time averages.
-    """
-    from .bridge_db import get_all_time_average
     from .price_api import get_exchange_rate
 
-    # Get current rates
     current_rates = await get_exchange_rate()
 
     if not current_rates["success"]:
-        return current_rates
-
-    # Get all-time averages
-    averages = get_all_time_average()
-
-    if not averages:
-        # No history yet, return current rates as averages
-        return {
-            "success": True,
-            "current": current_rates,
-            "averages": None,
-            "change_vs_average": None,
-            "timestamp": current_rates["timestamp"],
-        }
-
-    # Calculate change vs average
-    change_usd = ((current_rates["eth_usd"] - averages["eth_usd_avg"]) / averages["eth_usd_avg"]) * 100
-    change_eur = ((current_rates["eth_eur"] - averages["eth_eur_avg"]) / averages["eth_eur_avg"]) * 100
+        raise HTTPException(status_code=502, detail="Failed to fetch exchange rates")
 
     return {
         "success": True,
         "current": current_rates,
-        "averages": {
-            "eth_usd": averages["eth_usd_avg"],
-            "eth_eur": averages["eth_eur_avg"],
-            "ait_usd": 1.0,  # Fixed
-            "ait_eur": 1.0 * (averages["eth_eur_avg"] / averages["eth_usd_avg"]),
-            "eth_ait_rate_usd": averages["eth_usd_avg"],
-            "eth_ait_rate_eur": averages["eth_eur_avg"] / (1.0 * (averages["eth_eur_avg"] / averages["eth_usd_avg"])),
-            "count": averages["count"],
-        },
-        "change_vs_average": {"eth_usd_percent": change_usd, "eth_eur_percent": change_eur},
         "timestamp": current_rates["timestamp"],
     }
 
@@ -326,7 +314,7 @@ def get_bridge_status() -> dict[str, Any]:
         "wallet_address": os.getenv("ETH_WALLET_ADDRESS", ""),
         "rpc_url": _public_rpc_url(),
         "poll_interval": int(os.getenv("BRIDGE_POLL_INTERVAL", "30")),
-        "auto_poll": is_bridge_polling_enabled(),
+        "auto_poll": bridge_auto_poll_active(),
     }
 
 
@@ -344,8 +332,8 @@ def get_bridge_v1_status() -> dict[str, Any]:
         "network": os.getenv("ETH_NETWORK", "sepolia"),
         "rpc_url": _public_rpc_url(),
         "poll_interval": int(os.getenv("BRIDGE_POLL_INTERVAL", "30")),
-        "auto_poll": is_bridge_polling_enabled(),
-        "fee_rate": float(os.getenv("BRIDGE_FEE_RATE", "0.005")),
+        "auto_poll": bridge_auto_poll_active(),
+        "fee_rate": float(decimal_env("BRIDGE_FEE_RATE", "0.005", minimum=Decimal("0"), maximum=Decimal("1"))),
         "min_deposit": os.getenv("MIN_ETH_DEPOSIT", "0.001"),
     }
 
@@ -423,13 +411,32 @@ def set_bridge_polling(
     body: dict[str, Any],
     _admin: Annotated[None, Depends(require_admin_api_key)],
 ) -> dict[str, Any]:
-    """Enable or disable the automatic bridge polling loop (admin operation)."""
-    enabled = bool(body.get("enabled", True))
+    """Enable or disable the automatic bridge polling loops (admin operation)."""
+    # #3362: one switch for every auto-poll lane — deposits, sell escrow,
+    # and exchange settlement — so an operator pause actually stops the
+    # money-moving lanes too, not just the deposit scanner.
+    # Strict boolean parse (#3321): bool("false") is True — a string
+    # "false" used to ENABLE polling. Accept real booleans and the
+    # unambiguous string forms; reject everything else.
+    raw = body.get("enabled", True)
+    if isinstance(raw, bool):
+        enabled = raw
+    elif isinstance(raw, str) and raw.strip().lower() in {"true", "1", "yes"}:
+        enabled = True
+    elif isinstance(raw, str) and raw.strip().lower() in {"false", "0", "no"}:
+        enabled = False
+    else:
+        raise HTTPException(status_code=422, detail="enabled must be a boolean")
     set_bridge_polling_enabled(enabled)
+    from .exchange_settlement_monitor import set_exchange_polling_enabled
+    from .sell_escrow_monitor import set_sell_polling_enabled
+
+    set_sell_polling_enabled(enabled)
+    set_exchange_polling_enabled(enabled)
     return {
         "success": True,
         "message": f"Bridge auto-poll {'enabled' if enabled else 'disabled'}",
-        "auto_poll": enabled,
+        "auto_poll": bridge_auto_poll_active(),
     }
 
 
@@ -449,16 +456,38 @@ async def get_bridge_price() -> dict[str, Any]:
     }
 
 
+# Largest body amount the bridge will price: 1e18 units is already orders of
+# magnitude above any real ETH/AIT quantity, and anything bigger crashes
+# Decimal quantize() (context precision 28) downstream — a client-triggerable
+# 500 (#3318).
+_MAX_REASONABLE_AMOUNT = Decimal("1000000000000000000")
+
+
+def _positive_decimal_field(body: dict[str, Any], field: str) -> Decimal:
+    """Parse a required positive finite Decimal from a JSON body (#3318).
+
+    ``Decimal(str(...))`` accepts "NaN"/"sNaN"/"Infinity" — and arbitrarily
+    huge finite values — which then crash ``<=`` comparisons and
+    ``quantize()`` downstream. Reject anything non-finite, non-positive or
+    absurd here with a 400.
+    """
+    try:
+        value = Decimal(str(body.get(field, 0)))
+    except Exception as exc:
+        raise HTTPException(status_code=400, detail=f"{field} must be a number") from exc
+    if not value.is_finite():
+        raise HTTPException(status_code=400, detail=f"{field} must be a finite number")
+    if value <= 0:
+        raise HTTPException(status_code=400, detail=f"{field} must be positive")
+    if value >= _MAX_REASONABLE_AMOUNT:
+        raise HTTPException(status_code=400, detail=f"{field} is unreasonably large")
+    return value
+
+
 @bridge_router.post("/deposit")
 async def bridge_deposit(request: Request, body: dict[str, Any]) -> dict[str, Any]:
     """Calculate bridge deposit instructions and estimate."""
-    try:
-        eth_amount = Decimal(str(body.get("eth_amount", 0)))
-    except Exception as exc:
-        raise HTTPException(status_code=400, detail="eth_amount must be a number") from exc
-
-    if eth_amount <= 0:
-        raise HTTPException(status_code=400, detail="eth_amount must be positive")
+    eth_amount = _positive_decimal_field(body, "eth_amount")
 
     ait_address = body.get("ait_address") or ""
     if not ait_address:
@@ -474,7 +503,7 @@ async def bridge_deposit(request: Request, body: dict[str, Any]) -> dict[str, An
     if not bridge_eth_address:
         raise HTTPException(status_code=503, detail="Bridge ETH address not configured")
 
-    min_deposit = Decimal(os.getenv("MIN_ETH_DEPOSIT", "0.001"))
+    min_deposit = decimal_env("MIN_ETH_DEPOSIT", "0.001", minimum=Decimal("0"))
     if eth_amount < min_deposit:
         raise HTTPException(status_code=400, detail=f"Minimum deposit is {min_deposit} ETH")
 
@@ -485,10 +514,6 @@ async def bridge_deposit(request: Request, body: dict[str, Any]) -> dict[str, An
     rate_info = await get_exchange_rate()
     eth_usd_price = str(rate_info["eth_usd"]) if rate_info.get("success") else None
     ait_usd_price = str(rate_info["ait_usd"]) if rate_info.get("success") else None
-
-    fee_rate = Decimal(os.getenv("BRIDGE_FEE_RATE", "0.005"))
-    fee_eth = eth_amount * fee_rate
-    net_eth = eth_amount - fee_eth
 
     transaction_data_hex = "0x" + ait_address.encode("utf-8").hex()
 
@@ -510,8 +535,6 @@ async def bridge_deposit(request: Request, body: dict[str, Any]) -> dict[str, An
         },
         "estimate": {
             "eth_amount": _money_str(eth_amount),
-            "fee_eth": _money_str(round(fee_eth, 8)),
-            "net_eth": _money_str(round(net_eth, 8)),
             "estimated_ait_amount": _money_str(round(ait_amount, 6)),
             "eth_usd_price": _money_str(eth_usd_price),
             "ait_usd_price": _money_str(ait_usd_price),
@@ -550,17 +573,9 @@ async def bridge_estimate(eth_amount: Decimal, ait_address: str) -> dict[str, An
     if ait_amount is None:
         raise HTTPException(status_code=503, detail="Failed to calculate AIT amount")
 
-    import os
-
-    fee_rate = Decimal(os.getenv("BRIDGE_FEE_RATE", "0.005"))
-    fee_eth = eth_amount * fee_rate
-    net_eth = eth_amount - fee_eth
-
     return {
         "eth_amount": _money_str(eth_amount),
         "ait_amount": _money_str(ait_amount),
-        "fee_eth": _money_str(round(fee_eth, 8)),
-        "net_eth": _money_str(round(net_eth, 8)),
         "ait_recipient": ait_address,
     }
 
@@ -570,7 +585,9 @@ async def exchange_price_json() -> dict[str, Any]:
     """Price ticker JSON used by the website."""
     rate_info = await get_exchange_rate()
     if not rate_info["success"]:
-        return {"error": rate_info.get("error", "Price unavailable")}
+        # #3318: a ticker endpoint answering 200 {"error": ...} hides an
+        # outage from monitors — surface it as a real error status.
+        raise HTTPException(status_code=503, detail=rate_info.get("error", "Price unavailable"))
     return {
         "price_usd": str(rate_info["ait_usd"]),
         "price_eur": str(rate_info.get("ait_eur") or AIT_REFERENCE_PRICE_EUR),
@@ -585,13 +602,7 @@ async def exchange_price_json() -> dict[str, Any]:
 @bridge_router.post("/withdraw/estimate")
 async def bridge_withdraw_estimate(body: dict[str, Any]) -> dict[str, Any]:
     """Estimate the ETH amount for a given AIT withdrawal."""
-    try:
-        ait_amount = Decimal(str(body.get("ait_amount", 0)))
-    except Exception as exc:
-        raise HTTPException(status_code=400, detail="ait_amount must be a number") from exc
-
-    if ait_amount <= 0:
-        raise HTTPException(status_code=400, detail="ait_amount must be positive")
+    ait_amount = _positive_decimal_field(body, "ait_amount")
 
     eth_address = body.get("eth_address") or ""
     if not eth_address:
@@ -601,7 +612,7 @@ async def bridge_withdraw_estimate(body: dict[str, Any]) -> dict[str, Any]:
     except Exception as exc:
         raise HTTPException(status_code=400, detail=f"Invalid eth_address: {exc}") from exc
 
-    min_withdraw = Decimal(os.getenv("MIN_AIT_WITHDRAW", "0.01"))
+    min_withdraw = decimal_env("MIN_AIT_WITHDRAW", "0.01", minimum=Decimal("0"))
     if ait_amount < min_withdraw:
         raise HTTPException(status_code=400, detail=f"Minimum withdrawal is {min_withdraw} AIT")
 
@@ -629,16 +640,38 @@ def _configured_chain_id() -> str:
         raise HTTPException(status_code=503, detail="Chain id is not configured") from exc
 
 
+async def _resolve_withdraw_nonce(from_address: str, blockchain_rpc_url: str) -> int:
+    """Fetch the account nonce for an unsigned BRIDGE_WITHDRAW (#3318).
+
+    Upstream status maps through — an unknown from_address is a client
+    error (404), upstream 5xx is our bad gateway (502), timeouts 504 — and
+    the internal RPC URL never reaches the client.
+    """
+    try:
+        account_resp = await SharedHttpClient.get(f"{blockchain_rpc_url}/rpc/account/{from_address}", timeout=10.0)
+        account_resp.raise_for_status()
+        account_data = account_resp.json()
+        # #3044: a malformed 200 must not fabricate nonce 0 into the unsigned
+        # BRIDGE_WITHDRAW the caller is about to sign — require_account_nonce
+        # raises → the except below answers 503, fail closed.
+        return require_account_nonce(account_data, context=from_address)
+    except httpx.HTTPStatusError as exc:
+        if exc.response.status_code == 404:
+            raise HTTPException(status_code=404, detail="Unknown from_address") from exc
+        raise HTTPException(status_code=502, detail="Blockchain RPC error") from exc
+    except httpx.TimeoutException as exc:
+        raise HTTPException(status_code=504, detail="Blockchain RPC timed out") from exc
+    except httpx.TransportError as exc:
+        raise HTTPException(status_code=502, detail="Blockchain RPC unreachable") from exc
+    except _OPS_ERRORS as exc:
+        logger.exception("Failed to resolve account nonce for %s", from_address)
+        raise HTTPException(status_code=503, detail="Failed to build transaction") from exc
+
+
 @bridge_router.post("/withdraw/build")
 async def bridge_withdraw_build(body: dict[str, Any]) -> dict[str, Any]:
     """Build an unsigned BRIDGE_WITHDRAW transaction for the caller to sign."""
-    try:
-        ait_amount = Decimal(str(body.get("ait_amount", 0)))
-    except Exception as exc:
-        raise HTTPException(status_code=400, detail="ait_amount must be a number") from exc
-
-    if ait_amount <= 0:
-        raise HTTPException(status_code=400, detail="ait_amount must be positive")
+    ait_amount = _positive_decimal_field(body, "ait_amount")
 
     eth_address = body.get("eth_address") or ""
     if not eth_address:
@@ -656,7 +689,7 @@ async def bridge_withdraw_build(body: dict[str, Any]) -> dict[str, Any]:
     except Exception as exc:
         raise HTTPException(status_code=400, detail=f"Invalid from_address: {exc}") from exc
 
-    min_withdraw = Decimal(os.getenv("MIN_AIT_WITHDRAW", "0.01"))
+    min_withdraw = decimal_env("MIN_AIT_WITHDRAW", "0.01", minimum=Decimal("0"))
     if ait_amount < min_withdraw:
         raise HTTPException(status_code=400, detail=f"Minimum withdrawal is {min_withdraw} AIT")
 
@@ -667,17 +700,7 @@ async def bridge_withdraw_build(body: dict[str, Any]) -> dict[str, Any]:
     blockchain_rpc_url = os.getenv("BLOCKCHAIN_RPC_URL", "http://localhost:8202")
     chain_id = _configured_chain_id()
 
-    try:
-        account_resp = await SharedHttpClient.get(f"{blockchain_rpc_url}/rpc/account/{from_address}", timeout=10.0)
-        account_resp.raise_for_status()
-        account_data = account_resp.json()
-        # #3044: a malformed 200 must not fabricate nonce 0 into the unsigned
-        # BRIDGE_WITHDRAW the caller is about to sign — require_account_nonce
-        # raises → the except below answers 503, fail closed.
-        nonce = require_account_nonce(account_data, context=from_address)
-    except Exception as exc:
-        logger.exception("Unhandled exception")
-        raise HTTPException(status_code=503, detail="Internal server error") from exc
+    nonce = await _resolve_withdraw_nonce(from_address, blockchain_rpc_url)
 
     fee_ait = Decimal("0.01")
     amount_units = ait_to_units(ait_amount)
@@ -696,9 +719,11 @@ async def bridge_withdraw_build(body: dict[str, Any]) -> dict[str, Any]:
 
     return {
         "status": "ready",
-        "message": "Sign this transaction and submit it to the blockchain RPC",
+        "message": "Sign this transaction and submit it via /v1/bridge/withdraw/submit",
         "instructions": {
-            "submit_to": f"{blockchain_rpc_url}/rpc/transaction",
+            # #3318: the internal RPC URL stays server-side; the public relay
+            # route is the submit target clients should use.
+            "submit_to": "/v1/bridge/withdraw/submit",
             "method": "POST",
             "body": unsigned_tx,
         },
@@ -728,10 +753,28 @@ async def bridge_withdraw_submit(request: Request, body: dict[str, Any]) -> dict
             response = await client.post(f"{blockchain_rpc_url}/rpc/transaction", json=signed_tx)
             response.raise_for_status()
             result = response.json()
-    except Exception as exc:
-        raise HTTPException(status_code=400, detail=f"Failed to submit transaction: {exc}") from exc
+    except httpx.HTTPStatusError as exc:
+        # #3318: upstream 4xx means the signed tx itself was refused (client
+        # error); upstream 5xx is our bad gateway. The RPC error text — which
+        # embeds the internal URL — never reaches the client.
+        if exc.response.status_code < 500:
+            raise HTTPException(status_code=400, detail="Blockchain rejected the transaction") from exc
+        raise HTTPException(status_code=502, detail="Blockchain RPC error") from exc
+    except httpx.TimeoutException as exc:
+        raise HTTPException(status_code=504, detail="Blockchain RPC timed out") from exc
+    except httpx.TransportError as exc:
+        raise HTTPException(status_code=502, detail="Blockchain RPC unreachable") from exc
+    except _OPS_ERRORS as exc:
+        raise HTTPException(status_code=502, detail="Blockchain RPC returned an unreadable response") from exc
 
+    if not isinstance(result, dict):
+        raise HTTPException(status_code=502, detail="Blockchain RPC returned an unreadable response")
     tx_hash = result.get("transaction_hash") or result.get("tx_hash") or ""
+    if not tx_hash:
+        # #3318: 'submitted' with no hash is a lie — the relay cannot name
+        # what it submitted, so treat the upstream contract violation as a
+        # bad gateway rather than reporting success.
+        raise HTTPException(status_code=502, detail="Blockchain RPC returned no transaction hash")
     return {
         "status": "submitted",
         "ait_tx_hash": tx_hash,
@@ -773,13 +816,19 @@ async def bridge_get_withdraw(ait_tx_hash: str) -> dict[str, Any]:
 def bridge_list_withdrawals(status: str | None = None, limit: int = 50, offset: int = 0) -> dict[str, Any]:
     """List AIT->ETH withdrawals."""
     limit = max(0, min(limit, 500))
-    withdrawals = get_all_withdrawals(limit=limit, offset=offset)
-    if status:
-        withdrawals = [w for w in withdrawals if w.get("status") == status]
+    if status is not None and status not in _WITHDRAWAL_STATUSES:
+        raise HTTPException(
+            status_code=422,
+            detail=f"unknown withdrawal status: {status!r} (valid: {', '.join(sorted(_WITHDRAWAL_STATUSES))})",
+        )
+    if status is None:
+        withdrawals = get_all_withdrawals(limit=limit, offset=offset)
+    else:
+        withdrawals = get_withdrawals_by_status(status, limit=limit, offset=offset)
     return {
         "withdrawals": [_normalize_withdrawal(w) for w in withdrawals],
         "count": len(withdrawals),
-        "total": len(withdrawals),
+        "total": count_withdrawals(status),
         "limit": limit,
         "offset": offset,
     }
@@ -810,25 +859,28 @@ def _normalize_withdrawal(withdrawal: dict[str, Any]) -> dict[str, Any]:
 # names through this module's globals, so monkeypatches on
 # wallet_app.bridge.bridge_routes keep intercepting them.
 from .bridge_routes_sell import (
+    _check_sell_quote_client_limit,
     _check_sell_quote_rate_limit,
     _normalize_sell_lock,
     _normalize_sell_quote,
     _sell_gate,
+    _sell_quote_limits,
 )
 
 
 def _validate_sell_quote_params(body: dict[str, Any]) -> tuple[Decimal, str, str]:
     """Validate the sell-quote body; returns (ait_amount, eth_address, ait_address)."""
-    try:
-        ait_amount = Decimal(str(body.get("ait_amount", 0)))
-    except Exception as exc:
-        raise HTTPException(status_code=400, detail="ait_amount must be a number") from exc
-    if ait_amount <= 0:
-        raise HTTPException(status_code=400, detail="ait_amount must be positive")
+    ait_amount = _positive_decimal_field(body, "ait_amount")
 
-    min_sell = Decimal(os.getenv("MIN_AIT_WITHDRAW", "0.01"))
+    min_sell = decimal_env("MIN_AIT_WITHDRAW", "0.01", minimum=Decimal("0"))
+    # #3356: a sale at/below the refund sweep fee can never be refunded —
+    # _refund_lock parks it 'below_fee' with the AIT stranded in escrow.
+    # The minimum sell must sit strictly above the fee (one chain unit of
+    # headroom), whichever is larger.
+    fee_floor = Decimal(str(DEFAULT_TX_FEE_AIT)) + Decimal(1) / Decimal(UNITS_PER_AIT)
+    min_sell = max(min_sell, fee_floor)
     if ait_amount < min_sell:
-        raise HTTPException(status_code=400, detail=f"Minimum sell is {min_sell} AIT")
+        raise HTTPException(status_code=400, detail=f"Minimum sell is {min_sell:.8f} AIT")
 
     eth_address = body.get("eth_address") or ""
     if not eth_address:
@@ -852,6 +904,7 @@ def _validate_sell_quote_params(body: dict[str, Any]) -> tuple[Decimal, str, str
 @bridge_router.post("/sell/quote")
 async def bridge_sell_quote(
     body: dict[str, Any],
+    request: Request,
     _admin: Annotated[None, Depends(require_admin_api_key)],
 ) -> dict[str, Any]:
     """Issue a quote for selling AIT for ETH via the hub escrow."""
@@ -866,6 +919,9 @@ async def bridge_sell_quote(
         logger.warning("Sell escrow disabled: %s", redact_text(str(exc)))
         raise HTTPException(status_code=503, detail="Sell escrow disabled") from exc
 
+    # #3348: the caller-keyed quota runs before the shop-keyed checks —
+    # ait_address is a body field anyone can set to a victim's address.
+    _check_sell_quote_client_limit(request)
     _check_sell_quote_rate_limit(ait_address)
 
     computed = await compute_sell_quote(ait_amount)
@@ -879,8 +935,12 @@ async def bridge_sell_quote(
         )
 
     expires_at = (utc_now() + timedelta(seconds=cfg.quote_expiry_seconds)).isoformat()
+    max_open, min_interval = _sell_quote_limits()
 
-    quote_id = insert_sell_quote(
+    # #3348: cap check + INSERT in one IMMEDIATE transaction — a concurrent
+    # burst cannot overshoot the per-shop open-quote cap between the
+    # advisory check above and this write.
+    quote_id, reject = insert_sell_quote_capped(
         shop_ait_address=ait_address,
         shop_eth_address=eth_address,
         ait_amount=ait_amount,
@@ -890,7 +950,21 @@ async def bridge_sell_quote(
         eth_amount=computed["eth_amount"],
         expires_at=expires_at,
         feed_age_seconds=computed["feed_age_seconds"],
+        max_open=max_open,
+        min_interval_seconds=min_interval,
     )
+    if reject == "open_cap":
+        raise HTTPException(
+            status_code=429,
+            detail=f"Too many open sell quotes for this shop (max {max_open}) — let one expire or lock first",
+        )
+    if reject == "interval":
+        raise HTTPException(
+            status_code=429,
+            detail=f"Quote rate limit: wait {min_interval}s between quotes",
+        )
+    if quote_id is None:
+        raise HTTPException(status_code=409, detail="Sell quote insert rejected")
 
     return {
         "quote_id": quote_id,
@@ -909,19 +983,22 @@ def bridge_sell_status(identifier: str) -> dict[str, Any]:
     quote = get_sell_quote(identifier)
     if quote:
         # The escrow address is env-config, not a quote column — the lock CLI
-        # needs it to build the lock TRANSFER.
-        lock = get_sell_lock_by_quote_id(identifier)
+        # needs it to build the lock TRANSFER. #3361: scope to the quote's
+        # shop — quote ids are listable, so an unfiltered earliest-created
+        # lookup can surface a stranger's orphan lock naming the same quote.
+        lock = get_sell_lock_by_quote_id(identifier, shop_ait_address=quote.get("shop_ait_address"))
         return {
             "kind": "quote",
             "escrow_address": os.getenv("AIT_SELL_ESCROW", ""),
             **_normalize_sell_quote(quote),
             # The quote row stays 'locked' once a lock is recorded — the live
             # state lives on the lock row (settled/refunded/...), so embed it.
-            "lock": _normalize_sell_lock(lock) if lock else None,
+            # #3354: public route — coarse error bucket, never raw ledger text.
+            "lock": _normalize_sell_lock(lock, public=True) if lock else None,
         }
     lock = get_sell_lock_by_ait_tx_hash(identifier) or get_sell_lock_by_id(identifier)
     if lock:
-        return {"kind": "lock", **_normalize_sell_lock(lock)}
+        return {"kind": "lock", **_normalize_sell_lock(lock, public=True)}
     raise HTTPException(status_code=404, detail="Sell quote or lock not found")
 
 

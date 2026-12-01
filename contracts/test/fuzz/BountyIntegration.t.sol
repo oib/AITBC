@@ -7,8 +7,15 @@ import "../../contracts/AIToken.sol";
 import "../../contracts/AgentBounty.sol";
 import "../../contracts/AgentStaking.sol";
 import "../../contracts/PerformanceVerifier.sol";
+import "../../contracts/AIPowerRental.sol";
+import "../../contracts/ZKReceiptVerifier.sol";
+import "../../contracts/Groth16Verifier.sol";
 
 contract BountyIntegrationFuzzTest is Test {
+    // Mirror declarations for expectEmit topic matching (#3646).
+    event IntegratorAuthorized(address indexed integrator);
+    event IntegratorRevoked(address indexed integrator);
+
     BountyIntegration public integration;
     AIToken public paymentToken;
     address public owner;
@@ -50,6 +57,34 @@ contract BountyIntegrationFuzzTest is Test {
     function testFuzz_AuthorizeIntegratorRejectsDuplicate() public {
         vm.expectRevert("Already authorized");
         integration.authorizeIntegrator(integrator);
+    }
+
+    // ---------- #3646 pins: constructor zero-checks, integrator events ----------
+
+    /// The four wired contracts are immutable — a zero address must fail
+    /// at construction, not brick every downstream call.
+    function test_ConstructorRejectsZeroAddresses() public {
+        address good = address(0xA1);
+        vm.expectRevert("agent bounty cannot be zero address");
+        new BountyIntegration(address(0), good, good, good);
+        vm.expectRevert("agent staking cannot be zero address");
+        new BountyIntegration(good, address(0), good, good);
+        vm.expectRevert("performance verifier cannot be zero address");
+        new BountyIntegration(good, good, address(0), good);
+        vm.expectRevert("payment token cannot be zero address");
+        new BountyIntegration(good, good, good, address(0));
+    }
+
+    function test_IntegatorAuthEmitsEvents() public {
+        address target = address(0x77);
+
+        vm.expectEmit(true, true, true, true);
+        emit IntegratorAuthorized(target);
+        integration.authorizeIntegrator(target);
+
+        vm.expectEmit(true, true, true, true);
+        emit IntegratorRevoked(target);
+        integration.revokeIntegrator(target);
     }
 
     function testFuzz_RevokeIntegrator(address target) public {
@@ -106,8 +141,9 @@ contract BountyIntegrationFuzzTest is Test {
 
         // Failed mappings are removed from the pending list.
         assertEq(integration.getPendingMappings().length, 0);
-        // But the hash stays recorded.
-        assertEq(integration.getPerformanceHashes().length, 1);
+        // But the hash stays recorded (#3646: the redundant
+        // performanceHashes array was removed; the mapped flag remains).
+        assertTrue(integration.performanceHashMapped(hash));
     }
 
     function testFuzz_DuplicateHashRejected(uint256 bountyId, uint256 subId) public {
@@ -135,58 +171,49 @@ contract BountyIntegrationFuzzTest is Test {
         integration.processBatchMappings(ids);
     }
 
-    function testFuzz_ProcessBatchCountsFailures(uint8 n) public {
+    function testFuzz_ProcessBatchSkipsUnknownIds(uint8 n) public {
         n = uint8(bound(n, 1, 50));
 
         uint256[] memory ids = new uint256[](n);
         for (uint256 i = 0; i < n; i++) {
-            ids[i] = i; // nonexistent -> failure via try/catch
+            // #3636: ids that were never mapped are skipped, not counted
+            // as failures — and batch ids no longer consume mapping ids.
+            ids[i] = integration.integrationCounter() + i;
         }
 
         vm.prank(integrator);
         integration.processBatchMappings(ids);
 
-        (, , BountyIntegration.IntegrationStatus st, , , uint256 successCount, uint256 failureCount) =
+        (BountyIntegration.IntegrationStatus st, , , uint256 successCount, uint256 failureCount) =
             integration.getBatchRequest(0);
         assertEq(successCount, 0);
-        assertEq(failureCount, n);
+        assertEq(failureCount, 0);
         assertEq(uint256(st), uint256(BountyIntegration.IntegrationStatus.COMPLETED));
+        // The batch consumed batchCounter, not integrationCounter.
+        assertEq(integration.integrationCounter(), 0);
+        assertEq(integration.batchCounter(), 1);
     }
 
-    function testFuzz_UpdateConfiguration(uint256 threshold, uint256 batchLimit, uint256 gasThreshold) public {
+    function testFuzz_UpdateConfiguration(uint256 threshold, uint256 batchLimit) public {
         threshold = bound(threshold, 0, 100);
         batchLimit = bound(batchLimit, 0, 100);
 
-        integration.updateConfiguration(threshold, batchLimit, gasThreshold);
+        integration.updateConfiguration(threshold, batchLimit);
         assertEq(integration.autoVerificationThreshold(), threshold);
         assertEq(integration.batchProcessingLimit(), batchLimit);
-        assertEq(integration.gasOptimizationThreshold(), gasThreshold);
     }
 
     function testFuzz_UpdateConfigurationRejectsHighThreshold(uint256 threshold) public {
         vm.assume(threshold > 100);
 
         vm.expectRevert("Invalid threshold");
-        integration.updateConfiguration(threshold, 50, 0);
-    }
-
-    function testFuzz_RegisterEventHandlerOnlyOwner(address caller) public {
-        vm.assume(caller != owner);
-
-        vm.prank(caller);
-        vm.expectRevert("Ownable: caller is not the owner");
-        integration.registerEventHandler(keccak256("X"), address(0x42), bytes4(uint32(1)));
-    }
-
-    function testFuzz_RegisterEventHandlerRejectsZeroTarget() public {
-        vm.expectRevert("Invalid target contract");
-        integration.registerEventHandler(keccak256("X"), address(0), bytes4(uint32(1)));
+        integration.updateConfiguration(threshold, 50);
     }
 
     function testFuzz_HandlePerformanceVerifiedNoMappingIsNoop(uint256 verificationId, bytes32 hash) public {
         vm.prank(integrator);
         // No mapping for this hash: the call must not revert and must not touch state.
-        integration.handlePerformanceVerified(verificationId, 50, 100, hash);
+        integration.handlePerformanceVerified(verificationId, hash);
     }
 
     function testFuzz_GetIntegrationStatsEmpty() public {
@@ -214,13 +241,20 @@ contract BountyIntegrationFuzzTest is Test {
             AIToken token,
             AgentBounty bounty,
             AgentStaking staking,
-            BountyIntegration integ
+            BountyIntegration integ,
+            AIPowerRental rentalOut,
+            PerformanceVerifier pvOut
         )
     {
         token = new AIToken(0);
-        // PerformanceVerifier takes three addresses but the happy path never
-        // calls into it — placeholders are sufficient.
-        PerformanceVerifier pv = new PerformanceVerifier(address(0x11), address(0x12), address(0x13));
+        // Real verifier chain: handlePerformanceVerified reads the ATTESTED
+        // record (#3621), so the fixture needs a live PerformanceVerifier
+        // backed by a real AIPowerRental (agreement lookups only — no
+        // rental lifecycle is exercised).
+        ZKReceiptVerifier zkv = new ZKReceiptVerifier();
+        Groth16Verifier g16 = new Groth16Verifier();
+        AIPowerRental rental = new AIPowerRental(address(token), address(zkv), address(g16));
+        PerformanceVerifier pv = new PerformanceVerifier(address(zkv), address(g16), address(rental));
         bounty = new AgentBounty(address(token), address(pv));
         staking = new AgentStaking(address(token), address(pv));
         integ = new BountyIntegration(
@@ -229,6 +263,8 @@ contract BountyIntegrationFuzzTest is Test {
             address(pv),
             address(token)
         );
+        rentalOut = rental;
+        pvOut = pv;
 
         bounty.authorizeCreator(CREATOR);
         // BountyIntegration settles submissions through verifySubmission,
@@ -277,16 +313,20 @@ contract BountyIntegrationFuzzTest is Test {
     }
 
     function test_ProcessMappingCompletesHappyPath() public {
-        (AIToken token, AgentBounty bounty, AgentStaking staking, BountyIntegration integ) = _realFixture();
+        (AIToken token, AgentBounty bounty, AgentStaking staking, BountyIntegration integ, AIPowerRental rental, PerformanceVerifier pv) =
+            _realFixture();
         bytes32 perfHash = keccak256("perf-1");
 
         (uint256 bountyId, uint256 submissionId, uint256 mappingId) =
             _mapRealBounty(token, bounty, integ, perfHash, 95);
 
-        // mapPerformanceToBounty already ran _processMapping inline, so the
-        // payout landed during _mapRealBounty — assert the absolute balance
-        // (SUBMITTER starts at 0). 2% success + 1% platform fee => 97%.
+        // mapPerformanceToBounty already ran the verification inline —
+        // #3625 holds the payout for the challenge period, so claim it
+        // explicitly before asserting the transfer. 2% success + 1%
+        // platform fee => 97%.
         uint256 reward = 200 * 10 ** 18;
+        vm.warp(block.timestamp + bounty.challengePeriod());
+        bounty.claimBountyPayout(bountyId, submissionId);
         assertEq(token.balanceOf(SUBMITTER), reward - (reward * 300) / 10000);
 
         vm.prank(integrator);
@@ -308,7 +348,8 @@ contract BountyIntegrationFuzzTest is Test {
     }
 
     function test_ProcessMappingBelowThresholdSkipsAutoVerify() public {
-        (AIToken token, AgentBounty bounty, AgentStaking staking, BountyIntegration integ) = _realFixture();
+        (AIToken token, AgentBounty bounty, AgentStaking staking, BountyIntegration integ, AIPowerRental rental, PerformanceVerifier pv) =
+            _realFixture();
         bytes32 perfHash = keccak256("perf-2");
 
         // accuracy >= minAccuracy (80) but < autoVerificationThreshold (90):
@@ -330,7 +371,8 @@ contract BountyIntegrationFuzzTest is Test {
 
     function testFuzz_ProcessMappingAccuracyBoundaries(uint256 accuracy) public {
         accuracy = bound(accuracy, 80, 100);
-        (AIToken token, AgentBounty bounty, AgentStaking staking, BountyIntegration integ) = _realFixture();
+        (AIToken token, AgentBounty bounty, AgentStaking staking, BountyIntegration integ, AIPowerRental rental, PerformanceVerifier pv) =
+            _realFixture();
         bytes32 perfHash = keccak256(abi.encodePacked("perf", accuracy));
 
         (, uint256 submissionId, uint256 mappingId) =
@@ -352,7 +394,8 @@ contract BountyIntegrationFuzzTest is Test {
     }
 
     function test_HandlePerformanceVerifiedHappyPath() public {
-        (AIToken token, AgentBounty bounty, AgentStaking staking, BountyIntegration integ) = _realFixture();
+        (AIToken token, AgentBounty bounty, AgentStaking staking, BountyIntegration integ, AIPowerRental rental, PerformanceVerifier pv) =
+            _realFixture();
         bytes32 perfHash = keccak256("perf-3");
 
         // Map at 85 (< autoVerificationThreshold 90): the inline processing
@@ -361,12 +404,225 @@ contract BountyIntegrationFuzzTest is Test {
         // first updateAgentPerformance call, so the 1h rate limit is not hit.
         (uint256 bountyId, uint256 submissionId,) = _mapRealBounty(token, bounty, integ, perfHash, 85);
 
+        // #3621: accuracy is attested, not caller-supplied — build a real
+        // Verified PerformanceVerifier record (provider == SUBMITTER so the
+        // provider binding holds) at accuracy 95.
+        rental.authorizeProvider(SUBMITTER);
+        rental.authorizeConsumer(address(this));
+        vm.prank(address(this));
+        uint256 agreementId = rental.createRental(SUBMITTER, address(this), 3600, 1 ether, "GPU", 1);
+        pv.authorizeOracle(address(0x0E), 100);
+        vm.prank(SUBMITTER); // #3556: only the agreement provider or an oracle may submit
+        uint256 verificationId = pv.submitPerformance(
+            agreementId, 500, 95, 99, 1, 1, 1, 1, "", ""
+        );
+        vm.prank(address(0x0E));
+        pv.verifyPerformance(verificationId, true, "ok");
+
         vm.prank(integrator);
-        integ.handlePerformanceVerified(7, 95, 500, perfHash);
+        integ.handlePerformanceVerified(verificationId, perfHash);
 
         assertGt(staking.lastPerformanceUpdateTime(SUBMITTER), 0);
 
         (,,,,,, AgentBounty.SubmissionStatus subStatus,) = bounty.getSubmission(submissionId);
         assertEq(uint256(subStatus), uint256(AgentBounty.SubmissionStatus.VERIFIED));
+    }
+
+    /// #3636: processBatchMappings must not re-run settled mappings or
+    /// consume mapping ids for batch records.
+    function test_BatchSkipsSettledAndUnknownMappings() public {
+        (AIToken token, AgentBounty bounty,, BountyIntegration integ,,) = _realFixture();
+        bytes32 perfHash = keccak256("perf-batch-3636");
+
+        // Inline processing settles the mapping COMPLETED at map time.
+        (, , uint256 mappingId) = _mapRealBounty(token, bounty, integ, perfHash, 95);
+        uint256 mappingsBefore = integ.integrationCounter();
+
+        uint256[] memory ids = new uint256[](3);
+        ids[0] = mappingId;          // COMPLETED — must be skipped
+        ids[1] = mappingId + 999;    // never existed — must be skipped
+        ids[2] = mappingsBefore;     // one past the end — must be skipped
+
+        vm.prank(integrator);
+        integ.processBatchMappings(ids);
+
+        // The settled mapping was NOT overwritten to FAILED and nothing
+        // was counted as processed.
+        (,,, BountyIntegration.IntegrationStatus st,,,) = integ.getPerformanceMapping(mappingId);
+        assertEq(uint256(st), uint256(BountyIntegration.IntegrationStatus.COMPLETED));
+
+        (BountyIntegration.IntegrationStatus batchSt, , , uint256 successCount, uint256 failureCount) =
+            integ.getBatchRequest(0);
+        assertEq(uint256(batchSt), uint256(BountyIntegration.IntegrationStatus.COMPLETED));
+        assertEq(successCount, 0);
+        assertEq(failureCount, 0);
+
+        // Batch ids come from batchCounter: integrationCounter (the
+        // mapping id space) is untouched, pendingMappings stays empty.
+        assertEq(integ.integrationCounter(), mappingsBefore);
+        assertEq(integ.batchCounter(), 1);
+        assertEq(integ.getPendingMappings().length, 0);
+    }
+
+    // ---------- #3634 pins: reward leg deleted, completion-gated event ----------
+
+    function _unmappedSubmission(AIToken token, AgentBounty bounty, uint256 accuracy)
+        internal
+        returns (uint256 bountyId, uint256 submissionId)
+    {
+        uint256 reward = 200 * 10 ** 18;
+        vm.warp(1 days + 1);
+        token.mint(address(this), reward * 2);
+        token.transfer(CREATOR, reward * 2);
+        vm.prank(CREATOR);
+        token.approve(address(bounty), reward * 2);
+        vm.prank(CREATOR);
+        bountyId = bounty.createBounty(
+            "t", "d", reward, AgentBounty.BountyTier.BRONZE,
+            keccak256("criteria"), 80, block.timestamp + 1 days, 5, false
+        );
+        vm.prank(SUBMITTER);
+        submissionId = bounty.submitBountySolution(bountyId, "", keccak256("perf-3634"), accuracy, 1200);
+    }
+
+    function _autoCompletedEmitted() internal returns (bool) {
+        bytes32 topic = keccak256("BountyAutoCompleted(uint256,uint256,address,uint256)");
+        Vm.Log[] memory logs = vm.getRecordedLogs();
+        for (uint256 i = 0; i < logs.length; i++) {
+            if (logs[i].topics.length > 0 && logs[i].topics[0] == topic) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    function _attestedSubmitterPerformance(AIPowerRental rental, PerformanceVerifier pv, uint256 accuracy)
+        internal
+        returns (uint256 verificationId)
+    {
+        // #3621 integration: autoVerifyBountySubmission accepts only an
+        // attested verification id. Build a Verified record whose provider
+        // is the bounty submitter.
+        rental.authorizeProvider(SUBMITTER);
+        rental.authorizeConsumer(address(this));
+        uint256 agreementId = rental.createRental(SUBMITTER, address(this), 3600, 1 ether, "GPU", 1);
+        pv.authorizeOracle(address(0x0E), 100);
+        vm.prank(SUBMITTER); // #3556: only the agreement provider or an oracle may submit
+        verificationId = pv.submitPerformance(agreementId, 500, accuracy, 99, 1, 1, 1, 1, "", "");
+        vm.prank(address(0x0E));
+        pv.verifyPerformance(verificationId, true, "ok");
+    }
+
+    /// Stored accuracy 70 < minAccuracy 80: verifySubmission marks the
+    /// submission VERIFIED but _completeBounty does not run — the bounty
+    /// stays ACTIVE and BountyAutoCompleted must not fire.
+    function test_AutoVerifyNoCompletedEventOnNonCompletion() public {
+        (AIToken token, AgentBounty bounty,, BountyIntegration integ, AIPowerRental rental, PerformanceVerifier pv) = _realFixture();
+        (uint256 bountyId, uint256 submissionId) = _unmappedSubmission(token, bounty, 70);
+        uint256 verificationId = _attestedSubmitterPerformance(rental, pv, 95);
+
+        vm.recordLogs();
+        vm.prank(integrator);
+        integ.autoVerifyBountySubmission(bountyId, submissionId, verificationId);
+
+        (,,,,, AgentBounty.BountyStatus st,,,,,,,) = bounty.getBounty(bountyId);
+        assertEq(uint256(st), uint256(AgentBounty.BountyStatus.ACTIVE));
+        assertFalse(_autoCompletedEmitted());
+    }
+
+    /// Stored accuracy 95 >= minAccuracy: verification arms the payout
+    /// (#3625 challenge period — bounty VERIFIED, not yet COMPLETED) and
+    /// the event fires.
+    function test_AutoVerifyCompletedEventOnRealCompletion() public {
+        (AIToken token, AgentBounty bounty,, BountyIntegration integ, AIPowerRental rental, PerformanceVerifier pv) = _realFixture();
+        (uint256 bountyId, uint256 submissionId) = _unmappedSubmission(token, bounty, 95);
+        uint256 verificationId = _attestedSubmitterPerformance(rental, pv, 95);
+
+        vm.recordLogs();
+        vm.prank(integrator);
+        integ.autoVerifyBountySubmission(bountyId, submissionId, verificationId);
+
+        (,,,,, AgentBounty.BountyStatus st,,,,,,,) = bounty.getBounty(bountyId);
+        assertEq(uint256(st), uint256(AgentBounty.BountyStatus.VERIFIED));
+        assertGt(bounty.payoutChallengeDeadline(submissionId), 0);
+        assertTrue(_autoCompletedEmitted());
+    }
+
+    // ---------- #3635 pins: staking revert must not fail verification ----------
+
+    /// AgentStaking.updateAgentPerformance reverts for an unsupported
+    /// agent — pre-fix that rolled back verifySubmission and terminally
+    /// FAILed the mapping. Post-fix the staking leg is best-effort.
+    function test_StakingRevertKeepsMappingCompleted() public {
+        (AIToken token, AgentBounty bounty,, BountyIntegration integ,,) = _realFixture();
+        address unsupported = address(0x77); // never addSupportedAgent'd
+
+        uint256 reward = 200 * 10 ** 18;
+        vm.warp(1 days + 1);
+        token.mint(address(this), reward * 2);
+        token.transfer(CREATOR, reward * 2);
+        vm.prank(CREATOR);
+        token.approve(address(bounty), reward * 2);
+        vm.prank(CREATOR);
+        uint256 bountyId = bounty.createBounty(
+            "t", "d", reward, AgentBounty.BountyTier.BRONZE,
+            keccak256("criteria"), 80, block.timestamp + 1 days, 5, false
+        );
+        vm.prank(unsupported);
+        uint256 submissionId = bounty.submitBountySolution(bountyId, "", keccak256("perf-unsup"), 95, 1200);
+        vm.prank(integrator);
+        uint256 mappingId = integ.mapPerformanceToBounty(keccak256("perf-unsup"), bountyId, submissionId);
+
+        (,,, BountyIntegration.IntegrationStatus st,,,) = integ.getPerformanceMapping(mappingId);
+        assertEq(uint256(st), uint256(BountyIntegration.IntegrationStatus.COMPLETED));
+        (,,,,,, AgentBounty.SubmissionStatus subSt,) = bounty.getSubmission(submissionId);
+        assertEq(uint256(subSt), uint256(AgentBounty.SubmissionStatus.VERIFIED));
+    }
+
+    /// Same decoupling on the handlePerformanceVerified path: the staking
+    /// update runs before _autoVerifyBounty, so its revert used to
+    /// prevent the verification entirely. #3621: accuracy is attested via
+    /// a real PerformanceVerifier record whose provider is the submitter.
+    function test_HandlePerformanceVerifiedSurvivesStakingRevert() public {
+        (AIToken token, AgentBounty bounty,, BountyIntegration integ, AIPowerRental rental, PerformanceVerifier pv) =
+            _realFixture();
+        address unsupported = address(0x77); // never addSupportedAgent'd
+        bytes32 perfHash = keccak256("perf-hpv-unsup");
+
+        uint256 reward = 200 * 10 ** 18;
+        vm.warp(1 days + 1);
+        token.mint(address(this), reward * 2);
+        token.transfer(CREATOR, reward * 2);
+        vm.prank(CREATOR);
+        token.approve(address(bounty), reward * 2);
+        vm.prank(CREATOR);
+        uint256 bountyId = bounty.createBounty(
+            "t", "d", reward, AgentBounty.BountyTier.BRONZE,
+            keccak256("criteria"), 80, block.timestamp + 1 days, 5, false
+        );
+        vm.prank(unsupported);
+        uint256 submissionId = bounty.submitBountySolution(bountyId, "", perfHash, 85, 1200);
+        vm.prank(integrator);
+        integ.mapPerformanceToBounty(perfHash, bountyId, submissionId);
+
+        // Attested record at accuracy 95 (>= autoVerificationThreshold):
+        // provider must be the submitter, so the rental names `unsupported`.
+        rental.authorizeProvider(unsupported);
+        rental.authorizeConsumer(address(this));
+        vm.prank(address(this));
+        uint256 agreementId = rental.createRental(unsupported, address(this), 3600, 1 ether, "GPU", 1);
+        pv.authorizeOracle(address(0x0E), 100);
+        vm.prank(unsupported); // #3556: only the agreement provider or an oracle may submit
+        uint256 verificationId = pv.submitPerformance(
+            agreementId, 500, 95, 99, 1, 1, 1, 1, "", ""
+        );
+        vm.prank(address(0x0E));
+        pv.verifyPerformance(verificationId, true, "ok");
+
+        vm.prank(integrator);
+        integ.handlePerformanceVerified(verificationId, perfHash);
+
+        (,,,,,, AgentBounty.SubmissionStatus subSt,) = bounty.getSubmission(submissionId);
+        assertEq(uint256(subSt), uint256(AgentBounty.SubmissionStatus.VERIFIED));
     }
 }

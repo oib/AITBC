@@ -36,7 +36,7 @@ def test_get_service_returns_independent_copy() -> None:
     service["template"]["pricing"]["per_minute"] = 999.0
     fresh = service_catalog.get_service("whisper")
     assert fresh is not None
-    assert fresh["template"]["pricing"]["per_minute"] == 0.001
+    assert fresh["template"]["pricing"]["per_minute"] == "0.001"
 
 
 def test_get_service_unknown_returns_none() -> None:

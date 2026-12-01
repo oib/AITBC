@@ -62,6 +62,24 @@ def _restore_permission_manager():
 
 @pytest.fixture
 def client() -> TestClient:
+    # #3459: resolve now 404s on unknown ids — seed a real alert so the
+    # admin-allowed probe still reaches a 200. The SLA record probe uses a
+    # default rule id (api_error_rate_sla) for the same reason.
+    from datetime import UTC, datetime
+
+    from agent_app.monitoring.alerting import Alert, AlertSeverity, AlertStatus, alert_manager
+
+    if "alert-1" not in alert_manager.alerts:
+        now = datetime.now(UTC)
+        alert_manager.alerts["alert-1"] = Alert(
+            alert_id="alert-1",
+            name="probe",
+            description="auth probe",
+            severity=AlertSeverity.INFO,
+            status=AlertStatus.ACTIVE,
+            created_at=now,
+            updated_at=now,
+        )
     app = FastAPI()
     app.include_router(users_router.router)
     app.include_router(alerts_router.router)
@@ -102,7 +120,7 @@ PROTECTED_CALLS = [
     ("GET", "/alerts/stats", {}),
     ("GET", "/alerts/rules", {}),
     ("GET", "/sla", {}),
-    ("POST", "/sla/sla-1/record?value=1.5", {}),
+    ("POST", "/sla/api_error_rate_sla/record?value=1.5", {}),
     ("GET", "/system/health", {}),
     ("GET", "/system/status", {}),
     ("POST", "/api/v1/auth/api-key/generate?user_id=someone", {"json": ["agent:view"]}),
@@ -128,17 +146,17 @@ USER_FORBIDDEN_CALLS = [
     ("GET", "/alerts/stats", {}),
     ("GET", "/alerts/rules", {}),
     ("GET", "/sla", {}),
-    ("POST", "/sla/sla-1/record?value=1.5", {}),
+    ("POST", "/sla/api_error_rate_sla/record?value=1.5", {}),
+    ("GET", "/system/status", {}),
     ("POST", "/api/v1/auth/api-key/generate?user_id=someone", {"json": ["agent:view"]}),
     ("DELETE", "/api/v1/auth/api-key", {"headers": {"X-Api-Key": "key-to-revoke"}}),
 ]
 
-# Routes a Role.USER principal MAY reach: self-scoped permission reads,
-# the auth-only system status, and system health (USER holds
-# SYSTEM_HEALTH).
+# Routes a Role.USER principal MAY reach: self-scoped permission reads and
+# system health (USER holds SYSTEM_HEALTH). /system/status requires
+# SYSTEM_STATS, which USER lacks (#3460).
 USER_ALLOWED_CALLS = [
     ("GET", f"/users/{USER_USER}/permissions", {}),
-    ("GET", "/system/status", {}),
     ("GET", "/system/health", {}),
 ]
 

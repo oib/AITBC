@@ -16,6 +16,8 @@ os.environ.setdefault("SECRET_KEY", "test-secret-key")
 
 pytest.importorskip("fastapi", reason="agent-coordinator app dependencies not installed")
 
+from fastapi import HTTPException  # noqa: E402
+
 from aitbc.crypto import EscrowStatus, PaymentEscrow  # noqa: E402
 
 from agent_app import state  # noqa: E402
@@ -51,7 +53,11 @@ class TestTaskSubmitEscrowDedup:
         entries = [e for e in escrow_env._escrows.values() if e.task_id == "task-dedup-1"]
         assert len(entries) == 1
 
-    def test_terminal_escrow_allows_fresh_submission(self, escrow_env):
+    def test_terminal_escrow_refuses_resubmission(self, escrow_env):
+        """#3382: the chain escrow id IS the task_id — a terminal predecessor
+        means the chain record is settled, so a 'fresh' escrow would collide
+        with it (duplicate:true + old lock hash, old attestation release).
+        Resubmission under the same id is refused; a new id is required."""
         req = _submission("task-dedup-2")
         escrow_id_1, _, _ = tasks_router._create_task_escrow(req, "task-dedup-2", "ait-mainnet")
         entry = escrow_env.get_escrow(escrow_id_1)
@@ -61,8 +67,13 @@ class TestTaskSubmitEscrowDedup:
         escrow_env.lock(entry.escrow_id)
         escrow_env.refund(entry.escrow_id)
 
-        escrow_id_2, _, _ = tasks_router._create_task_escrow(req, "task-dedup-2", "ait-mainnet")
-        assert escrow_id_2 != escrow_id_1
+        with pytest.raises(HTTPException) as ei:
+            tasks_router._create_task_escrow(req, "task-dedup-2", "ait-mainnet")
+        assert ei.value.status_code == 409
+        assert "new task_id" in ei.value.detail
+        # Still exactly one row — no phantom second escrow was minted.
+        entries = [e for e in escrow_env._escrows.values() if e.task_id == "task-dedup-2"]
+        assert len(entries) == 1
 
     def test_locked_escrow_replay_skips_second_lock(self, escrow_env):
         req = _submission("task-dedup-3")

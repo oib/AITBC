@@ -149,6 +149,35 @@ describe("RehearsalGuards (BR-11)", function () {
     expect(err.message).to.contain("signature missing");
   });
 
+  it("assertSingleSigCannotExecute does not treat a missing receipt as refusal (#3663)", async function () {
+    const broadcastKit = {
+      createTransaction: async () => ({ fake: true }),
+      signTransaction: async (t) => t,
+      // The tx was broadcast — only the receipt lookup can fail now.
+      executeTransaction: async () => ({ hash: "0x" + "11".repeat(32) }),
+    };
+    const txSpec = [{ to: "0x" + "0".repeat(40), value: "0", data: "0x" }];
+
+    // RPC/timeout failure while fetching the receipt must propagate — never
+    // return the "reverted on-chain" refusal, which would falsely prove the
+    // threshold held.
+    const rpcDown = async () => { throw new Error("rpc down"); };
+    await assertSingleSigCannotExecute(broadcastKit, txSpec, "unused", rpcDown)
+      .then(() => { throw new Error("should have rethrown"); })
+      .catch((e) => expect(e.message).to.contain("rpc down"));
+
+    // A real on-chain revert still counts as the expected refusal.
+    const reverted = async () => ({ status: "reverted" });
+    const refusal = await assertSingleSigCannotExecute(broadcastKit, txSpec, "unused", reverted);
+    expect(refusal.message).to.contain("reverted on-chain");
+
+    // A successful receipt is still the threshold breach.
+    const succeeded = async () => ({ status: "success" });
+    await assertSingleSigCannotExecute(broadcastKit, txSpec, "unused", succeeded)
+      .then(() => { throw new Error("should have thrown"); })
+      .catch((e) => expect(e.message).to.contain("threshold not enforced"));
+  });
+
   it("padPostDeployGas floors the REDEPLOY-2 under-estimate and pads large estimates", function () {
     // REDEPLOY-2: transferOwnership estimated 17,466, needed 30,424 — the
     // est+est/3 pad alone (23,288) would still have reverted.
@@ -170,5 +199,22 @@ describe("RehearsalGuards (BR-11)", function () {
     expect(src).to.contain('encodeFunctionData("transferOwnership"');
     // No bare contract-call .wait() may remain on the ownership handoff.
     expect(src).not.to.match(/bridge\.transferOwnership\([^)]*\)\)\.wait\(\)/);
+  });
+
+  it("deploy-bridge.js records the bridge before post-deploy steps (#3662)", function () {
+    const src = fs.readFileSync(
+      path.join(import.meta.dirname, "..", "scripts", "deploy-bridge.js"),
+      "utf8"
+    );
+    // The provisional record must be written before pause/transferOwnership
+    // can fail, and the entry must transition to verified or failed.
+    const recordIdx = src.indexOf("upsertDeployment(deployment);");
+    const pauseIdx = src.indexOf('sendOwnerCall(\n    "pause()"');
+    expect(recordIdx).to.be.greaterThan(-1);
+    expect(pauseIdx).to.be.greaterThan(-1);
+    expect(recordIdx).to.be.lessThan(pauseIdx);
+    expect(src).to.contain('status: "deployed"');
+    expect(src).to.contain('deployment.status = "verified"');
+    expect(src).to.contain('deployment.status = "post-deploy-failed"');
   });
 });

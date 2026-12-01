@@ -164,7 +164,7 @@ of the time.
 
 ```bash
 # upgrade to the BK-4 unit (adds the log file + 0600 umask):
-cp /opt/aitbc/scripts/ops/offsite-pull-backups.{service,timer} ~/.config/systemd/user/
+cp /opt/aitbc-ops/scripts/ops/offsite-pull-backups.{service,timer} ~/.config/systemd/user/
 systemctl --user daemon-reload
 systemctl --user restart offsite-pull-backups.timer
 tail -f ~/windsurf/aitbc/backups/fleet-nightly/pull.log
@@ -192,7 +192,7 @@ age-keygen -o ~/.config/aitbc-backup-age-identity.txt
 # -> prints "Public key: age1..."; that line's key is AGE_RECIPIENT
 
 mkdir -p ~/.config/systemd/user
-cp scripts/ops/offsite-pull-backups.{service,timer} ~/.config/systemd/user/
+cp /opt/aitbc-ops/scripts/ops/offsite-pull-backups.{service,timer} ~/.config/systemd/user/
 # edit the service's Environment=AGE_RECIPIENT= to the public key
 systemctl --user daemon-reload
 systemctl --user enable --now offsite-pull-backups.timer

@@ -12,7 +12,7 @@ import sqlite3
 import threading
 from collections.abc import Iterable
 from dataclasses import dataclass
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from secrets import token_bytes
 from typing import Any
@@ -30,6 +30,19 @@ from eth_keys.exceptions import BadSignature
 from eth_utils.exceptions import ValidationError as EthValidationError
 
 logger = get_logger(__name__)
+
+
+class WalletExistsError(ValueError):
+    """Wallet id is already registered — pre-check hit or insert race."""
+
+
+class PasswordPolicyError(ValueError):
+    """Password failed the policy rules."""
+
+
+class InvalidSecretKeyError(ValueError):
+    """Caller-supplied secret key is malformed or outside the curve order."""
+
 
 # Expected failure surface below: chain RPC HTTP I/O (httpx), sqlite
 # keystore-store errors, keystore crypto failures (EncryptionError),
@@ -50,6 +63,24 @@ _OPS_ERRORS = (
 )
 
 _DEFAULT_DB = settings.ledger_db_path.parent / "keystore.db"
+
+# #3293: per-sender nonce locks must live at module scope — get_keystore()
+# builds a new service instance per request, so an instance lock serializes
+# nothing. The lock covers nonce read → sign → submit: two concurrent /send
+# calls from one wallet otherwise sign the same nonce, and a higher-fee
+# second send evicts an already-acknowledged first from the mempool.
+_SENDER_NONCE_LOCKS: dict[str, threading.Lock] = {}
+_SENDER_NONCE_LOCKS_GUARD = threading.Lock()
+
+
+def _sender_nonce_lock(address: str) -> threading.Lock:
+    with _SENDER_NONCE_LOCKS_GUARD:
+        return _SENDER_NONCE_LOCKS.setdefault(address, threading.Lock())
+
+
+# #3308: wallet_access_log gets a row per unlock/sign/send — cap it so the
+# audit table cannot grow without bound. Keeps the newest N rows by id.
+_ACCESS_LOG_MAX_ROWS = int(os.getenv("WALLET_ACCESS_LOG_MAX_ROWS", "100000"))
 
 # #1858: domain tag separating /sign digests from transaction digests. Must
 # not start with "{" — canonical tx JSON always does, which makes the two
@@ -100,10 +131,21 @@ class PersistentKeystoreService:
             self.db_path = default_path
         else:
             self.db_path = Path(db_path).resolve()
-            # Ensure the resolved path is within allowed directories
+            # Ensure the resolved path is within allowed directories. Component-
+            # wise check, not string prefix: "…/aitbc-other" must not pass for
+            # "/var/lib/aitbc" (#3308).
             cwd = Path.cwd().resolve()
-            allowed = [cwd, cwd / "data", Path("/var/lib/aitbc"), Path("/var/lib/aitbc/data")]
-            if not any(str(self.db_path).startswith(str(a)) for a in allowed):
+            allowed = [
+                cwd,
+                cwd / "data",
+                # The configured data dir (AITBC_DATA_DIR/data) — the same
+                # root ledger_db_path and _DEFAULT_DB derive from. Without it
+                # a non-default DATA_DIR makes every explicit db_path reject.
+                settings.ledger_db_path.parent.resolve(),
+                Path("/var/lib/aitbc").resolve(),
+                Path("/var/lib/aitbc/data").resolve(),
+            ]
+            if not any(self.db_path.is_relative_to(a) for a in allowed):
                 raise ValueError(f"Invalid database path: {self.db_path}. Path must be within {allowed}")
 
         self.db_path.parent.mkdir(parents=True, exist_ok=True)
@@ -263,6 +305,29 @@ class PersistentKeystoreService:
                 "balance": 0,
             }
 
+    @staticmethod
+    def _resolve_signing_key(secret: bytes | None) -> tuple[Any, bytes]:
+        """Validate the caller secret (or mint one) and build the keypair.
+
+        secp256k1 keys: the chain's canonical address format is EVM 0x
+        and the node verifies secp256k1 keccak signatures — the Ed25519
+        keys this used to mint could never produce one (#1078).
+        """
+        if secret is None:
+            secret_bytes = token_bytes(32)
+        else:
+            if len(secret) != 32:
+                raise InvalidSecretKeyError("secret key must be 32 bytes")
+            secret_bytes = secret
+
+        from eth_keys import keys as _eth_keys
+
+        try:
+            pk_obj = _eth_keys.PrivateKey(secret_bytes)
+        except EthValidationError as exc:
+            raise InvalidSecretKeyError("secret key is not a valid secp256k1 private key") from exc
+        return pk_obj, secret_bytes
+
     def create_wallet(
         self,
         wallet_id: str,
@@ -276,27 +341,16 @@ class PersistentKeystoreService:
         with self._lock:
             # Check if wallet already exists (use unlocked version to avoid deadlock)
             if self._get_wallet_unlocked(wallet_id):
-                raise ValueError("wallet already exists")
+                raise WalletExistsError("wallet already exists")
 
-            validate_password_rules(password)
+            try:
+                validate_password_rules(password)
+            except ValueError as exc:
+                raise PasswordPolicyError(str(exc)) from exc
 
             metadata_map = {str(k): str(v) for k, v in (metadata or {}).items()}
 
-            # secp256k1 keys: the chain's canonical address format is EVM 0x
-            # and the node verifies secp256k1 keccak signatures — the Ed25519
-            # keys this used to mint could never produce one (#1078).
-            if secret is None:
-                from eth_keys import keys as _eth_keys
-
-                pk_obj = _eth_keys.PrivateKey(token_bytes(32))
-                secret_bytes = pk_obj.to_bytes()
-            else:
-                if len(secret) != 32:
-                    raise ValueError("secret key must be 32 bytes")
-                secret_bytes = secret
-                from eth_keys import keys as _eth_keys
-
-                pk_obj = _eth_keys.PrivateKey(secret_bytes)
+            pk_obj, secret_bytes = self._resolve_signing_key(secret)
 
             salt = token_bytes(self._encryption.salt_bytes)
             nonce = token_bytes(self._encryption.nonce_bytes)
@@ -314,24 +368,30 @@ class PersistentKeystoreService:
 
             conn = sqlite3.connect(self.db_path)
             try:
-                conn.execute(
-                    """
-                    INSERT INTO wallets (wallet_id, public_key, salt, nonce, ciphertext, metadata, created_at, updated_at)
-                    VALUES (?, ?, ?, ?, ?, ?, ?, ?)
-                """,
-                    (wallet_id, public_key_hex, salt, nonce, ciphertext, json.dumps(metadata_map), now, now),
-                )
+                try:
+                    conn.execute(
+                        """
+                        INSERT INTO wallets (wallet_id, public_key, salt, nonce, ciphertext, metadata, created_at, updated_at)
+                        VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+                    """,
+                        (wallet_id, public_key_hex, salt, nonce, ciphertext, json.dumps(metadata_map), now, now),
+                    )
 
-                # Log creation
-                conn.execute(
-                    """
-                    INSERT INTO wallet_access_log (wallet_id, action, timestamp, success, ip_address)
-                    VALUES (?, ?, ?, ?, ?)
-                """,
-                    (wallet_id, "created", now, 1, ip_address),
-                )
+                    # Log creation
+                    conn.execute(
+                        """
+                        INSERT INTO wallet_access_log (wallet_id, action, timestamp, success, ip_address)
+                        VALUES (?, ?, ?, ?, ?)
+                    """,
+                        (wallet_id, "created", now, 1, ip_address),
+                    )
 
-                conn.commit()
+                    conn.commit()
+                except sqlite3.IntegrityError as exc:
+                    # Lost the pre-check race against another writer — the
+                    # wallets PK is the arbiter (#3298).
+                    conn.rollback()
+                    raise WalletExistsError("wallet already exists") from exc
             finally:
                 conn.close()
 
@@ -362,6 +422,9 @@ class PersistentKeystoreService:
                 metadata_map["chain_registered"] = "false"
                 metadata_map["chain_status"] = "pending"
                 metadata_map["chain_error"] = chain_registration.get("message", "")
+                # A caller-supplied balance must not survive a failed
+                # registration — the node never vouched for it (#3298).
+                metadata_map.pop("chain_balance", None)
 
             record = WalletRecord(
                 wallet_id=wallet_id,
@@ -472,19 +535,24 @@ class PersistentKeystoreService:
         Returns:
             Transaction result including tx_hash
         """
-        record = self.get_wallet(wallet_id)
-        if not record:
-            raise KeyError(f"Wallet not found: {wallet_id}")
-
-        sender_address = record.public_key
-
-        assert_transfer_allowed(amount, payload)
-
         # #2868: failures before _submit_transaction_to_chain are provably
         # local — nothing was broadcast — so they are definite (safe retry),
         # not 'uncertain'. Anything after the submit call may have landed.
+        # #3294: the wallet lookup and spend-policy gate sit INSIDE the
+        # try — an unknown wallet_id (KeyError) and a policy rejection are
+        # equally provably-local; raised before the try they escaped the
+        # route as HTTP 500 with a terminal 'uncertain' Idempotency-Key.
         broadcast_attempted = False
+        sender_address: str | None = None
         try:
+            record = self.get_wallet(wallet_id)
+            if not record:
+                raise KeyError(f"Wallet not found: {wallet_id}")
+
+            sender_address = record.public_key
+
+            assert_transfer_allowed(amount, payload)
+
             # Legacy Ed25519 wallets (pre-migration rows carry no
             # key_scheme) cannot produce a signature the node accepts —
             # refuse clearly rather than sign unverifiable bytes (#1078).
@@ -497,25 +565,22 @@ class PersistentKeystoreService:
             # Unlock wallet to get signing key — the returned bytearray is the
             # buffer wipe_buffer zeroes; copying it would leave plaintext live.
             secret_bytes = self.unlock_wallet(wallet_id, password, ip_address)
+            nonce_lock = _sender_nonce_lock(sender_address)
+            nonce_lock_acquired = False
             try:
+                # #3293: hold the per-sender lock across nonce read → sign →
+                # submit so concurrent sends cannot sign the same slot.
+                nonce_lock.acquire()
+                nonce_lock_acquired = True
+
                 from eth_keys import keys as _eth_keys
 
                 signing_key = _eth_keys.PrivateKey(bytes(secret_bytes))
 
-                # Fetch nonce from blockchain if not provided
-                if nonce is None:
-                    nonce = self._get_account_nonce(sender_address)
-                else:
-                    # #1859: a caller-supplied nonce below the confirmed
-                    # account nonce is a guaranteed node rejection — refuse
-                    # locally instead of signing a doomed transaction. Gaps
-                    # and future nonces remain the caller's choice.
-                    account_nonce = self._get_account_nonce(sender_address)
-                    if nonce < account_nonce:
-                        raise ValueError(f"nonce {nonce} is below the account nonce {account_nonce}")
-
                 # Ensure chain_id: explicit argument or the service's configured
                 # chain — never a hard-coded default on the signing path.
+                # Resolved before the nonce read: the mempool probe is
+                # chain-scoped when the node supports it.
                 if chain_id is None:
                     chain_id = os.getenv("CHAIN_ID")
                 if not chain_id:
@@ -523,6 +588,9 @@ class PersistentKeystoreService:
                         "chain_id is required: pass it explicitly or set CHAIN_ID "
                         "for this service; refusing to sign a transaction for a guessed chain"
                     )
+
+                # Fetch nonce from blockchain if not provided
+                nonce = self._resolve_send_nonce(sender_address, nonce, chain_id)
 
                 # Normalize addresses — keep the EIP-55 checksum on the
                 # sender: lowercasing it fails validate_address and the
@@ -611,6 +679,8 @@ class PersistentKeystoreService:
 
             finally:
                 wipe_buffer(secret_bytes)
+                if nonce_lock_acquired:
+                    nonce_lock.release()
 
         except _OPS_ERRORS as e:
             self._log_access(wallet_id, "transaction_failed", False, ip_address)
@@ -643,6 +713,61 @@ class PersistentKeystoreService:
         response.raise_for_status()
         data = response.json()
         return require_account_nonce(data, context=address)
+
+    def _resolve_send_nonce(self, sender_address: str, nonce: int | None, chain_id: str) -> int:
+        """Nonce for a /send: auto-floored past pending mempool entries when
+        the caller gave none (#3293); a caller-supplied nonce is only
+        floor-checked."""
+        if nonce is None:
+            return self._next_send_nonce(sender_address, chain_id)
+        # #1859: a caller-supplied nonce below the confirmed account nonce
+        # is a guaranteed node rejection — refuse locally instead of
+        # signing a doomed transaction. Gaps and future nonces remain the
+        # caller's choice.
+        account_nonce = self._get_account_nonce(sender_address)
+        if nonce < account_nonce:
+            raise ValueError(f"nonce {nonce} is below the account nonce {account_nonce}")
+        return nonce
+
+    def _next_send_nonce(self, address: str, chain_id: str | None) -> int:
+        """Auto-nonce for /send: the sealed nonce advanced past the sender's
+        pending mempool entries (#3293 — the CLI's #2546/#2745 pending-floor
+        model). A mempool probe failure falls back to the sealed nonce, the
+        same availability choice ordinary CLI sends make; the per-sender
+        lock still serializes in-process submits."""
+        sealed = self._get_account_nonce(address)
+        floor = self._pending_nonce_floor(address, sealed, chain_id)
+        return floor if floor is not None else sealed
+
+    def _pending_nonce_floor(self, address: str, sealed_nonce: int, chain_id: str | None) -> int | None:
+        """Lowest signable nonce at or above ``sealed_nonce`` that no pending
+        mempool transaction from ``address`` occupies. Returns None when the
+        probe itself fails — distinct from a readable mempool with nothing
+        pending, which returns ``sealed_nonce``."""
+        try:
+            query = "limit=500&nonce_view=true"
+            if chain_id:
+                query += f"&chain_id={chain_id}"
+            response = httpx.get(f"{settings.blockchain_rpc_url}/rpc/mempool?{query}", timeout=5.0)
+            response.raise_for_status()
+            data = response.json()
+            transactions = data.get("transactions") if isinstance(data, dict) else None
+            if not isinstance(transactions, list):
+                return None
+            occupied: set[int] = set()
+            for tx in transactions:
+                if not isinstance(tx, dict):
+                    continue
+                tx_nonce = tx.get("nonce")
+                tx_sender = str(tx.get("from") or tx.get("sender") or "")
+                if type(tx_nonce) is int and tx_nonce >= 0 and tx_sender.lower() == address.lower():
+                    occupied.add(tx_nonce)
+            nonce = sealed_nonce
+            while nonce in occupied:
+                nonce += 1
+            return nonce
+        except _OPS_ERRORS:
+            return None
 
     def _submit_transaction_to_chain(self, tx_data: dict[str, Any], signature: str) -> dict[str, Any]:
         """Submit signed transaction to blockchain RPC"""
@@ -693,6 +818,8 @@ class PersistentKeystoreService:
 
     def update_metadata(self, wallet_id: str, metadata: dict[str, str]) -> bool:
         """Update wallet metadata"""
+        # Outside the lock: _ensure_initialized -> _init_database acquires it.
+        self._ensure_initialized()
         with self._lock:
             conn = sqlite3.connect(self.db_path)
             try:
@@ -726,6 +853,14 @@ class PersistentKeystoreService:
                 """,
                     (wallet_id, action, now, int(success), ip_address),
                 )
+                # Retention: id is AUTOINCREMENT/monotonic, so deleting
+                # id <= max(id) - cap keeps the newest _ACCESS_LOG_MAX_ROWS
+                # rows. On a small table the threshold falls below the
+                # smallest id and nothing is deleted; NULL max → no-op.
+                conn.execute(
+                    "DELETE FROM wallet_access_log WHERE id <= (SELECT MAX(id) - ? FROM wallet_access_log)",
+                    (_ACCESS_LOG_MAX_ROWS,),
+                )
                 conn.commit()
             except _OPS_ERRORS:
                 # Don't fail the main operation if logging fails
@@ -758,22 +893,30 @@ class PersistentKeystoreService:
 
     def get_statistics(self) -> dict[str, Any]:
         """Get keystore statistics"""
+        # Outside the lock: _ensure_initialized -> _init_database acquires it.
+        self._ensure_initialized()
         with self._lock:
             conn = sqlite3.connect(self.db_path)
             try:
+                # Timestamps are stored as ISO-8601 with 'T'/offset; comparing
+                # them against SQLite's 'YYYY-MM-DD HH:MM:SS' datetime('now')
+                # string silently miscounts. Compute the cutoff in Python so
+                # both sides share one format.
+                cutoff = (datetime.now(UTC) - timedelta(hours=24)).isoformat()
+
                 # Wallet count
                 wallet_count = conn.execute("SELECT COUNT(*) FROM wallets").fetchone()[0]
 
                 # Recent activity
-                recent_creations = conn.execute("""
-                    SELECT COUNT(*) FROM wallets
-                    WHERE created_at > datetime('now', '-24 hours')
-                """).fetchone()[0]
+                recent_creations = conn.execute(
+                    "SELECT COUNT(*) FROM wallets WHERE created_at > ?",
+                    (cutoff,),
+                ).fetchone()[0]
 
-                recent_access = conn.execute("""
-                    SELECT COUNT(*) FROM wallet_access_log
-                    WHERE timestamp > datetime('now', '-24 hours')
-                """).fetchone()[0]
+                recent_access = conn.execute(
+                    "SELECT COUNT(*) FROM wallet_access_log WHERE timestamp > ?",
+                    (cutoff,),
+                ).fetchone()[0]
 
                 # Access success rate
                 total_access = conn.execute("SELECT COUNT(*) FROM wallet_access_log").fetchone()[0]
@@ -793,6 +936,8 @@ class PersistentKeystoreService:
 
     def backup_keystore(self, backup_path: Path) -> bool:
         """Create a backup of the keystore database"""
+        # Outside the lock: _ensure_initialized -> _init_database acquires it.
+        self._ensure_initialized()
         try:
             with self._lock:
                 conn = sqlite3.connect(self.db_path)
@@ -800,6 +945,12 @@ class PersistentKeystoreService:
                 conn.backup(backup_conn)
                 conn.close()
                 backup_conn.close()
+            # The copy carries encrypted private keys; sqlite creates it with
+            # the process umask (commonly 0644). Restrict to owner-only.
+            try:
+                os.chmod(backup_path, 0o600)
+            except OSError as exc:  # pragma: no cover - platform/filesystem dependent
+                logger.warning("Could not restrict backup permissions on %s: %s", backup_path, exc)
             return True
         except _OPS_ERRORS:
             return False

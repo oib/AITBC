@@ -1,8 +1,12 @@
 """Demote-only settlement-mark sweeper (the "lite" mark-on-seal option).
 
-Settlement marks are written at RPC *acceptance*: ``released_at`` /
-``refunded_at`` and ``status='released'|'refunded'`` go on the row as soon as
-the settlement transaction enters the mempool. If the transaction is dropped
+Since #3502 the release route marks the row only after the submitted leg
+verifies *sealed* — ``released_at`` / ``refunded_at`` and
+``status='released'|'refunded'`` go on only for a confirmed transaction.
+This sweeper remains the backstop for the residual cases: a mark whose
+hash is later found unsealed (historical rows, refund path, probe gaps)
+is demoted rather than trusted forever, and an unmarked leg whose hash
+seals is re-marked. If the transaction is dropped
 before sealing — the S-8 disease — the row keeps claiming settled forever.
 
 This sweeper shrinks the lie window without changing the mark semantics:
@@ -50,11 +54,14 @@ is wrong on hosts whose ``HUB_RPC_URL``/``BLOCKCHAIN_RPC_URL`` point at
 themselves: their local mempool is not the proposer's, and a local miss says
 nothing about whether the proposer still holds the transaction.
 
-Detector-consistency note: "sealed" here means a row exists in the
-``transaction`` table for the hash — identical to the detector's
-``SELECT 1 ... WHERE tx_hash = ?`` probe. A transaction sealed with a failed
-status therefore counts as landed (the apply-side failure is a different
-disease), so the sweeper and detector can never disagree about a leg.
+Detector-consistency note: "sealed" here means a ``transaction`` row for
+the hash with ``status='confirmed'`` AND a ``block_height`` — identical to
+the detector's ``SELECT 1 ... WHERE tx_hash = ? AND status = 'confirmed'
+AND block_height IS NOT NULL`` probe and to
+``aitbc.utils.tx_status.tx_sealed_for_money`` (#3049, #3156). A
+transaction that sealed with a failed status, or was rejected, therefore
+does NOT count as landed: the leg is treated as unsealed and the sweeper
+and detector agree on demoting/flagging it.
 """
 
 from __future__ import annotations
@@ -746,7 +753,12 @@ def _sealed_lock_hashes(candidates: list[_PhantomVoidCandidate]) -> set[str]:
         return set()
     chain_by_hash = {c.lock_tx_hash: c.chain_id for c in candidates}
     with session_scope() as session:
-        found = session.exec(select(Transaction).where(Transaction.tx_hash.in_(wanted)))  # type: ignore[attr-defined]
+        found = session.exec(
+            select(Transaction)
+            .where(Transaction.tx_hash.in_(wanted))  # type: ignore[attr-defined]
+            .where(Transaction.status == "confirmed")
+            .where(Transaction.block_height.is_not(None))  # type: ignore[union-attr]
+        )
         return {tx.tx_hash for tx in found if tx.tx_hash in wanted and str(tx.chain_id) == chain_by_hash.get(tx.tx_hash)}
 
 

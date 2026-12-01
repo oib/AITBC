@@ -7,6 +7,7 @@ from datetime import UTC, datetime
 from typing import TYPE_CHECKING, Any
 
 
+from ..atomic_file import atomic_write_text
 from ..config import settings
 from ..metrics import metrics_registry
 from .remote_attestation_crypto import (
@@ -449,12 +450,8 @@ class _RoundLockMixin(_EvidenceMixin):
                 }
             )
         payload = json.dumps({"version": 1, "chain_id": self._chain_id, "records": payload_records})
-        tmp = self._round_locks_path.with_name(self._round_locks_path.name + ".tmp")
-        with open(tmp, "w") as f:
-            f.write(payload)
-            f.flush()
-            os.fsync(f.fileno())
-        tmp.replace(self._round_locks_path)
+        # #3137: pid-unique tmp — restart overlap must not share a staging file.
+        atomic_write_text(self._round_locks_path, payload, fsync=True)
         try:
             dir_fd = os.open(str(self._round_locks_path.parent), os.O_RDONLY)
             try:

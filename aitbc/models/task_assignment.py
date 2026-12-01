@@ -32,3 +32,8 @@ class TaskAssignmentRow(Base):
     response_time: Mapped[float | None] = mapped_column(Float)
     success: Mapped[bool] = mapped_column(Boolean, default=False)
     error_message: Mapped[str | None] = mapped_column(Text)
+    # #3473: caller identity that owns this task_id — the unpaid-submit
+    # path refuses a resubmission from a different submitter while the
+    # assignment is pending. NULL on rows written before the column
+    # existed (treated as unowned → first claimant wins).
+    submitter: Mapped[str | None] = mapped_column(String)

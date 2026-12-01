@@ -8,13 +8,22 @@ custom permission grants.
 
 from __future__ import annotations
 
+import json
+import os
+import threading
 from dataclasses import dataclass
 from enum import Enum
 from typing import Any
 
 from aitbc.aitbc_logging import get_logger
+from aitbc.constants import DATA_DIR
 
 logger = get_logger(__name__)
+
+# #3432: the RBAC store is the source of truth for roles — it must survive
+# restarts or every boot 403s valid admin JWTs on permission-gated routes.
+# Lives next to the agent DB so it inherits the same AITBC_DATA_DIR override.
+_STORE_PATH = DATA_DIR / "data" / "rbac_roles.json"
 
 # Expected failure surface for the dict-style PermissionManager APIs below:
 # the methods only touch in-memory dict/set stores, so the raisable set is
@@ -107,6 +116,64 @@ class PermissionManager:
         self.user_roles: dict[str, Role] = {}
         self.user_permissions: dict[str, set[Permission]] = {}
         self.custom_permissions: dict[str, set[Permission]] = {}
+        # Serializes read-modify-write + persist so a concurrent
+        # assign/grant cannot interleave a torn store write.
+        self._persist_lock = threading.Lock()
+        self._load_persisted()
+
+    def _load_persisted(self) -> None:
+        """Rehydrate user roles and custom grants from ``_STORE_PATH``.
+
+        A missing or corrupt file starts empty (same degrade as the public
+        key registry); unknown role/permission values from a newer writer
+        are skipped with a warning rather than killing startup.
+        """
+        try:
+            raw = _STORE_PATH.read_text(encoding="utf-8")
+        except OSError:
+            return
+        try:
+            data = json.loads(raw)
+        except ValueError:
+            logger.error("RBAC store %s is not valid JSON; starting with no roles", _STORE_PATH)
+            return
+        for user_id, role_value in (data.get("user_roles") or {}).items():
+            try:
+                role = Role(role_value)
+            except ValueError:
+                logger.warning("RBAC store: skipping unknown role %r for %s", role_value, user_id)
+                continue
+            self.user_roles[user_id] = role
+            self.user_permissions[user_id] = self.role_permissions.get(role, set())
+        for user_id, perm_values in (data.get("custom_permissions") or {}).items():
+            perms: set[Permission] = set()
+            for value in perm_values or ():
+                try:
+                    perms.add(Permission(value))
+                except ValueError:
+                    logger.warning("RBAC store: skipping unknown permission %r for %s", value, user_id)
+            if perms:
+                self.custom_permissions[user_id] = perms
+        if self.user_roles or self.custom_permissions:
+            logger.info(
+                "RBAC store: rehydrated %d role(s), %d custom grant(s)", len(self.user_roles), len(self.custom_permissions)
+            )
+
+    def _persist_locked(self) -> None:
+        """Write the mutable RBAC maps to ``_STORE_PATH`` (caller holds the lock)."""
+        payload = {
+            "user_roles": {uid: role.value for uid, role in self.user_roles.items()},
+            "custom_permissions": {uid: sorted(p.value for p in perms) for uid, perms in self.custom_permissions.items()},
+        }
+        try:
+            _STORE_PATH.parent.mkdir(parents=True, exist_ok=True)
+            tmp = _STORE_PATH.with_suffix(".tmp")
+            tmp.write_text(json.dumps(payload, indent=2, sort_keys=True), encoding="utf-8")
+            os.replace(tmp, _STORE_PATH)
+        except OSError as e:
+            # Degrade in-memory rather than fail the role change; the gap is
+            # loud in the logs and heals on the next successful write.
+            logger.error("RBAC store persist failed for %s: %s", _STORE_PATH, e)
 
     def _initialize_role_permissions(self) -> dict[Role, set[Permission]]:
         """Initialize default role permissions."""
@@ -201,8 +268,10 @@ class PermissionManager:
     def assign_role(self, user_id: str, role: Role) -> dict[str, Any]:
         """Assign role to user."""
         try:
-            self.user_roles[user_id] = role
-            self.user_permissions[user_id] = self.role_permissions.get(role, set())
+            with self._persist_lock:
+                self.user_roles[user_id] = role
+                self.user_permissions[user_id] = self.role_permissions.get(role, set())
+                self._persist_locked()
             return {
                 "status": "success",
                 "user_id": user_id,
@@ -272,9 +341,11 @@ class PermissionManager:
     def grant_custom_permission(self, user_id: str, permission: Permission) -> dict[str, Any]:
         """Grant custom permission to user."""
         try:
-            if user_id not in self.custom_permissions:
-                self.custom_permissions[user_id] = set()
-            self.custom_permissions[user_id].add(permission)
+            with self._persist_lock:
+                if user_id not in self.custom_permissions:
+                    self.custom_permissions[user_id] = set()
+                self.custom_permissions[user_id].add(permission)
+                self._persist_locked()
             return {
                 "status": "success",
                 "user_id": user_id,
@@ -289,7 +360,9 @@ class PermissionManager:
         """Revoke custom permission from user."""
         try:
             if user_id in self.custom_permissions:
-                self.custom_permissions[user_id].discard(permission)
+                with self._persist_lock:
+                    self.custom_permissions[user_id].discard(permission)
+                    self._persist_locked()
                 return {
                     "status": "success",
                     "user_id": user_id,

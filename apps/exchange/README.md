@@ -6,7 +6,7 @@
 
 ## Description
 
-AITBC Trade Exchange service — order matching, price discovery, treasury balance, market, and bridge endpoints. FastAPI app (`simple_exchange/main.py`) adapting requests onto the `ExchangeAPIHandler` mixin stack; SQLite store with TEXT-stored Decimal columns for exact monetary arithmetic. `/health` and `/ready` are native FastAPI routes that bypass the blocking handler pool (#3239).
+AITBC Trade Exchange service — order matching and price discovery. FastAPI app (`simple_exchange/main.py`) adapting requests onto the `ExchangeAPIHandler` mixin stack; SQLite store with TEXT-stored Decimal columns for exact monetary arithmetic. `/health` and `/ready` are native FastAPI routes that bypass the blocking handler pool (#3239). The dead bridge/marketplace/treasury/wallet handlers were removed in #3234 — bridge endpoints live on the wallet service, marketplace on the market service.
 
 ## Node Type
 
@@ -31,7 +31,7 @@ no
 - `simple_exchange/main.py` — FastAPI app; request adapter onto `ExchangeAPIHandler`
 - `simple_exchange/db.py` — SQLite schema (TEXT monetary columns) + auto-migration
 - `simple_exchange/config.py` — bridge/runtime config from env (no secrets)
-- `simple_exchange/handlers/` — dispatch, auth, orders/matching, market, bridge, wallet, nodes, settlement mixins
+- `simple_exchange/handlers/` — dispatch, auth, orders/matching, queries, nodes, settlement mixins
 
 ## Configuration
 

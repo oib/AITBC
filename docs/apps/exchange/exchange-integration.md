@@ -8,11 +8,12 @@ blockchain-connector / data-feed / webhook service that was never shipped.
 
 The functionality this page covered is provided by existing components:
 
-- **Exchange bridge endpoints** (ETH → AIT deposit/withdraw/estimate/status,
-  cross-chain rates) — implemented inside the exchange service itself at
-  `apps/exchange/simple_exchange/handlers/bridge.py`, exposed by
-  `aitbc-exchange` on port 8106 (`/v1/bridge/*`, `/v1/cross-chain/rates`,
-  `/exchange/price.json`). See [Exchange](./exchange.md).
+- **Bridge endpoints** (ETH → AIT deposit/withdraw/status, cross-chain
+  rates) — served by the wallet service at `/v1/bridge/*` (nginx routes that
+  prefix there, not to the exchange), monitored by `apps/bridge-monitor`.
+  The exchange service itself no longer carries bridge handlers — its dead
+  `/v1/bridge/*` and `/v1/cross-chain/rates` copies were removed in #3234.
+  See [Exchange](./exchange.md).
 - **Bridge monitoring** — `apps/bridge-monitor` (`aitbc-bridge-monitor`
   systemd unit, hub node) watches cross-chain bridge health, liquidity, and
   transaction status.
