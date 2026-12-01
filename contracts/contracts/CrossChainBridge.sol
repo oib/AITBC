@@ -447,6 +447,7 @@ contract CrossChainBridge is Ownable, ReentrancyGuard, Pausable, EIP712 {
         external
         onlyActiveValidator
         nonReentrant
+        whenNotPaused
         validRequest(requestId)
     {
         BridgeRequest storage request = bridgeRequests[requestId];
@@ -493,6 +494,7 @@ contract CrossChainBridge is Ownable, ReentrancyGuard, Pausable, EIP712 {
         external
         onlyActiveValidator
         nonReentrant
+        whenNotPaused
         validRequest(requestId)
     {
         BridgeRequest storage request = bridgeRequests[requestId];
@@ -529,6 +531,7 @@ contract CrossChainBridge is Ownable, ReentrancyGuard, Pausable, EIP712 {
     function finalizeReleased(uint256 requestId)
         external
         nonReentrant
+        whenNotPaused
         validRequest(requestId)
     {
         BridgeRequest storage request = bridgeRequests[requestId];
@@ -548,6 +551,7 @@ contract CrossChainBridge is Ownable, ReentrancyGuard, Pausable, EIP712 {
     function finalizeNotReleased(uint256 requestId)
         external
         nonReentrant
+        whenNotPaused
         validRequest(requestId)
     {
         BridgeRequest storage request = bridgeRequests[requestId];
