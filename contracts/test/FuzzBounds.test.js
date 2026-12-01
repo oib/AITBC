@@ -526,8 +526,10 @@ describe("Fuzz bounds: PaymentProcessor + EscrowService + AgentStaking", functio
         const staker = pool[i % pool.length];
         const amount = minStake + randBigInt(span);
         const lockPeriod = listedLocks[randInt(listedLocks.length)];
+        // #3550 rejects autoCompound=true unconditionally — the dimension is
+        // outside the accepted input space now, so the fuzz fixes it false.
         await agentStaking.connect(staker).stakeOnAgent(
-          agentWallet.address, amount, lockPeriod, randInt(2) === 0
+          agentWallet.address, amount, lockPeriod, false
         );
         // stakeCooldown is 1 minute — stay ahead of it.
         await time.increase(61);
@@ -538,18 +540,18 @@ describe("Fuzz bounds: PaymentProcessor + EscrowService + AgentStaking", functio
       for (const amount of badAmounts) {
         await expect(
           agentStaking.connect(pool[0]).stakeOnAgent(agentWallet.address, amount, 30n * 86400n, false)
-        ).to.be.revertedWith("Invalid stake amount");
+        ).to.be.revertedWithCustomError(agentStaking, "InvalidStakeAmount");
       }
 
       // Invalid lock periods revert (valid bounds: 1..365 days).
       for (const lp of [0n, 86399n]) {
         await expect(
           agentStaking.connect(pool[0]).stakeOnAgent(agentWallet.address, minStake, lp, false)
-        ).to.be.revertedWith("Lock period too short");
+        ).to.be.revertedWithCustomError(agentStaking, "LockPeriodTooShort");
       }
       await expect(
         agentStaking.connect(pool[0]).stakeOnAgent(agentWallet.address, minStake, 366n * 86400n, false)
-      ).to.be.revertedWith("Lock period too long");
+      ).to.be.revertedWithCustomError(agentStaking, "LockPeriodTooLong");
 
       // #3549: in-range but unlisted lock periods carry no APY multiplier.
       for (const lp of [45n * 86400n, 364n * 86400n]) {
