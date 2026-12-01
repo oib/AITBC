@@ -13,8 +13,20 @@ import "@openzeppelin/contracts/governance/TimelockController.sol";
 /// AgentDAO1117.t.sol (whose delegate() is a no-op and whose power is just
 /// the balance), an undelegated balance here has ZERO voting power, which
 /// is exactly the live-token behaviour #3599 describes.
+/// #3586: clock()/CLOCK_MODE() overridden to the timestamp mode — the
+/// production AITBCGovernanceToken is timestamp-clock, so AgentDAO's
+/// delay/period constants are seconds and tests must vm.warp().
 contract RealVotesToken is ERC20Votes {
     constructor() ERC20("Real Votes", "VRS") EIP712("Real Votes", "1") {}
+
+    function clock() public view override returns (uint48) {
+        return uint48(block.timestamp);
+    }
+
+    // solhint-disable-next-line func-name-mixedcase
+    function CLOCK_MODE() public view override returns (string memory) {
+        return "mode=timestamp&from=default";
+    }
 
     function mint(address to, uint256 amount) external {
         _mint(to, amount);
@@ -64,8 +76,9 @@ contract GovWalletDelegate3599Test is Test {
         token.delegate(proposer);
         token.approve(address(dao), 10000e18);
         vm.stopPrank();
-        // Checkpoints must be strictly before any proposal snapshot.
-        vm.roll(block.number + 1);
+        // Checkpoints must be strictly before any proposal snapshot —
+        // #3586: timestamp clock, warp so clock()-1 reads them.
+        vm.warp(block.timestamp + 10);
     }
 
     uint256 private _propSeq;
@@ -102,7 +115,7 @@ contract GovWalletDelegate3599Test is Test {
 
         _activateAndEquip();
         uint256 pid = _propose();
-        vm.roll(block.number + 8000);
+        vm.warp(block.timestamp + 90_000); // past the 86400s votingDelay
 
         vm.prank(owner);
         vm.expectRevert("No voting power");
@@ -119,7 +132,7 @@ contract GovWalletDelegate3599Test is Test {
 
         // Owner delegates the wallet's tokens to itself. The delegation
         // checkpoint must land strictly before the proposal snapshot, so
-        // delegate first, roll one block, then propose.
+        // delegate first, warp, then propose.
         vm.expectEmit(true, false, false, true);
         emit DelegationUpdated(address(wallet));
         vm.prank(owner);
@@ -127,9 +140,9 @@ contract GovWalletDelegate3599Test is Test {
         assertEq(token.getVotes(address(wallet)), 1000e18);
         assertEq(wallet.getVotingPower(), 1000e18);
 
-        vm.roll(block.number + 1);
+        vm.warp(block.timestamp + 10);
         uint256 pid = _propose();
-        vm.roll(block.number + 8000);
+        vm.warp(block.timestamp + 90_000); // past the 86400s votingDelay
 
         vm.prank(owner);
         wallet.castVote(pid, true, "delegated");

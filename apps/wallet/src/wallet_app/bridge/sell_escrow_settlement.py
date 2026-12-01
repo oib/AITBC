@@ -179,6 +179,34 @@ _SELL_BINDING_STATUSES = (
 # deficit text.
 _FEE_FLOAT_DEFICIT_MARK = "; escrow fee float deficit"
 
+# #3354: ``payload.reason`` is signed into the escrow outflow — public,
+# permanent chain data readable by anyone. Only this fixed vocabulary may
+# go on the wire; free-form detail (exception strings, operator notes,
+# float-deficit balances) stays in the private ledger ``error`` column.
+# ``sell_admin._sweep_lane`` only tests ``reason == "sell_settle"`` vs
+# truthy, so tokens keep the settle/refund split intact for old and new
+# blobs alike.
+_SIGNED_SWEEP_REASONS = {
+    "sell_settle": "sell_settle",
+    "release deadline passed": "release_deadline",
+    "release deadline passed while feed stale": "release_deadline",
+    "orphan lock — no matching quote": "orphan_lock",
+    "release never reached the chain": "release_unsettled",
+    "release transaction dropped or reverted": "release_unsettled",
+}
+_SIGNED_SWEEP_REASON_FALLBACK = "refund"
+
+
+def _signed_sweep_reason(reason: str) -> str:
+    """Coarse on-chain reason token for an escrow sweep outflow (#3354)."""
+    r = str(reason).strip()
+    if r in _SIGNED_SWEEP_REASONS:
+        return _SIGNED_SWEEP_REASONS[r]
+    if r.lower().startswith("release failed"):
+        return "release_unsettled"
+    return _SIGNED_SWEEP_REASON_FALLBACK
+
+
 # Warned-once fee-float deficits: (ait_tx_hash, deficit, park_status). A
 # parked row retries every poll — the WARNING must fire once per deficit
 # state, not per cycle (journal noise feeds JournalErrors). A deficit that
@@ -201,7 +229,7 @@ async def compute_sell_quote(ait_amount: Decimal) -> dict[str, Any] | None:
     meta = await get_eth_prices_fresh()
     if meta is None:
         return None
-    estimate = await calculate_eth_amount(ait_amount, eth_price_usd=meta["usd"])
+    estimate = await calculate_eth_amount(ait_amount, eth_price_usd=meta["usd"], eth_price_eur=meta["eur"])
     if not estimate:
         return None
     return {
@@ -518,15 +546,17 @@ async def _escrow_sweep(
                 )
             return "fee_parked"
 
-        payload_extra = {"sell_ref": row["ait_tx_hash"], "reason": reason}
+        payload_extra = {"sell_ref": row["ait_tx_hash"], "reason": _signed_sweep_reason(reason)}
         signed_tx = await _sign_escrow_transfer(cfg, to_address, amount_ait, payload_extra, nonce)
         persisted = await _update_lock_status_with_retry(
             row["ait_tx_hash"],
             intent_status,
             escrow_out_nonce=nonce,
             escrow_out_tx=json.dumps(signed_tx),
-            # A fresh intent starts a fresh re-broadcast budget (#3043).
+            # A fresh intent starts a fresh re-broadcast budget (#3043)
+            # and a fresh height baseline (#3355).
             sweep_rebroadcasts=0,
+            sweep_last_height=0,
             expected_statuses={row["status"]},
         )
         if not persisted:
@@ -682,14 +712,29 @@ async def _resolve_escrow_sweep(cfg: SellConfig, row: dict[str, Any]) -> None:
             int(row.get("sweep_rebroadcasts") or 0),
         )
         return
+    # #3355: the budget counts chain advancements the blob failed to seal
+    # at — not polls. ``sweep_last_height`` is the high-water head already
+    # observed against this intent; a stalled chain leaves it untouched,
+    # so an outage cannot burn the budget. A missing mark (fresh intent,
+    # pre-#3355 row, operator requeue) only records the baseline — the
+    # count starts at the NEXT observed advancement. A reorg (head <
+    # mark) counts nothing and never lowers the mark, so re-mined heights
+    # cannot double-count.
+    head = await _chain_height()
+    last_height = int(row.get("sweep_last_height") or 0)
+    rebroadcasts = int(row.get("sweep_rebroadcasts") or 0)
+    if last_height and head > last_height:
+        rebroadcasts += 1
     # Persist the consumed re-broadcast BEFORE broadcasting — the same
     # intent-before-send discipline as the sweep itself: a crash between
     # broadcast and count-write must not lose budget and loop unbounded.
-    rebroadcasts = int(row.get("sweep_rebroadcasts") or 0) + 1
+    # The write lands every poll (counted or not) so it doubles as the
+    # CAS guard: a row that moved on is never re-broadcast for.
     if not update_sell_lock_status(
         row["ait_tx_hash"],
         row["status"],
         sweep_rebroadcasts=rebroadcasts,
+        sweep_last_height=max(last_height, head),
         expected_statuses={row["status"]},
     ):
         logger.warning(

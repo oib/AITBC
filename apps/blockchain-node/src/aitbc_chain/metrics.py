@@ -4,6 +4,8 @@ import re
 
 from prometheus_client import Counter, Gauge, Histogram
 
+from aitbc.crypto.signature_recovery import canonical_address
+
 # Block Processing Metrics
 block_processing_duration = Histogram(
     "blockchain_block_processing_duration_seconds", "Time to process a block", buckets=[0.1, 0.5, 1.0, 2.0, 5.0, 10.0]
@@ -203,6 +205,33 @@ gossip_tx_rejected_total = Counter(
     "Total gossip-delivered transactions rejected at mempool ingest",
     ["reason"],
 )
+
+# #3804: per-validator PBFT participation. A validator that is up, scraping
+# and heartbeating but no longer voting used to be invisible until quorum
+# loss — during the bc-2 incident the fleet ran 3/4 with zero per-validator
+# signal. Each vote is counted once per node: remote votes where intake
+# accepts them, the local validator's own votes where gossip publishes them
+# (_send_to_validator only runs with a live backend, so gossip-less test and
+# simulation paths cannot inflate the series). ``validator`` is the EIP-55
+# canonical address; ``phase`` is the PBFTMessageType value
+# (pre_prepare|prepare|commit). Series appear on first vote — an absent
+# series is itself the silence signal the alert keys on.
+pbft_votes_total = Counter(
+    "blockchain_pbft_votes_total",
+    "PBFT votes per chain, validator and phase — accepted from gossip or locally published",
+    ["chain", "validator", "phase"],
+)
+
+
+def record_pbft_vote(chain_id: str, sender: str, phase: str) -> None:
+    """Increment ``pbft_votes_total`` for one consensus vote.
+
+    ``sender`` is normalized to the EIP-55 form the consensus set and the
+    gossip wire use, so checksummed and lowercase spellings of one
+    validator cannot split into two series.
+    """
+    pbft_votes_total.labels(chain=str(chain_id), validator=canonical_address(str(sender)), phase=str(phase)).inc()
+
 
 # OLDFORM-COUNTER-1: who still signs old-form (unguarded) lock bodies.
 # Counted only after the signature verifies, so unauthenticated traffic

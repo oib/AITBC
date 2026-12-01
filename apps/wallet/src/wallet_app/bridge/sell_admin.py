@@ -42,10 +42,13 @@ Commands:
                                           lock re-proves canonically sealed; a
                                           genuinely absent lock has nothing to
                                           re-drive and refuses
-    sweep-now <ait_tx_hash>               queued_fee_settle/queued_fee_refund only: run
-                                          the monitor's own _escrow_sweep once now — an
+    sweep-now <ait_tx_hash>               queued_fee_settle/queued_fee_refund: run the
+                                          monitor's own _escrow_sweep once now — an
                                           accelerator for "I just funded the escrow",
-                                          not an override (a short float re-parks)
+                                          not an override (a short float re-parks).
+                                          'below_fee' rows may also sweep-now: the
+                                          operator accepts the fee-float cost to
+                                          recover AIT the auto-refund refused (#3356)
 
 Safety rules (ETH-13):
 - Root on the hub host only: the command refuses when euid != 0 and when
@@ -110,8 +113,10 @@ import click
 # ETH-release path) stays machine-owned — it still auto-resumes.
 _OPERATOR_GATED_STATUS = "needs_review_sweep"
 
-# Fee-parked rows sweep-now may accelerate.
+# Fee-parked rows sweep-now may accelerate; 'below_fee' is the operator
+# exit for locks the auto-refund refused as unpayable (#3356).
 _FEE_QUEUED_STATUSES = ("queued_fee_settle", "queued_fee_refund")
+_SWEEP_NOW_STATUSES = _FEE_QUEUED_STATUSES + ("below_fee",)
 
 # write-off is allowed only before the release decision: nothing has left
 # and no AIT leg is owed yet. Every later status either already spent ETH
@@ -445,6 +450,9 @@ async def _cmd_requeue(db: Any, sellmon: Any, args: argparse.Namespace) -> int:
         # blob case it exists for. Re-broadcasts of the identical blob
         # cannot double-pay (same nonce, chain dedups).
         sweep_rebroadcasts=0,
+        # Fresh height baseline too (#3355) — the stored mark belongs to
+        # the previous intent's observation window.
+        sweep_last_height=0,
         error=f"operator:requeue {note}",
         expected_statuses={row["status"]},
         **_audit_fields(args),
@@ -593,8 +601,6 @@ async def _cmd_write_off(db: Any, args: argparse.Namespace) -> int:
         return 1
 
     click.echo(f"planned write: status=written_off reason={args.reason}")
-    if row.get("eth_tx_hash") or row.get("released_at"):
-        click.echo("note: the ETH leg already left — the write-off records the AIT leg as abandoned")
     if not args.confirm:
         click.echo("dry-run: no write. Re-run with --confirm --note '…' to write off.")
         return 0
@@ -682,7 +688,10 @@ def _sweep_plan(sellmon: Any, cfg: Any, row: dict[str, Any]) -> tuple[str, str, 
     queued_fee_* row — the same values the monitor's own wrappers pass."""
     lane = "settle" if row["status"] == "queued_fee_settle" else "refund"
     to_address, _units, _ref = sellmon._expected_sweep(cfg, row, lane)
-    reason = "sell_settle" if lane == "settle" else sellmon._parked_refund_reason(row)
+    if row["status"] == "below_fee":
+        reason = "below_fee_refund"
+    else:
+        reason = "sell_settle" if lane == "settle" else sellmon._parked_refund_reason(row)
     intent_status = "settling" if lane == "settle" else "refunding"
     required = Decimal(str(row["amount_ait"])) + sellmon._sweep_fee_ait()
     return to_address, reason, intent_status, str(row["status"]), required
@@ -695,8 +704,8 @@ async def _cmd_sweep_now(db: Any, sellmon: Any, args: argparse.Namespace) -> int
         click.echo(f"no sell lock {ait_tx_hash}")
         return 1
     _print_lock(row)
-    if row["status"] not in _FEE_QUEUED_STATUSES:
-        click.echo(f"refusing: status={row['status']} — sweep-now only accelerates {list(_FEE_QUEUED_STATUSES)}")
+    if row["status"] not in _SWEEP_NOW_STATUSES:
+        click.echo(f"refusing: status={row['status']} — sweep-now only accelerates {list(_SWEEP_NOW_STATUSES)}")
         return 1
     if _inflight_refusal(db) is not None:
         return 1

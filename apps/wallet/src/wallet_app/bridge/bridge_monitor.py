@@ -65,8 +65,6 @@ _OPS_ERRORS = (
 # Configuration
 ETH_RPC_URL = os.getenv("ETH_RPC_URL", "https://eth.llamarpc.com")
 ETH_WALLET_ADDRESS = os.getenv("ETH_WALLET_ADDRESS", "")
-ETH_WALLET_PRIVATE_KEY = resolve_secret("ETH_WALLET_PRIVATE_KEY")
-BRIDGE_ADMIN_PRIVATE_KEY = resolve_secret("BRIDGE_ADMIN_PRIVATE_KEY")
 POLL_INTERVAL = int(os.getenv("BRIDGE_POLL_INTERVAL", "30"))  # seconds
 if POLL_INTERVAL <= 0:
     # <=0 makes the sleep loop below a busy-spin against the ETH RPC (#3321).
@@ -81,7 +79,10 @@ DEPOSIT_MONITOR_ENABLED = os.getenv("BRIDGE_DEPOSIT_MONITOR_ENABLED", "false").l
 BLOCKCHAIN_RPC_URL = os.getenv("BLOCKCHAIN_RPC_URL", "http://localhost:8202")
 GENESIS_WALLET_ADDRESS = os.getenv("GENESIS_WALLET_ADDRESS", "")
 GENESIS_WALLET_PRIVATE_KEY = resolve_secret("GENESIS_WALLET_PRIVATE_KEY")
-DEFAULT_RECIPIENT = os.getenv("WALLET_ADDRESS", "")
+# #3312: ETH-side sender allowlist whose inflows are operator float
+# top-ups, not customer deposits — mirrors aitbc-bridge-monitor's
+# BRIDGE_FUNDING_SOURCES. Case-insensitive on both sides.
+_FUNDING_SOURCES = frozenset(a.strip().lower() for a in os.getenv("BRIDGE_FUNDING_SOURCES", "").split(",") if a.strip())
 MIN_ETH_DEPOSIT = Decimal(os.getenv("MIN_ETH_DEPOSIT", "0.001"))
 
 _db_initialized = False
@@ -476,6 +477,16 @@ async def process_transaction(tx: dict[str, Any]) -> str:
         return "skipped"
     amount_eth = Decimal(value_wei) / Decimal(10**18)  # Convert wei to ETH
 
+    # #3312: operator funding sources are float top-ups, not deposits —
+    # ledger them terminal so no poll can mint them. Mirrors
+    # aitbc-bridge-monitor's FUNDING lane; the wallet vocabulary cannot
+    # write 'funding' (monitor-only, #1919) so the row lands 'failed'
+    # with the reason in error_message. Checked before the dust floor and
+    # the exchange tag: a top-up is owed nothing at any size.
+    funding_outcome = _funding_source_outcome(tx_hash, from_address, amount_eth)
+    if funding_outcome is not None:
+        return funding_outcome
+
     # Exchange-prepay lane (ETH-8 phase 3): an EXCHANGE_DEPOSIT tag routes
     # the ETH to the buyer's prepaid exchange balance via the settlement
     # monitor — it must never take the AIT mint path. Recorded atomically
@@ -509,7 +520,9 @@ async def process_transaction(tx: dict[str, Any]) -> str:
         logger.error("Failed to calculate AIT amount for tx %s — holding scan cursor", tx_hash)
         return "error"
 
-    # Resolve recipient: tx data first, then default configured wallet.
+    # Resolve recipient: tx data only — #3312 removed the WALLET_ADDRESS
+    # fallback; an absent or unparseable recipient ledgers 'failed' with
+    # an ALERT rather than crediting the operator wallet.
     recipient = _resolve_deposit_recipient(tx_input, tx_hash)
     if recipient is None:
         return _record_failed_deposit(
@@ -517,10 +530,18 @@ async def process_transaction(tx: dict[str, Any]) -> str:
             from_address,
             amount_eth,
             amount_ait,
-            "no AIT recipient in tx data and no valid WALLET_ADDRESS configured",
+            "no parseable AIT recipient in tx data",
         )
 
     # Record deposit
+    return await _insert_and_mint_deposit(tx_hash, from_address, amount_eth, amount_ait, recipient)
+
+
+async def _insert_and_mint_deposit(
+    tx_hash: str, from_address: str, amount_eth: Decimal, amount_ait: Decimal, recipient: str
+) -> str:
+    """Insert the 'pending' deposit row and run auto-mint; returns the
+    process_transaction outcome ('recorded'/'duplicate'/'error')."""
     try:
         deposit_id = insert_deposit(
             tx_hash, from_address, amount_eth, amount_ait, recipient=recipient, deposit_address=ETH_WALLET_ADDRESS or None
@@ -543,6 +564,20 @@ async def process_transaction(tx: dict[str, Any]) -> str:
 
     await _maybe_auto_mint(deposit_id, recipient, amount_ait)
     return "recorded"
+
+
+def _funding_source_outcome(tx_hash: str, from_address: str, amount_eth: Decimal) -> str | None:
+    """#3312: 'failed'-row outcome for a BRIDGE_FUNDING_SOURCES sender's
+    inflow (a float top-up, owed nothing), else None to continue."""
+    if not from_address or from_address.lower() not in _FUNDING_SOURCES:
+        return None
+    return _record_failed_deposit(
+        tx_hash,
+        from_address,
+        amount_eth,
+        Decimal("0"),
+        "operator funding source (BRIDGE_FUNDING_SOURCES) — float top-up, no payout owed",
+    )
 
 
 def _record_failed_deposit(tx_hash: str, from_address: str, amount_eth: Decimal, amount_ait: Decimal, reason: str) -> str:
@@ -594,19 +629,21 @@ def _record_exchange_prepay(tx_hash: str, from_address: str, amount_eth: Decimal
 
 
 def _resolve_deposit_recipient(tx_input: str, tx_hash: str) -> str | None:
-    """Recipient for a deposit: parsed from tx input, else the configured
-    default wallet; None (already logged) when neither resolves."""
+    """Recipient for a deposit: parsed from tx input only.
+
+    #3312: the WALLET_ADDRESS fallback is gone — recipient data that is
+    absent or not understood (EXCHANGE_DEPOSIT tag with the flag off,
+    32-byte ABI-padded address, NUL padding, legacy ait1…) must never
+    credit the operator wallet; the caller ledgers the deposit 'failed'
+    with an ALERT instead — the same fail-closed rule aitbc-bridge-monitor
+    and CLI #2547 apply. None is already logged."""
     recipient = _parse_recipient_from_input(tx_input)
     if recipient:
         return recipient
-    if DEFAULT_RECIPIENT:
-        recipient = _canonical_address(DEFAULT_RECIPIENT)
-        if not recipient:
-            logger.error("Default WALLET_ADDRESS is not a valid 0x address: %s", DEFAULT_RECIPIENT)
-            return None
-        logger.info("No AIT address in tx %s data; using default recipient %s", tx_hash, recipient)
-        return recipient
-    logger.error("No AIT recipient for tx %s and no WALLET_ADDRESS configured", tx_hash)
+    logger.error(
+        "ALERT: no parseable AIT recipient in tx %s input — deposit will be ledgered FAILED, not credited to WALLET_ADDRESS",
+        tx_hash,
+    )
     return None
 
 

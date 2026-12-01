@@ -23,6 +23,7 @@ logger = logging.getLogger(__name__)
 
 from aitbc.utils import ait_to_units, units_to_ait
 from aitbc.utils.chain_id import ChainIdNotConfigured, resolve_chain_id
+from aitbc.utils.units import DEFAULT_TX_FEE_AIT, UNITS_PER_AIT
 from aitbc.utils.validation import validate_address_strict
 
 # Forward-compatible import used in "/v1/bridge/status"
@@ -77,7 +78,13 @@ from .bridge_monitor import (
     poll_once,
     set_bridge_polling_enabled,
 )
-from .price_api import AIT_REFERENCE_PRICE_EUR, calculate_ait_amount, calculate_eth_amount, get_exchange_rate
+from .price_api import (
+    AIT_REFERENCE_PRICE_EUR,
+    calculate_ait_amount,
+    calculate_eth_amount,
+    decimal_env,
+    get_exchange_rate,
+)
 from .url_redact import redact_text
 
 # Router objects live in bridge_routes_common so the route-section siblings
@@ -326,7 +333,7 @@ def get_bridge_v1_status() -> dict[str, Any]:
         "rpc_url": _public_rpc_url(),
         "poll_interval": int(os.getenv("BRIDGE_POLL_INTERVAL", "30")),
         "auto_poll": bridge_auto_poll_active(),
-        "fee_rate": float(os.getenv("BRIDGE_FEE_RATE", "0.005")),
+        "fee_rate": float(decimal_env("BRIDGE_FEE_RATE", "0.005", minimum=Decimal("0"), maximum=Decimal("1"))),
         "min_deposit": os.getenv("MIN_ETH_DEPOSIT", "0.001"),
     }
 
@@ -404,7 +411,10 @@ def set_bridge_polling(
     body: dict[str, Any],
     _admin: Annotated[None, Depends(require_admin_api_key)],
 ) -> dict[str, Any]:
-    """Enable or disable the automatic bridge polling loop (admin operation)."""
+    """Enable or disable the automatic bridge polling loops (admin operation)."""
+    # #3362: one switch for every auto-poll lane — deposits, sell escrow,
+    # and exchange settlement — so an operator pause actually stops the
+    # money-moving lanes too, not just the deposit scanner.
     # Strict boolean parse (#3321): bool("false") is True — a string
     # "false" used to ENABLE polling. Accept real booleans and the
     # unambiguous string forms; reject everything else.
@@ -418,6 +428,11 @@ def set_bridge_polling(
     else:
         raise HTTPException(status_code=422, detail="enabled must be a boolean")
     set_bridge_polling_enabled(enabled)
+    from .exchange_settlement_monitor import set_exchange_polling_enabled
+    from .sell_escrow_monitor import set_sell_polling_enabled
+
+    set_sell_polling_enabled(enabled)
+    set_exchange_polling_enabled(enabled)
     return {
         "success": True,
         "message": f"Bridge auto-poll {'enabled' if enabled else 'disabled'}",
@@ -488,7 +503,7 @@ async def bridge_deposit(request: Request, body: dict[str, Any]) -> dict[str, An
     if not bridge_eth_address:
         raise HTTPException(status_code=503, detail="Bridge ETH address not configured")
 
-    min_deposit = Decimal(os.getenv("MIN_ETH_DEPOSIT", "0.001"))
+    min_deposit = decimal_env("MIN_ETH_DEPOSIT", "0.001", minimum=Decimal("0"))
     if eth_amount < min_deposit:
         raise HTTPException(status_code=400, detail=f"Minimum deposit is {min_deposit} ETH")
 
@@ -597,7 +612,7 @@ async def bridge_withdraw_estimate(body: dict[str, Any]) -> dict[str, Any]:
     except Exception as exc:
         raise HTTPException(status_code=400, detail=f"Invalid eth_address: {exc}") from exc
 
-    min_withdraw = Decimal(os.getenv("MIN_AIT_WITHDRAW", "0.01"))
+    min_withdraw = decimal_env("MIN_AIT_WITHDRAW", "0.01", minimum=Decimal("0"))
     if ait_amount < min_withdraw:
         raise HTTPException(status_code=400, detail=f"Minimum withdrawal is {min_withdraw} AIT")
 
@@ -674,7 +689,7 @@ async def bridge_withdraw_build(body: dict[str, Any]) -> dict[str, Any]:
     except Exception as exc:
         raise HTTPException(status_code=400, detail=f"Invalid from_address: {exc}") from exc
 
-    min_withdraw = Decimal(os.getenv("MIN_AIT_WITHDRAW", "0.01"))
+    min_withdraw = decimal_env("MIN_AIT_WITHDRAW", "0.01", minimum=Decimal("0"))
     if ait_amount < min_withdraw:
         raise HTTPException(status_code=400, detail=f"Minimum withdrawal is {min_withdraw} AIT")
 
@@ -857,9 +872,15 @@ def _validate_sell_quote_params(body: dict[str, Any]) -> tuple[Decimal, str, str
     """Validate the sell-quote body; returns (ait_amount, eth_address, ait_address)."""
     ait_amount = _positive_decimal_field(body, "ait_amount")
 
-    min_sell = Decimal(os.getenv("MIN_AIT_WITHDRAW", "0.01"))
+    min_sell = decimal_env("MIN_AIT_WITHDRAW", "0.01", minimum=Decimal("0"))
+    # #3356: a sale at/below the refund sweep fee can never be refunded —
+    # _refund_lock parks it 'below_fee' with the AIT stranded in escrow.
+    # The minimum sell must sit strictly above the fee (one chain unit of
+    # headroom), whichever is larger.
+    fee_floor = Decimal(str(DEFAULT_TX_FEE_AIT)) + Decimal(1) / Decimal(UNITS_PER_AIT)
+    min_sell = max(min_sell, fee_floor)
     if ait_amount < min_sell:
-        raise HTTPException(status_code=400, detail=f"Minimum sell is {min_sell} AIT")
+        raise HTTPException(status_code=400, detail=f"Minimum sell is {min_sell:.8f} AIT")
 
     eth_address = body.get("eth_address") or ""
     if not eth_address:
@@ -962,19 +983,22 @@ def bridge_sell_status(identifier: str) -> dict[str, Any]:
     quote = get_sell_quote(identifier)
     if quote:
         # The escrow address is env-config, not a quote column — the lock CLI
-        # needs it to build the lock TRANSFER.
-        lock = get_sell_lock_by_quote_id(identifier)
+        # needs it to build the lock TRANSFER. #3361: scope to the quote's
+        # shop — quote ids are listable, so an unfiltered earliest-created
+        # lookup can surface a stranger's orphan lock naming the same quote.
+        lock = get_sell_lock_by_quote_id(identifier, shop_ait_address=quote.get("shop_ait_address"))
         return {
             "kind": "quote",
             "escrow_address": os.getenv("AIT_SELL_ESCROW", ""),
             **_normalize_sell_quote(quote),
             # The quote row stays 'locked' once a lock is recorded — the live
             # state lives on the lock row (settled/refunded/...), so embed it.
-            "lock": _normalize_sell_lock(lock) if lock else None,
+            # #3354: public route — coarse error bucket, never raw ledger text.
+            "lock": _normalize_sell_lock(lock, public=True) if lock else None,
         }
     lock = get_sell_lock_by_ait_tx_hash(identifier) or get_sell_lock_by_id(identifier)
     if lock:
-        return {"kind": "lock", **_normalize_sell_lock(lock)}
+        return {"kind": "lock", **_normalize_sell_lock(lock, public=True)}
     raise HTTPException(status_code=404, detail="Sell quote or lock not found")
 
 

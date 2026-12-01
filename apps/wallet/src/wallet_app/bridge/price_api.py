@@ -4,6 +4,7 @@ Fetches ETH price via the shared price oracle and calculates AIT exchange rate.
 """
 
 import asyncio
+import math
 import os
 import time
 from wallet_app.utc_time import utc_now_iso
@@ -38,6 +39,50 @@ _OPS_ERRORS = (
 _AIT_USD_FALLBACK = Decimal("0.25")
 
 
+def decimal_env(
+    env: str,
+    default: str,
+    *,
+    minimum: Decimal | None = None,
+    maximum: Decimal | None = None,
+) -> Decimal:
+    """Bounded Decimal env knob — always returns a usable value.
+
+    Unset, unparseable, non-finite, or out-of-[minimum, maximum] values log a
+    warning and fall back to ``default`` (a trusted literal). NaN/Infinity
+    must never reach money math: ``Decimal("nan")`` parses cleanly and
+    ``Decimal("inf")`` silently disables every bound built on the value.
+    """
+    raw = os.getenv(env)
+    text = default if raw is None or raw == "" else raw
+    try:
+        value = Decimal(text)
+    except (ArithmeticError, TypeError, ValueError):
+        logger.warning("Invalid %s=%r — using default %s", env, raw, default)
+        return Decimal(default)
+    if not value.is_finite() or (minimum is not None and value < minimum) or (maximum is not None and value > maximum):
+        logger.warning("Out-of-range %s=%r — using default %s", env, raw, default)
+        return Decimal(default)
+    return value
+
+
+def price_pin_env(env: str) -> Decimal | None:
+    """Strictly-positive finite Decimal for a price pin; None (+warn) when
+    unset or invalid — the caller skips that price source."""
+    raw = os.getenv(env)
+    if raw is None or raw == "":
+        return None
+    try:
+        value = Decimal(raw)
+    except (ArithmeticError, TypeError, ValueError):
+        logger.warning("Invalid %s=%r — ignoring price pin", env, raw)
+        return None
+    if not value.is_finite() or value <= 0:
+        logger.warning("Non-positive %s=%r — ignoring price pin", env, raw)
+        return None
+    return value
+
+
 def _ait_usd_price(eth_usd: Decimal | None = None, eth_eur: Decimal | None = None) -> Decimal:
     """Resolve AIT/USD price.
 
@@ -49,25 +94,15 @@ def _ait_usd_price(eth_usd: Decimal | None = None, eth_eur: Decimal | None = Non
          Ti 16GB reference rig, converted to USD via live ETH prices.
       5. Flat USD fallback when no ETH prices are available at all.
     """
-    eur_fixed = os.getenv("AIT_EUR_FIXED_PRICE")
-    if eur_fixed and eth_usd is not None and eth_eur is not None and eth_eur > 0:
-        try:
-            ait_eur = Decimal(eur_fixed)
-            return ait_eur * eth_usd / eth_eur
-        except _OPS_ERRORS:
-            logger.warning("Invalid AIT_EUR_FIXED_PRICE: %s", eur_fixed)
-    usd_fixed = os.getenv("AIT_USD_FIXED_PRICE")
-    if usd_fixed:
-        try:
-            return Decimal(usd_fixed)
-        except _OPS_ERRORS:
-            logger.warning("Invalid AIT_USD_FIXED_PRICE: %s", usd_fixed)
-    usd_env = os.getenv("AIT_USD_PRICE")
-    if usd_env:
-        try:
-            return Decimal(usd_env)
-        except _OPS_ERRORS:
-            logger.warning("Invalid AIT_USD_PRICE: %s", usd_env)
+    eur_fixed = price_pin_env("AIT_EUR_FIXED_PRICE")
+    if eur_fixed is not None and eth_usd is not None and eth_eur is not None and eth_eur > 0:
+        return eur_fixed * eth_usd / eth_eur
+    usd_fixed = price_pin_env("AIT_USD_FIXED_PRICE")
+    if usd_fixed is not None:
+        return usd_fixed
+    usd_env = price_pin_env("AIT_USD_PRICE")
+    if usd_env is not None:
+        return usd_env
     if eth_usd is not None and eth_eur is not None and eth_eur > 0:
         return AIT_REFERENCE_PRICE_EUR * eth_usd / eth_eur
     return _AIT_USD_FALLBACK
@@ -92,22 +127,27 @@ async def get_eth_prices() -> dict[str, Decimal] | None:
     except _OPS_ERRORS as e:
         logger.error("Failed to fetch ETH prices: %s", e)
 
-    fixed_usd = os.getenv("ETH_USD_FIXED_PRICE")
-    fixed_eur = os.getenv("ETH_EUR_FIXED_PRICE")
-    if fixed_usd:
-        try:
-            return {"usd": Decimal(str(fixed_usd)), "eur": Decimal(str(fixed_eur or fixed_usd))}
-        except (ArithmeticError, TypeError, ValueError):
-            logger.warning("Invalid fixed ETH price env: %s / %s", fixed_usd, fixed_eur)
+    fixed_usd = price_pin_env("ETH_USD_FIXED_PRICE")
+    fixed_eur = price_pin_env("ETH_EUR_FIXED_PRICE")
+    if fixed_usd is not None and fixed_eur is not None:
+        return {"usd": fixed_usd, "eur": fixed_eur}
+    if fixed_usd is not None or fixed_eur is not None:
+        logger.warning("ETH fixed-price pins incomplete — set both ETH_USD_FIXED_PRICE and ETH_EUR_FIXED_PRICE")
     return None
 
 
 def _bridge_price_max_age() -> float:
     """Max age in seconds a price feed may reach before it is stale."""
     try:
-        return float(os.getenv("BRIDGE_PRICE_MAX_AGE", "7200"))
+        value = float(os.getenv("BRIDGE_PRICE_MAX_AGE", "7200"))
     except (TypeError, ValueError):
         return 7200.0
+    # float("nan") parses; every `age > max_age` comparison against NaN is
+    # False, which would silently disable the stale-feed gate.
+    if not math.isfinite(value) or value <= 0:
+        logger.warning("Invalid BRIDGE_PRICE_MAX_AGE=%r — using 7200", os.getenv("BRIDGE_PRICE_MAX_AGE"))
+        return 7200.0
+    return value
 
 
 async def get_eth_prices_meta() -> dict[str, Any] | None:
@@ -137,18 +177,17 @@ async def get_eth_prices_meta() -> dict[str, Any] | None:
     except Exception as e:  # noqa: BLE001 - feed failure falls back to the env override
         logger.error("Failed to fetch ETH prices: %s", e)
 
-    fixed_usd = os.getenv("ETH_USD_FIXED_PRICE")
-    fixed_eur = os.getenv("ETH_EUR_FIXED_PRICE")
-    if fixed_usd:
-        try:
-            return {
-                "usd": Decimal(str(fixed_usd)),
-                "eur": Decimal(str(fixed_eur or fixed_usd)),
-                "feed_age_seconds": 0.0,
-                "feed_source": "env",
-            }
-        except (ArithmeticError, TypeError, ValueError):
-            logger.warning("Invalid fixed ETH price env: %s / %s", fixed_usd, fixed_eur)
+    fixed_usd = price_pin_env("ETH_USD_FIXED_PRICE")
+    fixed_eur = price_pin_env("ETH_EUR_FIXED_PRICE")
+    if fixed_usd is not None and fixed_eur is not None:
+        return {
+            "usd": fixed_usd,
+            "eur": fixed_eur,
+            "feed_age_seconds": 0.0,
+            "feed_source": "env",
+        }
+    if fixed_usd is not None or fixed_eur is not None:
+        logger.warning("ETH fixed-price pins incomplete — set both ETH_USD_FIXED_PRICE and ETH_EUR_FIXED_PRICE")
     return None
 
 
@@ -182,7 +221,11 @@ async def get_eth_price_usd() -> Decimal | None:
     return prices["usd"] if prices else None
 
 
-async def calculate_ait_amount(eth_amount: Decimal, eth_price_usd: Decimal | None = None) -> Decimal | None:
+async def calculate_ait_amount(
+    eth_amount: Decimal,
+    eth_price_usd: Decimal | None = None,
+    eth_price_eur: Decimal | None = None,
+) -> Decimal | None:
     """
     Calculate AIT amount based on ETH deposited.
 
@@ -199,8 +242,6 @@ async def calculate_ait_amount(eth_amount: Decimal, eth_price_usd: Decimal | Non
             return None
         eth_price_usd = eth_prices["usd"]
         eth_price_eur = eth_prices["eur"]
-    else:
-        eth_price_eur = None
 
     ait_usd = _ait_usd_price(eth_price_usd, eth_price_eur)
     if ait_usd <= 0:
@@ -210,17 +251,13 @@ async def calculate_ait_amount(eth_amount: Decimal, eth_price_usd: Decimal | Non
 
 
 def _bridge_fee_rate() -> Decimal:
-    try:
-        return Decimal(os.getenv("BRIDGE_FEE_RATE", "0.005"))
-    except (ArithmeticError, TypeError, ValueError):
-        return Decimal("0.005")
+    # A negative rate pays out MORE ETH than the AIT taken in; >= 1 is
+    # nonsense config. Both fall back to the default, logged.
+    return decimal_env("BRIDGE_FEE_RATE", "0.005", minimum=Decimal("0"), maximum=Decimal("1"))
 
 
 def _min_withdraw_ait() -> Decimal:
-    try:
-        return Decimal(os.getenv("MIN_AIT_WITHDRAW", "0.01"))
-    except (ArithmeticError, TypeError, ValueError):
-        return Decimal("0.01")
+    return decimal_env("MIN_AIT_WITHDRAW", "0.01", minimum=Decimal("0"))
 
 
 def apply_bridge_fee(gross_ait: Decimal) -> tuple[Decimal, Decimal]:
@@ -231,7 +268,11 @@ def apply_bridge_fee(gross_ait: Decimal) -> tuple[Decimal, Decimal]:
     return fee_ait, net_ait
 
 
-async def calculate_eth_amount(gross_ait: Decimal, eth_price_usd: Decimal | None = None) -> dict[str, Any] | None:
+async def calculate_eth_amount(
+    gross_ait: Decimal,
+    eth_price_usd: Decimal | None = None,
+    eth_price_eur: Decimal | None = None,
+) -> dict[str, Any] | None:
     """
     Calculate the ETH amount for a given AIT withdrawal.
 
@@ -248,8 +289,6 @@ async def calculate_eth_amount(gross_ait: Decimal, eth_price_usd: Decimal | None
             return None
         eth_price_usd = eth_prices["usd"]
         eth_price_eur = eth_prices["eur"]
-    else:
-        eth_price_eur = None
 
     ait_usd = _ait_usd_price(eth_price_usd, eth_price_eur)
     if ait_usd <= 0 or eth_price_usd <= 0:

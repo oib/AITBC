@@ -112,6 +112,7 @@ def _exchange_cfg(tmp_path: Path) -> esm.ExchangeCfg:
         poll_interval=30,
         max_eth_per_tx=Decimal("0.05"),
         max_eth_per_day=Decimal("0.5"),
+        release_deadline_seconds=86400,
         seal_depth=3,
         min_reserve_eth=Decimal("0.005"),
         max_payout_fraction=Decimal("0.5"),

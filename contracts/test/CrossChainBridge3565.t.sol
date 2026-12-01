@@ -695,4 +695,81 @@ contract CrossChainBridge3565Test is Test {
         assertFalse(nrQuorum2);
         assertEq(winHash2, releaseTxHash);
     }
+
+    // ---------- #3792: pause gates the attestation finalizers ----------
+
+    /// @dev The four #3565 attestation paths mutate CONFIRMED-request state
+    /// with no whenNotPaused — a paused bridge could still be driven to
+    /// release-completion or not-released-quorum. Same rule #3578 applied
+    /// to confirmBridge/finalizeConfirmed: every state transition gates,
+    /// cancelBridge stays open as the user exit.
+
+    function test_PauseBlocksMarkReleased() public {
+        _addValidators(5);
+        uint256 requestId = _confirmedRequest();
+        bytes32 releaseTxHash = keccak256("release-tx");
+
+        bridge.pause();
+        vm.expectRevert("Pausable: paused");
+        _markReleased(0, requestId, releaseTxHash);
+
+        bridge.unpause();
+        _markReleased(0, requestId, releaseTxHash);
+        (, uint256 relVotes,,,) = bridge.getAttestationState(requestId);
+        assertEq(relVotes, 1);
+    }
+
+    function test_PauseBlocksAttestNotReleased() public {
+        _addValidators(5);
+        uint256 requestId = _confirmedRequest();
+
+        bridge.pause();
+        vm.expectRevert("Pausable: paused");
+        _attestNotReleased(0, requestId);
+
+        bridge.unpause();
+        _attestNotReleased(0, requestId);
+        (,, uint256 nrVotes,,) = bridge.getAttestationState(requestId);
+        assertEq(nrVotes, 1);
+    }
+
+    function test_PauseBlocksFinalizeReleased() public {
+        _addValidators(5);
+        uint256 requestId = _confirmedRequest();
+
+        bridge.pause();
+        vm.expectRevert("Pausable: paused");
+        bridge.finalizeReleased(requestId);
+
+        bridge.unpause();
+        // Still reverts on quorum — the pause gate let it through.
+        vm.expectRevert("Release quorum not met");
+        bridge.finalizeReleased(requestId);
+    }
+
+    function test_PauseBlocksFinalizeNotReleased() public {
+        _addValidators(5);
+        uint256 requestId = _confirmedRequest();
+
+        bridge.pause();
+        vm.expectRevert("Pausable: paused");
+        bridge.finalizeNotReleased(requestId);
+
+        bridge.unpause();
+        vm.expectRevert("Not-released quorum not met");
+        bridge.finalizeNotReleased(requestId);
+    }
+
+    /// @dev cancelBridge is deliberately ungated — the user exit must stay
+    /// open during a pause (same ruling as #3533/#3578).
+    function test_PauseKeepsCancelBridgeOpen() public {
+        _addValidators(5);
+        uint256 requestId = _initiate();
+        vm.warp(block.timestamp + bridge.BRIDGE_TIMEOUT() + 1);
+
+        bridge.pause();
+        vm.prank(user);
+        bridge.cancelBridge(requestId, "user exit during pause");
+        assertEq(uint256(_status(requestId)), uint256(CrossChainBridge.BridgeStatus.CANCELLED));
+    }
 }

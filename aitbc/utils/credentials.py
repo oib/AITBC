@@ -58,6 +58,20 @@ def _credentials_dir_secret(cred: str) -> str | None:
     return _read_credential_file(Path(cred_dir) / cred)
 
 
+def _is_file(path: Path) -> bool:
+    """``is_file()`` that treats any stat failure as absent.
+
+    ``Path.is_file()`` only swallows ENOENT-class errnos; EACCES on a
+    non-traversable credentials dir propagates and crashed settings init
+    on node2 (#3801). Every probe failure must fall through to the env
+    path — availability first.
+    """
+    try:
+        return path.is_file()
+    except OSError:
+        return False
+
+
 def _sealed_credential_secret(env_name: str, cred: str) -> str | None:
     """LXC fallback: ``systemd-creds decrypt`` the sealed credential file.
 
@@ -74,7 +88,7 @@ def _sealed_credential_secret(env_name: str, cred: str) -> str | None:
         from aitbc.constants import CONFIG_DIR
 
         candidates.append(CONFIG_DIR / "credentials" / cred)
-    path = next((p for p in candidates if p.is_file()), None)
+    path = next((p for p in candidates if _is_file(p)), None)
     if path is None:
         return None
     argv = ["systemd-creds", "decrypt", f"--name={cred}", str(path), "-"]

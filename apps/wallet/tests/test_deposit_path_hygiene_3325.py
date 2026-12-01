@@ -32,8 +32,11 @@ def test_dead_globals_removed(name: str):
 def test_live_globals_kept():
     from wallet_app.bridge import bridge_monitor as bm
 
-    for name in ("ETH_WALLET_ADDRESS", "GENESIS_WALLET_PRIVATE_KEY", "DEFAULT_RECIPIENT"):
+    for name in ("ETH_WALLET_ADDRESS", "GENESIS_WALLET_PRIVATE_KEY"):
         assert hasattr(bm, name), f"{name} is live — must not be removed"
+    # DEFAULT_RECIPIENT was deliberately removed by #3312: deposits without an
+    # explicit recipient must fail closed, never fall back to the operator wallet.
+    assert not hasattr(bm, "DEFAULT_RECIPIENT"), "operator-wallet fallback must stay removed (#3312)"
 
 
 def test_no_repick_loop_comments():

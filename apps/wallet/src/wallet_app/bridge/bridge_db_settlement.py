@@ -9,6 +9,7 @@ dedupe table. Connection handling, ``DB_PATH`` and the schema live in
 """
 
 import json
+import sqlite3
 from collections.abc import Collection
 from decimal import Decimal
 from typing import Any
@@ -42,7 +43,6 @@ _EXCHANGE_SETTLEMENT_STATUSES = frozenset(
         "queued_fee_settle",
         "queued_fee_refund",
         "needs_review",
-        "needs_review_release",
         "needs_review_sweep",
         "settled",
         "refunded",
@@ -64,7 +64,6 @@ _EXCHANGE_SETTLEMENT_OPEN_STATUSES = (
     "queued_fee_settle",
     "queued_fee_refund",
     "needs_review",
-    "needs_review_release",
     "needs_review_sweep",
 )
 
@@ -79,7 +78,6 @@ _EXCHANGE_SETTLEMENT_RESERVE_STATUSES = (
     "locked",
     "releasing",
     "needs_review",
-    "needs_review_release",
     "queued_reserve",
 )
 
@@ -97,6 +95,8 @@ def insert_exchange_settlement(
     eth_amount: Decimal | None = None,
     fee_ait: Decimal | None = None,
     lock_tx_hash: str | None = None,
+    status: str = "locked",
+    error: str | None = None,
 ) -> str | None:
     """Record a settlement for a trade (or an order refund). Returns the new
     row id, or None when (kind, ref_id) already exists — the UNIQUE pair
@@ -106,7 +106,10 @@ def insert_exchange_settlement(
     it as a dedupe, parking a false operator-refund row ahead of the real
     one (#3378). ON CONFLICT names the (kind, ref_id) arbiter explicitly —
     a PK/NOT NULL/CHECK violation raises instead of looking like a dedupe.
-    kind is still validated in Python so a caller bug fails before the DB."""
+    kind is still validated in Python so a caller bug fails before the DB.
+    ``status``/``error`` let a caller insert a born-terminal row in the
+    same statement (#3374) — a parked row must never exist as 'locked'
+    for even one commit."""
     if kind not in ("trade", "order_refund"):
         raise ValueError(f"unknown settlement kind: {kind!r}")
     import uuid
@@ -119,9 +122,9 @@ def insert_exchange_settlement(
         INSERT INTO exchange_settlements (
             id, kind, ref_id, buy_order_id, sell_order_id,
             buyer_address, seller_address, seller_eth_address,
-            amount_ait, eth_amount, fee_ait, status, created_at, lock_tx_hash
+            amount_ait, eth_amount, fee_ait, status, created_at, lock_tx_hash, error
         )
-        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'locked', ?, ?)
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
         ON CONFLICT(kind, ref_id) DO NOTHING
         """,
         (
@@ -136,14 +139,98 @@ def insert_exchange_settlement(
             amount_ait,
             eth_amount,
             fee_ait,
+            status,
             utc_now_iso(),
             lock_tx_hash,
+            error,
         ),
     )
     conn.commit()
     inserted = cursor.rowcount > 0
     conn.close()
     return settlement_id if inserted else None
+
+
+def insert_order_refund_with_lock_mark(
+    ref_id: int,
+    *,
+    seller_address: str | None,
+    amount_ait: Decimal,
+    fee_ait: Decimal,
+    lock_tx_hash: str,
+    mark: str,
+    mark_detail: str | None = None,
+) -> str | None:
+    """Insert an ``order_refund`` settlement row AND its ``lock:<hash>``
+    monitor mark in ONE transaction (#3364).
+
+    The exchange scan's per-lock dedupe mark used to commit separately
+    after the refund row — a failed mark write (busy timeout, I/O error,
+    kill between commits) made the next scan insert a SECOND order_refund
+    row for the same owner lock via the lock-keyed fallback, and the
+    driver refunded both. Row+mark now commit atomically; the caller's
+    later ``insert_monitor_mark`` is an INSERT OR IGNORE no-op. Returns
+    the settlement id, or None on a (kind, ref_id) dedupe."""
+    import uuid
+
+    settlement_id = f"exs_{uuid.uuid4().hex}"
+    conn = _connect_db()
+    cursor = conn.cursor()
+    try:
+        cursor.execute(
+            """
+            INSERT INTO exchange_settlements (
+                id, kind, ref_id, buy_order_id, sell_order_id,
+                buyer_address, seller_address, seller_eth_address,
+                amount_ait, eth_amount, fee_ait, status, created_at, lock_tx_hash
+            )
+            VALUES (?, 'order_refund', ?, NULL, NULL, NULL, ?, NULL, ?, NULL, ?, 'locked', ?, ?)
+            ON CONFLICT(kind, ref_id) DO NOTHING
+            """,
+            (
+                settlement_id,
+                ref_id,
+                seller_address,
+                amount_ait,
+                fee_ait,
+                utc_now_iso(),
+                lock_tx_hash,
+            ),
+        )
+        if cursor.rowcount == 0:
+            conn.rollback()
+            return None
+        cursor.execute(
+            "INSERT OR IGNORE INTO exchange_monitor_marks (mark, detail, outcome) VALUES (?, ?, ?)",
+            (mark, mark_detail, "refunding"),
+        )
+        conn.commit()
+        return settlement_id
+    finally:
+        conn.close()
+
+
+def find_order_refund_by_lock_tx_hash(tx_hash: str) -> dict[str, Any] | None:
+    """The ``order_refund`` settlement anchored on this lock, if any.
+
+    The lock_tx_hash match is normalized — case- and 0x-insensitive —
+    because trade rows store the exchange's lowercase spelling while
+    order_refund rows carry the RPC wire form (#3364)."""
+    ref = str(tx_hash).strip()
+    bare = ref[2:] if ref[:2].lower() == "0x" else f"0x{ref}"
+    hash_candidates = sorted({ref.lower(), bare.lower()})
+    conn = _connect_db()
+    cursor = conn.cursor()
+    cursor.execute(
+        # column list is a hardcoded constant; values bound
+        f"SELECT {', '.join(_SETTLEMENT_SELECT_COLS)} FROM exchange_settlements "  # nosec
+        f"WHERE kind = 'order_refund' AND LOWER(lock_tx_hash) IN ({', '.join('?' for _ in hash_candidates)}) "
+        "ORDER BY created_at LIMIT 1",
+        hash_candidates,
+    )
+    row = cursor.fetchone()
+    conn.close()
+    return _row_to_settlement(row, _SETTLEMENT_SELECT_COLS)
 
 
 def _row_to_settlement(row: tuple | None, columns: list[str]) -> dict[str, Any] | None:
@@ -179,6 +266,7 @@ _SETTLEMENT_SELECT_COLS = [
     "refunded_at",
     "lock_tx_hash",
     "sweep_rebroadcasts",
+    "sweep_last_height",
     "resolved_by",
     "resolved_at",
     "operator_note",
@@ -214,16 +302,25 @@ def get_open_exchange_settlements() -> list[dict[str, Any]]:
     return [s for r in rows if (s := _row_to_settlement(r, _SETTLEMENT_SELECT_COLS)) is not None]
 
 
-def get_exchange_inflight_sweep() -> dict[str, Any] | None:
-    """The single in-flight exchange escrow sweep (settling/refunding), if any."""
+def get_exchange_inflight_sweep(exclude_id: str | None = None) -> dict[str, Any] | None:
+    """The single in-flight exchange escrow sweep (settling/refunding), if any.
+
+    ``exclude_id`` (#3371) skips one row *in SQL* — the old caller-side
+    ``LIMIT 1`` + compare could return the excluded row itself and mask a
+    SECOND in-flight settlement (the leg-2 residual the audit noted)."""
     conn = _connect_db()
     cursor = conn.cursor()
     placeholders = ", ".join("?" for _ in _EXCHANGE_SETTLEMENT_INFLIGHT_SWEEP_STATUSES)
-    cursor.execute(
-        # same literal-placeholder pattern
-        f"SELECT {', '.join(_SETTLEMENT_SELECT_COLS)} FROM exchange_settlements WHERE status IN ({placeholders}) LIMIT 1",  # nosec
-        _EXCHANGE_SETTLEMENT_INFLIGHT_SWEEP_STATUSES,
+    sql = (
+        f"SELECT {', '.join(_SETTLEMENT_SELECT_COLS)} FROM exchange_settlements "  # nosec
+        f"WHERE status IN ({placeholders})"
     )
+    params: list[Any] = list(_EXCHANGE_SETTLEMENT_INFLIGHT_SWEEP_STATUSES)
+    if exclude_id is not None:
+        sql += " AND id != ?"
+        params.append(exclude_id)
+    sql += " LIMIT 1"
+    cursor.execute(sql, params)
     row = cursor.fetchone()
     conn.close()
     return _row_to_settlement(row, _SETTLEMENT_SELECT_COLS)
@@ -292,6 +389,43 @@ def _exchange_sweep_blob_is_refund(escrow_out_tx: Any, buyer_address: Any, selle
     to = str(tx.get("to") or "").lower()
     seller = str(seller_address or "").lower()
     return bool(to and seller and to == seller)
+
+
+def exchange_trade_ids_in_eth_reserve() -> set[int]:
+    """ref_ids (trade ids) of ``kind='trade'`` settlements currently inside
+    the ETH reserve (#3367).
+
+    The exchange-side committed-trades sum must skip these — their buyer
+    ETH is already counted by ``get_exchange_pending_eth_reserve`` and
+    summing the trades mirror on top would double-reserve the same ETH.
+    ``order_refund`` rows carry no eth_amount and are excluded by kind."""
+    conn = _connect_db()
+    cursor = conn.cursor()
+    placeholders = ", ".join("?" for _ in _EXCHANGE_SETTLEMENT_RESERVE_STATUSES)
+    # placeholders are literal '?' generated from the constant; values bound
+    cursor.execute(
+        f"SELECT DISTINCT ref_id FROM exchange_settlements WHERE kind = 'trade' AND status IN ({placeholders})",  # nosec
+        _EXCHANGE_SETTLEMENT_RESERVE_STATUSES,
+    )
+    ids = {int(r[0]) for r in cursor.fetchall()}
+    conn.close()
+    return ids
+
+
+# Settlement statuses where the ETH release happened or may have happened —
+# mirrors _SELL_ETH_COMMITTED_STATUSES with the settlement-only
+# `needs_review_release` added. `refund_pending`/`queued_fee_refund` proved
+# no ETH left; `refunded`/`failed` are terminal-unpaid.
+_EXCHANGE_ETH_COMMITTED_STATUSES = (
+    "releasing",
+    "released",
+    "settling",
+    "settled",
+    "needs_review",
+    "needs_review_release",
+    "needs_review_sweep",
+    "queued_fee_settle",
+)
 
 
 def get_exchange_eth_committed_since(since_iso: str) -> Decimal:
@@ -388,12 +522,14 @@ def update_exchange_settlement(
     escrow_out_nonce: int | None = None,
     escrow_out_tx: str | None = None,
     sweep_rebroadcasts: int | None = None,
+    sweep_last_height: int | None = None,
     error: str | None = None,
     resolved_by: str | None = None,
     resolved_at: str | None = None,
     operator_note: str | None = None,
     expected_statuses: Collection[str] | None = None,
     clear_error: bool = False,
+    clear_escrow_intent: bool = False,
 ) -> bool:
     """Update a settlement row's status and optional lifecycle fields.
 
@@ -415,16 +551,80 @@ def update_exchange_settlement(
     ``clear_error`` (#3380) is the explicit clear COALESCE cannot express:
     a recovered/settled row must not keep its last error forever. It is
     mutually exclusive with ``error`` — pass one or the other.
+
+    ``clear_escrow_intent`` (#3365) NULLs ``escrow_out_nonce`` and
+    ``escrow_out_tx`` — the same COALESCE blind spot for the persisted
+    sweep intent. The admin ``redrive`` verb uses it after proving the
+    old intent dead so the monitor signs a fresh one; callers may not
+    combine it with ``escrow_out_nonce``/``escrow_out_tx`` arguments.
     """
     if status not in _EXCHANGE_SETTLEMENT_STATUSES:
         raise ValueError(f"unknown settlement status: {status!r}")
     if clear_error and error is not None:
         raise ValueError("clear_error and error are mutually exclusive")
+    if clear_escrow_intent and (escrow_out_nonce is not None or escrow_out_tx is not None):
+        raise ValueError("clear_escrow_intent cannot be combined with escrow_out_nonce/escrow_out_tx")
     if expected_statuses is not None and not expected_statuses:
         raise ValueError("expected_statuses must be non-empty when given — an empty set would disable the CAS")
     conn = _connect_db()
-    cursor = conn.cursor()
+    try:
+        rows_affected = _apply_exchange_settlement_update(
+            conn,
+            settlement_id,
+            status,
+            eth_tx_hash=eth_tx_hash,
+            release_nonce=release_nonce,
+            settle_ait_tx_hash=settle_ait_tx_hash,
+            settle_fee_tx_hash=settle_fee_tx_hash,
+            refund_tx_hash=refund_tx_hash,
+            escrow_out_nonce=escrow_out_nonce,
+            escrow_out_tx=escrow_out_tx,
+            sweep_rebroadcasts=sweep_rebroadcasts,
+            sweep_last_height=sweep_last_height,
+            error=error,
+            resolved_by=resolved_by,
+            resolved_at=resolved_at,
+            operator_note=operator_note,
+            expected_statuses=expected_statuses,
+            clear_error=clear_error,
+            clear_escrow_intent=clear_escrow_intent,
+        )
+        conn.commit()
+        return rows_affected > 0
+    finally:
+        conn.close()
 
+
+def _apply_exchange_settlement_update(
+    conn: sqlite3.Connection,
+    settlement_id: str,
+    status: str,
+    *,
+    eth_tx_hash: str | None = None,
+    release_nonce: int | None = None,
+    settle_ait_tx_hash: str | None = None,
+    settle_fee_tx_hash: str | None = None,
+    refund_tx_hash: str | None = None,
+    escrow_out_nonce: int | None = None,
+    escrow_out_tx: str | None = None,
+    sweep_rebroadcasts: int | None = None,
+    sweep_last_height: int | None = None,
+    error: str | None = None,
+    resolved_by: str | None = None,
+    resolved_at: str | None = None,
+    operator_note: str | None = None,
+    expected_statuses: Collection[str] | None = None,
+    clear_error: bool = False,
+    clear_escrow_intent: bool = False,
+) -> int:
+    """The UPDATE half of update_exchange_settlement on an already-open
+    connection — the caller owns the transaction boundary so a guarded
+    resolve can run the inflight check and the write atomically (#3371).
+    Returns cursor.rowcount."""
+    if clear_error and error is not None:
+        raise ValueError("clear_error and error are mutually exclusive")
+    if clear_escrow_intent and (escrow_out_nonce is not None or escrow_out_tx is not None):
+        raise ValueError("clear_escrow_intent cannot be combined with escrow_out_nonce/escrow_out_tx")
     timestamp_field = None
     if status in ("releasing", "released"):
         timestamp_field = "released_at"
@@ -446,9 +646,10 @@ def update_exchange_settlement(
                 settle_ait_tx_hash = COALESCE(?, settle_ait_tx_hash),
                 settle_fee_tx_hash = COALESCE(?, settle_fee_tx_hash),
                 refund_tx_hash = COALESCE(?, refund_tx_hash),
-                escrow_out_nonce = COALESCE(?, escrow_out_nonce),
-                escrow_out_tx = COALESCE(?, escrow_out_tx),
+                escrow_out_nonce = CASE WHEN ? THEN NULL ELSE COALESCE(?, escrow_out_nonce) END,
+                escrow_out_tx = CASE WHEN ? THEN NULL ELSE COALESCE(?, escrow_out_tx) END,
                 sweep_rebroadcasts = COALESCE(?, sweep_rebroadcasts),
+                sweep_last_height = COALESCE(?, sweep_last_height),
                 error = CASE WHEN ? THEN NULL ELSE COALESCE(?, error) END,
                 resolved_by = COALESCE(?, resolved_by),
                 resolved_at = COALESCE(?, resolved_at),
@@ -463,9 +664,12 @@ def update_exchange_settlement(
             settle_ait_tx_hash,
             settle_fee_tx_hash,
             refund_tx_hash,
+            1 if clear_escrow_intent else 0,
             escrow_out_nonce,
+            1 if clear_escrow_intent else 0,
             escrow_out_tx,
             sweep_rebroadcasts,
+            sweep_last_height,
             1 if clear_error else 0,
             error,
             resolved_by,
@@ -482,9 +686,10 @@ def update_exchange_settlement(
                 settle_ait_tx_hash = COALESCE(?, settle_ait_tx_hash),
                 settle_fee_tx_hash = COALESCE(?, settle_fee_tx_hash),
                 refund_tx_hash = COALESCE(?, refund_tx_hash),
-                escrow_out_nonce = COALESCE(?, escrow_out_nonce),
-                escrow_out_tx = COALESCE(?, escrow_out_tx),
+                escrow_out_nonce = CASE WHEN ? THEN NULL ELSE COALESCE(?, escrow_out_nonce) END,
+                escrow_out_tx = CASE WHEN ? THEN NULL ELSE COALESCE(?, escrow_out_tx) END,
                 sweep_rebroadcasts = COALESCE(?, sweep_rebroadcasts),
+                sweep_last_height = COALESCE(?, sweep_last_height),
                 error = CASE WHEN ? THEN NULL ELSE COALESCE(?, error) END,
                 resolved_by = COALESCE(?, resolved_by),
                 resolved_at = COALESCE(?, resolved_at),
@@ -498,9 +703,12 @@ def update_exchange_settlement(
             settle_ait_tx_hash,
             settle_fee_tx_hash,
             refund_tx_hash,
+            1 if clear_escrow_intent else 0,
             escrow_out_nonce,
+            1 if clear_escrow_intent else 0,
             escrow_out_tx,
             sweep_rebroadcasts,
+            sweep_last_height,
             1 if clear_error else 0,
             error,
             resolved_by,
@@ -514,11 +722,110 @@ def update_exchange_settlement(
         expected = tuple(expected_statuses)
         query += f" AND status IN ({', '.join('?' for _ in expected)})"
         params = (*params, *expected)
-    cursor.execute(query, params)
-    conn.commit()
-    rows_affected = cursor.rowcount
-    conn.close()
-    return rows_affected > 0
+    cursor = conn.execute(query, params)
+    return cursor.rowcount
+
+
+def _escrow_inflight_blocker(conn: sqlite3.Connection, exclude_settlement_id: str | None = None) -> dict[str, Any] | None:
+    """First in-flight escrow sweep across BOTH tables — exchange
+    settling/refunding rows plus bridge_sell_locks settling/refunding —
+    or None (#3371). Both tables live in this DB file and draw nonces
+    from the same escrow account, so the union is the monitor's
+    serialization domain; ``exclude_settlement_id`` skips the row being
+    resolved (it may itself sit in an in-flight status)."""
+    statuses = _EXCHANGE_SETTLEMENT_INFLIGHT_SWEEP_STATUSES
+    placeholders = ", ".join("?" for _ in statuses)
+    sql = (
+        f"SELECT 'exchange' AS lane, id AS ref, status FROM exchange_settlements "  # nosec
+        f"WHERE status IN ({placeholders})"
+    )
+    params: list[Any] = list(statuses)
+    if exclude_settlement_id is not None:
+        sql += " AND id != ?"
+        params.append(exclude_settlement_id)
+    sql += " LIMIT 1"
+    row = conn.execute(sql, params).fetchone()
+    if row is not None:
+        return {"lane": row[0], "id": row[1], "status": row[2]}
+    # bridge_sell_locks shares the settling/refunding inflight vocabulary —
+    # same statuses, different table (get_sell_inflight_sweep's domain).
+    row = conn.execute(
+        f"SELECT 'sell' AS lane, ait_tx_hash AS ref, status FROM bridge_sell_locks "  # nosec
+        f"WHERE status IN ({placeholders}) LIMIT 1",
+        statuses,
+    ).fetchone()
+    if row is not None:
+        return {"lane": row[0], "id": row[1], "status": row[2]}
+    return None
+
+
+def exchange_escrow_inflight_blocker(exclude_settlement_id: str | None = None) -> dict[str, Any] | None:
+    """Read-only two-table inflight union for admin dry-runs (#3371) —
+    the same domain the monitor's ``_inflight_sweep`` serializes on."""
+    conn = _connect_db()
+    try:
+        return _escrow_inflight_blocker(conn, exclude_settlement_id)
+    finally:
+        conn.close()
+
+
+def resolve_exchange_settlement_guarded(
+    settlement_id: str,
+    status: str,
+    *,
+    expected_statuses: Collection[str],
+    sweep_rebroadcasts: int | None = None,
+    clear_escrow_intent: bool = False,
+    error: str | None = None,
+    resolved_by: str | None = None,
+    resolved_at: str | None = None,
+    operator_note: str | None = None,
+) -> tuple[str, dict[str, Any] | None]:
+    """Atomic operator resolve into an in-flight sweep status (#3371).
+
+    ``BEGIN IMMEDIATE`` serializes against every other bridge.db writer —
+    the monitor's status writes included — so the inflight check and the
+    CAS write cannot interleave with a sweep starting on either lane.
+    Inside the transaction the two-table union (the monitor's
+    serialization domain) is checked; the write lands only when no
+    escrow sweep is in flight.
+
+    Returns ``("ok", None)`` on write, ``("inflight", blocker)`` when
+    another sweep holds the lane (blocker carries lane/id/status for the
+    refusal message), ``("cas_lost", None)`` when the row moved."""
+    if status not in _EXCHANGE_SETTLEMENT_STATUSES:
+        raise ValueError(f"unknown settlement status: {status!r}")
+    if not expected_statuses:
+        raise ValueError("expected_statuses must be non-empty — an empty set would disable the CAS")
+    conn = _connect_db()
+    try:
+        conn.execute("BEGIN IMMEDIATE")
+        blocker = _escrow_inflight_blocker(conn, settlement_id)
+        if blocker is not None:
+            conn.rollback()
+            return "inflight", blocker
+        rowcount = _apply_exchange_settlement_update(
+            conn,
+            settlement_id,
+            status,
+            sweep_rebroadcasts=sweep_rebroadcasts,
+            clear_escrow_intent=clear_escrow_intent,
+            error=error,
+            resolved_by=resolved_by,
+            resolved_at=resolved_at,
+            operator_note=operator_note,
+            expected_statuses=expected_statuses,
+        )
+        if rowcount == 0:
+            conn.rollback()
+            return "cas_lost", None
+        conn.commit()
+        return "ok", None
+    except Exception:
+        conn.rollback()
+        raise
+    finally:
+        conn.close()
 
 
 def insert_monitor_mark(mark: str, detail: str | None = None, outcome: str | None = None) -> bool:
@@ -538,11 +845,53 @@ def insert_monitor_mark(mark: str, detail: str | None = None, outcome: str | Non
     return inserted
 
 
+def delete_monitor_mark(mark: str) -> bool:
+    """Remove a monitor mark so the owning scan re-processes the artifact
+    on its next poll (#3369 admin redrive). Returns True when a row was
+    deleted."""
+    conn = _connect_db()
+    cursor = conn.cursor()
+    cursor.execute("DELETE FROM exchange_monitor_marks WHERE mark = ?", (mark,))
+    conn.commit()
+    deleted = cursor.rowcount > 0
+    conn.close()
+    return deleted
+
+
 def update_monitor_mark(mark: str, outcome: str) -> None:
     conn = _connect_db()
     conn.execute("UPDATE exchange_monitor_marks SET outcome = ? WHERE mark = ?", (outcome, mark))
     conn.commit()
     conn.close()
+
+
+def upsert_monitor_mark(mark: str, detail: str | None = None, outcome: str | None = None) -> None:
+    """Insert-or-refresh a mark — for state that legitimately changes
+    (the mirror-sync mark records which ledger status was last replayed,
+    #3373). Unlike ``insert_monitor_mark`` this updates ``detail``/
+    ``outcome`` on conflict."""
+    conn = _connect_db()
+    conn.execute(
+        "INSERT INTO exchange_monitor_marks (mark, detail, outcome) VALUES (?, ?, ?) "
+        "ON CONFLICT(mark) DO UPDATE SET detail = excluded.detail, outcome = excluded.outcome",
+        (mark, detail, outcome),
+    )
+    conn.commit()
+    conn.close()
+
+
+def monitor_marks_with_prefix(prefix: str) -> dict[str, dict[str, Any]]:
+    """All marks under ``prefix`` in ONE read — per-poll passes bulk-load
+    their skip-set instead of one query per history row (#3373)."""
+    conn = _connect_db()
+    try:
+        rows = conn.execute(
+            "SELECT mark, detail, outcome, created_at FROM exchange_monitor_marks WHERE mark LIKE ?",
+            (prefix + "%",),
+        ).fetchall()
+    finally:
+        conn.close()
+    return {r[0]: {"mark": r[0], "detail": r[1], "outcome": r[2], "created_at": r[3]} for r in rows}
 
 
 def monitor_mark(mark: str) -> dict[str, Any] | None:
