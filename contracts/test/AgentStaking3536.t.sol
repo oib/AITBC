@@ -102,7 +102,7 @@ contract AgentStaking3536Test is Test {
     function test_ExitGasIsFlatInJoinOrder() public {
         staking.addSupportedAgent(agentExit, AgentStaking.PerformanceTier.BRONZE);
 
-        uint256 lock = 1 days; // minimum the contract accepts
+        uint256 lock = 30 days; // #3549: shortest listed lock tier (1 days is rejected)
         uint256[] memory ids = new uint256[](N_LARGE);
         for (uint256 i = 0; i < N_LARGE; i++) {
             ids[i] = _stakeOn(agentExit, i, MIN_STAKE, lock);
@@ -185,13 +185,13 @@ contract AgentStaking3536Test is Test {
 
         address stakerP = _staker(0);
         address stayer = _staker(1);
-        uint256 idP = _stakeOn(agentRewards, 0, 100e18, 1 days);
+        uint256 idP = _stakeOn(agentRewards, 0, 100e18, 30 days); // #3549: listed tier
         _stakeOn(agentRewards, 1, 300e18, 30 days); // stays, keeps pool alive
 
         staking.distributeAgentEarnings(agentRewards, EARNINGS); // 1000e18, fee 0
 
         // stakerP is owed 250e18 (100 of 400 totalStaked). Exit fully.
-        vm.warp(block.timestamp + 9 days);
+        vm.warp(block.timestamp + 38 days); // past the 30-day lock + 7-day unbonding
         vm.prank(stakerP);
         staking.unbondStake(idP);
         vm.prank(stakerP);
