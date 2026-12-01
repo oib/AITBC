@@ -92,6 +92,25 @@ def test_sealed_default_path_under_config_dir(tmp_path: Path, monkeypatch: pytes
     assert resolve_secret("VALIDATOR_KEYS") == "vk-secret"
 
 
+def test_untraversable_credentials_dir_falls_back_to_env(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """#3801: EACCES probing the sealed file must not escape — env fallback."""
+    import aitbc.constants
+
+    monkeypatch.delenv("CREDENTIALS_DIRECTORY", raising=False)
+    monkeypatch.delenv("PROPOSER_KEY_CREDENTIAL_FILE", raising=False)
+    cred_dir = tmp_path / "credentials"
+    cred_dir.mkdir()
+    (cred_dir / "proposer-key").write_text("sealed")
+    monkeypatch.setattr(aitbc.constants, "CONFIG_DIR", tmp_path)
+    monkeypatch.setenv("PROPOSER_KEY", "env-secret")
+    cred_dir.chmod(0o000)
+    try:
+        assert credential_secret("PROPOSER_KEY") is None
+        assert resolve_secret("PROPOSER_KEY") == "env-secret"
+    finally:
+        cred_dir.chmod(0o700)
+
+
 def test_decrypt_failure_falls_back_to_env(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.delenv("CREDENTIALS_DIRECTORY", raising=False)
     sealed = tmp_path / "proposer-key.sealed"
