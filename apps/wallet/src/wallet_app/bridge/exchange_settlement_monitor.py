@@ -74,7 +74,6 @@ from .bridge_db import (
     insert_order_refund_with_lock_mark,
     monitor_mark,
     monitor_marks_with_prefix,
-    update_exchange_settlement,
 )
 from .exchange_settlement_driver import (
     _FEE_AIT as _FEE_AIT,
@@ -634,7 +633,10 @@ def _park_stranded_lock_refund(
     (``_process_settlement`` returns immediately — no auto-spend) but
     stays in the open worklist. ``seller_address`` stays empty when the
     tx carried no usable sender — the operator resolves the refund target
-    from the chain record."""
+    from the chain record. #3374: the row is inserted directly at
+    ``needs_review_sweep`` in one statement — the old insert-'locked' +
+    second unguarded update left a window where the same poll's drain
+    could auto-refund a row meant for operator review."""
     lock_ref = _lock_refund_ref_id(tx_hash)
     if lock_ref is None:
         logger.error(
@@ -655,16 +657,11 @@ def _park_stranded_lock_refund(
         amount_ait=amount_ait,
         fee_ait=Decimal(0),
         lock_tx_hash=tx_hash,
+        status="needs_review_sweep",
+        error=f"inbound lock could not take an order_refund row ({reason}) — operator refund needed",
     )
     if sid is None:
         return  # already parked — the UNIQUE pair deduped the re-scan
-    # No await between insert and update: the 'locked' insert can never be
-    # observed by the settlement driver, so the parked row is born terminal.
-    update_exchange_settlement(
-        sid,
-        "needs_review_sweep",
-        error=f"inbound lock could not take an order_refund row ({reason}) — operator refund needed",
-    )
     logger.error(
         "Order %s stranded lock %s (%s AIT) parked as settlement %s for operator refund — %s",
         order_id,

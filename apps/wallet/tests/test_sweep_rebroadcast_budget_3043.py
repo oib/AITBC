@@ -38,9 +38,9 @@ from wallet_app.bridge.bridge_db import (
 
 H = "0x" + "ab" * 32
 BLOB = json.dumps({"type": "TRANSFER", "nonce": 5, "to": "0x" + "d" * 40})
-TREASURY = "0x" + "33" * 40
-ESCROW = "0x" + "bb" * 40
-SHOP = "0x" + "44" * 40
+TREASURY = "0x" + "33" * 20
+ESCROW = "0x" + "bb" * 20
+SHOP = "0x" + "44" * 20
 
 
 @pytest.fixture
@@ -106,7 +106,7 @@ def _refunding_settlement(rebroadcasts: int = 0) -> dict:
     sid = insert_exchange_settlement(
         "trade",
         42,
-        buyer_address="0x" + "55" * 40,
+        buyer_address="0x" + "55" * 20,
         seller_address=SHOP,
         amount_ait=Decimal("10"),
         fee_ait=Decimal("0.05"),

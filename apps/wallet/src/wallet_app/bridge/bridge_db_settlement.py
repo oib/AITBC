@@ -94,6 +94,8 @@ def insert_exchange_settlement(
     eth_amount: Decimal | None = None,
     fee_ait: Decimal | None = None,
     lock_tx_hash: str | None = None,
+    status: str = "locked",
+    error: str | None = None,
 ) -> str | None:
     """Record a settlement for a trade (or an order refund). Returns the new
     row id, or None when (kind, ref_id) already exists — the UNIQUE pair
@@ -103,7 +105,10 @@ def insert_exchange_settlement(
     it as a dedupe, parking a false operator-refund row ahead of the real
     one (#3378). ON CONFLICT names the (kind, ref_id) arbiter explicitly —
     a PK/NOT NULL/CHECK violation raises instead of looking like a dedupe.
-    kind is still validated in Python so a caller bug fails before the DB."""
+    kind is still validated in Python so a caller bug fails before the DB.
+    ``status``/``error`` let a caller insert a born-terminal row in the
+    same statement (#3374) — a parked row must never exist as 'locked'
+    for even one commit."""
     if kind not in ("trade", "order_refund"):
         raise ValueError(f"unknown settlement kind: {kind!r}")
     import uuid
@@ -116,9 +121,9 @@ def insert_exchange_settlement(
         INSERT INTO exchange_settlements (
             id, kind, ref_id, buy_order_id, sell_order_id,
             buyer_address, seller_address, seller_eth_address,
-            amount_ait, eth_amount, fee_ait, status, created_at, lock_tx_hash
+            amount_ait, eth_amount, fee_ait, status, created_at, lock_tx_hash, error
         )
-        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'locked', ?, ?)
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
         ON CONFLICT(kind, ref_id) DO NOTHING
         """,
         (
@@ -133,8 +138,10 @@ def insert_exchange_settlement(
             amount_ait,
             eth_amount,
             fee_ait,
+            status,
             utc_now_iso(),
             lock_tx_hash,
+            error,
         ),
     )
     conn.commit()

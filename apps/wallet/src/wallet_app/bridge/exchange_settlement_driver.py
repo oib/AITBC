@@ -734,6 +734,21 @@ async def _escrow_sweep(
             if state == "wait":
                 return "deferred"
         to_address, amount_units, exs_ref = _expected_sweep(cfg, row)
+        try:
+            # #3374: strict parse — the lenient canonical_address lets
+            # str(None)→"none" through, and a parked order_refund with no
+            # sender would get an escrow transfer signed to "none".
+            to_address = canonical_address(str(to_address), strict=True)
+        except ValueError as e:
+            await _set_status_and_mirror(
+                cfg,
+                row,
+                "needs_review_sweep",
+                error=f"escrow sweep recipient does not parse as an address ({e}) — operator resolution needed",
+                expected_statuses={prior_status},
+            )
+            logger.error("Settlement %s: escrow sweep recipient invalid — refusing to sign: %s", row["id"], e)
+            return "bad_recipient"
         amount_ait = units_to_ait(amount_units)
         nonce, balance = await sellmon._account_view(cfg.escrow.escrow_address)
         required = amount_ait + _sweep_fee_ait()
