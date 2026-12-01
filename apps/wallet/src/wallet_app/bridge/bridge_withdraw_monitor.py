@@ -465,6 +465,55 @@ async def _update_status_with_retry(
     raise RuntimeError(f"could not persist withdrawal {ait_tx_hash} status {status}: {last_exc}")
 
 
+async def _enforce_release_caps(
+    ait_tx_hash: str,
+    amount_eth: Decimal,
+    balance: Decimal,
+    available: Decimal,
+    required: Decimal,
+    expected_statuses: Collection[str] | None,
+) -> None:
+    """Cap + reserve gate for the withdraw release lane (#3331, extracted for c901).
+
+    The same cap family the sell/exchange lanes enforce — a permissionless
+    withdraw must not take the whole unreserved float. Over-cap or
+    under-reserved rows park in 'insufficient_reserve' — reserve-counted and
+    re-driven by the pending-release drain — then raise ReserveQueuedError so
+    no caller resolves them as a release failure. Over-cap queues (never
+    refunds); the drain retries when the window or the float recovers.
+    """
+
+    async def _queue_reserve(reason: str) -> None:
+        await _update_status_with_retry(
+            ait_tx_hash,
+            "insufficient_reserve",
+            error=reason,
+            expected_statuses=expected_statuses,
+        )
+        raise ReserveQueuedError(reason)
+
+    if amount_eth > WITHDRAW_MAX_ETH_PER_TX:
+        await _queue_reserve(f"{amount_eth} ETH exceeds BRIDGE_WITHDRAW_MAX_ETH_PER_TX={WITHDRAW_MAX_ETH_PER_TX}")
+    since = (utc_now() - timedelta(hours=24)).isoformat()
+    if get_withdrawal_eth_committed_since(since) + amount_eth > WITHDRAW_MAX_ETH_PER_DAY:
+        await _queue_reserve(
+            f"{amount_eth} ETH exceeds BRIDGE_WITHDRAW_MAX_ETH_PER_DAY={WITHDRAW_MAX_ETH_PER_DAY} "
+            f"(committed {get_withdrawal_eth_committed_since(since)} ETH in 24h)"
+        )
+    if amount_eth > balance * WITHDRAW_MAX_PAYOUT_FRACTION:
+        await _queue_reserve(
+            f"{amount_eth} ETH exceeds BRIDGE_MAX_PAYOUT_FRACTION={WITHDRAW_MAX_PAYOUT_FRACTION} of float {balance}"
+        )
+    # ETH_WITHDRAW_MIN_RESERVE was parsed but never enforced on this lane —
+    # the release must leave that much unreserved float behind.
+    if available - required < ETH_WITHDRAW_MIN_RESERVE:
+        deficit = required + ETH_WITHDRAW_MIN_RESERVE - available
+        await _queue_reserve(
+            f"insufficient ETH reserve: deficit {deficit} — need {required} + "
+            f"{ETH_WITHDRAW_MIN_RESERVE} reserve, have {available}"
+        )
+
+
 async def _release_eth_for_withdrawal(
     withdrawal_id: str,
     ait_tx_hash: str,
@@ -508,42 +557,7 @@ async def _release_eth_for_withdrawal(
     # row and anything above ~half the float fails the gate.
     available = balance - _pending_eth_reserve(exclude_withdrawal=ait_tx_hash)
 
-    async def _queue_reserve(reason: str) -> None:
-        """#3331: park the row in 'insufficient_reserve' — reserve-counted
-        and re-driven by the pending-release drain — then raise so no
-        caller resolves it as a release failure."""
-        await _update_status_with_retry(
-            ait_tx_hash,
-            "insufficient_reserve",
-            error=reason,
-            expected_statuses=expected_statuses,
-        )
-        raise ReserveQueuedError(reason)
-
-    # #3331: the same cap family the sell/exchange lanes enforce — a
-    # permissionless withdraw must not take the whole unreserved float.
-    # Over-cap queues (never refunds); the drain retries when the window
-    # or the float recovers.
-    if amount_eth > WITHDRAW_MAX_ETH_PER_TX:
-        await _queue_reserve(f"{amount_eth} ETH exceeds BRIDGE_WITHDRAW_MAX_ETH_PER_TX={WITHDRAW_MAX_ETH_PER_TX}")
-    since = (utc_now() - timedelta(hours=24)).isoformat()
-    if get_withdrawal_eth_committed_since(since) + amount_eth > WITHDRAW_MAX_ETH_PER_DAY:
-        await _queue_reserve(
-            f"{amount_eth} ETH exceeds BRIDGE_WITHDRAW_MAX_ETH_PER_DAY={WITHDRAW_MAX_ETH_PER_DAY} "
-            f"(committed {get_withdrawal_eth_committed_since(since)} ETH in 24h)"
-        )
-    if amount_eth > balance * WITHDRAW_MAX_PAYOUT_FRACTION:
-        await _queue_reserve(
-            f"{amount_eth} ETH exceeds BRIDGE_MAX_PAYOUT_FRACTION={WITHDRAW_MAX_PAYOUT_FRACTION} of float {balance}"
-        )
-    # ETH_WITHDRAW_MIN_RESERVE was parsed but never enforced on this lane —
-    # the release must leave that much unreserved float behind.
-    if available - required < ETH_WITHDRAW_MIN_RESERVE:
-        deficit = required + ETH_WITHDRAW_MIN_RESERVE - available
-        await _queue_reserve(
-            f"insufficient ETH reserve: deficit {deficit} — need {required} + "
-            f"{ETH_WITHDRAW_MIN_RESERVE} reserve, have {available}"
-        )
+    await _enforce_release_caps(ait_tx_hash, amount_eth, balance, available, required, expected_statuses)
 
     key, error = _validate_release_key()
     if not key:
