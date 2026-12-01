@@ -154,6 +154,10 @@ class FakeEscrowRPC:
     def create(self, **_kwargs) -> dict:
         return {"lock_tx_hash": "0x" + "ab" * 32, "contract_id": "contract-1"}
 
+    def node_chain_info(self) -> dict:
+        # #3394: submit validates the caller chain against the served chain.
+        return {"chain_id": settings.default_chain_id, "supported_chains": [settings.default_chain_id]}
+
     def refund(self, job_id: str, *, reason: str = "timeout") -> str:
         self.refund_calls.append((job_id, reason))
         return f"0xrefund_{job_id}"

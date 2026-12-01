@@ -23,11 +23,13 @@ Exit codes:
 """
 
 import re
+import shlex
 import sys
 from pathlib import Path
 
 PORTS_DOC = Path("docs/reference/SERVICE_PORTS.md")
 POLICY_DOC = Path("docs/deployment/NETWORK_POLICY.md")
+AGENT_COORDINATOR_UNIT = Path("apps/agent-coordinator/aitbc-agent-coordinator.service")
 
 # Heading under which the policy lists what may be internet-reachable.
 AUTHORIZED_HEADING = "authorized public surfaces"
@@ -123,6 +125,39 @@ def _table_ports(path: Path, heading: str) -> set[int]:
     return ports
 
 
+def agent_coordinator_bind_is_pinned(unit: Path) -> bool:
+    """The coordinator ExecStart must carry the loopback pin itself.
+
+    systemd EnvironmentFile settings can override Environment assignments, so
+    an Environment= loopback grant is not a reliable pin. This reads only the
+    unit text; it never reads the referenced live EnvironmentFile.
+    """
+    in_service = False
+    commands: list[str] = []
+    for raw in unit.read_text(encoding="utf-8").splitlines():
+        line = raw.strip()
+        if line.startswith("[") and line.endswith("]"):
+            in_service = line == "[Service]"
+            continue
+        if in_service and line.startswith("ExecStart="):
+            commands.append(line.removeprefix("ExecStart="))
+    if len(commands) != 1:
+        return False
+    try:
+        command = shlex.split(commands[0])
+    except ValueError:
+        return False
+    return (
+        len(command) >= 2
+        and Path(command[1]).name == "aitbc-agent-coordinator-wrapper.py"
+        and command[2:]
+        == [
+            "--bind-host",
+            "127.0.0.1",
+        ]
+    )
+
+
 def main() -> int:
     repo = Path(__file__).resolve().parents[2]
     ports_doc, policy_doc = repo / PORTS_DOC, repo / POLICY_DOC
@@ -131,6 +166,10 @@ def main() -> int:
         if not doc.exists():
             print(f"Missing document: {doc.relative_to(repo)}")
             return 1
+
+    if not agent_coordinator_bind_is_pinned(repo / AGENT_COORDINATOR_UNIT):
+        print("Agent Coordinator ExecStart must pin --bind-host 127.0.0.1; EnvironmentFile overrides Environment settings.")
+        return 1
 
     allowed = _table_ports(policy_doc, AUTHORIZED_HEADING)
     acknowledged = _table_ports(policy_doc, DEVIATION_HEADING)
@@ -163,7 +202,7 @@ def main() -> int:
         print(f"  {name} ({port}) binds 0.0.0.0 but is not an authorized public surface")
     print(
         "\nWith no host firewall these are reachable from anywhere that can route\n"
-        "to the host. Pin the bind in the systemd unit and update\n"
+        "to the host. Pin the bind in the service command or application (EnvironmentFile can override Environment) and update\n"
         f"{PORTS_DOC}, or -- if the exposure is intended -- add the service to the\n"
         f"authorized surfaces in {POLICY_DOC} as a deliberate, reviewed decision.\n"
         "Adding it to 'Known deviations' only defers the work; do that solely when\n"

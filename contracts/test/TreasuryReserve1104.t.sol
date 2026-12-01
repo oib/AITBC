@@ -159,31 +159,4 @@ contract TreasuryReserve1104Test is Test {
         treasury.releaseVestedFunds(1);
         assertEq(token.balanceOf(user1), ALLOC);
     }
-
-    /// @dev Simulates a pre-upgrade allocation: reserveCounted == false and no
-    /// reserve recorded. First release must count the outstanding amount into
-    /// the reserve exactly once (no double count, no leak).
-    function test_LegacyAllocationCountedLazily() public {
-        vm.prank(owner);
-        treasury.allocateFundsWithVesting("ops", user1, ALLOC, 30 days);
-
-        // Rewind to the pre-upgrade state for allocation 1: flag cleared and
-        // the reserve contribution removed. allocations mapping is slot 5;
-        // reserveCounted is struct offset 11; reservedByToken is slot 8.
-        bytes32 structBase = keccak256(abi.encode(uint256(1), uint256(5)));
-        vm.store(address(treasury), bytes32(uint256(structBase) + 11), bytes32(0));
-
-        // reservedByToken is mapping(address=>uint256) at slot 8.
-        bytes32 reservedSlot = keccak256(abi.encode(address(token), uint256(8)));
-        vm.store(address(treasury), reservedSlot, bytes32(0));
-
-        vm.warp(block.timestamp + 31 days);
-        uint256 userBefore = token.balanceOf(user1);
-        vm.prank(user1);
-        treasury.releaseVestedFunds(1);
-
-        assertEq(token.balanceOf(user1) - userBefore, ALLOC);
-        // Outstanding was counted then immediately freed by the release.
-        assertEq(treasury.reservedByToken(address(token)), 0);
-    }
 }

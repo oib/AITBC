@@ -76,13 +76,31 @@ contract AgentTrio1123Test is Test {
     // --- AgentCommunication: bounded, pageable, clearable inboxes ---
 
     function testInboxCapEnforced() public {
-        for (uint256 i = 0; i < 100; i++) {
-            vm.prank(alice);
-            comm.sendMessage(bob, string.concat("m", vm.toString(i)));
+        // #3571: the per-sender quota (10) means filling the 100-deep inbox
+        // takes ten distinct senders.
+        for (uint256 s = 0; s < 10; s++) {
+            for (uint256 i = 0; i < 10; i++) {
+                vm.prank(address(uint160(0x100 + s)));
+                comm.sendMessage(bob, string.concat("m", vm.toString(i)));
+            }
         }
         vm.prank(alice);
         vm.expectRevert("Inbox full");
         comm.sendMessage(bob, "overflow");
+    }
+
+    function testPerSenderQuotaEnforced() public {
+        for (uint256 i = 0; i < 10; i++) {
+            vm.prank(alice);
+            comm.sendMessage(bob, string.concat("m", vm.toString(i)));
+        }
+        vm.prank(alice);
+        vm.expectRevert("Sender quota exceeded");
+        comm.sendMessage(bob, "one too many");
+
+        // A different sender is unaffected.
+        vm.prank(address(0xC));
+        comm.sendMessage(bob, "from someone else");
     }
 
     function testGetMessagesPaged() public {
@@ -101,9 +119,13 @@ contract AgentTrio1123Test is Test {
     }
 
     function testClearInboxUnblocksSenders() public {
-        for (uint256 i = 0; i < 100; i++) {
-            vm.prank(alice);
-            comm.sendMessage(bob, "spam");
+        // #3571: rotate senders to respect the per-sender quota while
+        // filling the inbox.
+        for (uint256 s = 0; s < 10; s++) {
+            for (uint256 i = 0; i < 10; i++) {
+                vm.prank(address(uint160(0x100 + s)));
+                comm.sendMessage(bob, "spam");
+            }
         }
         vm.prank(bob);
         comm.clearInbox();

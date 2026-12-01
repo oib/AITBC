@@ -48,6 +48,18 @@ def get_ai_service_url() -> str:
     return settings.ai_service_url.rstrip("/")
 
 
+def _ai_client(timeout: float) -> AITBCHTTPClient:
+    """Upstream client carrying the engine bearer (#3753).
+
+    The app on :8005 is the ``aitbc_ai`` job service, which requires
+    ``Authorization: Bearer`` — its proxy keys let this credential assert
+    the end-user ``client_id``, so per-user tenancy survives the hop.
+    Without ``AI_ENGINE_API_KEY`` every upstream call answers 401.
+    """
+    headers = {"Authorization": f"Bearer {settings.ai_engine_api_key}"} if settings.ai_engine_api_key else None
+    return AITBCHTTPClient(timeout=timeout, headers=headers)
+
+
 def _effective_client_id(user: dict[str, Any], client_id: str | None) -> str:
     """Bind client_id to the caller — a foreign id is a 403, admins may pass one."""
     if user.get("role") == "admin":
@@ -65,7 +77,7 @@ def submit_job(request: Request, req: JobCreate, user: AuthDep, client_id: str |
     effective_client_id = _effective_client_id(user, client_id)
     try:
         ai_url = get_ai_service_url()
-        client = AITBCHTTPClient(timeout=10.0)
+        client = _ai_client(timeout=10.0)
         job_data = req.model_dump()
         job_data["client_id"] = effective_client_id
         # payment_amount is Decimal — the wire payload needs JSON-native
@@ -87,7 +99,7 @@ def get_job(request: Request, job_id: str, user: AuthDep, client_id: str | None 
     effective_client_id = _effective_client_id(user, client_id)
     try:
         ai_url = get_ai_service_url()
-        client = AITBCHTTPClient(timeout=10.0)
+        client = _ai_client(timeout=10.0)
         return client.get(f"{ai_url}/jobs/{job_id}", params={"client_id": effective_client_id})
     except NetworkError as e:
         logger.error("AI service connection failed: %s", e)
@@ -104,7 +116,7 @@ def get_job_result(request: Request, job_id: str, user: AuthDep, client_id: str 
     effective_client_id = _effective_client_id(user, client_id)
     try:
         ai_url = get_ai_service_url()
-        client = AITBCHTTPClient(timeout=10.0)
+        client = _ai_client(timeout=10.0)
         return client.get(f"{ai_url}/jobs/{job_id}/result", params={"client_id": effective_client_id})
     except NetworkError as e:
         logger.error("AI service connection failed: %s", e)
@@ -121,7 +133,7 @@ def cancel_job(request: Request, job_id: str, user: AuthDep, client_id: str | No
     effective_client_id = _effective_client_id(user, client_id)
     try:
         ai_url = get_ai_service_url()
-        client = AITBCHTTPClient(timeout=10.0)
+        client = _ai_client(timeout=10.0)
         return client.post(f"{ai_url}/jobs/{job_id}/cancel", data={"client_id": effective_client_id})
     except NetworkError as e:
         logger.error("AI service connection failed: %s", e)
@@ -140,7 +152,7 @@ def list_jobs(
     effective_client_id = _effective_client_id(user, client_id)
     try:
         ai_url = get_ai_service_url()
-        client = AITBCHTTPClient(timeout=10.0)
+        client = _ai_client(timeout=10.0)
         params = {"client_id": effective_client_id, "limit": limit}
         if state:
             params["state"] = state
@@ -159,7 +171,7 @@ def health(request: Request) -> dict[str, Any]:
     """Health check for multi-modal RL router"""
     try:
         ai_url = get_ai_service_url()
-        client = AITBCHTTPClient(timeout=5.0)
+        client = _ai_client(timeout=5.0)
         response = client.get(f"{ai_url}/health")
         return {"status": "healthy", "router": "multi-modal-rl", "ai_service": response}
     except NetworkError:

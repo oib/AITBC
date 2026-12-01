@@ -24,12 +24,12 @@ contract GovernanceAgentWallet is Ownable {
         COORDINATOR
     }
 
-    // Agent state
+    // Agent state. #3613: reputation and votingPower were write-only dead
+    // fields after #1120 moved the reputation source to the DAO's agent
+    // registry — removed rather than kept as phantom state.
     struct AgentState {
         AgentRole role;
-        uint256 reputation;
         uint256 lastVote;
-        uint256 votingPower;
         bool isActive;
         address daoContract;
         mapping(uint256 => bool) votedProposals;
@@ -41,7 +41,6 @@ contract GovernanceAgentWallet is Ownable {
         bool autoVote;
         uint8 supportThreshold; // 0-255, higher means more likely to support
         uint256 minReputationToVote;
-        bool voteBasedOnRole;
         mapping(AgentDAO.ProposalType => uint8) roleVotingPreferences;
     }
 
@@ -54,7 +53,6 @@ contract GovernanceAgentWallet is Ownable {
     // Events
     event AgentRegistered(address indexed agent, AgentRole role, address dao);
     event VoteCast(uint256 indexed proposalId, bool support, string reason);
-    event ReputationUpdated(uint256 oldReputation, uint256 newReputation);
     event StrategyUpdated(bool autoVote, uint8 supportThreshold);
     event AutonomousVoteExecuted(uint256 indexed proposalId, bool support);
     event DelegationUpdated(address indexed delegatee);
@@ -145,10 +143,9 @@ contract GovernanceAgentWallet is Ownable {
         require(votingStrategy.autoVote, "Auto-vote disabled");
         require(!agentState.votedProposals[proposalId], "Already voted");
 
-        // Get proposal details from DAO
-        dao.getProposalType(proposalId);
-
-        // Determine vote based on strategy
+        // Determine vote based on strategy — _calculateAutonomousVote
+        // fetches the proposal type itself; the discarded getProposalType
+        // call that used to sit here was dead (#3613).
         bool support = _calculateAutonomousVote(proposalId);
 
         // Cast the vote

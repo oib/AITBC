@@ -6,7 +6,6 @@ import "@openzeppelin/contracts/access/Ownable.sol";
 import "@openzeppelin/contracts/security/ReentrancyGuard.sol";
 import "@openzeppelin/contracts/security/Pausable.sol";
 import "./ZKReceiptVerifier.sol";
-import "./Groth16Verifier.sol";
 import "./IEnergyPricing.sol";
 
 /**
@@ -19,7 +18,6 @@ contract AIPowerRental is Ownable, ReentrancyGuard, Pausable {
     // State variables
     IERC20 public paymentToken;
     ZKReceiptVerifier public zkVerifier;
-    Groth16Verifier public groth16Verifier;
     IEnergyPricing public energyPricing;
 
     uint256 public agreementCounter;
@@ -142,6 +140,18 @@ contract AIPowerRental is Ownable, ReentrancyGuard, Pausable {
         bool isProtected;
         uint256 createdAt;
         uint256 fundedAt;
+        /// @dev Funding-time oracle observations (#3523). The creation-time
+        /// fields above stay immutable so the stored energy terms remain
+        /// internally consistent with netEnergyFloor and quoteDigest; the
+        /// funding-time values are recorded here for auditability only.
+        uint256 fundedTbpWatts;
+        uint256 fundedEurPerKwh;
+        uint256 fundedAitPerEur;
+        uint256 fundedRateVersion;
+        uint256 fundedRateObservedAt;
+        uint256 fundedRateSubmittedAt;
+        string fundedRateSourceKind;
+        uint256 fundedProfileRevision;
         /// @dev Digest of the signed energy quote this agreement was created
         /// from (#3070 CRIT-1 chain side). The coordinator reads it back and
         /// compares it against the quote digest it verified, binding the
@@ -256,6 +266,13 @@ contract AIPowerRental is Ownable, ReentrancyGuard, Pausable {
     event ConsumerRevoked(address indexed consumer);
     event AgreementAccepted(uint256 indexed agreementId, address indexed provider);
     event DisputeExpired(uint256 indexed agreementId, uint256 settledAt);
+    event RentalCancelled(uint256 indexed agreementId, address indexed cancelledBy);
+    event EnergyPricingUpdated(address indexed energyPricing);
+    event FeeRecipientUpdated(address indexed feeRecipient);
+    event PlatformFeeUpdated(uint256 feePercentage);
+    event SLAPenaltyUpdated(uint256 penaltyBps);
+    event PerformanceSubmissionWindowUpdated(uint256 windowSeconds);
+    event RequireProtectedRentalsUpdated(bool required);
 
     // Modifiers
     modifier onlyAuthorizedProvider() {
@@ -298,10 +315,10 @@ contract AIPowerRental is Ownable, ReentrancyGuard, Pausable {
         // rather than pass, but the contract is permanently unusable either way.
         require(_paymentToken != address(0), "payment token cannot be zero address");
         require(_zkVerifier != address(0), "ZK verifier cannot be zero address");
-        require(_groth16Verifier != address(0), "groth16 verifier cannot be zero address");
+        // _groth16Verifier is accepted for deploy-script compatibility but
+        // unused — the contract never read it (#3528).
         paymentToken = IERC20(_paymentToken);
         zkVerifier = ZKReceiptVerifier(_zkVerifier);
-        groth16Verifier = Groth16Verifier(_groth16Verifier);
         feeRecipient = msg.sender;
         agreementCounter = 0;
     }
@@ -494,6 +511,14 @@ contract AIPowerRental is Ownable, ReentrancyGuard, Pausable {
             isProtected: true,
             createdAt: block.timestamp,
             fundedAt: 0,
+            fundedTbpWatts: 0,
+            fundedEurPerKwh: 0,
+            fundedAitPerEur: 0,
+            fundedRateVersion: 0,
+            fundedRateObservedAt: 0,
+            fundedRateSubmittedAt: 0,
+            fundedRateSourceKind: "",
+            fundedProfileRevision: 0,
             quoteDigest: _quoteDigest,
             fundingDeadline: block.timestamp + MAX_FUNDING_DELAY
         });
@@ -584,8 +609,10 @@ contract AIPowerRental is Ownable, ReentrancyGuard, Pausable {
             // here would re-price the quote: if the rate moved up, a valid
             // quote would be rejected; if it moved down, a below-floor quote
             // could be accepted. Use the pinned floor for the price check.
-            require(agreement.price >= terms.netEnergyFloor, "Price below pinned energy floor");
-            require(totalAmount <= terms.buyerMaxTotal, "Buyer cap exceeded at funding");
+            // The pinned-floor and buyer-cap re-checks that used to live here
+            // were tautologies: price, platformFee, netEnergyFloor and
+            // buyerMaxTotal are all immutable and the same inequalities were
+            // enforced at createProtectedRental (#3528).
 
             // Verify the profile is still enabled and the provider/model still
             // match, but do not re-price.
@@ -614,16 +641,19 @@ contract AIPowerRental is Ownable, ReentrancyGuard, Pausable {
             IEnergyPricing.EnergyRate memory rate = energyPricing.getEnergyRate();
             require(rate.enabled, "Energy rate disabled at funding");
 
-            // Snapshot the funding-time energy terms. The price and platform fee
-            // were frozen at creation and are not changed here.
-            terms.tbpWatts = profile.tbpWatts;
-            terms.eurPerKwh = profile.eurPerKwh;
-            terms.aitPerEur = rate.aitPerEur;
-            terms.rateVersion = rate.version;
-            terms.rateObservedAt = rate.observedAt;
-            terms.rateSubmittedAt = rate.submittedAt;
-            terms.rateSourceKind = rate.sourceKind;
-            terms.profileRevision = profile.revision;
+            // Snapshot the funding-time energy terms into the separate
+            // funded* fields (#3523). The creation-time snapshot, the pinned
+            // floor, and the quote digest stay immutable so the stored terms
+            // remain internally consistent; the price and platform fee were
+            // frozen at creation and are not changed here.
+            terms.fundedTbpWatts = profile.tbpWatts;
+            terms.fundedEurPerKwh = profile.eurPerKwh;
+            terms.fundedAitPerEur = rate.aitPerEur;
+            terms.fundedRateVersion = rate.version;
+            terms.fundedRateObservedAt = rate.observedAt;
+            terms.fundedRateSubmittedAt = rate.submittedAt;
+            terms.fundedRateSourceKind = rate.sourceKind;
+            terms.fundedProfileRevision = profile.revision;
             terms.fundedAt = block.timestamp;
         }
 
@@ -858,19 +888,28 @@ contract AIPowerRental is Ownable, ReentrancyGuard, Pausable {
         // distinction was accidental. Now every non-true outcome — revert,
         // malformed returndata, or an explicit false — lands in the same
         // unverified path: metrics recorded, withinSLA=false, no SLA credit.
-        bool proofValid = false;
-        try zkVerifier.verifyPerformanceProof(
-            _agreementId,
-            _responseTime,
-            _accuracy,
-            _availability,
-            _computePower,
-            _zkProof
-        ) returns (bool valid) {
-            proofValid = valid;
-        } catch {
-            proofValid = false;
-        }
+        // #3522: try/catch does not catch return-data decode failures — a
+        // verifier returning empty or short returndata reverts the whole
+        // submission despite the documented unverified path. The
+        // low-level staticcall + explicit length check treats any response
+        // shorter than a bool word as unverified.
+        (bool callOk, bytes memory ret) = address(zkVerifier).staticcall(
+            abi.encodeWithSignature(
+                "verifyPerformanceProof(uint256,uint256,uint256,uint256,uint256,bytes)",
+                _agreementId,
+                _responseTime,
+                _accuracy,
+                _availability,
+                _computePower,
+                _zkProof
+            )
+        );
+        // Compare the raw word instead of abi.decode: a malformed 32-byte
+        // word that is neither 0 nor 1 would make abi.decode itself revert,
+        // reintroducing the very hole this fixes. Only the canonical true
+        // encoding counts as verified.
+        bool proofValid =
+            callOk && ret.length >= 32 && abi.decode(ret, (bytes32)) == bytes32(uint256(1));
 
         if (!proofValid) {
             agreement.performance = PerformanceMetrics({
@@ -971,6 +1010,16 @@ contract AIPowerRental is Ownable, ReentrancyGuard, Pausable {
         disputes[_agreementId].resolutionAmount = _resolutionAmount;
         agreementPaidOut[_agreementId] = deposit;
 
+        // #3515: Disputed is not terminal — resolveDispute paid or refunded
+        // the whole deposit but left status Disputed, and the coordinator's
+        // funded-readback accepts status 3, so a dispute-refunded agreement
+        // could pass as still escrowed. Provider win settles like a completed
+        // rental; consumer win unwinds like a cancellation (the deposit was
+        // already distributed above).
+        agreement.status = _resolveInFavorOfProvider
+            ? RentalStatus.Completed
+            : RentalStatus.Cancelled;
+
         address winner = _resolveInFavorOfProvider ? agreement.provider : agreement.consumer;
 
         if (_resolutionAmount > 0) {
@@ -1019,6 +1068,7 @@ contract AIPowerRental is Ownable, ReentrancyGuard, Pausable {
     {
         RentalAgreement storage agreement = rentalAgreements[_agreementId];
         agreement.status = RentalStatus.Cancelled;
+        emit RentalCancelled(_agreementId, msg.sender);
     }
 
     /**
@@ -1042,6 +1092,7 @@ contract AIPowerRental is Ownable, ReentrancyGuard, Pausable {
     function setEnergyPricing(address _energyPricing) external onlyOwner {
         require(_energyPricing != address(0), "Energy pricing cannot be zero address");
         energyPricing = IEnergyPricing(_energyPricing);
+        emit EnergyPricingUpdated(_energyPricing);
     }
 
     /**
@@ -1065,6 +1116,7 @@ contract AIPowerRental is Ownable, ReentrancyGuard, Pausable {
     function setFeeRecipient(address _feeRecipient) external onlyOwner {
         require(_feeRecipient != address(0), "Fee recipient cannot be zero address");
         feeRecipient = _feeRecipient;
+        emit FeeRecipientUpdated(_feeRecipient);
     }
 
     /**
@@ -1074,6 +1126,7 @@ contract AIPowerRental is Ownable, ReentrancyGuard, Pausable {
     function updatePlatformFee(uint256 _newFee) external onlyOwner {
         require(_newFee <= 1000, "Fee too high"); // Max 10%
         platformFeePercentage = _newFee;
+        emit PlatformFeeUpdated(_newFee);
     }
 
     /**
@@ -1084,6 +1137,7 @@ contract AIPowerRental is Ownable, ReentrancyGuard, Pausable {
     function updateSLAPenaltyBps(uint256 _bps) external onlyOwner {
         require(_bps <= 10000, "Penalty too high");
         slaPenaltyBps = _bps;
+        emit SLAPenaltyUpdated(_bps);
     }
 
     /**
@@ -1094,6 +1148,7 @@ contract AIPowerRental is Ownable, ReentrancyGuard, Pausable {
     function updatePerformanceSubmissionWindow(uint256 _window) external onlyOwner {
         require(_window >= 1 hours && _window <= 30 days, "Window out of range");
         performanceSubmissionWindow = _window;
+        emit PerformanceSubmissionWindowUpdated(_window);
     }
 
     /**
@@ -1102,6 +1157,7 @@ contract AIPowerRental is Ownable, ReentrancyGuard, Pausable {
      */
     function setRequireProtectedRentals(bool _required) external onlyOwner {
         requireProtectedRentals = _required;
+        emit RequireProtectedRentalsUpdated(_required);
     }
 
     // View functions

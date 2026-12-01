@@ -188,6 +188,9 @@ npx hardhat run scripts/deploy-mainnet.js --network mainnet
 # and commit the deployment record
 ```
 
+`security-analysis.sh` is a ZKReceiptVerifier-only pre-deployment gate; a
+passing run is not an all-contract approval or a deployment verdict.
+
 ### Deployment Safety
 
 Mainnet deployment includes:

@@ -16,8 +16,9 @@ others:
 1. Escrow lock scan — sealed TRANSFERs to ``AIT_SELL_ESCROW`` whose
    ``payload.sell_quote`` is an order id (``sellq_*`` belongs to the ETH-7
    sell lane) are posted as ``order_funded``. Locks on orders that cannot
-   take them (unknown, already funded by another tx, closed) get a
-   ``order_refund`` settlement row that sweeps the lock back to its sender.
+   take them (unknown, already funded by another tx, closed, non-SELL —
+   #3370) get an ``order_refund`` settlement row that sweeps the lock back
+   to its sender.
 2. Prepay scan — ``eth_deposits`` rows at status ``exchange_prepay``,
    written by the deposit monitor when an inbound ETH transfer carries an
    ``EXCHANGE_DEPOSIT:<addr>`` input tag, are posted as ``prepaid_credit``;
@@ -63,14 +64,17 @@ from aitbc.utils import units_to_ait
 from . import bridge_withdraw_monitor as wdm
 from . import sell_escrow_monitor as sellmon
 from .bridge_db import (
+    exchange_trade_ids_in_eth_reserve,
+    find_order_refund_by_lock_tx_hash,
     get_exchange_settlement,
     get_open_exchange_settlements,
     get_sell_lock_by_ait_tx_hash,
     init_db,
     insert_exchange_settlement,
     insert_monitor_mark,
+    insert_order_refund_with_lock_mark,
     monitor_mark,
-    update_exchange_settlement,
+    monitor_marks_with_prefix,
 )
 from .exchange_settlement_driver import (
     _FEE_AIT as _FEE_AIT,
@@ -132,6 +136,7 @@ class ExchangeCfg:
     poll_interval: int
     max_eth_per_tx: Decimal
     max_eth_per_day: Decimal
+    release_deadline_seconds: int
     seal_depth: int
     min_reserve_eth: Decimal
     max_payout_fraction: Decimal
@@ -166,11 +171,16 @@ def _exchange_config() -> ExchangeCfg:
         poll_interval=sellmon._positive_int_env("EXCHANGE_SETTLEMENT_POLL_INTERVAL", "30"),
         max_eth_per_tx=sellmon._decimal_env("EXCHANGE_SETTLEMENT_MAX_ETH_PER_TX", "0.05"),
         max_eth_per_day=sellmon._decimal_env("EXCHANGE_SETTLEMENT_MAX_ETH_PER_DAY", "0.5"),
+        # #3368: pre-release rows older than this refund instead of parking
+        # forever — the sell lane's SELL_RELEASE_DEADLINE equivalent.
+        release_deadline_seconds=sellmon._positive_int_env("EXCHANGE_SETTLEMENT_RELEASE_DEADLINE", "3600"),
         # #2895: same positivity gate as the sell lane — 0/negative
         # silently disabled the canonical-depth recheck.
         seal_depth=sellmon._positive_int_env("EXCHANGE_SETTLEMENT_SEAL_DEPTH", os.getenv("BRIDGE_CONFIRMATIONS", "3")),
         min_reserve_eth=sellmon._decimal_env("ETH_WITHDRAW_MIN_RESERVE", "0.005"),
-        max_payout_fraction=sellmon._decimal_env("BRIDGE_MAX_PAYOUT_FRACTION", "0.5"),
+        # #3357: same 0 < f <= 1 bound the sell lane enforces — one env
+        # var, one rule.
+        max_payout_fraction=sellmon._payout_fraction_env(),
     )
 
 
@@ -186,6 +196,8 @@ def exchange_config_status() -> tuple[bool, str]:
         _exchange_config()
     except ValueError as e:
         return (False, str(e))
+    if not wdm.release_lane_role_allows():
+        return (False, "BLOCKCHAIN_MODE is not 'hub' — release lanes are hub-only (#3336)")
     return (True, "")
 
 
@@ -241,7 +253,9 @@ def exchange_prepaid_float_liability() -> Decimal:
     spendable balance never yet debited to an order.
 
     Read ``mode=ro`` like every other exchange.db access here. A missing
-    database (exchange not provisioned on this node) is zero liability.
+    database is zero liability only while the exchange lane is disabled —
+    with ``EXCHANGE_SETTLEMENT_ENABLED`` on, a missing file means the
+    reserve cannot see custodied prepaid and fails closed (#3377).
 
     #3072: a read failure must NOT coerce to zero — the reserve is the
     float gate, and a fault that hides custodied liabilities converts an
@@ -262,7 +276,7 @@ def exchange_prepaid_float_liability() -> Decimal:
     try:
         probe_fd = os.open(path, os.O_RDONLY)
     except FileNotFoundError:
-        return Decimal("0")
+        return _missing_exchange_db_liability(path)
     else:
         os.close(probe_fd)
     conn = sqlite3.connect(f"file:{path}?mode=ro", uri=True, timeout=10)
@@ -276,6 +290,84 @@ def exchange_prepaid_float_liability() -> Decimal:
     finally:
         conn.close()
     return max(Decimal("0"), deposits - committed)
+
+
+def exchange_committed_unsettled_eth(exclude_trade_id: int | None = None) -> Decimal:
+    """Buyer ETH still committed to matched trades that have not settled
+    or been refunded — the exchange-side reserve term #3367 adds to
+    ``_pending_eth_reserve``.
+
+    ``exchange_settlements`` rows only exist once ``_ensure_trade_rows``
+    can derive them — a seller with no payout address, an unlinked trade,
+    or the match-to-row window leaves committed buyer ETH invisible to
+    the row-based reserve, and refund-lane/'failed' rows sit outside the
+    reserve statuses while ``prepaid_debits.committed_eth`` still holds
+    the cost. ``trades.total`` for every non-terminal ``settlement_state``
+    is the authoritative committed-but-unsettled amount: 'settled' paid
+    the ETH out and 'refunded' released the debit; everything else —
+    including 'failed' — is still owed to seller or buyer and must stay
+    reserved against withdrawals and sell releases.
+
+    Trades already covered by a reserve-status settlement row are skipped
+    (``exchange_trade_ids_in_eth_reserve``) so the same ETH is not
+    reserved twice; ``exclude_trade_id`` lets a release pass discount the
+    trade it is about to pay — same #2894 rationale as
+    ``exclude_settlement``.
+
+    Read ``mode=ro`` with the same probe/error contract as
+    ``exchange_prepaid_float_liability`` — including the #3377 missing-db
+    rule: zero liability only while the exchange lane is disabled,
+    fail-closed via ``ReserveUnknownError`` when it is enabled."""
+    path = _exchange_db_path()
+    try:
+        probe_fd = os.open(path, os.O_RDONLY)
+    except FileNotFoundError:
+        return _missing_exchange_db_liability(path)
+    else:
+        os.close(probe_fd)
+    covered = exchange_trade_ids_in_eth_reserve()
+    if exclude_trade_id is not None:
+        covered = covered | {exclude_trade_id}
+    conn = sqlite3.connect(f"file:{path}?mode=ro", uri=True, timeout=10)
+    try:
+        total = Decimal("0")
+        for trade_id, amount in conn.execute(
+            "SELECT id, total FROM trades WHERE settlement_state IS NOT NULL "
+            "AND settlement_state NOT IN ('settled', 'refunded')"
+        ):
+            if int(trade_id) in covered:
+                continue
+            total += Decimal(str(amount))
+    finally:
+        conn.close()
+    return total
+
+
+_exchange_db_unprovisioned_logged = False
+
+
+def _missing_exchange_db_liability(path: str) -> Decimal:
+    """#3377: a missing exchange.db is zero liability ONLY while the
+    exchange lane is off. With ``EXCHANGE_SETTLEMENT_ENABLED`` on, the
+    lane is live and the file must exist — a miss means the wallet's
+    ``EXCHANGE_DATABASE_URL`` (in the dedicated ``aitbc-wallet.env``)
+    diverged from the exchange service's ``aitbc-exchange.env``, so the
+    prepaid liability is UNKNOWN and the reserve fails closed via
+    ``ReserveUnknownError``. The unprovisioned case is logged once per
+    process — ``_pending_eth_reserve`` evaluates this on every payout
+    check."""
+    global _exchange_db_unprovisioned_logged
+    if exchange_feature_enabled():
+        raise wdm.ReserveUnknownError(
+            f"exchange settlement lane enabled but exchange.db missing at {path} — prepaid liability unknown"
+        )
+    if not _exchange_db_unprovisioned_logged:
+        _exchange_db_unprovisioned_logged = True
+        logger.warning(
+            "exchange.db not found at %s and the exchange settlement lane is disabled — prepaid liability treated as zero",
+            path,
+        )
+    return Decimal("0")
 
 
 async def _post_event(cfg: ExchangeCfg, payload: dict[str, Any]) -> tuple[int, dict[str, Any]]:
@@ -348,53 +440,63 @@ def _units_to_ticks(units: int) -> int:
 async def _scan_order_locks(cfg: ExchangeCfg, head: int | None) -> dict[str, int]:
     """Post ``order_funded`` for fresh escrow locks bound to orders; create
     ``order_refund`` rows for locks an order cannot take. Every processed
-    lock tx is marked so re-scanning the full history is cheap — including a
+    lock tx is marked so the bounded re-check window stays cheap — including a
     lock at/below the refund sweep fee (``below_fee``): the mark is terminal,
     logged once at WARNING and left for operator review rather than re-evaluated
     every poll."""
-    txs = await sellmon._fetch_transfers(cfg.escrow.escrow_address, limit=0)
+    txs = await sellmon._fetch_transfers_scan(cfg.escrow.escrow_address)
     stats = {"scanned": 0, "funded": 0, "refunds": 0, "http_refused": 0}
     for tx in txs:
+        await _scan_order_lock_tx(cfg, tx, head, stats)
+    return stats
+
+
+async def _scan_order_lock_tx(cfg: ExchangeCfg, tx: dict[str, Any], head: int | None, stats: dict[str, int]) -> None:
+    """Classify and ledger one escrow-touching tx for the order-lock scan —
+    per-row containment: one bad tx must not strand the scan tail behind
+    the cursor."""
+    try:
         recipient = tx.get("recipient") or tx.get("to") or ""
         if recipient.lower() != cfg.escrow.escrow_address.lower():
-            continue
+            return
         if not wdm.tx_sealed_confirmed(tx):
-            continue  # not sealed, or sealed-but-failed — no value moved (#1916)
+            return  # not sealed, or sealed-but-failed — no value moved (#1916)
         payload = tx.get("payload") or {}
         order_id = _exchange_order_id(payload.get("sell_quote"))
         if order_id is None:
-            continue
+            return
         tx_hash = tx.get("tx_hash") or tx.get("hash") or ""
         if not tx_hash:
-            continue
+            return
         # #3343: first durable claim wins. If the sell lane already ledgered
         # this lock (claimed while EXCHANGE_SETTLEMENT_ENABLED was off), the
         # exchange lane must not fund or refund it — that would spend the
         # same escrowed AIT twice.
         if get_sell_lock_by_ait_tx_hash(tx_hash) is not None:
-            continue
+            return
         stats["scanned"] += 1
         if monitor_mark(f"lock:{tx_hash}") is not None:
-            continue
+            return
         sender = tx.get("sender") or tx.get("from") or ""
         order = _ro_one(
             cfg,
-            "SELECT status, funded_state, backing_tx_hash, user_address FROM orders WHERE id = ?",
+            "SELECT status, funded_state, backing_tx_hash, user_address, order_type FROM orders WHERE id = ?",
             (order_id,),
         )
         try:
             outcome = await _order_lock_outcome(cfg, order, tx, order_id, sender, tx_hash, head, stats)
         except Exception as e:  # noqa: BLE001 - unmarked item retried next poll — a failed lock must not kill the lane
             logger.error("order-lock handling failed for %s on order %s: %s", tx_hash, order_id, e)
-            continue  # unmarked — retried next poll
+            return  # unmarked — retried next poll
         if outcome is None:
             # Refused locks retry next poll. below_fee marks like every
             # other terminal outcome — a permanent dust lock must not be
             # re-evaluated forever (CLEAN-1); the mark keeps it visible
             # for operator review instead of silently stranding it.
-            continue
+            return
         insert_monitor_mark(f"lock:{tx_hash}", detail=sender, outcome=outcome)
-    return stats
+    except Exception as e:  # noqa: BLE001 - row containment — one bad tx must not strand the scan tail behind the cursor
+        logger.error("Order-lock scan failed on tx %s: %s", tx.get("tx_hash") or tx.get("hash"), e)
 
 
 async def _lock_refund(
@@ -424,7 +526,9 @@ async def _lock_refund(
             _sweep_fee_ait(),
         )
         return "below_fee"
-    outcome = await _ensure_order_refund(cfg, order_id, sender, lock_ait, tx_hash, remainder=False, owner_lock=owner_lock)
+    outcome = await _ensure_order_refund(
+        cfg, order_id, sender, lock_ait, tx_hash, remainder=False, owner_lock=owner_lock, lock_mark=True
+    )
     if outcome == "refunding":
         stats["refunds"] += 1
     return outcome
@@ -455,7 +559,12 @@ async def _order_lock_outcome(
     if _norm_tx_hash(order["backing_tx_hash"]) == _norm_tx_hash(tx_hash):
         return "recorded"
     owner_lock = _sender_owns_order(sender, order["user_address"])
-    if order["status"] == "open" and order["funded_state"] == "unfunded" and owner_lock:
+    # #3370: order_funded only ever applies to SELL orders — a lock naming
+    # the owner's own open, unfunded BUY order passes every local check but
+    # the exchange answers a deterministic 400 forever. Non-SELL orders go
+    # straight to the lock-refund path; the AIT returns to its sender
+    # instead of being re-posted every poll.
+    if order["status"] == "open" and order["funded_state"] == "unfunded" and owner_lock and order["order_type"] == "SELL":
         event: dict[str, Any] = {
             "event": "order_funded",
             "order_id": order_id,
@@ -468,8 +577,10 @@ async def _order_lock_outcome(
         if status_code == 200:
             stats["funded"] += 1
             return "funded"
-        if status_code in (404, 409):
-            # Order gone or lock can't cover it — the AIT goes back.
+        if status_code in (400, 404, 409):
+            # Order gone, lock can't cover it, or a deterministic refusal
+            # (e.g. "order_funded applies to SELL orders" — #3370) — the
+            # answer cannot change on retry, so the AIT goes back.
             return await _lock_refund(cfg, order_id, sender, lock_ait, tx_hash, stats, owner_lock=True)
         # Any other refusal (5xx, 401/403, the flag-off 503) is transient or a
         # misconfiguration — marking it would drop the lock from the scan
@@ -505,6 +616,7 @@ async def _ensure_order_refund(
     *,
     remainder: bool,
     owner_lock: bool = False,
+    lock_mark: bool = False,
 ) -> str:
     """Create the order_refund row returning this lock to its sender.
 
@@ -520,20 +632,43 @@ async def _ensure_order_refund(
     an *owner*-sender lock (same sender check as crediting) still gets its
     refund — the row falls back to a lock-hash-derived ref_id below −2**59,
     disjoint from every order/trade id and deterministic per lock, so a
-    re-scan dedupes onto it. A stranger's lock never gets the fallback."""
+    re-scan dedupes onto it. A stranger's lock never gets the fallback.
+
+    #3364: one refund per lock, whatever ref_id slot it took — a second
+    order_refund row anchored on the same normalized ``lock_tx_hash``
+    would be refunded alongside the first (the mark-failure rescan path).
+    And when ``lock_mark`` is set the ``lock:<hash>`` dedupe mark commits
+    in the SAME transaction as the refund row, so a failed mark write can
+    never reopen the insert window."""
     if not sender:
         logger.error("Lock %s on order %s has no sender — cannot refund", tx_hash, order_id)
         _park_stranded_lock_refund(order_id, "", amount_ait, tx_hash, "lock tx carried no sender")
         return "no_sender"
+    if find_order_refund_by_lock_tx_hash(tx_hash) is not None:
+        return "duplicate"
+
+    def _insert(ref_id: int) -> str | None:
+        if lock_mark:
+            return insert_order_refund_with_lock_mark(
+                ref_id,
+                seller_address=canonical_address(sender),
+                amount_ait=amount_ait,
+                fee_ait=Decimal(0),
+                lock_tx_hash=tx_hash,
+                mark=f"lock:{tx_hash}",
+                mark_detail=sender,
+            )
+        return insert_exchange_settlement(
+            "order_refund",
+            ref_id,
+            seller_address=canonical_address(sender),
+            amount_ait=amount_ait,
+            fee_ait=Decimal(0),
+            lock_tx_hash=tx_hash,
+        )
+
     ref_id = order_id if remainder else -order_id
-    row_id = insert_exchange_settlement(
-        "order_refund",
-        ref_id,
-        seller_address=canonical_address(sender),
-        amount_ait=amount_ait,
-        fee_ait=Decimal(0),
-        lock_tx_hash=tx_hash,
-    )
+    row_id = _insert(ref_id)
     lock_keyed = False
     if row_id is None and not remainder and owner_lock:
         lock_ref = _lock_refund_ref_id(tx_hash)
@@ -545,14 +680,7 @@ async def _ensure_order_refund(
             )
             return "duplicate"
         ref_id = lock_ref
-        row_id = insert_exchange_settlement(
-            "order_refund",
-            ref_id,
-            seller_address=canonical_address(sender),
-            amount_ait=amount_ait,
-            fee_ait=Decimal(0),
-            lock_tx_hash=tx_hash,
-        )
+        row_id = _insert(ref_id)
         lock_keyed = row_id is not None
     if row_id is None:
         logger.error(
@@ -592,7 +720,10 @@ def _park_stranded_lock_refund(
     (``_process_settlement`` returns immediately — no auto-spend) but
     stays in the open worklist. ``seller_address`` stays empty when the
     tx carried no usable sender — the operator resolves the refund target
-    from the chain record."""
+    from the chain record. #3374: the row is inserted directly at
+    ``needs_review_sweep`` in one statement — the old insert-'locked' +
+    second unguarded update left a window where the same poll's drain
+    could auto-refund a row meant for operator review."""
     lock_ref = _lock_refund_ref_id(tx_hash)
     if lock_ref is None:
         logger.error(
@@ -613,16 +744,11 @@ def _park_stranded_lock_refund(
         amount_ait=amount_ait,
         fee_ait=Decimal(0),
         lock_tx_hash=tx_hash,
+        status="needs_review_sweep",
+        error=f"inbound lock could not take an order_refund row ({reason}) — operator refund needed",
     )
     if sid is None:
         return  # already parked — the UNIQUE pair deduped the re-scan
-    # No await between insert and update: the 'locked' insert can never be
-    # observed by the settlement driver, so the parked row is born terminal.
-    update_exchange_settlement(
-        sid,
-        "needs_review_sweep",
-        error=f"inbound lock could not take an order_refund row ({reason}) — operator refund needed",
-    )
     logger.error(
         "Order %s stranded lock %s (%s AIT) parked as settlement %s for operator refund — %s",
         order_id,
@@ -640,10 +766,12 @@ def _park_stranded_lock_refund(
 
 async def _scan_prepay_credits(cfg: ExchangeCfg, head: int | None) -> dict[str, int]:
     """Post ``prepaid_credit`` for exchange-prepay deposits. The
-    ``exchange_monitor_marks`` table dedupes per tx hash: a 409 is
-    recorded 'unattributable' (unregistered node) and a 400 'rejected'
-    (deterministic refusal — bad tag text can never credit), so neither
-    retries forever; 401/5xx stay unmarked for the next poll.
+    ``exchange_monitor_marks`` table dedupes per tx hash: a 409 for a
+    node with no ``node_registry`` row is recorded 'unattributable' and
+    a 400 'rejected' (deterministic refusal — bad tag text can never
+    credit), so neither retries forever; a 409 for a seeded/suspended
+    node stays unmarked and retries (#3369), and 401/5xx stay unmarked
+    for the next poll.
 
     ``head`` is this poll's already-fetched chain height, stamped on the
     event like ``order_funded`` does (#3047): the exchange fails closed
@@ -652,11 +780,9 @@ async def _scan_prepay_credits(cfg: ExchangeCfg, head: int | None) -> dict[str, 
     posts — the endpoint falls back to its own probe and 503s (unmarked,
     retried) only when BOTH sides are blind."""
     conn_rows = _bridge_db_prepay_rows()
-    stats = {"scanned": 0, "credited": 0, "unattributable": 0, "rejected": 0}
+    stats = {"scanned": 0, "credited": 0, "unattributable": 0, "rejected": 0, "ineligible": 0}
     for tx_hash, node_address, amount_eth in conn_rows:
         stats["scanned"] += 1
-        if monitor_mark(f"credit:{tx_hash}") is not None:
-            continue
         if not node_address:
             # Tag carried no address at all — nothing to credit ever.
             insert_monitor_mark(f"credit:{tx_hash}", detail="", outcome="malformed_tag")
@@ -679,15 +805,31 @@ async def _scan_prepay_credits(cfg: ExchangeCfg, head: int | None) -> dict[str, 
             insert_monitor_mark(f"credit:{tx_hash}", detail=node_address, outcome="credited")
             stats["credited"] += 1
         elif status_code == 409:
-            # Unregistered node — operator resolves the deposit deliberately.
-            insert_monitor_mark(f"credit:{tx_hash}", detail=node_address, outcome="unattributable")
-            stats["unattributable"] += 1
-            logger.error(
-                "Exchange deposit %s (%s ETH) is unattributable — node %s is not registered; operator handling required",
-                tx_hash,
-                amount_eth,
-                node_address,
-            )
+            # #3369: the endpoint 409s for EVERY non-'registered' node —
+            # 'seeded' and 'suspended' are temporarily ineligible, not
+            # unattributable. Only a missing registry row is terminal;
+            # anything else stays unmarked so the next poll retries (and
+            # the admin prepay-refund verb remains the deliberate out).
+            registry = _node_registry_status(cfg, node_address)
+            if registry is None:
+                # Unregistered node — operator resolves the deposit deliberately.
+                insert_monitor_mark(f"credit:{tx_hash}", detail=node_address, outcome="unattributable")
+                stats["unattributable"] += 1
+                logger.error(
+                    "Exchange deposit %s (%s ETH) is unattributable — node %s is not registered; operator handling required",
+                    tx_hash,
+                    amount_eth,
+                    node_address,
+                )
+            else:
+                stats["ineligible"] += 1
+                logger.warning(
+                    "Exchange deposit %s (%s ETH) refused 409 — node %s registry status %s; left unmarked, retried next poll",
+                    tx_hash,
+                    amount_eth,
+                    node_address,
+                    registry,
+                )
         elif status_code == 400:
             # Deterministic refusal (malformed address hex etc.) — retrying
             # can never credit, so mark it and leave the money for an
@@ -706,6 +848,23 @@ async def _scan_prepay_credits(cfg: ExchangeCfg, head: int | None) -> dict[str, 
     return stats
 
 
+def _node_registry_status(cfg: ExchangeCfg, node_address: str) -> str | None:
+    """``node_registry.status`` for the tag address — None when no registry
+    row exists (or the address cannot canonicalize), the status string
+    otherwise, and ``"unreadable"`` when the exchange.db read fails so the
+    caller never terminal-marks on an unreadable registry (#3369)."""
+    try:
+        node = canonical_address(node_address, strict=True)
+    except (TypeError, ValueError):
+        return None
+    try:
+        row = _ro_one(cfg, "SELECT status FROM node_registry WHERE address = ?", (node,))
+    except Exception as e:  # noqa: BLE001 - an unreadable registry must not terminal-mark a deposit
+        logger.error("node_registry read failed for %s: %s", node_address, e)
+        return "unreadable"
+    return None if row is None else str(row["status"])
+
+
 def _bridge_db_prepay_rows() -> list[tuple[str, str, str]]:
     """(tx_hash, tag_address, amount_eth) for exchange-prepay deposits —
     'exchange_prepay' rows whose recipient carries the raw
@@ -713,8 +872,18 @@ def _bridge_db_prepay_rows() -> list[tuple[str, str, str]]:
     our own ledger DB."""
     conn = _connect_bridge_db()
     try:
+        # #3373: anti-join the monitor marks in SQL — a deposit whose
+        # ``credit:<tx_hash>`` mark exists (credited/unattributable/
+        # rejected/malformed_tag — every terminal outcome) is never
+        # returned, so the per-poll scan touches only rows still owed a
+        # decision instead of re-reading all history every 30s. Unmarked
+        # rows (401/5xx/post failure) still come back for retry.
         rows = conn.execute(
-            "SELECT tx_hash, recipient, amount_eth FROM eth_deposits WHERE status = 'exchange_prepay'"
+            "SELECT d.tx_hash, d.recipient, d.amount_eth FROM eth_deposits d "
+            "WHERE d.status = 'exchange_prepay' "
+            "AND NOT EXISTS ("
+            "  SELECT 1 FROM exchange_monitor_marks m WHERE m.mark = 'credit:' || d.tx_hash"
+            ")"
         ).fetchall()
     finally:
         conn.close()
@@ -775,11 +944,29 @@ async def _refund_stranded_debits(cfg: ExchangeCfg, stats: dict[str, int]) -> No
             logger.error("debit_refund post failed for order %s: %s", row["order_id"], e)
 
 
+def _straylock_resolved_orders() -> set[int]:
+    """Order ids whose lock remainder was already resolved — one bulk
+    read of the ``straylock:`` marks instead of a per-order probe (#3373)."""
+    resolved: set[int] = set()
+    for mark in monitor_marks_with_prefix("straylock:"):
+        ref = mark.split(":", 1)[1]
+        if ref.isdigit():
+            resolved.add(int(ref))
+    return resolved
+
+
 async def _refund_stranded_locks(cfg: ExchangeCfg, stats: dict[str, int]) -> None:
     """Funded SELL orders that closed without spending their whole lock. The
     remainder is locked_ait − Σ(trade draws); every trade consumes exactly
     its amount+fee from the lock regardless of outcome, so a live trade
-    still owes its draw — refund only once none remain open."""
+    still owes its draw — refund only once none remain open.
+
+    #3373: the remainder only ever shrinks (draws are immutable, the lock
+    is fixed), so every terminal determination is marked ``straylock:<id>``
+    and skipped — resolved orders stop paying the per-order exchange.db
+    trade queries every poll. Orders with live trades stay unmarked: they
+    must be re-checked until the last draw lands."""
+    resolved = _straylock_resolved_orders()
     for row in _ro_all(
         cfg,
         "SELECT id, user_address, locked_ticks, backing_tx_hash, funded_state, status FROM orders "
@@ -787,7 +974,10 @@ async def _refund_stranded_locks(cfg: ExchangeCfg, stats: dict[str, int]) -> Non
         "AND (status IN ('expired', 'cancelled', 'filled') OR funded_state = 'backing_expired')",
     ):
         order_id = int(row["id"])
+        if order_id in resolved:
+            continue
         if get_exchange_settlement("order_refund", order_id) is not None:
+            insert_monitor_mark(f"straylock:{order_id}", outcome="already_refunded")
             continue
         # Trade amounts are TEXT decimals — sum in Python for exactness.
         draws_rows = _ro_all(
@@ -808,10 +998,12 @@ async def _refund_stranded_locks(cfg: ExchangeCfg, stats: dict[str, int]) -> Non
             continue  # live settlements still owe their draw from the lock
         remaining_ait = Decimal(int(row["locked_ticks"])) / Decimal(_TICKS_PER_UNIT) - draw_ait
         if remaining_ait <= 0:
+            insert_monitor_mark(f"straylock:{order_id}", outcome="no_remainder")
             continue
         if remaining_ait <= _sweep_fee_ait():
             # Dust: cumulative-difference fees can leave a remainder that
             # costs more in sweep fee than it returns — leave it in escrow.
+            insert_monitor_mark(f"straylock:{order_id}", outcome="dust")
             logger.info(
                 "Order %s lock remainder %s AIT is at/below the %s AIT sweep fee — no order_refund",
                 row["id"],
@@ -823,6 +1015,14 @@ async def _refund_stranded_locks(cfg: ExchangeCfg, stats: dict[str, int]) -> Non
         outcome = await _ensure_order_refund(
             cfg, order_id, sender or str(row["user_address"]), remaining_ait, str(row["backing_tx_hash"]), remainder=True
         )
+        if outcome in ("refunding", "no_sender", "duplicate"):
+            # Every _ensure_order_refund outcome is terminal for this scan:
+            # 'refunding' created the +order_id row; 'no_sender'/'duplicate'
+            # left an operator-parked or already-held row — and the parked
+            # row keys on a lock-derived ref_id the order_refund probe
+            # above cannot see, so without the mark these orders rescan
+            # (and re-park-dedupe) forever.
+            insert_monitor_mark(f"straylock:{order_id}", outcome=outcome)
         if outcome == "refunding":
             stats["refunds"] += 1
 
@@ -840,13 +1040,28 @@ async def _scan_backing(cfg: ExchangeCfg, head: int | None) -> dict[str, int]:
 
 async def _lock_sender(cfg: ExchangeCfg, backing_tx_hash: str) -> str | None:
     """The recorded lock's sender — the refund goes to whoever sent it, not
-    blindly to the order owner (same stranger-lock rule as the sell lane)."""
+    blindly to the order owner (same stranger-lock rule as the sell lane).
+
+    #3349: cursor-bounded scan window first, then a bounded deep
+    # continuation below its floor — a lock older than the window still
+    # resolves instead of silently refunding the order owner."""
+    want = _norm_tx_hash(backing_tx_hash)
     try:
-        txs = await sellmon._fetch_transfers(cfg.escrow.escrow_address)
+        txs = await sellmon._fetch_transfers_scan(cfg.escrow.escrow_address)
     except Exception:  # noqa: BLE001 - probe containment — unreadable means unproven
         return None
     for tx in txs:
-        if _norm_tx_hash(tx.get("tx_hash") or tx.get("hash")) == _norm_tx_hash(backing_tx_hash):
+        if _norm_tx_hash(tx.get("tx_hash") or tx.get("hash")) == want:
+            return tx.get("sender") or tx.get("from")
+    floor = sellmon._escrow_window_floor(txs)
+    if floor is None:
+        return None
+    try:
+        deep = await sellmon._fetch_escrow_below(cfg.escrow.escrow_address, floor)
+    except Exception:  # noqa: BLE001 - probe containment — unreadable means unproven
+        return None
+    for tx in deep:
+        if _norm_tx_hash(tx.get("tx_hash") or tx.get("hash")) == want:
             return tx.get("sender") or tx.get("from")
     return None
 
@@ -866,9 +1081,13 @@ def _settlement_preflight() -> tuple[ExchangeCfg | None, str | None]:
         cfg = _exchange_config()
     except ValueError as e:
         return None, str(e)
-    key_error = sellmon._validate_escrow_key(cfg.escrow)
-    if key_error:
-        return None, key_error
+    # Cheap per-poll gate: stat-only slot hygiene, no decrypt — full key
+    # validation runs once at loop startup and inside every signing call
+    # (#3358).
+    try:
+        sellmon._check_key_slot_file(cfg.escrow.escrow_wallet_path, "escrow wallet")
+    except sellmon._CredentialMissing as e:
+        return None, f"escrow key slot unusable: {e}"
     # #3328: the ETH release key is preflighted too — a bad/missing key
     # must park the whole lane, not fail row-by-row into the refund path.
     release_key, release_key_error = wdm._validate_release_key()
@@ -1012,6 +1231,11 @@ def start_exchange_settlement_monitoring() -> asyncio.Task[None] | None:
         # else is a wiring bug and must be loud, not silently degraded.
         logger.error("No running event loop — exchange settlement monitor not started")
         return None
+
+
+def is_exchange_polling_enabled() -> bool:
+    """Return whether the exchange settlement auto-poll loop is enabled."""
+    return _exchange_polling_enabled
 
 
 def set_exchange_polling_enabled(enabled: bool) -> None:

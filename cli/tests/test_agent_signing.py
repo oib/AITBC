@@ -113,12 +113,20 @@ class TestSignSendEnvelope:
 
 
 class TestSignedRequestHeaders:
-    def test_header_set_recovers_to_wallet(self):
-        from aitbc_cli.utils.agent_signing import (
-            AGENT_REQ_SIGNATURE_DOMAIN,
-            request_signature_claim,
-            signed_request_headers,
+    def _claim_for(self, headers, **overrides):
+        from aitbc.crypto.agent_envelope import request_body_digest, request_claim
+
+        kwargs = {"method": "GET", "path": "", "body_sha256": request_body_digest(None)}
+        kwargs.update(overrides)
+        return request_claim(
+            "agent-1",
+            headers["X-Agent-Timestamp"],
+            headers["X-Agent-Nonce"],
+            **kwargs,
         )
+
+    def test_header_set_recovers_to_wallet(self):
+        from aitbc_cli.utils.agent_signing import AGENT_REQ_SIGNATURE_DOMAIN, signed_request_headers
 
         headers = signed_request_headers("agent-1", PRIVATE_KEY)
         assert headers["X-Agent-Id"] == "agent-1"
@@ -126,19 +134,15 @@ class TestSignedRequestHeaders:
         assert headers["X-Agent-Timestamp"]
         assert headers["X-Agent-Nonce"]
 
-        claim = request_signature_claim("agent-1", headers["X-Agent-Timestamp"], headers["X-Agent-Nonce"])
+        claim = self._claim_for(headers)
         recovered = recover_address(domain_digest(claim, AGENT_REQ_SIGNATURE_DOMAIN), headers["X-Agent-Signature"])
         assert canonical_address(recovered) == canonical_address(ACCOUNT.address)
 
     def test_signature_bound_to_agent_id_and_domain(self):
-        from aitbc_cli.utils.agent_signing import (
-            AGENT_REQ_SIGNATURE_DOMAIN,
-            request_signature_claim,
-            signed_request_headers,
-        )
+        from aitbc_cli.utils.agent_signing import AGENT_REQ_SIGNATURE_DOMAIN, signed_request_headers
 
         headers = signed_request_headers("agent-1", PRIVATE_KEY)
-        claim = request_signature_claim("agent-1", headers["X-Agent-Timestamp"], headers["X-Agent-Nonce"])
+        claim = self._claim_for(headers)
 
         # A different agent_id does not recover the wallet.
         other = dict(claim, agent_id="agent-2")
@@ -147,6 +151,24 @@ class TestSignedRequestHeaders:
         )
         # Nor does the message-envelope domain (domain separation holds).
         assert recover_address(domain_digest(claim, AGENT_MSG_DOMAIN), headers["X-Agent-Signature"]) != ACCOUNT.address
+
+    def test_signature_bound_to_method_path_body(self):
+        """#3425: a header set minted for one request fails verification on
+        another method, path or payload."""
+        from aitbc_cli.utils.agent_signing import AGENT_REQ_SIGNATURE_DOMAIN, signed_request_headers
+        from aitbc.crypto.agent_envelope import request_body_digest
+
+        headers = signed_request_headers("agent-1", PRIVATE_KEY, method="GET", path="/v1/agents/agent-1")
+        sig = headers["X-Agent-Signature"]
+
+        # Same claim minus the binding recovers nothing useful: each mutated
+        # field produces a different digest, so the signature cannot match.
+        for mutated in (
+            self._claim_for(headers, method="POST"),
+            self._claim_for(headers, path="/v1/agents/other"),
+            self._claim_for(headers, body_sha256=request_body_digest(b"{}")),
+        ):
+            assert recover_address(domain_digest(mutated, AGENT_REQ_SIGNATURE_DOMAIN), sig) != ACCOUNT.address
 
 
 class TestIdentityAttestation:
@@ -366,15 +388,20 @@ class TestAgentTaskSigning:
 
         escrow = next(c for c in client.get.call_args_list if c.args[0] == "/v1/tasks/t-1/escrow")
         inbox = next(c for c in client.get.call_args_list if c.args[0] == "/api/v1/agent/messages/inbox")
+        from aitbc.crypto.agent_envelope import request_body_digest, request_claim
+
         for call in (escrow, inbox):
             headers = call.kwargs["headers"]
             assert headers["X-Agent-Id"] == "agent-a"
             assert headers["X-Agent-Signature"].startswith("0x")
-            claim = {
-                "agent_id": "agent-a",
-                "nonce": headers["X-Agent-Nonce"],
-                "timestamp": headers["X-Agent-Timestamp"],
-            }
+            claim = request_claim(
+                "agent-a",
+                headers["X-Agent-Timestamp"],
+                headers["X-Agent-Nonce"],
+                method="GET",
+                path=call.args[0],
+                body_sha256=request_body_digest(None),
+            )
             recovered = recover_address(domain_digest(claim, "aitbc-agent-req-v1"), headers["X-Agent-Signature"])
             assert canonical_address(recovered) == canonical_address(ACCOUNT.address)
         # Fresh nonces per request — the coordinator's (agent, nonce) dedup must
@@ -721,7 +748,16 @@ class TestAgentSdkCommands:
         assert mock_get.call_args.args[0].endswith("/api/v1/agent/messages/inbox")
         headers = mock_get.call_args.kwargs["headers"]
         assert headers["X-Agent-Id"] == "agent-1"
-        claim = {"agent_id": "agent-1", "nonce": headers["X-Agent-Nonce"], "timestamp": headers["X-Agent-Timestamp"]}
+        from aitbc.crypto.agent_envelope import request_body_digest, request_claim
+
+        claim = request_claim(
+            "agent-1",
+            headers["X-Agent-Timestamp"],
+            headers["X-Agent-Nonce"],
+            method="GET",
+            path="/api/v1/agent/messages/inbox",
+            body_sha256=request_body_digest(None),
+        )
         recovered = recover_address(domain_digest(claim, "aitbc-agent-req-v1"), headers["X-Agent-Signature"])
         assert canonical_address(recovered) == canonical_address(ACCOUNT.address)
 
@@ -1150,8 +1186,9 @@ class TestAgentStatusSigning:
             patch.object(agent_sdk, "AITBCHTTPClient", return_value=client),
             patch.object(agent_sdk, "get_config", return_value=MagicMock(api_key=None, chain_id="c")),
             patch.object(agent_sdk, "auth_client_kwargs", return_value={}),
-            patch(
-                "aitbc_cli.utils.agent_signing.load_signing_wallet",
+            patch.object(
+                agent_sdk,
+                "load_signing_wallet",
                 return_value=(ACCOUNT.address, PRIVATE_KEY),
             ),
         ):
@@ -1208,11 +1245,16 @@ class TestAgentMsgPeersAuth:
         headers = client.get.call_args.kwargs["headers"]
         assert headers["X-Agent-Id"] == "agent-a"
         assert headers["X-Agent-Signature"].startswith("0x")
-        claim = {
-            "agent_id": "agent-a",
-            "nonce": headers["X-Agent-Nonce"],
-            "timestamp": headers["X-Agent-Timestamp"],
-        }
+        from aitbc.crypto.agent_envelope import request_body_digest, request_claim
+
+        claim = request_claim(
+            "agent-a",
+            headers["X-Agent-Timestamp"],
+            headers["X-Agent-Nonce"],
+            method="GET",
+            path="/api/v1/agent/messages/discover",
+            body_sha256=request_body_digest(None),
+        )
         recovered = recover_address(domain_digest(claim, "aitbc-agent-req-v1"), headers["X-Agent-Signature"])
         assert canonical_address(recovered) == canonical_address(ACCOUNT.address)
 

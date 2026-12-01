@@ -358,8 +358,6 @@ async function calculateDeposit() {
             document.getElementById('estimated-ait').textContent = data.estimate.estimated_ait_amount || '-';
             document.getElementById('estimate-address').textContent = data.estimate.ait_recipient || '-';
             document.getElementById('est-eth').textContent = data.estimate.eth_amount || '-';
-            document.getElementById('fee-eth').textContent = data.estimate.fee_eth || '-';
-            document.getElementById('net-eth').textContent = data.estimate.net_eth || '-';
             document.getElementById('eth-usd').textContent = data.estimate.eth_usd_price || '-';
             document.getElementById('ait-usd').textContent = data.estimate.ait_usd_price || '-';
             const ethUsdP = Number(data.estimate.eth_usd_price);

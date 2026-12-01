@@ -27,7 +27,9 @@ import re
 import socket
 import subprocess
 import time
+from collections import OrderedDict
 from datetime import UTC, datetime
+from threading import Lock
 from typing import Any
 
 from fastapi import APIRouter, HTTPException, Query
@@ -35,6 +37,7 @@ from fastapi import APIRouter, HTTPException, Query
 from aitbc.utils.env import subprocess_env
 
 from routers.alerts import _prometheus_get
+from validation import MAX_PAGE_LIMIT
 
 router = APIRouter()
 
@@ -72,7 +75,9 @@ _STALE_SECONDS = 600.0
 # incident triage. Only successful payloads are cached; errors still 503.
 _RECENT_TTL_SECONDS = 30.0
 _RECENT_CACHE_MAX = 64
-_recent_cache: dict[tuple[Any, ...], tuple[float, dict[str, Any]]] = {}
+_RECENT_SINCE_BUCKETS = (5, 15, 60, 360, 1440, 4320, 10080)
+_recent_cache: OrderedDict[tuple[str | None, str, int], tuple[float, int, dict[str, Any]]] = OrderedDict()
+_recent_cache_lock = Lock()
 
 
 def _is_aitbc_unit(name: str) -> bool:
@@ -199,12 +204,38 @@ def _journald_reachable() -> bool:
     return out.returncode == 0 and bool(out.stdout.strip())
 
 
+def _recent_snapshot(unit: str | None, priority: str, since_bucket: int) -> tuple[int, dict[str, Any]]:
+    key = (unit, priority, since_bucket)
+    with _recent_cache_lock:
+        hit = _recent_cache.get(key)
+        if hit is not None and time.monotonic() - hit[0] < _RECENT_TTL_SECONDS:
+            _recent_cache.move_to_end(key)
+            return hit[1], hit[2]
+
+    scanned_at = int(time.time())
+    records = _run_journalctl(priority, since_bucket, _SCAN_LIMIT, unit)
+    entries = [_present(r) for r in records if _is_aitbc_unit(_entry_unit(r))]
+    entries.sort(key=lambda e: e.get("timestamp_unix") or 0, reverse=True)
+    snapshot = {
+        "entries": entries[:MAX_PAGE_LIMIT],
+        "unit": unit,
+        "priority": priority,
+        "journal_access": _journald_reachable(),
+    }
+    with _recent_cache_lock:
+        _recent_cache[key] = (time.monotonic(), scanned_at, snapshot)
+        _recent_cache.move_to_end(key)
+        if len(_recent_cache) > _RECENT_CACHE_MAX:
+            _recent_cache.popitem(last=False)
+    return scanned_at, snapshot
+
+
 @router.get("/api/journal/recent")
 def api_journal_recent(
     unit: str | None = None,
     priority: str = "warning",
-    limit: int = Query(default=50, le=200, ge=1),
-    since_minutes: int = Query(default=1440, le=10080, ge=1),
+    limit: int = Query(default=50, le=MAX_PAGE_LIMIT, ge=1),
+    since_minutes: int = Query(default=1440, le=_RECENT_SINCE_BUCKETS[-1], ge=1),
 ) -> dict[str, Any]:
     """Recent warning-or-worse journal entries from aitbc-* units, newest first.
 
@@ -222,26 +253,14 @@ def api_journal_recent(
             raise HTTPException(status_code=400, detail="unit must name an aitbc-* unit")
         unit_arg = normalized
 
-    cache_key = (unit_arg, priority, limit, since_minutes)
-    now = time.monotonic()
-    hit = _recent_cache.get(cache_key)
-    if hit is not None and now - hit[0] < _RECENT_TTL_SECONDS:
-        return hit[1]
-
-    records = _run_journalctl(priority, since_minutes, _SCAN_LIMIT, unit_arg)
-    entries = [_present(r) for r in records if _is_aitbc_unit(_entry_unit(r))]
-    entries.sort(key=lambda e: e.get("timestamp_unix") or 0, reverse=True)
-    payload = {
-        "entries": entries[:limit],
-        "count": len(entries[:limit]),
-        "unit": unit_arg,
-        "priority": priority,
-        "journal_access": _journald_reachable(),
-    }
-    if len(_recent_cache) >= _RECENT_CACHE_MAX:
-        _recent_cache.clear()
-    _recent_cache[cache_key] = (now, payload)
-    return payload
+    since_bucket = next(bucket for bucket in _RECENT_SINCE_BUCKETS if bucket >= since_minutes)
+    scanned_at, snapshot = _recent_snapshot(unit_arg, priority, since_bucket)
+    entries = snapshot["entries"]
+    if since_minutes < since_bucket:
+        cutoff = scanned_at - since_minutes * 60
+        entries = [entry for entry in entries if (entry["timestamp_unix"] or 0) >= cutoff]
+    entries = entries[:limit]
+    return {**snapshot, "entries": entries, "count": len(entries)}
 
 
 def _vector(data: dict[str, Any] | None) -> list[dict[str, Any]]:

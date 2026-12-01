@@ -13,7 +13,10 @@ from typing import Any
 from sqlalchemy import Engine, create_engine, event
 from sqlalchemy.orm import Session, sessionmaker
 
+from aitbc.aitbc_logging import get_logger
 from aitbc.models import Base
+
+logger = get_logger(__name__)
 
 SQLITE_BUSY_TIMEOUT_MS = 30_000
 
@@ -136,6 +139,19 @@ NORMALIZE_COIN_REQUEST_TIMESTAMPS_SQL = (
     "OR substr(approved_at, 11, 1) = 'T'"
 )
 
+# #3396: at most one live (PENDING/LOCKED) escrow per task_id. The
+# coordinator's lookup-or-create is atomic in-process, but the durable
+# row is the backstop — a second active row for the same task_id means two
+# LOCKED entries on one on-chain escrow. Terminal rows stay allowed: a
+# task_id accumulates released/refunded predecessors over resubmissions.
+# IF NOT EXISTS keeps this idempotent across restarts; a pre-existing
+# violation is logged, not fatal — the in-process lock still prevents new
+# duplicates and the error stays loud until the rows are cleaned up.
+TASK_ESCROWS_ACTIVE_TASK_UNIQUE_SQL = (
+    "CREATE UNIQUE INDEX IF NOT EXISTS uq_task_escrows_active_task_id "
+    "ON task_escrows (task_id) WHERE status IN ('PENDING', 'LOCKED')"
+)
+
 
 def init_db() -> None:
     """Initialize database and create tables."""
@@ -143,6 +159,13 @@ def init_db() -> None:
     Base.metadata.create_all(bind=engine)
     with engine.begin() as conn:
         conn.exec_driver_sql(NORMALIZE_COIN_REQUEST_TIMESTAMPS_SQL)
+        try:
+            conn.exec_driver_sql(TASK_ESCROWS_ACTIVE_TASK_UNIQUE_SQL)
+        except Exception as e:  # noqa: BLE001 - dirty pre-existing rows must not brick startup
+            logger.error(
+                "Could not create uq_task_escrows_active_task_id (duplicate active task_id rows exist?): %s",
+                e,
+            )
 
 
 def get_session_local() -> sessionmaker[Session]:

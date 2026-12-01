@@ -508,16 +508,15 @@ class TestProcessTransactionOutcomes:
 
     @pytest.mark.asyncio
     async def test_unresolvable_recipient_records_failed_row(self, monitor_env, monkeypatch):
-        """No tagged recipient and no WALLET_ADDRESS: the deposit is
-        ledgered 'failed' — visible for reconcile — and the cursor
-        advances (nothing is owed a retry)."""
+        """No parseable recipient in tx data (#3312: the WALLET_ADDRESS
+        fallback is gone): the deposit is ledgered 'failed' — visible for
+        reconcile — and the cursor advances (nothing is owed a retry)."""
         from wallet_app.bridge import bridge_db
 
         monitor = self._wire_poll(monitor_env, monkeypatch)
         monitor._LAST_SCANNED_BLOCK = 100
         bridge_db.set_deposit_scan_cursor(100)
         tx = self._tx("0x" + "f" * 64, input="0x")
-        monkeypatch.setattr(monitor, "DEFAULT_RECIPIENT", "")
 
         async def _scan(address):
             monitor._LAST_SCANNED_BLOCK = 200
@@ -556,8 +555,9 @@ class TestProcessTransactionOutcomes:
         monitor = self._wire_poll(monitor_env, monkeypatch)
         monitor._LAST_SCANNED_BLOCK = 100
         bridge_db.set_deposit_scan_cursor(100)
-        tx = self._tx("0x" + "1" * 64, input="0x")
-        monkeypatch.setattr(monitor, "DEFAULT_RECIPIENT", "0x" + "22" * 20)
+        # #3312: no WALLET_ADDRESS fallback — the recipient must come from
+        # the tx input (raw 20-byte address here).
+        tx = self._tx("0x" + "1" * 64, input="0x" + "22" * 20)
 
         minted = []
 
@@ -587,3 +587,134 @@ class TestProcessTransactionOutcomes:
         assert row["status"] == "pending"
         assert len(minted) == 1
         assert monitor._LAST_SCANNED_BLOCK == 200
+
+
+class TestDepositRecipientAndFundingSources:
+    """#3312: no WALLET_ADDRESS fallback — absent/unparseable recipient
+    ledgers 'failed' with ALERT; BRIDGE_FUNDING_SOURCES top-ups are
+    terminal, never minted."""
+
+    DEPOSIT_VALUE = "0x38d7ea4c68000"  # 0.01 ETH
+
+    def _wire(self, monitor_env, monkeypatch):
+        monitor = monitor_env
+        monkeypatch.setattr(monitor, "BRIDGE_ENABLED", True)
+        monkeypatch.setattr(monitor, "DEPOSIT_MONITOR_ENABLED", True)
+        monkeypatch.setattr(monitor, "ETH_WALLET_ADDRESS", BRIDGE_ADDRESS)
+        return monitor
+
+    def _tx(self, tx_hash: str, **over):
+        tx = dict(DEPOSIT_TX)
+        tx["hash"] = tx_hash
+        tx["value"] = self.DEPOSIT_VALUE
+        tx.update(over)
+        return tx
+
+    async def _run_poll(self, monitor, monkeypatch, tx):
+
+        async def _scan(address):
+            return [tx]
+
+        async def _price(amount_eth):
+            from decimal import Decimal as D
+
+            return D("100")
+
+        minted = []
+
+        async def _mint(deposit_id, recipient, amount_ait):
+            minted.append(deposit_id)
+
+        monkeypatch.setattr(monitor, "get_eth_transactions", _scan)
+        monkeypatch.setattr(monitor, "calculate_ait_amount", _price)
+        monkeypatch.setattr(monitor, "_maybe_auto_mint", _mint)
+        summary = await monitor.poll_once()
+        return summary, minted
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize(
+        "bad_input",
+        [
+            "0x",  # absent
+            "0x" + "00" * 12 + "22" * 20,  # 32-byte ABI-padded address
+            "0x" + "22" * 20 + "00" * 12,  # NUL-padded tail
+            "0x" + ("ait1" + "q" * 36).encode().hex(),  # legacy ait1… string
+        ],
+        ids=["absent", "abi-padded", "nul-padded", "legacy-ait1"],
+    )
+    async def test_unparseable_recipient_fails_closed(self, monitor_env, monkeypatch, bad_input):
+        """Every 'not understood' recipient shape lands 'failed' — never
+        the operator wallet, never minted."""
+        from wallet_app.bridge import bridge_db
+
+        monitor = self._wire(monitor_env, monkeypatch)
+        tx = self._tx("0x" + "a" * 64, input=bad_input)
+
+        summary, minted = await self._run_poll(monitor, monkeypatch, tx)
+
+        assert summary["cursor_held"] is False
+        assert minted == []
+        row = bridge_db.get_deposit_by_tx_hash(tx["hash"])
+        assert row is not None
+        assert row["status"] == "failed"
+
+    @pytest.mark.asyncio
+    async def test_funding_source_recorded_failed_never_minted(self, monitor_env, monkeypatch):
+        """A BRIDGE_FUNDING_SOURCES sender's inflow is a float top-up:
+        terminal 'failed' row with the reason, no pricing, no mint — even
+        with no recipient data and below the dust floor."""
+        from wallet_app.bridge import bridge_db
+
+        monitor = self._wire(monitor_env, monkeypatch)
+        funder = "0x" + "f" * 40
+        monkeypatch.setattr(monitor, "_FUNDING_SOURCES", frozenset({funder.lower()}))
+        priced = []
+
+        async def _price(amount_eth):
+            priced.append(amount_eth)
+            from decimal import Decimal as D
+
+            return D("100")
+
+        tx = self._tx("0x" + "b" * 64, **{"from": funder, "input": "0x", "value": "0x1"})  # 1 wei — below dust
+
+        async def _scan(address):
+            return [tx]
+
+        async def _mint(*a, **kw):
+            raise AssertionError("funding top-up must never mint")
+
+        monkeypatch.setattr(monitor, "get_eth_transactions", _scan)
+        monkeypatch.setattr(monitor, "calculate_ait_amount", _price)
+        monkeypatch.setattr(monitor, "_maybe_auto_mint", _mint)
+
+        summary = await monitor.poll_once()
+
+        assert summary["cursor_held"] is False
+        assert priced == []  # never priced — terminal before the price call
+        row = bridge_db.get_deposit_by_tx_hash(tx["hash"])
+        assert row is not None
+        assert row["status"] == "failed"
+        conn = bridge_db._connect_db()
+        try:
+            err = conn.execute("SELECT error_message FROM eth_deposits WHERE tx_hash = ?", (tx["hash"],)).fetchone()
+        finally:
+            conn.close()
+        assert err is not None and "funding source" in err[0]
+
+    @pytest.mark.asyncio
+    async def test_non_funding_sender_unaffected(self, monitor_env, monkeypatch):
+        """Control: same tx shape from a non-allowlisted sender with a
+        parseable recipient still records 'pending'."""
+        from wallet_app.bridge import bridge_db
+
+        monitor = self._wire(monitor_env, monkeypatch)
+        monkeypatch.setattr(monitor, "_FUNDING_SOURCES", frozenset({"0x" + "e" * 40}))
+        tx = self._tx("0x" + "c" * 64, input="0x" + "22" * 20)
+
+        summary, minted = await self._run_poll(monitor, monkeypatch, tx)
+
+        assert summary["recorded"] == 1
+        assert len(minted) == 1
+        row = bridge_db.get_deposit_by_tx_hash(tx["hash"])
+        assert row["status"] == "pending"

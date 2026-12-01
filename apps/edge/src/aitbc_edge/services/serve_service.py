@@ -10,6 +10,7 @@ from sqlmodel import col, select
 
 from ..schemas.serve import ComputeRequest, ComputeResult
 from ..storage import get_session
+from .gpu_service import GPUService
 
 
 class EscrowAlreadyUsedError(Exception):
@@ -17,6 +18,14 @@ class EscrowAlreadyUsedError(Exception):
 
     Raised instead of letting the unique constraint surface as a bare
     IntegrityError -> HTTP 500; the router maps it to 409.
+    """
+
+
+class UnknownGpuError(Exception):
+    """The submitted ``gpu_id`` names no GPU this node serves (#3735).
+
+    Raised instead of silently queueing work for hardware that does not
+    exist; the router maps it to 422.
     """
 
 
@@ -49,6 +58,9 @@ class ServeService:
         """
         if escrow_id and await self._escrow_in_use(escrow_id):
             raise EscrowAlreadyUsedError(escrow_id)
+        gpu_id = gpu_id.strip()
+        if not gpu_id or await GPUService().get_gpu_listing(gpu_id) is None:
+            raise UnknownGpuError(gpu_id)
         async with get_session() as session:
             # request_id is the public lookup key and is unique-constrained
             # (#1685): a collision surfaces as IntegrityError, so regenerate

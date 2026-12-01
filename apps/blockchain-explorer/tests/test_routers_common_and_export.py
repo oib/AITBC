@@ -1,5 +1,7 @@
 """Common router helpers and export error/format paths."""
 
+import csv
+import io
 import json
 from urllib.parse import quote
 
@@ -80,12 +82,27 @@ def test_export_search_csv_neutralizes_formula_cells(client):
 def test_export_blocks_csv_with_mocked_latest(client, monkeypatch):
     async def _fake_latest(limit):
         assert limit == 50
-        return [{"height": 1, "hash": "=h", "validator": "v", "tx_count": 0, "timestamp": "ts"}]
+        return [{"height": 1, "hash": "=h", "proposer": "v", "txCount": 0, "timestamp": "ts"}]
 
     monkeypatch.setattr("routers.export.get_latest_blocks", _fake_latest)
     r = client.get("/api/export/blocks", params={"format": "csv"})
     assert r.status_code == 200
-    assert "' =h" in r.content.decode()
+    assert list(csv.DictReader(io.StringIO(r.text))) == [
+        {"Height": "1", "Hash": "' =h", "Validator": "v", "Transactions": "0", "Timestamp": "ts"}
+    ]
+    rj = client.get("/api/export/blocks", params={"format": "json"})
+    assert rj.status_code == 200
+    assert rj.json()[0]["proposer"] == "v"
+    assert rj.json()[0]["txCount"] == 0
+
+
+@pytest.mark.parametrize("block", [{"proposer": "validator", "txCount": 2}, {"validator": "validator", "tx_count": 2}])
+def test_export_search_blocks_csv_keys(client, block):
+    r = client.get("/api/export/search", params={"format": "csv", "type": "blocks", "data": json.dumps([block])})
+    assert r.status_code == 200
+    row = next(csv.DictReader(io.StringIO(r.text)))
+    assert row["Validator"] == "validator"
+    assert row["Transactions"] == "2"
 
 
 def test_export_blocks_unsupported_format(client, monkeypatch):

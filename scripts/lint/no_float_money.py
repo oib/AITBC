@@ -310,8 +310,8 @@ def _is_narrowed_float(annotation: ast.AST) -> bool:
 
     ``amount: float`` narrows -- the caller cannot hand this function an exact value at all.
     ``amount: Decimal | float | str`` does not: it is a coercion boundary, and this repo has
-    a dozen of them on purpose (``money.to_atomic_units``, ``grant_service.create_grant``,
-    ``capacity_publisher.publish_capacity``), each normalising to Decimal on the first line.
+    a dozen of them on purpose (``money.to_atomic_units``, ``grant_service.create_grant``),
+    each normalising to Decimal on the first line.
     Reporting those would be telling the code to stop accepting the type it exists to accept.
 
     Whether such a boundary then *keeps* the value exact is a separate question, and one the

@@ -641,7 +641,30 @@ server {
         add_header Strict-Transport-Security "max-age=31536000; includeSubDomains" always;
     }
 
-    # Generic explorer read API (blocks, tx-search, analytics, alerts,
+    # Operator diagnostics are not public (#3704). Browser Basic auth is
+    # same-origin, and its credentials must not reach the explorer upstream.
+    location ~ ^/explorer-api/api/(?:alerts|journal)(?:/|$) {
+        auth_basic "AITBC Operator Diagnostics";
+        auth_basic_user_file /etc/nginx/aitbc-operator-alerts.htpasswd;
+        limit_req zone=explorer_api burst=50 nodelay;
+        limit_req_status 429;
+        rewrite ^/explorer-api(/.*)$ $1 break;
+        proxy_pass http://blockchain_explorer;
+        proxy_set_header Authorization "";
+        proxy_set_header Host $host;
+        proxy_set_header X-Real-IP $remote_addr;
+        proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
+        proxy_set_header X-Forwarded-Proto $scheme;
+    }
+
+    location = /operator-alerts.html {
+        auth_basic "AITBC Operator Diagnostics";
+        auth_basic_user_file /etc/nginx/aitbc-operator-alerts.htpasswd;
+        expires -1;
+        try_files $uri =404;
+    }
+
+    # Generic explorer read API (blocks, tx-search, analytics,
     # search). PI-EX-001 / #1176: per-client-IP limit_req so an anonymous
     # client cannot fan unbounded reads into the explorer's chain-DB pool.
     # Keys on $binary_remote_addr AFTER realip resolution — the bucket is
@@ -702,16 +725,50 @@ server {
         add_header Strict-Transport-Security "max-age=31536000; includeSubDomains" always;
     }
 
-    # Whisper service (speech recognition)
+    # Whisper service (speech recognition). client_max_body_size matches the
+    # app's own body cap (_MAX_BODY_BYTES = 100MB upload + 1MB multipart
+    # slack); the previous effective 500M let unauthenticated multipart
+    # bodies fill tmpfs before the service could refuse them (#3770).
+    # proxy_read_timeout matches the service's own decode bound
+    # (WHISPER_TRANSCRIBE_TIMEOUT_SECONDS, 600s) and the longest paid caller
+    # (A2A executor); earlier give-ups are handled service-side via the
+    # disconnect check (#3767).
     location /whisper/ {
-        proxy_pass http://127.0.0.1:8080/;
+        proxy_pass http://127.0.0.1:8110/;
+        client_max_body_size 101m;
         proxy_set_header Host $host;
         proxy_set_header X-Real-IP $remote_addr;
         proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
         proxy_set_header X-Forwarded-Proto $scheme;
+        proxy_connect_timeout 60s;
+        proxy_send_timeout 600s;
+        proxy_read_timeout 600s;
         add_header Access-Control-Allow-Origin * always;
         add_header Access-Control-Allow-Methods "GET, POST, OPTIONS" always;
-        add_header Access-Control-Allow-Headers "Content-Type, Accept" always;
+        add_header Access-Control-Allow-Headers "Content-Type, Accept, X-Access-Key, X-Access-Secret, X-Job-Id" always;
+        add_header Strict-Transport-Security "max-age=31536000; includeSubDomains" always;
+    }
+
+    # Hermes Agent one-shot service (#3780): paid runs carry a prompt of at
+    # most 100,000 chars (~600 KiB worst-case JSON) — cap the body near that
+    # maximum instead of inheriting a permissive default, and rate-limit the
+    # public route: every request here can burn a paid GPU-minute slot.
+    location /hermes/ {
+        limit_req zone=aitbc_edge burst=20 nodelay;
+        limit_req_status 429;
+        client_max_body_size 768k;
+        proxy_pass http://127.0.0.1:8270/;
+        proxy_set_header Host $host;
+        proxy_set_header X-Real-IP $remote_addr;
+        proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
+        proxy_set_header X-Forwarded-Proto $scheme;
+        # Paid runs are billed per wall-clock minute up to HERMES_MAX_TIME_LIMIT.
+        proxy_connect_timeout 60s;
+        proxy_send_timeout 3600s;
+        proxy_read_timeout 3600s;
+        add_header Access-Control-Allow-Origin * always;
+        add_header Access-Control-Allow-Methods "GET, POST, OPTIONS" always;
+        add_header Access-Control-Allow-Headers "Content-Type, Accept, X-Access-Key, X-Access-Secret, X-Job-Id, X-API-Key" always;
         add_header Strict-Transport-Security "max-age=31536000; includeSubDomains" always;
     }
 
@@ -1372,7 +1429,7 @@ server {
 #   aitbc_agent — agent-coordinator namespaces (/agent/api/v1/*, /agent/v1/*,
 #                 /agent/(messages|auth|keys|workflows|coin-requests|ws),
 #                 /api/v1/agent/*): chatty by design, so the loosest zone.
-#   aitbc_edge  — expensive/auxiliary proxies: /pool-hub/, /ollama/.
+#   aitbc_edge  — expensive/auxiliary proxies: /pool-hub/, /ollama/, /hermes/.
 #
 # limit_req_zone $binary_remote_addr zone=aitbc_api:10m rate=10r/s;
 # limit_req_zone $binary_remote_addr zone=aitbc_rpc:10m rate=10r/s;

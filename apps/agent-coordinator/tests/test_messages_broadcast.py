@@ -56,10 +56,10 @@ def client(monkeypatch, tmp_path, messaging_app, fake_connection_manager):
     monkeypatch.setattr(communication_module, "get_connection_manager", lambda: fake_connection_manager)
 
     # Build a real CommunicationManager with a broadcast protocol.
-    from agent_app.protocols.communication import CommunicationManager, create_protocol
+    from agent_app.protocols.communication import BroadcastProtocol, CommunicationManager
 
     comm_manager = CommunicationManager("agent-coordinator")
-    comm_manager.add_protocol("broadcast", create_protocol("broadcast", "agent-coordinator"))
+    comm_manager.add_protocol("broadcast", BroadcastProtocol("agent-coordinator"))
 
     # Fake agent registry and message storage.
     state = MagicMock()

@@ -16,7 +16,7 @@ from typing import Any
 from uuid import uuid4
 
 import httpx
-from sqlalchemy import delete, update
+from sqlalchemy import case, delete, update
 from sqlmodel import col, select
 
 from aitbc.aitbc_logging import get_logger
@@ -249,11 +249,29 @@ async def _execute_and_store(request_id: str) -> None:
     )
 
 
+# #3735: priority is a real scheduling input. Rows predating validation (or
+# written by older versions) rank below every known level.
+_PRIORITY_ORDER = case(
+    (col(ComputeRequest.priority) == "urgent", 0),
+    (col(ComputeRequest.priority) == "high", 1),
+    (col(ComputeRequest.priority) == "normal", 2),
+    (col(ComputeRequest.priority) == "low", 3),
+    else_=4,
+)
+
+
 async def process_queued_requests() -> int:
-    """Poll the queue and process all queued requests."""
+    """Poll the queue and process queued requests, highest priority first.
+
+    The read is bounded by ``edge_worker_batch_size`` — it used to load
+    every queued row into memory on each poll (#3735).
+    """
     async with get_session() as session:
         result = await session.execute(
-            select(ComputeRequest).where(ComputeRequest.status == "queued").order_by(col(ComputeRequest.created_at))
+            select(ComputeRequest)
+            .where(ComputeRequest.status == "queued")
+            .order_by(_PRIORITY_ORDER, col(ComputeRequest.created_at))
+            .limit(settings.edge_worker_batch_size)
         )
         queued = list(result.scalars().all())
 

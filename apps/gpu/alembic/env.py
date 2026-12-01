@@ -54,10 +54,8 @@ def _sync_database_url() -> str:
 def _resolved_target() -> str:
     """The URL, echoed to stderr before anything runs.
 
-    A migration should never be the first thing that tells you which database it chose.
-    ``apps/edge``'s equivalent resolves through its settings object and ignores
-    ``DATABASE_URL`` entirely -- the two apps answer this differently, which is exactly why
-    both print it.
+    Edge requires a matching DATABASE_ADAPTER and DATABASE_URL pair; GPU
+    reads DATABASE_URL directly. Both print their resolved target.
     """
     url = _sync_database_url()
     print(f"alembic: target database -> {url}", file=sys.stderr)

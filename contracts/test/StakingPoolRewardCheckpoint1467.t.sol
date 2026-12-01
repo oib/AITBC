@@ -53,9 +53,10 @@ contract StakingPoolRewardCheckpoint1467Test is Test {
         distributor.initialize(address(registry));
 
         factory.createPool("p", APY, 30 days);
-        // Reward float on top of staked principal, plus headroom for the
-        // createRewardPool pulls the unstake rewards leg performs.
-        token.transfer(address(factory), 100 * STAKE);
+        // Reward reserve backing the createRewardPool pulls the unstake
+        // rewards leg performs (#3537: reserve, not a raw float transfer).
+        token.approve(address(factory), 100 * STAKE);
+        factory.depositRewards(100 * STAKE);
         token.transfer(staker, 2 * STAKE);
         vm.prank(staker);
         token.approve(address(factory), 2 * STAKE);
