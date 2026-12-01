@@ -65,7 +65,11 @@ async def test_sell_quote_agrees_with_fetch_both_lane(eur_anchor_env, monkeypatc
         "get_eth_prices_fresh",
         lambda: _coro({**feed, "feed_age_seconds": 0.0, "feed_source": "env"}),
     )
-    monkeypatch.setattr(price_api, "get_eth_prices", lambda: _coro(feed))
+    monkeypatch.setattr(
+        price_api,
+        "get_eth_prices_fresh",
+        lambda: _coro({**feed, "feed_age_seconds": 0.0, "feed_source": "env"}),
+    )
 
     quote = await compute_sell_quote(Decimal("100"))
     lane_estimate = await price_api.calculate_eth_amount(Decimal("100"))
