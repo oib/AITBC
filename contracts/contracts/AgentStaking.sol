@@ -1878,7 +1878,6 @@ contract AgentStaking is Ownable, ReentrancyGuard, Pausable, EIP712 {
             _removeOracleCore(_oracle);
             emit OracleRemovedForLowReputation(_oracle, rep.reputationScore);
         }
-        }
     }
 
     /**
