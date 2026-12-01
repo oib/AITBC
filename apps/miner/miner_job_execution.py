@@ -158,6 +158,55 @@ def _ollama_timeout_seconds() -> int:
         return _OLLAMA_DEFAULT_TIMEOUT_SECONDS
 
 
+# Inference generation bounds (#3684): paid inference jobs ran with a fixed
+# num_predict of 24 — answers were cut at ~24 tokens regardless of the
+# buyer's request — and forwarded the prompt with no length cap. Mirror the
+# agent_task_executor bounds: the payload may request num_predict (or
+# max_tokens) up to the cap; an over-cap prompt fails the job instead of
+# pinning the GPU past the timeout.
+_OLLAMA_MAX_PROMPT_CHARS_ENV = "MINER_JOB_OLLAMA_MAX_PROMPT_CHARS"
+_OLLAMA_MAX_PROMPT_CHARS_DEFAULT = 32000
+_OLLAMA_MAX_NUM_PREDICT_ENV = "MINER_JOB_OLLAMA_MAX_NUM_PREDICT"
+_OLLAMA_MAX_NUM_PREDICT_DEFAULT = 512
+
+
+def _ollama_max_prompt_chars() -> int:
+    try:
+        return max(1, int(os.environ.get(_OLLAMA_MAX_PROMPT_CHARS_ENV, _OLLAMA_MAX_PROMPT_CHARS_DEFAULT)))
+    except ValueError:
+        return _OLLAMA_MAX_PROMPT_CHARS_DEFAULT
+
+
+def _ollama_max_num_predict() -> int:
+    try:
+        return max(1, int(os.environ.get(_OLLAMA_MAX_NUM_PREDICT_ENV, _OLLAMA_MAX_NUM_PREDICT_DEFAULT)))
+    except ValueError:
+        return _OLLAMA_MAX_NUM_PREDICT_DEFAULT
+
+
+def _checked_inference_prompt(payload: dict[str, Any]) -> str:
+    """Buyer prompt normalized to str and bounded (#3684)."""
+    prompt = payload.get("prompt", "")
+    if not isinstance(prompt, str):
+        prompt = str(prompt)
+    max_prompt_chars = _ollama_max_prompt_chars()
+    if len(prompt) > max_prompt_chars:
+        raise RuntimeError(f"prompt is {len(prompt)} chars, over the {max_prompt_chars} cap")
+    return prompt
+
+
+def _ollama_num_predict(payload: dict[str, Any]) -> int:
+    """Bounded generation length from the job payload (#3684): num_predict
+    (or max_tokens) clamped to the cap; unspecified defaults to the cap,
+    matching agent_task_executor's spec handling."""
+    max_num_predict = _ollama_max_num_predict()
+    try:
+        requested = int(payload.get("num_predict") or payload.get("max_tokens") or max_num_predict)
+    except (TypeError, ValueError):
+        requested = max_num_predict
+    return max(1, min(requested, max_num_predict))
+
+
 def _check_media_url(url: str) -> urllib.parse.ParseResult:
     """Refuse http(s) URLs whose host resolves to any non-public address —
     loopback, private, link-local, metadata, multicast. Called per hop, so a
@@ -422,7 +471,7 @@ def execute_job(job, available_models):
 def _execute_inference(job, available_models):
     job_id = job.get("job_id")
     payload = job.get("payload", {})
-    prompt = payload.get("prompt", "")
+    prompt = _checked_inference_prompt(payload)
     # #1788: an explicitly requested model must run or the job must fail —
     # silently substituting a different model bills the buyer for capability
     # they did not ask for. Only an *unspecified* model falls back.
@@ -453,7 +502,7 @@ def _execute_inference(job, available_models):
     deterministic = constraints.get("deterministic_decoding", False)
     decode_seed = constraints.get("decode_seed") if deterministic else None
     ollama_client = AITBCHTTPClient(base_url="http://localhost:11434", timeout=_ollama_timeout_seconds())
-    options: dict[str, Any] = {"num_predict": 24, "temperature": 0.7}
+    options: dict[str, Any] = {"num_predict": _ollama_num_predict(payload), "temperature": 0.7}
     if deterministic:
         options["temperature"] = 0
         options["top_k"] = 1

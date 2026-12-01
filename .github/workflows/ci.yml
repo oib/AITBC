@@ -126,7 +126,7 @@ jobs:
           BLOCKCHAIN_RPC_URL: http://127.0.0.1:1
         run: make live-dry-run
 
-  # Forge suite only -- the Hardhat suite runs as a step in the main ci job
+  # Foundry suites only -- the Hardhat suite runs as a step in the main ci job
   # (added in aa4a9618a), so it is deliberately not repeated here.
   contracts:
     runs-on: ubuntu-latest
@@ -141,4 +141,8 @@ jobs:
 
       - name: Forge tests
         working-directory: contracts
+        run: forge test -vvv
+
+      - name: Governance Forge tests
+        working-directory: contracts/governance
         run: forge test -vvv

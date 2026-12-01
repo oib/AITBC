@@ -47,8 +47,14 @@ contract Stake1112Test is Test {
     }
 
     function test_AutoCompoundDoesNotBlockUnbond() public {
+        // #3550: autoCompound is rejected outright — it never had an effect
+        // after #1112 made stake APY accrual informational.
         vm.prank(staker);
-        uint256 id = staking.stakeOnAgent(agent, 500e18, 30 days, true);
+        vm.expectRevert(bytes("Auto-compound not supported"));
+        staking.stakeOnAgent(agent, 500e18, 30 days, true);
+
+        vm.prank(staker);
+        uint256 id = staking.stakeOnAgent(agent, 500e18, 30 days, false);
         // accrue rewards over time so compound would have fired
         vm.warp(block.timestamp + 400 days);
         vm.prank(staker);

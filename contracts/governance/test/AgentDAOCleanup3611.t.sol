@@ -33,7 +33,8 @@ contract AgentDAOCleanup3611Test is Test {
 
         token.mint(voter, 4_000e18);
         token.mint(address(0x99), 96_000e18);
-        vm.roll(block.number + 1);
+        // #3586: timestamp clock — age checkpoints past clock()-1.
+        vm.warp(block.timestamp + 10);
     }
 
     function _propose() internal returns (uint256 pid) {
@@ -57,11 +58,11 @@ contract AgentDAOCleanup3611Test is Test {
         assertEq(dao.proposalIds(0), pid);
 
         uint256[] memory active = dao.getActiveProposals();
-        // Pending until votingDelay elapses — roll past it, then the real
+        // Pending until votingDelay elapses — warp past it, then the real
         // proposal id must show up (the old 1..proposalCount scan never
         // could, ids are hashes).
         assertEq(active.length, 0);
-        vm.roll(block.number + 8000);
+        vm.warp(block.timestamp + 90_000); // past the 86400s votingDelay
         active = dao.getActiveProposals();
         assertEq(active.length, 1);
         assertEq(active[0], pid);
@@ -86,9 +87,10 @@ contract AgentDAOCleanup3611Test is Test {
     /// reads — impossible for a constant-returning override — and a write
     /// there must change the getter's answer.
     function test_SettingsStorageDrivesGovernanceParams() public {
-        // #3596: delay/period are block heights (~1d/7d at ~12s blocks).
-        assertEq(dao.votingDelay(), 7200);
-        assertEq(dao.votingPeriod(), 50400);
+        // #3586: delay/period are SECONDS on the token's timestamp clock
+        // (~1d/7d wall-clock, same as the old ~7200/50400-block values).
+        assertEq(dao.votingDelay(), 86_400);
+        assertEq(dao.votingPeriod(), 604_800);
         assertEq(dao.proposalThreshold(), 1000e18);
 
         // stdstore locates the backing slot for each getter — impossible
@@ -106,9 +108,12 @@ contract AgentDAOCleanup3611Test is Test {
 
     /// The old quorum() ignored its timepoint and used current
     /// totalSupply; GovernorVotesQuorumFraction reads getPastTotalSupply.
-    /// Mint after the timepoint so the two answers diverge.
+    /// Mint after the timepoint so the two answers diverge. #3586:
+    /// timepoints are timestamps now — t = now keeps the setUp mints
+    /// (strictly before t) in the past window while excluding the mint
+    /// below (same timestamp, not strictly before).
     function test_QuorumUsesPastTotalSupply() public {
-        uint256 t = block.number - 1;
+        uint256 t = block.timestamp;
         uint256 expected = (token.getPastTotalSupply(t) * 4) / 100;
         assertGt(expected, 0);
 

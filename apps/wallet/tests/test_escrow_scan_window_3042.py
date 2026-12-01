@@ -1,11 +1,15 @@
-"""Pins for AUDIT-BRIDGE-ESCROW-SCAN-WINDOW-1 (#3042).
+"""Pins for AUDIT-BRIDGE-ESCROW-SCAN-WINDOW-1 (#3042) and the #3349 cursor.
 
 ``/rpc/transactions`` clamps ``limit`` server-side (0/omitted -> newest 100,
 max 500 — #1057/#2632). The escrow scan lanes were written against the old
 "limit=0 returns complete history" contract, so an unprocessed lock evicted
-from the newest-100 window was stranded silently. The fix pages backwards
-with ``before_id`` cursors (the withdraw lane's #2918 pattern) until a short
-page proves history exhausted.
+from the newest-100 window was stranded silently. The #3042 fix paged
+backwards with ``before_id`` cursors; #3349 replaced the every-poll
+full-history walk with a persisted cursor — a transaction_id high-water
+mark plus a bounded re-check window — so steady-state polls fetch only new
+rows plus ``_ESCROW_SCAN_RECHECK_ROWS`` below the mark, an owed
+``before_id`` drains any cap-truncated or first-run tail, and paging
+terminates on an *empty* page (``no more rows``) rather than a short page.
 
 The fake ``httpx.AsyncClient`` below emulates the *real* server contract:
 newest-first ordering, ``id < before_id`` cursor, sender-or-recipient
@@ -102,38 +106,49 @@ class _FakeClient:
 
 
 @pytest.fixture
-def rpc_env(monkeypatch: pytest.MonkeyPatch, tmp_path: Path):
-    """Wire ``_fetch_transfers`` to the emulated server; returns the state
-    dict (``txs`` newest-first, ``requests`` log)."""
+def cursor_db(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
+    """bridge_monitor_state on tmp_path — the scan cursor's persistence."""
+    db_path = tmp_path / "bridge.db"
+    with patch("wallet_app.bridge.bridge_db.DB_PATH", str(db_path)):
+        init_db()
+        yield
+
+
+@pytest.fixture
+def rpc_env(monkeypatch: pytest.MonkeyPatch, tmp_path: Path, cursor_db):
+    """Wire ``_fetch_transfers_scan`` to the emulated server; returns the
+    state dict (``txs`` newest-first, ``requests`` log)."""
     state: dict[str, Any] = {"txs": [], "requests": []}
     monkeypatch.setattr(sellmon.httpx, "AsyncClient", lambda **kw: _FakeClient(state))
     monkeypatch.setattr(sellmon.wdm, "BLOCKCHAIN_RPC_URL", "http://chain.test")
     return state
 
 
-class TestFetchTransfersPaging:
+class TestFetchTransfersScanPaging:
     @pytest.mark.asyncio
     async def test_complete_history_beyond_server_clamp(self, rpc_env):
-        """120 escrow txs > the server's 100-row clamp: limit=0 must still
-        return every one — the pre-#3042 single fetch silently dropped 20."""
+        """120 escrow txs > the server's 100-row clamp: the first scan (no
+        cursor) must still return every one — the pre-#3042 single fetch
+        silently dropped 20."""
         rpc_env["txs"] = [_tx(i) for i in range(120, 0, -1)]
-        txs = await sellmon._fetch_transfers(ESCROW)
+        txs = await sellmon._fetch_transfers_scan(ESCROW)
         assert [t["transaction_id"] for t in txs] == list(range(120, 0, -1))
         # The fetch asked for a full page, not the legacy limit=0.
         assert rpc_env["requests"][0]["limit"] == sellmon._ESCROW_TX_PAGE_SIZE
 
     @pytest.mark.asyncio
     async def test_pages_backwards_with_before_id(self, rpc_env, monkeypatch):
-        """More than one server page: the second request must carry
-        before_id = the lowest transaction_id already seen."""
+        """First run pages to the bottom: termination is the *empty* page,
+        so a short final page costs one extra fetch — never a silent cut."""
         monkeypatch.setattr(sellmon, "_ESCROW_TX_PAGE_SIZE", 100)
         rpc_env["txs"] = [_tx(i) for i in range(250, 0, -1)]
-        txs = await sellmon._fetch_transfers(ESCROW)
+        txs = await sellmon._fetch_transfers_scan(ESCROW)
         assert len(txs) == 250
         assert [t["transaction_id"] for t in txs] == list(range(250, 0, -1))
-        assert len(rpc_env["requests"]) == 3
+        assert len(rpc_env["requests"]) == 4
         assert rpc_env["requests"][1]["before_id"] == 151
         assert rpc_env["requests"][2]["before_id"] == 51
+        assert rpc_env["requests"][3]["before_id"] == 1
 
     @pytest.mark.asyncio
     async def test_address_filter_matches_sender_or_recipient(self, rpc_env):
@@ -144,35 +159,43 @@ class TestFetchTransfersPaging:
             _tx(2, sender=SHOP, recipient=ESCROW),
             _tx(1, sender="0x" + "dd" * 20, recipient="0x" + "ee" * 20),
         ]
-        txs = await sellmon._fetch_transfers(ESCROW)
+        txs = await sellmon._fetch_transfers_scan(ESCROW)
         assert [t["transaction_id"] for t in txs] == [3, 2]
 
     @pytest.mark.asyncio
-    async def test_explicit_limit_stays_single_page(self, rpc_env):
-        rpc_env["txs"] = [_tx(i) for i in range(50, 0, -1)]
-        txs = await sellmon._fetch_transfers(ESCROW, limit=7)
-        assert len(txs) == 7
-        assert len(rpc_env["requests"]) == 1
-        assert rpc_env["requests"][0]["limit"] == 7
-
-    @pytest.mark.asyncio
     async def test_missing_transaction_id_fails_closed(self, rpc_env, monkeypatch):
-        """A full page without transaction_id cannot be paged past — the
-        fetch must raise rather than return a possibly-truncated history."""
+        """A page without transaction_id cannot be paged past — the fetch
+        must raise rather than return a possibly-truncated history."""
         monkeypatch.setattr(sellmon, "_ESCROW_TX_PAGE_SIZE", 3)
         bad = _tx(9)
         del bad["transaction_id"]
         rpc_env["txs"] = [bad, _tx(8), _tx(7), _tx(6)]
         with pytest.raises(RuntimeError, match="transaction_id"):
-            await sellmon._fetch_transfers(ESCROW)
+            await sellmon._fetch_transfers_scan(ESCROW)
 
     @pytest.mark.asyncio
-    async def test_page_cap_fails_closed(self, rpc_env, monkeypatch):
+    async def test_page_cap_persists_owed_cursor(self, rpc_env, monkeypatch):
+        """#3349: hitting the page cap no longer fails the scan — the
+        unscanned tail is persisted as the owed cursor and returned rows
+        still process; the next poll drains below it."""
         monkeypatch.setattr(sellmon, "_ESCROW_TX_PAGE_SIZE", 3)
         monkeypatch.setattr(sellmon, "_ESCROW_TX_MAX_PAGES", 2)
+        monkeypatch.setattr(sellmon, "_ESCROW_SCAN_RECHECK_ROWS", 100)
         rpc_env["txs"] = [_tx(i) for i in range(20, 0, -1)]
-        with pytest.raises(RuntimeError, match="exceeds"):
-            await sellmon._fetch_transfers(ESCROW)
+        txs = await sellmon._fetch_transfers_scan(ESCROW)
+        # Two pages of three — the newest six rows; the tail below id 15
+        # is owed, not silently dropped or fatal.
+        assert [t["transaction_id"] for t in txs] == [20, 19, 18, 17, 16, 15]
+        assert sellmon._escrow_scan_owed() == 15
+        assert sellmon._escrow_scan_high_water() == 20
+
+        # Next poll: phase-1 drains the owed tail (empty page -> cleared),
+        # phase-2 re-covers the top — every row is offered exactly the
+        # coverage the cursor claims.
+        txs2 = await sellmon._fetch_transfers_scan(ESCROW)
+        assert sellmon._escrow_scan_owed() is None
+        ids2 = {t["transaction_id"] for t in txs2}
+        assert ids2 == set(range(1, 21))
 
 
 @pytest.fixture

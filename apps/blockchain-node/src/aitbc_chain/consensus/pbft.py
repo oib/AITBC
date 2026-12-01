@@ -24,6 +24,7 @@ from aitbc.crypto.signature_recovery import canonical_address as canonical_addre
 
 from ..config import settings
 from ..metrics import metrics_registry as metrics_registry
+from ..metrics import record_pbft_vote as record_pbft_vote
 from .multi_validator_poa import MultiValidatorPoA
 from .pbft_certificate import (
     strict_certificate_active as strict_certificate_active,
@@ -261,6 +262,11 @@ class _PbftBaseMixin:
         if message.new_view is not None:
             msg_data["new_view"] = message.new_view
         await self._gossip_backend.publish(topic, msg_data)
+        # #3804: this node's own vote — counted here rather than at intake so
+        # gossip that never loops back still reports local participation, and
+        # only on the live path (the gossip_backend-None early return above
+        # covers gossip-less test and simulation callers).
+        record_pbft_vote(self._chain_id, message.sender, message.message_type.value)
 
     def sync_view(self, round_number: int) -> bool:
         """#2157: seed the view window from the clock-derived proposer round.

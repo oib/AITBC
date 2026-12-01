@@ -41,11 +41,12 @@ cd apps/gpu && PYTHONPATH=src ../../venv/bin/python -m alembic upgrade head
 
 The target database is resolved from `DATABASE_URL`, defaulting to
 `sqlite:////var/lib/aitbc/data/gpu_service.db`, and **printed to stderr before anything
-runs** — check that line before letting a migration proceed. To run against a copy:
+runs** — check that line before letting a migration proceed. To run against an existing scratch copy:
 
 ```bash
-DATABASE_URL=sqlite:///path/to/copy.db PYTHONPATH=src ../../venv/bin/python -m alembic upgrade head
+DATABASE_URL=sqlite:////path/to/copy.db PYTHONPATH=src ../../venv/bin/python -m alembic upgrade head
 ```
 
-Note that `apps/edge` resolves its URL differently (through its settings object, from `URL`);
-the two are not interchangeable, which is why both echo the target.
+GPU reads `DATABASE_URL` directly; it does not use `DATABASE_ADAPTER` to
+select this target. Edge instead requires a matching `DATABASE_ADAPTER` and
+`DATABASE_URL` pair. Do not reuse the GPU override command for Edge.

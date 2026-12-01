@@ -1,108 +1,60 @@
 #!/usr/bin/env bash
-# Security analysis script for AITBC smart contracts
-# Runs Slither (static analysis) and Mythril (symbolic execution)
-#
-# Prerequisites:
-#   pip install slither-analyzer mythril
-#   pnpm add -g solc
-#
-# Usage:
-#   ./scripts/security-analysis.sh [--slither-only | --mythril-only]
-
 set -euo pipefail
+# Runs Slither and Mythril on ZKReceiptVerifier.sol; not a deployment verdict.
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 CONTRACTS_DIR="$(dirname "$SCRIPT_DIR")"
-REPORT_DIR="$CONTRACTS_DIR/reports"
-TIMESTAMP=$(date +%Y%m%d_%H%M%S)
-
-mkdir -p "$REPORT_DIR"
-
-echo "=== AITBC Smart Contract Security Analysis ==="
-echo "Contracts directory: $CONTRACTS_DIR"
-echo "Report directory: $REPORT_DIR"
-echo ""
-
-RUN_SLITHER=true
-RUN_MYTHRIL=true
-
-if [[ "${1:-}" == "--slither-only" ]]; then
-    RUN_MYTHRIL=false
-elif [[ "${1:-}" == "--mythril-only" ]]; then
-    RUN_SLITHER=false
-fi
-
-# --- Slither Analysis ---
-if $RUN_SLITHER; then
-    echo "--- Running Slither Static Analysis ---"
-    SLITHER_REPORT="$REPORT_DIR/slither_${TIMESTAMP}.json"
-    SLITHER_TEXT="$REPORT_DIR/slither_${TIMESTAMP}.txt"
-
-    if command -v slither &>/dev/null; then
-        echo "Analyzing ZKReceiptVerifier.sol..."
-        slither "$CONTRACTS_DIR/ZKReceiptVerifier.sol" \
-            --json "$SLITHER_REPORT" \
-            --checklist \
-            --exclude-dependencies \
-            --disable-implict-optimizations \
-            --solc-args "--optimize --runs 200" \
-            2>&1 | tee "$SLITHER_TEXT" || true
-
-        echo ""
-        echo "Slither report saved to: $SLITHER_REPORT"
-        echo "Slither text output: $SLITHER_TEXT"
-
-        # Summary
-        if [[ -f "$SLITHER_REPORT" ]]; then
-            HIGH=$(grep -c '"impact": "High"' "$SLITHER_REPORT" 2>/dev/null || echo "0")
-            MEDIUM=$(grep -c '"impact": "Medium"' "$SLITHER_REPORT" 2>/dev/null || echo "0")
-            LOW=$(grep -c '"impact": "Low"' "$SLITHER_REPORT" 2>/dev/null || echo "0")
-            echo ""
-            echo "Slither Summary: High=$HIGH Medium=$MEDIUM Low=$LOW"
+TARGET="$CONTRACTS_DIR/contracts/ZKReceiptVerifier.sol"
+case "$#:${1-}" in
+    0:) tools=(slither myth) ;;
+    1:--slither-only) tools=(slither) ;;
+    1:--mythril-only) tools=(myth) ;;
+    *) echo "Usage: $0 [--slither-only | --mythril-only]" >&2; exit 2 ;;
+esac
+[[ -f "$TARGET" ]] || { echo "Analysis target missing: $TARGET" >&2; exit 1; }
+for tool in "${tools[@]}" python3; do
+    command -v "$tool" >/dev/null || { echo "Required analyzer dependency missing: $tool" >&2; exit 1; }
+done
+mkdir -p "$CONTRACTS_DIR/reports"
+report_dir="$(mktemp -d "$CONTRACTS_DIR/reports/analysis.XXXXXXXX")"
+echo "Analyzing $TARGET; reports: $report_dir"
+cd "$CONTRACTS_DIR"
+for tool in "${tools[@]}"; do
+    report="$report_dir/$tool.json"
+    if ! (
+        if [[ "$tool" == slither ]]; then
+            slither "$TARGET" --json "$report" --fail-high --exclude-dependencies \
+                --solc-args "--optimize --optimize-runs 200" >"$report_dir/$tool.log" 2>&1
+        else
+            myth analyze "$TARGET" --solv 0.8.19 --execution-timeout 300 --max-depth 22 \
+                -o json >"$report" 2>"$report_dir/$tool.log"
         fi
-    else
-        echo "WARNING: slither not installed. Install with: pip install slither-analyzer"
+    ); then
+        printf '%s failed; see %s\n' "$tool" "$report_dir/$tool.log" >&2
+        exit 1
     fi
-    echo ""
-fi
+    python3 - "$tool" "$report" <<'PY'
+import json
+import sys
+from pathlib import Path
 
-# --- Mythril Analysis ---
-if $RUN_MYTHRIL; then
-    echo "--- Running Mythril Symbolic Execution ---"
-    MYTHRIL_REPORT="$REPORT_DIR/mythril_${TIMESTAMP}.json"
-    MYTHRIL_TEXT="$REPORT_DIR/mythril_${TIMESTAMP}.txt"
-
-    if command -v myth &>/dev/null; then
-        echo "Analyzing ZKReceiptVerifier.sol..."
-        myth analyze "$CONTRACTS_DIR/ZKReceiptVerifier.sol" \
-            --solv 0.8.19 \
-            --execution-timeout 300 \
-            --max-depth 22 \
-            -o json \
-            2>&1 > "$MYTHRIL_REPORT" || true
-
-        myth analyze "$CONTRACTS_DIR/ZKReceiptVerifier.sol" \
-            --solv 0.8.19 \
-            --execution-timeout 300 \
-            --max-depth 22 \
-            -o text \
-            2>&1 | tee "$MYTHRIL_TEXT" || true
-
-        echo ""
-        echo "Mythril report saved to: $MYTHRIL_REPORT"
-        echo "Mythril text output: $MYTHRIL_TEXT"
-
-        # Summary
-        if [[ -f "$MYTHRIL_REPORT" ]]; then
-            ISSUES=$(grep -c '"swcID"' "$MYTHRIL_REPORT" 2>/dev/null || echo "0")
-            echo ""
-            echo "Mythril Summary: $ISSUES issues found"
-        fi
-    else
-        echo "WARNING: mythril not installed. Install with: pip install mythril"
-    fi
-    echo ""
-fi
-
-echo "=== Analysis Complete ==="
-echo "Reports saved in: $REPORT_DIR"
+tool, path = sys.argv[1:]
+try:
+    report = json.loads(Path(path).read_text(encoding="utf-8"))
+    if report["success"] is not True or report.get("error"):
+        raise ValueError("analysis did not complete successfully")
+    findings, severity = (
+        (report["results"].get("detectors", []), "impact") if tool == "slither" else (report["issues"], "severity")
+    )
+    if not isinstance(findings, list):
+        raise ValueError("findings must be a list")
+    levels = [finding[severity].strip().lower() for finding in findings]
+    if any(level not in {"high", "medium", "low", "informational", "optimization"} for level in levels):
+        raise ValueError("unknown severity")
+    if "high" in levels:
+        sys.exit(f"{tool}: High findings in {path}")
+except (OSError, AttributeError, KeyError, TypeError, ValueError) as exc:
+    sys.exit(f"{tool}: invalid or unsuccessful report {path}: {exc}")
+PY
+done
+echo "Selected analyzers passed for ZKReceiptVerifier.sol. Review reports before deployment: $report_dir"

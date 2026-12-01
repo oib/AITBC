@@ -12,10 +12,7 @@ from agent_app.protocols.communication import (
     BroadcastProtocol,
     CommunicationManager,
     CommunicationProtocol,
-    HierarchicalProtocol,
-    MessageTemplates,
     MessageType,
-    PeerToPeerProtocol,
     Priority,
 )
 
@@ -78,90 +75,6 @@ class TestAgentMessage:
         assert age > old_message.ttl
 
 
-class TestHierarchicalProtocol:
-    """Test HierarchicalProtocol class"""
-
-    @pytest.fixture
-    def master_protocol(self):
-        """Create master protocol"""
-        return HierarchicalProtocol("master-agent", is_master=True)
-
-    @pytest.fixture
-    def sub_protocol(self):
-        """Create sub-agent protocol"""
-        return HierarchicalProtocol("sub-agent", is_master=False)
-
-    def test_add_sub_agent(self, master_protocol):
-        """Test adding sub-agent"""
-        master_protocol.add_sub_agent("sub-agent-001")
-        assert "sub-agent-001" in master_protocol.sub_agents
-
-    def test_send_to_sub_agents(self, master_protocol):
-        """Test sending to sub-agents"""
-        master_protocol.add_sub_agent("sub-agent-001")
-        master_protocol.add_sub_agent("sub-agent-002")
-
-        message = MessageTemplates.create_heartbeat("master-agent")
-
-        # Mock the send_message method
-        master_protocol.send_message = AsyncMock(return_value=True)
-
-        # Should send to both sub-agents
-        asyncio.run(master_protocol.send_to_sub_agents(message))
-
-        # Check that send_message was called twice
-        assert master_protocol.send_message.call_count == 2
-
-    def test_send_to_master(self, sub_protocol):
-        """Test sending to master"""
-        sub_protocol.master_agent = "master-agent"
-
-        message = MessageTemplates.create_status_update("sub-agent", {"status": "active"})
-
-        # Mock the send_message method
-        sub_protocol.send_message = AsyncMock(return_value=True)
-
-        asyncio.run(sub_protocol.send_to_master(message))
-
-        # Check that send_message was called once
-        assert sub_protocol.send_message.call_count == 1
-
-
-class TestPeerToPeerProtocol:
-    """Test PeerToPeerProtocol class"""
-
-    @pytest.fixture
-    def p2p_protocol(self):
-        """Create P2P protocol"""
-        return PeerToPeerProtocol("agent-001")
-
-    def test_add_peer(self, p2p_protocol):
-        """Test adding peer"""
-        p2p_protocol.add_peer("agent-002", {"endpoint": "http://localhost:8002"})
-        assert "agent-002" in p2p_protocol.peers
-        assert p2p_protocol.peers["agent-002"]["endpoint"] == "http://localhost:8002"
-
-    def test_remove_peer(self, p2p_protocol):
-        """Test removing peer"""
-        p2p_protocol.add_peer("agent-002", {"endpoint": "http://localhost:8002"})
-        p2p_protocol.remove_peer("agent-002")
-        assert "agent-002" not in p2p_protocol.peers
-
-    def test_send_to_peer(self, p2p_protocol):
-        """Test sending to peer"""
-        p2p_protocol.add_peer("agent-002", {"endpoint": "http://localhost:8002"})
-
-        message = MessageTemplates.create_task_assignment("agent-001", "agent-002", {"task": "test"})
-
-        # Mock the send_message method
-        p2p_protocol.send_message = AsyncMock(return_value=True)
-
-        result = asyncio.run(p2p_protocol.send_to_peer(message, "agent-002"))
-
-        assert result is True
-        assert p2p_protocol.send_message.call_count == 1
-
-
 class TestBroadcastProtocol:
     """Test BroadcastProtocol class"""
 
@@ -183,7 +96,12 @@ class TestBroadcastProtocol:
         broadcast_protocol.subscribe("agent-002")
         broadcast_protocol.subscribe("agent-003")
 
-        message = MessageTemplates.create_discovery("agent-001")
+        message = AgentMessage(
+            sender_id="agent-001",
+            message_type=MessageType.DISCOVERY,
+            priority=Priority.NORMAL,
+            payload={"agent_id": "agent-001"},
+        )
 
         # Mock the send_message method
         broadcast_protocol.send_message = AsyncMock(return_value=True)
@@ -228,7 +146,12 @@ class TestCommunicationManager:
         protocol.send_message = AsyncMock(return_value=True)
         comm_manager.add_protocol("test", protocol)
 
-        message = MessageTemplates.create_heartbeat("agent-001")
+        message = AgentMessage(
+            sender_id="agent-001",
+            message_type=MessageType.HEARTBEAT,
+            priority=Priority.LOW,
+            payload={"timestamp": datetime.now(UTC).isoformat()},
+        )
         result = await comm_manager.send_message("test", message)
 
         assert result is True
@@ -247,56 +170,6 @@ class TestCommunicationManager:
         protocol.register_handler.assert_called_once_with(MessageType.HEARTBEAT, handler)
 
 
-class TestMessageTemplates:
-    """Test MessageTemplates class"""
-
-    def test_create_heartbeat(self):
-        """Test creating heartbeat message"""
-        message = MessageTemplates.create_heartbeat("agent-001")
-
-        assert message.sender_id == "agent-001"
-        assert message.message_type == MessageType.HEARTBEAT
-        assert message.priority == Priority.LOW
-        assert "timestamp" in message.payload
-
-    def test_create_task_assignment(self):
-        """Test creating task assignment message"""
-        task_data = {"task_id": "task-001", "task_type": "process_data"}
-        message = MessageTemplates.create_task_assignment("agent-001", "agent-002", task_data)
-
-        assert message.sender_id == "agent-001"
-        assert message.receiver_id == "agent-002"
-        assert message.message_type == MessageType.TASK_ASSIGNMENT
-        assert message.payload == task_data
-
-    def test_create_status_update(self):
-        """Test creating status update message"""
-        status_data = {"status": "active", "load": 0.5}
-        message = MessageTemplates.create_status_update("agent-001", status_data)
-
-        assert message.sender_id == "agent-001"
-        assert message.message_type == MessageType.STATUS_UPDATE
-        assert message.payload == status_data
-
-    def test_create_discovery(self):
-        """Test creating discovery message"""
-        message = MessageTemplates.create_discovery("agent-001")
-
-        assert message.sender_id == "agent-001"
-        assert message.message_type == MessageType.DISCOVERY
-        assert message.payload["agent_id"] == "agent-001"
-
-    def test_create_consensus_request(self):
-        """Test creating consensus request message"""
-        proposal_data = {"proposal": "test_proposal"}
-        message = MessageTemplates.create_consensus_request("agent-001", proposal_data)
-
-        assert message.sender_id == "agent-001"
-        assert message.message_type == MessageType.CONSENSUS
-        assert message.priority == Priority.HIGH
-        assert message.payload == proposal_data
-
-
 # Integration tests
 class TestCommunicationIntegration:
     """Integration tests for communication system"""
@@ -307,31 +180,31 @@ class TestCommunicationIntegration:
         # Create communication manager
         comm_manager = CommunicationManager("agent-001")
 
-        # Create protocols
-        hierarchical = HierarchicalProtocol("agent-001", is_master=True)
-        p2p = PeerToPeerProtocol("agent-001")
-
-        # Add protocols
-        comm_manager.add_protocol("hierarchical", hierarchical)
-        comm_manager.add_protocol("p2p", p2p)
+        # Create protocol
+        broadcast = BroadcastProtocol("agent-001")
+        comm_manager.add_protocol("broadcast", broadcast)
 
         # Mock message sending
-        hierarchical.send_message = AsyncMock(return_value=True)
-        p2p.send_message = AsyncMock(return_value=True)
+        broadcast.send_message = AsyncMock(return_value=True)
 
         # Register handler
         async def handle_heartbeat(message):
             assert message.sender_id == "agent-002"
             assert message.message_type == MessageType.HEARTBEAT
 
-        comm_manager.register_handler("hierarchical", MessageType.HEARTBEAT, handle_heartbeat)
+        comm_manager.register_handler("broadcast", MessageType.HEARTBEAT, handle_heartbeat)
 
         # Send heartbeat
-        heartbeat = MessageTemplates.create_heartbeat("agent-001")
-        result = await comm_manager.send_message("hierarchical", heartbeat)
+        heartbeat = AgentMessage(
+            sender_id="agent-001",
+            message_type=MessageType.HEARTBEAT,
+            priority=Priority.LOW,
+            payload={"timestamp": datetime.now(UTC).isoformat()},
+        )
+        result = await comm_manager.send_message("broadcast", heartbeat)
 
         assert result is True
-        hierarchical.send_message.assert_called_once()
+        broadcast.send_message.assert_called_once()
 
 
 if __name__ == "__main__":

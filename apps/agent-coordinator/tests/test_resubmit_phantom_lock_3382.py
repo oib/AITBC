@@ -102,7 +102,7 @@ class _ListRPC:
         self.release_calls: list[dict] = []
         self.status_calls: list[str] = []
 
-    def list_transactions(self, *, transaction_type, job_id, chain_id=None, limit=50):
+    def list_transactions(self, *, transaction_type, job_id, chain_id=None, limit=50, before_id=None):
         return [r for r in self.rows if (r.get("payload") or {}).get("job_id") == job_id]
 
     def transaction_probe(self, tx_hash, chain_id=None):

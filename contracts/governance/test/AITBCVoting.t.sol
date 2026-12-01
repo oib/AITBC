@@ -141,6 +141,10 @@ contract AITBCVotingTest is Test {
         // Fast forward past voting period and execution delay
         vm.warp(block.timestamp + 8 days + 2 days);
 
+        // #3609: the vote must be finalized (Passed) before it can execute
+        voting.finalizeProposal(proposalId);
+        assertEq(uint256(voting.getProposal(proposalId).status), uint256(AITBCVoting.ProposalStatus.Passed));
+
         vm.startPrank(user1);
         voting.executeProposal(proposalId);
         vm.stopPrank();
@@ -167,8 +171,13 @@ contract AITBCVotingTest is Test {
         // Fast forward past voting period and execution delay
         vm.warp(block.timestamp + 8 days + 2 days);
 
+        // #3609: finalizing records the defeat; a Rejected proposal can
+        // never execute.
+        voting.finalizeProposal(proposalId);
+        assertEq(uint256(voting.getProposal(proposalId).status), uint256(AITBCVoting.ProposalStatus.Rejected));
+
         vm.startPrank(user1);
-        vm.expectRevert("Proposal rejected");
+        vm.expectRevert("Proposal not passed");
         voting.executeProposal(proposalId);
         vm.stopPrank();
     }

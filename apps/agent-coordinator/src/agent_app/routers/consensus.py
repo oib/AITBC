@@ -25,6 +25,19 @@ router = APIRouter()
 OptionalAgent = Annotated[AgentPrincipal | None, Depends(optional_agent)]
 
 
+def _consensus_result(result: dict[str, Any]) -> dict[str, Any]:
+    """Map service-level ``{"status": "error"}`` results to HTTP errors (#3462).
+
+    Business failures (unknown proposal/node, closed vote, bad algorithm)
+    used to return HTTP 200 with an error body — callers could not
+    distinguish them from success without parsing the payload.
+    """
+    if result.get("status") == "error":
+        message = str(result.get("message", "consensus error"))
+        raise HTTPException(status_code=404 if "not found" in message.lower() else 400, detail=message)
+    return result
+
+
 @router.post("/consensus/node/register")
 @rate_limit(rate=50, per=60)
 def register_consensus_node(request: Request, node_data: dict[str, Any], principal: OptionalAgent) -> dict[str, Any]:
@@ -35,8 +48,9 @@ def register_consensus_node(request: Request, node_data: dict[str, Any], princip
     """
     authorize_admin_scope(principal, "consensus_node_register")
     try:
-        result = distributed_consensus.register_node(node_data)
-        return result
+        return _consensus_result(distributed_consensus.register_node(node_data))
+    except HTTPException:
+        raise
     except Exception as e:
         logger.error("Error registering consensus node: %s", e)
         raise HTTPException(status_code=500, detail="Failed to register consensus node") from e
@@ -48,8 +62,9 @@ def create_consensus_proposal(request: Request, proposal_data: dict[str, Any], p
     """Create a new consensus proposal (Phase C admin/operator-only)."""
     authorize_admin_scope(principal, "consensus_proposal_create")
     try:
-        result = distributed_consensus.create_proposal(proposal_data)
-        return result
+        return _consensus_result(distributed_consensus.create_proposal(proposal_data))
+    except HTTPException:
+        raise
     except Exception as e:
         logger.error("Error creating consensus proposal: %s", e)
         raise HTTPException(status_code=500, detail="Failed to create consensus proposal") from e
@@ -64,8 +79,9 @@ def cast_consensus_vote(
     coordinator consensus is an operator tool, not agent voting)."""
     authorize_admin_scope(principal, "consensus_vote")
     try:
-        result = distributed_consensus.cast_vote(proposal_id, node_id, vote)
-        return result
+        return _consensus_result(distributed_consensus.cast_vote(proposal_id, node_id, vote))
+    except HTTPException:
+        raise
     except Exception as e:
         logger.error("Error casting consensus vote: %s", e)
         raise HTTPException(status_code=500, detail="Failed to cast consensus vote") from e
@@ -77,8 +93,9 @@ def get_proposal_status(request: Request, proposal_id: str, principal: OptionalA
     """Get proposal status (Phase C: any resolved principal)."""
     authorize_any_principal(principal, "consensus_proposal_status")
     try:
-        result = distributed_consensus.get_proposal_status(proposal_id)
-        return result
+        return _consensus_result(distributed_consensus.get_proposal_status(proposal_id))
+    except HTTPException:
+        raise
     except Exception as e:
         logger.error("Error getting proposal status: %s", e)
         raise HTTPException(status_code=500, detail="Failed to get proposal status") from e
@@ -94,8 +111,9 @@ def set_consensus_algorithm(
     """Set the consensus algorithm (Phase C admin/operator-only)."""
     authorize_admin_scope(principal, "consensus_algorithm_set")
     try:
-        result = distributed_consensus.set_consensus_algorithm(algorithm)
-        return result
+        return _consensus_result(distributed_consensus.set_consensus_algorithm(algorithm))
+    except HTTPException:
+        raise
     except Exception as e:
         logger.error("Error setting consensus algorithm: %s", e)
         raise HTTPException(status_code=500, detail="Failed to set consensus algorithm") from e
@@ -108,8 +126,9 @@ def get_consensus_statistics(request: Request, principal: OptionalAgent) -> dict
     internal consensus state to anonymous callers otherwise)."""
     authorize_any_principal(principal, "consensus_statistics")
     try:
-        result = distributed_consensus.get_consensus_statistics()
-        return result
+        return _consensus_result(distributed_consensus.get_consensus_statistics())
+    except HTTPException:
+        raise
     except Exception as e:
         logger.error("Error getting consensus statistics: %s", e)
         raise HTTPException(status_code=500, detail="Failed to get consensus statistics") from e
@@ -121,8 +140,9 @@ def update_node_status(request: Request, node_id: str, is_active: bool, principa
     """Update node status (Phase C admin/operator-only)."""
     authorize_admin_scope(principal, "consensus_node_status")
     try:
-        result = distributed_consensus.update_node_status(node_id, is_active)
-        return result
+        return _consensus_result(distributed_consensus.update_node_status(node_id, is_active))
+    except HTTPException:
+        raise
     except Exception as e:
         logger.error("Error updating node status: %s", e)
         raise HTTPException(status_code=500, detail="Failed to update node status") from e
@@ -165,8 +185,11 @@ def get_advanced_features_status(request: Request, principal: OptionalAgent) -> 
             "timestamp": datetime.now(UTC).isoformat(),
             "features": {
                 **ai_features,
+                # #3462: the coordinator consensus is simulated — nodes
+                # self-register via the API and no real network consumes the
+                # outcomes. Report it honestly instead of hard-coding active.
                 "distributed_consensus": {
-                    "status": "active",
+                    "status": "simulated",
                     "nodes": consensus_stats.get("active_nodes", 0),
                     "proposals": consensus_stats.get("total_proposals", 0),
                     "success_rate": consensus_stats.get("success_rate", 0.0),
@@ -174,6 +197,8 @@ def get_advanced_features_status(request: Request, principal: OptionalAgent) -> 
                 },
             },
         }
+    except HTTPException:
+        raise
     except Exception as e:
         logger.error("Error getting advanced features status: %s", e)
         raise HTTPException(status_code=500, detail="Failed to get advanced features status") from e

@@ -43,12 +43,14 @@ The target database is resolved through `aitbc_edge.config.settings` — the sam
 running service uses, so the two cannot disagree — and **printed to stderr before anything
 runs**. Check that line before letting a migration proceed.
 
-**The override variable is `URL`, not `DATABASE_URL`.** `DatabaseConfig` is a `BaseSettings`
-with no `env_prefix`, so its `url` field maps to the bare name; `DATABASE_URL` is silently
-ignored and the deployed database is used instead. To run against a copy:
+To override the Edge migration target, set both `DATABASE_ADAPTER` and
+`DATABASE_URL`. The URL scheme must match the adapter; bare `URL` and
+`ADAPTER` are ignored. A lone `DATABASE_URL` does not redirect Edge.
+To run against an existing scratch copy:
 
 ```bash
-URL=sqlite:///path/to/copy.db PYTHONPATH=src ../../venv/bin/python -m alembic upgrade head
+DATABASE_ADAPTER=sqlite DATABASE_URL=sqlite:////path/to/copy.db \
+  PYTHONPATH=src ../../venv/bin/python -m alembic upgrade head
 ```
 
 ## Paid compute admission
@@ -60,3 +62,12 @@ Paid compute admission is read-only validation before a request is enqueued; it 
 - Neither setting has a default. Paid compute returns HTTP 503 if either is missing or the provider wallet is malformed. An invalid floor is rejected when settings load.
 - The caller needs a signed JWT `wallet` claim matching the escrow buyer. That claim must come from wallet-authenticated agent login or another trusted issuer; Edge only consumes the verified claim.
 - `expected_amount` remains an optional caller-declared ceiling checked in addition to the operator floor. It cannot reduce or bypass `EDGE_MIN_ESCROW_AIT`.
+
+## Registered GPU inventory
+
+Set `EDGE_GPU_MINER_ID` to the local miner's public `MINER_ID`. When it is
+unconfigured, edge GPU inventory routes report 503 rather than guessing which
+registered GPUs belong to this node. `GPU_SERVICE_API_KEY` is required when the
+GPU service has authentication enabled. The consumer GPU catalogue is never used
+as node inventory. Old unscoped mirror rows are no longer served as inventory,
+and no automatic purge is performed.

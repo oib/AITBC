@@ -110,14 +110,18 @@ contract DisputeConcurrentPanel3631Test is Test {
         disputes_.fileDispute(undisputedAgreementId, consumer, DisputeResolution.DisputeType.ServiceQuality, "r", keccak256("e"));
     }
 
-    /// "While one is unresolved" — once the panel dispute resolves, a new
-    /// dispute on the same (still Disputed-status) agreement may file.
-    function test_NewDisputeAllowedAfterResolution() public {
+    /// Once the panel dispute resolves, its payout leg settles the rental
+    /// record and the agreement goes terminal (#3515): Completed on a
+    /// provider win, Cancelled on a consumer win. A new panel dispute on
+    /// the same agreement has no escrow left to decide — its rental
+    /// payout leg could only revert — so filing is refused instead of
+    /// seating a dead panel.
+    function test_NoNewPanelDisputeAfterResolution() public {
         uint256 d0 = _file(agreementId, provider, consumer);
         _resolve(d0);
 
-        uint256 d1 = _file(agreementId, consumer, provider);
-        assertEq(d1, 1);
-        assertEq(disputes_.agreementDisputes(agreementId), d1);
+        vm.prank(consumer);
+        vm.expectRevert("Agreement not disputed");
+        disputes_.fileDispute(agreementId, provider, DisputeResolution.DisputeType.ServiceQuality, "r", keccak256("e"));
     }
 }

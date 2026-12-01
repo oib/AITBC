@@ -104,7 +104,7 @@ def _lookup_registered_agent(client: AITBCHTTPClient, agent_id: str, signing: tu
     the read for an already-bound agent; an unregistered agent simply does
     not resolve and the route answers 401, which lands in ``unknown``.
     """
-    headers = signed_request_headers(agent_id, signing[1]) if signing else None
+    headers = signed_request_headers(agent_id, signing[1], method="GET", path=f"/v1/agents/{agent_id}") if signing else None
     try:
         data = client.get(f"/v1/agents/{agent_id}", headers=headers)
     except _OPS_ERRORS as e:
@@ -325,12 +325,22 @@ def list_agents(
     """List agents registered in the cross-chain network with optional filters."""
     try:
         client = _agent_client(ctx)
-        headers = signed_read_headers(ctx, signing_agent_id, wallet_name, password, password_file, password_stdin)
         query: dict[str, Any] = {"status": status or "active", "limit": 100}
         if chain_id:
             query["chain_id"] = chain_id
         if capabilities:
             query["capabilities"] = [c.strip() for c in capabilities.split(",")]
+        headers = signed_read_headers(
+            ctx,
+            signing_agent_id,
+            wallet_name,
+            password,
+            password_file,
+            password_stdin,
+            method="POST",
+            path="/v1/agents/discover",
+            body=json.dumps(query, allow_nan=False),
+        )
         result = client.post("/v1/agents/discover", json=query, headers=headers)
         agents = result.get("agents", [])
         if not agents:
@@ -383,11 +393,21 @@ def discover(
     """Discover active agents on a specific chain by chain ID."""
     try:
         client = _agent_client(ctx)
-        headers = signed_read_headers(ctx, signing_agent_id, wallet_name, password, password_file, password_stdin)
         cap_list = [c.strip() for c in capabilities.split(",")] if capabilities else None
         query: dict[str, Any] = {"chain_id": chain_id, "status": "active"}
         if cap_list:
             query["capabilities"] = cap_list
+        headers = signed_read_headers(
+            ctx,
+            signing_agent_id,
+            wallet_name,
+            password,
+            password_file,
+            password_stdin,
+            method="POST",
+            path="/v1/agents/discover",
+            body=json.dumps(query, allow_nan=False),
+        )
         result = client.post("/v1/agents/discover", json=query, headers=headers)
         agents = result.get("agents", [])
         if not agents:
@@ -429,7 +449,16 @@ def status(ctx, agent_id, output_format, signing_agent_id, wallet_name, password
     """Get detailed status and metadata for a registered agent."""
     try:
         client = _agent_client(ctx)
-        headers = signed_read_headers(ctx, signing_agent_id, wallet_name, password, password_file, password_stdin)
+        headers = signed_read_headers(
+            ctx,
+            signing_agent_id,
+            wallet_name,
+            password,
+            password_file,
+            password_stdin,
+            method="GET",
+            path=f"/v1/agents/{agent_id}",
+        )
         result = client.get(f"/v1/agents/{agent_id}", headers=headers)
         agent = result.get("agent", {})
         if not agent:
@@ -471,8 +500,19 @@ def network(ctx, output_format, signing_agent_id, wallet_name, password, passwor
     """Get an overview of the cross-chain agent network and distribution."""
     try:
         client = _agent_client(ctx)
-        headers = signed_read_headers(ctx, signing_agent_id, wallet_name, password, password_file, password_stdin)
-        result = client.post("/v1/agents/discover", json={"status": "active", "limit": 1000}, headers=headers)
+        discover_body = {"status": "active", "limit": 1000}
+        headers = signed_read_headers(
+            ctx,
+            signing_agent_id,
+            wallet_name,
+            password,
+            password_file,
+            password_stdin,
+            method="POST",
+            path="/v1/agents/discover",
+            body=json.dumps(discover_body, allow_nan=False),
+        )
+        result = client.post("/v1/agents/discover", json=discover_body, headers=headers)
         agents = result.get("agents", [])
 
         total = len(agents)
@@ -702,7 +742,11 @@ def receive(ctx, receiver_id, limit, wallet_name, password, password_file, passw
         signing = load_signing_wallet(
             ctx, wallet_name=wallet_name, password=password, password_file=password_file, password_stdin=password_stdin
         )
-        headers = signed_request_headers(receiver_id, signing[1]) if signing else None
+        headers = (
+            signed_request_headers(receiver_id, signing[1], method="GET", path="/api/v1/agent/messages/inbox")
+            if signing
+            else None
+        )
         result = client.get("/api/v1/agent/messages/inbox", params={"agent_id": receiver_id, "limit": limit}, headers=headers)
         output(result, _fmt(ctx, format))
     except CLIError:

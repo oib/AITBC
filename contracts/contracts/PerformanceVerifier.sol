@@ -22,7 +22,12 @@ contract PerformanceVerifier is Ownable, ReentrancyGuard, Pausable {
 
     uint256 public verificationCounter;
     uint256 public minResponseTime = 100; // 100ms minimum
-    uint256 public maxResponseTime = 5000; // 5 seconds maximum
+    // #3555: maxResponseTime is an SLA threshold (with per-agreement
+    // overrides), NOT a submission bound — submissions are sanity-bounded
+    // by maxSubmittableResponseTime so an SLA-violating response can still
+    // be recorded and penalised.
+    uint256 public maxResponseTime = 5000; // 5 seconds SLA default
+    uint256 public maxSubmittableResponseTime = 60000; // 60s submission sanity bound
     uint256 public minAccuracy = 90; // 90% minimum accuracy
     uint256 public minAvailability = 95; // 95% minimum availability
     uint256 public verificationWindow = 3600; // 1 hour verification window
@@ -54,6 +59,9 @@ contract PerformanceVerifier is Ownable, ReentrancyGuard, Pausable {
         VerificationStatus status;
         uint256 penaltyAmount;
         uint256 rewardAmount;
+        // #3554: finalize is one-shot — set when the dispute window closes
+        // and rewards/penalties are applied.
+        bool finalized;
     }
 
     struct SLAParameters {
@@ -138,6 +146,8 @@ contract PerformanceVerifier is Ownable, ReentrancyGuard, Pausable {
         uint256 rewardAmount
     );
 
+    event VerificationFinalized(uint256 indexed verificationId, bool rewarded);
+
     event PerformanceRejected(
         uint256 indexed verificationId,
         string reason,
@@ -180,6 +190,8 @@ contract PerformanceVerifier is Ownable, ReentrancyGuard, Pausable {
     );
 
     event VerificationChallenged(uint256 indexed verificationId, address indexed challenger, string challengeData);
+    event VerificationResolved(uint256 indexed verificationId, bool challengeValid, VerificationStatus outcome);
+    event VerificationExpired(uint256 indexed verificationId);
     event PerformanceThresholdUpdated(
         MetricType indexed metricType,
         uint256 oldValue,
@@ -244,13 +256,22 @@ contract PerformanceVerifier is Ownable, ReentrancyGuard, Pausable {
         bytes memory _zkProof,
         bytes memory _groth16Proof
     ) external nonReentrant whenNotPaused returns (uint256) {
-        require(_responseTime >= minResponseTime && _responseTime <= maxResponseTime, "Invalid response time");
+        require(_responseTime >= minResponseTime && _responseTime <= maxSubmittableResponseTime, "Invalid response time");
         require(_accuracy <= 100, "Invalid accuracy");
         require(_availability <= 100, "Invalid availability");
 
         // Get agreement details
         (, address agreementProvider, , , , , , , , , , ) = aiPowerRental.getRentalAgreement(_agreementId);
         require(agreementProvider != address(0), "Invalid agreement");
+        // #3556: anyone could previously submit metrics for any agreement —
+        // the record's provider is taken from the agreement, so a third
+        // party could mint "Verified" history for a provider that never
+        // reported. Only the agreement's provider or an authorized oracle
+        // may submit.
+        require(
+            msg.sender == agreementProvider || oracles[msg.sender].isAuthorized,
+            "Only agreement provider or authorized oracle may submit"
+        );
 
         uint256 verificationId = verificationCounter++;
 
@@ -272,7 +293,8 @@ contract PerformanceVerifier is Ownable, ReentrancyGuard, Pausable {
             groth16Proof: keccak256(_groth16Proof),
             status: VerificationStatus.Submitted,
             penaltyAmount: 0,
-            rewardAmount: 0
+            rewardAmount: 0,
+            finalized: false
         });
 
         agreementVerifications[_agreementId].push(verificationId);
@@ -387,7 +409,19 @@ contract PerformanceVerifier is Ownable, ReentrancyGuard, Pausable {
             accurateReports: 0
         });
 
-        authorizedOracles.push(_oracle);
+        // Re-authorization after a revoke must not list the address twice:
+        // getAuthorizedOracles filters on isAuthorized, so a duplicate
+        // entry would pass the filter and be returned twice (#3557).
+        bool alreadyListed;
+        for (uint256 i = 0; i < authorizedOracles.length; i++) {
+            if (authorizedOracles[i] == _oracle) {
+                alreadyListed = true;
+                break;
+            }
+        }
+        if (!alreadyListed) {
+            authorizedOracles.push(_oracle);
+        }
 
         emit OracleAuthorized(_oracle, _reputationScore);
     }
@@ -422,9 +456,6 @@ contract PerformanceVerifier is Ownable, ReentrancyGuard, Pausable {
         } else if (_metricType == MetricType.Availability) {
             oldValue = minAvailability;
             minAvailability = _newValue;
-        } else if (_metricType == MetricType.ComputePower) {
-            oldValue = _newValue;
-            _newValue = _newValue;
         } else {
             revert("Invalid metric type");
         }
@@ -443,27 +474,7 @@ contract PerformanceVerifier is Ownable, ReentrancyGuard, Pausable {
         returns (uint256)
     {
         PerformanceMetrics memory metrics = performanceMetrics[_verificationId];
-
-        if (metrics.withinSLA) {
-            return 0;
-        }
-
-        // Get agreement details to calculate penalty amount
-        (, , , , uint256 agreementPrice, , , , , , , ) = aiPowerRental.getRentalAgreement(metrics.agreementId);
-
-        // Penalty based on severity of violation
-        uint256 penaltyAmount = (agreementPrice * penaltyPercentage) / 10000;
-
-        // Additional penalties for severe violations
-        if (metrics.responseTime > maxResponseTime * 2) {
-            penaltyAmount += (agreementPrice * 1000) / 10000; // Additional 10%
-        }
-
-        if (metrics.accuracy < minAccuracy - 10) {
-            penaltyAmount += (agreementPrice * 1000) / 10000; // Additional 10%
-        }
-
-        return penaltyAmount;
+        return _calcPenalty(metrics, _effectiveSLA(metrics.agreementId));
     }
 
     /**
@@ -477,33 +488,9 @@ contract PerformanceVerifier is Ownable, ReentrancyGuard, Pausable {
         returns (uint256)
     {
         PerformanceMetrics memory metrics = performanceMetrics[_verificationId];
-
-        if (!metrics.withinSLA) {
-            return 0;
-        }
-
-        // Get agreement details
-        (, , , , uint256 agreementPrice, , , , , , , ) = aiPowerRental.getRentalAgreement(metrics.agreementId);
-
-        // Reward based on performance quality
-        uint256 rewardAmount = (agreementPrice * rewardPercentage) / 10000;
-
-        // Additional rewards for exceptional performance
-        if (metrics.responseTime < maxResponseTime / 2) {
-            rewardAmount += (agreementPrice * 500) / 10000; // Additional 5%
-        }
-
-        if (metrics.accuracy > minAccuracy + 5) {
-            rewardAmount += (agreementPrice * 500) / 10000; // Additional 5%
-        }
-
-        return rewardAmount;
+        return _calcReward(metrics, _effectiveSLA(metrics.agreementId));
     }
 
-    /**
-     * @dev Gets performance history for a provider
-     * @param _provider Address of the provider
-     */
     /**
      * @dev Returns the performance metrics record for a verification (core fields).
      * @param _verificationId The verification ID
@@ -573,6 +560,10 @@ contract PerformanceVerifier is Ownable, ReentrancyGuard, Pausable {
         );
     }
 
+    /**
+     * @dev Gets performance history for a provider
+     * @param _provider Address of the provider
+     */
     function getProviderHistory(address _provider)
         external
         view
@@ -657,18 +648,24 @@ contract PerformanceVerifier is Ownable, ReentrancyGuard, Pausable {
         // false so submissions land Pending rather than reverting the
         // caller. The old groth16Valid=true placeholder is gone; nothing
         // on this path can produce true.
-        try zkVerifier.verifyPerformanceProof(
-            metrics.agreementId,
-            metrics.responseTime,
-            metrics.accuracy,
-            metrics.availability,
-            metrics.computePower,
-            _zkProof
-        ) returns (bool zkValid) {
-            return zkValid;
-        } catch {
-            return false;
-        }
+        // #3522: try/catch does not catch return-data decode failures —
+        // empty/short returndata would revert the caller. Low-level
+        // staticcall + length check treats malformed returndata as false.
+        (bool callOk, bytes memory ret) = address(zkVerifier).staticcall(
+            abi.encodeWithSignature(
+                "verifyPerformanceProof(uint256,uint256,uint256,uint256,uint256,bytes)",
+                metrics.agreementId,
+                metrics.responseTime,
+                metrics.accuracy,
+                metrics.availability,
+                metrics.computePower,
+                _zkProof
+            )
+        );
+        // Raw-word compare, not abi.decode(bool): a malformed word that is
+        // neither 0 nor 1 would make the decode itself revert. Only the
+        // canonical true encoding counts.
+        return callOk && ret.length >= 32 && abi.decode(ret, (bytes32)) == bytes32(uint256(1));
     }
 
 function verifyPerformanceProof(
@@ -684,11 +681,119 @@ function verifyPerformanceProof(
         revert("performance proof verifier not implemented");
     }
 
+    /// @dev The SLA in force for an agreement: per-agreement parameters when
+    ///      setSLAParameters marked them active (zero fields fall back to the
+    ///      globals — a partially written record must not zero the bar),
+    ///      otherwise the contract-wide thresholds (#3555).
+    struct EffectiveSLA {
+        uint256 maxResponseTime;
+        uint256 minAccuracy;
+        uint256 minAvailability;
+        uint256 maxMemoryUsage;
+        uint256 minEnergyEfficiency;
+    }
+
+    function _effectiveSLA(uint256 _agreementId) internal view returns (EffectiveSLA memory s) {
+        SLAParameters storage p = slaParameters[_agreementId];
+        s.maxResponseTime = p.isActive && p.maxResponseTime != 0 ? p.maxResponseTime : maxResponseTime;
+        s.minAccuracy = p.isActive && p.minAccuracy != 0 ? p.minAccuracy : minAccuracy;
+        s.minAvailability = p.isActive && p.minAvailability != 0 ? p.minAvailability : minAvailability;
+        s.maxMemoryUsage = p.isActive ? p.maxMemoryUsage : 0;
+        s.minEnergyEfficiency = p.isActive ? p.minEnergyEfficiency : 0;
+    }
+
+    function _metricsWithinSLA(PerformanceMetrics memory m, EffectiveSLA memory sla) internal pure returns (bool) {
+        if (m.responseTime > sla.maxResponseTime) return false;
+        if (m.accuracy < sla.minAccuracy) return false;
+        if (m.availability < sla.minAvailability) return false;
+        if (sla.maxMemoryUsage != 0 && m.memoryUsage > sla.maxMemoryUsage) return false;
+        if (sla.minEnergyEfficiency != 0 && m.energyEfficiency < sla.minEnergyEfficiency) return false;
+        return true;
+    }
+
+    /// @dev Composite 0-100 score: accuracy and availability contribute their
+    ///      percent values; response time scores 100 at/below the SLA bound
+    ///      and decays linearly to 0 at twice the bound (#3555).
+    function _performanceScore(PerformanceMetrics memory m, EffectiveSLA memory sla) internal pure returns (uint256) {
+        uint256 rtScore;
+        if (sla.maxResponseTime != 0) {
+            if (m.responseTime <= sla.maxResponseTime) {
+                rtScore = 100;
+            } else if (m.responseTime < sla.maxResponseTime * 2) {
+                rtScore = 100 - ((m.responseTime - sla.maxResponseTime) * 100) / sla.maxResponseTime;
+            }
+        }
+        return (m.accuracy + m.availability + rtScore) / 3;
+    }
+
+    function _calcPenalty(PerformanceMetrics memory metrics, EffectiveSLA memory sla) internal view returns (uint256) {
+        if (metrics.withinSLA) {
+            return 0;
+        }
+
+        // Get agreement details to calculate penalty amount
+        (, , , , uint256 agreementPrice, , , , , , , ) = aiPowerRental.getRentalAgreement(metrics.agreementId);
+
+        // Penalty based on severity of violation
+        uint256 penaltyAmount = (agreementPrice * penaltyPercentage) / 10000;
+
+        // Additional penalties for severe violations — comparisons are
+        // written overflow/underflow-safe (#3555: minAccuracy - 10 used to
+        // revert whenever the owner set minAccuracy < 10).
+        if (metrics.responseTime > sla.maxResponseTime * 2) {
+            penaltyAmount += (agreementPrice * 1000) / 10000; // Additional 10%
+        }
+
+        if (metrics.accuracy + 10 < sla.minAccuracy) {
+            penaltyAmount += (agreementPrice * 1000) / 10000; // Additional 10%
+        }
+
+        return penaltyAmount;
+    }
+
+    function _calcReward(PerformanceMetrics memory metrics, EffectiveSLA memory sla) internal view returns (uint256) {
+        if (!metrics.withinSLA) {
+            return 0;
+        }
+
+        // Get agreement details
+        (, , , , uint256 agreementPrice, , , , , , , ) = aiPowerRental.getRentalAgreement(metrics.agreementId);
+
+        // Reward based on performance quality
+        uint256 rewardAmount = (agreementPrice * rewardPercentage) / 10000;
+
+        // Additional rewards for exceptional performance
+        if (metrics.responseTime * 2 < sla.maxResponseTime) {
+            rewardAmount += (agreementPrice * 500) / 10000; // Additional 5%
+        }
+
+        if (metrics.accuracy > sla.minAccuracy + 5) {
+            rewardAmount += (agreementPrice * 500) / 10000; // Additional 5%
+        }
+
+        return rewardAmount;
+    }
+
     function _verifyPerformance(uint256 _verificationId) internal {
         PerformanceMetrics storage metrics = performanceMetrics[_verificationId];
 
+        // #3555: actually evaluate the SLA — per-agreement parameters with
+        // global fallbacks — and record the score, amounts and provider
+        // history the PerformanceVerified event always reported as zero.
+        EffectiveSLA memory sla = _effectiveSLA(metrics.agreementId);
+        metrics.withinSLA = _metricsWithinSLA(metrics, sla);
+        metrics.score = _performanceScore(metrics, sla);
+        metrics.penaltyAmount = _calcPenalty(metrics, sla);
+        metrics.rewardAmount = _calcReward(metrics, sla);
+        _updateProviderHistory(metrics.provider, metrics.withinSLA);
+
         // Setup optimistic rollup finalization time
         verificationFinalizedAt[_verificationId] = block.timestamp + disputeWindow;
+
+        // #3554: score and SLA verdict are computed once, here, so finalize
+        // never compares an unset score — the evaluation above (#3555) is the
+        // computation; the legacy inline block it replaced is dropped in this
+        // composition.
         metrics.status = VerificationStatus.Verified;
 
         emit PerformanceVerified(_verificationId, metrics.withinSLA, metrics.penaltyAmount, metrics.rewardAmount);
@@ -698,22 +803,30 @@ function verifyPerformanceProof(
      * @dev Finalizes an optimistic verification after the dispute window has passed
      * @param _verificationId ID of the verification
      */
-    function finalizeOptimisticVerification(uint256 _verificationId) external verificationExists(_verificationId) {
+    function finalizeOptimisticVerification(uint256 _verificationId) external verificationExists(_verificationId) whenNotPaused {
         PerformanceMetrics storage metrics = performanceMetrics[_verificationId];
         require(metrics.status == VerificationStatus.Verified, "Verification not in verified status");
+        require(!metrics.finalized, "Verification already finalized");
         require(block.timestamp >= verificationFinalizedAt[_verificationId], "Dispute window still open");
 
-        metrics.status = VerificationStatus.Verified;
+        metrics.finalized = true;
 
         // Get agreement details for reward/penalty
         (, address agreementProvider, , , , , , , , , , ) = aiPowerRental.getRentalAgreement(metrics.agreementId);
 
-        // Execute SLA logic (distribute rewards/penalties)
-        if (metrics.score >= minAccuracy) {
+        // Branch on the SLA verdict computed at verification time (#3554:
+        // one-shot, computed not unset). withinSLA is the authoritative
+        // verdict under #3555 — it applies the per-agreement SLA parameters
+        // per metric, where the composite score compared against an
+        // accuracy-only threshold could reward an accuracy violation whose
+        // availability/response-time scores pulled the composite up.
+        bool rewarded = metrics.withinSLA;
+        if (rewarded) {
             _rewardProvider(agreementProvider, metrics.agreementId);
         } else {
             _penalizeProvider(agreementProvider, metrics.agreementId);
         }
+        emit VerificationFinalized(_verificationId, rewarded);
     }
 
     /**
@@ -725,11 +838,55 @@ function verifyPerformanceProof(
         PerformanceMetrics storage metrics = performanceMetrics[_verificationId];
         require(metrics.status == VerificationStatus.Verified, "Verification not in verified status");
         require(block.timestamp < verificationFinalizedAt[_verificationId], "Dispute window closed");
+        // #3556: anyone could push a Verified record into Disputed — a
+        // status with no exit — griefing the provider's finalized rewards.
+        // Challenges are restricted to authorized parties (oracles) or the
+        // owner; resolveDispute below is the exit.
+        require(
+            oracles[msg.sender].isAuthorized || msg.sender == owner(),
+            "Not authorized to challenge"
+        );
 
-        // A watcher node challenges the verification
-        // Switch to manual review or on-chain full ZK validation
         metrics.status = VerificationStatus.Disputed;
         emit VerificationChallenged(_verificationId, msg.sender, _challengeData);
+    }
+
+    /**
+     * @dev Resolve a disputed verification (#3556). Disputed had no exit:
+     * a successful challenge froze the record forever. The owner arbitrates:
+     * a valid challenge rejects the record; a dismissed one restores Verified
+     * and treats the dispute window as consumed so finalizeOptimisticVerification
+     * can run immediately.
+     * @param _verificationId ID of the disputed verification
+     * @param _challengeValid True if the challenge was upheld
+     */
+    function resolveDispute(uint256 _verificationId, bool _challengeValid) external onlyOwner verificationExists(_verificationId) {
+        PerformanceMetrics storage metrics = performanceMetrics[_verificationId];
+        require(metrics.status == VerificationStatus.Disputed, "Verification not disputed");
+
+        if (_challengeValid) {
+            metrics.status = VerificationStatus.Rejected;
+        } else {
+            metrics.status = VerificationStatus.Verified;
+            verificationFinalizedAt[_verificationId] = block.timestamp;
+        }
+        emit VerificationResolved(_verificationId, _challengeValid, metrics.status);
+    }
+
+    /**
+     * @dev Expire a Pending verification whose review window has elapsed
+     * (#3556). Pending records previously sat forever when no oracle ever
+     * called verifyPerformance. Permissionless: expiry is a timeout, not a
+     * judgement — anyone may trigger it once the window has passed.
+     * @param _verificationId ID of the pending verification
+     */
+    function expireVerification(uint256 _verificationId) external verificationExists(_verificationId) {
+        PerformanceMetrics storage metrics = performanceMetrics[_verificationId];
+        require(metrics.status == VerificationStatus.Pending, "Verification not pending");
+        require(block.timestamp - metrics.timestamp > verificationWindow, "Verification window not elapsed");
+
+        metrics.status = VerificationStatus.Expired;
+        emit VerificationExpired(_verificationId);
     }
 
     function _updateProviderHistory(address _provider, bool _withinSLA) internal {
@@ -759,9 +916,6 @@ function verifyPerformanceProof(
         _pause();
     }
 
-    /**
-     * @dev Unpause function
-     */
     function _rewardProvider(address _provider, uint256 _agreementId) internal {
         emit RewardIssued(_agreementId, _provider, 0);
     }
@@ -770,6 +924,9 @@ function verifyPerformanceProof(
         emit PenaltyApplied(_agreementId, _provider, 0);
     }
 
+    /**
+     * @dev Unpause function
+     */
     function unpause() external onlyOwner {
         _unpause();
     }

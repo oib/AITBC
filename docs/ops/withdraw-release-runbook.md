@@ -7,12 +7,16 @@
 
 | status | meaning | who moves it next |
 |---|---|---|
-| `pending` | recorded, release not attempted yet | monitor poll |
+| `awaiting_depth` | recorded from a `BRIDGE_WITHDRAW` tx that has not yet sealed `BRIDGE_WITHDRAW_SEAL_DEPTH` blocks deep | drain every poll: sealed+deep → priced `pending`; vanished/reorged → `orphaned`; still shallow → stays |
+| `orphaned` | the AIT leg is gone from the canonical chain (reorg un-burned it) or its apply status failed — no ETH sent, no refund owed | terminal (a re-seen tx hash supersedes it back to `awaiting_depth`) |
+| `rejected` | the withdraw can never be paid (bad `eth_address`, below `MIN_AIT_WITHDRAW`, non-canonical apply) — ledgered with the reason; AIT refunded when the gross covers the refund fee | refund path when economical; dust rows stay `rejected` with the AIT burned (alert-only) |
+| `pending` | priced and ledgered, release not attempted yet (also the landing spot after a pre-intent failure or `ReserveUnknownError`) | pending-release drain every poll |
+| `insufficient_reserve` | release attempt found the ETH float short — parked, reserve-counted | pending-release drain retries once the float recovers |
 | `releasing` | intent persisted (nonce + deterministic `eth_tx_hash`), broadcast attempted | resume pass every poll: proven `sent` → `completed`; proven `not_sent` → `failed` + AIT refund; `unknown` → stays |
 | `completed` | a status-1 receipt for the recorded hash exists at `BRIDGE_RELEASE_CONFIRMATIONS` depth | terminal |
-| `failed` | release provably never sent and refund submit failed, or refund path errored | operator |
+| `failed` | release provably never sent and refund submit failed, or refund path errored | `refund-retry` (below) or operator |
 | `refunded` | AIT refund broadcast done (`refund_tx_hash`) | terminal |
-| `needs_review` | release outcome unverifiable (RPC failures, foreign nonce consumption) | resume pass keeps re-checking; parks forever until provable |
+| `needs_review` | release outcome unverifiable (RPC failures, foreign nonce consumption) | resume pass keeps re-checking; `mark-review`/`release-retry` are the operator exits |
 | `releasing_retry` | operator `release-retry` broadcast in flight | resume pass: `sent` → `completed`; `not_sent` → `needs_review_release` (parked, **never auto-refunded**) |
 | `needs_review_release` | a retried release proved unsent — deliberate operator decision point | only `release-retry` (again, under proof) or `mark-review` |
 
@@ -98,7 +102,8 @@ URL's credential path is never printed or stored (ETH-15).
   receiver gained nothing in the failed block — or hash absent + nonce
   still free for a never-sealed retry), the sealed-AIT-leg check, and the
   exact planned send (`amount_eth`, `eth_address` and nonce taken from the
-  row — the amount is never re-quoted). `--confirm --note "…"` performs
+  row — the amount is never re-quoted; the printed `gas_limit`/`gas_price`
+  are the values actually signed, #3342). `--confirm --note "…"` performs
   it: attempt row + `retry_count` bump persist BEFORE broadcast
   (`resolved_by`/`resolved_at`/`operator_note` + hash + nonce), the row
   goes `releasing_retry`, then the command waits for a verified receipt:
@@ -107,6 +112,14 @@ URL's credential path is never printed or stored (ETH-15).
   (option B): moves an eligible row to `needs_review`; the next monitor
   poll re-proves `not_sent` and refunds the AIT. Use when a retry cannot
   land (float too low, estimate over cap) or a retry provably reverted.
+- `refund-retry <ait_tx_hash>` — **dry-run default** (#2917): re-issues
+  the AIT refund for a `failed` row — the terminal state `_refund_withdrawal`
+  writes when the refund submission itself failed, leaving the burn
+  unreturned with no other path revisiting it. Refuses when a
+  `refund_tx_hash` is already recorded (double-pay guard) or the status is
+  not `failed`. `--confirm --note "…"` runs the monitor's own refund lane
+  (pending-aware nonce, CAS on `failed`): `refunded` on success; a failed
+  submit leaves the row `failed` for another retry.
 
 Eligibility, enforced in the same run before any send: `completed` rows
 whose recorded release proves failed, and `needs_review_release` rows.

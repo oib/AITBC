@@ -260,6 +260,22 @@ _V2_SERVICE_URLS: dict[str, str] = {name: str(SERVICES[name]["base_url"]) for na
 _V2_SERVICE_URLS["chain"] = os.getenv("BLOCKCHAIN_RPC_URL", BLOCKCHAIN_RPC_URL)
 
 
+def _disabled_service_names() -> frozenset[str]:
+    """Service families switched off via ``GATEWAY_DISABLED_SERVICES`` (#3690).
+
+    A name disables itself and every ``<name>-*`` child entry, so ``market``
+    covers ``market-gpu`` … ``market-sync-offers`` and ``marketplace`` covers
+    its mirror set without listing sixteen spellings. Read per call like
+    ``GATEWAY_REQUIRED_SERVICES`` so the set can change without re-import.
+    """
+    return frozenset(s.strip() for s in os.getenv("GATEWAY_DISABLED_SERVICES", "").split(",") if s.strip())
+
+
+def _service_enabled(name: str) -> bool:
+    """False when ``name`` (or a ``<name>-*`` parent) is in the disabled set."""
+    return not any(name == d or name.startswith(d + "-") for d in _disabled_service_names())
+
+
 # SECRET-RELOAD-1 (#1776): reload JWT/API-key secrets from env files on SIGHUP.
 try:
     from aitbc.auth import install_auth_reload_signal as _install_auth_reload_signal
@@ -544,7 +560,11 @@ def health() -> dict[str, str]:
 @app.get("/services", dependencies=[Depends(verify_auth)])
 def list_services() -> dict[str, dict[str, object]]:
     """List registered services"""
-    return {service_name: {"prefix": config["prefix"], "url": config["base_url"]} for service_name, config in SERVICES.items()}
+    return {
+        service_name: {"prefix": config["prefix"], "url": config["base_url"]}
+        for service_name, config in SERVICES.items()
+        if _service_enabled(service_name)
+    }
 
 
 @app.get("/v2", dependencies=[Depends(verify_auth)])
@@ -561,6 +581,7 @@ def api_v2_index() -> dict[str, object]:
         "services": {
             name: {"prefix": f"/api/v2/{name}", "url": url, "env": _V2_SERVICE_ENV[name]}
             for name, url in sorted(_V2_SERVICE_URLS.items())
+            if _service_enabled(name)
         },
     }
 
@@ -588,8 +609,10 @@ async def ready() -> Response:
             },
         )
     required = [s.strip() for s in os.getenv("GATEWAY_REQUIRED_SERVICES", "").split(",") if s.strip()]
-    upstreams: dict[str, str] = {name: str(cfg["base_url"]) for name, cfg in SERVICES.items()}
-    upstreams.update(_V2_SERVICE_URLS)
+    # Disabled families are not upstreams — requiring one fails closed as an
+    # unknown service rather than passing silently.
+    upstreams: dict[str, str] = {name: str(cfg["base_url"]) for name, cfg in SERVICES.items() if _service_enabled(name)}
+    upstreams.update({name: url for name, url in _V2_SERVICE_URLS.items() if _service_enabled(name)})
     failed: list[str] = []
     for name in required:
         base = upstreams.get(name)

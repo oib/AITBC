@@ -193,9 +193,9 @@ AI/ML inference engine for agent tasks.
 
 ```
 apps/ai-engine/
-├── src/ai_service.py        # AI engine entry point
+├── examples/src/aitbc_ai/   # paid-job service (aitbc-ai.service, :8005)
 ├── tests/
-└── aitbc-ai.service, aitbc-learning.service, …  # unit files (not currently deployed)
+└── aitbc-ai.service         # unit file
 ```
 
 ### api-gateway

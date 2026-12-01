@@ -6002,6 +6002,13 @@
           ]
         },
         {
+          "public": "/api/v2/coordinator/v1/reputation/provider/{provider_key}/subscores",
+          "upstream": "/v1/reputation/provider/{provider_key}/subscores",
+          "methods": [
+            "GET"
+          ]
+        },
+        {
           "public": "/api/v2/coordinator/v1/reputation/trust-score/{agent_id}",
           "upstream": "/v1/reputation/trust-score/{agent_id}",
           "methods": [

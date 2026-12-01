@@ -21,7 +21,7 @@ The ZK verification system allows proving receipt validity without revealing sen
         ▼                       ▼                       ▼
    Private inputs          Proof (a,b,c)         Verified receipt
    - receipt[4]            Public signals        - receiptHash
-                           - receiptHash         - settlementAmount
+                           - receiptHash
 ```
 
 ## Contracts
@@ -41,12 +41,14 @@ Main contract for receipt verification.
 
 Auto-generated verifier from snarkjs. Contains the verification key and pairing check logic.
 
-## Circuit: SimpleReceipt
+## Circuit: receipt_public
 
-The `receipt_simple.circom` circuit:
+The live circuit is `apps/zk-circuits/receipt_public.circom` (template
+`SimpleReceiptPublic`). The retired `receipt_simple` circuit is gone from
+both circuit trees — proofs must be generated against `receipt_public`:
 
 ```circom
-template SimpleReceipt() {
+template SimpleReceiptPublic() {
     signal input receiptHash;      // Public
     signal input receipt[4];       // Private
 
@@ -56,6 +58,8 @@ template SimpleReceipt() {
     }
     hasher.out === receiptHash;
 }
+
+component main {public [receiptHash]} = SimpleReceiptPublic();
 ```
 
 **Public Signals:** `[receiptHash]`
@@ -88,8 +92,8 @@ const { proof, publicSignals } = await snarkjs.groth16.fullProve(
         receiptHash: receiptHash,
         receipt: receipt
     },
-    "receipt_simple.wasm",
-    "receipt_simple_final.zkey"
+    "apps/zk-circuits/receipt_public_js/receipt_public.wasm",
+    "apps/zk-circuits/receipt_public_0001.zkey"
 );
 
 console.log("Proof:", proof);
@@ -136,8 +140,7 @@ bool success = verifier.verifyAndRecord(
     solidityProof.a,
     solidityProof.b,
     solidityProof.c,
-    publicSignals,
-    settlementAmount  // Amount to settle
+    publicSignals
 );
 
 // Check if receipt was already verified
@@ -181,14 +184,14 @@ def generate_receipt_proof(receipt: dict) -> dict:
 
     # Generate witness
     subprocess.run([
-        "node", "receipt_simple_js/generate_witness.js",
-        "receipt_simple.wasm", "input.json", "witness.wtns"
+        "node", "receipt_public_js/generate_witness.js",
+        "receipt_public_js/receipt_public.wasm", "input.json", "witness.wtns"
     ], check=True)
 
     # Generate proof
     subprocess.run([
         "snarkjs", "groth16", "prove",
-        "receipt_simple_final.zkey",
+        "receipt_public_0001.zkey",
         "witness.wtns", "proof.json", "public.json"
     ], check=True)
 
@@ -205,7 +208,7 @@ def generate_receipt_proof(receipt: dict) -> dict:
 ```python
 from web3 import Web3
 
-def submit_proof_to_contract(proof: dict, settlement_amount: int):
+def submit_proof_to_contract(proof: dict):
     """Submit proof to ZKReceiptVerifier contract."""
     w3 = Web3(Web3.HTTPProvider("https://rpc.example.com"))
 
@@ -223,9 +226,10 @@ def submit_proof_to_contract(proof: dict, settlement_amount: int):
     c = [int(proof["pi_c"][0]), int(proof["pi_c"][1])]
     public_signals = [int(proof["publicSignals"][0])]
 
-    # Submit transaction
+    # Submit transaction — verifyAndRecord takes no settlement amount
+    # (the caller-invented parameter was removed, #1100)
     tx = contract.functions.verifyAndRecord(
-        a, b, c, public_signals, settlement_amount
+        a, b, c, public_signals
     ).build_transaction({
         "from": AUTHORIZED_ADDRESS,
         "gas": 500000,
@@ -246,21 +250,23 @@ def submit_proof_to_contract(proof: dict, settlement_amount: int):
 cd apps/zk-circuits
 
 # Compile circuit
-circom receipt_simple.circom --r1cs --wasm --sym -o build/
+circom receipt_public.circom --r1cs --wasm --sym -o build/
 
-# Trusted setup
-snarkjs groth16 setup build/receipt_simple.r1cs powersOfTau.ptau build/receipt_simple_0000.zkey
-snarkjs zkey contribute build/receipt_simple_0000.zkey build/receipt_simple_final.zkey
+# Trusted setup + contribution (receipt_public_0001.zkey is already
+# contributed and committed; redo only for a new circuit version)
+snarkjs groth16 setup build/receipt_public.r1cs powersOfTau.ptau build/receipt_public_0000.zkey
+snarkjs zkey contribute build/receipt_public_0000.zkey build/receipt_public_0001.zkey
 
-# Export Solidity verifier
-snarkjs zkey export solidityverifier build/receipt_simple_final.zkey contracts/Groth16Verifier.sol
+# Export Solidity verifier (regenerate contracts/contracts/Groth16Verifier.sol
+# whenever the proving key changes — the VK is embedded at compile time)
+snarkjs zkey export solidityverifier receipt_public_0001.zkey contracts/contracts/Groth16Verifier.sol
 ```
 
 ### 2. Deploy Contracts
 
 ```bash
 # Deploy Groth16Verifier first (or include in ZKReceiptVerifier)
-bash scripts/deploy-testnet.sh --network sepolia   # deploy-testnet.sh is a bash script, not a hardhat task
+bash contracts/scripts/deploy-testnet.sh --network sepolia   # deploy-testnet.sh is a bash script, not a hardhat task
 ```
 
 ### 3. Configure Authorization

@@ -2,7 +2,7 @@
 
 **Complete catalog of all documentation files and directories**
 
-**Last Updated**: 2026-11-28
+**Last Updated**: 2026-12-01
 
 ---
 
@@ -58,7 +58,7 @@ docs/
 ## Directory stats
 
 - **Top-level directories**: 35
-- **Markdown files under docs/**: 1508
+- **Markdown files under docs/**: 1509
 
 | Directory | Files | Description |
 |---|---|---|
@@ -77,7 +77,7 @@ docs/
 | [contracts](contracts/) | 14 | Smart contract and ZK verification docs |
 | [database](database/) | 1 | Database schema, RLS, and migration docs |
 | [decisions](decisions/) | 3 | Decision log — dated choices with recorded reasons |
-| [deployment](deployment/) | 30 | Deployment and infrastructure setup |
+| [deployment](deployment/) | 31 | Deployment and infrastructure setup |
 | [design](design/) | 22 | Design documents and decisions |
 | [development](development/) | 23 | Developer guides and workflow |
 | [features](features/) | 92 | Feature specifications and deep dives |
@@ -923,6 +923,7 @@ Inbound markdown links per document (top referrers).
 | [deployment/multi-server.md](deployment/multi-server.md) | [deployment/README.md](deployment/README.md) |
 | [deployment/reset2-runbook.md](deployment/reset2-runbook.md) | — |
 | [deployment/script-environment.md](deployment/script-environment.md) | [deployment/README.md](deployment/README.md), [deployment/configuration.md](deployment/configuration.md) |
+| [deployment/sepolia-redeploy-3-checklist.md](deployment/sepolia-redeploy-3-checklist.md) | [deployment/README.md](deployment/README.md) |
 | [deployment/single-server.md](deployment/single-server.md) | [deployment/DEPENDENCIES.md](deployment/DEPENDENCIES.md), [deployment/README.md](deployment/README.md), [deployment/STAGING.md](deployment/STAGING.md), +1 more |
 | [deployment/sla-monitoring.md](deployment/sla-monitoring.md) | [README.md](README.md) |
 | [design/DESIGN_SYSTEM.md](design/DESIGN_SYSTEM.md) | [README.md](README.md), [design/README.md](design/README.md) |
