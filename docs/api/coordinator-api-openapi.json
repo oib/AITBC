@@ -43904,6 +43904,11 @@
             "type": "string",
             "title": "Provider"
           },
+          "provider_kind": {
+            "type": "string",
+            "title": "Provider Kind",
+            "default": "compute_gpu"
+          },
           "capacity": {
             "type": "integer",
             "title": "Capacity"
@@ -44384,6 +44389,18 @@
               }
             ],
             "title": "Region"
+          },
+          "provider_kind": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Provider Kind",
+            "description": "Provider kind: compute_gpu, software_service, or hybrid"
           },
           "wallet_address": {
             "anyOf": [

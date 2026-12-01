@@ -71,6 +71,7 @@ class MarketService:
         return MarketOfferView(
             id=offer.id,
             provider=offer.provider,
+            provider_kind=offer.provider_kind or "compute_gpu",
             capacity=offer.capacity,
             price=offer.price,
             sla=offer.sla,
