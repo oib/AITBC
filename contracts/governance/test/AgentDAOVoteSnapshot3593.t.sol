@@ -39,18 +39,19 @@ contract AgentDAOVoteSnapshot3593Test is Test {
         // 100_000e18 total supply -> 5% cap = 5_000e18.
         token.mint(proposer, 5_000e18);
         token.mint(filler, 90_100e18);
-        vm.roll(block.number + 1);
+        // #3586: timestamp clock — age checkpoints past clock()-1.
+        vm.warp(block.timestamp + 10);
     }
 
     uint256 private _seq;
 
-    function _propose() internal returns (uint256 pid, uint256 proposeBlock) {
+    function _propose() internal returns (uint256 pid, uint256 proposeTime) {
         address[] memory targets = new address[](1);
         targets[0] = address(this);
         uint256[] memory values = new uint256[](1);
         bytes[] memory calldatas = new bytes[](1);
         calldatas[0] = "";
-        proposeBlock = block.number;
+        proposeTime = block.timestamp;
         vm.startPrank(proposer);
         token.approve(address(dao), 1000e18);
         pid = dao.propose(
@@ -71,12 +72,12 @@ contract AgentDAOVoteSnapshot3593Test is Test {
     // and reverted "No voting power" even though OZ would count the
     // voteStart weight. Now the vote succeeds with full weight.
     function test_AcquiredDuringDelayVotesAtVoteStart() public {
-        (uint256 pid, uint256 proposeBlock) = _propose();
-        // voteStart = proposeBlock + 7200.
-        vm.roll(proposeBlock + 100);
+        (uint256 pid, uint256 proposeTime) = _propose();
+        // voteStart = proposeTime + 86400 (timestamp clock, #3586).
+        vm.warp(proposeTime + 100);
         token.mint(latecomer, 4_000e18); // checkpoint lands before voteStart
 
-        vm.roll(proposeBlock + 8000); // Active
+        vm.warp(proposeTime + 90_000); // Active
         vm.prank(latecomer);
         dao.castVote(pid, 1);
 
@@ -89,13 +90,13 @@ contract AgentDAOVoteSnapshot3593Test is Test {
     // total supply (100_100e18 * 5% = 5_005e18).
     function test_DelayPurchaseIsCappedNotFullWeight() public {
         token.mint(whale, 4_900e18); // 4.9% of ~100k at propose time
-        vm.roll(block.number + 1); // whale's checkpoint strictly before propose
-        (uint256 pid, uint256 proposeBlock) = _propose();
+        vm.warp(block.timestamp + 10); // whale's checkpoint strictly before propose
+        (uint256 pid, uint256 proposeTime) = _propose();
 
-        vm.roll(proposeBlock + 100);
+        vm.warp(proposeTime + 100);
         token.mint(whale, 25_100e18); // whale now 30_000e18 at voteStart
 
-        vm.roll(proposeBlock + 8000);
+        vm.warp(proposeTime + 90_000); // Active
         vm.prank(whale);
         dao.castVote(pid, 1);
 
@@ -130,9 +131,10 @@ contract AgentDAOVoteSnapshot3593Test is Test {
         vm.startPrank(seller);
         real.delegate(seller);
         vm.stopPrank();
-        vm.roll(block.number + 1);
+        // #3586: timestamp clock — age checkpoints past clock()-1.
+        vm.warp(block.timestamp + 10);
 
-        uint256 proposeBlock = block.number;
+        uint256 proposeTime = block.timestamp;
         address[] memory targets = new address[](1);
         targets[0] = address(this);
         uint256[] memory values = new uint256[](1);
@@ -143,11 +145,11 @@ contract AgentDAOVoteSnapshot3593Test is Test {
             targets, values, calldatas, "real snap", AgentDAO.ProposalType.PARAMETER_CHANGE
         );
 
-        vm.roll(proposeBlock + 100);
+        vm.warp(proposeTime + 100);
         vm.prank(seller);
         real.transfer(buyer, 4_000e18); // seller's delegated power -> 0
 
-        vm.roll(proposeBlock + 8000);
+        vm.warp(proposeTime + 90_000); // Active
         vm.prank(seller);
         vm.expectRevert("No voting power");
         realDao.castVote(pid, 1);
