@@ -54,9 +54,12 @@ Settlement path (CRIT-2, code-complete, awaiting deployment):
   (builders in `cli/aitbc_cli/utils/evm_contract.py`).
 - `EvmSettlementSweeper` (`COORDINATOR_EVM_SETTLEMENT_SWEEP_*`, default
   on) mirrors the agreement's on-chain `RentalStatus` onto the
-  `JobPayment`: `Completed` — or `Disputed` with a resolved dispute —
-  becomes `released`; an unresolved dispute becomes `disputed`; `Active`
-  stays `confirmed`; anything unreadable fails closed.
+  `JobPayment`: `Completed` becomes `released`; `Cancelled` becomes
+  `refunded` (post-funding this is only reachable via a consumer-win
+  `resolveDispute` — #3515 flips dispute resolution to a terminal status,
+  provider win → `Completed`, consumer win → `Cancelled`); an unresolved
+  `Disputed` becomes `disputed`; `Active` stays `confirmed`; anything
+  unreadable fails closed.
 - The coordinator release/refund routes refuse `payment_method=="evm"`
   with HTTP 409 — there is no coordinator escrow leg to settle.
 

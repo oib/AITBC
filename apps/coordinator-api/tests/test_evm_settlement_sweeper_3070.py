@@ -1,10 +1,10 @@
 """Tests for the EVM settlement reconcile sweeper (#3070 CRIT-2).
 
 ``EvmSettlementSweeper`` mirrors the on-chain ``AIPowerRental`` status of a
-``confirmed`` EVM payment back onto the ``JobPayment``: Completed (or a
-resolved dispute) -> released, unresolved dispute -> disputed, everything
-else fails closed. The coordinator never writes to the contract — these
-tests pin the read/reconcile side only.
+``confirmed`` EVM payment back onto the ``JobPayment``: Completed -> released,
+Cancelled (consumer-win dispute resolution, #3515) -> refunded, unresolved
+dispute -> disputed, everything else fails closed. The coordinator never
+writes to the contract — these tests pin the read/reconcile side only.
 """
 
 from __future__ import annotations
@@ -219,8 +219,10 @@ def test_unresolved_dispute_marks_payment_disputed(sweep_session) -> None:
 
 
 def test_resolved_dispute_releases_payment(sweep_session) -> None:
-    """resolveDispute pays out without flipping agreement.status — a resolved
-    dispute on a still-Disputed agreement means the funds moved."""
+    """Pre-#3515 defensive path: a resolved dispute on a still-Disputed
+    agreement means the funds moved without a status flip -> released.
+    Unreachable on the current contract (resolveDispute now flips status
+    to Completed/Cancelled atomically) but pinned so the read stays honest."""
     _seed_confirmed_evm_payment(sweep_session)
     sweeper = _sweeper(sweep_session)
     with _rpc_settings(), _patched_call_contract(_call_contract(3, dispute=_dispute_row(resolved=True))):
@@ -238,11 +240,28 @@ def test_disputed_agreement_with_unreadable_dispute_fails_closed(sweep_session) 
     assert sweep_session.get(JobPayment, "pay-evm").status == "confirmed"
 
 
-def test_unexpected_onchain_status_stays_confirmed(sweep_session) -> None:
-    """Cancelled/Expired/Created on a confirmed payment is anomalous — never guessed."""
+def test_cancelled_agreement_refunds_payment(sweep_session) -> None:
+    """#3515: consumer-win resolveDispute flips status to Cancelled — the
+    deposit went back to the buyer, so the payment mirrors refunded (and
+    leaves the dispatch gate) rather than sticking at confirmed."""
     _seed_confirmed_evm_payment(sweep_session)
     sweeper = _sweeper(sweep_session)
     with _rpc_settings(), _patched_call_contract(_call_contract(4)):  # Cancelled
+        counts = asyncio.run(sweeper.run_once())
+    assert counts["refunded"] == 1
+    payment = sweep_session.get(JobPayment, "pay-evm")
+    assert payment.status == "refunded"
+    assert payment.refunded_at is not None
+    job = sweep_session.get(Job, "job-evm")
+    assert job.payment_status == "refunded"
+    assert job.payment_id == "pay-evm"
+
+
+def test_unexpected_onchain_status_stays_confirmed(sweep_session) -> None:
+    """Expired/Created on a confirmed payment is anomalous — never guessed."""
+    _seed_confirmed_evm_payment(sweep_session)
+    sweeper = _sweeper(sweep_session)
+    with _rpc_settings(), _patched_call_contract(_call_contract(5)):  # Expired
         counts = asyncio.run(sweeper.run_once())
     assert counts["error"] == 1
     assert sweep_session.get(JobPayment, "pay-evm").status == "confirmed"
