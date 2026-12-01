@@ -1744,6 +1744,21 @@ async def _startup_gate_error() -> str | None:
     return await wcfg.verify_configured_chain(_eth_rpc, _eth_chain_id(), ETH_NETWORK)
 
 
+async def _poll_once_logged() -> None:
+    """One withdraw poll with activity-aware logging; errors are contained per-iteration."""
+    try:
+        summary = await poll_withdrawals_once()
+        if not summary.get("skipped"):
+            # INFO on activity (a recorded row or any outcome bucket),
+            # DEBUG on a routine empty sweep — see bridge_monitor.py.
+            quiet_keys = {"scanned", "recorded", "skipped", "duplicate", "still_open", "reason"}
+            did_work = summary.get("recorded", 0) > 0 or any(count for key, count in summary.items() if key not in quiet_keys)
+            log = logger.info if did_work else logger.debug
+            log("Withdrawal poll completed: %s", summary)
+    except _OPS_ERRORS as e:
+        logger.error("Error in withdrawal monitor loop: %s", e)
+
+
 async def withdrawal_monitor_loop() -> None:
     """Main loop for the AIT->ETH withdrawal monitor."""
     if not BRIDGE_ENABLED or not WITHDRAW_ENABLED:
@@ -1772,19 +1787,7 @@ async def withdrawal_monitor_loop() -> None:
             await asyncio.sleep(1)
             continue
 
-        try:
-            summary = await poll_withdrawals_once()
-            if not summary.get("skipped"):
-                # INFO on activity (a recorded row or any outcome bucket),
-                # DEBUG on a routine empty sweep — see bridge_monitor.py.
-                quiet_keys = {"scanned", "recorded", "skipped", "duplicate", "still_open", "reason"}
-                did_work = summary.get("recorded", 0) > 0 or any(
-                    count for key, count in summary.items() if key not in quiet_keys
-                )
-                log = logger.info if did_work else logger.debug
-                log("Withdrawal poll completed: %s", summary)
-        except _OPS_ERRORS as e:
-            logger.error("Error in withdrawal monitor loop: %s", e)
+        await _poll_once_logged()
 
         for _ in range(WITHDRAW_POLL_INTERVAL):
             if not _withdraw_polling_enabled:
