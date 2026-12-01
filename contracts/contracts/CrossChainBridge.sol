@@ -168,6 +168,9 @@ contract CrossChainBridge is Ownable, ReentrancyGuard, Pausable, EIP712 {
     mapping(address => Validator) public validators;
     mapping(uint256 => address[]) public chainValidators;
     mapping(address => uint256[]) public userBridgeHistory;
+    // #3576: per-token sender allowlist enforced by initiateBridge when the
+    // token's requiresWhitelist flag is set (previously stored, never read).
+    mapping(address => mapping(address => bool)) public tokenWhitelist;
 
     // Arrays
     address[] public activeValidators;
@@ -209,6 +212,7 @@ contract CrossChainBridge is Ownable, ReentrancyGuard, Pausable, EIP712 {
     // stop deposits to a dead target before.
     event TokenActiveChanged(address indexed token, bool active);
     event ChainActiveChanged(uint256 indexed chainId, bool active);
+    event TokenWhitelistUpdated(address indexed token, address indexed account, bool allowed);
 
     // Modifiers
     modifier onlyActiveValidator() {
@@ -281,6 +285,14 @@ contract CrossChainBridge is Ownable, ReentrancyGuard, Pausable, EIP712 {
         // fewer than MIN_QUORUM active validators no request could ever reach
         // quorum, so bridging is disabled rather than silently bricked.
         require(activeValidators.length >= MIN_QUORUM, "Not enough active validators");
+        // #3576: requiresWhitelist was stored by addSupportedToken but never
+        // enforced — any address could bridge a token configured as
+        // whitelist-only. An empty whitelist fails closed.
+        require(
+            !supportedTokens[sourceToken].requiresWhitelist ||
+                tokenWhitelist[sourceToken][msg.sender],
+            "Sender not whitelisted for token"
+        );
 
         // Calculate bridge fee
         uint256 fee = (amount * supportedTokens[sourceToken].feePercentage) / BASIS_POINTS;
@@ -849,6 +861,21 @@ contract CrossChainBridge is Ownable, ReentrancyGuard, Pausable, EIP712 {
         require(supportedTokens[token].tokenAddress != address(0), "Token not supported");
         supportedTokens[token].isActive = active;
         emit TokenActiveChanged(token, active);
+    }
+
+    /**
+     * @dev #3576: manage the per-token sender whitelist enforced by
+     * initiateBridge when requiresWhitelist is set. An empty whitelist
+     * fails closed — no sends until the owner allowlists accounts.
+     */
+    function setTokenWhitelisted(
+        address token,
+        address account,
+        bool allowed
+    ) external onlyOwner {
+        require(supportedTokens[token].tokenAddress != address(0), "Token not supported");
+        tokenWhitelist[token][account] = allowed;
+        emit TokenWhitelistUpdated(token, account, allowed);
     }
 
     /**
