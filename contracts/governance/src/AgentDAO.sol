@@ -28,12 +28,14 @@ contract AgentDAO is
 {
     using SafeMath for uint256;
 
-    // Voting parameters — BLOCK heights, not seconds (#3596). The token's
-    // CLOCK_MODE is blocknumber, so Governor reads these as block counts;
-    // the old 1 days / 7 days values meant ~12 / ~84 days at ~12s blocks.
-    // 7200 / 50400 blocks ≈ 1 / 7 days at the chain's ~12s block time.
-    uint256 private constant VOTING_DELAY = 7200;
-    uint256 private constant VOTING_PERIOD = 50400;
+    // Voting parameters — SECONDS, matching the governance token's
+    // timestamp clock (#3586). The Governor reads delay/period in the
+    // token's clock() units; AITBCGovernanceToken now implements IVotes
+    // with CLOCK_MODE=timestamp, so these are wall-clock seconds.
+    // 86400 / 604800 seconds ≈ 1 / 7 days — the same wall-clock the
+    // #3596 block-height values (7200 / 50400 blocks at ~12s) targeted.
+    uint256 private constant VOTING_DELAY = 86_400;
+    uint256 private constant VOTING_PERIOD = 604_800;
     uint256 private constant PROPOSAL_THRESHOLD = 1000e18; // 1000 tokens
     uint256 private constant QUORUM_PERCENTAGE = 4; // 4%
     uint256 private constant MAX_VOTING_POWER_PERCENTAGE = 5; // 5% max per address
@@ -60,13 +62,15 @@ contract AgentDAO is
     // #3595: an unresolved challenge blocks bond settlement only until the
     // owner rules or this window lapses — claimBond then treats it as a
     // rejected challenge so bonds cannot be stranded by owner inaction.
-    // #3596: block units like challengeEnd — ~30 days at ~12s blocks.
-    uint256 private constant CHALLENGE_RESOLUTION_TIMEOUT = 216_000;
+    // #3586: timestamp units like challengeEnd — 30 days in seconds
+    // (the old 216_000 blocks ≈ 30 days at ~12s).
+    uint256 private constant CHALLENGE_RESOLUTION_TIMEOUT = 2_592_000;
 
     // #3596: the challenge window runs from the voting snapshot through
-    // the first ~2 days of voting (14400 blocks at ~12s) — previously a
-    // 2-day wall-clock window that always expired before voting opened.
-    uint256 private constant CHALLENGE_PERIOD_BLOCKS = 14_400;
+    // the first ~2 days of voting — previously a 2-day wall-clock window
+    // that always expired before voting opened. #3586: timestamp units
+    // (172800 seconds = 2 days; was 14_400 blocks ≈ 2 days at ~12s).
+    uint256 private constant CHALLENGE_PERIOD = 172_800;
 
     // Snapshot structure for anti-flash-loan protection. Only the fields
     // actually written by createVotingSnapshot are kept — the per-voter
@@ -103,8 +107,10 @@ contract AgentDAO is
         uint256 proposalBond;
         bool challenged;
         address challenger;
-        // #3596: block height (snapshot.blockNumber + delay + challenge
-        // window), not a timestamp — the Governor clock is block.number.
+        // #3586: TIMESTAMP deadline (snapshot.timestamp + delay +
+        // challenge window) — the Governor clock is the token's
+        // timestamp clock, so every comparison against this field uses
+        // block.timestamp.
         uint256 challengeEnd;
         // #3595: bonds were taken but never settled — defeated/expired/
         // cancelled proposals and every challenge kept the bond forever.
@@ -195,7 +201,10 @@ contract AgentDAO is
         VotingSnapshot storage snapshot = votingSnapshots[snapshotId];
 
         snapshot.timestamp = block.timestamp;
-        snapshot.blockNumber = block.number - 1; // strictly-past: ERC20Votes rejects the current block
+        // strictly-past record only (#3586): with the token's timestamp
+        // clock + strictly-before lookup, same-timestamp checkpoints are
+        // already excluded — nothing reads this field for votes anymore.
+        snapshot.blockNumber = block.number - 1;
         snapshot.totalSupply = governanceToken.totalSupply();
 
         // Calculate 24-hour TWAS for all token holders
@@ -277,9 +286,12 @@ contract AgentDAO is
         proposal.snapshotId = snapshotId;
         proposal.proposalType = proposalType;
         proposal.proposalBond = PROPOSAL_THRESHOLD;
-        // challengeEnd is a BLOCK height (#3596): snapshot.blockNumber is
-        // block.number - 1 (set by createVotingSnapshot above, same tx).
-        proposal.challengeEnd = block.number - 1 + VOTING_DELAY + CHALLENGE_PERIOD_BLOCKS;
+        // challengeEnd is a TIMESTAMP deadline (#3586): the snapshot's
+        // timestamp + voting delay + the challenge window — derived from
+        // the proposal's VotingSnapshot so it tracks the Governor's
+        // timestamp clock exactly (snapshot.timestamp == the clock()
+        // reading propose() just used, same transaction).
+        proposal.challengeEnd = votingSnapshots[snapshotId].timestamp + VOTING_DELAY + CHALLENGE_PERIOD;
         proposal.targets = targets;
         proposal.values = values;
         proposal.calldatas = calldatas;
@@ -358,7 +370,7 @@ contract AgentDAO is
         );
 
         Proposal storage proposal = proposals[proposalId];
-        require(!proposal.challenged || block.number > proposal.challengeEnd, "Proposal challenged");
+        require(!proposal.challenged || block.timestamp > proposal.challengeEnd, "Proposal challenged");
 
         // #3593: eligibility is checked at the SAME timepoint OZ counts —
         // proposalSnapshot(pid) is voteStart (propose + delay), not the
@@ -399,9 +411,9 @@ contract AgentDAO is
      */
     function challengeProposal(uint256 proposalId) external {
         Proposal storage proposal = proposals[proposalId];
-        // #3596: challengeEnd is a block height derived from the voting
-        // snapshot, so the window overlaps the voting period.
-        require(block.number < proposal.challengeEnd, "Challenge period ended");
+        // #3586: challengeEnd is a timestamp deadline derived from the
+        // voting snapshot, so the window overlaps the voting period.
+        require(block.timestamp < proposal.challengeEnd, "Challenge period ended");
         require(!proposal.challenged, "Already challenged");
 
         proposal.challenged = true;
@@ -429,7 +441,7 @@ contract AgentDAO is
         // treated as rejected — a late upheld ruling must not resurrect
         // it and double-allocate the proposer bond.
         require(
-            block.number <= proposal.challengeEnd + CHALLENGE_RESOLUTION_TIMEOUT,
+            block.timestamp <= proposal.challengeEnd + CHALLENGE_RESOLUTION_TIMEOUT,
             "Challenge resolution expired"
         );
 
@@ -505,7 +517,7 @@ contract AgentDAO is
     function _expireUnresolvedChallenge(Proposal storage proposal) internal {
         if (proposal.challenged && !proposal.challengeResolved) {
             require(
-                block.number > proposal.challengeEnd + CHALLENGE_RESOLUTION_TIMEOUT,
+                block.timestamp > proposal.challengeEnd + CHALLENGE_RESOLUTION_TIMEOUT,
                 "Challenge unresolved"
             );
             // Timeout with no owner ruling: treat as a rejected challenge.
@@ -556,7 +568,10 @@ contract AgentDAO is
         VotingSnapshot storage snapshot = votingSnapshots[snapshotId];
         // #1117: real checkpointed power — the per-voter map was never
         // written, so votes always reverted. The token is IVotes.
-        return IVotes(address(governanceToken)).getPastVotes(voter, snapshot.blockNumber);
+        // #3586: the Governor clock is the token's TIMESTAMP clock, so
+        // the lookup timepoint is snapshot.timestamp (was blockNumber
+        // under the never-deployed block-clock assumption).
+        return IVotes(address(governanceToken)).getPastVotes(voter, snapshot.timestamp);
     }
 
     /**
@@ -597,7 +612,7 @@ contract AgentDAO is
         );
         // #1117: a proposal still inside its challenge window must not
         // execute through either entrypoint.
-        require(!proposal.challenged || block.number > proposal.challengeEnd, "Proposal challenged");
+        require(!proposal.challenged || block.timestamp > proposal.challengeEnd, "Proposal challenged");
         // #3595 rework: an unresolved challenge must not let execution
         // settle the proposer bond while the challenger bond is still
         // pending an owner ruling — block until resolved or timed out.
@@ -759,7 +774,7 @@ contract AgentDAO is
         // by going straight to the timelock.
         Proposal storage proposal = proposals[proposalId];
         require(proposal.proposer != address(0), "Unknown proposal");
-        require(!proposal.challenged || block.number > proposal.challengeEnd, "Proposal challenged");
+        require(!proposal.challenged || block.timestamp > proposal.challengeEnd, "Proposal challenged");
         // #3595 rework: same unresolved-challenge block as execute() —
         // otherwise a queued op could run on the timelock while the
         // challenge bond is still pending an owner ruling.
