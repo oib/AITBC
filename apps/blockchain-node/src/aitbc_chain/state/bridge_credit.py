@@ -234,8 +234,10 @@ def bridge_credit_private_key(target_chain: str | None = None) -> str | None:
     """
     import json
 
+    from aitbc.utils import resolve_secret
+
     if target_chain:
-        raw_map = (getattr(settings, "bridge_release_keys_json", "") or os.getenv("BRIDGE_RELEASE_KEYS_JSON", "")).strip()
+        raw_map = (getattr(settings, "bridge_release_keys_json", "") or resolve_secret("BRIDGE_RELEASE_KEYS_JSON")).strip()
         if raw_map:
             try:
                 key = str(json.loads(raw_map).get(target_chain) or "").strip()
@@ -243,9 +245,9 @@ def bridge_credit_private_key(target_chain: str | None = None) -> str | None:
                     return key
             except (AttributeError, RecursionError, TypeError, ValueError):
                 logger.warning("BRIDGE_RELEASE_KEYS_JSON is not valid JSON — ignoring the per-target key map")
-    key = (getattr(settings, "bridge_release_private_key", "") or os.getenv("BRIDGE_RELEASE_PRIVATE_KEY", "")).strip()
+    key = (getattr(settings, "bridge_release_private_key", "") or resolve_secret("BRIDGE_RELEASE_PRIVATE_KEY")).strip()
     if not key:
-        key = os.getenv("ESCROW_RELEASE_PRIVATE_KEY", "").strip()
+        key = resolve_secret("ESCROW_RELEASE_PRIVATE_KEY").strip()
     return key or None
 
 

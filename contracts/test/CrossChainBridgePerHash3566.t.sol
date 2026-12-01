@@ -2,7 +2,7 @@
 pragma solidity ^0.8.19;
 
 import "forge-std/Test.sol";
-import "../../contracts/CrossChainBridge.sol";
+import "../contracts/CrossChainBridge.sol";
 import "@openzeppelin/contracts/token/ERC20/ERC20.sol";
 
 contract PerHashMockToken is ERC20 {
@@ -104,7 +104,7 @@ contract CrossChainBridgePerHash3566Test is Test {
     }
 
     function _status(uint256 requestId) internal view returns (CrossChainBridge.BridgeStatus) {
-        (, , , , , CrossChainBridge.BridgeStatus st, , ) = bridge.getBridgeRequest(requestId);
+        (, , , , , CrossChainBridge.BridgeStatus st, , , , , , , , , , ) = bridge.getBridgeRequest(requestId);
         return st;
     }
 

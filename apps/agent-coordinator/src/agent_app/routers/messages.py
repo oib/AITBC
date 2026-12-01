@@ -6,7 +6,7 @@ from datetime import UTC, datetime
 from typing import Annotated, Any
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Request
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, ValidationError
 
 from aitbc.aitbc_logging import get_logger
 from aitbc.crypto.agent_envelope import AGENT_MSG_SIGNATURE_VERSION, recover_agent_envelope_signer
@@ -15,7 +15,6 @@ from aitbc.rate_limiting import rate_limit
 
 from .. import state
 from ..config import settings
-from ..encryption import get_encryptor
 from ..models import BroadcastRequest
 from ..protocols.communication import MessageType
 from ..services.agent_auth import (
@@ -26,7 +25,8 @@ from ..services.agent_auth import (
     optional_agent,
 )
 from ..services.nonce_store import get_nonce_store
-from ..websocket import get_connection_manager
+from ..storage.message_storage import StorageUnavailableError
+from ..websocket import MESSAGES_STREAM, get_connection_manager
 
 logger = get_logger(__name__)
 
@@ -118,7 +118,11 @@ async def _agent_own_history(agent_id: str, limit: int, offset: int) -> tuple[li
             continue
         seen.add(key)
         merged.append(message)
-    return merged[offset : offset + limit], len(merged)
+    # #3444: the merged fetch is capped at limit+offset per side, so
+    # len(merged) is a page size, not a total — read the real count from
+    # the storage indexes (sent + received − self-addressed duplicates).
+    total = await storage.get_own_message_count(agent_id)
+    return merged[offset : offset + limit], total
 
 
 def _resolve_history_scope(
@@ -139,9 +143,15 @@ def _resolve_history_scope(
     """
     if mode != "disabled" and principal is not None and not principal.is_admin:
         scoped_agent = principal.agent_id
-        if sender_id is not None and sender_id != scoped_agent:
+        if sender_id is not None and receiver_id is not None:
+            # #3444: a pair filter is legitimate when the caller is either
+            # side — peer→me history must not 403. Only a pair involving a
+            # third party on both ends is out of scope.
+            if scoped_agent != sender_id and scoped_agent != receiver_id:
+                authorize_agent_scope(principal, f"{sender_id}->{receiver_id}", "history")
+        elif sender_id is not None and sender_id != scoped_agent:
             authorize_agent_scope(principal, sender_id, "history")
-        if receiver_id is not None and receiver_id != scoped_agent:
+        elif receiver_id is not None and receiver_id != scoped_agent:
             authorize_agent_scope(principal, receiver_id, "history")
         if sender_id is None and receiver_id is None and mode == "advisory":
             logger.warning(
@@ -158,13 +168,16 @@ def _resolve_history_scope(
 
 
 class SendMessageRequest(BaseModel):
-    """Request to send encrypted message"""
+    """Request to send a message"""
 
     sender: str = Field(..., description="Sender agent ID")
     recipient: str = Field(..., description="Recipient agent ID")
     content: dict[str, Any] = Field(..., description="Message content")
     message_type: str = Field(default="direct", description="Message type")
-    encrypt: bool = Field(default=True, description="Whether to encrypt message")
+    encrypt: bool = Field(
+        default=False,
+        description="Deprecated: coordinator-side message encryption is not supported — encrypt=true is rejected with 422",
+    )
     priority: str = Field(default="normal", description="Message priority")
     ttl: int = Field(default=300, description="Time to live in seconds")
     message_id: str | None = Field(default=None, description="Client-provided message ID for idempotency")
@@ -237,7 +250,8 @@ async def _check_envelope_freshness(req: SendMessageRequest) -> str | None:
     """Check the envelope timestamp skew and nonce replay.
 
     Returns the failure reason (``missing_timestamp`` | ``stale_timestamp`` |
-    ``nonce_replayed``) or ``None`` when the envelope is fresh.
+    ``future_timestamp`` | ``missing_nonce`` | ``nonce_replayed``) or
+    ``None`` when the envelope is fresh.
     """
     if not req.timestamp:
         return "missing_timestamp"
@@ -247,11 +261,29 @@ async def _check_envelope_freshness(req: SendMessageRequest) -> str | None:
             sent_at = sent_at.replace(tzinfo=UTC)
     except ValueError:
         return "stale_timestamp"
-    window = max(settings.agent_msg_max_skew_seconds, req.ttl)
-    if abs((datetime.now(UTC) - sent_at).total_seconds()) > window:
+    skew = settings.agent_msg_max_skew_seconds
+    now = datetime.now(UTC)
+    # #3441: a future-dated envelope gets only the clock-skew tolerance —
+    # the ttl-widened window must not keep a pre-signed envelope valid.
+    if (sent_at - now).total_seconds() > skew:
+        return "future_timestamp"
+    # #3441: the signed ttl is client input — cap its contribution so a
+    # huge ttl cannot stretch the freshness window without bound.
+    window = max(skew, min(req.ttl, settings.agent_msg_max_ttl_seconds))
+    age = (now - sent_at).total_seconds()
+    if age > window:
         return "stale_timestamp"
-    if req.nonce and not await get_nonce_store().check_message_nonce(req.sender, req.nonce, window):
-        return "nonce_replayed"
+    # #3441: enforce requires a nonce — a nonce-less signed envelope
+    # replays as a new message for the whole freshness window.
+    if settings.agent_msg_signature_mode == "enforce" and not req.nonce:
+        return "missing_nonce"
+    if req.nonce:
+        # #3441: keep the nonce until the envelope itself can no longer
+        # pass freshness — anchored at sent_at, not receipt, so a
+        # skew-tolerated future-dated envelope cannot outlive its dedup.
+        nonce_ttl = max(1, int(window - age))
+        if not await get_nonce_store().check_message_nonce(req.sender, req.nonce, nonce_ttl):
+            return "nonce_replayed"
     return None
 
 
@@ -319,6 +351,11 @@ async def _existing_message_response(message_id: str, req: SendMessageRequest) -
         return None
     if not existing:
         return None
+    # #3442: the idempotent replay is only for the original sender — a
+    # different caller gets 409 so the lookup cannot be used to learn
+    # another message's sender/recipient/status (or squat its id).
+    if existing.get("sender") != req.sender:
+        raise HTTPException(status_code=409, detail="message_id already used by a different sender")
     return {
         "status": "success",
         "message_id": message_id,
@@ -334,8 +371,8 @@ async def _existing_message_response(message_id: str, req: SendMessageRequest) -
 
 async def _verify_and_gate_signature(req: SendMessageRequest, message_id: str) -> str | None:
     """Phase A envelope verification: advisory verifies-and-logs and stamps
-    ``signature_status``; enforce rejects. ``disabled`` (the in-code default)
-    changes nothing."""
+    ``signature_status``; enforce rejects. ``disabled`` is the explicit
+    opt-out — the in-code default is ``enforce``."""
     signature_mode = settings.agent_msg_signature_mode
     if signature_mode == "disabled":
         return None
@@ -438,38 +475,31 @@ def _bound_escrow_entry(req: SendMessageRequest) -> Any:
         return None
 
 
+def _assert_encryption_unsupported(req: SendMessageRequest) -> None:
+    """#3429: coordinator-side "end-to-end" encryption is dead — no
+    production path creates sender key pairs, so the option could only ever
+    fail. Reject it before signature checks or the idempotency lookup so a
+    replayed message_id cannot smuggle an encrypt=true request through as a
+    200."""
+    if req.encrypt:
+        raise HTTPException(
+            status_code=422,
+            detail="message encryption is not supported by this coordinator",
+        )
+
+
 def _prepare_message_data(req: SendMessageRequest, signature_status: str | None) -> dict[str, Any]:
-    """Build the stored/delivered payload: encrypt when asked, then stamp
-    the index/forwarding keys and envelope signature fields."""
-    encryptor = get_encryptor()
-    message_content = {
-        "content": req.content,
+    """Build the stored/delivered payload and stamp the envelope signature
+    fields."""
+    message_data = {
+        "sender": req.sender,
+        "recipient": req.recipient,
+        "content": json.dumps(req.content),
         "message_type": req.message_type,
+        "encrypted": False,
+        "priority": req.priority,
         "timestamp": datetime.now(UTC).isoformat(),
     }
-    if req.encrypt:
-        encrypted_msg = encryptor.encrypt_message(message=message_content, sender_id=req.sender, recipient_id=req.recipient)
-        if not encrypted_msg:
-            raise HTTPException(status_code=500, detail="Failed to encrypt message")
-        message_data = encrypted_msg.to_dict()
-        message_data["encrypted"] = True
-    else:
-        message_data = {
-            "sender": req.sender,
-            "recipient": req.recipient,
-            "content": json.dumps(req.content),
-            "message_type": req.message_type,
-            "encrypted": False,
-            "priority": req.priority,
-            "timestamp": datetime.now(UTC).isoformat(),
-        }
-
-    # Ensure encrypted payloads also carry the index/forwarding keys
-    # used by the WebSocket layer and MessageStorage.
-    message_data.setdefault("sender", req.sender)
-    message_data.setdefault("recipient", req.recipient)
-    message_data.setdefault("message_type", req.message_type)
-    message_data.setdefault("priority", req.priority)
 
     _stamp_envelope_fields(message_data, req, signature_status)
     return message_data
@@ -477,8 +507,8 @@ def _prepare_message_data(req: SendMessageRequest, signature_status: str | None)
 
 @router.post("/send")
 @rate_limit(rate=50, per=60)
-async def send_encrypted_message(request: Request, req: SendMessageRequest) -> dict[str, Any]:
-    """Send encrypted message to agent, trying WebSocket first then storage.
+async def send_message(request: Request, req: SendMessageRequest) -> dict[str, Any]:
+    """Send a message to an agent, trying WebSocket first then storage.
 
     A client-provided ``message_id`` makes the call idempotent: if a message
     with that ID already exists, the existing record is returned without
@@ -486,22 +516,54 @@ async def send_encrypted_message(request: Request, req: SendMessageRequest) -> d
     the WebSocket layer confirms delivery (``delivered``).
     """
     try:
+        _assert_encryption_unsupported(req)
         _assert_payload_within_message_size(req.content, "message content")
+        # #3447: the paid-delegation payload models existed but /send never
+        # applied them — a malformed task_* envelope was stored and
+        # delivered verbatim. Validate before anything is persisted or sent.
+        from ..protocols.message_types import parse_task_payload
+
+        try:
+            parse_task_payload(req.message_type, req.content)
+        except ValidationError as exc:
+            raise HTTPException(
+                status_code=422, detail=f"Invalid {req.message_type} payload: {exc.error_count()} schema violation(s)"
+            ) from exc
         message_id = req.message_id or f"msg_{datetime.now(UTC).strftime('%Y%m%d%H%M%S')}_{uuid.uuid4().hex[:8]}"
+
+        # Phase A envelope verification (agent-signed-envelopes.md §5):
+        # advisory verifies-and-logs and stamps ``signature_status``; enforce
+        # rejects. ``disabled`` is the explicit opt-out — the in-code default
+        # is ``enforce``.
+        # #3442: verify BEFORE the idempotency lookup — previously an
+        # anonymous caller could probe message_ids and read back the stored
+        # sender/recipient/status of a message they never sent.
+        signature_status = await _verify_and_gate_signature(req, message_id)
 
         # Idempotency check: return the existing record if present.
         existing_response = await _existing_message_response(message_id, req)
         if existing_response is not None:
             return existing_response
 
-        # Phase A envelope verification (agent-signed-envelopes.md §5):
-        # advisory verifies-and-logs and stamps ``signature_status``; enforce
-        # rejects. ``disabled`` (the in-code default) changes nothing.
-        signature_status = await _verify_and_gate_signature(req, message_id)
-
         message_data = _prepare_message_data(req, signature_status)
 
-        # Try real-time WebSocket delivery first; fall back to storage.
+        # #3445: persist FIRST and carry message_id in the WebSocket
+        # payload — a WS client can then correlate, dedupe against the
+        # inbox copy, and mark the message read without racing the store
+        # (previously the push went out id-less and before the record
+        # existed, so reactions could 404).
+        message_data["message_id"] = message_id
+        sent_at = datetime.now(UTC).isoformat()
+        message_data["ws_delivered"] = False
+        message_data["status"] = "pending"
+        message_data["sent_at"] = sent_at
+
+        stored = False
+        if state.message_storage:
+            redis_message_data = {k: str(v) if not isinstance(v, str) else v for k, v in message_data.items()}
+            redis_message_data["message_id"] = message_id
+            stored = await state.message_storage.store_message(message_id, redis_message_data)
+
         ws_delivered = False
         if req.recipient:
             try:
@@ -510,21 +572,9 @@ async def send_encrypted_message(request: Request, req: SendMessageRequest) -> d
             except _OPS_ERRORS as e:
                 logger.warning("Could not deliver message to %s over WebSocket: %s", req.recipient, e)
 
-        status = "delivered" if ws_delivered else "pending"
-        sent_at = datetime.now(UTC).isoformat()
-
-        message_data["ws_delivered"] = ws_delivered
-        message_data["status"] = status
-        message_data["sent_at"] = sent_at
-
-        stored = False
-        if state.message_storage:
-            redis_message_data = {k: str(v) if not isinstance(v, str) else v for k, v in message_data.items()}
-            redis_message_data["message_id"] = message_id
-            stored = await state.message_storage.store_message(message_id, redis_message_data)
-            # Update to delivered explicitly so the record reflects the actual outcome.
-            if ws_delivered:
-                await state.message_storage.update_message_status(message_id, "delivered")
+        # Mark the persisted record delivered now that the push is known.
+        if ws_delivered and stored and state.message_storage is not None:
+            await state.message_storage.mark_message_delivered(message_id)
 
         # #3439: a message that was neither WS-delivered nor persisted must
         # not answer 200 — and must not stamp escrow evidence for a send
@@ -541,16 +591,16 @@ async def send_encrypted_message(request: Request, req: SendMessageRequest) -> d
             "message_id": message_id,
             "sender": req.sender,
             "recipient": req.recipient,
-            "encrypted": req.encrypt,
+            "encrypted": False,
             "ws_delivered": ws_delivered,
-            "message_status": status,
+            "message_status": "delivered" if ws_delivered else "pending",
             "signature_status": signature_status,
             "sent_at": sent_at,
         }
     except HTTPException:
         raise
     except _OPS_ERRORS as e:
-        logger.error("Error sending encrypted message: %s", e)
+        logger.error("Error sending message: %s", e)
         logger.exception("Unhandled exception")
 
         raise HTTPException(status_code=500, detail="Internal server error") from e
@@ -567,7 +617,7 @@ async def get_inbox(
     unread_only: bool = Query(False, description="Only unread messages"),
 ) -> dict[str, Any]:
     """Get agent's inbox. Enforce mode: only the bound principal (or an admin)
-    may read an agent's inbox; advisory/disabled keep the open read.
+    may read an agent's inbox; ``disabled`` keeps the open read; ``advisory`` rejects anonymous callers (401) and logs-and-allows scope mismatches.
 
     #3436: ``unread_only`` pages the dedicated unread index — filtering no
     longer happens after ``limit`` newest rows, so read junk can never hide
@@ -576,7 +626,8 @@ async def get_inbox(
     authorize_agent_scope(principal, agent_id, "inbox")
     try:
         if not state.message_storage:
-            return {"agent_id": agent_id, "messages": [], "count": 0, "timestamp": datetime.now(UTC).isoformat()}
+            # #3451: absent storage is an outage, not an empty inbox.
+            raise HTTPException(status_code=503, detail="Message storage not available")
         if unread_only:
             messages = await state.message_storage.get_unread_messages_by_receiver(agent_id, limit, offset)
         else:
@@ -608,11 +659,13 @@ async def get_message_history(
     """Get message history with optional filters.
 
     Enforce mode: an authenticated non-admin principal may only read its own
-    records — ``sender_id``/``receiver_id`` filters must equal its agent_id,
+    records — single-sided ``sender_id``/``receiver_id`` filters must equal
+    its agent_id, a pair filter is allowed when the caller is either side,
     and an unfiltered query returns only messages it is a party to (never
-    ``get_all_messages``). Admin principals keep the full view. Advisory
-    requires a principal (#1846) but keeps the open record scope (mismatches
-    are logged); disabled keeps the historical open behaviour.
+    ``get_all_messages``). ``total`` is the filtered count, not the
+    system-wide message count (#3444). Admin principals keep the full view.
+    Advisory requires a principal (#1846) but keeps the open record scope
+    (mismatches are logged); disabled keeps the historical open behaviour.
     """
     mode = settings.agent_msg_signature_mode
     scoped_agent = _resolve_history_scope(principal, sender_id, receiver_id, mode)
@@ -621,12 +674,17 @@ async def get_message_history(
             raise HTTPException(status_code=503, detail="Message storage not available")
         if scoped_agent is not None and sender_id is None and receiver_id is None and mode == "enforce":
             messages, total = await _agent_own_history(scoped_agent, limit, offset)
+        elif sender_id and receiver_id:
+            # #3444: both filters together — previously receiver_id was
+            # silently dropped and total was the system-wide count.
+            messages = await state.message_storage.get_messages_by_pair(sender_id, receiver_id, limit, offset)
+            total = await state.message_storage.get_message_count_by_pair(sender_id, receiver_id)
         elif sender_id:
             messages = await state.message_storage.get_messages_by_sender(sender_id, limit, offset)
-            total = await state.message_storage.get_message_count()
+            total = await state.message_storage.get_message_count_by_sender(sender_id)
         elif receiver_id:
             messages = await state.message_storage.get_messages_by_receiver(receiver_id, limit, offset)
-            total = await state.message_storage.get_message_count()
+            total = await state.message_storage.get_message_count_by_receiver(receiver_id)
         else:
             messages = await state.message_storage.get_all_messages(limit, offset)
             total = await state.message_storage.get_message_count()
@@ -658,8 +716,8 @@ async def discover_agents(
     min_health_score: float = Query(0.0, description="Minimum health score"),
     limit: int = Query(50, ge=1, le=500, description="Maximum results"),
 ) -> dict[str, Any]:
-    authorize_any_principal(principal, "messages_discover")
     """Discover agents by criteria"""
+    authorize_any_principal(principal, "messages_discover")
     try:
         if not state.agent_registry:
             raise HTTPException(status_code=503, detail="Agent registry not available")
@@ -695,7 +753,7 @@ async def subscribe_to_topic(request: Request, req: SubscribeRequest, principal:
     """Subscribe agent to topic and persist the subscription.
 
     Enforce mode: only the bound principal (or an admin) may subscribe an
-    agent; advisory/disabled keep the open behaviour."""
+    agent; ``disabled`` keeps the open behaviour; ``advisory`` rejects anonymous callers (401) and logs-and-allows scope mismatches."""
     authorize_agent_scope(principal, req.agent_id, "subscribe")
     try:
         _assert_payload_within_message_size(req.filter, "subscription filter")
@@ -708,8 +766,10 @@ async def subscribe_to_topic(request: Request, req: SubscribeRequest, principal:
         # If the agent is currently connected, also activate the subscription in memory.
         try:
             connection_manager = get_connection_manager()
-            if req.agent_id in connection_manager.active_connections:
-                connection_manager.subscribe(req.agent_id, req.topic)  # noqa: unawaited-async — sync method
+            if connection_manager.is_agent_connected(req.agent_id):
+                # Agent-level subscription, but frames belong on the message
+                # stream — the presence socket must not receive topic mail.
+                connection_manager.subscribe(req.agent_id, req.topic, stream=MESSAGES_STREAM)  # noqa: unawaited-async — sync method
         except _OPS_ERRORS as e:
             logger.warning("Could not activate online subscription for %s: %s", req.agent_id, e)
 
@@ -721,6 +781,10 @@ async def subscribe_to_topic(request: Request, req: SubscribeRequest, principal:
         }
     except HTTPException:
         raise
+    except StorageUnavailableError as e:
+        # #3451: subscriptions are Redis-only — a missing/disconnected
+        # backend is 503, not a generic 500.
+        raise HTTPException(status_code=503, detail="Message storage backend unavailable") from e
     except _OPS_ERRORS as e:
         logger.error("Error subscribing to topic: %s", e)
         logger.exception("Unhandled exception")
@@ -734,7 +798,7 @@ async def unsubscribe_from_topic(request: Request, req: SubscribeRequest, princi
     """Unsubscribe agent from topic and remove the persisted subscription.
 
     Enforce mode: only the bound principal (or an admin) may unsubscribe an
-    agent; advisory/disabled keep the open behaviour."""
+    agent; ``disabled`` keeps the open behaviour; ``advisory`` rejects anonymous callers (401) and logs-and-allows scope mismatches."""
     authorize_agent_scope(principal, req.agent_id, "unsubscribe")
     try:
         if not state.message_storage:
@@ -746,8 +810,8 @@ async def unsubscribe_from_topic(request: Request, req: SubscribeRequest, princi
         # If the agent is currently connected, also deactivate the subscription in memory.
         try:
             connection_manager = get_connection_manager()
-            if req.agent_id in connection_manager.active_connections:
-                connection_manager.unsubscribe(req.agent_id, req.topic)  # noqa: unawaited-async — sync method
+            if connection_manager.is_agent_connected(req.agent_id):
+                connection_manager.unsubscribe(req.agent_id, req.topic, stream=MESSAGES_STREAM)  # noqa: unawaited-async — sync method
         except _OPS_ERRORS as e:
             logger.warning("Could not deactivate online subscription for %s: %s", req.agent_id, e)
 
@@ -759,6 +823,8 @@ async def unsubscribe_from_topic(request: Request, req: SubscribeRequest, princi
         }
     except HTTPException:
         raise
+    except StorageUnavailableError as e:
+        raise HTTPException(status_code=503, detail="Message storage backend unavailable") from e
     except _OPS_ERRORS as e:
         logger.error("Error unsubscribing from topic: %s", e)
         logger.exception("Unhandled exception")
@@ -772,7 +838,7 @@ async def get_agent_subscriptions(request: Request, agent_id: str, principal: Op
     """Get persisted topic subscriptions for an agent.
 
     Enforce mode: only the bound principal (or an admin) may read an agent's
-    subscriptions; advisory/disabled keep the open behaviour."""
+    subscriptions; ``disabled`` keeps the open behaviour; ``advisory`` rejects anonymous callers (401) and logs-and-allows scope mismatches."""
     authorize_agent_scope(principal, agent_id, "subscriptions")
     try:
         if not state.message_storage:
@@ -787,6 +853,8 @@ async def get_agent_subscriptions(request: Request, agent_id: str, principal: Op
         }
     except HTTPException:
         raise
+    except StorageUnavailableError as e:
+        raise HTTPException(status_code=503, detail="Message storage backend unavailable") from e
     except _OPS_ERRORS as e:
         logger.error("Error retrieving subscriptions for %s: %s", agent_id, e)
         logger.exception("Unhandled exception")
@@ -854,10 +922,11 @@ async def _send_broadcast_to_agent(agent: Any, request: BroadcastRequest, messag
 async def broadcast_message(request_http: Request, request: BroadcastRequest, principal: OptionalAgent) -> dict[str, Any]:
     """Broadcast message to multiple agents.
 
-    Phase C admin/operator-only: ``enforce`` → 401 without a principal, 403
-    for a non-admin one; ``advisory`` logs and allows; ``disabled`` is a
-    no-op. The stored sender stays the derived ``agent-coordinator`` — the
-    broadcast speaks as the coordinator, never as the caller.
+    Phase C admin/operator-only: ``enforce``/``advisory`` → 401 without a
+    principal; ``enforce`` → 403 for a non-admin one while ``advisory`` logs
+    ``scope_mismatch`` and allows; ``disabled`` is a no-op. The stored sender
+    stays the derived ``agent-coordinator`` — the broadcast speaks as the
+    coordinator, never as the caller.
     """
     authorize_admin_scope(principal, "broadcast")
     try:
@@ -902,14 +971,29 @@ async def broadcast_message(request_http: Request, request: BroadcastRequest, pr
         raise HTTPException(status_code=500, detail="Internal server error") from e
 
 
+def _require_message_id_route_auth(principal: AgentPrincipal | None) -> None:
+    """#3442: authenticate before any storage lookup on the /id routes.
+
+    Previously a missing id answered 404 while an existing one answered
+    401/403 — an existence oracle for anonymous callers. ``disabled`` mode
+    keeps the documented open read; advisory/enforce require a principal
+    up front, mirroring ``_authorize_message_party``.
+    """
+    if settings.agent_msg_signature_mode == "disabled":
+        return
+    if principal is None:
+        raise HTTPException(status_code=401, detail="agent authentication required", headers={"WWW-Authenticate": "Bearer"})
+
+
 @router.get("/id/{message_id}")
 @rate_limit(rate=200, per=60)
 async def get_message(request: Request, message_id: str, principal: OptionalAgent) -> dict[str, Any]:
     """Get a specific message by ID.
 
     Enforce mode: only a party to the message (sender or receiver — or an
-    admin) may read it; advisory/disabled keep the open read."""
+    admin) may read it; ``disabled`` keeps the open read; ``advisory`` rejects anonymous callers (401) and logs-and-allows scope mismatches."""
     try:
+        _require_message_id_route_auth(principal)
         if not state.message_storage:
             raise HTTPException(status_code=503, detail="Message storage not available")
         message = await state.message_storage.get_message(message_id)
@@ -933,8 +1017,9 @@ async def mark_message_read(request: Request, message_id: str, principal: Option
 
     Enforce mode: only the message's receiver (or an admin) may mark it read —
     the read flag is the receiver's state, so the sender may not flip it;
-    advisory/disabled keep the open behaviour."""
+    ``disabled`` keeps the open behaviour; ``advisory`` rejects anonymous callers (401) and logs-and-allows scope mismatches."""
     try:
+        _require_message_id_route_auth(principal)
         if not state.message_storage:
             raise HTTPException(status_code=503, detail="Message storage not available")
         message = await state.message_storage.get_message(message_id)
@@ -973,7 +1058,7 @@ async def get_messages_for_agent_compatibility(request: Request, agent_id: str, 
     """Get messages for agent - AgentDaemon compatibility route.
 
     Enforce mode: only the bound principal (or an admin) may read the agent's
-    messages; advisory/disabled keep the open read."""
+    messages; ``disabled`` keeps the open read; ``advisory`` rejects anonymous callers (401) and logs-and-allows scope mismatches."""
     return await get_messages_for_agent(request, agent_id, principal)
 
 
@@ -981,7 +1066,8 @@ async def get_messages_for_agent(request: Request, agent_id: str, principal: Age
     authorize_agent_scope(principal, agent_id, "inbox_compat")
     try:
         if not state.message_storage:
-            return {"agent_id": agent_id, "count": 0, "messages": [], "timestamp": datetime.now(UTC).isoformat()}
+            # #3451: absent storage is an outage, not an empty inbox.
+            raise HTTPException(status_code=503, detail="Message storage not available")
         messages = await state.message_storage.get_messages_by_receiver(agent_id, 100, 0)
         return {"agent_id": agent_id, "count": len(messages), "messages": messages, "timestamp": datetime.now(UTC).isoformat()}
     except _OPS_ERRORS as e:

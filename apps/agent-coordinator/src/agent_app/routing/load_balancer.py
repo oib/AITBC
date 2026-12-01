@@ -1277,15 +1277,37 @@ class TaskDistributor:
         """Get sizes of all priority queues"""
         return {priority.value: queue.qsize() for priority, queue in self.priority_queues.items()}
 
-    def clear_queue(self, priority: TaskPriority) -> int:
-        """Clear all tasks from a priority queue"""
+    def clear_queue(self, priority: TaskPriority) -> list[dict[str, Any]]:
+        """Clear all tasks from a priority queue, returning the drained items.
+
+        #3395: the caller needs the items — a queued task can carry a locked
+        # escrow whose ``on_distribution_failed`` refund must still run, or
+        clearing the queue strands buyer funds until the timeout sweep.
+        """
         queue = self.priority_queues[priority]
-        cleared_count = 0
+        cleared: list[dict[str, Any]] = []
         while not queue.empty():
             try:
-                queue.get_nowait()
-                cleared_count += 1
+                cleared.append(queue.get_nowait())
             except asyncio.QueueEmpty:
                 break
-        logger.info("Cleared %s tasks from %s queue", cleared_count, priority.value)
-        return cleared_count
+        logger.info("Cleared %s tasks from %s queue", len(cleared), priority.value)
+        return cleared
+
+
+async def refund_cleared_tasks(cleared: list[dict[str, Any]], *, priority: str) -> int:
+    """Run each drained task's ``on_distribution_failed`` refund (#3395).
+
+    A cleared task can carry a locked escrow; dropping it without running
+    the refund strands buyer funds until the timeout sweep. One bad refund
+    must not strand the rest.
+    """
+    for item in cleared:
+        callback = item.get("on_distribution_failed") if isinstance(item, dict) else None
+        if callback is None:
+            continue
+        try:
+            await callback()
+        except Exception:  # noqa: BLE001 - one bad refund must not strand the rest
+            logger.exception("Queue-clear refund callback failed for %s task", priority)
+    return len(cleared)

@@ -189,21 +189,20 @@ contract CrossChainBridgeOwnerSafeTest is Test {
 
     function test_OnlyOwnerCallsRejectedForNonOwner() public {
         address target = address(bridge);
-        bytes[] memory calls = new bytes[](12);
+        bytes[] memory calls = new bytes[](11);
         calls[0] = abi.encodeCall(CrossChainBridge.addSupportedToken, (address(0x99), 1000, 0, false));
         calls[1] = abi.encodeCall(
             CrossChainBridge.addSupportedChain, (uint256(56), CrossChainBridge.ChainType.BSC, "bsc", address(0), 3)
         );
         calls[2] = abi.encodeCall(CrossChainBridge.addValidator, (address(0x77), 1));
         calls[3] = abi.encodeCall(CrossChainBridge.removeValidator, (validator1));
-        calls[4] = abi.encodeCall(CrossChainBridge.updateMerkleRoot, (bytes32(uint256(1))));
-        calls[5] = abi.encodeCall(CrossChainBridge.setFeeRecipient, (address(0x66)));
-        calls[6] = abi.encodeCall(CrossChainBridge.pause, ());
-        calls[7] = abi.encodeCall(CrossChainBridge.unpause, ());
-        calls[8] = abi.encodeCall(CrossChainBridge.emergencyWithdraw, (address(sourceToken), 1));
-        calls[9] = abi.encodeCall(CrossChainBridge.emergencyPause, ());
-        calls[10] = abi.encodeCall(Ownable.transferOwnership, (outsider));
-        calls[11] = abi.encodeCall(Ownable.renounceOwnership, ());
+        calls[4] = abi.encodeCall(CrossChainBridge.setFeeRecipient, (address(0x66)));
+        calls[5] = abi.encodeCall(CrossChainBridge.pause, ());
+        calls[6] = abi.encodeCall(CrossChainBridge.unpause, ());
+        calls[7] = abi.encodeCall(CrossChainBridge.emergencyWithdraw, (address(sourceToken), 1));
+        calls[8] = abi.encodeCall(CrossChainBridge.emergencyPause, ());
+        calls[9] = abi.encodeCall(Ownable.transferOwnership, (outsider));
+        calls[10] = abi.encodeCall(Ownable.renounceOwnership, ());
 
         for (uint256 i = 0; i < calls.length; i++) {
             vm.prank(outsider);
@@ -220,11 +219,10 @@ contract CrossChainBridgeOwnerSafeTest is Test {
         assertEq(bridge.owner(), address(safe));
 
         // the old EOA owner is now powerless on every path
-        bytes[] memory calls = new bytes[](4);
+        bytes[] memory calls = new bytes[](3);
         calls[0] = abi.encodeCall(CrossChainBridge.addValidator, (address(0x77), 1));
         calls[1] = abi.encodeCall(CrossChainBridge.pause, ());
-        calls[2] = abi.encodeCall(CrossChainBridge.updateMerkleRoot, (bytes32(uint256(9))));
-        calls[3] = abi.encodeCall(CrossChainBridge.emergencyWithdraw, (address(sourceToken), 1));
+        calls[2] = abi.encodeCall(CrossChainBridge.emergencyWithdraw, (address(sourceToken), 1));
         for (uint256 i = 0; i < calls.length; i++) {
             (bool ok, ) = address(bridge).call(calls[i]);
             assertFalse(ok, "former EOA owner still has power");
@@ -258,9 +256,6 @@ contract CrossChainBridgeOwnerSafeTest is Test {
         );
         (, , , bool cActive, , ) = bridge.supportedChains(56);
         assertTrue(cActive);
-
-        _exec(address(bridge), abi.encodeCall(CrossChainBridge.updateMerkleRoot, (bytes32(uint256(42)))));
-        assertEq(bridge.merkleRoot(), bytes32(uint256(42)));
 
         _exec(address(bridge), abi.encodeCall(CrossChainBridge.setFeeRecipient, (address(0x66))));
         assertEq(bridge.feeRecipient(), address(0x66));
@@ -408,6 +403,50 @@ contract CrossChainBridgeOwnerSafeTest is Test {
         return abi.encodePacked(r, s, v);
     }
 
+    /// #3565: EIP-712 digest for a release attestation on `target` —
+    /// BridgeRelease(uint256 requestId,bytes32 releaseTxHash) inside the
+    /// same CrossChainBridge/1 domain (distinct struct type, so confirm
+    /// signatures cannot replay as release votes).
+    function _releaseDigestFor(CrossChainBridge target, uint256 requestId, bytes32 releaseTxHash)
+        internal
+        view
+        returns (bytes32)
+    {
+        bytes32 domainTypehash = keccak256(
+            "EIP712Domain(string name,string version,uint256 chainId,address verifyingContract)"
+        );
+        bytes32 domainSeparator = keccak256(
+            abi.encode(
+                domainTypehash,
+                keccak256("CrossChainBridge"),
+                keccak256("1"),
+                block.chainid,
+                address(target)
+            )
+        );
+        bytes32 structHash = keccak256(
+            abi.encode(
+                keccak256("BridgeRelease(uint256 requestId,bytes32 releaseTxHash)"),
+                requestId,
+                releaseTxHash
+            )
+        );
+        return keccak256(abi.encodePacked("\x19\x01", domainSeparator, structHash));
+    }
+
+    function _signRelease(uint256 pk, uint256 requestId, bytes32 releaseTxHash)
+        internal
+        view
+        returns (bytes memory)
+    {
+        (uint8 v, bytes32 r, bytes32 s) = vm.sign(pk, _releaseDigestFor(bridge, requestId, releaseTxHash));
+        return abi.encodePacked(r, s, v);
+    }
+
+    /// #3565: the withdraw leg is now a source-side quorum-attested
+    /// markReleased (the old target-chain completeBridge was unreachable on
+    /// every deployment). Completion flips the request to COMPLETED and the
+    /// principal STAYS LOCKED in the bridge — it backs the minted supply.
     function test_DepositWithdrawRoundTrip_SafeOwned() public {
         // bridge owned by the 2-of-3 safe for the whole lifecycle
         bridge.transferOwnership(address(safe));
@@ -432,18 +471,23 @@ contract CrossChainBridgeOwnerSafeTest is Test {
         vm.prank(validator3);
         bridge.confirmBridge(requestId, lockTxHash, _signValidator(V3_PK, requestId, lockTxHash));
 
-        // owner path needed mid-flight: publish the withdrawal merkle root via the safe
-        bytes32 leaf = keccak256(abi.encodePacked(requestId, recipient, amount));
-        _exec(address(bridge), abi.encodeCall(CrossChainBridge.updateMerkleRoot, (leaf)));
+        // withdraw leg: validators attest the target-side release happened —
+        // quorum (3-of-3) flips the request to COMPLETED on the source chain.
+        bytes32 releaseTxHash = keccak256("release-tx");
+        vm.prank(validator1);
+        bridge.markReleased(requestId, releaseTxHash, _signRelease(V1_PK, requestId, releaseTxHash));
+        vm.prank(validator2);
+        bridge.markReleased(requestId, releaseTxHash, _signRelease(V2_PK, requestId, releaseTxHash));
+        vm.prank(validator3);
+        bridge.markReleased(requestId, releaseTxHash, _signRelease(V3_PK, requestId, releaseTxHash));
 
-        // withdraw: on the target chain the bridge releases targetToken to recipient
-        vm.chainId(TARGET_CHAIN);
-        bytes32[] memory proof = new bytes32[](0);
-        bridge.completeBridge(requestId, keccak256("unlock-tx"), proof);
-
-        assertEq(targetToken.balanceOf(recipient), amount);
-        (, , , , , CrossChainBridge.BridgeStatus st, , ) = bridge.getBridgeRequest(requestId);
+        // The principal is NOT forwarded or refunded — it stays locked.
+        assertEq(sourceToken.balanceOf(address(bridge)), amount);
+        (, , , , , CrossChainBridge.BridgeStatus st, , , , , , , bytes32 relHash, , , ) =
+            bridge.getBridgeRequest(requestId);
         assertEq(uint256(st), uint256(CrossChainBridge.BridgeStatus.COMPLETED));
+        assertEq(relHash, releaseTxHash);
+        assertEq(bridge.totalBridgedAmount(), amount);
     }
 
     function test_DepositWithdrawRoundTrip_EoaOwned() public {
@@ -463,13 +507,17 @@ contract CrossChainBridgeOwnerSafeTest is Test {
         vm.prank(validator3);
         bridge.confirmBridge(requestId, lockTxHash, _signValidator(V3_PK, requestId, lockTxHash));
 
-        bytes32 leaf = keccak256(abi.encodePacked(requestId, recipient, amount));
-        bridge.updateMerkleRoot(leaf);
+        bytes32 releaseTxHash = keccak256("release-tx-2");
+        vm.prank(validator1);
+        bridge.markReleased(requestId, releaseTxHash, _signRelease(V1_PK, requestId, releaseTxHash));
+        vm.prank(validator2);
+        bridge.markReleased(requestId, releaseTxHash, _signRelease(V2_PK, requestId, releaseTxHash));
+        vm.prank(validator3);
+        bridge.markReleased(requestId, releaseTxHash, _signRelease(V3_PK, requestId, releaseTxHash));
 
-        vm.chainId(TARGET_CHAIN);
-        bytes32[] memory proof = new bytes32[](0);
-        bridge.completeBridge(requestId, keccak256("unlock-tx-2"), proof);
-        assertEq(targetToken.balanceOf(recipient), amount);
+        assertEq(sourceToken.balanceOf(address(bridge)), amount);
+        (, , , , , CrossChainBridge.BridgeStatus st, , , , , , , , , , ) = bridge.getBridgeRequest(requestId);
+        assertEq(uint256(st), uint256(CrossChainBridge.BridgeStatus.COMPLETED));
     }
 
     // ---------- 5. cancelBridge keeps working through the safe owner ----------
@@ -544,7 +592,7 @@ contract CrossChainBridgeOwnerSafeTest is Test {
         bridge.confirmBridge(requestId, realHash, _signValidator(V3_PK, requestId, realHash));
         vm.prank(validator4);
         bridge.confirmBridge(requestId, realHash, _signValidator(v4pk, requestId, realHash));
-        (, , , , , CrossChainBridge.BridgeStatus st, , ) = bridge.getBridgeRequest(requestId);
+        (, , , , , CrossChainBridge.BridgeStatus st, , , , , , , , , , ) = bridge.getBridgeRequest(requestId);
         assertEq(uint256(st), uint256(CrossChainBridge.BridgeStatus.PENDING)); // 3 < 4
 
         // The 4th real vote reaches quorum — BridgeFinalized publishes the
@@ -554,7 +602,7 @@ contract CrossChainBridgeOwnerSafeTest is Test {
         vm.prank(validator5);
         bridge.confirmBridge(requestId, realHash, _signValidator(v5pk, requestId, realHash));
 
-        (, , , , , st, , ) = bridge.getBridgeRequest(requestId);
+        (, , , , , st, , , , , , , , , , ) = bridge.getBridgeRequest(requestId);
         assertEq(uint256(st), uint256(CrossChainBridge.BridgeStatus.CONFIRMED));
     }
 

@@ -233,8 +233,9 @@ class GPUService:
 
         from aitbc.crypto.crypto import derive_ethereum_address, sign_transaction_data
         from aitbc.market.job_request_signature import jobs_request_message
+        from aitbc.utils import resolve_secret
 
-        private_key = os.getenv("EDGE_WALLET_PRIVATE_KEY") or os.getenv("AITBC_WALLET_PRIVATE_KEY")
+        private_key = resolve_secret("EDGE_WALLET_PRIVATE_KEY") or resolve_secret("AITBC_WALLET_PRIVATE_KEY")
         chain_id = os.getenv("CHAIN_ID")
         if not private_key or not chain_id:
             return {}

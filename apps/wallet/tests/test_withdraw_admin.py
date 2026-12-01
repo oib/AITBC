@@ -103,7 +103,9 @@ def admin_env(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
         f"ETH_VERIFY_RPC_URL={RPC_B}\n"
         f"ETH_WALLET_ADDRESS={TEST_ETH_ADDRESS}\n"
         f"ETH_WALLET_PRIVATE_KEY={TEST_ETH_PRIVATE_KEY}\n"
+        f"BRIDGE_DEPOSITS_DB={db_path}\n"
         "BRIDGE_ENABLED=true\n"
+        "BRIDGE_WITHDRAW_ENABLED=true\n"
         "BLOCKCHAIN_RPC_URL=http://chain.test\n"
     )
     env_keys = (
@@ -111,7 +113,9 @@ def admin_env(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
         "ETH_VERIFY_RPC_URL",
         "ETH_WALLET_ADDRESS",
         "ETH_WALLET_PRIVATE_KEY",
+        "BRIDGE_DEPOSITS_DB",
         "BRIDGE_ENABLED",
+        "BRIDGE_WITHDRAW_ENABLED",
         "BLOCKCHAIN_RPC_URL",
     )
     saved_env = {k: os.environ.get(k) for k in env_keys}
@@ -227,6 +231,7 @@ class TestReleaseRetry:
             f"ETH_WALLET_ADDRESS={TEST_ETH_ADDRESS}\n"
             f"ETH_WALLET_PRIVATE_KEY={TEST_ETH_PRIVATE_KEY}\n"
             "BRIDGE_ENABLED=true\n"
+            "BRIDGE_WITHDRAW_ENABLED=true\n"
             "BLOCKCHAIN_RPC_URL=http://chain.test\n"
         )
 
@@ -370,6 +375,7 @@ class TestReleaseRetry:
             f"ETH_WALLET_ADDRESS={TEST_ETH_ADDRESS}\n"
             f"ETH_WALLET_PRIVATE_KEY={TEST_ETH_PRIVATE_KEY}\n"
             "BRIDGE_ENABLED=false\n"
+            "BRIDGE_WITHDRAW_ENABLED=true\n"
             "BLOCKCHAIN_RPC_URL=http://chain.test\n"
         )
 
@@ -683,6 +689,7 @@ def _keyed_env(env_dir: Path) -> Path:
         f"ETH_WALLET_ADDRESS={TEST_ETH_ADDRESS}\n"
         f"ETH_WALLET_PRIVATE_KEY={TEST_ETH_PRIVATE_KEY}\n"
         "BRIDGE_ENABLED=true\n"
+        "BRIDGE_WITHDRAW_ENABLED=true\n"
         "BLOCKCHAIN_RPC_URL=http://chain.test\n"
     )
     return env

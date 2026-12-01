@@ -183,7 +183,7 @@ def test_reset_genesis_wallet_dbs_backed_up_then_cleared(scratch, monkeypatch):
     monkeypatch.setattr(genesis_reset, "_run_reset_script", lambda *a, **k: True)
     monkeypatch.setattr(genesis_reset, "_chown_chain_data", lambda p: None)
     result = genesis_reset.reset_genesis(
-        chain_id="bc-2",
+        chain_id="bc-test-3791",  # not a live fleet chain id — reset-guard probe
         new_wallet=False,
         password=None,
         yes=True,
@@ -252,13 +252,13 @@ def test_sync_from_hub_writes_valid_document_and_backs_up(scratch, monkeypatch):
     from aitbc_cli.commands import genesis as genesis_cmd
 
     data_dir = scratch / "data"
-    genesis_dir = data_dir / "bc-2"
+    genesis_dir = data_dir / "bc-test-3791"
     genesis_dir.mkdir(parents=True)
     existing = genesis_dir / "genesis.json"
-    existing.write_text('{"chain_id": "bc-2", "genesis_hash": "0xold", "allocations": [{"address": "0x1"}]}')
+    existing.write_text('{"chain_id": "bc-test-3791", "genesis_hash": "0xold", "allocations": [{"address": "0x1"}]}')
 
     doc = {
-        "chain_id": "bc-2",
+        "chain_id": "bc-test-3791",
         "genesis_hash": "0xnew",
         "allocations": [{"address": "0x1", "balance": "1"}],
         "state_root": "0x" + "00" * 32,
@@ -266,7 +266,7 @@ def test_sync_from_hub_writes_valid_document_and_backs_up(scratch, monkeypatch):
     monkeypatch.setattr(genesis_cmd.httpx, "Client", _fake_httpx_client(doc))
     result = CliRunner().invoke(
         genesis_cmd.sync_from_hub,
-        ["--chain-id", "bc-2", "--data-dir", str(data_dir), "--rpc-url", "http://hub.example", "--force"],
+        ["--chain-id", "bc-test-3791", "--data-dir", str(data_dir), "--rpc-url", "http://hub.example", "--force"],
         obj={},
     )
     assert result.exit_code == 0, result.output

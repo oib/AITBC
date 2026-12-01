@@ -59,6 +59,9 @@ contract PerformanceVerifier is Ownable, ReentrancyGuard, Pausable {
         VerificationStatus status;
         uint256 penaltyAmount;
         uint256 rewardAmount;
+        // #3554: finalize is one-shot — set when the dispute window closes
+        // and rewards/penalties are applied.
+        bool finalized;
     }
 
     struct SLAParameters {
@@ -143,6 +146,8 @@ contract PerformanceVerifier is Ownable, ReentrancyGuard, Pausable {
         uint256 rewardAmount
     );
 
+    event VerificationFinalized(uint256 indexed verificationId, bool rewarded);
+
     event PerformanceRejected(
         uint256 indexed verificationId,
         string reason,
@@ -185,6 +190,8 @@ contract PerformanceVerifier is Ownable, ReentrancyGuard, Pausable {
     );
 
     event VerificationChallenged(uint256 indexed verificationId, address indexed challenger, string challengeData);
+    event VerificationResolved(uint256 indexed verificationId, bool challengeValid, VerificationStatus outcome);
+    event VerificationExpired(uint256 indexed verificationId);
     event PerformanceThresholdUpdated(
         MetricType indexed metricType,
         uint256 oldValue,
@@ -256,6 +263,15 @@ contract PerformanceVerifier is Ownable, ReentrancyGuard, Pausable {
         // Get agreement details
         (, address agreementProvider, , , , , , , , , , ) = aiPowerRental.getRentalAgreement(_agreementId);
         require(agreementProvider != address(0), "Invalid agreement");
+        // #3556: anyone could previously submit metrics for any agreement —
+        // the record's provider is taken from the agreement, so a third
+        // party could mint "Verified" history for a provider that never
+        // reported. Only the agreement's provider or an authorized oracle
+        // may submit.
+        require(
+            msg.sender == agreementProvider || oracles[msg.sender].isAuthorized,
+            "Only agreement provider or authorized oracle may submit"
+        );
 
         uint256 verificationId = verificationCounter++;
 
@@ -277,7 +293,8 @@ contract PerformanceVerifier is Ownable, ReentrancyGuard, Pausable {
             groth16Proof: keccak256(_groth16Proof),
             status: VerificationStatus.Submitted,
             penaltyAmount: 0,
-            rewardAmount: 0
+            rewardAmount: 0,
+            finalized: false
         });
 
         agreementVerifications[_agreementId].push(verificationId);
@@ -392,7 +409,19 @@ contract PerformanceVerifier is Ownable, ReentrancyGuard, Pausable {
             accurateReports: 0
         });
 
-        authorizedOracles.push(_oracle);
+        // Re-authorization after a revoke must not list the address twice:
+        // getAuthorizedOracles filters on isAuthorized, so a duplicate
+        // entry would pass the filter and be returned twice (#3557).
+        bool alreadyListed;
+        for (uint256 i = 0; i < authorizedOracles.length; i++) {
+            if (authorizedOracles[i] == _oracle) {
+                alreadyListed = true;
+                break;
+            }
+        }
+        if (!alreadyListed) {
+            authorizedOracles.push(_oracle);
+        }
 
         emit OracleAuthorized(_oracle, _reputationScore);
     }
@@ -427,9 +456,6 @@ contract PerformanceVerifier is Ownable, ReentrancyGuard, Pausable {
         } else if (_metricType == MetricType.Availability) {
             oldValue = minAvailability;
             minAvailability = _newValue;
-        } else if (_metricType == MetricType.ComputePower) {
-            oldValue = _newValue;
-            _newValue = _newValue;
         } else {
             revert("Invalid metric type");
         }
@@ -465,10 +491,6 @@ contract PerformanceVerifier is Ownable, ReentrancyGuard, Pausable {
         return _calcReward(metrics, _effectiveSLA(metrics.agreementId));
     }
 
-    /**
-     * @dev Gets performance history for a provider
-     * @param _provider Address of the provider
-     */
     /**
      * @dev Returns the performance metrics record for a verification (core fields).
      * @param _verificationId The verification ID
@@ -538,6 +560,10 @@ contract PerformanceVerifier is Ownable, ReentrancyGuard, Pausable {
         );
     }
 
+    /**
+     * @dev Gets performance history for a provider
+     * @param _provider Address of the provider
+     */
     function getProviderHistory(address _provider)
         external
         view
@@ -622,18 +648,24 @@ contract PerformanceVerifier is Ownable, ReentrancyGuard, Pausable {
         // false so submissions land Pending rather than reverting the
         // caller. The old groth16Valid=true placeholder is gone; nothing
         // on this path can produce true.
-        try zkVerifier.verifyPerformanceProof(
-            metrics.agreementId,
-            metrics.responseTime,
-            metrics.accuracy,
-            metrics.availability,
-            metrics.computePower,
-            _zkProof
-        ) returns (bool zkValid) {
-            return zkValid;
-        } catch {
-            return false;
-        }
+        // #3522: try/catch does not catch return-data decode failures —
+        // empty/short returndata would revert the caller. Low-level
+        // staticcall + length check treats malformed returndata as false.
+        (bool callOk, bytes memory ret) = address(zkVerifier).staticcall(
+            abi.encodeWithSignature(
+                "verifyPerformanceProof(uint256,uint256,uint256,uint256,uint256,bytes)",
+                metrics.agreementId,
+                metrics.responseTime,
+                metrics.accuracy,
+                metrics.availability,
+                metrics.computePower,
+                _zkProof
+            )
+        );
+        // Raw-word compare, not abi.decode(bool): a malformed word that is
+        // neither 0 nor 1 would make the decode itself revert. Only the
+        // canonical true encoding counts.
+        return callOk && ret.length >= 32 && abi.decode(ret, (bytes32)) == bytes32(uint256(1));
     }
 
 function verifyPerformanceProof(
@@ -757,6 +789,11 @@ function verifyPerformanceProof(
 
         // Setup optimistic rollup finalization time
         verificationFinalizedAt[_verificationId] = block.timestamp + disputeWindow;
+
+        // #3554: score and SLA verdict are computed once, here, so finalize
+        // never compares an unset score — the evaluation above (#3555) is the
+        // computation; the legacy inline block it replaced is dropped in this
+        // composition.
         metrics.status = VerificationStatus.Verified;
 
         emit PerformanceVerified(_verificationId, metrics.withinSLA, metrics.penaltyAmount, metrics.rewardAmount);
@@ -766,22 +803,30 @@ function verifyPerformanceProof(
      * @dev Finalizes an optimistic verification after the dispute window has passed
      * @param _verificationId ID of the verification
      */
-    function finalizeOptimisticVerification(uint256 _verificationId) external verificationExists(_verificationId) {
+    function finalizeOptimisticVerification(uint256 _verificationId) external verificationExists(_verificationId) whenNotPaused {
         PerformanceMetrics storage metrics = performanceMetrics[_verificationId];
         require(metrics.status == VerificationStatus.Verified, "Verification not in verified status");
+        require(!metrics.finalized, "Verification already finalized");
         require(block.timestamp >= verificationFinalizedAt[_verificationId], "Dispute window still open");
 
-        metrics.status = VerificationStatus.Verified;
+        metrics.finalized = true;
 
         // Get agreement details for reward/penalty
         (, address agreementProvider, , , , , , , , , , ) = aiPowerRental.getRentalAgreement(metrics.agreementId);
 
-        // Execute SLA logic (distribute rewards/penalties)
-        if (metrics.score >= minAccuracy) {
+        // Branch on the SLA verdict computed at verification time (#3554:
+        // one-shot, computed not unset). withinSLA is the authoritative
+        // verdict under #3555 — it applies the per-agreement SLA parameters
+        // per metric, where the composite score compared against an
+        // accuracy-only threshold could reward an accuracy violation whose
+        // availability/response-time scores pulled the composite up.
+        bool rewarded = metrics.withinSLA;
+        if (rewarded) {
             _rewardProvider(agreementProvider, metrics.agreementId);
         } else {
             _penalizeProvider(agreementProvider, metrics.agreementId);
         }
+        emit VerificationFinalized(_verificationId, rewarded);
     }
 
     /**
@@ -793,11 +838,55 @@ function verifyPerformanceProof(
         PerformanceMetrics storage metrics = performanceMetrics[_verificationId];
         require(metrics.status == VerificationStatus.Verified, "Verification not in verified status");
         require(block.timestamp < verificationFinalizedAt[_verificationId], "Dispute window closed");
+        // #3556: anyone could push a Verified record into Disputed — a
+        // status with no exit — griefing the provider's finalized rewards.
+        // Challenges are restricted to authorized parties (oracles) or the
+        // owner; resolveDispute below is the exit.
+        require(
+            oracles[msg.sender].isAuthorized || msg.sender == owner(),
+            "Not authorized to challenge"
+        );
 
-        // A watcher node challenges the verification
-        // Switch to manual review or on-chain full ZK validation
         metrics.status = VerificationStatus.Disputed;
         emit VerificationChallenged(_verificationId, msg.sender, _challengeData);
+    }
+
+    /**
+     * @dev Resolve a disputed verification (#3556). Disputed had no exit:
+     * a successful challenge froze the record forever. The owner arbitrates:
+     * a valid challenge rejects the record; a dismissed one restores Verified
+     * and treats the dispute window as consumed so finalizeOptimisticVerification
+     * can run immediately.
+     * @param _verificationId ID of the disputed verification
+     * @param _challengeValid True if the challenge was upheld
+     */
+    function resolveDispute(uint256 _verificationId, bool _challengeValid) external onlyOwner verificationExists(_verificationId) {
+        PerformanceMetrics storage metrics = performanceMetrics[_verificationId];
+        require(metrics.status == VerificationStatus.Disputed, "Verification not disputed");
+
+        if (_challengeValid) {
+            metrics.status = VerificationStatus.Rejected;
+        } else {
+            metrics.status = VerificationStatus.Verified;
+            verificationFinalizedAt[_verificationId] = block.timestamp;
+        }
+        emit VerificationResolved(_verificationId, _challengeValid, metrics.status);
+    }
+
+    /**
+     * @dev Expire a Pending verification whose review window has elapsed
+     * (#3556). Pending records previously sat forever when no oracle ever
+     * called verifyPerformance. Permissionless: expiry is a timeout, not a
+     * judgement — anyone may trigger it once the window has passed.
+     * @param _verificationId ID of the pending verification
+     */
+    function expireVerification(uint256 _verificationId) external verificationExists(_verificationId) {
+        PerformanceMetrics storage metrics = performanceMetrics[_verificationId];
+        require(metrics.status == VerificationStatus.Pending, "Verification not pending");
+        require(block.timestamp - metrics.timestamp > verificationWindow, "Verification window not elapsed");
+
+        metrics.status = VerificationStatus.Expired;
+        emit VerificationExpired(_verificationId);
     }
 
     function _updateProviderHistory(address _provider, bool _withinSLA) internal {
@@ -827,9 +916,6 @@ function verifyPerformanceProof(
         _pause();
     }
 
-    /**
-     * @dev Unpause function
-     */
     function _rewardProvider(address _provider, uint256 _agreementId) internal {
         emit RewardIssued(_agreementId, _provider, 0);
     }
@@ -838,6 +924,9 @@ function verifyPerformanceProof(
         emit PenaltyApplied(_agreementId, _provider, 0);
     }
 
+    /**
+     * @dev Unpause function
+     */
     function unpause() external onlyOwner {
         _unpause();
     }

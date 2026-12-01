@@ -1121,7 +1121,7 @@
           "bridge"
         ],
         "summary": "Set Bridge Polling",
-        "description": "Enable or disable the automatic bridge polling loop (admin operation).",
+        "description": "Enable or disable the automatic bridge polling loops (admin operation).",
         "operationId": "set_bridge_polling_v1_bridge_polling_post",
         "requestBody": {
           "content": {
@@ -1943,8 +1943,18 @@
               }
             }
           },
+          "409": {
+            "description": "Sell quote insert rejected",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
           "429": {
-            "description": "Too many open sell quotes for this shop (max {max_open}) \u2014 let one expire or lock first / Quote rate limit: wait {int(min_interval - waited) + 1}s between quotes",
+            "description": "Too many sell quotes from this client (max {max_per_client}/hour) / Too many open sell quotes for this shop (max {max_open}) \u2014 let one expire or lock first / Quote rate limit: wait {int(min_interval - waited) + 1}s between quotes / Quote rate limit: wait {min_interval}s between quotes",
             "content": {
               "application/json": {
                 "schema": {
@@ -1954,7 +1964,7 @@
             }
           },
           "503": {
-            "description": "Sell escrow disabled / Price feed unavailable or stale",
+            "description": "Sell escrow disabled / Sell escrow monitor is not running / Price feed unavailable or stale",
             "content": {
               "application/json": {
                 "schema": {

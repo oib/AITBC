@@ -21,6 +21,7 @@ aitbc agent-task attest [OPTIONS]
 | `--password-file` | file | — | no | Path to a file containing only the wallet password (mode 0600, owned by you) |
 | `--password` | text | — | no | Wallet password (deprecated: visible in process lists and shell history; prefer --password-stdin or --password-file) |
 | `--sign`, `--no-sign` | flag | `true` | no | Sign the task_attest envelope |
+| `--allow-unverified` | flag | `false` | no | Attest without fetching and hash-verifying the result bytes — only for content reviewed out-of-band; skips the #3138 review gate |
 | `--coordinator-url` | text | — | no | Agent coordinator URL |
 
 ## Examples

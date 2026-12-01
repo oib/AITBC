@@ -6,7 +6,6 @@ if TYPE_CHECKING:
     from aitbc.crypto import PaymentEscrow
 
     from .protocols.communication import CommunicationManager
-    from .protocols.message_types import MessageProcessor
     from .routing.agent_discovery import AgentRegistry
     from .routing.load_balancer import LoadBalancer, TaskDistributor
     from .services.chain_escrow import ChainEscrowClient
@@ -17,7 +16,6 @@ agent_registry: AgentRegistry | None = None
 load_balancer: LoadBalancer | None = None
 task_distributor: TaskDistributor | None = None
 communication_manager: CommunicationManager | None = None
-message_processor: MessageProcessor | None = None
 message_storage: MessageStorage | None = None
 peer_storage: PeerStorage | None = None
 payment_escrow: PaymentEscrow | None = None  # v0.6.5

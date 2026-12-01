@@ -91,7 +91,12 @@ async def test_bridge_withdraw_monitor_task_is_logged(
         "start_withdrawal_monitoring",
         "withdrawal_monitor_loop",
         "bridge_withdraw_monitor",
-        {"BRIDGE_ENABLED": True, "WITHDRAW_ENABLED": True},
+        {
+            "BRIDGE_ENABLED": True,
+            "WITHDRAW_ENABLED": True,
+            # #3336: release lanes are hub-only — tests play the hub role.
+            "release_lane_role_allows": lambda: True,
+        },
     )
 
 

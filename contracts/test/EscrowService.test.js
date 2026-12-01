@@ -89,18 +89,16 @@ describe("EscrowService High-Priority Tests", function () {
       ).to.be.revertedWith("payment token cannot be zero address");
     });
 
-    it("Should reject zero AI power rental", async function () {
+    it("Should deploy with unused deps unset (#3528)", async function () {
+      // aiPowerRental/paymentProcessor params are kept for deploy-script
+      // compatibility but never read — zero addresses no longer revert.
       const EscrowService = await ethers.getContractFactory("EscrowService");
-      await expect(
-        EscrowService.deploy(await token.getAddress(), ethers.ZeroAddress, await paymentProcessor.getAddress())
-      ).to.be.revertedWith("AI power rental cannot be zero address");
-    });
-
-    it("Should reject zero payment processor", async function () {
-      const EscrowService = await ethers.getContractFactory("EscrowService");
-      await expect(
-        EscrowService.deploy(await token.getAddress(), await aiPowerRental.getAddress(), ethers.ZeroAddress)
-      ).to.be.revertedWith("payment processor cannot be zero address");
+      const c = await EscrowService.deploy(
+        await token.getAddress(),
+        ethers.ZeroAddress,
+        ethers.ZeroAddress
+      );
+      await c.waitForDeployment();
     });
   });
 

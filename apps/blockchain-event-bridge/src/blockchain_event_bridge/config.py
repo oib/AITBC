@@ -37,42 +37,20 @@ class Settings(ServiceSettings):
     chain_id: str = Field(default="")
 
     # How many gossip heights a block must sit behind the highest height
-    # seen before its transactions trigger actions (#3749). The chain
-    # re-publishes a height on PBFT re-seal/retry rounds, so acting on the
-    # first delivery fires coordinator calls for blocks that may be
-    # replaced; the contract subscriber uses the same 12-block window.
+    # seen before the bridge acts on it (#3749). The chain re-publishes a
+    # height on PBFT re-seal/retry rounds, so acting on the first delivery
+    # risks acting on blocks that may be replaced.
     # 0 restores act-on-first-delivery (dedup still applies).
     block_finality_depth: int = Field(default=12, ge=0)
-
-    # Coordinator API
-    coordinator_api_url: str = Field(default="http://localhost:8203")
-    coordinator_api_key: str | None = Field(default=None)
 
     # Event subscription filters
     subscribe_blocks: bool = Field(default=True)
     # CE-009: the gossip "transactions" topic is PUBLIC_GOSSIP_TOPICS —
-    # unauthenticated, so forged events would reach the coordinator/agent
-    # action handlers with the bridge's service bearer (confused deputy).
-    # Transaction data still reaches handlers via authenticated block
-    # events, so the public subscription stays off unless explicitly
-    # re-enabled for a future authenticated variant.
+    # unauthenticated, so forged events would be indistinguishable from
+    # real ones. Transaction data still reaches the bridge via
+    # authenticated block events, so the public subscription stays off
+    # unless explicitly re-enabled for a future authenticated variant.
     subscribe_transactions: bool = Field(default=False)
-    subscribe_contracts: bool = Field(default=False)  # Phase 2
-
-    # Smart contract addresses (Phase 2)
-    agent_staking_address: str | None = Field(default=None)
-    performance_verifier_address: str | None = Field(default=None)
-    market_address: str | None = Field(default=None)
-    bounty_address: str | None = Field(default=None)
-    bridge_address: str | None = Field(default=None)
-
-    # Action handler enable/disable flags
-    enable_agent_daemon_trigger: bool = Field(default=True)
-    enable_coordinator_api_trigger: bool = Field(default=True)
-    enable_market_trigger: bool = Field(default=True)
-
-    # Polling interval for contract event subscriber sleep
-    polling_interval_seconds: int = Field(default=60)
 
     # Gossip resilience (#3750): a subscription that delivers nothing for
     # this long is resubscribed — a mesh leg whose Redis backend ended waits

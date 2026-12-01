@@ -29,6 +29,7 @@ from starlette.types import ASGIApp, Receive, Scope, Send
 from aitbc.aitbc_logging import get_logger
 
 from .jwt import get_jwt_handler
+from .permissions import permission_manager
 from .security_matrix import AuthLevel, check_role_match, get_auth_level
 
 logger = get_logger(__name__)
@@ -396,9 +397,21 @@ async def _user_from_bearer_credentials(credentials: HTTPAuthorizationCredential
             detail="Invalid token",
             headers={"WWW-Authenticate": "Bearer"},
         )
+    # #3432: the RBAC store is the source of truth for users it knows — a
+    # demoted operator's still-valid JWT must not keep admin claims. Stores
+    # in processes that never saw a role assignment stay empty, so unknown
+    # users keep their token claims unchanged.
+    role_claim = str(payload.get("role", "default"))
+    permissions_claim = payload.get("permissions", [])
+    stored_role = permission_manager.get_user_role(str(user_id))
+    if stored_role.get("status") == "success":
+        role_claim = str(stored_role["role"])
+        stored_perms = permission_manager.get_user_permissions(str(user_id))
+        if stored_perms.get("status") == "success":
+            permissions_claim = stored_perms["permissions"]
     import time
 
-    rate_check = await rate_limiter.is_allowed(user_id, payload.get("role", "default"))
+    rate_check = await rate_limiter.is_allowed(user_id, role_claim)
     if not rate_check["allowed"]:
         retry_after = max(0, int(rate_check["reset_time"] - time.time()))
         raise HTTPException(
@@ -410,8 +423,8 @@ async def _user_from_bearer_credentials(credentials: HTTPAuthorizationCredential
         "sub": payload.get("sub") or user_id,
         "user_id": user_id,
         "username": payload.get("username"),
-        "role": str(payload.get("role", "default")),
-        "permissions": payload.get("permissions", []),
+        "role": role_claim,
+        "permissions": permissions_claim,
         "auth_type": "jwt",
     }
 

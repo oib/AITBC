@@ -85,21 +85,45 @@ class _PhasesMixin(_PbftBaseMixin):
         emitted = self._emitted_preprepare.get((sequence, view))
         if emitted is not None:
             emitted_hash, emitted_payload = emitted
-            if emitted_hash != block_hash or emitted_payload != block_payload:
+            # #3788: the pin may only hold a hash this view can still decide.
+            # A first proposal that raced ahead of the locked NEW_VIEW pins a
+            # fresh hash the permit will refuse forever (no_new_view before
+            # the NEW_VIEW lands, locked_hash_mismatch after) — while the
+            # locked reproposal that arrives on retry is the ONLY hash that
+            # can gather prepares. Supersede the stale pin for it; every
+            # other same-view retry still reuses the emission (#2281).
+            locked_hash = self._locked_view_hash(sequence, view)
+            if locked_hash is not None and block_hash == locked_hash and emitted_hash != locked_hash:
                 logger.warning(
-                    "PBFT reusing emitted pre-prepare %s at seq %s view %s; discarding retry block %s",
+                    "PBFT superseding emitted pre-prepare %s at seq %s view %s with locked hash %s",
                     pbft_trace.short_hash(emitted_hash),
                     sequence,
                     view,
                     pbft_trace.short_hash(block_hash),
                 )
                 pbft_trace.trace(
-                    "propose.hash_reuse",
+                    "propose.locked_supersede",
                     hr=f"{sequence}:{view}",
                     emitted=pbft_trace.short_hash(emitted_hash),
-                    offered=pbft_trace.short_hash(block_hash),
+                    locked=pbft_trace.short_hash(block_hash),
                 )
-            block_hash, block_payload = emitted_hash, emitted_payload
+                self._emitted_preprepare[(sequence, view)] = (block_hash, block_payload)
+            else:
+                if emitted_hash != block_hash or emitted_payload != block_payload:
+                    logger.warning(
+                        "PBFT reusing emitted pre-prepare %s at seq %s view %s; discarding retry block %s",
+                        pbft_trace.short_hash(emitted_hash),
+                        sequence,
+                        view,
+                        pbft_trace.short_hash(block_hash),
+                    )
+                    pbft_trace.trace(
+                        "propose.hash_reuse",
+                        hr=f"{sequence}:{view}",
+                        emitted=pbft_trace.short_hash(emitted_hash),
+                        offered=pbft_trace.short_hash(block_hash),
+                    )
+                block_hash, block_payload = emitted_hash, emitted_payload
         # #2005 F3-C: while the VIEW_CHANGE gate is armed the pre-prepare
         # MUST carry the full signed block (ruling 2A / Option R) and, once
         # the protocol has engaged for this height, the NEW_VIEW proof.
@@ -189,6 +213,25 @@ class _PhasesMixin(_PbftBaseMixin):
             return None
         kind, selected = select_forced_hash(by_sender)
         return selected if kind == "locked" and selected else None
+
+    def _locked_view_hash(self, sequence: int, view: int | None) -> str | None:
+        """The hash ``(sequence, view)`` is locked to, or ``None`` (#3788).
+
+        Same resolution as ``_locked_reproposal`` minus the body checks: the
+        forced NEW_VIEW/VC-quorum selection while cross-author reproposal is
+        armed, else this node's own persisted commit lock. ``None`` for a
+        free selection, an unarmed gate, or no lock at all.
+        """
+        if not view_change_active(sequence):
+            return None
+        locked_hash: Any = None
+        if view is not None and cross_author_reproposal_active(sequence):
+            locked_hash = self._forced_locked_hash(sequence, view)
+        if not locked_hash:
+            lock = self._vc_commit_lock(sequence)
+            candidate = lock.get("block_hash") if isinstance(lock, dict) else None
+            locked_hash = candidate if isinstance(candidate, str) and candidate else None
+        return locked_hash if isinstance(locked_hash, str) and locked_hash else None
 
     def _locked_reproposal(self, sequence: int, fresh_hash: str, view: int | None = None) -> tuple[str, dict[str, Any]] | None:
         """The commit-locked ``(hash, body)`` this node must re-propose (#2157).
