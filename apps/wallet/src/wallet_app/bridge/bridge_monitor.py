@@ -65,8 +65,6 @@ _OPS_ERRORS = (
 # Configuration
 ETH_RPC_URL = os.getenv("ETH_RPC_URL", "https://eth.llamarpc.com")
 ETH_WALLET_ADDRESS = os.getenv("ETH_WALLET_ADDRESS", "")
-ETH_WALLET_PRIVATE_KEY = resolve_secret("ETH_WALLET_PRIVATE_KEY")
-BRIDGE_ADMIN_PRIVATE_KEY = resolve_secret("BRIDGE_ADMIN_PRIVATE_KEY")
 POLL_INTERVAL = int(os.getenv("BRIDGE_POLL_INTERVAL", "30"))  # seconds
 if POLL_INTERVAL <= 0:
     # <=0 makes the sleep loop below a busy-spin against the ETH RPC (#3321).
