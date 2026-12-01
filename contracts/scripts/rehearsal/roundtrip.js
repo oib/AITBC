@@ -12,8 +12,11 @@
  *   5  signer1: token.approve(bridge, 100e18) then
  *      initiateBridge(token, token, 100e18, targetChainId=1, signer1)
  *      — target chain 1 is the constructor-seeded Ethereum config; the
- *      contract refuses target == own chain and completeBridge can never
- *      run on Sepolia, so the withdraw leg is the owner emergency path.
+ *      contract refuses target == own chain. completeBridge was removed
+ *      by #3565 (it could never run on any single chain and its
+ *      CONFIRMED-expiry refund was a double-spend); completion is now
+ *      quorum-attested markReleased on the source chain, so the withdraw
+ *      leg here remains the owner emergency path.
  *   6  each signerN sends confirmBridge(requestId, lockTxHash, sig) from its
  *      own EOA — sig = EIP-712 signature over the BridgeConfirmation struct
  *      (requestId, lockTxHash) in the "CrossChainBridge"/"1" domain
