@@ -39,7 +39,9 @@ contract PerformanceVerifier3554Test is Test {
     PerformanceVerifier verifier;
     MockRental3554 rental;
     address oracle = address(0x0AC1E);
-    address submitter = address(0x5E1F);
+    // #3556: submitPerformance accepts only the agreement's provider or an
+    // authorized oracle — the mock agreement's provider is 0xB0B.
+    address submitter = address(0xB0B);
 
     function setUp() public {
         rental = new MockRental3554();

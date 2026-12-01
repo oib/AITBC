@@ -4,6 +4,7 @@ Provides validation, time utilities, JSON utilities, path utilities, and environ
 """
 
 from .chain_config import ChainConfigParser
+from .credentials import credential_name_for, credential_secret, resolve_secret
 from .env import (
     get_bool_env_var,
     get_env_var,
@@ -95,6 +96,9 @@ from .validation import (
 __all__ = [
     # Chain config
     "ChainConfigParser",
+    # Credentials (systemd creds secret resolution, #3140)
+    "credential_name_for",
+    "credential_secret",
     # Units
     "UNITS_PER_AIT",
     "DEFAULT_TX_FEE_UNITS",
@@ -153,6 +157,7 @@ __all__ = [
     "parse_iso8601",
     "quote_path_segment",
     "resolve_path",
+    "resolve_secret",
     "retry_until_deadline",
     "save_json",
     "set_nested_value",

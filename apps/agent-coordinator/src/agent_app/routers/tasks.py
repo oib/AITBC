@@ -1071,7 +1071,25 @@ async def _proxy_streaming_response(cid: str, slot: tuple[str, int]) -> Streamin
         await client.aclose()
         await _PROXY_LIMITER.release(slot)
         raise
-    return StreamingResponse(_stream_capped(upstream, cap, client, slot), media_type="application/octet-stream")
+    # #3138: echo the resolved ref so clients can assert the proxy served the
+    # CID they asked for, not just whatever the escrow row happened to name.
+    return StreamingResponse(
+        _stream_capped(upstream, cap, client, slot),
+        media_type="application/octet-stream",
+        headers={"X-Aitbc-Served-Ref": cid},
+    )
+
+
+def _require_expected_ref(expect: str | None, served_ref: str, what: str) -> None:
+    """#3138: when the caller names the ref it expects, the escrow-bound ref
+    must match — the proxy may not substitute a different CID's bytes."""
+    if expect is None:
+        return
+    expected = _valid_proxy_cid(expect)
+    if expected is None:
+        raise HTTPException(status_code=400, detail=f"malformed expect {what} ref")
+    if expected != served_ref:
+        raise HTTPException(status_code=409, detail=f"expect {what} ref does not match the escrow-bound ref")
 
 
 async def _acquire_proxy_slot(principal: AgentPrincipal | None) -> tuple[str, int]:
@@ -1087,6 +1105,7 @@ async def get_task_payload(
     request: Request,
     principal: OptionalAgent,
     task_id: str,
+    expect: str | None = None,
 ) -> StreamingResponse:
     """Stream the payload CID bound into the task's buyer-signed sealed lock."""
     authorize_any_principal(principal, "tasks_payload")
@@ -1101,6 +1120,7 @@ async def get_task_payload(
     payload_ref = _payload_ref_from_lock_info(lock_info)
     if payload_ref is None:
         raise HTTPException(status_code=404, detail="No signed payload ref recorded in the sealed lock")
+    _require_expected_ref(expect, payload_ref, "payload")
     slot = await _acquire_proxy_slot(principal)
     return await _proxy_streaming_response(payload_ref, slot)
 
@@ -1111,6 +1131,7 @@ async def get_task_result(
     request: Request,
     principal: OptionalAgent,
     task_id: str,
+    expect: str | None = None,
 ) -> StreamingResponse:
     """Stream the result CID recorded from a provider-signed completion."""
     authorize_any_principal(principal, "tasks_result")
@@ -1124,6 +1145,7 @@ async def get_task_result(
     if result_ref is None:
         raise HTTPException(status_code=404, detail="No signed result ref recorded for task")
     await _require_sealed_lock_info(entry)
+    _require_expected_ref(expect, result_ref, "result")
     slot = await _acquire_proxy_slot(principal)
     return await _proxy_streaming_response(result_ref, slot)
 

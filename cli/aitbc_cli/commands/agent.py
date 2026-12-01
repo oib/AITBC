@@ -501,7 +501,11 @@ def receive(
         params: dict[str, Any] = {"agent_id": agent_id, "limit": limit}
         if unread_only:
             params["unread_only"] = "true"
-        headers = signed_request_headers(agent_id, signing[1]) if signing else None
+        headers = (
+            signed_request_headers(agent_id, signing[1], method="GET", path="/api/v1/agent/messages/inbox")
+            if signing
+            else None
+        )
         messages_data = http_client.get("/api/v1/agent/messages/inbox", params=params, headers=headers)
         success("Messages:")
         output(messages_data, ctx.obj.get("output_format", "table"))
@@ -542,7 +546,16 @@ def peers(
     """
     config = get_config()
     base_url = (coordinator_url or config.agent_coordinator_url or "http://localhost:8107").rstrip("/")
-    headers = signed_read_headers(ctx, signing_agent_id, wallet_name, password, password_file, password_stdin)
+    headers = signed_read_headers(
+        ctx,
+        signing_agent_id,
+        wallet_name,
+        password,
+        password_file,
+        password_stdin,
+        method="GET",
+        path="/api/v1/agent/messages/discover",
+    )
 
     try:
         http_client = AITBCHTTPClient(

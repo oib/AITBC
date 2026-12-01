@@ -69,10 +69,26 @@ def _registration_fields(agent_id: str, account, nonce: str) -> dict:
     }
 
 
-def _signed_headers(agent_id: str, account) -> dict[str, str]:
+def _signed_headers(
+    agent_id: str,
+    account,
+    *,
+    method: str = "GET",
+    path: str = "",
+    body: bytes | str | None = None,
+) -> dict[str, str]:
+    from aitbc.crypto.agent_envelope import request_body_digest
+
     ts = datetime.now(UTC).isoformat()
     nc = uuid4().hex
-    claim = request_claim(agent_id=agent_id, timestamp=ts, nonce=nc)
+    claim = request_claim(
+        agent_id=agent_id,
+        timestamp=ts,
+        nonce=nc,
+        method=method,
+        path=path,
+        body_sha256=request_body_digest(body),
+    )
     return {
         "X-Agent-Id": agent_id,
         "X-Agent-Timestamp": ts,
@@ -201,7 +217,7 @@ class TestEnforcePairScope3444:
 
         resp = client.get(
             "/api/v1/agent/messages/history?sender_id=agent-2&receiver_id=agent-1",
-            headers=_signed_headers("agent-1", ACCOUNT),
+            headers=_signed_headers("agent-1", ACCOUNT, path="/api/v1/agent/messages/history"),
         )
         assert resp.status_code == 200
         assert resp.json()["count"] == 1
@@ -215,7 +231,7 @@ class TestEnforcePairScope3444:
         _register_bound(client, "agent-1", ACCOUNT)
         resp = client.get(
             "/api/v1/agent/messages/history?sender_id=agent-2&receiver_id=agent-3",
-            headers=_signed_headers("agent-1", ACCOUNT),
+            headers=_signed_headers("agent-1", ACCOUNT, path="/api/v1/agent/messages/history"),
         )
         assert resp.status_code == 403
 
@@ -227,7 +243,7 @@ class TestEnforcePairScope3444:
         _register_bound(client, "agent-1", ACCOUNT)
         resp = client.get(
             "/api/v1/agent/messages/history?sender_id=agent-2",
-            headers=_signed_headers("agent-1", ACCOUNT),
+            headers=_signed_headers("agent-1", ACCOUNT, path="/api/v1/agent/messages/history"),
         )
         assert resp.status_code == 403
 
@@ -245,7 +261,7 @@ class TestEnforcePairScope3444:
 
         resp = client.get(
             "/api/v1/agent/messages/history?limit=1",
-            headers=_signed_headers("agent-1", ACCOUNT),
+            headers=_signed_headers("agent-1", ACCOUNT, path="/api/v1/agent/messages/history"),
         )
         assert resp.status_code == 200
         body = resp.json()

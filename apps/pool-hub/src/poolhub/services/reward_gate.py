@@ -18,6 +18,8 @@ import logging
 import os
 import socket
 
+from aitbc.utils import resolve_secret
+
 from ..settings import Settings
 
 logger = logging.getLogger(__name__)
@@ -40,7 +42,7 @@ def reward_enablement_blockers(settings: Settings) -> list[str]:
     # presence here and let submit-time verification do the rest.
     if not os.environ.get("POOL_REWARD_ADDRESS"):
         blockers.append("POOL_REWARD_ADDRESS is not set")
-    if not os.environ.get("POOL_REWARD_PRIVATE_KEY"):
+    if not resolve_secret("POOL_REWARD_PRIVATE_KEY"):
         blockers.append("POOL_REWARD_PRIVATE_KEY is not set")
 
     if settings.reward_finality_blocks < 1:

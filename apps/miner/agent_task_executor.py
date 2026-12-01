@@ -802,16 +802,29 @@ def _payload_local_timeout() -> int:
         return _PAYLOAD_LOCAL_DEFAULT_TIMEOUT
 
 
-def _coordinator_payload_cat(task_id: str, timeout: int = 120, max_bytes: int | None = None) -> bytes:
-    """Fetch the task payload through the coordinator's escrow-party proxy (#2955)."""
+def _coordinator_payload_cat(task_id: str, cid: str, timeout: int = 120, max_bytes: int | None = None) -> bytes:
+    """Fetch the task payload through the coordinator's escrow-party proxy (#2955).
+
+    #3138: the proxy is transport, not authority — pass the CID the task
+    named so the server refuses to substitute a different escrow-bound ref
+    (409), and assert the echoed ``X-Aitbc-Served-Ref`` when the server
+    provides it. Kubo's ``cat`` already verifies each block against its
+    multihash during resolution, so ref-equality closes the remaining
+    "proxy chooses what to serve" gap.
+    """
     cap = _task_max_payload_bytes() if max_bytes is None else max_bytes
+    params = {"expect": cid} if cid else None
     resp = requests.get(
         f"{COORDINATOR_URL}/v1/tasks/{_url_id(task_id)}/payload",
         headers=_agent_request_headers(AGENT_EXECUTOR_ID),
+        params=params,
         timeout=timeout,
         stream=True,
     )
     resp.raise_for_status()
+    served_ref = resp.headers.get("X-Aitbc-Served-Ref")
+    if served_ref and cid and served_ref != cid:
+        raise ValueError(f"coordinator proxy served ref {served_ref}, expected {cid}")
     return _bounded_content(resp, cap)
 
 
@@ -827,7 +840,7 @@ def _fetch_task_payload(task_id: str, cid: str) -> bytes:
             local_error,
         )
         try:
-            return _coordinator_payload_cat(task_id)
+            return _coordinator_payload_cat(task_id, cid)
         except _OPS_ERRORS as proxy_error:
             raise RuntimeError(
                 f"payload {cid} unavailable: local IPFS ({local_error}); coordinator proxy ({proxy_error})"

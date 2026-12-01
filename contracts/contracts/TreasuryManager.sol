@@ -391,15 +391,16 @@ contract TreasuryManager is ITreasuryManager, Ownable, ReentrancyGuard, Pausable
     }
 
     /**
-     * @dev Release vested funds. #3614: deliberately NOT whenNotPaused —
-     * pause halts new risk (allocations, deposits, withdrawals); a vested
-     * release pays funds the recipient already earned and must not be
-     * trapped by a pause.
+     * @dev Release vested funds. #3797: gated whenNotPaused per the
+     * pause-gates-value-moving-completions ruling — a paused contract
+     * must not move funds, so even an already-vested release waits for
+     * unpause. The owner escape stays open via emergencyWithdraw.
      */
     function releaseVestedFunds(uint256 allocationId)
         external
         override
         nonReentrant
+        whenNotPaused
     {
         FundAllocation storage allocation = allocations[allocationId];
 
@@ -620,7 +621,7 @@ contract TreasuryManager is ITreasuryManager, Ownable, ReentrancyGuard, Pausable
      * (unreserved) balance — pulling unreserved funds must not shrink the
      * reserve and leave allocations under-reserved.
      */
-    function governanceWithdraw(address token, uint256 amount) external {
+    function governanceWithdraw(address token, uint256 amount) external whenNotPaused {
         if (msg.sender != daoGovernance) revert NotAuthorized();
         if (token == address(treasuryToken)) {
             uint256 balance = treasuryToken.balanceOf(address(this));

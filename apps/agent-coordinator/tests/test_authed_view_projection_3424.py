@@ -67,10 +67,26 @@ def _agent(agent_id: str, **overrides) -> AgentInfo:
     return AgentInfo(**base)
 
 
-def _signed_headers(agent_id: str, account=ACCOUNT) -> dict[str, str]:
+def _signed_headers(
+    agent_id: str,
+    account=ACCOUNT,
+    *,
+    method: str = "GET",
+    path: str = "",
+    body: bytes | str | None = None,
+) -> dict[str, str]:
+    from aitbc.crypto.agent_envelope import request_body_digest
+
     ts = datetime.now(UTC).isoformat()
     nc = uuid.uuid4().hex
-    claim = request_claim(agent_id=agent_id, timestamp=ts, nonce=nc)
+    claim = request_claim(
+        agent_id=agent_id,
+        timestamp=ts,
+        nonce=nc,
+        method=method,
+        path=path,
+        body_sha256=request_body_digest(body),
+    )
     return {
         "X-Agent-Id": agent_id,
         "X-Agent-Timestamp": ts,
@@ -126,7 +142,7 @@ def _leaks(record: dict) -> bool:
 
 class TestGetAgentProjection:
     def test_non_admin_gets_projection(self, client):
-        resp = client.get("/v1/agents/agent-2", headers=_signed_headers("agent-1"))
+        resp = client.get("/v1/agents/agent-2", headers=_signed_headers("agent-1", path="/v1/agents/agent-2"))
         assert resp.status_code == 200
         agent = resp.json()["agent"]
         assert agent["agent_id"] == "agent-2"
@@ -142,7 +158,7 @@ class TestGetAgentProjection:
         assert agent["load_metrics"] == {"cpu": 0.5}
 
     def test_agent_gets_own_full_record(self, client):
-        resp = client.get("/v1/agents/agent-1", headers=_signed_headers("agent-1"))
+        resp = client.get("/v1/agents/agent-1", headers=_signed_headers("agent-1", path="/v1/agents/agent-1"))
         assert resp.status_code == 200
         agent = resp.json()["agent"]
         assert agent["registered_proof"] == "0xproof-agent-1"
@@ -153,11 +169,12 @@ class TestGetAgentProjection:
 
 
 class TestDiscoverProjection:
-    def _discover(self, client, headers):
+    def _discover(self, client, headers=None):
+        headers = headers or _signed_headers("agent-1", method="POST", path="/v1/agents/discover", body="{}")
         return client.post("/v1/agents/discover", json={}, headers=headers)
 
     def test_non_admin_gets_projection_except_self(self, client):
-        resp = self._discover(client, _signed_headers("agent-1"))
+        resp = self._discover(client)
         assert resp.status_code == 200
         agents = {a["agent_id"]: a for a in resp.json()["agents"]}
         assert set(agents) == {"agent-1", "agent-2", "agent-3"}
@@ -178,7 +195,11 @@ class TestDiscoverProjection:
         # agent-3 queries only agent-2's capability — its own record is not
         # in the result set, so nothing may be full.
         resp = client.post(
-            "/v1/agents/discover", json={"capabilities": ["cpu"]}, headers=_signed_headers("agent-3", OTHER_ACCOUNT)
+            "/v1/agents/discover",
+            json={"capabilities": ["cpu"]},
+            headers=_signed_headers(
+                "agent-3", OTHER_ACCOUNT, method="POST", path="/v1/agents/discover", body='{"capabilities":["cpu"]}'
+            ),
         )
         assert resp.status_code == 200
         agents = resp.json()["agents"]
@@ -188,7 +209,7 @@ class TestDiscoverProjection:
 
 class TestWsStatusAdminGate:
     def test_non_admin_ws_status_forbidden_in_enforce(self, client):
-        resp = client.get("/api/v1/agent/ws/status", headers=_signed_headers("agent-1"))
+        resp = client.get("/api/v1/agent/ws/status", headers=_signed_headers("agent-1", path="/api/v1/agent/ws/status"))
         assert resp.status_code == 403
 
     def test_admin_ws_status_ok(self, client):

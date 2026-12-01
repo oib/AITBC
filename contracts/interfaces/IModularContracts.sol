@@ -62,6 +62,11 @@ interface IStakingPoolFactory is IModularContract {
  * @title ICrossChainGovernance
  * @dev Interface for cross-chain proposal coordination
  * @notice Handles cross-chain proposals and vote validation
+ * @dev #3585: no canonical implementation ships yet. Consumers must
+ * treat binding as an explicit owner opt-in (see
+ * DAOGovernanceEnhanced.setCrossChainGovernance), never as
+ * ContractRegistry auto-resolution — an unimplemented registry id must
+ * not silently become a proposal target.
  */
 interface ICrossChainGovernance is IModularContract {
     function submitCrossChainProposal(uint256 sourceChainId, bytes32 proposalHash) external;
@@ -92,29 +97,4 @@ interface IContractRegistry is IModularContract {
     function getContract(bytes32 contractId) external view returns (address);
     function updateContract(bytes32 contractId, address newAddress) external;
     function listContracts() external view returns (bytes32[] memory, address[] memory);
-}
-
-/**
- * @title ISecurityManager
- * @dev Interface for centralized security management
- * @notice Handles pausing, emergency controls, and multi-signature operations
- */
-interface ISecurityManager is IModularContract {
-    function pauseContract(address contractAddress) external;
-    function unpauseContract(address contractAddress) external;
-    function emergencyWithdraw(address token, uint256 amount) external;
-    function isPaused(address contractAddress) external view returns (bool);
-    function getEmergencyStatus() external view returns (bool);
-}
-
-/**
- * @title IGasOptimizer
- * @dev Interface for gas optimization utilities
- * @notice Handles batch operations and gas estimation
- */
-interface IGasOptimizer is IModularContract {
-    function batchOperations(address[] memory targets, bytes[] memory calldatas) external;
-    function estimateGasSavings(address contractAddress) external view returns (uint256);
-    function optimizeCall(address target, bytes calldata data) external;
-    function getOptimizationTips() external view returns (string[] memory);
 }

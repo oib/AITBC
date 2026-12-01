@@ -803,7 +803,7 @@ function verifyPerformanceProof(
      * @dev Finalizes an optimistic verification after the dispute window has passed
      * @param _verificationId ID of the verification
      */
-    function finalizeOptimisticVerification(uint256 _verificationId) external verificationExists(_verificationId) {
+    function finalizeOptimisticVerification(uint256 _verificationId) external verificationExists(_verificationId) whenNotPaused {
         PerformanceMetrics storage metrics = performanceMetrics[_verificationId];
         require(metrics.status == VerificationStatus.Verified, "Verification not in verified status");
         require(!metrics.finalized, "Verification already finalized");

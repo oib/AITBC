@@ -43,7 +43,7 @@ from typing import Any
 from fastapi import HTTPException, Request, status
 
 from aitbc.aitbc_logging import get_logger
-from aitbc.crypto.agent_envelope import request_claim, verify_request_claim
+from aitbc.crypto.agent_envelope import request_body_digest, request_claim, verify_request_claim
 from aitbc.crypto.signature_recovery import canonical_address
 
 from .. import state
@@ -270,7 +270,19 @@ async def signed_headers_principal(request: Request) -> AgentPrincipal | None:
     if identity is None:
         logger.warning("agent_auth=fail reason=agent_not_bound agent_id=%s", agent_id)
         return None
-    claim = request_claim(agent_id=agent_id, timestamp=timestamp, nonce=nonce)
+    # #3425: the claim binds method, path, body hash and audience — the
+    # signature covers the exact request it was minted for, so a captured
+    # header set cannot be replayed against another route, verb or payload.
+    # ``request.body()`` caches, so downstream body parsing still works.
+    body = await request.body()
+    claim = request_claim(
+        agent_id=agent_id,
+        timestamp=timestamp,
+        nonce=nonce,
+        method=request.method.upper(),
+        path=request.url.path,
+        body_sha256=request_body_digest(body),
+    )
     if not verify_request_claim(claim, signature, identity):
         logger.warning("agent_auth=fail reason=invalid_signature agent_id=%s", agent_id)
         return None
@@ -281,10 +293,15 @@ async def signed_headers_principal(request: Request) -> AgentPrincipal | None:
     except ValueError:
         logger.warning("agent_auth=fail reason=stale_timestamp agent_id=%s", agent_id)
         return None
-    if abs((datetime.now(UTC) - signed_at).total_seconds()) > settings.agent_msg_max_skew_seconds:
+    skew = settings.agent_msg_max_skew_seconds
+    if abs((datetime.now(UTC) - signed_at).total_seconds()) > skew:
         logger.warning("agent_auth=fail reason=stale_timestamp agent_id=%s", agent_id)
         return None
-    if not await get_nonce_store().check_request_nonce(agent_id, nonce, settings.agent_msg_max_skew_seconds):
+    # #3425: the nonce must outlive the timestamp's validity window — a
+    # future-dated set stays acceptable until signed_at+skew, so dedup keeps
+    # the nonce for 2×skew from receipt (signed_at ≤ now+skew ⇒
+    # signed_at+skew ≤ now+2·skew).
+    if not await get_nonce_store().check_request_nonce(agent_id, nonce, 2 * skew):
         logger.warning("agent_auth=fail reason=nonce_replayed agent_id=%s", agent_id)
         return None
     return AgentPrincipal(agent_id=agent_id, wallet=identity, auth_type="signed_headers")

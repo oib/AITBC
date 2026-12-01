@@ -1121,6 +1121,22 @@
               "type": "string",
               "title": "Task Id"
             }
+          },
+          {
+            "name": "expect",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Expect"
+            }
           }
         ],
         "responses": {
@@ -1148,6 +1164,16 @@
               }
             }
           },
+          "400": {
+            "description": "malformed expect {what} ref",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
           "404": {
             "description": "Task not found / No signed payload ref recorded in the sealed lock",
             "content": {
@@ -1159,7 +1185,7 @@
             }
           },
           "409": {
-            "description": "proxy requires an escrow with an on-chain lock / escrow lock is not sealed on-chain yet",
+            "description": "proxy requires an escrow with an on-chain lock / escrow lock is not sealed on-chain yet / expect {what} ref does not match the escrow-bound ref",
             "content": {
               "application/json": {
                 "schema": {
@@ -1205,6 +1231,22 @@
               "type": "string",
               "title": "Task Id"
             }
+          },
+          {
+            "name": "expect",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Expect"
+            }
           }
         ],
         "responses": {
@@ -1232,6 +1274,16 @@
               }
             }
           },
+          "400": {
+            "description": "malformed expect {what} ref",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
           "404": {
             "description": "Task not found / No signed result ref recorded for task",
             "content": {
@@ -1243,7 +1295,7 @@
             }
           },
           "409": {
-            "description": "proxy requires an escrow with an on-chain lock / escrow lock is not sealed on-chain yet",
+            "description": "proxy requires an escrow with an on-chain lock / escrow lock is not sealed on-chain yet / expect {what} ref does not match the escrow-bound ref",
             "content": {
               "application/json": {
                 "schema": {

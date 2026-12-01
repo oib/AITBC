@@ -27,6 +27,10 @@ contract AITBCVoting {
 
     uint256 public constant QUORUM_PERCENTAGE = 10; // 10% of total supply
     uint256 public constant EXECUTION_DELAY = 1 days;
+    // A Passed proposal must execute within this window of voting end —
+    // same order as MAX_VOTING_PERIOD. After it lapses the proposal can
+    // never execute (it did pass; it just expired unexecuted, #3609).
+    uint256 public constant EXECUTION_WINDOW = 30 days;
     uint256 public constant MIN_VOTING_PERIOD = 1 days;
     uint256 public constant MAX_VOTING_PERIOD = 30 days;
     // Minimum power to open a proposal — a dust holder used to be able to
@@ -36,6 +40,7 @@ contract AITBCVoting {
 
     event ProposalCreated(bytes32 indexed proposalId, address indexed proposer);
     event VoteCast(bytes32 indexed proposalId, address indexed voter, bool support, uint256 power);
+    event ProposalFinalized(bytes32 indexed proposalId, ProposalStatus status);
     event ProposalExecuted(bytes32 indexed proposalId);
 
     constructor(address _tokenAddress) {
@@ -56,7 +61,12 @@ contract AITBCVoting {
         // second proposal overwrite the first and reset its votes (#1118).
         bytes32 proposalId = keccak256(abi.encodePacked(msg.sender, block.timestamp, title, proposalCounter++));
 
-        uint256 votingPower = governanceToken.getVotingPower(msg.sender);
+        // Proposer threshold on PAST power, not live: getVotingPower reads
+        // the current balance, so tokens parked for a single block (a
+        // flash position) could open proposals (#3609). getPastVotingPower
+        // is strictly-past — a checkpoint written in this same block does
+        // not count, matching the vote() snapshot semantics (#1118).
+        uint256 votingPower = governanceToken.getPastVotingPower(msg.sender, block.timestamp);
         require(votingPower >= MIN_PROPOSAL_POWER, "Below proposal threshold");
         // Quorum against total POSSIBLE power (supply + staked multiplier),
         // not raw supply — weights can exceed supply (#1118).
@@ -106,15 +116,38 @@ contract AITBCVoting {
         emit VoteCast(proposalId, msg.sender, support, votingPower);
     }
 
-    function executeProposal(bytes32 proposalId) external {
+    /// @notice Permissionlessly resolve a finished vote (#3609): quorum met
+    ///         and yes > no marks the proposal Passed, anything else
+    ///         Rejected — previously nothing ever set these statuses, so a
+    ///         defeated proposal read Active forever. Callable once voting
+    ///         has ended; vote() accepts votes at block.timestamp ==
+    ///         votingEnd, so finalization requires strictly past it.
+    function finalizeProposal(bytes32 proposalId) external {
         Proposal storage proposal = proposals[proposalId];
         require(proposal.status == ProposalStatus.Active, "Proposal not active");
         require(block.timestamp > proposal.votingEnd, "Voting still active");
-        require(block.timestamp >= proposal.votingEnd + EXECUTION_DELAY, "Execution delay not met");
 
         uint256 totalVotes = proposal.yesVotes + proposal.noVotes;
-        require(totalVotes >= proposal.quorumRequired, "Quorum not met");
-        require(proposal.yesVotes > proposal.noVotes, "Proposal rejected");
+        proposal.status = (totalVotes >= proposal.quorumRequired && proposal.yesVotes > proposal.noVotes)
+            ? ProposalStatus.Passed
+            : ProposalStatus.Rejected;
+
+        emit ProposalFinalized(proposalId, proposal.status);
+    }
+
+    function executeProposal(bytes32 proposalId) external {
+        Proposal storage proposal = proposals[proposalId];
+        // Only a finalized Passed proposal can execute — an unfinalized
+        // (still Active) or Rejected one cannot (#3609). The Passed status
+        // already encodes the quorum and majority outcome finalizeProposal
+        // computed, so those checks are not repeated here.
+        require(proposal.status == ProposalStatus.Passed, "Proposal not passed");
+        require(block.timestamp >= proposal.votingEnd + EXECUTION_DELAY, "Execution delay not met");
+        // Deadline anchored at voting end: EXECUTION_DELAY (1d) plus this
+        // window leaves ~29 days to execute before the Passed proposal
+        // lapses. Passed stays Passed — it passed; it just expired
+        // unexecuted.
+        require(block.timestamp <= proposal.votingEnd + EXECUTION_WINDOW, "Execution window expired");
 
         // Real execution: the proposal value encodes (target, calldata) and
         // the call must succeed — a proposal that cannot run anything is not
