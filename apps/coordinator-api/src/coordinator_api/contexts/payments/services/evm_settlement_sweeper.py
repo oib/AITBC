@@ -12,12 +12,17 @@ This sweeper is the read side of that settlement: it polls
 ``getRentalAgreement`` for every confirmed EVM payment and reconciles the
 local row with the agreement's ``RentalStatus``:
 
-- ``Completed`` (or a ``Disputed`` agreement whose dispute is resolved —
-  ``resolveDispute`` pays out without flipping ``agreement.status``) →
-  payment ``released``.
-- ``Disputed`` with an unresolved dispute → payment ``disputed``.
+- ``Completed`` → payment ``released``.
+- ``Cancelled`` → payment ``refunded``. Post-funding this status is only
+  reachable through ``resolveDispute`` in the consumer's favour (#3515:
+  resolution flips ``agreement.status`` to a terminal state — provider win
+  lands on ``Completed``, consumer win on ``Cancelled``), so the deposit
+  went back to the buyer and the mirror must not stay dispatchable.
+- ``Disputed`` → payment ``disputed``; a still-``Disputed`` agreement whose
+  dispute reads ``resolved`` is a pre-#3515-contract defensive path
+  (``resolveDispute`` paid out without flipping status) → ``released``.
 - ``Active`` → untouched; the rental is still running.
-- ``Created``/``Cancelled``/``Expired``/unreadable → stay ``confirmed``
+- ``Created``/``Expired``/unreadable → stay ``confirmed``
   (fail closed — these are unreachable post-funding but are never guessed).
 
 ``job.payment_status`` follows the payment under the same single-payment
@@ -78,7 +83,8 @@ _AGREEMENT_CREATED = 0
 _AGREEMENT_ACTIVE = 1
 _AGREEMENT_COMPLETED = 2
 _AGREEMENT_DISPUTED = 3
-# Cancelled (4) and Expired (5) are never assigned post-funding; anything
+_AGREEMENT_CANCELLED = 4
+# Created (0) and Expired (5) are never assigned post-funding; anything
 # outside the mapped set fails closed below.
 
 # DisputeInfo.resolved is the fifth component (index 4) of the decoded tuple.
@@ -190,15 +196,16 @@ class EvmSettlementSweeper:
 
     async def run_once(self) -> dict[str, int]:
         """One sweep. Returns counts for logging and tests."""
-        counts = {"candidates": 0, "released": 0, "disputed": 0, "active": 0, "skipped": 0, "error": 0}
+        counts = {"candidates": 0, "released": 0, "refunded": 0, "disputed": 0, "active": 0, "skipped": 0, "error": 0}
         with self._session_factory() as session:
             for job, payment in self._find_candidates(session):
                 counts["candidates"] += 1
                 counts[await self._reconcile(session, job, payment)] += 1
         logger.debug(
-            "EVM settlement sweep complete: candidates=%s released=%s disputed=%s active=%s skipped=%s error=%s",
+            "EVM settlement sweep complete: candidates=%s released=%s refunded=%s disputed=%s active=%s skipped=%s error=%s",
             counts["candidates"],
             counts["released"],
+            counts["refunded"],
             counts["disputed"],
             counts["active"],
             counts["skipped"],
@@ -304,13 +311,22 @@ class EvmSettlementSweeper:
             return "active"
         if status_code == _AGREEMENT_COMPLETED:
             return "released"
+        if status_code == _AGREEMENT_CANCELLED:
+            # Post-funding Cancelled is only reachable via a consumer-win
+            # resolveDispute (#3515) — cancelRental requires Created, which
+            # a confirmed payment's agreement has already left. The deposit
+            # went back to the buyer: mirror refunded, never stay confirmed
+            # (a stuck-confirmed row would keep passing the dispatch gate
+            # against a refunded rental).
+            return "refunded"
         if status_code == _AGREEMENT_DISPUTED:
             resolved = await self._dispute_resolved(rpc, contract, agreement_id)
             if resolved is None:
                 return None
-            # resolveDispute pays out without flipping agreement.status, and
-            # expireDispute resolves-then-settles — a resolved dispute on a
-            # still-Disputed agreement means the funds moved: released.
+            # Pre-#3515 contracts could leave a resolved dispute on a
+            # still-Disputed agreement (resolveDispute paid out without
+            # flipping status) — funds moved, so released. Unreachable on
+            # the current contract, kept as a defensive read.
             return "released" if resolved else "disputed"
         logger.warning(
             "EVM payment %s: agreement %s on-chain status %s is not settleable; staying confirmed",
@@ -331,6 +347,8 @@ class EvmSettlementSweeper:
         payment.status = outcome
         if outcome == "released":
             payment.released_at = now
+        elif outcome == "refunded":
+            payment.refunded_at = now
         payment.updated_at = now
         session.add(payment)
         session.refresh(job)
@@ -366,9 +384,10 @@ class EvmSettlementSweeper:
                 continue
             if counts["candidates"]:
                 logger.info(
-                    "EVM settlement sweep: candidates=%s released=%s disputed=%s active=%s skipped=%s error=%s",
+                    "EVM settlement sweep: candidates=%s released=%s refunded=%s disputed=%s active=%s skipped=%s error=%s",
                     counts["candidates"],
                     counts["released"],
+                    counts["refunded"],
                     counts["disputed"],
                     counts["active"],
                     counts["skipped"],
