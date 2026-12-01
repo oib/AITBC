@@ -8,16 +8,18 @@ Port: 8230
 
 import asyncio
 import hashlib
+import json
 import os
 import re
 import subprocess
 import tempfile
 import time
-from contextlib import asynccontextmanager
+from contextlib import asynccontextmanager, suppress
 
 import uvicorn  # noqa: E402
-from fastapi import Depends, FastAPI, File, Form, HTTPException, Request, UploadFile  # noqa: E402
+from fastapi import APIRouter, Depends, FastAPI, File, Form, HTTPException, Request, UploadFile  # noqa: E402
 from fastapi.responses import JSONResponse  # noqa: E402
+from fastapi.routing import APIRoute  # noqa: E402
 
 from aitbc.aitbc_logging import configure_logging, get_logger  # noqa: E402
 from aitbc.health_checks import create_simple_health_response  # noqa: E402
@@ -49,6 +51,18 @@ _hw_accel = os.getenv("FFMPEG_HW_ACCEL", "cuda")
 # fetch it, then the local file is deleted (#799). Same env name the miner's
 # task executor uses.
 _ISLAND_IPFS_API = os.getenv("ISLAND_IPFS_API", "http://127.0.0.1:5002")
+
+# AUDIT-FF-OUTPUT-PINS-NEVER-RELEASED-1 (#3765): #1786 pins every delivered
+# output so island-IPFS GC cannot drop it, but nothing ever unpinned — each
+# paid transcode added up to 4 GiB of permanent pins. Outputs now carry a
+# retention TTL: the pin is recorded with an unpin deadline in a state file
+# under the unit's ReadWritePaths, and a sweeper issues pin/rm once the
+# deadline passes. The file (not memory) is the source of truth so a service
+# restart does not strand already-delivered outputs as permanent pins.
+_OUTPUT_PIN_TTL_S = float(os.getenv("FFMPEG_OUTPUT_PIN_TTL_HOURS", "72")) * 3600
+_PIN_STATE_PATH = os.getenv("FFMPEG_PIN_STATE_FILE", "/var/lib/aitbc/ffmpeg-output-pins.json")
+_PIN_SWEEP_INTERVAL_S = float(os.getenv("FFMPEG_PIN_SWEEP_SECONDS", "300"))
+_pin_state_lock = asyncio.Lock()
 
 # Request limit. Per-request cost tracks upload size -- the transcode child and
 # the output read-back for hashing both scale with it -- so this bounds what a
@@ -88,32 +102,77 @@ _BITRATE_UNITS = {"k": 1_000, "m": 1_000_000, "g": 1_000_000_000}
 _MAX_CONCURRENT = int(os.getenv("FFMPEG_MAX_CONCURRENT", "2"))
 _inflight = 0
 
+# AUDIT-FF-SAME-TOKEN-SECOND-CALL-SETTLES-FIRST-1 (#3759): a paid-job token
+# must fund exactly one in-flight /process call. With no per-job guard a
+# buyer could start a long transcode and fire a tiny second call on the same
+# token; whichever finished first posted the billing report and settled the
+# escrow at its own usage, so the long output was delivered billed at the
+# tiny call's near-zero hours. Membership check-and-add has no await, so it
+# is atomic on the event loop like _inflight above.
+_inflight_jobs: set[str] = set()
+
+
+def _claim_job_slot(job_id: str | None) -> None:
+    """Admit one in-flight /process call per paid job (#3759).
+
+    Settlement prices the escrow from the billing report of whichever call
+    finishes, so a second concurrent call on the same token lets the cheapest
+    finisher settle the whole job. The membership check-and-add has no await,
+    so it is atomic on the event loop like ``_inflight``.
+    """
+    if job_id is None:
+        return
+    if job_id in _inflight_jobs:
+        raise HTTPException(
+            status_code=429,
+            detail="a /process call for this job is already in flight; retry after it completes",
+        )
+    _inflight_jobs.add(job_id)
+
+
+def _release_job_slot(job_id: str | None) -> None:
+    if job_id is not None:
+        _inflight_jobs.discard(job_id)
+
+
 # FFMPEG-OUT-1 (#1648): output_format is caller-controlled and lands in the
 # temp output's suffix, where ffmpeg picks the muxer from the extension. A
 # segmenting muxer (m3u8/hls/dash) writes sidecar files the finally-cleanup
 # never deletes, and nothing bounded the output's size — bitrate is capped
 # but duration is not, so a long input yields an unbounded file in the
 # unit's PrivateTmp. Allowlist non-segmenting containers, and pass -fs so an
-# oversized transcode fails loudly instead of filling the disk. 4G default:
+# oversized transcode fails loudly (via the #3760 duration check — ffmpeg
+# exits 0 at the cap) instead of filling the disk. 4G default:
 # generous for a legitimate 512MB-input transcode, small enough that two
 # concurrent jobs cannot exhaust a normal node disk.
 _OUTPUT_FORMATS = {"mp4", "mov", "mkv", "webm"}
+_OUTPUT_SIZES = {"1080p": (1920, 1080), "720p": (1280, 720), "480p": (854, 480)}
 _MAX_OUTPUT_BYTES = int(os.getenv("FFMPEG_MAX_OUTPUT_MB", "4096")) * 1024 * 1024
 
 
 @asynccontextmanager
 async def lifespan(app: FastAPI):
     """Lifespan context manager for FFmpeg service"""
-    # Verify FFmpeg with GPU support is available
     try:
-        result = await _run_cmd(["ffmpeg", "-hwaccels"], timeout=15)
-        if _hw_accel not in result.stdout:
-            logger.warning(f"{_hw_accel} hardware acceleration not available in FFmpeg")
-        else:
-            logger.info(f"FFmpeg service ready with {_hw_accel} hardware acceleration")
-    except _OPS_ERRORS as e:
-        logger.warning(f"FFmpeg not available: {e}")
-    yield
+        await _require_hwaccel()
+    except HTTPException as exc:
+        app.state.accelerator_error = exc.detail
+        logger.warning("FFmpeg not ready: %s", exc.detail)
+    else:
+        app.state.accelerator_error = None
+        logger.info("FFmpeg service ready with %s hardware acceleration", _hw_accel)
+    # Output-pin retention sweeper (#3765): releases island-IPFS pins whose
+    # TTL has passed. Started after the ffmpeg probe so a missing binary
+    # does not delay the sweep; cancelled cleanly on shutdown.
+    sweeper = asyncio.create_task(_pin_sweeper())
+    try:
+        yield
+    finally:
+        sweeper.cancel()
+        try:
+            await sweeper
+        except asyncio.CancelledError:
+            pass
 
 
 app = FastAPI(title="AITBC FFmpeg Service", version="1.0.0", lifespan=lifespan)
@@ -169,6 +228,13 @@ async def _run_cmd(cmd: list[str], timeout: float) -> subprocess.CompletedProces
         proc.kill()
         await proc.wait()
         raise
+    except asyncio.CancelledError:
+        # #3761: wait_for only cancels communicate() — without this the ffmpeg
+        # child keeps running orphaned after the caller (or the disconnect
+        # watcher) goes away.
+        proc.kill()
+        await proc.wait()
+        raise
     return subprocess.CompletedProcess(
         cmd,
         proc.returncode if proc.returncode is not None else 1,
@@ -177,28 +243,49 @@ async def _run_cmd(cmd: list[str], timeout: float) -> subprocess.CompletedProces
     )
 
 
-async def _validate_output(path: str) -> None:
+def _ffprobe_duration_cmd(path: str) -> list[str]:
+    return [
+        "ffprobe",
+        "-v",
+        "error",
+        "-show_entries",
+        "format=duration",
+        "-of",
+        "default=noprint_wrappers=1:nokey=1",
+        path,
+    ]
+
+
+async def _media_duration(path: str) -> float | None:
+    """Container duration in seconds, or None when ffprobe cannot say.
+
+    Used for the input side of the -fs truncation check (#3760): ffmpeg
+    exits 0 after hitting the output cap, so a truncated transcode is only
+    visible by comparing what went in against what came out. An unprobeable
+    input yields None and the check is skipped rather than failing jobs on
+    media ffprobe cannot read.
+    """
+    probe = await _run_cmd(_ffprobe_duration_cmd(path), timeout=60)
+    if probe.returncode != 0:
+        return None
+    try:
+        duration = float(probe.stdout.strip())
+    except ValueError:
+        return None
+    return duration if duration > 0 else None
+
+
+async def _validate_output(path: str) -> float:
     """Post-run artifact check (#1818): ffmpeg exiting 0 does not prove a
     usable output — a failed or truncated transcode can still produce an
     empty, missing, or zero-duration file that would settle as success.
-    Fail loudly instead of hashing and delivering it."""
+    Fail loudly instead of hashing and delivering it. Returns the probed
+    output duration so the caller can compare it against the input's."""
     if not os.path.exists(path):
         raise HTTPException(status_code=500, detail="ffmpeg reported success but wrote no output file")
     if os.path.getsize(path) == 0:
         raise HTTPException(status_code=500, detail="ffmpeg produced an empty output file")
-    probe = await _run_cmd(
-        [
-            "ffprobe",
-            "-v",
-            "error",
-            "-show_entries",
-            "format=duration",
-            "-of",
-            "default=noprint_wrappers=1:nokey=1",
-            path,
-        ],
-        timeout=60,
-    )
+    probe = await _run_cmd(_ffprobe_duration_cmd(path), timeout=60)
     if probe.returncode != 0:
         raise HTTPException(status_code=500, detail="ffmpeg output failed ffprobe validation")
     try:
@@ -207,6 +294,7 @@ async def _validate_output(path: str) -> None:
         duration = 0.0
     if not duration > 0:
         raise HTTPException(status_code=500, detail="ffmpeg output has no playable duration")
+    return duration
 
 
 def _safe_suffix(filename: str | None) -> str:
@@ -257,6 +345,96 @@ def _ipfs_add_file(path: str, filename: str) -> str:
     return cid
 
 
+def _ipfs_unpin_cid(cid: str) -> None:
+    """Drop the retention pin once the output's TTL has passed (#3765)."""
+    import requests
+
+    resp = requests.post(
+        f"{_ISLAND_IPFS_API.rstrip('/')}/api/v0/pin/rm",
+        params={"arg": cid},
+        timeout=120,
+    )
+    resp.raise_for_status()
+
+
+def _load_pin_state() -> dict[str, float]:
+    """Read the cid -> unpin-deadline map; missing/corrupt state is empty."""
+    try:
+        with open(_PIN_STATE_PATH, encoding="utf-8") as f:
+            data = json.load(f)
+    except (OSError, ValueError):
+        return {}
+    cids = data.get("cids") if isinstance(data, dict) else None
+    if not isinstance(cids, dict):
+        return {}
+    state: dict[str, float] = {}
+    for cid, deadline in cids.items():
+        try:
+            state[str(cid)] = float(deadline)
+        except (TypeError, ValueError):
+            continue
+    return state
+
+
+def _save_pin_state(state: dict[str, float]) -> None:
+    os.makedirs(os.path.dirname(_PIN_STATE_PATH) or ".", exist_ok=True)
+    tmp = f"{_PIN_STATE_PATH}.tmp"
+    with open(tmp, "w", encoding="utf-8") as f:
+        json.dump({"cids": state}, f)
+    os.replace(tmp, _PIN_STATE_PATH)
+
+
+async def _record_output_pin(cid: str) -> None:
+    """Persist the unpin deadline for a just-pinned output (#3765).
+
+    A state-file failure must not fail a paid job whose output already
+    uploaded — the pin simply outlives this process, the pre-#3765 status
+    quo, so the error is logged and swallowed."""
+    async with _pin_state_lock:
+        try:
+            state = _load_pin_state()
+            state[cid] = time.time() + _OUTPUT_PIN_TTL_S
+            _save_pin_state(state)
+        except OSError as e:
+            logger.warning("could not record output pin %s for TTL unpin: %s", cid, e)
+
+
+async def _unpin_due_outputs() -> None:
+    """Unpin every recorded output whose TTL has passed; failures stay queued."""
+    state = _load_pin_state()
+    now = time.time()
+    due = [cid for cid, deadline in state.items() if deadline <= now]
+    for cid in due:
+        try:
+            await asyncio.to_thread(_ipfs_unpin_cid, cid)
+        except _OPS_ERRORS as e:
+            # requests exceptions are OSError subclasses, so _OPS_ERRORS
+            # covers them; a daemon outage must not kill the sweeper or
+            # drop the cid — it retries next sweep.
+            logger.warning("IPFS unpin of expired output %s failed: %s", cid, e)
+            continue
+        async with _pin_state_lock:
+            state = _load_pin_state()
+            state.pop(cid, None)
+            try:
+                _save_pin_state(state)
+            except OSError as e:
+                logger.warning("could not persist pin-state after unpinning %s: %s", cid, e)
+
+
+async def _pin_sweeper() -> None:
+    """Periodically release expired output pins (#3765).
+
+    Sweeps immediately on start so pins that came due while the service was
+    down are released without waiting a full interval."""
+    while True:
+        try:
+            await _unpin_due_outputs()
+        except _OPS_ERRORS:
+            logger.exception("output-pin sweep failed")
+        await asyncio.sleep(_PIN_SWEEP_INTERVAL_S)
+
+
 async def _spool_upload(file: UploadFile, suffix: str) -> str:
     """Stream the upload to disk, refusing to buffer more than the byte limit.
 
@@ -289,28 +467,20 @@ async def _spool_upload(file: UploadFile, suffix: str) -> str:
 @app.get("/health")
 async def health():
     """Health check endpoint"""
+    error = None
     try:
-        result = await _run_cmd(["ffmpeg", "-version"], timeout=15)
-        return create_simple_health_response(
-            "ffmpeg",
-            # The binary probe is the service's only real dependency; a
-            # non-zero exit means every transcode would fail, so the status
-            # must not stay "ok" just because the process is alive.
-            status="ok" if result.returncode == 0 else "error",
-            gpu_device=_device,
-            hw_accel=_hw_accel,
-            ready=result.returncode == 0,
-            # Effective paid-job verify target (#2318).
-            market_verify_url=MARKET_VERIFY_URL,
-        )
-    except _OPS_ERRORS as e:
-        return create_simple_health_response(
-            "ffmpeg",
-            status="error",
-            error=str(e),
-            ready=False,
-            market_verify_url=MARKET_VERIFY_URL,
-        )
+        await _require_hwaccel()
+    except HTTPException as exc:
+        error = exc.detail
+    return create_simple_health_response(
+        "ffmpeg",
+        status="ok" if error is None else "error",
+        gpu_device=_device,
+        hw_accel=_hw_accel,
+        ready=error is None,
+        market_verify_url=MARKET_VERIFY_URL,
+        **({"error": error} if error is not None else {}),
+    )
 
 
 @app.get("/capabilities")
@@ -357,14 +527,12 @@ async def _require_hwaccel() -> None:
     """Probe `ffmpeg -hwaccels`; 503 when the configured accelerator is absent."""
     try:
         result = await _run_cmd(["ffmpeg", "-hwaccels"], timeout=15)
-        if _hw_accel not in result.stdout:
-            logger.exception("Unhandled exception")
-
-            raise HTTPException(status_code=503, detail="Internal server error")
-    except Exception as e:
-        logger.exception("Unhandled exception")
-
-        raise HTTPException(status_code=503, detail="Internal server error") from e
+    except _OPS_ERRORS as exc:
+        raise HTTPException(status_code=503, detail=f"Unable to check FFmpeg accelerator '{_hw_accel}'") from exc
+    if result.returncode != 0:
+        raise HTTPException(status_code=503, detail=f"Unable to check FFmpeg accelerator '{_hw_accel}'")
+    if _hw_accel not in {line.strip() for line in result.stdout.splitlines()}:
+        raise HTTPException(status_code=503, detail=f"FFmpeg accelerator '{_hw_accel}' is not available")
 
 
 def _validate_process_params(codec: str, bitrate: str, output_format: str) -> tuple[str, str, str]:
@@ -399,7 +567,18 @@ def _validate_process_params(codec: str, bitrate: str, output_format: str) -> tu
             status_code=400,
             detail=f"output_format must be one of {sorted(_OUTPUT_FORMATS)}",
         )
+    if _hw_accel == "cuda" and codec_key == "vp9":
+        raise HTTPException(status_code=400, detail="vp9 is not supported by the CUDA encoder")
+    if (output_format_key == "webm" and codec_key != "vp9") or (output_format_key == "mov" and codec_key == "vp9"):
+        raise HTTPException(status_code=400, detail=f"codec '{codec_key}' is not supported in '{output_format_key}'")
     return codec_key, bitrate_value, output_format_key
+
+
+def _normalize_resolution(resolution: str) -> str:
+    key = resolution.strip().lower()
+    if key not in _OUTPUT_SIZES and key != "original":
+        raise HTTPException(status_code=400, detail="resolution must be one of 1080p, 720p, 480p or original")
+    return key
 
 
 def _resolve_encoder(codec_key: str) -> str:
@@ -453,16 +632,15 @@ def _build_ffmpeg_cmd(codec_key: str, bitrate_value: str, resolution: str, input
     ]
 
     # Add resolution scaling if specified
-    if resolution == "1080p":
-        cmd.extend(["-vf", "scale=1920:1080"])
-    elif resolution == "720p":
-        cmd.extend(["-vf", "scale=1280:720"])
-    elif resolution == "480p":
-        cmd.extend(["-vf", "scale=854:480"])
+    if resolution != "original":
+        width, height = _OUTPUT_SIZES[resolution]
+        cmd.extend(["-vf", f"scale={width}:{height}:force_original_aspect_ratio=decrease:force_divisible_by=2"])
 
     # -fs bounds the output file itself (#1648): bitrate is capped but
     # duration is not, so without it a long input writes an unbounded
-    # file into PrivateTmp. ffmpeg exits non-zero when the limit hits.
+    # file into PrivateTmp. ffmpeg stops muxing at the limit and still exits
+    # 0 — the truncated artifact is caught by the input/output duration
+    # comparison in process_video (#3760), not by the exit code.
     cmd.extend(["-fs", str(_MAX_OUTPUT_BYTES), "-y", output_path])
     return cmd
 
@@ -477,7 +655,64 @@ def _hash_file(path: str) -> str:
     return digest.hexdigest()
 
 
-async def _execute_ffmpeg(cmd: list[str], output_path: str) -> None:
+def _check_output_truncation(input_duration: float | None, output_duration: float) -> None:
+    """#3760: -fs stops muxing at the cap and ffmpeg still exits 0, so a
+    truncated transcode is only visible by comparing the probed input
+    duration against the validated output's. An unprobeable input (None)
+    skips the check rather than failing media ffprobe cannot read."""
+    if input_duration is not None and output_duration < input_duration - max(1.0, input_duration * 0.05):
+        raise HTTPException(status_code=500, detail="ffmpeg output truncated at the output size cap")
+
+
+_DISCONNECT_POLL_SEC = float(os.getenv("FFMPEG_DISCONNECT_POLL_SEC", "1.0"))
+
+
+async def _disconnect_watcher(request: Request) -> None:
+    """Return once the HTTP client is gone; park forever otherwise (#3761).
+
+    Requests without ``is_disconnected`` (direct test doubles) get the
+    never-returning branch — the watcher is always cancelled by the caller.
+    """
+    is_disconnected = getattr(request, "is_disconnected", None)
+    if is_disconnected is None:
+        await asyncio.Event().wait()
+        return
+    while True:
+        await asyncio.sleep(_DISCONNECT_POLL_SEC)
+        if await is_disconnected():
+            return
+
+
+def _watcher_saw_disconnect(watcher: asyncio.Task[None]) -> bool:
+    """True only when the watcher finished cleanly — a watcher that died on
+    a broken disconnect probe must not be mistaken for a gone client."""
+    return watcher.done() and not watcher.cancelled() and watcher.exception() is None
+
+
+def _raise_if_client_gone(watcher: asyncio.Task[None]) -> None:
+    """499 when the disconnect watcher saw the client leave (#3761)."""
+    if _watcher_saw_disconnect(watcher):
+        raise HTTPException(status_code=499, detail="client disconnected")
+
+
+async def _run_ffmpeg_with_disconnect_watch(cmd: list[str], output_path: str, watcher: asyncio.Task[None]) -> float:
+    """#3761: run the transcode raced against the disconnect watcher. On
+    disconnect the task is cancelled — _run_cmd kills the child — and the
+    job fails 499 instead of billing a response nobody receives."""
+    ffmpeg_task = asyncio.ensure_future(_execute_ffmpeg(cmd, output_path))
+    done, _pending = await asyncio.wait({ffmpeg_task, watcher}, return_when=asyncio.FIRST_COMPLETED)
+    if ffmpeg_task in done:
+        return ffmpeg_task.result()
+    if _watcher_saw_disconnect(watcher):
+        ffmpeg_task.cancel()
+        with suppress(asyncio.CancelledError):
+            await ffmpeg_task
+        raise HTTPException(status_code=499, detail="client disconnected")
+    # The disconnect probe is unusable on this request — finish normally.
+    return await ffmpeg_task
+
+
+async def _execute_ffmpeg(cmd: list[str], output_path: str) -> float:
     """Run the transcode and validate the artifact.
 
     A non-zero exit conflates undecodable client media with encoder/hardware
@@ -486,21 +721,54 @@ async def _execute_ffmpeg(cmd: list[str], output_path: str) -> None:
     cause: stderr is the only diagnostic a failed paid transcode leaves
     (#2320). The old logger.exception() ran outside an except block and logged
     "NoneType: None". _validate_output's deliberate 500s (exit-0-but-bad-
-    artifact anomalies) warn-log their detail before re-raising.
-    """
+    artifact anomalies) warn-log their detail before re-raising. Returns the
+    validated output duration in seconds (#3760)."""
     process = await _run_cmd(cmd, timeout=3600)  # 1 hour timeout
     if process.returncode != 0:
         stderr_tail = (process.stderr or "").strip()[-1000:]
         logger.error("ffmpeg exited %s: %s", process.returncode, stderr_tail or "<no stderr>")
         raise HTTPException(status_code=500, detail="Internal server error")
     try:
-        await _validate_output(output_path)
+        return await _validate_output(output_path)
     except HTTPException as exc:
         logger.warning("ffmpeg output validation failed: %s", exc.detail)
         raise
 
 
-@app.post("/process")
+class _PaidUploadRoute(APIRoute):
+    def get_route_handler(self):
+        handle = super().get_route_handler()
+
+        async def admit(request: Request):
+            global _inflight
+            request.state.verified_job = await require_job_access(request)
+            if _inflight >= _MAX_CONCURRENT:
+                raise HTTPException(status_code=503, detail="FFmpeg service busy; retry later")
+            # None when the probe never ran (embedded/test use without the
+            # lifespan): the body-level live probe (#3764) is the authoritative
+            # gate, so only a positively-probed startup failure rejects here.
+            error = getattr(request.app.state, "accelerator_error", None)
+            if error is not None:
+                raise HTTPException(status_code=503, detail=error)
+            request.state.accelerator_admitted = True
+            # Reserve before FastAPI reads the form, and release even on malformed input.
+            _inflight += 1
+            try:
+                return await handle(request)
+            finally:
+                _inflight -= 1
+
+        return admit
+
+
+async def _verified_job(request: Request) -> dict[str, Any]:
+    return request.state.verified_job
+
+
+_paid_uploads = APIRouter(route_class=_PaidUploadRoute)
+
+
+@_paid_uploads.post("/process")
 async def process_video(
     request: Request,
     file: Annotated[UploadFile, File(...)],
@@ -508,24 +776,30 @@ async def process_video(
     codec: str = Form(default="h264"),
     resolution: str = Form(default="1080p"),
     bitrate: str = Form(default="5M"),
-    job: Annotated[dict[str, Any] | None, Depends(require_job_access)] = None,
+    job: Annotated[dict[str, Any] | None, Depends(_verified_job)] = None,
 ):
     """Process video with GPU acceleration"""
     if not file.filename:
         raise HTTPException(status_code=400, detail="No file provided")
 
     codec_key, bitrate_value, output_format_key = _validate_process_params(codec, bitrate, output_format)
+    resolution_key = _normalize_resolution(resolution)
 
-    # Validate GPU acceleration is available
-    await _require_hwaccel()
+    # One in-flight call per paid job (#3759): a second /process on the same
+    # job token is refused until the first completes. Body-level so direct
+    # invocations are guarded too; the route-class admission (#3762) owns
+    # auth, the accelerator gate and the concurrency slot before the body
+    # is even parsed.
+    # Live accelerator probe (#3764) for invocations that bypassed the
+    # route-class admission — direct/embedded calls get the same gate health
+    # probes, so readiness and admission agree. Requests that came through
+    # admit() were already accelerator-gated there; re-probing per request
+    # is exactly the cost #3762 removed, so they skip this probe.
+    if not getattr(getattr(request, "state", None), "accelerator_admitted", False):
+        await _require_hwaccel()
 
-    # FFMPEG-CONC-1 (#1459): admit at most _MAX_CONCURRENT transcodes. The
-    # check-and-increment has no await between it and the increment, so it is
-    # atomic on the event loop; the slot is released in the finally below.
-    global _inflight
-    if _inflight >= _MAX_CONCURRENT:
-        raise HTTPException(status_code=503, detail="FFmpeg service busy; retry later")
-    _inflight += 1
+    job_id = (job or {}).get("job_id")
+    _claim_job_slot(job_id)
 
     # Create temporary files. The upload is spooled, never buffered whole --
     # see _spool_upload for why. Both suffixes go through _safe_suffix: the
@@ -542,16 +816,25 @@ async def process_video(
         # Setup failed after (or during) spooling — do not orphan the upload.
         if input_path is not None and os.path.exists(input_path):
             os.unlink(input_path)
-        _inflight -= 1
+        _release_job_slot(job_id)
         raise
+
+    # #3761: watch for the client going away for the whole job — a gone buyer
+    # must not keep the concurrency slot, upload the output, or settle
+    # billing for a response nobody receives. Created before the main try so
+    # the finally below always owns its cancellation.
+    watcher = asyncio.ensure_future(_disconnect_watcher(request))
 
     try:
         t_start = time.time()
 
-        cmd = _build_ffmpeg_cmd(codec_key, bitrate_value, resolution, input_path, output_path)
+        cmd = _build_ffmpeg_cmd(codec_key, bitrate_value, resolution_key, input_path, output_path)
 
-        # Run FFmpeg
-        await _execute_ffmpeg(cmd, output_path)
+        input_duration = await _media_duration(input_path)
+
+        # Run FFmpeg raced against the disconnect watcher (#3761).
+        output_duration = await _run_ffmpeg_with_disconnect_watch(cmd, output_path, watcher)
+        _check_output_truncation(input_duration, output_duration)
 
         elapsed = round(time.time() - t_start, 2)
 
@@ -560,6 +843,10 @@ async def process_video(
 
         # Get file size
         file_size = os.path.getsize(output_path)
+
+        # #3761: a client that left during the transcode/hash gets no output
+        # upload and — critically — no billing report.
+        _raise_if_client_gone(watcher)
 
         # Deliver via the island IPFS like the other exec handlers (#799,
         # ruling 1A): the caller gets the CID and the local file is deleted in
@@ -572,7 +859,18 @@ async def process_video(
             logger.error("IPFS upload of ffmpeg output failed: %s", e)
             raise HTTPException(status_code=502, detail="output upload to IPFS failed") from e
 
-        processing_time_hours = round(elapsed / 3600, 4)
+        # #3761: last gate before the money moves — the client may have left
+        # during the IPFS upload; a gone buyer is never billed.
+        _raise_if_client_gone(watcher)
+
+        # Retention bookkeeping (#3765): the pin above is permanent until the
+        # sweeper releases it — record the deadline now so a restart cannot
+        # strand it. Never fails the paid job; _record_output_pin logs.
+        await _record_output_pin(output_cid)
+
+        # #3759: six decimals — a real transcode must never report a literal
+        # 0 hours to settlement; 4 decimals rounded sub-0.36s work to zero.
+        processing_time_hours = round(elapsed / 3600, 6)
         # #2365: attest the billed usage to the market service before
         # answering — settlement prices the escrow from this report, which
         # the provider wallet signs (provider_address comes from the
@@ -591,9 +889,9 @@ async def process_video(
                 "file_size_bytes": file_size,
                 "processing_time_seconds": elapsed,
                 "processing_time_hours": processing_time_hours,
-                "codec": codec,
-                "resolution": resolution,
-                "bitrate": bitrate,
+                "codec": codec_key,
+                "resolution": resolution_key,
+                "bitrate": bitrate_value,
                 "result_hash": file_hash,
                 "gpu_device": _device,
                 "hw_accel": _hw_accel,
@@ -614,12 +912,19 @@ async def process_video(
         raise
     finally:
         # Cleanup input and output files — the output is delivered through
-        # IPFS, keeping it local was the #799 tmpfs leak. The concurrency
-        # slot is released here too (#1459).
+        # IPFS, keeping it local was the #799 tmpfs leak. The disconnect
+        # watcher is released here (#3761), the per-job slot below (#3759);
+        # the concurrency slot is owned by the route-class admission (#3762).
+        watcher.cancel()
+        with suppress(asyncio.CancelledError):
+            await watcher
         for _p in (input_path, output_path):
             if _p is not None and os.path.exists(_p):
                 os.unlink(_p)
-        _inflight -= 1
+        _release_job_slot(job_id)
+
+
+app.include_router(_paid_uploads)
 
 
 if __name__ == "__main__":

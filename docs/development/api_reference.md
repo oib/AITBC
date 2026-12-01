@@ -61,32 +61,7 @@ Optimize ML inference request for edge GPU.
 
 ## ML ZK Proof Endpoints
 
-### POST /v1/ml-zk/prove/modular
-
-Generate a ZK proof over the modular ML circuit (inference correctness). The
-coordinator-api serves `/v1/ml-zk/prove/{training,modular}` and
-`/v1/ml-zk/verify/{training,inference}` — there is no `/v1/ml-zk/prove/inference`.
-
-**Request:**
-
-```json
-{
-  "inputs": {
-    "model_id": "model_123",
-    "inference_id": "inference_456",
-    "expected_output": [2.5]
-  },
-  "private_inputs": {
-    "inputs": [1, 2, 3, 4],
-    "weights1": [0.1, 0.2, 0.3, 0.4],
-    "biases1": [0.1, 0.2]
-  }
-}
-```
-
-### POST /v1/ml-zk/verify/inference
-
-Verify ZK proof for ML inference.
+The legacy ML prove and verify POST endpoints return HTTP 410. The experimental circuits do not bind a proof to a specific model, input, or training run. GET /v1/ml-zk/circuits returns an empty list. Job receipt ZK verification and FHE are unchanged.
 
 ### POST /v1/fhe/inference
 
@@ -106,10 +81,6 @@ not `/v1/ml-zk`).
   }
 }
 ```
-
-### GET /v1/ml-zk/circuits
-
-List available ML ZK circuits.
 
 ## Error Codes
 

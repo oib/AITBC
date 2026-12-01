@@ -31,14 +31,30 @@ def execute_jobs_enabled() -> bool:
 
 POLL_INTERVAL_SEC = float(os.getenv("AITBC_AI_EXECUTOR_POLL_SEC", "0.25"))
 EXAMPLE_MINER_ID = os.getenv("AITBC_AI_EXAMPLE_MINER_ID", "example-miner")
-_RECEIPT_SECRET = os.getenv("AITBC_AI_RECEIPT_SECRET", "example-receipt-secret")
 
 _TERMINAL_STATES = {JobState.COMPLETED, JobState.FAILED, JobState.CANCELED, JobState.EXPIRED}
 
 
+def receipt_secret() -> str:
+    """HMAC key for job receipts (#3757).
+
+    There is deliberately no shipped default: the previous fallback literal
+    was public, so anyone could produce the service's own signature for any
+    result — and nothing verifies receipts yet. The executor fails closed
+    instead of signing with a key the whole internet knows.
+    """
+    secret = os.getenv("AITBC_AI_RECEIPT_SECRET", "")
+    if not secret:
+        raise RuntimeError(
+            "AITBC_AI_RECEIPT_SECRET must be set when the ai-engine job executor runs "
+            "(receipts are HMAC-signed and no public default is shipped — #3757)"
+        )
+    return secret
+
+
 def receipt_signature(job_id: str, miner_id: str, result: dict) -> str:
     payload = f"{job_id}:{miner_id}:{json.dumps(result, sort_keys=True, separators=(',', ':'))}"
-    return hmac.new(_RECEIPT_SECRET.encode(), payload.encode(), hashlib.sha256).hexdigest()
+    return hmac.new(receipt_secret().encode(), payload.encode(), hashlib.sha256).hexdigest()
 
 
 def _job_expired(job: Job, now: datetime) -> bool:
@@ -144,7 +160,15 @@ async def run_executor_loop(stop: asyncio.Event) -> None:
         try:
             processed = await run_pending_once()
             if processed == 0:
-                await asyncio.wait([stop.wait()], timeout=POLL_INTERVAL_SEC)
+                # #3755: asyncio.wait() takes Tasks/Futures only — a bare
+                # stop.wait() coroutine raised TypeError on every idle tick
+                # (Python 3.11+), ~4 tracebacks per second at the default
+                # poll interval. wait_for on the coroutine is the portable
+                # idle wait; TimeoutError just means "keep polling".
+                try:
+                    await asyncio.wait_for(stop.wait(), timeout=POLL_INTERVAL_SEC)
+                except TimeoutError:
+                    pass
         except asyncio.CancelledError:
             raise
         except Exception:
@@ -155,6 +179,31 @@ async def run_executor_loop(stop: asyncio.Event) -> None:
 async def ensure_schema() -> None:
     async with engine.begin() as conn:
         await conn.run_sync(SQLModel.metadata.create_all)
+
+        # #3758: create_all never ALTERs — a jobs table created before the
+        # payment_currency column existed would reject every insert. Add it
+        # in place when missing.
+        def _add_payment_currency(sync_conn) -> None:
+            cols = {row[1] for row in sync_conn.exec_driver_sql("PRAGMA table_info(jobs)").fetchall()}
+            if "payment_currency" not in cols:
+                sync_conn.exec_driver_sql("ALTER TABLE jobs ADD COLUMN payment_currency VARCHAR DEFAULT 'aitbc_token'")
+
+        await conn.run_sync(_add_payment_currency)
+
+
+# #3755: scheduled one-shot tasks must stay referenced until they finish —
+# a bare loop.create_task() result can be garbage-collected mid-run, and an
+# unretrieved exception surfaces as 'Task exception was never retrieved'.
+_SCHEDULED_TASKS: set[asyncio.Task[None]] = set()
+
+
+def _reap_task(task: asyncio.Task[None], job_id: str) -> None:
+    _SCHEDULED_TASKS.discard(task)
+    if task.cancelled():
+        return
+    exc = task.exception()
+    if exc is not None:
+        logger.warning("scheduled executor task for job %s failed: %r", job_id, exc)
 
 
 def schedule_job(job_id: str) -> None:
@@ -169,6 +218,8 @@ def schedule_job(job_id: str) -> None:
 
     try:
         loop = asyncio.get_running_loop()
-        loop.create_task(_one())
+        task = loop.create_task(_one())
+        _SCHEDULED_TASKS.add(task)
+        task.add_done_callback(lambda t: _reap_task(t, job_id))
     except RuntimeError:
         pass

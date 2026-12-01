@@ -32,6 +32,9 @@ HermesRunRequest = hermes.HermesRunRequest
 
 def _patch_hermes(monkeypatch: pytest.MonkeyPatch, fake: Path) -> None:
     monkeypatch.setattr(hermes, "_HERMES_PATH", str(fake))
+    # The spawned interpreter is the fake too — it ignores argv and just
+    # plays the process role (sleep/hold-pipes) the run path needs (#3779).
+    monkeypatch.setattr(hermes, "_HERMES_PYTHON", str(fake))
     # Non-empty shop defaults so _validated_allowlists() (#1804) resolves a
     # non-empty allow set — an empty default + empty allowlist is a 503 by
     # design, and these tests exercise the post-spawn process paths.

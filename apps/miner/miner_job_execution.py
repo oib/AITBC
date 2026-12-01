@@ -66,6 +66,11 @@ def _run_ffmpeg(*args: Any, **kwargs: Any) -> Any:
     return _pm()._run_ffmpeg(*args, **kwargs)
 
 
+def _ipfs_add_file(*args: Any, **kwargs: Any) -> Any:
+    """Deferred delegate to ``production_miner._ipfs_add_file``."""
+    return _pm()._ipfs_add_file(*args, **kwargs)
+
+
 def _submit_success(*args: Any, **kwargs: Any) -> Any:
     """Deferred delegate to ``production_miner._submit_success``."""
     return _pm()._submit_success(*args, **kwargs)
@@ -151,6 +156,55 @@ def _ollama_timeout_seconds() -> int:
         return max(1, int(os.environ.get(_OLLAMA_TIMEOUT_ENV, _OLLAMA_DEFAULT_TIMEOUT_SECONDS)))
     except ValueError:
         return _OLLAMA_DEFAULT_TIMEOUT_SECONDS
+
+
+# Inference generation bounds (#3684): paid inference jobs ran with a fixed
+# num_predict of 24 — answers were cut at ~24 tokens regardless of the
+# buyer's request — and forwarded the prompt with no length cap. Mirror the
+# agent_task_executor bounds: the payload may request num_predict (or
+# max_tokens) up to the cap; an over-cap prompt fails the job instead of
+# pinning the GPU past the timeout.
+_OLLAMA_MAX_PROMPT_CHARS_ENV = "MINER_JOB_OLLAMA_MAX_PROMPT_CHARS"
+_OLLAMA_MAX_PROMPT_CHARS_DEFAULT = 32000
+_OLLAMA_MAX_NUM_PREDICT_ENV = "MINER_JOB_OLLAMA_MAX_NUM_PREDICT"
+_OLLAMA_MAX_NUM_PREDICT_DEFAULT = 512
+
+
+def _ollama_max_prompt_chars() -> int:
+    try:
+        return max(1, int(os.environ.get(_OLLAMA_MAX_PROMPT_CHARS_ENV, _OLLAMA_MAX_PROMPT_CHARS_DEFAULT)))
+    except ValueError:
+        return _OLLAMA_MAX_PROMPT_CHARS_DEFAULT
+
+
+def _ollama_max_num_predict() -> int:
+    try:
+        return max(1, int(os.environ.get(_OLLAMA_MAX_NUM_PREDICT_ENV, _OLLAMA_MAX_NUM_PREDICT_DEFAULT)))
+    except ValueError:
+        return _OLLAMA_MAX_NUM_PREDICT_DEFAULT
+
+
+def _checked_inference_prompt(payload: dict[str, Any]) -> str:
+    """Buyer prompt normalized to str and bounded (#3684)."""
+    prompt = payload.get("prompt", "")
+    if not isinstance(prompt, str):
+        prompt = str(prompt)
+    max_prompt_chars = _ollama_max_prompt_chars()
+    if len(prompt) > max_prompt_chars:
+        raise RuntimeError(f"prompt is {len(prompt)} chars, over the {max_prompt_chars} cap")
+    return prompt
+
+
+def _ollama_num_predict(payload: dict[str, Any]) -> int:
+    """Bounded generation length from the job payload (#3684): num_predict
+    (or max_tokens) clamped to the cap; unspecified defaults to the cap,
+    matching agent_task_executor's spec handling."""
+    max_num_predict = _ollama_max_num_predict()
+    try:
+        requested = int(payload.get("num_predict") or payload.get("max_tokens") or max_num_predict)
+    except (TypeError, ValueError):
+        requested = max_num_predict
+    return max(1, min(requested, max_num_predict))
 
 
 def _check_media_url(url: str) -> urllib.parse.ParseResult:
@@ -368,7 +422,9 @@ def execute_job(job, available_models):
     """Execute a job using real GPU resources"""
     job_id = job.get("job_id")
     payload = job.get("payload", {})
-    logger.info("Executing job %s: %s", job_id, payload)
+    # #3677: id + type only — the payload can carry the buyer's shop
+    # credentials (access_key/access_secret); never dump it to the journal.
+    logger.info("Executing job %s (type %s)", job_id, payload.get("type") if isinstance(payload, dict) else None)
     job_type = payload.get("type")
     if is_market_ipfs_escrow_rail(payload):
         # #2970: market IPFS rentals are hosted by ipfs_pinning_sweeper, not by
@@ -415,7 +471,7 @@ def execute_job(job, available_models):
 def _execute_inference(job, available_models):
     job_id = job.get("job_id")
     payload = job.get("payload", {})
-    prompt = payload.get("prompt", "")
+    prompt = _checked_inference_prompt(payload)
     # #1788: an explicitly requested model must run or the job must fail —
     # silently substituting a different model bills the buyer for capability
     # they did not ask for. Only an *unspecified* model falls back.
@@ -446,7 +502,7 @@ def _execute_inference(job, available_models):
     deterministic = constraints.get("deterministic_decoding", False)
     decode_seed = constraints.get("decode_seed") if deterministic else None
     ollama_client = AITBCHTTPClient(base_url="http://localhost:11434", timeout=_ollama_timeout_seconds())
-    options: dict[str, Any] = {"num_predict": 24, "temperature": 0.7}
+    options: dict[str, Any] = {"num_predict": _ollama_num_predict(payload), "temperature": 0.7}
     if deterministic:
         options["temperature"] = 0
         options["top_k"] = 1
@@ -541,8 +597,15 @@ def _execute_reencode(job):
         output_format = _require_safe_name(payload.get("output_format") or payload.get("format") or "mp4", "output_format")
         output_path = os.path.join(tmp, f"output.{output_format}")
         summary = _run_ffmpeg(input_path, output_path, output_format)
+        # #3680: the re-encoded media is the paid deliverable — upload it to
+        # island IPFS before the temp dir is removed and return its CID.
+        # Upload failure fails the job rather than silently delivering stderr.
+        output_name = f"output.{output_format}"
+        cid = _ipfs_add_file(output_path, output_name)
     execution_time = time.time() - start_time
-    _submit_success(job_id, summary["stderr"], execution_time, summary)
+    extra = {k: v for k, v in summary.items() if k != "output_path"}
+    extra.update({"ipfs_cid": cid, "output_file": output_name})
+    _submit_success(job_id, cid, execution_time, extra)
     return True
 
 

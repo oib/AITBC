@@ -88,6 +88,66 @@ _OPS_ERRORS = (
     ArithmeticError,
 )
 
+# #3683: the subset of _OPS_ERRORS that can never succeed on retry — the
+# envelope's data shape is deterministic, so re-handling it every sweep is
+# pure poison. Everything else (RequestException, OSError, RuntimeError)
+# stays retryable but is still capped by _INBOX_MAX_FAILURES.
+_PERMANENT_ERRORS = (TypeError, ValueError, KeyError, AttributeError, ArithmeticError)
+
+# Inbox messages whose handler keeps failing are dropped after this many
+# sweeps (~50 min at the 30 s cadence) so a transient-forever failure cannot
+# occupy the only inbox page either.
+_INBOX_MAX_FAILURES = int(os.environ.get("AGENT_INBOX_MAX_FAILURES", "100"))
+_INBOX_FAILS_MAX_ENTRIES = 5000
+
+# Message types whose content must carry a usable task_id — without one the
+# handler can only raise a deterministic error every sweep (#3683).
+_TASK_MESSAGE_TYPES = frozenset({"task_request", "task_accept", "task_attest", "task_reject"})
+
+
+def _drop_inbox_message(msg_id: str, done: list[str]) -> None:
+    """Terminal handling for an envelope: dedup it and mark it read."""
+    done.append(msg_id)
+    _mark_read(msg_id)
+
+
+def _task_id_usable(message_type: str, content: dict[str, Any]) -> bool:
+    """Task-scoped envelopes must carry a non-empty-string task_id (#3683)."""
+    if message_type not in _TASK_MESSAGE_TYPES:
+        return True
+    task_id = content.get("task_id")
+    return isinstance(task_id, str) and bool(task_id.strip())
+
+
+def _inbox_failure_is_fatal(state: dict[str, Any], msg_id: str, exc: BaseException) -> bool:
+    """Record one handler failure; True when the message is poison (#3683)."""
+    fails = state.get("inbox_fails")
+    if not isinstance(fails, dict):
+        fails = state["inbox_fails"] = {}
+    fails[msg_id] = fails.get(msg_id, 0) + 1
+    return isinstance(exc, _PERMANENT_ERRORS) or fails[msg_id] >= _INBOX_MAX_FAILURES
+
+
+def _dispatch_inbox_message(
+    message_type: str,
+    message: dict[str, Any],
+    content: dict[str, Any],
+    provider_wallet: str,
+    price_table: dict[str, dict[str, Any]],
+    state: dict[str, Any],
+) -> str | None:
+    """Route a parsed envelope to its handler; returns the stats outcome."""
+    if message_type == "task_request":
+        return _handle_task_request(message, content, AGENT_EXECUTOR_ID, provider_wallet, price_table, state)
+    if message_type == "task_accept":
+        return _handle_task_accept(message, content, AGENT_EXECUTOR_ID, provider_wallet, state)
+    if message_type == "task_attest":
+        return _handle_task_attest(message, content, AGENT_EXECUTOR_ID, provider_wallet, state)
+    if message_type == "task_reject":
+        _handle_task_reject(message, content, state)
+    return None
+
+
 # --- Configuration ---------------------------------------------------------
 
 COORDINATOR_URL = os.environ.get("AGENT_COORDINATOR_URL") or os.environ.get("COORDINATOR_URL", "https://hub.aitbc.invalid")
@@ -110,6 +170,21 @@ def _url_id(value: str) -> str:
 
 
 # --- State file -------------------------------------------------------------
+
+# Shop-gate credentials a buyer may embed in a task_request (#3677): they are
+# forwarded to the gated shop service at execution time but must never reach
+# the state file. The persisted request is redacted; the live copy lives in
+# memory only, so a restart fails shop-gated work closed (401) rather than
+# leaking the secret at rest.
+_SHOP_SECRET_KEYS = ("access_key", "access_secret")
+_LIVE_REQUESTS: dict[str, dict[str, Any]] = {}
+
+
+def _redact_request_secrets(request: Any) -> Any:
+    """Copy of a task request without shop credentials (#3677)."""
+    if not isinstance(request, dict):
+        return request
+    return {k: v for k, v in request.items() if k not in _SHOP_SECRET_KEYS}
 
 
 def _quarantine_state_file(reason: BaseException) -> None:
@@ -143,6 +218,12 @@ def _load_state() -> dict[str, Any]:
     if isinstance(data, dict):
         data.setdefault("done", [])
         data.setdefault("quotes", {})
+        data.setdefault("inbox_fails", {})
+        # #3677: scrub shop credentials from any quote persisted before the
+        # redaction existed — they are re-supplied from _LIVE_REQUESTS.
+        for quote in data["quotes"].values():
+            if isinstance(quote, dict) and "request" in quote:
+                quote["request"] = _redact_request_secrets(quote["request"])
         return data
     _quarantine_state_file(ValueError("state file does not contain a JSON object"))
     return {"done": [], "quotes": {}}
@@ -154,8 +235,20 @@ def _save_state(state: dict[str, Any]) -> None:
         STATE_PATH.parent.mkdir(parents=True, exist_ok=True)
         # Write-then-rename: a crash mid-write must not leave a truncated JSON
         # file that the next sweep would have to quarantine (#1486).
+        # #3677: persist a redacted copy — the in-memory `state` keeps the
+        # live requests so same-process execution still has the credentials.
+        persisted = dict(state)
+        persisted_quotes: dict[str, Any] = {}
+        quotes = state.get("quotes")
+        if isinstance(quotes, dict):
+            for task_id, quote in quotes.items():
+                if isinstance(quote, dict):
+                    quote = {**quote, "request": _redact_request_secrets(quote.get("request"))}
+                persisted_quotes[task_id] = quote
+        persisted["quotes"] = persisted_quotes
         tmp = STATE_PATH.with_name(f"{STATE_PATH.name}.tmp")
-        tmp.write_text(json.dumps(state, indent=2))
+        tmp.write_text(json.dumps(persisted, indent=2))
+        os.chmod(tmp, 0o600)
         tmp.replace(STATE_PATH)
     except (OSError, TypeError, ValueError) as e:
         logger.warning("Could not persist executor state: %s", e)
@@ -289,8 +382,14 @@ def _signing_material(provider_wallet: str = "") -> tuple[str | None, str | None
                 result = (None, None)
             else:
                 result = (key, address)
-    _signing_cache_inputs = inputs
-    _signing_cache_value = result
+    # #3685: cache only a resolved key — caching a failed read as
+    # (None, None) pinned the executor to unsigned envelopes for the
+    # process lifetime even after the key file was repaired (e.g. the
+    # #2433 perms fix). An unresolved result is recomputed on the next
+    # call, so the file is re-read.
+    if result[0] is not None:
+        _signing_cache_inputs = inputs
+        _signing_cache_value = result
     return result
 
 
@@ -703,16 +802,29 @@ def _payload_local_timeout() -> int:
         return _PAYLOAD_LOCAL_DEFAULT_TIMEOUT
 
 
-def _coordinator_payload_cat(task_id: str, timeout: int = 120, max_bytes: int | None = None) -> bytes:
-    """Fetch the task payload through the coordinator's escrow-party proxy (#2955)."""
+def _coordinator_payload_cat(task_id: str, cid: str, timeout: int = 120, max_bytes: int | None = None) -> bytes:
+    """Fetch the task payload through the coordinator's escrow-party proxy (#2955).
+
+    #3138: the proxy is transport, not authority — pass the CID the task
+    named so the server refuses to substitute a different escrow-bound ref
+    (409), and assert the echoed ``X-Aitbc-Served-Ref`` when the server
+    provides it. Kubo's ``cat`` already verifies each block against its
+    multihash during resolution, so ref-equality closes the remaining
+    "proxy chooses what to serve" gap.
+    """
     cap = _task_max_payload_bytes() if max_bytes is None else max_bytes
+    params = {"expect": cid} if cid else None
     resp = requests.get(
         f"{COORDINATOR_URL}/v1/tasks/{_url_id(task_id)}/payload",
         headers=_agent_request_headers(AGENT_EXECUTOR_ID),
+        params=params,
         timeout=timeout,
         stream=True,
     )
     resp.raise_for_status()
+    served_ref = resp.headers.get("X-Aitbc-Served-Ref")
+    if served_ref and cid and served_ref != cid:
+        raise ValueError(f"coordinator proxy served ref {served_ref}, expected {cid}")
     return _bounded_content(resp, cap)
 
 
@@ -728,7 +840,7 @@ def _fetch_task_payload(task_id: str, cid: str) -> bytes:
             local_error,
         )
         try:
-            return _coordinator_payload_cat(task_id)
+            return _coordinator_payload_cat(task_id, cid)
         except _OPS_ERRORS as proxy_error:
             raise RuntimeError(
                 f"payload {cid} unavailable: local IPFS ({local_error}); coordinator proxy ({proxy_error})"
@@ -754,8 +866,8 @@ def _ipfs_add(data: bytes, filename: str = "result.bin") -> str:
 # Generation bounds (#1614): the payload itself is already capped at
 # _task_max_payload_bytes(), but a ~500 MiB prompt or an unbounded
 # num_predict would still pin the GPU for the whole 600 s timeout —
-# production_miner bounds the same call (num_predict + short prompt), so the
-# executor mirrors it.
+# miner_job_execution bounds the paid-job call the same way (#3684:
+# num_predict clamp + prompt cap), so the executor mirrors it.
 _OLLAMA_MAX_PROMPT_CHARS = int(os.environ.get("AGENT_EXECUTOR_OLLAMA_MAX_PROMPT_CHARS", "32000"))
 _OLLAMA_MAX_NUM_PREDICT = int(os.environ.get("AGENT_EXECUTOR_OLLAMA_MAX_NUM_PREDICT", "512"))
 
@@ -994,16 +1106,26 @@ def _handle_task_request(
             "request": req,
             "quoted_at": time.time(),
         }
+        # #3677: the persisted request is redacted on save — keep the live
+        # copy (with shop credentials) in memory for execution.
+        _LIVE_REQUESTS[task_id] = req
         logger.info("Quoted task %s (%s) at %s AIT to %s", task_id, service_type, offer["price"], buyer)
         return "quoted"
     return "rejected"
 
 
-# Per-buyer cumulative pin quota (#1614): executor ipfs pins are never
-# released, so without a cap one buyer could park unbounded objects on this
-# node's disk. Tracked in state["ipfs_usage"] as lifetime bytes per buyer.
+# Per-buyer pin quota (#1614): executor ipfs pins used to be never released,
+# so one buyer could park unbounded objects on this node's disk. #3679 keys
+# the quota on the paying wallet (escrow ``requester``) rather than the
+# agent id, and every pin now carries an expiry tied to the paid duration —
+# the sweep unpins lapsed pins and the usage counter is rebuilt from the
+# live pin set, so held bytes (not lifetime bytes) are what count.
 _IPFS_BUYER_QUOTA_ENV = "AGENT_EXECUTOR_IPFS_BUYER_QUOTA_BYTES"
 _IPFS_DEFAULT_BUYER_QUOTA_BYTES = 10 * 1024 * 1024 * 1024  # 10 GiB per buyer
+_IPFS_PIN_TTL_ENV = "AGENT_EXECUTOR_IPFS_PIN_TTL_SECONDS"
+_IPFS_DEFAULT_PIN_TTL_SECONDS = 7 * 24 * 3600
+_IPFS_PIN_TTL_MIN_SECONDS = 3600
+_IPFS_PIN_TTL_MAX_SECONDS = 30 * 24 * 3600
 
 
 def _ipfs_buyer_quota_bytes() -> int:
@@ -1013,14 +1135,46 @@ def _ipfs_buyer_quota_bytes() -> int:
         return _IPFS_DEFAULT_BUYER_QUOTA_BYTES
 
 
-def _account_ipfs_pin(state: dict[str, Any], buyer: str, req: dict[str, Any], result_bytes: bytes) -> None:
-    """Charge a successful ipfs pin against the buyer's cumulative quota.
+def _ipfs_pin_ttl_seconds(escrow: dict[str, Any] | None, price: Any) -> float:
+    """Pin lifetime = the paid hosting duration.
 
+    The ipfs offer is priced ``per_day``: ``escrow.amount`` (units) divided by
+    the quoted daily price (AIT → units) is the number of days the buyer
+    paid for. Clamped to [1h, 30d] so a dust payment still gets a usable pin
+    and a fat one cannot park storage forever. Uncomputable → env default.
+    """
+    try:
+        amount = int((escrow or {}).get("amount") or 0)
+        daily_units = ait_to_units(Decimal(str(price)))
+        if amount > 0 and daily_units > 0:
+            days = amount / daily_units
+            return float(min(_IPFS_PIN_TTL_MAX_SECONDS, max(_IPFS_PIN_TTL_MIN_SECONDS, days * 86400)))
+    except (TypeError, ValueError, ArithmeticError):
+        pass
+    try:
+        return float(os.environ.get(_IPFS_PIN_TTL_ENV, _IPFS_DEFAULT_PIN_TTL_SECONDS))
+    except ValueError:
+        return float(_IPFS_DEFAULT_PIN_TTL_SECONDS)
+
+
+def _account_ipfs_pin(
+    state: dict[str, Any],
+    buyer: str,
+    req: dict[str, Any],
+    result_bytes: bytes,
+    ttl_seconds: float | None = None,
+    task_id: str = "",
+) -> None:
+    """Charge a successful ipfs pin against the buyer's held-bytes quota.
+
+    ``buyer`` is the paying wallet (escrow ``requester``), not the agent id.
     ``_exec_ipfs`` reports the measured object size in its result JSON. Over
     quota → reclaim the pin and raise; the caller's except path fails the task
     so disk is never left committed beyond the cap (#1614). An unknown size
     (stat failed) is charged as the per-object cap — worst case, since an
-    unmeasurable pin cannot be quota-accounted (#2907).
+    unmeasurable pin cannot be quota-accounted (#2907). The pin is recorded
+    in ``state["ipfs_pins"]`` with an expiry; ``_sweep_ipfs_pin_expiries``
+    unpins it when the paid duration lapses (#3679).
     """
     try:
         info = json.loads(result_bytes)
@@ -1030,13 +1184,65 @@ def _account_ipfs_pin(state: dict[str, Any], buyer: str, req: dict[str, Any], re
         size = _task_max_payload_bytes()
     cid = str(req.get("payload_ref") or "")
     usage = state.setdefault("ipfs_usage", {})
+    pins = state.setdefault("ipfs_pins", {})
     used = int(usage.get(buyer, 0) or 0)
+    # Re-pinning a CID the same wallet already holds must not double-charge:
+    # the object occupies the disk once.
+    prior = pins.get(cid)
+    if prior and str(prior.get("buyer") or "") == buyer:
+        used = max(0, used - int(prior.get("size") or 0))
     quota = _ipfs_buyer_quota_bytes()
     if size and used + size > quota:
         _ipfs_unpin(cid)
         raise ValueError(f"buyer {buyer} ipfs pin quota exceeded: {used}+{size} > {quota} bytes")
     if size:
         usage[buyer] = used + size
+    if cid:
+        pins[cid] = {
+            "buyer": buyer,
+            "size": size,
+            "expires_at": time.time() + (ttl_seconds if ttl_seconds is not None else _ipfs_pin_ttl_seconds(None, None)),
+            "task_id": task_id,
+        }
+
+
+def _sweep_ipfs_pin_expiries(state: dict[str, Any]) -> int:
+    """Unpin executor ipfs pins whose paid duration has lapsed (#3679).
+
+    Returns the number of pins reclaimed. ``ipfs_usage`` is then rebuilt
+    from the surviving pin set so held bytes — not lifetime bytes — is what
+    the quota enforces.
+    """
+    pins = state.get("ipfs_pins")
+    if not pins:
+        return 0
+    now = time.time()
+    reclaimed = 0
+    for cid, pin in list(pins.items()):
+        try:
+            expires_at = float(pin.get("expires_at") or 0)
+        except (TypeError, ValueError):
+            expires_at = 0.0
+        if expires_at > now:
+            continue
+        _ipfs_unpin(cid)
+        del pins[cid]
+        reclaimed += 1
+        logger.info(
+            "ipfs pin %s expired for buyer %s (%s bytes) — unpinned",
+            cid[:18],
+            pin.get("buyer"),
+            pin.get("size"),
+        )
+    if reclaimed:
+        usage: dict[str, int] = {}
+        for pin in pins.values():
+            buyer = str(pin.get("buyer") or "")
+            size = int(pin.get("size") or 0)
+            if buyer and size:
+                usage[buyer] = usage.get(buyer, 0) + size
+        state["ipfs_usage"] = usage
+    return reclaimed
 
 
 def _escrow_expires_at(escrow: dict[str, Any]) -> float | None:
@@ -1246,7 +1452,10 @@ def _run_accepted_task(
     # flat quote TTL.
     if escrow:
         quote["escrow_expires_at"] = _escrow_expires_at(escrow)
-    req = quote["request"]
+    # #3677: prefer the in-memory request — the persisted copy is redacted
+    # of shop credentials; a quote loaded from disk after a restart has no
+    # live entry and fails shop-gated calls closed.
+    req = _LIVE_REQUESTS[task_id] if task_id in _LIVE_REQUESTS else quote["request"]
     service_type = req.get("service_type", "")
     handler = SERVICE_HANDLERS.get(service_type)
 
@@ -1265,9 +1474,19 @@ def _run_accepted_task(
         result_hash = hashlib.sha256(result_bytes).hexdigest()
         result_ref = _ipfs_add(result_bytes, filename=f"{task_id}.json")
         if service_type == "ipfs":
-            # Charge the pin against the buyer's cumulative quota; over quota
-            # reclaims the pin and fails the task (#1614).
-            _account_ipfs_pin(state, str(buyer), req, result_bytes)
+            # Charge the pin against the paying wallet's held-bytes quota
+            # (escrow requester, not the agent id) and record its expiry —
+            # the paid duration derived from escrow amount ÷ daily price
+            # (#3679). Over quota reclaims the pin and fails the task (#1614).
+            escrow_wallet = str((escrow or {}).get("requester") or buyer)
+            _account_ipfs_pin(
+                state,
+                escrow_wallet,
+                req,
+                result_bytes,
+                ttl_seconds=_ipfs_pin_ttl_seconds(escrow, quote.get("price")),
+                task_id=task_id,
+            )
     except _OPS_ERRORS as e:
         logger.error("Task %s execution failed: %s", task_id, e)
         _send_message(
@@ -1446,6 +1665,35 @@ def _deliver_and_release(
     return "executed"
 
 
+def _handle_task_reject(
+    message: dict[str, Any],
+    content: dict[str, Any],
+    state: dict[str, Any],
+) -> None:
+    """Drop a quote on the quoting buyer's ``task_reject`` (#3676).
+
+    A third party who reads ``task_id`` off the public escrow lock could
+    otherwise reject our quote — the buyer's paid ``task_accept`` would be
+    ignored (escrow locked until expiry) or a finished task's release quote
+    dropped. Same sender binding as ``task_accept``/``task_attest``.
+    """
+    task_id = str(content.get("task_id") or "")
+    quote = state["quotes"].get(task_id)
+    if quote is None:
+        return
+    buyer = str(message.get("sender") or "")
+    quoted_buyer = str(quote.get("buyer") or "")
+    if quoted_buyer and buyer.strip() != quoted_buyer:
+        logger.warning(
+            "TaskReject for %s from %s does not match quoting buyer %s — quote kept",
+            task_id,
+            buyer,
+            quoted_buyer,
+        )
+        return
+    state["quotes"].pop(task_id, None)
+
+
 def _process_inbox_message(
     message: dict[str, Any],
     done: list[str],
@@ -1464,35 +1712,47 @@ def _process_inbox_message(
     # absent (unsigned / pre-Phase-A traffic) are processed as before.
     if message.get("signature_status") == "invalid":
         logger.warning("Dropping inbox message %s: signature_status=invalid", msg_id)
-        done.append(msg_id)
-        _mark_read(msg_id)
+        _drop_inbox_message(msg_id, done)
         return
     message_type = message.get("message_type", "")
     content = _parse_content(message)
     if content is None:
-        done.append(msg_id)
-        _mark_read(msg_id)
+        _drop_inbox_message(msg_id, done)
+        return
+
+    # #3683: a task-scoped envelope without a usable task_id can never be
+    # handled — dispatch raises a deterministic TypeError (e.g. an unhashable
+    # list task_id) on every sweep and the message stays unread until its
+    # 7-day TTL, eventually filling the executor's only inbox page. Drop it
+    # as read immediately; the sender's task simply goes unanswered.
+    if not _task_id_usable(message_type, content):
+        logger.warning(
+            "Dropping inbox message %s (%s): task_id missing or not a non-empty string",
+            msg_id,
+            message_type,
+        )
+        _drop_inbox_message(msg_id, done)
         return
 
     outcome = None
     try:
-        # One malformed envelope must not abort the sweep — an exception here
-        # leaves the message unread so it is retried next pass (#1488).
-        if message_type == "task_request":
-            outcome = _handle_task_request(message, content, AGENT_EXECUTOR_ID, provider_wallet, price_table, state)
-        elif message_type == "task_accept":
-            outcome = _handle_task_accept(message, content, AGENT_EXECUTOR_ID, provider_wallet, state)
-        elif message_type == "task_attest":
-            outcome = _handle_task_attest(message, content, AGENT_EXECUTOR_ID, provider_wallet, state)
-        elif message_type == "task_reject":
-            state["quotes"].pop(content.get("task_id", ""), None)
+        # One malformed envelope must not abort the sweep — transient
+        # failures leave the message unread for the next pass (#1488) while
+        # permanent ones are dropped (#3683).
+        outcome = _dispatch_inbox_message(message_type, message, content, provider_wallet, price_table, state)
     except _OPS_ERRORS as e:
-        logger.error("Inbox message %s (%s) handling failed: %s", msg_id, message_type, e)
+        if _inbox_failure_is_fatal(state, msg_id, e):
+            # Deterministic data-shape failure, or transient failures that
+            # never cleared — retrying cannot help, so mark the message
+            # read instead of letting it poison the inbox page (#3683).
+            logger.error("Dropping poison inbox message %s (%s): %s", msg_id, message_type, e)
+            _drop_inbox_message(msg_id, done)
+        else:
+            logger.error("Inbox message %s (%s) handling failed (will retry): %s", msg_id, message_type, e)
         return
     if outcome in stats:
         stats[outcome] += 1
-    done.append(msg_id)
-    _mark_read(msg_id)
+    _drop_inbox_message(msg_id, done)
 
 
 def sweep_once(provider_wallet: str, price_table: dict[str, dict[str, Any]] | None = None) -> dict[str, int]:
@@ -1507,6 +1767,7 @@ def sweep_once(provider_wallet: str, price_table: dict[str, dict[str, Any]] | No
         price_table = {}
     state = _load_state()
     state["quotes"] = _prune_quotes(state.get("quotes", {}))
+    _sweep_ipfs_pin_expiries(state)
     done: list[str] = state["done"]
 
     if not _register_agent(AGENT_EXECUTOR_ID, provider_wallet, list(price_table.keys() or SERVICE_HANDLERS.keys())):
@@ -1520,5 +1781,19 @@ def sweep_once(provider_wallet: str, price_table: dict[str, dict[str, Any]] | No
     _retry_waiting_accepts(state, provider_wallet)
     _retry_pending_releases(state, provider_wallet, stats)
 
+    # #3683: bound the failure ledger before persisting — entries for
+    # read/dropped messages are dead weight, and the map itself must not
+    # grow without bound.
+    fails = state.get("inbox_fails")
+    if isinstance(fails, dict):
+        done_set = set(done)
+        live_fails = {k: v for k, v in fails.items() if k not in done_set}
+        state["inbox_fails"] = dict(list(live_fails.items())[-_INBOX_FAILS_MAX_ENTRIES:])
+
     _save_state(state)
+    # #3677: drop live requests for quotes that are gone — the map must not
+    # grow past the live quote set or retain secrets for dead tasks.
+    for task_id in list(_LIVE_REQUESTS):
+        if task_id not in state.get("quotes", {}):
+            _LIVE_REQUESTS.pop(task_id, None)
     return stats

@@ -78,9 +78,13 @@ def register_public_key(request: Request, req: RegisterKeyRequest, principal: Op
     and a non-admin principal must carry an ``identity_address`` binding — the
     registered key is then stamped with the principal's bound identity so the
     record shows which wallet authorized it. ``advisory`` requires a
-    principal but logs scope mismatches; ``disabled`` is a no-op. Overwriting
-    an already-registered key additionally requires an admin or the bound
-    agent itself (#1846).
+    principal but logs scope mismatches; ``disabled`` is a no-op. #3431: a
+    key write is a claim on the agent's identity, so in advisory AND enforce
+    the principal must own ``req.agent_id`` (or be admin) even for a first
+    registration — advisory's log-and-allow scope semantics do not extend to
+    key writes. Overwriting an already-registered key keeps the #1846
+    rotation guard. Keys must parse as RSA public keys (>=2048 bits), the
+    only shape ``MessageEncryptor`` accepts.
     """
     authorize_agent_scope(principal, req.agent_id, "keys_register")
     if (
@@ -101,6 +105,12 @@ def register_public_key(request: Request, req: RegisterKeyRequest, principal: Op
             # principal must not silently replace the key other callers use
             # to encrypt messages for this agent.
             raise HTTPException(status_code=403, detail="key_rotation_requires_admin_or_bound_agent")
+        if existing is None and principal is not None and not principal.is_admin and principal.agent_id != req.agent_id:
+            # #3431: first registration is a write too — without this an
+            # authenticated principal could claim the key slot of any agent
+            # that had not registered yet (advisory logged the mismatch and
+            # allowed it).
+            raise HTTPException(status_code=403, detail="key_register_requires_bound_agent_or_admin")
 
     import base64
 
@@ -108,6 +118,11 @@ def register_public_key(request: Request, req: RegisterKeyRequest, principal: Op
         public_key_bytes = base64.b64decode(req.public_key)
     except Exception as e:
         raise HTTPException(status_code=400, detail=f"Invalid base64 public_key: {e}") from e
+    if not public_keys.validate_public_key(public_key_bytes):
+        raise HTTPException(
+            status_code=400,
+            detail="public_key must be a PEM-encoded RSA public key (>=2048 bits)",
+        )
 
     identity_address = principal.wallet if principal is not None and not principal.is_admin else None
     success = public_keys.register_public_key(req.agent_id, public_key_bytes, req.key_id, identity_address=identity_address)

@@ -2,14 +2,16 @@
 Edge GPU service for managing GPU operations
 """
 
+import asyncio
 import os
 import re
 import subprocess
 from datetime import UTC, datetime
-from typing import Any, cast
+from typing import Any
 
 from redis.asyncio import Redis
 from redis.exceptions import RedisError
+from sqlalchemy import update as sa_update
 from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlmodel import select
@@ -17,6 +19,7 @@ from sqlmodel import select
 from aitbc.aitbc_logging import get_logger
 from aitbc.utils.env import subprocess_env
 
+from ..config import settings
 from ..domain.gpu_market import (
     BOOKABLE_GPU_STATUSES,
     CONSUMER_GPU_PROFILES,
@@ -86,11 +89,7 @@ def _gpu_queue_key(gpu_id: str) -> str:
 
 
 def _gpu_queue_member(job: GPUJobQueue) -> str:
-    """Redis sorted-set member: queued_at|job_id.
-
-    Score is -priority (higher priority = lower/more negative score), so ZPOPMIN
-    returns the highest-priority, oldest-queued job first.
-    """
+    """Redis mirror member: queued_at|job_id (score is negative priority)."""
     return f"{job.created_at.isoformat()}|{job.id}"
 
 
@@ -201,7 +200,7 @@ class EdgeGPUService:
     async def discover_and_register_edge_gpus(self, miner_id: str) -> dict[str, Any]:
         """Scan and register edge GPUs for a miner"""
         try:
-            discovered_gpus = self._discover_gpus_via_nvidia_smi()
+            discovered_gpus = await asyncio.to_thread(self._discover_gpus_via_nvidia_smi)
             if not discovered_gpus:
                 logger.info("No GPUs discovered via nvidia-smi for miner %s", miner_id)
                 stmt = select(GPURegistry).where(GPURegistry.miner_id == miner_id)
@@ -236,11 +235,24 @@ class EdgeGPUService:
                 else:
                     stmt = select(GPURegistry).where(GPURegistry.id == gpu_id)
                 result = await self.session.execute(stmt)
-                existing = result.scalar_one_or_none()
+                candidate = result.scalar_one_or_none()
+                if candidate is not None and candidate.miner_id != miner_id:
+                    # #3722: a hardware_uuid (or id) already registered by a
+                    # different miner is not this miner's GPU — never list or
+                    # rewrite the owner's row.
+                    logger.warning(
+                        "Edge scan for miner %s skipping %s: already registered by miner %s",
+                        miner_id,
+                        gpu_id,
+                        candidate.miner_id,
+                    )
+                    continue
+                existing = candidate
                 if existing:
                     existing.model = gpu_info["name"]
                     existing.memory_gb = gpu_info["memory_mb"] // 1024
                     existing.cuda_version = gpu_info.get("cuda_version") or "unknown"
+                    existing.chain_id = settings.default_chain_id
                     if hardware_uuid:
                         existing.hardware_uuid = hardware_uuid
                     # #1388: rediscovery must not un-commit a booked/in_use GPU.
@@ -260,6 +272,7 @@ class EdgeGPUService:
                     new_gpu = GPURegistry(
                         id=gpu_id,
                         miner_id=miner_id,
+                        chain_id=settings.default_chain_id,
                         model=gpu_info["name"],
                         memory_gb=gpu_info["memory_mb"] // 1024,
                         cuda_version=gpu_info.get("cuda_version") or "unknown",
@@ -292,10 +305,6 @@ class EdgeGPUService:
             logger.error("Failed to discover GPUs for miner %s: %s", miner_id, e)
             return {"miner_id": miner_id, "gpus": [], "registered": 0, "edge_optimized": 0, "error": str(e)}
 
-    def optimize_inference_for_edge(self, gpu_id: str, model_name: str, request_data: dict[str, Any]) -> dict[str, Any]:
-        """Optimize ML inference request for edge GPU"""
-        return {"gpu_id": gpu_id, "model_name": model_name, "optimized": True, "latency_reduction": 0.0}
-
     async def queue_job(self, gpu_id: str, client_id: str, priority: int, payload: dict[str, Any]) -> GPUJobQueue:
         """Enqueue a GPU job with a dynamic priority.
 
@@ -324,55 +333,58 @@ class EdgeGPUService:
             logger.warning("Failed to mirror GPU job to Redis queue: %s", e)
         return job
 
-    async def get_next_queued_job(self, gpu_id: str) -> GPUJobQueue | None:
-        """Return the highest-priority queued job for a GPU and mark it running.
+    async def _claim_job(self, job_id: str) -> GPUJobQueue | None:
+        """Atomically mark one queued job RUNNING (#3724).
 
-        Pops the next candidate from the Redis sorted set for this GPU, then marks it
-        running in the database. If the Redis queue is empty or its members are stale,
-        falls back to a SELECT ... FOR UPDATE on the database.
+        The claim is a conditional UPDATE — ``status='queued'`` sits in the
+        WHERE clause, so exactly one concurrent caller gets rowcount 1.
+        SQLite drops ``FOR UPDATE``, which is why the old select-then-write
+        could hand the same job to two workers.
         """
-        redis = _redis()
-        key = _gpu_queue_key(gpu_id)
-        try:
-            while True:
-                members = await redis.zpopmin(key, count=1)
-                if not members:
-                    break
-                member = cast(str, members[0][0])
-                job_id = member.rsplit("|", 1)[-1]
-                stmt = select(GPUJobQueue).where(GPUJobQueue.id == job_id).with_for_update()
-                result = await self.session.execute(stmt)
-                job = result.scalar_one_or_none()
-                if job and job.status == GPUJobStatus.QUEUED:
-                    job.status = GPUJobStatus.RUNNING
-                    job.started_at = datetime.now(UTC)
-                    await self.session.commit()
-                    await self.session.refresh(job)
-                    return job
-                if not job:
-                    logger.warning("Redis GPU queue member %s has no DB row", member)
-                await self.session.rollback()
-        except _OPS_ERRORS as e:
-            logger.warning("Redis GPU queue lookup failed for %s: %s", gpu_id, e)
-        finally:
-            await redis.aclose()
-
-        # Fallback to the DB queue (used when Redis is empty/unavailable).
         stmt = (
-            select(GPUJobQueue)
-            .where(GPUJobQueue.gpu_id == gpu_id, GPUJobQueue.status == GPUJobStatus.QUEUED)
-            .order_by(GPUJobQueue.priority.desc(), GPUJobQueue.created_at.asc())  # type: ignore[attr-defined]
-            .limit(1)
-            .with_for_update()
+            sa_update(GPUJobQueue)
+            .where(GPUJobQueue.id == job_id, GPUJobQueue.status == GPUJobStatus.QUEUED)
+            .values(status=GPUJobStatus.RUNNING, started_at=datetime.now(UTC))
         )
         result = await self.session.execute(stmt)
-        job = result.scalar_one_or_none()
-        if job:
-            job.status = GPUJobStatus.RUNNING
-            job.started_at = datetime.now(UTC)
-            await self.session.commit()
+        await self.session.commit()
+        if result.rowcount != 1:
+            await self.session.rollback()
+            return None
+        job = await self.session.get(GPUJobQueue, job_id)
+        if job is not None:
+            # Core UPDATE bypasses the identity map — reload so callers see
+            # RUNNING, not a stale QUEUED instance.
             await self.session.refresh(job)
         return job
+
+    async def get_next_queued_job(self, gpu_id: str) -> GPUJobQueue | None:
+        """Claim the highest-priority queued row from the database, not the Redis mirror."""
+        await self._sweep_stale_running_jobs(gpu_id)
+        while True:
+            stmt = (
+                select(GPUJobQueue.id)
+                .where(GPUJobQueue.gpu_id == gpu_id, GPUJobQueue.status == GPUJobStatus.QUEUED)
+                .order_by(GPUJobQueue.priority.desc(), GPUJobQueue.created_at.asc())  # type: ignore[attr-defined]
+                .limit(1)
+            )
+            job_id = (await self.session.execute(stmt)).scalar_one_or_none()
+            if job_id is None:
+                return None
+            job = await self._claim_job(job_id)
+            if job is not None:
+                await self._remove_queue_mirror(job)
+                return job
+
+    async def _remove_queue_mirror(self, job: GPUJobQueue) -> None:
+        try:
+            redis = _redis()
+            try:
+                await redis.zrem(_gpu_queue_key(job.gpu_id), _gpu_queue_member(job))
+            finally:
+                await redis.aclose()
+        except _OPS_ERRORS as exc:
+            logger.warning("Failed to remove claimed GPU job from Redis mirror: %s", exc)
 
     async def complete_job(self, job_id: str) -> GPUJobQueue | None:
         """Mark a running GPU job as completed.
@@ -395,6 +407,78 @@ class EdgeGPUService:
         await self.session.commit()
         await self.session.refresh(job)
         return job
+
+    async def fail_job(self, job_id: str) -> GPUJobQueue | None:
+        """Mark a running GPU job as failed (#3726).
+
+        Only RUNNING -> FAILED is legal: a QUEUED job never started and a
+        terminal job must not be resurrected. Raises JobStateError when the
+        job exists but is not RUNNING; returns None when no such job exists.
+        """
+        stmt = select(GPUJobQueue).where(GPUJobQueue.id == job_id).with_for_update()
+        result = await self.session.execute(stmt)
+        job = result.scalar_one_or_none()
+        if job is None:
+            return None
+        if job.status != GPUJobStatus.RUNNING:
+            raise JobStateError(f"job {job.id} is {job.status.value}, not running")
+        job.status = GPUJobStatus.FAILED
+        job.completed_at = datetime.now(UTC)
+        await self.session.commit()
+        await self.session.refresh(job)
+        return job
+
+    async def cancel_job(self, job_id: str) -> GPUJobQueue | None:
+        """Cancel a queued or running GPU job (#3726).
+
+        QUEUED -> CANCELLED is immediate; RUNNING -> CANCELLED is advisory
+        (the worker is expected to stop — the service cannot kill it). A
+        terminal job cannot be cancelled. Raises JobStateError for terminal
+        jobs; returns None when no such job exists.
+        """
+        stmt = select(GPUJobQueue).where(GPUJobQueue.id == job_id).with_for_update()
+        result = await self.session.execute(stmt)
+        job = result.scalar_one_or_none()
+        if job is None:
+            return None
+        if job.status in (GPUJobStatus.COMPLETED, GPUJobStatus.CANCELLED, GPUJobStatus.FAILED):
+            raise JobStateError(f"job {job.id} is already {job.status.value}")
+        job.status = GPUJobStatus.CANCELLED
+        job.completed_at = datetime.now(UTC)
+        await self.session.commit()
+        await self.session.refresh(job)
+        return job
+
+    async def _sweep_stale_running_jobs(self, gpu_id: str) -> int:
+        """Fail RUNNING jobs for ``gpu_id`` whose ``started_at`` is older than
+        ``settings.gpu_job_timeout_seconds`` (#3726).
+
+        A worker that dies mid-job leaves the row RUNNING forever; the next
+        dequeue for that GPU fails the stale rows so they reach a terminal
+        state instead of blocking nothing but lying about liveness.
+        """
+        cutoff = datetime.now(UTC).timestamp() - settings.gpu_job_timeout_seconds
+        stmt = select(GPUJobQueue).where(
+            GPUJobQueue.gpu_id == gpu_id,
+            GPUJobQueue.status == GPUJobStatus.RUNNING,
+        )
+        result = await self.session.execute(stmt)
+        swept = 0
+        for job in result.scalars().all():
+            started = job.started_at
+            if started is None:
+                continue
+            if started.tzinfo is None:
+                started_ts = started.replace(tzinfo=UTC).timestamp()
+            else:
+                started_ts = started.timestamp()
+            if started_ts < cutoff:
+                job.status = GPUJobStatus.FAILED
+                job.completed_at = datetime.now(UTC)
+                swept += 1
+        if swept:
+            await self.session.commit()
+        return swept
 
     async def list_queued_jobs(self, gpu_id: str, status: str | None = None, limit: int = 100) -> list[GPUJobQueue]:
         """List GPU jobs for a GPU, optionally filtered by status, sorted by priority."""

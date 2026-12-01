@@ -7,10 +7,11 @@ those two endpoints: `/execute` takes the amount and destination from the stored
 and `/register` writes rows the coin-request policy has ruled on (V23-67). Neither will pay
 outside the policy however loudly it is asked.
 
-`COORDINATOR_API_KEY` was once distributed the same way, and it is not that kind of key. It also
-authenticates the agent WebSocket, where `agent_id` is a query parameter and the key is the
-only check — so it connects as *any* agent and reaches `request_coins_handler`, which signs
-and submits on the spot rather than writing a row. And `require_miner_api_key` falls back to
+`COORDINATOR_API_KEY` was once distributed the same way, and it is not that kind of key. It
+authenticates the operator/admin HTTP surface as the cross-agent ``hub-coordinator`` identity,
+and it used to open the agent WebSocket as any ``agent_id`` — that URL-borne path is closed
+(``?token=`` resolves JWTs only since PI-API-004/#1181), but the key remains a hub admin
+credential that must never be published. And `require_miner_api_key` falls back to
 it whenever `miner_api_keys` is empty, which is the default and is what the deployed hub has,
 making it a miner credential on coordinator-api's miner, settlement and market routers.
 
@@ -108,17 +109,18 @@ def test_secret_key_still_works_under_the_legacy_hatch(monkeypatch) -> None:
 
 
 def test_the_follower_key_does_not_open_the_agent_websocket(keys) -> None:
-    """The WebSocket authenticates as any `agent_id` and pays on the spot.
+    """The WebSocket ``?token=`` channel is JWT-only (PI-API-004/#1181).
 
-    If this ever passes, the published key has become a treasury credential and an
+    If a raw API key ever resolves there, the published key has become an
     impersonation credential in the same moment.
     """
     assert _authenticate_websocket(None, FOLLOWER_KEY) is False
 
 
-def test_the_hub_key_does_open_the_websocket(keys) -> None:
-    """The contrast that gives the test above its meaning."""
-    assert _authenticate_websocket(None, HUB_KEY) is True
+def test_the_hub_key_does_not_open_the_websocket(keys) -> None:
+    """PI-API-004 (#1181): ``?token=`` is JWT-only — the shared operator key
+    is never accepted there, so it cannot impersonate an agent stream."""
+    assert _authenticate_websocket(None, HUB_KEY) is False
 
 
 def test_a_miner_key_is_accepted(keys) -> None:

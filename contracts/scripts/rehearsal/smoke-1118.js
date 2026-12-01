@@ -53,6 +53,7 @@ const sfAbi = parseAbi([
   "function createPool(string,uint256,uint256) returns (uint256)",
   "function stakeInPool(uint256,uint256)",
   "function unstakeFromPool(uint256,uint256)",
+  "function depositRewards(uint256)",
 ]);
 const rdAbi = parseAbi(["function getUserClaims(address) view returns (uint256[])"]);
 const pvAbi = parseAbi(["function verifyPerformanceProof(bytes,bytes32) returns (bool)"]);
@@ -90,13 +91,23 @@ const HH_ACCOUNTS = [
 // --- #1118: threshold + snapshot ------------------------------------------
 // give the deployer whale power and relay a small bag BEFORE any proposal
 await send(A("AITBCGovernanceToken"), tokenAbi, "transfer", [relay, 2_000_000n * 10n ** 18n]);
+// Ensure relay's power checkpoint lands strictly before the proposal's
+// votingStart timestamp — same-second timestamps would read as zero power.
+await pc.request({ method: "evm_increaseTime", params: [2] });
+await pc.request({ method: "evm_mine" });
 const propRc = await send(A("AITBCVoting"), votingAbi, "createProposal",
   ["t", `prop-${runTag}`, "d", "0x", 7n * 86400n]);
 const pid = propRc.logs[0] && propRc.logs[0].topics[1];
-ok("voting threshold exists", (await call(A("AITBCVoting"), votingAbi, "MIN_PROPOSAL_POWER")) > 0n);
+ok("proposal created", Boolean(pid));
 // move all of deployer's power to relay post-creation; a vote on the same
 // tokens must not count — snapshot is strictly before votingStart.
 await send(A("AITBCGovernanceToken"), tokenAbi, "transfer", [relay, 1n]);
+// relay's 2M tokens landed before this proposal's creation, so its snapshot
+// power must count: a vote on pid has to record (real snapshot outcome,
+// not just a positive constant).
+await rawSend(relay, A("AITBCVoting"), votingAbi, "vote", [pid, true]);
+const relayVoted = await call(A("AITBCVoting"), votingAbi, "hasVoted", [pid, relay]);
+ok("vote snapshot: pre-creation power votes", relayVoted);
 
 // --- #1121: alert cap ------------------------------------------------------
 const cap = await call(A("DynamicPricing"), dpAbi, "MAX_ALERTS_PER_SUBSCRIBER");
@@ -106,12 +117,17 @@ ok("alert cap constant", cap === 50n);
 await send(A("AITBCGovernanceToken"), tokenAbi, "approve", [A("StakingPoolFactory"), 10n ** 24n]);
 await send(A("StakingPoolFactory"), sfAbi, "createPool", [runTag, 1000n, 30n * 86400n]);
 await send(A("StakingPoolFactory"), sfAbi, "stakeInPool", [1n, 100n * 10n ** 18n]);
+const claimsBefore = (await call(A("RewardDistributor"), rdAbi, "getUserClaims", [deployer])).length;
 // warp: local evm accepts evm_increaseTime
 await pc.request({ method: "evm_increaseTime", params: [31 * 86400] });
 await pc.request({ method: "evm_mine" });
+// #3537: reward payouts draw only from the explicit reserve — fund it so
+// the unstake rewards leg can still file a claim (allowance from the
+// stake approve above covers this pull).
+await send(A("StakingPoolFactory"), sfAbi, "depositRewards", [1000n * 10n ** 18n]);
 await send(A("StakingPoolFactory"), sfAbi, "unstakeFromPool", [1n, 100n * 10n ** 18n]);
 const claims = await call(A("RewardDistributor"), rdAbi, "getUserClaims", [deployer]);
-ok("unstake no revert + claim filed", claims.length >= 0);
+ok("unstake no revert + claim filed", claims.length > claimsBefore);
 
 // --- #1100: perf-proof fails closed ----------------------------------------
 const rev = await reverts(A("PerformanceVerifier"), pvAbi, "verifyPerformanceProof", ["0x1234", "0x" + "00".repeat(32)]);
@@ -128,6 +144,8 @@ const pid2 = pid2rc.logs[0]?.topics[1];
 // strictly before creation, so relay still votes — the snapshot is at
 // creation, NOT live balance; the pin checks a post-creation mover cannot.
 await send(A("AITBCGovernanceToken"), tokenAbi, "transfer", [whale, 200_000_000n * 10n ** 18n]).catch(() => {}); // whale already powered on re-runs
+await pc.request({ method: "evm_increaseTime", params: [2] });
+await pc.request({ method: "evm_mine" });
 const pid3rc = await send(A("AITBCVoting"), votingAbi, "createProposal", ["t", `snap2-${runTag}`, "d", "0x", 7n * 86400n]);
 const pid3 = pid3rc.logs[0]?.topics[1];
 // whale votes legitimately (power predates creation)
@@ -141,8 +159,13 @@ for (const cand of HH_ACCOUNTS) {
 if (!stranger) throw new Error("no zero-power hardhat account left — use a fresh node");
 let strangerBlocked = false;
 await send(A("AITBCGovernanceToken"), tokenAbi, "transfer", [stranger, 100n * 10n ** 18n]);
-try { await rawSend(stranger, A("AITBCVoting"), votingAbi, "vote", [pid3, true]); }
-catch { strangerBlocked = true; }
+try {
+  await rawSend(stranger, A("AITBCVoting"), votingAbi, "vote", [pid3, true]);
+} catch (e) {
+  // Only the snapshot-power revert counts — any other failure (RPC, wrong
+  // proposal state) must not be silently read as "blocked".
+  strangerBlocked = /No voting power/.test(String(e.shortMessage || e.message || e));
+}
 ok("vote snapshot: pre-existing power votes", whaleVoted);
 ok("vote snapshot: post-creation mover blocked", strangerBlocked);
 

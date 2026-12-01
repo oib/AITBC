@@ -60,7 +60,10 @@ class TestMessageSubscribe:
 
     def test_subscribe_persists_and_activates_online_agent(self, client, fake_storage, fake_connection_manager):
         """An online agent is both persisted and subscribed in memory."""
-        fake_connection_manager.active_connections["agent-a"] = MagicMock()
+        from agent_app.websocket.agent_stream import MESSAGES_STREAM
+
+        key = ("agent-a", MESSAGES_STREAM)
+        fake_connection_manager.active_connections[key] = MagicMock()
 
         response = client.post(
             "/api/v1/agent/messages/subscribe",
@@ -74,9 +77,9 @@ class TestMessageSubscribe:
         assert data["topic"] == "jobs"
 
         fake_storage.add_subscription.assert_called_once_with("agent-a", "jobs", {"min_priority": "high"})
-        assert "agent-a" in fake_connection_manager.agent_topics
-        assert "jobs" in fake_connection_manager.agent_topics["agent-a"]
-        assert "agent-a" in fake_connection_manager.topic_subscriptions["jobs"]
+        assert key in fake_connection_manager.agent_topics
+        assert "jobs" in fake_connection_manager.agent_topics[key]
+        assert key in fake_connection_manager.topic_subscriptions["jobs"]
 
     def test_subscribe_persists_offline_agent(self, client, fake_storage, fake_connection_manager):
         """An offline agent is persisted but not activated in memory."""
@@ -87,7 +90,7 @@ class TestMessageSubscribe:
 
         assert response.status_code == 200
         fake_storage.add_subscription.assert_called_once_with("agent-a", "jobs", {})
-        assert "agent-a" not in fake_connection_manager.active_connections
+        assert not fake_connection_manager.is_agent_connected("agent-a")
 
     def test_subscribe_without_storage_returns_503(self, client, monkeypatch):
         """If Redis/storage is not available, subscribe returns 503."""
@@ -100,9 +103,12 @@ class TestMessageSubscribe:
 
     def test_unsubscribe_removes_and_deactivates(self, client, fake_storage, fake_connection_manager):
         """Unsubscribe removes from Redis and from in-memory topics."""
-        fake_connection_manager.active_connections["agent-a"] = MagicMock()
+        from agent_app.websocket.agent_stream import MESSAGES_STREAM
+
+        key = ("agent-a", MESSAGES_STREAM)
+        fake_connection_manager.active_connections[key] = MagicMock()
         fake_connection_manager.subscribe("agent-a", "jobs")
-        assert "jobs" in fake_connection_manager.agent_topics["agent-a"]
+        assert "jobs" in fake_connection_manager.agent_topics[key]
 
         response = client.post(
             "/api/v1/agent/messages/unsubscribe",
@@ -113,7 +119,7 @@ class TestMessageSubscribe:
         data = response.json()
         assert data["status"] == "success"
         fake_storage.remove_subscription.assert_called_once_with("agent-a", "jobs")
-        assert "jobs" not in fake_connection_manager.agent_topics["agent-a"]
+        assert "jobs" not in fake_connection_manager.agent_topics[key]
 
     def test_get_subscriptions_returns_list(self, client, fake_storage):
         """GET /subscriptions/{agent_id} returns the persisted list."""
@@ -204,10 +210,13 @@ class TestConnectionManagerSubscriptionRestore:
         cm.message_storage = storage
         websocket = AsyncMock()
 
+        from agent_app.websocket.agent_stream import MESSAGES_STREAM
+
         asyncio.run(cm.connect(websocket, "agent-a"))
 
         websocket.accept.assert_called_once()
-        assert "agent-a" in cm.active_connections
-        assert cm.agent_topics["agent-a"] == {"jobs", "alerts"}
-        assert "agent-a" in cm.topic_subscriptions["jobs"]
-        assert "agent-a" in cm.topic_subscriptions["alerts"]
+        key = ("agent-a", MESSAGES_STREAM)
+        assert key in cm.active_connections
+        assert cm.agent_topics[key] == {"jobs", "alerts"}
+        assert key in cm.topic_subscriptions["jobs"]
+        assert key in cm.topic_subscriptions["alerts"]

@@ -36,6 +36,12 @@ def aitbc_agent_task_attest(
         str | None, Field(description="Path to a file containing only the wallet password (mode 0600, owned by you)")
     ] = None,
     sign: Annotated[bool | None, Field(description="Sign the task_attest envelope")] = None,
+    allow_unverified: Annotated[
+        bool | None,
+        Field(
+            description="Attest without fetching and hash-verifying the result bytes — only for content reviewed out-of-band; skips the #3138 review gate"
+        ),
+    ] = None,
     coordinator_url: Annotated[str | None, Field(description="Agent coordinator URL")] = None,
     role: Annotated[NodeRole | None, Field(description="Node role to query.")] = None,
     host: Annotated[str | None, Field(description="Override the host for this call.")] = None,
@@ -46,7 +52,7 @@ def aitbc_agent_task_attest(
     """Attest a delivered task result so the provider can release the escrow (#3080)."""
     options: dict[str, Any] = _collect_options(
         locals(),
-        flags={},
+        flags={"allow_unverified": "allow-unverified"},
         values={
             "task_id": "task-id",
             "to_agent": "to-agent",

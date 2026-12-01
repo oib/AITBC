@@ -1,0 +1,20 @@
+[
+  {
+    "contract": "DynamicPricing",
+    "address": "0xCC80D7A81dA5231d09292708fA28AB97Dbe9AcEa",
+    "deployer": "0x09362894C18f7CbCdb85b124ef4c8F63DEC09B32",
+    "owner": "0x09362894C18f7CbCdb85b124ef4c8F63DEC09B32",
+    "network": "sepolia",
+    "chainId": "11155111",
+    "timestamp": "2026-09-07T18:19:24.000Z",
+    "txHash": "0x8cd86338a6246b26992011650d64ccb6333af02fd86e5ce10e1fb042bb0ac522",
+    "gitCommit": "6489648c2443f8042b103967e8beabc460d8db7e",
+    "bytecodeSource": "main HEAD at deploy time 2026-09-07T18:19:24Z; contracts/DynamicPricing.sol last changed at ad20f7dd55 (2026-09-06). Runtime bytecode predates the #1121 price-alert bounds fix 23a319c060 (2026-11-04) — verified on-chain 29 Nov: activePriceAlertCount() selector absent, cancelPriceAlert(uint256) 0xa36baf32 absent.",
+    "constructorArgs": {
+      "_aiPowerRental": "0x0000000000000000000000000000000000000000",
+      "_performanceVerifier": "0x0000000000000000000000000000000000000000",
+      "_paymentToken": "0x0000000000000000000000000000000000000000"
+    },
+    "note": "Hub ENERGY_PRICING_CONTRACT_ADDRESS (A-3 energy-floor lane, general_release.log:3587). Deployed and owned by EOA 0x0936…9B32 — also the energyPublisher; NOT the Safe signer trio. Unpaused as of 29 Nov 2026. Reconstructed from on-chain reads (owner/aiPowerRental/performanceVerifier/paymentToken/energyPublisher getters, creation tx via Blockscout) per #3669; the pre-#3648 three-arg constructor accepted these zero addresses."
+  }
+]

@@ -22,6 +22,7 @@ contract AgentStakingContinueSlashing3530Test is Test {
     address agent = makeAddr("agent");
     address staker = makeAddr("staker");
     address attacker = makeAddr("attacker");
+    address oracle = makeAddr("oracle");
 
     uint256 constant STAKE_AMOUNT = 1000e18;
     uint256 constant LOCK = 30 days;
@@ -32,6 +33,11 @@ contract AgentStakingContinueSlashing3530Test is Test {
         pv = new PerformanceVerifier(address(0x11), address(0x12), address(0x13));
         staking = new AgentStaking(address(token), address(pv));
         staking.addSupportedAgent(agent, AgentStaking.PerformanceTier.BRONZE);
+        // #3541: checkAndSlashAgent requires >=1 submission; one low-accuracy
+        // oracle report makes the agent slashable through the accuracy branch.
+        staking.addOracle(oracle);
+        vm.prank(oracle);
+        staking.updateAgentPerformance(agent, 30, false);
 
         staking.setMaxStakesPerDay(100);
         staking.setMaxStakesPerUser(500);
@@ -59,7 +65,7 @@ contract AgentStakingContinueSlashing3530Test is Test {
         uint256 ownerBefore = token.balanceOf(address(staking.owner()));
 
         vm.prank(attacker);
-        vm.expectRevert("Nothing left to slash");
+        vm.expectRevert(AgentStaking.NothingLeftToSlash.selector);
         staking.continueSlashing(agent);
 
         // Stakes untouched, nothing confiscated.
@@ -88,7 +94,7 @@ contract AgentStakingContinueSlashing3530Test is Test {
         // The round is finished: nothing left in-range. Pre-fix this call
         // re-read the live length, saw index 2, and slashed the late stake.
         vm.prank(attacker);
-        vm.expectRevert("Nothing left to slash");
+        vm.expectRevert(AgentStaking.NothingLeftToSlash.selector);
         staking.continueSlashing(agent);
 
         (,,,,,,, AgentStaking.StakeStatus lateStatus,,,,,,) = staking.stakes(lateId);

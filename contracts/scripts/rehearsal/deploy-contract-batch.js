@@ -20,7 +20,7 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { createPublicClient, createWalletClient, http, parseAbi } from "viem";
 import { privateKeyToAccount } from "viem/accounts";
-import { resolveRpc, resolveRecord, readDeployerKey } from "./guards.js";
+import { resolveRpc, resolveRecord, readDeployerKey, assertRecordMatchesChain } from "./guards.js";
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 const CONTRACTS_DIR = path.resolve(HERE, "../..");
@@ -53,9 +53,15 @@ const account = privateKeyToAccount(readDeployerKey(process.env.DEPLOYER_KEY_FIL
 const pc = createPublicClient({ transport: http(rpcUrl) });
 const wc = createWalletClient({ account, transport: http(rpcUrl) });
 
+const chainId = await pc.getChainId();
 const record = fs.existsSync(recordPath)
   ? JSON.parse(fs.readFileSync(recordPath, "utf8"))
-  : { network: await pc.getChainId(), deployer: account.address, deployed: {}, wired: false };
+  : { network: chainId, deployer: account.address, deployed: {}, wired: false };
+
+// A resume must prove the record still describes THIS chain: after a local
+// node restart the record survives but the chain is empty, and the script
+// used to report success against addresses with no code (#3666).
+await assertRecordMatchesChain(record, chainId, (address) => pc.getBytecode({ address }));
 
 // --- deploy order (deps first) -------------------------------------------
 await deploy(wc, pc, record, "ContractRegistry", "contracts");

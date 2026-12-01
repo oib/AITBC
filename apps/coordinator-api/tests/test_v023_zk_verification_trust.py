@@ -17,6 +17,7 @@ matter, because the disk was not consulted.
 
 from __future__ import annotations
 
+import struct
 from pathlib import Path
 
 from coordinator_api.contexts.zk_applications.services import zk_proofs as zk_module
@@ -27,13 +28,38 @@ from coordinator_api.contexts.zk_applications.services.zk_proofs import (
 from coordinator_api.contexts.zk_applications.services.zkey_header import read_zkey_contribution_count
 
 _SERVICE_ZKEYS = Path(__file__).resolve().parents[1] / "src/coordinator_api/contexts/zk_applications/zk-circuits"
-_ZERO_CONTRIB = _SERVICE_ZKEYS / "ml_inference_verification_0000.zkey"
 _ONE_CONTRIB = _SERVICE_ZKEYS / "ml_inference_verification_0001.zkey"
 
 
-def _install(tmp_path: Path, name: str, src: Path) -> Path:
+def _with_zero_contributions(data: bytes) -> bytes:
+    """Return a copy of a ``.zkey`` whose MPC-parameters section claims zero contributions.
+
+    The shipped ``*_0000.zkey`` fixtures were removed in #3739 — they are the keys the
+    loader refuses, so they do not belong in the tree. A real zero-contribution key is
+    what ``groth16 setup`` emits; tests synthesize one by patching the count field
+    (section 10, offset 64) of a contributed key instead.
+    """
+    if data[:4] != b"zkey":
+        raise AssertionError("not a zkey")
+    (n_sections,) = struct.unpack("<I", data[8:12])
+    offset = 12
+    for _ in range(n_sections):
+        section_id, length = struct.unpack("<IQ", data[offset : offset + 12])
+        payload = offset + 12
+        if section_id == 10:
+            patched = bytearray(data)
+            patched[payload + 64 : payload + 68] = struct.pack("<I", 0)
+            return bytes(patched)
+        offset = payload + length
+    raise AssertionError("no MPC parameters section")
+
+
+def _install(tmp_path: Path, name: str, src: Path, *, zero_contributions: bool = False) -> Path:
+    data = src.read_bytes()
+    if zero_contributions:
+        data = _with_zero_contributions(data)
     dest = tmp_path / name
-    dest.write_bytes(src.read_bytes())
+    dest.write_bytes(data)
     return dest
 
 
@@ -41,7 +67,7 @@ class TestProvingKeySelection:
     """V23-24 proper: a zero-contribution key is one with a known forger."""
 
     def test_highest_contribution_wins(self, tmp_path):
-        _install(tmp_path, "c_0000.zkey", _ZERO_CONTRIB)
+        _install(tmp_path, "c_0000.zkey", _ONE_CONTRIB, zero_contributions=True)
         _install(tmp_path, "c_0001.zkey", _ONE_CONTRIB)
         _install(tmp_path, "c_0002.zkey", _ONE_CONTRIB)
 
@@ -58,7 +84,7 @@ class TestProvingKeySelection:
 
     def test_renamed_zero_contribution_is_refused(self, tmp_path, caplog):
         """The suffix is a claim. V23-91: modular_ml_components_0001.zkey had zero contributions."""
-        _install(tmp_path, "c_0001.zkey", _ZERO_CONTRIB)
+        _install(tmp_path, "c_0001.zkey", _ONE_CONTRIB, zero_contributions=True)
         assert read_zkey_contribution_count(tmp_path / "c_0001.zkey") == 0
 
         with caplog.at_level("ERROR"):
@@ -84,7 +110,7 @@ class TestProvingKeySelection:
 
     def test_shipped_circuits_use_a_contributed_key(self):
         """The regression that started this: no circuit resolves to _0000."""
-        service = ZKProofService()
+        service = ZKProofService(include_experimental_ml=True)
 
         for name, paths in service.circuits.items():
             zkey = paths["zkey_path"]

@@ -102,9 +102,6 @@ The following services are never auto-enabled by `setup.sh`. They remain availab
 | Service | When to enable manually |
 |---------|------------------------|
 | `aitbc-ai` | AI approval mode enabled |
-| `aitbc-learning` | Adaptive learning feature |
-| `aitbc-modality-optimization` | Modality optimization feature |
-| `aitbc-multimodal` | Multi-modal agent feature |
 | `aitbc-whisper` | Audio transcription needed |
 | `aitbc-ffmpeg` | Video processing needed |
 

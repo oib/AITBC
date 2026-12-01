@@ -15,7 +15,7 @@ the Safe configures it.
 | `BRIDGE_OWNER_SAFE` | operator (O-8 signers) | the 2-of-3 Safe address; the script refuses without it |
 | `BRIDGE_FEE_RECIPIENT` | operator | where bridge fees accrue; must **not** be the deployer |
 | Network env | operator | `PRIVATE_KEY` + `ETH_RPC_URL`/Infura/Alchemy for the target network |
-| Contract tests green | agent | `cd contracts && forge test` — 302 tests, incl. the Safe-ownership suite |
+| Contract tests green | agent | `cd contracts && forge test` — full suite green, incl. the Safe-ownership tests |
 
 ## Dry run (local chain only)
 
@@ -24,7 +24,7 @@ throwaway accounts:
 
 ```bash
 cd contracts
-npx hardhat accounts --network hardhat   # pick two throwaway addresses
+cast wallet new   # run twice; Hardhat 3 has no `accounts` task — use the two printed addresses as BRIDGE_OWNER_SAFE / BRIDGE_FEE_RECIPIENT
 BRIDGE_OWNER_SAFE=<account-1> BRIDGE_FEE_RECIPIENT=<account-2> \
   npx hardhat run scripts/deploy-bridge.js --network hardhat
 ```
@@ -119,7 +119,7 @@ pins, staleness gate, payout cap) in two profiles:
 | Constructor & fee recipient | `constructor(address _feeRecipient)` only; script refuses deployer-as-recipient and asserts owner=Safe, paused, no validators/tokens | Local dry run + BR-9 Sepolia deploy + ETH-3 | Mainnet fee recipient undecided (operator) |
 | Validator set | `addValidator`/`removeValidator` are `onlyOwner` → Safe-managed flat list; `weight` is stored/emitted but reserved — each confirmation counts 1 (see defects below); per-chain `chainValidators` is a separate list | ETH-3 exercised owner calls through the Safe | Mainnet validator list undecided; BR-2/BR-3's chain-held validator set is **not** what this contract does — a param-driven set is a contract change |
 | Confirmation binding | `confirmBridge` requires every confirmer to sign the SAME `lockTxHash` (`confirmations == 0 || lockTxHash == stored`) — fixed and live on SEPOLIA-REDEPLOY-2 (#1210) | forge pin `test_ConfirmBridge_RejectsLockHashMismatch` | Was: threshold reachable on different lock hashes, last confirmer wins |
-| Supported tokens | None at deploy; Safe calls `addSupportedToken` (bridgeLimit, feePercentage ≤ MAX_FEE 5%, whitelist flag) | Post-deploy assert probes `supportedTokens(Safe)` | Token list + per-token `bridgeLimit` undecided (operator) |
+| Supported tokens | None at deploy; Safe calls `addSupportedToken` (bridgeLimit, feePercentage ≤ MAX_FEE 5%, whitelist flag — enforced in `initiateBridge` via `setTokenWhitelisted`, empty whitelist fails closed, #3576) | Post-deploy assert probes `supportedTokens(Safe)` | Token list + per-token `bridgeLimit` undecided (operator) |
 | Lock cap | Per-token `bridgeLimit` via `withinBridgeLimit` **plus** the global `MAX_BRIDGE_AMOUNT` (1M) cap, enforced in `initiateBridge` (#1210) — live on SEPOLIA-REDEPLOY-2 | forge pin `test_InitiateBridge_MaxAmountEnforced` | Cap values undecided |
 | Pause / emergencyWithdraw | `pause`/`unpause`/`emergencyPause`/`emergencyWithdraw` all `onlyOwner` → Safe; emergencyWithdraw sweeps to `owner()` (the Safe) | ETH-3 ran both end-to-end through the Safe on Sepolia | Mainnet pause drill not scheduled |
 | Confirmations / finality | Contract: owner-set `requiredConfirmations` bounded to the live validator set and clamped at confirm time (`setRequiredConfirmations`, `503e08e53`) — the dead per-chain `minConfirmations` lookup is gone. Monitor: `BRIDGE_CONFIRMATIONS` env ≥12 mainnet (preflight knob) | ETH-3 ran the 3-confirmation path; forge pins for quorum clamp | Block-finality policy on mainnet undecided (operator) |
@@ -153,9 +153,9 @@ SEPOLIA-REDEPLOY-2 (`0x29D59bb1Ceb83A894Cc5a41dd99eb80f28A38ed9`, deployed
 The deployed bytecode corresponds to commits `503e08e53` + `d215d1a8c` and
 **predates `d338967f3`** (#1460/#1461/#1463, committed 2026-11-10): the live
 contract still verifies the legacy (non-EIP-712) validator signature format,
-so validator tooling must keep signing the old format until a REDEPLOY-3.
-None of the remaining items is live-exploitable today because no mainnet
-deployment exists yet. A further redeploy is tracked under #1557
+so validator tooling must keep signing the old format until REDEPLOY-3
+(#3787). None of the remaining items is live-exploitable today because no
+mainnet deployment exists yet. A further redeploy is tracked under #3787
 (operator review gate; see
 [bridge-safe-redeploy-plan-795.md](bridge-safe-redeploy-plan-795.md)).
 
@@ -181,18 +181,23 @@ deployment exists yet. A further redeploy is tracked under #1557
   validator set, snapshotted per request (`requiredAtCreation`), counting
   only currently-active confirmers, with a permissionless
   `finalizeConfirmed` and a `MIN_QUORUM=2` floor (`removeValidator` cannot
-  shrink below it, `addValidator` caps at 16). **Pending REDEPLOY** — not
-  live on any deployment; pins in `test/CrossChainBridgeQuorum795.t.sol`.
+  shrink below it, `addValidator` caps at 16). **Pending REDEPLOY-3**
+  (#3787) — not live on any deployment; pins in
+  `test/CrossChainBridgeQuorum795.t.sol`.
 - `CONFIRMED` exit — **live on SEPOLIA-REDEPLOY-2** (`503e08e53`):
   `cancelBridge` accepts a CONFIRMED request past `confirmedAt +
   COMPLETION_TIMEOUT` (24h), caller sender-or-owner, principal-only refund.
-- Validator signature format — **pending REDEPLOY-3** (#1463, `d338967f3`):
-  `origin/main` verifies EIP-712 domain-separated validator signatures; the
-  live SEPOLIA-REDEPLOY-2 bytecode predates that commit and still accepts the
-  legacy format. Validator/off-chain signing tooling must keep producing the
-  legacy format until the redeploy, at which point the format flips — pins:
-  `CrossChainBridgeSig1463.test.js`, `test_ConfirmBridge_RejectsLockHashMismatch`
-  family.
+- Validator signature format — **pending REDEPLOY-3** (#3787; #1463,
+  `d338967f3`): `origin/main` verifies EIP-712 domain-separated validator
+  signatures; the live SEPOLIA-REDEPLOY-2 bytecode predates that commit and
+  still accepts the legacy format. Validator/off-chain signing tooling must
+  keep producing the legacy format until the redeploy, at which point the
+  format flips — pins: `CrossChainBridgeSig1463.test.js`,
+  `test_ConfirmBridge_RejectsLockHashMismatch` family. **Exposure grade:
+  view-only** — the residual cross-instance surface is the `eth_call`
+  view `validateBridgeRequest` replaying BR-1 `0xfbDd…`'s public request-1
+  signatures on the same chain/validators; that view has no consumer in
+  the repo, so no live state transition is reachable through it (#3568).
 - **RESOLVED product decision — fee forfeit on cancel** (operator ruling
   8 Nov 2026, #795; documented actual behavior, pinned by
   `test_CancelBridge_FeeForfeitIsActualBehavior`):

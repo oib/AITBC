@@ -122,6 +122,9 @@ contract KnowledgeGraphMarket is Ownable, ReentrancyGuard {
         Purchase storage p = purchases[_id][_buyer];
         require(!p.delivered, "Key already delivered");
         require(!p.refunded, "Purchase refunded");
+        // An empty "key" must never release escrow: it paid the creator and
+        // closed the buyer's refund path (#3641).
+        require(bytes(_encryptedKey).length > 0, "Empty key");
 
         p.encryptedKey = _encryptedKey;
         p.delivered = true;
@@ -146,6 +149,9 @@ contract KnowledgeGraphMarket is Ownable, ReentrancyGuard {
 
         p.refunded = true;
         hasPurchased[_id][msg.sender] = false;
+        // A refunded purchase was never a sale — undo the purchase-time
+        // increment so buy→refund→buy nets one, not two (#3642).
+        graphs[p.graphId].totalSales--;
         uint256 amount = p.paid;
         p.paid = 0;
         paymentToken.safeTransfer(msg.sender, amount);

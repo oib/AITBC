@@ -28,10 +28,11 @@ contract Stake1112Test is Test {
         token.approve(address(staking), 2000e18);
     }
 
-    function test_PenaltyGoesToOwnerNotTrapped() public {
+    function test_OnTimeExitPaysFullPrincipalNoPenalty() public {
         vm.prank(staker);
         uint256 id = staking.stakeOnAgent(agent, 500e18, 30 days, false);
-        // accrue rewards + pass lock + unbonding, still inside 30d penalty window
+        // pass lock + unbonding, still inside the old 30d penalty window —
+        // #3531: the window is gone, an exit that began at endTime pays 100%.
         vm.warp(block.timestamp + 30 days + 7 days + 1 days);
         vm.prank(staker);
         staking.unbondStake(id);
@@ -41,14 +42,19 @@ contract Stake1112Test is Test {
         vm.prank(staker);
         staking.completeUnbonding(id);
         uint256 got = token.balanceOf(staker) - stakerBefore;
-        uint256 penalty = (500e18 * staking.earlyUnbondPenalty()) / 10000;
-        assertEq(got, 500e18 - penalty); // principal minus penalty, nothing else
-        assertEq(token.balanceOf(treasury) - before, penalty); // penalty paid out
+        assertEq(got, 500e18); // full principal, no penalty
+        assertEq(token.balanceOf(treasury) - before, 0); // nothing to treasury
     }
 
     function test_AutoCompoundDoesNotBlockUnbond() public {
+        // #3550: autoCompound is rejected outright — it never had an effect
+        // after #1112 made stake APY accrual informational.
         vm.prank(staker);
-        uint256 id = staking.stakeOnAgent(agent, 500e18, 30 days, true);
+        vm.expectRevert(bytes("Auto-compound not supported"));
+        staking.stakeOnAgent(agent, 500e18, 30 days, true);
+
+        vm.prank(staker);
+        uint256 id = staking.stakeOnAgent(agent, 500e18, 30 days, false);
         // accrue rewards over time so compound would have fired
         vm.warp(block.timestamp + 400 days);
         vm.prank(staker);

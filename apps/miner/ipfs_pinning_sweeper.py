@@ -896,26 +896,30 @@ def _pin_new_job(
         result["errors"] += 1
         logger.warning("Unpinned job %s: object size unmeasurable — cannot quota-account", job_id)
         return False
-    if not _pin_confirmed(job):
-        declared = _job_size(job)
-        actual_total = usage_by_buyer.get(buyer, 0) - declared + size
-        if actual_total > quota_bytes:
-            # The declared size under-reported the content; reclaim the
-            # disk and leave the job unconfirmed rather than hosting
-            # beyond the offer's per-customer quota.
-            _unpin_cid(cid)
-            result["skipped_quota"] += 1
-            logger.warning(
-                "Unpinned job %s: measured usage %s exceeds %s MB quota for buyer %s",
-                job_id,
-                actual_total,
-                _job_quota_mb(job),
-                buyer,
-            )
-            return False
+    # #3678: swap this job's declared estimate for its measured size so the
+    # quota reflects real held bytes — including pins landed earlier this
+    # sweep — and keep the running total accurate for later jobs.
+    declared = _job_size(job)
+    actual_total = usage_by_buyer.get(buyer, 0) - declared + size
+    if not _pin_confirmed(job) and actual_total > quota_bytes:
+        # The declared size under-reported the content; reclaim the
+        # disk and leave the job unconfirmed rather than hosting
+        # beyond the offer's per-customer quota.
+        _unpin_cid(cid)
+        result["skipped_quota"] += 1
+        logger.warning(
+            "Unpinned job %s: measured usage %s exceeds %s MB quota for buyer %s",
+            job_id,
+            actual_total,
+            _job_quota_mb(job),
+            buyer,
+        )
+        return False
+    usage_by_buyer[buyer] = actual_total
     state[job_id] = {
         "cid": cid,
         "size": size,
+        "buyer": buyer,
         "pinned_at": datetime.now(UTC).isoformat(),
     }
     result["pinned"] += 1
@@ -960,6 +964,37 @@ def _pin_active_job(
             result["confirmed"] += 1
 
 
+def _buyer_usage(
+    active_jobs: list[dict[str, Any]],
+    state: dict[str, dict[str, Any]],
+) -> dict[str, int]:
+    """Bytes attributable to each buyer (#3678).
+
+    Measured sizes of pins already held in sweeper state — never the
+    buyer-declared ``payload.size``, which a buyer can under-report — plus
+    the declared size of active jobs not yet pinned (the pre-pin estimate
+    for work this sweep will host). State entries written before the buyer
+    field existed are attributed through the active-job listing.
+    """
+    usage: dict[str, int] = {}
+    buyer_by_job = {_job_id(j): str(j.get("buyer_address") or "") for j in active_jobs}
+    for job_id, entry in state.items():
+        if job_id.startswith("_") or not isinstance(entry, dict):
+            continue
+        size = entry.get("size")
+        if not isinstance(size, int) or size <= 0:
+            continue
+        buyer = str(entry.get("buyer") or buyer_by_job.get(job_id) or "")
+        if buyer:
+            usage[buyer] = usage.get(buyer, 0) + size
+    for job in active_jobs:
+        job_id = _job_id(job)
+        if job_id and job_id not in state:
+            buyer = str(job.get("buyer_address") or "")
+            usage[buyer] = usage.get(buyer, 0) + _job_size(job)
+    return usage
+
+
 def _pin_active_jobs(
     active_jobs: list[dict[str, Any]],
     market_url: str,
@@ -968,11 +1003,8 @@ def _pin_active_jobs(
     provider_address: str,
 ) -> None:
     """Pin every active job's CID, enforcing the per-buyer disk quota."""
-    # Per-buyer usage across active jobs, for the provider-side quota check.
-    usage_by_buyer: dict[str, int] = {}
-    for job in active_jobs:
-        buyer = str(job.get("buyer_address") or "")
-        usage_by_buyer[buyer] = usage_by_buyer.get(buyer, 0) + _job_size(job)
+    # Per-buyer usage: measured held bytes + declared sizes of unpinned jobs.
+    usage_by_buyer = _buyer_usage(active_jobs, state)
 
     _prune_pin_failures(state, active_jobs)
     for job in active_jobs:

@@ -26,13 +26,17 @@ class Settings(ServiceSettings):
     # Blockchain integration
     blockchain_rpc_url: str = BLOCKCHAIN_RPC_URL
     blockchain_rpc_api_key: str | None = Field(default=None, alias="BLOCKCHAIN_RPC_API_KEY")
-    default_chain_id: str = "ait-hub"
+    default_chain_id: str = "bc-2"
 
     # Service binding (kept for backward compat with GPU_BIND_HOST/PORT env vars;
     # ServiceSettings also provides app_host/app_port)
     # code default only; the effective bind is pinned per host in the systemd unit. the containers run no firewall of their own, so a bind-all default is reachable by every other container on the bridge; accepted deviation tracked in docs/deployment/NETWORK_POLICY.md, not a safe fallback
     gpu_bind_host: str = "0.0.0.0"
     gpu_bind_port: int = 8101
+
+    # #3726: a RUNNING queue job older than this is presumed dead-worker and
+    # failed by the next dequeue sweep.
+    gpu_job_timeout_seconds: int = 3600
 
 
 settings = Settings()

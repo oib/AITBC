@@ -11,6 +11,7 @@ from aitbc.aitbc_logging import configure_logging, get_logger
 from aitbc.crypto.signature_recovery import canonical_address
 from aitbc.ethereum_rpc import EthereumRPCClient
 from aitbc.oracles.price_oracle import get_price_oracle
+from aitbc.utils import resolve_secret
 from aitbc.utils.chain_id import resolve_chain_id
 from aitbc.utils.units import DEFAULT_TX_FEE_UNITS, ait_to_units
 
@@ -87,9 +88,13 @@ def _recipient_from_decoded_bytes(decoded_bytes: bytes) -> str | None:
     try:
         decoded = decoded_bytes.decode("utf-8").strip()
         if decoded:
-            canonical = canonical_address(decoded)
-            if canonical.startswith("0x") and len(canonical) == 42:
-                return canonical
+            # Strict EVM check (#3323): the lenient form plus a 0x/42-length
+            # test accepted 0x + 40 non-hex chars — a junk recipient that
+            # only failed later at payout time.
+            try:
+                return canonical_address(decoded, strict=True)
+            except ValueError:
+                pass
     except UnicodeDecodeError:
         pass
     if len(decoded_bytes) == 20:
@@ -132,10 +137,18 @@ class BridgeMonitor(BridgeMonitorRuntime):
         self.genesis_wallet_address = os.getenv("BRIDGE_PAYOUT_ADDRESS") or os.getenv("GENESIS_WALLET_ADDRESS")
         if not self.genesis_wallet_address:
             raise RuntimeError("BRIDGE_PAYOUT_ADDRESS or GENESIS_WALLET_ADDRESS environment variable is required")
+        try:
+            canonical_address(self.genesis_wallet_address, strict=True)
+        except ValueError as e:
+            raise RuntimeError(
+                f"payout address env is not a valid EVM address (0x + 40 hex): {self.genesis_wallet_address!r}"
+            ) from e
         self.genesis_private_key = os.getenv("BRIDGE_PAYOUT_PRIVATE_KEY") or os.getenv("GENESIS_WALLET_PRIVATE_KEY")
+        payout_key = resolve_secret("BRIDGE_PAYOUT_PRIVATE_KEY")
+        self.genesis_private_key = payout_key or resolve_secret("GENESIS_WALLET_PRIVATE_KEY")
         if not self.genesis_private_key:
             logger.warning("BRIDGE_PAYOUT_PRIVATE_KEY not set - cannot sign AIT transfers")
-        elif not os.getenv("BRIDGE_PAYOUT_PRIVATE_KEY"):
+        elif not payout_key:
             logger.warning("Payouts signed with GENESIS_WALLET_PRIVATE_KEY; configure a dedicated BRIDGE_PAYOUT_PRIVATE_KEY")
         # The wallet-side deposit watcher mints from GENESIS_WALLET_ADDRESS
         # and reads the same fleet env files, so this process sees the
@@ -229,6 +242,19 @@ class BridgeMonitor(BridgeMonitorRuntime):
         self.head_stall_seconds = float(os.getenv("BRIDGE_HEAD_STALL_SECONDS", "600"))
         self._last_eth_head: int | None = None
         self._eth_head_stall_since: float | None = None
+        # #3702 balance-delta reconcile: ETH that reaches the bridge via an
+        # internal call (Safe / ERC-4337 / batch sender) never appears as a
+        # top-level tx, so the block scan cannot see it. Per completed scan
+        # range we compare eth_getBalance(range endpoints) against the
+        # ledgered inflow/outflow/gas the scan accounted for; any surplus
+        # is an unledgered inflow and alerts.
+        self._recon_active = False
+        self._recon_uncertain = False
+        self._recon_start_balance: int | None = None
+        self._recon_start_block = 0
+        self._recon_inflow_wei = 0
+        self._recon_outflow_wei = 0
+        self._recon_gas_wei = 0
         # Last submit/rebroadcast rejection text — lets callers distinguish a
         # nonce-slot occupation (alert now, auto-abandon proof owns recovery)
         # from an ordinary transport failure.
@@ -549,6 +575,15 @@ class BridgeMonitor(BridgeMonitorRuntime):
             logger.info("Deposit %s already exists in database", tx_hash)
         return True
 
+    def _monitor_owns_row(self, tx_hash: str) -> bool:
+        """True when the recorded row is provably this monitor's (#3696).
+
+        ``owner='monitor'`` is the only unambiguous mark — a NULL-owner
+        'pending' row is wallet-vocabulary and stays ambiguous per #3040.
+        """
+        row = get_deposit(tx_hash)
+        return bool(row) and row.get("owner") == "monitor"
+
     def _compute_amount_and_gate(
         self, tx_hash: str, from_address: str, eth_amount: Decimal, ait_recipient: str
     ) -> tuple[Decimal | None, Decimal | None, Decimal | None]:
@@ -567,18 +602,32 @@ class BridgeMonitor(BridgeMonitorRuntime):
             # leave the row PENDING_RETRY so a later pass recomputes the
             # price — never strand funds received.
             logger.error("Could not calculate AIT amount — deposit stays PENDING_RETRY")
-            create_deposit(tx_hash, from_address, str(eth_amount), ait_recipient, deposit_address=self.bridge_eth_address)
-            self._mark_for_retry(tx_hash, "Price oracle unavailable")
+            # #3696: create_deposit returns None when the tx hash is already
+            # recorded — a wallet-side row raced in between the existence
+            # check and here. Only a row this monitor provably owns may be
+            # re-statused; a foreign row is left to its owner.
+            if create_deposit(
+                tx_hash, from_address, str(eth_amount), ait_recipient, deposit_address=self.bridge_eth_address
+            ) or self._monitor_owns_row(tx_hash):
+                self._mark_for_retry(tx_hash, "Price oracle unavailable", expected_owner="monitor")
+            else:
+                logger.info("Deposit %s already recorded — leaving its retry state to its owner", tx_hash)
             return None, eth_usd, ait_usd
         if ait_amount < self.min_ait_deposit:
             logger.warning("Deposit %s: AIT amount %s below minimum %s, rejecting", tx_hash, ait_amount, self.min_ait_deposit)
-            create_deposit(tx_hash, from_address, str(eth_amount), ait_recipient, deposit_address=self.bridge_eth_address)
+            if not (
+                create_deposit(tx_hash, from_address, str(eth_amount), ait_recipient, deposit_address=self.bridge_eth_address)
+                or self._monitor_owns_row(tx_hash)
+            ):
+                logger.info("Deposit %s already recorded — leaving its status to its owner", tx_hash)
+                return None, eth_usd, ait_usd
             update_deposit(
                 tx_hash,
                 ait_amount=str(ait_amount),
                 status=BridgeDepositStatus.FAILED,
                 error_message=f"AIT amount {ait_amount} below minimum {self.min_ait_deposit}",
                 expected_statuses={BridgeDepositStatus.PENDING},
+                expected_owner="monitor",
             )
             logger.critical(
                 "ALERT: deposit %s permanently FAILED — %s ETH received but below minimum payout", tx_hash, eth_amount
@@ -817,8 +866,13 @@ class BridgeMonitor(BridgeMonitorRuntime):
         """True when the last RPC rejection was a nonce-slot occupation."""
         return bool(self._last_post_rejection and "nonce" in self._last_post_rejection.lower())
 
-    def _mark_for_retry(self, tx_hash: str, error_message: str) -> None:
-        """Mark a deposit for retry instead of immediate failure."""
+    def _mark_for_retry(self, tx_hash: str, error_message: str, expected_owner: str | None = None) -> None:
+        """Mark a deposit for retry instead of immediate failure.
+
+        ``expected_owner`` (#3696) pins the CAS to rows this service owns —
+        callers that just created the row pass ``"monitor"`` so a raced
+        wallet-owned row is left alone.
+        """
         from datetime import UTC, datetime, timedelta
 
         deposit = get_deposit(tx_hash)
@@ -844,6 +898,7 @@ class BridgeMonitor(BridgeMonitorRuntime):
                     BridgeDepositStatus.PROCESSING,
                     BridgeDepositStatus.PENDING_RETRY,
                 },
+                expected_owner=expected_owner,
             )
             return
         # Exponential backoff: 30s, 2m, 10m, 1h, 4h
@@ -869,6 +924,7 @@ class BridgeMonitor(BridgeMonitorRuntime):
                 BridgeDepositStatus.PROCESSING,
                 BridgeDepositStatus.PENDING_RETRY,
             },
+            expected_owner=expected_owner,
         )
 
     def process_retry_queue(self) -> None:
@@ -1090,7 +1146,19 @@ class BridgeMonitor(BridgeMonitorRuntime):
         for d in deposits:
             if self._triage_submitted_deposit(d, head):
                 continue
-            self._rebroadcast_if_stale(d, head)
+            # One poisoned row must not abort the sweep (#3698): an
+            # uncaught raise here ends the poll cycle's try block, so
+            # _fail_orphaned_manual_payouts/_check_queue_health/
+            # _check_stranded_deposits are skipped every cycle the fault
+            # persists. Contain per row like process_retry_queue (#2826).
+            try:
+                self._rebroadcast_if_stale(d, head)
+            except Exception:
+                tx_hash = d.get("eth_tx_hash") if isinstance(d, dict) else None
+                logger.exception(
+                    "Submitted sweep: deposit %s rebroadcast failed unexpectedly — skipped this cycle",
+                    tx_hash,
+                )
 
     def _probe_payout_status(self, payout_hash: str) -> tuple[int | None, bool]:
         """Fetch the payout tx status; returns (sealed_height, failed_on_chain).
@@ -1315,38 +1383,80 @@ class BridgeMonitor(BridgeMonitorRuntime):
             return False
         return True
 
-    def _payout_account_txs(self) -> list[dict] | None:
-        """Recent transactions from the payout account, or None on failure.
+    _PAYOUT_TX_PAGE_SIZE = 500
+    # 20 pages = 10k account transactions of history — far beyond any real
+    # payout account; exceeding it fails closed like the old page cap did.
+    _PAYOUT_TX_MAX_PAGES = 20
 
-        ``/rpc/transactions?sender=`` is the only read that identifies WHICH
-        transaction consumed a nonce slot — the tx-hash probes cannot, because
-        the stored ``ait_tx_hash`` may be a client-derived hash the chain
-        never indexed (#1721). Returns None (never a partial guess) when the
-        answer is unavailable or hits the page cap, so callers fail closed.
-        """
+    def _payout_account_tx_page(self, before_id: int | None) -> list[dict] | None:
+        """One newest-first page of payout-account transactions, or None on failure."""
         try:
             import httpx
 
+            params: dict[str, object] = {"sender": self.genesis_wallet_address, "limit": self._PAYOUT_TX_PAGE_SIZE}
+            if before_id is not None:
+                params["before_id"] = before_id
             resp = httpx.get(
                 f"{self.blockchain_rpc_url}/rpc/transactions",
-                params={"sender": self.genesis_wallet_address, "limit": 500},
+                params=params,
                 timeout=10,
             )
             if resp.status_code != 200:
                 logger.warning("payout account tx query failed: HTTP %s", resp.status_code)
                 return None
             rows = resp.json()
-            if not isinstance(rows, list):
-                return None
-            if len(rows) >= 500:
-                # At the server-side page cap the slot occupant may be on an
-                # unfetched page — the answer is not proven complete.
-                logger.warning("payout account tx query hit the 500-row page cap — slot proof incomplete")
-                return None
-            return rows
+            return rows if isinstance(rows, list) else None
         except Exception as e:  # noqa: BLE001 - probe boundary — None fails closed
             logger.warning("payout account tx query failed: %s", e)
             return None
+
+    def _payout_account_txs(self, need_nonce: int | None = None) -> list[dict] | None:
+        """Payout-account transactions covering ``need_nonce``, or None on failure.
+
+        ``/rpc/transactions?sender=`` is the only read that identifies WHICH
+        transaction consumed a nonce slot — the tx-hash probes cannot, because
+        the stored ``ait_tx_hash`` may be a client-derived hash the chain
+        never indexed (#1721). The endpoint pages newest-first with
+        ``before_id``; a full 500-row page used to mean "incomplete → None"
+        forever once the account had 500 transactions (#3697). Now a full
+        page is accepted as soon as the fetched sealed history reaches back
+        to ``need_nonce`` (minimum sealed nonce <= it), and older pages are
+        walked with ``before_id`` otherwise. Returns None (never a partial
+        guess) when the answer is unavailable, the page walk exceeds
+        ``_PAYOUT_TX_MAX_PAGES``, or ``need_nonce`` is None and a page comes
+        back full — callers fail closed.
+        """
+        rows: list[dict] = []
+        before_id: int | None = None
+        for _ in range(self._PAYOUT_TX_MAX_PAGES):
+            page = self._payout_account_tx_page(before_id)
+            if page is None:
+                return None
+            rows.extend(page)
+            if len(page) < self._PAYOUT_TX_PAGE_SIZE:
+                # Short or empty page: the account's whole history is fetched.
+                return rows
+            if need_nonce is None:
+                # Caller needs complete history and the page is full — the
+                # slot occupant may sit on an unfetched page.
+                logger.warning("payout account tx query hit the 500-row page cap — slot proof incomplete")
+                return None
+            sealed_nonces = [
+                n for r in rows if r.get("block_height") is not None for n in [self._row_nonce(r)] if n is not None
+            ]
+            if sealed_nonces and min(sealed_nonces) <= need_nonce:
+                return rows
+            ids = [r.get("transaction_id") for r in page]
+            ids = [i for i in ids if isinstance(i, int)]
+            if not ids:
+                logger.warning("payout account tx page lacks transaction_id cursors — slot proof incomplete")
+                return None
+            before_id = min(ids)
+        logger.warning(
+            "payout account tx history exceeded %d pages — slot proof incomplete",
+            self._PAYOUT_TX_MAX_PAGES,
+        )
+        return None
 
     @staticmethod
     def _row_nonce(row: dict) -> int | None:
@@ -1373,7 +1483,7 @@ class BridgeMonitor(BridgeMonitorRuntime):
         env_nonce = self._row_nonce(envelope)
         if env_nonce is None or env_nonce < 0:
             return "unknown", None
-        rows = self._payout_account_txs()
+        rows = self._payout_account_txs(need_nonce=env_nonce)
         if rows is None:
             return "unknown", None
         slot = [r for r in rows if self._row_nonce(r) == env_nonce and r.get("block_height") is not None]

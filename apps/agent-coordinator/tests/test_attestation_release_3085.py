@@ -86,7 +86,7 @@ class _ChainRPC:
         self.release_calls: list[dict] = []
         self.refund_calls: list[dict] = []
 
-    def list_transactions(self, *, transaction_type, job_id, chain_id=None, limit=50):
+    def list_transactions(self, *, transaction_type, job_id, chain_id=None, limit=50, before_id=None):
         assert transaction_type == "GPU_MARKET"
         if self.probe_fails:
             return None
@@ -162,17 +162,39 @@ class TestServerSideAttestationRelease:
         assert entry.metadata["attestation_job_tx_hash"] == JOB_TX
         assert entry.metadata["released_via"] == "attestation_sweep"
 
-    def test_partial_bill_capped_at_attested_cost(self, env):
-        """The billed amount is min(attested actual_cost, lock) — the buyer's
-        attested cost binds the release exactly like /complete's cap."""
+    def test_under_attested_cost_holds_for_review_not_release(self, env):
+        """#3393: an attestation below the locked agreed price is the buyer's
+        post-delivery word cutting the provider's pay with no provider
+        consent on the sweep path — the escrow stays LOCKED, is flagged
+        ``unpaid_work_review``, and is never refunded (it remains attested)."""
         escrow, rpc = env
-        # actual_cost "0.000001" AIT = 36 units < lock 100 → bill 36.
+        # actual_cost "0.000001" AIT = 36 units < lock 100 → contested.
         rpc.rows = [_attestation_row("t-part", actual_cost="0.000001")]
         entry = _locked(escrow, "t-part", amount=100)
+        entry.expires_at = time.time() - 10
+        entry.metadata["result_delivered_at"] = time.time() - 100
+        escrow.persist_entry(entry)
+
+        expired = _escrow_sweep_once(escrow)
+
+        assert expired == []
+        assert entry.status == EscrowStatus.LOCKED
+        assert rpc.release_calls == []
+        assert rpc.refund_calls == []
+        assert entry.metadata["unpaid_work_review"] == "attested_below_agreed_price"
+        assert entry.metadata["attested_units"] == "36"
+        assert entry.metadata["attestation_job_tx_hash"] == JOB_TX
+
+    def test_attested_at_or_above_price_releases_full_lock(self, env):
+        """#3393 guard: an attestation meeting the agreed price still releases
+        the full locked amount — the sweep never bills above entry.amount."""
+        escrow, rpc = env
+        rpc.rows = [_attestation_row("t-full", actual_cost="2")]
+        entry = _locked(escrow, "t-full", amount=100)
 
         _attestation_release_pass(escrow)
 
-        assert rpc.release_calls[0]["amount_units"] == ait_to_units("0.000001") == 36
+        assert rpc.release_calls[0]["amount_units"] == 100
         assert entry.status == EscrowStatus.RELEASED
 
     def test_newest_attestation_wins(self, env):
@@ -182,12 +204,14 @@ class TestServerSideAttestationRelease:
         newer = _attestation_row("t-multi", tx_hash=JOB_TX, actual_cost="0.25")
         newer["transaction_id"] = 20
         rpc.rows = [older, newer]
-        _locked(escrow, "t-multi", amount=ait_to_units("1.0"))
+        # #3393: both attestations exceed the lock, so the release bills the
+        # agreed price and the newest record's hash is what distinguishes.
+        _locked(escrow, "t-multi", amount=ait_to_units("0.2"))
 
         _attestation_release_pass(escrow)
 
         assert rpc.release_calls[0]["job_tx_hash"] == JOB_TX
-        assert rpc.release_calls[0]["amount_units"] == ait_to_units("0.25")
+        assert rpc.release_calls[0]["amount_units"] == ait_to_units("0.2")
 
     def test_bookkeeping_escrow_not_a_candidate(self, env):
         """No tx_hash_lock → no on-chain funds → the sweep never touches it."""

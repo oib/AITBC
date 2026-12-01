@@ -89,15 +89,22 @@ export function resolveArgs(step, deployed) {
 }
 
 /** Post-deploy calls per contract, executed while the deployer is still owner. */
-export function postDeployCalls(step, env) {
+export function postDeployCalls(step, env, deployerAddress) {
   const calls = [];
   switch (step.name) {
     case "ZKReceiptVerifier": {
-      // No Ownable: the deployer is the only authorizedVerifier at birth.
-      // OWNER_ADDRESS must be added explicitly or the disposable key is
-      // the sole admin forever.
+      // #3570: the deployer starts as admin and must hand everything to
+      // the Safe — add the Safe + zk admins as authorized verifiers,
+      // strip the deployer from the verifier set, then setAdmin(owner).
+      // Without the last two calls the disposable key keeps full admin.
       calls.push({ fn: "addAuthorizedVerifier", args: [env.owner] });
       for (const a of env.zkAdmins) calls.push({ fn: "addAuthorizedVerifier", args: [a] });
+      if (
+        deployerAddress &&
+        deployerAddress.toLowerCase() !== env.owner.toLowerCase()
+      )
+        calls.push({ fn: "removeAuthorizedVerifier", args: [deployerAddress] });
+      calls.push({ fn: "setAdmin", args: [env.owner] });
       break;
     }
     case "AIPowerRental":

@@ -18,6 +18,7 @@ from typing import Any
 from aitbc.crypto.signature_recovery import canonical_address
 
 from ..config import settings
+from ..metrics import record_pbft_vote
 from . import pbft_trace
 from .pbft import PBFTMessage, PBFTMessageType, _PbftBaseMixin, logger
 from .pbft_view_change import (
@@ -172,6 +173,20 @@ class _IntakeMixin(_PbftBaseMixin):
             return False
         return True
 
+    def _note_accepted_vote(self, message: PBFTMessage) -> None:
+        """#3804: count an intake-accepted vote per validator and phase.
+
+        The local validator's own votes are counted where gossip publishes
+        them (``_send_to_validator``); skipping that sender here keeps a
+        looped-back self-delivery from double-counting — PREPARE/COMMIT
+        self-messages die on the duplicate check before ``accepted`` anyway,
+        but PRE_PREPARE has no dedup and would count twice.
+        """
+        local = canonical_address(self._local_validator or "")
+        if local and canonical_address(message.sender) == local:
+            return
+        record_pbft_vote(self._chain_id, message.sender, message.message_type.value)
+
     async def _handle_pre_prepare_vote(self, message: PBFTMessage, key: str) -> None:
         if not self._is_scheduled_proposer(message.sender, message.sequence_number, message.view_number):
             logger.warning(
@@ -202,6 +217,7 @@ class _IntakeMixin(_PbftBaseMixin):
                 )
             await self._ensure_view_change_sent(message.sequence_number, message.view_number, message.block_hash)
         pbft_trace.accepted(message)
+        self._note_accepted_vote(message)
         self.state.pre_prepare_messages[key] = message
         self._message_event.set()  # noqa: unawaited-async - asyncio.Event.set is synchronous
         # As a validator, respond with a prepare for this pre-prepare
@@ -220,6 +236,7 @@ class _IntakeMixin(_PbftBaseMixin):
             pbft_trace.intake_drop("duplicate_prepare", message)
             return  # ignore duplicate prepare from same sender
         pbft_trace.accepted(message)
+        self._note_accepted_vote(message)
         self.state.prepared_messages[key].append(message)
         self._message_event.set()  # noqa: unawaited-async - asyncio.Event.set is synchronous
         if self._local_validator:
@@ -237,6 +254,7 @@ class _IntakeMixin(_PbftBaseMixin):
             pbft_trace.intake_drop("duplicate_commit", message)
             return  # ignore duplicate commit from same sender
         pbft_trace.accepted(message)
+        self._note_accepted_vote(message)
         self.state.committed_messages[key].append(message)
         self._message_event.set()  # noqa: unawaited-async - asyncio.Event.set is synchronous
         pp_digest = self._pre_prepare_digest(key)

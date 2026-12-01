@@ -17,14 +17,15 @@ Environment=PYTHONPATH=/opt/aitbc:/opt/aitbc/apps/agent-coordinator/src
 # therefore carry every variable the app needs; setup.sh consolidates
 # them at install time.
 EnvironmentFile=/etc/aitbc/aitbc-agent-coordinator.env
+# Keep the SIGHUP auth reload on the same file systemd reads at startup.
+Environment=AITBC_AUTH_ENV_FILES=/etc/aitbc/aitbc-agent-coordinator.env
 # Agent coordinator execution
-# Bind policy: internal service, loopback only (docs/deployment/NETWORK_POLICY.md).
-Environment=AGENT_COORDINATOR_BIND_HOST=127.0.0.1
 # DB files must not be world-readable (#3464).
 UMask=0077
 RuntimeDirectory=aitbc
 RuntimeDirectoryPreserve=yes
-ExecStart=/opt/aitbc/venv/bin/python /opt/aitbc/apps/agent-coordinator/aitbc-agent-coordinator-wrapper.py
+# Bind policy: internal service, loopback only (docs/deployment/NETWORK_POLICY.md).
+ExecStart=/opt/aitbc/venv/bin/python /opt/aitbc/apps/agent-coordinator/aitbc-agent-coordinator-wrapper.py --bind-host 127.0.0.1
 ExecReload=/bin/kill -HUP $MAINPID
 KillMode=mixed
 TimeoutStopSec=10
@@ -57,8 +58,8 @@ MemoryDenyWriteExecute=yes
 SystemCallArchitectures=native
 SystemCallFilter=@system-service
 # Security hardening (v0.5.0)
-ProtectSystem=full
-ReadWritePaths=/opt/aitbc /var/lib/aitbc /var/log/aitbc /run/aitbc
+ProtectSystem=strict
+ReadWritePaths=/var/lib/aitbc /var/log/aitbc /run/aitbc
 
 # Security hardening (v0.5.0)
 # WatchdogSec=30 # Disabled - requires application-level sd_notify support

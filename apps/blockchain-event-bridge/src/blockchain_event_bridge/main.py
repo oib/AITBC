@@ -45,10 +45,20 @@ app.mount("/metrics", metrics_app)
 
 @app.get("/health")
 def health_check() -> dict[str, object]:
-    """Health check endpoint."""
+    """Health check endpoint.
+
+    Reports unhealthy when a subscriber task has ended or the block-event
+    stream has gone stale (#3750) — ``bridge_running`` alone hid a ~2h
+    outage on hub.
+    """
+    if bridge_instance is None:
+        return {"status": "unhealthy", "service": "blockchain-event-bridge", "bridge_running": False}
+    details = bridge_instance.health_details()
+    healthy = bool(details.pop("healthy"))
     return create_simple_health_response(
         "blockchain-event-bridge",
-        bridge_running=bridge_instance is not None and bridge_instance.is_running,
+        status="healthy" if healthy else "unhealthy",
+        **details,
     )
 
 

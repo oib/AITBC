@@ -267,7 +267,7 @@ class TestExecution:
         proxy_calls = []
         seen_payloads = []
         monkeypatch.setattr(ate, "_ipfs_cat", swarm_broken)
-        monkeypatch.setattr(ate, "_coordinator_payload_cat", lambda tid: proxy_calls.append(tid) or b"proxy-audio")
+        monkeypatch.setattr(ate, "_coordinator_payload_cat", lambda tid, cid="": proxy_calls.append(tid) or b"proxy-audio")
         monkeypatch.setattr(ate, "_ipfs_add", lambda data, filename="r": "bafyResult")
         monkeypatch.setitem(
             ate.SERVICE_HANDLERS, "whisper", lambda req, payload: seen_payloads.append(payload) or b'{"text":"hi"}'
@@ -289,7 +289,7 @@ class TestExecution:
         self._setup_accept(executor, monkeypatch, task_id)
         proxy_calls = []
         monkeypatch.setattr(ate, "_ipfs_cat", lambda cid, **k: b"local-audio")
-        monkeypatch.setattr(ate, "_coordinator_payload_cat", lambda tid: proxy_calls.append(tid) or b"proxy")
+        monkeypatch.setattr(ate, "_coordinator_payload_cat", lambda tid, cid="": proxy_calls.append(tid) or b"proxy")
         monkeypatch.setattr(ate, "_ipfs_add", lambda data, filename="r": "bafyResult")
         monkeypatch.setitem(ate.SERVICE_HANDLERS, "whisper", lambda req, payload: b'{"text":"hi"}')
         monkeypatch.setattr(
@@ -496,6 +496,31 @@ class TestAgentSigningKey:
         monkeypatch.setenv("MINER_WALLET_KEY_FILE", "/nonexistent/key.json")
         key, address = ate._signing_material()
         assert key is None and address is None
+
+    def test_failed_key_read_is_not_cached(self, tmp_path, monkeypatch):
+        """#3685: a missing/unreadable key file must not pin (None, None) —
+        repairing the file signs again without a restart."""
+        key_file = tmp_path / "wallet.json"
+        monkeypatch.setenv("MINER_WALLET_KEY_FILE", str(key_file))
+        assert ate._signing_material() == (None, None)
+
+        pk, addr = _new_keypair()
+        key_file.write_text(json.dumps({"address": addr, "private_key": pk}))
+        key, address = ate._signing_material()
+        assert key == pk and address == addr
+
+    def test_invalid_key_file_is_not_cached(self, tmp_path, monkeypatch):
+        """#3685: same path, repaired content — an unreadable/invalid wallet
+        file must not pin (None, None) for identical inputs."""
+        key_file = tmp_path / "wallet.json"
+        key_file.write_text("not json")
+        monkeypatch.setenv("MINER_WALLET_KEY_FILE", str(key_file))
+        assert ate._signing_material() == (None, None)
+
+        pk, addr = _new_keypair()
+        key_file.write_text(json.dumps({"address": addr, "private_key": pk}))
+        key, address = ate._signing_material()
+        assert key == pk and address == addr
 
 
 class TestSignedEnvelopeSend:

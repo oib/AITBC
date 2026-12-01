@@ -583,6 +583,29 @@ fallback_pip_install() {
 }
 
 # ----------------------------------------------------------------------------
+# Step 2b: Code-tree ownership (#3686)
+# ----------------------------------------------------------------------------
+# Units run ProtectSystem=strict with no /opt/aitbc write path, so the
+# checkout must not be writable by the service user — on node2 the tree
+# was owned by `aitbc`, letting a compromised service rewrite every
+# unit's code. update.sh runs as root; enforcing root:root here keeps the
+# tree non-service-writable across pulls (git-created files are already
+# root-owned). Non-fatal: strict already denies the write at the unit
+# level; this is defense-in-depth for anything running outside systemd.
+harden_code_tree_ownership() {
+    log "Step 2b: Ensuring code tree is root-owned..."
+    if [ ! -d "$AITBC_ROOT" ]; then
+        warning "AITBC_ROOT $AITBC_ROOT missing — skipping ownership hardening"
+        return 0
+    fi
+    if chown -R root:root "$AITBC_ROOT" 2>/dev/null; then
+        success "Code tree root-owned ($AITBC_ROOT)"
+    else
+        warning "chown -R root:root $AITBC_ROOT failed — services still cannot write it under ProtectSystem=strict"
+    fi
+}
+
+# ----------------------------------------------------------------------------
 # Step 3: Relink systemd unit files
 # ----------------------------------------------------------------------------
 relink_systemd() {
@@ -1348,6 +1371,7 @@ main() {
     # interpreter) must stop the update here — relinking units and restarting
     # services into a broken venv is how a routine pull takes a node down.
     sync_venv || exit 1
+    harden_code_tree_ownership
     # relink_systemd aborts the update when a previously-linked aitbc-* unit
     # vanished — continuing into restarts with units dropped is worse than
     # stopping here.

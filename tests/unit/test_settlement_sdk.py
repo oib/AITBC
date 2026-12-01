@@ -13,6 +13,7 @@ Covers:
 
 from __future__ import annotations
 
+import hashlib
 from unittest.mock import MagicMock
 
 import httpx
@@ -115,8 +116,31 @@ class TestHashlock:
         assert verify_secret(secret, wrong_hashlock) is False
 
     def test_verify_secret_empty_secret(self) -> None:
-        hashlock = compute_hashlock("test")
+        secret = generate_secret()
+        hashlock = compute_hashlock(secret)
         assert verify_secret("", hashlock) is False
+
+    # #3582: the contract hashes the raw 32 secret bytes
+    # (sha256(abi.encodePacked(bytes32))), not the ASCII hex string.
+    # This vector is pinned identically in
+    # contracts/test/HtlcParity3582.t.sol — change both or neither.
+    HTLC_PARITY_SECRET = "a1b2c3d4e5f60718293a4b5c6d7e8f90" * 2
+    HTLC_PARITY_HASHLOCK = "6685009530c3e0f4488b95aae1639525821f4c5f660b3cb8da6bf474b09f7f37"
+
+    def test_compute_hashlock_evm_parity_vector(self) -> None:
+        assert compute_hashlock(self.HTLC_PARITY_SECRET) == self.HTLC_PARITY_HASHLOCK
+        # The pre-fix implementation hashed the ASCII hex string instead.
+        assert compute_hashlock(self.HTLC_PARITY_SECRET) != hashlib.sha256(self.HTLC_PARITY_SECRET.encode()).hexdigest()
+
+    def test_compute_hashlock_rejects_non_bytes32_secret(self) -> None:
+        for bad in ("", "a" * 63, "a" * 65, "zz" * 32):
+            with pytest.raises(ValueError):
+                compute_hashlock(bad)
+
+    def test_verify_secret_malformed_returns_false(self) -> None:
+        hashlock = compute_hashlock(generate_secret())
+        assert verify_secret("not-hex", hashlock) is False
+        assert verify_secret("a" * 63, hashlock) is False
 
 
 # ---------------------------------------------------------------------------

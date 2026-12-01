@@ -1,28 +1,27 @@
-from aitbc.constants import BLOCKCHAIN_RPC_URL
-from typing import Annotated
-
 """
 API Gateway main application
 Routes requests to microservices
 """
 
-import hmac  # noqa: E402
-import os  # noqa: E402
-import threading  # noqa: E402
-import time  # noqa: E402
-from collections.abc import AsyncIterator, Callable  # noqa: E402
-from typing import Any, TypeVar  # noqa: E402
-from contextlib import asynccontextmanager  # noqa: E402
+import hmac
+import ipaddress
+import os
+import threading
+import time
+from collections.abc import AsyncIterator, Callable
+from contextlib import asynccontextmanager
+from typing import Annotated, Any, TypeVar
 
-import httpx  # noqa: E402
-from fastapi import Depends, FastAPI, HTTPException, Request, Response, status  # noqa: E402
-from fastapi.responses import JSONResponse  # noqa: E402
-from fastapi.security import APIKeyHeader, HTTPAuthorizationCredentials, HTTPBearer  # noqa: E402
+import httpx
+from fastapi import Depends, FastAPI, HTTPException, Request, Response, status
+from fastapi.responses import JSONResponse
+from fastapi.security import APIKeyHeader, HTTPAuthorizationCredentials, HTTPBearer
 
-from aitbc.aitbc_logging import configure_logging, get_logger  # noqa: E402
-from aitbc.env_compat import market_getenv  # noqa: E402
-from aitbc.health_checks import create_simple_health_response  # noqa: E402
-from aitbc.middleware import (  # noqa: E402
+from aitbc.aitbc_logging import configure_logging, get_logger
+from aitbc.constants import BLOCKCHAIN_RPC_URL
+from aitbc.env_compat import market_getenv
+from aitbc.health_checks import create_simple_health_response
+from aitbc.middleware import (
     ErrorHandlerMiddleware,
     PerformanceLoggingMiddleware,
     RequestIDMiddleware,
@@ -261,6 +260,22 @@ _V2_SERVICE_URLS: dict[str, str] = {name: str(SERVICES[name]["base_url"]) for na
 _V2_SERVICE_URLS["chain"] = os.getenv("BLOCKCHAIN_RPC_URL", BLOCKCHAIN_RPC_URL)
 
 
+def _disabled_service_names() -> frozenset[str]:
+    """Service families switched off via ``GATEWAY_DISABLED_SERVICES`` (#3690).
+
+    A name disables itself and every ``<name>-*`` child entry, so ``market``
+    covers ``market-gpu`` … ``market-sync-offers`` and ``marketplace`` covers
+    its mirror set without listing sixteen spellings. Read per call like
+    ``GATEWAY_REQUIRED_SERVICES`` so the set can change without re-import.
+    """
+    return frozenset(s.strip() for s in os.getenv("GATEWAY_DISABLED_SERVICES", "").split(",") if s.strip())
+
+
+def _service_enabled(name: str) -> bool:
+    """False when ``name`` (or a ``<name>-*`` parent) is in the disabled set."""
+    return not any(name == d or name.startswith(d + "-") for d in _disabled_service_names())
+
+
 # SECRET-RELOAD-1 (#1776): reload JWT/API-key secrets from env files on SIGHUP.
 try:
     from aitbc.auth import install_auth_reload_signal as _install_auth_reload_signal
@@ -346,6 +361,7 @@ class _PreAuthIpLimiter:
     def __init__(self) -> None:
         self._windows: dict[str, tuple[float, int]] = {}
         self._lock = threading.Lock()
+        self._last_prune = 0.0
 
     @classmethod
     def _parse(cls, spec: str) -> tuple[int, float]:
@@ -370,8 +386,18 @@ class _PreAuthIpLimiter:
             limit, period = 60, 60.0
         now = time.monotonic()
         with self._lock:
-            if len(self._windows) > self._MAX_KEYS:
-                self._windows = {k: v for k, v in self._windows.items() if now - v[0] < period}
+            if len(self._windows) >= self._MAX_KEYS:
+                # #3692: the old code rebuilt the whole dict under the lock
+                # on EVERY request past the cap (~10ms at 100k keys) and a
+                # saturated window never shrank. Prune expired entries at
+                # most once per period, then evict oldest-inserted windows
+                # until the bound is real — a rotating-address flood gets a
+                # bounded dict, not an O(n) lock hold per request.
+                if now - self._last_prune >= period:
+                    self._windows = {k: v for k, v in self._windows.items() if now - v[0] < period}
+                    self._last_prune = now
+                while len(self._windows) >= self._MAX_KEYS:
+                    self._windows.pop(next(iter(self._windows)))
             start, count = self._windows.get(key, (now, 0))
             if now - start >= period:
                 start, count = now, 0
@@ -395,6 +421,26 @@ except (TypeError, ValueError):
     PREAUTH_RATE_LIMIT = "60/minute"
 
 
+def _preauth_bucket_key(host: str) -> str:
+    """Rate-limit bucket key for a client host (#3692).
+
+    IPv6 clients collapse to their /64 — keying on the full address let
+    source rotation inside one prefix mint a fresh window per request and
+    fill the limiter's key cap. IPv4-mapped IPv6 normalizes to the IPv4
+    spelling so ``::ffff:a.b.c.d`` shares the v4 bucket. Non-IP hosts
+    (shouldn't occur post-realip) pass through unchanged.
+    """
+    try:
+        ip = ipaddress.ip_address(host)
+    except ValueError:
+        return host
+    if ip.version != 6:
+        return host
+    if ip.ipv4_mapped is not None:
+        return str(ip.ipv4_mapped)
+    return str(ipaddress.ip_network(f"{ip}/64", strict=False).network_address)
+
+
 def pre_auth_ip_limit(request: Request) -> None:
     """Coarse per-IP rate limit evaluated before gateway auth.
 
@@ -404,7 +450,7 @@ def pre_auth_ip_limit(request: Request) -> None:
     route so this bucket counts first; the identity-keyed post-auth bucket
     is unchanged.
     """
-    key = request.client.host if request.client else "unknown"
+    key = _preauth_bucket_key(request.client.host) if request.client else "unknown"
     if not _PREAUTH_LIMITER.check(key, PREAUTH_RATE_LIMIT):
         raise HTTPException(status_code=status.HTTP_429_TOO_MANY_REQUESTS, detail="Rate limit exceeded")
 
@@ -460,6 +506,17 @@ def record_failure(service_name: str) -> None:
         logger.warning("Circuit breaker opened")
 
 
+def release_probe(service_name: str) -> None:
+    """Release a half-open probe slot without recording an upstream outcome.
+
+    A caller-shaped request error (malformed headers/URL) never reaches the
+    upstream, so the probe proved nothing — clearing ``probe_in_flight``
+    lets the next request try again instead of wedging the breaker shut or
+    counting a phantom upstream failure (#3691).
+    """
+    circuit_breaker_state[service_name]["probe_in_flight"] = False
+
+
 def note_upstream_response(service_name: str, status_code: int) -> None:
     """Settle breaker state once an upstream response has been received.
 
@@ -484,6 +541,12 @@ def note_upstream_response(service_name: str, status_code: int) -> None:
     if BREAKER_COUNT_5XX and status_code >= 500:
         record_failure(service_name)
     elif status_code < 500:
+        # #3688: a request admitted before the breaker opened must not reset
+        # an OPEN breaker's clock — last_failure_time=None can never satisfy
+        # the half-open timeout, so the reset latched the breaker shut
+        # forever. Forgiveness applies only while the breaker is closed.
+        if state["is_open"]:
+            return
         state["failures"] = 0
         state["last_failure_time"] = None
 
@@ -497,7 +560,11 @@ def health() -> dict[str, str]:
 @app.get("/services", dependencies=[Depends(verify_auth)])
 def list_services() -> dict[str, dict[str, object]]:
     """List registered services"""
-    return {service_name: {"prefix": config["prefix"], "url": config["base_url"]} for service_name, config in SERVICES.items()}
+    return {
+        service_name: {"prefix": config["prefix"], "url": config["base_url"]}
+        for service_name, config in SERVICES.items()
+        if _service_enabled(service_name)
+    }
 
 
 @app.get("/v2", dependencies=[Depends(verify_auth)])
@@ -514,6 +581,7 @@ def api_v2_index() -> dict[str, object]:
         "services": {
             name: {"prefix": f"/api/v2/{name}", "url": url, "env": _V2_SERVICE_ENV[name]}
             for name, url in sorted(_V2_SERVICE_URLS.items())
+            if _service_enabled(name)
         },
     }
 
@@ -541,8 +609,10 @@ async def ready() -> Response:
             },
         )
     required = [s.strip() for s in os.getenv("GATEWAY_REQUIRED_SERVICES", "").split(",") if s.strip()]
-    upstreams: dict[str, str] = {name: str(cfg["base_url"]) for name, cfg in SERVICES.items()}
-    upstreams.update(_V2_SERVICE_URLS)
+    # Disabled families are not upstreams — requiring one fails closed as an
+    # unknown service rather than passing silently.
+    upstreams: dict[str, str] = {name: str(cfg["base_url"]) for name, cfg in SERVICES.items() if _service_enabled(name)}
+    upstreams.update({name: url for name, url in _V2_SERVICE_URLS.items() if _service_enabled(name)})
     failed: list[str] = []
     for name in required:
         base = upstreams.get(name)

@@ -29,7 +29,8 @@ contract AgentDAOExecuteTimelock3591Test is Test {
 
         token.mint(voter, 4_000e18);
         token.mint(address(0x99), 96_000e18);
-        vm.roll(block.number + 1);
+        // #3586: timestamp clock — age checkpoints past clock()-1.
+        vm.warp(block.timestamp + 10);
     }
 
     function _propose(AgentDAO.ProposalType t, string memory desc)
@@ -50,10 +51,10 @@ contract AgentDAOExecuteTimelock3591Test is Test {
     function _passAndQueue(uint256 pid, address[] memory t, uint256[] memory v, bytes[] memory c, string memory desc)
         internal
     {
-        vm.roll(block.number + 8000); // Active
+        vm.warp(block.timestamp + 90_000); // Active (past the 86400s delay)
         vm.prank(voter);
         dao.castVote(pid, 1);
-        vm.roll(block.number + 60000); // past period -> Succeeded
+        vm.warp(block.timestamp + 620_000); // past period -> Succeeded
         dao.queue(t, v, c, keccak256(bytes(desc)));
     }
 
@@ -90,8 +91,10 @@ contract AgentDAOExecuteTimelock3591Test is Test {
         dao.queue(t, v, c, keccak256(bytes("emergency")));
 
         // deployer + two added signers reach multiSigRequired = 3.
+        vm.startPrank(address(timelock)); // #3601: signer administration is timelock-owned
         dao.addMultiSigSigner(address(0xA1));
         dao.addMultiSigSigner(address(0xA2));
+        vm.stopPrank();
         dao.approveMultiSig(pid);
         vm.prank(address(0xA1));
         dao.approveMultiSig(pid);
@@ -104,10 +107,10 @@ contract AgentDAOExecuteTimelock3591Test is Test {
     }
 
     function _passAndQueueVoteOnly(uint256 pid) internal {
-        vm.roll(block.number + 8000);
+        vm.warp(block.timestamp + 90_000); // Active
         vm.prank(voter);
         dao.castVote(pid, 1);
-        vm.roll(block.number + 60000);
+        vm.warp(block.timestamp + 620_000); // past period -> Succeeded
     }
 
     // Pin 3: queue() rejects proposals that never went through the typed

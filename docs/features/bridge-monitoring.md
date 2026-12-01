@@ -14,7 +14,6 @@ Start bridge monitoring on startup
 
 - `apps/wallet/src/wallet_app/bridge/bridge_monitor.py` — ETH-AIT Bridge Monitor Polls Ethereum RPC for incoming ETH transactions to the bridge wallet address...
 - `apps/blockchain-node/src/aitbc_chain/network/bridge_manager.py` — Bridge Manager Manages island bridging with manual approval for federated mesh
-- `apps/bridge-monitor/aitbc-bridge-monitor-wrapper.py` — Bridge monitor service wrapper.
 - `apps/blockchain-event-bridge/src/blockchain_event_bridge/bridge.py` — Core bridge logic for blockchain event to agent trigger mapping.
 - `Blockchain Node` exposes `POST /rpc/islands/bridge` (operation `request_bridge_route_rpc_islands_bridge_post`) — Request a bridge to another island
 - `Blockchain Node` exposes `POST /rpc/chains/start` (operation `start_chain_route_rpc_chains_start_post`) — Start a secondary chain (v0.6.4)

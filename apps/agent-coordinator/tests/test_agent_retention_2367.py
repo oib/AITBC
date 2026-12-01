@@ -15,6 +15,7 @@ from __future__ import annotations
 import os
 from datetime import UTC, datetime, timedelta
 from types import SimpleNamespace
+from unittest.mock import AsyncMock
 from uuid import uuid4
 
 import pytest
@@ -73,9 +74,18 @@ async def _register_inactive(registry: AgentRegistry, agent_id: str = AGENT_ID, 
 
 
 def _signed_headers(agent_id: str, account=ACCOUNT) -> dict[str, str]:
+    from aitbc.crypto.agent_envelope import request_body_digest
+
     ts = datetime.now(UTC).isoformat()
     nc = uuid4().hex
-    claim = request_claim(agent_id=agent_id, timestamp=ts, nonce=nc)
+    claim = request_claim(
+        agent_id=agent_id,
+        timestamp=ts,
+        nonce=nc,
+        method="GET",
+        path="/v1/agents/x",
+        body_sha256=request_body_digest(None),
+    )
     return {
         "X-Agent-Id": agent_id,
         "X-Agent-Signature": sign_request_claim(claim, account.key.hex()),
@@ -85,7 +95,14 @@ def _signed_headers(agent_id: str, account=ACCOUNT) -> dict[str, str]:
 
 
 def _request(headers: dict[str, str]):
-    return SimpleNamespace(headers=headers)
+    # #3425: signed_headers_principal binds method/path/body — the mock
+    # request must carry the same values the claim was signed over.
+    return SimpleNamespace(
+        headers=headers,
+        method="GET",
+        url=SimpleNamespace(path="/v1/agents/x"),
+        body=AsyncMock(return_value=b""),
+    )
 
 
 class TestRetainedAgentReadAuth:

@@ -11,6 +11,9 @@ import fs from "node:fs";
 import path from "node:path";
 import Safe from "@safe-global/protocol-kit";
 import { createPublicClient, custom, decodeErrorResult, getAddress, http } from "viem";
+import { assertKeyFileMode } from "../deployer-key-file.js";
+
+export { assertKeyFileMode };
 
 export const SEPOLIA_CHAIN_ID = 11155111;
 export const SIGNER_COUNT = 3;
@@ -72,13 +75,6 @@ export function readSignerKey(keysDir, n) {
     throw new Error(`${file} does not look like a raw secp256k1 key`);
   }
   return `0x${raw}`;
-}
-
-/** A key file must be mode 0600 — any group or other bit refuses the read. */
-export function assertKeyFileMode(file) {
-  if (fs.statSync(file).mode & 0o077) {
-    throw new Error(`${file} has group/other permission bits set — key files must be mode 0600`);
-  }
 }
 
 /**
