@@ -30,7 +30,8 @@ contract AgentDAOBondClaim3595Test is Test {
         token.mint(voter, 4_000e18);
         token.mint(challenger, 2_000e18);
         token.mint(address(0x99), 96_000e18);
-        vm.roll(block.number + 1);
+        // #3586: timestamp clock — age checkpoints past clock()-1.
+        vm.warp(block.timestamp + 10);
     }
 
     function _propose() internal returns (uint256 pid) {
@@ -52,11 +53,14 @@ contract AgentDAOBondClaim3595Test is Test {
         vm.stopPrank();
     }
 
-    /// Drive a proposal to Defeated: roll past the 7200+50400-block
+    /// Drive a proposal to Defeated: warp past the 86400+604800-second
     /// voting window but stay inside the challenge-resolution timeout
-    /// (challengeEnd + 216000 blocks) so unresolved challenges still block.
+    /// (challengeEnd + 2592000s) so unresolved challenges still block.
+    /// Timeline from propose at T: deadline T+691200, challengeEnd
+    /// T+259200, resolution deadline T+2851200 — +700000 lands Defeated
+    /// inside the timeout.
     function _defeat(uint256 pid) internal {
-        vm.roll(block.number + 100_000);
+        vm.warp(block.timestamp + 700_000);
         assertEq(uint256(dao.state(pid)), uint256(IGovernor.ProposalState.Defeated));
     }
 
@@ -130,8 +134,9 @@ contract AgentDAOBondClaim3595Test is Test {
         _challenge(pid);
         _defeat(pid);
 
-        // Past challengeEnd + 216000-block resolution timeout.
-        vm.roll(block.number + 150_000);
+        // Past challengeEnd + 2592000s resolution timeout (deadline was
+        // ~T+2851200; _defeat left us at ~T+700010).
+        vm.warp(block.timestamp + 2_200_000);
         dao.claimBond(pid);
         // proposer: 3000 + 1000 slash + 1000 bond; challenger keeps 1000.
         assertEq(token.balanceOf(voter), 5_000e18);
@@ -158,16 +163,16 @@ contract AgentDAOBondClaim3595Test is Test {
         vm.stopPrank();
         _challenge(pid);
 
-        // Pass the vote on the block clock (#3596): challengeEnd ≈
-        // proposeBlock + 21600, so roll past it (still inside the
-        // 50400-block voting period) to lift the freeze, vote, then roll
-        // past the deadline -> Succeeded.
-        vm.roll(block.number + 22000);
+        // Pass the vote on the timestamp clock (#3586): challengeEnd =
+        // snapshot.timestamp + 86400 + 172800 = ~T+259200, so warp past
+        // it (still inside the 604800s voting period) to lift the freeze,
+        // vote, then warp past the deadline -> Succeeded.
+        vm.warp(block.timestamp + 300_000);
         vm.prank(voter);
         dao.castVote(pid, 1);
         vm.prank(challenger);
         dao.castVote(pid, 1); // 6000 >= 4% quorum of 102000
-        vm.roll(block.number + 40000); // past votingPeriod -> Succeeded
+        vm.warp(block.timestamp + 450_000); // past votingPeriod -> Succeeded
         assertEq(uint256(dao.state(pid)), uint256(IGovernor.ProposalState.Succeeded));
 
         // Schedule the identical batch directly on the timelock — the
@@ -179,7 +184,7 @@ contract AgentDAOBondClaim3595Test is Test {
         vm.warp(block.timestamp + 1);
         timelock.scheduleBatch(t, v, c, bytes32(0), bytes20(address(dao)) ^ descHash, 0);
 
-        // Within the resolution timeout (challengeEnd + 216000 blocks):
+        // Within the resolution timeout (challengeEnd + 2592000s):
         // execute is blocked BEFORE the proposer bond can settle.
         vm.expectRevert("Challenge unresolved");
         dao.execute(pid);
@@ -187,7 +192,8 @@ contract AgentDAOBondClaim3595Test is Test {
         // Past the timeout: the challenge is treated as rejected —
         // challenger bond slashed to proposer, proposal bond refunded,
         // proposal executes, and no later ruling can pay twice.
-        vm.roll(block.number + 200000);
+        // (~T+750010 now; deadline ~T+2851200.)
+        vm.warp(block.timestamp + 2_200_000);
         dao.execute(pid);
         assertEq(uint256(dao.state(pid)), uint256(IGovernor.ProposalState.Executed));
         assertEq(token.balanceOf(voter), 5_000e18); // 3000 + 1000 slash + 1000 refund
@@ -209,7 +215,7 @@ contract AgentDAOBondClaim3595Test is Test {
         _challenge(pid);
         _defeat(pid);
 
-        vm.roll(block.number + 150000); // past challengeEnd + 216000 blocks
+        vm.warp(block.timestamp + 2_200_000); // past challengeEnd + 2592000s
         vm.prank(address(timelock));
         vm.expectRevert("Challenge resolution expired");
         dao.resolveChallenge(pid, true);

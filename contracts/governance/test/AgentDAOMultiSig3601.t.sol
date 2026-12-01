@@ -31,7 +31,8 @@ contract AgentDAOMultiSig3601Test is Test {
 
         token.mint(voter, 4_000e18);
         token.mint(address(0x99), 96_000e18);
-        vm.roll(block.number + 1);
+        // #3586: timestamp clock — age checkpoints past clock()-1.
+        vm.warp(block.timestamp + 10);
     }
 
     function _addSigner(address s) internal {
