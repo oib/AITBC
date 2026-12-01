@@ -657,6 +657,14 @@ setup_service_users() {
         fi
     done
 
+    # Hermes runs under a private user and group, unlike shared service users.
+    if ! getent group aitbc-hermes >/dev/null 2>&1; then
+        groupadd --system aitbc-hermes
+    fi
+    if ! id aitbc-hermes >/dev/null 2>&1; then
+        useradd --system --shell /bin/false --gid aitbc-hermes --home-dir "${AITBC_DATA_DIR}/hermes" aitbc-hermes
+    fi
+
     # Add supplementary groups for specialized users
     if id aitbc-gpu >/dev/null 2>&1; then
         log "Adding aitbc-gpu to video group..."
@@ -673,15 +681,13 @@ setup_service_users() {
     log "Creating service-specific directories..."
     mkdir -p ${AITBC_DATA_DIR}/wallets
     mkdir -p ${AITBC_DATA_DIR}/whisper-cache
-    mkdir -p ${AITBC_DATA_DIR}/hermes
+    install -d -o aitbc-hermes -g aitbc-hermes -m 0700 "${AITBC_DATA_DIR}/hermes"
 
     # Set ownership for service-specific directories
     chown -R aitbc-wallet:aitbc-services ${AITBC_DATA_DIR}/wallets
     chown -R aitbc-public:aitbc-services ${AITBC_DATA_DIR}/whisper-cache
-    chown -R aitbc:aitbc ${AITBC_DATA_DIR}/hermes
     chmod 750 ${AITBC_DATA_DIR}/wallets
     chmod 750 ${AITBC_DATA_DIR}/whisper-cache
-    chmod 750 ${AITBC_DATA_DIR}/hermes
 
     # Fix data directory ownership now that aitbc user exists
     # (setup_runtime_directories runs before this step, so chown may have been skipped)
@@ -1460,6 +1466,65 @@ EOF
         }
     else
         warning "load-keystore-secrets.sh not found, skipping runtime secrets generation"
+    fi
+
+    # #3464: the agent-coordinator unit loads ONLY $AGENT_COORD_ENV — the
+    # shared env files stay off its process so cluster credentials it
+    # never uses (faucet/treasury signing material aside, the RPC and
+    # coordinator keys it does use must live here). Consolidate every
+    # app-read variable that still arrives via the shared files.
+    # Precedence mirrors the old unit order (blockchain.env, node.env,
+    # blockchain-secrets.env — later files won), so probe secrets first.
+    local _agent_coord_keys=(
+        REDIS_URL BLOCKCHAIN_RPC_URL BLOCKCHAIN_RPC_API_KEY
+        BLOCKCHAIN_RPC_SETTLEMENT_API_KEY COORDINATOR_API_KEY
+        FOLLOWER_API_KEY CHAIN_ID
+    )
+    local _agent_coord_key _shared_env _shared_line
+    for _agent_coord_key in "${_agent_coord_keys[@]}"; do
+        grep -q "^${_agent_coord_key}=" "$AGENT_COORD_ENV" && continue
+        for _shared_env in \
+            "${AITBC_ETC_DIR}/blockchain-secrets.env" \
+            "${AITBC_ETC_DIR}/node.env" \
+            "${AITBC_ETC_DIR}/blockchain.env"; do
+            [ -f "$_shared_env" ] || continue
+            _shared_line=$(grep "^${_agent_coord_key}=" "$_shared_env" 2>/dev/null | tail -1) || true
+            if [ -n "$_shared_line" ]; then
+                printf '%s\n' "$_shared_line" >> "$AGENT_COORD_ENV"
+                break
+            fi
+        done
+    done
+    chmod 600 "$AGENT_COORD_ENV"
+
+    # #3701: the bridge-monitor unit likewise loads ONLY its own env
+    # file — the shared env files carry cluster credentials the monitor
+    # never uses. Consolidate the non-secret variables it does read
+    # (BLOCKCHAIN_RPC_URL, CHAIN_ID, GENESIS_WALLET_ADDRESS). The legacy
+    # GENESIS_WALLET_PRIVATE_KEY payout fallback is deliberately NOT
+    # copied: BRIDGE_PAYOUT_PRIVATE_KEY is the supported credential and
+    # a fresh install must provision it explicitly.
+    # Old unit order was blockchain.env, -blockchain-secrets.env,
+    # node.env, aitbc-bridge-monitor.env (later files won), so probe
+    # node.env first, then secrets, then the base file.
+    local BRIDGE_MON_ENV="${AITBC_ETC_DIR}/aitbc-bridge-monitor.env"
+    if [ -f "$BRIDGE_MON_ENV" ]; then
+        local _bridge_mon_keys=(BLOCKCHAIN_RPC_URL CHAIN_ID GENESIS_WALLET_ADDRESS)
+        local _bridge_mon_key _shared_env _shared_line
+        for _bridge_mon_key in "${_bridge_mon_keys[@]}"; do
+            grep -q "^${_bridge_mon_key}=" "$BRIDGE_MON_ENV" && continue
+            for _shared_env in \
+                "${AITBC_ETC_DIR}/node.env" \
+                "${AITBC_ETC_DIR}/blockchain-secrets.env" \
+                "${AITBC_ETC_DIR}/blockchain.env"; do
+                [ -f "$_shared_env" ] || continue
+                _shared_line=$(grep "^${_bridge_mon_key}=" "$_shared_env" 2>/dev/null | tail -1) || true
+                if [ -n "$_shared_line" ]; then
+                    printf '%s\n' "$_shared_line" >> "$BRIDGE_MON_ENV"
+                    break
+                fi
+            done
+        done
     fi
 
     # Restore the caller's umask so secret-write scoping cannot leak into

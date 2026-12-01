@@ -17,6 +17,8 @@ from typing import Any, TypeVar, cast
 
 from aitbc.aitbc_logging import get_logger
 
+from ..atomic_file import atomic_write_text
+
 logger = get_logger(__name__)
 
 _PersistedMethod = TypeVar("_PersistedMethod", bound=Callable[..., Any])
@@ -243,10 +245,9 @@ class DisputeResolutionContract:
             "votes": {str(k): [asdict(v) for v in vs] for k, vs in self.votes.items()},
         }
         try:
-            path.parent.mkdir(parents=True, exist_ok=True)
-            tmp = path.with_name(path.name + ".tmp")
-            tmp.write_text(json.dumps(payload))
-            os.replace(tmp, path)
+            # #3137: pid-unique tmp — the unlocked fallback path can still
+            # race a second writer during restart overlap.
+            atomic_write_text(path, json.dumps(payload))
         except OSError as e:
             logger.error("Failed to persist dispute state to %s: %s", path, e)
             return False

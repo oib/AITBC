@@ -43,6 +43,10 @@ class ReceiptVerificationModel(BaseModel):
     miner_signature: SignatureValidationModel
     coordinator_attestations: list[SignatureValidationModel]
     all_valid: bool
+    # #3296: the SDK's policy verdicts (missing attestation, no trust set,
+    # job_id mismatch) — previously dropped, which is how all_valid could
+    # read True on a receipt the SDK itself rejects.
+    policy_reasons: list[str] = Field(default_factory=list)
 
 
 class ReceiptVerifyResponse(BaseModel):
@@ -62,6 +66,7 @@ def from_validation_result(result: Any) -> ReceiptVerificationModel:
         miner_signature=_signature_to_model(result.miner_signature),
         coordinator_attestations=[_signature_to_model(att) for att in result.coordinator_attestations],
         all_valid=result.all_valid,
+        policy_reasons=list(getattr(result, "policy_reasons", None) or []),
     )
 
 

@@ -729,10 +729,10 @@
 | `POST` | `/v1/miners/{miner_id}/jobs/{job_id}/complete` | Complete job execution |
 | `POST` | `/v1/miners/{miner_id}/jobs/{job_id}/fail` | Report job failure |
 | `GET` | `/v1/ml-zk/circuits` | List Ml Circuits |
-| `POST` | `/v1/ml-zk/prove/modular` | Prove Modular Ml |
-| `POST` | `/v1/ml-zk/prove/training` | Prove Ml Training |
-| `POST` | `/v1/ml-zk/verify/inference` | Verify Ml Inference |
-| `POST` | `/v1/ml-zk/verify/training` | Verify Ml Training |
+| `POST` | `/v1/ml-zk/prove/modular` | ML proof endpoint retired |
+| `POST` | `/v1/ml-zk/prove/training` | ML proof endpoint retired |
+| `POST` | `/v1/ml-zk/verify/inference` | ML proof endpoint retired |
+| `POST` | `/v1/ml-zk/verify/training` | ML proof endpoint retired |
 | `GET` | `/v1/monitoring/dashboard` | Enhanced Services Dashboard |
 | `GET` | `/v1/monitoring/dashboard/metrics` | System Metrics |
 | `GET` | `/v1/monitoring/dashboard/summary` | Services Summary |

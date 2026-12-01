@@ -13,6 +13,7 @@ from __future__ import annotations
 import grp
 import json
 import logging
+import os
 import signal
 import socket
 import stat
@@ -28,7 +29,7 @@ from .audit import audit_line
 from .config import Config
 from .ledger import DailyLedger
 from .policy import PaymentRequest, Refused, check_amount, check_recipient, load_allowlist, parse_request
-from .signer import Signer
+from .signer import Signer, SubmissionRejected
 
 PeerCred = tuple[int, int, int]  # (pid, uid, gid)
 
@@ -75,9 +76,27 @@ def _sigterm_exit(signum, frame):  # noqa: ARG001 - signal handler signature
     raise SystemExit(0)
 
 
-def _peer_allowed(peer: PeerCred, group_gid: int) -> bool:
+def _peer_allowed(
+    peer: PeerCred,
+    group_gid: int,
+    groups_fn: Callable[[int, int], list[int]] | None = None,
+) -> bool:
+    """uid 0, or the peer's group set contains ``group_gid``.
+
+    SO_PEERCRED reports only the process's primary gid; the runbook
+    onboards callers with ``usermod -aG`` — a SUPPLEMENTARY membership
+    the primary-only check refused (#3493). Supplementary groups are
+    resolved with getgrouplist(uid, gid); an unresolvable group set
+    fails closed.
+    """
     _pid, uid, gid = peer
-    return uid == 0 or gid == group_gid
+    if uid == 0 or gid == group_gid:
+        return True
+    try:
+        gids = (groups_fn or os.getgrouplist)(uid, gid)
+    except Exception:  # noqa: BLE001 - fail closed: nobody is admitted on an unresolvable group set
+        return False
+    return group_gid in gids
 
 
 def _audit_conn_event(config: Config, peer: PeerCred, *, result: str, reason: str) -> None:
@@ -208,10 +227,32 @@ def _admit_or_replay(config: Config, ledger: DailyLedger, req: PaymentRequest) -
     if admit_kind == "over_cap":
         raise Refused("over_day_cap")
     if admit_kind == "replay":
-        return None, {"ok": True, "result": "signed", "tx_hash": prior_hash or "-"}
+        # Marked as a replay, not a fresh sign (#3492): the reply and the
+        # audit line must not look like a new transfer, or a caller who
+        # meant a separate payment is told it paid and reconciliation
+        # counts one transfer twice.
+        return None, {"ok": True, "result": "replay", "tx_hash": prior_hash or "-"}
     if admit_kind == "in_flight":
         raise Refused("send_in_flight")
     return row_id, None
+
+
+def _dry_run_verdict(config: Config, ledger: DailyLedger, req: PaymentRequest) -> dict[str, Any]:
+    """Answer what the real request would do, without admitting or signing.
+
+    #3500: a dry run must surface the dedupe/in-flight verdict too, not
+    # just the cap — same order as ``_admit_or_replay``: dedupe first,
+    # cap second. Writes nothing: no ledger row, no audit intent line
+    # beyond the caller's own result record.
+    """
+    dup_kind, dup_hash = ledger.lookup_duplicate(memo=req.memo, to_addr=req.to, amount_units=req.amount_units)
+    if dup_kind == "in_flight":
+        raise Refused("send_in_flight")
+    if dup_kind == "replay":
+        return {"ok": True, "result": "dry_run_replay", "tx_hash": dup_hash or "-"}
+    if ledger.spent_last_24h() + req.amount_units > config.max_per_day:
+        raise Refused("over_day_cap")
+    return {"ok": True, "result": "dry_run_pass"}
 
 
 def handle_request(
@@ -236,14 +277,15 @@ def handle_request(
         check_amount(req, max_per_tx=config.max_per_tx)
         check_recipient(req, load_allowlist(config.allow_file))
         if req.dry_run:
-            if ledger.spent_last_24h() + req.amount_units > config.max_per_day:
-                raise Refused("over_day_cap")
-            result, reason = "dry_run_pass", "-"
-            return {"ok": True, "result": result}
+            verdict = _dry_run_verdict(config, ledger, req)
+            tx_hash = str(verdict.get("tx_hash", "-"))
+            result = str(verdict["result"])
+            reason = "-"
+            return verdict
         row_id, replay = _admit_or_replay(config, ledger, req)
         if replay is not None:
             tx_hash = str(replay["tx_hash"])
-            result, reason = "signed", "-"
+            result, reason = "replay", "-"
             return replay
         # The intent line must exist before the send — a payment with no
         # audit record is worse than a refused one, so refuse when it
@@ -269,6 +311,13 @@ def handle_request(
     except Refused as e:
         log.warning("sign request refused: %s: %s", type(e).__name__, e.reason)
         result, reason = "refused", e.reason
+        return {"ok": False, "result": result, "reason": reason}
+    except SubmissionRejected as e:
+        # The node answered 4xx before acceptance — a definite refusal the
+        # caller can act on, not error/internal (#3495). The cap row was
+        # already released by _sign_and_record (not ambiguous).
+        log.warning("sign request refused by node: %s", e)
+        result, reason = "refused", "node_rejected"
         return {"ok": False, "result": result, "reason": reason}
     except Exception as e:  # noqa: BLE001 - fail closed: the wire answer never leaks internals
         # refuse with a generic reason, never leak internals --
@@ -308,33 +357,54 @@ class OpsSignerServer:
         *,
         creds_fn: Callable[[socket.socket], PeerCred] = peer_credentials,
         group_gid_fn: Callable[[str], int] | None = None,
+        groups_fn: Callable[[int, int], list[int]] | None = None,
     ) -> None:
         self.config = config
         self._creds_fn = creds_fn
         self._group_gid_fn = group_gid_fn or (lambda name: grp.getgrnam(name).gr_gid)
+        self._groups_fn = groups_fn
         self.ledger = DailyLedger(config.ledger_path)
         self.signer = Signer(config)
         self._sock: socket.socket | None = None
         self._stopping = False
+        # Bounds concurrent handler threads (#3499): each accepted conn
+        # used to spawn an unbounded daemon thread, so stalled peers
+        # pinned threads without limit.
+        self._handler_slots = threading.BoundedSemaphore(config.max_handlers)
+
+    def _serve_conn_slot(self, conn: socket.socket) -> None:
+        try:
+            self._serve_conn(conn)
+        finally:
+            self._handler_slots.release()
 
     def _serve_conn(self, conn: socket.socket) -> None:
         with conn:
+            # Per-connection deadline (#3499): an idle or stalled peer
+            # must not hold the handler thread open indefinitely.
+            conn.settimeout(self.config.conn_timeout)
             try:
                 peer = self._creds_fn(conn)
                 gid = self._group_gid_fn(self.config.peer_group)
-                if not _peer_allowed(peer, gid):
+                if not _peer_allowed(peer, gid, self._groups_fn):
                     _audit_conn_event(self.config, peer, result="refused", reason="peer_not_in_group")
                     conn.sendall(b'{"ok":false,"result":"refused","reason":"peer_not_in_group"}\n')
                     _drain_before_close(conn)
                     return
                 chunks: list[bytes] = []
-                while sum(len(c) for c in chunks) <= self.config.max_request_bytes:
-                    data = conn.recv(4096)
-                    if not data:
-                        break
-                    chunks.append(data)
-                    if b"\n" in data:
-                        break
+                try:
+                    while sum(len(c) for c in chunks) <= self.config.max_request_bytes:
+                        data = conn.recv(4096)
+                        if not data:
+                            break
+                        chunks.append(data)
+                        if b"\n" in data:
+                            break
+                except socket.timeout:
+                    # Idle past conn_timeout — audited like every other
+                    # connection outcome, then the thread exits (#3499).
+                    _audit_conn_event(self.config, peer, result="error", reason="read_timeout")
+                    return
                 try:
                     payload = json.loads(b"".join(chunks).strip() or b"{}")
                 except ValueError:
@@ -395,7 +465,18 @@ class OpsSignerServer:
                 pass  # not the main thread (tests) -- callers use stop()
             while not self._stopping:
                 conn, _ = sock.accept()
-                threading.Thread(target=self._serve_conn, args=(conn,), daemon=True).start()
+                if not self._handler_slots.acquire(blocking=False):
+                    # All handler slots busy — refuse fast instead of
+                    # pinning another unbounded thread (#3499). The
+                    # client sees a normal refused reply and can retry.
+                    try:
+                        conn.sendall(b'{"ok":false,"result":"refused","reason":"busy"}\n')
+                    except OSError:
+                        pass
+                    _drain_before_close(conn)
+                    conn.close()
+                    continue
+                threading.Thread(target=self._serve_conn_slot, args=(conn,), daemon=True).start()
         finally:
             sock.close()
             if bound:
@@ -405,8 +486,13 @@ class OpsSignerServer:
                     pass
 
 
-def request(sock_path: str, payload: dict, timeout: float = 15.0) -> dict:
-    """Client helper for the runbook's canary/dry-run commands."""
+def request(sock_path: str, payload: dict, timeout: float = 15.0, max_reply_bytes: int = 65_536) -> dict:
+    """Client helper for the runbook's canary/dry-run commands.
+
+    The reply is one small JSON line; ``max_reply_bytes`` bounds the read
+    so a wedged or hostile peer cannot stream an unbounded body into the
+    caller (#3500).
+    """
     with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as s:
         s.settimeout(timeout)
         s.connect(sock_path)
@@ -414,5 +500,7 @@ def request(sock_path: str, payload: dict, timeout: float = 15.0) -> dict:
         out = b""
         while chunk := s.recv(4096):
             out += chunk
+            if len(out) > max_reply_bytes:
+                raise ValueError(f"ops-signer reply exceeded {max_reply_bytes} bytes")
         result: dict = json.loads(out)
         return result

@@ -134,6 +134,14 @@ repos:
         always_run: true
         stages: [pre-commit]
 
+      - id: check-docs-script-refs
+        name: validate-docs-script-refs
+        entry: python3 scripts/docs/check_docs_script_refs.py
+        language: system
+        pass_filenames: false
+        always_run: true
+        stages: [pre-commit]
+
       - id: check-zk-circuit-sync
         name: validate-zk-circuit-source-sync
         entry: scripts/ci/check-zk-circuit-sync.sh
@@ -360,6 +368,16 @@ repos:
         entry: python3 scripts/ci/check-fake-async.py
         language: system
         files: \.py$
+      # #3489: agent_coordinator routes must pass the caller's X-Api-Key
+      # through — a literal injection overwrites it. Scans the shipped
+      # examples whenever they (or the checker) change.
+      - id: nginx-agent-api-key-passthrough
+        name: nginx-agent-api-key-passthrough
+        entry: python3 scripts/ci/check-nginx-agent-api-key.py
+        language: system
+        files: ^(examples/nginx/|scripts/ci/check-nginx-agent-api-key\.py$)
+        pass_filenames: false
+        stages: [pre-commit]
   - repo: local
     hooks:
       - id: unawaited-async-ratchet

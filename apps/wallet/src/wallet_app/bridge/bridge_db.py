@@ -20,22 +20,22 @@ if TYPE_CHECKING:
         get_all_deposits,
         get_deposit_by_id,
         get_deposit_by_tx_hash,
+        get_deposit_scan_cursor,
         get_deposits_by_recipient,
+        get_exchange_prepay_eth_reserve,
         get_pending_deposits,
         insert_deposit,
         insert_exchange_prepay_deposit,
+        set_deposit_scan_cursor,
         update_deposit_status,
         update_deposit_tx_hash,
     )
-    from .bridge_db_prices import (
-        cleanup_old_prices,
-        get_all_time_average,
-        insert_price_history,
-    )
     from .bridge_db_sell import (
-        _SELL_ETH_COMMITTED_STATUSES as _SELL_ETH_COMMITTED_STATUSES,
+        _SELL_ETH_PROVEN_ABSENT_STATUSES as _SELL_ETH_PROVEN_ABSENT_STATUSES,
         _SELL_LOCK_KEYS as _SELL_LOCK_KEYS,
+        _SELL_LOCK_STATUSES as _SELL_LOCK_STATUSES,
         _SELL_OPEN_STATUSES as _SELL_OPEN_STATUSES,
+        _SELL_TERMINAL_STATUSES as _SELL_TERMINAL_STATUSES,
         _SELL_QUOTE_KEYS as _SELL_QUOTE_KEYS,
         _SELL_RESERVE_STATUSES as _SELL_RESERVE_STATUSES,
         count_open_sell_quotes,
@@ -48,39 +48,50 @@ if TYPE_CHECKING:
         get_sell_lock_by_ait_tx_hash,
         get_sell_lock_by_id,
         get_sell_lock_by_quote_id,
+        get_sell_lock_bound_to_quote,
         get_sell_locks_by_status,
         get_sell_pending_eth_reserve,
         get_sell_quote,
         get_sell_quotes_by_status,
         insert_sell_lock,
         insert_sell_quote,
+        purge_old_sell_quotes,
         update_sell_lock_status,
         update_sell_lock_block,
         update_sell_quote_status,
     )
     from .bridge_db_settlement import (
-        _EXCHANGE_ETH_COMMITTED_STATUSES as _EXCHANGE_ETH_COMMITTED_STATUSES,
+        _EXCHANGE_ETH_PROVEN_ABSENT_STATUSES as _EXCHANGE_ETH_PROVEN_ABSENT_STATUSES,
         _EXCHANGE_SETTLEMENT_INFLIGHT_SWEEP_STATUSES as _EXCHANGE_SETTLEMENT_INFLIGHT_SWEEP_STATUSES,
         _EXCHANGE_SETTLEMENT_OPEN_STATUSES as _EXCHANGE_SETTLEMENT_OPEN_STATUSES,
         _EXCHANGE_SETTLEMENT_RESERVE_STATUSES as _EXCHANGE_SETTLEMENT_RESERVE_STATUSES,
         _EXCHANGE_SETTLEMENT_STATUSES as _EXCHANGE_SETTLEMENT_STATUSES,
         _SETTLEMENT_SELECT_COLS as _SETTLEMENT_SELECT_COLS,
         _row_to_settlement as _row_to_settlement,
+        exchange_trade_ids_in_eth_reserve,
         find_exchange_settlements,
+        find_order_refund_by_lock_tx_hash,
         get_exchange_eth_committed_since,
         get_exchange_inflight_sweep,
         get_exchange_pending_eth_reserve,
         get_exchange_settlement,
         get_open_exchange_settlements,
+        delete_monitor_mark,
+        exchange_escrow_inflight_blocker,
         insert_exchange_settlement,
         insert_monitor_mark,
+        insert_order_refund_with_lock_mark,
         list_exchange_settlements,
+        resolve_exchange_settlement_guarded,
         monitor_mark,
+        monitor_marks_with_prefix,
         update_exchange_settlement,
         update_monitor_mark,
+        upsert_monitor_mark,
     )
     from .bridge_db_withdrawals import (
         _WITHDRAWAL_ETH_COMMITTED_STATUSES as _WITHDRAWAL_ETH_COMMITTED_STATUSES,
+        _WITHDRAWAL_STATUSES as _WITHDRAWAL_STATUSES,
         get_all_withdrawals,
         get_awaiting_depth_withdrawals,
         get_pending_release_withdrawals,
@@ -99,11 +110,20 @@ if TYPE_CHECKING:
         update_withdrawal_status,
     )
 
-DB_PATH = (os.getenv("BRIDGE_DEPOSITS_DB") or "").strip() or os.path.join(
-    os.getenv("AITBC_DATA_DIR", os.getenv("DATA_DIR", "/var/lib/aitbc")),
-    "data",
-    "bridge_deposits.db",
-)
+
+def default_db_path() -> str:
+    """Env-derived ledger path — BRIDGE_DEPOSITS_DB, else DATA_DIR/data.
+
+    #3337: recomputed by the admin CLIs after --env-file loads; the
+    import-time DB_PATH below only sees the shell environment."""
+    return (os.getenv("BRIDGE_DEPOSITS_DB") or "").strip() or os.path.join(
+        os.getenv("AITBC_DATA_DIR", os.getenv("DATA_DIR", "/var/lib/aitbc")),
+        "data",
+        "bridge_deposits.db",
+    )
+
+
+DB_PATH = default_db_path()
 
 
 # Preserve exact Decimal values through SQLite NUMERIC columns.  SQLite itself
@@ -143,6 +163,27 @@ def _tx_hash_keys(value: str) -> tuple[str, str]:
     ``lower(tx_hash)`` so mixed-case legacy rows also match."""
     canon = _canon_tx_hash(value)
     return (canon, canon[2:] if canon.startswith("0x") else canon)
+
+
+def _canon_withdrawal_tx_hashes(conn: sqlite3.Connection) -> None:
+    """#3341: rewrite eth_withdrawals.ait_tx_hash (and the release-attempt
+    audit's copy) to the canonical 0x-lowercase spelling. Rows written
+    before canonicalisation keep their raw listing spelling; without this
+    pass a lookup keyed on the canonical form would miss them."""
+    for table in ("eth_withdrawals", "eth_withdrawal_release_attempts"):
+        # table is a hardcoded literal from the tuple above, never input
+        for row_id, value in conn.execute(f"SELECT id, ait_tx_hash FROM {table}").fetchall():  # nosec B608
+            canon = _canon_tx_hash(value or "")
+            if canon == value:
+                continue
+            try:
+                conn.execute(f"UPDATE {table} SET ait_tx_hash = ? WHERE id = ?", (canon, row_id))  # nosec B608
+            except sqlite3.IntegrityError:
+                # Two legacy spellings of one hash collapsing onto the same
+                # canonical key — leave the row; the UNIQUE dedupe keeps it.
+                logging.getLogger(__name__).warning(
+                    "withdrawal hash canonicalisation skipped %s row %s (collision)", table, row_id
+                )
 
 
 def _money_str(value: Decimal | float | str | None) -> str:
@@ -215,10 +256,11 @@ def try_eth_release_lock() -> int | None:
     """Take the ETH-release flock without blocking.
 
     Returns the lock fd (release via :func:`release_eth_release_lock`) or
-    None when another process holds it — monitor lanes poll this inside an
-    asyncio sleep loop, one-shot admin commands refuse outright (the
-    bridge-monitor ``try_admin_lock`` convention). Re-entrant within this
-    process via the hold registry.
+    None when another process holds it — or the lock file cannot be opened
+    (EACCES on a foreign-owned file, #3337) — monitor lanes poll this
+    inside an asyncio sleep loop, one-shot admin commands refuse outright
+    (the bridge-monitor ``try_admin_lock`` convention). Re-entrant within
+    this process via the hold registry.
     """
     held = _eth_release_lock_reacquire()
     if held is not None:
@@ -226,14 +268,48 @@ def try_eth_release_lock() -> int | None:
     import fcntl
 
     path = _eth_release_lock_path()
-    fd = os.open(path, os.O_RDWR | os.O_CREAT, 0o600)
+    try:
+        fd = os.open(path, os.O_RDWR | os.O_CREAT, 0o600)
+    except OSError:
+        # #3337: EACCES on a foreign-owned lock file (e.g. root-created by
+        # an admin run) is a pre-intent retry, same as a busy lock — the
+        # caller's poll/refuse path owns the wait, nothing was signed.
+        return None
     try:
         fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
     except OSError:
         os.close(fd)
         return None
+    if os.geteuid() == 0:
+        # #3337: a root-held acquire may have just created the file
+        # root-owned 0o600 — hand it to the ledger's owner so the service
+        # user can open it. Also heals a stale root-owned file.
+        try:
+            st = os.stat(DB_PATH)
+            os.chown(path, st.st_uid, st.st_gid)
+        except OSError:
+            pass
     _RELEASE_LOCK_STATE[path] = [fd, 1]
+    # #3340: record the holder pid so a waiter can name a suspended or hung
+    # holder instead of staring at an anonymous flock. Advisory only — the
+    # flock itself is the truth; the pid goes stale harmlessly on release.
+    try:
+        os.ftruncate(fd, 0)
+        os.write(fd, f"{os.getpid()}\n".encode())
+    except OSError:
+        pass
     return fd
+
+
+def eth_release_lock_holder_pid() -> int | None:
+    """Pid recorded in the ETH-release lock file by its current holder, or
+    None when unreadable/absent (#3340). Advisory — callers must not treat
+    it as proof of anything beyond 'someone wrote this while holding'."""
+    try:
+        with open(_eth_release_lock_path(), encoding="utf-8") as f:
+            return int(f.read().strip())
+    except (OSError, ValueError):
+        return None
 
 
 def release_eth_release_lock(fd: int) -> None:
@@ -259,8 +335,18 @@ def _add_column_if_not_exists(conn, table, column, col_type):
     cursor = conn.cursor()
     cursor.execute("PRAGMA table_info(" + table + ")")
     columns = {row[1] for row in cursor.fetchall()}
-    if column not in columns:
+    if column in columns:
+        return
+    try:
         cursor.execute("ALTER TABLE " + table + " ADD COLUMN " + column + " " + col_type)
+    except sqlite3.OperationalError:
+        # aitbc-bridge-monitor runs the same ALTERs on the shared table —
+        # its init_db can win the race between our PRAGMA check and this
+        # ALTER (#3322). Re-check before forgiving; a still-missing column
+        # (e.g. a locked DB) re-raises. Mirrors bridge-monitor storage.py.
+        cursor.execute("PRAGMA table_info(" + table + ")")
+        if column not in {row[1] for row in cursor.fetchall()}:
+            raise
 
 
 def init_db() -> None:
@@ -427,6 +513,7 @@ def init_db() -> None:
             escrow_out_nonce INTEGER,
             escrow_out_tx TEXT,
             sweep_rebroadcasts INTEGER NOT NULL DEFAULT 0,
+            sweep_last_height INTEGER,
             locked_height INTEGER,
             locked_at TIMESTAMP,
             error TEXT,
@@ -447,6 +534,10 @@ def init_db() -> None:
     # #3043: re-broadcast budget for the current sweep intent — an
     # unlandable blob escalates to needs_review_sweep instead of looping.
     _add_column_if_not_exists(conn, "bridge_sell_locks", "sweep_rebroadcasts", "INTEGER NOT NULL DEFAULT 0")
+    # #3355: chain-height high-water mark for the re-broadcast budget — the
+    # count advances only when the head moves, so a stalled chain cannot
+    # exhaust it.
+    _add_column_if_not_exists(conn, "bridge_sell_locks", "sweep_last_height", "INTEGER")
     # #2889: canonical-recheck anchor — the block hash the lock tx sealed in,
     # so a same-height reorg is detectable, not just a height change.
     _add_column_if_not_exists(conn, "bridge_sell_locks", "lock_block_hash", "TEXT")
@@ -457,6 +548,13 @@ def init_db() -> None:
     _add_column_if_not_exists(conn, "bridge_sell_locks", "operator_note", "TEXT")
 
     conn.execute("CREATE INDEX IF NOT EXISTS idx_bridge_sell_locks_status ON bridge_sell_locks(status)")
+    # #3363: the per-shop quote lookups filter LOWER(shop_ait_address) —
+    # an expression index keeps them off a full table scan; the plain
+    # status index serves the poll's get_sell_quotes_by_status worklist.
+    conn.execute(
+        "CREATE INDEX IF NOT EXISTS idx_bridge_sell_quotes_shop_status ON bridge_sell_quotes(LOWER(shop_ait_address), status)"
+    )
+    conn.execute("CREATE INDEX IF NOT EXISTS idx_bridge_sell_quotes_status ON bridge_sell_quotes(status)")
 
     # ETH-8 phase 3 (dark): trade settlement ledger. The authoritative state
     # machine for exchange trades — the exchange service only ever *mirrors*
@@ -493,6 +591,7 @@ def init_db() -> None:
             escrow_out_nonce INTEGER,
             escrow_out_tx TEXT,
             sweep_rebroadcasts INTEGER NOT NULL DEFAULT 0,
+            sweep_last_height INTEGER,
             error TEXT,
             created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
             released_at TIMESTAMP,
@@ -516,6 +615,8 @@ def init_db() -> None:
     # #3043: re-broadcast budget for the current sweep intent — same
     # escalation bound as the sell lane's column above.
     _add_column_if_not_exists(conn, "exchange_settlements", "sweep_rebroadcasts", "INTEGER NOT NULL DEFAULT 0")
+    # #3355: same height high-water mark as the sell lane's column above.
+    _add_column_if_not_exists(conn, "exchange_settlements", "sweep_last_height", "INTEGER")
     conn.execute("CREATE INDEX IF NOT EXISTS idx_exchange_settlements_status ON exchange_settlements(status)")
 
     # Monitor-private dedupe/audit marks — one row per processed chain
@@ -563,63 +664,115 @@ def init_db() -> None:
     # casing matches.
     conn.execute("CREATE INDEX IF NOT EXISTS idx_eth_deposits_recipient_lower ON eth_deposits(LOWER(recipient))")
 
+    # Same treatment for get_deposit_by_tx_hash (#3324): its
+    # WHERE lower(tx_hash) IN (?, ?) cannot use the tx_hash UNIQUE index,
+    # so every per-hash route and every scanned tx full-scanned the table.
+    conn.execute("CREATE INDEX IF NOT EXISTS idx_eth_deposits_tx_hash_lower ON eth_deposits(LOWER(tx_hash))")
+    _canon_withdrawal_tx_hashes(conn)  # #3341
+
     conn.commit()
     conn.close()
 
 
+def _qident(name: str) -> str:
+    """Quote a schema identifier (column/table name) for DDL."""
+    return '"' + name.replace('"', '""') + '"'
+
+
+def _unique_index_columns(cursor: sqlite3.Cursor, table: str) -> dict[str, list[str]]:
+    """Unique non-partial indexes on ``table`` → their column names.
+
+    Unique indexes/constraints (eth_deposits.tx_hash) must survive a table
+    rebuild — the autoindexes die with the old table. Partial indexes are
+    skipped (none exist today).
+    """
+    cursor.execute(f"PRAGMA index_list({_qident(table)})")
+    out: dict[str, list[str]] = {}
+    for row in cursor.fetchall():
+        if not (row[2] and not row[4]):
+            continue
+        cursor.execute(f"PRAGMA index_info({_qident(row[1])})")
+        out[row[1]] = [r[2] for r in cursor.fetchall() if r[2] is not None]
+    return out
+
+
+def _numeric_column_defs(columns: list, numeric_cols: set[str]) -> tuple[list[str], list[str]]:
+    """Build CREATE TABLE column defs from PRAGMA rows; REAL→NUMERIC on
+    ``numeric_cols``. Returns (defs, pk_column_names)."""
+    defs: list[str] = []
+    pk_cols: list[str] = []
+    for _cid, name, ctype, notnull, dflt, pk in columns:
+        new_type = "NUMERIC" if name in numeric_cols and ctype.upper() == "REAL" else ctype
+        parts = [_qident(name)]
+        if new_type:
+            parts.append(new_type)
+        if notnull:
+            parts.append("NOT NULL")
+        if dflt is not None:
+            parts.append(f"DEFAULT {dflt}")
+        if pk:
+            pk_cols.append(name)
+        defs.append(" ".join(parts))
+    return defs, pk_cols
+
+
+def _rebuild_table_numeric(cursor: sqlite3.Cursor, table: str, numeric_cols: set[str]) -> None:
+    """Rebuild ``table`` swapping REAL→NUMERIC on ``numeric_cols``.
+
+    Every existing column is copied verbatim (#3322 — the old code
+    recreated eth_deposits with only the 9 original columns and silently
+    dropped recipient, ait_tx_hash, owner, signed_tx, … to NULL), unique
+    indexes/constraints are re-created on the new table, and the whole
+    migration runs inside the caller's single transaction so a crash
+    cannot leave an orphaned ``_old_<table>``.
+    """
+    cursor.execute(f"PRAGMA table_info({_qident(table)})")
+    columns = cursor.fetchall()
+    if not columns:
+        return
+    if not any(col[2].upper() == "REAL" for col in columns):
+        return
+
+    index_columns = _unique_index_columns(cursor, table)
+
+    temp_name = f"_old_{table}"
+    cursor.execute(f"ALTER TABLE {_qident(table)} RENAME TO {_qident(temp_name)}")
+
+    defs, pk_cols = _numeric_column_defs(columns, numeric_cols)
+    if pk_cols:
+        defs.append("PRIMARY KEY (" + ", ".join(_qident(c) for c in pk_cols) + ")")
+
+    col_list = ", ".join(_qident(col[1]) for col in columns)
+    cursor.execute(f"CREATE TABLE {_qident(table)} ({', '.join(defs)})")
+    # temp_name/col list are built from PRAGMA table_info of the table being
+    # migrated — schema-internal names, never external input.
+    cursor.execute(f"INSERT INTO {_qident(table)} SELECT {col_list} FROM {_qident(temp_name)}")  # nosec B608
+    for i, idx in enumerate(index_columns):
+        idx_cols = ", ".join(_qident(c) for c in index_columns[idx])
+        cursor.execute(f"CREATE UNIQUE INDEX IF NOT EXISTS ux_{table}_{i} ON {_qident(table)}({idx_cols})")  # nosec B608
+    cursor.execute(f"DROP TABLE {_qident(temp_name)}")
+
+
 def _migrate_real_to_numeric(conn: sqlite3.Connection) -> None:
-    """Migrate eth_deposits and price_history from REAL to NUMERIC affinity."""
+    """Migrate eth_deposits and price_history from REAL to NUMERIC affinity.
+
+    Both rebuilds run inside ONE explicit transaction (#3322): Python's
+    sqlite3 legacy mode autocommits each DDL statement, so the old
+    sequence could die between RENAME and CREATE and leave
+    ``_old_eth_deposits`` orphaned with the live table gone.
+    """
     cursor = conn.cursor()
-
-    for table, _cols in [
-        ("eth_deposits", ["amount_eth", "amount_ait"]),
-        ("price_history", ["eth_usd_price", "eth_eur_price", "exchange_rate_usd", "exchange_rate_eur"]),
-    ]:
-        # Check if table exists and has REAL columns
-        cursor.execute(f"PRAGMA table_info({table})")
-        columns = cursor.fetchall()
-        if not columns:
-            continue
-        has_real = any(col[2].upper() == "REAL" for col in columns)
-        if not has_real:
-            continue
-
-        # Recreate table with NUMERIC columns (SQLite migration pattern)
-        temp_name = f"_old_{table}"
-        cursor.execute(f"ALTER TABLE {table} RENAME TO {temp_name}")
-
-        if table == "eth_deposits":
-            cursor.execute("""
-                CREATE TABLE eth_deposits (
-                    id TEXT PRIMARY KEY,
-                    tx_hash TEXT UNIQUE NOT NULL,
-                    from_address TEXT NOT NULL,
-                    amount_eth NUMERIC NOT NULL,
-                    amount_ait NUMERIC NOT NULL,
-                    status TEXT NOT NULL DEFAULT 'pending',
-                    created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
-                    verified_at TIMESTAMP,
-                    completed_at TIMESTAMP
-                )
-            """)
-            # temp_name is a hardcoded literal table name from this function's own migration list (`table` above), never external input
-            query = f"INSERT INTO eth_deposits SELECT id, tx_hash, from_address, amount_eth, amount_ait, status, created_at, verified_at, completed_at FROM {temp_name}"  # nosec B608
-            cursor.execute(query)
-        else:
-            cursor.execute("""
-                CREATE TABLE price_history (
-                    id INTEGER PRIMARY KEY,
-                    timestamp TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
-                    eth_usd_price NUMERIC NOT NULL,
-                    eth_eur_price NUMERIC NOT NULL,
-                    exchange_rate_usd NUMERIC NOT NULL,
-                    exchange_rate_eur NUMERIC NOT NULL
-                )
-            """)
-            # temp_name is a hardcoded literal table name from this function's own migration list (`table` above), never external input
-            query = f"INSERT INTO price_history SELECT id, timestamp, eth_usd_price, eth_eur_price, exchange_rate_usd, exchange_rate_eur FROM {temp_name}"  # nosec
-            cursor.execute(query)
-        cursor.execute(f"DROP TABLE {temp_name}")  # temp_name is a hardcoded literal (see above)
+    conn.execute("BEGIN IMMEDIATE")
+    try:
+        for table, numeric_cols in [
+            ("eth_deposits", {"amount_eth", "amount_ait"}),
+            ("price_history", {"eth_usd_price", "eth_eur_price", "exchange_rate_usd", "exchange_rate_eur"}),
+        ]:
+            _rebuild_table_numeric(cursor, table, numeric_cols)
+        conn.commit()
+    except BaseException:
+        conn.rollback()
+        raise
 
 
 # ---------------------------------------------------------------------------
@@ -642,6 +795,7 @@ _NAME_TO_MODULE = {
     # eth_deposits rows + status vocabulary
     "insert_deposit": "bridge_db_deposits",
     "insert_exchange_prepay_deposit": "bridge_db_deposits",
+    "get_exchange_prepay_eth_reserve": "bridge_db_deposits",
     "get_pending_deposits": "bridge_db_deposits",
     "_ETH_DEPOSIT_STATUSES": "bridge_db_deposits",
     "update_deposit_status": "bridge_db_deposits",
@@ -654,10 +808,9 @@ _NAME_TO_MODULE = {
     "get_verified_mint_rows": "bridge_db_deposits",
     "sum_pending_mint_ait": "bridge_db_deposits",
     "get_monitor_state": "bridge_db_deposits",
-    # price_history
-    "insert_price_history": "bridge_db_prices",
-    "get_all_time_average": "bridge_db_prices",
-    "cleanup_old_prices": "bridge_db_prices",
+    "set_monitor_state": "bridge_db_deposits",
+    "get_deposit_scan_cursor": "bridge_db_deposits",
+    "set_deposit_scan_cursor": "bridge_db_deposits",
     # eth_withdrawals + release-attempt audit
     "insert_withdrawal": "bridge_db_withdrawals",
     "get_withdrawal_by_ait_tx_hash": "bridge_db_withdrawals",
@@ -668,7 +821,11 @@ _NAME_TO_MODULE = {
     "update_withdrawal_block": "bridge_db_withdrawals",
     "update_withdrawal_pricing": "bridge_db_withdrawals",
     "get_all_withdrawals": "bridge_db_withdrawals",
+    "get_withdrawals_by_status": "bridge_db_withdrawals",
+    "count_withdrawals": "bridge_db_withdrawals",
+    "_WITHDRAWAL_STATUSES": "bridge_db_withdrawals",
     "update_withdrawal_status": "bridge_db_withdrawals",
+    "release_failure_outcome_label": "bridge_db_withdrawals",
     "_WITHDRAWAL_ETH_COMMITTED_STATUSES": "bridge_db_withdrawals",
     "get_withdrawal_eth_committed_since": "bridge_db_withdrawals",
     "get_withdraw_scan_cursor": "bridge_db_withdrawals",
@@ -680,9 +837,13 @@ _NAME_TO_MODULE = {
     "_SELL_QUOTE_KEYS": "bridge_db_sell",
     "_SELL_LOCK_KEYS": "bridge_db_sell",
     "_SELL_RESERVE_STATUSES": "bridge_db_sell",
-    "_SELL_ETH_COMMITTED_STATUSES": "bridge_db_sell",
+    "_SELL_ETH_PROVEN_ABSENT_STATUSES": "bridge_db_sell",
     "_SELL_OPEN_STATUSES": "bridge_db_sell",
+    "_SELL_LOCK_STATUSES": "bridge_db_sell",
+    "_SELL_TERMINAL_STATUSES": "bridge_db_sell",
     "insert_sell_quote": "bridge_db_sell",
+    "insert_sell_quote_capped": "bridge_db_sell",
+    "purge_old_sell_quotes": "bridge_db_sell",
     "get_sell_quote": "bridge_db_sell",
     "get_all_sell_quotes": "bridge_db_sell",
     "count_open_sell_quotes": "bridge_db_sell",
@@ -692,6 +853,7 @@ _NAME_TO_MODULE = {
     "get_sell_lock_by_ait_tx_hash": "bridge_db_sell",
     "get_sell_lock_by_id": "bridge_db_sell",
     "get_sell_lock_by_quote_id": "bridge_db_sell",
+    "get_sell_lock_bound_to_quote": "bridge_db_sell",
     "get_sell_quotes_by_status": "bridge_db_sell",
     "get_sell_locks_by_status": "bridge_db_sell",
     "get_open_sell_locks": "bridge_db_sell",
@@ -706,7 +868,11 @@ _NAME_TO_MODULE = {
     "_EXCHANGE_SETTLEMENT_OPEN_STATUSES": "bridge_db_settlement",
     "_EXCHANGE_SETTLEMENT_INFLIGHT_SWEEP_STATUSES": "bridge_db_settlement",
     "_EXCHANGE_SETTLEMENT_RESERVE_STATUSES": "bridge_db_settlement",
+    "exchange_escrow_inflight_blocker": "bridge_db_settlement",
     "insert_exchange_settlement": "bridge_db_settlement",
+    "insert_order_refund_with_lock_mark": "bridge_db_settlement",
+    "find_order_refund_by_lock_tx_hash": "bridge_db_settlement",
+    "resolve_exchange_settlement_guarded": "bridge_db_settlement",
     "_row_to_settlement": "bridge_db_settlement",
     "_SETTLEMENT_SELECT_COLS": "bridge_db_settlement",
     "get_exchange_settlement": "bridge_db_settlement",
@@ -714,13 +880,18 @@ _NAME_TO_MODULE = {
     "get_open_exchange_settlements": "bridge_db_settlement",
     "get_exchange_inflight_sweep": "bridge_db_settlement",
     "get_exchange_pending_eth_reserve": "bridge_db_settlement",
+    "_EXCHANGE_ETH_PROVEN_ABSENT_STATUSES": "bridge_db_settlement",
+    "exchange_trade_ids_in_eth_reserve": "bridge_db_settlement",
     "_EXCHANGE_ETH_COMMITTED_STATUSES": "bridge_db_settlement",
     "get_exchange_eth_committed_since": "bridge_db_settlement",
     "list_exchange_settlements": "bridge_db_settlement",
     "update_exchange_settlement": "bridge_db_settlement",
     "insert_monitor_mark": "bridge_db_settlement",
+    "delete_monitor_mark": "bridge_db_settlement",
     "update_monitor_mark": "bridge_db_settlement",
+    "upsert_monitor_mark": "bridge_db_settlement",
     "monitor_mark": "bridge_db_settlement",
+    "monitor_marks_with_prefix": "bridge_db_settlement",
 }
 
 # Public surface for ``from wallet_app.bridge.bridge_db import *`` — core
@@ -728,11 +899,14 @@ _NAME_TO_MODULE = {
 # statically bound under TYPE_CHECKING above, so this literal is checkable).
 __all__ = [
     "DB_PATH",
+    "default_db_path",
     "init_db",
     "try_eth_release_lock",
     "release_eth_release_lock",
+    "eth_release_lock_holder_pid",
     "insert_deposit",
     "insert_exchange_prepay_deposit",
+    "get_exchange_prepay_eth_reserve",
     "get_pending_deposits",
     "update_deposit_status",
     "update_deposit_tx_hash",
@@ -740,9 +914,8 @@ __all__ = [
     "get_deposit_by_id",
     "get_all_deposits",
     "get_deposits_by_recipient",
-    "insert_price_history",
-    "get_all_time_average",
-    "cleanup_old_prices",
+    "get_deposit_scan_cursor",
+    "set_deposit_scan_cursor",
     "insert_withdrawal",
     "get_withdrawal_by_ait_tx_hash",
     "get_pending_withdrawals",
@@ -760,6 +933,7 @@ __all__ = [
     "update_release_attempt",
     "get_release_attempts",
     "insert_sell_quote",
+    "purge_old_sell_quotes",
     "get_sell_quote",
     "get_all_sell_quotes",
     "count_open_sell_quotes",
@@ -769,6 +943,7 @@ __all__ = [
     "get_sell_lock_by_ait_tx_hash",
     "get_sell_lock_by_id",
     "get_sell_lock_by_quote_id",
+    "get_sell_lock_bound_to_quote",
     "get_sell_quotes_by_status",
     "get_sell_locks_by_status",
     "get_open_sell_locks",
@@ -778,18 +953,26 @@ __all__ = [
     "update_sell_lock_block",
     "get_sell_pending_eth_reserve",
     "get_sell_eth_committed_since",
+    "exchange_escrow_inflight_blocker",
     "insert_exchange_settlement",
+    "insert_order_refund_with_lock_mark",
+    "find_order_refund_by_lock_tx_hash",
+    "resolve_exchange_settlement_guarded",
     "get_exchange_settlement",
     "find_exchange_settlements",
     "get_open_exchange_settlements",
     "get_exchange_inflight_sweep",
     "get_exchange_pending_eth_reserve",
+    "exchange_trade_ids_in_eth_reserve",
     "get_exchange_eth_committed_since",
     "list_exchange_settlements",
     "update_exchange_settlement",
     "insert_monitor_mark",
+    "delete_monitor_mark",
     "update_monitor_mark",
+    "upsert_monitor_mark",
     "monitor_mark",
+    "monitor_marks_with_prefix",
 ]
 
 _PACKAGE = __name__.rpartition(".")[0] or "wallet_app.bridge"

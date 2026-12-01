@@ -1,16 +1,18 @@
 """Edge serve operations router for Edge API Service"""
 
 from decimal import Decimal, InvalidOperation
-from typing import Annotated, Any
+from typing import Annotated, Any, Literal
 
+import httpx
 from fastapi import APIRouter, Depends, HTTPException, Query
 
 from aitbc.auth import AuthDep
-from pydantic import BaseModel, Field
+from aitbc.crypto.signature_recovery import canonical_address
+from pydantic import BaseModel
 from sqlalchemy.exc import DataError
 
 from ..config import settings
-from ..services.serve_service import EscrowAlreadyUsedError, ServeService
+from ..services.serve_service import EscrowAlreadyUsedError, ServeService, UnknownGpuError
 
 router = APIRouter()
 
@@ -21,7 +23,9 @@ class SubmitComputeRequest(BaseModel):
     gpu_id: str
     model_name: str
     input_data: dict[str, Any]
-    priority: str = Field(default="normal")
+    # #3735: priority is a real scheduling input — the worker orders the
+    # queue by it, so only the supported levels are accepted.
+    priority: Literal["low", "normal", "high", "urgent"] = "normal"
     # v0.6.6: optional escrow ID for payment verification
     escrow_id: str | None = None
     # v0.10.1: job_id is the preferred parameter (matches blockchain escrow endpoint).
@@ -90,6 +94,48 @@ def _parse_expected_amount(raw: str) -> Decimal | None:
     return value
 
 
+def _wallet_identity(value: object) -> str | None:
+    if not isinstance(value, str):
+        return None
+    try:
+        return canonical_address(value, strict=True)
+    except ValueError:
+        return None
+
+
+async def _verified_compute_escrow(request: SubmitComputeRequest, user: dict[str, Any]) -> tuple[str, Decimal]:
+    from aitbc.market import BlockchainRPCClient
+
+    key = request.job_id or request.escrow_id
+    if not key:
+        raise HTTPException(status_code=402, detail="Payment required: job_id (or escrow_id) is required")
+    provider = _wallet_identity(settings.edge_escrow_provider_wallet)
+    minimum = settings.edge_min_escrow_ait
+    if provider is None or minimum is None:
+        raise HTTPException(status_code=503, detail="Edge payment policy is not configured")
+    buyer = _wallet_identity(user.get("wallet"))
+    if buyer is None:
+        raise HTTPException(status_code=403, detail="A wallet-bound access token is required for paid compute")
+
+    rpc_url = f"http://{settings.blockchain_rpc_host}:{settings.blockchain_rpc_port}"
+    rpc_client = BlockchainRPCClient(rpc_url=rpc_url, api_key=settings.blockchain_rpc_api_key)
+    escrow = await rpc_client.verify_escrow(key)
+    if not escrow or escrow.get("status") != "locked":
+        raise HTTPException(status_code=402, detail="Payment required: escrow not locked")
+    if _wallet_identity(escrow.get("buyer")) != buyer or _wallet_identity(escrow.get("provider")) != provider:
+        raise HTTPException(status_code=402, detail="Payment required: escrow buyer or provider does not match")
+    amount = _escrow_amount_ait(escrow)
+    if amount is None or amount < minimum:
+        raise HTTPException(status_code=402, detail="Payment required: escrow amount is below the required minimum")
+    if request.expected_amount is not None:
+        expected = _parse_expected_amount(request.expected_amount)
+        if expected is None:
+            raise HTTPException(status_code=422, detail="expected_amount must be a non-negative AIT decimal")
+        if amount < expected:
+            raise HTTPException(status_code=402, detail="Payment required: escrow amount does not cover expected_amount")
+    return key, amount
+
+
 @router.post("/requests")
 async def submit_compute_request(
     request: SubmitComputeRequest,
@@ -104,27 +150,7 @@ async def submit_compute_request(
     escrow_key: str | None = None
     escrow_amount: Decimal | None = None
     if settings.require_payment_verification:
-        # v0.10.1: prefer job_id (matches blockchain escrow endpoint), fall back to escrow_id
-        escrow_key = request.job_id or request.escrow_id
-        if not escrow_key:
-            raise HTTPException(status_code=402, detail="Payment required: job_id (or escrow_id) is required")
-        from aitbc.market import BlockchainRPCClient
-
-        rpc_url = f"http://{settings.blockchain_rpc_host}:{settings.blockchain_rpc_port}"
-        rpc_client = BlockchainRPCClient(
-            rpc_url=rpc_url,
-            api_key=settings.blockchain_rpc_api_key,
-        )
-        escrow = await rpc_client.verify_escrow(escrow_key)
-        if not escrow or escrow.get("status") != "locked":
-            raise HTTPException(status_code=402, detail="Payment required: escrow not locked")
-        escrow_amount = _escrow_amount_ait(escrow)
-        if request.expected_amount is not None:
-            expected = _parse_expected_amount(request.expected_amount)
-            if expected is None:
-                raise HTTPException(status_code=422, detail="expected_amount must be a non-negative AIT decimal")
-            if escrow_amount is None or escrow_amount < expected:
-                raise HTTPException(status_code=402, detail="Payment required: escrow amount does not cover expected_amount")
+        escrow_key, escrow_amount = await _verified_compute_escrow(request, user)
     try:
         result = await svc.submit_compute_request(
             request.gpu_id,
@@ -137,6 +163,10 @@ async def submit_compute_request(
         )
     except EscrowAlreadyUsedError:
         raise HTTPException(status_code=409, detail="Escrow already bound to a compute request") from None
+    except UnknownGpuError as exc:
+        raise HTTPException(status_code=422, detail=f"Unknown gpu_id: {exc}") from None
+    except httpx.HTTPStatusError as exc:
+        raise HTTPException(status_code=503, detail="GPU inventory is unavailable") from exc
     except DataError:
         # #2779: a value that still cannot fit its column (defensive — the
         # boundary check above should have caught escrow_amount) is a

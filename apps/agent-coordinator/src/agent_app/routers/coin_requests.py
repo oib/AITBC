@@ -1,16 +1,18 @@
 """Coin request registration and execution endpoints.
 
 Ported from the Hermes service in v0.5.9 §2. These are hub-only endpoints. `/execute`
-signs and submits a blockchain transaction from the genesis wallet; `/register` is how
-a request that originated on a follower island gets a row here first.
+signs and submits a blockchain transaction from the faucet wallet (FAUCET_* keys,
+#3406); `/register` is how a request that originated on a follower island gets a row
+here first.
 
-Authority note (V23-62): the stored request is the authority for *what* gets paid.
+Authority note (V23-62, tightened #3401): the stored request is the authority for *what* gets paid.
 The API key answers "may this caller ask the hub to execute something", which is a
-much weaker question than "may this payment happen"; it is a shared secret held by
-every island operator, so on its own it authorises an arbitrary treasury transfer.
-The amount and destination therefore come from the row, never from the request body,
-and a request that the hub has not itself recorded as approved is refused rather
-than paid on the caller's word.
+much weaker question than "may this payment happen"; `FOLLOWER_API_KEY` is deliberately
+distributed to every follower and must be treated as public, so on its own it would
+authorise an arbitrary treasury transfer. The amount and destination therefore come
+from the row, never from the request body, a request that the hub has not itself
+recorded as approved is refused rather than paid on the caller's word, and automatic
+approval is bound to registered agent identities and re-budgeted at payment time.
 
 Which is why `/register` cannot simply write an approved row on request — that would
 hand back exactly what `/execute` stopped giving away, one call further along. It
@@ -19,21 +21,25 @@ is approved and the island keeps working unattended, outside it the request wait
 an operator. See `services.coin_request_policy`.
 """
 
-import hmac
 import os
+import re
 from datetime import UTC, datetime, timedelta
 from typing import Any
 
 from fastapi import APIRouter, Header, HTTPException, Request
 from pydantic import BaseModel, field_validator
+from sqlalchemy import func
 from sqlalchemy.exc import SQLAlchemyError
 
 from aitbc.aitbc_logging import get_logger
-from aitbc.crypto import TransactionService
+from aitbc.crypto import FaucetTransactionService as TransactionService  # #3406: FAUCET_*-only, no GENESIS_* treasury fallback
+from aitbc.crypto.signature_recovery import canonical_address
+from aitbc.crypto.transaction_service import FAUCET_SIGNER_LOCK
 from aitbc.exceptions import AITBCError
 from aitbc.rate_limiting import rate_limit
 from aitbc.db import get_db_session
 from aitbc.models import CoinRequest, CoinRequestStatus
+from aitbc.utils.units import DEFAULT_TX_FEE_UNITS, format_ait
 
 from ..services import coin_request_policy
 
@@ -58,8 +64,12 @@ _OPS_ERRORS = (
 
 router = APIRouter(prefix="/api/v1/agent/coin-requests", tags=["coin-requests"])
 
-# Canonical blockchain fee (matches RPC default, v0.5.8 fee fix)
-TRANSACTION_FEE = 10
+# Canonical blockchain fee — the same DEFAULT_TX_FEE_UNITS (0.01 AIT) the
+# WS coin grant and the CLI signer pay. The old literal 10 signed /execute
+# payouts at a near-zero fee on the same faucet nonce, so a WS grant
+# replaced the pending /execute tx in the mempool and the coin-request row
+# kept the dropped hash as paid (#3407).
+TRANSACTION_FEE = DEFAULT_TX_FEE_UNITS
 
 # Written to transaction_hash to claim a request before signing, so two concurrent
 # calls cannot both pass the "not yet executed" check and pay twice. Recognisable on
@@ -68,6 +78,13 @@ TRANSACTION_FEE = 10
 # nothing downstream can mistake it for a settled payment.
 EXECUTION_CLAIM_PREFIX = "claiming:"
 
+# #3400: a claim younger than this may belong to a call that is still
+# signing or has its submit POST in flight — recovery must never release
+# it, or a second payment can be signed while the first is on its way to
+# the node. The whole attempt (sign + 30 s POST + reconcile) fits far
+# inside the window; anything older with nothing on-chain is dead.
+EXECUTION_CLAIM_LIVE_SECONDS = 300.0
+
 # How long a registered request stays executable, matching the window the WebSocket
 # handler already gives a pending request.
 REQUEST_TTL = timedelta(hours=24)
@@ -75,18 +92,41 @@ REQUEST_TTL = timedelta(hours=24)
 # Largest amount CoinRequest.amount (a SQLite INTEGER column) can store.
 _MAX_STORABLE_AMOUNT = 2**63 - 1
 
+# #3414: /register used to store request_id/sender/wallet_address/recipient
+# unbounded and unvalidated — a whitespace-padded id slipped past the
+# idempotency check as a *different* request, and arbitrary text landed in
+# the ledger verbatim. Identifier fields are stripped and must match the
+# protocol charset; the wallet is stored in canonical EIP-55 form.
+_ID_RE = re.compile(r"^[A-Za-z0-9_.:@-]{1,128}$")
+_EVM_ADDRESS_RE = re.compile(r"^0x[0-9a-fA-F]{40}$")
+
+
+def _validated_identifier(value: Any, field: str) -> str:
+    """Strip + bound an identifier field; raise ValueError → 422 on abuse."""
+    if not isinstance(value, str):
+        raise ValueError(f"{field} must be a string")
+    stripped = value.strip()
+    if not stripped:
+        raise ValueError(f"{field} must not be empty")
+    if not _ID_RE.fullmatch(stripped):
+        raise ValueError(f"{field} must be 1-128 chars of [A-Za-z0-9_.:@-]")
+    return stripped
+
 
 def _require_api_key(x_api_key: str | None) -> None:
     """Answer only "may this caller ask", never "may this payment happen".
 
     Two keys open these two endpoints, and the difference is the point (V23-68).
 
-    `FOLLOWER_API_KEY` is meant to be widely held — the hub operator provisions it to every
-    follower via the node's `blockchain.env` (there is no public bootstrap endpoint; V23-58).
-    It is safe to distribute only because it reaches nothing but `/register` and `/execute`,
-    and neither of those will pay outside the hub's own coin-request policy: `/execute` takes
-    the amount and destination from the stored row, and `/register` writes rows the policy
-    has ruled on.
+    `FOLLOWER_API_KEY` is deliberately published — the hub operator provisions
+    it to every follower via the node's `blockchain.env`, so it must be treated
+    as a public capability token, not a secret. It reaches nothing but
+    `/register` and `/execute`, and neither pays outside the hub's own
+    coin-request policy: `/execute` takes the amount and destination from the
+    stored row, `/register` writes rows the policy has ruled on, auto-approval
+    requires the payout wallet to be a registered agent's proven
+    `identity_address`, and the rolling auto-grant budgets are enforced again
+    at payment time (#3401).
 
     `COORDINATOR_API_KEY` is not that kind of key, whatever its name suggests. It also
     authenticates the agent WebSocket, where `agent_id` is a query parameter and the key is
@@ -104,7 +144,7 @@ def _require_api_key(x_api_key: str | None) -> None:
     hatch; the dedicated `FOLLOWER_API_KEY` is the only key these routes
     trust by default.
     """
-    from ..services.agent_auth import legacy_shared_keys_allowed
+    from ..services.agent_auth import const_time_text_eq, legacy_shared_keys_allowed
 
     offered = x_api_key or ""
     names = ["FOLLOWER_API_KEY"]
@@ -113,7 +153,8 @@ def _require_api_key(x_api_key: str | None) -> None:
     accepted = [os.getenv(name) or "" for name in names]
     # Constant-time across every configured key; the number of keys is not secret and
     # comparing them one at a time with `==` leaks where the first mismatch is.
-    if not offered or not any(hmac.compare_digest(offered, candidate) for candidate in accepted if candidate):
+    # #3428: bytes compare — a non-ASCII X-Api-Key must 401, not 500.
+    if not offered or not any(const_time_text_eq(offered, candidate) for candidate in accepted if candidate):
         raise HTTPException(status_code=401, detail="Invalid or missing API key")
 
 
@@ -125,6 +166,28 @@ class RegisterRequest(BaseModel):
     amount: int
     wallet_address: str
     recipient: str | None = None
+
+    @field_validator("request_id", "sender", mode="after")
+    @classmethod
+    def _validate_identifier(cls, v: str, info) -> str:
+        return _validated_identifier(v, info.field_name)
+
+    @field_validator("wallet_address", mode="after")
+    @classmethod
+    def _validate_wallet(cls, v: str) -> str:
+        if not isinstance(v, str) or not _EVM_ADDRESS_RE.fullmatch(v.strip()):
+            raise ValueError("wallet_address must be a 0x-prefixed 20-byte hex address")
+        # Store the canonical EIP-55 form so case variants cannot fork the
+        # idempotency comparison or the prior-grant wallet probe (#3414).
+        return canonical_address(v.strip())
+
+    @field_validator("recipient", mode="after")
+    @classmethod
+    def _validate_recipient(cls, v: str | None) -> str | None:
+        if v is None:
+            return None
+        stripped = v.strip()
+        return _validated_identifier(stripped, "recipient") if stripped else None
 
     @field_validator("amount", mode="before")
     @classmethod
@@ -173,9 +236,11 @@ def register_coin_request(
         session.connection().exec_driver_sql("BEGIN IMMEDIATE")
         existing = session.query(CoinRequest).filter(CoinRequest.id == req.request_id).first()
         if existing is not None:
+            # Compare wallets in canonical form too: rows registered before
+            # #3414 may hold a non-checksum spelling of the same address.
             if (
                 int(existing.amount or 0) != req.amount
-                or str(existing.wallet_address) != req.wallet_address
+                or canonical_address(str(existing.wallet_address or "")) != req.wallet_address
                 or str(existing.sender) != req.sender
             ):
                 logger.warning(
@@ -253,12 +318,12 @@ def _genesis_balance(tx_service: TransactionService) -> int:
     if not address:
         raise HTTPException(
             status_code=503,
-            detail="FAUCET_ADDRESS or GENESIS_ADDRESS not configured on this node",
+            detail="FAUCET_ADDRESS not configured on this node",
         )
     try:
         return tx_service.get_balance(address)
     except (AITBCError, OSError, ValueError, KeyError, TypeError, AttributeError) as e:
-        raise HTTPException(status_code=503, detail="genesis balance probe failed") from e
+        raise HTTPException(status_code=503, detail="faucet balance probe failed") from e
 
 
 def _warn_on_mismatch(req: RemoteExecuteRequest, stored_amount: int, stored_address: str) -> None:
@@ -349,8 +414,30 @@ def _gate_request_status(request_id: str, status: Any, expires_at: Any) -> None:
         )
 
 
+def _gate_auto_execute_budget(request_id: str, approval_mode: str | None, amount: int) -> None:
+    """#3401 pay-time budget gate for ``approval_mode='automatic'`` rows.
+
+    ``decide`` approves cheaply — approval reserves nothing, so unpaid rows
+    cannot squat the budget — which moves the real bound here, where the
+    payment happens. Only grants that paid (or are paying) count, per
+    ``_auto_granted_since``. ``manual`` rows skip the gate: an operator's
+    approval is the authority. The check-then-claim gap is an advisory bound,
+    same as at registration — the per-IP rate limit caps the overshoot.
+    """
+    if approval_mode != "automatic":
+        return
+    with get_db_session() as budget_session:
+        budget_ok, budget_reason = coin_request_policy.auto_execute_budget_allows(budget_session, amount)
+    if not budget_ok:
+        logger.warning("Execute refused: %s — %s", request_id, budget_reason)
+        raise HTTPException(
+            status_code=429,
+            detail=f"Automatic coin budget exhausted for {request_id}: {budget_reason}. Retry after the window slides.",
+        )
+
+
 def _prepare_attempt(tx_service: Any, request_id: str, claim: str, amount: int, recipient: str) -> tuple[str, dict]:
-    """Sign the payment and fold the attempt nonce+hash into the claim
+    """Sign the payment and fold the attempt nonce into the claim
     (CAS on the marker we wrote). Returns (nonce_claim_marker, signed_tx).
     Raises before this returns only for pre-submit failures, so the caller's
     claim marker is still the plain one and safe to release (#851)."""
@@ -358,20 +445,25 @@ def _prepare_attempt(tx_service: Any, request_id: str, claim: str, amount: int, 
     if not signed_tx:
         raise HTTPException(status_code=500, detail="Failed to generate signed transaction")
 
-    # Fold the attempt's nonce AND its locally-computed hash into the
-    # claim: if the submit below dies ambiguously the row keeps both, and a
-    # retry can ask the node for the tx by hash — not just scan by nonce
-    # (#1080).
-    attempt_hash = _compute_attempt_hash(signed_tx)
-    nonce_claim = (
-        f"{claim}:nonce={signed_tx.get('nonce')}:tx={attempt_hash}"
-        if attempt_hash
-        else f"{claim}:nonce={signed_tx.get('nonce')}"
-    )
+    # Fold the attempt's nonce into the claim: if the submit below dies
+    # ambiguously the row keeps it, and a retry reconciles by nonce —
+    # the signed body cannot be hashed the node's way before submit (the
+    # node normalizes first, adding `value`), so no `tx=` marker is
+    # written (#3408: the old attempt hash could never match).
+    nonce_claim = f"{claim}:nonce={signed_tx.get('nonce')}"
     with get_db_session() as session:
-        session.query(CoinRequest).filter(CoinRequest.id == request_id, CoinRequest.transaction_hash == claim).update(
-            {"transaction_hash": nonce_claim}, synchronize_session=False
+        folded = (
+            session.query(CoinRequest)
+            .filter(CoinRequest.id == request_id, CoinRequest.transaction_hash == claim)
+            .update({"transaction_hash": nonce_claim}, synchronize_session=False)
         )
+    if not folded:
+        # #3400: the claim marker we wrote is gone — a concurrent recovery
+        # released it or another call owns the row now. Submitting anyway
+        # would pay a request someone else is also paying: abort BEFORE the
+        # signed tx ever reaches the node.
+        logger.error("Execute aborted for %s: claim %s was taken over before submit", request_id, claim)
+        raise HTTPException(status_code=409, detail=f"Coin request {request_id} is already being executed")
     return nonce_claim, signed_tx
 
 
@@ -394,8 +486,9 @@ def remote_execute_coin_request(
 ) -> dict[str, Any]:
     """
     Execute an approved coin request forwarded from a follower node.
-    Hub-only endpoint — requires COORDINATOR_API_KEY authentication.
-    Signs and submits the transaction using the genesis wallet.
+    Hub-only endpoint — authenticated by FOLLOWER_API_KEY (COORDINATOR_API_KEY only
+    under the AITBC_ALLOW_LEGACY_SHARED_KEYS migration hatch, see _require_api_key).
+    Signs and submits the transaction using the faucet wallet.
     """
     _require_api_key(x_api_key)
 
@@ -413,6 +506,7 @@ def remote_execute_coin_request(
         recipient = str(stored.wallet_address)
         existing_hash = stored.transaction_hash
         expires_at = stored.expires_at
+        approval_mode = stored.approval_mode
 
     # A retry after a lost response must not pay again. Report the original outcome so
     # the caller can reconcile instead of being left unsure whether the first call landed.
@@ -426,6 +520,7 @@ def remote_execute_coin_request(
     # already claimed or paid returned above — expiry never strands
     # reconciliation of a payment that already happened.
     _gate_request_status(req.request_id, status, expires_at)
+    _gate_auto_execute_budget(req.request_id, approval_mode, amount)
 
     _warn_on_mismatch(req, amount, recipient)
 
@@ -433,18 +528,24 @@ def remote_execute_coin_request(
     if not tx_service.genesis_private_key:
         raise HTTPException(
             status_code=503,
-            detail="FAUCET_PRIVATE_KEY or GENESIS_PRIVATE_KEY not configured on this node",
+            detail="FAUCET_PRIVATE_KEY not configured on this node",
         )
     if not tx_service.genesis_address:
         raise HTTPException(
             status_code=503,
-            detail="FAUCET_ADDRESS or GENESIS_ADDRESS not configured on this node",
+            detail="FAUCET_ADDRESS not configured on this node",
         )
 
     balance = _genesis_balance(tx_service)
     total_required = amount + TRANSACTION_FEE
     if balance < total_required:
-        raise HTTPException(status_code=400, detail=f"Insufficient genesis balance: {balance} < {total_required}")
+        # An empty faucet is a server-side condition, not a client error —
+        # 503 so the follower retries/later rather than treating its request
+        # as malformed. Amounts display in AIT, never raw units (#3416).
+        raise HTTPException(
+            status_code=503,
+            detail=f"Insufficient faucet balance: {format_ait(balance)} < {format_ait(total_required)}",
+        )
 
     # Claim the request before signing anything. The WHERE clause is the guard: whichever
     # concurrent call updates a row wins, the other sees rowcount 0 and stops.
@@ -460,7 +561,8 @@ def remote_execute_coin_request(
                 # above and this UPDATE are not one transaction, so a request
                 # can cross its expires_at — or be swept to EXPIRED — in
                 # between (#1579).
-                (CoinRequest.expires_at.is_(None)) | (CoinRequest.expires_at > datetime.now(UTC).replace(tzinfo=None)),
+                (CoinRequest.expires_at.is_(None))
+                | (func.julianday(CoinRequest.expires_at) > func.julianday(datetime.now(UTC).replace(tzinfo=None))),
             )
             .update({"transaction_hash": claim}, synchronize_session=False)
         )
@@ -469,13 +571,18 @@ def remote_execute_coin_request(
         raise HTTPException(status_code=409, detail=f"Coin request {req.request_id} is already being executed")
 
     try:
-        claim, signed_tx = _prepare_attempt(tx_service, req.request_id, claim, amount, recipient)
-        tx_hash = _submit_signed_tx(tx_service, signed_tx)
+        # FAUCET_SIGNER_LOCK serialises nonce read→sign→submit against the
+        # WS grant path — both draw on the same faucet account (#3407).
+        with FAUCET_SIGNER_LOCK:
+            claim, signed_tx = _prepare_attempt(tx_service, req.request_id, claim, amount, recipient)
+            tx_hash = _submit_signed_tx(tx_service, signed_tx)
     except HTTPException:
-        # Only pre-submit failures may release the claim: signing failure and
-        # the missing-tx-hash 502 mean nothing reached the node. Anything raised
-        # by the POST itself is ambiguous — the node may have accepted it — so
-        # the claim (with the nonce) stays and the retry reconciles.
+        # Only failures from BEFORE the nonce claim may release it: a signing
+        # failure means nothing was ever submitted. Once `_prepare_attempt`
+        # returned, `claim` carries `:nonce=N` — including on the
+        # missing-tx-hash 502, where the node may still have accepted the
+        # transaction — so `_release_claim_for_safe_exit` keeps the claim and
+        # a retry reconciles against the chain.
         _release_claim_for_safe_exit(req.request_id, claim)
         raise
     except _OPS_ERRORS as e:
@@ -484,19 +591,12 @@ def remote_execute_coin_request(
 
         raise HTTPException(status_code=502, detail="Internal server error") from e
 
-    with get_db_session() as session:
-        session.query(CoinRequest).filter(CoinRequest.id == req.request_id, CoinRequest.transaction_hash == claim).update(
-            {"transaction_hash": tx_hash}, synchronize_session=False
-        )
-        settled = session.query(CoinRequest).filter(CoinRequest.id == req.request_id).first()
-        if settled is not None:
-            entry = f" | Executed by hub at {datetime.now(UTC).isoformat()} | Hash: {tx_hash}"
-            settled.audit_log = (settled.audit_log or "") + entry
+    _settle_claimed_execution(req.request_id, claim, tx_hash)
 
     logger.info(
-        "Remote execution of %s: %s AIT to %s — tx %s",
+        "Remote execution of %s: %s to %s — tx %s",
         req.request_id,
-        amount,
+        format_ait(amount),
         recipient,
         tx_hash,
     )
@@ -508,6 +608,33 @@ def remote_execute_coin_request(
         "amount": amount,
         "recipient": recipient,
     }
+
+
+def _settle_claimed_execution(request_id: str, claim: str, tx_hash: str) -> None:
+    """CAS the execution claim to the node's tx hash and audit the row.
+
+    #3400: the settle is a compare-and-swap on OUR claim marker. If it
+    updates 0 rows the claim was taken over between submit and settle —
+    the signed tx is already on its way to the node, so this is a
+    manual-reconciliation event, not a silent overwrite, and no audit
+    line may land on a row that no longer holds our hash.
+    """
+    with get_db_session() as session:
+        settled_hash = (
+            session.query(CoinRequest)
+            .filter(CoinRequest.id == request_id, CoinRequest.transaction_hash == claim)
+            .update({"transaction_hash": tx_hash}, synchronize_session=False)
+        )
+        if not settled_hash:
+            logger.error(
+                "Execute settle lost the claim on %s after submit (tx %s) — manual reconciliation required",
+                request_id,
+                tx_hash,
+            )
+        settled = session.query(CoinRequest).filter(CoinRequest.id == request_id).first()
+        if settled is not None and settled.transaction_hash == tx_hash:
+            entry = f" | Executed by hub at {datetime.now(UTC).isoformat()} | Hash: {tx_hash}"
+            settled.audit_log = (settled.audit_log or "") + entry
 
 
 def _release_claim_for_safe_exit(request_id: str, claim: str) -> None:
@@ -529,32 +656,44 @@ def _release_claim_for_safe_exit(request_id: str, claim: str) -> None:
     _release_claim(request_id, claim)
 
 
-def _compute_attempt_hash(signed_tx: dict) -> str | None:
-    """Hash a signed tx the way mempool admission does — sha256 of the
-    canonical json. Lets a claim carry the hash before the POST returns."""
-    try:
-        import hashlib
-        import json as _json
+def _claim_nonce(claim: str) -> int | None:
+    """Parse ``:nonce=N`` from a nonce-marked claim.
 
-        canonical = _json.dumps(signed_tx, sort_keys=True, separators=(",", ":")).encode()
-        return f"0x{hashlib.sha256(canonical).hexdigest()}"
-    except _OPS_ERRORS:
-        return None
-
-
-def _claim_fields(claim: str) -> tuple[int | None, str | None]:
-    """Parse ``:nonce=N`` and optional ``:tx=H`` from a nonce-marked claim."""
-    nonce = None
-    attempt_hash = None
+    Claims written before #3408 may still carry a ``:tx=`` suffix — it is
+    ignored: the hash was computed on the pre-normalisation body and could
+    never match a node tx hash, so recovery always ran on the nonce leg.
+    """
     for part in claim.split(":"):
         if part.startswith("nonce="):
             try:
-                nonce = int(part[6:])
+                return int(part[6:])
             except ValueError:
-                pass
-        elif part.startswith("tx="):
-            attempt_hash = part[3:] or None
-    return nonce, attempt_hash
+                return None
+    return None
+
+
+def _claim_age_seconds(claim: str) -> float | None:
+    """Age of an execution claim from its embedded ISO timestamp.
+
+    The timestamp itself contains colons, so the ``:nonce=``/``:tx=``
+    suffixes are stripped before parsing. Returns None when the claim
+    carries no parseable timestamp — callers treat that as LIVE (#3400):
+    an undated claim is never auto-released.
+    """
+    if not claim.startswith(EXECUTION_CLAIM_PREFIX):
+        return None
+    body = claim[len(EXECUTION_CLAIM_PREFIX) :]
+    for marker in (":nonce=", ":tx="):
+        idx = body.find(marker)
+        if idx != -1:
+            body = body[:idx]
+    try:
+        stamped = datetime.fromisoformat(body)
+    except ValueError:
+        return None
+    if stamped.tzinfo is None:
+        stamped = stamped.replace(tzinfo=UTC)
+    return (datetime.now(UTC) - stamped).total_seconds()
 
 
 def _canon(value) -> str:
@@ -594,6 +733,15 @@ def _entry_is_our_payout(entry: dict, body: dict, amount: int) -> bool:
     TRANSFER of exactly the approved amount. Fee is deliberately not
     compared — a same-amount replacement may legitimately vary it.
     """
+    # #3405: /rpc/transactions history rows carry ``status``/``block_height``;
+    # a proposer-rejected tx has status='rejected' and block_height NULL —
+    # it consumed the nonce slot but never paid out, so adopting it would
+    # finalize the request as paid while the recipient got nothing. Only a
+    # sealed (block_height set), non-rejected history row may match.
+    # Mempool entries carry neither field and pass through untouched.
+    if "status" in entry or "block_height" in entry:
+        if entry.get("block_height") is None or str(entry.get("status") or "").lower() == "rejected":
+            return False
     tx_type = body.get("type") or entry.get("type")
     if tx_type is not None and str(tx_type).upper() != "TRANSFER":
         return False
@@ -605,16 +753,47 @@ def _entry_is_our_payout(entry: dict, body: dict, amount: int) -> bool:
     return moved == amount
 
 
+def _entry_tx_hash(entry: dict, body: dict, compute: bool = True) -> str | None:
+    """The node's transaction hash for a chain/mempool entry.
+
+    Sealed rows carry ``tx_hash``/``transaction_hash``. Real ``/rpc/mempool``
+    entries are the admitted tx body itself — flat, with NO hash field
+    (#3400: the old flat read matched the nonce leg but returned None for
+    the hash, so a live pending payout read as "not found" and the claim
+    was released). The node's hash is sha256 of the canonical JSON of
+    exactly this dict (minus response-only ``state``), so recompute it —
+    the same value ``GET /rpc/transaction/{hash}`` would report. ``compute``
+    is off for sealed rows: hashing a sealed row's wrapper fields would
+    yield a phantom hash, so those must carry ``tx_hash`` explicitly.
+    """
+    h = entry.get("tx_hash") or entry.get("transaction_hash")
+    if isinstance(h, str) and h:
+        return h
+    if not compute or not isinstance(body, dict):
+        return None
+    try:
+        import hashlib
+        import json as _json
+
+        canonical = _json.dumps(
+            {k: v for k, v in body.items() if k != "state"}, sort_keys=True, separators=(",", ":")
+        ).encode()
+        return f"0x{hashlib.sha256(canonical).hexdigest()}"
+    except _OPS_ERRORS:
+        return None
+
+
 def _scan_entries(
-    entries, nonce: int, genesis: str, recipient: str, attempt_hash: str | None, request_id: str, amount: int
+    entries, nonce: int, genesis: str, recipient: str, request_id: str, amount: int, compute: bool
 ) -> str | None:
     """Match one mempool/sealed entry to a claimed attempt. Returns the found
-    tx hash, "keep" when the stored hash points at a different recipient (the
-    claim must stay), or None when nothing matched.
+    tx hash, "keep" when the match cannot be hashed (the claim must stay),
+    or None when nothing matched.
 
-    Mempool entries are PendingTransaction-shaped: the submitted body lives
-    under "content" — nonce/from/to are NOT top-level keys, so a flat read
-    made every pending tx invisible (#1080).
+    Mempool entries are the admitted tx body itself — ``from``/``to``/
+    ``nonce``/``value`` are top-level and there is no ``content`` wrapper
+    and no ``tx_hash`` (#3400); sealed rows name the same legs
+    sender/recipient.
     """
     for entry in entries:
         body = entry.get("content") if isinstance(entry.get("content"), dict) else entry
@@ -623,73 +802,104 @@ def _scan_entries(
         # sealed matches invisible and released live claims).
         sender = body.get("from") or body.get("sender")
         target = body.get("to") or body.get("recipient")
-        if attempt_hash and (entry.get("tx_hash") == attempt_hash or entry.get("transaction_hash") == attempt_hash):
-            if _canon(target) != _canon(recipient):
-                logger.error(
-                    "Tx %s for claimed attempt on %s points at %s, not %s — keeping the claim",
-                    attempt_hash,
-                    request_id,
-                    target,
-                    recipient,
-                )
-                return "keep"
-            return attempt_hash
+        entry_hash = _entry_tx_hash(entry, body, compute=compute)
         if (
             body.get("nonce") == nonce
             and _canon(sender) == _canon(genesis)
             and _canon(target) == _canon(recipient)
             and _entry_is_our_payout(entry, body, amount)
         ):
-            h = entry.get("tx_hash") or entry.get("transaction_hash")
-            return h if isinstance(h, str) else None
+            # A nonce-leg match with no recoverable hash is still a live
+            # payout — "keep" so the claim survives and the retry 409s
+            # instead of releasing into a second payment (#3400).
+            return entry_hash if entry_hash else "keep"
     return None
 
 
-def _recover_claimed_attempt(request_id: str, claim: str, amount: int, recipient: str) -> str | None:
-    """Reconcile a nonce-marked claim against the chain.
+def _scan_chain_for_attempt(request_id: str, nonce: int, amount: int, recipient: str) -> str | None:
+    """Chain-side half of claim recovery (#3400).
 
-    Returns the accepted transaction's hash when the first attempt's tx is
-    found (mempool or sealed); None when the chain shows nothing — the claim
-    is then released and the caller may safely retry.
+    Returns the found tx hash, the literal ``"keep"`` when the claim must
+    survive regardless of age (foreign match, unhashable entry, unreachable
+    node), or None when the chain definitively shows nothing.
     """
-    nonce, attempt_hash = _claim_fields(claim)
-    if nonce is None:
-        # A bare claim (pre-signing crash) carries no nonce — release and let
-        # the retry proceed; nothing signed ever existed.
-        _release_claim(request_id, claim)
-        return None
-
     try:
         tx_service = TransactionService()
         from aitbc.network import AITBCHTTPClient
 
         client = AITBCHTTPClient(base_url=tx_service.rpc_url, timeout=15)
         genesis = tx_service.genesis_address or ""
-        mempool_resp = client.get_json("/rpc/mempool")
+        found = None
+        mempool_resp = client.get_json("/rpc/mempool", params={"limit": 500})
         pending = mempool_resp.get("transactions", []) if isinstance(mempool_resp, dict) else []
-        found = _scan_entries(pending, nonce, genesis, recipient, attempt_hash, request_id, amount)
+        found = _scan_entries(pending, nonce, genesis, recipient, request_id, amount, compute=True)
         if found == "keep":
-            return None
+            return "keep"
         if found is None:
             sealed = client.get_json("/rpc/transactions", params={"sender": genesis, "recipient": recipient})
             entries = sealed if isinstance(sealed, list) else []
-            found = _scan_entries(entries, nonce, genesis, recipient, attempt_hash, request_id, amount)
+            found = _scan_entries(entries, nonce, genesis, recipient, request_id, amount, compute=False)
             if found == "keep":
-                return None
-        if found:
-            # Finalize the row to the recovered hash so later calls take the
-            # fast already-executed path instead of reconciling again.
+                return "keep"
+        return found
+    except _OPS_ERRORS:
+        logger.exception("Chain check for claimed attempt on %s failed; keeping the claim", request_id)
+        return "keep"
+
+
+def _recover_claimed_attempt(request_id: str, claim: str, amount: int, recipient: str) -> str | None:
+    """Reconcile a nonce-marked claim against the chain.
+
+    Returns the accepted transaction's hash when the first attempt's tx is
+    found (direct lookup, mempool or sealed); None when the caller may
+    safely retry — which now means EITHER the chain shows nothing AND the
+    claim is stale, or the claim is still live and must not be released
+    (#3400: releasing a live claim let a second payment be signed while
+    the first was being submitted).
+    """
+    nonce = _claim_nonce(claim)
+    age = _claim_age_seconds(claim)
+    # An undated claim is treated as live — never auto-release what we
+    # cannot age (#3400). A fresh claim may belong to a call still signing
+    # or with its POST in flight.
+    live = age is None or age < EXECUTION_CLAIM_LIVE_SECONDS
+    if nonce is None:
+        # A bare claim (pre-signing crash) carries no nonce — nothing
+        # signed was ever submitted: submission requires the nonce-marked
+        # claim, and the nonce CAS now aborts on a lost claim (#3400).
+        # But a LIVE bare claim may belong to a signer mid-flight — keep it.
+        if live:
+            logger.info("Keeping live bare claim on %s (age %s) — a signer may be mid-flight", request_id, age)
+            return None
+        _release_claim(request_id, claim)
+        return None
+
+    found = _scan_chain_for_attempt(request_id, nonce, amount, recipient)
+    if found == "keep":
+        return None
+    if found:
+        # Finalize the row to the recovered hash so later calls take the
+        # fast already-executed path instead of reconciling again.
+        try:
             with get_db_session() as session:
                 session.query(CoinRequest).filter(CoinRequest.id == request_id, CoinRequest.transaction_hash == claim).update(
                     {"transaction_hash": found}, synchronize_session=False
                 )
-            return found
-    except _OPS_ERRORS:
-        logger.exception("Chain check for claimed attempt on %s failed; keeping the claim", request_id)
+        except _OPS_ERRORS:
+            logger.exception("Could not finalize recovered tx on %s; keeping the claim", request_id)
+            return None
+        return found
+
+    if live:
+        # The first attempt's POST may still be in flight, or its entry not
+        # yet visible to this node — releasing now would let a second
+        # payment be signed while the first lands (#3400). The retry 409s
+        # and reconciles again once the claim ages out.
+        logger.info("Keeping live claim on %s (age %s) — chain shows nothing yet", request_id, age)
         return None
 
-    # Checked the chain and the first attempt left no trace — release so the
-    # next call is a fresh execution.
+    # Stale claim, chain checked, first attempt left no trace — release so
+    # the next call is a fresh execution.
     _release_claim(request_id, claim)
     return None
 

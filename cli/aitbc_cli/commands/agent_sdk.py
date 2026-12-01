@@ -2,6 +2,7 @@
 
 import asyncio
 import json
+import os
 from pathlib import Path
 from typing import Any, cast
 
@@ -134,7 +135,7 @@ def create_agent(name: str, agent_type: str, capabilities: dict, coordinator_url
     try:
         if agent_type == "provider":
             agent = ComputeProvider.create_provider(
-                name=name, capabilities=capabilities, pricing_model={"base_rate": 50.0, "currency": "AITBC"}
+                name=name, capabilities=capabilities, pricing_model={"base_rate": "50.0", "currency": "AITBC"}
             )
         elif agent_type == "consumer":
             agent = ComputeConsumer.create(name=name, agent_type="consumer", capabilities=capabilities)
@@ -278,10 +279,26 @@ def _discover_remote_agents(
     agent_type: str | None,
     min_health: float,
     limit: int,
-    headers: dict[str, str] | None = None,
+    signing: tuple[str, str] | None = None,
 ) -> dict[str, Any]:
-    """POST /v1/agents/discover and return the raw result."""
+    """POST /v1/agents/discover and return the raw result.
+
+    ``signing`` is ``(agent_id, private_key)`` — #3425 binds the signature to
+    this exact method/path/body, so headers are minted here where the
+    payload is known rather than reused across requests.
+    """
     body = _discover_body(capability, agent_type, min_health, limit)
+    headers = (
+        signed_request_headers(
+            signing[0],
+            signing[1],
+            method="POST",
+            path="/v1/agents/discover",
+            body=json.dumps(body, allow_nan=False),
+        )
+        if signing
+        else None
+    )
     explicit = ctx.obj.get("api_key") if ctx.obj else None
     client = AITBCHTTPClient(base_url=coordinator_url, timeout=10, **auth_client_kwargs(explicit, get_config().api_key))
     return client.post("/v1/agents/discover", json=body, headers=headers)
@@ -1183,7 +1200,16 @@ try:
             local_config = _load_agent_config(agent_id)
             if local_config is not None:
                 agent_id = str(local_config.get("agent_id") or agent_id)
-            headers = signed_read_headers(ctx, signing_agent_id, wallet_name, password, password_file, password_stdin)
+            headers = signed_read_headers(
+                ctx,
+                signing_agent_id,
+                wallet_name,
+                password,
+                password_file,
+                password_stdin,
+                method="GET",
+                path=f"/v1/agents/{agent_id}",
+            )
             status_data = get_agent_status(agent_id, coordinator_url=coordinator_url, headers=headers)
 
             status_list = [
@@ -1412,13 +1438,28 @@ try:
         try:
             import requests  # noqa: F401  (bound for the except clause below)
 
-            # Sign first: the probe below hits an auth-gated route, so on an
-            # enforcing coordinator an unsigned probe 401s before the signed
-            # discover POST is ever attempted (#2405).
-            headers = signed_read_headers(ctx, signing_agent_id, wallet_name, password, password_file, password_stdin)
-            if not _check_agent_coordinator(coordinator_url, ctx, headers=headers):
+            # Sign per request (#3425): a signed header set authenticates
+            # exactly one method/path/body — the probe and the discover POST
+            # each need their own signature. The probe hits an auth-gated
+            # route, so on an enforcing coordinator an unsigned probe 401s
+            # before the signed discover POST is ever attempted (#2405).
+            wallet = load_signing_wallet(
+                ctx, wallet_name=wallet_name, password=password, password_file=password_file, password_stdin=password_stdin
+            )
+            signing_agent = signing_agent_id or os.environ.get("AGENT_ID")
+            signing = (signing_agent, wallet[1]) if wallet is not None and signing_agent else None
+            if wallet is not None and not signing_agent:
+                abort(
+                    ctx,
+                    "--wallet requires --signing-agent-id (or AGENT_ID env): the coordinator "
+                    "authenticates agent reads via X-Agent-* headers bound to a registered agent",
+                )
+            probe_headers = (
+                signed_request_headers(signing[0], signing[1], method="GET", path="/v1/tasks/status") if signing else None
+            )
+            if not _check_agent_coordinator(coordinator_url, ctx, headers=probe_headers):
                 return
-            result = _discover_remote_agents(ctx, coordinator_url, capability, agent_type, min_health, limit, headers=headers)
+            result = _discover_remote_agents(ctx, coordinator_url, capability, agent_type, min_health, limit, signing=signing)
             output(
                 {
                     "discovered_agents": result.get("agents", []),
@@ -1479,7 +1520,11 @@ try:
             signing = load_signing_wallet(
                 ctx, wallet_name=wallet_name, password=password, password_file=password_file, password_stdin=password_stdin
             )
-            headers = signed_request_headers(agent_id, signing[1]) if signing else None
+            headers = (
+                signed_request_headers(agent_id, signing[1], method="GET", path="/api/v1/agent/messages/inbox")
+                if signing
+                else None
+            )
             params = {"agent_id": agent_id, "limit": limit, "unread_only": unread_only}
             response = requests.get(
                 coordinator_agent_api_url("messages/inbox", coordinator_url), params=params, headers=headers, timeout=10
@@ -1534,7 +1579,17 @@ try:
             signing = load_signing_wallet(
                 ctx, wallet_name=wallet_name, password=password, password_file=password_file, password_stdin=password_stdin
             )
-            headers = signed_request_headers(agent_id, signing[1]) if signing else None
+            headers = (
+                signed_request_headers(
+                    agent_id,
+                    signing[1],
+                    method="POST",
+                    path="/api/v1/agent/messages/subscribe",
+                    body=json.dumps(data, allow_nan=False),
+                )
+                if signing
+                else None
+            )
             # Latent bug fixed: the coordinator mounts this route at
             # /api/v1/agent/messages/subscribe (routers/messages.py), not
             # /api/v1/agent/subscribe.

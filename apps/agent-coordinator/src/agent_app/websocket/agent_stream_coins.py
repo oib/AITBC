@@ -21,6 +21,7 @@ into its namespace); this module is not meant to be imported directly.
 
 from __future__ import annotations
 
+import asyncio
 import json
 import os
 import sqlite3
@@ -32,14 +33,26 @@ from uuid import uuid4
 from fastapi import WebSocket
 
 from aitbc.constants import BLOCKCHAIN_RPC_URL
-from aitbc.utils.units import DEFAULT_TX_FEE_UNITS, ait_to_units, units_to_ait
+from aitbc.crypto.transaction_service import FAUCET_SIGNER_LOCK
+from aitbc.utils.units import ait_to_units, format_ait
 
 from . import agent_stream as _agent_stream
 from .agent_stream import _OPS_ERRORS, ConnectionManager, logger
 
 # ── Coin transfer constants ──────────────────────────────────
 INITIAL_COIN_AMOUNT = ait_to_units(3)  # AIT granted automatically on first request per node (3 AIT)
-TRANSACTION_FEE = DEFAULT_TX_FEE_UNITS  # blockchain transaction fee (matches RPC default, 0.01 AIT)
+
+
+def _sqlite_ts(dt: datetime) -> str:
+    """Timestamp encoding matching the ORM's sqlite DATETIME storage
+    ('YYYY-MM-DD HH:MM:SS.ffffff'). The raw-SQL writer used to emit
+    ``isoformat()`` ('T' separator), which sorted differently under TEXT
+    comparison and made each budget gate ignore half the ledger (#3403).
+    """
+    return dt.strftime("%Y-%m-%d %H:%M:%S.%f")
+
+
+_TIMESTAMP_MIGRATION_DONE = False
 
 
 def _has_received_initial_coins(sender: str, wallet_address: str) -> bool | None:
@@ -85,24 +98,55 @@ def _has_received_initial_coins(sender: str, wallet_address: str) -> bool | None
         return None
 
 
-def _submit_transaction(transaction: dict[str, Any]) -> dict[str, Any] | None:
-    """Submit a signed transaction to the blockchain RPC."""
+def _submit_transaction(transaction: dict[str, Any]) -> dict[str, Any]:
+    """Submit a signed transaction to the blockchain RPC.
+
+    Always returns a dict carrying ``_outcome`` (#3402):
+
+    - ``"ok"`` — the node admitted the tx (``success: true`` + hash).
+    - ``"rejected"`` — a DEFINITE refusal: HTTP 4xx or an explicit
+      ``success: false`` body. Nothing was admitted; marking the claim
+      FAILED is safe.
+    - ``"ambiguous"`` — timeout, connection error, 5xx or an unparseable
+      response. The node may already have admitted the tx to its mempool
+      (admission can take seconds behind the peer-fanout wait), so the
+      caller must keep the claim for reconciliation instead of marking it
+      FAILED — a FAILED row drops out of the prior-grant and budget probes
+      and the next REQUEST_COINS pays again.
+    """
+    rpc_url = os.getenv("BLOCKCHAIN_RPC_URL", BLOCKCHAIN_RPC_URL)
+    import httpx  # noqa: F811 — lazy rebind keeps sys.modules stubs working in tests
+
+    # Ensure chain_id is present in the transaction body
+    if "chain_id" not in transaction or not transaction.get("chain_id"):
+        transaction["chain_id"] = os.getenv("CHAIN_ID", "")
+
     try:
-        rpc_url = os.getenv("BLOCKCHAIN_RPC_URL", BLOCKCHAIN_RPC_URL)
-        import httpx  # noqa: F811 — lazy rebind keeps sys.modules stubs working in tests
-
-        # Ensure chain_id is present in the transaction body
-        if "chain_id" not in transaction or not transaction.get("chain_id"):
-            transaction["chain_id"] = os.getenv("CHAIN_ID", "")
-
         resp = httpx.post(f"{rpc_url}/rpc/transaction", json=transaction, timeout=10)
-        resp.raise_for_status()
-        result = resp.json()
-        logger.info("Transaction submitted: %s", result)
-        return cast(dict[str, Any], result)
     except _OPS_ERRORS as e:
         logger.error("Failed to submit transaction: %s", e)
-        return None
+        return {"success": False, "_outcome": "ambiguous", "error": str(e)}
+
+    status_code = getattr(resp, "status_code", 0)
+    if isinstance(status_code, int) and status_code >= 500:
+        logger.error("Transaction submit returned HTTP %s — outcome unknown", status_code)
+        return {"success": False, "_outcome": "ambiguous", "error": f"HTTP {status_code}"}
+    try:
+        resp.raise_for_status()
+    except _OPS_ERRORS as e:
+        logger.error("Transaction rejected by node: %s", e)
+        return {"success": False, "_outcome": "rejected", "error": str(e)}
+    try:
+        result = resp.json()
+    except _OPS_ERRORS as e:
+        logger.error("Unparseable transaction submit response: %s", e)
+        return {"success": False, "_outcome": "ambiguous", "error": str(e)}
+    if not isinstance(result, dict):
+        return {"success": False, "_outcome": "ambiguous", "error": "non-dict response"}
+    logger.info("Transaction submitted: %s", result)
+    result = dict(result)
+    result["_outcome"] = "ok" if result.get("success") else "rejected"
+    return cast(dict[str, Any], result)
 
 
 # The agent DB and the SQLAlchemy ``CoinRequest`` table are the SAME sqlite file and the
@@ -183,6 +227,17 @@ def _agent_db_conn() -> sqlite3.Connection | None:
             conn.execute("PRAGMA busy_timeout=30000")
             conn.execute(_AGENT_DB_SCHEMA)
             _ensure_agent_db_columns(conn)
+            global _TIMESTAMP_MIGRATION_DONE
+            if not _TIMESTAMP_MIGRATION_DONE:
+                # #3403: rewrite legacy 'T'-separator timestamp rows once per
+                # process so stored encodings converge (idempotent UPDATE).
+                try:
+                    from aitbc.db.agent_db import NORMALIZE_COIN_REQUEST_TIMESTAMPS_SQL
+
+                    conn.execute(NORMALIZE_COIN_REQUEST_TIMESTAMPS_SQL)
+                except _OPS_ERRORS as mig_err:
+                    logger.debug("coin-request timestamp normalization skipped: %s", mig_err)
+                _TIMESTAMP_MIGRATION_DONE = True
             return conn
         except _OPS_ERRORS as e:
             last_error = e
@@ -199,144 +254,13 @@ def _agent_db_conn() -> sqlite3.Connection | None:
     return None
 
 
-def _record_coin_request(sender: str, amount: int, wallet_address: str, tx_hash: str) -> None:
-    """Record the auto-approved coin request in the agent SQLite database."""
-    conn = _agent_db_conn()
-    if conn is None:
-        return
-    try:
-        from datetime import UTC, datetime, timedelta
-
-        now = datetime.now(UTC).replace(tzinfo=None)
-        conn.execute(
-            "INSERT INTO coin_requests (id, sender, recipient, amount, wallet_address, status, "
-            "approval_mode, approved_by, approved_at, created_at, expires_at, transaction_hash, audit_log) "
-            "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
-            (
-                f"auto-{sender}-{int(now.timestamp())}",
-                sender,
-                os.getenv("AGENT_ID", os.getenv("HERMES_AGENT_ID", "hub-coordinator")),
-                amount,
-                wallet_address,
-                "APPROVED",
-                "automatic",
-                "request_coins_handler",
-                now.isoformat(),
-                now.isoformat(),
-                (now + timedelta(hours=24)).isoformat(),
-                tx_hash,
-                json.dumps({"action": "initial_coin_grant", "auto_approved": True}),
-            ),
-        )
-        conn.commit()
-        conn.close()
-        logger.info("Recorded coin request in agent DB for %s", sender)
-    except _OPS_ERRORS as e:
-        logger.warning("Could not record coin request in DB: %s", e)
-
-
-def _record_claiming_coin_request(
-    sender: str, amount: int, wallet_address: str, *, first_grant: bool = False
-) -> tuple[str | None, bool]:
-    """Insert the request row BEFORE paying it, claim marker in transaction_hash.
-
-    The ``claiming:<ts>`` marker is the same convention /register's execute
-    path uses (EXECUTION_CLAIM_PREFIX): the row proves the hub committed to
-    this payout *before* signing, so a crash mid-send leaves a findable claim
-    instead of an unrecorded payout.
-
-    Returns ``(request_id, already_granted)``:
-
-    - ``(id, False)`` — the claim row is committed; the caller may pay.
-    - ``(None, False)`` — the ledger could not be written; the caller must
-      NOT pay (same contract as the old ``None`` return).
-    - ``(None, True)`` — only possible with ``first_grant=True``: the
-      prior-grant check and the INSERT ran inside one ``BEGIN IMMEDIATE``
-      transaction, and an APPROVED row for this sender or wallet was already
-      there. SQLite serializes writers, so exactly one of N concurrent
-      first-grant claims across workers can win; the losers must park for
-      review instead of paying (#1542 dual-ledger, #1604).
-
-    ``first_grant`` stays False on the strategy-approved path: a repeat grant
-    there is legitimate (the strategy already ruled on it and the rolling
-    budget bounds the aggregate), so only the unguarded first-grant path
-    needs the atomic "no prior APPROVED" gate.
-    """
-    conn = _agent_db_conn()
-    if conn is None:
-        return None, False
-    try:
-        from datetime import UTC, datetime, timedelta
-
-        from ..services.coin_request_policy import address_spellings
-
-        now = datetime.now(UTC).replace(tzinfo=None)
-        request_id = f"auto-{sender}-{uuid4().hex[:12]}"
-        insert_sql = (
-            "INSERT INTO coin_requests (id, sender, recipient, amount, wallet_address, status, "
-            "approval_mode, approved_by, approved_at, created_at, expires_at, transaction_hash, audit_log) "
-            "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)"
-        )
-        insert_params = (
-            request_id,
-            sender,
-            os.getenv("AGENT_ID", os.getenv("HERMES_AGENT_ID", "hub-coordinator")),
-            amount,
-            wallet_address,
-            "APPROVED",
-            "automatic",
-            "request_coins_handler",
-            now.isoformat(),
-            now.isoformat(),
-            (now + timedelta(hours=24)).isoformat(),
-            f"claiming:{now.isoformat()}",
-            json.dumps({"action": "initial_coin_grant", "auto_approved": True}),
-        )
-        if first_grant:
-            # BEGIN IMMEDIATE takes the sqlite write lock up front, so the
-            # EXISTS probe and the INSERT are one atomic step against every
-            # other connection — including other uvicorn workers on the same
-            # host sharing this file. Without it two workers can both pass the
-            # earlier SELECT-then-INSERT check and both pay (#1542).
-            conn.execute("BEGIN IMMEDIATE")
-            try:
-                spellings = address_spellings(wallet_address)
-                # `?` placeholders, one per spelling — values still bind through
-                # the parameter tuple; same idiom as _has_received_initial_coins.
-                placeholders = ",".join("?" * len(spellings))
-                exists = conn.execute(
-                    "SELECT 1 FROM coin_requests WHERE status = 'APPROVED' "  # nosec
-                    f"AND (sender = ? OR lower(wallet_address) IN ({placeholders})) LIMIT 1",
-                    (sender, *spellings),
-                ).fetchone()
-                if exists is not None:
-                    conn.execute("ROLLBACK")
-                    conn.close()
-                    return None, True
-                conn.execute(insert_sql, insert_params)
-                conn.execute("COMMIT")
-            except Exception:  # noqa: BLE001 — rollback must be attempted for any failure inside the write tx
-                try:
-                    conn.execute("ROLLBACK")
-                except _OPS_ERRORS as rb_err:
-                    logger.debug("coin-request rollback failed: %s", rb_err)
-                raise
-        else:
-            conn.execute(insert_sql, insert_params)
-        conn.close()
-        return request_id, False
-    except _OPS_ERRORS as e:
-        logger.warning("Could not write claiming coin request in DB: %s", e)
-        return None, False
-
-
 def _claim_budget_gate(conn, amount: int, hour_since: str, day_since: str) -> str | None:
     """Rolling hourly/daily auto-grant budget check inside the claim's
     BEGIN IMMEDIATE transaction.
 
-    Emits the same gauges/trip counters ``ws_budget_allows`` produced so
-    the alerting that watches them sees identical series. Returns a
-    human-readable deny reason, or ``None`` when the grant fits.
+    Emits the ``coin_request_auto_granted_window`` gauges and
+    ``coin_request_auto_budget_trips_total`` counters the alerting watches.
+    Returns a human-readable deny reason, or ``None`` when the grant fits.
     """
     from ..monitoring.prometheus_metrics import metrics_registry
     from ..services import coin_request_policy as policy
@@ -344,7 +268,7 @@ def _claim_budget_gate(conn, amount: int, hour_since: str, day_since: str) -> st
     def _spent(since_iso: str) -> int:
         row = conn.execute(
             "SELECT COALESCE(SUM(amount), 0) FROM coin_requests WHERE status = 'APPROVED' "
-            "AND approval_mode = 'automatic' AND created_at >= ?",  # static SQL, param tuple
+            "AND approval_mode = 'automatic' AND julianday(created_at) >= julianday(?)",  # static SQL, param tuple
             (since_iso,),
         ).fetchone()
         return int(row[0] or 0)
@@ -383,7 +307,7 @@ def _budgeted_claim_coin_request(
 ) -> tuple[str | None, str, str | None]:
     """Atomically check the rolling auto-grant budgets AND insert the claim row.
 
-    ``ws_budget_allows`` + ``_record_claiming_coin_request`` ran as two
+    The pre-#1658 design ran the budget check and the claim insert as two
     separate transactions on separate connections: two concurrent grants
     could both read the same ``spent`` total, both pass the budget check,
     and both pay — the hourly/daily budget overshot by the loser (#1658
@@ -428,9 +352,9 @@ def _budgeted_claim_coin_request(
             "APPROVED",
             "automatic",
             "request_coins_handler",
-            now.isoformat(),
-            now.isoformat(),
-            (now + timedelta(hours=24)).isoformat(),
+            _sqlite_ts(now),
+            _sqlite_ts(now),
+            _sqlite_ts(now + timedelta(hours=24)),
             f"claiming:{now.isoformat()}",
             json.dumps({"action": "initial_coin_grant", "auto_approved": True}),
         )
@@ -448,9 +372,9 @@ def _budgeted_claim_coin_request(
                 return None, "budget", budget_reason
 
             if first_grant:
-                # Same EXISTS probe _record_claiming_coin_request ran — now
-                # inside the same write lock as the budget reads, so a loser
-                # of the race cannot slip a grant between check and insert.
+                # The prior-grant EXISTS probe — inside the same write lock
+                # as the budget reads, so a loser of the race cannot slip a
+                # grant between check and insert.
                 spellings = policy.address_spellings(wallet_address)
                 placeholders = ",".join("?" * len(spellings))
                 exists = conn.execute(
@@ -482,6 +406,27 @@ def _budgeted_claim_coin_request(
         return None, "unavailable", None
 
 
+def _annotate_claim_nonce(request_id: str, nonce: Any) -> None:
+    """Fold the attempt nonce into the ``claiming:`` marker so an ambiguous
+    submit can be found by a nonce lookup later — the same convention
+    ``/execute`` uses (#851/#3402). CAS on the in-flight claim; a lost race
+    is a no-op."""
+    conn = _agent_db_conn()
+    if conn is None:
+        return
+    try:
+        conn.execute(
+            "UPDATE coin_requests SET transaction_hash = transaction_hash || ':nonce=' || ? "  # nosec
+            "WHERE id = ? AND status = 'APPROVED' AND transaction_hash LIKE 'claiming:%' "
+            "AND transaction_hash NOT LIKE '%:nonce=%'",
+            (str(nonce), request_id),
+        )
+        conn.commit()
+        conn.close()
+    except _OPS_ERRORS as e:
+        logger.warning("Could not annotate coin-request claim %s with nonce: %s", request_id, e)
+
+
 def _finish_claimed_coin_request(request_id: str, tx_hash: str, *, failed: bool = False) -> None:
     """Replace the claim marker with the real tx hash, or mark the claim FAILED.
 
@@ -510,14 +455,17 @@ def _finish_claimed_coin_request(request_id: str, tx_hash: str, *, failed: bool 
         logger.warning("Could not finish claiming coin request %s: %s", request_id, e)
 
 
-def _record_pending_coin_request(sender: str, amount: int, wallet_address: str) -> str:
+def _record_pending_coin_request(sender: str, amount: int, wallet_address: str) -> str | None:
     """Record a pending coin request in the agent SQLite database for manual approval.
 
-    Returns the request_id so the handler can include it in the response.
+    Returns the request_id so the handler can include it in the response, or
+    ``None`` when the ledger could not be written (#3417) — the caller must
+    then answer ``coin_request_failed`` rather than park the agent on a
+    request id that does not exist.
     """
     conn = _agent_db_conn()
     if conn is None:
-        return f"req-{sender}-unknown"
+        return None
     try:
         from datetime import UTC, datetime, timedelta
 
@@ -535,8 +483,8 @@ def _record_pending_coin_request(sender: str, amount: int, wallet_address: str) 
                 wallet_address,
                 "PENDING",
                 "manual",
-                now.isoformat(),
-                (now + timedelta(hours=24)).isoformat(),
+                _sqlite_ts(now),
+                _sqlite_ts(now + timedelta(hours=24)),
                 json.dumps({"action": "subsequent_coin_request", "auto_approved": False}),
             ),
         )
@@ -546,7 +494,7 @@ def _record_pending_coin_request(sender: str, amount: int, wallet_address: str) 
         return request_id
     except _OPS_ERRORS as e:
         logger.warning("Could not record pending coin request in DB: %s", e)
-        return f"req-{sender}-unknown"
+        return None
 
 
 def _wallet_match(authenticated: str | None, requested: str) -> bool:
@@ -572,13 +520,26 @@ def _parse_coin_request(content: str, sender: str) -> tuple[Any, str]:
     return INITIAL_COIN_AMOUNT, sender
 
 
-def _pending_coin_response(
+async def _pending_coin_response(
     sender: str, amount: int, wallet_address: str, reason: str | None, extra_message: str = ""
 ) -> dict[str, Any]:
-    """Parked-for-review response; also writes the PENDING ledger row."""
+    """Parked-for-review response; also writes the PENDING ledger row.
+
+    When the ledger write fails the honest answer is ``coin_request_failed``
+    (#3417): a ``pending_approval`` reply carrying ``req-<sender>-unknown``
+    sends the operator after a request that was never recorded.
+    """
+    # #3413: the ledger write is synchronous sqlite (30s busy timeout) —
+    # keep it off the event loop.
+    request_id = await asyncio.to_thread(_agent_stream._record_pending_coin_request, sender, amount, wallet_address)
+    if request_id is None:
+        return {
+            "action": "coin_request_failed",
+            "error": "coin-request ledger unavailable — the request was not recorded; retry later",
+        }
     return {
         "action": "coin_request_received",
-        "request_id": _agent_stream._record_pending_coin_request(sender, amount, wallet_address),
+        "request_id": request_id,
         "amount": amount,
         "wallet_address": wallet_address,
         "status": "pending_approval",
@@ -588,7 +549,7 @@ def _pending_coin_response(
 
 
 def _wallet_mismatch_response(
-    sender: str, wallet_address: str, connection_manager: ConnectionManager
+    sender: str, wallet_address: str, connection_manager: ConnectionManager, websocket: WebSocket | None = None
 ) -> dict[str, Any] | None:
     """Phase C payout-address gate. ``None`` means the request may proceed.
 
@@ -597,14 +558,15 @@ def _wallet_mismatch_response(
     principal proved it controls. An unauthenticated connection (or an
     operator principal, which carries no wallet) cannot name an address;
     advisory logs ``coin_wallet_mismatch`` and allows; disabled keeps the
-    pre-auth behaviour.
+    pre-auth behaviour. The wallet is resolved on the socket the frame
+    arrived on — per-(agent, stream) since #3426.
     """
     from ..config import settings
 
     mode = settings.agent_msg_signature_mode
     if mode == "disabled":
         return None
-    auth_wallet = connection_manager.connection_wallets.get(sender)
+    auth_wallet = connection_manager.wallet_for(sender, websocket)
     if _wallet_match(auth_wallet, wallet_address):
         return None
     logger.warning(
@@ -626,20 +588,56 @@ def _wallet_mismatch_response(
 def _sign_submit_claim(wallet_address: str, amount: int, claim_id: str) -> tuple[str, dict[str, Any] | None]:
     """Sign and submit a claimed grant. ``(tx_hash, None)`` or ``("", error)``.
 
-    Every failure path marks the claim FAILED so the ledger never shows an
-    in-flight claim for a payout that did not happen.
+    Pre-submit failures and definite node rejections mark the claim FAILED;
+    an ambiguous submit keeps the claim (with nonce) for reconciliation
+    (#3402) — the ledger must never show FAILED for a payout that may have
+    landed.
     """
-    transaction = _agent_stream.TransactionService().generate_signed_transaction(wallet_address, amount)
-    if not transaction:
+    # FAUCET_SIGNER_LOCK serialises nonce read→sign→submit against the
+    # /execute path — both draw on the same faucet account (#3407).
+    with FAUCET_SIGNER_LOCK:
+        transaction = _agent_stream.TransactionService().generate_signed_transaction(wallet_address, amount)
+        if not transaction:
+            _finish_claimed_coin_request(claim_id, "", failed=True)
+            return "", {"action": "coin_request_failed", "error": "Failed to generate signed transaction"}
+
+        # #3402: record the attempt nonce on the claim BEFORE submit — if the
+        # outcome comes back ambiguous the row keeps enough to reconcile by
+        # nonce, the same convention /execute uses (#851).
+        if transaction.get("nonce") is not None:
+            _annotate_claim_nonce(claim_id, transaction["nonce"])
+
+        result = _agent_stream._submit_transaction(transaction)
+    outcome = result.get("_outcome") if isinstance(result, dict) else None
+    if outcome is None:
+        # Test doubles return the bare node payload — infer the old contract.
+        outcome = "ok" if result and result.get("success") else "ambiguous"
+    tx_hash = result.get("transaction_hash", "") if isinstance(result, dict) else ""
+    if outcome == "ok" and tx_hash:
+        _finish_claimed_coin_request(claim_id, tx_hash)
+        return tx_hash, None
+    if outcome == "rejected":
         _finish_claimed_coin_request(claim_id, "", failed=True)
-        return "", {"action": "coin_request_failed", "error": "Failed to generate signed transaction"}
-    result = _agent_stream._submit_transaction(transaction)
-    if not result or not result.get("success"):
-        _finish_claimed_coin_request(claim_id, "", failed=True)
-        return "", {"action": "coin_request_failed", "error": "Blockchain rejected transaction", "detail": result}
-    tx_hash = result.get("transaction_hash", "")
-    _finish_claimed_coin_request(claim_id, tx_hash)
-    return tx_hash, None
+        # No "detail": result — it can carry str(e) text (RPC URLs, internal
+        # errors) straight to the agent (#3417). The node rejection is logged.
+        logger.warning("Coin grant rejected by node for %s: %s", wallet_address, result)
+        return "", {"action": "coin_request_failed", "error": "Blockchain rejected transaction"}
+    # Ambiguous (or ok-without-hash): the node may already have admitted the
+    # tx. FAILED would drop the row out of the prior-grant and budget probes
+    # and the next REQUEST_COINS would pay again — keep the APPROVED claim
+    # (with its nonce marker) so nothing re-grants until a human reconciles.
+    logger.warning(
+        "Coin grant submit ambiguous for %s — claim %s kept for reconciliation",
+        wallet_address,
+        claim_id,
+    )
+    return "", {
+        "action": "coin_request_received",
+        "request_id": claim_id,
+        "status": "pending_approval",
+        "reason": "transaction submit outcome unknown — the payout may have been admitted; "
+        "the claim is held for reconciliation",
+    }
 
 
 async def _grant_confirmation(
@@ -676,10 +674,12 @@ async def _repeat_coin_request(
         "wallet_address": wallet_address,
         "created_at": datetime.now(UTC),
     }
-    approval_decision = strategy.approve(approval_request)
+    # #3412: approve() is sync and the AI strategy makes a blocking 30s
+    # Ollama call plus a DB read — never run it on the event loop.
+    approval_decision = await asyncio.to_thread(strategy.approve, approval_request)
     if not approval_decision["approved"]:
         # Strategy rejected or pending — record in DB for manual review
-        return _pending_coin_response(
+        return await _pending_coin_response(
             sender,
             amount,
             wallet_address,
@@ -688,19 +688,21 @@ async def _repeat_coin_request(
         )
 
     # Budget check and claim insert are ONE BEGIN IMMEDIATE transaction
-    # (#1658 sibling): the old ws_budget_allows + _record_claiming_coin_request
-    # pair let two concurrent grants both pass the same 'spent' read and both
-    # pay. Repeat grants are legitimate here (the strategy ruled on them), so
-    # no first-grant dedupe gate.
-    claim_id, outcome, why = _budgeted_claim_coin_request(sender, amount, wallet_address)
+    # (#1658 sibling): the old two-transaction check-then-claim pair let two
+    # concurrent grants both pass the same 'spent' read and both pay. Repeat
+    # grants are legitimate here (the strategy ruled on them), so no
+    # first-grant dedupe gate.
+    # #3413: budget read + claim insert is synchronous sqlite — off the loop.
+    claim_id, outcome, why = await asyncio.to_thread(_budgeted_claim_coin_request, sender, amount, wallet_address)
     if outcome == "budget":
-        return _pending_coin_response(sender, amount, wallet_address, why)
+        return await _pending_coin_response(sender, amount, wallet_address, why)
     if claim_id is None:
         return {
             "action": "coin_request_failed",
             "error": "coin-request ledger unavailable — not paying without a record",
         }
-    tx_hash, err = _sign_submit_claim(wallet_address, amount, claim_id)
+    # Signing + the 10s RPC submit are synchronous too — same offload.
+    tx_hash, err = await asyncio.to_thread(_sign_submit_claim, wallet_address, amount, claim_id)
     if err is not None:
         return err
     await _grant_confirmation(
@@ -709,7 +711,7 @@ async def _repeat_coin_request(
         wallet_address,
         amount,
         tx_hash,
-        f"Coin request approved: {units_to_ait(amount)} AIT to {wallet_address}. Transaction: {tx_hash}",
+        f"Coin request approved: {format_ait(amount)} to {wallet_address}. Transaction: {tx_hash}",
     )
     return {
         "action": "coins_transferred",
@@ -724,9 +726,23 @@ async def _repeat_coin_request(
 async def _first_coin_request(sender: str, wallet_address: str, connection_manager: ConnectionManager) -> dict[str, Any]:
     """First-time request: auto-transfer initial coins through the rolling
     hourly/daily budget, atomically with the claim insert (#837/#1658)."""
-    claim_id, outcome, why = _budgeted_claim_coin_request(sender, INITIAL_COIN_AMOUNT, wallet_address, first_grant=True)
+    from ..services.coin_request_policy import auto_approve_ceiling
+
+    # #3409: the ceiling gates the amount actually PAID, not just the
+    # requested one — a first grant always pays INITIAL_COIN_AMOUNT, so a
+    # ceiling below it must shrink (or refuse) the grant, never overspend.
+    grant_amount = min(INITIAL_COIN_AMOUNT, auto_approve_ceiling())
+    if grant_amount <= 0:
+        return {
+            "action": "coin_request_failed",
+            "error": "automatic approval ceiling does not allow the initial grant",
+        }
+    # #3413: budget read + claim insert is synchronous sqlite — off the loop.
+    claim_id, outcome, why = await asyncio.to_thread(
+        _budgeted_claim_coin_request, sender, grant_amount, wallet_address, first_grant=True
+    )
     if outcome == "budget":
-        return _pending_coin_response(sender, INITIAL_COIN_AMOUNT, wallet_address, why)
+        return await _pending_coin_response(sender, grant_amount, wallet_address, why)
 
     # The row exists BEFORE the payout (#1082): a claim marker stands in for
     # the tx hash so a mid-send crash leaves a findable claim instead of an
@@ -738,9 +754,9 @@ async def _first_coin_request(sender: str, wallet_address: str, connection_manag
         # Lost the race: another claim for this sender/wallet committed
         # between the earlier probe and this insert. Park for review exactly
         # like a detected prior grant — never pay twice.
-        return _pending_coin_response(
+        return await _pending_coin_response(
             sender,
-            INITIAL_COIN_AMOUNT,
+            grant_amount,
             wallet_address,
             "a coin grant for this wallet is already recorded",
         )
@@ -750,14 +766,14 @@ async def _first_coin_request(sender: str, wallet_address: str, connection_manag
             "error": "coin-request ledger unavailable — not paying without a record",
         }
 
-    grant_amount = INITIAL_COIN_AMOUNT
     logger.info(
-        "First-time coin request from %s — auto-transferring %s AIT to %s",
+        "First-time coin request from %s — auto-transferring %s to %s",
         sender,
-        grant_amount,
+        format_ait(grant_amount),
         wallet_address,
     )
-    tx_hash, err = _sign_submit_claim(wallet_address, grant_amount, claim_id)
+    # Signing + the 10s RPC submit are synchronous too — same offload.
+    tx_hash, err = await asyncio.to_thread(_sign_submit_claim, wallet_address, grant_amount, claim_id)
     if err is not None:
         return err
     await _grant_confirmation(
@@ -766,7 +782,7 @@ async def _first_coin_request(sender: str, wallet_address: str, connection_manag
         wallet_address,
         grant_amount,
         tx_hash,
-        f"Transferred {units_to_ait(grant_amount)} AIT to {wallet_address}",
+        f"Transferred {format_ait(grant_amount)} to {wallet_address}",
     )
     return {
         "action": "coins_transferred",
@@ -797,25 +813,32 @@ async def request_coins_handler(
 
         if not isinstance(amount, int) or isinstance(amount, bool) or amount <= 0:
             return {"action": "coin_request_failed", "error": "amount must be a positive integer of compute-units"}
-        if amount > auto_approve_ceiling():
-            return {"action": "coin_request_failed", "error": "amount is above the automatic ceiling"}
+        ceiling = auto_approve_ceiling()
+        if amount > ceiling:
+            return {
+                "action": "coin_request_failed",
+                "error": f"amount is above the automatic ceiling ({format_ait(ceiling)})",
+            }
 
         if not wallet_address or wallet_address == "unknown":
             return {"action": "coin_request_failed", "error": "No wallet address provided"}
 
-        gate = _wallet_mismatch_response(sender, wallet_address, connection_manager)
+        gate = _wallet_mismatch_response(sender, wallet_address, connection_manager, websocket)
         if gate is not None:
             return gate
 
         # Check if this sender has already received initial coins. An
         # unreadable ledger is not "no prior grant" — park for review (#1082).
-        prior = _agent_stream._has_received_initial_coins(sender, wallet_address)
+        # #3413: the probe is synchronous sqlite — off the event loop.
+        prior = await asyncio.to_thread(_agent_stream._has_received_initial_coins, sender, wallet_address)
         if prior is None:
-            return _pending_coin_response(sender, amount, wallet_address, "the coin-request ledger is unreadable")
+            return await _pending_coin_response(sender, amount, wallet_address, "the coin-request ledger is unreadable")
         if prior:
             logger.info("Coin request from %s: already received initial coins — running approval strategy", sender)
             return await _repeat_coin_request(sender, amount, wallet_address, connection_manager)
         return await _first_coin_request(sender, wallet_address, connection_manager)
     except _OPS_ERRORS as e:
+        # Log the real exception server-side; the agent gets a generic
+        # error — str(e) can carry sqlite paths and internal detail (#3417).
         logger.error("Failed to process coin request: %s", e)
-        return {"action": "coin_request_failed", "error": str(e)}
+        return {"action": "coin_request_failed", "error": "internal error processing coin request"}

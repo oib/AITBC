@@ -423,10 +423,14 @@ class TestCompleteReinvestWiring:
                 self.release_kwargs = {}
 
             def transaction_status(self, tx_hash, chain_id=None):
-                assert tx_hash == TestCompleteReinvestWiring._JOB_TX
+                if tx_hash != TestCompleteReinvestWiring._JOB_TX:
+                    # #3382: the complete path also probes the escrow's own
+                    # lock hash — answer a sealed lock predating the attestation.
+                    return {"status": "confirmed", "block_height": 5, "transaction_id": 1, "tx_hash": tx_hash}
                 return {
                     "status": "confirmed",
                     "block_height": 7,
+                    "transaction_id": 200,
                     "type": "GPU_MARKET",
                     "sender": "0xBuyer",
                     "payload": {
@@ -439,6 +443,11 @@ class TestCompleteReinvestWiring:
                         "actual_cost": "1",
                     },
                 }
+
+            def get_escrow_record(self, job_id):
+                # #3381: bound submitters probe the escrow record first;
+                # None means "no record" — the settle POST answers itself.
+                return None
 
             def release(self, job_id, **kwargs):
                 self.release_kwargs = kwargs
@@ -479,10 +488,21 @@ class TestCompleteReinvestWiring:
         assert entry.metadata["reinvest_status"] == "staked"
 
     def test_complete_without_reinvest_sends_no_pct(self, monkeypatch):
-        rpc = self._attesting_rpc("t-plain", "", reinvest=False)
+        from aitbc.crypto.crypto import derive_ethereum_address, generate_ethereum_private_key, sign_transaction_data
+
+        pk = generate_ethereum_private_key()
+        provider = derive_ethereum_address(pk)
+        rpc = self._attesting_rpc("t-plain", provider, reinvest=False)
         client, escrow = self._client(monkeypatch, rpc)
-        self._locked(escrow, "t-plain", "")  # no bound agent: unsigned bookkeeping path
-        resp = client.post("/v1/tasks/t-plain/complete", json={"job_tx_hash": self._JOB_TX})
+        self._locked(escrow, "t-plain", provider)  # chain-locked: provider signature required (#3381)
+        signed_at = int(time.time())
+        sig = sign_transaction_data(
+            {"action": "complete", "task_id": "t-plain", "signed_at": signed_at, "amount_units": 0}, pk
+        )
+        resp = client.post(
+            "/v1/tasks/t-plain/complete",
+            json={"signed_at": signed_at, "signature": sig, "job_tx_hash": self._JOB_TX},
+        )
         assert resp.status_code == 200, resp.text
         assert rpc.release_kwargs["auto_reinvest_pct"] is None
         assert rpc.release_kwargs["job_tx_hash"] == self._JOB_TX

@@ -32,6 +32,7 @@ contract AgentMemoryFuzzTest is Test {
         assertEq(anchor.cid, cid);
         assertEq(anchor.memoryType, memoryType);
         assertEq(anchor.zkProofHash, bytes32(0));
+        assertFalse(anchor.verified);
         assertEq(anchor.isEncrypted, isEncrypted);
         assertEq(anchor.version, 1);
         assertEq(anchor.timestamp, block.timestamp);
@@ -85,15 +86,15 @@ contract AgentMemoryFuzzTest is Test {
         memory_.getLatestMemory(agent);
     }
 
-    function testFuzz_UnverifiedHashAcceptedWithoutVerifier(string calldata cid, bytes32 zkProofHash) public {
+    function testFuzz_NonzeroHashRejectedWithoutVerifier(string calldata cid, bytes32 zkProofHash) public {
         vm.assume(bytes(cid).length > 0 && bytes(cid).length <= 128);
         vm.assume(zkProofHash != bytes32(0));
 
-        // With no verifier configured, a non-zero hash is stored unchecked
+        // #3572: with no verifier configured a non-zero hash claims a proof
+        // nobody checked — it must be refused, not stored.
         vm.prank(user1);
+        vm.expectRevert("ZK verifier not configured");
         memory_.anchorMemory(cid, "vector_db", zkProofHash, "", false);
-
-        assertEq(memory_.getLatestMemory(user1).zkProofHash, zkProofHash);
     }
 
     function testFuzz_UpdateZKVerifierOnlyOwner(address caller, address newVerifier) public {

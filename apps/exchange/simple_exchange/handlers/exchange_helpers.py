@@ -79,7 +79,7 @@ _PAYOUT_ACTION = "exchange_set_payout"
 _TRADE_STATE_FORWARD: dict[str, frozenset[str]] = {
     "locked": frozenset({"releasing", "queued_reserve", "needs_review"}),
     "queued_reserve": frozenset({"releasing", "needs_review"}),
-    "releasing": frozenset({"released", "needs_review", "needs_review_release", "refund_pending"}),
+    "releasing": frozenset({"released", "needs_review", "refund_pending"}),
     "released": frozenset({"settling", "queued_fee_settle", "needs_review_sweep", "refund_pending"}),
     "queued_fee_settle": frozenset({"settling", "needs_review_sweep"}),
     "settling": frozenset({"settled", "needs_review_sweep"}),
@@ -87,7 +87,6 @@ _TRADE_STATE_FORWARD: dict[str, frozenset[str]] = {
     "queued_fee_refund": frozenset({"refunding", "needs_review_sweep"}),
     "refunding": frozenset({"refunded", "needs_review_sweep"}),
     "needs_review": frozenset({"releasing", "refund_pending"}),
-    "needs_review_release": frozenset({"released", "refund_pending"}),
     # #3048: needs_review_sweep resumes along the sweep lanes only — a
     # direct jump to 'settled'/'refunded' skipped every intermediate state
     # (and the refunded recredit's evidence check is only meaningful on

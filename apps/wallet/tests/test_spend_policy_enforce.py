@@ -35,3 +35,15 @@ def test_spend_policy_max_amount(monkeypatch):
     assert_transfer_allowed(5, {"op": "wallet.execute", "max_amount": 10})
     with pytest.raises(ValueError, match="max_amount"):
         assert_transfer_allowed(11, {"op": "wallet.execute", "max_amount": 10})
+
+
+@pytest.mark.unit
+def test_spend_policy_max_amount_must_be_positive_int(monkeypatch):
+    """#3294: int() coercion used to silently weaken the cap — 12.5 became
+    12, True became 1, and a malformed value raised TypeError (HTTP 500 on
+    /send). Only positive integers (or digit strings) are a valid cap."""
+    monkeypatch.setenv("AITBC_SPEND_POLICY_ENFORCE", "1")
+    assert_transfer_allowed(5, {"op": "wallet.execute", "max_amount": "500"})
+    for bad in (12.5, 1.0, True, False, 0, -3, "abc", "", {"x": 1}, [5]):
+        with pytest.raises(ValueError, match="positive integer"):
+            assert_transfer_allowed(5, {"op": "wallet.execute", "max_amount": bad})

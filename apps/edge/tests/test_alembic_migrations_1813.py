@@ -19,7 +19,6 @@ import pytest
 
 REPO_ROOT = Path(__file__).resolve().parents[3]
 EDGE_DIR = REPO_ROOT / "apps" / "edge"
-HEAD_REVISION = "c9f2a4b6d8e1"
 
 # The exact shape aitbc-test-shop's edge DB had before remediation: every
 # column the pre-escrow models declared, non-unique request_id index, and no
@@ -74,6 +73,13 @@ def test_alembic_upgrade_converges_legacy_db(tmp_path: Path, monkeypatch: pytest
 
     cfg = Config(str(EDGE_DIR / "alembic.ini"))
     cfg.set_main_option("script_location", str(EDGE_DIR / "alembic"))
+    # #3783: head is derived, not pinned — a hardcoded revision rots the
+    # moment a new migration lands (37a6e02d91fc did exactly that). A
+    # branched migration tree is itself a defect this test should surface.
+    from alembic.script import ScriptDirectory
+
+    heads = ScriptDirectory.from_config(cfg).get_heads()
+    assert len(heads) == 1, f"edge alembic must have exactly one head, got {heads}"
     command.upgrade(cfg, "head")
 
     with sqlite3.connect(db_path) as conn:
@@ -85,7 +91,7 @@ def test_alembic_upgrade_converges_legacy_db(tmp_path: Path, monkeypatch: pytest
         unique_flag = {row[1]: row[2] for row in conn.execute("PRAGMA index_list(compute_requests)")}
         assert unique_flag.get("ix_compute_requests_request_id") == 1
         version = conn.execute("SELECT version_num FROM alembic_version").fetchone()
-        assert version == (HEAD_REVISION,)
+        assert version == (heads[0],)
 
     # A second upgrade on the converged DB is a no-op, not an error.
     command.upgrade(cfg, "head")

@@ -31,7 +31,6 @@ detector, not a refusal.
 from __future__ import annotations
 
 import json
-import os
 import threading
 import time
 from dataclasses import dataclass
@@ -42,6 +41,7 @@ from aitbc.aitbc_logging import get_logger
 from aitbc.constants import DATA_DIR
 from aitbc.crypto.signature_recovery import canonical_address
 
+from ..atomic_file import atomic_write_text
 from ..metrics import metrics_registry
 
 logger = get_logger(__name__)
@@ -168,12 +168,9 @@ class VoteJournal:
         self._path.parent.mkdir(parents=True, exist_ok=True)
         rows = [rec.to_json() for height in sorted(self._votes) for recs in self._votes[height].values() for rec in recs]
         payload = json.dumps({"version": 1, "chain_id": self._chain_id, "votes": rows})
-        tmp = self._path.with_name(self._path.name + ".tmp")
-        with open(tmp, "w") as f:
-            f.write(payload)
-            f.flush()
-            os.fsync(f.fileno())
-        tmp.replace(self._path)
+        # #3137: pid-unique tmp — a restart overlap must not let a second
+        # writer's os.replace consume this tmp mid-write.
+        atomic_write_text(self._path, payload, fsync=True)
 
     # ── queries ────────────────────────────────────────────────────
 

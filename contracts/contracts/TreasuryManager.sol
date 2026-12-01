@@ -48,10 +48,6 @@ contract TreasuryManager is ITreasuryManager, Ownable, ReentrancyGuard, Pausable
         bool isActive;
         address allocatedBy;
         uint256 createdAt;
-        // Set once the allocation's outstanding amount has been counted into
-        // reservedByToken. Allocations created before reserve tracking read as
-        // false and are counted lazily on first release.
-        bool reserveCounted;
     }
 
     // Mappings
@@ -61,8 +57,7 @@ contract TreasuryManager is ITreasuryManager, Ownable, ReentrancyGuard, Pausable
     mapping(address => uint256[]) public recipientAllocations;
 
     // Tokens earmarked for unreleased allocations. New allocations reserve
-    // against the balance; legacy allocations are counted in lazily on first
-    // release (see FundAllocation.reserveCounted).
+    // against the balance at creation; releases and cancels free it.
     mapping(address => uint256) public reservedByToken;
 
     // Counters
@@ -81,13 +76,17 @@ contract TreasuryManager is ITreasuryManager, Ownable, ReentrancyGuard, Pausable
     event FundsAllocated(uint256 indexed allocationId, string indexed category, address indexed recipient, uint256 amount);
     event FundsReleased(uint256 indexed allocationId, address indexed recipient, uint256 amount);
     event AllocationCompletedEvent(uint256 indexed allocationId);
+    event AllocationCancelled(uint256 indexed allocationId, uint256 cancelledAmount);
     event TreasuryDeposited(address indexed depositor, uint256 amount);
-    event TreasuryWithdrawn(address indexed recipient, uint256 amount);
+    event TreasuryWithdrawn(address indexed token, address indexed recipient, uint256 amount);
     event CategoryDeactivated(string indexed category);
+    event CategoryReactivated(string indexed category);
+    event DaoGovernanceUpdated(address indexed previous, address indexed current);
 
     // Errors
     error InvalidAmount(uint256 amount);
     error InvalidCategory(string category);
+    error InvalidRecipient(address recipient);
     error InsufficientBudget(string category, uint256 requested, uint256 available);
     error AllocationNotFound(uint256 allocationId);
     error AllocationCompletedError(uint256 allocationId);
@@ -101,10 +100,25 @@ contract TreasuryManager is ITreasuryManager, Ownable, ReentrancyGuard, Pausable
         _;
     }
 
+    /// #3614: MIN_ALLOCATION was declared but never checked — dust
+    /// allocations below it are refused on both allocate paths.
+    modifier validAllocationAmount(uint256 amount) {
+        if (amount < MIN_ALLOCATION) revert InvalidAmount(amount);
+        _;
+    }
+
     modifier validCategory(string memory category) {
         if (bytes(category).length == 0 || !budgetCategories[category].isActive) {
             revert InvalidCategory(category);
         }
+        _;
+    }
+
+    /// #3607: a zero recipient can never receive releaseVestedFunds (OZ
+    /// safeTransfer reverts on to == 0), which would reserve the amount
+    /// forever with no cancel path.
+    modifier validRecipient(address recipient) {
+        if (recipient == address(0)) revert InvalidRecipient(recipient);
         _;
     }
 
@@ -138,12 +152,35 @@ contract TreasuryManager is ITreasuryManager, Ownable, ReentrancyGuard, Pausable
             registry.registerContract(contractId, address(this));
         }
 
-        // Get DAO governance address from registry
-        try registry.getContract(keccak256(abi.encodePacked("DAOGovernance"))) returns (address govAddress) {
-            daoGovernance = govAddress;
-        } catch {
-            // DAO governance not found, keep as zero address
+        // Get DAO governance address from registry. #3600: the live DAO is
+        // DAOGovernanceEnhanced, which must register under its own id (the
+        // registry allows one id per address), so try both agreed ids —
+        // 'DAOGovernance' first for legacy deployments.
+        daoGovernance = _resolveDaoFromRegistry();
+    }
+
+    function _resolveDaoFromRegistry() internal view returns (address) {
+        bytes32[2] memory ids = [
+            keccak256(abi.encodePacked("DAOGovernance")),
+            keccak256(abi.encodePacked("DAOGovernanceEnhanced"))
+        ];
+        for (uint256 i; i < ids.length; ++i) {
+            try registry.getContract(ids[i]) returns (address govAddress) {
+                if (govAddress != address(0)) return govAddress;
+            } catch {}
         }
+        return address(0);
+    }
+
+    /**
+     * @dev #3600: repair path for the DAO link — the registry lookup above
+     * runs once at initialize and there was no way to fix a wrong or
+     * missing resolution (Enhanced registers under its own id).
+     */
+    function setDaoGovernance(address _daoGovernance) external onlyOwner {
+        address previous = daoGovernance;
+        daoGovernance = _daoGovernance;
+        emit DaoGovernanceUpdated(previous, _daoGovernance);
     }
 
     /**
@@ -238,7 +275,9 @@ contract TreasuryManager is ITreasuryManager, Ownable, ReentrancyGuard, Pausable
         onlyAuthorized
         whenNotPaused
         validAmount(amount)
+        validAllocationAmount(amount)
         validCategory(category)
+        validRecipient(recipient)
         nonReentrant
     {
         BudgetCategory storage budgetCategory = budgetCategories[category];
@@ -272,8 +311,7 @@ contract TreasuryManager is ITreasuryManager, Ownable, ReentrancyGuard, Pausable
             isCompleted: false,
             isActive: true,
             allocatedBy: msg.sender,
-            createdAt: block.timestamp,
-            reserveCounted: true
+            createdAt: block.timestamp
         });
 
         reservedByToken[address(treasuryToken)] += amount;
@@ -299,7 +337,9 @@ contract TreasuryManager is ITreasuryManager, Ownable, ReentrancyGuard, Pausable
         onlyAuthorized
         whenNotPaused
         validAmount(amount)
+        validAllocationAmount(amount)
         validCategory(category)
+        validRecipient(recipient)
         nonReentrant
     {
         if (vestingPeriod > MAX_VESTING_PERIOD) {
@@ -337,8 +377,7 @@ contract TreasuryManager is ITreasuryManager, Ownable, ReentrancyGuard, Pausable
             isCompleted: false,
             isActive: true,
             allocatedBy: msg.sender,
-            createdAt: block.timestamp,
-            reserveCounted: true
+            createdAt: block.timestamp
         });
 
         reservedByToken[address(treasuryToken)] += amount;
@@ -352,13 +391,16 @@ contract TreasuryManager is ITreasuryManager, Ownable, ReentrancyGuard, Pausable
     }
 
     /**
-     * @dev Release vested funds
+     * @dev Release vested funds. #3797: gated whenNotPaused per the
+     * pause-gates-value-moving-completions ruling — a paused contract
+     * must not move funds, so even an already-vested release waits for
+     * unpause. The owner escape stays open via emergencyWithdraw.
      */
     function releaseVestedFunds(uint256 allocationId)
         external
         override
-        whenNotPaused
         nonReentrant
+        whenNotPaused
     {
         FundAllocation storage allocation = allocations[allocationId];
 
@@ -372,14 +414,6 @@ contract TreasuryManager is ITreasuryManager, Ownable, ReentrancyGuard, Pausable
 
         if (msg.sender != allocation.recipient && msg.sender != owner() && msg.sender != daoGovernance) {
             revert NotAuthorized();
-        }
-
-        // Lazy migration: allocations created before reserve tracking have
-        // reserveCounted == false; count their outstanding amount into the
-        // reserve on first touch so it is not released or withdrawn twice.
-        if (!allocation.reserveCounted) {
-            allocation.reserveCounted = true;
-            reservedByToken[address(treasuryToken)] += allocation.totalAmount - allocation.releasedAmount;
         }
 
         // Calculate vested amount
@@ -412,6 +446,41 @@ contract TreasuryManager is ITreasuryManager, Ownable, ReentrancyGuard, Pausable
         treasuryToken.safeTransfer(allocation.recipient, releasableAmount);
 
         emit FundsReleased(allocationId, allocation.recipient, releasableAmount);
+    }
+
+    /**
+     * @dev #3607: cancel an allocation and release its unvested remainder.
+     * The remainder leaves the reserve (freeing it for emergencyWithdraw)
+     * and returns to the category's available budget. Already-released
+     * amounts are untouched; the allocation becomes terminal.
+     */
+    function cancelAllocation(uint256 allocationId)
+        external
+        onlyAuthorized
+        whenNotPaused
+        nonReentrant
+    {
+        FundAllocation storage allocation = allocations[allocationId];
+
+        if (allocation.allocationId == 0) {
+            revert AllocationNotFound(allocationId);
+        }
+        if (allocation.isCompleted || !allocation.isActive) {
+            revert AllocationCompletedError(allocationId);
+        }
+
+        uint256 remaining = allocation.totalAmount - allocation.releasedAmount;
+
+        // Saturating like releaseVestedFunds: a governanceSweep may
+        // already have consumed part of the reserve.
+        uint256 reserved = reservedByToken[address(treasuryToken)];
+        reservedByToken[address(treasuryToken)] = remaining >= reserved ? 0 : reserved - remaining;
+        budgetCategories[allocation.category].allocatedAmount -= remaining;
+
+        allocation.isActive = false;
+        allocation.isCompleted = true;
+
+        emit AllocationCancelled(allocationId, remaining);
     }
 
     /**
@@ -500,11 +569,17 @@ contract TreasuryManager is ITreasuryManager, Ownable, ReentrancyGuard, Pausable
             }
         }
 
+        // #3614: report what is actually spendable — the raw balance
+        // includes funds reserved for unreleased allocations.
+        uint256 balance = treasuryToken.balanceOf(address(this));
+        uint256 reserved = reservedByToken[address(treasuryToken)];
+        uint256 available = balance > reserved ? balance - reserved : 0;
+
         return (
             _totalBudget,
             _allocatedAmount,
             _spentAmount,
-            treasuryToken.balanceOf(address(this)),
+            available,
             _activeCategories
         );
     }
@@ -536,22 +611,28 @@ contract TreasuryManager is ITreasuryManager, Ownable, ReentrancyGuard, Pausable
         } else {
             IERC20(token).safeTransfer(msg.sender, amount);
         }
-        emit TreasuryWithdrawn(msg.sender, amount);
+        emit TreasuryWithdrawn(token, msg.sender, amount);
     }
 
     /**
      * @dev DAO-only escape path: sweep any token including amounts reserved
      * for unreleased allocations. Sweeping the treasury token consumes the
-     * reserve first so reservedByToken never exceeds the balance.
+     * reserve only by the part of the sweep that exceeds the free
+     * (unreserved) balance — pulling unreserved funds must not shrink the
+     * reserve and leave allocations under-reserved.
      */
-    function governanceWithdraw(address token, uint256 amount) external {
+    function governanceWithdraw(address token, uint256 amount) external whenNotPaused {
         if (msg.sender != daoGovernance) revert NotAuthorized();
         if (token == address(treasuryToken)) {
+            uint256 balance = treasuryToken.balanceOf(address(this));
             uint256 reserved = reservedByToken[token];
-            reservedByToken[token] = amount >= reserved ? 0 : reserved - amount;
+            uint256 freeBalance = balance > reserved ? balance - reserved : 0;
+            uint256 reserveDebit = amount > freeBalance ? amount - freeBalance : 0;
+            if (reserveDebit > reserved) reserveDebit = reserved;
+            reservedByToken[token] = reserved - reserveDebit;
         }
         IERC20(token).safeTransfer(msg.sender, amount);
-        emit TreasuryWithdrawn(msg.sender, amount);
+        emit TreasuryWithdrawn(token, msg.sender, amount);
     }
 
     /**
@@ -560,5 +641,20 @@ contract TreasuryManager is ITreasuryManager, Ownable, ReentrancyGuard, Pausable
     function deactivateCategory(string memory category) external onlyAuthorized validCategory(category) {
         budgetCategories[category].isActive = false;
         emit CategoryDeactivated(category);
+    }
+
+    /**
+     * @dev #3614: reactivate a deactivated category. validCategory cannot be
+     * used here — it requires isActive, which is exactly what this restores.
+     * Existence is proven by createdAt; pause does not gate governance
+     * category hygiene (mirrors deactivateCategory).
+     */
+    function reactivateCategory(string memory category) external onlyAuthorized {
+        BudgetCategory storage budgetCategory = budgetCategories[category];
+        if (budgetCategory.createdAt == 0) {
+            revert InvalidCategory(category);
+        }
+        budgetCategory.isActive = true;
+        emit CategoryReactivated(category);
     }
 }

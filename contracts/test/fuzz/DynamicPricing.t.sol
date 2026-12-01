@@ -12,7 +12,7 @@ contract DynamicPricingFuzzTest is Test {
     function setUp() public {
         oracle = makeAddr("oracle");
         provider = makeAddr("provider");
-        pricing = new DynamicPricing(address(1), address(2), address(3));
+        pricing = new DynamicPricing();
         pricing.authorizePriceOracle(oracle);
     }
 

@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+import threading
+from collections.abc import Iterator
 from typing import Annotated, Any
 
 from fastapi import Depends, Request
@@ -10,11 +12,6 @@ from .keystore.persistent_service import PersistentKeystoreService
 from .ledger_mock import SQLiteLedgerAdapter
 from .receipts.service import ReceiptVerifierService
 from .settings import Settings, settings
-
-# Temporarily disable multi-chain imports to test basic functionality
-# from .chain.manager import ChainManager, chain_manager
-# from .chain.multichain_ledger import MultiChainLedgerAdapter
-# from .chain.chain_aware_wallet_service import ChainAwareWalletService
 
 
 def get_settings() -> Settings:
@@ -41,34 +38,42 @@ async def require_admin_api_key(
     return await authenticator(request)
 
 
-def get_receipt_service(config: Annotated[Settings, Depends(get_settings)]) -> ReceiptVerifierService:
-    return ReceiptVerifierService(
+def get_receipt_service(
+    config: Annotated[Settings, Depends(get_settings)],
+) -> Iterator[ReceiptVerifierService]:
+    service = ReceiptVerifierService(
         coordinator_url=config.coordinator_base_url,
         api_key=config.coordinator_api_key,
         trusted_key_ids=config.trusted_receipt_key_id_set,
     )
+    try:
+        yield service
+    finally:
+        service.close()
+
+
+# #3308: one keystore/ledger per process, not per request. Per-request
+# construction meant the service's threading.Lock serialized nothing across
+# requests and _init_database (DDL + chmod) ran on every call.
+_keystore_instance: PersistentKeystoreService | None = None
+_keystore_lock = threading.Lock()
+_ledger_instance: SQLiteLedgerAdapter | None = None
+_ledger_lock = threading.Lock()
 
 
 def get_keystore(config: Annotated[Settings, Depends(get_settings)]) -> PersistentKeystoreService:
-    return PersistentKeystoreService(db_path=config.ledger_db_path.parent / "keystore.db")
+    global _keystore_instance
+    if _keystore_instance is None:
+        with _keystore_lock:
+            if _keystore_instance is None:
+                _keystore_instance = PersistentKeystoreService(db_path=config.ledger_db_path.parent / "keystore.db")
+    return _keystore_instance
 
 
 def get_ledger(config: Annotated[Settings, Depends(get_settings)]) -> SQLiteLedgerAdapter:
-    return SQLiteLedgerAdapter(config.ledger_db_path)
-
-
-# Temporarily disable multi-chain dependency functions
-# @lru_cache
-# def get_chain_manager() -> ChainManager:
-#     return chain_manager
-
-# @lru_cache
-# def get_multichain_ledger(chain_mgr: ChainManager = Depends(get_chain_manager)) -> MultiChainLedgerAdapter:
-#     return MultiChainLedgerAdapter(chain_mgr)
-
-# @lru_cache
-# def get_chain_aware_wallet_service(
-#     chain_mgr: ChainManager = Depends(get_chain_manager),
-#     multichain_ledger: MultiChainLedgerAdapter = Depends(get_multichain_ledger)
-# ) -> ChainAwareWalletService:
-#     return ChainAwareWalletService(chain_mgr, multichain_ledger)
+    global _ledger_instance
+    if _ledger_instance is None:
+        with _ledger_lock:
+            if _ledger_instance is None:
+                _ledger_instance = SQLiteLedgerAdapter(config.ledger_db_path)
+    return _ledger_instance

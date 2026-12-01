@@ -51,7 +51,9 @@ contract AgentMarketplaceV2 is Ownable, ReentrancyGuard, Pausable {
     event CapabilityUpdated(uint256 indexed capabilityId, uint256 pricePerCall, uint256 subscriptionPrice, bool isActive);
     event CapabilityPurchased(uint256 indexed capabilityId, address indexed buyer, uint256 pricePaid);
     event SubscriptionCreated(uint256 indexed subscriptionId, uint256 indexed capabilityId, address indexed subscriber, uint256 expiryTimestamp);
+    event SubscriptionCancelled(uint256 indexed subscriptionId, uint256 indexed capabilityId, address indexed subscriber);
     event PlatformFeeUpdated(uint256 newFeePercentage);
+    event PlatformFeesWithdrawn(address indexed to, uint256 amount);
     event CapabilityReputationUpdated(uint256 indexed capabilityId, uint256 newScore);
 
     modifier capabilityExists(uint256 _capabilityId) {
@@ -74,6 +76,12 @@ contract AgentMarketplaceV2 is Ownable, ReentrancyGuard, Pausable {
         bool _isSubscriptionEnabled
     ) external whenNotPaused returns (uint256) {
         require(bytes(_metadataURI).length > 0, "Invalid URI");
+        // A capability must offer at least one paid path — a zero-price
+        // listing can never be purchased or subscribed to (#3649).
+        require(
+            _pricePerCall > 0 || (_isSubscriptionEnabled && _subscriptionPrice > 0),
+            "Capability has no paid path"
+        );
 
         uint256 capabilityId = capabilityCounter++;
 
@@ -123,6 +131,9 @@ contract AgentMarketplaceV2 is Ownable, ReentrancyGuard, Pausable {
     function purchaseCall(uint256 _capabilityId, uint256 _maxPrice) external nonReentrant whenNotPaused capabilityExists(_capabilityId) {
         Capability storage cap = capabilities[_capabilityId];
         require(cap.isActive, "Capability inactive");
+        // Self-purchase inflates totalCalls/totalRevenue at only the
+        // platform-fee cost — a wash trade, not demand (#3643).
+        require(msg.sender != cap.providerAgent, "Cannot buy own capability");
         require(cap.pricePerCall > 0, "Not available for single call");
         // A price raised between quote and purchase can never cost the buyer
         // more than _maxPrice (#1109).
@@ -151,7 +162,9 @@ contract AgentMarketplaceV2 is Ownable, ReentrancyGuard, Pausable {
     function subscribeToCapability(uint256 _capabilityId, uint256 _maxPrice) external nonReentrant whenNotPaused capabilityExists(_capabilityId) returns (uint256) {
         Capability storage cap = capabilities[_capabilityId];
         require(cap.isActive, "Capability inactive");
+        require(msg.sender != cap.providerAgent, "Cannot subscribe to own capability");
         require(cap.isSubscriptionEnabled, "Subscriptions not enabled");
+        require(cap.subscriptionPrice > 0, "Free subscription not allowed");
         require(cap.subscriptionPrice <= _maxPrice, "Price above maxPrice");
 
         uint256 platformFee = (cap.subscriptionPrice * platformFeePercentage) / 10000;
@@ -185,17 +198,37 @@ contract AgentMarketplaceV2 is Ownable, ReentrancyGuard, Pausable {
     }
 
     /**
-     * @dev Check if the caller holds a live subscription for the given
-     *      capability. Bound to the service id and the subscriber — a
-     *      subscription for capability A can no longer be presented as access
-     *      to capability B (#1109).
+     * @dev Check whether _subscriber holds a live subscription for the
+     *      given capability. The subscriber is an explicit parameter —
+     *      msg.sender authenticates nothing here: eth_call can set any
+     *      from, and an on-chain gate contract checking a third party's
+     *      subscription needs to name that subscriber (#3644). Bound to
+     *      the service id as well — a subscription for capability A can
+     *      not be presented as access to capability B (#1109).
      */
-    function checkSubscription(uint256 _capabilityId, uint256 _subscriptionId) external view returns (bool) {
+    function checkSubscription(
+        uint256 _capabilityId,
+        uint256 _subscriptionId,
+        address _subscriber
+    ) external view returns (bool) {
         Subscription memory sub = subscriptions[_subscriptionId];
         return sub.capabilityId == _capabilityId
-            && sub.subscriberAgent == msg.sender
+            && sub.subscriberAgent == _subscriber
             && sub.isActive
             && (block.timestamp < sub.expiryTimestamp);
+    }
+
+    /**
+     * @dev Cancel an active subscription. The subscriber ends access
+     *      immediately; no refund is issued (#3649).
+     */
+    function cancelSubscription(uint256 _subscriptionId) external {
+        Subscription storage sub = subscriptions[_subscriptionId];
+        require(sub.subscriberAgent == msg.sender, "Not subscriber");
+        require(sub.isActive, "Subscription not active");
+
+        sub.isActive = false;
+        emit SubscriptionCancelled(_subscriptionId, sub.capabilityId, msg.sender);
     }
 
     /**
@@ -222,6 +255,7 @@ contract AgentMarketplaceV2 is Ownable, ReentrancyGuard, Pausable {
         uint256 balance = paymentToken.balanceOf(address(this));
         require(balance > 0, "No fees to withdraw");
         paymentToken.safeTransfer(owner(), balance);
+        emit PlatformFeesWithdrawn(owner(), balance);
     }
 
     function pause() external onlyOwner {

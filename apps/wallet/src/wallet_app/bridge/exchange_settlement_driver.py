@@ -26,7 +26,7 @@ from datetime import timedelta
 from decimal import Decimal
 from typing import TYPE_CHECKING, Any
 
-from wallet_app.utc_time import utc_now
+from wallet_app.utc_time import parse_stored, utc_now
 
 from aitbc.aitbc_logging import get_logger
 from aitbc.crypto.signature_recovery import canonical_address
@@ -44,6 +44,7 @@ from .bridge_db import (
     insert_monitor_mark,
     monitor_mark,
     update_exchange_settlement,
+    upsert_monitor_mark,
 )
 
 if TYPE_CHECKING:
@@ -109,7 +110,7 @@ def _legacy_anchorless(row: dict[str, Any]) -> bool:
 _MIRROR_FORWARD: dict[str, frozenset[str]] = {
     "locked": frozenset({"releasing", "queued_reserve", "needs_review"}),
     "queued_reserve": frozenset({"releasing", "needs_review"}),
-    "releasing": frozenset({"released", "needs_review", "needs_review_release", "refund_pending"}),
+    "releasing": frozenset({"released", "needs_review", "refund_pending"}),
     "released": frozenset({"settling", "queued_fee_settle", "needs_review_sweep", "refund_pending"}),
     "queued_fee_settle": frozenset({"settling", "needs_review_sweep"}),
     "settling": frozenset({"settled", "needs_review_sweep"}),
@@ -117,7 +118,6 @@ _MIRROR_FORWARD: dict[str, frozenset[str]] = {
     "queued_fee_refund": frozenset({"refunding", "needs_review_sweep"}),
     "refunding": frozenset({"refunded", "needs_review_sweep"}),
     "needs_review": frozenset({"releasing", "refund_pending"}),
-    "needs_review_release": frozenset({"released", "refund_pending"}),
     # #3048 parity with the endpoint's _TRADE_STATE_FORWARD: the sweep
     # state resumes along the sweep lanes only — terminal states are
     # reached through settling/refunding, never jumped to directly.
@@ -287,7 +287,6 @@ _NEXT_SETTLE = {
     "queued_reserve": "releasing",
     "needs_review": "releasing",
     "releasing": "released",
-    "needs_review_release": "released",
     "released": "settling",
     "queued_fee_settle": "settling",
     "needs_review_sweep": "settling",
@@ -299,7 +298,6 @@ _NEXT_REFUND = {
     "needs_review": "releasing",
     "releasing": "refund_pending",
     "released": "refund_pending",
-    "needs_review_release": "refund_pending",
     "refund_pending": "refunding",
     "queued_fee_refund": "refunding",
     "needs_review_sweep": "refunding",
@@ -308,13 +306,20 @@ _NEXT_REFUND = {
 # Off-spine targets: the canonical spine state that can step onto them.
 _REVIEW_PARENTS = {
     "needs_review": ("locked", "releasing"),
-    "needs_review_release": ("releasing",),
     "queued_reserve": ("locked",),
     "queued_fee_settle": ("released",),
     "queued_fee_refund": ("refund_pending",),
     "needs_review_sweep": ("released", "settling", "refunding", "queued_fee_settle", "queued_fee_refund"),
 }
 _REFUND_TARGETS = frozenset({"refund_pending", "queued_fee_refund", "refunding", "refunded"})
+# payload.reason values the escrow-sweep blobs carry (#3372): the row's
+# status at sign time — 'settling'/'queued_fee_settle' for settle legs,
+# 'refunding'/'queued_fee_refund' for refund legs — plus the literal
+# leg-2 marker 'settle_fee' (fee → treasury). The admin's sweep-lane
+# classifier derives its reason sets from these; drift misroutes
+# operator requeues.
+_SWEEP_REASON_SETTLE = frozenset({"settling", "queued_fee_settle", "settle_fee"})
+_SWEEP_REASON_REFUND = frozenset({"refunding", "queued_fee_refund"})
 # #2893: the only ledger statuses an ETH release may CAS-predicate on —
 # the statuses _handle_locked serves. Anything else (written_off,
 # released, settling, …) means the release already resolved or was
@@ -356,17 +361,43 @@ def _mirror_path(current: str, target: str) -> list[str] | None:
     return None
 
 
-async def _mirror_trade_state(cfg: ExchangeCfg, ref_id: str, target: str, row: dict[str, Any]) -> None:
+async def _mirror_trade_state(cfg: ExchangeCfg, ref_id: str, target: str, row: dict[str, Any]) -> bool:
     """Replay the mirror to the ledger's current state.
 
     A 409 means the mirror missed intermediate states — replay the missing
     path in order. Any divergence (mirror ahead, off-lane) is logged; the
-    ledger never blocks on the mirror (user's C5 rule)."""
+    ledger never blocks on the mirror (user's C5 rule). #3376: the mirror
+    read itself is contained too — an exchange.db fault must not propagate
+    into the release-failure resolver and park a healthy release.
+
+    Returns True when the mirror is confirmed at ``target`` (already there
+    or every replay post accepted); False when it could not be brought
+    there this pass — ``_mirror_pass`` uses that to decide whether the
+    row's sync mark may be written (#3373)."""
     trade_id = int(ref_id)
-    mirror = _ro_one(cfg, "SELECT settlement_state FROM trades WHERE id = ?", (trade_id,))
-    current = str(mirror["settlement_state"]) if mirror and mirror["settlement_state"] else "locked"
+    try:
+        mirror = _ro_one(cfg, "SELECT settlement_state FROM trades WHERE id = ?", (trade_id,))
+    except Exception as e:  # noqa: BLE001 - mirror read failure is logged, never raised
+        logger.error(
+            "Settlement mirror read for trade %s failed: %s — mirror stays behind; next poll retries",
+            trade_id,
+            e,
+        )
+        return False
+    if mirror is None:
+        # #3373: the trade is gone from exchange.db (written off or pruned)
+        # — the settlement ledger is meant to outlive it. Replaying from
+        # 'locked' would 404-post every poll forever; mark it absent once
+        # (one ERROR line ever) and stay quiet.
+        if insert_monitor_mark(f"mirror_absent:{trade_id}", detail=target):
+            logger.error(
+                "Settlement mirror: trade %s missing from exchange.db — treating as terminal-unknown; no replay",
+                trade_id,
+            )
+        return False
+    current = str(mirror["settlement_state"]) if mirror["settlement_state"] else "locked"
     if current == target:
-        return
+        return True
     path = _mirror_path(current, target)
     if not path:
         logger.error(
@@ -375,7 +406,14 @@ async def _mirror_trade_state(cfg: ExchangeCfg, ref_id: str, target: str, row: d
             current,
             target,
         )
-        return
+        return False
+    hashes = _mirror_hash_fields(row)
+    return await _replay_mirror_path(cfg, trade_id, path, hashes)
+
+
+def _mirror_hash_fields(row: dict[str, Any]) -> dict[str, Any]:
+    """Ledger hash columns -> mirror event fields (last writer wins for
+    the AIT slot: settle leg, then refund leg)."""
     hashes: dict[str, Any] = {}
     if row.get("eth_tx_hash"):
         hashes["eth_tx_hash"] = row["eth_tx_hash"]
@@ -385,6 +423,13 @@ async def _mirror_trade_state(cfg: ExchangeCfg, ref_id: str, target: str, row: d
         hashes["fee_tx_hash"] = row["settle_fee_tx_hash"]
     if row.get("refund_tx_hash"):
         hashes["ait_tx_hash"] = row["refund_tx_hash"]
+    return hashes
+
+
+async def _replay_mirror_path(cfg: ExchangeCfg, trade_id: int, path: list[str], hashes: dict[str, Any]) -> bool:
+    """Post each missing mirror state in order; False stops the replay on
+    the first transport failure or non-200 — the next pass re-derives the
+    remaining path from the mirror's actual position."""
     for state in path:
         try:
             status_code, body = await _post_event(
@@ -393,12 +438,11 @@ async def _mirror_trade_state(cfg: ExchangeCfg, ref_id: str, target: str, row: d
             )
         except Exception as e:  # noqa: BLE001 - mirror post failure stops this replay only
             logger.error("Mirror post for trade %s -> %s failed: %s", trade_id, state, e)
-            return
+            return False
         if status_code != 200:
-            # A refused step stops this replay; the next poll re-derives the
-            # remaining path from the mirror's actual position.
             logger.error("Mirror post for trade %s -> %s refused %s: %s", trade_id, state, status_code, body)
-            return
+            return False
+    return True
 
 
 # --- ETH release (buyer's owed ETH → seller payout) --------------------------
@@ -450,51 +494,6 @@ async def _release_eth_for_settlement(cfg: ExchangeCfg, row: dict[str, Any]) -> 
     gas_limit = await wdm._release_gas_limit(seller_eth, amount_eth)
     gas_cost = Decimal(gas_price * gas_limit) / Decimal(10**18)
     required = amount_eth + gas_cost
-    balance = await wdm._eth_balance(wdm.ETH_WALLET_ADDRESS)
-    # #2894: exclude this settlement's own eth_amount — same double-count
-    # as the sell lane; it is already inside `required` below.
-    available = balance - wdm._pending_eth_reserve(exclude_settlement=str(row["id"]))
-    fraction_cap = balance * cfg.max_payout_fraction
-    if amount_eth > cfg.max_eth_per_tx:
-        await _update_with_retry(
-            str(row["id"]),
-            "queued_reserve",
-            error=f"{amount_eth} ETH exceeds EXCHANGE_SETTLEMENT_MAX_ETH_PER_TX={cfg.max_eth_per_tx}",
-            expected_statuses=prior_status,
-        )
-        return
-    # #2888: daily cap — the sell lane has capped daily releases since ETH-10;
-    # the exchange duplicate omitted it, so a burst of shallow/reorged locks
-    # could drain the shared float in one window.
-    since = (utc_now() - timedelta(hours=24)).isoformat()
-    committed = get_exchange_eth_committed_since(since)
-    if committed + amount_eth > cfg.max_eth_per_day:
-        await _update_with_retry(
-            str(row["id"]),
-            "queued_reserve",
-            error=(
-                f"{amount_eth} ETH exceeds EXCHANGE_SETTLEMENT_MAX_ETH_PER_DAY={cfg.max_eth_per_day} "
-                f"(committed {committed} ETH in 24h)"
-            ),
-            expected_statuses=prior_status,
-        )
-        return
-    if amount_eth > fraction_cap:
-        await _update_with_retry(
-            str(row["id"]),
-            "queued_reserve",
-            error=f"{amount_eth} ETH exceeds BRIDGE_MAX_PAYOUT_FRACTION={cfg.max_payout_fraction} of float {balance}",
-            expected_statuses=prior_status,
-        )
-        return
-    if available - required < cfg.min_reserve_eth:
-        await _update_with_retry(
-            str(row["id"]),
-            "queued_reserve",
-            error=f"deficit — need {required} + {cfg.min_reserve_eth} reserve, have {available}",
-            expected_statuses=prior_status,
-        )
-        return
     from eth_account import Account as EthAccount
 
     key, error = wdm._validate_release_key()
@@ -505,6 +504,75 @@ async def _release_eth_for_settlement(cfg: ExchangeCfg, row: dict[str, Any]) -> 
         # #1921: cross-process flock — an admin release-retry signs from the
         # same ETH_WALLET_ADDRESS nonce space; wait for it, never collide.
         async with wdm._eth_release_file_lock():
+            # #3353: the float gates are the admission decision — they must
+            # run inside the nonce lock. Read outside it, two lanes (or an
+            # admin release-retry in another process) could pass on one
+            # balance/reserve snapshot and together breach the min reserve.
+            balance = await wdm._eth_balance(wdm.ETH_WALLET_ADDRESS)
+            # #2894: exclude this settlement's own eth_amount — same
+            # double-count as the sell lane; it is already inside `required`.
+            # #3367: the committed-trades term must skip the same trade or
+            # the release would reserve against itself through the exchange
+            # mirror.
+            available = balance - wdm._pending_eth_reserve(
+                exclude_settlement=str(row["id"]),
+                exclude_trade_id=int(row["ref_id"]) if row["kind"] == "trade" else None,
+            )
+            # #3353: the fraction binds on AVAILABLE float (balance minus the
+            # pending reserve), not the gross balance — sizing against the
+            # gross lets a release claim float already committed to other
+            # lanes.
+            fraction_cap = available * cfg.max_payout_fraction
+            if amount_eth > cfg.max_eth_per_tx:
+                # #3368: this park never self-recovers (unlike the daily/
+                # fraction/reserve queues) — say so once per transition
+                # instead of leaving the row silent until the release
+                # deadline refunds it.
+                logger.warning(
+                    "Settlement %s: %s ETH exceeds EXCHANGE_SETTLEMENT_MAX_ETH_PER_TX=%s — parked queued_reserve until the release deadline",
+                    row["id"],
+                    amount_eth,
+                    cfg.max_eth_per_tx,
+                )
+                await _update_with_retry(
+                    str(row["id"]),
+                    "queued_reserve",
+                    error=f"{amount_eth} ETH exceeds EXCHANGE_SETTLEMENT_MAX_ETH_PER_TX={cfg.max_eth_per_tx}",
+                    expected_statuses=prior_status,
+                )
+                return
+            # #2888: daily cap — the sell lane has capped daily releases since ETH-10;
+            # the exchange duplicate omitted it, so a burst of shallow/reorged locks
+            # could drain the shared float in one window.
+            since = (utc_now() - timedelta(hours=24)).isoformat()
+            committed = get_exchange_eth_committed_since(since)
+            if committed + amount_eth > cfg.max_eth_per_day:
+                await _update_with_retry(
+                    str(row["id"]),
+                    "queued_reserve",
+                    error=(
+                        f"{amount_eth} ETH exceeds EXCHANGE_SETTLEMENT_MAX_ETH_PER_DAY={cfg.max_eth_per_day} "
+                        f"(committed {committed} ETH in 24h)"
+                    ),
+                    expected_statuses=prior_status,
+                )
+                return
+            if amount_eth > fraction_cap:
+                await _update_with_retry(
+                    str(row["id"]),
+                    "queued_reserve",
+                    error=f"{amount_eth} ETH exceeds BRIDGE_MAX_PAYOUT_FRACTION={cfg.max_payout_fraction} of available float {available}",
+                    expected_statuses=prior_status,
+                )
+                return
+            if available - required < cfg.min_reserve_eth:
+                await _update_with_retry(
+                    str(row["id"]),
+                    "queued_reserve",
+                    error=f"deficit — need {required} + {cfg.min_reserve_eth} reserve, have {available}",
+                    expected_statuses=prior_status,
+                )
+                return
             nonce = await wdm._eth_nonce(wdm.ETH_WALLET_ADDRESS)
             raw, eth_tx_hash = wdm._sign_release_tx(account, seller_eth, amount_eth, nonce, gas_price, gas_limit)
             persisted = await _update_with_retry(
@@ -560,9 +628,10 @@ def _sweep_fee_ait() -> Decimal:
 def _inflight_sweep(exclude_id: str | None = None) -> bool:
     """Any unsealed escrow outflow — union of both tables sharing the
     escrow's nonce space. ``exclude_id`` lets a row continue to its next
-    leg right after proving its own intent sealed."""
-    other = get_exchange_inflight_sweep()
-    if other is not None and str(other["id"]) != exclude_id:
+    leg right after proving its own intent sealed; it is applied inside
+    the query (#3371) so a second in-flight settlement can never hide
+    behind the excluded row's ``LIMIT 1`` slot."""
+    if get_exchange_inflight_sweep(exclude_id=exclude_id) is not None:
         return True
     return get_sell_inflight_sweep() is not None
 
@@ -591,12 +660,34 @@ async def _find_escrow_outflow(cfg: ExchangeCfg, nonce: int, to_address: str, am
     """The sealed escrow outflow this row's intent produced — nonce AND
     recipient AND amount AND ``payload.exs_ref`` must all match, so a
     foreign transaction at the same nonce can never be credited here."""
-    txs = await sellmon._fetch_transfers(cfg.escrow.escrow_address)
+    # 3349: cursor-bounded scan window first, then a bounded deep
+    # continuation below its floor — same contract as the sell lane's
+    # resolver; a match older than the deep bound falls through to the
+    # nonce logic, never a blind re-send.
+    txs = await sellmon._fetch_transfers_scan(cfg.escrow.escrow_address)
+    outflow = _match_exchange_outflow(txs, cfg.escrow.escrow_address, nonce, to_address, amount_units, exs_ref)
+    if outflow is not None:
+        return outflow
+    floor = sellmon._escrow_window_floor(txs)
+    if floor is None:
+        return None
+    deep = await sellmon._fetch_escrow_below(cfg.escrow.escrow_address, floor)
+    return _match_exchange_outflow(deep, cfg.escrow.escrow_address, nonce, to_address, amount_units, exs_ref)
+
+
+def _match_exchange_outflow(
+    txs: list[dict[str, Any]],
+    escrow_address: str,
+    nonce: int,
+    to_address: str,
+    amount_units: int,
+    exs_ref: str,
+) -> dict[str, Any] | None:
     for tx in txs:
         if not wdm.tx_sealed_confirmed(tx):
             continue
         sender = (tx.get("sender") or tx.get("from") or "").lower()
-        if sender != cfg.escrow.escrow_address.lower():
+        if sender != escrow_address.lower():
             continue
         tx_nonce = tx.get("nonce")
         if tx_nonce is None or int(tx_nonce) != nonce:
@@ -669,6 +760,21 @@ async def _escrow_sweep(
             if state == "wait":
                 return "deferred"
         to_address, amount_units, exs_ref = _expected_sweep(cfg, row)
+        try:
+            # #3374: strict parse — the lenient canonical_address lets
+            # str(None)→"none" through, and a parked order_refund with no
+            # sender would get an escrow transfer signed to "none".
+            to_address = canonical_address(str(to_address), strict=True)
+        except ValueError as e:
+            await _set_status_and_mirror(
+                cfg,
+                row,
+                "needs_review_sweep",
+                error=f"escrow sweep recipient does not parse as an address ({e}) — operator resolution needed",
+                expected_statuses={prior_status},
+            )
+            logger.error("Settlement %s: escrow sweep recipient invalid — refusing to sign: %s", row["id"], e)
+            return "bad_recipient"
         amount_ait = units_to_ait(amount_units)
         nonce, balance = await sellmon._account_view(cfg.escrow.escrow_address)
         required = amount_ait + _sweep_fee_ait()
@@ -689,8 +795,10 @@ async def _escrow_sweep(
             intent_status,
             escrow_out_nonce=nonce,
             escrow_out_tx=json.dumps(signed_tx),
-            # A fresh intent starts a fresh re-broadcast budget (#3043).
+            # A fresh intent starts a fresh re-broadcast budget (#3043)
+            # and a fresh height baseline (#3355).
             sweep_rebroadcasts=0,
+            sweep_last_height=0,
             expected_statuses={prior_status},
         )
         if not persisted:
@@ -768,7 +876,20 @@ async def _resolve_sweep(cfg: ExchangeCfg, row: dict[str, Any]) -> None:
         )
         logger.error("Settlement %s: escrow nonce %d sealed to an unmatched tx — needs review", row_id, nonce)
         return
-    await _rebroadcast_stored_blob(row, row_id, status)
+    # #3371: the resolver used to re-broadcast the stored blob with no
+    # serialization re-check — an operator requeue/confirm-swept (or any
+    # second in-flight row) could put two escrow sweeps in flight at
+    # once. Re-enter the sweep lock and re-check the two-table union
+    # (self excluded — this row IS the in-flight one) before broadcasting;
+    # a blocked row simply retries next poll.
+    async with sellmon.AIT_ESCROW_SWEEP_LOCK:
+        if _inflight_sweep(exclude_id=row_id):
+            logger.info(
+                "Settlement %s: sweep re-broadcast deferred — another escrow sweep is in flight",
+                row_id,
+            )
+            return
+        await _rebroadcast_stored_blob(row, row_id, status)
 
 
 async def _rebroadcast_stored_blob(row: dict[str, Any], row_id: str, status: str) -> None:
@@ -803,14 +924,29 @@ async def _rebroadcast_stored_blob(row: dict[str, Any], row_id: str, status: str
             int(row.get("sweep_rebroadcasts") or 0),
         )
         return
+    # #3355: the budget counts chain advancements the blob failed to seal
+    # at — not polls. ``sweep_last_height`` is the high-water head already
+    # observed against this intent; a stalled chain leaves it untouched,
+    # so an outage cannot burn the budget. A missing mark (fresh intent,
+    # pre-#3355 row, operator requeue) only records the baseline — the
+    # count starts at the NEXT observed advancement. A reorg (head <
+    # mark) counts nothing and never lowers the mark, so re-mined heights
+    # cannot double-count.
+    head = await sellmon._chain_height()
+    last_height = int(row.get("sweep_last_height") or 0)
+    rebroadcasts = int(row.get("sweep_rebroadcasts") or 0)
+    if last_height and head > last_height:
+        rebroadcasts += 1
     # Persist the consumed re-broadcast BEFORE broadcasting — same
     # intent-before-send discipline; a crash between broadcast and
-    # count-write must not lose budget and loop unbounded.
-    rebroadcasts = int(row.get("sweep_rebroadcasts") or 0) + 1
+    # count-write must not lose budget and loop unbounded. The write
+    # lands every poll (counted or not) so it doubles as the CAS guard:
+    # a row that moved on is never re-broadcast for.
     if not await _update_with_retry(
         row_id,
         status,
         sweep_rebroadcasts=rebroadcasts,
+        sweep_last_height=max(last_height, head),
         expected_statuses={status},
     ):
         logger.warning("Settlement %s: re-broadcast count write lost CAS — row moved on; not re-broadcasting", row_id)
@@ -880,8 +1016,10 @@ async def _handle_sealed_sweep(cfg: ExchangeCfg, row: dict[str, Any], outflow: d
                 settle_ait_tx_hash=sealed_hash,
                 escrow_out_nonce=nonce2,
                 escrow_out_tx=json.dumps(signed2),
-                # Leg 2 is a fresh intent — fresh re-broadcast budget (#3043).
+                # Leg 2 is a fresh intent — fresh re-broadcast budget
+                # (#3043) and fresh height baseline (#3355).
                 sweep_rebroadcasts=0,
+                sweep_last_height=0,
                 expected_statuses={status},
             )
             if not persisted:
@@ -906,9 +1044,21 @@ async def _mirror_pass(cfg: ExchangeCfg) -> int:
     tape behind forever once the row leaves the open worklist."""
     conn = _connect_bridge_db()
     try:
+        # #3373: the pass used to re-read exchange.db for EVERY trade row
+        # ever — O(all history) exchange.db opens + mirror posts per poll.
+        # Rows whose mirror is already confirmed at the ledger status
+        # (``mirror:<ref>`` mark detail == status) or whose trade is gone
+        # from exchange.db (``mirror_absent:<ref>`` mark) are filtered out
+        # in SQL; only rows that actually need a replay are returned.
         rows = conn.execute(
-            "SELECT id, kind, ref_id, status, eth_tx_hash, settle_ait_tx_hash, settle_fee_tx_hash, refund_tx_hash "
-            "FROM exchange_settlements WHERE kind = 'trade'"
+            "SELECT s.id, s.kind, s.ref_id, s.status, s.eth_tx_hash, s.settle_ait_tx_hash, "
+            "s.settle_fee_tx_hash, s.refund_tx_hash "
+            "FROM exchange_settlements s WHERE s.kind = 'trade' "
+            "AND NOT EXISTS ("
+            "  SELECT 1 FROM exchange_monitor_marks m "
+            "  WHERE (m.mark = 'mirror:' || s.ref_id AND m.detail = s.status) "
+            "     OR m.mark = 'mirror_absent:' || s.ref_id"
+            ")"
         ).fetchall()
     finally:
         conn.close()  # noqa: unawaited-async
@@ -924,7 +1074,14 @@ async def _mirror_pass(cfg: ExchangeCfg) -> int:
             "settle_fee_tx_hash": r[6],
             "refund_tx_hash": r[7],
         }
-        await _mirror_trade_state(cfg, str(row["ref_id"]), str(row["status"]), row)
+        ref_id = int(row["ref_id"])
+        status = str(row["status"])
+        if await _mirror_trade_state(cfg, str(ref_id), status, row):
+            # Confirmed at target — record which status was synced so the
+            # next poll skips the exchange.db read entirely. Upsert (not
+            # insert) because the detail legitimately changes as the
+            # ledger status advances.
+            upsert_monitor_mark(f"mirror:{ref_id}", detail=status, outcome="synced")
         mirrored += 1
     return mirrored
 
@@ -1004,10 +1161,57 @@ async def _release_admission_gate(cfg: ExchangeCfg, row: dict[str, Any]) -> bool
     return True
 
 
+def _settlement_release_intent_recorded(row: dict[str, Any]) -> bool:
+    """#3328: True when the settlement carries a persisted release intent.
+
+    The 'releasing' intent write (``eth_tx_hash`` + ``release_nonce``)
+    lands before broadcast; only a failure AFTER it may reach the
+    not-sent resolver. A pre-intent failure left nothing on chain, so
+    the row must stay open for retry, never be refunded as 'not_sent'.
+    An unreadable row answers False — leaving it is always the safe side.
+    """
+    try:
+        fresh = get_exchange_settlement(str(row["kind"]), int(row["ref_id"]))
+    except Exception:  # noqa: BLE001 - unreadable row: do not resolve blind
+        return False
+    if not fresh:
+        return False
+    return bool(fresh.get("eth_tx_hash") or fresh.get("release_nonce") is not None)
+
+
+def _settlement_age_seconds(row: dict[str, Any]) -> float:
+    """Seconds since the settlement row was created; 0.0 on an
+    unparseable/missing timestamp — the deadline must never fire on a row
+    whose age cannot be proven (#3368, same fail-safe as the sell lane's
+    ``_lock_age_seconds``)."""
+    try:
+        return (utc_now() - parse_stored(row.get("created_at"))).total_seconds()
+    except (TypeError, ValueError):
+        return 0.0
+
+
 async def _handle_locked(cfg: ExchangeCfg, row: dict[str, Any]) -> None:
     """'locked'/'queued_reserve': admit the trade to the ETH release —
     valid payout address, caps, shared-float reserve, then intent-before-
     broadcast release."""
+    if _settlement_age_seconds(row) > cfg.release_deadline_seconds:
+        # #3368: a pre-release row that can never pay — over the per-tx
+        # cap, a dead reserve, a reorged lock — must not sit here
+        # reserving its ETH forever (the sell lane's SELL_RELEASE_DEADLINE
+        # equivalent, EXCHANGE_SETTLEMENT_RELEASE_DEADLINE here). The
+        # refund lane replays the canonical mirror path
+        # (locked→releasing→refund_pending→refunding→refunded), so the
+        # tape sees the same states a release failure would produce.
+        persisted = await _set_status_and_mirror(
+            cfg,
+            row,
+            "refund_pending",
+            error=f"release deadline passed ({int(cfg.release_deadline_seconds)}s) — refunding lock",
+            expected_statuses={str(row["status"])},
+        )
+        if persisted:
+            await _start_refund(cfg, row, "release deadline passed", from_status="refund_pending")
+        return
     if not await _release_admission_gate(cfg, row):
         return
     try:
@@ -1020,6 +1224,18 @@ async def _handle_locked(cfg: ExchangeCfg, row: dict[str, Any]) -> None:
         raise
     except Exception as e:  # noqa: BLE001 - release failure resolved in-place, never raised into the poll
         logger.error("ETH release failed for settlement %s: %s", row["id"], e)
+        # #3328: only a persisted release intent ('releasing' + nonce +
+        # hash, written before broadcast) may reach the not-sent resolver.
+        # A pre-intent failure — gas/estimate RPC, balance read, release
+        # key, flock — left nothing on chain; the row keeps 'locked'/
+        # 'queued_reserve' and the next poll retries.
+        if not _settlement_release_intent_recorded(row):
+            logger.warning(
+                "Settlement %s: pre-intent release failure — row stays %s for retry",
+                row["id"],
+                row["status"],
+            )
+            return
         await _resolve_release_failure(cfg, row, e)
 
 
@@ -1063,7 +1279,7 @@ async def _resolve_release_failure(cfg: ExchangeCfg, row: dict[str, Any], exc: E
 
 
 async def _handle_inflight(cfg: ExchangeCfg, row: dict[str, Any]) -> None:
-    """'releasing'/'needs_review'/'needs_review_release': the ETH-9b resume
+    """'releasing'/'needs_review': the ETH-9b resume
     check — sent → released, proven unsent → refund path, unknown → stays
     (needs_review rows park but keep re-verifying every poll)."""
     outcome, reason = await _verify_settlement_release_outcome(row)
@@ -1077,18 +1293,38 @@ async def _handle_inflight(cfg: ExchangeCfg, row: dict[str, Any]) -> None:
         if persisted:
             await _start_refund(cfg, row, "release never reached the chain", from_status="refund_pending")
     else:
-        if row["status"] not in ("needs_review", "needs_review_release"):
+        if row["status"] != "needs_review":
             await _set_status_and_mirror(
                 cfg, row, "needs_review", error="release outcome unverifiable", expected_statuses={row["status"]}
             )
+        age = wdm._release_intent_age_seconds(row)
+        age_txt = f"{int(age)}s" if age != float("inf") else "unknown"
         if reason == "absent_in_grace":
             logger.warning(
                 "Settlement %s (%s) not yet visible on-chain — inside absence grace; parked",
                 row["id"],
                 row["status"],
             )
+        elif reason in ("chain_view", "nonce_pending") and age < wdm.ETH_RELEASE_ABSENCE_GRACE_SECONDS:
+            # ETH-18 port: a pending/below-depth view on a just-broadcast
+            # release is a normal delay, not an incident — WARNING like
+            # the sell lane; verify_error and a consumed nonce keep ERROR.
+            logger.warning(
+                "Settlement %s (%s) not yet confirmed on-chain — reason=%s, age=%s (grace %ds); parked needs_review",
+                row["id"],
+                row["status"],
+                reason,
+                age_txt,
+                wdm.ETH_RELEASE_ABSENCE_GRACE_SECONDS,
+            )
         else:
-            logger.error("Settlement %s (%s) still unverifiable — needs review", row["id"], row["status"])
+            logger.error(
+                "Settlement %s (%s) still unverifiable — needs review (reason=%s, age=%s)",
+                row["id"],
+                row["status"],
+                reason,
+                age_txt,
+            )
 
 
 async def _handle_released(cfg: ExchangeCfg, row: dict[str, Any]) -> None:
@@ -1153,7 +1389,6 @@ _TRADE_STATUS_HANDLERS: dict[str, Callable[[ExchangeCfg, dict[str, Any]], Awaita
     "queued_reserve": _handle_locked,
     "releasing": _handle_inflight,
     "needs_review": _handle_inflight,
-    "needs_review_release": _handle_inflight,
     "released": _handle_released,
     "settling": _resolve_sweep,
     "refunding": _resolve_sweep,

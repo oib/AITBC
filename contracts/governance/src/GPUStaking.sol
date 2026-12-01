@@ -14,14 +14,15 @@ import "@openzeppelin/contracts/utils/ReentrancyGuard.sol";
 contract GPUStaking is Ownable, ReentrancyGuard {
     using SafeMath for uint256;
 
-    // GPU resource structure
+    // GPU resource structure. #3612: rewardRate and reputation were
+    // write-only — the payout accumulator prices every provider off the
+    // same pool.rewardRate, so per-provider rates never affected rewards.
+    // Removed rather than kept as phantom accounting.
     struct GPUResource {
         address provider;
         uint256 gpuPower;        // Computational power units
         uint256 lockPeriod;      // Lock period in seconds
         uint256 stakeAmount;     // AITBC tokens staked
-        uint256 rewardRate;      // Reward rate per second
-        uint256 reputation;      // Provider reputation score
         uint256 startTime;       // When staking started
         uint256 lastRewardTime;  // Last reward calculation time
         bool isActive;           // Whether resource is active
@@ -36,22 +37,23 @@ contract GPUStaking is Ownable, ReentrancyGuard {
         uint256 rewardRate;
         uint256 utilizationRate; // Current utilization (0-10000 = 0-100%)
         bool isActive;
+        // #3589: per-pool reward-per-stake accumulator (1e18-scaled reward
+        // per staked-token-wei). Advanced on every stake, unstake, claim
+        // and utilization change, so a share or rate change only applies
+        // to time going forward — never retroactively to an unclaimed
+        // interval.
+        uint256 rewardPerToken;
+        uint256 lastRewardUpdate;
+        // #3612: real count of providers with a nonzero contribution —
+        // getPoolStats().activeProviders used to always report 0.
+        uint256 activeProviderCount;
         mapping(address => uint256) providerContributions;
-    }
-
-    // Reward calculation structure
-    struct RewardInfo {
-        uint256 totalRewards;
-        uint256 pendingRewards;
-        uint256 lastClaimTime;
-        uint256 rewardHistory;
     }
 
     // State variables
     IERC20 public stakingToken;
     mapping(address => GPUResource) public gpuResources;
     mapping(uint256 => StakingPool) public stakingPools;
-    mapping(address => RewardInfo) public rewards;
     // Per-(pool,provider) staked-token contribution (#1462). GPUResource.
     // stakeAmount is global across pools while stakeGPU accepts an arbitrary
     // stakeAmount-per-gpuPower ratio per pool; without a per-pool stake
@@ -59,12 +61,25 @@ contract GPUStaking is Ownable, ReentrancyGuard {
     // debit more than the provider put into that pool — draining other
     // providers' accounted stake and underflow-locking late unstakers.
     mapping(uint256 => mapping(address => uint256)) public poolStakeAmounts;
+    // #3602: lock end per (pool, provider) position. The old single
+    // GPUResource.lockPeriod/startTime was overwritten by every stakeGPU,
+    // so a small top-up under a short lock released a large long-locked
+    // stake — and re-locked all existing power under the new term.
+    mapping(uint256 => mapping(address => uint256)) public poolLockEnd;
 
     uint256 public poolCounter;
     // Per-pool reward accounting: a claim is bounded by the provider's
     // contribution to the named pool and by that pool's reward budget.
-    mapping(uint256 => mapping(address => uint256)) public poolLastRewardTime;
+    // rewardDebt marks the accumulator position already settled into
+    // poolBankedRewards for each (pool, provider) — pending is always
+    // stake * rewardPerToken / 1e18 - rewardDebt.
     mapping(uint256 => mapping(address => uint256)) public poolBankedRewards;
+    mapping(uint256 => mapping(address => uint256)) public poolRewardDebt;
+    // #3610: aggregate of poolBankedRewards across providers per pool —
+    // the settled-claim obligation withdrawUnallocatedRewards must not
+    // touch. Incremented at every banked settle, decremented by each
+    // claim payout.
+    mapping(uint256 => uint256) public poolBankedTotal;
     uint256 public constant MAX_UTILIZATION = 10000; // 100%
     uint256 public constant SECONDS_PER_DAY = 86400;
 
@@ -73,6 +88,11 @@ contract GPUStaking is Ownable, ReentrancyGuard {
     uint256 public minLockPeriod = 7 days;
     uint256 public maxLockPeriod = 365 days;
     uint256 public baseRewardRate = 1e15; // 0.001 AITBC per GPU unit per second
+    // Declared gpuPower is capped per unit of stake (#3588): reward weight
+    // comes from staked tokens, but an unbounded self-declared power figure
+    // could still overflow pool accounting or crowd out honest providers.
+    // Owner-adjustable; 1 power unit per whole staked token by default.
+    uint256 public gpuPowerPerToken = 1;
 
     // Events
     event GPUStaked(
@@ -92,6 +112,7 @@ contract GPUStaking is Ownable, ReentrancyGuard {
 
     event RewardsClaimed(
         address indexed provider,
+        uint256 indexed poolId,
         uint256 rewardAmount
     );
 
@@ -106,8 +127,30 @@ contract GPUStaking is Ownable, ReentrancyGuard {
         uint256 newAmount
     );
 
+    // #3610: rewardPool funding an owner may claw back — rewardPool minus
+    // the aggregate of settled (banked) provider claims.
+    event UnallocatedRewardsWithdrawn(
+        uint256 indexed poolId,
+        uint256 amount
+    );
+
+    event GpuPowerPerTokenUpdated(uint256 newRate);
+
+    event EmergencyPauseActivated(uint256 poolCount, uint256 timestamp);
+    event EmergencyPauseDeactivated(uint256 poolCount, uint256 timestamp);
+
     modifier validPool(uint256 poolId) {
         require(stakingPools[poolId].isActive, "Invalid pool");
+        _;
+    }
+
+    // #3610: isActive==false is exclusively the emergency-pause state —
+    // the only writers are emergencyPause (false), _createPool (true) and
+    // emergencyUnpause (true); no close/deactivate path exists. Exit paths
+    // therefore gate on pool EXISTENCE, not liveness, so stakers can always
+    // leave a paused pool and collect banked rewards.
+    modifier poolExists(uint256 poolId) {
+        require(poolId > 0 && poolId <= poolCounter, "Invalid pool");
         _;
     }
 
@@ -141,6 +184,12 @@ contract GPUStaking is Ownable, ReentrancyGuard {
         require(gpuPower > 0, "Invalid GPU power");
         require(stakeAmount >= minStakeAmount, "Below minimum stake");
         require(lockPeriod >= minLockPeriod && lockPeriod <= maxLockPeriod, "Invalid lock period");
+        // #3588: declared power is capped per unit of stake so a minimum
+        // stake cannot claim an absurd share of pool accounting.
+        require(
+            gpuPower <= stakeAmount.div(1e18).mul(gpuPowerPerToken),
+            "GPU power exceeds stake cap"
+        );
 
         // Transfer staking tokens
         require(
@@ -152,32 +201,40 @@ contract GPUStaking is Ownable, ReentrancyGuard {
         GPUResource storage resource = gpuResources[msg.sender];
         if (!resource.isActive) {
             resource.provider = msg.sender;
-            resource.reputation = 100; // Start with base reputation
             resource.isActive = true;
         }
 
         resource.gpuPower = resource.gpuPower.add(gpuPower);
         resource.stakeAmount = resource.stakeAmount.add(stakeAmount);
+        // Latest-stake info only — the binding lock lives in poolLockEnd.
         resource.lockPeriod = lockPeriod;
         resource.startTime = block.timestamp;
         resource.lastRewardTime = block.timestamp;
         resource.gpuSpecs = gpuSpecs;
 
-        // Update staking pool. Bank rewards accrued under the previous
-        // contribution before the share changes, and restart the pool clock.
-        StakingPool storage pool = stakingPools[poolId];
-        if (pool.providerContributions[msg.sender] > 0) {
-            poolBankedRewards[poolId][msg.sender] = poolBankedRewards[poolId][msg.sender]
-                .add(_calculatePendingRewards(msg.sender, poolId));
+        // The position's lock end is the max over its stakes: a top-up can
+        // extend it but never shorten an existing lock (#3602).
+        uint256 lockEnd = block.timestamp + lockPeriod;
+        if (lockEnd > poolLockEnd[poolId][msg.sender]) {
+            poolLockEnd[poolId][msg.sender] = lockEnd;
         }
-        poolLastRewardTime[poolId][msg.sender] = block.timestamp;
+
+        // #3589: advance the pool accumulator to now and settle the
+        // caller's accrued rewards into the bank under the pre-change
+        // stake; the debt marker is re-anchored after the stake update.
+        _updatePoolReward(poolId);
+        StakingPool storage pool = stakingPools[poolId];
+        uint256 settled = _pendingPoolRewards(poolId, msg.sender);
+        poolBankedRewards[poolId][msg.sender] = poolBankedRewards[poolId][msg.sender].add(settled);
+        poolBankedTotal[poolId] = poolBankedTotal[poolId].add(settled);
         pool.totalGPUPower = pool.totalGPUPower.add(gpuPower);
         pool.totalStaked = pool.totalStaked.add(stakeAmount);
+        if (pool.providerContributions[msg.sender] == 0) {
+            pool.activeProviderCount = pool.activeProviderCount.add(1);
+        }
         pool.providerContributions[msg.sender] = pool.providerContributions[msg.sender].add(gpuPower);
         poolStakeAmounts[poolId][msg.sender] = poolStakeAmounts[poolId][msg.sender].add(stakeAmount);
-
-        // Calculate reward rate based on reputation and utilization
-        resource.rewardRate = _calculateRewardRate(msg.sender, poolId);
+        poolRewardDebt[poolId][msg.sender] = _poolEntitlement(poolId, msg.sender);
 
         emit GPUStaked(msg.sender, poolId, gpuPower, stakeAmount, lockPeriod);
     }
@@ -190,25 +247,28 @@ contract GPUStaking is Ownable, ReentrancyGuard {
     function unstakeGPU(
         uint256 poolId,
         uint256 gpuPower
-    ) external nonReentrant validPool(poolId) onlyProvider(msg.sender) {
+    ) external nonReentrant poolExists(poolId) onlyProvider(msg.sender) {
         GPUResource storage resource = gpuResources[msg.sender];
         require(resource.gpuPower >= gpuPower, "Insufficient GPU power");
 
-        // Check lock period
+        // Check lock period — per (pool, provider) position (#3602).
         require(
-            block.timestamp >= resource.startTime.add(resource.lockPeriod),
+            block.timestamp >= poolLockEnd[poolId][msg.sender],
             "Still locked"
         );
 
-        // Bank rewards accrued so far; the contribution shrinks below.
-        poolBankedRewards[poolId][msg.sender] = poolBankedRewards[poolId][msg.sender]
-            .add(_calculatePendingRewards(msg.sender, poolId));
-        poolLastRewardTime[poolId][msg.sender] = block.timestamp;
+        // #3589: advance the accumulator, then bank rewards accrued so
+        // far; the contribution shrinks below and the debt marker is
+        // re-anchored at the reduced stake.
+        _updatePoolReward(poolId);
+        StakingPool storage pool = stakingPools[poolId];
+        uint256 settled = _pendingPoolRewards(poolId, msg.sender);
+        poolBankedRewards[poolId][msg.sender] = poolBankedRewards[poolId][msg.sender].add(settled);
+        poolBankedTotal[poolId] = poolBankedTotal[poolId].add(settled);
 
         // Update pool — resolved before the share math so the withdrawal is
         // priced off THIS pool's contribution, not the cross-pool average
         // (#1462).
-        StakingPool storage pool = stakingPools[poolId];
         uint256 poolPower = pool.providerContributions[msg.sender];
         require(poolPower >= gpuPower, "Exceeds pool contribution");
 
@@ -231,8 +291,13 @@ contract GPUStaking is Ownable, ReentrancyGuard {
         // Update pool
         pool.totalGPUPower = pool.totalGPUPower.sub(gpuPower);
         pool.totalStaked = pool.totalStaked.sub(stakeToReturn);
-        pool.providerContributions[msg.sender] = pool.providerContributions[msg.sender].sub(gpuPower);
+        uint256 remainingContribution = pool.providerContributions[msg.sender].sub(gpuPower);
+        pool.providerContributions[msg.sender] = remainingContribution;
+        if (remainingContribution == 0) {
+            pool.activeProviderCount = pool.activeProviderCount.sub(1);
+        }
         poolStakeAmounts[poolId][msg.sender] = poolStakeAmounts[poolId][msg.sender].sub(stakeToReturn);
+        poolRewardDebt[poolId][msg.sender] = _poolEntitlement(poolId, msg.sender);
 
         // Return staked tokens
         require(stakingToken.transfer(msg.sender, stakeToReturn), "Transfer failed");
@@ -244,30 +309,30 @@ contract GPUStaking is Ownable, ReentrancyGuard {
      * @dev Claim pending rewards
      * @param poolId ID of the staking pool
      */
-    function claimRewards(uint256 poolId) external nonReentrant validPool(poolId) {
+    function claimRewards(uint256 poolId) external nonReentrant poolExists(poolId) {
+        // #3589: settle accrued rewards into the bank at the current
+        // accumulator position before paying.
+        _updatePoolReward(poolId);
         StakingPool storage pool = stakingPools[poolId];
-        uint256 amount = poolBankedRewards[poolId][msg.sender]
-            .add(_calculatePendingRewards(msg.sender, poolId));
+        uint256 settled = _pendingPoolRewards(poolId, msg.sender);
+        poolBankedRewards[poolId][msg.sender] = poolBankedRewards[poolId][msg.sender].add(settled);
+        poolBankedTotal[poolId] = poolBankedTotal[poolId].add(settled);
+        poolRewardDebt[poolId][msg.sender] = _poolEntitlement(poolId, msg.sender);
+        uint256 amount = poolBankedRewards[poolId][msg.sender];
 
         require(amount > 0, "No rewards to claim");
 
-        // Advance the pool clock and debit the reward pool; a claim can
-        // never pay more than the pool holds. Any excess stays banked.
-        poolLastRewardTime[poolId][msg.sender] = block.timestamp;
+        // Debit the reward pool; a claim can never pay more than the pool
+        // holds. Any excess stays banked.
         uint256 payout = amount > pool.rewardPool ? pool.rewardPool : amount;
         pool.rewardPool = pool.rewardPool.sub(payout);
         poolBankedRewards[poolId][msg.sender] = amount.sub(payout);
-
-        // Update reward info
-        RewardInfo storage rewardInfo = rewards[msg.sender];
-        rewardInfo.totalRewards = rewardInfo.totalRewards.add(payout);
-        rewardInfo.pendingRewards = 0;
-        rewardInfo.lastClaimTime = block.timestamp;
+        poolBankedTotal[poolId] = poolBankedTotal[poolId].sub(payout);
 
         // Transfer rewards
         require(stakingToken.transfer(msg.sender, payout), "Transfer failed");
 
-        emit RewardsClaimed(msg.sender, payout);
+        emit RewardsClaimed(msg.sender, poolId, payout);
     }
 
     /**
@@ -300,6 +365,36 @@ contract GPUStaking is Ownable, ReentrancyGuard {
     }
 
     /**
+     * @dev Withdraw reward-pool funding not owed to providers (#3610).
+     * @param poolId ID of the pool
+     * @param amount Amount of staking tokens to withdraw
+     *
+     * The bound is rewardPool minus poolBankedTotal — the aggregate of
+     * SETTLED (banked) provider claims, which withdrawUnallocatedRewards
+     * can never touch. Pending-but-unbanked accruals are NOT reserved:
+     * they keep the same first-come shortfall semantics claims already
+     * have if the remaining rewardPool cannot cover them. Uses
+     * poolExists, not validPool, so the owner can recover funds while the
+     * pool is paused — often exactly when this is needed.
+     */
+    function withdrawUnallocatedRewards(
+        uint256 poolId,
+        uint256 amount
+    ) external nonReentrant onlyOwner poolExists(poolId) {
+        StakingPool storage pool = stakingPools[poolId];
+        uint256 banked = poolBankedTotal[poolId];
+        uint256 unallocated = pool.rewardPool > banked
+            ? pool.rewardPool.sub(banked)
+            : 0;
+        require(amount <= unallocated, "Exceeds unallocated rewards");
+
+        pool.rewardPool = pool.rewardPool.sub(amount);
+        require(stakingToken.transfer(owner(), amount), "Transfer failed");
+
+        emit UnallocatedRewardsWithdrawn(poolId, amount);
+    }
+
+    /**
      * @dev Update pool utilization rate
      * @param poolId ID of the pool
      * @param utilizationRate Utilization rate (0-10000 = 0-100%)
@@ -310,29 +405,20 @@ contract GPUStaking is Ownable, ReentrancyGuard {
     ) external onlyOwner validPool(poolId) {
         require(utilizationRate <= MAX_UTILIZATION, "Invalid utilization");
 
+        // #3589: settle the accumulator at the OLD rate first — a rate
+        // change must not retroactively rewrite the unclaimed interval.
+        _updatePoolReward(poolId);
         StakingPool storage pool = stakingPools[poolId];
         pool.utilizationRate = utilizationRate;
     }
 
     /**
-     * @dev Update provider reputation
-     * @param provider Provider address
-     * @param reputation New reputation score
+     * @dev Update the declared-power-per-stake cap (#3588)
+     * @param newRate gpuPower units allowed per whole staked token
      */
-    function updateProviderReputation(
-        address provider,
-        uint256 reputation
-    ) external onlyOwner {
-        require(gpuResources[provider].isActive, "Provider not active");
-
-        gpuResources[provider].reputation = reputation;
-
-        // Recalculate reward rates for all pools
-        for (uint256 i = 1; i <= poolCounter; i++) {
-            if (stakingPools[i].isActive) {
-                gpuResources[provider].rewardRate = _calculateRewardRate(provider, i);
-            }
-        }
+    function setGpuPowerPerToken(uint256 newRate) external onlyOwner {
+        gpuPowerPerToken = newRate;
+        emit GpuPowerPerTokenUpdated(newRate);
     }
 
     /**
@@ -354,23 +440,17 @@ contract GPUStaking is Ownable, ReentrancyGuard {
      * @param provider Provider address
      * @return gpuPower Total GPU power
      * @return stakeAmount Total stake amount
-     * @return reputation Reputation score
-     * @return rewardRate Current reward rate
      */
     function getProviderInfo(
         address provider
     ) external view returns (
         uint256 gpuPower,
-        uint256 stakeAmount,
-        uint256 reputation,
-        uint256 rewardRate
+        uint256 stakeAmount
     ) {
         GPUResource storage resource = gpuResources[provider];
         return (
             resource.gpuPower,
-            resource.stakeAmount,
-            resource.reputation,
-            resource.rewardRate
+            resource.stakeAmount
         );
     }
 
@@ -395,7 +475,7 @@ contract GPUStaking is Ownable, ReentrancyGuard {
             pool.totalGPUPower,
             pool.totalStaked,
             pool.utilizationRate,
-            _countActiveProviders(poolId)
+            pool.activeProviderCount
         );
     }
 
@@ -409,54 +489,77 @@ contract GPUStaking is Ownable, ReentrancyGuard {
         address provider,
         uint256 poolId
     ) internal view returns (uint256) {
-        GPUResource storage resource = gpuResources[provider];
-        StakingPool storage pool = stakingPools[poolId];
-
-        // The share is the provider's contribution to this pool, so naming a
-        // pool the provider never joined yields zero rather than a share of
-        // another pool's power.
-        uint256 providerPower = pool.providerContributions[provider];
-        if (!resource.isActive || pool.totalGPUPower == 0 || providerPower == 0) {
+        if (!gpuResources[provider].isActive) {
             return 0;
         }
-
-        uint256 lastTime = poolLastRewardTime[poolId][provider];
-        if (lastTime == 0) {
-            lastTime = resource.lastRewardTime; // positions predating the per-pool clock
-        }
-        if (lastTime == 0 || block.timestamp <= lastTime) {
-            return 0;
-        }
-
-        uint256 timePassed = block.timestamp.sub(lastTime);
-        uint256 providerShare = providerPower.mul(1e18).div(pool.totalGPUPower);
-
-        // Base rewards * utilization * provider share * time
-        uint256 baseRewards = pool.rewardRate.mul(timePassed);
-        uint256 utilizationMultiplier = pool.utilizationRate.mul(1e4).div(MAX_UTILIZATION);
-        uint256 pendingReward = baseRewards.mul(utilizationMultiplier).mul(providerShare).div(1e22);
-
-        return pendingReward;
+        return _pendingPoolRewards(poolId, provider);
     }
 
     /**
-     * @dev Calculate reward rate for provider
-     * @param provider Provider address
-     * @param poolId ID of the pool
-     * @return rewardRate Calculated reward rate
+     * @dev Advance the pool's reward-per-stake accumulator to block.timestamp.
+     * Called on every stake, unstake, claim and utilization change so the
+     * CURRENT share and rate only ever apply to time going forward.
      */
-    function _calculateRewardRate(
-        address provider,
-        uint256 poolId
-    ) internal view returns (uint256) {
-        GPUResource storage resource = gpuResources[provider];
+    function _updatePoolReward(uint256 poolId) internal {
         StakingPool storage pool = stakingPools[poolId];
+        if (pool.totalStaked > 0 && block.timestamp > pool.lastRewardUpdate) {
+            uint256 timePassed = block.timestamp.sub(pool.lastRewardUpdate);
+            uint256 utilizationMultiplier = pool.utilizationRate.mul(1e4).div(MAX_UTILIZATION);
+            pool.rewardPerToken = pool.rewardPerToken.add(
+                pool.rewardRate
+                    .mul(timePassed)
+                    .mul(utilizationMultiplier)
+                    .mul(1e18)
+                    .div(pool.totalStaked.mul(1e4))
+            );
+        }
+        pool.lastRewardUpdate = block.timestamp;
+    }
 
-        // Base rate * reputation bonus * utilization bonus
-        uint256 reputationBonus = resource.reputation.add(100); // 1x + reputation/100
-        uint256 utilizationBonus = pool.utilizationRate.add(MAX_UTILIZATION).div(2); // Average with 100%
+    /**
+     * @dev Accrued-but-unsettled rewards for (pool, provider): stake-weighted
+     * entitlement at the accumulator projected to block.timestamp, minus the
+     * settled debt marker. View-safe — used by getPendingRewards.
+     */
+    function _pendingPoolRewards(
+        uint256 poolId,
+        address provider
+    ) internal view returns (uint256) {
+        StakingPool storage pool = stakingPools[poolId];
+        uint256 stake = poolStakeAmounts[poolId][provider];
+        if (stake == 0) {
+            return 0;
+        }
 
-        return pool.rewardRate.mul(reputationBonus).mul(utilizationBonus).div(1e4);
+        uint256 acc = pool.rewardPerToken;
+        if (pool.totalStaked > 0 && block.timestamp > pool.lastRewardUpdate) {
+            uint256 timePassed = block.timestamp.sub(pool.lastRewardUpdate);
+            uint256 utilizationMultiplier = pool.utilizationRate.mul(1e4).div(MAX_UTILIZATION);
+            acc = acc.add(
+                pool.rewardRate
+                    .mul(timePassed)
+                    .mul(utilizationMultiplier)
+                    .mul(1e18)
+                    .div(pool.totalStaked.mul(1e4))
+            );
+        }
+
+        uint256 entitlement = stake.mul(acc).div(1e18);
+        uint256 debt = poolRewardDebt[poolId][provider];
+        return entitlement > debt ? entitlement - debt : 0;
+    }
+
+    /**
+     * @dev Stake-weighted entitlement at the STORED accumulator position —
+     * the debt marker value after a settle or stake change.
+     */
+    function _poolEntitlement(
+        uint256 poolId,
+        address provider
+    ) internal view returns (uint256) {
+        return poolStakeAmounts[poolId][provider]
+            .mul(stakingPools[poolId].rewardPerToken)
+            .div(1e18);
     }
 
     /**
@@ -478,23 +581,16 @@ contract GPUStaking is Ownable, ReentrancyGuard {
     }
 
     /**
-     * @dev Count active providers in pool
-     * @param poolId ID of the pool
-     * @return count Number of active providers
-     */
-    function _countActiveProviders(uint256 poolId) internal view returns (uint256) {
-        // This is simplified - in production, maintain a separate mapping
-        return 0;
-    }
-
-    /**
      * @dev Emergency functions
      */
     function emergencyPause() external onlyOwner {
-        // Pause all staking operations
+        // Pause all staking operations. #3610: exits (unstakeGPU,
+        // claimRewards) and owner reward recovery stay open via
+        // poolExists — isActive==false is the pause state, not a close.
         for (uint256 i = 1; i <= poolCounter; i++) {
             stakingPools[i].isActive = false;
         }
+        emit EmergencyPauseActivated(poolCounter, block.timestamp);
     }
 
     function emergencyUnpause() external onlyOwner {
@@ -502,5 +598,6 @@ contract GPUStaking is Ownable, ReentrancyGuard {
         for (uint256 i = 1; i <= poolCounter; i++) {
             stakingPools[i].isActive = true;
         }
+        emit EmergencyPauseDeactivated(poolCounter, block.timestamp);
     }
 }

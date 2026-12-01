@@ -86,15 +86,25 @@ class _ChainRPC:
         self.release_calls: list[dict] = []
         self.refund_calls: list[dict] = []
 
-    def list_transactions(self, *, transaction_type, job_id, chain_id=None, limit=50):
+    def list_transactions(self, *, transaction_type, job_id, chain_id=None, limit=50, before_id=None):
         assert transaction_type == "GPU_MARKET"
         if self.probe_fails:
             return None
         return [r for r in self.rows if (r.get("payload") or {}).get("job_id") == job_id]
 
+    def transaction_probe(self, tx_hash, chain_id=None):
+        # #3382: the attestation pass probes the escrow's own lock hash for
+        # its seal position — answer a sealed lock predating the attestations.
+        return {"status": "confirmed", "block_height": 5, "transaction_id": 1, "tx_hash": tx_hash}
+
     def transaction_status(self, tx_hash, chain_id=None):
         # Lock/settle reconciles probe the lock hash — answer "unknown" so
         # nothing reconciles in these tests.
+        return None
+
+    def get_escrow_record(self, job_id):
+        # #3381: bound submitters probe the escrow record first; None means
+        # "no record" — the settle POST's own state machine answers.
         return None
 
     def release(self, job_id, **kwargs):
@@ -152,17 +162,39 @@ class TestServerSideAttestationRelease:
         assert entry.metadata["attestation_job_tx_hash"] == JOB_TX
         assert entry.metadata["released_via"] == "attestation_sweep"
 
-    def test_partial_bill_capped_at_attested_cost(self, env):
-        """The billed amount is min(attested actual_cost, lock) — the buyer's
-        attested cost binds the release exactly like /complete's cap."""
+    def test_under_attested_cost_holds_for_review_not_release(self, env):
+        """#3393: an attestation below the locked agreed price is the buyer's
+        post-delivery word cutting the provider's pay with no provider
+        consent on the sweep path — the escrow stays LOCKED, is flagged
+        ``unpaid_work_review``, and is never refunded (it remains attested)."""
         escrow, rpc = env
-        # actual_cost "0.000001" AIT = 36 units < lock 100 → bill 36.
+        # actual_cost "0.000001" AIT = 36 units < lock 100 → contested.
         rpc.rows = [_attestation_row("t-part", actual_cost="0.000001")]
         entry = _locked(escrow, "t-part", amount=100)
+        entry.expires_at = time.time() - 10
+        entry.metadata["result_delivered_at"] = time.time() - 100
+        escrow.persist_entry(entry)
+
+        expired = _escrow_sweep_once(escrow)
+
+        assert expired == []
+        assert entry.status == EscrowStatus.LOCKED
+        assert rpc.release_calls == []
+        assert rpc.refund_calls == []
+        assert entry.metadata["unpaid_work_review"] == "attested_below_agreed_price"
+        assert entry.metadata["attested_units"] == "36"
+        assert entry.metadata["attestation_job_tx_hash"] == JOB_TX
+
+    def test_attested_at_or_above_price_releases_full_lock(self, env):
+        """#3393 guard: an attestation meeting the agreed price still releases
+        the full locked amount — the sweep never bills above entry.amount."""
+        escrow, rpc = env
+        rpc.rows = [_attestation_row("t-full", actual_cost="2")]
+        entry = _locked(escrow, "t-full", amount=100)
 
         _attestation_release_pass(escrow)
 
-        assert rpc.release_calls[0]["amount_units"] == ait_to_units("0.000001") == 36
+        assert rpc.release_calls[0]["amount_units"] == 100
         assert entry.status == EscrowStatus.RELEASED
 
     def test_newest_attestation_wins(self, env):
@@ -172,12 +204,14 @@ class TestServerSideAttestationRelease:
         newer = _attestation_row("t-multi", tx_hash=JOB_TX, actual_cost="0.25")
         newer["transaction_id"] = 20
         rpc.rows = [older, newer]
-        _locked(escrow, "t-multi", amount=ait_to_units("1.0"))
+        # #3393: both attestations exceed the lock, so the release bills the
+        # agreed price and the newest record's hash is what distinguishes.
+        _locked(escrow, "t-multi", amount=ait_to_units("0.2"))
 
         _attestation_release_pass(escrow)
 
         assert rpc.release_calls[0]["job_tx_hash"] == JOB_TX
-        assert rpc.release_calls[0]["amount_units"] == ait_to_units("0.25")
+        assert rpc.release_calls[0]["amount_units"] == ait_to_units("0.2")
 
     def test_bookkeeping_escrow_not_a_candidate(self, env):
         """No tx_hash_lock → no on-chain funds → the sweep never touches it."""
@@ -426,16 +460,25 @@ class TestExpireOrdering:
 
 
 class TestEscrowEvidenceStamping:
-    """The message hook records delivery/attestation evidence on LOCKED rows."""
+    """The message hook records delivery/attestation evidence on LOCKED rows.
 
-    def _req(self, message_type: str, content: dict) -> SendMessageRequest:
-        return SendMessageRequest(sender="buyer", recipient="provider", content=content, message_type=message_type)
+    #3435: stamping now requires a ``verified`` envelope signed by the
+    escrow's bound party — ``PROVIDER`` for ``task_result``, ``BUYER`` for
+    ``task_attest``.
+    """
+
+    def _req(self, message_type: str, content: dict, signer: str | None = None) -> SendMessageRequest:
+        return SendMessageRequest(
+            sender="buyer", recipient="provider", content=content, message_type=message_type, signer=signer
+        )
 
     def test_task_result_stamps_delivery(self, env):
         escrow, _rpc = env
         entry = _locked(escrow, "t-ev")
 
-        _note_task_escrow_evidence(self._req("task_result", {"task_id": "t-ev", "status": "success"}), "m1")
+        _note_task_escrow_evidence(
+            self._req("task_result", {"task_id": "t-ev", "status": "success"}, signer=PROVIDER), "m1", "verified"
+        )
 
         assert entry.metadata["result_delivered_at"]
         assert entry.metadata["result_delivered_message_id"] == "m1"
@@ -444,7 +487,9 @@ class TestEscrowEvidenceStamping:
         escrow, _rpc = env
         entry = _locked(escrow, "t-evf")
 
-        _note_task_escrow_evidence(self._req("task_result", {"task_id": "t-evf", "status": "failed"}), "m2")
+        _note_task_escrow_evidence(
+            self._req("task_result", {"task_id": "t-evf", "status": "failed"}, signer=PROVIDER), "m2", "verified"
+        )
 
         assert "result_delivered_at" not in entry.metadata
 
@@ -457,7 +502,9 @@ class TestEscrowEvidenceStamping:
         entry = _locked(escrow, "t-evatt")
 
         _note_task_escrow_evidence(
-            self._req("task_attest", {"task_id": "t-evatt", "job_tx_hash": JOB_TX, "result_hash": "0xrh"}), "m3"
+            self._req("task_attest", {"task_id": "t-evatt", "job_tx_hash": JOB_TX, "result_hash": "0xrh"}, signer=BUYER),
+            "m3",
+            "verified",
         )
 
         assert entry.metadata["attestation_claimed_job_tx_hash"] == JOB_TX
@@ -469,7 +516,9 @@ class TestEscrowEvidenceStamping:
         entry = _locked(escrow, "t-evt")
         escrow.refund(entry.escrow_id)
 
-        _note_task_escrow_evidence(self._req("task_result", {"task_id": "t-evt", "status": "success"}), "m4")
+        _note_task_escrow_evidence(
+            self._req("task_result", {"task_id": "t-evt", "status": "success"}, signer=PROVIDER), "m4", "verified"
+        )
 
         assert "result_delivered_at" not in entry.metadata
 

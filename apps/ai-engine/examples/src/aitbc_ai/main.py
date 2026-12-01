@@ -8,6 +8,7 @@ import hmac
 import json
 import math
 import os
+import re
 from contextlib import asynccontextmanager
 from datetime import UTC, datetime
 from typing import Annotated, Any
@@ -15,14 +16,14 @@ from typing import Annotated, Any
 from fastapi import Depends, FastAPI, HTTPException, Query, status
 from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
 from pydantic import field_validator
-from sqlalchemy import func
+from sqlalchemy import func, update
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlmodel import Field, SQLModel, select
 
 from aitbc.aitbc_logging import get_logger
 
 from .domain.jobs import Job, JobState
-from .executor import ensure_schema, execute_jobs_enabled, run_executor_loop, schedule_job
+from .executor import ensure_schema, execute_jobs_enabled, receipt_secret, run_executor_loop, schedule_job
 from .storage import get_session
 
 logger = get_logger(__name__)
@@ -33,6 +34,10 @@ async def _lifespan(app: FastAPI):
     stop = asyncio.Event()
     task: asyncio.Task[None] | None = None
     if execute_jobs_enabled():
+        # #3757: fail closed at startup — receipts are HMAC-signed and there
+        # is no public default key, so an executor without
+        # AITBC_AI_RECEIPT_SECRET must not come up at all.
+        receipt_secret()
         await ensure_schema()
         task = asyncio.create_task(run_executor_loop(stop))
     yield
@@ -60,6 +65,15 @@ _SIMULATION_NOTICE = "This endpoint is a stub: it returns canned values and perf
 # is a comma-separated list of "api_key:client_id" pairs; each key maps to
 # exactly one tenant. AITBC_AI_REQUIRE_AUTH=false restores the legacy
 # unauthenticated dev mode where the client_id query param is honoured.
+#
+# #3753: this app IS the AI engine on :8005, and its only caller is the
+# coordinator's /v1/multi-modal-rl proxy, which fronts per-user tenants. A
+# single client key would collapse every user into one tenant (and leak the
+# job list across users), so AITBC_AI_PROXY_KEYS lists comma-separated bare
+# keys that may ASSERT the end-user client_id — the proxy's own auth layer
+# binds that id to the caller before it ever reaches the engine. Direct
+# callers keep the pinned key->tenant mapping; proxy keys are the only
+# credentials allowed to name a tenant.
 security = HTTPBearer(auto_error=False)
 REQUIRE_AUTH = os.getenv("AITBC_AI_REQUIRE_AUTH", "true").lower() == "true"
 
@@ -70,6 +84,16 @@ for _pair in os.getenv("AITBC_AI_CLIENT_KEYS", "").split(","):
         _CLIENT_KEYS[_key.strip()] = _cid.strip()
 del _pair, _key, _sep, _cid
 
+_PROXY_KEYS: frozenset[str] = frozenset(k.strip() for k in os.getenv("AITBC_AI_PROXY_KEYS", "").split(",") if k.strip())
+
+# A proxy-asserted tenant id lands in Job.client_id and every lookup
+# filter — bound its shape so a malformed value cannot wedge a query.
+_PROXY_CLIENT_ID_RE = re.compile(r"[A-Za-z0-9][A-Za-z0-9_.:@-]{0,127}")
+
+
+def _is_proxy_key(credential: str) -> bool:
+    return any(hmac.compare_digest(credential, key) for key in _PROXY_KEYS)
+
 
 async def get_client_id(
     credentials: Annotated[HTTPAuthorizationCredentials | None, Depends(security)],
@@ -79,17 +103,27 @@ async def get_client_id(
 
     With auth enabled the tenant comes only from the credential mapping —
     a caller-supplied client_id is ignored, which closes the cross-tenant
-    IDOR. With auth disabled (explicit dev opt-out) the query param is
-    honoured as before.
+    IDOR. The single exception is a credential listed in
+    AITBC_AI_PROXY_KEYS: it asserts the end-user client_id on behalf of a
+    trusted front (the coordinator proxy), validated and length-capped.
+    With auth disabled (explicit dev opt-out) the query param is honoured
+    as before.
     """
     if not REQUIRE_AUTH:
         return client_id
     if not credentials:
         raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="Missing authentication credentials")
-    if not _CLIENT_KEYS:
+    if not _CLIENT_KEYS and not _PROXY_KEYS:
         raise HTTPException(status_code=status.HTTP_500_INTERNAL_SERVER_ERROR, detail="AI service client keys not configured")
+    credential = credentials.credentials
+    if _is_proxy_key(credential):
+        if not _PROXY_CLIENT_ID_RE.fullmatch(client_id):
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST, detail="proxy-asserted client_id is missing or malformed"
+            )
+        return client_id
     for key, cid in _CLIENT_KEYS.items():
-        if hmac.compare_digest(credentials.credentials, key):
+        if hmac.compare_digest(credential, key):
             return cid
     raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Invalid authentication credentials")
 
@@ -182,16 +216,30 @@ async def _expire_if_due(session: AsyncSession, job: Job) -> bool:
 
     Nothing else in this service reaches JobState.EXPIRED, so expiry is
     enforced on read (#1475). Returns True when the job was expired.
+
+    #3756: the write is a guarded UPDATE, not an ORM assignment — between
+    our SELECT snapshot and the commit the executor may have completed the
+    job; an unguarded write would flip a COMPLETED row (result and signed
+    receipt intact) to EXPIRED. When no row matches we re-read and report
+    the stored state, mirroring #2912's executor guards.
     """
     if job.state in _TERMINAL_STATES or job.expires_at is None:
         return False
     expires_at = job.expires_at if job.expires_at.tzinfo else job.expires_at.replace(tzinfo=UTC)
     if datetime.now(UTC) < expires_at:
         return False
-    job.state = JobState.EXPIRED
-    job.completed_at = datetime.now(UTC)
-    await session.commit()
-    return True
+    now = datetime.now(UTC)
+    result = await session.execute(
+        update(Job)
+        .where(Job.id == job.id, Job.state.notin_(list(_TERMINAL_STATES)))
+        .values(state=JobState.EXPIRED, completed_at=now)
+    )
+    if result.rowcount == 1:
+        await session.commit()
+    else:
+        await session.rollback()
+    await session.refresh(job)
+    return result.rowcount == 1
 
 
 @app.get("/health")
@@ -245,6 +293,8 @@ class JobView(SQLModel):
     completed_at: datetime | None = None
     result: dict | None = None
     error: str | None = None
+    payment_amount: float = 0.0
+    payment_currency: str = "aitbc_token"
     payment_status: str = "none"
 
 
@@ -279,6 +329,7 @@ async def submit_job(
             task_type=req.task_type,
             task_data=req.task_data,
             payment_amount=req.payment_amount,
+            payment_currency=req.payment_currency,
             priority=req.priority,
             expires_at=req.expires_at,
             state=JobState.PENDING,
@@ -299,6 +350,8 @@ async def submit_job(
             completed_at=job.completed_at,
             result=job.result,
             error=job.error,
+            payment_amount=job.payment_amount,
+            payment_currency=job.payment_currency,
             payment_status=job.payment_status,
         )
     except Exception as e:
@@ -331,6 +384,8 @@ async def get_job(
             completed_at=job.completed_at,
             result=job.result,
             error=job.error,
+            payment_amount=job.payment_amount,
+            payment_currency=job.payment_currency,
             payment_status=job.payment_status,
         )
     except HTTPException:
@@ -382,8 +437,24 @@ async def cancel_job(
         await _expire_if_due(session, job)
         if job.state in _TERMINAL_STATES:
             raise HTTPException(status_code=400, detail="Job already completed")
-        job.state = JobState.CANCELED
-        job.completed_at = datetime.now(UTC)
+        # #3756: guarded UPDATE — a job the executor completes between our
+        # SELECT and this write keeps its terminal state; rowcount==0 means
+        # the stored state already moved on, so re-read and report it.
+        result = await session.execute(
+            update(Job)
+            .where(
+                Job.id == job.id,
+                Job.client_id == client_id,
+                Job.state.in_([JobState.PENDING, JobState.RUNNING]),
+            )
+            .values(state=JobState.CANCELED, completed_at=datetime.now(UTC))
+        )
+        if result.rowcount != 1:
+            await session.rollback()
+            await session.refresh(job)
+            if job.state in _TERMINAL_STATES:
+                raise HTTPException(status_code=400, detail="Job already completed")
+            raise HTTPException(status_code=404, detail="Job not found")
         await session.commit()
         await session.refresh(job)
         return JobView(
@@ -396,6 +467,8 @@ async def cancel_job(
             completed_at=job.completed_at,
             result=job.result,
             error=job.error,
+            payment_amount=job.payment_amount,
+            payment_currency=job.payment_currency,
             payment_status=job.payment_status,
         )
     except HTTPException:
@@ -419,6 +492,12 @@ async def list_jobs(
         query = select(Job).where(Job.client_id == client_id)
         if state:
             query = query.where(Job.state == state)
+        # #3758: `total` is the count of all matching rows, not the page size —
+        # limit=2 over 3 jobs used to report total=2.
+        count_query = select(func.count(Job.id)).where(Job.client_id == client_id)
+        if state:
+            count_query = count_query.where(Job.state == state)
+        total = (await session.execute(count_query)).scalar_one()
         query = query.order_by(Job.created_at.desc()).limit(limit)
         result = await session.execute(query)
         jobs = result.scalars().all()
@@ -434,12 +513,14 @@ async def list_jobs(
                     completed_at=job.completed_at,
                     result=job.result,
                     error=job.error,
+                    payment_amount=job.payment_amount,
+                    payment_currency=job.payment_currency,
                     payment_status=job.payment_status,
                 )
                 for job in jobs
             ],
             "limit": limit,
-            "total": len(jobs),
+            "total": total,
         }
     except Exception as e:
         logger.error("List jobs error: %s", e)
@@ -615,4 +696,10 @@ async def optimization_health(client_id: Annotated[str, Depends(get_client_id)])
 if __name__ == "__main__":
     import uvicorn
 
-    uvicorn.run(app, host=os.getenv("BIND_HOST", "127.0.0.1"), port=8106)
+    # #3753: this app is the AI engine on :8005 — the old 8106 default
+    # collided with the exchange service's port.
+    uvicorn.run(
+        app,
+        host=os.getenv("BIND_HOST", "127.0.0.1"),
+        port=int(os.getenv("BIND_PORT", "8005")),
+    )

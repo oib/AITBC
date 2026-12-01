@@ -44,18 +44,25 @@ contract KnowledgeGraphMarket is Ownable, ReentrancyGuard {
     mapping(uint256 => KnowledgeGraph) public graphs;
     mapping(uint256 => mapping(address => bool)) public hasPurchased;
 
-    // graphId => buyer => Purchase — indexed by buyer, so delivery and key
-    // reads are O(1) instead of a linear scan.
-    mapping(uint256 => mapping(address => Purchase)) public purchases;
+    // internal: the delivered key must stay buyer-readable only — the public
+    // auto-getter would hand every purchase's encryptedKey to anyone (#3649).
+    // Use getPurchase() for the non-secret fields and getMyPurchaseKey() for
+    // the buyer's own key.
+    mapping(uint256 => mapping(address => Purchase)) internal purchases;
 
     event GraphListed(uint256 indexed id, address indexed creator, string cid, string metadataURI, uint256 price);
     event GraphUpdated(uint256 indexed id, uint256 newPrice, bool isActive);
     event GraphPurchased(uint256 indexed id, address indexed buyer, uint256 price);
-    event KeyDelivered(uint256 indexed id, address indexed buyer, string encryptedKey);
+    // The delivered key is deliberately absent: event logs are public, so
+    // emitting it would hand the key to every observer (#3649). Buyers read
+    // it via getMyPurchaseKey().
+    event KeyDelivered(uint256 indexed id, address indexed buyer);
     event PurchaseRefunded(uint256 indexed id, address indexed buyer, uint256 amount);
     event PlatformFeesWithdrawn(address indexed to, uint256 amount);
+    event PlatformFeeUpdated(uint256 newFeePercentage);
 
     constructor(address _paymentToken) {
+        require(_paymentToken != address(0), "Invalid token address");
         paymentToken = IERC20(_paymentToken);
     }
 
@@ -115,6 +122,9 @@ contract KnowledgeGraphMarket is Ownable, ReentrancyGuard {
         Purchase storage p = purchases[_id][_buyer];
         require(!p.delivered, "Key already delivered");
         require(!p.refunded, "Purchase refunded");
+        // An empty "key" must never release escrow: it paid the creator and
+        // closed the buyer's refund path (#3641).
+        require(bytes(_encryptedKey).length > 0, "Empty key");
 
         p.encryptedKey = _encryptedKey;
         p.delivered = true;
@@ -125,7 +135,7 @@ contract KnowledgeGraphMarket is Ownable, ReentrancyGuard {
         accruedPlatformFees += fee;
         paymentToken.safeTransfer(graph.creator, p.paid - fee);
 
-        emit KeyDelivered(_id, _buyer, _encryptedKey);
+        emit KeyDelivered(_id, _buyer);
     }
 
     /// Buyer refund once the delivery window lapses without a key. The full
@@ -139,6 +149,9 @@ contract KnowledgeGraphMarket is Ownable, ReentrancyGuard {
 
         p.refunded = true;
         hasPurchased[_id][msg.sender] = false;
+        // A refunded purchase was never a sale — undo the purchase-time
+        // increment so buy→refund→buy nets one, not two (#3642).
+        graphs[p.graphId].totalSales--;
         uint256 amount = p.paid;
         p.paid = 0;
         paymentToken.safeTransfer(msg.sender, amount);
@@ -149,11 +162,30 @@ contract KnowledgeGraphMarket is Ownable, ReentrancyGuard {
     /// Owner withdraws only the accrued platform fees — escrowed buyer funds
     /// can never be swept.
     function withdrawPlatformFees(address _to) external onlyOwner {
+        require(_to != address(0), "Invalid fee recipient");
         uint256 amount = accruedPlatformFees;
         require(amount > 0, "No fees accrued");
         accruedPlatformFees = 0;
         paymentToken.safeTransfer(_to, amount);
         emit PlatformFeesWithdrawn(_to, amount);
+    }
+
+    /// @dev Update the platform fee (basis points, max 10%).
+    function updatePlatformFee(uint256 _newFee) external onlyOwner {
+        require(_newFee <= 1000, "Fee too high"); // Max 10%
+        platformFeePercentage = _newFee;
+        emit PlatformFeeUpdated(_newFee);
+    }
+
+    /// @dev Non-secret purchase fields for any buyer — the encryptedKey is
+    /// deliberately omitted so it stays buyer-readable only.
+    function getPurchase(uint256 _id, address _buyer)
+        external
+        view
+        returns (uint256 graphId, address buyer, uint256 timestamp, uint256 paid, bool delivered, bool refunded)
+    {
+        Purchase memory p = purchases[_id][_buyer];
+        return (p.graphId, p.buyer, p.timestamp, p.paid, p.delivered, p.refunded);
     }
 
     function getMyPurchaseKey(uint256 _id) external view returns (string memory) {

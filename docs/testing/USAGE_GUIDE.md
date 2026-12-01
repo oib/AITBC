@@ -114,7 +114,6 @@ The test suite automatically discovers tests in these directories:
 - `cli/tests/` - CLI tests
 - `contracts/test/` - Smart contract tests
 - `packages/*/tests/` - Package tests
-- `scripts/test/` - Script tests
 
 > Actual `testpaths` in `pyproject.toml`: `packages/py/*/tests` + the repo test dirs — `contracts/test/` does not exist (Solidity tests are `contracts/governance/test/*.t.sol`).
 

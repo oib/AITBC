@@ -153,7 +153,6 @@ _SETTLEMENT_STATES = (
     "refunding",
     "refund_pending",
     "needs_review",
-    "needs_review_release",
     "needs_review_sweep",
     "queued_reserve",
     "queued_fee_settle",
@@ -284,19 +283,8 @@ _MARKET_ORDERS_SCHEMA = """
 # order can never carry two debits (order_id UNIQUE). Balance =
 # Σdeposits − Σ(debits where state != 'refunded'); reserved = debits 'open'.
 # 'consume' is a state transition on the debit row, not a new money row.
-# #3235: spent bridge-withdraw nonces — a verified multisig quorum burns its
-# nonce here so the same signed claim can never be replayed.
-_BRIDGE_WITHDRAW_NONCES_SCHEMA = """
-    CREATE TABLE IF NOT EXISTS bridge_withdraw_nonces (
-        nonce TEXT PRIMARY KEY,
-        eth_address TEXT NOT NULL,
-        ait_amount TEXT NOT NULL,
-        expiry_height INTEGER NOT NULL,
-        chain_id TEXT NOT NULL,
-        used_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
-    )
-"""
-
+# (#3235's bridge_withdraw_nonces schema went away with the dead bridge
+# routes in #3234 — nothing writes it anymore.)
 _PREPAID_DEPOSITS_SCHEMA = """
     CREATE TABLE IF NOT EXISTS prepaid_deposits (
         id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -640,7 +628,6 @@ def init_db():
     cursor.execute(_MARKET_ORDERS_SCHEMA)
     cursor.execute(_NODE_REGISTRY_SCHEMA)
     cursor.execute(_ORDER_NONCES_SCHEMA)
-    cursor.execute(_BRIDGE_WITHDRAW_NONCES_SCHEMA)
     cursor.execute(_PREPAID_DEPOSITS_SCHEMA)
     cursor.execute(_PREPAID_DEBITS_SCHEMA)
     cursor.execute(_PAYOUT_AUDIT_SCHEMA)

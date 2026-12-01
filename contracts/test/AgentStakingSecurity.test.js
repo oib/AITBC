@@ -134,7 +134,7 @@ describe("AgentStaking Security Tests", function () {
           10,
           "Test"
         )
-      ).to.be.revertedWith("Stake not active");
+      ).to.be.revertedWithCustomError(agentStaking, "StakeNotActive");
     });
 
     it("should not allow invalid slashing percentage", async function () {
@@ -146,7 +146,7 @@ describe("AgentStaking Security Tests", function () {
           101, // > 100%
           "Test"
         )
-      ).to.be.revertedWith("Invalid percentage");
+      ).to.be.revertedWithCustomError(agentStaking, "InvalidPercentage");
     });
 
     it("should automatically slash agent based on low accuracy", async function () {
@@ -239,7 +239,7 @@ describe("AgentStaking Security Tests", function () {
           stakeId,
           "Appeal reason"
         )
-      ).to.be.revertedWith("Not your stake");
+      ).to.be.revertedWithCustomError(agentStaking, "NotStakeOwner");
     });
 
     it("should not allow appeal after window expires", async function () {
@@ -256,7 +256,7 @@ describe("AgentStaking Security Tests", function () {
           stakeId,
           "Appeal reason"
         )
-      ).to.be.revertedWith("Appeal window expired");
+      ).to.be.revertedWithCustomError(agentStaking, "AppealWindowExpired");
     });
 
     it("should allow appeal on a stake older than the window at slash time", async function () {
@@ -307,7 +307,7 @@ describe("AgentStaking Security Tests", function () {
       ).to.emit(agentStaking, "SlashAppealRejected");
     });
 
-    it("should allow reporting malicious agent with reward", async function () {
+    it("should allow reporting malicious agent; proceeds go to the owner", async function () {
       // Set low accuracy (as oracle)
       await agentStaking.connect(oracle).updateAgentPerformance(
         agentWallet.address,
@@ -315,9 +315,13 @@ describe("AgentStaking Security Tests", function () {
         false
       );
 
-      // #1460: only authorized oracles may report; the reward is paid to the
-      // reporting oracle out of the slashed proceeds.
-      const reporterBalanceBefore = await paymentToken.balanceOf(oracle.address);
+      // #3543: only authorized oracles may report, but the slashed proceeds --
+      // including the share that would have been the reporter bounty -- go to
+      // the owner. The reporter is the same role that writes averageAccuracy,
+      // so paying it the bounty let one oracle manufacture the report it
+      // then collected on.
+      const oracleBalanceBefore = await paymentToken.balanceOf(oracle.address);
+      const ownerBalanceBefore = await paymentToken.balanceOf(owner.address);
 
       await expect(
         agentStaking.connect(oracle).reportMaliciousAgent(
@@ -326,8 +330,8 @@ describe("AgentStaking Security Tests", function () {
         )
       ).to.emit(agentStaking, "MaliciousAgentReported");
 
-      const reporterBalanceAfter = await paymentToken.balanceOf(oracle.address);
-      expect(reporterBalanceAfter).to.be.gt(reporterBalanceBefore);
+      expect(await paymentToken.balanceOf(oracle.address)).to.equal(oracleBalanceBefore);
+      expect(await paymentToken.balanceOf(owner.address)).to.be.gt(ownerBalanceBefore);
     });
 
     it("should not allow a non-oracle to report a malicious agent", async function () {
@@ -342,7 +346,7 @@ describe("AgentStaking Security Tests", function () {
           agentWallet.address,
           "Evidence of malicious behavior"
         )
-      ).to.be.revertedWith("Not authorized oracle");
+      ).to.be.revertedWithCustomError(agentStaking, "NotAuthorizedOracle");
     });
 
     it("should not allow an oracle to report an agent with no submissions", async function () {
@@ -353,7 +357,7 @@ describe("AgentStaking Security Tests", function () {
           agentWallet.address,
           "Fresh agent, no data"
         )
-      ).to.be.revertedWith("No performance submissions");
+      ).to.be.revertedWithCustomError(agentStaking, "NoPerformanceSubmissions");
     });
 
     it("should allow owner to set custom slashing conditions", async function () {
@@ -386,7 +390,7 @@ describe("AgentStaking Security Tests", function () {
     it("should not allow adding duplicate oracle", async function () {
       await expect(
         agentStaking.addOracle(oracle.address)
-      ).to.be.revertedWith("Oracle already authorized");
+      ).to.be.revertedWithCustomError(agentStaking, "OracleAlreadyAuthorized");
     });
 
     it("should allow owner to remove oracle", async function () {
@@ -411,7 +415,7 @@ describe("AgentStaking Security Tests", function () {
           80,
           true
         )
-      ).to.be.revertedWith("Not authorized oracle");
+      ).to.be.revertedWithCustomError(agentStaking, "NotAuthorizedOracle");
     });
 
     it("should allow authorized oracle to update performance with signature", async function () {
@@ -457,7 +461,7 @@ describe("AgentStaking Security Tests", function () {
         agentStaking.connect(oracle).updateAgentPerformanceWithSignature(
           agentWallet.address, accuracy, successful, timestamp, nonce, signature
         )
-      ).to.be.revertedWith("Invalid nonce");
+      ).to.be.revertedWithCustomError(agentStaking, "InvalidNonce");
     });
 
     it("should reject a signature minted for a different AgentStaking deployment", async function () {
@@ -483,6 +487,7 @@ describe("AgentStaking Security Tests", function () {
       const timestamp = block.timestamp;
 
       // Signature is valid for staking2's domain but submitted to staking1.
+      // #3542: the recovered signer is not an authorized oracle here.
       const signature = await signPerformanceUpdate(
         oracle, staking2, agentWallet.address, accuracy, successful, timestamp, nonce
       );
@@ -491,7 +496,7 @@ describe("AgentStaking Security Tests", function () {
         agentStaking.connect(oracle).updateAgentPerformanceWithSignature(
           agentWallet.address, accuracy, successful, timestamp, nonce, signature
         )
-      ).to.be.revertedWith("Invalid signature");
+      ).to.be.revertedWith("Signer not authorized oracle");
     });
 
     it("should rate-limit signed performance updates like the oracle path", async function () {
@@ -518,14 +523,14 @@ describe("AgentStaking Security Tests", function () {
         agentStaking.connect(oracle).updateAgentPerformanceWithSignature(
           agentWallet.address, accuracy + 1, successful, timestamp, nonce, signature
         )
-      ).to.be.revertedWith("Update too frequent");
+      ).to.be.revertedWithCustomError(agentStaking, "UpdateTooFrequent");
 
       // The throttle is shared with the non-signature path.
       await expect(
         agentStaking.connect(oracle).updateAgentPerformance(
           agentWallet.address, accuracy + 2, successful
         )
-      ).to.be.revertedWith("Update too frequent");
+      ).to.be.revertedWithCustomError(agentStaking, "UpdateTooFrequent");
 
       // After the delay, a signed update succeeds again.
       await ethers.provider.send("evm_increaseTime", [60 * 60 + 1]);
@@ -557,7 +562,7 @@ describe("AgentStaking Security Tests", function () {
         agentStaking.connect(oracle).updateAgentPerformanceWithSignature(
           agentWallet.address, accuracy, successful, timestamp, nonce, signature
         )
-      ).to.be.revertedWith("Signature timestamp in future");
+      ).to.be.revertedWithCustomError(agentStaking, "SignatureTimestampInFuture");
     });
 
     it("should reject expired signature", async function () {
@@ -579,7 +584,7 @@ describe("AgentStaking Security Tests", function () {
           nonce,
           signature
         )
-      ).to.be.revertedWith("Signature expired");
+      ).to.be.revertedWithCustomError(agentStaking, "SignatureExpired");
     });
 
     it("should reject invalid nonce", async function () {
@@ -603,7 +608,7 @@ describe("AgentStaking Security Tests", function () {
           nonce,
           signature
         )
-      ).to.be.revertedWith("Invalid nonce");
+      ).to.be.revertedWithCustomError(agentStaking, "InvalidNonce");
     });
 
     it("should not consume the oracle nonce on a failed signature", async function () {
@@ -627,7 +632,7 @@ describe("AgentStaking Security Tests", function () {
         agentStaking.connect(oracle).updateAgentPerformanceWithSignature(
           agentWallet.address, accuracy, successful, timestamp, nonce, badSignature
         )
-      ).to.be.revertedWith("Invalid signature");
+      ).to.be.revertedWith("Signer not authorized oracle");
 
       // The nonce and the rate-limit clock are untouched by the failure.
       expect(await agentStaking.oracleNonces(oracle.address)).to.equal(nonce);
@@ -660,7 +665,7 @@ describe("AgentStaking Security Tests", function () {
           85,
           true
         )
-      ).to.be.revertedWith("Update too frequent");
+      ).to.be.revertedWithCustomError(agentStaking, "UpdateTooFrequent");
 
       // Fast forward past delay (1 hour)
       await ethers.provider.send("evm_increaseTime", [60 * 60 + 1]);

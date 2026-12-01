@@ -6,8 +6,9 @@ Implements machine learning models, neural networks, and intelligent decision ma
 from __future__ import annotations
 
 import statistics
+import time
 import uuid
-from collections import defaultdict
+from collections import defaultdict, deque
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from typing import Any
@@ -34,6 +35,71 @@ _OPS_ERRORS = (
     ArithmeticError,
     RuntimeError,
 )
+
+# #3476: this module runs caller-sized numpy work inside a memory-capped
+# service on a publicly routed surface — every caller-controlled dimension
+# is bounded here, not just at the router, so non-HTTP callers get the same
+# limits. Training also runs under a wall-clock deadline.
+MAX_NEURAL_INPUT_SIZE = 512
+MAX_NEURAL_HIDDEN_LAYERS = 6
+MAX_NEURAL_HIDDEN_WIDTH = 512
+MAX_NEURAL_OUTPUT_SIZE = 32
+MAX_NEURAL_EPOCHS = 500
+MAX_TRAINING_SAMPLES = 2048
+MAX_MODEL_FEATURES = 64
+MAX_MODELS = 64
+MAX_NEURAL_NETWORKS = 16
+MAX_STORED_TRAINING_SAMPLES = 2048  # per network — stats only, never retrained from
+MAX_PERFORMANCE_ENTRIES = 100
+MAX_PREDICTIONS_HISTORY = 10_000
+TRAIN_DEADLINE_SECONDS = 30.0
+
+
+def _is_int(value: Any) -> bool:
+    return isinstance(value, int) and not isinstance(value, bool)
+
+
+def _bounded_int(value: Any, lo: int, hi: int) -> int | None:
+    """Return value if it is a real int inside [lo, hi], else None."""
+    if not _is_int(value) or not lo <= value <= hi:
+        return None
+    return int(value)
+
+
+def _validate_neural_config(config: dict[str, Any]) -> tuple[int, list[int], int, float] | str:
+    """Validate create_neural_network config; returns dims or an error message."""
+    input_size = config.get("input_size", 10)
+    hidden_sizes = config.get("hidden_sizes", [64, 32])
+    output_size = config.get("output_size", 1)
+    learning_rate = config.get("learning_rate", 0.01)
+    if _bounded_int(input_size, 1, MAX_NEURAL_INPUT_SIZE) is None:
+        return f"input_size must be an integer in [1, {MAX_NEURAL_INPUT_SIZE}]"
+    if _bounded_int(output_size, 1, MAX_NEURAL_OUTPUT_SIZE) is None:
+        return f"output_size must be an integer in [1, {MAX_NEURAL_OUTPUT_SIZE}]"
+    if not isinstance(hidden_sizes, list) or len(hidden_sizes) > MAX_NEURAL_HIDDEN_LAYERS:
+        return f"hidden_sizes must be a list of at most {MAX_NEURAL_HIDDEN_LAYERS} layer widths"
+    for width in hidden_sizes:
+        if _bounded_int(width, 1, MAX_NEURAL_HIDDEN_WIDTH) is None:
+            return f"each hidden_sizes entry must be an integer in [1, {MAX_NEURAL_HIDDEN_WIDTH}]"
+    if not isinstance(learning_rate, (int, float)) or isinstance(learning_rate, bool):
+        return "learning_rate must be a number"
+    if not 0 < float(learning_rate) <= 1:
+        return "learning_rate must be in (0, 1]"
+    return int(input_size), [int(w) for w in hidden_sizes], int(output_size), float(learning_rate)
+
+
+def _validate_training_samples(training_data: Any, input_size: int | None = None) -> str | None:
+    """Return an error message if the training set is unusable, else None."""
+    if not isinstance(training_data, list) or not training_data:
+        return "training_data must be a non-empty list"
+    if len(training_data) > MAX_TRAINING_SAMPLES:
+        return f"training_data must contain at most {MAX_TRAINING_SAMPLES} samples"
+    if input_size is not None:
+        for sample in training_data:
+            features = sample.get("features") if isinstance(sample, dict) else None
+            if not isinstance(features, list) or len(features) != input_size:
+                return f"every sample's features must be a list of {input_size} values"
+    return None
 
 
 @dataclass
@@ -68,18 +134,27 @@ class AdvancedAIIntegration:
     def __init__(self) -> None:
         self.models: dict[str, MLModel] = {}
         self.neural_networks: dict[str, NeuralNetwork] = {}
-        self.training_data: dict[str, list[dict[str, Any]]] = defaultdict(list)
-        self.predictions_history: list[dict[str, Any]] = []
-        self.model_performance: dict[str, list[float]] = defaultdict(list)
+        # #3476: every caller-growable store is bounded — training data is
+        # stats-only (never retrained from), predictions are a rolling
+        # window, and performance lists keep the most recent entries.
+        self.training_data: dict[str, deque[dict[str, Any]]] = defaultdict(lambda: deque(maxlen=MAX_STORED_TRAINING_SAMPLES))
+        self.predictions_history: deque[dict[str, Any]] = deque(maxlen=MAX_PREDICTIONS_HISTORY)
+        self.model_performance: dict[str, deque[float]] = defaultdict(lambda: deque(maxlen=MAX_PERFORMANCE_ENTRIES))
 
     def create_neural_network(self, config: dict[str, Any]) -> dict[str, Any]:
         """Create a new neural network"""
         try:
+            if len(self.neural_networks) >= MAX_NEURAL_NETWORKS:
+                return {"status": "error", "message": f"at most {MAX_NEURAL_NETWORKS} neural networks"}
+            validated = _validate_neural_config(config)
+            if isinstance(validated, str):
+                return {"status": "error", "message": validated}
             network_id = config.get("network_id", str(uuid.uuid4()))
-            input_size = config.get("input_size", 10)
-            hidden_sizes = config.get("hidden_sizes", [64, 32])
-            output_size = config.get("output_size", 1)
-            learning_rate = config.get("learning_rate", 0.01)
+            if not isinstance(network_id, str) or not network_id:
+                return {"status": "error", "message": "network_id must be a non-empty string"}
+            if network_id in self.neural_networks:
+                return {"status": "error", "message": "network_id already exists"}
+            input_size, hidden_sizes, output_size, learning_rate = validated
             layers = [input_size] + hidden_sizes + [output_size]
             weights = []
             biases = []
@@ -104,7 +179,7 @@ class AdvancedAIIntegration:
             }
         except _OPS_ERRORS as e:
             logger.error("Error creating neural network: %s", e)
-            return {"status": "error", "message": str(e)}
+            return {"status": "error", "message": "internal error"}
 
     def _sigmoid(self, x: np.ndarray) -> np.ndarray:
         """Sigmoid activation function"""
@@ -128,13 +203,21 @@ class AdvancedAIIntegration:
         try:
             if network_id not in self.neural_networks:
                 return {"status": "error", "message": "Network not found"}
+            if _bounded_int(epochs, 1, MAX_NEURAL_EPOCHS) is None:
+                return {"status": "error", "message": f"epochs must be an integer in [1, {MAX_NEURAL_EPOCHS}]"}
             network = self.neural_networks[network_id]
+            sample_error = _validate_training_samples(training_data, network.input_size)
+            if sample_error:
+                return {"status": "error", "message": sample_error}
             X = np.array([data["features"] for data in training_data])
             y = np.array([data["target"] for data in training_data])
             if y.ndim == 1:
                 y = y.reshape(-1, 1)
             losses = []
+            deadline = time.monotonic() + TRAIN_DEADLINE_SECONDS
             for _epoch in range(epochs):
+                if time.monotonic() > deadline:
+                    return {"status": "error", "message": "training deadline exceeded"}
                 activations = [X]
                 z_values = []
                 for i in range(len(network.weights) - 1):
@@ -169,7 +252,7 @@ class AdvancedAIIntegration:
             }
         except _OPS_ERRORS as e:
             logger.error("Error training neural network: %s", e)
-            return {"status": "error", "message": str(e)}
+            return {"status": "error", "message": "internal error"}
 
     def predict_with_neural_network(self, network_id: str, features: list[float]) -> dict[str, Any]:
         """Make predictions using a trained neural network"""
@@ -177,6 +260,8 @@ class AdvancedAIIntegration:
             if network_id not in self.neural_networks:
                 return {"status": "error", "message": "Network not found"}
             network = self.neural_networks[network_id]
+            if len(features) != network.input_size:
+                return {"status": "error", "message": "features must match the network input size"}
             x = np.array(features).reshape(1, -1)
             activation = x
             for i in range(len(network.weights) - 1):
@@ -198,15 +283,27 @@ class AdvancedAIIntegration:
             }
         except _OPS_ERRORS as e:
             logger.error("Error making prediction: %s", e)
-            return {"status": "error", "message": str(e)}
+            return {"status": "error", "message": "internal error"}
 
     def create_ml_model(self, config: dict[str, Any]) -> dict[str, Any]:
         """Create a new machine learning model"""
         try:
+            if len(self.models) >= MAX_MODELS:
+                return {"status": "error", "message": f"at most {MAX_MODELS} ML models"}
             model_id = config.get("model_id", str(uuid.uuid4()))
+            if not isinstance(model_id, str) or not model_id:
+                return {"status": "error", "message": "model_id must be a non-empty string"}
+            if model_id in self.models:
+                return {"status": "error", "message": "model_id already exists"}
             model_type = config.get("model_type", "linear_regression")
             features = config.get("features", [])
             target = config.get("target", "")
+            if not isinstance(features, list) or len(features) > MAX_MODEL_FEATURES:
+                return {"status": "error", "message": f"features must be a list of at most {MAX_MODEL_FEATURES} names"}
+            if not all(isinstance(f, str) and f for f in features):
+                return {"status": "error", "message": "features must be non-empty strings"}
+            if not isinstance(target, str) or not target:
+                return {"status": "error", "message": "target must be a non-empty string"}
             model = MLModel(
                 model_id=model_id,
                 model_type=model_type,
@@ -228,13 +325,16 @@ class AdvancedAIIntegration:
             }
         except _OPS_ERRORS as e:
             logger.error("Error creating ML model: %s", e)
-            return {"status": "error", "message": str(e)}
+            return {"status": "error", "message": "internal error"}
 
     def train_ml_model(self, model_id: str, training_data: list[dict[str, Any]]) -> dict[str, Any]:
         """Train a machine learning model"""
         try:
             if model_id not in self.models:
                 return {"status": "error", "message": "Model not found"}
+            sample_error = _validate_training_samples(training_data)
+            if sample_error:
+                return {"status": "error", "message": sample_error}
             model = self.models[model_id]
             if model.model_type == "linear_regression":
                 accuracy = self._train_linear_regression(model, training_data)
@@ -255,7 +355,7 @@ class AdvancedAIIntegration:
             }
         except _OPS_ERRORS as e:
             logger.error("Error training ML model: %s", e)
-            return {"status": "error", "message": str(e)}
+            return {"status": "error", "message": "internal error"}
 
     def _train_linear_regression(self, model: MLModel, training_data: list[dict[str, Any]]) -> float:
         """Train a linear regression model"""
@@ -286,7 +386,11 @@ class AdvancedAIIntegration:
             theta = np.zeros(X_b.shape[1])
             learning_rate = 0.01
             epochs = 1000
-            for _epoch in range(epochs):
+            deadline = time.monotonic() + TRAIN_DEADLINE_SECONDS
+            for epoch in range(epochs):
+                if epoch % 50 == 0 and time.monotonic() > deadline:
+                    logger.warning("logistic regression hit the %ss training deadline", TRAIN_DEADLINE_SECONDS)
+                    return 0.0
                 z = X_b.dot(theta)
                 predictions = 1 / (1 + np.exp(-np.clip(z, -500, 500)))
                 gradient = X_b.T.dot(predictions - y) / len(y)
@@ -307,6 +411,8 @@ class AdvancedAIIntegration:
             model = self.models[model_id]
             if "theta" not in model.parameters:
                 return {"status": "error", "message": "Model not trained"}
+            if len(features) != len(model.features):
+                return {"status": "error", "message": "features must match the model's feature count"}
             theta = np.array(model.parameters["theta"])
             x = np.array([1] + features)
             if model.model_type == "linear_regression":
@@ -332,7 +438,7 @@ class AdvancedAIIntegration:
             }
         except _OPS_ERRORS as e:
             logger.error("Error making ML prediction: %s", e)
-            return {"status": "error", "message": str(e)}
+            return {"status": "error", "message": "internal error"}
 
     def get_ai_statistics(self) -> dict[str, Any]:
         """Get comprehensive AI/ML statistics"""
@@ -363,7 +469,7 @@ class AdvancedAIIntegration:
             }
         except _OPS_ERRORS as e:
             logger.error("Error getting AI statistics: %s", e)
-            return {"status": "error", "message": str(e)}
+            return {"status": "error", "message": "internal error"}
 
 
 ai_integration = AdvancedAIIntegration()

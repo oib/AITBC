@@ -186,6 +186,11 @@ class Settings(ServiceSettings):
     sla_resolved_violations_retention_days: int = Field(default=90, ge=1)
     capacity_snapshots_retention_days: int = Field(default=30, ge=1)
     sla_retention_batch_size: int = Field(default=5000, ge=1)
+    # #3217: anonymous POST /v1/match appends match_requests/match_results
+    # rows with no retention. The SLA pass only reads the newest 100 per
+    # miner inside a 7-day window, so 8 days bounds storage without touching
+    # anything the collector scores.
+    match_data_retention_days: int = Field(default=8, ge=1)
 
     # Rate limiting (#1544): per-client-IP limit on mutating endpoints, applied
     # by RateLimitMiddleware in app/main.py. Read methods are not counted.

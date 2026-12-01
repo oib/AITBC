@@ -1,5 +1,10 @@
 """Swarm coordination router — intentionally unimplemented.
 
+#3467: unmounted from ``ROUTERS`` — the zero-route stub advertised a public
+404 surface through nginx. The file stays only because its models are the
+pinned sketch for the real swarm protocol (see below); it registers no
+routes whether mounted or not.
+
 The mock endpoints that lived here were removed: they fabricated swarm joins,
 task statuses, consensus outcomes, dashboards, and miner/job lists behind a
 ``settings.debug`` gate. The router registers no routes — every ``/v1/swarm/*``

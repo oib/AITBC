@@ -31,7 +31,7 @@ const BRIDGE_DOM = `
 const ESTIMATE_DOM = `
   <input id="eth-amount"><input id="ait-address">
   <div id="deposit-estimate" hidden><p id="estimated-ait"></p><p id="estimate-address"></p>
-    <span id="est-eth"></span><span id="fee-eth"></span><span id="net-eth"></span>
+    <span id="est-eth"></span>
     <span id="eth-usd"></span><span id="ait-usd"></span><span id="est-rate"></span></div>
   <div id="deposit-error" hidden></div>
   <div id="deposit-instructions" hidden>
@@ -119,7 +119,7 @@ describe('exchange.js deposit estimate exchange rate (#3129)', () => {
     global.fetch = jest.fn().mockResolvedValue(jsonResponse({
       status: 'ready',
       estimate: {
-        eth_amount: '0.01', fee_eth: '0.00005', net_eth: '0.00995',
+        eth_amount: '0.01',
         eth_usd_price: '3000', ait_usd_price: '0.27',
         estimated_ait_amount: '110', ait_recipient: '0xabc',
       },

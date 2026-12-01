@@ -4,7 +4,7 @@ import asyncio
 import base64
 import os
 import sqlite3
-from typing import Annotated, Any, cast
+from typing import Annotated, Any
 
 import httpx
 from fastapi import APIRouter, Depends, HTTPException, Request, status
@@ -16,18 +16,19 @@ from aitbc.crypto.signature_recovery import canonical_address
 from aitbc.utils import format_ait
 
 from aitbc.utils.validation import validate_address
-from eth_typing import ChecksumAddress
 from eth_utils import to_checksum_address
 
 from .deps import get_keystore, get_ledger, get_receipt_service, require_admin_api_key
+from .rpc_parse import parse_account_balance
 from .settings import settings
-from .keystore.persistent_service import PersistentKeystoreService
+from .keystore.persistent_service import (
+    InvalidSecretKeyError,
+    PasswordPolicyError,
+    PersistentKeystoreService,
+    WalletExistsError,
+)
 from .ledger_mock import SQLiteLedgerAdapter
 
-# Temporarily disable multi-chain imports
-# from .chain.manager import ChainManager, chain_manager
-# from .chain.multichain_ledger import MultiChainLedgerAdapter
-# from .chain.chain_aware_wallet_service import ChainAwareWalletService
 from .models import (
     ReceiptVerificationListResponse,
     ReceiptVerifyResponse,
@@ -43,12 +44,13 @@ from .models import (
     WalletUnlockResponse,
     from_validation_result,
 )
-from .receipts.service import ReceiptValidationResult, ReceiptVerifierService
+from .receipts.service import (
+    ReceiptTrustNotConfigured,
+    ReceiptUpstreamError,
+    ReceiptValidationResult,
+    ReceiptVerifierService,
+)
 
-# Temporarily disable multi-chain imports to match deps.py
-# from .chain.manager import ChainManager, chain_manager
-# from .chain.multichain_ledger import MultiChainLedgerAdapter
-# from .chain.chain_aware_wallet_service import ChainAwareWalletService
 from .security import wipe_buffer
 
 logger = get_logger(__name__)
@@ -72,6 +74,15 @@ _OPS_ERRORS = (
 _operations_ledger: OperationLedger | None = None
 
 
+def operations_db_path() -> str:
+    """Filesystem path of the operations ledger — resolves without constructing it.
+
+    ``/ready`` probes this path read-only; constructing the ledger just to
+    learn the path would create the database file on a probe (#3307).
+    """
+    return os.getenv("WALLET_OPERATIONS_DB") or str(settings.ledger_db_path.parent / "wallet_operations.db")
+
+
 def get_operations_ledger() -> OperationLedger:
     """The wallet's operation ledger — one durable row per Idempotency-Key.
 
@@ -82,8 +93,15 @@ def get_operations_ledger() -> OperationLedger:
     """
     global _operations_ledger
     if _operations_ledger is None:
-        db_path = os.getenv("WALLET_OPERATIONS_DB") or str(settings.ledger_db_path.parent / "wallet_operations.db")
+        db_path = operations_db_path()
         _operations_ledger = OperationLedger(db_path, service="wallet")
+        # #3292: the ops ledger stores request hashes + results — owner-only,
+        # same treatment keystore.db already gets (persistent_service.py).
+        # Best-effort: a deferred-schema shared file may not exist yet.
+        try:
+            os.chmod(db_path, 0o600)
+        except OSError:
+            pass
     return _operations_ledger
 
 
@@ -106,7 +124,12 @@ def verify_latest_receipt(
     job_id: str,
     service: Annotated[ReceiptVerifierService, Depends(get_receipt_service)],
 ) -> ReceiptVerifyResponse:
-    result = service.verify_latest(job_id)
+    try:
+        result = service.verify_latest(job_id)
+    except ReceiptTrustNotConfigured as exc:
+        raise HTTPException(status_code=status.HTTP_503_SERVICE_UNAVAILABLE, detail=str(exc)) from exc
+    except ReceiptUpstreamError as exc:
+        raise HTTPException(status_code=status.HTTP_502_BAD_GATEWAY, detail="receipt service unavailable") from exc
     if result is None:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="receipt not found")
     return _result_to_response(result)
@@ -123,7 +146,12 @@ def verify_receipt_history(
     job_id: str,
     service: Annotated[ReceiptVerifierService, Depends(get_receipt_service)],
 ) -> ReceiptVerificationListResponse:
-    results = service.verify_history(job_id)
+    try:
+        results = service.verify_history(job_id)
+    except ReceiptTrustNotConfigured as exc:
+        raise HTTPException(status_code=status.HTTP_503_SERVICE_UNAVAILABLE, detail=str(exc)) from exc
+    except ReceiptUpstreamError as exc:
+        raise HTTPException(status_code=status.HTTP_502_BAD_GATEWAY, detail="receipt service unavailable") from exc
     items = [from_validation_result(result) for result in results]
     return ReceiptVerificationListResponse(items=items)
 
@@ -184,23 +212,82 @@ async def create_wallet(
             metadata=metadata,
             ip_address=ip_address,
         )
+    except WalletExistsError as exc:
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail={"reason": "wallet_exists", "message": str(exc)},
+        ) from exc
+    except PasswordPolicyError as exc:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail={"reason": "password_too_weak", "message": str(exc)},
+        ) from exc
+    except InvalidSecretKeyError as exc:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail={"reason": "invalid_secret_key", "message": str(exc)},
+        ) from exc
     except ValueError as exc:
         raise HTTPException(
             status_code=status.HTTP_400_BAD_REQUEST,
-            detail={"reason": "password_too_weak", "min_length": 10, "message": str(exc)},
+            detail={"reason": "invalid_request", "message": str(exc)},
         ) from exc
 
-    await asyncio.to_thread(ledger.upsert_wallet, record.wallet_id, record.public_key, metadata)
-    await asyncio.to_thread(ledger.record_event, record.wallet_id, "created", {"metadata": metadata})
+    # The keystore's record.metadata is authoritative: it carries the
+    # chain-registration outcome (chain_registered/chain_status/
+    # chain_error/chain_balance) that caller-supplied metadata must not
+    # override (#3298). The JSON-RPC surface already does this.
+    record_metadata = record.metadata if isinstance(record.metadata, dict) else metadata
+    await asyncio.to_thread(ledger.upsert_wallet, record.wallet_id, record.public_key, record_metadata)
+    await asyncio.to_thread(ledger.record_event, record.wallet_id, "created", {"metadata": record_metadata})
     logger.info("Created wallet", extra={"wallet_id": record.wallet_id, "chain_id": wallet_request.chain_id})
     wallet = WalletDescriptor(
         wallet_id=record.wallet_id,
         chain_id=wallet_request.chain_id,
         public_key=record.public_key,
         address=None,
-        metadata=metadata,
+        metadata=record_metadata,
     )
     return WalletCreateResponse(wallet=wallet)
+
+
+def _fetch_account_balance(address: str, chain_id: str) -> tuple[int, str]:
+    """Chain balance for ``address``; raises 502 on any RPC failure so an
+    outage never reads as zero (#3295). 404/204 is a genuine zero — the
+    account was never created on-chain."""
+    import httpx as _httpx
+
+    from .settings import settings as _settings
+
+    try:
+        resp = _httpx.get(f"{_settings.blockchain_rpc_url}/rpc/account/{address}", timeout=5)
+    except _OPS_ERRORS as exc:
+        raise HTTPException(
+            status_code=status.HTTP_502_BAD_GATEWAY,
+            detail={"reason": "chain_rpc_unreachable", "message": str(exc)},
+        ) from exc
+
+    if resp.status_code == 200:
+        try:
+            data = resp.json()
+        except _OPS_ERRORS as exc:
+            raise HTTPException(
+                status_code=status.HTTP_502_BAD_GATEWAY,
+                detail={"reason": "chain_rpc_malformed", "message": str(exc)},
+            ) from exc
+        balance = parse_account_balance(data)
+        if balance is None:
+            raise HTTPException(
+                status_code=status.HTTP_502_BAD_GATEWAY,
+                detail={"reason": "chain_rpc_malformed", "message": "account response carried no valid balance"},
+            )
+        return balance, str(data.get("chain_id", chain_id))
+    if resp.status_code in (404, 204):
+        return 0, chain_id
+    raise HTTPException(
+        status_code=status.HTTP_502_BAD_GATEWAY,
+        detail={"reason": "chain_rpc_status", "status": resp.status_code},
+    )
 
 
 @router.get("/wallets/{wallet_id}/balance", summary="Get wallet balance from blockchain")
@@ -209,52 +296,36 @@ def get_wallet_balance(
     keystore: Annotated[PersistentKeystoreService, Depends(get_keystore)],
     _admin: Annotated[None, Depends(require_admin_api_key)],
 ) -> dict[str, Any]:
-    import httpx as _httpx
-
-    from .settings import settings as _settings
-
     record = keystore.get_wallet(wallet_id)
     if not record:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Wallet not found")
 
-    # Address is stored in metadata
+    # #3295: the balance must be the key's derived address — the address
+    # /send spends from. metadata.address is caller-supplied display data
+    # that can disagree with the key (#1453); it is reported, never queried.
     meta = record.metadata if isinstance(record.metadata, dict) else {}
-    raw_address = meta.get("address") or meta.get("original_address") or record.public_key
+    meta_address = meta.get("address") or meta.get("original_address")
+    chain_id = meta.get("chain_id", os.getenv("CHAIN_ID", ""))
 
     # Canonicalise legacy ait1/aitbc1 prefixes, then convert 0x addresses to
     # EIP-55 checksum form so ``validate_address`` accepts lowercase 0x inputs.
     try:
-        canonical_hex = canonical_address(raw_address)
-        address = to_checksum_address(canonical_hex)
-    except _OPS_ERRORS:
-        address = cast(ChecksumAddress, raw_address)
-
-    balance = 0
-    chain_id = meta.get("chain_id", os.getenv("CHAIN_ID", ""))
-    if not validate_address(address):
-        return {
-            "wallet_id": wallet_id,
-            "address": address,
-            "balance": balance,
-            "balance_ait": format_ait(balance),
-            "chain_id": chain_id,
-            "error": "Invalid address format",
-        }
-    error_msg: str | None = None
-    try:
-        rpc_url = _settings.blockchain_rpc_url
-        resp = _httpx.get(f"{rpc_url}/rpc/account/{address}", timeout=5)
-        if resp.status_code == 200:
-            data = resp.json()
-            balance = data.get("balance", 0)
-            chain_id = data.get("chain_id", chain_id)
-        elif resp.status_code in (404, 204):
-            # Account has not been created on-chain yet; balance is zero.
-            balance = 0
-        else:
-            error_msg = f"RPC returned {resp.status_code}"
+        address = to_checksum_address(canonical_address(record.public_key))
     except _OPS_ERRORS as exc:
-        error_msg = str(exc)
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail={"reason": "no_derived_address", "message": f"wallet public key is not a chain address: {exc}"},
+        ) from exc
+
+    if not validate_address(address):
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail={"reason": "no_derived_address", "message": "wallet public key is not a valid chain address"},
+        )
+
+    # An RPC outage must not read as a zero balance — the CLI and the
+    # coordinator portfolio sum this field (#3295).
+    balance, chain_id = _fetch_account_balance(address, chain_id)
 
     result: dict[str, Any] = {
         "wallet_id": wallet_id,
@@ -263,8 +334,14 @@ def get_wallet_balance(
         "balance_ait": format_ait(balance),
         "chain_id": chain_id,
     }
-    if error_msg:
-        result["error"] = error_msg
+    if meta_address:
+        result["metadata_address"] = str(meta_address)
+        try:
+            meta_canonical = to_checksum_address(canonical_address(str(meta_address)))
+        except _OPS_ERRORS:
+            meta_canonical = None
+        if meta_canonical != address:
+            result["address_mismatch"] = True
     return result
 
 
@@ -346,7 +423,10 @@ def _begin_send_operation(
     begin = get_operations_ledger().begin(
         idempotency_key,
         "send_transaction",
-        request_hash({"wallet_id": wallet_id, "body": tx_request.model_dump()}),
+        # #3292: exclude the password — the idempotency binding does not
+        # need the secret, and hashing it stored an unsalted SHA-256
+        # password oracle in wallet_operations.db (0644 on the fleet).
+        request_hash({"wallet_id": wallet_id, "body": tx_request.model_dump(exclude={"password"})}),
         allow_adopt=False,
     )
     if begin.status is BeginStatus.REPLAY:
@@ -473,273 +553,3 @@ def send_transaction(
         raise HTTPException(
             status_code=status.HTTP_500_INTERNAL_SERVER_ERROR, detail="Internal error - see server logs"
         ) from exc
-
-
-# Multi-Chain Endpoints - Temporarily disabled due to missing chain manager dependencies
-# Uncomment these when multi-chain functionality is re-enabled
-
-# @router.get("/chains", response_model=ChainListResponse, summary="List all chains")
-# @rate_limit(rate=200, per=60)
-# def list_chains(
-#     request: Request,
-#     chain_manager: ChainManager = Depends(get_chain_manager),
-#     multichain_ledger: MultiChainLedgerAdapter = Depends(get_multichain_ledger)
-# ) -> ChainListResponse:
-#     """List all blockchain chains with their statistics"""
-#     chains = []
-#     active_chains = chain_manager.get_active_chains()
-#
-#     for chain in chain_manager.list_chains():
-#         stats = multichain_ledger.get_chain_stats(chain.chain_id)
-#
-#         chain_info = ChainInfo(
-#             chain_id=chain.chain_id,
-#             name=chain.name,
-#             status=chain.status.value,
-#             coordinator_url=chain.coordinator_url,
-#             created_at=chain.created_at.isoformat(),
-#             updated_at=chain.updated_at.isoformat(),
-#             wallet_count=stats.get("wallet_count", 0),
-#             recent_activity=stats.get("recent_activity", 0)
-#         )
-#         chains.append(chain_info)
-#
-#     return ChainListResponse(
-#         chains=chains,
-#         total_chains=len(chains),
-#         active_chains=len(active_chains)
-#     )
-
-
-# @router.post("/chains", response_model=ChainCreateResponse, status_code=status.HTTP_201_CREATED, summary="Create a new chain")
-# @rate_limit(rate=50, per=60)
-# def create_chain(
-#     request: Request,
-#     chain_request: ChainCreateRequest,
-#     chain_manager: ChainManager = Depends(get_chain_manager)
-# ) -> ChainCreateResponse:
-#     """Create a new blockchain chain configuration"""
-#     from .chain.manager import ChainConfig
-#
-#     chain_config = ChainConfig(
-#         chain_id=chain_request.chain_id,
-#         name=chain_request.name,
-#         coordinator_url=chain_request.coordinator_url,
-#         coordinator_api_key=chain_request.coordinator_api_key,
-#         metadata=chain_request.metadata
-#     )
-#
-#     success = chain_manager.add_chain(chain_config)
-#     if not success:
-#         raise HTTPException(
-#             status_code=status.HTTP_400_BAD_REQUEST,
-#             detail=f"Chain {chain_request.chain_id} already exists"
-#         )
-#
-#     chain_info = ChainInfo(
-#         chain_id=chain_config.chain_id,
-#         name=chain_config.name,
-#         status=chain_config.status.value,
-#         coordinator_url=chain_config.coordinator_url,
-#         created_at=chain_config.created_at.isoformat(),
-#         updated_at=chain_config.updated_at.isoformat(),
-#         wallet_count=0,
-#         recent_activity=0
-#     )
-#     return ChainCreateResponse(chain=chain_info)
-
-
-# @router.get("/chains/{chain_id}/wallets", response_model=WalletListResponse, summary="List wallets in a specific chain")
-# @rate_limit(rate=200, per=60)
-# def list_chain_wallets(
-#     request: Request,
-#     chain_id: str,
-#     wallet_service: ChainAwareWalletService = Depends(get_chain_aware_wallet_service)
-# ) -> WalletListResponse:
-#     """List wallets in a specific blockchain chain"""
-#     wallets = wallet_service.list_wallets(chain_id)
-#
-#     descriptors = []
-#     for wallet in wallets:
-#         descriptor = WalletDescriptor(
-#             wallet_id=wallet.wallet_id,
-#             chain_id=wallet.chain_id,
-#             public_key=wallet.public_key,
-#             address=wallet.address,
-#             metadata=wallet.metadata
-#         )
-#         descriptors.append(descriptor)
-#
-#     return WalletListResponse(
-#         chain_id=chain_id,
-#         wallets=descriptors,
-#         total_wallets=len(descriptors)
-#     )
-
-
-# @router.post("/chains/{chain_id}/wallets", response_model=WalletCreateResponse, status_code=status.HTTP_201_CREATED, summary="Create wallet in a specific chain")
-# @rate_limit(rate=50, per=60)
-# def create_chain_wallet(
-#     request: Request,
-#     chain_id: str,
-#     wallet_request: WalletCreateRequest,
-#     wallet_service: ChainAwareWalletService = Depends(get_chain_aware_wallet_service)
-# ) -> WalletCreateResponse:
-#     """Create a wallet in a specific blockchain chain"""
-#     # Validate chain_id to prevent path traversal
-#     import re
-#     CHAIN_ID_PATTERN = re.compile(r'^[a-zA-Z0-9_-]{3,30}$')
-#
-#     if not CHAIN_ID_PATTERN.match(chain_id):
-#         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Invalid chain_id format")
-#
-#     try:
-#         secret = base64.b64decode(wallet_request.secret_key) if wallet_request.secret_key else None
-#     except Exception as exc:
-#         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="invalid base64 secret") from exc
-#
-#     wallet_metadata = wallet_service.create_wallet(
-#         chain_id=chain_id,
-#         wallet_id=wallet_request.wallet_id,
-#         password=wallet_request.password,
-#         secret_key=secret,
-#         metadata=wallet_request.metadata
-#     )
-#
-#     if not wallet_metadata:
-#         raise HTTPException(
-#             status_code=status.HTTP_400_BAD_REQUEST,
-#             detail="Failed to create wallet in chain"
-#         )
-#
-#     wallet = WalletDescriptor(
-#         wallet_id=wallet_metadata.wallet_id,
-#         chain_id=wallet_metadata.chain_id,
-#         public_key=wallet_metadata.public_key,
-#         address=wallet_metadata.address,
-#         metadata=wallet_metadata.metadata
-#     )
-#
-#     return WalletCreateResponse(wallet=wallet)
-
-
-# @router.post("/chains/{chain_id}/wallets/{wallet_id}/unlock", response_model=WalletUnlockResponse, summary="Unlock wallet in a specific chain")
-# @rate_limit(rate=50, per=60)
-# def unlock_chain_wallet(
-#     request: Request,
-#     chain_id: str,
-#     wallet_id: str,
-#     unlock_request: WalletUnlockRequest,
-#     wallet_service: ChainAwareWalletService = Depends(get_chain_aware_wallet_service)
-# ) -> WalletUnlockResponse:
-#     """Unlock a wallet in a specific blockchain chain"""
-#     # Validate chain_id to prevent path traversal
-#     import re
-#     CHAIN_ID_PATTERN = re.compile(r'^[a-zA-Z0-9_-]{3,30}$')
-#
-#     if not CHAIN_ID_PATTERN.match(chain_id):
-#         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Invalid chain_id format")
-#
-#     success = wallet_service.unlock_wallet(chain_id, wallet_id, unlock_request.password)
-#     if not success:
-#         raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="invalid credentials")
-#
-#     return WalletUnlockResponse(wallet_id=wallet_id, chain_id=chain_id, unlocked=True)
-
-
-# @router.post("/chains/{chain_id}/wallets/{wallet_id}/sign", response_model=WalletSignResponse, summary="Sign payload with wallet in a specific chain")
-# @rate_limit(rate=50, per=60)
-# def sign_chain_payload(
-#     request: Request,
-#     chain_id: str,
-#     wallet_id: str,
-#     sign_request: WalletSignRequest,
-#     wallet_service: ChainAwareWalletService = Depends(get_chain_aware_wallet_service)
-# ) -> WalletSignResponse:
-#     """Sign a payload with a wallet in a specific blockchain chain"""
-#     # Validate chain_id to prevent path traversal
-#     import re
-#     CHAIN_ID_PATTERN = re.compile(r'^[a-zA-Z0-9_-]{3,30}$')
-#
-#     if not CHAIN_ID_PATTERN.match(chain_id):
-#         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Invalid chain_id format")
-#
-#     try:
-#         message = base64.b64decode(sign_request.message_base64)
-#     except Exception as exc:
-#         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="invalid base64 message") from exc
-#
-#     ip_address = request.client.host if request.client else "unknown"
-#     signature = wallet_service.sign_message(chain_id, wallet_id, sign_request.password, message, ip_address)
-#
-#     if not signature:
-#         raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="invalid credentials")
-#
-#     return WalletSignResponse(
-#         wallet_id=wallet_id,
-#         chain_id=chain_id,
-#         signature_base64=base64.b64encode(signature).decode()
-#     )
-
-
-# @router.post("/wallets/migrate", response_model=WalletMigrationResponse, summary="Migrate wallet between chains")
-# @rate_limit(rate=50, per=60)
-# def migrate_wallet(
-#     request: Request,
-#     migration_request: WalletMigrationRequest,
-#     wallet_service: ChainAwareWalletService = Depends(get_chain_aware_wallet_service)
-# ) -> WalletMigrationResponse:
-#     """Migrate a wallet from one chain to another"""
-#     # Validate chain_ids to prevent path traversal
-#     import re
-#     CHAIN_ID_PATTERN = re.compile(r'^[a-zA-Z0-9_-]{3,30}$')
-#
-#     if not CHAIN_ID_PATTERN.match(migration_request.source_chain_id) or not CHAIN_ID_PATTERN.match(migration_request.target_chain_id):
-#         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Invalid chain_id format")
-#
-#     success = wallet_service.migrate_wallet_between_chains(
-#         source_chain_id=migration_request.source_chain_id,
-#         target_chain_id=migration_request.target_chain_id,
-#         wallet_id=migration_request.wallet_id,
-#         password=migration_request.password,
-#         new_password=migration_request.new_password
-#     )
-#
-#     if not success:
-#         raise HTTPException(
-#             status_code=status.HTTP_400_BAD_REQUEST,
-#             detail="Failed to migrate wallet"
-#         )
-#
-#     # Get both wallet descriptors
-#     source_wallet = wallet_service.get_wallet(migration_request.source_chain_id, migration_request.wallet_id)
-#     target_wallet = wallet_service.get_wallet(migration_request.target_chain_id, migration_request.wallet_id)
-#
-#     if not source_wallet or not target_wallet:
-#         raise HTTPException(
-#             status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
-#             detail="Migration completed but wallet retrieval failed"
-#         )
-#
-#     source_descriptor = WalletDescriptor(
-#         wallet_id=source_wallet.wallet_id,
-#         chain_id=source_wallet.chain_id,
-#         public_key=source_wallet.public_key,
-#         address=source_wallet.address,
-#         metadata=source_wallet.metadata
-#     )
-#
-#     target_descriptor = WalletDescriptor(
-#         wallet_id=target_wallet.wallet_id,
-#         chain_id=target_wallet.chain_id,
-#         public_key=target_wallet.public_key,
-#         address=target_wallet.address,
-#         metadata=target_wallet.metadata
-#     )
-#
-#     return WalletMigrationResponse(
-#         success=True,
-#         source_wallet=source_descriptor,
-#         target_wallet=target_descriptor,
-#         migration_timestamp=datetime.now().isoformat()
-#     )

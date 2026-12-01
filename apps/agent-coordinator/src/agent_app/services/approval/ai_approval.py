@@ -4,13 +4,16 @@ Moved from hermes_service.handlers.strategies.ai_approval in v0.5.9 §3.
 """
 
 import os
+import re
 from datetime import UTC, datetime, timedelta
 from typing import Any
 
 import httpx
+from sqlalchemy import func
 
 from aitbc.db import get_db_session
 from aitbc.models import CoinRequest
+from aitbc.utils.units import units_to_ait
 
 from .base_approval import ApprovalStrategy
 
@@ -37,6 +40,16 @@ try:
 except ImportError:
     pass
 
+# #3412: caller-controlled fields are untrusted prompt input. They must match
+# their protocol shapes before they are allowed near the model at all —
+# anything else is rejected without a model call.
+_SENDER_RE = re.compile(r"^[A-Za-z0-9_.:@-]{1,128}$")
+_WALLET_RE = re.compile(r"^0x[0-9a-fA-F]{40}$")
+
+# The prompt demands "APPROVE: ..." or "REJECT: ..." on the first line. Anything
+# else — including near-misses like "approved!" — fails closed.
+_DECISION_RE = re.compile(r"^\s*(approve|reject)\s*:", re.IGNORECASE)
+
 
 class AIApprovalStrategy(ApprovalStrategy):
     """AI approval strategy using Ollama nemotron-3-super:cloud model."""
@@ -54,7 +67,16 @@ class AIApprovalStrategy(ApprovalStrategy):
         cutoff = datetime.now(UTC).replace(tzinfo=None) - timedelta(days=days)
 
         with get_db_session() as session:
-            requests = session.query(CoinRequest).filter(CoinRequest.sender == sender, CoinRequest.created_at >= cutoff).all()
+            requests = (
+                session.query(CoinRequest)
+                .filter(
+                    CoinRequest.sender == sender,
+                    # julianday(): created_at mixes ORM ' ' and legacy WS 'T'
+                    # encodings under TEXT compare (#3403).
+                    func.julianday(CoinRequest.created_at) >= func.julianday(cutoff),
+                )
+                .all()
+            )
 
             return [
                 {
@@ -69,6 +91,10 @@ class AIApprovalStrategy(ApprovalStrategy):
         """
         Use AI to evaluate and approve/reject request.
 
+        The model's answer is advisory only: field-shape validation, the
+        automatic ceiling and strict output parsing are enforced here,
+        independently of what the model says (#3412).
+
         Returns:
             Dictionary with AI approval decision.
         """
@@ -81,14 +107,41 @@ class AIApprovalStrategy(ApprovalStrategy):
         amount = request.get("amount", 0)
         wallet_address = request.get("wallet_address", "")
 
+        # Structured-field gate: sender/wallet are caller-controlled text —
+        # they must match their protocol shapes or the request never reaches
+        # the prompt (#3412 prompt-injection surface).
+        if not isinstance(sender, str) or not _SENDER_RE.match(sender):
+            reason = "sender is not a valid agent identifier"
+            self.log_decision(request, approved=False, reason=reason)
+            return {"approved": False, "reason": reason, "signed_transaction": None}
+        if not isinstance(wallet_address, str) or not _WALLET_RE.match(wallet_address):
+            reason = "wallet_address is not a valid 0x address"
+            self.log_decision(request, approved=False, reason=reason)
+            return {"approved": False, "reason": reason, "signed_transaction": None}
+        if not isinstance(amount, int) or isinstance(amount, bool) or amount <= 0:
+            reason = "amount must be a positive integer of compute-units"
+            self.log_decision(request, approved=False, reason=reason)
+            return {"approved": False, "reason": reason, "signed_transaction": None}
+
+        # Hard cap independent of the model: the same automatic ceiling the
+        # WS handler applies — an APPROVE verdict can never exceed it.
+        from ..coin_request_policy import auto_approve_ceiling
+
+        ceiling = auto_approve_ceiling()
+        if amount > ceiling:
+            reason = f"Amount {units_to_ait(amount)} AIT exceeds the automatic approval ceiling"
+            self.log_decision(request, approved=False, reason=reason)
+            return {"approved": False, "reason": reason, "signed_transaction": None}
+
         # Get request history
         history = self.get_request_history(sender, days=1)
 
-        # Build prompt for AI
+        # Build prompt for AI — amounts are labelled in AIT, never raw units.
         prompt = self._build_prompt(sender, amount, wallet_address, history)
 
         try:
-            # Query Ollama (sync client because approve is a sync method)
+            # Query Ollama (sync client because approve is a sync method;
+            # callers on the event loop must run this via asyncio.to_thread)
             with httpx.Client(timeout=30) as client:
                 response = client.post(
                     f"{self.ollama_url}/api/generate",
@@ -101,11 +154,17 @@ class AIApprovalStrategy(ApprovalStrategy):
                 return {"approved": False, "reason": reason, "signed_transaction": None}
 
             result = response.json()
-            ai_response = result.get("response", "").strip().lower()
+            ai_response = str(result.get("response", "")).strip()
 
-            # Parse AI decision — the prompt demands "APPROVE: ..." or "REJECT: ..."
-            approved = ai_response.startswith("approve")
-            reason = f"AI decision: {result.get('response', 'No reason provided')}"
+            # Strict parse: only a first-line "APPROVE:" / "REJECT:" verdict
+            # counts; anything else fails closed (#3412).
+            match = _DECISION_RE.match(ai_response.splitlines()[0] if ai_response else "")
+            if match is None:
+                reason = "AI returned an unparseable decision"
+                self.log_decision(request, approved=False, reason=reason)
+                return {"approved": False, "reason": reason, "signed_transaction": None}
+            approved = match.group(1).lower() == "approve"
+            reason = f"AI decision: {ai_response}"
 
             self.log_decision(request, approved=approved, reason=reason)
 
@@ -117,9 +176,9 @@ class AIApprovalStrategy(ApprovalStrategy):
             return {"approved": False, "reason": reason, "signed_transaction": None}
 
     def _build_prompt(self, sender: str, amount: int, wallet_address: str, history: list[Any]) -> str:
-        """Build prompt for AI evaluation."""
+        """Build prompt for AI evaluation. Amounts are shown in AIT."""
         history_text = (
-            "\n".join([f"- {h['amount']} AIT, status: {h['status']}, at {h['created_at']}" for h in history])
+            "\n".join([f"- {units_to_ait(h['amount'])} AIT, status: {h['status']}, at {h['created_at']}" for h in history])
             if history
             else "No recent requests"
         )
@@ -128,7 +187,7 @@ class AIApprovalStrategy(ApprovalStrategy):
 
 Current request:
 - Sender: {sender}
-- Amount: {amount} AIT
+- Amount: {units_to_ait(amount)} AIT
 - Wallet address: {wallet_address}
 
 Request history (last 1 day):

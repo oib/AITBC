@@ -55,11 +55,12 @@ def _inbox_with_result():
     }
 
 
-def _stream_response(content: bytes):
+def _stream_response(content: bytes, headers: dict | None = None):
     resp = MagicMock()
     resp.__enter__.return_value = resp
     resp.iter_content.return_value = [content]
     resp.raise_for_status = MagicMock()
+    resp.headers = headers or {}
     return resp
 
 

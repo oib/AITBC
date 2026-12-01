@@ -3,6 +3,7 @@ Real-time Learning System for AITBC Agent Coordinator
 Implements adaptive learning, predictive analytics, and intelligent optimization
 """
 
+import math
 import statistics
 import uuid
 from collections import defaultdict, deque
@@ -58,6 +59,11 @@ class PredictiveModel:
     predictions: deque[Any] = field(default_factory=lambda: deque(maxlen=1000))
 
 
+# #3486: bound on the in-memory experience store — statistics and pattern
+# analysis iterate it, so it must not grow without limit.
+MAX_EXPERIENCES = 10000
+
+
 class RealTimeLearningSystem:
     """Real-time learning system with adaptive capabilities"""
 
@@ -71,6 +77,13 @@ class RealTimeLearningSystem:
 
     def record_experience(self, experience_data: dict[str, Any]) -> dict[str, Any]:
         """Record a new learning experience"""
+        # #3486: validate the reward BEFORE appending — a non-numeric or
+        # non-finite reward used to be stored verbatim, after which every
+        # statistics.mean over the store raised TypeError ("error" status)
+        # until restart while record_experience kept appending.
+        reward = experience_data.get("reward", 0)
+        if isinstance(reward, bool) or not isinstance(reward, int | float) or not math.isfinite(reward):
+            return {"status": "error", "message": "reward must be a finite number"}
         try:
             experience = LearningExperience(  # not-money: RL reward signal, not currency
                 experience_id=str(uuid.uuid4()),
@@ -79,10 +92,12 @@ class RealTimeLearningSystem:
                 action=experience_data.get("action", ""),
                 outcome=experience_data.get("outcome", ""),
                 performance_metrics=experience_data.get("performance_metrics", {}),
-                reward=experience_data.get("reward", 0.0),
+                reward=float(reward),
                 metadata=experience_data.get("metadata", {}),
             )
             self.experiences.append(experience)
+            if len(self.experiences) > MAX_EXPERIENCES:
+                del self.experiences[:-MAX_EXPERIENCES]
             self.performance_history.append(
                 {"timestamp": experience.timestamp, "reward": experience.reward, "performance": experience.performance_metrics}
             )
@@ -94,7 +109,7 @@ class RealTimeLearningSystem:
             }
         except _OPS_ERRORS as e:
             logger.error("Error recording experience: %s", e)
-            return {"status": "error", "message": str(e)}
+            return {"status": "error", "message": "internal error"}
 
     def _adaptive_learning_check(self) -> None:
         """Check if adaptive learning should be triggered"""
@@ -193,7 +208,7 @@ class RealTimeLearningSystem:
             }
         except _OPS_ERRORS as e:
             logger.error("Error predicting performance: %s", e)
-            return {"status": "error", "message": str(e)}
+            return {"status": "error", "message": "internal error"}
 
     def _context_similarity(self, context1: dict[str, Any], context2: dict[str, Any]) -> float:
         """Calculate similarity between two contexts"""
@@ -230,6 +245,9 @@ class RealTimeLearningSystem:
                     "models_count": len(self.models),
                     "message": "No experiences recorded yet",
                 }
+            # #3486: self.experiences is bounded at MAX_EXPERIENCES, so these
+            # means run over the bounded window — every stored reward is a
+            # validated finite float, so statistics.mean cannot raise here.
             avg_reward = statistics.mean(exp.reward for exp in self.experiences)
             recent_avg_reward = statistics.mean(exp.reward for exp in recent_experiences) if recent_experiences else avg_reward
             if len(self.performance_history) >= 10:
@@ -251,7 +269,7 @@ class RealTimeLearningSystem:
             }
         except _OPS_ERRORS as e:
             logger.error("Error getting learning statistics: %s", e)
-            return {"status": "error", "message": str(e)}
+            return {"status": "error", "message": "internal error"}
 
     def _get_last_adaptation_time(self) -> str | None:
         """Get the time of the last adaptation"""
@@ -285,7 +303,7 @@ class RealTimeLearningSystem:
             }
         except _OPS_ERRORS as e:
             logger.error("Error recommending action: %s", e)
-            return {"status": "error", "message": str(e)}
+            return {"status": "error", "message": "internal error"}
 
 
 learning_system = RealTimeLearningSystem()

@@ -88,7 +88,7 @@ def create_test_miner(
             capabilities={
                 "gpu_memory": 8192,
                 "models": ["qwen3:8b"],
-                "pricing_per_hour": 0.5,
+                "pricing_per_hour": "0.5",
                 "gpu": "RTX 4090",
                 "gpu_memory_gb": 8192,
                 "gpu_count": 1,

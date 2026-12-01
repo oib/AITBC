@@ -59,6 +59,8 @@ class TestWalletApiKeyFallbackGate:
     def test_auth_disabled_never_requires_wallet_key(self, monkeypatch: pytest.MonkeyPatch):
         monkeypatch.setenv("REQUIRE_WALLET_API_KEY", "1")
         monkeypatch.setenv("WALLET_AUTH_ENABLED", "false")
+        # #3305: auth-off additionally requires the explicit dev flag.
+        monkeypatch.setenv("WALLET_ALLOW_AUTH_DISABLED", "1")
         monkeypatch.delenv("WALLET_API_KEY", raising=False)
         monkeypatch.setenv("COORDINATOR_API_KEY", _COORDINATOR_KEY)
         s = Settings(**_settings_kwargs())

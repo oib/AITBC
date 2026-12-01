@@ -11,8 +11,6 @@ transaction to prevent race conditions (B1 backport). All database
 connections are closed via ``try/finally`` (B3 backport).
 """
 
-import os
-import sqlite3
 import time as time
 import http.client
 import urllib.error
@@ -177,11 +175,7 @@ def exchange_readiness() -> tuple[int, dict[str, Any]]:
     """
     from aitbc.health_checks import run_readiness_checks
 
-    from ..config import bridge_config
-
     checks = {"database": _check_exchange_db}
-    if bridge_config.deposit_enabled or bridge_config.withdraw_enabled:
-        checks["bridge_storage"] = _check_bridge_storage
     if _settlement_enabled():
         checks["settlement_envs"] = _check_settlement_envs
     failed = run_readiness_checks(checks)
@@ -207,23 +201,3 @@ def _check_settlement_envs() -> None:
     for env_name in _SIDE_DESTINATION_ENV.values():
         if _funding_destination(env_name) is None:
             raise RuntimeError(f"{env_name} unset or not an EIP-55 address")
-
-
-def _check_bridge_storage() -> None:
-    """The bridge monitor's deposits store exists and has its schema.
-
-    Created by the bridge-monitor service, not this one — a missing file or
-    missing table means deposits cannot be served, so readiness fails.
-    """
-    from aitbc.constants import DATA_DIR
-
-    path = Path((os.getenv("BRIDGE_DEPOSITS_DB") or "").strip() or Path(DATA_DIR) / "data" / "bridge_deposits.db")
-    if not path.exists():
-        raise RuntimeError("bridge deposits database not initialized")
-    conn = sqlite3.connect(path)
-    try:
-        row = conn.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='eth_deposits'").fetchone()
-        if row is None:
-            raise RuntimeError("bridge deposits table missing")
-    finally:
-        conn.close()

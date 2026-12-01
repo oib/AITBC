@@ -35,6 +35,10 @@ AGENT_ROTATION_DOMAIN: Final = "aitbc-agent-rotation-v1"
 AGENT_LOGIN_DOMAIN: Final = "aitbc-agent-login-v1"
 AGENT_REQ_DOMAIN: Final = "aitbc-agent-req-v1"
 
+#: #3427-adjacent (#3425): audience binding for signed-request claims — the
+#: claim is only valid against the agent-coordinator's HTTP surface.
+AGENT_REQ_AUDIENCE: Final = "aitbc-agent-coordinator"
+
 
 def _canonical_json(payload: dict[str, Any]) -> bytes:
     """The repo's canonical-JSON convention: sorted keys, compact separators."""
@@ -215,22 +219,50 @@ def verify_login_claim(claim: dict[str, Any], signature: str | None, expected_ad
 # --- Signed-request claims (Phase B1 header auth) ----------------------------
 #
 # ``X-Agent-Signature`` authenticates a single HTTP request: the wallet key
-# signs ``{"agent_id","timestamp","nonce"}`` and the coordinator verifies the
-# signature against the registry-bound identity, then enforces the timestamp
-# skew window and nonce dedup itself (both are coordinator-side policy, not
-# part of the signed bytes beyond being covered by them).
+# signs the claim and the coordinator verifies the signature against the
+# registry-bound identity, then enforces the timestamp skew window and nonce
+# dedup itself (both are coordinator-side policy, not part of the signed
+# bytes beyond being covered by them).
+#
+# #3425: the claim binds method, path, body hash and audience — a captured
+# header set can no longer be replayed against a different route, verb or
+# payload, and the coordinator keeps the nonce until ``signed_at + skew``
+# (2×skew from receipt) instead of letting a future-dated set outlive its
+# dedup window.
+
+
+def request_body_digest(body: bytes | str | None) -> str:
+    """``body_sha256`` claim field: hex SHA-256 of the exact wire bytes."""
+    import hashlib
+
+    if body is None:
+        data = b""
+    elif isinstance(body, str):
+        data = body.encode("utf-8")
+    else:
+        data = body
+    return hashlib.sha256(data).hexdigest()
 
 
 def request_claim(
     agent_id: str,
     timestamp: str,
     nonce: str,
+    *,
+    method: str = "",
+    path: str = "",
+    body_sha256: str = "",
+    audience: str = AGENT_REQ_AUDIENCE,
 ) -> dict[str, Any]:
     """The canonical per-request auth claim carried by the ``X-Agent-*`` headers."""
     return {
         "agent_id": agent_id,
         "timestamp": timestamp,
         "nonce": nonce,
+        "method": method,
+        "path": path,
+        "body_sha256": body_sha256,
+        "audience": audience,
     }
 
 

@@ -151,11 +151,36 @@ contract EscrowVoteLatch1138Test is Test {
         assertEq(votesAgainst, 1);
         assertFalse(approved);
 
-        // Third vote reaches quorum: 2/3 = 66% >= 66% threshold -> approved.
+        // Third vote reaches quorum: approval is votesFor*100/totalVotes
+        // >= threshold, i.e. 2*100/3 = 66% >= 66% -> approved.
         vm.prank(arb3);
         escrow.voteEmergencyRelease(id, true);
         (, , , , , , , , bool approvedAfter, , ) = _emergency(id);
         assertTrue(approvedAfter);
+    }
+
+    /// #3529: quorum alone must not approve. 1 for / 2 against at quorum is
+    /// 33% < 66% — a threshold-unit bug (percent vs count vs bps) is exactly
+    /// what the bare "66%" comment could never catch.
+    function test_QuorumAloneDoesNotApprove() public {
+        uint256 id = _createStandard();
+        _request(id);
+        vm.prank(arb1);
+        escrow.voteEmergencyRelease(id, true);
+        vm.prank(arb2);
+        escrow.voteEmergencyRelease(id, false);
+        vm.prank(arb3);
+        escrow.voteEmergencyRelease(id, false);
+
+        (, , , , , uint256 votesFor, uint256 votesAgainst, uint256 totalVotes, bool approved, , ) =
+            _emergency(id);
+        assertEq(totalVotes, 3); // quorum reached
+        assertEq(votesFor, 1);
+        assertEq(votesAgainst, 2);
+        assertFalse(approved); // 33% < 66%
+
+        vm.expectRevert("Emergency release not approved");
+        escrow.executeEmergencyRelease(id);
     }
 
     // #1152: the owner cannot force an emergency release — params are

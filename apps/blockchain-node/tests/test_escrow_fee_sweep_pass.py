@@ -59,6 +59,7 @@ def _tx(
     at: datetime = OLD,
     sender: str = AUTHORITY,
     recipient: str = PROVIDER,
+    status: str = "confirmed",
 ) -> Transaction:
     action = {
         "ESCROW_LOCK": "escrow_lock",
@@ -73,6 +74,7 @@ def _tx(
         recipient=recipient,
         type=tx_type,
         value=value,
+        status=status,
         block_height=height,
         created_at=at,
         payload={"action": action, "job_id": job_id},
@@ -732,6 +734,19 @@ def test_lockless_job_is_counted(session):
     assert stats["no_lock"] == 1
 
 
+def test_failed_legs_do_not_count_toward_residue(session):
+    """#3156: a failed leg carries a block_height but moved no value — it
+    must not shrink the residue (failed release) or inflate custody
+    (failed lock); only confirmed applies are legs."""
+    _job2_chain(session)  # lock 36000 + confirmed release 35100 → residue 900
+    _tx(session, "ESCROW_RELEASE", "0xrel-failed", 5000, status="failed")
+    _tx(session, "ESCROW_LOCK", "0xlock-failed", 99999, status="failed")
+    _row(session)
+    candidates, stats = _candidates(session)
+    assert len(candidates) == 1
+    assert candidates[0].expected_units == 900
+
+
 def test_legs_reader_matches_oracle_membership(session):
     """D6: the pass's leg membership is the oracle's — release/refund values
     count only on the oracle's action names, so a mismatched-action leg can
@@ -748,6 +763,7 @@ def test_legs_reader_matches_oracle_membership(session):
             recipient=PROVIDER,
             type="ESCROW_RELEASE",
             value=111,
+            status="confirmed",
             block_height=V11 + 6,
             created_at=OLD,
             payload={"action": "not_escrow_release", "job_id": JOB},

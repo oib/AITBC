@@ -49,7 +49,7 @@ def client(monkeypatch):
 
 def _raw_body(amount_literal: bytes) -> bytes:
     return (
-        b'{"task_data":{"task_id":"t-nan"},'
+        b'{"task_data":{"task_id":"atask_nan"},'
         b'"payment":{"requester":"0xBuyer","agent":"0xAgent","amount":' + amount_literal + b"}}"
     )
 
@@ -71,7 +71,7 @@ def test_task_submit_non_finite_amount_string_is_422(client, literal):
     resp = client.post(
         "/v1/tasks/submit",
         json={
-            "task_data": {"task_id": "t-nan"},
+            "task_data": {"task_id": "atask_nan"},
             "payment": {"requester": "0xBuyer", "agent": "0xAgent", "amount": literal},
         },
     )

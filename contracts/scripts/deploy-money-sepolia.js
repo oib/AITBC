@@ -252,15 +252,22 @@ function resolveArgs(step, deployed) {
 }
 
 /** Post-deploy calls per contract, executed while the deployer is still owner. */
-function postDeployCalls(step, env) {
+function postDeployCalls(step, env, deployerAddress) {
   const calls = [];
   switch (step.name) {
     case "ZKReceiptVerifier": {
-      // No Ownable: the deployer is the only authorizedVerifier at birth.
-      // OWNER_ADDRESS must be added explicitly or the disposable key is
-      // the sole admin forever.
+      // #3570: the deployer starts as admin and must hand everything to
+      // the Safe — add the Safe + zk admins as authorized verifiers,
+      // strip the deployer from the verifier set, then setAdmin(owner).
+      // Without the last two calls the disposable key keeps full admin.
       calls.push({ fn: "addAuthorizedVerifier", args: [env.owner] });
       for (const a of env.zkAdmins) calls.push({ fn: "addAuthorizedVerifier", args: [a] });
+      if (
+        deployerAddress &&
+        deployerAddress.toLowerCase() !== env.owner.toLowerCase()
+      )
+        calls.push({ fn: "removeAuthorizedVerifier", args: [deployerAddress] });
+      calls.push({ fn: "setAdmin", args: [env.owner] });
       break;
     }
     case "PaymentProcessor":
@@ -288,6 +295,50 @@ function postDeployCalls(step, env) {
       break;
   }
   return calls;
+}
+
+/**
+ * #3654: is this authorization already in place on-chain? Resume runs must
+ * skip calls that would revert (addOracle, addSupportedAgent,
+ * authorizeArbiter are non-idempotent). Returns false for calls with no
+ * state read — setters are idempotent and re-sending is harmless.
+ */
+async function authorizationInPlace(step, call, c) {
+  const arg = call.args[0];
+  switch (`${step.name}.${call.fn}`) {
+    case "ZKReceiptVerifier.addAuthorizedVerifier":
+      return c.authorizedVerifiers(arg);
+    case "PaymentProcessor.authorizePayee":
+      return c.authorizedPayees(arg);
+    case "PaymentProcessor.authorizePayer":
+      return c.authorizedPayers(arg);
+    case "PaymentProcessor.authorizeReleaseVerifier":
+      return c.releaseVerifiers(arg);
+    case "EscrowService.authorizeOracle":
+      return c.authorizedOracles(arg);
+    case "EscrowService.authorizeArbiter":
+      return c.authorizedArbiters(arg);
+    case "AgentStaking.addOracle":
+      return c.authorizedOracles(arg);
+    case "AgentStaking.addSupportedAgent": {
+      const m = await c.agentMetrics(arg);
+      const wallet = m.agentWallet !== undefined ? m.agentWallet : m[0];
+      return wallet.toLowerCase() !== "0x0000000000000000000000000000000000000000";
+    }
+    default:
+      return false;
+  }
+}
+
+/** Run post-deploy calls, skipping authorizations already in place. */
+async function runPostDeployCalls(step, c, address, sendCall, env, deployerAddress) {
+  for (const call of postDeployCalls(step, env, deployerAddress)) {
+    if (await authorizationInPlace(step, call, c)) {
+      console.log(`${step.name}.${call.fn}(${call.args.join(", ")}): already in place — skipping`);
+      continue;
+    }
+    await sendCall(`${step.name}.${call.fn}`, address, c.interface.encodeFunctionData(call.fn, call.args));
+  }
 }
 
 async function main() {
@@ -398,7 +449,7 @@ async function main() {
     if (s.resolvedArgs.length) {
       console.log(`    args: ${s.argNames.map((n, i) => `${n}=${s.resolvedArgs[i]}`).join(", ")}`);
     }
-    const calls = postDeployCalls(s, env);
+    const calls = postDeployCalls(s, env, deployer ? deployer.address : "<deployer>");
     for (const c of calls) {
       console.log(`    post: ${c.fn}(${c.args.join(", ")})`);
     }
@@ -463,7 +514,9 @@ async function main() {
       contract: step.contractName,
       address,
       deployer: deployer.address,
-      owner,
+      // #3570: only Ownable contracts have an owner — the verifiers use an
+      // admin/verifier-set model, so recording "owner" for them was false.
+      ...(step.ownable ? { owner } : {}),
       network: "sepolia",
       chainId: SEPOLIA_CHAIN_ID.toString(),
       timestamp: new Date().toISOString(),
@@ -486,8 +539,31 @@ async function main() {
     contracts[step.name] = c;
 
     if (step.name === "ZKReceiptVerifier") {
-      for (const call of postDeployCalls(step, env)) {
-        await sendCall(`${step.name}.${call.fn}`, address, c.interface.encodeFunctionData(call.fn, call.args));
+      // #3570: admin (not the flat verifier set) gates these calls. Once
+      // setAdmin(safe) lands the deployer can no longer call them — skip
+      // on resume instead of sending calls that revert, mirroring the
+      // owner() guard for Ownable contracts below.
+      let currentAdmin;
+      let adminReadErr;
+      for (let i = 0; i < 5 && currentAdmin === undefined; i++) {
+        try {
+          currentAdmin = await c.admin();
+        } catch (e) {
+          adminReadErr = e;
+          await new Promise((r) => setTimeout(r, 3000));
+        }
+      }
+      if (currentAdmin === undefined) {
+        throw new Error(
+          `ZKReceiptVerifier: admin() read failed after retries: ${adminReadErr}`
+        );
+      }
+      if (currentAdmin.toLowerCase() !== deployer.address.toLowerCase()) {
+        console.log(
+          `ZKReceiptVerifier: admin is ${currentAdmin} — skipping authorisations/setAdmin`
+        );
+      } else {
+        await runPostDeployCalls(step, c, address, sendCall, env, deployer.address);
       }
       continue; // no Ownable / no transferOwnership
     }
@@ -498,20 +574,28 @@ async function main() {
 
     // Only run owner calls while the deployer still owns the contract —
     // on resume after a prior transferOwnership the Safe already owns it.
+    // #3654: an owner() read failure is FATAL after retries — treating it
+    // as "not the deployer" used to skip transferOwnership and still print
+    // "Deploy complete", stranding ownership on the disposable key.
     let currentOwner;
-    try {
-      currentOwner = await c.owner();
-    } catch {
-      currentOwner = null;
+    let ownerReadErr;
+    for (let i = 0; i < 5 && currentOwner === undefined; i++) {
+      try {
+        currentOwner = await c.owner();
+      } catch (e) {
+        ownerReadErr = e;
+        await new Promise((r) => setTimeout(r, 3000));
+      }
     }
-    if (!currentOwner || currentOwner.toLowerCase() !== deployer.address.toLowerCase()) {
-      console.log(`${step.name}: owner is ${currentOwner ?? "n/a"} — skipping authorisations/transferOwnership`);
+    if (currentOwner === undefined) {
+      throw new Error(`${step.name}: owner() read failed after retries: ${ownerReadErr}`);
+    }
+    if (currentOwner.toLowerCase() !== deployer.address.toLowerCase()) {
+      console.log(`${step.name}: owner is ${currentOwner} — skipping authorisations/transferOwnership`);
       continue;
     }
 
-    for (const call of postDeployCalls(step, env)) {
-      await sendCall(`${step.name}.${call.fn}`, address, c.interface.encodeFunctionData(call.fn, call.args));
-    }
+    await runPostDeployCalls(step, c, address, sendCall, env, deployer.address);
     await sendCall(
       `${step.name}.transferOwnership`,
       address,

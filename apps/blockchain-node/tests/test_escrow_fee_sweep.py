@@ -506,6 +506,7 @@ def _seed_v3_lock(session, job_id: str, provider: str = "0x" + "77" * 20) -> Non
             sender="0x" + "66" * 20,
             recipient=_escrow_address(job_id),
             type="ESCROW_LOCK",
+            status="confirmed",
             payload={"job_id": job_id, "provider": provider},
             value=100,
         )

@@ -4,7 +4,10 @@ from __future__ import annotations
 
 import json
 import sqlite3
+import threading
+import time
 
+import httpx
 import pytest
 from eth_keys import keys as eth_keys
 from eth_utils import keccak, to_checksum_address
@@ -449,3 +452,119 @@ def test_nonce_lookup_error_propagates(keystore: PersistentKeystoreService) -> N
     assert result["success"] is False
     assert "rpc down" in result["error"]
     assert called == []
+
+
+class _RpcResp:
+    def __init__(self, payload):
+        self._payload = payload
+
+    def raise_for_status(self):
+        pass
+
+    def json(self):
+        return self._payload
+
+
+def _fake_chain_get(account_nonce: int, sender: str, occupied: set[int]):
+    """httpx.get stand-in for the #3293 pins: /rpc/accounts answers the
+    sealed nonce, /rpc/mempool lists the sender's pending nonces."""
+
+    def fake_get(url, *args, **kwargs):
+        if "/rpc/mempool" in url:
+            txs = [{"from": sender, "nonce": n} for n in sorted(occupied)]
+            return _RpcResp({"transactions": txs})
+        return _RpcResp({"nonce": account_nonce})
+
+    return fake_get
+
+
+def test_auto_nonce_floors_past_pending_mempool_entries(
+    keystore: PersistentKeystoreService, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """#3293: auto-nonce skips the sender's pending mempool nonces — two
+    sends against sealed nonce 7 sign 8 and 9, not both 7 (fees 36/100 per
+    the audit pin)."""
+    record = keystore.create_wallet("nia", TEST_PASSWORD)
+    sender = record.public_key
+    occupied: set[int] = {7}
+    submitted: list[int] = []
+
+    def fake_submit(self, tx_data, signature):
+        submitted.append(tx_data["nonce"])
+        occupied.add(tx_data["nonce"])  # the node admits the tx to its mempool
+        return {"success": True, "transaction_hash": "0x" + "aa" * 32}
+
+    monkeypatch.setattr(PersistentKeystoreService, "_submit_transaction_to_chain", fake_submit)
+    monkeypatch.setattr(httpx, "get", _fake_chain_get(7, sender, occupied))
+    monkeypatch.setenv("CHAIN_ID", "test-chain")
+
+    r1 = keystore.sign_and_submit_transaction("nia", TEST_PASSWORD, "0x" + "22" * 20, 5, fee=36)
+    r2 = keystore.sign_and_submit_transaction("nia", TEST_PASSWORD, "0x" + "22" * 20, 5, fee=100)
+
+    assert r1["success"] is True and r2["success"] is True
+    assert submitted == [8, 9]
+
+
+def test_concurrent_sends_serialize_per_sender(keystore: PersistentKeystoreService, monkeypatch: pytest.MonkeyPatch) -> None:
+    """#3293: the per-sender lock spans nonce-read → submit — two threaded
+    sends cannot interleave their nonce probes with each other's submit,
+    so both sign distinct nonces."""
+    record = keystore.create_wallet("noa", TEST_PASSWORD)
+    sender = record.public_key
+    occupied: set[int] = {7}
+    submitted: list[int] = []
+    in_span = 0
+    max_in_span = 0
+    span_guard = threading.Lock()
+
+    def _enter() -> None:
+        nonlocal in_span, max_in_span
+        with span_guard:
+            in_span += 1
+            max_in_span = max(max_in_span, in_span)
+
+    def _exit() -> None:
+        nonlocal in_span
+        with span_guard:
+            in_span -= 1
+
+    real_floor = PersistentKeystoreService._pending_nonce_floor
+
+    def tracked_floor(self, address, sealed, chain_id):
+        _enter()
+        try:
+            return real_floor(self, address, sealed, chain_id)
+        finally:
+            _exit()
+
+    def tracked_submit(self, tx_data, signature):
+        _enter()
+        try:
+            # Widen the read→submit window so an unserialized second send
+            # would probe the mempool before this tx is admitted.
+            time.sleep(0.2)
+            submitted.append(tx_data["nonce"])
+            occupied.add(tx_data["nonce"])
+            return {"success": True, "transaction_hash": "0x" + "bb" * 32}
+        finally:
+            _exit()
+
+    monkeypatch.setattr(PersistentKeystoreService, "_pending_nonce_floor", tracked_floor)
+    monkeypatch.setattr(PersistentKeystoreService, "_submit_transaction_to_chain", tracked_submit)
+    monkeypatch.setattr(httpx, "get", _fake_chain_get(7, sender, occupied))
+    monkeypatch.setenv("CHAIN_ID", "test-chain")
+
+    results: list[dict] = []
+
+    def _send(fee: int) -> None:
+        results.append(keystore.sign_and_submit_transaction("noa", TEST_PASSWORD, "0x" + "22" * 20, 5, fee=fee))
+
+    threads = [threading.Thread(target=_send, args=(36,)), threading.Thread(target=_send, args=(100,))]
+    for t in threads:
+        t.start()
+    for t in threads:
+        t.join(timeout=30)
+
+    assert all(r["success"] for r in results)
+    assert sorted(submitted) == [8, 9]
+    assert max_in_span == 1

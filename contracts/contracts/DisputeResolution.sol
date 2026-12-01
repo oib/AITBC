@@ -5,8 +5,6 @@ import "@openzeppelin/contracts/access/Ownable.sol";
 import "@openzeppelin/contracts/security/ReentrancyGuard.sol";
 import "@openzeppelin/contracts/security/Pausable.sol";
 import "./AIPowerRental.sol";
-import "./PaymentProcessor.sol";
-import "./PerformanceVerifier.sol";
 
 /**
  * @title Dispute Resolution
@@ -17,14 +15,13 @@ contract DisputeResolution is Ownable, ReentrancyGuard, Pausable {
 
     // State variables
     AIPowerRental public aiPowerRental;
-    PaymentProcessor public paymentProcessor;
-    PerformanceVerifier public performanceVerifier;
+    // #3647: paymentProcessor/performanceVerifier were stored but never
+    // called — dead dependencies removed. arbitrationFeePercentage and
+    // escalationThreshold were likewise write-only config.
 
     uint256 public disputeCounter;
-    uint256 public arbitrationFeePercentage = 100; // 1% in basis points
     uint256 public evidenceSubmissionPeriod = 3 days;
     uint256 public arbitrationPeriod = 7 days;
-    uint256 public escalationThreshold = 3; // Number of disputes before escalation
     uint256 public minArbitrators = 3;
     uint256 public maxArbitrators = 5;
 
@@ -88,7 +85,8 @@ contract DisputeResolution is Ownable, ReentrancyGuard, Pausable {
         address escalatedBy;
         string escalationReason;
         uint256 escalationTime;
-        address[] assignedArbitrators;
+        // #3647: assignedArbitrators was always stored empty — the live
+        // panel lives in disputePanel (#3623), removed here.
     }
 
     // Enums
@@ -142,6 +140,13 @@ contract DisputeResolution is Ownable, ReentrancyGuard, Pausable {
     mapping(uint256 => uint256) public agreementDisputes;
     mapping(address => bool) public authorizedArbitrators;
     mapping(uint256 => mapping(address => bool)) public hasVoted;
+    // #3623: the CURRENT round's panel per dispute. arbitratorDisputes is an
+    // append-only history, so after escalation the replaced round-1
+    // arbitrators still "belonged" to the dispute and could vote on the
+    // appeal while the new panel raced them. This list is cleared on
+    // escalateDispute and rewritten by assignArbitrators, so membership
+    // always means the live round.
+    mapping(uint256 => address[]) public disputePanel;
 
     // Arrays for tracking
     address[] public authorizedArbitratorList;
@@ -198,6 +203,8 @@ contract DisputeResolution is Ownable, ReentrancyGuard, Pausable {
         uint256 resolutionAmount
     );
 
+    event DisputeExpired(uint256 indexed disputeId);
+
     event DisputeEscalated(
         uint256 indexed disputeId,
         uint256 escalationLevel,
@@ -215,11 +222,8 @@ contract DisputeResolution is Ownable, ReentrancyGuard, Pausable {
         string reason
     );
 
-    event ArbitrationFeeCollected(
-        uint256 indexed disputeId,
-        uint256 feeAmount,
-        address indexed collector
-    );
+    // #3647: ArbitrationFeeCollected removed with arbitrationFeePercentage
+    // — no fee was ever charged or emitted.
 
     // Modifiers
     modifier onlyAuthorizedArbitrator() {
@@ -257,14 +261,9 @@ contract DisputeResolution is Ownable, ReentrancyGuard, Pausable {
     }
 
     // Constructor
-    constructor(
-        address _aiPowerRental,
-        address _paymentProcessor,
-        address _performanceVerifier
-    ) {
+    constructor(address _aiPowerRental) {
+        require(_aiPowerRental != address(0), "aiPowerRental cannot be zero address");
         aiPowerRental = AIPowerRental(_aiPowerRental);
-        paymentProcessor = PaymentProcessor(_paymentProcessor);
-        performanceVerifier = PerformanceVerifier(_performanceVerifier);
         disputeCounter = 0;
     }
 
@@ -297,12 +296,20 @@ contract DisputeResolution is Ownable, ReentrancyGuard, Pausable {
             ,
             ,
             ,
-            ,
+            AIPowerRental.RentalStatus agreementStatus,
             ,
             ,
 
         ) = aiPowerRental.getRentalAgreement(_agreementId);
         require(agreementProvider != address(0), "Invalid agreement");
+        // #3631: a panel dispute arbitrates a rental dispute — filing on an
+        // agreement whose deposit is not in dispute (Created/Active/
+        // Completed/Cancelled) seats a panel with nothing to decide, and
+        // each extra panel dispute races the others for the same escrow.
+        require(
+            agreementStatus == AIPowerRental.RentalStatus.Disputed,
+            "Agreement not disputed"
+        );
 
         // Verify caller is a participant
         require(
@@ -313,6 +320,27 @@ contract DisputeResolution is Ownable, ReentrancyGuard, Pausable {
         // Verify respondent is the other participant
         address otherParticipant = msg.sender == agreementProvider ? agreementConsumer : agreementProvider;
         require(_respondent == otherParticipant, "Respondent not in agreement");
+
+        // #3631: at most one UNRESOLVED panel dispute per agreement.
+        // agreementDisputes stores the last-filed dispute; because this
+        // guard keeps at most one unresolved, the last-filed is always the
+        // live one. disputes[agreementDisputes[aid]].agreementId == aid is
+        // the prior-existence test; the initiator check is needed because
+        // agreementId and disputeId both start at 0, so the empty slot 0
+        // would otherwise look like a prior dispute for agreement 0.
+        uint256 priorDisputeId = agreementDisputes[_agreementId];
+        if (
+            disputes[priorDisputeId].agreementId == _agreementId &&
+            disputes[priorDisputeId].initiator != address(0)
+        ) {
+            DisputeStatus priorStatus = disputes[priorDisputeId].status;
+            require(
+                priorStatus == DisputeStatus.Resolved ||
+                priorStatus == DisputeStatus.Rejected ||
+                priorStatus == DisputeStatus.Expired,
+                "Open dispute already exists for agreement"
+            );
+        }
 
         uint256 disputeId = disputeCounter++;
 
@@ -396,6 +424,13 @@ contract DisputeResolution is Ownable, ReentrancyGuard, Pausable {
         uint256 _verificationScore
     ) external onlyAuthorizedArbitrator disputeExists(_disputeId) nonReentrant {
         require(_evidenceId < disputeEvidence[_disputeId].length, "Invalid evidence ID");
+        // #3633: only a member of the CURRENT panel may score evidence —
+        // any authorized arbitrator could previously (re)score any
+        // dispute's evidence, including disputes they were never assigned
+        // to. Panel membership also excludes the dispute's parties, who
+        // assignArbitrators bars from the panel.
+        require(_isOnCurrentPanel(_disputeId, msg.sender), "Arbitrator not assigned");
+        require(_verificationScore <= 100, "Score exceeds 100");
 
         Evidence storage evidence = disputeEvidence[_disputeId][_evidenceId];
         evidence.isValid = _isValid;
@@ -437,6 +472,17 @@ contract DisputeResolution is Ownable, ReentrancyGuard, Pausable {
 
         dispute.arbitratorCount = _arbitrators.length;
         dispute.status = DisputeStatus.ArbitrationInProgress;
+        // #3622: the deadline was fixed at filing (filingTime + evidence +
+        // arbitration periods) and never moved, so a panel assigned late —
+        // or re-assigned after escalation — inherited an already-past
+        // deadline: no vote could land and any caller could resolve on
+        // zero votes for the respondent. Each panel gets a full voting
+        // window measured from ITS assignment.
+        dispute.arbitrationDeadline = block.timestamp + arbitrationPeriod;
+        // #3623: record THIS round's panel — the only membership source
+        // submitArbitrationVote trusts.
+        delete disputePanel[_disputeId];
+        disputePanel[_disputeId] = _arbitrators;
 
         for (uint256 i = 0; i < _arbitrators.length; i++) {
             arbitratorDisputes[_arbitrators[i]].push(_disputeId);
@@ -456,18 +502,18 @@ contract DisputeResolution is Ownable, ReentrancyGuard, Pausable {
         bool _voteInFavorOfInitiator,
         uint256 _confidence,
         string memory _reasoning
-    ) external onlyAuthorizedArbitrator disputeExists(_disputeId) validStatus(_disputeId, DisputeStatus.ArbitrationInProgress) hasNotVoted(_disputeId) withinDeadline(disputes[_disputeId].arbitrationDeadline) nonReentrant {
+    ) external onlyAuthorizedArbitrator disputeExists(_disputeId) validStatus(_disputeId, DisputeStatus.ArbitrationInProgress) hasNotVoted(_disputeId) withinDeadline(disputes[_disputeId].arbitrationDeadline) whenNotPaused nonReentrant {
         Dispute storage dispute = disputes[_disputeId];
 
-        // Verify arbitrator is assigned to this dispute
-        bool isAssigned = false;
-        for (uint256 i = 0; i < arbitratorDisputes[msg.sender].length; i++) {
-            if (arbitratorDisputes[msg.sender][i] == _disputeId) {
-                isAssigned = true;
-                break;
-            }
-        }
-        require(isAssigned, "Arbitrator not assigned");
+        // Verify arbitrator sits on the CURRENT round's panel (#3623):
+        // arbitratorDisputes is history and never clears, so a replaced
+        // panel member would pass a history scan and decide the appeal.
+        require(_isOnCurrentPanel(_disputeId, msg.sender), "Arbitrator not assigned");
+        // #3630: a 0-weight vote still counted toward the panel and
+        // triggered auto-resolution, so a unanimous zero-confidence
+        // initiator slate lost to the respondent (0 > 0 is false) and one
+        // low-confidence dissent could outweigh a majority.
+        require(_confidence > 0, "Confidence must be positive");
         require(_confidence <= 100, "Confidence exceeds 100");  // #1108: unbounded confidence let one vote outweigh the whole panel
 
         arbitrationVotes[_disputeId].push(ArbitrationVote({
@@ -509,6 +555,15 @@ contract DisputeResolution is Ownable, ReentrancyGuard, Pausable {
         require(dispute.status == DisputeStatus.Resolved, "Cannot escalate unresolved dispute");
         require(dispute.escalationLevel < 3, "Max escalation level reached");
 
+        // #3628: once the rental-side payout leg ran, the money already
+        // moved — an escalated round finds di.resolved == true, skips the
+        // payout, and would only flip the recorded winner while emitting
+        // DisputeResolved with an amount that never pays. Forbid the
+        // appeal after settlement; escalation stays available when the
+        // payout leg failed or no rental-side record exists.
+        AIPowerRental.DisputeInfo memory di = aiPowerRental.getDisputeInfo(dispute.agreementId);
+        require(!di.exists || !di.resolved, "Cannot escalate: rental payout already settled");
+
         dispute.escalationLevel++;
         dispute.isEscalated = true;
         dispute.status = DisputeStatus.Escalated;
@@ -521,14 +576,16 @@ contract DisputeResolution is Ownable, ReentrancyGuard, Pausable {
         }
         delete arbitrationVotes[_disputeId];
         dispute.arbitratorCount = 0;
+        // #3623: the replaced panel loses voting rights with the slate —
+        // assignArbitrators repopulates disputePanel for the new round.
+        delete disputePanel[_disputeId];
 
         escalations[_disputeId] = EscalationRecord({
             disputeId: _disputeId,
             escalationLevel: dispute.escalationLevel,
             escalatedBy: msg.sender,
             escalationReason: _escalationReason,
-            escalationTime: block.timestamp,
-            assignedArbitrators: new address[](0)
+            escalationTime: block.timestamp
         });
 
         emit DisputeEscalated(_disputeId, dispute.escalationLevel, msg.sender, _escalationReason);
@@ -544,17 +601,21 @@ contract DisputeResolution is Ownable, ReentrancyGuard, Pausable {
         require(!authorizedArbitrators[_arbitrator], "Arbitrator already authorized");
 
         authorizedArbitrators[_arbitrator] = true;
-        authorizedArbitratorList.push(_arbitrator);
 
-        arbitrators[_arbitrator] = Arbitrator({
-            arbitratorAddress: _arbitrator,
-            isAuthorized: true,
-            reputationScore: _reputationScore,
-            totalDisputes: 0,
-            successfulResolutions: 0,
-            lastActiveTime: block.timestamp,
-            status: ArbitratorStatus.Active
-        });
+        Arbitrator storage record = arbitrators[_arbitrator];
+        if (record.arbitratorAddress == address(0)) {
+            // First authorization — join the list exactly once. A
+            // revoke/re-authorize cycle must not duplicate the entry or
+            // wipe the accumulated stats (#3633).
+            authorizedArbitratorList.push(_arbitrator);
+        }
+        record.arbitratorAddress = _arbitrator;
+        record.isAuthorized = true;
+        record.reputationScore = _reputationScore;
+        record.lastActiveTime = block.timestamp;
+        record.status = ArbitratorStatus.Active;
+        // totalDisputes / successfulResolutions keep their stored values:
+        // zero for a first authorization, preserved across re-auth.
 
         emit ArbitratorAuthorized(_arbitrator, _reputationScore);
     }
@@ -581,13 +642,58 @@ contract DisputeResolution is Ownable, ReentrancyGuard, Pausable {
      */
     function resolveDisputeAfterDeadline(
         uint256 _disputeId
-    ) external disputeExists(_disputeId) validStatus(_disputeId, DisputeStatus.ArbitrationInProgress) nonReentrant {
+    ) external disputeExists(_disputeId) whenNotPaused nonReentrant {
         Dispute storage dispute = disputes[_disputeId];
+
+        // #3629: a dispute that never got a panel can never reach a
+        // decision — Filed/EvidenceSubmitted used to be stuck forever
+        // because this function only accepted ArbitrationInProgress.
+        // Past the full window (evidence + arbitration periods counted
+        // from filing) it closes as Expired with no payout.
+        if (dispute.status == DisputeStatus.Filed || dispute.status == DisputeStatus.EvidenceSubmitted) {
+            require(block.timestamp > dispute.arbitrationDeadline, "Deadline has not passed");
+            dispute.status = DisputeStatus.Expired;
+            _removeFromActiveDisputes(_disputeId);
+            emit DisputeExpired(_disputeId);
+            return;
+        }
+
+        require(dispute.status == DisputeStatus.ArbitrationInProgress, "Invalid dispute status");
         require(block.timestamp > dispute.arbitrationDeadline, "Deadline has not passed");
         _resolveDispute(_disputeId);
     }
 
+    /**
+     * @dev Removes a dispute from activeDisputes on terminal transition
+     * (#3647). The array used to grow forever and getActiveDisputes
+     * rescanned all of it; now it only holds live disputes.
+     */
+    function _removeFromActiveDisputes(uint256 _disputeId) internal {
+        for (uint256 i = 0; i < activeDisputes.length; i++) {
+            if (activeDisputes[i] == _disputeId) {
+                activeDisputes[i] = activeDisputes[activeDisputes.length - 1];
+                activeDisputes.pop();
+                break;
+            }
+        }
+    }
+
     // Internal functions
+
+    /**
+     * @dev True when `_arbitrator` sits on the dispute's CURRENT panel
+     * (#3623). disputePanel is the only membership source votes and
+     * evidence scoring trust — arbitratorDisputes is append-only history.
+     */
+    function _isOnCurrentPanel(uint256 _disputeId, address _arbitrator) internal view returns (bool) {
+        address[] storage panel = disputePanel[_disputeId];
+        for (uint256 i = 0; i < panel.length; i++) {
+            if (panel[i] == _arbitrator) {
+                return true;
+            }
+        }
+        return false;
+    }
 
     function _resolveDispute(uint256 _disputeId) internal {
         Dispute storage dispute = disputes[_disputeId];
@@ -616,6 +722,7 @@ contract DisputeResolution is Ownable, ReentrancyGuard, Pausable {
 
         dispute.winner = initiatorWins ? dispute.initiator : dispute.respondent;
         dispute.status = DisputeStatus.Resolved;
+        _removeFromActiveDisputes(_disputeId);
 
         // Calculate resolution amount based on agreement
         (, address agreementProvider, , , uint256 agreementPrice, , , , , , , ) = aiPowerRental.getRentalAgreement(dispute.agreementId);
@@ -826,31 +933,15 @@ contract DisputeResolution is Ownable, ReentrancyGuard, Pausable {
     }
 
     /**
-     * @dev Gets active disputes
+     * @dev Gets active disputes. activeDisputes is pruned on every terminal
+     * transition (#3647), so it only ever holds live disputes — no scan.
      */
     function getActiveDisputes()
         external
         view
         returns (uint256[] memory)
     {
-        uint256[] memory active = new uint256[](activeDisputes.length);
-        uint256 activeCount = 0;
-
-        for (uint256 i = 0; i < activeDisputes.length; i++) {
-            if (disputes[activeDisputes[i]].status != DisputeStatus.Resolved &&
-                disputes[activeDisputes[i]].status != DisputeStatus.Rejected) {
-                active[activeCount] = activeDisputes[i];
-                activeCount++;
-            }
-        }
-
-        // Create correctly sized array and copy elements
-        uint256[] memory result = new uint256[](activeCount);
-        for (uint256 i = 0; i < activeCount; i++) {
-            result[i] = active[i];
-        }
-
-        return result;
+        return activeDisputes;
     }
 
     /**

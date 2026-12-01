@@ -11,6 +11,7 @@ dependency.
 
 from __future__ import annotations
 
+import json
 import os
 import uuid
 from datetime import UTC, datetime
@@ -97,6 +98,9 @@ def fake_state():
 @pytest.fixture
 def client(monkeypatch, fake_state):
     monkeypatch.setenv("COORDINATOR_API_KEY", OPERATOR_KEY)
+    # #3487: /v1/ai routes are default-off; these pins cover their auth
+    # behavior, so enable the flag for the fixture app.
+    monkeypatch.setattr(settings, "agent_ai_routes_enabled", True)
     consensus_stub = MagicMock()
     consensus_stub.register_node = MagicMock(return_value={"ok": True})
     consensus_stub.create_proposal = MagicMock(return_value={"ok": True})
@@ -135,6 +139,16 @@ def client(monkeypatch, fake_state):
     app.include_router(health_router.router)
     for module in (agents_router, agent_auth_router, agent_auth_svc):
         monkeypatch.setattr(module, "state", fake_state)
+    # Composition with #3463: /health now answers 503 whenever the host is
+    # genuinely unhealthy (memory/disk pressure) — these pins cover auth
+    # gating, not host conditions, so the fixture pins a healthy baseline.
+    from aitbc.health_checks import HealthStatus as _HS
+
+    healthy_checker = MagicMock()
+    healthy_checker.get_health_dict = MagicMock(
+        return_value={"service": "agent-coordinator", "status": _HS.HEALTHY, "timestamp": 0, "details": {}}
+    )
+    monkeypatch.setattr(health_router, "_health_checker", healthy_checker)
     return TestClient(app)
 
 
@@ -144,16 +158,39 @@ def enforce(client, monkeypatch):
     return client
 
 
-def _signed_headers(agent_id: str, account) -> dict[str, str]:
+def _signed_headers(
+    agent_id: str,
+    account,
+    *,
+    method: str = "GET",
+    path: str = "",
+    body: bytes | str | None = None,
+) -> dict[str, str]:
+    from aitbc.crypto.agent_envelope import request_body_digest
+
     ts = datetime.now(UTC).isoformat()
     nc = uuid.uuid4().hex
-    claim = request_claim(agent_id=agent_id, timestamp=ts, nonce=nc)
+    claim = request_claim(
+        agent_id=agent_id,
+        timestamp=ts,
+        nonce=nc,
+        method=method,
+        path=path,
+        body_sha256=request_body_digest(body),
+    )
     return {
         "X-Agent-Id": agent_id,
         "X-Agent-Timestamp": ts,
         "X-Agent-Nonce": nc,
         "X-Agent-Signature": sign_request_claim(claim, account.key.hex()),
     }
+
+
+def _signed_for(agent_id: str, account, method: str, url: str, kwargs: dict) -> dict[str, str]:
+    """Sign headers bound to the exact request _call will send (#3425)."""
+    j = kwargs.get("json")
+    body = json.dumps(j, ensure_ascii=False, separators=(",", ":"), allow_nan=False) if j is not None else None
+    return _signed_headers(agent_id, account, method=method, path=url.split("?", 1)[0], body=body)
 
 
 def _register_bound(client: TestClient, agent_id: str, account) -> None:
@@ -202,7 +239,7 @@ class TestConsensusAdminGates:
     @pytest.mark.parametrize("method,url,kwargs", ADMIN_CALLS)
     def test_agent_principal_403(self, enforce, method, url, kwargs):
         _register_bound(enforce, "agent-1", ACCOUNT)
-        resp = _call(enforce, method, url, kwargs, headers=_signed_headers("agent-1", ACCOUNT))
+        resp = _call(enforce, method, url, kwargs, headers=_signed_for("agent-1", ACCOUNT, method, url, kwargs))
         assert resp.status_code == 403, f"{method} {url}: {resp.text}"
 
     @pytest.mark.parametrize("method,url,kwargs", ADMIN_CALLS)
@@ -222,7 +259,7 @@ class TestReadGates:
     @pytest.mark.parametrize("method,url,kwargs", ANY_PRINCIPAL_CALLS)
     def test_agent_principal_ok(self, enforce, method, url, kwargs):
         _register_bound(enforce, "agent-1", ACCOUNT)
-        resp = _call(enforce, method, url, kwargs, headers=_signed_headers("agent-1", ACCOUNT))
+        resp = _call(enforce, method, url, kwargs, headers=_signed_for("agent-1", ACCOUNT, method, url, kwargs))
         assert resp.status_code == 200, f"{method} {url}: {resp.text}"
 
     @pytest.mark.parametrize("method,url,kwargs", ANY_PRINCIPAL_CALLS)
@@ -241,7 +278,7 @@ class TestHealthDetailGating:
 
     def test_principal_gets_full_detail(self, enforce):
         _register_bound(enforce, "agent-1", ACCOUNT)
-        resp = enforce.get("/health", headers=_signed_headers("agent-1", ACCOUNT))
+        resp = enforce.get("/health", headers=_signed_headers("agent-1", ACCOUNT, path="/health"))
         assert resp.status_code == 200
         body = resp.json()
         assert "version" in body and "details" in body

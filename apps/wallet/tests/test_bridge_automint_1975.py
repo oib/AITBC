@@ -472,3 +472,31 @@ class TestPendingNonceFloor:
         await bm._mint_deposit(deposit_id, recipient, Decimal("100"))
 
         assert _Rec.posted[0]["nonce"] == 5
+
+
+@pytest.mark.asyncio
+async def test_post_submit_failure_parks_failed_with_hash(tmp_path: Path, monkeypatch):
+    """#3310: a failure after broadcast parks 'failed' AND keeps the
+    submitted hash on the row for reconcile/adoption."""
+    bm, bridge_db, deposit_id, recipient = _arm(monkeypatch, tmp_path, _Resp({"transaction_hash": "0x" + "cd" * 32}))
+
+    # #3314: there is no post-submit 'completed' write for a boom to hit —
+    # the first fallible write after broadcast is the 'verified'-scoped
+    # tx-hash persist. Fail it once; the failure path re-persists onto
+    # the 'failed' row.
+    real_persist = bm._persist_mint_tx_hash
+    calls = {"n": 0}
+
+    def _boom_first_persist(dep_id, tx_hash, expected_statuses):
+        calls["n"] += 1
+        if calls["n"] == 1:
+            raise RuntimeError("db gone")
+        return real_persist(dep_id, tx_hash, expected_statuses)
+
+    monkeypatch.setattr(bm, "_persist_mint_tx_hash", _boom_first_persist)
+
+    await bm._mint_deposit(deposit_id, recipient, Decimal("100"))
+
+    row = bridge_db.get_deposit_by_id(deposit_id)
+    assert row["status"] == "failed"
+    assert row["ait_tx_hash"] == "0x" + "cd" * 32

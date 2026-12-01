@@ -329,11 +329,11 @@ def _simulated_orders_for_pair(pair: str, count: int) -> list[dict[str, Any]]:
             "created_at": SIMULATED_TIMESTAMP,
         }
         if side == "sell":
-            order["min_price"] = price
+            order["min_price"] = price  # not-money: demo/simulation value, not a live amount
             order["max_price"] = None
         else:
             order["min_price"] = None
-            order["max_price"] = price
+            order["max_price"] = price  # not-money: demo/simulation value, not a live amount
         orders.append(order)
     return orders
 
@@ -360,9 +360,9 @@ def _simulated_order_list(user: str | None, status: str | None, pair: str | None
                 "created_at": SIMULATED_TIMESTAMP,
             }
             if side == "sell":
-                order["min_price"] = price
+                order["min_price"] = price  # not-money: demo/simulation value, not a live amount
             else:
-                order["max_price"] = price
+                order["max_price"] = price  # not-money: demo/simulation value, not a live amount
             orders.append(order)
     return orders
 

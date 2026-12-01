@@ -409,6 +409,7 @@ class CrossChainReputationService:
                 raise ValueError(f"Amount below minimum: {self.min_stake_amount}")
             reputation = self.reputation_data[agent_id]
             reward_rate = self.stake_rewards[reputation.tier]
+            multiplier = 1.0 + reputation.score / 10000 * 0.5
             stake = ReputationStake(
                 agent_id=agent_id,
                 amount=amount,
@@ -417,7 +418,7 @@ class CrossChainReputationService:
                 end_time=datetime.now(UTC) + timedelta(seconds=lock_period),
                 is_active=True,
                 reward_rate=reward_rate,
-                multiplier=1.0 + reputation.score / 10000 * 0.5,
+                multiplier=multiplier,
             )
             if agent_id not in self.reputation_stakes:
                 self.reputation_stakes[agent_id] = []

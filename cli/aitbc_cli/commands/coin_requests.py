@@ -186,7 +186,7 @@ def coin_requests(ctx, db_path):
 
   aitbc coin-requests list --status pending --sender user-1"""
 )
-@click.option("--status", help="Filter by status (pending, approved, rejected, expired)")
+@click.option("--status", help="Filter by status (pending, approved, rejected, expired, failed)")
 @click.option("--sender", help="Filter by sender")
 @click.pass_context
 def list(ctx, status, sender):

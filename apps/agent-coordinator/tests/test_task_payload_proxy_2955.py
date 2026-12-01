@@ -1,10 +1,8 @@
-"""#2955: GET /v1/tasks/{task_id}/payload — the party-scoped payload proxy.
+"""#2955/#3389: GET /v1/tasks/{task_id}/payload — party-scoped payload proxy.
 
-The buyer pins its input CID on its own island daemon; a provider whose
-swarm path is broken cannot serve the paid task. The coordinator streams
-the same bytes from the hub island daemon over the authenticated control
-plane. The ref is pinned to the durable escrow entry at submit time, reads
-are party-scoped like the escrow row itself, and the stream is byte-capped.
+The proxy serves only the CID carried by the buyer-signed sealed ESCROW_LOCK.
+Caller-controlled ``task_data`` and legacy escrow metadata are not proxy
+authority; streaming itself is async and byte-capped.
 """
 
 from __future__ import annotations
@@ -12,6 +10,7 @@ from __future__ import annotations
 import os
 from unittest.mock import AsyncMock, MagicMock
 
+import httpx
 import pytest
 
 os.environ.setdefault("SECRET_KEY", "test-secret-key")
@@ -26,10 +25,28 @@ from aitbc.crypto.payment_escrow import EscrowStatus, PaymentEscrow  # noqa: E40
 from agent_app.config import settings  # noqa: E402
 from agent_app.routers import tasks as tasks_router  # noqa: E402
 
+LOCK_TX = "0x" + "ab" * 32
+PAYLOAD_REF = "QmTestPayload"
+
 
 class FakeEscrowRPC:
+    def __init__(self, *, sealed: bool = True, lock_payload: dict | None = None):
+        self.sealed = sealed
+        self.lock_payload = {"payload_ref": PAYLOAD_REF} if lock_payload is None else lock_payload
+        self.status_calls = 0
+
     def create(self, **_kwargs) -> dict:
-        return {"lock_tx_hash": "0x" + "ab" * 32, "contract_id": "contract-1"}
+        return {"lock_tx_hash": LOCK_TX, "contract_id": "contract-1"}
+
+    def node_chain_info(self) -> dict:
+        # #3394: submit validates the caller chain against the served chain.
+        return {"chain_id": settings.default_chain_id, "supported_chains": [settings.default_chain_id]}
+
+    async def transaction_status_async(self, tx_hash, chain_id=None):
+        self.status_calls += 1
+        if not self.sealed:
+            return {"status": "pending", "state": "pending"}
+        return {"status": "confirmed", "block_height": 123, "payload": self.lock_payload}
 
 
 @pytest.fixture
@@ -47,17 +64,18 @@ def client(monkeypatch):
     return TestClient(app), fake_state
 
 
-def _submission(task_id: str, payload_ref: str | None = "QmTestPayload") -> dict:
+def _submission(task_id: str, payload_ref: str | None = PAYLOAD_REF, *, signed: bool = False) -> dict:
     task_data: dict = {"task_id": task_id}
     if payload_ref is not None:
         task_data["payload_ref"] = payload_ref
-    return {
-        "task_data": task_data,
-        "payment": {"requester": "0xBuyer", "agent": "0xAgent", "amount": 100},
-    }
+    payment = {"requester": "0xBuyer", "agent": "0xAgent", "amount": 100}
+    if signed:
+        payment["lock_tx"] = {"type": "ESCROW_LOCK", "payload": {"payload_ref": payload_ref}}
+        payment["lock_signature"] = "0xsig"
+    return {"task_data": task_data, "payment": payment}
 
 
-def _mk_entry(fake_state, task_id: str, payload_ref: str | None = "QmTestPayload"):
+def _mk_entry(fake_state, task_id: str, *, chain_locked: bool = True, legacy_ref: str | None = None):
     entry = fake_state.payment_escrow.create_escrow(
         task_id=task_id,
         chain_id="test-chain",
@@ -67,48 +85,63 @@ def _mk_entry(fake_state, task_id: str, payload_ref: str | None = "QmTestPayload
         fee=0,
         timeout=3600.0,
     )
-    if payload_ref is not None:
-        entry.metadata["payload_ref"] = payload_ref
+    if chain_locked:
+        fake_state.payment_escrow.lock(entry.escrow_id, submitter=lambda *_: LOCK_TX)
+    if legacy_ref is not None:
+        entry.metadata["payload_ref"] = legacy_ref
         fake_state.payment_escrow.persist_entry(entry)
     return entry
 
 
-def _ipfs_response(content: bytes = b"payload-bytes", status: int = 200, dag_size: int | None = None):
-    resp = MagicMock()
-    resp.status_code = status
-    resp.text = content.decode(errors="replace") if status != 200 else ""
-    resp.iter_content = lambda n=8192, *a, **k: iter([content] if content else [])
-    resp.close = MagicMock()
-    return resp
-
-
 def _install_fake_ipfs(monkeypatch, cat_content: bytes = b"payload-bytes", cat_status: int = 200, dag_size: int | None = None):
-    """Route fake Kubo calls by URL: dag/stat answers TotalSize, cat streams."""
+    calls: list[str] = []
 
-    def fake_post(url, params=None, timeout=None, stream=None, **kwargs):
-        if "dag/stat" in url:
-            resp = MagicMock()
-            resp.status_code = 200
-            resp.text = f'{{"TotalSize": {dag_size}}}\n' if dag_size is not None else ""
-            return resp
-        return _ipfs_response(content=cat_content, status=cat_status)
+    def handler(request: httpx.Request) -> httpx.Response:
+        calls.append(str(request.url))
+        if request.url.path.endswith("/dag/stat"):
+            text = f'{{"TotalSize": {dag_size}}}\n' if dag_size is not None else ""
+            return httpx.Response(200, text=text)
+        if cat_status != 200:
+            return httpx.Response(cat_status, content=b"cat-error")
+        return httpx.Response(200, content=cat_content)
 
-    monkeypatch.setattr(tasks_router.requests, "post", fake_post)
+    transport = httpx.MockTransport(handler)
+    monkeypatch.setattr(tasks_router, "_payload_proxy_client", lambda: httpx.AsyncClient(transport=transport))
+    return calls
 
 
-class TestSubmitRecordsPayloadRef:
-    def test_payload_ref_pinned_to_escrow_metadata(self, client):
+class TestSubmitDoesNotCopyUnsignedPayloadRef:
+    def test_task_data_payload_ref_is_not_escrow_metadata(self, client):
         test_client, fake_state = client
-        resp = test_client.post("/v1/tasks/submit", json=_submission("t-pr"))
+        resp = test_client.post("/v1/tasks/submit", json=_submission("atask_pr"))
         assert resp.status_code == 200, resp.text
-        entry = fake_state.payment_escrow.get_escrow_for_task("t-pr")
+        entry = fake_state.payment_escrow.get_escrow_for_task("atask_pr")
         assert entry is not None
-        assert entry.metadata.get("payload_ref") == "QmTestPayload"
+        assert "payload_ref" not in entry.metadata
+        assert "payload_ref_signed" not in entry.metadata
 
-    def test_replay_backfills_payload_ref(self, client):
+    def test_signed_lock_payload_ref_also_stays_out_of_metadata(self, client):
+        test_client, fake_state = client
+        resp = test_client.post("/v1/tasks/submit", json=_submission("atask_pr_signed", signed=True))
+        assert resp.status_code == 200, resp.text
+        entry = fake_state.payment_escrow.get_escrow_for_task("atask_pr_signed")
+        assert entry is not None
+        assert entry.tx_hash_lock == LOCK_TX
+        assert "payload_ref" not in entry.metadata
+        assert "payload_ref_signed" not in entry.metadata
+
+    def test_signed_lock_payload_ref_must_match_task_data(self, client):
+        test_client, fake_state = client
+        body = _submission("atask_pr_mismatch", signed=True)
+        body["payment"]["lock_tx"]["payload"]["payload_ref"] = "QmOther"
+        resp = test_client.post("/v1/tasks/submit", json=body)
+        assert resp.status_code == 400, resp.text
+        assert fake_state.payment_escrow.get_escrow_for_task("atask_pr_mismatch") is None
+
+    def test_replay_does_not_backfill_payload_ref(self, client):
         test_client, fake_state = client
         entry = fake_state.payment_escrow.create_escrow(
-            task_id="t-pr2",
+            task_id="atask_pr2",
             chain_id=settings.default_chain_id,
             requester="0xBuyer",
             agent="0xAgent",
@@ -119,17 +152,15 @@ class TestSubmitRecordsPayloadRef:
         entry.status = EscrowStatus.LOCKED
         entry.metadata["timeout_seconds"] = "3600.0"
         fake_state.payment_escrow.persist_entry(entry)
-        resp = test_client.post(
-            "/v1/tasks/submit",
-            json=_submission("t-pr2", payload_ref="QmBackfill"),
-        )
+        resp = test_client.post("/v1/tasks/submit", json=_submission("atask_pr2", payload_ref="QmBackfill"))
         assert resp.status_code == 200, resp.text
-        reloaded = fake_state.payment_escrow.get_escrow_for_task("t-pr2")
-        assert reloaded.metadata.get("payload_ref") == "QmBackfill"
+        reloaded = fake_state.payment_escrow.get_escrow_for_task("atask_pr2")
+        assert "payload_ref" not in reloaded.metadata
+        assert "payload_ref_signed" not in reloaded.metadata
 
 
 class TestPayloadEndpoint:
-    def test_streams_payload_bytes(self, client, monkeypatch):
+    def test_streams_payload_bytes_from_signed_lock_ref(self, client, monkeypatch):
         test_client, fake_state = client
         _mk_entry(fake_state, "t-p1")
         _install_fake_ipfs(monkeypatch, cat_content=b"hello-payload")
@@ -144,25 +175,48 @@ class TestPayloadEndpoint:
         resp = test_client.get("/v1/tasks/t-nope/payload")
         assert resp.status_code == 404
 
-    def test_missing_payload_ref_404(self, client, monkeypatch):
+    def test_lock_without_payload_ref_404(self, client, monkeypatch):
         test_client, fake_state = client
-        _mk_entry(fake_state, "t-p2", payload_ref=None)
-        _install_fake_ipfs(monkeypatch)
+        fake_state.escrow_rpc.lock_payload = {}
+        _mk_entry(fake_state, "t-p2")
+        calls = _install_fake_ipfs(monkeypatch)
         resp = test_client.get("/v1/tasks/t-p2/payload")
         assert resp.status_code == 404
+        assert calls == []
 
-    def test_malformed_cid_never_reaches_kubo(self, client, monkeypatch):
+    def test_malformed_lock_cid_never_reaches_kubo(self, client, monkeypatch):
         test_client, fake_state = client
-        _mk_entry(fake_state, "t-p3", payload_ref="../../etc/passwd")
-        calls = []
-
-        def fake_post(url, **kwargs):
-            calls.append(url)
-            return _ipfs_response()
-
-        monkeypatch.setattr(tasks_router.requests, "post", fake_post)
+        fake_state.escrow_rpc.lock_payload = {"payload_ref": "../../etc/passwd"}
+        _mk_entry(fake_state, "t-p3")
+        calls = _install_fake_ipfs(monkeypatch)
         resp = test_client.get("/v1/tasks/t-p3/payload")
         assert resp.status_code == 404
+        assert calls == []
+
+    def test_legacy_metadata_ref_is_not_proxy_authority(self, client, monkeypatch):
+        test_client, fake_state = client
+        fake_state.escrow_rpc.lock_payload = {}
+        _mk_entry(fake_state, "t-legacy", legacy_ref="QmVictim")
+        calls = _install_fake_ipfs(monkeypatch)
+        resp = test_client.get("/v1/tasks/t-legacy/payload")
+        assert resp.status_code == 404
+        assert calls == []
+
+    def test_bookkeeping_row_is_refused_even_with_legacy_ref(self, client, monkeypatch):
+        test_client, fake_state = client
+        _mk_entry(fake_state, "t-book", chain_locked=False, legacy_ref=PAYLOAD_REF)
+        calls = _install_fake_ipfs(monkeypatch)
+        resp = test_client.get("/v1/tasks/t-book/payload")
+        assert resp.status_code == 409
+        assert calls == []
+
+    def test_unsealed_lock_is_refused(self, client, monkeypatch):
+        test_client, fake_state = client
+        fake_state.escrow_rpc.sealed = False
+        _mk_entry(fake_state, "t-unsealed")
+        calls = _install_fake_ipfs(monkeypatch)
+        resp = test_client.get("/v1/tasks/t-unsealed/payload")
+        assert resp.status_code == 409
         assert calls == []
 
     def test_preflight_size_over_cap_413(self, client, monkeypatch):
@@ -187,3 +241,56 @@ class TestPayloadEndpoint:
         monkeypatch.setattr(settings, "agent_msg_signature_mode", "enforce")
         resp = test_client.get("/v1/tasks/t-p6/payload")
         assert resp.status_code == 401
+
+
+class TestExpectBinding:
+    """#3138: ?expect= binds the served ref — the proxy may not substitute."""
+
+    def test_expect_match_serves_bytes_and_ref_header(self, client, monkeypatch):
+        test_client, fake_state = client
+        _mk_entry(fake_state, "t-exp1")
+        _install_fake_ipfs(monkeypatch, cat_content=b"payload-bytes")
+        resp = test_client.get(f"/v1/tasks/t-exp1/payload?expect={PAYLOAD_REF}")
+        assert resp.status_code == 200, resp.text
+        assert resp.content == b"payload-bytes"
+        assert resp.headers["x-aitbc-served-ref"] == PAYLOAD_REF
+
+    def test_expect_mismatch_409_never_reaches_kubo(self, client, monkeypatch):
+        """HEADLINE PIN: a caller naming a different CID gets refused."""
+        test_client, fake_state = client
+        _mk_entry(fake_state, "t-exp2")
+        calls = _install_fake_ipfs(monkeypatch)
+        resp = test_client.get("/v1/tasks/t-exp2/payload?expect=QmNotThePayload")
+        assert resp.status_code == 409
+        assert calls == []
+
+    def test_malformed_expect_400(self, client, monkeypatch):
+        test_client, fake_state = client
+        _mk_entry(fake_state, "t-exp3")
+        calls = _install_fake_ipfs(monkeypatch)
+        resp = test_client.get("/v1/tasks/t-exp3/payload?expect=../../etc/passwd")
+        assert resp.status_code == 400
+        assert calls == []
+
+    def test_no_expect_keeps_legacy_behavior(self, client, monkeypatch):
+        test_client, fake_state = client
+        _mk_entry(fake_state, "t-exp4")
+        _install_fake_ipfs(monkeypatch, cat_content=b"legacy-ok")
+        resp = test_client.get("/v1/tasks/t-exp4/payload")
+        assert resp.status_code == 200
+        assert resp.content == b"legacy-ok"
+
+
+@pytest.mark.asyncio
+async def test_keyed_concurrency_limiter_rejects_over_cap():
+    limiter = tasks_router._KeyedConcurrencyLimiter(1)
+    first = await limiter.acquire("same")
+    assert first is not None
+    assert await limiter.acquire("same") is None
+    other = await limiter.acquire("other")
+    assert other is not None
+    await limiter.release(first)
+    again = await limiter.acquire("same")
+    assert again is not None
+    await limiter.release(other)
+    await limiter.release(again)

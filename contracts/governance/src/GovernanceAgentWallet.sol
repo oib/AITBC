@@ -2,6 +2,8 @@
 pragma solidity ^0.8.19;
 
 import "@openzeppelin/contracts/access/Ownable.sol";
+import "@openzeppelin/contracts/governance/utils/IVotes.sol";
+import "@openzeppelin/contracts/token/ERC20/extensions/ERC20Votes.sol";
 import "./SafeMath.sol";
 import "./AgentDAO.sol";
 
@@ -22,12 +24,12 @@ contract GovernanceAgentWallet is Ownable {
         COORDINATOR
     }
 
-    // Agent state
+    // Agent state. #3613: reputation and votingPower were write-only dead
+    // fields after #1120 moved the reputation source to the DAO's agent
+    // registry — removed rather than kept as phantom state.
     struct AgentState {
         AgentRole role;
-        uint256 reputation;
         uint256 lastVote;
-        uint256 votingPower;
         bool isActive;
         address daoContract;
         mapping(uint256 => bool) votedProposals;
@@ -39,7 +41,6 @@ contract GovernanceAgentWallet is Ownable {
         bool autoVote;
         uint8 supportThreshold; // 0-255, higher means more likely to support
         uint256 minReputationToVote;
-        bool voteBasedOnRole;
         mapping(AgentDAO.ProposalType => uint8) roleVotingPreferences;
     }
 
@@ -52,9 +53,9 @@ contract GovernanceAgentWallet is Ownable {
     // Events
     event AgentRegistered(address indexed agent, AgentRole role, address dao);
     event VoteCast(uint256 indexed proposalId, bool support, string reason);
-    event ReputationUpdated(uint256 oldReputation, uint256 newReputation);
     event StrategyUpdated(bool autoVote, uint8 supportThreshold);
     event AutonomousVoteExecuted(uint256 indexed proposalId, bool support);
+    event DelegationUpdated(address indexed delegatee);
 
     // Modifiers
     modifier onlyAuthorized() {
@@ -142,10 +143,9 @@ contract GovernanceAgentWallet is Ownable {
         require(votingStrategy.autoVote, "Auto-vote disabled");
         require(!agentState.votedProposals[proposalId], "Already voted");
 
-        // Get proposal details from DAO
-        dao.getProposalType(proposalId);
-
-        // Determine vote based on strategy
+        // Determine vote based on strategy — _calculateAutonomousVote
+        // fetches the proposal type itself; the discarded getProposalType
+        // call that used to sit here was dead (#3613).
         bool support = _calculateAutonomousVote(proposalId);
 
         // Cast the vote
@@ -221,11 +221,30 @@ contract GovernanceAgentWallet is Ownable {
     }
 
     /**
-     * @dev Get current voting power
-     * @return votingPower Current voting power
+     * @dev Get current voting power — the delegated IVotes power the DAO
+     *      actually counts, not the raw balance (#3599). An undelegated
+     *      balance reports 0 here exactly as it does to AgentDAO; tokens
+     *      without IVotes fall back to the balance.
      */
     function getVotingPower() external view returns (uint256) {
-        return governanceToken.balanceOf(address(this));
+        try IVotes(address(governanceToken)).getVotes(address(this)) returns (uint256 power) {
+            return power;
+        } catch {
+            return governanceToken.balanceOf(address(this));
+        }
+    }
+
+    /**
+     * @dev Delegate this wallet's governance tokens (#3599). Under any
+     *      ERC20Votes token an undelegated balance has 0 voting power, so
+     *      AgentDAO's castVote reverted "No voting power" while
+     *      getVotingPower() reported the full balance. Delegate to this
+     *      contract itself for the wallet's own votes.
+     */
+    function delegateVotes(address delegatee) external onlyOwner {
+        require(delegatee != address(0), "zero delegatee");
+        ERC20Votes(address(governanceToken)).delegate(delegatee);
+        emit DelegationUpdated(delegatee);
     }
 
     /**

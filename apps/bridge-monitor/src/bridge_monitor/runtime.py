@@ -21,11 +21,12 @@ from .storage import (
     canon_tx_hash,
     count_pending_retry,
     create_deposit,
-    depositor_tx_hashes,
     fail_stale_manual_pending,
     get_cursor,
     get_stranded_deposits,
     get_submitted_deposits,
+    match_outbound_refund,
+    reclassify_outbound_releases,
     record_outbound,
     release_sources,
     set_cursor,
@@ -257,9 +258,10 @@ class BridgeMonitorRuntime:
         """Ledger a send *from* the bridge wallet into bridge_outbound (B13).
 
         Kind, by strongest evidence first: the tx hash itself appearing in
-        the wallet's ``eth_withdrawals`` (release leg) -> ``withdrawal``;
-        ``to`` a recorded depositor -> ``refund`` (matched_deposit_tx set);
-        ``to`` a funding source -> ``withdrawal`` (float return); a send to
+        the wallet's release-leg tables -> ``withdrawal``; ``to`` the
+        depositor of a terminal unpaid deposit, bounded by that deposit's
+        amount -> ``refund`` (matched_deposit_tx set); ``to`` a funding
+        source -> ``withdrawal`` (float return); a send to
         the wallet itself -> ``self_send`` (only gas is lost — the value
         returns, so it must not count as outbound). Anything else is
         ``unidentified`` — the reconcile reads that as untrusted.
@@ -281,7 +283,6 @@ class BridgeMonitorRuntime:
         except Exception as e:  # noqa: BLE001 - receipt probe: an unreadable receipt must not blank the row
             note = f"receipt unavailable: {e}"
 
-        depositors = depositor_tx_hashes()
         matched: str | None = None
         release_source = release_sources().get(canon_tx_hash(tx_hash))
         if release_source is not None:
@@ -290,8 +291,8 @@ class BridgeMonitorRuntime:
                 note = "; ".join(x for x in (note, release_source) if x)
         elif to_address == self.bridge_eth_address:
             kind = "self_send"
-        elif to_address in depositors:
-            kind, matched = "refund", depositors[to_address]
+        elif (matched := match_outbound_refund(to_address, value_wei)) is not None:
+            kind = "refund"
         elif to_address in self.funding_sources:
             kind = "withdrawal"
             note = (note + "; " if note else "") + "float return to funding source"
@@ -301,8 +302,129 @@ class BridgeMonitorRuntime:
         written = record_outbound(
             tx_hash, to_address, value_wei, block_num, kind, gas_wei, matched_deposit_tx=matched, note=note
         )
+        self._recon_add_outbound(kind, value_wei, gas_wei)
         if written:
             logger.info("Outbound %s recorded: %s -> %s", kind, tx_hash, to_address)
+
+    def _recon_add_outbound(self, kind: str, value_wei: int, gas_wei: int | None) -> None:
+        """Account one outbound send for the range reconcile (#3702).
+
+        Uses the post-receipt values: a reverted send moved no value
+        (``value_wei`` is already zeroed by the caller), a self-send's
+        value returns so only its gas is outbound. An unreadable receipt
+        (``gas_wei`` None) marks the pass uncertain — the gas leg cannot
+        be accounted, so the reconcile must skip rather than guess.
+        """
+        if not self._recon_active:
+            return
+        if gas_wei is None:
+            self._recon_uncertain = True
+        else:
+            self._recon_gas_wei += gas_wei
+        if kind != "self_send":
+            self._recon_outflow_wei += value_wei
+
+    def _eth_balance_at(self, w3: Any, block_num: int) -> int | None:
+        """Bridge ETH balance (wei) as of ``block_num``, or None on failure."""
+        try:
+            from web3 import Web3
+
+            addr = Web3.to_checksum_address(self.bridge_eth_address)
+            return int(w3.eth.get_balance(addr, block_num))
+        except Exception as e:  # noqa: BLE001 - reconcile probe boundary — skip, never guess
+            logger.warning("ETH balance-at-block %s read failed: %s", block_num, e)
+            return None
+
+    def _recon_begin(self, w3: Any, start_block: int) -> None:
+        """Arm the per-range balance-delta reconcile (#3702).
+
+        The window is [start_block-1, latest_block]: the balance delta
+        across it must equal the value the scan accounted for. Any
+        surplus is ETH that arrived without a top-level transaction —
+        an internal transfer from a contract wallet the scan cannot see.
+        Disarms silently when the range has no prior state (start_block
+        == 0) or the endpoint cannot serve state at height.
+        """
+        self._recon_active = False
+        self._recon_uncertain = False
+        self._recon_inflow_wei = 0
+        self._recon_outflow_wei = 0
+        self._recon_gas_wei = 0
+        if start_block <= 0:
+            return
+        bal = self._eth_balance_at(w3, start_block - 1)
+        if bal is None:
+            return
+        self._recon_start_balance = bal
+        self._recon_start_block = start_block
+        self._recon_active = True
+
+    def _recon_add_inflow(self, w3: Any, tx: Any, value_wei: int) -> None:
+        """Account one top-level inflow to the bridge for the reconcile.
+
+        Only successful receipts count — a reverted deposit tx moves no
+        value. An unreadable receipt marks the pass uncertain so the
+        reconcile skips rather than alert on a guess.
+        """
+        if not self._recon_active:
+            return
+        try:
+            receipt = w3.eth.get_transaction_receipt(tx.hash)
+        except Exception:  # noqa: BLE001 - uncertain, not zero
+            self._recon_uncertain = True
+            return
+        if receipt is None:
+            self._recon_uncertain = True
+            return
+        if int(receipt.get("status", 1)) == 0:
+            return  # reverted — no value moved
+        self._recon_inflow_wei += value_wei
+
+    def _reconcile_eth_range(self, w3: Any, end_block: int) -> None:
+        """Compare the bridge balance delta over the scanned range with
+        what the scan accounted for; alert on unexplained surplus (#3702).
+
+        ``actual_delta - expected`` > 0 means value arrived that no
+        top-level transaction explains — an internal transfer (Safe,
+        ERC-4337, batch sender) the block scan is blind to. A deficit is
+        logged only: it can also be gas-estimation noise on outbound legs
+        whose receipt was unreadable (those already mark the pass
+        uncertain and skip the check entirely).
+        """
+        try:
+            if not self._recon_active or self._recon_uncertain:
+                return
+            bal_end = self._eth_balance_at(w3, end_block)
+            if bal_end is None or self._recon_start_balance is None:
+                return
+            expected = self._recon_inflow_wei - self._recon_outflow_wei - self._recon_gas_wei
+            unexplained = (bal_end - self._recon_start_balance) - expected
+            if unexplained > 0:
+                self._float_alert(
+                    "eth_reconcile_surplus",
+                    f"ALERT: bridge ETH balance grew {unexplained} wei over blocks "
+                    f"{self._recon_start_block - 1}..{end_block} beyond every scanned "
+                    "top-level transaction — an internal/contract-wallet transfer "
+                    "reached the bridge invisibly (#3702); reconcile the deposit "
+                    "by hand (trace the range or inspect the balance delta)",
+                )
+            else:
+                self._float_alert_last.pop("eth_reconcile_surplus", None)
+            if unexplained < 0:
+                logger.warning(
+                    "bridge ETH reconcile deficit %s wei over blocks %s..%s "
+                    "(in=%s out=%s gas=%s) — unledgered outbound or accounting gap",
+                    -unexplained,
+                    self._recon_start_block - 1,
+                    end_block,
+                    self._recon_inflow_wei,
+                    self._recon_outflow_wei,
+                    self._recon_gas_wei,
+                )
+        except Exception as e:  # noqa: BLE001 - reconcile containment — never break the poll
+            logger.warning("ETH range reconcile failed: %s", e)
+        finally:
+            self._recon_active = False
 
     def _watch_eth_head(self, latest_block: int) -> None:
         """Alert when the connected ETH endpoint stops serving new heads.
@@ -379,6 +501,8 @@ class BridgeMonitorRuntime:
         # payout sweep with it — in silence. A breach keeps the cursor
         # on the last fully processed block; the next poll resumes.
         scan_deadline = time.monotonic() + self.cycle_timeout
+        self._recon_begin(w3, start_block)
+        scan_completed = True
         for block_num in range(start_block, latest_block + 1):
             if time.monotonic() > scan_deadline:
                 logger.critical(
@@ -388,6 +512,7 @@ class BridgeMonitorRuntime:
                     latest_block,
                     block_num - 1,
                 )
+                scan_completed = False
                 break
             block = w3.eth.get_block(block_num, full_transactions=True)
             if not block or not block.get("transactions"):
@@ -403,8 +528,15 @@ class BridgeMonitorRuntime:
                 # A deposit in this block has no ledger row and was not
                 # queued — hold the cursor so the next poll rescans the
                 # whole block instead of losing the inflow silently.
+                scan_completed = False
                 break
             set_cursor("last_processed_block", block_num)
+        if scan_completed:
+            self._reconcile_eth_range(w3, latest_block)
+        else:
+            # Held cursor → the range will be rescanned; partial
+            # accumulators would double-count on the retry.
+            self._recon_active = False
 
     def _handle_block_tx(self, w3: Any, tx: Any, block_num: int) -> bool:
         """Route one transaction: outbound ledgering, funding rows, dust
@@ -415,9 +547,9 @@ class BridgeMonitorRuntime:
             # The bridge's own outbound sends are never deposits —
             # otherwise the wallet key holder could mint AIT
             # payouts for the price of gas. They are ledgered as
-            # bridge_outbound rows (B13): refund to a known
-            # depositor, release-leg or funding return as
-            # withdrawal, anything else unidentified.
+            # bridge_outbound rows (B13): amount-bounded refund
+            # evidence for a terminal unpaid deposit, release-leg
+            # or funding return as withdrawal, anything else unidentified.
             self._record_outbound(w3, tx, block_num)
             return True
         to_address = tx.get("to", "")
@@ -426,6 +558,7 @@ class BridgeMonitorRuntime:
         value = tx.get("value", 0)
         eth_amount = Decimal(value) / Decimal(10**18)
         tx_hash = canon_tx_hash(tx.hash.hex())
+        self._recon_add_inflow(w3, tx, int(value or 0))
         if from_address.lower() in self.funding_sources:
             if create_deposit(
                 tx_hash,
@@ -529,6 +662,9 @@ class BridgeMonitorRuntime:
                     self._fail_orphaned_manual_payouts()
                     self._check_queue_health()
                     self._check_stranded_deposits()
+                    reclassified = reclassify_outbound_releases()
+                    if reclassified:
+                        logger.info("Reclassified %s outbound release(s)", reclassified)
                 except Exception as e:  # noqa: BLE001 - monitor service-loop containment
                     logger.error("Error in polling loop: %s", e)
                 elapsed = time.monotonic() - started

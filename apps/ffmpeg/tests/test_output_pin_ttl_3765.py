@@ -1,0 +1,121 @@
+"""Output-pin TTL retention for ffmpeg IPFS delivery (Refs #3765).
+
+Every delivered output is pinned on the island daemon (#1786) so GC cannot
+drop it — but before this fix nothing ever unpinned, so each paid transcode
+added up to 4 GiB of permanent pins. These tests pin the retention rule:
+each delivered CID is recorded with an unpin deadline, the sweeper issues
+``pin/rm`` once the deadline passes, failed unpins stay queued for retry,
+and the state file (not memory) carries the deadlines across restarts.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import importlib.util
+import json
+import time
+from pathlib import Path
+
+import pytest
+import requests
+
+_spec = importlib.util.spec_from_file_location("aitbc_ffmpeg_main_3765", Path(__file__).resolve().parents[1] / "main.py")
+ffmpeg_main = importlib.util.module_from_spec(_spec)
+assert _spec.loader is not None
+_spec.loader.exec_module(ffmpeg_main)
+
+
+class _MockResp:
+    def __init__(self, *, status: int = 200, json_data: dict | None = None):
+        self.status_code = status
+        self._json = json_data or {}
+
+    def raise_for_status(self) -> None:
+        if self.status_code >= 400:
+            raise requests.HTTPError(response=self)
+
+    def json(self) -> dict:
+        return self._json
+
+
+@pytest.fixture
+def pin_state(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
+    """Point the retention state file at tmp_path and shrink the TTL."""
+    state_file = tmp_path / "pins.json"
+    monkeypatch.setattr(ffmpeg_main, "_PIN_STATE_PATH", str(state_file))
+    monkeypatch.setattr(ffmpeg_main, "_OUTPUT_PIN_TTL_S", 3600.0)
+    return state_file
+
+
+def _state(path: Path) -> dict:
+    return json.loads(path.read_text())["cids"]
+
+
+def test_record_output_pin_persists_deadline(pin_state: Path):
+    asyncio.run(ffmpeg_main._record_output_pin("bafyCID1"))
+    cids = _state(pin_state)
+    assert list(cids) == ["bafyCID1"]
+    deadline = cids["bafyCID1"]
+    assert deadline == pytest.approx(time.time() + 3600.0, abs=60)
+
+
+def test_sweeper_unpins_only_expired(pin_state: Path, monkeypatch: pytest.MonkeyPatch):
+    removed: list[str] = []
+
+    def fake_unpin(cid: str) -> None:
+        removed.append(cid)
+
+    monkeypatch.setattr(ffmpeg_main, "_ipfs_unpin_cid", fake_unpin)
+    asyncio.run(ffmpeg_main._record_output_pin("bafyEXPIRED"))
+    asyncio.run(ffmpeg_main._record_output_pin("bafyFRESH"))
+    # Age one entry past its deadline directly in the state file.
+    data = json.loads(pin_state.read_text())
+    data["cids"]["bafyEXPIRED"] = time.time() - 1
+    pin_state.write_text(json.dumps(data))
+
+    asyncio.run(ffmpeg_main._unpin_due_outputs())
+
+    assert removed == ["bafyEXPIRED"]
+    remaining = _state(pin_state)
+    assert "bafyEXPIRED" not in remaining
+    assert "bafyFRESH" in remaining
+
+
+def test_sweeper_keeps_failed_unpin_queued(pin_state: Path, monkeypatch: pytest.MonkeyPatch):
+    def failing_unpin(cid: str) -> None:
+        raise RuntimeError("daemon down")
+
+    monkeypatch.setattr(ffmpeg_main, "_ipfs_unpin_cid", failing_unpin)
+    asyncio.run(ffmpeg_main._record_output_pin("bafySTUCK"))
+    data = json.loads(pin_state.read_text())
+    data["cids"]["bafySTUCK"] = time.time() - 1
+    pin_state.write_text(json.dumps(data))
+
+    asyncio.run(ffmpeg_main._unpin_due_outputs())
+
+    assert "bafySTUCK" in _state(pin_state)
+
+
+def test_ipfs_unpin_cid_calls_pin_rm(monkeypatch: pytest.MonkeyPatch):
+    calls: list[tuple[str, dict]] = []
+
+    def fake_post(url: str, **kwargs):
+        calls.append((url, kwargs))
+        return _MockResp()
+
+    monkeypatch.setattr(requests, "post", fake_post)
+    ffmpeg_main._ipfs_unpin_cid("bafyDOOMED")
+
+    assert calls == [
+        (
+            f"{ffmpeg_main._ISLAND_IPFS_API.rstrip('/')}/api/v0/pin/rm",
+            {"params": {"arg": "bafyDOOMED"}, "timeout": 120},
+        )
+    ]
+
+
+def test_state_survives_reload(pin_state: Path):
+    """Deadlines live in the file, so a process restart does not leak pins."""
+    asyncio.run(ffmpeg_main._record_output_pin("bafyPERSIST"))
+    reloaded = ffmpeg_main._load_pin_state()
+    assert "bafyPERSIST" in reloaded

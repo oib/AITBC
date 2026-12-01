@@ -2,6 +2,7 @@
 Configuration Management for AITBC Agent Coordinator
 """
 
+import logging
 import os
 from aitbc.constants import BLOCKCHAIN_RPC_URL
 from typing import Any
@@ -17,6 +18,10 @@ except ImportError:
 from enum import StrEnum
 
 from aitbc_shared import DatabaseConfig, ServiceSettings
+
+from .version import service_version
+
+logger = logging.getLogger(__name__)
 
 
 def validated_cors_origins(origins: list[str]) -> list[str]:
@@ -50,7 +55,11 @@ class Settings(ServiceSettings):
 
     if SettingsConfigDict is not None:
         model_config = SettingsConfigDict(
-            env_file=".env",
+            # #3419: no env_file — it resolved against the unit's
+            # WorkingDirectory=/opt/aitbc, so a stray .env there could silently
+            # flip security-relevant settings (e.g. AGENT_MSG_SIGNATURE_MODE).
+            # Deployment env comes from systemd EnvironmentFile, not .env.
+            env_file=None,
             env_file_encoding="utf-8",
             case_sensitive=False,
             extra="ignore",
@@ -58,15 +67,14 @@ class Settings(ServiceSettings):
 
     # Application settings
     app_name: str = "AITBC Agent Coordinator"
-    app_version: str = "1.0.0"
+    app_version: str = service_version()
     environment: Environment = Environment.DEVELOPMENT
     debug: bool = False
 
     # Server settings (standardized: AGENT_COORDINATOR_BIND_HOST/PORT, fallback to HOST/PORT for backward compatibility)
-    # code default only; the effective bind is pinned per host in the systemd unit. the containers run no firewall of their own, so a bind-all default is reachable by every other container on the bridge; accepted deviation tracked in docs/deployment/NETWORK_POLICY.md, not a safe fallback
-    host: str = os.getenv("AGENT_COORDINATOR_BIND_HOST", os.getenv("HOST", "0.0.0.0"))
+    # The deployed unit pins loopback via --bind-host; direct starts also default to loopback.
+    host: str = os.getenv("AGENT_COORDINATOR_BIND_HOST", os.getenv("HOST", "127.0.0.1"))
     port: int = int(os.getenv("AGENT_COORDINATOR_BIND_PORT", os.getenv("PORT", "8107")))
-    workers: int = int(os.getenv("WORKERS", "1"))
 
     # Redis settings
     redis_url: str = os.getenv("REDIS_URL", "redis://localhost:6379/1")
@@ -94,10 +102,21 @@ class Settings(ServiceSettings):
     max_task_queue_size: int = 10000
     task_timeout: int = 300  # 5 minutes
 
+    # Task distribution bounds (#3470): the priority queues, the in-flight
+    # delivery workers, and the per-delivery HTTP deadline/response cap.
+    task_queue_max_depth: int = int(os.getenv("TASK_QUEUE_MAX_DEPTH", "256"))
+    task_distribution_concurrency: int = int(os.getenv("TASK_DISTRIBUTION_CONCURRENCY", "8"))
+    task_delivery_timeout_seconds: float = float(os.getenv("TASK_DELIVERY_TIMEOUT_SECONDS", "10"))
+    task_delivery_max_response_bytes: int = int(os.getenv("TASK_DELIVERY_MAX_RESPONSE_BYTES", "65536"))
+
     # Communication settings
     message_ttl: int = 300  # 5 minutes
     max_message_size: int = 1024 * 1024  # 1MB
     connection_timeout: int = 30
+
+    # Alerting/SLA evaluation cadence (#3459): evaluate_rules only fires
+    # when the lifespan loop feeds it real metrics; 0 disables the loop.
+    agent_alert_eval_seconds: float = float(os.getenv("AGENT_ALERT_EVAL_SECONDS", "60"))
 
     # Security settings
     secret_key: str = os.getenv("SECRET_KEY", "")  # Required field
@@ -106,18 +125,18 @@ class Settings(ServiceSettings):
     # pydantic-settings JSON-decodes list fields from env, so a plain
     # "a,b" value would crash settings load; allowed_hosts_list parses it.
     allowed_hosts: str = os.getenv("ALLOWED_HOSTS", "*")
-    cors_origins: list[str] = (
-        os.getenv("CORS_ORIGINS", "").split(",")
-        if os.getenv("CORS_ORIGINS")
-        else [
-            # Legacy ports 8001/8011/8016 removed: 8001 was Exchange (now 8106) and
-            # 8010-8016 were the pre-migration service block (now 8101-8108). The
-            # same stale list was remediated in coordinator-api in v0.10.9; this
-            # copy was missed. Nothing binds them today, so trusting them as
-            # origins only grants standing access to whatever binds them next.
-            "http://localhost:8107",
-            "http://127.0.0.1:8107",
-        ]
+    # #3418: same pydantic-settings JSON-decode trap as allowed_hosts (#3078)
+    # and island_members below — a list-typed field makes Settings() raise
+    # SettingsError on a plain "a,b" env value. Kept as raw comma-separated
+    # strings; cors_origins_list / island_members_list parse them.
+    cors_origins: str = os.getenv(
+        "CORS_ORIGINS",
+        # Legacy ports 8001/8011/8016 removed: 8001 was Exchange (now 8106) and
+        # 8010-8016 were the pre-migration service block (now 8101-8108). The
+        # same stale list was remediated in coordinator-api in v0.10.9; this
+        # copy was missed. Nothing binds them today, so trusting them as
+        # origins only grants standing access to whatever binds them next.
+        "http://localhost:8107,http://127.0.0.1:8107",
     )
 
     # Monitoring settings
@@ -197,6 +216,8 @@ class Settings(ServiceSettings):
     task_payment_terminal_grace_seconds: float = float(os.getenv("TASK_PAYMENT_TERMINAL_GRACE_SECONDS", "900"))
     # not-money: max candidates per pass
     task_payment_terminal_sweep_batch_size: int = int(os.getenv("TASK_PAYMENT_TERMINAL_SWEEP_BATCH_SIZE", "25"))
+    # not-money: max unproven escrow legs probed per expire-sweep pass (#3453)
+    task_payment_reconcile_batch_size: int = int(os.getenv("TASK_PAYMENT_RECONCILE_BATCH_SIZE", "25"))
     task_payment_terminal_sweep_dry_run: bool = os.getenv("TASK_PAYMENT_TERMINAL_SWEEP_DRY_RUN", "").strip().lower() in (
         "1",
         "true",
@@ -229,9 +250,23 @@ class Settings(ServiceSettings):
     # resolution only; expiry unregisters the agent entirely.
     agent_registry_retention_seconds: int = 7 * 24 * 3600
 
+    # #3487: the /v1/ai surface (ai/advanced_ai + ai/realtime_learning) is
+    # simulated — nothing consumes it, it reports fabricated accuracies and
+    # answered errors as HTTP 200. Default off: the routes 404 until a real
+    # implementation lands behind this flag.
+    agent_ai_routes_enabled: bool = os.getenv("AGENT_AI_ROUTES_ENABLED", "false").strip().lower() in (
+        "1",
+        "true",
+        "yes",
+        "on",
+    )
+
     # v0.10.8: trusted island members are no longer inferred from journalctl log lines.
     # Provide a comma-separated list via the ISLAND_MEMBERS env var (or leave empty).
-    island_members: list[str] = os.getenv("ISLAND_MEMBERS", "").split(",") if os.getenv("ISLAND_MEMBERS") else []
+    # #3418: str, not list[str] — pydantic-settings JSON-decodes complex env
+    # fields, so "node1,node2" used to crash Settings() at import; the
+    # island_members_list property parses the comma form.
+    island_members: str = os.getenv("ISLAND_MEMBERS", "")
 
     # v2.0 phase A: agent-message envelope signatures
     # (docs/agent-coordinator/agent-signed-envelopes.md §5/§8). ``enforce`` is
@@ -244,6 +279,9 @@ class Settings(ServiceSettings):
     agent_msg_signature_mode: str = os.getenv("AGENT_MSG_SIGNATURE_MODE", "enforce")
     # not-money: a duration in seconds; the envelope timestamp tolerance
     agent_msg_max_skew_seconds: int = int(os.getenv("AGENT_MSG_MAX_SKEW_SECONDS", "300"))
+    # not-money: a duration in seconds; caps the client-signed ttl's
+    # contribution to the envelope freshness window (#3441)
+    agent_msg_max_ttl_seconds: int = int(os.getenv("AGENT_MSG_MAX_TTL_SECONDS", "3600"))
 
     @field_validator("agent_msg_signature_mode")
     @classmethod
@@ -257,9 +295,12 @@ class Settings(ServiceSettings):
     @field_validator("secret_key")
     @classmethod
     def _validate_secret_key(cls, v: str) -> str:
-        """Validate secret_key is set in production."""
-        if not v:
-            raise ValueError("SECRET_KEY must be set")
+        """#3464: SECRET_KEY is optional — it is only consulted as a legacy
+        shared-key credential under ``AITBC_ALLOW_LEGACY_SHARED_KEYS``
+        (#1855), so requiring it forced every deployment to carry a
+        cluster-wide secret this service never uses. Still reject the
+        shipped placeholder so a copied default can never authenticate.
+        """
         if v == "default_secret_key_change_in_production":
             raise ValueError("SECRET_KEY must be changed from default value")
         return v
@@ -281,7 +322,7 @@ class Settings(ServiceSettings):
     if SettingsConfigDict is None:
 
         class Config:
-            env_file = ".env"
+            env_file = None
             env_file_encoding = "utf-8"
             case_sensitive = False
 
@@ -289,6 +330,16 @@ class Settings(ServiceSettings):
     def allowed_hosts_list(self) -> list[str]:
         """ALLOWED_HOSTS as a list for TrustedHostMiddleware (#3078)."""
         return [h.strip() for h in self.allowed_hosts.split(",") if h.strip()]
+
+    @property
+    def cors_origins_list(self) -> list[str]:
+        """CORS_ORIGINS as a list for setup_cors (#3418)."""
+        return [o.strip() for o in self.cors_origins.split(",") if o.strip()]
+
+    @property
+    def island_members_list(self) -> list[str]:
+        """ISLAND_MEMBERS as a list for the automatic-approval trust set (#3418)."""
+        return [m.strip() for m in self.island_members.split(",") if m.strip()]
 
 
 # Global settings instance
@@ -356,58 +407,40 @@ class ConfigConstants:
     }
 
 
-# Environment-specific configurations
+# Environment-specific configurations.
+#
+# #3419: profiles may only carry fields something actually reads at runtime —
+# cors_origins and allowed_hosts feed main.py's middleware, nothing else.
+# The old dicts also "set" debug/log_level/redis_url/enable_metrics/
+# heartbeat_interval/cleanup_interval/reload, none of which any code path
+# consumes (lifespan reads REDIS_URL from the environment directly; the
+# logging/redis/service-config helpers that read the rest were dead).
 class EnvironmentConfig:
     """Environment-specific configurations"""
 
     @staticmethod
     def get_development_config() -> dict[str, Any]:
         """Development environment configuration"""
-        return {
-            "debug": True,
-            "log_level": LogLevel.DEBUG,
-            "reload": True,
-            "workers": 1,
-            "redis_url": "redis://localhost:6379/1",
-            "enable_metrics": True,
-        }
+        return {}
 
     @staticmethod
     def get_testing_config() -> dict[str, Any]:
         """Testing environment configuration"""
-        return {
-            "debug": True,
-            "log_level": LogLevel.DEBUG,
-            "redis_url": "redis://localhost:6379/15",  # Separate DB for testing
-            "enable_metrics": False,
-            "heartbeat_interval": 5,  # Faster for testing
-            "cleanup_interval": 10,
-        }
+        return {}
 
     @staticmethod
     def get_staging_config() -> dict[str, Any]:
         """Staging environment configuration"""
         return {
-            "debug": False,
-            "log_level": LogLevel.INFO,
-            "redis_url": "redis://localhost:6379/2",
-            "enable_metrics": True,
-            "workers": 2,
-            "cors_origins": ["https://staging.aitbc.com"],
+            "cors_origins": "https://staging.aitbc.com",
         }
 
     @staticmethod
     def get_production_config() -> dict[str, Any]:
         """Production environment configuration"""
         return {
-            "debug": False,
-            "log_level": LogLevel.WARNING,
-            "redis_url": os.getenv("REDIS_URL", "redis://localhost:6379/0"),
-            "enable_metrics": True,
-            "workers": 4,
-            "cors_origins": ["https://aitbc.com"],
-            "secret_key": os.getenv("SECRET_KEY"),
-            "allowed_hosts": ["aitbc.com", "www.aitbc.com"],
+            "cors_origins": "https://aitbc.com",
+            "allowed_hosts": "aitbc.com,www.aitbc.com",
         }
 
 
@@ -429,10 +462,24 @@ class ConfigLoader:
         elif settings.environment == Environment.PRODUCTION:
             env_config = EnvironmentConfig.get_production_config()
 
-        # Update settings with environment-specific config
+        # Update settings with environment-specific config — but only values
+        # that match the field's type (#3419). The old blind setattr let a
+        # profile write a list into the str ``allowed_hosts`` field, and
+        # ``allowed_hosts_list`` then crashed on ``.split`` at startup.
         for key, value in env_config.items():
-            if hasattr(settings, key):
-                setattr(settings, key, value)
+            if not hasattr(settings, key) or value is None:
+                continue
+            current = getattr(settings, key)
+            value = ConfigLoader._coerce_profile_value(current, value)
+            if not isinstance(value, type(current)):
+                logger.warning(
+                    "Environment profile value for %s has type %s, expected %s — skipped",
+                    key,
+                    type(value).__name__,
+                    type(current).__name__,
+                )
+                continue
+            setattr(settings, key, value)
 
         # Validate configuration
         ConfigLoader.validate_config()
@@ -440,11 +487,23 @@ class ConfigLoader:
         return settings
 
     @staticmethod
+    def _coerce_profile_value(current: Any, value: Any) -> Any:
+        """Normalize a profile value to the field's list/str shape.
+
+        Profile dicts predate the str-form env fields (#3078/#3418): a list
+        for a comma-string field joins with commas, a string for a list field
+        splits on commas — either way the profile keeps working whichever
+        side of that migration it lands on.
+        """
+        if isinstance(current, str) and isinstance(value, (list, tuple)):
+            return ",".join(str(v) for v in value)
+        if isinstance(current, list) and isinstance(value, str):
+            return [v.strip() for v in value.split(",") if v.strip()]
+        return value
+
+    @staticmethod
     def _validate_required(errors: list[str]) -> None:
         """Validate required settings."""
-        if not settings.secret_key and settings.environment == Environment.PRODUCTION:
-            errors.append("SECRET_KEY must be set in production")
-
         if not settings.redis_url:
             errors.append("Redis URL is required")
 
@@ -482,115 +541,9 @@ class ConfigLoader:
         if errors:
             raise ValueError(f"Configuration validation failed: {', '.join(errors)}")
 
-    @staticmethod
-    def get_redis_config() -> dict[str, Any]:
-        """Get Redis configuration"""
-        return {
-            "url": settings.redis_url,
-            "max_connections": settings.redis_max_connections,
-            "timeout": settings.redis_timeout,
-            "decode_responses": True,
-            "socket_keepalive": True,
-            "socket_keepalive_options": {},
-            "health_check_interval": 30,
-        }
-
-    @staticmethod
-    def get_logging_config() -> dict[str, Any]:
-        """Get logging configuration"""
-        return {
-            "version": 1,
-            "disable_existing_loggers": False,
-            "formatters": {
-                "default": {"format": settings.log_format, "datefmt": "%Y-%m-%d %H:%M:%S"},
-                "detailed": {
-                    "format": "%(asctime)s - %(name)s - %(levelname)s - %(module)s - %(funcName)s - %(message)s",
-                    "datefmt": "%Y-%m-%d %H:%M:%S",
-                },
-            },
-            "handlers": {
-                "console": {
-                    "class": "logging.StreamHandler",
-                    "level": settings.log_level.value,
-                    "formatter": "default",
-                    "stream": "ext://sys.stdout",
-                }
-            },
-            "loggers": {
-                "": {"level": settings.log_level.value, "handlers": ["console"]},
-                "uvicorn": {"level": "INFO", "handlers": ["console"], "propagate": False},
-                "fastapi": {"level": "INFO", "handlers": ["console"], "propagate": False},
-            },
-        }
-
-
-# Configuration utilities
-class ConfigUtils:
-    """Configuration utilities"""
-
-    @staticmethod
-    def get_agent_config(agent_type: str) -> dict[str, Any]:
-        """Get configuration for specific agent type"""
-        base_config = {
-            "heartbeat_interval": settings.heartbeat_interval,
-            "max_connections": 100,
-            "timeout": settings.connection_timeout,
-        }
-
-        # Agent-specific configurations
-        agent_configs = {
-            "coordinator": {**base_config, "max_connections": 1000, "heartbeat_interval": 15, "enable_coordination": True},
-            "worker": {**base_config, "max_connections": 50, "task_timeout": 300, "enable_coordination": False},
-            "specialist": {**base_config, "max_connections": 25, "specialization_timeout": 600, "enable_coordination": True},
-            "monitor": {**base_config, "heartbeat_interval": 10, "enable_coordination": True, "monitoring_interval": 30},
-            "gateway": {**base_config, "max_connections": 2000, "enable_coordination": True, "gateway_timeout": 60},
-            "orchestrator": {
-                **base_config,
-                "max_connections": 500,
-                "heartbeat_interval": 5,
-                "enable_coordination": True,
-                "orchestration_timeout": 120,
-            },
-        }
-
-        return agent_configs.get(agent_type, base_config)
-
-    @staticmethod
-    def get_service_config(service_name: str) -> dict[str, Any]:
-        """Get configuration for specific service"""
-        base_config = {
-            "host": settings.host,
-            "port": settings.port,
-            "workers": settings.workers,
-            "timeout": settings.connection_timeout,
-        }
-
-        # Service-specific configurations
-        service_configs = {
-            "agent_coordinator": {
-                **base_config,
-                "port": ConfigConstants.DEFAULT_PORTS["agent_coordinator"],
-                "enable_metrics": settings.enable_metrics,
-            },
-            "agent_registry": {
-                **base_config,
-                "port": ConfigConstants.DEFAULT_PORTS["agent_registry"],
-                "enable_metrics": False,
-            },
-            "task_distributor": {
-                **base_config,
-                "port": ConfigConstants.DEFAULT_PORTS["task_distributor"],
-                "max_queue_size": settings.max_task_queue_size,
-            },
-            "metrics": {**base_config, "port": ConfigConstants.DEFAULT_PORTS["metrics"], "enable_metrics": True},
-            "health": {**base_config, "port": ConfigConstants.DEFAULT_PORTS["health"], "enable_metrics": False},
-        }
-
-        return service_configs.get(service_name, base_config)
-
 
 # Load configuration
 config = ConfigLoader.load_config()
 
 # Export settings and utilities
-__all__ = ["settings", "config", "ConfigConstants", "EnvironmentConfig", "ConfigLoader", "ConfigUtils"]
+__all__ = ["settings", "config", "ConfigConstants", "EnvironmentConfig", "ConfigLoader"]

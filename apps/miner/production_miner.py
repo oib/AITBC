@@ -873,6 +873,26 @@ def _run_ffmpeg(input_path: str, output_path: str, output_format: str | None = N
         raise RuntimeError(f"FFmpeg re-encode error: {e}") from e
 
 
+def _ipfs_add_file(path: str, filename: str) -> str:
+    """Upload a local file to the island IPFS daemon; returns its CID.
+
+    A paid reencode's output is the deliverable — it must outlive the job's
+    temp dir, so it is added (Kubo pins on add) before the dir is removed
+    and the CID is what the job result carries (#3680).
+    """
+    api = (os.environ.get("ISLAND_IPFS_API") or os.environ.get("IPFS_API_URL") or "http://127.0.0.1:5002").rstrip("/")
+    try:
+        with open(path, "rb") as f:
+            resp = requests.post(f"{api}/api/v0/add", files={"file": (filename, f)}, timeout=600)
+        resp.raise_for_status()
+        cid = str(resp.json().get("Hash") or "")
+    except _OPS_ERRORS as e:
+        raise RuntimeError(f"IPFS upload of job output failed: {e}") from e
+    if not cid:
+        raise RuntimeError("IPFS upload of job output returned no CID")
+    return cid
+
+
 def _submit_success(job_id, output, execution_time, extra=None):
     gpu_after = get_gpu_info()
     extra = extra or {}
@@ -981,7 +1001,14 @@ def poll_for_jobs():
         response.raise_for_status()
         job = response.json()
         if job and job.get("job_id"):
-            logger.info("Received job: %s", job)
+            # #3677: log id + type only — the payload can carry the buyer's
+            # shop credentials (access_key/access_secret).
+            _payload = job.get("payload")
+            logger.info(
+                "Received job %s (type %s)",
+                job.get("job_id"),
+                _payload.get("type") if isinstance(_payload, dict) else None,
+            )
             _note_poll_result(True)
             return job
         else:
@@ -1086,6 +1113,19 @@ async def _agent_executor_sweep() -> None:
             logger.info("Agent executor sweep: %s", stats)
     except Exception:
         logger.exception("Agent executor sweep failed")
+
+
+# #3682: sweeps run as single-flight background tasks. Awaiting them inline
+# let a long ipfs/executor pass stall heartbeats and job polls; scheduling
+# keeps the main loop's cadence and an overrun simply skips the next tick.
+_BG_SWEEP_TASKS: dict[str, asyncio.Task] = {}
+
+
+def _schedule_sweep(name: str, factory) -> None:
+    task = _BG_SWEEP_TASKS.get(name)
+    if task is not None and not task.done():
+        return
+    _BG_SWEEP_TASKS[name] = asyncio.create_task(factory())
 
 
 def _on_job_done(job_id: str, task: asyncio.Task) -> None:
@@ -1198,12 +1238,14 @@ def _poll_and_dispatch(models: list, max_concurrent_jobs: int) -> None:
         logger.exception("Job poll/dispatch cycle failed; will retry next cycle")
 
 
-async def main():
-    """Main miner loop"""
+async def main() -> int:
+    """Main miner loop. Returns the process exit code (#3681): non-zero on
+    init failure or a fatal main-loop error so ``Restart=on-failure`` units
+    actually restart — a silent ``return`` used to exit 0 and stay dead."""
     logger.info("Starting Real GPU Miner Client on Host...")
     init = await _initialize()
     if init is None:
-        return
+        return 1
     models, max_concurrent_jobs = init
 
     last_heartbeat = 0.0
@@ -1227,10 +1269,10 @@ async def main():
                 current_time, last_heartbeat, last_pool_hub_heartbeat, last_offer_publish, models
             )
             if current_time - last_ipfs_sweep >= IPFS_PIN_SWEEP_INTERVAL:
-                await _ipfs_sweep()
+                _schedule_sweep("ipfs", _ipfs_sweep)
                 last_ipfs_sweep = current_time
             if AGENT_EXECUTOR_ENABLED and current_time - last_agent_sweep >= AGENT_EXECUTOR_SWEEP_INTERVAL:
-                await _agent_executor_sweep()
+                _schedule_sweep("agent", _agent_executor_sweep)
                 last_agent_sweep = current_time
             if current_time - last_market_gpu_register >= MARKET_GPU_REREGISTER_INTERVAL:
                 await asyncio.to_thread(register_market_gpu)
@@ -1241,9 +1283,11 @@ async def main():
             await asyncio.sleep(1)
     except KeyboardInterrupt:
         logger.info("Shutting down miner...")
+        return 0
     except _OPS_ERRORS as e:
         logger.error("Error in main loop: %s", e)
+        return 1
 
 
 if __name__ == "__main__":
-    asyncio.run(main())
+    sys.exit(asyncio.run(main()))

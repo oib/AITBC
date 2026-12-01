@@ -66,14 +66,15 @@ Configure the following secrets in your CI/CD system:
 
 **For Testnet:**
 
-- `TESTNET_DEPLOYER_PRIVATE_KEY` - Private key for testnet deployment
-- `TESTNET_RPC_URL` - RPC endpoint for testnet
-- `TESTNET_EXPLORER_API_KEY` - API key for testnet block explorer
+- `DEPLOYER_KEY_FILE` - Path to a mode-0600 file holding the testnet deployer key (never the key itself in env/CI for anything beyond disposable testnet keys)
+- `TESTNET_RPC_URL` - RPC endpoint for the `testnet` hardhat network
+- `TESTNET_DEPLOYER_PRIVATE_KEY` - Fallback account source for the `testnet` network only
+- `ETH_RPC_URL` / `SEPOLIA_RPC_URL` - RPC endpoint for `--network sepolia` deploys
 
 **For Mainnet:** no deployer key in CI — see Mainnet Deployment below.
 
-- `MAINNET_RPC_URL` - RPC endpoint for mainnet (verification only)
-- `ETHERSCAN_API_KEY` - API key for Etherscan verification
+- `MAINNET_RPC_URL` - RPC endpoint for the `mainnet` network
+- `ETHERSCAN_API_KEY` - API key for Etherscan verification (`hardhat verify`)
 
 **For Monitoring:**
 
@@ -107,10 +108,13 @@ The testnet deployment workflow is triggered by:
 ```bash
 cd /opt/aitbc/contracts
 
-# Set environment variables
-export HARDHAT_NETWORK=testnet
-export PRIVATE_KEY=<your-testnet-private-key>
+# Set environment variables. The deployer key lives in a mode-0600 file —
+# DEPLOYER_KEY_FILE points at it; the key itself never enters the shell
+# environment, argv, or history. BRIDGE_REQUIRE_CHAIN_ID pins the chain
+# the key-file path is allowed to touch.
+export DEPLOYER_KEY_FILE=<path-to-testnet-key-file>
 export TESTNET_RPC_URL=<testnet-rpc-url>
+export BRIDGE_REQUIRE_CHAIN_ID=<expected-chain-id>
 
 # Compile contracts
 npx hardhat compile
@@ -118,9 +122,14 @@ npx hardhat compile
 # Run tests
 npx hardhat test
 
-# Deploy contracts
-bash scripts/deploy-testnet.sh
+# Deploy contracts — deploy-testnet.sh is a bash script, not a hardhat task
+bash scripts/deploy-testnet.sh --network sepolia
 ```
+
+Note: the `testnet` hardhat network is pinned to chainId 31337 and takes
+its accounts from `TESTNET_DEPLOYER_PRIVATE_KEY` — it is a local stand-in,
+not a real testnet. For an actual Sepolia deploy use `--network sepolia`
+with the deploy scripts' `DEPLOYER_KEY_FILE` path as above.
 
 ### Contract Addresses
 
@@ -165,9 +174,11 @@ Every mainnet deployment — bridge or otherwise — follows this procedure:
 ```bash
 cd /opt/aitbc/contracts
 
-export HARDHAT_NETWORK=mainnet
-export PRIVATE_KEY=<disposable-deployer-key>   # fresh, single-use
+# The mainnet network is key-file-only: accounts come from DEPLOYER_KEY_FILE
+# (mode 0600, format-checked), never from PRIVATE_KEY in the environment.
+export DEPLOYER_KEY_FILE=<path-to-disposable-deployer-key-file>
 export MAINNET_RPC_URL=<mainnet-rpc-url>
+export BRIDGE_REQUIRE_CHAIN_ID=1
 
 npx hardhat compile
 bash contracts/scripts/security-analysis.sh
@@ -177,6 +188,9 @@ npx hardhat run scripts/deploy-mainnet.js --network mainnet
 # and commit the deployment record
 ```
 
+`security-analysis.sh` is a ZKReceiptVerifier-only pre-deployment gate; a
+passing run is not an all-contract approval or a deployment verdict.
+
 ### Deployment Safety
 
 Mainnet deployment includes:
@@ -184,7 +198,6 @@ Mainnet deployment includes:
 - Pre-deployment security checks
 - Gas optimization
 - Transaction confirmation monitoring
-- Automatic rollback on failure
 
 ---
 
@@ -223,13 +236,14 @@ npx hardhat verify --network mainnet <STAKING_CONTRACT_ADDRESS> --constructor-ar
 
 ### Testnet Verification
 
-Testnet verification uses the block explorer API:
+Testnet verification uses the same `hardhat verify` task against the
+testnet's block explorer — Sepolia verifies through Etherscan with the
+same `ETHERSCAN_API_KEY`:
 
 ```bash
-export TESTNET_EXPLORER_API_KEY=<testnet-explorer-api-key>
-export TESTNET_EXPLORER_URL=<testnet-explorer-url>
+export ETHERSCAN_API_KEY=<your-etherscan-api-key>
 
-# Verification is handled by the deployment script
+npx hardhat verify --network sepolia <CONTRACT_ADDRESS> <constructor-args...>
 ```
 
 ---

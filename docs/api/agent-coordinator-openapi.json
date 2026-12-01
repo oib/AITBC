@@ -3,7 +3,7 @@
   "info": {
     "title": "AITBC Agent Coordinator",
     "description": "Advanced multi-agent coordination and management system",
-    "version": "1.0.0"
+    "version": "0.1.0"
   },
   "paths": {
     "/v1/agents/register": {
@@ -45,7 +45,7 @@
             }
           },
           "403": {
-            "description": "invalid_identity_nonce / invalid_identity_proof / identity_address and identity_proof are required when AGENT_MSG_SIGNATURE_MODE=enforce",
+            "description": "agent_id is reserved / invalid_identity_nonce / agent_id already registered; binding an existing unbound record requires an admin principal / invalid_identity_proof / \u2026",
             "content": {
               "application/json": {
                 "schema": {
@@ -90,14 +90,13 @@
     "/v1/agents/discover": {
       "post": {
         "summary": "Discover Agents",
+        "description": "Discover agents based on criteria",
         "operationId": "discover_agents_v1_agents_discover_post",
         "requestBody": {
           "content": {
             "application/json": {
               "schema": {
-                "additionalProperties": true,
-                "type": "object",
-                "title": "Query"
+                "$ref": "#/components/schemas/AgentDiscoveryQuery"
               }
             }
           },
@@ -435,6 +434,7 @@
     "/v1/agents/{agent_id}": {
       "get": {
         "summary": "Get Agent",
+        "description": "Get agent information by ID.\n\n#3424: the full record (endpoints, registered proof, load metrics,\nunfiltered metadata) goes only to an admin or the agent itself; any\nother authenticated caller gets the #3131 directory projection.",
         "operationId": "get_agent_v1_agents__agent_id__get",
         "parameters": [
           {
@@ -506,7 +506,7 @@
     "/v1/agents/{agent_id}/status": {
       "put": {
         "summary": "Update Agent Status",
-        "description": "Update agent status.\n\nPhase C agent-scoped: ``enforce`` requires a principal bound to\n``agent_id`` (agent JWT or ``X-Agent-*`` signed headers) or an admin;\n``advisory`` logs and allows; ``disabled`` is a no-op.",
+        "description": "Update agent status.\n\nPhase C agent-scoped: ``enforce`` requires a principal bound to\n``agent_id`` (agent JWT or ``X-Agent-*`` signed headers) or an admin;\n``advisory`` rejects anonymous callers (401) and logs-and-allows a\nmismatched principal; ``disabled`` is a no-op.",
         "operationId": "update_agent_status_v1_agents__agent_id__status_put",
         "parameters": [
           {
@@ -552,8 +552,18 @@
               }
             }
           },
+          "404": {
+            "description": "Agent not found",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
           "500": {
-            "description": "Failed to update agent status / Internal server error",
+            "description": "Internal server error",
             "content": {
               "application/json": {
                 "schema": {
@@ -680,7 +690,7 @@
     "/v1/agents/{agent_id}/heartbeat": {
       "post": {
         "summary": "Agent Heartbeat",
-        "description": "Receive heartbeat from agent.\n\nPhase C agent-scoped: ``enforce`` requires a principal bound to\n``agent_id`` (agent JWT or ``X-Agent-*`` signed headers) or an admin;\n``advisory`` logs and allows; ``disabled`` is a no-op.",
+        "description": "Receive heartbeat from agent.\n\nPhase C agent-scoped: ``enforce`` requires a principal bound to\n``agent_id`` (agent JWT or ``X-Agent-*`` signed headers) or an admin;\n``advisory`` rejects anonymous callers (401) and logs-and-allows a\nmismatched principal; ``disabled`` is a no-op.",
         "operationId": "agent_heartbeat_v1_agents__agent_id__heartbeat_post",
         "parameters": [
           {
@@ -752,7 +762,7 @@
     "/v1/tasks/submit": {
       "post": {
         "summary": "Submit Task",
-        "description": "Submit a task for distribution.\n\nPhase C: in ``enforce`` mode the call must carry a resolvable credential \u2014\na buyer agent JWT, ``X-Agent-*`` signed headers or the shared operator key\n(``advisory`` logs ``admin_auth_missing`` and allows; ``disabled`` is a\nno-op). Any resolved principal may submit; payment escrows are bound to\nthe buyer by the lock transaction's own signature, not by this check.",
+        "description": "Submit a task for distribution.\n\nPhase C: in ``advisory`` and ``enforce`` the call must carry a resolvable\ncredential \u2014 a buyer agent JWT, ``X-Agent-*`` signed headers or the shared\noperator key (``disabled`` is a no-op; a missing credential is 401 in both\ngated modes). Any resolved principal may submit; payment escrows are bound\nto the buyer by the lock transaction's own signature, not by this check.",
         "operationId": "submit_task_v1_tasks_submit_post",
         "requestBody": {
           "content": {
@@ -788,7 +798,17 @@
             }
           },
           "400": {
-            "description": "Invalid priority: {request.priority} / Escrow error: {e}",
+            "description": "Invalid priority: {request.priority} / task_id must be a string / task_id must match ^[A-Za-z0-9._-]{1,128}$ / payment-carrying task_id must match ^atask_[A-Za-z0-9_]{1,64}$ (the on-chain escrow namespace) / \u2026",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "task_id is already assigned to a different submitter",
             "content": {
               "application/json": {
                 "schema": {
@@ -818,7 +838,7 @@
             }
           },
           "503": {
-            "description": "Task distributor not available",
+            "description": "Task distributor not available / Agent registry not available / Task distribution queue is full; retry the submission later",
             "content": {
               "application/json": {
                 "schema": {
@@ -833,6 +853,7 @@
     "/v1/tasks/status": {
       "get": {
         "summary": "Get Task Status",
+        "description": "Get task distribution statistics",
         "operationId": "get_task_status_v1_tasks_status_get",
         "responses": {
           "200": {
@@ -873,6 +894,7 @@
     "/v1/tasks/queues": {
       "get": {
         "summary": "Get Queue Sizes",
+        "description": "Get task queue sizes",
         "operationId": "get_queue_sizes_v1_tasks_queues_get",
         "responses": {
           "200": {
@@ -913,7 +935,7 @@
     "/v1/tasks/queues/{priority}/clear": {
       "post": {
         "summary": "Clear Queue",
-        "description": "Clear a priority queue.\n\nPhase C admin/operator-only: ``enforce`` \u2192 401 without a principal, 403\nfor a non-admin one; ``advisory`` logs and allows; ``disabled`` is a no-op.",
+        "description": "Clear a priority queue.\n\nPhase C admin/operator-only: ``enforce``/``advisory`` \u2192 401 without a\nprincipal; ``enforce`` \u2192 403 for a non-admin one while ``advisory`` logs\n``scope_mismatch`` and allows; ``disabled`` is a no-op.\n\n#3395: async so the drain runs on the event loop, and every cleared\ntask's refund runs \u2014 a queued task carrying a locked escrow must not\nbe stranded unpaid.",
         "operationId": "clear_queue_v1_tasks_queues__priority__clear_post",
         "parameters": [
           {
@@ -985,6 +1007,7 @@
     "/v1/tasks/queues/stats": {
       "get": {
         "summary": "Get Queue Stats",
+        "description": "Get detailed queue statistics",
         "operationId": "get_queue_stats_v1_tasks_queues_stats_get",
         "responses": {
           "200": {
@@ -1025,6 +1048,7 @@
     "/v1/tasks/escrow/{escrow_id}": {
       "get": {
         "summary": "Get Escrow Status",
+        "description": "Get payment escrow status by escrow ID.",
         "operationId": "get_escrow_status_v1_tasks_escrow__escrow_id__get",
         "parameters": [
           {
@@ -1086,7 +1110,7 @@
     "/v1/tasks/{task_id}/payload": {
       "get": {
         "summary": "Get Task Payload",
-        "description": "Stream the task's payload CID from the coordinator island daemon.\n\nParty-or-admin scoped exactly like the escrow row reads: the payload is\nthe buyer's paid input, so it must not be enumerable by unrelated\nauthenticated principals.",
+        "description": "Stream the payload CID bound into the task's buyer-signed sealed lock.",
         "operationId": "get_task_payload_v1_tasks__task_id__payload_get",
         "parameters": [
           {
@@ -1096,6 +1120,22 @@
             "schema": {
               "type": "string",
               "title": "Task Id"
+            }
+          },
+          {
+            "name": "expect",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Expect"
             }
           }
         ],
@@ -1108,6 +1148,12 @@
               }
             }
           },
+          "413": {
+            "description": "payload is {total} bytes, over the {cap} cap"
+          },
+          "502": {
+            "description": "island IPFS unreachable or cat failed"
+          },
           "422": {
             "description": "Validation Error",
             "content": {
@@ -1118,8 +1164,18 @@
               }
             }
           },
+          "400": {
+            "description": "malformed expect {what} ref",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
           "404": {
-            "description": "Task not found / No payload ref recorded for task",
+            "description": "Task not found / No signed payload ref recorded in the sealed lock",
             "content": {
               "application/json": {
                 "schema": {
@@ -1128,8 +1184,8 @@
               }
             }
           },
-          "413": {
-            "description": "payload is {total} bytes, over the {cap} cap",
+          "409": {
+            "description": "proxy requires an escrow with an on-chain lock / escrow lock is not sealed on-chain yet / expect {what} ref does not match the escrow-bound ref",
             "content": {
               "application/json": {
                 "schema": {
@@ -1138,8 +1194,8 @@
               }
             }
           },
-          "502": {
-            "description": "island IPFS unreachable: {e} / island IPFS cat failed: {detail}",
+          "429": {
+            "description": "too many concurrent proxy streams for this principal",
             "content": {
               "application/json": {
                 "schema": {
@@ -1164,7 +1220,7 @@
     "/v1/tasks/{task_id}/result": {
       "get": {
         "summary": "Get Task Result",
-        "description": "Stream the task's result CID from the coordinator island daemon (#2967).\n\nSymmetric reverse of the payload proxy: the provider pins its result on\nits own island daemon and the buyer reads it through the swarm \u2014 the same\nbroken-leg data plane, opposite direction. The hub daemon reaches the\nprovider fine, so the coordinator can serve the bytes over the\nauthenticated control plane. The ref is recorded on the escrow entry by\nthe completing provider (never caller-controlled at read time); reads are\nparty-scoped and byte-capped exactly like the payload proxy.",
+        "description": "Stream the result CID recorded from a provider-signed completion.",
         "operationId": "get_task_result_v1_tasks__task_id__result_get",
         "parameters": [
           {
@@ -1174,6 +1230,22 @@
             "schema": {
               "type": "string",
               "title": "Task Id"
+            }
+          },
+          {
+            "name": "expect",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Expect"
             }
           }
         ],
@@ -1186,6 +1258,12 @@
               }
             }
           },
+          "413": {
+            "description": "payload is {total} bytes, over the {cap} cap"
+          },
+          "502": {
+            "description": "island IPFS unreachable or cat failed"
+          },
           "422": {
             "description": "Validation Error",
             "content": {
@@ -1196,8 +1274,18 @@
               }
             }
           },
+          "400": {
+            "description": "malformed expect {what} ref",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
           "404": {
-            "description": "Task not found / No result ref recorded for task",
+            "description": "Task not found / No signed result ref recorded for task",
             "content": {
               "application/json": {
                 "schema": {
@@ -1206,8 +1294,8 @@
               }
             }
           },
-          "413": {
-            "description": "payload is {total} bytes, over the {cap} cap",
+          "409": {
+            "description": "proxy requires an escrow with an on-chain lock / escrow lock is not sealed on-chain yet / expect {what} ref does not match the escrow-bound ref",
             "content": {
               "application/json": {
                 "schema": {
@@ -1216,8 +1304,8 @@
               }
             }
           },
-          "502": {
-            "description": "island IPFS unreachable: {e} / island IPFS cat failed: {detail}",
+          "429": {
+            "description": "too many concurrent proxy streams for this principal",
             "content": {
               "application/json": {
                 "schema": {
@@ -1289,7 +1377,7 @@
             }
           },
           "403": {
-            "description": "Invalid signed_at / Stale caller signature / Caller signature does not match escrow provider / Provider signature required (signature + signed_at, or agent_signature + timestamp + nonce)",
+            "description": "Chain-locked escrow requires a provider signature even with an empty agent field / Provider signature required (signature + signed_at, or agent_signature + timestamp + nonce)",
             "content": {
               "application/json": {
                 "schema": {
@@ -1381,7 +1469,7 @@
             }
           },
           "403": {
-            "description": "Invalid signed_at / Stale caller signature / Caller signature does not match escrow provider / Provider signature required (signature + signed_at, or agent_signature + timestamp + nonce)",
+            "description": "Chain-locked escrow requires a provider signature even with an empty agent field / Provider signature required (signature + signed_at, or agent_signature + timestamp + nonce)",
             "content": {
               "application/json": {
                 "schema": {
@@ -1436,6 +1524,7 @@
     "/v1/tasks/{task_id}/escrow": {
       "get": {
         "summary": "Get Task Escrow",
+        "description": "Get the payment escrow for a task (v0.25).",
         "operationId": "get_task_escrow_v1_tasks__task_id__escrow_get",
         "parameters": [
           {
@@ -1497,6 +1586,7 @@
     "/v1/tasks/escrow-config": {
       "get": {
         "summary": "Get Escrow Config",
+        "description": "Escrow settlement parameters for buyers (v0.25).\n\nReturns the node wallet the coordinator settles escrows through, so a\nremote buyer can sign its ESCROW_LOCK to the right custodian without\nknowing the hub's local RPC topology. The address is public on-chain.",
         "operationId": "get_escrow_config_v1_tasks_escrow_config_get",
         "responses": {
           "200": {
@@ -1537,7 +1627,7 @@
     "/v1/tasks/escrow/expire-stale": {
       "post": {
         "summary": "Expire Stale Escrows",
-        "description": "Expire and refund all stale escrows that have passed their timeout (v0.6.5).\n\nPhase C admin/operator-only: ``enforce`` \u2192 401 without a principal, 403\nfor a non-admin one; ``advisory`` logs and allows; ``disabled`` is a no-op.",
+        "description": "Expire and refund all stale escrows that have passed their timeout (v0.6.5).\n\nPhase C admin/operator-only: ``enforce``/``advisory`` \u2192 401 without a\nprincipal; ``enforce`` \u2192 403 for a non-admin one while ``advisory`` logs\n``scope_mismatch`` and allows; ``disabled`` is a no-op.",
         "operationId": "expire_stale_escrows_v1_tasks_escrow_expire_stale_post",
         "responses": {
           "200": {
@@ -1624,18 +1714,8 @@
               }
             }
           },
-          "404": {
-            "description": "Escrow not found",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ErrorResponse"
-                }
-              }
-            }
-          },
           "409": {
-            "description": "Escrow is not locked (status={entry.status.value}) / Buyer attestation required: complete an on-chain escrow with job_tx_hash \u2014 the hash of the buyer-signed software_job completion record for this task / Buyer attestation transaction is not sealed on-chain yet; retry / job_tx_hash is not a sealed buyer-signed software_job completion bound to this escrow / \u2026",
+            "description": "Buyer attestation required: complete an on-chain escrow with job_tx_hash \u2014 the hash of the buyer-signed software_job completion record for this task / Buyer attestation transaction is not sealed on-chain yet; retry / job_tx_hash is not a sealed buyer-signed software_job completion bound to this escrow / Buyer attestation carries no usable actual_cost \u2014 cannot bind a billed amount / \u2026",
             "content": {
               "application/json": {
                 "schema": {
@@ -1716,18 +1796,8 @@
               }
             }
           },
-          "404": {
-            "description": "Escrow not found",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ErrorResponse"
-                }
-              }
-            }
-          },
           "409": {
-            "description": "Escrow is not locked (status={entry.status.value})",
+            "description": "Conflict",
             "content": {
               "application/json": {
                 "schema": {
@@ -1764,9 +1834,9 @@
         "tags": [
           "agent-messaging"
         ],
-        "summary": "Send Encrypted Message",
-        "description": "Send encrypted message to agent, trying WebSocket first then storage.\n\nA client-provided ``message_id`` makes the call idempotent: if a message\nwith that ID already exists, the existing record is returned without\nre-sending.  After the first call the message status is ``pending`` until\nthe WebSocket layer confirms delivery (``delivered``).",
-        "operationId": "send_encrypted_message_api_v1_agent_messages_send_post",
+        "summary": "Send Message",
+        "description": "Send a message to an agent, trying WebSocket first then storage.\n\nA client-provided ``message_id`` makes the call idempotent: if a message\nwith that ID already exists, the existing record is returned without\nre-sending.  After the first call the message status is ``pending`` until\nthe WebSocket layer confirms delivery (``delivered``).",
+        "operationId": "send_message_api_v1_agent_messages_send_post",
         "requestBody": {
           "content": {
             "application/json": {
@@ -1785,7 +1855,7 @@
                 "schema": {
                   "additionalProperties": true,
                   "type": "object",
-                  "title": "Response Send Encrypted Message Api V1 Agent Messages Send Post"
+                  "title": "Response Send Message Api V1 Agent Messages Send Post"
                 }
               }
             }
@@ -1810,8 +1880,38 @@
               }
             }
           },
+          "409": {
+            "description": "message_id already used by a different sender",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "413": {
+            "description": "{what} exceeds max_message_size ({settings.max_message_size} bytes)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
           "500": {
-            "description": "Failed to encrypt message / Internal server error",
+            "description": "Internal server error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "Message could not be delivered or persisted",
             "content": {
               "application/json": {
                 "schema": {
@@ -1829,7 +1929,7 @@
           "agent-messaging"
         ],
         "summary": "Get Inbox",
-        "description": "Get agent's inbox. Enforce mode: only the bound principal (or an admin)\nmay read an agent's inbox; advisory/disabled keep the open read.",
+        "description": "Get agent's inbox. Enforce mode: only the bound principal (or an admin)\nmay read an agent's inbox; ``disabled`` keeps the open read; ``advisory`` rejects anonymous callers (401) and logs-and-allows scope mismatches.\n\n#3436: ``unread_only`` pages the dedicated unread index \u2014 filtering no\nlonger happens after ``limit`` newest rows, so read junk can never hide\nan older unread task_request/task_attest \u2014 and ``offset`` pages deeper\ninto either view.",
         "operationId": "get_inbox_api_v1_agent_messages_inbox_get",
         "parameters": [
           {
@@ -1856,6 +1956,19 @@
               "title": "Limit"
             },
             "description": "Maximum messages"
+          },
+          {
+            "name": "offset",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "minimum": 0,
+              "description": "Offset for pagination",
+              "default": 0,
+              "title": "Offset"
+            },
+            "description": "Offset for pagination"
           },
           {
             "name": "unread_only",
@@ -1902,6 +2015,16 @@
                 }
               }
             }
+          },
+          "503": {
+            "description": "Message storage not available",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
           }
         }
       }
@@ -1912,7 +2035,7 @@
           "agent-messaging"
         ],
         "summary": "Get Message History",
-        "description": "Get message history with optional filters.\n\nEnforce mode: an authenticated non-admin principal may only read its own\nrecords \u2014 ``sender_id``/``receiver_id`` filters must equal its agent_id,\nand an unfiltered query returns only messages it is a party to (never\n``get_all_messages``). Admin principals keep the full view. Advisory\nrequires a principal (#1846) but keeps the open record scope (mismatches\nare logged); disabled keeps the historical open behaviour.",
+        "description": "Get message history with optional filters.\n\nEnforce mode: an authenticated non-admin principal may only read its own\nrecords \u2014 single-sided ``sender_id``/``receiver_id`` filters must equal\nits agent_id, a pair filter is allowed when the caller is either side,\nand an unfiltered query returns only messages it is a party to (never\n``get_all_messages``). ``total`` is the filtered count, not the\nsystem-wide message count (#3444). Admin principals keep the full view.\nAdvisory requires a principal (#1846) but keeps the open record scope\n(mismatches are logged); disabled keeps the historical open behaviour.",
         "operationId": "get_message_history_api_v1_agent_messages_history_get",
         "parameters": [
           {
@@ -2031,6 +2154,7 @@
           "agent-messaging"
         ],
         "summary": "Discover Agents",
+        "description": "Discover agents by criteria",
         "operationId": "discover_agents_api_v1_agent_messages_discover_get",
         "parameters": [
           {
@@ -2148,7 +2272,7 @@
           "agent-messaging"
         ],
         "summary": "Subscribe To Topic",
-        "description": "Subscribe agent to topic and persist the subscription.\n\nEnforce mode: only the bound principal (or an admin) may subscribe an\nagent; advisory/disabled keep the open behaviour.",
+        "description": "Subscribe agent to topic and persist the subscription.\n\nEnforce mode: only the bound principal (or an admin) may subscribe an\nagent; ``disabled`` keeps the open behaviour; ``advisory`` rejects anonymous callers (401) and logs-and-allows scope mismatches.",
         "operationId": "subscribe_to_topic_api_v1_agent_messages_subscribe_post",
         "requestBody": {
           "content": {
@@ -2183,6 +2307,16 @@
               }
             }
           },
+          "413": {
+            "description": "{what} exceeds max_message_size ({settings.max_message_size} bytes)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
           "500": {
             "description": "Failed to persist subscription / Internal server error",
             "content": {
@@ -2194,7 +2328,7 @@
             }
           },
           "503": {
-            "description": "Message storage not available",
+            "description": "Message storage not available / Message storage backend unavailable",
             "content": {
               "application/json": {
                 "schema": {
@@ -2212,7 +2346,7 @@
           "agent-messaging"
         ],
         "summary": "Unsubscribe From Topic",
-        "description": "Unsubscribe agent from topic and remove the persisted subscription.\n\nEnforce mode: only the bound principal (or an admin) may unsubscribe an\nagent; advisory/disabled keep the open behaviour.",
+        "description": "Unsubscribe agent from topic and remove the persisted subscription.\n\nEnforce mode: only the bound principal (or an admin) may unsubscribe an\nagent; ``disabled`` keeps the open behaviour; ``advisory`` rejects anonymous callers (401) and logs-and-allows scope mismatches.",
         "operationId": "unsubscribe_from_topic_api_v1_agent_messages_unsubscribe_post",
         "requestBody": {
           "content": {
@@ -2258,7 +2392,7 @@
             }
           },
           "503": {
-            "description": "Message storage not available",
+            "description": "Message storage not available / Message storage backend unavailable",
             "content": {
               "application/json": {
                 "schema": {
@@ -2276,7 +2410,7 @@
           "agent-messaging"
         ],
         "summary": "Get Agent Subscriptions",
-        "description": "Get persisted topic subscriptions for an agent.\n\nEnforce mode: only the bound principal (or an admin) may read an agent's\nsubscriptions; advisory/disabled keep the open behaviour.",
+        "description": "Get persisted topic subscriptions for an agent.\n\nEnforce mode: only the bound principal (or an admin) may read an agent's\nsubscriptions; ``disabled`` keeps the open behaviour; ``advisory`` rejects anonymous callers (401) and logs-and-allows scope mismatches.",
         "operationId": "get_agent_subscriptions_api_v1_agent_messages_subscriptions__agent_id__get",
         "parameters": [
           {
@@ -2323,7 +2457,7 @@
             }
           },
           "503": {
-            "description": "Message storage not available",
+            "description": "Message storage not available / Message storage backend unavailable",
             "content": {
               "application/json": {
                 "schema": {
@@ -2341,7 +2475,7 @@
           "agent-messaging"
         ],
         "summary": "Broadcast Message",
-        "description": "Broadcast message to multiple agents.\n\nPhase C admin/operator-only: ``enforce`` \u2192 401 without a principal, 403\nfor a non-admin one; ``advisory`` logs and allows; ``disabled`` is a\nno-op. The stored sender stays the derived ``agent-coordinator`` \u2014 the\nbroadcast speaks as the coordinator, never as the caller.",
+        "description": "Broadcast message to multiple agents.\n\nPhase C admin/operator-only: ``enforce``/``advisory`` \u2192 401 without a\nprincipal; ``enforce`` \u2192 403 for a non-admin one while ``advisory`` logs\n``scope_mismatch`` and allows; ``disabled`` is a no-op. The stored sender\nstays the derived ``agent-coordinator`` \u2014 the broadcast speaks as the\ncoordinator, never as the caller.",
         "operationId": "broadcast_message_api_v1_agent_messages_broadcast_post",
         "requestBody": {
           "content": {
@@ -2415,7 +2549,7 @@
           "agent-messaging"
         ],
         "summary": "Get Message",
-        "description": "Get a specific message by ID.\n\nEnforce mode: only a party to the message (sender or receiver \u2014 or an\nadmin) may read it; advisory/disabled keep the open read.",
+        "description": "Get a specific message by ID.\n\nEnforce mode: only a party to the message (sender or receiver \u2014 or an\nadmin) may read it; ``disabled`` keeps the open read; ``advisory`` rejects anonymous callers (401) and logs-and-allows scope mismatches.",
         "operationId": "get_message_api_v1_agent_messages_id__message_id__get",
         "parameters": [
           {
@@ -2510,7 +2644,7 @@
           "agent-messaging"
         ],
         "summary": "Mark Message Read",
-        "description": "Mark a specific message as read.\n\nEnforce mode: only the message's receiver (or an admin) may mark it read \u2014\nthe read flag is the receiver's state, so the sender may not flip it;\nadvisory/disabled keep the open behaviour.",
+        "description": "Mark a specific message as read.\n\nEnforce mode: only the message's receiver (or an admin) may mark it read \u2014\nthe read flag is the receiver's state, so the sender may not flip it;\n``disabled`` keeps the open behaviour; ``advisory`` rejects anonymous callers (401) and logs-and-allows scope mismatches.",
         "operationId": "mark_message_read_api_v1_agent_messages_id__message_id__read_post",
         "parameters": [
           {
@@ -2605,7 +2739,7 @@
           "agent-messaging"
         ],
         "summary": "Get Load Balancer Stats",
-        "description": "Get load balancer statistics.\n\nPhase C admin/operator-only: ``enforce`` \u2192 401 without a principal, 403\nfor a non-admin one; ``advisory`` logs and allows; ``disabled`` is a no-op.",
+        "description": "Get load balancer statistics.\n\nPhase C admin/operator-only: ``enforce``/``advisory`` \u2192 401 without a\nprincipal; ``enforce`` \u2192 403 for a non-admin one while ``advisory`` logs\n``scope_mismatch`` and allows; ``disabled`` is a no-op.",
         "operationId": "get_load_balancer_stats_api_v1_agent_messages_load_balancer_stats_get",
         "responses": {
           "200": {
@@ -2649,7 +2783,7 @@
           "agent-messaging"
         ],
         "summary": "Get Registry Stats",
-        "description": "Get agent registry statistics.\n\nPhase C admin/operator-only: ``enforce`` \u2192 401 without a principal, 403\nfor a non-admin one; ``advisory`` logs and allows; ``disabled`` is a no-op.",
+        "description": "Get agent registry statistics.\n\nPhase C admin/operator-only: ``enforce``/``advisory`` \u2192 401 without a\nprincipal; ``enforce`` \u2192 403 for a non-admin one while ``advisory`` logs\n``scope_mismatch`` and allows; ``disabled`` is a no-op.",
         "operationId": "get_registry_stats_api_v1_agent_messages_registry_stats_get",
         "responses": {
           "200": {
@@ -2693,6 +2827,7 @@
           "agent-messaging"
         ],
         "summary": "Get Agents By Service",
+        "description": "Get agents that provide a specific service",
         "operationId": "get_agents_by_service_api_v1_agent_messages_agents_service__service__get",
         "parameters": [
           {
@@ -2702,6 +2837,34 @@
             "schema": {
               "type": "string",
               "title": "Service"
+            }
+          },
+          {
+            "name": "status",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Status"
+            }
+          },
+          {
+            "name": "limit",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "maximum": 500,
+              "minimum": 1,
+              "default": 100,
+              "title": "Limit"
             }
           }
         ],
@@ -2724,6 +2887,16 @@
               "application/json": {
                 "schema": {
                   "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Invalid status: {status}",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
                 }
               }
             }
@@ -2757,6 +2930,7 @@
           "agent-messaging"
         ],
         "summary": "Get Agents By Capability",
+        "description": "Get agents that have a specific capability",
         "operationId": "get_agents_by_capability_api_v1_agent_messages_agents_capability__capability__get",
         "parameters": [
           {
@@ -2766,6 +2940,34 @@
             "schema": {
               "type": "string",
               "title": "Capability"
+            }
+          },
+          {
+            "name": "status",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Status"
+            }
+          },
+          {
+            "name": "limit",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "maximum": 500,
+              "minimum": 1,
+              "default": 100,
+              "title": "Limit"
             }
           }
         ],
@@ -2788,6 +2990,16 @@
               "application/json": {
                 "schema": {
                   "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Invalid status: {status}",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
                 }
               }
             }
@@ -2821,7 +3033,7 @@
           "agent-messaging"
         ],
         "summary": "Set Load Balancing Strategy",
-        "description": "Set load balancing strategy.\n\nPhase C admin/operator-only: ``enforce`` \u2192 401 without a principal, 403\nfor a non-admin one; ``advisory`` logs and allows; ``disabled`` is a no-op.",
+        "description": "Set load balancing strategy.\n\nPhase C admin/operator-only: ``enforce``/``advisory`` \u2192 401 without a\nprincipal; ``enforce`` \u2192 403 for a non-admin one while ``advisory`` logs\n``scope_mismatch`` and allows; ``disabled`` is a no-op.",
         "operationId": "set_load_balancing_strategy_api_v1_agent_messages_load_balancer_strategy_put",
         "parameters": [
           {
@@ -2898,7 +3110,7 @@
           "agent-messaging"
         ],
         "summary": "Add Peer",
-        "description": "Add a peer connection for an agent.\n\nPhase C admin/operator-only: ``enforce`` \u2192 401 without a principal, 403\nfor a non-admin one; ``advisory`` logs and allows; ``disabled`` is a no-op.",
+        "description": "Add a peer connection for an agent.\n\nPhase C admin/operator-only: ``enforce``/``advisory`` \u2192 401 without a\nprincipal; ``enforce`` \u2192 403 for a non-admin one while ``advisory`` logs\n``scope_mismatch`` and allows; ``disabled`` is a no-op.",
         "operationId": "add_peer_api_v1_agent_messages_peers_add_post",
         "parameters": [
           {
@@ -2976,7 +3188,7 @@
           "agent-messaging"
         ],
         "summary": "Remove Peer",
-        "description": "Remove a peer connection for an agent.\n\nPhase C admin/operator-only: ``enforce`` \u2192 401 without a principal, 403\nfor a non-admin one; ``advisory`` logs and allows; ``disabled`` is a no-op.",
+        "description": "Remove a peer connection for an agent.\n\nPhase C admin/operator-only: ``enforce``/``advisory`` \u2192 401 without a\nprincipal; ``enforce`` \u2192 403 for a non-admin one while ``advisory`` logs\n``scope_mismatch`` and allows; ``disabled`` is a no-op.",
         "operationId": "remove_peer_api_v1_agent_messages_peers_remove_post",
         "parameters": [
           {
@@ -3054,7 +3266,7 @@
           "agent-messaging"
         ],
         "summary": "Get Agent Peers",
-        "description": "Get all peers for a specific agent.\n\nPhase C admin/operator-only: ``enforce`` \u2192 401 without a principal, 403\nfor a non-admin one; ``advisory`` logs and allows; ``disabled`` is a no-op.",
+        "description": "Get all peers for a specific agent.\n\nPhase C admin/operator-only: ``enforce``/``advisory`` \u2192 401 without a\nprincipal; ``enforce`` \u2192 403 for a non-admin one while ``advisory`` logs\n``scope_mismatch`` and allows; ``disabled`` is a no-op.",
         "operationId": "get_agent_peers_api_v1_agent_messages_peers__agent_id__get",
         "parameters": [
           {
@@ -3119,7 +3331,7 @@
           "agent-messaging"
         ],
         "summary": "Get All Peers",
-        "description": "Get all peer connections in the system.\n\nPhase C admin/operator-only: ``enforce`` \u2192 401 without a principal, 403\nfor a non-admin one; ``advisory`` logs and allows; ``disabled`` is a no-op.",
+        "description": "Get all peer connections in the system.\n\nPhase C admin/operator-only: ``enforce``/``advisory`` \u2192 401 without a\nprincipal; ``enforce`` \u2192 403 for a non-admin one while ``advisory`` logs\n``scope_mismatch`` and allows; ``disabled`` is a no-op.",
         "operationId": "get_all_peers_api_v1_agent_messages_peers_get",
         "responses": {
           "200": {
@@ -3163,7 +3375,7 @@
           "agent-messaging"
         ],
         "summary": "Get Messages For Agent Compatibility",
-        "description": "Get messages for agent - AgentDaemon compatibility route.\n\nEnforce mode: only the bound principal (or an admin) may read the agent's\nmessages; advisory/disabled keep the open read.",
+        "description": "Get messages for agent - AgentDaemon compatibility route.\n\nEnforce mode: only the bound principal (or an admin) may read the agent's\nmessages; ``disabled`` keeps the open read; ``advisory`` rejects anonymous callers (401) and logs-and-allows scope mismatches.",
         "operationId": "get_messages_for_agent_compatibility_api_v1_agent_messages__agent_id__get",
         "parameters": [
           {
@@ -3272,7 +3484,7 @@
           "agent-keys"
         ],
         "summary": "Register Public Key",
-        "description": "Register a public key for an agent.\n\nPhase C agent-scoped: ``enforce`` requires a principal bound to\n``req.agent_id`` (agent JWT or ``X-Agent-*`` signed headers) or an admin,\nand a non-admin principal must carry an ``identity_address`` binding \u2014 the\nregistered key is then stamped with the principal's bound identity so the\nrecord shows which wallet authorized it. ``advisory`` requires a\nprincipal but logs scope mismatches; ``disabled`` is a no-op. Overwriting\nan already-registered key additionally requires an admin or the bound\nagent itself (#1846).",
+        "description": "Register a public key for an agent.\n\nPhase C agent-scoped: ``enforce`` requires a principal bound to\n``req.agent_id`` (agent JWT or ``X-Agent-*`` signed headers) or an admin,\nand a non-admin principal must carry an ``identity_address`` binding \u2014 the\nregistered key is then stamped with the principal's bound identity so the\nrecord shows which wallet authorized it. ``advisory`` requires a\nprincipal but logs scope mismatches; ``disabled`` is a no-op. #3431: a\nkey write is a claim on the agent's identity, so in advisory AND enforce\nthe principal must own ``req.agent_id`` (or be admin) even for a first\nregistration \u2014 advisory's log-and-allow scope semantics do not extend to\nkey writes. Overwriting an already-registered key keeps the #1846\nrotation guard. Keys must parse as RSA public keys (>=2048 bits), the\nonly shape ``MessageEncryptor`` accepts.",
         "operationId": "register_public_key_api_v1_agent_keys_register_post",
         "requestBody": {
           "content": {
@@ -3308,7 +3520,7 @@
             }
           },
           "400": {
-            "description": "Invalid base64 public_key: {e}",
+            "description": "Invalid base64 public_key: {e} / public_key must be a PEM-encoded RSA public key (>=2048 bits)",
             "content": {
               "application/json": {
                 "schema": {
@@ -3318,7 +3530,7 @@
             }
           },
           "403": {
-            "description": "agent_identity_required / key_rotation_requires_admin_or_bound_agent",
+            "description": "agent_identity_required / key_rotation_requires_admin_or_bound_agent / key_register_requires_bound_agent_or_admin",
             "content": {
               "application/json": {
                 "schema": {
@@ -3380,6 +3592,16 @@
               }
             }
           },
+          "404": {
+            "description": "Not found",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
           "500": {
             "description": "Internal server error",
             "content": {
@@ -3407,6 +3629,16 @@
                   "additionalProperties": true,
                   "type": "object",
                   "title": "Response Get Learning Statistics V1 Ai Learning Statistics Get"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Not found",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
                 }
               }
             }
@@ -3475,6 +3707,16 @@
               }
             }
           },
+          "404": {
+            "description": "Not found",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
           "500": {
             "description": "Internal server error",
             "content": {
@@ -3522,6 +3764,16 @@
               "application/json": {
                 "schema": {
                   "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Not found",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
                 }
               }
             }
@@ -3575,6 +3827,16 @@
               "application/json": {
                 "schema": {
                   "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Not found",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
                 }
               }
             }
@@ -3656,6 +3918,16 @@
               }
             }
           },
+          "404": {
+            "description": "Not found",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
           "500": {
             "description": "Internal server error",
             "content": {
@@ -3722,6 +3994,16 @@
               }
             }
           },
+          "404": {
+            "description": "Not found",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
           "500": {
             "description": "Internal server error",
             "content": {
@@ -3771,6 +4053,16 @@
               "application/json": {
                 "schema": {
                   "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Not found",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
                 }
               }
             }
@@ -3842,6 +4134,16 @@
               }
             }
           },
+          "404": {
+            "description": "Not found",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
           "500": {
             "description": "Internal server error",
             "content": {
@@ -3908,6 +4210,16 @@
               }
             }
           },
+          "404": {
+            "description": "Not found",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
           "500": {
             "description": "Internal server error",
             "content": {
@@ -3935,6 +4247,16 @@
                   "additionalProperties": true,
                   "type": "object",
                   "title": "Response Get Ai Statistics V1 Ai Statistics Get"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Not found",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
                 }
               }
             }
@@ -4413,7 +4735,17 @@
             }
           },
           "500": {
-            "description": "ADMIN_PASSWORD environment variable not configured / OPERATOR_PASSWORD environment variable not configured / USER_PASSWORD environment variable not configured / Internal server error",
+            "description": "Internal server error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "Authentication is not configured",
             "content": {
               "application/json": {
                 "schema": {
@@ -5805,6 +6137,7 @@
     "/v1/metrics": {
       "get": {
         "summary": "Get Prometheus Metrics",
+        "description": "Get metrics in Prometheus format",
         "operationId": "get_prometheus_metrics_v1_metrics_get",
         "responses": {
           "200": {
@@ -5831,6 +6164,7 @@
     "/v1/metrics/summary": {
       "get": {
         "summary": "Get Metrics Summary",
+        "description": "Get metrics summary for dashboard",
         "operationId": "get_metrics_summary_v1_metrics_summary_get",
         "responses": {
           "200": {
@@ -5861,6 +6195,7 @@
     "/v1/metrics/health": {
       "get": {
         "summary": "Get Health Metrics",
+        "description": "Get health metrics for monitoring",
         "operationId": "get_health_metrics_v1_metrics_health_get",
         "responses": {
           "200": {
@@ -5908,6 +6243,16 @@
           },
           "401": {
             "description": "Invalid token / Authentication required / Authentication failed",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Insufficient permissions",
             "content": {
               "application/json": {
                 "schema": {
@@ -6094,6 +6439,16 @@
           },
           "403": {
             "description": "Insufficient permissions",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Not Found",
             "content": {
               "application/json": {
                 "schema": {
@@ -6328,6 +6683,16 @@
               }
             }
           },
+          "404": {
+            "description": "Not Found",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
           "429": {
             "description": "Rate limit exceeded",
             "content": {
@@ -6416,6 +6781,16 @@
           },
           "403": {
             "description": "Insufficient permissions",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "SLA rule not found: {sla_id}",
             "content": {
               "application/json": {
                 "schema": {
@@ -6580,6 +6955,16 @@
               "application/json": {
                 "schema": {
                   "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Bad Request",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
                 }
               }
             }
@@ -6849,6 +7234,16 @@
               }
             }
           },
+          "409": {
+            "description": "Conflict",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
           "500": {
             "description": "Internal server error",
             "content": {
@@ -6868,7 +7263,7 @@
           "websocket"
         ],
         "summary": "Websocket Status",
-        "description": "Get WebSocket listener status.\n\nv2.0 B1: requires any valid principal \u2014 agent JWT, signed ``X-Agent-*``\nheaders, the shared operator key (``X-Api-Key``/``?token=``/Bearer), or an\nadmin/operator JWT \u2014 in every signature mode.",
+        "description": "Get WebSocket listener status.\n\nv2.0 B1: requires any valid principal \u2014 agent JWT, signed ``X-Agent-*``\nheaders, the shared operator key (``X-Api-Key`` header or a Bearer\ncarrying the key itself \u2014 never ``?token=``, which is JWT-only on WS\nand unread on HTTP), or an admin/operator JWT \u2014 in every signature mode.\n\n#3424: the payload (live connection keys, per-agent queue depths,\nregistered handlers) is operator surface \u2014 admin-only under ``enforce``.",
         "operationId": "websocket_status_api_v1_agent_ws_status_get",
         "responses": {
           "200": {
@@ -6984,7 +7379,7 @@
           "coin-requests"
         ],
         "summary": "Remote Execute Coin Request",
-        "description": "Execute an approved coin request forwarded from a follower node.\nHub-only endpoint \u2014 requires COORDINATOR_API_KEY authentication.\nSigns and submits the transaction using the genesis wallet.",
+        "description": "Execute an approved coin request forwarded from a follower node.\nHub-only endpoint \u2014 authenticated by FOLLOWER_API_KEY (COORDINATOR_API_KEY only\nunder the AITBC_ALLOW_LEGACY_SHARED_KEYS migration hatch, see _require_api_key).\nSigns and submits the transaction using the faucet wallet.",
         "operationId": "remote_execute_coin_request_api_v1_agent_coin_requests_execute_post",
         "parameters": [
           {
@@ -7037,16 +7432,6 @@
               }
             }
           },
-          "400": {
-            "description": "Insufficient genesis balance: {balance} < {total_required}",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ErrorResponse"
-                }
-              }
-            }
-          },
           "401": {
             "description": "Invalid or missing API key",
             "content": {
@@ -7077,6 +7462,16 @@
               }
             }
           },
+          "429": {
+            "description": "Automatic coin budget exhausted for {request_id}: {budget_reason}. Retry after the window slides.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
           "500": {
             "description": "Failed to generate signed transaction",
             "content": {
@@ -7098,7 +7493,7 @@
             }
           },
           "503": {
-            "description": "FAUCET_PRIVATE_KEY or GENESIS_PRIVATE_KEY not configured on this node / FAUCET_ADDRESS or GENESIS_ADDRESS not configured on this node / genesis balance probe failed",
+            "description": "FAUCET_PRIVATE_KEY not configured on this node / FAUCET_ADDRESS not configured on this node / faucet balance probe failed / Insufficient faucet balance: {format_ait(balance)} < {format_ait(total_required)}",
             "content": {
               "application/json": {
                 "schema": {
@@ -7190,7 +7585,7 @@
     "/": {
       "get": {
         "summary": "Root",
-        "description": "Root endpoint with service information",
+        "description": "Root endpoint with service information.\n\n#3469: the endpoint list is generated from the live app's GET routes \u2014\nthe old hand-written list advertised prefix-less paths that 404'd\n(``/messages/send`` does not exist; the real surface is\n``/api/v1/agent/messages/*`` and ``/v1/*``) and drifted every time a\nrouter was added.",
         "operationId": "root__get",
         "responses": {
           "200": {
@@ -7211,6 +7606,120 @@
   },
   "components": {
     "schemas": {
+      "AgentDiscoveryQuery": {
+        "properties": {
+          "agent_type": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/AgentType"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Agent type filter"
+          },
+          "status": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/AgentStatus"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Agent status filter"
+          },
+          "capabilities": {
+            "anyOf": [
+              {
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Capabilities",
+            "description": "Required capabilities (all must match)"
+          },
+          "services": {
+            "anyOf": [
+              {
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Services",
+            "description": "Required services (all must match)"
+          },
+          "tags": {
+            "anyOf": [
+              {
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Tags",
+            "description": "Required tags (all must match)"
+          },
+          "chain_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Chain Id",
+            "description": "Chain filter"
+          },
+          "island_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Island Id",
+            "description": "Island filter"
+          },
+          "min_health_score": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Min Health Score",
+            "description": "Minimum health score"
+          },
+          "limit": {
+            "title": "Limit",
+            "description": "Max results"
+          }
+        },
+        "type": "object",
+        "title": "AgentDiscoveryQuery",
+        "description": "Typed body for ``POST /v1/agents/discover`` (#3485).\n\nBad enum values and wrong field types now fail FastAPI validation with\n422 instead of reaching ``discover_agents`` as a silent empty match.\n``capabilities``/``services``/``tags`` must be lists \u2014 a bare string was\npreviously iterated character-by-character."
+      },
       "AgentLoginRequest": {
         "properties": {
           "agent_id": {
@@ -7260,11 +7769,13 @@
         "properties": {
           "agent_id": {
             "type": "string",
+            "pattern": "^[A-Za-z0-9._-]{1,64}$",
             "title": "Agent Id",
             "description": "Unique agent identifier"
           },
           "agent_type": {
             "type": "string",
+            "maxLength": 64,
             "title": "Agent Type",
             "description": "Type of agent"
           },
@@ -7273,6 +7784,7 @@
               "type": "string"
             },
             "type": "array",
+            "maxItems": 32,
             "title": "Capabilities",
             "description": "Agent capabilities"
           },
@@ -7281,6 +7793,7 @@
               "type": "string"
             },
             "type": "array",
+            "maxItems": 32,
             "title": "Services",
             "description": "Available services"
           },
@@ -7289,6 +7802,7 @@
               "type": "string"
             },
             "type": "object",
+            "maxProperties": 8,
             "title": "Endpoints",
             "description": "Service endpoints"
           },
@@ -7301,7 +7815,8 @@
           "chain_id": {
             "anyOf": [
               {
-                "type": "string"
+                "type": "string",
+                "maxLength": 128
               },
               {
                 "type": "null"
@@ -7313,7 +7828,8 @@
           "island_id": {
             "anyOf": [
               {
-                "type": "string"
+                "type": "string",
+                "maxLength": 128
               },
               {
                 "type": "null"
@@ -7325,7 +7841,8 @@
           "identity_address": {
             "anyOf": [
               {
-                "type": "string"
+                "type": "string",
+                "maxLength": 128
               },
               {
                 "type": "null"
@@ -7337,7 +7854,8 @@
           "identity_proof": {
             "anyOf": [
               {
-                "type": "string"
+                "type": "string",
+                "maxLength": 512
               },
               {
                 "type": "null"
@@ -7349,7 +7867,8 @@
           "identity_nonce": {
             "anyOf": [
               {
-                "type": "string"
+                "type": "string",
+                "maxLength": 512
               },
               {
                 "type": "null"
@@ -7361,7 +7880,8 @@
           "registered_at": {
             "anyOf": [
               {
-                "type": "string"
+                "type": "string",
+                "maxLength": 64
               },
               {
                 "type": "null"
@@ -7378,10 +7898,23 @@
         ],
         "title": "AgentRegistrationRequest"
       },
+      "AgentStatus": {
+        "type": "string",
+        "enum": [
+          "active",
+          "inactive",
+          "busy",
+          "maintenance",
+          "error"
+        ],
+        "title": "AgentStatus",
+        "description": "Agent status enumeration"
+      },
       "AgentStatusUpdate": {
         "properties": {
           "status": {
             "type": "string",
+            "maxLength": 64,
             "title": "Status",
             "description": "Agent status"
           },
@@ -7399,6 +7932,22 @@
           "status"
         ],
         "title": "AgentStatusUpdate"
+      },
+      "AgentType": {
+        "type": "string",
+        "enum": [
+          "coordinator",
+          "worker",
+          "specialist",
+          "monitor",
+          "gateway",
+          "orchestrator",
+          "inference",
+          "training",
+          "processing"
+        ],
+        "title": "AgentType",
+        "description": "Agent type enumeration"
       },
       "Body_recommend_action_v1_ai_learning_recommend_post": {
         "properties": {
@@ -7694,38 +8243,45 @@
         "properties": {
           "new_address": {
             "type": "string",
+            "maxLength": 128,
             "title": "New Address",
             "description": "New secp256k1 identity/payout address"
           },
           "new_proof": {
             "type": "string",
+            "maxLength": 512,
             "title": "New Proof",
             "description": "Signature by new_address over the registration claim"
           },
           "rotation_proof": {
             "type": "string",
+            "maxLength": 512,
             "title": "Rotation Proof",
             "description": "Signature by the currently bound key over the rotation claim"
           },
           "identity_nonce": {
             "type": "string",
+            "maxLength": 512,
             "title": "Identity Nonce",
             "description": "One-time nonce from GET /v1/agents/nonce covered by new_proof"
           },
           "registered_at": {
             "type": "string",
+            "maxLength": 64,
             "title": "Registered At",
             "description": "Client ISO timestamp covered by new_proof"
           },
           "rotation_timestamp": {
             "type": "string",
+            "maxLength": 64,
             "title": "Rotation Timestamp",
             "description": "Client ISO timestamp covered by rotation_proof"
           },
           "chain_id": {
             "anyOf": [
               {
-                "type": "string"
+                "type": "string",
+                "maxLength": 128
               },
               {
                 "type": "null"
@@ -7922,8 +8478,8 @@
           "encrypt": {
             "type": "boolean",
             "title": "Encrypt",
-            "description": "Whether to encrypt message",
-            "default": true
+            "description": "Deprecated: coordinator-side message encryption is not supported \u2014 encrypt=true is rejected with 422",
+            "default": false
           },
           "priority": {
             "type": "string",
@@ -8011,7 +8567,7 @@
           "content"
         ],
         "title": "SendMessageRequest",
-        "description": "Request to send encrypted message"
+        "description": "Request to send a message"
       },
       "SubscribeRequest": {
         "properties": {
@@ -8044,11 +8600,15 @@
         "properties": {
           "amount": {
             "type": "integer",
+            "maximum": 3.6e+22,
+            "exclusiveMinimum": 0.0,
             "title": "Amount",
             "description": "Payment amount in smallest units"
           },
           "fee": {
             "type": "integer",
+            "maximum": 3.6e+22,
+            "minimum": 0.0,
             "title": "Fee",
             "description": "Transaction fee",
             "default": 0

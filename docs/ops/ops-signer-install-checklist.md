@@ -75,8 +75,8 @@ Legend: `expect` = what success looks like; `STOP` = do not continue.
    OPS_MAX_PER_TX=36000000
    OPS_MAX_PER_DAY=180000000
    OPS_FEE_UNITS=3600
-   OPS_LEDGER_PATH=/var/lib/aitbc/ops-signer-ledger.db
-   OPS_AUDIT_LOG=/var/lib/aitbc/ops-signer-audit.log
+   OPS_LEDGER_PATH=/var/lib/aitbc-ops-signer/ledger.db
+   OPS_AUDIT_LOG=/var/lib/aitbc-ops-signer/audit.log
    OPS_WALLET_PATH=/var/lib/aitbc/wallets/ops.json
    OPS_SIGNER_RPC_URL=http://127.0.0.1:8202
    EOF
@@ -96,7 +96,9 @@ Legend: `expect` = what success looks like; `STOP` = do not continue.
    - expect: two uncommented addresses — `0x4A5b3bf95aa06072c568Cfcb7392b4e86608B5D2` and `0xEB29516824E95AdFFeEdfc914941F0fbEd0bB1a4`
    - STOP if any other uncommented line appears (a malformed line refuses the whole file)
 
-6. **Create the group, install and start the unit:**
+6. **Create the group, install and start the unit** (the unit's
+   `StateDirectory=aitbc-ops-signer` creates `/var/lib/aitbc-ops-signer`
+   root:root 0700 itself — no manual state dir):
 
    ```bash
    groupadd --system aitbc-ops
@@ -140,7 +142,7 @@ Legend: `expect` = what success looks like; `STOP` = do not continue.
    ```
 
    - expect: `{"ok": true, "result": "signed", "tx_hash": "0x…"}`
-   - STOP on any refusal — check `journalctl -u aitbc-ops-signer` and `/var/lib/aitbc/ops-signer-audit.log`
+   - STOP on any refusal — check `journalctl -u aitbc-ops-signer` and `/var/lib/aitbc-ops-signer/audit.log`
 
    **If the canary returns `error`/`internal`**: the journal now carries a
    `sign request failed: <ClassName>: <message>` WARNING per request. To
@@ -183,7 +185,7 @@ Legend: `expect` = what success looks like; `STOP` = do not continue.
 9. **Audit + on-chain verification:**
 
    ```bash
-   tail -3 /var/lib/aitbc/ops-signer-audit.log
+   tail -3 /var/lib/aitbc-ops-signer/audit.log
    sqlite3 "file:/var/lib/aitbc/data/ait-hub.example.net/chain.db?mode=ro" \
      "SELECT sender,recipient,value,fee FROM \"transaction\" WHERE tx_hash='<pasted hash>'"
    ```

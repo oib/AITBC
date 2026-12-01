@@ -123,31 +123,58 @@ class FakeSession:
                 return False
         return True
 
-    def _payout_result(self, params: dict[str, Any]) -> _ScalarResult:
-        # Reconciliation sweep: select by chain + status IN (...) + created_at < cutoff.
+    @staticmethod
+    def _status_params(params: dict[str, Any]) -> set[Any]:
         # ``in_`` binds one expanding param holding the whole list.
-        status_params: set[Any] = set()
+        found: set[Any] = set()
         for key, value in params.items():
             if key.startswith("status"):
                 if isinstance(value, (list, tuple, set)):
-                    status_params.update(value)
+                    found.update(value)
                 else:
-                    status_params.add(value)
+                    found.add(value)
+        return found
+
+    def _sweep_result(self, params: dict[str, Any], status_params: set[Any]) -> _ScalarResult:
+        chain_id = _param(params, "chain_id")
+        # The in-flight guard binds COALESCE(last_submitted_at,
+        # created_at) < cutoff (#3220) — the param name no longer
+        # starts with "created_at". The cutoff is the only datetime
+        # bound in the sweep select; single-row lookups carry none.
+        import datetime as _dt
+
+        cutoff = next((v for v in params.values() if isinstance(v, _dt.datetime)), None)
+        rows = []
+        for p in self.payouts:
+            if p.chain_id != chain_id or p.status not in status_params:
+                continue
+            effective = getattr(p, "last_submitted_at", None) or p.created_at
+            if cutoff is not None and not (effective < cutoff):
+                continue
+            if getattr(p, "voided", False):
+                continue
+            rows.append(p)
+        return _ScalarResult(rows)
+
+    def _payout_result(self, params: dict[str, Any]) -> _ScalarResult:
+        # Reconciliation sweep: select by chain + status IN (...) + created_at < cutoff.
+        status_params = self._status_params(params)
         if status_params:
-            chain_id = _param(params, "chain_id")
-            cutoff = next((v for k, v in params.items() if k.startswith("created_at")), None)
-            rows = []
-            for p in self.payouts:
-                if p.chain_id != chain_id or p.status not in status_params:
-                    continue
-                if cutoff is not None and not (p.created_at < cutoff):
-                    continue
-                rows.append(p)
-            return _ScalarResult(rows)
-        # Single-row lookups (claim reuse, has_been_paid).
+            return self._sweep_result(params, status_params)
+        # Single-row lookups (claim reuse, has_been_paid) and the #3219
+        # chain-wide payout-state prefetch. The prefetch is the only
+        # RewardPayout select that binds chain_id WITHOUT miner_id/epoch/
+        # id — there a missing key is a wildcard. By-id re-reads (the
+        # voided flag probe) keep the old empty result: the fake cannot
+        # return column scalars, and [] -> scalar_one_or_none -> None is
+        # the "not voided" answer those tests rely on.
         miner_id = _param(params, "miner_id")
         epoch = _param(params, "epoch_number")
         chain_id = _param(params, "chain_id")
+        if _param(params, "id") is not None:
+            return _ScalarResult([])
+        if miner_id is None and epoch is None and chain_id is not None:
+            return _ScalarResult([p for p in self.payouts if p.chain_id == chain_id])
         rows = [
             p
             for p in self.payouts

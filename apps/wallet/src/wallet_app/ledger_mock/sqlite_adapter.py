@@ -1,11 +1,21 @@
 from __future__ import annotations
 
 import json
+import os
 import sqlite3
 from collections.abc import Iterable
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
+
+from aitbc.aitbc_logging import get_logger
+
+logger = get_logger(__name__)
+
+
+# #3308: wallet_events gets a row per recorded event and was never pruned —
+# cap it so the table cannot grow without bound. Keeps the newest N rows.
+_EVENTS_MAX_ROWS = int(os.getenv("WALLET_EVENTS_MAX_ROWS", "100000"))
 
 
 @dataclass
@@ -56,6 +66,13 @@ class SQLiteLedgerAdapter:
                 )
                 """
             )
+        # #3292: wallet_ledger.db was created 0644 (unit umask 022) on a
+        # traversable /var/lib/aitbc — restrict to owner-only like
+        # keystore.db (persistent_service.py).
+        try:
+            os.chmod(self._db_path, 0o600)
+        except OSError as exc:
+            logger.warning("Could not restrict ledger permissions on %s: %s", self._db_path, exc)
 
     def upsert_wallet(self, wallet_id: str, public_key: str, metadata: dict[str, Any]) -> None:
         payload = json.dumps(metadata)
@@ -91,6 +108,12 @@ class SQLiteLedgerAdapter:
             conn.execute(
                 "INSERT INTO wallet_events(wallet_id, event_type, payload) VALUES (?, ?, ?)",
                 (wallet_id, event_type, data),
+            )
+            # Retention: id is AUTOINCREMENT/monotonic — id <= max(id) - cap
+            # keeps the newest _EVENTS_MAX_ROWS rows (no-op below the cap).
+            conn.execute(
+                "DELETE FROM wallet_events WHERE id <= (SELECT MAX(id) - ? FROM wallet_events)",
+                (_EVENTS_MAX_ROWS,),
             )
 
     def list_events(self, wallet_id: str) -> Iterable[WalletEvent]:

@@ -6,7 +6,7 @@ import asyncio as _asyncio
 import json
 import os
 from pathlib import Path
-from typing import Any
+from typing import Any, cast
 
 import click
 import websockets
@@ -59,32 +59,19 @@ _OPS_ERRORS = (
 logger = get_logger(__name__)
 
 
-def _build_ws_url(base_url: str, sender: str, token: str | None = None) -> str:
-    """Build WebSocket endpoint URL from HTTP base URL, sender agent ID, and optional token.
+def _build_ws_url(base_url: str, sender: str) -> str:
+    """Build WebSocket endpoint URL from HTTP base URL and sender agent ID.
 
-    ``token`` is a JWT: an agent JWT minted via the coordinator's agent login
-    endpoint (Phase B1), an operator/admin session JWT (``is_admin`` bypasses
-    stream binding), or an explicit ``--api-key`` value. The shared
-    COORDINATOR_API_KEY is never valid here — post-#1181 the WS endpoint is
-    JWT-only and the shared key was the cross-agent impersonation vector
-    (CLI-AGENT-WS-TOKEN-FALLBACK-1). Longer term a signed first-frame hello
-    binds the socket to the wallet identity — see agent-signed-envelopes.md.
+    #3427: no credential in the URL — the JWT travels in the first WS
+    "auth" frame after connect (nginx access logs record query strings).
     """
     ws_url = base_url.replace("http://", "ws://").replace("https://", "wss://")
-    url = f"{ws_url}/api/v1/agent/messages/stream?agent_id={sender}"
-    if token:
-        url += f"&token={token}"
-    return url
+    return f"{ws_url}/api/v1/agent/messages/stream?agent_id={sender}"
 
 
-def _display_ws_url(url: str) -> str:
-    """WS URL safe to print: the ``token`` query param carries a bearer JWT —
-    never echo it to stdout/scrollback/CI logs (#1942)."""
-    if "token=" not in url:
-        return url
-    base, _, query = url.partition("?")
-    parts = [p for p in query.split("&") if not p.startswith("token=")]
-    return f"{base}?{'&'.join(parts)}" if parts else base
+async def _send_ws_auth(ws, token: str) -> None:
+    """Send the first-frame ``{"type": "auth", "token": ...}`` credential (#3427)."""
+    await ws.send(json.dumps({"type": "auth", "token": token}))
 
 
 async def _consume_connection_frame(ctx, ws, timeout: int, ws_endpoint: str) -> bool:
@@ -514,7 +501,11 @@ def receive(
         params: dict[str, Any] = {"agent_id": agent_id, "limit": limit}
         if unread_only:
             params["unread_only"] = "true"
-        headers = signed_request_headers(agent_id, signing[1]) if signing else None
+        headers = (
+            signed_request_headers(agent_id, signing[1], method="GET", path="/api/v1/agent/messages/inbox")
+            if signing
+            else None
+        )
         messages_data = http_client.get("/api/v1/agent/messages/inbox", params=params, headers=headers)
         success("Messages:")
         output(messages_data, ctx.obj.get("output_format", "table"))
@@ -555,7 +546,16 @@ def peers(
     """
     config = get_config()
     base_url = (coordinator_url or config.agent_coordinator_url or "http://localhost:8107").rstrip("/")
-    headers = signed_read_headers(ctx, signing_agent_id, wallet_name, password, password_file, password_stdin)
+    headers = signed_read_headers(
+        ctx,
+        signing_agent_id,
+        wallet_name,
+        password,
+        password_file,
+        password_stdin,
+        method="GET",
+        path="/api/v1/agent/messages/discover",
+    )
 
     try:
         http_client = AITBCHTTPClient(
@@ -630,14 +630,15 @@ def ping(
     )
     if token is None:
         abort(ctx, f"Cannot ping {agent} as '{sender}': " + _WS_STREAM_AUTH_HINT)
-    ws_endpoint = _build_ws_url(base_url, sender, token=token)
-    display_endpoint = _display_ws_url(ws_endpoint)
+    token = cast(str, token)
+    ws_endpoint = _build_ws_url(base_url, sender)
 
     async def _ping() -> None:
-        success(f"Connecting to {display_endpoint}")
+        success(f"Connecting to {ws_endpoint}")
         try:
             async with websockets.connect(ws_endpoint, open_timeout=timeout) as ws:
-                if not await _consume_connection_frame(ctx, ws, timeout, display_endpoint):
+                await _send_ws_auth(ws, token)
+                if not await _consume_connection_frame(ctx, ws, timeout, ws_endpoint):
                     return
 
                 # Send PING frame
@@ -666,7 +667,7 @@ def ping(
         except WebSocketException as e:
             abort(None, f"WebSocket error: {e}")
         except OSError as e:
-            abort(None, f"Connection failed to {display_endpoint}: {e}")
+            abort(None, f"Connection failed to {ws_endpoint}: {e}")
             return
 
     _asyncio.run(_ping())
@@ -738,14 +739,15 @@ def request_coins(
     )
     if token is None:
         abort(ctx, f"Cannot open the stream as '{sender}': " + _WS_STREAM_AUTH_HINT)
-    ws_endpoint = _build_ws_url(base_url, sender, token=token)
-    display_endpoint = _display_ws_url(ws_endpoint)
+    token = cast(str, token)
+    ws_endpoint = _build_ws_url(base_url, sender)
 
     async def _request() -> None:
-        success(f"Connecting to {display_endpoint}")
+        success(f"Connecting to {ws_endpoint}")
         try:
             async with websockets.connect(ws_endpoint, open_timeout=timeout) as ws:
-                if not await _consume_connection_frame(ctx, ws, timeout, display_endpoint):
+                await _send_ws_auth(ws, token)
+                if not await _consume_connection_frame(ctx, ws, timeout, ws_endpoint):
                     return
 
                 await _send_coins_request(ws, amount, wallet_address)
@@ -753,7 +755,7 @@ def request_coins(
         except WebSocketException as e:
             abort(None, f"WebSocket error: {e}")
         except OSError as e:
-            abort(None, f"Connection failed to {display_endpoint}: {e}")
+            abort(None, f"Connection failed to {ws_endpoint}: {e}")
             return
 
     _asyncio.run(_request())

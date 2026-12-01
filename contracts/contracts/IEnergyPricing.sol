@@ -3,9 +3,10 @@ pragma solidity ^0.8.19;
 
 /**
  * @title Energy Pricing Interface
- * @dev View interface for the energy-cost floor used by AIPowerRental and
- * EscrowService. Keeping the interface small lets rental/escrow contracts
- * depend on views rather than importing the full DynamicPricing implementation.
+ * @dev Interface for the energy-cost floor used by AIPowerRental and
+ * EscrowService: read views plus the publisher/admin mutators the oracle
+ * needs. Keeping the interface small lets rental/escrow contracts depend on
+ * it rather than importing the full DynamicPricing implementation.
  */
 interface IEnergyPricing {
     struct EnergyProfile {
@@ -31,6 +32,7 @@ interface IEnergyPricing {
     event ResourceTariffUpdated(string indexed resourceId, uint256 eurPerKwh);
     event EnergyRatePublished(uint256 version, uint256 aitPerEur, uint256 observedAt, string sourceKind);
     event EnergyPublisherChanged(address indexed publisher);
+    event MaxRateAgeUpdated(uint256 maxRateAge);
 
     function getEnergyProfile(string calldata resourceId)
         external

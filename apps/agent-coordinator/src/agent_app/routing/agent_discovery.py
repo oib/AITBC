@@ -6,18 +6,14 @@ from __future__ import annotations
 
 import asyncio
 import json
-from collections.abc import Callable
-from dataclasses import dataclass, field
+import math
+from dataclasses import dataclass, field, replace
 from datetime import UTC, datetime, timedelta
 from enum import StrEnum
 from typing import Any
 
 from aitbc.aitbc_logging import get_logger
 from aitbc.async_tasks import create_task_with_logging
-from aitbc.network.url_safety import avalidate_fleet_outbound_url
-
-from ..protocols.communication import AgentMessage, MessageType
-from ..protocols.message_types import DiscoveryMessage
 
 redis_client: Any = None
 try:
@@ -56,6 +52,104 @@ except ImportError:
 #: supplied one must not be able to ask for the whole registry (#1512).
 _DISCOVER_DEFAULT_LIMIT = 100
 _DISCOVER_MAX_LIMIT = 500
+
+#: Filter keys allowed in a discovery query — used to bound the INFO log so a
+#: multi-MB untrusted body cannot be written to the journal (#3485).
+_DISCOVERY_QUERY_KEYS = (
+    "agent_type",
+    "status",
+    "capabilities",
+    "services",
+    "tags",
+    "chain_id",
+    "island_id",
+    "min_health_score",
+    "limit",
+)
+
+
+def _validate_collection_filters(query: dict[str, Any]) -> None:
+    """capabilities/services/tags must be lists of strings — a bare string is
+    iterable, so ``set("gpu")`` used to match agents holding the
+    single-letter capabilities "g", "p" and "u"."""
+    for key in ("capabilities", "services", "tags"):
+        if key not in query:
+            continue
+        value = query[key]
+        if isinstance(value, str) or not isinstance(value, list | tuple | set):
+            raise ValueError(f"{key} filter must be a list of strings")
+        if not all(isinstance(item, str) for item in value):
+            raise ValueError(f"{key} filter must contain only strings")
+
+
+def _validate_enum_filters(query: dict[str, Any]) -> None:
+    for key, enum in (("agent_type", AgentType), ("status", AgentStatus)):
+        if key not in query:
+            continue
+        try:
+            enum(query[key])
+        except ValueError:
+            raise ValueError(f"unknown {key}: {query[key]!r}") from None
+
+
+def _validate_scalar_filters(query: dict[str, Any]) -> None:
+    if "min_health_score" in query:
+        score = query["min_health_score"]
+        if isinstance(score, bool) or not isinstance(score, int | float) or not math.isfinite(score):
+            raise ValueError("min_health_score must be a finite number")
+    for key in ("chain_id", "island_id"):
+        if key in query and not isinstance(query[key], str):
+            raise ValueError(f"{key} filter must be a string")
+
+
+def _validate_discovery_query(query: dict[str, Any]) -> None:
+    """#3485: reject malformed discovery filters with ``ValueError``.
+
+    Called at the top of ``discover_agents`` — *before* its ``_OPS_ERRORS``
+    try — so the error propagates to callers that already catch that tuple
+    (``find_best_agent``, the load balancer), while routes that want a 422
+    validate via their typed models/params first. Without this, a bad
+    ``agent_type``/``status`` raised inside ``_filter_candidates`` and the
+    broad handler returned ``[]`` — a 200 with an empty list for input that
+    was simply wrong; a bare-string ``capabilities`` was iterated
+    character-by-character; and a non-numeric ``min_health_score`` raised
+    TypeError into the same [] path.
+    """
+    if not isinstance(query, dict):
+        raise ValueError("discovery query must be a dict")
+    _validate_collection_filters(query)
+    _validate_enum_filters(query)
+    _validate_scalar_filters(query)
+
+
+#: #3423: registry-wide bounds. The HTTP edge caps every registration field
+#: (``models.py``); these constants bound the registry itself for non-HTTP
+#: callers, the ``load_metrics`` merge, and the Redis reload of records
+#: written before the edge bounds existed.
+MAX_REGISTRY_AGENTS = 4096
+MAX_LOAD_METRIC_KEYS = 32
+MAX_LOAD_METRIC_KEY_LEN = 64
+MAX_AGENT_RECORD_BYTES = 64 * 1024
+
+
+def _cap_load_metrics(metrics: dict[str, Any]) -> dict[str, float]:
+    """Bound ``load_metrics`` to ``MAX_LOAD_METRIC_KEYS`` finite float
+    entries with bounded key length (#3423). Non-conforming entries are
+    dropped — the registry stays live rather than rejecting a status
+    update wholesale."""
+    capped: dict[str, float] = {}
+    for key, value in metrics.items():
+        if len(capped) >= MAX_LOAD_METRIC_KEYS:
+            break
+        if not isinstance(key, str) or not key or len(key) > MAX_LOAD_METRIC_KEY_LEN:
+            continue
+        if isinstance(value, bool) or not isinstance(value, int | float):
+            continue
+        value = float(value)
+        if not math.isfinite(value):
+            continue
+        capped[key] = value
+    return capped
 
 
 def _same_address(a: str, b: str) -> bool:
@@ -145,6 +239,9 @@ class AgentInfo:
         data["last_heartbeat"] = datetime.fromisoformat(data["last_heartbeat"])
         data["registration_time"] = datetime.fromisoformat(data["registration_time"])
         data["tags"] = set(data.get("tags", []))
+        # #3423: records written before the load_metrics bound can carry an
+        # unbounded key set — cap on load so a restart cannot resurrect it.
+        data["load_metrics"] = _cap_load_metrics(data.get("load_metrics") or {})
         data.setdefault("chain_id", "")
         data.setdefault("island_id", "")
         # Records written before v2.0 phase A predate the identity fields.
@@ -197,7 +294,13 @@ class AgentRegistry:
 
     async def start(self) -> None:
         """Start the registry service"""
-        self.redis_client = redis_client.from_url(self.redis_url)
+        if redis_client is not None:
+            self.redis_client = redis_client.from_url(self.redis_url)
+        else:
+            # redis.asyncio is an optional import — without it the registry
+            # still works in memory; every redis touchpoint already guards
+            # on ``self.redis_client`` being unset (#3488).
+            logger.warning("redis.asyncio unavailable — agent registry running without Redis persistence")
         await self._load_agents_from_redis()
         create_task_with_logging(self._heartbeat_monitor(), name="heartbeat_monitor")
         create_task_with_logging(self._cleanup_inactive_agents(), name="cleanup_inactive_agents")
@@ -220,8 +323,36 @@ class AgentRegistry:
         behind the dual-proof rotation endpoint.
         """
         try:
+            # #3423: refuse an oversized serialized record before it can sit
+            # in memory and Redis for the 7-day retention window.
+            if len(json.dumps(agent_info.to_dict())) > MAX_AGENT_RECORD_BYTES:
+                logger.error("Refusing oversized agent record for %s", agent_info.agent_id)
+                return False
+            evicted: list[AgentInfo] = []
             async with self._lock:
                 existing = self.agents.get(agent_info.agent_id)
+                # #3423: bound total registry size — at capacity, evict the
+                # oldest *unbound* records first (they hold no escrow
+                # identity); if every record is bound the registration is
+                # refused rather than letting the dict grow without limit.
+                while existing is None and len(self.agents) >= MAX_REGISTRY_AGENTS:
+                    victim = min(
+                        (a for a in self.agents.values() if not a.identity_address),
+                        key=lambda a: a.registration_time,
+                        default=None,
+                    )
+                    if victim is None:
+                        logger.error(
+                            "Agent registry at capacity (%s bound records); refusing %s",
+                            MAX_REGISTRY_AGENTS,
+                            agent_info.agent_id,
+                        )
+                        return False
+                    del self.agents[victim.agent_id]
+                    self._remove_from_indexes(victim)
+                    await self._remove_agent_from_redis(victim.agent_id)
+                    evicted.append(victim)
+                    logger.warning("Evicted unbound agent %s to stay under registry cap", victim.agent_id)
                 if existing is not None and existing.identity_address:
                     if agent_info.identity_address is None:
                         agent_info.identity_address = existing.identity_address
@@ -232,9 +363,16 @@ class AgentRegistry:
                             agent_info.agent_id,
                         )
                         return False
+                # #3474: persist BEFORE committing memory — a failed Redis
+                # write used to leave the agent live in memory while the
+                # durable copy kept the old state, so a restart resurrected
+                # or split the binding. The save runs under the lock so an
+                # older snapshot can never land after a newer one.
+                await self._save_agent_to_redis(agent_info)
                 self.agents[agent_info.agent_id] = agent_info
                 self._update_indexes(agent_info)
-            await self._save_agent_to_redis(agent_info)
+            for evicted_agent in evicted:
+                await self._publish_agent_event("agent_unregistered", evicted_agent)
             await self._publish_agent_event("agent_registered", agent_info)
             logger.info("Agent %s registered successfully", agent_info.agent_id)
             return True
@@ -274,9 +412,14 @@ class AgentRegistry:
                         agent_id,
                     )
                     return "conflict"
+                # #3474: serialize the post-rotation state, persist it,
+                # THEN commit — a failed save leaves memory (and therefore
+                # the live binding) untouched, so the router's 500 cannot
+                # strand a rotated-in-memory/old-on-disk split.
+                updated = replace(agent, identity_address=identity_address, registered_proof=registered_proof)
+                await self._save_agent_to_redis(updated)
                 agent.identity_address = identity_address
                 agent.registered_proof = registered_proof
-            await self._save_agent_to_redis(agent)
             logger.info("Agent %s identity rotated to %s", agent_id, identity_address)
             return "updated"
         except _OPS_ERRORS as e:
@@ -291,9 +434,12 @@ class AgentRegistry:
                     logger.warning("Agent %s not found for unregistration", agent_id)
                     return False
                 agent_info = self.agents[agent_id]
+                # #3474: delete the durable record first — a failed Redis
+                # delete used to leave the agent gone from memory while the
+                # record survived, so a restart resurrected it.
+                await self._remove_agent_from_redis(agent_id)
                 del self.agents[agent_id]
                 self._remove_from_indexes(agent_info)
-            await self._remove_agent_from_redis(agent_id)
             await self._publish_agent_event("agent_unregistered", agent_info)
             logger.info("Agent %s unregistered successfully", agent_id)
             return True
@@ -307,36 +453,62 @@ class AgentRegistry:
         """Update agent status and metrics"""
         try:
             async with self._lock:
-                if agent_id not in self.agents:
+                agent_info = self.agents.get(agent_id)
+                if agent_info is None:
                     logger.warning("Agent %s not found for status update", agent_id)
                     return False
-                agent_info = self.agents[agent_id]
+                # #3474: build the post-update state, persist it, then commit
+                # in place — a failed save leaves memory untouched.
+                new_heartbeat = datetime.now(UTC)
+                # #3423: a non-empty status update REPLACES load_metrics
+                # (bounded) rather than merging — the old merge let every
+                # PUT grow the key set without limit. An empty dict keeps the
+                # existing metrics: the heartbeat route passes {} and must
+                # not wipe the feed on every beat.
+                new_metrics = _cap_load_metrics(load_metrics) if load_metrics else agent_info.load_metrics
+                candidate = replace(agent_info, status=status, last_heartbeat=new_heartbeat, load_metrics=new_metrics)
+                candidate.health_score = self._calculate_health_score(candidate)
+                await self._save_agent_to_redis(candidate)
                 agent_info.status = status
-                agent_info.last_heartbeat = datetime.now(UTC)
+                agent_info.last_heartbeat = new_heartbeat
                 if load_metrics:
-                    agent_info.load_metrics.update(load_metrics)
-                agent_info.health_score = self._calculate_health_score(agent_info)
-            await self._save_agent_to_redis(agent_info)
+                    agent_info.load_metrics = new_metrics
+                agent_info.health_score = candidate.health_score
             await self._publish_agent_event("agent_status_updated", agent_info)
             return True
         except _OPS_ERRORS as e:
             logger.error("Error updating agent status %s: %s", agent_id, e)
             return False
 
-    async def update_agent_heartbeat(self, agent_id: str) -> bool:
-        """Update agent heartbeat"""
+    async def mark_agent_inactive(self, agent_id: str) -> bool:
+        """#3484: reaper path — flip status to INACTIVE and recompute health
+        WITHOUT stamping ``last_heartbeat``.
+
+        ``update_agent_status`` stamps ``last_heartbeat = now``, which is
+        correct for a caller-driven status change but wrong for the
+        heartbeat reaper: it restarted the #2367 retention window at reap
+        time, made reads report a dead agent as just-seen, and handed
+        INACTIVE agents a full-heartbeat health score. Keeping the stale
+        heartbeat lets ``_calculate_health_score`` apply the real
+        staleness penalty and lets retention measure from the last actual
+        heartbeat.
+        """
         try:
             async with self._lock:
-                if agent_id not in self.agents:
-                    logger.warning("Agent %s not found for heartbeat", agent_id)
+                agent_info = self.agents.get(agent_id)
+                if agent_info is None:
+                    logger.warning("Agent %s not found for inactive mark", agent_id)
                     return False
-                agent_info = self.agents[agent_id]
-                agent_info.last_heartbeat = datetime.now(UTC)
-                agent_info.health_score = self._calculate_health_score(agent_info)
-            await self._save_agent_to_redis(agent_info)
+                # #3474: persist the post-update state before committing.
+                candidate = replace(agent_info, status=AgentStatus.INACTIVE)
+                candidate.health_score = self._calculate_health_score(candidate)
+                await self._save_agent_to_redis(candidate)
+                agent_info.status = AgentStatus.INACTIVE
+                agent_info.health_score = candidate.health_score
+            await self._publish_agent_event("agent_status_updated", agent_info)
             return True
         except _OPS_ERRORS as e:
-            logger.error("Error updating heartbeat for %s: %s", agent_id, e)
+            logger.error("Error marking agent %s inactive: %s", agent_id, e)
             return False
 
     @staticmethod
@@ -371,6 +543,7 @@ class AgentRegistry:
 
     async def discover_agents(self, query: dict[str, Any]) -> list[AgentInfo]:
         """Discover agents based on query criteria"""
+        _validate_discovery_query(query)
         results = []
         try:
             # Snapshot under the lock, then filter outside it: the filtering below is
@@ -400,7 +573,10 @@ class AgentRegistry:
                 limit = _DISCOVER_DEFAULT_LIMIT
             limit = max(1, min(limit, _DISCOVER_MAX_LIMIT))
             results = results[:limit]
-            logger.info("Discovered %s agents for query: %s", len(results), query)
+            # #3485: log only which allowlisted filters were present — the
+            # raw query is caller-controlled and can be up to the body cap.
+            present_filters = [key for key in _DISCOVERY_QUERY_KEYS if key in query]
+            logger.info("Discovered %s agents (filters: %s)", len(results), present_filters)
             return results
         except _OPS_ERRORS as e:
             logger.error("Error discovering agents: %s", e)
@@ -410,20 +586,51 @@ class AgentRegistry:
         """Get agent information by ID"""
         return self.agents.get(agent_id)
 
-    def get_agents_by_service(self, service: str) -> list[AgentInfo]:
+    async def _agents_from_index(
+        self,
+        index: dict[Any, set[str]],
+        key: Any,
+        *,
+        status: AgentStatus | None = None,
+        limit: int = _DISCOVER_DEFAULT_LIMIT,
+    ) -> list[AgentInfo]:
+        """Snapshot an index lookup under the registry lock (#3448).
+
+        These feeds select agents for callers the same way ``discover_agents``
+        does, so they share its contract: INACTIVE (heartbeat-reaped, retained
+        only for read auth) agents are excluded unless a ``status`` is
+        explicitly requested, and the result is sorted by health and clamped
+        to the discovery bounds. Reading the index sets and ``self.agents``
+        without the lock let a sync handler iterate a registry the event loop
+        was mutating.
+        """
+        async with self._lock:
+            agent_ids = index.get(key, set())
+            snapshot = [self.agents[agent_id] for agent_id in agent_ids if agent_id in self.agents]
+        if status is None:
+            snapshot = [a for a in snapshot if a.status != AgentStatus.INACTIVE]
+        else:
+            snapshot = [a for a in snapshot if a.status == status]
+        snapshot.sort(key=lambda a: a.health_score, reverse=True)
+        return snapshot[: max(1, min(limit, _DISCOVER_MAX_LIMIT))]
+
+    async def get_agents_by_service(
+        self, service: str, *, status: AgentStatus | None = None, limit: int = _DISCOVER_DEFAULT_LIMIT
+    ) -> list[AgentInfo]:
         """Get agents that provide a specific service"""
-        agent_ids = self.service_index.get(service, set())
-        return [self.agents[agent_id] for agent_id in agent_ids if agent_id in self.agents]
+        return await self._agents_from_index(self.service_index, service, status=status, limit=limit)
 
-    def get_agents_by_capability(self, capability: str) -> list[AgentInfo]:
+    async def get_agents_by_capability(
+        self, capability: str, *, status: AgentStatus | None = None, limit: int = _DISCOVER_DEFAULT_LIMIT
+    ) -> list[AgentInfo]:
         """Get agents that have a specific capability"""
-        agent_ids = self.capability_index.get(capability, set())
-        return [self.agents[agent_id] for agent_id in agent_ids if agent_id in self.agents]
+        return await self._agents_from_index(self.capability_index, capability, status=status, limit=limit)
 
-    def get_agents_by_type(self, agent_type: AgentType) -> list[AgentInfo]:
+    async def get_agents_by_type(
+        self, agent_type: AgentType, *, status: AgentStatus | None = None, limit: int = _DISCOVER_DEFAULT_LIMIT
+    ) -> list[AgentInfo]:
         """Get agents of a specific type"""
-        agent_ids = self.type_index.get(agent_type, set())
-        return [self.agents[agent_id] for agent_id in agent_ids if agent_id in self.agents]
+        return await self._agents_from_index(self.type_index, agent_type, status=status, limit=limit)
 
     def get_registry_stats(self) -> dict[str, Any]:
         """Get registry statistics"""
@@ -441,7 +648,6 @@ class AgentRegistry:
             "type_counts": type_counts,
             "service_count": len(self.service_index),
             "capability_count": len(self.capability_index),
-            "last_cleanup": datetime.now(UTC).isoformat(),
         }
 
     def _update_indexes(self, agent_info: AgentInfo) -> None:
@@ -518,12 +724,19 @@ class AgentRegistry:
         if not self.redis_client:
             return
         try:
+            load_time = datetime.now(UTC)
             # SCAN iteration instead of KEYS: KEYS blocks the whole Redis
             # server for the duration of the scan (#1530).
             keys = [key async for key in self.redis_client.scan_iter("agent:*")]
             for key in keys:
                 try:
                     data = await self.redis_client.get(key)
+                    # #3423: skip records too large to be legitimate — they
+                    # may predate the registration bounds and would otherwise
+                    # be parsed into memory wholesale at every startup.
+                    if data is not None and len(data) > MAX_AGENT_RECORD_BYTES:
+                        logger.warning("Skipping oversized agent record in Redis: %s", key)
+                        continue
                     parsed = json.loads(data) if data else None
                     if not isinstance(parsed, dict):
                         # Other subsystems share the agent: prefix (e.g. nonce
@@ -531,6 +744,18 @@ class AgentRegistry:
                         logger.debug("Skipping non-agent-record key in Redis scan: %s", key)
                         continue
                     agent_info = AgentInfo.from_dict(parsed)
+                    # #3484: a record whose heartbeat is already stale at load
+                    # is dead — mark it INACTIVE now instead of leaving it
+                    # assignable for up to heartbeat_interval until the first
+                    # monitor pass. last_heartbeat stays the real one, so
+                    # retention still measures from the last actual beat.
+                    if (
+                        agent_info.status != AgentStatus.INACTIVE
+                        and (load_time - agent_info.last_heartbeat).total_seconds() > self.max_heartbeat_age
+                    ):
+                        agent_info.status = AgentStatus.INACTIVE
+                        agent_info.health_score = self._calculate_health_score(agent_info)
+                        await self._save_agent_to_redis(agent_info)
                     self.agents[agent_info.agent_id] = agent_info
                     self._update_indexes(agent_info)
                 except _OPS_ERRORS:
@@ -558,7 +783,10 @@ class AgentRegistry:
                     heartbeat_age = (now - agent_info.last_heartbeat).total_seconds()
                     if heartbeat_age > self.max_heartbeat_age:
                         if agent_info.status != AgentStatus.INACTIVE:
-                            await self.update_agent_status(agent_id, AgentStatus.INACTIVE)
+                            # #3484: mark_agent_inactive keeps the stale
+                            # last_heartbeat — update_agent_status would
+                            # stamp now() and restart retention at reap time.
+                            await self.mark_agent_inactive(agent_id)
                             logger.warning("Agent %s marked as inactive due to old heartbeat", agent_id)
             except _OPS_ERRORS as e:
                 logger.error("Error in heartbeat monitor: %s", e)
@@ -592,99 +820,6 @@ class AgentRegistry:
             if agent_info.status == AgentStatus.INACTIVE and now - agent_info.last_heartbeat > retention:
                 await self.unregister_agent(agent_id)
                 logger.info("Removed inactive agent %s after retention window", agent_id)
-
-
-class AgentDiscoveryService:
-    """Service for agent discovery and registration"""
-
-    def __init__(self, registry: AgentRegistry) -> None:
-        self.registry = registry
-        self.discovery_handlers: dict[str, Callable[[Any], Any]] = {}
-
-    def register_discovery_handler(self, handler_name: str, handler: Callable[[Any], Any]) -> None:
-        """Register a discovery handler"""
-        self.discovery_handlers[handler_name] = handler
-        logger.info("Registered discovery handler: %s", handler_name)
-
-    async def handle_discovery_request(self, message: AgentMessage) -> AgentMessage | None:
-        """Handle agent discovery request"""
-        try:
-            discovery_data = DiscoveryMessage(**message.payload)
-            agent_info = AgentInfo(
-                agent_id=discovery_data.agent_id,
-                agent_type=AgentType(discovery_data.agent_type),
-                status=AgentStatus.ACTIVE,
-                capabilities=discovery_data.capabilities,
-                services=discovery_data.services,
-                endpoints=discovery_data.endpoints,
-                metadata=discovery_data.metadata,
-                last_heartbeat=datetime.now(UTC),
-                registration_time=datetime.now(UTC),
-            )
-            # SSRF-AUDIT-1 (#1523): same endpoint gate as /agents/register —
-            # discovery-supplied endpoints reach the same task-delivery sink.
-            http_endpoint = (discovery_data.endpoints or {}).get("http")
-            if http_endpoint:
-                try:
-                    await avalidate_fleet_outbound_url(http_endpoint)
-                except ValueError:
-                    logger.warning("Rejecting discovery agent %s: unsafe http endpoint", discovery_data.agent_id)
-                    return None
-            if discovery_data.agent_id in self.registry.agents:
-                await self.registry.update_agent_status(discovery_data.agent_id, AgentStatus.ACTIVE)
-            else:
-                await self.registry.register_agent(agent_info)
-            available_agents = await self.registry.discover_agents({"status": "active", "limit": 50})
-            response_data = {
-                "discovery_agents": [agent.to_dict() for agent in available_agents],
-                "registry_stats": self.registry.get_registry_stats(),
-            }
-            response = AgentMessage(
-                sender_id="discovery_service",
-                receiver_id=message.sender_id,
-                message_type=MessageType.DISCOVERY,
-                payload=response_data,
-                correlation_id=message.id,
-            )
-            return response
-        except _OPS_ERRORS as e:
-            logger.error("Error handling discovery request: %s", e)
-            return None
-
-    async def find_best_agent(self, requirements: dict[str, Any]) -> AgentInfo | None:
-        """Find the best agent for given requirements"""
-        try:
-            query = {}
-            if "agent_type" in requirements:
-                query["agent_type"] = requirements["agent_type"]
-            if "capabilities" in requirements:
-                query["capabilities"] = requirements["capabilities"]
-            if "services" in requirements:
-                query["services"] = requirements["services"]
-            if "min_health_score" in requirements:
-                query["min_health_score"] = requirements["min_health_score"]
-            agents = await self.registry.discover_agents(query)
-            if not agents:
-                return None
-            return agents[0]
-        except _OPS_ERRORS as e:
-            logger.error("Error finding best agent: %s", e)
-            return None
-
-    def get_service_endpoints(self, service: str) -> dict[str, list[str]]:
-        """Get all endpoints for a specific service"""
-        try:
-            agents = self.registry.get_agents_by_service(service)
-            endpoints: dict[str, list[str]] = {}
-            for agent in agents:
-                for service_name, endpoint in agent.endpoints.items():
-                    if service_name not in endpoints:
-                        endpoints[service_name] = []
-                    endpoints[service_name].append(endpoint)
-            return endpoints
-        except _OPS_ERRORS as e:
-            logger.error("Error getting service endpoints: %s", e)
-            return {}
 
 
 def create_agent_info(

@@ -63,6 +63,7 @@ def _sealed_job_record(task_id: str, provider: str, **over) -> dict:
     return {
         "status": "confirmed",
         "block_height": 11,
+        "transaction_id": 200,
         "type": "GPU_MARKET",
         "sender": BUYER,
         "payload": payload,
@@ -78,9 +79,16 @@ class _AttestingRPC:
         self.release_calls = 0
 
     def transaction_status(self, tx_hash, chain_id=None):
-        if tx_hash != JOB_TX:
-            return None
-        return self.record
+        if tx_hash == JOB_TX:
+            return self.record
+        # #3382: the complete path also probes the escrow's own lock hash —
+        # answer a sealed lock that predates the attestation.
+        return {"status": "confirmed", "block_height": 5, "transaction_id": 1, "tx_hash": tx_hash}
+
+    def get_escrow_record(self, job_id):
+        # #3381: bound submitters probe the escrow record first; None means
+        # "no record" — the settle POST's own state machine answers.
+        return None
 
     def release(self, job_id, **kwargs):
         self.release_calls += 1
@@ -290,10 +298,10 @@ class TestMinTimeoutFloor:
     def test_below_floor_rejected(self, env):
         client, escrow = env
         floor = settings.task_payment_min_timeout_seconds
-        resp = client.post("/v1/tasks/submit", json=self._submission("t-fast", floor - 1).model_dump())
+        resp = client.post("/v1/tasks/submit", json=self._submission("atask_fast", floor - 1).model_dump())
         assert resp.status_code == 400, resp.text
         assert "timeout_seconds" in resp.json()["detail"]
-        assert escrow.get_escrow_for_task("t-fast") is None
+        assert escrow.get_escrow_for_task("atask_fast") is None
 
     def test_at_floor_accepted(self, env, monkeypatch):
         client, _ = env
@@ -301,6 +309,6 @@ class TestMinTimeoutFloor:
         # No lock_tx → bookkeeping path; still exercises the floor check.
         resp = client.post(
             "/v1/tasks/submit",
-            json=self._submission("t-floor", settings.task_payment_min_timeout_seconds).model_dump(),
+            json=self._submission("atask_floor", settings.task_payment_min_timeout_seconds).model_dump(),
         )
         assert resp.status_code == 200, resp.text

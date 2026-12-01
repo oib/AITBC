@@ -99,14 +99,7 @@ class VerificationResponse(BaseModel):
 @router.post("/generate", response_model=ProofResponse, summary="Generate ZK proof")
 @rate_limit(rate=20, per=60)
 async def generate_proof(request: Request, req: GenerateProofRequest) -> ProofResponse:
-    """
-    Generate a zero-knowledge proof for AI computation.
-
-    This creates a privacy-preserving proof that:
-    - Computation was performed correctly
-    - Results match claimed output
-    - Without revealing computation details
-    """
+    """Generate a proof against a supported circuit; it does not establish job correctness."""
     try:
         zk_service = zk_proof_service
 

@@ -87,6 +87,23 @@ server {
         proxy_request_buffering off;
     }
 
+    # ── Hermes Agent: paid prompt runs — tight body cap (#3780) ─────
+    # Longest valid prompt is 100,000 chars (~600 KiB worst-case JSON);
+    # keep the edge from spooling a 500M body the container will reject.
+    # Rate limiting lives at the container nginx (aitbc_edge zone).
+    location /hermes/ {
+        client_max_body_size 768k;
+        proxy_pass http://aitbc_container;
+        proxy_http_version 1.1;
+        proxy_set_header Host $host;
+        proxy_set_header X-Real-IP $remote_addr;
+        proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
+        proxy_set_header X-Forwarded-Proto $scheme;
+        proxy_connect_timeout 60s;
+        proxy_send_timeout 3600s;
+        proxy_read_timeout 3600s;
+    }
+
     # ── Job API: long-running transcode/inference requests ────────────
     location /api/ {
         proxy_pass http://aitbc_container/api/;

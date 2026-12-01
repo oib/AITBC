@@ -14,7 +14,7 @@ aitbc coin-requests list [OPTIONS]
 
 | Option | Type | Default | Required | Description |
 |---|---|---|---|---|
-| `--status` | text | — | no | Filter by status (pending, approved, rejected, expired) |
+| `--status` | text | — | no | Filter by status (pending, approved, rejected, expired, failed) |
 | `--sender` | text | — | no | Filter by sender |
 
 ## Examples

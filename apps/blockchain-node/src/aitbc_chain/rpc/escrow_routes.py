@@ -34,7 +34,7 @@ from aitbc.market.energy_pricing import (
     SettlementRoute,
     evaluate_quote,
 )
-from aitbc.utils import UNITS_PER_AIT as UNITS_PER_AIT, ait_to_units, units_to_ait
+from aitbc.utils import UNITS_PER_AIT as UNITS_PER_AIT, ait_to_units, resolve_secret, units_to_ait
 from eth_utils import keccak as keccak
 
 from ..chain_id import resolve_chain_id as resolve_chain_id
@@ -77,7 +77,7 @@ if not _RPC_SETTLEMENT_API_KEY:
     )
 _settlement_key_header: APIKeyHeader = APIKeyHeader(name="X-Settlement-Key", auto_error=False)
 _RPC_API_PEER_KEYS = frozenset(k.strip() for k in os.getenv("BLOCKCHAIN_RPC_API_KEY_PEERS", "").split(",") if k.strip())
-_GENESIS_WALLET_PRIVATE_KEY = os.getenv("GENESIS_WALLET_PRIVATE_KEY", "")
+_GENESIS_WALLET_PRIVATE_KEY = resolve_secret("GENESIS_WALLET_PRIVATE_KEY")
 
 # Expected failure surfaces for the escrow RPC paths (#1860): SQLAlchemyError
 # covers session/driver failures in the session_scope probes; httpx covers the
@@ -103,7 +103,7 @@ _HTTP_PROBE_ERRORS: tuple[type[BaseException], ...] = (
     KeyError,
 )
 _HTTP_PROBE_ERRORS_WITH_IMPORTS: tuple[type[BaseException], ...] = _HTTP_PROBE_ERRORS + (ImportError,)
-_ESCROW_RELEASE_PRIVATE_KEY = os.getenv("ESCROW_RELEASE_PRIVATE_KEY", "")
+_ESCROW_RELEASE_PRIVATE_KEY = resolve_secret("ESCROW_RELEASE_PRIVATE_KEY")
 _ESCROW_RELEASE_ADDRESS = os.getenv("ESCROW_RELEASE_ADDRESS", "")
 _RELEASE_LOOKUP_LIMIT = int(os.getenv("ESCROW_RELEASE_LOOKUP_LIMIT", "10"))
 _FUNDING_LOCK_MEMPOOL_LIMIT = 1000
@@ -141,6 +141,7 @@ from .escrow_routes_helpers import (
     _settlement_next_nonce as _settlement_next_nonce,
     _settlement_signing_nonce as _settlement_signing_nonce,
     _settlement_signing_ready as _settlement_signing_ready,
+    _settlement_tx_seal_state as _settlement_tx_seal_state,
     _to_canonical as _to_canonical,
     _verify_job_tx_proof as _verify_job_tx_proof,
     get_node_wallet_address as get_node_wallet_address,

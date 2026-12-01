@@ -34,7 +34,7 @@ contract DisputeResolution1108Test is Test {
         rental.authorizeConsumer(consumer);
 
         // DisputeResolution must own the rental so its resolveDispute call lands.
-        disputes_ = new DisputeResolution(address(rental), address(0xB1), address(0xB2));
+        disputes_ = new DisputeResolution(address(rental));
         disputes_.authorizeArbitrator(arb1, 100);
         disputes_.authorizeArbitrator(arb2, 100);
         disputes_.authorizeArbitrator(arb3, 100);
@@ -173,7 +173,18 @@ contract DisputeResolution1108Test is Test {
         disputes_.assignArbitrators(0, arbs);
     }
 
+    /// #3628: escalation is only legal while the rental payout has NOT
+    /// settled — once round 1 pays out, funds already moved and an appeal
+    /// could only flip the record. These mechanics tests therefore run
+    /// the payout leg as a failure (panel contract no longer owns the
+    /// rental), which is exactly the path where escalation stays useful.
+    function _breakPayoutLeg() internal {
+        vm.prank(address(disputes_));
+        rental.transferOwnership(address(this));
+    }
+
     function test_EscalationResetsVoteSlate() public {
+        _breakPayoutLeg();
         _assign();
         vm.prank(arb1);
         disputes_.submitArbitrationVote(0, true, 60, "a");
@@ -186,5 +197,55 @@ contract DisputeResolution1108Test is Test {
         _assign();
         vm.prank(arb1);
         disputes_.submitArbitrationVote(0, true, 50, "round 2");
+    }
+
+    /// #3623: after escalation the REPLACED panel must not vote on the
+    /// appeal — arbitratorDisputes is append-only history, so the round-1
+    /// arbitrators used to pass the membership scan and decide it while
+    /// the new panel raced them. The current round's panel is now recorded
+    /// per dispute and cleared on escalation.
+    function test_ReplacedPanelLockedOutAfterEscalation() public {
+        _breakPayoutLeg(); // #3628: escalate only while the payout is unsettled
+        address arb4 = makeAddr("arb4");
+        address arb5 = makeAddr("arb5");
+        address arb6 = makeAddr("arb6");
+        disputes_.authorizeArbitrator(arb4, 100);
+        disputes_.authorizeArbitrator(arb5, 100);
+        disputes_.authorizeArbitrator(arb6, 100);
+
+        _assign(); // round 1: arb1/2/3
+        vm.prank(arb1);
+        disputes_.submitArbitrationVote(0, true, 60, "a");
+        vm.prank(arb2);
+        disputes_.submitArbitrationVote(0, true, 60, "b");
+        vm.prank(arb3);
+        disputes_.submitArbitrationVote(0, false, 60, "c");
+        (, , , , DisputeResolution.DisputeStatus st, , , , , , ) = disputes_.getDispute(0);
+        assertEq(uint256(st), uint256(DisputeResolution.DisputeStatus.Resolved));
+
+        disputes_.escalateDispute(0, "appeal");
+        // round 2 panel: entirely new arbitrators
+        address[] memory arbs2 = new address[](3);
+        arbs2[0] = arb4; arbs2[1] = arb5; arbs2[2] = arb6;
+        disputes_.assignArbitrators(0, arbs2);
+
+        // a replaced round-1 arbitrator is still in arbitratorDisputes
+        // history but must NOT be able to vote on the appeal
+        vm.prank(arb1);
+        vm.expectRevert("Arbitrator not assigned");
+        disputes_.submitArbitrationVote(0, true, 90, "stale panel vote");
+        vm.prank(arb2);
+        vm.expectRevert("Arbitrator not assigned");
+        disputes_.submitArbitrationVote(0, false, 90, "stale panel vote");
+
+        // the new panel votes and decides the appeal
+        vm.prank(arb4);
+        disputes_.submitArbitrationVote(0, true, 70, "r2-a");
+        vm.prank(arb5);
+        disputes_.submitArbitrationVote(0, true, 70, "r2-b");
+        vm.prank(arb6);
+        disputes_.submitArbitrationVote(0, false, 70, "r2-c");
+        (, , , , st, , , , , , ) = disputes_.getDispute(0);
+        assertEq(uint256(st), uint256(DisputeResolution.DisputeStatus.Resolved));
     }
 }

@@ -512,6 +512,8 @@ _SUPPORTED_JURISDICTIONS: list[dict[str, Any]] = [
         "name": "United States",
         "region": "global",
         "requirements": {
+            # not-money: static jurisdiction reference thresholds served as
+            # JSON; they are policy parameters, not settled amounts.
             "kyc_required": True,
             "aml_required": True,
             "tax_reporting": True,
@@ -525,6 +527,8 @@ _SUPPORTED_JURISDICTIONS: list[dict[str, Any]] = [
         "name": "European Union",
         "region": "global",
         "requirements": {
+            # not-money: static jurisdiction reference thresholds served as
+            # JSON; they are policy parameters, not settled amounts.
             "kyc_required": True,
             "aml_required": True,
             "gdpr_compliance": True,
@@ -538,6 +542,8 @@ _SUPPORTED_JURISDICTIONS: list[dict[str, Any]] = [
         "name": "Singapore",
         "region": "asia-pacific",
         "requirements": {
+            # not-money: static jurisdiction reference thresholds served as
+            # JSON; they are policy parameters, not settled amounts.
             "kyc_required": True,
             "aml_required": True,
             "tax_reporting": True,

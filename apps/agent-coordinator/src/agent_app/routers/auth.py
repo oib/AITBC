@@ -1,5 +1,4 @@
 from typing import Annotated, Any
-import hmac
 
 from fastapi import APIRouter, Body, Depends, Header, HTTPException, Request
 
@@ -21,35 +20,39 @@ logger = get_logger(__name__)
 router = APIRouter(prefix="/api/v1/auth", tags=["authentication"])
 
 
+_DEMO_PASSWORD_ENVS = {
+    "admin": "ADMIN_PASSWORD",
+    "operator": "OPERATOR_PASSWORD",
+    "user": "USER_PASSWORD",
+}
+
+_DEMO_USER_IDS = {
+    "admin": ("admin_001", Role.ADMIN),
+    "operator": ("operator_001", Role.OPERATOR),
+    "user": ("user_001", Role.USER),
+}
+
+
 def _resolve_demo_credentials(username: str, password: str) -> tuple[str, Role]:
-    """Map demo username/password env credentials to (user_id, role)."""
+    """Map demo username/password env credentials to (user_id, role).
+
+    Only the env var for the attempted username is required — a missing
+    unrelated password must not break every login. The misconfiguration
+    error is deliberately generic: naming which variable is unset leaks
+    deployment config to anonymous callers (#3433).
+    """
     import os
 
-    # Get passwords from environment (no hardcoded defaults)
-    admin_password = os.getenv("ADMIN_PASSWORD")
-    operator_password = os.getenv("OPERATOR_PASSWORD")
-    user_password = os.getenv("USER_PASSWORD")
+    from ..services.agent_auth import const_time_text_eq
 
-    if not admin_password:
-        raise HTTPException(status_code=500, detail="ADMIN_PASSWORD environment variable not configured")
-    if not operator_password:
-        raise HTTPException(status_code=500, detail="OPERATOR_PASSWORD environment variable not configured")
-    if not user_password:
-        raise HTTPException(status_code=500, detail="USER_PASSWORD environment variable not configured")
-
-    demo_users = {
-        "admin": admin_password,
-        "operator": operator_password,
-        "user": user_password,
-    }
-
-    # Validate credentials (timing-safe password comparison)
-    if username == "admin" and hmac.compare_digest(password, demo_users["admin"]):
-        return "admin_001", Role.ADMIN
-    if username == "operator" and hmac.compare_digest(password, demo_users["operator"]):
-        return "operator_001", Role.OPERATOR
-    if username == "user" and hmac.compare_digest(password, demo_users["user"]):
-        return "user_001", Role.USER
+    env_name = _DEMO_PASSWORD_ENVS.get(username)
+    if env_name is None:
+        raise HTTPException(status_code=401, detail="Invalid credentials")
+    expected = os.getenv(env_name)
+    if not expected:
+        raise HTTPException(status_code=503, detail="Authentication is not configured")
+    if const_time_text_eq(password, expected):  # #3428: bytes compare — non-ASCII can never raise
+        return _DEMO_USER_IDS[username]
     raise HTTPException(status_code=401, detail="Invalid credentials")
 
 

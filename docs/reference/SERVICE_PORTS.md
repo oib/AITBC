@@ -51,7 +51,7 @@ confirmed live reading. Verify with the `ss` command in the exposure policy.
 | Trading Service | 8104 | `/health` | `127.0.0.1` | Pinned in unit via `TRADING_BIND_HOST` |
 | Governance Service | 8105 | `/health` | `127.0.0.1` | Pinned in unit via `GOVERNANCE_BIND_HOST` |
 | Exchange API | 8106 | `/health` | `127.0.0.1` | Pinned in unit via `--host` |
-| Agent Coordinator | 8107 | `/health` | `127.0.0.1` | Pinned in unit via `AGENT_COORDINATOR_BIND_HOST` |
+| Agent Coordinator | 8107 | `/health` | `127.0.0.1` | Pinned in ExecStart via `--bind-host 127.0.0.1` (not overridden by EnvironmentFile) |
 | Wallet Daemon | 8108 | `/health` | `127.0.0.1` | Code default was already loopback (`settings.py`); now pinned in unit via `WALLET_BIND_HOST` |
 | Whisper Service | 8110 | `/health` | `127.0.0.1` | Pinned in unit via `WHISPER_BIND_HOST` |
 | Edge Service | 8111 | `/health` | `127.0.0.1` | Edge compute and dispatch (island/shop). Pinned in unit via `APP_HOST`; peers reach it via `EDGE_ADVERTISE_HOST` |
@@ -74,10 +74,7 @@ way the internal tier does. The blockchain node metrics exporter (added
 | Service | Port | Bind | Unit | Notes |
 |---------|------|------|------|-------|
 | Monitoring Service | 8002 | `127.0.0.1` | `aitbc-monitoring.service` | Metrics collection |
-| AI Engine | 8005 | `127.0.0.1` | `aitbc-ai.service` | `apps/ai-engine`; experimental |
-| Adaptive Learning | 8012 | `127.0.0.1` | `aitbc-learning.service` | `apps/ai-engine` |
-| Multi-Modal Agent | 8020 | `127.0.0.1` | `aitbc-multimodal.service` | `apps/ai-engine` |
-| Modality Optimization | 8021 | `127.0.0.1` | `aitbc-modality-optimization.service` | `apps/ai-engine` |
+| AI Engine | 8005 | `127.0.0.1` | `aitbc-ai.service` | `apps/ai-engine` examples job service; experimental |
 | Hermes Agent | 8270 | `127.0.0.1` | `aitbc-hermes-agent.service` | Pinned in unit via `HERMES_BIND_HOST` |
 | Blockchain Node Metrics | 9009 | `127.0.0.1` | `aitbc-blockchain-node.service` | `/metrics` from the chain main process; `AITBC_NODE_METRICS_HOST` pins the bind (`127.0.0.1` fleet-wide, Prometheus scrapes locally), `AITBC_NODE_METRICS_PORT` sets the port |
 
@@ -192,9 +189,6 @@ The historical port migrations (e.g. wallet `8015` â†’ `8108`, exchange `8001` â
 - Event Bridge: `apps/blockchain-event-bridge/aitbc-blockchain-event-bridge-wrapper.py` (`BIND_PORT=8205`)
 - Monitoring: `apps/monitoring-service/aitbc-monitoring.service` (`--host 127.0.0.1 --port 8002`)
 - AI Engine: `apps/ai-engine/aitbc-ai.service` (`--host 127.0.0.1 --port 8005`)
-- Adaptive Learning: `apps/ai-engine/aitbc-learning.service` (`--host 127.0.0.1 --port 8012`)
-- Multi-Modal Agent: `apps/ai-engine/aitbc-multimodal.service` (`--host 127.0.0.1 --port 8020`)
-- Modality Optimization: `apps/ai-engine/aitbc-modality-optimization.service` (`--host 127.0.0.1 --port 8021`)
 - Hermes Agent: `apps/hermes_agent/aitbc-hermes-agent.service` (`HERMES_PORT=8270`); bind from `apps/hermes_agent/main.py` (`HERMES_BIND_HOST` default `0.0.0.0`)
 - Island IPFS: `apps/ipfs/aitbc-island-ipfs.service` (`ISLAND_IPFS_{API,GATEWAY,SWARM}_PORT`)
 - Blockchain Node Metrics: `apps/blockchain-node/src/aitbc_chain/observability/exporters.py` (`AITBC_NODE_METRICS_HOST` default `0.0.0.0`, `AITBC_NODE_METRICS_PORT` default `9009`)

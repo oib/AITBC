@@ -1,34 +1,65 @@
 # wallet
 
-> **Skeleton stub** (generated June 2026, one line per field) — accurate as an orientation only. The service source and the page under `docs/apps/` are authoritative; expand this file when the service's behavior changes.
+AITBC wallet daemon — a single-chain (AITBC network) FastAPI service that
+manages encrypted keys, signs transactions, verifies receipts, and runs the
+bridge lanes (deposits, sell escrow, exchange settlement, withdrawals).
 
-## Status
+Runs in production as `aitbc-wallet.service` (`python -m wallet_app.main`,
+loopback `:8108` by default via `WALLET_BIND_HOST`/`WALLET_BIND_PORT`).
+Authoritative service doc: `docs/apps/wallet/wallet.md`.
 
-**active**
+## Surface
 
-## Description
+- **REST `/v1`** — wallets (`GET/POST /v1/wallets`, `/{id}/balance`,
+  `/unlock`, `/sign`, `/send` — send requires an `Idempotency-Key` header)
+  and receipts (`GET /v1/receipts/{job_id}`, `/history`).
+- **JSON-RPC `POST /v1/rpc`** — `receipts.verify_latest`,
+  `receipts.verify_history`, `wallet.list`, `wallet.create`, `wallet.unlock`,
+  `wallet.sign`.
+- **Bridge `/v1/bridge/*`** — deposit watch/verify/complete, sell quotes and
+  escrow status, withdrawals (build/estimate/submit), poll controls, admin
+  lists; **exchange `/v1/exchange/*`** — price feed and settlement status.
+- `GET /health`, `GET /ready` probes.
+- **Admin CLIs** (click, run as modules): `python -m
+  wallet_app.bridge.sell_admin`, `wallet_app.bridge.withdraw_admin`,
+  `wallet_app.bridge.exchange_settlement_admin`.
 
-Multi-chain wallet daemon with keystore management, transaction signing, and chain-aware operations. Supports multiple blockchain networks and asset types.
+## Auth
 
-## Node Type
+`/v1/wallets*` and the bridge/exchange admin routes require the admin API
+key as `X-API-Key` (`WALLET_API_KEY`, falling back to `COORDINATOR_API_KEY`;
+gated by `WALLET_AUTH_ENABLED`). Receipt verification routes are not
+admin-gated.
 
-all
+## Configuration (env)
 
-## GPU Required
+`HOST`/`PORT` or the `WALLET_BIND_HOST`/`WALLET_BIND_PORT` override,
+`WALLET_API_KEY`, `WALLET_AUTH_ENABLED`, `COORDINATOR_BASE_URL`,
+`COORDINATOR_API_KEY`, `BLOCKCHAIN_RPC_URL`, `WALLET_DIR`/`AITBC_WALLET_DIR`
+(keystore directory), `WALLET_IMPORT_PASSWORD` (startup auto-import of the
+treasury + file wallets), `TRUSTED_RECEIPT_KEY_IDS`,
+`AITBC_SPEND_POLICY_ENFORCE`, plus the `BRIDGE_*`/`ETH_*`/`EXCHANGE_*`
+per-lane flags read by `bridge/`.
 
-no
+## Crypto
 
-## Service
+Keystore encryption is Argon2id + XChaCha20-Poly1305
+(`crypto/encryption.py`); transaction signing uses ed25519 (PyNaCl).
+`keystore/persistent_service.py` is the persistent keystore backing the
+REST/JSON-RPC routes; `ledger_mock/sqlite_adapter.py` is the local ledger.
 
-1 systemd service(s): aitbc-wallet.service
+## Layout
 
-## Core Service
+`src/wallet_app/` — `main.py` (app + lifespan + probes), `api_rest.py`,
+`api_jsonrpc.py`, `settings.py`, `deps.py`, `security.py`, `spend_policy.py`,
+`keystore/`, `crypto/`, `receipts/`, `ledger_mock/`, `bridge/` (deposit
+watcher, price feed, sell-escrow lane, exchange-settlement lane, withdraw
+lane, admin CLIs).
 
-yes
+## Install
 
-## Source
-
-`src/` directory with 29 Python file(s)
-
----
-*Last updated: 2026-06-17*
+This package declares its runtime dependencies in `pyproject.toml`, but the
+supported deployment is the repo venv: the unit runs
+`/opt/aitbc/venv/bin/python -m wallet_app.main` with `PYTHONPATH` covering
+`apps/wallet/src` and `packages/py/*/src`. See `docs/apps/wallet/wallet.md`
+for local run instructions.

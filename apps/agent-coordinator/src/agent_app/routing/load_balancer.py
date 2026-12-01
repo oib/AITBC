@@ -9,8 +9,10 @@ import hashlib
 import json
 import sqlite3
 import statistics
+import time
 import uuid
 from collections import deque
+from collections.abc import Awaitable, Callable
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from enum import StrEnum
@@ -55,6 +57,73 @@ except ImportError:
 # everything in _OPS_ERRORS plus DBAPI/SQLAlchemy errors from aitbc.db.
 _STORE_ERRORS: tuple[type[Exception], ...] = _OPS_ERRORS + (sqlite3.Error, SQLAlchemyError)
 
+#: ``task_data`` keys that identify the caller/workflow for sticky routing —
+#: the first present wins. Callers wanting stickiness should set one of these
+#: (``affinity_key`` is the documented generic).
+_AFFINITY_KEYS = ("affinity_key", "routing_key", "sticky_key", "buyer_id", "client_id", "user_id", "session_id")
+
+#: Chunk size for the size-capped task-delivery response read (#3470).
+_DELIVERY_READ_CHUNK = 8192
+
+#: Per-task volatile fields excluded from the fallback routing-key hash —
+#: the old code hashed the whole ``task_data`` including the unique
+#: ``task_id``, so the same logical task never routed to the same agent
+#: twice (#3482).
+_VOLATILE_TASK_KEYS = frozenset({"task_id", "taskId", "id", "timestamp", "created_at", "nonce", "request_id"})
+
+#: #3471: a failed task delivery re-assigns to a different agent at most
+#: this many times per task — bounded so a fleet of dead agents cannot
+#: spin the distributor forever.
+_MAX_SEND_ATTEMPTS = 3
+#: #3471: consecutive send failures that bench an agent from eligibility,
+#: and how long the bench lasts. The cooldown self-heals agents whose
+#: endpoint recovers; a permanently dead agent simply re-fails into it.
+_SEND_FAILURE_LIMIT = 3
+_SEND_FAILURE_COOLDOWN_SECONDS = 300.0
+
+
+def _routing_key(task_data: dict[str, Any]) -> str:
+    """Stable routing key for CONSISTENT_HASH (#3482).
+
+    Explicit affinity fields win; otherwise hash ``task_data`` minus the
+    volatile per-task ids, so a retry of the same logical task still sticks
+    while genuinely different payloads spread across the agent set.
+    """
+    for key in _AFFINITY_KEYS:
+        value = task_data.get(key)
+        if isinstance(value, str) and value:
+            return f"{key}:{value}"
+    stable = {k: v for k, v in task_data.items() if k not in _VOLATILE_TASK_KEYS}
+    digest = hashlib.sha256(json.dumps(stable, sort_keys=True, default=str).encode()).hexdigest()
+    return f"payload:{digest[:32]}"
+
+
+def _same_address(a: str, b: str) -> bool:
+    """Case-insensitive address compare; unparseable input never matches."""
+    from aitbc.crypto.signature_recovery import canonical_address
+
+    try:
+        return canonical_address(a) == canonical_address(b)
+    except Exception:  # noqa: BLE001 - a non-address payee must not match any binding
+        return False
+
+
+def _usage_fraction(value: Any) -> float:
+    """#3483: normalize a reported usage metric to a ``[0, 1]`` fraction.
+
+    Agents report host metrics through ``PUT /agents/{id}/status`` as a
+    free-form ``dict[str, float]`` — some send fractions (``0.42``), some
+    percentages (``42.0``). Values above 1.0 are treated as percent so both
+    spellings land in the one unit every consumer assumes.
+    """
+    try:
+        number = float(value)
+    except (TypeError, ValueError):
+        return 0.0
+    if number > 1.0:
+        number /= 100.0
+    return max(0.0, min(1.0, number))
+
 
 class LoadBalancingStrategy(StrEnum):
     """Load balancing strategies"""
@@ -81,7 +150,12 @@ class TaskPriority(StrEnum):
 
 @dataclass
 class LoadMetrics:
-    """Agent load metrics"""
+    """Agent load metrics.
+
+    #3483: ``cpu_usage``/``memory_usage`` are fractions in ``[0, 1]`` — the
+    same unit ``_update_performance_score`` always assumed. ``_sync_agent_metrics``
+    normalizes agent-reported values (fraction or percent) into this unit.
+    """
 
     cpu_usage: float = 0.0
     memory_usage: float = 0.0
@@ -117,6 +191,9 @@ class TaskAssignment:
     response_time: float | None = None
     success: bool = False
     error_message: str | None = None
+    # #3473: caller identity that owns this task_id (unpaid-submit path);
+    # None for balancer-direct assignments and pre-#3473 rows.
+    submitter: str | None = None
 
     def to_dict(self) -> dict[str, Any]:
         return {
@@ -128,6 +205,7 @@ class TaskAssignment:
             "response_time": self.response_time,
             "success": self.success,
             "error_message": self.error_message,
+            "submitter": self.submitter,
         }
 
 
@@ -159,7 +237,6 @@ class LoadBalancer:
         self.task_assignments: dict[str, TaskAssignment] = {}
         self.assignment_history: deque[Any] = deque(maxlen=1000)
         self.round_robin_index = 0
-        self.consistent_hash_ring: dict[int, str] = {}
         self.prediction_models: dict[str, Any] = {}
         self.total_assignments = 0
         self.successful_assignments = 0
@@ -171,6 +248,11 @@ class LoadBalancer:
         self._max_assignments = 10_000
         self._assignment_timeout_seconds = 3600.0
         self._lock = asyncio.Lock()
+        # #3471: agent_id -> (consecutive send-failure streak, monotonic ts
+        # of the last failure). Feeds eligibility so an agent whose
+        # endpoint keeps failing deliveries loses its selection lead
+        # instead of re-winning every task at pending_tasks == 0.
+        self._send_failures: dict[str, tuple[int, float]] = {}
         if assignment_store is not None:
             self._load_assignments_from_store()
 
@@ -266,18 +348,28 @@ class LoadBalancer:
         task_data: dict[str, Any],
         requirements: dict[str, Any] | None = None,
         chain_id: str | None = None,
+        exclude_agents: set[str] | None = None,
+        submitter: str | None = None,
+        payout_agent: str | None = None,
     ) -> str | None:
-        """Assign task to best available agent"""
+        """Assign task to best available agent.
+
+        ``exclude_agents`` (#3471) removes agents that already failed this
+        task's delivery from the candidate set, so a retry cannot re-pick
+        the agent that just failed the send. ``payout_agent`` (#3475) is
+        the escrow payee wallet — together with ``task_data.to_agent`` it
+        hard-pins the assignment to the hired provider.
+
+        #3473: idempotent per ``task_id`` — a replay while the assignment
+        is still pending returns the live assignee instead of minting a
+        second record (which used to leak the overwritten agent's
+        ``pending_tasks`` slot forever). A terminal record may be replaced:
+        its slot was already released by complete/fail/expire, so counters
+        stay consistent. ``submitter`` records the caller identity that
+        owns the task_id for the unpaid-submit ownership check.
+        """
         async with self._lock:
             try:
-                eligible_agents = await self._find_eligible_agents(task_data, requirements, chain_id=chain_id)
-                if not eligible_agents:
-                    logger.warning("No eligible agents found for task assignment")
-                    return None
-                selected_agent = self._select_agent(eligible_agents, task_data)
-                if not selected_agent:
-                    logger.warning("No agent selected for task assignment")
-                    return None
                 # #1749: correlate the assignment with the caller-visible
                 # task_id (the id the escrow layer and /tasks/{id}/complete
                 # key on) so the completion endpoints can find it. The id is
@@ -286,7 +378,38 @@ class LoadBalancer:
                 caller_task_id = task_data.get("task_id")
                 task_id = str(caller_task_id) if caller_task_id else str(uuid.uuid4())
                 task_data["task_id"] = task_id
-                assignment = TaskAssignment(task_id=task_id, agent_id=selected_agent, assigned_at=datetime.now(UTC))
+                existing = self.task_assignments.get(task_id)
+                if existing is not None and existing.status == "pending":
+                    if submitter and existing.submitter and submitter != existing.submitter:
+                        logger.warning(
+                            "Refusing task_id %s reuse: submitter %s does not own pending assignment",
+                            task_id,
+                            submitter,
+                        )
+                        return None
+                    logger.info(
+                        "Task %s already has a pending assignment to %s — reusing (#3473)",
+                        task_id,
+                        existing.agent_id,
+                    )
+                    return existing.agent_id
+                eligible_agents = await self._find_eligible_agents(
+                    task_data, requirements, chain_id=chain_id, exclude_agents=exclude_agents
+                )
+                eligible_agents = self._apply_hire_pin(eligible_agents, task_data, payout_agent)
+                if not eligible_agents:
+                    logger.warning("No eligible agents found for task assignment")
+                    return None
+                selected_agent = self._select_agent(eligible_agents, task_data)
+                if not selected_agent:
+                    logger.warning("No agent selected for task assignment")
+                    return None
+                assignment = TaskAssignment(
+                    task_id=task_id,
+                    agent_id=selected_agent,
+                    assigned_at=datetime.now(UTC),
+                    submitter=submitter,
+                )
                 self.task_assignments[task_id] = assignment
                 self._persist_assignment(assignment)
                 self.assignment_history.append(assignment)
@@ -311,7 +434,18 @@ class LoadBalancer:
                 logger.warning("Task assignment %s not found", task_id)
                 return
             assignment = self.task_assignments[task_id]
+            if assignment.status != "pending":
+                # #3477: only a pending assignment may settle — a late
+                # duplicate report must not re-decrement pending_tasks
+                # or double-count completed/failed (e.g. an escrow that
+                # outlived the 1 h assignment timeout).
+                return
             assignment.completed_at = datetime.now(UTC)
+            # #3483: no caller passes response_time — measure the real
+            # assign→report round-trip so avg_response_time (and therefore
+            # LEAST_RESPONSE_TIME) reflects delivery instead of staying 0.
+            if response_time is None:
+                response_time = (assignment.completed_at - assignment.assigned_at).total_seconds()
             # #1749: a failed task is not "completed" — keep real states so
             # stats and any future reaper can tell them apart.
             assignment.status = "completed" if success else "failed"
@@ -343,6 +477,29 @@ class LoadBalancer:
         """Mark an assignment failed (send error, agent report, expiry)."""
         self.complete_task(task_id, success=False, error_message=error_message)
 
+    def record_send_failure(self, agent_id: str) -> None:
+        """Count a task-delivery failure against ``agent_id`` (#3471).
+
+        ``pending_tasks`` is decremented back by ``fail_task``, so without
+        this an agent whose endpoint is dead re-wins every later selection
+        at load 0. The streak benches the agent from eligibility once it
+        reaches ``_SEND_FAILURE_LIMIT``; ``_send_failure_active`` applies
+        the cooldown so a recovered endpoint gets another chance.
+        """
+        streak, _ = self._send_failures.get(agent_id, (0, 0.0))
+        self._send_failures[agent_id] = (streak + 1, time.monotonic())
+
+    def record_send_success(self, agent_id: str) -> None:
+        """Clear ``agent_id``'s consecutive delivery-failure streak (#3471)."""
+        self._send_failures.pop(agent_id, None)
+
+    def _send_failure_active(self, agent_id: str) -> bool:
+        """True while ``agent_id`` is benched for repeated send failures."""
+        entry = self._send_failures.get(agent_id)
+        if entry is None or entry[0] < _SEND_FAILURE_LIMIT:
+            return False
+        return (time.monotonic() - entry[1]) < _SEND_FAILURE_COOLDOWN_SECONDS
+
     def get_assignment(self, task_id: str) -> TaskAssignment | None:
         """Return the pending-or-terminal assignment record for ``task_id``."""
         return self.task_assignments.get(task_id)
@@ -353,9 +510,37 @@ class LoadBalancer:
         #1749: assignments had no reaper — an agent that never reported left
         ``pending_tasks`` elevated forever, eventually exhausting capacity.
         """
+        expired = self._expire_stale_assignments(max_age_seconds)
+        for assignment in expired:
+            self._persist_assignment(assignment)
+        return [assignment.task_id for assignment in expired]
+
+    def expire_stale_assignments_deferred(
+        self, max_age_seconds: float | None = None
+    ) -> tuple[list[str], list[TaskAssignment]]:
+        """#3467: like ``expire_stale_assignments`` but leaves the store writes
+        to the caller — the lifespan sweep runs the scan on the event loop
+        (balancer state must not mutate off-loop, #3477) and hands the
+        returned records to ``persist_assignments`` inside ``to_thread``.
+        """
+        expired = self._expire_stale_assignments(max_age_seconds)
+        return [assignment.task_id for assignment in expired], expired
+
+    def persist_assignments(self, assignments: list[TaskAssignment]) -> None:
+        """Best-effort store writes for assignments already marked terminal."""
+        for assignment in assignments:
+            self._persist_assignment(assignment)
+
+    def _expire_stale_assignments(self, max_age_seconds: float | None = None) -> list[TaskAssignment]:
+        """Mark stale pending assignments terminal; return them unpersisted.
+
+        Mutates only in-memory balancer state, so it is safe to call on the
+        event loop; callers needing the SQLite writes go through
+        ``_persist_assignment``/``persist_assignments`` (optionally off-loop).
+        """
         timeout = self._assignment_timeout_seconds if max_age_seconds is None else max_age_seconds
         now = datetime.now(UTC)
-        expired: list[str] = []
+        expired: list[TaskAssignment] = []
         for task_id, assignment in list(self.task_assignments.items()):
             if assignment.status != "pending":
                 continue
@@ -371,8 +556,7 @@ class LoadBalancer:
                 metrics.pending_tasks = max(0, metrics.pending_tasks - 1)
                 metrics.failed_tasks += 1
             self.failed_assignments += 1
-            self._persist_assignment(assignment)
-            expired.append(task_id)
+            expired.append(assignment)
             logger.warning("Task assignment %s timed out waiting for agent %s", task_id, agent_id)
         return expired
 
@@ -395,6 +579,41 @@ class LoadBalancer:
             self.task_assignments.pop(assignment.task_id, None)
             self._delete_assignment(assignment.task_id)
 
+    def _apply_hire_pin(self, eligible_agents: list[str], task_data: dict[str, Any], payout_agent: str | None) -> list[str]:
+        """#3475: a hire names its provider — pin routing to it.
+
+        ``task_data.to_agent`` is the provider's registry id and
+        ``payout_agent`` the escrow payee wallet. Either, when present, is a
+        hard filter: the task may only go to an agent that is the named
+        provider AND (when a payee is known) cryptographically bound to
+        that wallet via ``identity_address``. Routing a hire to any other
+        registrant leaks the buyer's ``task_data`` (payload CID, buyer
+        agent, model) to an agent that can never be paid — fail the
+        assignment instead.
+        """
+        pinned = task_data.get("to_agent")
+        if not pinned and not payout_agent:
+            return eligible_agents
+        kept: list[str] = []
+        for agent_id in eligible_agents:
+            if pinned and agent_id != str(pinned):
+                continue
+            if payout_agent:
+                info = self.registry.get_agent_by_id(agent_id)
+                identity = info.identity_address if info else None
+                if not identity or not _same_address(identity, payout_agent):
+                    continue
+            kept.append(agent_id)
+        if len(kept) != len(eligible_agents):
+            logger.info(
+                "Hire pin filtered %s eligible agents to %s (to_agent=%s, payout_agent=%s)",
+                len(eligible_agents),
+                kept,
+                pinned,
+                payout_agent,
+            )
+        return kept
+
     @staticmethod
     def _build_discovery_query(requirements: dict[str, Any] | None, chain_id: str | None) -> dict[str, Any]:
         """Build the registry discovery query for a task's requirements."""
@@ -410,30 +629,68 @@ class LoadBalancer:
 
     def _is_agent_eligible(self, agent_id: str) -> bool:
         """Load/capacity check for one discovered agent."""
-        logger.info("Checking agent %s for eligibility", agent_id)
+        logger.debug("Checking agent %s for eligibility", agent_id)
+        if self._send_failure_active(agent_id):
+            logger.debug("Agent %s benched: consecutive task-delivery failures (#3471)", agent_id)
+            return False
         if agent_id in self.agent_weights:
             weight = self.agent_weights[agent_id]
             current_load = self._get_agent_load(agent_id)
-            logger.info("Agent %s: in agent_weights, load=%s, capacity=%s", agent_id, current_load, weight.capacity)
+            logger.debug("Agent %s: in agent_weights, load=%s, capacity=%s", agent_id, current_load, weight.capacity)
             return current_load < weight.capacity
         metrics = self.agent_metrics.get(agent_id, LoadMetrics())
-        logger.info("Agent %s: not in agent_weights, pending_tasks=%s", agent_id, metrics.pending_tasks)
+        logger.debug("Agent %s: not in agent_weights, pending_tasks=%s", agent_id, metrics.pending_tasks)
         return metrics.pending_tasks < 100
+
+    def _sync_agent_metrics(self, agents: list[Any]) -> None:
+        """#3483: feed host metrics from the registry — the one store agents
+        actually write (``PUT /agents/{id}/status`` → ``load_metrics``) — and
+        prune ``agent_metrics`` for agents that are no longer registered so
+        ``active_agents`` stops over-reporting.
+
+        The balancer keeps ownership of the task counters
+        (pending/completed/failed) and ``avg_response_time``; only the
+        host-resource fields are synced. Values are normalized to the
+        ``[0, 1]`` fraction unit via ``_usage_fraction``.
+        """
+        registered = set(self.registry.agents)
+        for stale_id in [agent_id for agent_id in self.agent_metrics if agent_id not in registered]:
+            del self.agent_metrics[stale_id]
+        for stale_id in [agent_id for agent_id in self._send_failures if agent_id not in registered]:
+            del self._send_failures[stale_id]
+        now = datetime.now(UTC)
+        for agent_info in agents:
+            reported = agent_info.load_metrics or {}
+            metrics = self.agent_metrics.setdefault(agent_info.agent_id, LoadMetrics())
+            metrics.cpu_usage = _usage_fraction(reported.get("cpu_usage", 0.0))
+            metrics.memory_usage = _usage_fraction(reported.get("memory_usage", 0.0))
+            metrics.last_updated = now
 
     async def _find_eligible_agents(
         self,
         task_data: dict[str, Any],
         requirements: dict[str, Any] | None = None,
         chain_id: str | None = None,
+        exclude_agents: set[str] | None = None,
     ) -> list[str]:
         """Find eligible agents for task"""
         logger.debug("_find_eligible_agents() called")
         try:
             query = self._build_discovery_query(requirements, chain_id)
             agents = await self.registry.discover_agents(query)
-            logger.info("Found %s agents from registry with query %s", len(agents), query)
-            eligible_agents = [agent.agent_id for agent in agents if self._is_agent_eligible(agent.agent_id)]
-            logger.info("Eligible agents after filtering: %s", eligible_agents)
+            self._sync_agent_metrics(agents)
+            logger.debug("Found %s agents from registry with query %s", len(agents), query)
+            # #3471: eligibility requires a deliverable http endpoint —
+            # task delivery is an HTTP POST to /tasks/execute, so an agent
+            # without one can only ever win the assignment and then fail
+            # the send (CLI/SDK registrations carry empty endpoints).
+            excluded = exclude_agents or set()
+            eligible_agents = [
+                agent.agent_id
+                for agent in agents
+                if agent.endpoints.get("http") and agent.agent_id not in excluded and self._is_agent_eligible(agent.agent_id)
+            ]
+            logger.debug("Eligible agents after filtering: %s", eligible_agents)
             logger.debug("Returning %s eligible agents", len(eligible_agents))
             return eligible_agents
         except _OPS_ERRORS as e:
@@ -528,9 +785,12 @@ class LoadBalancer:
         selected_agent = None
         for agent_id in agents:
             metrics = self.agent_metrics.get(agent_id, LoadMetrics())
-            cpu_score = max(0, 100 - metrics.cpu_usage)
-            memory_score = max(0, 100 - metrics.memory_usage)
-            resource_score = (cpu_score + memory_score) / 2
+            # #3483: cpu/memory are [0, 1] fractions — the same unit
+            # _update_performance_score uses (previously this read them as
+            # percentages while the score path read fractions).
+            cpu_avail = max(0.0, 1.0 - metrics.cpu_usage)
+            memory_avail = max(0.0, 1.0 - metrics.memory_usage)
+            resource_score = (cpu_avail + memory_avail) / 2
             weight = self.agent_weights.get(agent_id, AgentWeight(agent_id=agent_id))
             final_score = resource_score * weight.performance_score
             if final_score > best_score:
@@ -585,25 +845,29 @@ class LoadBalancer:
             base_score = base_score * 0.7 + success_rate * 0.3
         return base_score
 
-    def _consistent_hash_selection(self, agents: list[str], task_data: dict[str, Any]) -> str:
-        """Consistent hash selection for sticky routing"""
-        hash_key = json.dumps(task_data, sort_keys=True)
-        hash_value = int(hashlib.sha256(hash_key.encode()).hexdigest(), 16)
-        if not self.consistent_hash_ring:
-            self._build_hash_ring(agents)
-        for hash_pos in sorted(self.consistent_hash_ring.keys()):
-            if hash_value <= hash_pos:
-                return self.consistent_hash_ring[hash_pos]
-        return self.consistent_hash_ring[min(self.consistent_hash_ring.keys())]
+    def _consistent_hash_selection(self, agents: list[str], task_data: dict[str, Any]) -> str | None:
+        """#3482: rendezvous (highest-random-weight) hashing over the CURRENT
+        eligible list on every call — no stored ring.
 
-    def _build_hash_ring(self, agents: list[str]) -> None:
-        """Build consistent hash ring"""
-        self.consistent_hash_ring = {}
+        The old ring was built once from the first call's eligible agents and
+        picks were never re-checked against the current list, so newly
+        registered agents never got work while unregistered, INACTIVE,
+        wrong-chain or over-capacity agents kept being chosen (and the send
+        then failed or delivered to a dead agent). Recomputing per call is
+        O(N) hashes instead of sorting 100×N ring keys, and the pick is
+        always a member of ``agents``.
+        """
+        if not agents:
+            return None
+        routing_key = _routing_key(task_data)
+        best_agent: str | None = None
+        best_hash = -1
         for agent_id in agents:
-            for i in range(100):
-                virtual_key = f"{agent_id}:{i}"
-                hash_value = int(hashlib.sha256(virtual_key.encode()).hexdigest(), 16)
-                self.consistent_hash_ring[hash_value] = agent_id
+            value = int(hashlib.sha256(f"{routing_key}:{agent_id}".encode()).hexdigest(), 16)
+            if value > best_hash:
+                best_hash = value
+                best_agent = agent_id
+        return best_agent
 
     def get_load_balancing_stats(self) -> dict[str, Any]:
         """Get load balancing statistics"""
@@ -644,7 +908,18 @@ class LoadBalancer:
 class TaskDistributor:
     """Task distributor with advanced load balancing"""
 
-    def __init__(self, load_balancer: LoadBalancer, payment_escrow: Any = None) -> None:
+    def __init__(
+        self,
+        load_balancer: LoadBalancer,
+        payment_escrow: Any = None,
+        *,
+        queue_max_depth: int | None = None,
+        delivery_concurrency: int | None = None,
+        delivery_timeout: float | None = None,
+        delivery_max_response_bytes: int | None = None,
+    ) -> None:
+        from ..config import settings as _settings
+
         self.load_balancer = load_balancer
         # #3027: optional PaymentEscrow — when wired, each created assignment
         # tombstones the task's escrow rows (``was_distributed_at``) so the
@@ -652,13 +927,30 @@ class TaskDistributor:
         # bounded assignment map evicting the record. The lifespan sets this
         # after construction: escrow init runs later than the distributor.
         self.payment_escrow = payment_escrow
+        # #3470: every queue and every in-flight delivery is bounded — an
+        # unbounded queue is unbounded memory, and an unbounded serial loop
+        # lets one self-registered agent stall distribution for all buyers.
+        self._queue_max_depth = queue_max_depth if queue_max_depth is not None else _settings.task_queue_max_depth
+        self._delivery_timeout = delivery_timeout if delivery_timeout is not None else _settings.task_delivery_timeout_seconds
+        self._delivery_max_response_bytes = (
+            delivery_max_response_bytes
+            if delivery_max_response_bytes is not None
+            else _settings.task_delivery_max_response_bytes
+        )
+        self._delivery_slots = asyncio.Semaphore(
+            delivery_concurrency if delivery_concurrency is not None else _settings.task_distribution_concurrency
+        )
+        self._inflight_workers: set[asyncio.Task[None]] = set()
         self.task_queue: asyncio.Queue[Any] = asyncio.Queue()
         self.priority_queues: dict[TaskPriority, asyncio.Queue[Any]] = {
-            TaskPriority.URGENT: asyncio.Queue(),
-            TaskPriority.CRITICAL: asyncio.Queue(),
-            TaskPriority.HIGH: asyncio.Queue(),
-            TaskPriority.NORMAL: asyncio.Queue(),
-            TaskPriority.LOW: asyncio.Queue(),
+            priority: asyncio.Queue(maxsize=self._queue_max_depth)
+            for priority in (
+                TaskPriority.URGENT,
+                TaskPriority.CRITICAL,
+                TaskPriority.HIGH,
+                TaskPriority.NORMAL,
+                TaskPriority.LOW,
+            )
         }
         # AUDIT-RETRY (#1576): submit_task signals this event so the
         # distribution loop sleeps while all queues are empty instead of
@@ -668,6 +960,7 @@ class TaskDistributor:
             "tasks_distributed": 0,
             "tasks_completed": 0,
             "tasks_failed": 0,
+            "tasks_rejected_queue_full": 0,
             "avg_distribution_time": 0.0,
         }
 
@@ -677,18 +970,45 @@ class TaskDistributor:
         priority: TaskPriority = TaskPriority.NORMAL,
         requirements: dict[str, Any] | None = None,
         chain_id: str | None = None,
-    ) -> None:
-        """Submit task for distribution"""
+        submitter: str | None = None,
+        payout_agent: str | None = None,
+        on_distribution_failed: Callable[[], Awaitable[None]] | None = None,
+    ) -> bool:
+        """Submit task for distribution.
+
+        Returns ``False`` when the priority queue is at its bound (#3470) —
+        the caller must refuse the submission (and refund any escrow)
+        rather than silently drop the task. ``submitter`` is the caller
+        identity recorded on the assignment for the #3473 ownership check;
+        ``payout_agent`` is the #3475 escrow payee forwarded to assignment.
+        ``on_distribution_failed`` (#3384) is awaited once when the queued
+        task can never be delivered — no eligible agent or every send
+        attempt failed — so the submitter can refund a locked escrow
+        instead of stranding buyer funds until the timeout sweep.
+        """
         task_info = {
             "task_data": task_data,
             "priority": priority,
             "requirements": requirements,
             "chain_id": chain_id,
+            "submitter": submitter,
+            "payout_agent": payout_agent,
             "submitted_at": datetime.now(UTC),
+            "on_distribution_failed": on_distribution_failed,
         }
-        await self.priority_queues[priority].put(task_info)
+        try:
+            self.priority_queues[priority].put_nowait(task_info)
+        except asyncio.QueueFull:
+            self.distribution_stats["tasks_rejected_queue_full"] += 1
+            logger.warning(
+                "Rejecting task submission: %s queue full at %d entries (#3470)",
+                priority.value,
+                self._queue_max_depth,
+            )
+            return False
         self._work_event.set()  # noqa: unawaited-async — asyncio.Event.set() is synchronous
         logger.info("Task submitted with priority %s", priority.value)
+        return True
 
     async def start_distribution(self) -> None:
         """Start task distribution loop"""
@@ -711,7 +1031,15 @@ class TaskDistributor:
                     except asyncio.QueueEmpty:
                         continue
                 if task_info:
-                    await self._distribute_task(task_info)
+                    # #3470: distribution itself stays on this single loop,
+                    # but the agent-facing send runs on a bounded worker —
+                    # the loop only waits for a free slot, never for an
+                    # agent's HTTP endpoint. Saturation backpressures into
+                    # the bounded priority queues via submit_task.
+                    await self._delivery_slots.acquire()
+                    worker = asyncio.create_task(self._run_distribution(task_info))
+                    self._inflight_workers.add(worker)
+                    worker.add_done_callback(self._inflight_workers.discard)
                     continue
                 # All queues empty: sleep until submit_task signals. The
                 # clear-then-recheck closes the lost-wakeup window.
@@ -722,16 +1050,56 @@ class TaskDistributor:
                 logger.error("Error in distribution loop: %s", e)
                 await asyncio.sleep(1)
 
+    async def _run_distribution(self, task_info: dict[str, Any]) -> None:
+        """Run one distribution on a delivery slot; always release it (#3470)."""
+        try:
+            await self._distribute_task(task_info)
+        except Exception:  # noqa: BLE001 - worker isolation: one bad task must not kill the pool
+            logger.exception(
+                "Distribution worker failed for task %s",
+                task_info.get("task_data", {}).get("task_id"),
+            )
+        finally:
+            self._delivery_slots.release()  # noqa: unawaited-async — asyncio.Semaphore.release() is synchronous
+
     async def _distribute_task(self, task_info: dict[str, Any]) -> None:
-        """Distribute a single task"""
+        """Distribute a single task.
+
+        #3471: a failed send no longer drops the task — the assignment is
+        retried against a different agent (up to ``_MAX_SEND_ATTEMPTS``,
+        excluding agents that already failed this task) before the task is
+        counted failed. Each failed attempt still fails its assignment so
+        capacity accounting stays truthful (#1749).
+        """
         start_time = datetime.now(UTC)
         try:
-            agent_id = await self.load_balancer.assign_task(
-                task_info["task_data"],
-                task_info["requirements"],
-                chain_id=task_info.get("chain_id"),
-            )
-            if agent_id:
+            # #3473: a caller-chosen task_id that already has a pending
+            # assignment is owned by the distribution pipeline — sending
+            # again would deliver the task twice. Terminal records fall
+            # through: a failed/expired assignment may be resubmitted.
+            caller_task_id = task_info["task_data"].get("task_id")
+            if caller_task_id is not None:
+                existing = self.load_balancer.get_assignment(str(caller_task_id))
+                if existing is not None and existing.status == "pending":
+                    logger.info(
+                        "Task %s already has a pending assignment to %s — skipping duplicate send (#3473)",
+                        caller_task_id,
+                        existing.agent_id,
+                    )
+                    return
+            excluded_agents: set[str] = set()
+            send_success = False
+            for attempt in range(1, _MAX_SEND_ATTEMPTS + 1):
+                agent_id = await self.load_balancer.assign_task(
+                    task_info["task_data"],
+                    task_info["requirements"],
+                    chain_id=task_info.get("chain_id"),
+                    exclude_agents=excluded_agents,
+                    submitter=task_info.get("submitter"),
+                    payout_agent=task_info.get("payout_agent"),
+                )
+                if not agent_id:
+                    break
                 # assign_task writes the correlated task_id back into
                 # task_data; fall back to a fresh id for safety.
                 assignment_task_id = str(task_info["task_data"].get("task_id") or uuid.uuid4())
@@ -749,20 +1117,31 @@ class TaskDistributor:
                 )
                 send_success = await self._send_task_to_agent(agent_id, task_message)
                 if send_success:
+                    self.load_balancer.record_send_success(agent_id)
                     self.distribution_stats["tasks_distributed"] += 1
+                    break
+                # #1749: a failed send used to leave pending_tasks
+                # elevated forever — fail the assignment so capacity
+                # accounting stays truthful.
+                logger.warning("Failed to send task to agent %s (attempt %d/%d)", agent_id, attempt, _MAX_SEND_ATTEMPTS)
+                self.load_balancer.record_send_failure(agent_id)
+                self.load_balancer.fail_task(assignment_task_id, error_message="send_failed")
+                excluded_agents.add(agent_id)
+            if not send_success:
+                if excluded_agents:
+                    logger.warning(
+                        "Task delivery failed on all %d attempt(s); agents tried: %s",
+                        _MAX_SEND_ATTEMPTS,
+                        sorted(excluded_agents),
+                    )
                 else:
-                    # #1749: a failed send used to leave pending_tasks
-                    # elevated forever — fail the assignment so capacity
-                    # accounting stays truthful.
-                    logger.warning("Failed to send task to agent %s", agent_id)
-                    self.load_balancer.fail_task(assignment_task_id, error_message="send_failed")
-                    self.distribution_stats["tasks_failed"] += 1
-            else:
-                logger.warning("Failed to distribute task: no suitable agent found")
+                    logger.warning("Failed to distribute task: no suitable agent found")
                 self.distribution_stats["tasks_failed"] += 1
+                await self._notify_distribution_failed(task_info)
         except _OPS_ERRORS as e:
             logger.error("Error distributing task: %s", e)
             self.distribution_stats["tasks_failed"] += 1
+            await self._notify_distribution_failed(task_info)
         finally:
             distribution_time = (datetime.now(UTC) - start_time).total_seconds()
             total_distributed = self.distribution_stats["tasks_distributed"]
@@ -771,6 +1150,26 @@ class TaskDistributor:
                 / total_distributed
                 if total_distributed > 0
                 else distribution_time
+            )
+
+    async def _notify_distribution_failed(self, task_info: dict[str, Any]) -> None:
+        """Await the submitter's failure callback once (#3384).
+
+        The callback owns the refund policy (the router's
+        ``_refund_escrow_after_failed_distribution``); the distributor only
+        guarantees it runs on every terminal delivery failure — no eligible
+        agent, all send attempts failed, or a distribution exception. A
+        callback error must never kill the worker loop.
+        """
+        callback = task_info.get("on_distribution_failed")
+        if callback is None:
+            return
+        try:
+            await callback()
+        except Exception:  # noqa: BLE001 - containment: the worker survives a bad callback
+            logger.exception(
+                "distribution-failed callback raised for task %s",
+                task_info.get("task_data", {}).get("task_id"),
             )
 
     def _mark_escrows_distributed(self, task_id: str) -> None:
@@ -818,18 +1217,47 @@ class TaskDistributor:
                 return obj
 
             message_dict["payload"] = convert_datetime(message_dict["payload"])
-            import httpx
-
-            async with httpx.AsyncClient(timeout=5.0) as client:
-                response = await client.post(f"{http_endpoint}/tasks/execute", json=message_dict)
-                if response.status_code in (200, 201, 202):
-                    logger.info("Task sent successfully to agent %s", agent_id)
-                    return True
-                else:
-                    logger.error("Failed to send task to agent %s: %s", agent_id, response.status_code)
-                    return False
+            return await self._post_task_delivery(http_endpoint, message_dict, agent_id)
         except _OPS_ERRORS as e:
             logger.error("Error sending task to agent %s: %s", agent_id, e)
+            return False
+
+    async def _post_task_delivery(self, http_endpoint: str, message_dict: dict[str, Any], agent_id: str) -> bool:
+        """POST the task message with a hard total deadline and a streamed,
+        size-capped response read (#3470).
+
+        httpx timeouts are per-phase — a slow-drip response resets the read
+        timeout on every chunk, so ``asyncio.timeout`` is the real deadline.
+        The body is consumed in chunks and aborted past
+        ``_delivery_max_response_bytes`` instead of being buffered whole.
+        """
+        import httpx
+
+        try:
+            async with asyncio.timeout(self._delivery_timeout):
+                async with httpx.AsyncClient(timeout=self._delivery_timeout) as client:
+                    async with client.stream("POST", f"{http_endpoint}/tasks/execute", json=message_dict) as response:
+                        if response.status_code not in (200, 201, 202):
+                            logger.error("Failed to send task to agent %s: %s", agent_id, response.status_code)
+                            return False
+                        received = 0
+                        async for chunk in response.aiter_bytes(_DELIVERY_READ_CHUNK):
+                            received += len(chunk)
+                            if received > self._delivery_max_response_bytes:
+                                logger.error(
+                                    "Task delivery response from agent %s exceeded %d bytes — aborting (#3470)",
+                                    agent_id,
+                                    self._delivery_max_response_bytes,
+                                )
+                                return False
+            logger.info("Task sent successfully to agent %s", agent_id)
+            return True
+        except TimeoutError:
+            logger.error(
+                "Task delivery to agent %s exceeded %.1fs total deadline (#3470)",
+                agent_id,
+                self._delivery_timeout,
+            )
             return False
 
     # #1749: ``_simulate_task_completion`` removed — it was dead code and the
@@ -849,15 +1277,37 @@ class TaskDistributor:
         """Get sizes of all priority queues"""
         return {priority.value: queue.qsize() for priority, queue in self.priority_queues.items()}
 
-    def clear_queue(self, priority: TaskPriority) -> int:
-        """Clear all tasks from a priority queue"""
+    def clear_queue(self, priority: TaskPriority) -> list[dict[str, Any]]:
+        """Clear all tasks from a priority queue, returning the drained items.
+
+        #3395: the caller needs the items — a queued task can carry a locked
+        # escrow whose ``on_distribution_failed`` refund must still run, or
+        clearing the queue strands buyer funds until the timeout sweep.
+        """
         queue = self.priority_queues[priority]
-        cleared_count = 0
+        cleared: list[dict[str, Any]] = []
         while not queue.empty():
             try:
-                queue.get_nowait()
-                cleared_count += 1
+                cleared.append(queue.get_nowait())
             except asyncio.QueueEmpty:
                 break
-        logger.info("Cleared %s tasks from %s queue", cleared_count, priority.value)
-        return cleared_count
+        logger.info("Cleared %s tasks from %s queue", len(cleared), priority.value)
+        return cleared
+
+
+async def refund_cleared_tasks(cleared: list[dict[str, Any]], *, priority: str) -> int:
+    """Run each drained task's ``on_distribution_failed`` refund (#3395).
+
+    A cleared task can carry a locked escrow; dropping it without running
+    the refund strands buyer funds until the timeout sweep. One bad refund
+    must not strand the rest.
+    """
+    for item in cleared:
+        callback = item.get("on_distribution_failed") if isinstance(item, dict) else None
+        if callback is None:
+            continue
+        try:
+            await callback()
+        except Exception:  # noqa: BLE001 - one bad refund must not strand the rest
+            logger.exception("Queue-clear refund callback failed for %s task", priority)
+    return len(cleared)

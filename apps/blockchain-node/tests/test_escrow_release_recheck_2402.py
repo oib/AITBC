@@ -13,6 +13,7 @@ from decimal import Decimal
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
+from fastapi import HTTPException
 
 from aitbc_chain.contracts.escrow import EscrowState
 from aitbc_chain.rpc import escrow_routes as er
@@ -45,7 +46,7 @@ def _txn():
     return txn
 
 
-async def _settle_with_submit_result(submit_result, recheck_result):
+async def _settle_with_submit_result(submit_result, recheck_result, seal_state="sealed"):
     contract = _contract()
     mgr = _mgr(contract)
     plan = er._ReleasePlan(escrow_record=None, contract_id="c1")
@@ -53,6 +54,8 @@ async def _settle_with_submit_result(submit_result, recheck_result):
         patch.object(er, "_submit_payment_tx", new_callable=AsyncMock, return_value=submit_result),
         patch.object(er, "_existing_settlement_tx_hash", new_callable=AsyncMock, return_value=recheck_result) as recheck,
         patch.object(er, "_submit_receipt_claim_tx", new_callable=AsyncMock, return_value="0xclaim"),
+        # #3502: the row marks only seal-verified legs.
+        patch.object(er, "_settlement_tx_seal_state", new_callable=AsyncMock, return_value=seal_state),
     ):
         result = await er._release_settle_locked(mgr, "job-1", {}, None, plan, _txn())
     return result, mgr, recheck
@@ -60,13 +63,24 @@ async def _settle_with_submit_result(submit_result, recheck_result):
 
 @pytest.mark.asyncio
 async def test_lost_submit_response_finds_in_flight_release():
-    """Submit returns None but the tx is in mempool: adopt it, do not 502."""
-    result, mgr, recheck = await _settle_with_submit_result(None, "0xpending-release")
+    """Submit returns None but the tx is in mempool: adopt it, do not 502.
+
+    #3502: an adopted *pending* hash is not yet settlement — the route
+    answers 425 so the caller retries; the retry's dedup then finds the
+    leg sealed and marks it."""
+    with pytest.raises(HTTPException) as excinfo:
+        await _settle_with_submit_result(None, "0xpending-release", seal_state="pending")
+    assert excinfo.value.status_code == 425
+
+
+@pytest.mark.asyncio
+async def test_adopted_in_flight_release_marks_once_sealed():
+    """The same adoption marks the row when the leg verifies sealed."""
+    result, mgr, _recheck = await _settle_with_submit_result(None, "0xpending-release", seal_state="sealed")
 
     assert result["success"] is True
     assert result["tx_hash"] == "0xpending-release"
     assert result["settlement_status"] == "settled"
-    recheck.assert_awaited_once_with("job-1", "ESCROW_RELEASE")
     mgr.evict_contract.assert_not_called()
 
 

@@ -50,6 +50,9 @@ def resolve_alert(
         if not principal_has_permission(current_user, Permission.SECURITY_MANAGE):
             raise HTTPException(status_code=403, detail="Insufficient permissions")
         result = alert_manager.resolve_alert(alert_id)
+        if result.get("status") == "error":
+            # #3459: unknown alert id is a client error, not a 200 "error".
+            raise HTTPException(status_code=404, detail=result.get("message", "Alert not found"))
         return result
     except HTTPException:
         raise
@@ -109,6 +112,9 @@ def get_sla_status(
             raise HTTPException(status_code=403, detail="Insufficient permissions")
         if sla_id:
             sla_status = alert_manager.sla_monitor.get_sla_compliance(sla_id)
+            if sla_status.get("status") == "error":
+                # #3459: unknown sla id is a client error, not a 200 "error".
+                raise HTTPException(status_code=404, detail=sla_status.get("message", "SLA rule not found"))
         else:
             sla_status = alert_manager.sla_monitor.get_all_sla_status()
         return {"status": "success", "sla": sla_status}
@@ -130,6 +136,10 @@ def record_sla_metric(
     try:
         if not principal_has_permission(current_user, Permission.SECURITY_MANAGE):
             raise HTTPException(status_code=403, detail="Insufficient permissions")
+        if sla_id not in alert_manager.sla_monitor.sla_rules:
+            # #3459: record_metric silently drops unknown ids — answer 404
+            # instead of claiming a value was recorded.
+            raise HTTPException(status_code=404, detail=f"SLA rule not found: {sla_id}")
         alert_manager.sla_monitor.record_metric(sla_id, value)
         return {
             "status": "success",
@@ -159,7 +169,7 @@ def get_system_health(request: Request, current_user: Annotated[dict[str, Any], 
         import psutil
 
         memory = psutil.virtual_memory()
-        cpu = psutil.cpu_percent(interval=1)
+        cpu = psutil.cpu_percent(interval=None)
         status = {
             "overall": "healthy" if len(alerts) == 0 else "degraded",
             "performance": performance,

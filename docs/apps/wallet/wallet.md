@@ -36,4 +36,4 @@ Local FastAPI service that manages encrypted keys, signs transactions/receipts, 
   - Method `receipts.verify_history`
 - Keystore:
   - `src/wallet_app/crypto/encryption.py` implements Argon2id + XChaCha20-Poly1305 encryption.
-  - `src/wallet_app/keystore/service.py` is the in-memory keystore; `src/wallet_app/keystore/persistent_service.py` is the persistent keystore used by the REST routes.
+  - `src/wallet_app/keystore/persistent_service.py` is the persistent keystore used by the REST routes.
