@@ -43,7 +43,7 @@ contract AgentCommunicationFuzzTest is Test {
     }
 
     function testFuzz_MessageCount(uint8 n) public {
-        vm.assume(n > 0 && n <= 50);
+        vm.assume(n > 0 && uint256(n) <= comm.MAX_MESSAGES_PER_SENDER());
 
         for (uint256 i = 0; i < n; i++) {
             vm.prank(sender);

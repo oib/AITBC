@@ -993,6 +993,12 @@ def _verify_whisper(model_or_variant: str) -> None:
             error("Whisper service is not ready at localhost:8110")
             raise click.Abort()
         loaded = health.get("model", "")
+        # #3769: the offer's model is what buyers pay for — abort when the
+        # loaded model differs, the same binding _verify_ollama applies.
+        # whisper serves exactly one model per instance.
+        if loaded and model_or_variant and model_or_variant != loaded:
+            error(f"Whisper offer model '{model_or_variant}' does not match the loaded model '{loaded}'")
+            raise click.Abort()
         info(f"Verified Whisper service: model={loaded} device={health.get('device')}")
     except NetworkError as e:
         error(f"Whisper service not reachable at localhost:8110: {e}")

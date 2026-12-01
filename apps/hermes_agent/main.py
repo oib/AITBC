@@ -35,6 +35,7 @@ configure_logging(level="INFO", service_name="hermes-agent", to_file=True)
 logger = get_logger(__name__)
 
 _HERMES_PATH: str | None = None
+_HERMES_PYTHON: str | None = None
 _HERMES_VERSION: str | None = None
 
 # Shop-controlled defaults and allowlists.  These are read from the systemd
@@ -54,7 +55,20 @@ _HERMES_MAX_TIME_LIMIT = int(os.getenv("HERMES_MAX_TIME_LIMIT", "3600"))
 # fallthrough below stops leaking the full profile, and a semaphore caps parallel runs.
 _HERMES_RUN_API_KEY = os.getenv("HERMES_RUN_API_KEY", "")
 _HERMES_RUN_MAX_CONCURRENT = int(os.getenv("HERMES_RUN_MAX_CONCURRENT", "4"))
+# AUDIT-HE-OVER-CAP-RUNS-QUEUE-UNBOUNDED-1 (#3776): an unbounded acquire let
+# unlimited requests pile up as semaphore waiters — each holding a parsed
+# request — long after every paid slot was taken. Waiters now get a bounded
+# queue and a 503 + Retry-After instead.
+_HERMES_RUN_QUEUE_TIMEOUT = float(os.getenv("HERMES_RUN_QUEUE_TIMEOUT", "30"))
 _run_semaphore = asyncio.Semaphore(_HERMES_RUN_MAX_CONCURRENT)
+# AUDIT-HE-SAME-TOKEN-SECOND-RUN-SETTLES-FIRST-1 (#3774): the semaphore caps
+# total parallelism but nothing stopped one paid job from running several
+# prompts at once — whichever finished first posted the final billing
+# report and settled the escrow at that run's minutes while the longer
+# runs still delivered their output unbilled. One run per job_id at a
+# time, as ollama_gate does: a second /run for a job with a run in flight
+# (including one still queued on the semaphore) gets an immediate 429.
+_inflight_jobs: set[str] = set()
 _CONSERVATIVE_TOOLSETS = "web,memory,todo"
 # Post-kill drain bound (#1473): after the process group is SIGKILLed, a
 # descendant that escaped the group (setsid / double-fork) can keep the
@@ -139,13 +153,49 @@ async def _require_run_credential(request: Request) -> None:
 
 _HERMES_HOME = os.getenv("HERMES_HOME", "/var/lib/aitbc/hermes")
 
+# AUDIT-HE-SHARED-HOME-MEMORY-CROSSES-BUYERS-1 (#3773): every paid run used to
+# share the service HERMES_HOME, so hermes loaded MEMORY.md/USER.md into each
+# run's system prompt — what one buyer made the agent remember reached every
+# later buyer, and every transcript accumulated in one state.db. Each run now
+# gets a throwaway HERMES_HOME inside its tempdir containing ONLY the
+# shop-controlled configuration a run needs to call the provider; memories/,
+# sessions/, state.db and every other per-tenant state path stay absent and
+# are discarded with the tempdir.
+#   _RUN_HOME_COPIES — small credential/config files copied per run (copy2
+#     keeps their restrictive modes; the tempdir itself is 0700).
+#   _RUN_HOME_LINKS — large read-only shop content symlinked in place; hermes
+#     treats skills/ as static SKILL.md definitions, never writes them.
+_RUN_HOME_COPIES = ("config.yaml", "auth.json", ".env", "SOUL.md")
+_RUN_HOME_LINKS = ("skills",)
+
+
+def _prepare_run_home(run_home: str) -> None:
+    """Populate ``run_home`` with the shop config a hermes run needs.
+
+    Anything not in the allowlists above — memories/, sessions/, state.db,
+    caches, logs, history — is simply absent, so nothing one buyer's run
+    wrote can be read by the next.
+    """
+    os.mkdir(run_home, 0o700)
+    for name in _RUN_HOME_COPIES:
+        src = os.path.join(_HERMES_HOME, name)
+        if os.path.isfile(src):
+            shutil.copy2(src, os.path.join(run_home, name))
+    for name in _RUN_HOME_LINKS:
+        src = os.path.join(_HERMES_HOME, name)
+        if os.path.isdir(src):
+            os.symlink(src, os.path.join(run_home, name))
+
+
 _REASONING_LEVELS = {"none", "minimal", "low", "medium", "high", "xhigh", "max", "ultra"}
 
-# AUDIT-EDGE-HERMES-E2BIG (#2807): prompt is capped at 100000 *chars* but
-# Linux MAX_ARG_STRLEN bounds each argv element at 131072 *bytes* — a
-# multibyte prompt (CJK etc.) overflowed exec into an OSError -> 500 on a
-# paid job. Validate the UTF-8 byte length and answer 400 instead.
-_MAX_ARG_STRLEN = 131072
+# AUDIT-EDGE-HERMES-PROMPT-ARGV (#3779): the buyer's prompt must never appear
+# in the child's argv — /proc/<pid>/cmdline is world-readable for the whole
+# run. The prompt travels via a 0600 file in the run tmpdir and
+# hermes_prompt_file.py (run under the hermes venv interpreter) injects it
+# into the child's own sys.argv. File transport also lifts the MAX_ARG_STRLEN
+# byte cap that #2807 had to enforce for argv.
+_LAUNCHER_PATH = os.path.join(os.path.dirname(os.path.abspath(__file__)), "hermes_prompt_file.py")
 
 
 def _find_hermes() -> str | None:
@@ -191,22 +241,113 @@ async def _discover_version() -> str | None:
     return None
 
 
+def _hermes_python_candidates() -> list[str]:
+    """Interpreter candidates that can import ``hermes_cli`` (#3779).
+
+    Order: explicit ``HERMES_PYTHON`` override, the sibling python of the
+    resolved hermes binary (venv console-script layout), then the stock
+    Nous install path. Each candidate is probe-verified before use — a
+    system python that happens to sit next to a wrapper script does not
+    have ``hermes_cli`` importable and is skipped.
+    """
+    candidates: list[str] = []
+    explicit = os.getenv("HERMES_PYTHON", "").strip()
+    if explicit:
+        candidates.append(explicit)
+    if _HERMES_PATH:
+        parent = os.path.dirname(_HERMES_PATH)
+        candidates.extend(os.path.join(parent, name) for name in ("python3", "python"))
+    candidates.extend(
+        (
+            "/usr/local/lib/hermes-agent/venv/bin/python3",
+            "/usr/local/lib/hermes-agent/venv/bin/python",
+        )
+    )
+    seen: set[str] = set()
+    return [c for c in candidates if not (c in seen or seen.add(c))]
+
+
+async def _probe_hermes_python(candidate: str) -> bool:
+    """True when ``candidate`` can import the hermes CLI entry point."""
+    try:
+        proc = await asyncio.create_subprocess_exec(
+            candidate,
+            "-c",
+            "from hermes_cli.main import main",
+            stdout=asyncio.subprocess.DEVNULL,
+            stderr=asyncio.subprocess.DEVNULL,
+            env=subprocess_env(),
+        )
+        try:
+            await asyncio.wait_for(proc.wait(), timeout=15)
+        except TimeoutError:
+            proc.kill()
+            await proc.wait()
+            return False
+        return proc.returncode == 0
+    except (OSError, subprocess.SubprocessError):
+        return False
+
+
+async def _discover_python() -> str | None:
+    """First probe-verified interpreter that can run the prompt-file launcher."""
+    for candidate in _hermes_python_candidates():
+        if not (os.path.isfile(candidate) and os.access(candidate, os.X_OK)):
+            continue
+        if await _probe_hermes_python(candidate):
+            return candidate
+    return None
+
+
 @asynccontextmanager
 async def lifespan(app: FastAPI):
     """Lifespan: locate hermes and pre-discover version if possible."""
-    global _HERMES_PATH, _HERMES_VERSION
+    global _HERMES_PATH, _HERMES_PYTHON, _HERMES_VERSION
     _HERMES_PATH = _find_hermes()
     if _HERMES_PATH:
         _HERMES_VERSION = await _discover_version()
+        _HERMES_PYTHON = await _discover_python()
         logger.info("Hermes agent service ready: %s", _HERMES_VERSION or _HERMES_PATH)
+        if not _HERMES_PYTHON:
+            logger.error("no python interpreter with hermes_cli found — /run will refuse")
     else:
         logger.error("hermes binary not found in PATH")
+    _sweep_stale_run_cgroups()
     yield
     _HERMES_PATH = None
+    _HERMES_PYTHON = None
     _HERMES_VERSION = None
 
 
 app = FastAPI(title="AITBC Hermes Agent Service", version="1.0.0", lifespan=lifespan)
+
+# AUDIT-HE-ANON-BODY-PARSED-BEFORE-GATE-1 (#3780): the longest valid prompt
+# is 100,000 chars; worst-case JSON escaping (~6 bytes/char for control
+# characters) puts the largest legitimate body near 600 KiB. Anything
+# bigger is rejected here — before routing, dependencies, or body parsing —
+# so an anonymous POST cannot make the service buffer and parse tens of MB.
+_MAX_REQUEST_BODY_BYTES = 768 * 1024
+
+
+@app.middleware("http")
+async def _reject_oversized_bodies(request: Request, call_next):
+    if request.method in ("POST", "PUT", "PATCH"):
+        if request.headers.getlist("transfer-encoding"):
+            return JSONResponse(
+                status_code=411, content={"detail": "Content-Length required; transfer encoding is not accepted"}
+            )
+        lengths = request.headers.getlist("content-length")
+        if not lengths:
+            return JSONResponse(status_code=411, content={"detail": "Content-Length required"})
+        if len(lengths) != 1 or not lengths[0].isascii() or not lengths[0].isdecimal():
+            return JSONResponse(status_code=400, content={"detail": "Invalid Content-Length"})
+        length = lengths[0].lstrip("0") or "0"
+        cap = str(_MAX_REQUEST_BODY_BYTES)
+        # Compare decimal text instead of int(): an attacker-controlled giant
+        # value must not allocate an arbitrary-size integer.
+        if (len(length), length) > (len(cap), cap):
+            return JSONResponse(status_code=413, content={"detail": "request body too large"})
+    return await call_next(request)
 
 
 class HermesRunRequest(BaseModel):
@@ -225,13 +366,42 @@ class HermesRunRequest(BaseModel):
     toolsets: str | None = Field(default=None, description="Optional comma-separated toolsets")
 
 
+def _paid_run_config_failures() -> list[str]:
+    """Configuration checks a paid /run performs before it can succeed (#3777).
+
+    Mirrors the 503 gates inside ``_build_command`` — resolved model and
+    provider allowlists, resolved toolsets, the hermes binary and its python interpreter — plus the
+    run credential: market buyers authenticate with the per-job
+    ``X-Access-Key``/``X-Access-Secret``/``X-Job-Id`` triple and never see a
+    shop-local key, so a set ``HERMES_RUN_API_KEY`` makes every paid run
+    answer 401. Returns the names of the failed checks.
+    """
+    failures: list[str] = []
+    if not _HERMES_PATH:
+        failures.append("hermes_binary")
+    if not _HERMES_PYTHON:
+        failures.append("hermes_python")
+    allowed_models = _HERMES_ALLOWED_MODELS or ([_HERMES_DEFAULT_MODEL] if _HERMES_DEFAULT_MODEL else [])
+    if not allowed_models:
+        failures.append("models")
+    allowed_providers = _HERMES_ALLOWED_PROVIDERS or ([_HERMES_DEFAULT_PROVIDER] if _HERMES_DEFAULT_PROVIDER else [])
+    if not allowed_providers:
+        failures.append("providers")
+    allowed_toolsets = _HERMES_ALLOWED_TOOLSETS or [t.strip() for t in _HERMES_DEFAULT_TOOLSETS.split(",") if t.strip()]
+    if not allowed_toolsets:
+        failures.append("toolsets")
+    if _HERMES_RUN_API_KEY:
+        failures.append("run_api_key")
+    return failures
+
+
 @app.get("/health")
 async def health():
-    """Health check: service is ready when the hermes binary is found."""
+    """Health check: liveness plus whether any paid run can currently succeed."""
     return create_simple_health_response(
         "hermes_agent",
         status="ok" if _HERMES_PATH else "error",
-        ready=_HERMES_PATH is not None,
+        ready=not _paid_run_config_failures(),
         version=_HERMES_VERSION,
         default_model=_HERMES_DEFAULT_MODEL or "unset",
         default_provider=_HERMES_DEFAULT_PROVIDER or "unset",
@@ -242,6 +412,27 @@ async def health():
         # Effective paid-job verify target (#2318).
         market_verify_url=MARKET_VERIFY_URL,
     )
+
+
+@app.get("/ready")
+async def ready():
+    """Readiness probe: 503 when no paid /run can succeed on this config (#3777).
+
+    /health stays a liveness check; probes that gate traffic on paid-job
+    capability should use this endpoint. The failed check names are safe to
+    return — they are fixed config labels, never exception text.
+    """
+    failures = _paid_run_config_failures()
+    if failures:
+        return JSONResponse(
+            status_code=503,
+            content={
+                "status": "not_ready",
+                "service": "hermes_agent",
+                "failed_checks": failures,
+            },
+        )
+    return {"status": "ready", "service": "hermes_agent"}
 
 
 @app.get("/capabilities")
@@ -294,6 +485,26 @@ async def _communicate_bounded(proc: asyncio.subprocess.Process, limit: int) -> 
     return out_b, err_b, out_trunc, err_trunc
 
 
+async def _watch_client_disconnect(request: Any, proc: asyncio.subprocess.Process, state: dict[str, bool]) -> None:
+    """AUDIT-HE-GONE-CALLER-STILL-RUNS-AND-BILLS-1 (#3775): a client disconnect
+    does NOT cancel the handler task — without a watcher the paid run would
+    continue to completion and still bill. Poll is_disconnected() and kill
+    the process group on disconnect; ``state["disconnected"]`` tells the
+    caller to answer 499 and skip billing."""
+    if request is None:
+        return
+    while True:
+        try:
+            gone = await request.is_disconnected()
+        except Exception:  # noqa: BLE001 — request doubles without the method just never disconnect
+            return
+        if gone:
+            state["disconnected"] = True
+            _kill_process_group(proc)
+            return
+        await asyncio.sleep(1.0)
+
+
 def _kill_process_group(proc: asyncio.subprocess.Process) -> None:
     """SIGKILL the child's whole process group (it is a session leader)."""
     try:
@@ -318,6 +529,122 @@ async def _reap_after_kill(proc: asyncio.subprocess.Process) -> None:
         await asyncio.wait_for(proc.wait(), timeout=_POST_KILL_DRAIN_SECONDS)
     except BaseException:  # noqa: BLE001 — TimeoutError and re-delivered CancelledError both fine here
         logger.warning("post-kill reap timed out or was cancelled for pid %s", proc.pid)
+
+
+# AUDIT-HE-SETSID-ESCAPEE-RESIDUAL-UNREGISTERED-1 (#3778): killpg cannot reach
+# a descendant that calls setsid — it leaves the process group but stays in
+# the same cgroup. Each run therefore gets its own cgroup under the unit's
+# delegated subtree (Delegate=yes in aitbc-hermes-agent.service): the child
+# self-moves before exec, and cgroup.kill SIGKILLs every member — escapees
+# included — when the run ends.
+def _service_cgroup_dir() -> str | None:
+    """This service's cgroup v2 directory, or None off systemd/cgroup v1."""
+    try:
+        with open("/proc/self/cgroup", encoding="ascii") as fh:
+            for line in fh:
+                if line.startswith("0::"):
+                    rel = line.strip().split("::", 1)[1]
+                    path = os.path.join("/sys/fs/cgroup", rel.lstrip("/"))
+                    return path if os.path.isdir(path) else None
+    except OSError:
+        pass
+    return None
+
+
+def _create_run_cgroup() -> str | None:
+    """Fresh per-run cgroup under the delegated service subtree, or None.
+
+    None means containment is unavailable (no Delegate=, cgroup v1, or a
+    non-systemd dev run) — the caller then keeps the legacy killpg-only
+    behaviour. An empty leftover dir from a failed spawn is harmless and is
+    swept at the next service start.
+    """
+    base = _service_cgroup_dir()
+    if base is None:
+        return None
+    run_dir = os.path.join(base, f"run-{os.getpid()}-{time.monotonic_ns()}")
+    try:
+        os.mkdir(run_dir)
+    except OSError:
+        return None
+    return run_dir
+
+
+def _sweep_stale_run_cgroups() -> None:
+    """Remove empty run-* cgroup dirs left by killed runs or failed spawns."""
+    base = _service_cgroup_dir()
+    if base is None:
+        return
+    try:
+        for name in os.listdir(base):
+            if name.startswith("run-"):
+                try:
+                    os.rmdir(os.path.join(base, name))
+                except OSError:
+                    pass  # non-empty (live run) or already gone
+    except OSError:
+        pass
+
+
+def _wrap_in_cgroup(command: list[str], cgroup_procs: str) -> list[str]:
+    """Move the exec'd child into the run cgroup before it can fork (#3778).
+
+    ``sh -c 'echo $$ > procs && shift && exec "$@"'`` writes the shell's own
+    pid — preserved across exec — so the process is inside the cgroup before
+    hermes (or anything it spawns) exists. No fork can slip between spawn
+    and the move the way a parent-side cgroup.procs write possibly could.
+    """
+    return ["/bin/sh", "-c", 'echo $$ > "$1" && shift && exec "$@"', "aitbc-hermes-run", cgroup_procs, *command]
+
+
+def _contain_run(command: list[str]) -> tuple[list[str], str | None]:
+    """Wrap ``command`` in the per-run cgroup when delegation is available.
+
+    Returns ``(command, cgroup_dir)`` — ``cgroup_dir`` is None on the legacy
+    path (no Delegate=, cgroup v1, non-systemd dev run) and must still be
+    passed to ``_kill_run_cgroup`` (a no-op for None).
+    """
+    cgroup_dir = _create_run_cgroup()
+    if cgroup_dir is None:
+        return command, None
+    return _wrap_in_cgroup(command, os.path.join(cgroup_dir, "cgroup.procs")), cgroup_dir
+
+
+def _kill_run_cgroup(cgroup_dir: str | None) -> None:
+    """Kill every process in the run cgroup — setsid escapees included."""
+    if cgroup_dir is None:
+        return
+    try:
+        kill_file = os.path.join(cgroup_dir, "cgroup.kill")
+        if os.path.exists(kill_file):
+            # Kernel >= 5.14: atomic kill of all cgroup members, sessions
+            # notwithstanding — the mechanism killpg cannot provide.
+            with open(kill_file, "w", encoding="ascii") as fh:
+                fh.write("1")
+        else:
+            # Pre-5.14 fallback: SIGKILL each member listed in cgroup.procs.
+            # Members that fork during the sweep land in the same file and
+            # are caught by re-reading until it drains or we give up.
+            procs_file = os.path.join(cgroup_dir, "cgroup.procs")
+            for _ in range(5):
+                try:
+                    with open(procs_file, encoding="ascii") as fh:
+                        pids = [int(p) for p in fh.read().split()]
+                except OSError:
+                    break
+                if not pids:
+                    break
+                for pid in pids:
+                    try:
+                        os.kill(pid, signal.SIGKILL)
+                    except (ProcessLookupError, PermissionError, OSError):
+                        pass
+        try:
+            os.rmdir(cgroup_dir)
+        except OSError:
+            pass  # members still dying — swept as empty at next startup
+    except OSError as exc:
+        logger.warning("run cgroup cleanup failed for %s: %s", cgroup_dir, exc)
 
 
 def _validated_allowlists() -> tuple[list[str], list[str]]:
@@ -368,14 +695,29 @@ def _resolve_requested_toolsets(request: HermesRunRequest) -> list[str]:
     return requested
 
 
-def _build_command(request: HermesRunRequest, usage_path: str) -> list[str]:
-    """Build the hermes one-shot command from the request and shop defaults."""
+def _write_prompt_file(directory: str, prompt: str) -> str:
+    """Write the buyer prompt to a 0600 file for the launcher (#3779)."""
+    path = os.path.join(directory, "hermes_prompt.txt")
+    fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+    with os.fdopen(fd, "w", encoding="utf-8") as fh:
+        fh.write(prompt)
+    return path
+
+
+def _build_command(request: HermesRunRequest, usage_path: str, prompt_path: str) -> list[str]:
+    """Build the hermes one-shot command from the request and shop defaults.
+
+    The command runs ``hermes_prompt_file.py`` under the hermes venv python
+    with the prompt-file path; the launcher injects the prompt into the
+    child's own sys.argv, so the buyer's prompt never reaches the OS-level
+    command line (#3779).
+    """
     if not _HERMES_PATH:
         raise HTTPException(status_code=503, detail="Hermes binary is not available")
-    if len(request.prompt.encode("utf-8")) > _MAX_ARG_STRLEN:
-        raise HTTPException(status_code=400, detail="prompt exceeds the 128 KiB argv limit")
+    if not _HERMES_PYTHON:
+        raise HTTPException(status_code=503, detail="Hermes python interpreter is not available")
 
-    command = [_HERMES_PATH, "-z", request.prompt, "--usage-file", usage_path]
+    command = [_HERMES_PYTHON, _LAUNCHER_PATH, prompt_path, "--usage-file", usage_path]
 
     allowed_models, allowed_providers = _validated_allowlists()
     _append_allowed_option(
@@ -411,23 +753,190 @@ async def run_hermes(
     _cred: None = Depends(_require_run_credential),
 ):
     """Run a one-shot Hermes prompt and return the result plus timing."""
-    await _run_semaphore.acquire()
+    job_id = str((job or {}).get("job_id") or (raw_request.headers.get("X-Job-Id") if raw_request is not None else "") or "")
+    # Check-and-add is atomic — no await between them — so two concurrent
+    # /run calls on the same paid job cannot both pass the guard.
+    if job_id:
+        if job_id in _inflight_jobs:
+            raise HTTPException(status_code=429, detail="job already has a run in flight")
+        _inflight_jobs.add(job_id)
     try:
-        return await _run_hermes_inner(request, raw_request, (job or {}).get("provider_address"))
-    except HTTPException:
-        # Deliberate answers (400 allowlist/reasoning rejections, 503
-        # unconfigured-offer, 502 nonzero exit, 504 timeout — all carrying a
-        # detail) are already specific — do not double-log them as faults.
+        try:
+            await asyncio.wait_for(_run_semaphore.acquire(), timeout=_HERMES_RUN_QUEUE_TIMEOUT)
+        except TimeoutError:
+            raise HTTPException(
+                status_code=503,
+                detail="Hermes run queue is full; retry later",
+                headers={"Retry-After": "30"},
+            ) from None
+        try:
+            return await _run_hermes_inner(request, raw_request, (job or {}).get("provider_address"))
+        except HTTPException:
+            # Deliberate answers (400 allowlist/reasoning rejections, 503
+            # unconfigured-offer, 502 nonzero exit, 504 timeout — all carrying a
+            # detail) are already specific — do not double-log them as faults.
+            raise
+        except Exception:
+            # A genuine service fault — subprocess spawn failure, tempfile
+            # errors, anything unexpected — stays a 500 but must leave a trace:
+            # uvicorn ran at log_level="critical" and paid-job failures were
+            # completely silent (#2320).
+            logger.exception("hermes run failed")
+            raise
+        finally:
+            _run_semaphore.release()  # noqa: unawaited-async — Semaphore.release() is synchronous
+    finally:
+        if job_id:
+            _inflight_jobs.discard(job_id)
+
+
+class _HermesRunOutcome:
+    """Result of one bounded hermes subprocess run."""
+
+    __slots__ = ("timed_out", "output_truncated", "stdout", "stderr", "returncode", "elapsed", "usage", "abandoned")
+
+    def __init__(
+        self,
+        *,
+        timed_out: bool,
+        output_truncated: bool,
+        stdout: str,
+        stderr: str,
+        returncode: int,
+        elapsed: float,
+        usage: dict[str, Any],
+        abandoned: bool,
+    ) -> None:
+        self.timed_out = timed_out
+        self.output_truncated = output_truncated
+        self.stdout = stdout
+        self.stderr = stderr
+        self.returncode = returncode
+        self.elapsed = elapsed
+        self.usage = usage
+        self.abandoned = abandoned
+
+
+def _read_usage_file(usage_path: str) -> dict[str, Any]:
+    """Try to read the hermes usage report if it was produced. Cap the slurp
+    (#1666): the file is written by the shop-controlled hermes binary, but an
+    oversized or malformed file must not be loaded wholesale."""
+    usage: dict[str, Any] = {}
+    try:
+        if os.path.getsize(usage_path) <= _USAGE_FILE_MAX_BYTES:
+            with open(usage_path) as f:
+                loaded = json.load(f)
+            if isinstance(loaded, dict):
+                usage = loaded
+    except (OSError, ValueError, TypeError) as exc:
+        logger.debug("usage stats unreadable, starting empty: %s", exc)
+    return usage
+
+
+async def _execute_hermes_run(
+    command: list[str],
+    cwd: str,
+    max_time: int,
+    usage_path: str,
+    raw_request: Request | None,
+    env: dict[str, str] | None = None,
+) -> _HermesRunOutcome:
+    """Spawn hermes, enforce the wall-clock bound, and collect capped output.
+
+    Async subprocess keeps the event loop free for the duration of the run
+    (up to max_time) so /health stays responsive; on timeout the child is
+    killed and whatever output it produced is still collected. A client
+    disconnect (watched via ``_watch_client_disconnect``) kills the process
+    group early and marks the outcome abandoned so the caller answers 499
+    and skips billing (#3775).
+    """
+    t_start = time.time()
+    proc = await asyncio.create_subprocess_exec(
+        *command,
+        cwd=cwd,
+        stdout=asyncio.subprocess.PIPE,
+        stderr=asyncio.subprocess.PIPE,
+        env=env or _hermes_child_env(),
+        start_new_session=True,
+    )
+    timed_out = False
+    output_truncated = False
+    run_state: dict[str, bool] = {"disconnected": False}
+    disconnect_watcher = asyncio.create_task(_watch_client_disconnect(raw_request, proc, run_state))
+    try:
+        out_b, err_b, out_trunc, err_trunc = await asyncio.wait_for(
+            _communicate_bounded(proc, _HERMES_MAX_OUTPUT_BYTES), timeout=max_time
+        )
+        output_truncated = out_trunc or err_trunc
+    except TimeoutError:
+        # The child is a session leader (start_new_session=True), so its
+        # pid is also its process-group id. Killing only the direct child
+        # leaves tool subprocesses alive holding the stdout/stderr pipes —
+        # a naive communicate() would then block until THEY exit, stretching
+        # the enforced max_time bound arbitrarily (#1473).
+        _kill_process_group(proc)
+        # Bounded reap: killpg covers the process group, but a descendant
+        # that escaped it (setsid / double-fork) keeps running — there is
+        # no cgroup containment (#1683 item 3, needs a design decision).
+        # proc.wait() only waits on the direct child, so the escapee
+        # cannot stretch this either; the 504 below discards output anyway.
+        await _reap_after_kill(proc)
+        out_b, err_b = b"", b""
+        timed_out = True
+    except asyncio.CancelledError:
+        # HERMES-RESIDUAL-1 (#1683): service shutdown or task cancellation
+        # (NOT a client disconnect — Starlette leaves this task running;
+        # #3775's watcher covers that case) — without an explicit kill the
+        # hermes child keeps running detached in its own session with NO
+        # timeout.
+        _kill_process_group(proc)
+        await _reap_after_kill(proc)
         raise
-    except Exception:
-        # A genuine service fault — subprocess spawn failure, tempfile
-        # errors, anything unexpected — stays a 500 but must leave a trace:
-        # uvicorn ran at log_level="critical" and paid-job failures were
-        # completely silent (#2320).
-        logger.exception("hermes run failed")
+    except BaseException:
+        # Any other failure mid-run (e.g. pipe error) must not leak the
+        # child either — same kill+reap, then propagate.
+        _kill_process_group(proc)
+        await _reap_after_kill(proc)
         raise
     finally:
-        _run_semaphore.release()  # noqa: unawaited-async — Semaphore.release() is synchronous
+        disconnect_watcher.cancel()
+    if run_state["disconnected"]:
+        # #3775: the caller is gone — the watcher already killed the process
+        # group. Report abandoned so the caller answers 499 and returns
+        # before billing: a dead client is never billed for a run it cannot
+        # collect.
+        logger.info("hermes run abandoned: client disconnected")
+        return _HermesRunOutcome(
+            timed_out=False,
+            output_truncated=False,
+            stdout="",
+            stderr="",
+            returncode=-1,
+            elapsed=time.time() - t_start,
+            usage={},
+            abandoned=True,
+        )
+    # HERMES-IPFS-DEPTH2-1 (#1633): communicate() returning only proves the
+    # pipe-holding processes exited — a grandchild that detached its fds
+    # (redirected stdout/stderr) survives in the group on the success and
+    # non-zero-exit paths too. killpg is harmless when the group is already
+    # gone (ProcessLookupError) and the pgid cannot be recycled while a
+    # member still lives, so sweep it on every exit path.
+    _kill_process_group(proc)
+    elapsed = time.time() - t_start
+    stdout = out_b.decode(errors="replace")
+    stderr = err_b.decode(errors="replace")
+    returncode = -1 if timed_out else (proc.returncode or 0)
+    return _HermesRunOutcome(
+        timed_out=timed_out,
+        output_truncated=output_truncated,
+        stdout=stdout,
+        stderr=stderr,
+        returncode=returncode,
+        elapsed=elapsed,
+        usage=_read_usage_file(usage_path),
+        abandoned=False,
+    )
 
 
 async def _run_hermes_inner(
@@ -440,81 +949,34 @@ async def _run_hermes_inner(
     with tempfile.TemporaryDirectory(prefix="hermes_run_") as tmpdir:
         usage_fd, usage_path = tempfile.mkstemp(prefix="hermes_usage_", suffix=".json", dir=tmpdir)
         os.close(usage_fd)  # noqa: unawaited-async — os.close() is synchronous
-        command = _build_command(request, usage_path)
+        prompt_path = _write_prompt_file(tmpdir, request.prompt)
+        command = _build_command(request, usage_path, prompt_path)
+        # #3778: contain the run's whole process tree in a per-run cgroup so
+        # a setsid escapee cannot outlive the paid run. None -> legacy path.
+        command, cgroup_dir = _contain_run(command)
 
-        t_start = time.time()
-        # Async subprocess keeps the event loop free for the duration of the
-        # run (up to max_time) so /health stays responsive; on timeout the
-        # child is killed and whatever output it produced is still collected.
-        proc = await asyncio.create_subprocess_exec(
-            *command,
-            cwd=tmpdir,
-            stdout=asyncio.subprocess.PIPE,
-            stderr=asyncio.subprocess.PIPE,
-            env=_hermes_child_env(),
-            start_new_session=True,
+        # #3773: per-run HERMES_HOME — shop config only, no shared memory,
+        # sessions or state.db. The child env override below is what hermes
+        # actually reads; the service's own HERMES_HOME stays untouched.
+        run_home = os.path.join(tmpdir, "hermes_home")
+        _prepare_run_home(run_home)
+        child_env = _hermes_child_env()
+        child_env["HERMES_HOME"] = run_home
+
+        try:
+            outcome = await _execute_hermes_run(command, tmpdir, request.max_time, usage_path, raw_request, env=child_env)
+        finally:
+            # #3778: cgroup.kill reaches descendants that escaped the process
+            # group (setsid/double-fork) — runs on every outcome, including
+            # the re-raising except paths inside _execute_hermes_run.
+            _kill_run_cgroup(cgroup_dir)
+
+    if outcome.abandoned:
+        return JSONResponse(
+            status_code=499,
+            content={"status": "cancelled", "detail": "client disconnected"},
         )
-        timed_out = False
-        output_truncated = False
-        try:
-            out_b, err_b, out_trunc, err_trunc = await asyncio.wait_for(
-                _communicate_bounded(proc, _HERMES_MAX_OUTPUT_BYTES), timeout=request.max_time
-            )
-            output_truncated = out_trunc or err_trunc
-        except TimeoutError:
-            # The child is a session leader (start_new_session=True), so its
-            # pid is also its process-group id. Killing only the direct child
-            # leaves tool subprocesses alive holding the stdout/stderr pipes —
-            # a naive communicate() would then block until THEY exit, stretching
-            # the enforced max_time bound arbitrarily (#1473).
-            _kill_process_group(proc)
-            # Bounded reap: killpg covers the process group, but a descendant
-            # that escaped it (setsid / double-fork) keeps running — there is
-            # no cgroup containment (#1683 item 3, needs a design decision).
-            # proc.wait() only waits on the direct child, so the escapee
-            # cannot stretch this either; the 504 below discards output anyway.
-            await _reap_after_kill(proc)
-            out_b, err_b = b"", b""
-            timed_out = True
-        except asyncio.CancelledError:
-            # HERMES-RESIDUAL-1 (#1683): a client disconnect or service shutdown
-            # cancels this task — without an explicit kill the hermes child
-            # keeps running detached in its own session with NO timeout.
-            _kill_process_group(proc)
-            await _reap_after_kill(proc)
-            raise
-        except BaseException:
-            # Any other failure mid-run (e.g. pipe error) must not leak the
-            # child either — same kill+reap, then propagate.
-            _kill_process_group(proc)
-            await _reap_after_kill(proc)
-            raise
-        # HERMES-IPFS-DEPTH2-1 (#1633): communicate() returning only proves the
-        # pipe-holding processes exited — a grandchild that detached its fds
-        # (redirected stdout/stderr) survives in the group on the success and
-        # non-zero-exit paths too. killpg is harmless when the group is already
-        # gone (ProcessLookupError) and the pgid cannot be recycled while a
-        # member still lives, so sweep it on every exit path.
-        _kill_process_group(proc)
-        elapsed = time.time() - t_start
-        stdout = out_b.decode(errors="replace")
-        stderr = err_b.decode(errors="replace")
-        returncode = -1 if timed_out else (proc.returncode or 0)
-
-        # Try to read usage report if it was produced. Cap the slurp
-        # (#1666): the file is written by the shop-controlled hermes binary,
-        # but an oversized or malformed file must not be loaded wholesale.
-        usage: dict[str, Any] = {}
-        try:
-            if os.path.getsize(usage_path) <= _USAGE_FILE_MAX_BYTES:
-                with open(usage_path) as f:
-                    loaded = json.load(f)
-                if isinstance(loaded, dict):
-                    usage = loaded
-        except (OSError, ValueError, TypeError) as exc:
-            logger.debug("usage stats unreadable, starting empty: %s", exc)
-
-    if timed_out:
+    if outcome.timed_out:
         # A paid job that hits the wall-clock bound still needs a journal
         # line — the 504 detail only reaches the caller (#2320).
         logger.warning("hermes run exceeded max_time of %ss", request.max_time)
@@ -523,17 +985,17 @@ async def _run_hermes_inner(
             detail="Hermes run exceeded max_time of " + str(request.max_time) + "s",
         )
 
-    if returncode != 0:
-        logger.warning("Hermes exited with code %s: %s", returncode, stderr[:500])
+    if outcome.returncode != 0:
+        logger.warning("Hermes exited with code %s: %s", outcome.returncode, outcome.stderr[:500])
         raise HTTPException(
             status_code=502,
-            detail="Hermes run failed (exit " + str(returncode) + ")",
+            detail="Hermes run failed (exit " + str(outcome.returncode) + ")",
         )
 
-    result_text = stdout.strip()
+    result_text = outcome.stdout.strip()
     result_hash = hashlib.sha256(result_text.encode()).hexdigest()
-    elapsed_rounded = round(elapsed, 2)
-    duration_minutes = round(elapsed / 60, 4)
+    elapsed_rounded = round(outcome.elapsed, 2)
+    duration_minutes = round(outcome.elapsed / 60, 4)
 
     # #2365: attest the billed usage to the market service before answering —
     # settlement prices the escrow from this report, which the provider
@@ -547,7 +1009,7 @@ async def _run_hermes_inner(
         {
             "text": result_text,
             "status": "completed",
-            "output_truncated": output_truncated,
+            "output_truncated": outcome.output_truncated,
             "elapsed_seconds": elapsed_rounded,
             "duration_minutes": duration_minutes,
             "result_hash": result_hash,
@@ -555,7 +1017,7 @@ async def _run_hermes_inner(
             "provider": request.provider or _HERMES_DEFAULT_PROVIDER or None,
             "reasoning": request.reasoning or _HERMES_DEFAULT_REASONING,
             "toolsets": request.toolsets or _HERMES_DEFAULT_TOOLSETS or None,
-            "usage": usage,
+            "usage": outcome.usage,
         }
     )
 

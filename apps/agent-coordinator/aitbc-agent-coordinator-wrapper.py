@@ -30,6 +30,7 @@ exec_cmd = [
     sys.executable,
     "-m",
     "agent_app.main",
+    *sys.argv[1:],
 ]
 
 logger.info(f"Executing: {' '.join(exec_cmd)}")

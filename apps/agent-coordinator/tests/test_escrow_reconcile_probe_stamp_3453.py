@@ -70,7 +70,7 @@ class TestSealedLegStopsProbing:
         counter: dict = {}
         client = _counting_client(SEALED, counter)
 
-        assert chain_escrow.reconcile_rejected_release(client, entry) is False
+        assert chain_escrow.reconcile_rejected_release(client, entry, escrow) is False
         assert entry.status == EscrowStatus.RELEASED
         assert entry.metadata["release_tx_confirmed"] == entry.tx_hash_release
         assert counter["n"] == 1
@@ -78,7 +78,7 @@ class TestSealedLegStopsProbing:
         # Second pass: the stamp short-circuits before any RPC call — even
         # though the transport would now answer "rejected".
         rejected_client = _counting_client(REJECTED, counter)
-        assert chain_escrow.reconcile_rejected_release(rejected_client, entry) is False
+        assert chain_escrow.reconcile_rejected_release(rejected_client, entry, escrow) is False
         assert counter["n"] == 1
         assert entry.status == EscrowStatus.RELEASED
 
@@ -86,7 +86,7 @@ class TestSealedLegStopsProbing:
         escrow = PaymentEscrow()
         entry = _released_entry(escrow, "t-rel2")
         client = _counting_client(SEALED, {})
-        chain_escrow.reconcile_rejected_release(client, entry)
+        chain_escrow.reconcile_rejected_release(client, entry, escrow)
         assert entry.metadata["release_tx_confirmed"] == entry.tx_hash_release
 
         # A replacement settle attempt records a new hash — the old stamp
@@ -94,7 +94,7 @@ class TestSealedLegStopsProbing:
         entry.tx_hash_release = "0x" + "dd" * 32
         counter: dict = {}
         rejected_client = _counting_client(REJECTED, counter)
-        assert chain_escrow.reconcile_rejected_release(rejected_client, entry) is True
+        assert chain_escrow.reconcile_rejected_release(rejected_client, entry, escrow) is True
         assert entry.status == EscrowStatus.LOCKED
         assert counter["n"] == 1
 
@@ -104,12 +104,12 @@ class TestSealedLegStopsProbing:
         counter: dict = {}
         client = _counting_client(SEALED, counter)
 
-        assert chain_escrow.reconcile_rejected_refund(client, entry) is False
+        assert chain_escrow.reconcile_rejected_refund(client, entry, escrow) is False
         assert entry.metadata["refund_tx_confirmed"] == entry.tx_hash_refund
         assert counter["n"] == 1
 
         rejected_client = _counting_client(REJECTED, counter)
-        assert chain_escrow.reconcile_rejected_refund(rejected_client, entry) is False
+        assert chain_escrow.reconcile_rejected_refund(rejected_client, entry, escrow) is False
         assert counter["n"] == 1
         assert entry.status == EscrowStatus.REFUNDED
 
@@ -119,13 +119,13 @@ class TestSealedLegStopsProbing:
         counter: dict = {}
         client = _counting_client(SEALED, counter)
 
-        assert chain_escrow.reconcile_rejected_lock(client, entry) is False
+        assert chain_escrow.reconcile_rejected_lock(client, entry, escrow) is False
         assert entry.status == EscrowStatus.LOCKED
         assert entry.metadata["lock_tx_confirmed"] == entry.tx_hash_lock
         assert counter["n"] == 1
 
         rejected_client = _counting_client(REJECTED, counter)
-        assert chain_escrow.reconcile_rejected_lock(rejected_client, entry) is False
+        assert chain_escrow.reconcile_rejected_lock(rejected_client, entry, escrow) is False
         assert counter["n"] == 1
 
     def test_unsealed_confirmed_view_does_not_stamp(self):
@@ -135,9 +135,9 @@ class TestSealedLegStopsProbing:
         counter: dict = {}
         client = _counting_client({"status": "confirmed"}, counter)
 
-        assert chain_escrow.reconcile_rejected_release(client, entry) is False
+        assert chain_escrow.reconcile_rejected_release(client, entry, escrow) is False
         assert "release_tx_confirmed" not in entry.metadata
-        assert chain_escrow.reconcile_rejected_release(client, entry) is False
+        assert chain_escrow.reconcile_rejected_release(client, entry, escrow) is False
         assert counter["n"] == 2
 
 

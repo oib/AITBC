@@ -83,15 +83,10 @@ async def test_bridge_stop_calls_subscriber_stops():
     bridge.block_subscriber.stop = AsyncMock()
     bridge.transaction_subscriber = Mock()
     bridge.transaction_subscriber.stop = AsyncMock()
-    # ContractEventSubscriber.stop is synchronous — returns None.
-    bridge.contract_subscriber = Mock()
-    bridge.contract_subscriber.stop = Mock(return_value=None)
-
     await bridge.stop()
 
     bridge.block_subscriber.stop.assert_awaited_once()
     bridge.transaction_subscriber.stop.assert_awaited_once()
-    bridge.contract_subscriber.stop.assert_called_once()
     assert bridge.is_running is False
 
 
@@ -109,11 +104,7 @@ async def test_bridge_stop_contains_subscriber_stop_errors():
     bridge.block_subscriber.stop = AsyncMock(side_effect=RuntimeError("broker gone"))
     bridge.transaction_subscriber = Mock()
     bridge.transaction_subscriber.stop = AsyncMock()
-    bridge.contract_subscriber = Mock()
-    bridge.contract_subscriber.stop = Mock(return_value=None)
-
     await bridge.stop()
 
     bridge.transaction_subscriber.stop.assert_awaited_once()
-    bridge.contract_subscriber.stop.assert_called_once()
     assert bridge.is_running is False

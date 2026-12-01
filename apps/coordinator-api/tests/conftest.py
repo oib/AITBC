@@ -147,6 +147,7 @@ def evm_rental_readback():
         model=None,
         digest=None,
         compute_units=1,
+        dispute_resolved=False,
     ):
         provider = quote.provider if provider is None else provider
         consumer = quote.buyer if consumer is None else consumer
@@ -173,6 +174,10 @@ def evm_rental_readback():
                 ]
             if function_name == "agreementQuoteDigest":
                 return digest
+            if function_name == "disputes":
+                # DisputeInfo: (exists, initiator, reason, disputeTime,
+                # resolved, resolutionAmount) — #3515 readback check.
+                return [True, consumer, "", 0, dispute_resolved, 0]
             raise AssertionError(f"unexpected contract call: {function_name}")
 
         return patch("aitbc.ethereum_rpc.EthereumRPCClient.call_contract", side_effect=_call)

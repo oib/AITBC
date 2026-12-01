@@ -14,10 +14,10 @@ on top of :mod:`aitbc.crypto.agent_envelope` (Phase A):
 * **Signed read requests** — ``signed_request_headers`` emits the
   ``X-Agent-Id``/``X-Agent-Signature``/``X-Agent-Timestamp``/``X-Agent-Nonce``
   headers the coordinator's read-path verifier checks (inbox/history/etc.).
-  The signature covers ``keccak256("aitbc-agent-req-v1:" + canonical_json(
-  {"agent_id","timestamp","nonce"}))``. Phase B1 may add a ``request_claim``
-  helper to ``aitbc.crypto.agent_envelope``; the byte-level convention is
-  fixed either way, so the inline construction here stays correct.
+  #3425: the signature covers ``keccak256("aitbc-agent-req-v1:" +
+  canonical_json({"agent_id","timestamp","nonce","method","path",
+  "body_sha256","audience"}))`` — callers must pass the exact method, path
+  and wire body of the request being authenticated.
 
 * **Registration attestation** (§3) — ``identity_attestation_fields`` fetches a
   one-time nonce from ``GET /v1/agents/nonce`` and returns the
@@ -46,6 +46,7 @@ from aitbc.crypto.agent_envelope import (
     AGENT_REQ_DOMAIN,
     identity_claim,
     login_claim,
+    request_body_digest,
     request_claim,
     sign_agent_envelope,
     sign_identity_claim,
@@ -146,8 +147,16 @@ def signed_read_headers(
     password: str | None,
     password_file: str | None,
     password_stdin: bool,
+    *,
+    method: str = "GET",
+    path: str = "",
+    body: bytes | str | None = None,
 ) -> dict[str, str] | None:
-    """``X-Agent-*`` headers for a signed read, or ``None`` when unsigned."""
+    """``X-Agent-*`` headers for one signed request, or ``None`` when unsigned.
+
+    #3425: ``method``/``path``/``body`` must name the exact request the
+    headers will authenticate — the signature binds all three.
+    """
     signing = load_signing_wallet(
         ctx, wallet_name=wallet_name, password=password, password_file=password_file, password_stdin=password_stdin
     )
@@ -161,7 +170,7 @@ def signed_read_headers(
             "authenticates agent reads via X-Agent-* headers bound to a registered agent",
         )
         return None
-    return signed_request_headers(agent_id, signing[1])
+    return signed_request_headers(agent_id, signing[1], method=method, path=path, body=body)
 
 
 def sign_send_envelope(body: dict[str, Any], signer_address: str, private_key: str) -> dict[str, Any]:
@@ -188,21 +197,35 @@ def sign_send_envelope(body: dict[str, Any], signer_address: str, private_key: s
     return signed
 
 
-def request_signature_claim(agent_id: str, timestamp: str, nonce: str) -> dict[str, Any]:
-    """The canonical dict an ``X-Agent-Signature`` header signs."""
-    return {"agent_id": agent_id, "nonce": nonce, "timestamp": timestamp}
+def signed_request_headers(
+    agent_id: str,
+    private_key: str,
+    *,
+    method: str = "GET",
+    path: str = "",
+    body: bytes | str | None = None,
+) -> dict[str, str]:
+    """The four ``X-Agent-*`` headers authenticating one HTTP request.
 
-
-def signed_request_headers(agent_id: str, private_key: str) -> dict[str, str]:
-    """The four ``X-Agent-*`` headers authenticating a read request.
-
-    The signature covers ``{"agent_id","timestamp","nonce"}`` under
-    :data:`AGENT_REQ_SIGNATURE_DOMAIN` — the read-request convention the
-    coordinator checks on inbox/history-style routes.
+    #3425: the signature covers ``{"agent_id","timestamp","nonce","method",
+    "path","body_sha256","audience"}`` — pass the exact ``method``/``path``
+    and the exact wire ``body`` bytes the request will carry (``None``/empty
+    for bodyless GETs). A header set minted for one request cannot be
+    replayed against another route, verb or payload.
     """
     timestamp = _iso_now()
     nonce = uuid.uuid4().hex
-    signature = sign_request_claim(request_claim(agent_id=agent_id, timestamp=timestamp, nonce=nonce), private_key)
+    signature = sign_request_claim(
+        request_claim(
+            agent_id=agent_id,
+            timestamp=timestamp,
+            nonce=nonce,
+            method=method.upper(),
+            path=path,
+            body_sha256=request_body_digest(body),
+        ),
+        private_key,
+    )
     return {
         AGENT_ID_HEADER: agent_id,
         AGENT_SIGNATURE_HEADER: signature,
@@ -306,7 +329,9 @@ def check_registry_binding(client, agent_id: str, address: str, private_key: str
     ``GET /v1/agents/{id}`` became principal-gated; without it every lookup
     401s and the pre-flight check silently degrades to "lookup failed".
     """
-    headers = signed_request_headers(agent_id, private_key) if private_key else None
+    headers = (
+        signed_request_headers(agent_id, private_key, method="GET", path=f"/v1/agents/{agent_id}") if private_key else None
+    )
     try:
         data = client.get(f"/v1/agents/{agent_id}", headers=headers)
     except Exception as e:  # noqa: BLE001 - lookup failure must not block advisory-mode traffic

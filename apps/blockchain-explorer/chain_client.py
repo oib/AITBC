@@ -161,8 +161,13 @@ async def _open_chain_db(db_path: Path) -> aiosqlite.Connection:
             with suppress(Exception):
                 await conn.close()
     conn = aiosqlite.connect(str(db_path), timeout=_CHAIN_DB_TIMEOUT_SECS)
-    await conn
-    await conn.execute("SELECT name FROM sqlite_master LIMIT 1")
+    try:
+        await conn
+        await conn.execute("SELECT name FROM sqlite_master LIMIT 1")
+    except BaseException:
+        with suppress(Exception):
+            await conn.close()
+        raise
     return conn
 
 
@@ -390,10 +395,12 @@ async def get_transaction(tx_hash: str, chain_id: str | None = None) -> dict[str
                     "nonce": nonce,
                 }
 
-        # Fallback to RPC if DB lookup fails — canonical spelling (#3708)
+        # Fallback to RPC if DB lookup fails — canonical spelling (#3708).
+        # #3709: the route is /rpc/transaction/{tx_hash}; /rpc/tx/<hash>
+        # never existed, so every DB miss 404'd.
         rpc_url = rpc_url_for(chain_id)
         async with httpx.AsyncClient() as client:
-            response = await client.get(f"{rpc_url}/rpc/tx/0x{bare_hash}", params={"chain_id": chain_id})
+            response = await client.get(f"{rpc_url}/rpc/transaction/0x{bare_hash}", params={"chain_id": chain_id})
             if response.status_code == 200:
                 return response.json()  # type: ignore[no-any-return]
     except Exception:
@@ -611,7 +618,7 @@ async def get_latest_blocks_page(
                         return [], None
                     # Fetch real blocks from blockchain DB via blocks-range —
                     # wide enough to cover offset + one sentinel row.
-                    start_height = max(1, end_height - limit - offset + 1)
+                    start_height = max(1, end_height - limit - offset)
                     range_response = await client.get(
                         f"{rpc_url}/rpc/blocks-range",
                         params={

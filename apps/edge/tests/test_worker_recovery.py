@@ -36,6 +36,9 @@ from aitbc_edge.services.island_service import IslandService
 from aitbc_edge.services.serve_service import ServeService
 
 
+pytestmark = pytest.mark.usefixtures("compute_test_inventory")
+
+
 @pytest.fixture
 async def engine(tmp_path):
     eng = create_async_engine(f"sqlite+aiosqlite:///{tmp_path}/edge.db")

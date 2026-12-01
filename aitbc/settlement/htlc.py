@@ -41,35 +41,50 @@ def generate_secret() -> str:
 
 
 def compute_hashlock(secret: str) -> str:
-    """Compute the SHA256 hash of a secret (the hashlock).
+    """Compute the SHA256 hash of a secret's raw 32 bytes (the hashlock).
 
     The hashlock is published on-chain when initiating the HTLC. The
     secret is revealed later to claim funds. This matches the
-    ``CrossChainAtomicSwap.sol`` contract which uses ``sha256(secret)``.
+    ``CrossChainAtomicSwap.sol`` contract, which checks
+    ``sha256(abi.encodePacked(_secret))`` where ``_secret`` is a
+    ``bytes32`` — i.e. SHA-256 over the 32 RAW secret bytes, not over
+    the ASCII hex string (#3582).
 
     Args:
-        secret: Hex-encoded secret string (e.g., from ``generate_secret()``)
+        secret: Hex-encoded secret string (64 chars, e.g. from
+            ``generate_secret()``) naming the 32 raw preimage bytes
 
     Returns:
         Hex-encoded SHA256 hash (64 characters)
+
+    Raises:
+        ValueError: If ``secret`` is not exactly 64 hex characters —
+            any other length cannot be a ``bytes32`` preimage and would
+            produce a hashlock no EVM leg could ever open.
     """
-    return hashlib.sha256(secret.encode()).hexdigest()
+    if len(secret) != 64:
+        raise ValueError("secret must be 64 hex characters (32 bytes)")
+    return hashlib.sha256(bytes.fromhex(secret)).hexdigest()
 
 
 def verify_secret(secret: str, hashlock: str) -> bool:
     """Verify that a secret matches a hashlock.
 
     Used to validate that a revealed secret is correct before attempting
-    to claim funds from an HTLC contract.
+    to claim funds from an HTLC contract. A malformed secret (not 64 hex
+    chars) cannot match any hashlock and returns False.
 
     Args:
         secret: The revealed secret (hex string)
         hashlock: The expected hashlock (hex string)
 
     Returns:
-        True if SHA256(secret) == hashlock, False otherwise
+        True if SHA256(secret's raw bytes) == hashlock, False otherwise
     """
-    derived = compute_hashlock(secret)
+    try:
+        derived = compute_hashlock(secret)
+    except ValueError:
+        return False
     if len(derived) != len(hashlock):
         return False
     return hmac.compare_digest(derived, hashlock)

@@ -17,7 +17,6 @@ without the flag.
 from __future__ import annotations
 
 import json
-import os
 from pathlib import Path
 from typing import Any
 
@@ -31,6 +30,7 @@ from aitbc.crypto.consensus_signing import (
 )
 from aitbc.crypto.signature_recovery import canonical_address
 
+from ..atomic_file import atomic_write_text
 from ..metrics import metrics_registry
 
 logger = get_logger(__name__)
@@ -119,13 +119,8 @@ class AbandonLedger:
             return True
         rows = [{"height": h, "hash": bh, "round": e[0], "proposer": e[1]} for (h, bh), e in sorted(self._entries.items())]
         try:
-            self._path.parent.mkdir(parents=True, exist_ok=True)
-            tmp = self._path.with_name(self._path.name + ".tmp")
-            with open(tmp, "w") as f:
-                f.write(json.dumps({"version": 1, "entries": rows}))
-                f.flush()
-                os.fsync(f.fileno())
-            tmp.replace(self._path)
+            # #3137: pid-unique tmp — restart overlap must not share a staging file.
+            atomic_write_text(self._path, json.dumps({"version": 1, "entries": rows}), fsync=True)
         except Exception as exc:  # noqa: BLE001 - never block the proposer; the obligation stays in memory
             metrics_registry.increment("vote_journal_abandon_ledger_persist_failed_total")
             logger.warning("Abandon ledger not persisted (%s): %s", self._path, exc)

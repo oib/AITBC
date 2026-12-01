@@ -69,7 +69,7 @@ class TestReconcileRejectedLock:
             transport=_rpc_returning({"status": "rejected", "rejected_reason": REJECT_REASON}),
         )
 
-        assert reconcile_rejected_lock(client, entry) is True
+        assert reconcile_rejected_lock(client, entry, escrow) is True
         assert entry.status == EscrowStatus.REJECTED
         assert entry.metadata["lock_rejected_reason"] == REJECT_REASON
 
@@ -78,7 +78,7 @@ class TestReconcileRejectedLock:
         entry = _locked_entry(escrow)
         client = ChainEscrowClient("http://rpc.test", transport=_rpc_returning({"status": "confirmed", "block_height": 42}))
 
-        assert reconcile_rejected_lock(client, entry) is False
+        assert reconcile_rejected_lock(client, entry, escrow) is False
         assert entry.status == EscrowStatus.LOCKED
 
     def test_pending_or_unknown_never_rejected(self):
@@ -86,16 +86,16 @@ class TestReconcileRejectedLock:
         entry = _locked_entry(escrow)
         for payload in ({"status": "pending"}, None):
             client = ChainEscrowClient("http://rpc.test", transport=_rpc_returning(payload, status_code=404))
-            assert reconcile_rejected_lock(client, entry) is False
+            assert reconcile_rejected_lock(client, entry, escrow) is False
             assert entry.status == EscrowStatus.LOCKED
 
     def test_no_rpc_or_no_lock_hash_untouched(self):
         escrow = PaymentEscrow()
         entry = _locked_entry(escrow)
-        assert reconcile_rejected_lock(None, entry) is False
+        assert reconcile_rejected_lock(None, entry, escrow) is False
         entry.tx_hash_lock = None
         client = ChainEscrowClient("http://rpc.test", transport=_rpc_returning({"status": "rejected"}))
-        assert reconcile_rejected_lock(client, entry) is False
+        assert reconcile_rejected_lock(client, entry, escrow) is False
 
     def test_pending_entry_untouched(self):
         escrow = PaymentEscrow()
@@ -107,7 +107,7 @@ class TestReconcileRejectedLock:
             amount=100,
         )
         client = ChainEscrowClient("http://rpc.test", transport=_rpc_returning({"status": "rejected"}))
-        assert reconcile_rejected_lock(client, entry) is False
+        assert reconcile_rejected_lock(client, entry, escrow) is False
         assert entry.status == EscrowStatus.PENDING
 
 

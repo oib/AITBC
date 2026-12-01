@@ -18,11 +18,7 @@ contract AgentIdentity {
     mapping(address => bytes32) public themePreference;
 
     event ThemePreferenceSet(address indexed wallet, bytes32 preferenceId);
-
-    modifier onlyOwner() {
-        require(msg.sender == owner, "not owner");
-        _;
-    }
+    event AgentNameSet(address indexed wallet, bytes32 name);
 
     constructor() {
         owner = msg.sender;
@@ -44,6 +40,7 @@ contract AgentIdentity {
      */
     function registerAgent(bytes32 name) external {
         agentName[msg.sender] = name;
+        emit AgentNameSet(msg.sender, name);
     }
 
     /**

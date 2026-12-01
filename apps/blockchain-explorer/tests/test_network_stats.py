@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import asyncio
 import sqlite3
+from contextlib import suppress
 from pathlib import Path
 
 import pytest
@@ -95,9 +96,39 @@ def test_network_stats_unreadable_db_is_503(tmp_path, monkeypatch):
     db = tmp_path / "chain.db"
     db.write_bytes(b"not a sqlite database")
     monkeypatch.setattr(analytics, "chain_db_path", lambda: db)
-    with pytest.raises(HTTPException) as excinfo:
-        asyncio.run(analytics.api_network_stats())
-    assert excinfo.value.status_code == 503
+
+    opened = []
+    closed = []
+    real_connect = chain_client.aiosqlite.connect
+
+    def connect_spy(*args, **kwargs):
+        conn = real_connect(*args, **kwargs)
+        real_close = conn.close
+
+        async def tracked_close():
+            await real_close()
+            closed.append(conn)
+
+        conn.close = tracked_close
+        opened.append(conn)
+        return conn
+
+    monkeypatch.setattr(chain_client.aiosqlite, "connect", connect_spy)
+
+    async def run():
+        try:
+            with pytest.raises(HTTPException) as excinfo:
+                await analytics.api_network_stats()
+            assert excinfo.value.status_code == 503
+            assert len(opened) == 2
+            assert closed == opened
+        finally:
+            for conn in opened:
+                if conn not in closed:
+                    with suppress(Exception):
+                        await conn.close()
+
+    asyncio.run(run())
 
 
 def test_network_stats_db_path_oserror_is_503(monkeypatch):
@@ -210,3 +241,60 @@ def test_network_stats_is_cached_within_ttl(chain_db):
     second = asyncio.run(analytics.api_network_stats())
     assert second == first
     assert second["total_transactions"] == 5  # stale count proves the cache served it
+
+
+def test_top_addresses_limits_share_one_scan(chain_db, monkeypatch):
+    conn = sqlite3.connect(chain_db)
+    conn.execute(
+        "INSERT INTO \"transaction\" (chain_id, tx_hash, block_height, sender, recipient, payload, value, type, status) VALUES (?, '0xcachepin', 1, '0xalpha', '0xr', '{}', 0, 'TRANSFER', 'confirmed')",
+        (_CHAIN,),
+    )
+    conn.commit()
+    conn.close()
+
+    opens = []
+    base_connect = analytics.chain_db_connect
+
+    def counting_connect(path):
+        opens.append(path)
+        return base_connect(path)
+
+    monkeypatch.setattr(analytics, "chain_db_connect", counting_connect)
+
+    async def read_limits():
+        rows = []
+        for limit in [1, 3, 2, 1]:
+            body = await analytics.api_top_addresses(limit=limit)
+            rows.append([entry["address"] for entry in body["addresses"]])
+        return rows
+
+    single, full, pair, single_again = asyncio.run(read_limits())
+    assert [len(single), len(full), len(pair), len(single_again)] == [1, 2, 2, 1]
+    assert single == full[:1]
+    assert full == ["0xs", "0xalpha"]
+    assert pair == full
+    assert single_again == single
+    assert opens == [chain_db]
+
+
+def test_top_addresses_cache_evicts_least_recently_used_chain(chain_db, monkeypatch):
+    opens = []
+    base_connect = analytics.chain_db_connect
+
+    def counting_connect(path):
+        opens.append(path)
+        return base_connect(path)
+
+    monkeypatch.setattr(analytics, "chain_db_connect", counting_connect)
+    monkeypatch.setattr(analytics, "_TOP_ADDRESSES_CACHE_MAX", 2)
+    monkeypatch.setattr(analytics, "_top_addresses_cache", type(analytics._top_addresses_cache)())
+
+    async def read_chains():
+        counts = []
+        for chain_id in (_CHAIN, _FOREIGN, _CHAIN, "ait-missing", _CHAIN, _FOREIGN):
+            await analytics.api_top_addresses(chain_id=chain_id, limit=1)
+            counts.append(len(opens))
+        return counts
+
+    assert asyncio.run(read_chains()) == [1, 2, 2, 3, 3, 4]
+    assert set(opens) == {chain_db}

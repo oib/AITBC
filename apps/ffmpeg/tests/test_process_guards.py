@@ -1,18 +1,23 @@
 """Tests for the /process input guards (FFMPEG-ARGV-1 #1456, FFMPEG-CONC-1 #1459).
 
-The endpoint is invoked directly — no TestClient, no lifespan — with the
-subprocess boundary (``_run_cmd``) and the IPFS uploader mocked, per the
-no-real-ffmpeg rule.
+Most input guards invoke the endpoint directly — no lifespan — while the
+concurrency admissions go through TestClient. The subprocess boundary
+(``_run_cmd``) and the IPFS uploader are mocked, per the no-real-ffmpeg rule.
 """
 
 from __future__ import annotations
 
 import asyncio
 import importlib.util
+import json
 import subprocess
 from pathlib import Path
 
 import pytest
+from fastapi import HTTPException
+from fastapi.testclient import TestClient
+
+import aitbc.shop_gate as shop_gate
 
 _spec = importlib.util.spec_from_file_location("aitbc_ffmpeg_main_guards", Path(__file__).resolve().parents[1] / "main.py")
 ffmpeg_main = importlib.util.module_from_spec(_spec)
@@ -52,6 +57,25 @@ def _process(**overrides):
 
 def _http_status(exc: BaseException) -> int | None:
     return getattr(exc, "status_code", None)
+
+
+@pytest.mark.parametrize(("returncode", "accelerators"), [(0, "cuda_extra\n"), (1, "cuda\n"), (0, "vaapi\n")])
+def test_health_and_process_agree_when_accelerator_unavailable(monkeypatch, returncode, accelerators):
+    async def fake_run(cmd, timeout):
+        if cmd == ["ffmpeg", "-version"]:
+            return subprocess.CompletedProcess(cmd, 0, "ffmpeg version\n", "")
+        assert cmd == ["ffmpeg", "-hwaccels"]
+        return subprocess.CompletedProcess(cmd, returncode, accelerators, "")
+
+    monkeypatch.setattr(ffmpeg_main, "_hw_accel", "cuda")
+    monkeypatch.setattr(ffmpeg_main, "_run_cmd", fake_run)
+    health = asyncio.run(ffmpeg_main.health())
+    assert (health["status"], health["ready"]) == ("error", False)
+    with pytest.raises(HTTPException) as refused:
+        _process()
+    assert refused.value.status_code == 503
+    assert "cuda" in refused.value.detail
+    assert health["error"] == refused.value.detail
 
 
 # --- FFMPEG-ARGV-1: codec / bitrate validation ---
@@ -133,36 +157,93 @@ def test_process_passes_fs_output_cap(monkeypatch) -> None:
 
 # --- FFMPEG-CONC-1: admission bound ---
 
+_AUTH_HEADERS = {"X-Access-Key": "a" * 32, "X-Access-Secret": "secret", "X-Job-Id": "job"}
+
+
+def _admit_one_job(monkeypatch) -> None:
+    async def fake_verify(access_key, access_secret):
+        return {"job_id": "job", "provider_address": "wallet"}
+
+    monkeypatch.setattr(shop_gate, "_verify", fake_verify)
+    monkeypatch.setattr(ffmpeg_main.app.state, "accelerator_error", None, raising=False)
+    monkeypatch.setattr(ffmpeg_main, "_inflight", 0)
+
+
+def _post_process(client: TestClient):
+    return client.post(
+        "/process",
+        files={"file": ("clip.mp4", b"fakevideo", "video/mp4")},
+        data={"output_format": "mp4", "codec": "h264", "resolution": "1080p", "bitrate": "5M"},
+        headers=_AUTH_HEADERS,
+    )
+
 
 def test_process_busy_returns_503(monkeypatch) -> None:
-    _fake_ffmpeg_run(monkeypatch)
+    _admit_one_job(monkeypatch)
     monkeypatch.setattr(ffmpeg_main, "_inflight", ffmpeg_main._MAX_CONCURRENT)
-    with pytest.raises(Exception) as ei:
-        _process()
-    assert _http_status(ei.value) == 503
+    resp = _post_process(TestClient(ffmpeg_main.app))
+    assert resp.status_code == 503
     assert ffmpeg_main._inflight == ffmpeg_main._MAX_CONCURRENT
 
 
 def test_process_releases_slot_after_job(monkeypatch) -> None:
+    from unittest.mock import AsyncMock
+
+    _admit_one_job(monkeypatch)
     _fake_ffmpeg_run(monkeypatch)
-    _process()
+    monkeypatch.setattr(ffmpeg_main, "report_request_billing", AsyncMock(return_value=True))
+    client = TestClient(ffmpeg_main.app)
+    assert _post_process(client).status_code == 200
     assert ffmpeg_main._inflight == 0
-    _process()
+    assert _post_process(client).status_code == 200
     assert ffmpeg_main._inflight == 0
 
 
 def test_process_releases_slot_on_ffmpeg_failure(monkeypatch) -> None:
     async def failing_run(cmd, timeout):
         if "-i" not in cmd:
-            # hwaccels probe must report cuda support.
+            # hwaccels/ffprobe probes must succeed — the failure under test
+            # is the transcode itself.
             return subprocess.CompletedProcess(cmd, 0, "cuda\n", "")
         return subprocess.CompletedProcess(cmd, 1, "", "boom")
 
+    _admit_one_job(monkeypatch)
     monkeypatch.setattr(ffmpeg_main, "_run_cmd", failing_run)
-    with pytest.raises(Exception) as ei:
-        _process()
-    assert _http_status(ei.value) == 500
+    resp = _post_process(TestClient(ffmpeg_main.app))
+    assert resp.status_code == 500
     assert ffmpeg_main._inflight == 0
+
+
+@pytest.mark.parametrize("overrides", [{"codec": "vp9"}, {"output_format": "webm"}, {"resolution": "900p"}])
+def test_process_rejects_unservable_codec_format_or_resolution(monkeypatch, overrides):
+    async def hwaccel_ready():
+        return None
+
+    async def fail_spool(*args):
+        raise AssertionError("invalid request reached spool")
+
+    monkeypatch.setattr(ffmpeg_main, "_hw_accel", "cuda")
+    monkeypatch.setattr(ffmpeg_main, "_require_hwaccel", hwaccel_ready)
+    monkeypatch.setattr(ffmpeg_main, "_spool_upload", fail_spool)
+    with pytest.raises(HTTPException) as refused:
+        _process(**overrides)
+    assert refused.value.status_code == 400
+
+
+def test_process_normalizes_used_parameter_values(monkeypatch) -> None:
+    monkeypatch.setattr(ffmpeg_main, "_hw_accel", "cuda")
+    _fake_ffmpeg_run(monkeypatch)
+    resp = _process(codec=" H264 ", resolution=" 720P ", bitrate="5")
+    assert resp.status_code == 200
+    body = json.loads(resp.body)
+    assert body["codec"] == "h264"
+    assert body["resolution"] == "720p"
+    assert body["bitrate"] == "5M"
+
+    cmd = ffmpeg_main._build_ffmpeg_cmd("h264", "5M", "720p", "in.mp4", "out.mp4")
+    assert cmd[cmd.index("-vf") + 1] == "scale=1280:720:force_original_aspect_ratio=decrease:force_divisible_by=2"
+    original = ffmpeg_main._build_ffmpeg_cmd("h264", "5M", "original", "in.mp4", "out.mp4")
+    assert "-vf" not in original
 
 
 # --- argv shape ---
@@ -185,7 +266,7 @@ def test_process_builds_expected_argv(monkeypatch) -> None:
     monkeypatch.setattr(ffmpeg_main, "_run_cmd", fake_run)
     monkeypatch.setattr(ffmpeg_main, "_ipfs_add_file", lambda path, name: "bafycid")
 
-    resp = _process(codec="hevc", bitrate="2500k", output_format="webm")
+    resp = _process(codec="hevc", bitrate="2500k", output_format="mkv")
     assert resp.status_code == 200
     cmd = next(c for c in captured if "-c:v" in c)
     assert cmd[cmd.index("-c:v") + 1] == "hevc_nvenc"
@@ -326,7 +407,8 @@ def test_validate_process_params_rejects_unknown_codec_label() -> None:
     assert _http_status(ei.value) == 400
 
 
-def test_validate_process_params_accepts_documented_codecs() -> None:
+def test_validate_process_params_accepts_documented_codecs(monkeypatch) -> None:
+    monkeypatch.setattr(ffmpeg_main, "_hw_accel", "none")
     for codec in ("h264", "hevc", "vp9"):
         key, _bitrate, _fmt = ffmpeg_main._validate_process_params(codec, "5M", "mp4")
         assert key == codec

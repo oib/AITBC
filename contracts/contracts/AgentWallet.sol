@@ -33,8 +33,10 @@ contract AgentWallet is Ownable, ReentrancyGuard {
         string purpose;
     }
 
+    // #3580: keyed by (agent, policyOwner) — the proposer is the inner key,
+    // so concurrent proposals cannot collide and the agent accepts the one
+    // it names. policyOwner is not stored in the struct: it IS the key.
     struct PendingManagedRegistration {
-        address policyOwner;
         uint256 lifetimeLimit;
         uint256 periodLimit;
         uint256 periodDurationSeconds;
@@ -43,6 +45,9 @@ contract AgentWallet is Ownable, ReentrancyGuard {
 
     // State Variables
     uint256 public txCounter;
+    // Sum of all agents[].balance — lets the owner rescue prove which
+    // token balance is untracked (#3583).
+    uint256 public totalAgentBalances;
     mapping(address => Agent) public agents;
     mapping(uint256 => Transaction) public transactions;
     mapping(address => uint256[]) public agentTransactions;
@@ -56,7 +61,7 @@ contract AgentWallet is Ownable, ReentrancyGuard {
     mapping(address => bool) public allowlistRequired;
     mapping(address => mapping(address => bool)) public allowedRecipient;
     mapping(address => uint256) public periodDurationSeconds;
-    mapping(address => PendingManagedRegistration) public pendingManagedRegistration;
+    mapping(address => mapping(address => PendingManagedRegistration)) public pendingManagedRegistration;
     uint256 public constant MAX_PURPOSE_BYTES = 256;
 
     // Events
@@ -77,6 +82,7 @@ contract AgentWallet is Ownable, ReentrancyGuard {
     event ManagedAgentProposalCancelled(address indexed agent, address indexed cancelledBy);
     event RecipientAllowlistUpdated(address indexed agent, address indexed recipient, bool allowed);
     event AllowlistEnforcementUpdated(address indexed agent, bool required);
+    event UntrackedTokensRescued(address indexed token, address indexed to, uint256 amount);
 
     // Modifiers
     modifier onlyAgentOwner(address _agent) {
@@ -106,7 +112,7 @@ contract AgentWallet is Ownable, ReentrancyGuard {
     ) internal {
         agentPolicyOwner[_agent] = _policyOwner;
         agents[_agent] = Agent({
-            owner: _agent,
+            owner: _policyOwner,
             balance: 0,
             spendingLimit: _lifetimeLimit,
             totalSpent: 0,
@@ -162,12 +168,10 @@ contract AgentWallet is Ownable, ReentrancyGuard {
             totalSpent: 0,
             isActive: true
         });
-        // Self-registration supersedes any managed proposal — drop it so a
-        // stale entry cannot be mistaken for a live offer to accept (#1151).
-        if (pendingManagedRegistration[_agent].active) {
-            delete pendingManagedRegistration[_agent];
-            emit ManagedAgentProposalCancelled(_agent, _agent);
-        }
+        // Self-registration supersedes any managed proposal — pending entries
+        // are keyed by (agent, policyOwner) and cannot be enumerated, but they
+        // are inert: propose and accept both require an unregistered agent, so
+        // a stale entry can never be accepted (#1151, #3580).
 
         emit AgentRegistered(_agent, msg.sender);
     }
@@ -183,8 +187,16 @@ contract AgentWallet is Ownable, ReentrancyGuard {
     ) external {
         require(_agent != address(0), "Invalid agent address");
         require(agents[_agent].owner == address(0), "Agent already registered");
-        pendingManagedRegistration[_agent] = PendingManagedRegistration({
-            policyOwner: msg.sender,
+        // A nonzero period limit with zero duration never rolls its window —
+        // it silently becomes a second lifetime cap on top of spendingLimit.
+        require(
+            (_periodLimit == 0) == (_periodDurationSeconds_ == 0),
+            "Period limit and duration must both be set or both be zero"
+        );
+        // #3580: the proposer is the inner key — a second policy owner can
+        // propose for the same agent without overwriting the first offer,
+        // and the agent accepts exactly the (agent, policyOwner) pair it names.
+        pendingManagedRegistration[_agent][msg.sender] = PendingManagedRegistration({
             lifetimeLimit: _lifetimeLimit,
             periodLimit: _periodLimit,
             periodDurationSeconds: _periodDurationSeconds_,
@@ -199,14 +211,14 @@ contract AgentWallet is Ownable, ReentrancyGuard {
         );
     }
 
-    function cancelManagedAgentProposal(address _agent) external {
-        PendingManagedRegistration storage pending = pendingManagedRegistration[_agent];
+    function cancelManagedAgentProposal(address _agent, address _policyOwner) external {
+        PendingManagedRegistration storage pending = pendingManagedRegistration[_agent][_policyOwner];
         require(pending.active, "No pending proposal");
         require(
-            msg.sender == _agent || msg.sender == pending.policyOwner,
+            msg.sender == _agent || msg.sender == _policyOwner,
             "Not agent or policy owner"
         );
-        delete pendingManagedRegistration[_agent];
+        delete pendingManagedRegistration[_agent][_policyOwner];
         emit ManagedAgentProposalCancelled(_agent, msg.sender);
     }
 
@@ -216,19 +228,15 @@ contract AgentWallet is Ownable, ReentrancyGuard {
     function acceptManagedAgentRegistration(address _agent, address _expectedPolicyOwner) external {
         require(msg.sender == _agent, "Only agent can accept");
         require(agents[_agent].owner == address(0), "Agent already registered");
-        PendingManagedRegistration memory pending = pendingManagedRegistration[_agent];
+        // #3580: the expected policy owner is the inner map key, so the
+        // lookup itself binds the accept — a front-running proposal lands in
+        // a different slot and cannot swap or block the one the agent names.
+        PendingManagedRegistration memory pending = pendingManagedRegistration[_agent][_expectedPolicyOwner];
         require(pending.active, "No pending proposal");
-        // Bind the accept to the proposal the agent intends — without this a
-        // front-running proposeManagedAgentRegistration swaps the pending
-        // policy owner and the agent accepts the attacker's terms (#1151).
-        require(
-            pending.policyOwner == _expectedPolicyOwner,
-            "Proposal not from expected policy owner"
-        );
-        delete pendingManagedRegistration[_agent];
+        delete pendingManagedRegistration[_agent][_expectedPolicyOwner];
         _finalizeManagedAgentRegistration(
             _agent,
-            pending.policyOwner,
+            _expectedPolicyOwner,
             pending.lifetimeLimit,
             pending.periodLimit,
             pending.periodDurationSeconds
@@ -278,6 +286,7 @@ contract AgentWallet is Ownable, ReentrancyGuard {
 
         // Update agent balance
         agents[_agent].balance += _amount;
+        totalAgentBalances += _amount;
 
         emit FundsDeposited(_agent, _amount);
     }
@@ -293,6 +302,7 @@ contract AgentWallet is Ownable, ReentrancyGuard {
 
         // Update agent balance
         agents[_agent].balance -= _amount;
+        totalAgentBalances -= _amount;
 
         // Transfer tokens back to the owner
         paymentToken.safeTransfer(msg.sender, _amount);
@@ -331,6 +341,7 @@ contract AgentWallet is Ownable, ReentrancyGuard {
         // Update agent balances
         agent.balance -= _amount;
         agent.totalSpent += _amount;
+        totalAgentBalances -= _amount;
 
         // Create transaction record
         uint256 txId = txCounter++;
@@ -359,5 +370,25 @@ contract AgentWallet is Ownable, ReentrancyGuard {
      */
     function getAgentTransactions(address _agent) external view returns (uint256[] memory) {
         return agentTransactions[_agent];
+    }
+
+    /**
+     * @dev #3583: sweep tokens the contract does not account for. Ownable
+     * had no owner-gated function, so anything sent here outside deposit()
+     * — direct transfers, airdrops, mistaken tokens — was stranded
+     * forever. For paymentToken the sweep is capped at the surplus over
+     * totalAgentBalances so tracked agent funds can never be touched;
+     * every other token is wholly untracked.
+     */
+    function rescueUntrackedTokens(address _token, address _to) external onlyOwner nonReentrant {
+        require(_to != address(0), "Invalid recipient");
+        uint256 balance = IERC20(_token).balanceOf(address(this));
+        uint256 untracked = balance;
+        if (_token == address(paymentToken)) {
+            untracked = balance > totalAgentBalances ? balance - totalAgentBalances : 0;
+        }
+        require(untracked > 0, "Nothing to rescue");
+        IERC20(_token).safeTransfer(_to, untracked);
+        emit UntrackedTokensRescued(_token, _to, untracked);
     }
 }

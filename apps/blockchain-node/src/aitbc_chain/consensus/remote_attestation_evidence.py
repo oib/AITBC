@@ -10,6 +10,7 @@ from typing import TYPE_CHECKING, Any
 from aitbc.crypto.signature_recovery import canonical_address
 from sqlalchemy.exc import SQLAlchemyError
 
+from ..atomic_file import atomic_write_text
 from ..config import settings
 from ..metrics import metrics_registry
 from . import abandon, evidence_replication
@@ -236,8 +237,6 @@ class _EvidenceMixin(_V9Mixin):
         only reopens the pre-#1963 restart window, so it logs loudly
         rather than raising into the gossip handler.
         """
-        import os
-
         path = getattr(self, "_abandoned_path", None)
         if path is None:
             return
@@ -256,12 +255,8 @@ class _EvidenceMixin(_V9Mixin):
                 for block_hash, rounds in sorted(hashes.items())
             ]
             payload = json.dumps({"version": 1, "chain_id": self._chain_id, "records": records})
-            tmp = path.with_name(path.name + ".tmp")
-            with open(tmp, "w") as f:
-                f.write(payload)
-                f.flush()
-                os.fsync(f.fileno())
-            tmp.replace(path)
+            # #3137: pid-unique tmp — restart overlap must not share a staging file.
+            atomic_write_text(path, payload, fsync=True)
         except Exception as e:  # noqa: BLE001 - best-effort index; the release stands either way
             metrics_registry.increment("vote_journal_abandon_persist_failed_total")
             logger.warning("Abandoned-release index not persisted for %s: %s", self._chain_id, e)
@@ -439,8 +434,6 @@ class _EvidenceMixin(_V9Mixin):
         parsed out of the key: #1298 domain-separated keys lead with
         ``chain_id`` and cannot be split on ":" for a height.
         """
-        import os
-
         self._signed_attestations_path.parent.mkdir(parents=True, exist_ok=True)
         entries = []
         for key, rec in self._signed_attestations.items():
@@ -452,12 +445,8 @@ class _EvidenceMixin(_V9Mixin):
         cutoff = (max(h for _, _, h in entries) - cap) if entries else 0
         records = [{"key": key, "record": rec} for key, rec, h in entries if h >= cutoff]
         payload = json.dumps({"version": 1, "chain_id": self._chain_id, "records": records})
-        tmp = self._signed_attestations_path.with_name(self._signed_attestations_path.name + ".tmp")
-        with open(tmp, "w") as f:
-            f.write(payload)
-            f.flush()
-            os.fsync(f.fileno())
-        tmp.replace(self._signed_attestations_path)
+        # #3137: pid-unique tmp — restart overlap must not share a staging file.
+        atomic_write_text(self._signed_attestations_path, payload, fsync=True)
 
     def _record_signed_attestation(
         self,

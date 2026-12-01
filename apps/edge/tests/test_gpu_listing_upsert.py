@@ -13,6 +13,7 @@ from decimal import Decimal
 from typing import Any
 
 import pytest
+from fastapi import HTTPException
 from sqlalchemy.ext.asyncio import AsyncSession, create_async_engine
 from sqlmodel import SQLModel, select
 
@@ -35,7 +36,7 @@ class _FakeGPUServiceClient:
     async def __aexit__(self, *exc):
         return False
 
-    async def get_gpu_profiles(self, *args: Any, **kwargs: Any) -> list[dict[str, Any]]:
+    async def get_miner_gpus(self, *args: Any, **kwargs: Any) -> list[dict[str, Any]]:
         return list(self.profiles)
 
 
@@ -57,6 +58,7 @@ async def seeded_session(monkeypatch, tmp_path):
         _FakeGPUServiceClient.profiles = profiles
 
     monkeypatch.setattr(svc_mod, "GPUServiceClient", _FakeGPUServiceClient)
+    monkeypatch.setattr(svc_mod.settings, "edge_gpu_miner_id", "miner-1")
     set_profiles([])
 
     yield engine, set_profiles
@@ -78,6 +80,7 @@ PROFILES = [
         "region": "us-east",
         "capabilities": ["inference"],
         "price_per_hour": "0.50",
+        "status": "available",
     },
     {
         "id": "gpu-2",
@@ -86,6 +89,7 @@ PROFILES = [
         "cuda_version": "12.1",
         "region": "eu-west",
         "capabilities": [],
+        "status": "available",
     },
 ]
 
@@ -155,21 +159,20 @@ async def test_profile_without_id_is_not_mirrored(seeded_session):
     set_profiles([{"model": "Mystery GPU"}, PROFILES[0]])
     result = await GPUService().list_gpus()
 
-    assert len(result) == 2  # remote list is returned verbatim
+    assert [row["id"] for row in result] == ["gpu-1"]
     listings = await _listings(engine)
     assert [g.gpu_id for g in listings] == ["gpu-1"]
 
 
 @pytest.mark.asyncio
-async def test_hardware_uuid_falls_back_as_key(seeded_session):
+async def test_catalogue_uuid_is_not_an_inventory_id(seeded_session):
     engine, set_profiles = seeded_session
     set_profiles([{"hardware_uuid": "hw-9", "model": "Jetson"}])
     await GPUService().list_gpus()
     await GPUService().list_gpus()
 
     listings = await _listings(engine)
-    assert len(listings) == 1
-    assert listings[0].gpu_id == "hw-9"
+    assert listings == []
 
 
 class _FailingGPUServiceClient:
@@ -184,7 +187,7 @@ class _FailingGPUServiceClient:
     async def __aexit__(self, *exc):
         return False
 
-    async def get_gpu_profiles(self, *args: Any, **kwargs: Any) -> list[dict[str, Any]]:
+    async def get_miner_gpus(self, *args: Any, **kwargs: Any) -> list[dict[str, Any]]:
         import httpx
 
         raise httpx.ConnectError("All connection attempts failed")
@@ -194,15 +197,25 @@ class _FailingGPUServiceClient:
 async def test_list_gpus_falls_back_to_mirrored_listings(seeded_session, monkeypatch):
     """#2088: dead GPU service must not 500 — serve mirrored rows honestly."""
     engine, set_profiles = seeded_session
+    await _insert_listings(
+        engine,
+        GPUListing(gpu_id="cgp_legacy", status="active"),
+        GPUListing(gpu_id="gpu-other", miner_id="other", status="active"),
+    )
     set_profiles(PROFILES)
     service = GPUService()
-    await service.list_gpus()  # populate mirror while remote is "up"
+    out = await service.list_gpus()
+    assert {g["id"] for g in out} == {"gpu-1", "gpu-2"}
+
+    set_profiles(PROFILES[:1])
+    out = await service.list_gpus()
+    assert [g["id"] for g in out] == ["gpu-1"]
+    assert len(await _listings(engine)) == 4
 
     monkeypatch.setattr(svc_mod, "GPUServiceClient", _FailingGPUServiceClient)
     out = await service.list_gpus()
 
-    assert len(out) == 2
-    assert {g["id"] for g in out} == {"gpu-1", "gpu-2"}
+    assert [g["id"] for g in out] == ["gpu-1"]
     assert all(g.get("source") == "mirror" for g in out)
 
 
@@ -226,7 +239,7 @@ def _mirror_row(
         extra["architecture"] = architecture
     if edge_optimized is not None:
         extra["edge_optimized"] = edge_optimized
-    return GPUListing(gpu_id=gpu_id, model=gpu_id, memory_gb=memory_gb, status=status, extra_data=extra)
+    return GPUListing(gpu_id=gpu_id, miner_id="miner-1", model=gpu_id, memory_gb=memory_gb, status=status, extra_data=extra)
 
 
 @pytest.mark.asyncio
@@ -298,3 +311,29 @@ async def test_fallback_applies_edge_optimized_filter(seeded_session, monkeypatc
 
     out = await GPUService().list_gpus(edge_optimized=False)
     assert {g["id"] for g in out} == {"gpu-plain", "gpu-legacy"}
+
+
+@pytest.mark.asyncio
+async def test_inventory_is_scoped_to_configured_miner(seeded_session, monkeypatch):
+    calls = []
+
+    async def registry(self, miner_id):
+        calls.append(miner_id)
+        return PROFILES
+
+    async def catalogue(self, *args):
+        return [{"id": "cgp_catalogue"}]
+
+    monkeypatch.setattr(_FakeGPUServiceClient, "get_miner_gpus", registry)
+    monkeypatch.setattr(_FakeGPUServiceClient, "get_gpu_profiles", catalogue, raising=False)
+    out = await GPUService().list_gpus(min_memory_gb=16)
+    assert [gpu["id"] for gpu in out] == ["gpu-1"]
+    assert calls == ["miner-1"]
+
+
+@pytest.mark.asyncio
+async def test_inventory_requires_configured_miner(seeded_session, monkeypatch):
+    monkeypatch.setattr(svc_mod.settings, "edge_gpu_miner_id", "")
+    with pytest.raises(HTTPException) as exc_info:
+        await GPUService().list_gpus()
+    assert exc_info.value.status_code == 503

@@ -15,7 +15,7 @@ from typing import Any
 
 from wallet_app.utc_time import utc_now_iso
 
-from .bridge_db import _connect_db
+from .bridge_db import _canon_tx_hash, _connect_db
 
 
 def insert_withdrawal(
@@ -34,7 +34,13 @@ def insert_withdrawal(
     """Record a new ETH withdrawal request."""
     import uuid
 
-    withdrawal_id = f"withdrawal_{uuid.uuid4().hex[:8]}"
+    # #3341: ait_tx_hash is the dedupe key — store the canonical spelling
+    # (same contract as eth_deposits.tx_hash, #668) so a change in the
+    # node's hash spelling can never make history look new.
+    ait_tx_hash = _canon_tx_hash(ait_tx_hash)
+    # #3342: full uuid — the old 8-hex-char id was a 32-bit space whose
+    # collisions surfaced as a misleading ait_tx_hash error.
+    withdrawal_id = f"withdrawal_{uuid.uuid4().hex}"
 
     conn = _connect_db()
     cursor = conn.cursor()
@@ -65,8 +71,11 @@ def insert_withdrawal(
         )
         conn.commit()
         return withdrawal_id
-    except sqlite3.IntegrityError:
-        conn.close()
+    except sqlite3.IntegrityError as e:
+        # #3342: the PK is `id` and ait_tx_hash is UNIQUE — name the
+        # column that actually collided instead of always blaming the hash.
+        if "eth_withdrawals.id" in str(e):
+            raise ValueError(f"Withdrawal id collision for {withdrawal_id}") from None
         raise ValueError(f"Withdrawal with ait_tx_hash {ait_tx_hash} already exists") from None
     finally:
         conn.close()
@@ -74,22 +83,25 @@ def insert_withdrawal(
 
 def get_withdrawal_by_ait_tx_hash(ait_tx_hash: str) -> dict[str, Any] | None:
     """Get a withdrawal by its AIT transaction hash."""
+    ait_tx_hash = _canon_tx_hash(ait_tx_hash)  # #3341: match the stored spelling
     conn = _connect_db()
-    cursor = conn.cursor()
-    cursor.execute(
-        """
-        SELECT
-            id, ait_tx_hash, from_address, eth_address, amount_ait, fee_ait, net_ait,
-            amount_eth, status, eth_tx_hash, refund_tx_hash, error, created_at,
-            released_at, completed_at, refunded_at, release_nonce, retry_count,
-            ait_block_height, ait_block_hash
-        FROM eth_withdrawals
-        WHERE ait_tx_hash = ?
-        """,
-        (ait_tx_hash,),
-    )
-    row = cursor.fetchone()
-    conn.close()
+    try:
+        cursor = conn.cursor()
+        cursor.execute(
+            """
+            SELECT
+                id, ait_tx_hash, from_address, eth_address, amount_ait, fee_ait, net_ait,
+                amount_eth, status, eth_tx_hash, refund_tx_hash, error, created_at,
+                released_at, completed_at, refunded_at, release_nonce, retry_count,
+                ait_block_height, ait_block_hash
+            FROM eth_withdrawals
+            WHERE ait_tx_hash = ?
+            """,
+            (ait_tx_hash,),
+        )
+        row = cursor.fetchone()
+    finally:
+        conn.close()
     if not row:
         return None
     keys = [
@@ -118,24 +130,35 @@ def get_withdrawal_by_ait_tx_hash(ait_tx_hash: str) -> dict[str, Any] | None:
 
 
 def get_pending_withdrawals() -> list[dict[str, Any]]:
-    """Get all withdrawals not yet completed or refunded."""
+    """Withdrawals whose ETH leg is live or still owed — the reserve set.
+
+    #3338: 'awaiting_depth' rows belong here — they are priced withdrawals
+    #waiting on seal depth and will release ETH shortly, so the shared
+    #float reserve must see them (they carry a best-effort amount_eth
+    #estimate until the drain re-prices at promotion). 'failed' rows are
+    #excluded: their ETH release was proven unsent and the only pending
+    #obligation is the AIT refund, which draws on the AIT side, not the
+    #ETH float. 'rejected'/'orphaned'/'refunded'/'completed' never send.
+    """
     conn = _connect_db()
-    cursor = conn.cursor()
-    cursor.execute(
-        """
-        SELECT
-            id, ait_tx_hash, from_address, eth_address, amount_ait, fee_ait, net_ait,
-            amount_eth, status, eth_tx_hash, refund_tx_hash, error, created_at,
-            released_at, completed_at, refunded_at, release_nonce,
-            ait_block_height, ait_block_hash
-        FROM eth_withdrawals
-        WHERE status IN ('pending', 'insufficient_reserve', 'failed', 'releasing', 'needs_review',
-                         'releasing_retry', 'needs_review_release')
-        ORDER BY created_at ASC
-        """,
-    )
-    rows = cursor.fetchall()
-    conn.close()
+    try:
+        cursor = conn.cursor()
+        cursor.execute(
+            """
+            SELECT
+                id, ait_tx_hash, from_address, eth_address, amount_ait, fee_ait, net_ait,
+                amount_eth, status, eth_tx_hash, refund_tx_hash, error, created_at,
+                released_at, completed_at, refunded_at, release_nonce,
+                ait_block_height, ait_block_hash
+            FROM eth_withdrawals
+            WHERE status IN ('pending', 'insufficient_reserve', 'awaiting_depth', 'releasing',
+                             'needs_review', 'releasing_retry', 'needs_review_release')
+            ORDER BY created_at ASC
+            """,
+        )
+        rows = cursor.fetchall()
+    finally:
+        conn.close()
     keys = [
         "id",
         "ait_tx_hash",
@@ -173,21 +196,23 @@ def get_resumable_withdrawals() -> list[dict[str, Any]]:
     status is deliberately NOT resumable: only an operator moves it.
     """
     conn = _connect_db()
-    cursor = conn.cursor()
-    cursor.execute(
-        """
-        SELECT
-            id, ait_tx_hash, from_address, eth_address, amount_ait, fee_ait, net_ait,
-            amount_eth, status, eth_tx_hash, refund_tx_hash, error, created_at,
-            released_at, completed_at, refunded_at, release_nonce,
-            ait_block_height, ait_block_hash
-        FROM eth_withdrawals
-        WHERE status IN ('releasing', 'needs_review', 'releasing_retry')
-        ORDER BY created_at ASC
-        """,
-    )
-    rows = cursor.fetchall()
-    conn.close()
+    try:
+        cursor = conn.cursor()
+        cursor.execute(
+            """
+            SELECT
+                id, ait_tx_hash, from_address, eth_address, amount_ait, fee_ait, net_ait,
+                amount_eth, status, eth_tx_hash, refund_tx_hash, error, created_at,
+                released_at, completed_at, refunded_at, release_nonce,
+                ait_block_height, ait_block_hash
+            FROM eth_withdrawals
+            WHERE status IN ('releasing', 'needs_review', 'releasing_retry')
+            ORDER BY created_at ASC
+            """,
+        )
+        rows = cursor.fetchall()
+    finally:
+        conn.close()
     keys = [
         "id",
         "ait_tx_hash",
@@ -223,19 +248,21 @@ def get_awaiting_depth_withdrawals() -> list[dict[str, Any]]:
     already un-burned the AIT, so no refund is needed.
     """
     conn = _connect_db()
-    cursor = conn.cursor()
-    cursor.execute(
-        """
-        SELECT
-            id, ait_tx_hash, from_address, eth_address, amount_ait, ait_block_height,
-            ait_block_hash, status, created_at
-        FROM eth_withdrawals
-        WHERE status = 'awaiting_depth'
-        ORDER BY created_at ASC
-        """,
-    )
-    rows = cursor.fetchall()
-    conn.close()
+    try:
+        cursor = conn.cursor()
+        cursor.execute(
+            """
+            SELECT
+                id, ait_tx_hash, from_address, eth_address, amount_ait, ait_block_height,
+                ait_block_hash, status, created_at
+            FROM eth_withdrawals
+            WHERE status = 'awaiting_depth'
+            ORDER BY created_at ASC
+            """,
+        )
+        rows = cursor.fetchall()
+    finally:
+        conn.close()
     keys = [
         "id",
         "ait_tx_hash",
@@ -263,19 +290,21 @@ def get_pending_release_withdrawals() -> list[dict[str, Any]]:
     the same drain — the float recovers, the release re-drives.
     """
     conn = _connect_db()
-    cursor = conn.cursor()
-    cursor.execute(
-        """
-        SELECT
-            id, ait_tx_hash, from_address, eth_address, amount_ait, amount_eth,
-            status, created_at
-        FROM eth_withdrawals
-        WHERE status IN ('pending', 'insufficient_reserve')
-        ORDER BY created_at ASC
-        """,
-    )
-    rows = cursor.fetchall()
-    conn.close()
+    try:
+        cursor = conn.cursor()
+        cursor.execute(
+            """
+            SELECT
+                id, ait_tx_hash, from_address, eth_address, amount_ait, amount_eth,
+                status, created_at
+            FROM eth_withdrawals
+            WHERE status IN ('pending', 'insufficient_reserve')
+            ORDER BY created_at ASC
+            """,
+        )
+        rows = cursor.fetchall()
+    finally:
+        conn.close()
     keys = [
         "id",
         "ait_tx_hash",
@@ -291,56 +320,65 @@ def get_pending_release_withdrawals() -> list[dict[str, Any]]:
 
 def update_withdrawal_block(ait_tx_hash: str, ait_block_height: int, ait_block_hash: str | None) -> bool:
     """Refresh the sealing block on an awaiting-depth row after a reorg."""
+    ait_tx_hash = _canon_tx_hash(ait_tx_hash)  # #3341
     conn = _connect_db()
-    cursor = conn.cursor()
-    cursor.execute(
-        "UPDATE eth_withdrawals SET ait_block_height = ?, ait_block_hash = ? WHERE ait_tx_hash = ?",
-        (ait_block_height, ait_block_hash, ait_tx_hash),
-    )
-    conn.commit()
-    rows_affected = cursor.rowcount
-    conn.close()
+    try:
+        cursor = conn.cursor()
+        cursor.execute(
+            "UPDATE eth_withdrawals SET ait_block_height = ?, ait_block_hash = ? WHERE ait_tx_hash = ?",
+            (ait_block_height, ait_block_hash, ait_tx_hash),
+        )
+        conn.commit()
+        rows_affected = cursor.rowcount
+    finally:
+        conn.close()
     return rows_affected > 0
 
 
 def update_withdrawal_pricing(ait_tx_hash: str, *, fee_ait: Decimal, net_ait: Decimal, amount_eth: Decimal) -> bool:
     """Fill in the priced legs on a row inserted before pricing existed.
 
-    'awaiting_depth' rows carry amount_eth=0 until they are deep enough to
-    release; when the drain promotes one to 'pending' it stores the price
-    it is about to pay so the ledger (and the payout audit) shows it.
+    'awaiting_depth' rows carry a best-effort amount_eth estimate (#3338)
+    so the reserve sees them while they wait for depth; when the drain
+    promotes one to 'pending' it re-prices and stores the payout price so
+    the ledger (and the payout audit) shows what is actually paid.
     """
+    ait_tx_hash = _canon_tx_hash(ait_tx_hash)  # #3341
     conn = _connect_db()
-    cursor = conn.cursor()
-    cursor.execute(
-        "UPDATE eth_withdrawals SET fee_ait = ?, net_ait = ?, amount_eth = ? WHERE ait_tx_hash = ?",
-        (fee_ait, net_ait, amount_eth, ait_tx_hash),
-    )
-    conn.commit()
-    rows_affected = cursor.rowcount
-    conn.close()
+    try:
+        cursor = conn.cursor()
+        cursor.execute(
+            "UPDATE eth_withdrawals SET fee_ait = ?, net_ait = ?, amount_eth = ? WHERE ait_tx_hash = ?",
+            (fee_ait, net_ait, amount_eth, ait_tx_hash),
+        )
+        conn.commit()
+        rows_affected = cursor.rowcount
+    finally:
+        conn.close()
     return rows_affected > 0
 
 
 def get_all_withdrawals(limit: int = 50, offset: int = 0) -> list[dict[str, Any]]:
     """Get all withdrawals with pagination."""
     conn = _connect_db()
-    cursor = conn.cursor()
-    cursor.execute(
-        """
-        SELECT
-            id, ait_tx_hash, from_address, eth_address, amount_ait, fee_ait, net_ait,
-            amount_eth, status, eth_tx_hash, refund_tx_hash, error, created_at,
-            released_at, completed_at, refunded_at, release_nonce,
-            ait_block_height, ait_block_hash
-        FROM eth_withdrawals
-        ORDER BY created_at DESC
-        LIMIT ? OFFSET ?
-        """,
-        (limit, offset),
-    )
-    rows = cursor.fetchall()
-    conn.close()
+    try:
+        cursor = conn.cursor()
+        cursor.execute(
+            """
+            SELECT
+                id, ait_tx_hash, from_address, eth_address, amount_ait, fee_ait, net_ait,
+                amount_eth, status, eth_tx_hash, refund_tx_hash, error, created_at,
+                released_at, completed_at, refunded_at, release_nonce,
+                ait_block_height, ait_block_hash
+            FROM eth_withdrawals
+            ORDER BY created_at DESC
+            LIMIT ? OFFSET ?
+            """,
+            (limit, offset),
+        )
+        rows = cursor.fetchall()
+    finally:
+        conn.close()
     keys = [
         "id",
         "ait_tx_hash",
@@ -365,6 +403,94 @@ def get_all_withdrawals(limit: int = 50, offset: int = 0) -> list[dict[str, Any]
     return [dict(zip(keys, row, strict=False)) for row in rows]
 
 
+# Withdrawal lifecycle statuses — the ?status= whitelist for
+# GET /v1/bridge/withdrawals (#3319). Mirrors the vocabulary written by
+# insert_withdrawal/update_withdrawal_status, the withdraw monitor, and the
+# admin CLI ('orphaned' is the #3326 terminal verdict for a reorg-un-burned
+# AIT leg).
+_WITHDRAWAL_STATUSES = frozenset(
+    {
+        "pending",
+        "awaiting_depth",
+        "insufficient_reserve",
+        "releasing",
+        "releasing_retry",
+        "released",
+        "needs_review",
+        "needs_review_release",
+        "completed",
+        "refunded",
+        "failed",
+        "orphaned",
+    }
+)
+
+_WITHDRAWAL_SELECT_COLS = """
+    id, ait_tx_hash, from_address, eth_address, amount_ait, fee_ait, net_ait,
+    amount_eth, status, eth_tx_hash, refund_tx_hash, error, created_at,
+    released_at, completed_at, refunded_at, release_nonce,
+    ait_block_height, ait_block_hash
+"""
+
+_WITHDRAWAL_KEYS = [
+    "id",
+    "ait_tx_hash",
+    "from_address",
+    "eth_address",
+    "amount_ait",
+    "fee_ait",
+    "net_ait",
+    "amount_eth",
+    "status",
+    "eth_tx_hash",
+    "refund_tx_hash",
+    "error",
+    "created_at",
+    "released_at",
+    "completed_at",
+    "refunded_at",
+    "release_nonce",
+    "ait_block_height",
+    "ait_block_hash",
+]
+
+
+def get_withdrawals_by_status(status: str, limit: int = 50, offset: int = 0) -> list[dict[str, Any]]:
+    """Get withdrawals filtered to one lifecycle status, newest first (#3319).
+
+    ``status`` is bound as a parameter; callers validate it against
+    ``_WITHDRAWAL_STATUSES`` before reaching the route layer.
+    """
+    conn = _connect_db()
+    cursor = conn.cursor()
+    cursor.execute(
+        f"""
+        SELECT {_WITHDRAWAL_SELECT_COLS}
+        FROM eth_withdrawals
+        WHERE status = ?
+        ORDER BY created_at DESC
+        LIMIT ? OFFSET ?
+        """,  # nosec
+        (status, limit, offset),
+    )
+    rows = cursor.fetchall()
+    conn.close()
+    return [dict(zip(_WITHDRAWAL_KEYS, row, strict=False)) for row in rows]
+
+
+def count_withdrawals(status: str | None = None) -> int:
+    """COUNT(*) over eth_withdrawals, optionally narrowed to one status (#3319)."""
+    conn = _connect_db()
+    cursor = conn.cursor()
+    if status is None:
+        cursor.execute("SELECT COUNT(*) FROM eth_withdrawals")
+    else:
+        cursor.execute("SELECT COUNT(*) FROM eth_withdrawals WHERE status = ?", (status,))
+    total = cursor.fetchone()[0]
+    conn.close()
+    return int(total)
+
+
 def update_withdrawal_status(
     ait_tx_hash: str,
     status: str,
@@ -381,6 +507,7 @@ def update_withdrawal_status(
     the row still sits in one of those statuses, so a stale writer cannot
     overwrite a state that has already moved on. rowcount 0 -> False.
     """
+    ait_tx_hash = _canon_tx_hash(ait_tx_hash)  # #3341
     conn = _connect_db()
     cursor = conn.cursor()
 
@@ -415,15 +542,36 @@ def update_withdrawal_status(
         expected = tuple(expected_statuses)
         query += f" AND status IN ({', '.join('?' for _ in expected)})"
         params += list(expected)
-    cursor.execute(query, params)
-    conn.commit()
-    rows_affected = cursor.rowcount
-    conn.close()
+    try:
+        cursor.execute(query, params)
+        conn.commit()
+        rows_affected = cursor.rowcount
+    finally:
+        conn.close()
     return rows_affected > 0
 
 
+_RELEASE_FAILURE_OUTCOME_LABELS = {
+    "completed": "released",
+    "refunded": "refunded",
+    "failed": "refund_failed",
+    "needs_review": "needs_review",
+    "needs_review_release": "needs_review",
+}
+
+
+def release_failure_outcome_label(ait_tx_hash: str) -> str:
+    """Poll-summary label for the row's actual status after a release
+    failure was resolved (#3342) — a refund, a needs_review park, or a
+    status another writer owns; never a blanket 'released'."""
+    row = get_withdrawal_by_ait_tx_hash(ait_tx_hash)
+    status = (row or {}).get("status")
+    return _RELEASE_FAILURE_OUTCOME_LABELS.get(status if isinstance(status, str) else "", "unresolved")
+
+
 # Withdrawal statuses where the ETH release happened or may have happened —
-# the committed-since semantics mirror _SELL_ETH_COMMITTED_STATUSES: the cap
+# the committed-since semantics mirror the sell lane's hash-driven
+# committed sum: the cap
 # measures ETH that left the wallet, so ambiguous rows count conservatively.
 # `pending`/`insufficient_reserve` sent nothing; `failed`/`refunded` proved
 # no completed send (only gas at worst) and are excluded.
@@ -442,20 +590,22 @@ def get_withdrawal_eth_committed_since(since_iso: str) -> Decimal:
     timestamp — the withdrawal lane's contribution to the release windows
     surfaced by GET /v1/bridge/float (CLI-5)."""
     conn = _connect_db()
-    cursor = conn.cursor()
-    placeholders = ", ".join("?" for _ in _WITHDRAWAL_ETH_COMMITTED_STATUSES)
-    # placeholders are literal '?' generated from _WITHDRAWAL_ETH_COMMITTED_STATUSES; all values bound
-    cursor.execute(
-        f"""SELECT amount_eth FROM eth_withdrawals
-            WHERE status IN ({placeholders})
-              AND released_at >= ?""",  # nosec
-        (*_WITHDRAWAL_ETH_COMMITTED_STATUSES, since_iso),
-    )
-    total = Decimal(0)
-    for (amount,) in cursor.fetchall():
-        if amount is not None:
-            total += amount if isinstance(amount, Decimal) else Decimal(str(amount))
-    conn.close()
+    try:
+        cursor = conn.cursor()
+        placeholders = ", ".join("?" for _ in _WITHDRAWAL_ETH_COMMITTED_STATUSES)
+        # placeholders are literal '?' generated from _WITHDRAWAL_ETH_COMMITTED_STATUSES; all values bound
+        cursor.execute(
+            f"""SELECT amount_eth FROM eth_withdrawals
+                WHERE status IN ({placeholders})
+                  AND released_at >= ?""",  # nosec
+            (*_WITHDRAWAL_ETH_COMMITTED_STATUSES, since_iso),
+        )
+        total = Decimal(0)
+        for (amount,) in cursor.fetchall():
+            if amount is not None:
+                total += amount if isinstance(amount, Decimal) else Decimal(str(amount))
+    finally:
+        conn.close()
     return total
 
 
@@ -472,23 +622,26 @@ def record_release_attempt(ait_tx_hash: str, resolved_by: str, operator_note: st
     fills in ``eth_tx_hash``/``release_nonce``/``outcome`` afterwards via
     :func:`update_release_attempt`.
     """
+    ait_tx_hash = _canon_tx_hash(ait_tx_hash)  # #3341
     conn = _connect_db()
-    cursor = conn.cursor()
-    cursor.execute(
-        "UPDATE eth_withdrawals SET retry_count = COALESCE(retry_count, 0) + 1 WHERE ait_tx_hash = ?",
-        (ait_tx_hash,),
-    )
-    cursor.execute(
-        """
-        INSERT INTO eth_withdrawal_release_attempts
-            (ait_tx_hash, resolved_by, resolved_at, operator_note)
-        VALUES (?, ?, ?, ?)
-        """,
-        (ait_tx_hash, resolved_by, utc_now_iso(), operator_note),
-    )
-    attempt_id = int(cursor.lastrowid or 0)
-    conn.commit()
-    conn.close()
+    try:
+        cursor = conn.cursor()
+        cursor.execute(
+            "UPDATE eth_withdrawals SET retry_count = COALESCE(retry_count, 0) + 1 WHERE ait_tx_hash = ?",
+            (ait_tx_hash,),
+        )
+        cursor.execute(
+            """
+            INSERT INTO eth_withdrawal_release_attempts
+                (ait_tx_hash, resolved_by, resolved_at, operator_note)
+            VALUES (?, ?, ?, ?)
+            """,
+            (ait_tx_hash, resolved_by, utc_now_iso(), operator_note),
+        )
+        attempt_id = int(cursor.lastrowid or 0)
+        conn.commit()
+    finally:
+        conn.close()
     return attempt_id
 
 
@@ -501,39 +654,44 @@ def update_release_attempt(
 ) -> bool:
     """Fill in an attempt row with the produced hash/nonce and its outcome."""
     conn = _connect_db()
-    cursor = conn.cursor()
-    cursor.execute(
-        """
-        UPDATE eth_withdrawal_release_attempts
-        SET eth_tx_hash = COALESCE(?, eth_tx_hash),
-            release_nonce = COALESCE(?, release_nonce),
-            outcome = COALESCE(?, outcome)
-        WHERE id = ?
-        """,
-        (eth_tx_hash, release_nonce, outcome, attempt_id),
-    )
-    conn.commit()
-    rows_affected = cursor.rowcount
-    conn.close()
+    try:
+        cursor = conn.cursor()
+        cursor.execute(
+            """
+            UPDATE eth_withdrawal_release_attempts
+            SET eth_tx_hash = COALESCE(?, eth_tx_hash),
+                release_nonce = COALESCE(?, release_nonce),
+                outcome = COALESCE(?, outcome)
+            WHERE id = ?
+            """,
+            (eth_tx_hash, release_nonce, outcome, attempt_id),
+        )
+        conn.commit()
+        rows_affected = cursor.rowcount
+    finally:
+        conn.close()
     return rows_affected > 0
 
 
 def get_release_attempts(ait_tx_hash: str) -> list[dict[str, Any]]:
     """All recorded release attempts for a withdrawal, oldest first."""
+    ait_tx_hash = _canon_tx_hash(ait_tx_hash)  # #3341
     conn = _connect_db()
-    cursor = conn.cursor()
-    cursor.execute(
-        """
-        SELECT id, ait_tx_hash, eth_tx_hash, release_nonce, resolved_by,
-               resolved_at, operator_note, outcome
-        FROM eth_withdrawal_release_attempts
-        WHERE ait_tx_hash = ?
-        ORDER BY id ASC
-        """,
-        (ait_tx_hash,),
-    )
-    rows = cursor.fetchall()
-    conn.close()
+    try:
+        cursor = conn.cursor()
+        cursor.execute(
+            """
+            SELECT id, ait_tx_hash, eth_tx_hash, release_nonce, resolved_by,
+                   resolved_at, operator_note, outcome
+            FROM eth_withdrawal_release_attempts
+            WHERE ait_tx_hash = ?
+            ORDER BY id ASC
+            """,
+            (ait_tx_hash,),
+        )
+        rows = cursor.fetchall()
+    finally:
+        conn.close()
     keys = [
         "id",
         "ait_tx_hash",

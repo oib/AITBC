@@ -13,6 +13,7 @@ import sqlite3
 import time
 from datetime import UTC, datetime
 from typing import Any, cast
+from urllib.parse import quote
 
 from redis.exceptions import RedisError
 
@@ -46,12 +47,35 @@ _OPS_ERRORS = (
 MESSAGE_TTL_SECONDS = 7 * 24 * 60 * 60
 SUBSCRIPTION_TTL_SECONDS = 30 * 24 * 60 * 60
 PEER_TTL_SECONDS = 24 * 60 * 60
+
+
+def _subscription_key(agent_id: str, topic: str) -> str:
+    """Unambiguous Redis key for one (agent, topic) subscription hash (#3449).
+
+    The raw ``subscription:{agent_id}:{topic}`` form collides whenever the
+    pair boundary is ambiguous — agent ``victim`` on topic ``t1:t2`` and
+    agent ``victim:t1`` on topic ``t2`` produce the same key, so one agent
+    could overwrite or delete the other's subscription. Percent-encoding
+    both parts makes the encoding injective: ``:`` becomes ``%3A`` and ``%``
+    becomes ``%25``, so no two distinct pairs share a key.
+    """
+    return f"subscription:{quote(agent_id, safe='')}:{quote(topic, safe='')}"
+
+
 # Per-agent index sets become zsets scored by message timestamp so reads can
 # paginate with ZREVRANGE instead of SMEMBERS + fetch-all (#1529). The rank
 # trim keeps only the newest entries per agent.
 MAX_INDEXED_MESSAGES_PER_AGENT = 1_000
 # Global timestamp zset bound — keeps the newest entries only.
 MAX_TIMESTAMP_INDEX_ENTRIES = 100_000
+
+
+class StorageUnavailableError(RuntimeError):
+    """The subscription backend (Redis) is absent or unreachable.
+
+    Raised instead of returning ``[]``/``False`` so callers can answer 503
+    rather than reporting an empty result for a failed backend (#3451).
+    """
 
 
 class MessageStorage:
@@ -264,6 +288,59 @@ class MessageStorage:
             logger.error("SQLite query failed for %s=%s: %s", field, value, e)
             return []
 
+    async def _sqlite_get_by_pair(self, sender_id: str, receiver_id: str, limit: int, offset: int) -> list[dict[str, Any]]:
+        """#3444: SQLite fallback for ``get_messages_by_pair``."""
+        if not self.sqlite_conn:
+            return []
+        try:
+            cursor = await self.sqlite_conn.execute(
+                "SELECT data FROM messages WHERE sender = ? AND receiver = ? ORDER BY timestamp DESC LIMIT ? OFFSET ?",
+                (sender_id, receiver_id, limit, offset),
+            )
+            rows = await cursor.fetchall()
+            messages = []
+            for row in rows:
+                data = json.loads(row[0])
+                if "payload" in data:
+                    data["payload"] = json.loads(data["payload"])
+                messages.append(data)
+            return messages
+        except _OPS_ERRORS as e:
+            logger.error("SQLite pair query failed for %s->%s: %s", sender_id, receiver_id, e)
+            return []
+
+    async def _sqlite_count_by_field(self, field: str, value: str) -> int:
+        """#3444: SQLite fallback for the per-agent filtered totals."""
+        if not self.sqlite_conn:
+            return 0
+        if field not in {"sender", "receiver"}:
+            raise ValueError(f"invalid message query field: {field}")
+        try:
+            cursor = await self.sqlite_conn.execute(
+                f"SELECT COUNT(*) FROM messages WHERE {field} = ?",  # nosec
+                (value,),
+            )
+            row = await cursor.fetchone()
+            return row[0] if row else 0
+        except _OPS_ERRORS as e:
+            logger.error("SQLite count failed for %s=%s: %s", field, value, e)
+            return 0
+
+    async def _sqlite_count_by_pair(self, sender_id: str, receiver_id: str) -> int:
+        """#3444: SQLite fallback for the pair-filtered total."""
+        if not self.sqlite_conn:
+            return 0
+        try:
+            cursor = await self.sqlite_conn.execute(
+                "SELECT COUNT(*) FROM messages WHERE sender = ? AND receiver = ?",
+                (sender_id, receiver_id),
+            )
+            row = await cursor.fetchone()
+            return row[0] if row else 0
+        except _OPS_ERRORS as e:
+            logger.error("SQLite pair count failed for %s->%s: %s", sender_id, receiver_id, e)
+            return 0
+
     async def _sqlite_get_unread_by_field(self, receiver_id: str, limit: int, offset: int) -> list[dict[str, Any]]:
         """SQLite fallback for ``get_unread_messages_by_receiver`` (#3436)."""
         if not self.sqlite_conn:
@@ -354,9 +431,24 @@ class MessageStorage:
         """
         if self.redis is None:
             return
+        # #3443: fast path before touching the lock map — once a key is a
+        # zset (or absent) no upgrade can ever be needed again, so don't
+        # retain a lock entry for it. The map now only holds keys caught
+        # mid-upgrade instead of growing one asyncio.Lock per agent forever.
+        key_type = await self.redis.type(index_key)
+        if key_type in {"zset", "none"}:
+            return
+        if key_type != "set":
+            logger.warning("Unexpected Redis type %s for message index %s", key_type, index_key)
+            return
         lock = self._index_upgrade_locks.setdefault(index_key, asyncio.Lock())
         async with lock:
             await self._upgrade_legacy_message_index_locked(index_key)
+        # The key is a zset now — later callers take the fast path above and
+        # never reach setdefault. Callers already holding this lock object
+        # still serialize on it; dropping the dict entry cannot split the
+        # critical section because the upgrade itself already completed.
+        self._index_upgrade_locks.pop(index_key, None)
 
     async def _upgrade_legacy_message_index_locked(self, index_key: str) -> None:
         """Body of the SET→zset upgrade; caller must hold the per-key lock."""
@@ -420,12 +512,16 @@ class MessageStorage:
                 await self._upgrade_legacy_message_index(sender_key)
                 await redis.zadd(sender_key, {message_id: ts})
                 await self._trim_index(sender_key)
+                # #3443: sliding TTL — an index for an agent that never
+                # sends again must not live forever; each store re-arms it.
+                await redis.expire(sender_key, MESSAGE_TTL_SECONDS)
             receiver_id = self._extract_receiver(message_data)
             if receiver_id:
                 receiver_key = f"messages:receiver:{receiver_id}"
                 await self._upgrade_legacy_message_index(receiver_key)
                 await redis.zadd(receiver_key, {message_id: ts})
                 await self._trim_index(receiver_key)
+                await redis.expire(receiver_key, MESSAGE_TTL_SECONDS)
                 # #3436: unread membership lives in its own index so the
                 # receiver-index rank trim (and read-junk flooding
                 # /inbox?unread_only's post-limit filter) can never hide
@@ -434,8 +530,14 @@ class MessageStorage:
                     unread_key = f"messages:unread:{receiver_id}"
                     await redis.zadd(unread_key, {message_id: ts})
                     await self._trim_index(unread_key)
+                    await redis.expire(unread_key, MESSAGE_TTL_SECONDS)
             await redis.zadd("messages:timestamp", {message_id: ts})
             await self._trim_index("messages:timestamp", MAX_TIMESTAMP_INDEX_ENTRIES)
+            await redis.expire("messages:timestamp", MESSAGE_TTL_SECONDS)
+            # #3443: the global index is score-trimmed by age too — rank
+            # trimming alone kept ids of long-expired message hashes, so
+            # history totals counted records Redis no longer holds.
+            await redis.zremrangebyscore("messages:timestamp", "-inf", time.time() - MESSAGE_TTL_SECONDS)
             logger.debug("Stored message %s in Redis", message_id)
             return True
         except _OPS_ERRORS as e:
@@ -595,6 +697,43 @@ class MessageStorage:
         sqlite_ok = await self._sqlite_update_status(message_id, status)
         return redis_ok or sqlite_ok
 
+    async def mark_message_delivered(self, message_id: str) -> bool:
+        """#3445: flip a persisted record to ``delivered`` after the WebSocket
+        push — sets ``status`` and ``ws_delivered`` together so the stored
+        record matches what /send reported."""
+        redis_ok = False
+        if self.redis:
+            try:
+                message_key = f"message:{message_id}"
+                await self.redis.hset(message_key, mapping={"status": "delivered", "ws_delivered": "True"})
+                await self.redis.expire(message_key, MESSAGE_TTL_SECONDS)
+                redis_ok = True
+            except _OPS_ERRORS as e:
+                logger.error("Redis mark delivered failed for %s: %s", message_id, e)
+        sqlite_ok = await self._sqlite_mark_delivered(message_id)
+        return redis_ok or sqlite_ok
+
+    async def _sqlite_mark_delivered(self, message_id: str) -> bool:
+        if not self.sqlite_conn:
+            return False
+        try:
+            cursor = await self.sqlite_conn.execute("SELECT data FROM messages WHERE message_id = ?", (message_id,))
+            row = await cursor.fetchone()
+            if not row:
+                return False
+            data = json.loads(row[0])
+            data["status"] = "delivered"
+            data["ws_delivered"] = True
+            await self.sqlite_conn.execute(
+                "UPDATE messages SET data = ?, status = ? WHERE message_id = ?",
+                (json.dumps(data), "delivered", message_id),
+            )
+            await self.sqlite_conn.commit()
+            return True
+        except _OPS_ERRORS as e:
+            logger.error("SQLite mark delivered failed for %s: %s", message_id, e)
+            return False
+
     async def get_message_count(self) -> int:
         """Get total count of messages."""
         if self.redis:
@@ -603,6 +742,92 @@ class MessageStorage:
             except _OPS_ERRORS as e:
                 logger.error("Redis count failed: %s", e)
         return await self._sqlite_count()
+
+    async def get_message_count_by_sender(self, sender_id: str) -> int:
+        """#3444: filtered total for ``/history?sender_id=`` — the sender
+        index zcard, not the system-wide message count."""
+        await self._maybe_migrate_sqlite_backlog()
+        if self.redis:
+            try:
+                key = f"messages:sender:{sender_id}"
+                await self._upgrade_legacy_message_index(key)
+                return int(await self.redis.zcard(key))
+            except _OPS_ERRORS as e:
+                logger.error("Redis sender count failed for %s: %s", sender_id, e)
+        return await self._sqlite_count_by_field("sender", sender_id)
+
+    async def get_message_count_by_receiver(self, receiver_id: str) -> int:
+        """#3444: filtered total for ``/history?receiver_id=``."""
+        await self._maybe_migrate_sqlite_backlog()
+        if self.redis:
+            try:
+                key = f"messages:receiver:{receiver_id}"
+                await self._upgrade_legacy_message_index(key)
+                return int(await self.redis.zcard(key))
+            except _OPS_ERRORS as e:
+                logger.error("Redis receiver count failed for %s: %s", receiver_id, e)
+        return await self._sqlite_count_by_field("receiver", receiver_id)
+
+    async def get_message_count_by_pair(self, sender_id: str, receiver_id: str) -> int:
+        """#3444: filtered total for ``/history?sender_id=&receiver_id=`` —
+        the intersection of the two per-agent indexes."""
+        await self._maybe_migrate_sqlite_backlog()
+        if self.redis:
+            try:
+                sender_key = f"messages:sender:{sender_id}"
+                receiver_key = f"messages:receiver:{receiver_id}"
+                await self._upgrade_legacy_message_index(sender_key)
+                await self._upgrade_legacy_message_index(receiver_key)
+                # execute_command: the typed zintercard stub returns
+                # ``int | Awaitable[int]`` even on the async client, which
+                # mypy cannot await.
+                return int(await self.redis.execute_command("ZINTERCARD", 2, sender_key, receiver_key))
+            except _OPS_ERRORS as e:
+                logger.error("Redis pair count failed for %s->%s: %s", sender_id, receiver_id, e)
+        return await self._sqlite_count_by_pair(sender_id, receiver_id)
+
+    async def get_own_message_count(self, agent_id: str) -> int:
+        """#3444: true total for the enforce-mode own-history view —
+        sent + received minus self-addressed duplicates."""
+        sent = await self.get_message_count_by_sender(agent_id)
+        received = await self.get_message_count_by_receiver(agent_id)
+        self_count = await self.get_message_count_by_pair(agent_id, agent_id)
+        return sent + received - self_count
+
+    async def get_messages_by_pair(
+        self, sender_id: str, receiver_id: str, limit: int = 100, offset: int = 0
+    ) -> list[dict[str, Any]]:
+        """#3444: messages where BOTH sender and receiver match — the
+        ``/history?sender_id=&receiver_id=`` page. The intersection is
+        materialized in a temp zset (ZINTERSTORE works on legacy indexes
+        after upgrade and needs no write-path pair index)."""
+        await self._maybe_migrate_sqlite_backlog()
+        redis = self.redis
+        if redis is not None:
+            tmp_key = f"messages:pairq:{time.time_ns()}"
+            try:
+                sender_key = f"messages:sender:{sender_id}"
+                receiver_key = f"messages:receiver:{receiver_id}"
+                await self._upgrade_legacy_message_index(sender_key)
+                await self._upgrade_legacy_message_index(receiver_key)
+                # execute_command for the same ``int | Awaitable[int]``
+                # stub reason as ZINTERCARD above.
+                await redis.execute_command("ZINTERSTORE", tmp_key, 2, sender_key, receiver_key)
+                message_ids_raw = await redis.zrevrange(tmp_key, offset, offset + limit - 1)
+                messages = []
+                for mid in message_ids_raw:
+                    data = await self.get_message(str(mid))
+                    if data:
+                        messages.append(data)
+                return messages
+            except _OPS_ERRORS as e:
+                logger.error("Redis pair query failed for %s->%s: %s", sender_id, receiver_id, e)
+            finally:
+                try:
+                    await redis.delete(tmp_key)
+                except _OPS_ERRORS:
+                    pass
+        return await self._sqlite_get_by_pair(sender_id, receiver_id, limit, offset)
 
     async def _messages_for_index(self, index_key: str, limit: int, offset: int) -> list[dict[str, Any]]:
         """Paginate a per-agent message index zset (newest first).
@@ -751,10 +976,11 @@ class MessageStorage:
     async def add_subscription(self, agent_id: str, topic: str, filter: dict[str, Any] | None = None) -> bool:
         """Persist a topic subscription for an agent."""
         if self.redis is None:
-            raise RuntimeError("Redis not connected")
+            raise StorageUnavailableError("Redis not connected")
         try:
+            key = _subscription_key(agent_id, topic)
             await self.redis.hset(
-                f"subscription:{agent_id}:{topic}",
+                key,
                 mapping={
                     "agent_id": agent_id,
                     "topic": topic,
@@ -762,13 +988,16 @@ class MessageStorage:
                     "subscribed_at": datetime.now(UTC).isoformat(),
                 },
             )
-            await self.redis.expire(f"subscription:{agent_id}:{topic}", SUBSCRIPTION_TTL_SECONDS)
+            await self.redis.expire(key, SUBSCRIPTION_TTL_SECONDS)
             await self.redis.sadd(f"subscriptions:agent:{agent_id}", topic)
             await self.redis.expire(f"subscriptions:agent:{agent_id}", SUBSCRIPTION_TTL_SECONDS)
             await self.redis.sadd(f"subscriptions:topic:{topic}", agent_id)
             await self.redis.expire(f"subscriptions:topic:{topic}", SUBSCRIPTION_TTL_SECONDS)
             logger.debug("Stored subscription %s:%s", agent_id, topic)
             return True
+        except RedisError as e:
+            logger.error("Error storing subscription %s:%s: %s", agent_id, topic, e)
+            raise StorageUnavailableError("subscription backend unavailable") from e
         except _OPS_ERRORS as e:
             logger.error("Error storing subscription %s:%s: %s", agent_id, topic, e)
             return False
@@ -776,13 +1005,16 @@ class MessageStorage:
     async def remove_subscription(self, agent_id: str, topic: str) -> bool:
         """Remove a topic subscription for an agent."""
         if self.redis is None:
-            raise RuntimeError("Redis not connected")
+            raise StorageUnavailableError("Redis not connected")
         try:
             await self.redis.srem(f"subscriptions:agent:{agent_id}", topic)
             await self.redis.srem(f"subscriptions:topic:{topic}", agent_id)
-            await self.redis.delete(f"subscription:{agent_id}:{topic}")
+            await self.redis.delete(_subscription_key(agent_id, topic))
             logger.debug("Removed subscription %s:%s", agent_id, topic)
             return True
+        except RedisError as e:
+            logger.error("Error removing subscription %s:%s: %s", agent_id, topic, e)
+            raise StorageUnavailableError("subscription backend unavailable") from e
         except _OPS_ERRORS as e:
             logger.error("Error removing subscription %s:%s: %s", agent_id, topic, e)
             return False
@@ -790,7 +1022,7 @@ class MessageStorage:
     async def get_subscriptions(self, agent_id: str) -> list[dict[str, Any]]:
         """Get all persisted topic subscriptions for an agent."""
         if self.redis is None:
-            raise RuntimeError("Redis not connected")
+            raise StorageUnavailableError("Redis not connected")
         try:
             # This client connects with decode_responses=True (see connect()), so
             # redis-py returns str; its stubs describe the undecoded bytes shape.
@@ -800,27 +1032,33 @@ class MessageStorage:
             await self.redis.expire(f"subscriptions:agent:{agent_id}", SUBSCRIPTION_TTL_SECONDS)
             subscriptions = []
             for topic in topics:
-                sub = cast("dict[str, Any]", await self.redis.hgetall(f"subscription:{agent_id}:{topic}"))
+                sub = cast("dict[str, Any]", await self.redis.hgetall(_subscription_key(agent_id, topic)))
                 if sub:
                     if "filter" in sub:
                         sub["filter"] = json.loads(sub["filter"])
                     subscriptions.append(sub)
             return subscriptions
+        except RedisError as e:
+            logger.error("Error retrieving subscriptions for %s: %s", agent_id, e)
+            raise StorageUnavailableError("subscription backend unavailable") from e
         except _OPS_ERRORS as e:
             logger.error("Error retrieving subscriptions for %s: %s", agent_id, e)
-            return []
+            raise
 
     async def get_topic_subscribers(self, topic: str) -> list[str]:
         """Get all agents subscribed to a topic."""
         if self.redis is None:
-            raise RuntimeError("Redis not connected")
+            raise StorageUnavailableError("Redis not connected")
         try:
             raw = await self.redis.smembers(f"subscriptions:topic:{topic}")
             await self.redis.expire(f"subscriptions:topic:{topic}", SUBSCRIPTION_TTL_SECONDS)
             return [str(m) for m in raw]
+        except RedisError as e:
+            logger.error("Error retrieving subscribers for topic %s: %s", topic, e)
+            raise StorageUnavailableError("subscription backend unavailable") from e
         except _OPS_ERRORS as e:
             logger.error("Error retrieving subscribers for topic %s: %s", topic, e)
-            return []
+            raise
 
 
 class PeerStorage:
@@ -849,7 +1087,7 @@ class PeerStorage:
     async def add_peer(self, agent_id: str, peer_id: str, metadata: dict[str, Any] | None = None) -> bool:
         """Add a peer connection for an agent"""
         if self.redis is None:
-            raise RuntimeError("Redis not connected")
+            raise StorageUnavailableError("Redis not connected")
         try:
             await self.redis.sadd(f"peers:{agent_id}", peer_id)
             await self.redis.expire(f"peers:{agent_id}", PEER_TTL_SECONDS)
@@ -866,7 +1104,7 @@ class PeerStorage:
     async def remove_peer(self, agent_id: str, peer_id: str) -> bool:
         """Remove a peer connection for an agent"""
         if self.redis is None:
-            raise RuntimeError("Redis not connected")
+            raise StorageUnavailableError("Redis not connected")
         try:
             await self.redis.srem(f"peers:{agent_id}", peer_id)
             await self.redis.delete(f"peer_connection:{agent_id}:{peer_id}")
@@ -879,7 +1117,7 @@ class PeerStorage:
     async def get_agent_peers(self, agent_id: str) -> list[str]:
         """Get all peers for a specific agent"""
         if self.redis is None:
-            raise RuntimeError("Redis not connected")
+            raise StorageUnavailableError("Redis not connected")
         try:
             peers_key = f"peers:{agent_id}"
             peer_ids_raw = await self.redis.smembers(peers_key)
@@ -892,7 +1130,7 @@ class PeerStorage:
     async def get_peer_metadata(self, agent_id: str, peer_id: str) -> dict[str, Any] | None:
         """Get metadata for a specific peer connection"""
         if self.redis is None:
-            raise RuntimeError("Redis not connected")
+            raise StorageUnavailableError("Redis not connected")
         try:
             peer_key = f"peer_connection:{agent_id}:{peer_id}"
             metadata_raw: dict[str, Any] = await self.redis.hgetall(peer_key)  # type: ignore[assignment]
@@ -906,7 +1144,7 @@ class PeerStorage:
     async def get_all_peer_connections(self) -> dict[str, list[str]]:
         """Get all peer connections in the system"""
         if self.redis is None:
-            raise RuntimeError("Redis not connected")
+            raise StorageUnavailableError("Redis not connected")
         try:
             # scan_iter keeps this off the O(keyspace) KEYS path (#1530);
             # batches are bounded by the SCAN COUNT hint.
