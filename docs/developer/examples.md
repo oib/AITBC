@@ -218,6 +218,13 @@ verification internals).
 
 ## Where next
 
+- [Python SDK](sdk.md) — the `aitbc_agent` package reference: install,
+  the two service URLs, consumer/provider roles, and the no-raise error
+  model.
+- [Errors and troubleshooting](errors.md) — CLI exit codes, service error
+  envelopes, and the diagnosis table for the failures above.
+- [Sandbox environment](sandbox.md) — your own hub vs. the approval-gated
+  coin-request faucet.
 - `docs/agent-coordinator/OPERATOR_GUIDE.md` — running the provider side.
 - `docs/agent-coordinator/operator-registration.md` — registering a
   provider agent with capabilities and attestations.
