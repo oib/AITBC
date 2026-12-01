@@ -17,6 +17,9 @@ contract AgentStakingReinstatedSlash3540Test is Test {
     PerformanceVerifier pv;
     address agent = makeAddr("agent");
     address staker = makeAddr("staker");
+    // The oracle needs a known key only so the test can prank it; the
+    // updateAgentPerformance call is a plain authorized-oracle call.
+    address oracle = makeAddr("oracle");
 
     uint256 constant STAKE_AMOUNT = 1000e18;
     uint256 constant LOCK = 30 days;
@@ -27,6 +30,7 @@ contract AgentStakingReinstatedSlash3540Test is Test {
         pv = new PerformanceVerifier(address(0x11), address(0x12), address(0x13));
         staking = new AgentStaking(address(token), address(pv));
         staking.addSupportedAgent(agent, AgentStaking.PerformanceTier.BRONZE);
+        staking.addOracle(oracle);
 
         staking.setMaxStakesPerDay(100);
         staking.setMaxStakesPerUser(500);
@@ -41,6 +45,14 @@ contract AgentStakingReinstatedSlash3540Test is Test {
     function _stake(uint256 amount) internal returns (uint256) {
         vm.prank(staker);
         return staking.stakeOnAgent(agent, amount, LOCK, false);
+    }
+
+    /// #3541: checkAndSlashAgent refuses agents with zero performance
+    /// submissions. One low-accuracy oracle update opens the slash path;
+    /// accuracy stays under the floor so the default percentage applies.
+    function _makeSlashable() internal {
+        vm.prank(oracle);
+        staking.updateAgentPerformance(agent, 10, false);
     }
 
     function _status(uint256 id) internal view returns (AgentStaking.StakeStatus) {
@@ -59,6 +71,7 @@ contract AgentStakingReinstatedSlash3540Test is Test {
     function test_ReinstatedStakeSlashedByNextRound() public {
         uint256 idA = _stake(STAKE_AMOUNT);
         _stake(STAKE_AMOUNT);
+        _makeSlashable();
 
         // Round 1: default 10% on both ACTIVE stakes.
         staking.checkAndSlashAgent(agent);
@@ -82,6 +95,7 @@ contract AgentStakingReinstatedSlash3540Test is Test {
     function test_ReinstatedStakeTopUpSlashed() public {
         uint256 idA = _stake(STAKE_AMOUNT);
         _stake(STAKE_AMOUNT);
+        _makeSlashable();
 
         staking.checkAndSlashAgent(agent);
         vm.prank(staker);
@@ -106,6 +120,7 @@ contract AgentStakingReinstatedSlash3540Test is Test {
         staking.setMaxSlashBatch(1);
         uint256 idA = _stake(STAKE_AMOUNT);
         uint256 idB = _stake(STAKE_AMOUNT);
+        _makeSlashable();
 
         // Round 1 opens with endIndex=2, batch=1: only index 0 (idA)
         // slashed; slashProgress=1, idB still queued.
@@ -135,6 +150,7 @@ contract AgentStakingReinstatedSlash3540Test is Test {
     function test_RejectedAppealDoesNotReappend() public {
         uint256 idA = _stake(STAKE_AMOUNT);
         _stake(STAKE_AMOUNT);
+        _makeSlashable();
 
         staking.checkAndSlashAgent(agent);
         uint256 lenBefore = staking.getAgentStakes(agent).length;
