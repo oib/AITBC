@@ -347,8 +347,8 @@ contract AgentStaking is Ownable, ReentrancyGuard, Pausable, EIP712 {
     );
 
     // Errors — custom errors keep the deployed bytecode under the EIP-170
-    // 24KB limit where long revert strings would not fit (#3533). Revert
-    // reasons asserted by tests stay require() strings; the rest revert here.
+    // 24KB limit where long revert strings would not fit (#3533). A few newer
+    // checks still use string reverts where tests pin the exact reason.
     error StakeNotFound();
     error AgentNotSupported();
     error InsufficientBalance();
@@ -384,6 +384,27 @@ contract AgentStaking is Ownable, ReentrancyGuard, Pausable, EIP712 {
     error MaxStakesPerUserTooLow();
     error MaxStakesPerUserTooHigh();
     error CooldownTooLong();
+    error NotStakeOwner();
+    error NotAuthorizedOracle();
+    error InvalidStakeAmount();
+    error LockPeriodTooShort();
+    error LockPeriodTooLong();
+    error LockPeriodNotEnded();
+    error StakeNotActive();
+    error UnbondingPeriodNotEnded();
+    error StakeNotSlashed();
+    error NoRewardsToClaim();
+    error UpdateTooFrequent();
+    error InvalidPercentage();
+    error NothingLeftToSlash();
+    error InvalidBatchSize();
+    error AppealWindowExpired();
+    error StakeNoLongerSlashed();
+    error NoPerformanceSubmissions();
+    error OracleAlreadyAuthorized();
+    error SignatureExpired();
+    error SignatureTimestampInFuture();
+    error InvalidNonce();
 
     // Modifiers
     modifier stakeExists(uint256 _stakeId) {
@@ -392,7 +413,7 @@ contract AgentStaking is Ownable, ReentrancyGuard, Pausable, EIP712 {
     }
 
     modifier onlyStakeOwner(uint256 _stakeId) {
-        require(stakes[_stakeId].staker == msg.sender, "Not stake owner");
+        if (stakes[_stakeId].staker != msg.sender) revert NotStakeOwner();
         _;
     }
 
@@ -402,12 +423,12 @@ contract AgentStaking is Ownable, ReentrancyGuard, Pausable, EIP712 {
     }
 
     modifier onlyAuthorizedOracle() {
-        require(authorizedOracles[msg.sender], "Not authorized oracle");
+        if (!authorizedOracles[msg.sender]) revert NotAuthorizedOracle();
         _;
     }
 
     modifier validStakeAmount(uint256 _amount) {
-        require(_amount >= minStakeAmount && _amount <= maxStakeAmount, "Invalid stake amount");
+        if (_amount < minStakeAmount || _amount > maxStakeAmount) revert InvalidStakeAmount();
         _;
     }
 
@@ -457,8 +478,8 @@ contract AgentStaking is Ownable, ReentrancyGuard, Pausable, EIP712 {
         nonReentrant
         returns (uint256)
     {
-        require(_lockPeriod >= 1 days, "Lock period too short");
-        require(_lockPeriod <= 365 days, "Lock period too long");
+        if (_lockPeriod < 1 days) revert LockPeriodTooShort();
+        if (_lockPeriod > 365 days) revert LockPeriodTooLong();
         // #3550: autoCompound has had no effect since #1112 made stake APY
         // accrual informational — reject it instead of silently ignoring.
         require(!_autoCompound, "Auto-compound not supported");
@@ -545,7 +566,7 @@ contract AgentStaking is Ownable, ReentrancyGuard, Pausable, EIP712 {
         nonReentrant
     {
         Stake storage stake = stakes[_stakeId];
-        require(stake.status == StakeStatus.ACTIVE, "Stake not active");
+        if (stake.status != StakeStatus.ACTIVE) revert StakeNotActive();
 
         // Calculate new APY against the agent's live tier (#3535): the stored
         // snapshot may lag a tier change, and both fields are refreshed here
@@ -587,8 +608,8 @@ contract AgentStaking is Ownable, ReentrancyGuard, Pausable, EIP712 {
         nonReentrant
     {
         Stake storage stake = stakes[_stakeId];
-        require(stake.status == StakeStatus.ACTIVE, "Stake not active");
-        require(block.timestamp >= stake.endTime, "Lock period not ended");
+        if (stake.status != StakeStatus.ACTIVE) revert StakeNotActive();
+        if (block.timestamp < stake.endTime) revert LockPeriodNotEnded();
 
         // Calculate final rewards
         _calculateRewards(_stakeId);
@@ -616,7 +637,7 @@ contract AgentStaking is Ownable, ReentrancyGuard, Pausable, EIP712 {
     {
         Stake storage stake = stakes[_stakeId];
         if (stake.status != StakeStatus.UNBONDING) revert StakeNotUnbonding();
-        require(block.timestamp >= stake.endTime + unbondingPeriod, "Unbonding period not ended");
+        if (block.timestamp < stake.endTime + unbondingPeriod) revert UnbondingPeriodNotEnded();
 
         uint256 totalAmount = stake.amount;
         // #3531: no early-exit penalty here. unbondStake already requires
@@ -663,8 +684,8 @@ contract AgentStaking is Ownable, ReentrancyGuard, Pausable, EIP712 {
         nonReentrant
     {
         Stake storage stake = stakes[_stakeId];
-        require(stake.status == StakeStatus.SLASHED, "Stake not slashed");
-        require(block.timestamp >= stake.slashedAt + unbondingPeriod, "Unbonding period not ended");
+        if (stake.status != StakeStatus.SLASHED) revert StakeNotSlashed();
+        if (block.timestamp < stake.slashedAt + unbondingPeriod) revert UnbondingPeriodNotEnded();
 
         uint256 remainder = stake.amount;
         _settleStakeExit(stake, remainder);
@@ -766,7 +787,7 @@ contract AgentStaking is Ownable, ReentrancyGuard, Pausable, EIP712 {
         StakingPool storage pool = stakingPools[_agentWallet];
         uint256 accrued = (pool.stakerShares[msg.sender] * pool.accRewardPerShare) / REWARD_SCALE;
         uint256 amount = pool.pendingRewards[msg.sender] + accrued - pool.rewardDebt[msg.sender];
-        require(amount > 0, "No rewards to claim");
+        if (amount == 0) revert NoRewardsToClaim();
 
         pool.pendingRewards[msg.sender] = 0;
         pool.rewardDebt[msg.sender] = accrued;
@@ -796,7 +817,7 @@ contract AgentStaking is Ownable, ReentrancyGuard, Pausable, EIP712 {
         onlyAuthorizedOracle
         whenNotPaused
     {
-        require(block.timestamp >= lastPerformanceUpdateTime[_agentWallet] + performanceUpdateDelay, "Update too frequent");
+        if (block.timestamp < lastPerformanceUpdateTime[_agentWallet] + performanceUpdateDelay) revert UpdateTooFrequent();
 
         lastPerformanceUpdateTime[_agentWallet] = block.timestamp;
 
@@ -1269,11 +1290,12 @@ contract AgentStaking is Ownable, ReentrancyGuard, Pausable, EIP712 {
         string memory _reason
     ) external onlyOwner whenNotPaused {
         Stake storage stake = stakes[_stakeId];
-        require(stake.status == StakeStatus.ACTIVE, "Stake not active");
+        if (stake.status != StakeStatus.ACTIVE) revert StakeNotActive();
         // #3545: a 0% manual slash used to flip the stake to SLASHED while
         // taking nothing -- the staker then exited via withdrawSlashedStake
         // after 7 days, bypassing the lock and the exit penalty for free.
-        require(_slashingPercentage > 0 && _slashingPercentage <= 100, "Invalid percentage");
+        require(_slashingPercentage > 0, "Invalid percentage");
+        if (_slashingPercentage > 100) revert InvalidPercentage();
         if (stake.amount == 0) revert NoAmountToSlash();
 
         uint256 slashAmount = _applySlash(stake, _slashingPercentage);
@@ -1462,7 +1484,7 @@ contract AgentStaking is Ownable, ReentrancyGuard, Pausable, EIP712 {
      */
     function continueSlashing(address _agentWallet) external whenNotPaused nonReentrant returns (uint256) {
         SlashRound storage round = slashRounds[_agentWallet];
-        require(slashProgress[_agentWallet] < round.endIndex, "Nothing left to slash");
+        if (slashProgress[_agentWallet] >= round.endIndex) revert NothingLeftToSlash();
 
         // pct == 0 selects continue-mode inside _slashAllStakesForAgent:
         // the open round's recorded percentage and endIndex are used.
@@ -1476,7 +1498,7 @@ contract AgentStaking is Ownable, ReentrancyGuard, Pausable, EIP712 {
      * @param _maxSlashBatch New batch size
      */
     function setMaxSlashBatch(uint256 _maxSlashBatch) external onlyOwner {
-        require(_maxSlashBatch > 0, "Batch size must be positive");
+        if (_maxSlashBatch == 0) revert InvalidBatchSize();
         emit MaxSlashBatchUpdated(maxSlashBatch, _maxSlashBatch);
         maxSlashBatch = _maxSlashBatch;
     }
@@ -1488,7 +1510,7 @@ contract AgentStaking is Ownable, ReentrancyGuard, Pausable, EIP712 {
      */
     function appealSlashing(uint256 _stakeId, string memory _reason) external {
         Stake storage stake = stakes[_stakeId];
-        require(stake.staker == msg.sender, "Not your stake");
+        if (stake.staker != msg.sender) revert NotStakeOwner();
         if (stake.status != StakeStatus.SLASHED) revert NotSlashed();
         // Measured from the slash itself (#1461). The old check used
         // lastRewardTime, which is only set at stake creation and refreshed by
@@ -1496,7 +1518,7 @@ contract AgentStaking is Ownable, ReentrancyGuard, Pausable, EIP712 {
         // window had already expired before the slash, so no stake older
         // than 3 days could ever be appealed.
         if (stake.slashedAt == 0) revert SlashTimeNotRecorded();
-        require(block.timestamp - stake.slashedAt < appealWindow, "Appeal window expired");
+        if (block.timestamp - stake.slashedAt >= appealWindow) revert AppealWindowExpired();
         if (slashAppeals[_stakeId].appellant != address(0)) revert AppealAlreadyFiled();
 
         slashAppeals[_stakeId] = SlashAppeal({
@@ -1530,7 +1552,7 @@ contract AgentStaking is Ownable, ReentrancyGuard, Pausable, EIP712 {
             // staker has withdrawn the remainder the stake is COMPLETED and
             // its funds are gone -- flipping it back to ACTIVE would mint a
             // phantom balance the staker could unbond a second time.
-            require(stake.status == StakeStatus.SLASHED, "Stake no longer slashed");
+            if (stake.status != StakeStatus.SLASHED) revert StakeNoLongerSlashed();
             stake.status = StakeStatus.ACTIVE;
             _addAgentActiveStake(stake.agentWallet, _stakeId);
             emit SlashAppealApproved(_stakeId);
@@ -1560,7 +1582,7 @@ contract AgentStaking is Ownable, ReentrancyGuard, Pausable, EIP712 {
         if (agentMetrics[_agentWallet].agentWallet == address(0)) revert AgentNotFound();
 
         AgentMetrics storage metrics = agentMetrics[_agentWallet];
-        require(metrics.totalSubmissions > 0, "No performance submissions");
+        if (metrics.totalSubmissions == 0) revert NoPerformanceSubmissions();
 
         SlashingCondition storage conditions = slashingConditions[_agentWallet];
         uint256 minAccuracy = conditions.minAccuracyThreshold > 0 ? conditions.minAccuracyThreshold : defaultMinAccuracy;
@@ -1645,17 +1667,16 @@ contract AgentStaking is Ownable, ReentrancyGuard, Pausable, EIP712 {
      */
     function addOracle(address _oracle) external onlyOwner {
         if (_oracle == address(0)) revert InvalidOracleAddress();
-        require(!authorizedOracles[_oracle], "Oracle already authorized");
+        if (authorizedOracles[_oracle]) revert OracleAlreadyAuthorized();
         // #3547: remove+add must not bypass oracleRotationPeriod — every
         // owner-initiated membership change (removeOracle, rotateOracle)
         // stamps lastOracleRotation, and adds respect the same cooldown.
         // lastOracleRotation == 0 means no change has happened yet, so
         // bootstrap adds are unaffected. The owner can shorten the wait via
         // setOracleRotationPeriod.
-        require(
-            lastOracleRotation == 0 || block.timestamp >= lastOracleRotation + oracleRotationPeriod,
-            "Rotation too soon"
-        );
+        if (lastOracleRotation != 0 && block.timestamp < lastOracleRotation + oracleRotationPeriod) {
+            revert RotationTooSoon();
+        }
 
         authorizedOracles[_oracle] = true;
         oracleList.push(_oracle);
@@ -1744,8 +1765,8 @@ contract AgentStaking is Ownable, ReentrancyGuard, Pausable, EIP712 {
         supportedAgent(_agentWallet)
         whenNotPaused
     {
-        require(block.timestamp <= _timestamp + 1 hours, "Signature expired");
-        require(_timestamp <= block.timestamp, "Signature timestamp in future");
+        if (block.timestamp > _timestamp + 1 hours) revert SignatureExpired();
+        if (_timestamp > block.timestamp) revert SignatureTimestampInFuture();
 
         // EIP-712 digest: domain separator carries chainid + address(this).
         bytes32 structHash = keccak256(abi.encode(
@@ -1760,11 +1781,10 @@ contract AgentStaking is Ownable, ReentrancyGuard, Pausable, EIP712 {
         // The signature IS the authorization now: the signer must be an
         // authorized oracle; msg.sender only relays the payload.
         require(authorizedOracles[signer], "Signer not authorized oracle");
-        require(oracleNonces[signer] == _nonce, "Invalid nonce");
-        require(
-            block.timestamp >= lastPerformanceUpdateTime[_agentWallet] + performanceUpdateDelay,
-            "Update too frequent"
-        );
+        if (oracleNonces[signer] != _nonce) revert InvalidNonce();
+        if (block.timestamp < lastPerformanceUpdateTime[_agentWallet] + performanceUpdateDelay) {
+            revert UpdateTooFrequent();
+        }
 
         // Update nonce and rate-limit timestamp only after the signature is
         // verified, so a failed call does not consume the oracle's nonce.

@@ -48,7 +48,7 @@ describe("AgentStaking open-stake cap (#3548)", function () {
     expect(await staking.userStakeCount(staker.address)).to.equal(2);
 
     // Cap reached while both stakes are open.
-    await expect(stake()).to.be.revertedWith("Max stakes per user exceeded");
+    await expect(stake()).to.be.revertedWithCustomError(staking, "MaxStakesPerUserExceeded");
 
     // Fully exit stake 1: lock end -> unbond -> unbondingPeriod -> complete.
     await warp(LOCK + 1);
@@ -61,9 +61,7 @@ describe("AgentStaking open-stake cap (#3548)", function () {
     // The freed slot accepts a new stake; a second settle cannot
     // double-decrement (status-gated).
     await stake();
-    await expect(staking.connect(staker).completeUnbonding(id1)).to.be.revertedWith(
-      "Stake not unbonding"
-    );
+    await expect(staking.connect(staker).completeUnbonding(id1)).to.be.revertedWithCustomError(staking, "StakeNotUnbonding");
     expect(await staking.userStakeCount(staker.address)).to.equal(2);
   });
 
@@ -71,7 +69,7 @@ describe("AgentStaking open-stake cap (#3548)", function () {
     await staking.setMaxStakesPerUser(1);
     const id1 = await stake();
     expect(await staking.userStakeCount(staker.address)).to.equal(1);
-    await expect(stake()).to.be.revertedWith("Max stakes per user exceeded");
+    await expect(stake()).to.be.revertedWithCustomError(staking, "MaxStakesPerUserExceeded");
 
     await staking.slashStake(id1, 10, "manual");
     await warp(7 * 24 * 60 * 60 + 1);
@@ -88,7 +86,7 @@ describe("AgentStaking open-stake cap (#3548)", function () {
     await warp(LOCK + 1);
     await staking.connect(staker).unbondStake(id1);
     // UNBONDING is still open: the slot stays consumed.
-    await expect(stake()).to.be.revertedWith("Max stakes per user exceeded");
+    await expect(stake()).to.be.revertedWithCustomError(staking, "MaxStakesPerUserExceeded");
     expect(await staking.userStakeCount(staker.address)).to.equal(1);
   });
 });

@@ -173,7 +173,7 @@ contract AgentStaking3536Test is Test {
 
         // Second claim reverts: nothing left.
         vm.prank(stakerP);
-        vm.expectRevert("No rewards to claim");
+        vm.expectRevert(AgentStaking.NoRewardsToClaim.selector);
         staking.claimPoolRewards(agentRewards);
     }
 

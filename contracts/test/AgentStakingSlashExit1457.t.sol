@@ -81,7 +81,7 @@ contract AgentStakingSlashExit1457Test is Test {
         // Too early: the unbonding delay measured from slashedAt still applies.
         vm.warp(block.timestamp + 6 days);
         vm.prank(staker);
-        vm.expectRevert("Unbonding period not ended");
+        vm.expectRevert(AgentStaking.UnbondingPeriodNotEnded.selector);
         staking.withdrawSlashedStake(id);
 
         vm.warp(block.timestamp + 2 days);
@@ -103,10 +103,10 @@ contract AgentStakingSlashExit1457Test is Test {
 
         // Terminal: no second withdrawal, no unbonding path.
         vm.prank(staker);
-        vm.expectRevert("Stake not slashed");
+        vm.expectRevert(AgentStaking.StakeNotSlashed.selector);
         staking.withdrawSlashedStake(id);
         vm.prank(staker);
-        vm.expectRevert("Stake not active");
+        vm.expectRevert(AgentStaking.StakeNotActive.selector);
         staking.unbondStake(id);
     }
 
@@ -164,13 +164,13 @@ contract AgentStakingSlashExit1457Test is Test {
         staking.slashStake(id, SLASH_PCT, "test");
 
         vm.prank(other);
-        vm.expectRevert("Not stake owner");
+        vm.expectRevert(AgentStaking.NotStakeOwner.selector);
         staking.withdrawSlashedStake(id);
 
         // An ACTIVE stake cannot use the slashed-exit path.
         uint256 id2 = _stake(other, STAKE_AMOUNT);
         vm.prank(other);
-        vm.expectRevert("Stake not slashed");
+        vm.expectRevert(AgentStaking.StakeNotSlashed.selector);
         staking.withdrawSlashedStake(id2);
     }
 
@@ -189,7 +189,7 @@ contract AgentStakingSlashExit1457Test is Test {
         staking.withdrawSlashedStake(id);
 
         vm.prank(address(this));
-        vm.expectRevert("Stake no longer slashed");
+        vm.expectRevert(AgentStaking.StakeNoLongerSlashed.selector);
         staking.resolveSlashAppeal(id, true);
     }
 

@@ -134,9 +134,7 @@ describe("AgentStaking slashing (SC-06)", function () {
       await makeStakes(2);
       await staking.checkAndSlashAgent(agent.address);
 
-      await expect(staking.connect(reporter).continueSlashing(agent.address)).to.be.revertedWith(
-        "Nothing left to slash",
-      );
+      await expect(staking.connect(reporter).continueSlashing(agent.address)).to.be.revertedWithCustomError(staking, "NothingLeftToSlash");
     });
 
     it("lets anyone continue, so completion does not depend on the owner", async function () {
@@ -272,10 +270,10 @@ describe("AgentStaking slashing (SC-06)", function () {
 
       await expect(
         staking.connect(attacker).reportMaliciousAgent(agent.address, "bad output"),
-      ).to.be.revertedWith("Not authorized oracle");
+      ).to.be.revertedWithCustomError(staking, "NotAuthorizedOracle");
       await expect(
         staking.connect(reporter).reportMaliciousAgent(agent.address, "bad output"),
-      ).to.be.revertedWith("Not authorized oracle");
+      ).to.be.revertedWithCustomError(staking, "NotAuthorizedOracle");
     });
 
     it("rejects a report on an agent with no performance submissions", async function () {
@@ -288,7 +286,7 @@ describe("AgentStaking slashing (SC-06)", function () {
 
       await expect(
         staking.connect(oracle).reportMaliciousAgent(attacker.address, "fresh agent"),
-      ).to.be.revertedWith("No performance submissions");
+      ).to.be.revertedWithCustomError(staking, "NoPerformanceSubmissions");
       await expect(
         staking.checkAndSlashAgent(attacker.address),
       ).to.be.revertedWith("No performance submissions");
@@ -335,9 +333,7 @@ describe("AgentStaking slashing (SC-06)", function () {
 
       // Enforces the unbonding delay from slashedAt.
       await ethers.provider.send("evm_increaseTime", [6 * 24 * 60 * 60]);
-      await expect(staking.connect(staker).withdrawSlashedStake(stakeId)).to.be.revertedWith(
-        "Unbonding period not ended",
-      );
+      await expect(staking.connect(staker).withdrawSlashedStake(stakeId)).to.be.revertedWithCustomError(staking, "UnbondingPeriodNotEnded");
 
       await ethers.provider.send("evm_increaseTime", [2 * 24 * 60 * 60]);
       await staking.connect(staker).withdrawSlashedStake(stakeId);
@@ -356,10 +352,8 @@ describe("AgentStaking slashing (SC-06)", function () {
       expect(stake.amount).to.equal(remainder);
 
       // Terminal: no second withdrawal, no normal unbond path.
-      await expect(staking.connect(staker).withdrawSlashedStake(stakeId)).to.be.revertedWith(
-        "Stake not slashed",
-      );
-      await expect(staking.connect(staker).unbondStake(stakeId)).to.be.revertedWith("Stake not active");
+      await expect(staking.connect(staker).withdrawSlashedStake(stakeId)).to.be.revertedWithCustomError(staking, "StakeNotSlashed");
+      await expect(staking.connect(staker).unbondStake(stakeId)).to.be.revertedWithCustomError(staking, "StakeNotActive");
     });
 
     it("recovers remainders for every stake slashed by checkAndSlashAgent", async function () {
@@ -393,15 +387,11 @@ describe("AgentStaking slashing (SC-06)", function () {
       const stakeId = await staking.agentStakes(agent.address, 0);
       await staking.slashStake(stakeId, 10, "manual");
 
-      await expect(staking.connect(reporter).withdrawSlashedStake(stakeId)).to.be.revertedWith(
-        "Not stake owner",
-      );
+      await expect(staking.connect(reporter).withdrawSlashedStake(stakeId)).to.be.revertedWithCustomError(staking, "NotStakeOwner");
 
       await makeStakes(1); // second stake stays ACTIVE
       const activeId = await staking.agentStakes(agent.address, 1);
-      await expect(staking.connect(staker).withdrawSlashedStake(activeId)).to.be.revertedWith(
-        "Stake not slashed",
-      );
+      await expect(staking.connect(staker).withdrawSlashedStake(activeId)).to.be.revertedWithCustomError(staking, "StakeNotSlashed");
     });
 
     it("does not let an approved appeal resurrect a withdrawn stake", async function () {
@@ -414,9 +404,7 @@ describe("AgentStaking slashing (SC-06)", function () {
       await ethers.provider.send("evm_increaseTime", [Number(unbonding) + 1]);
       await staking.connect(staker).withdrawSlashedStake(stakeId);
 
-      await expect(staking.resolveSlashAppeal(stakeId, true)).to.be.revertedWith(
-        "Stake no longer slashed",
-      );
+      await expect(staking.resolveSlashAppeal(stakeId, true)).to.be.revertedWithCustomError(staking, "StakeNoLongerSlashed");
     });
   });
 
@@ -451,7 +439,7 @@ describe("AgentStaking slashing (SC-06)", function () {
       await ethers.provider.send("evm_mine");
       await expect(
         staking.connect(staker).appealSlashing(1, "appeal"),
-      ).to.be.revertedWith("Appeal window expired");
+      ).to.be.revertedWithCustomError(staking, "AppealWindowExpired");
     });
   });
 
@@ -461,7 +449,7 @@ describe("AgentStaking slashing (SC-06)", function () {
     });
 
     it("rejects zero, which would stall slashing entirely", async function () {
-      await expect(staking.setMaxSlashBatch(0)).to.be.revertedWith("Batch size must be positive");
+      await expect(staking.setMaxSlashBatch(0)).to.be.revertedWithCustomError(staking, "InvalidBatchSize");
     });
 
     it("reports the change", async function () {
