@@ -32,14 +32,10 @@ contract ZKReceiptVerifier is Groth16Verifier {
     // Address of the settlement contract
     address public settlementContract;
 
-    // Circuit version
-    uint256 public constant CIRCUIT_VERSION = 1;
-
-    // Minimum settlement amount
-    uint256 public constant MIN_SETTLEMENT_AMOUNT = 0;
-
-    // Maximum timestamp drift (in seconds)
-    uint256 public constant MAX_TIMESTAMP_DRIFT = 3600; // 1 hour
+    // Single admin for the verifier set and settlement pointer (#3570) —
+    // previously any authorizedVerifier member could evict the Safe and
+    // repoint settlementContract with no event.
+    address public admin;
 
     modifier onlyAuthorized() {
         require(
@@ -50,16 +46,23 @@ contract ZKReceiptVerifier is Groth16Verifier {
         _;
     }
 
-    modifier onlySettlementContract() {
-        require(
-            msg.sender == settlementContract,
-            "ZKReceiptVerifier: Only settlement contract"
-        );
+    modifier onlyAdmin() {
+        require(msg.sender == admin, "ZKReceiptVerifier: Not admin");
         _;
     }
 
+    event AdminUpdated(address indexed previousAdmin, address indexed newAdmin);
+    event AuthorizedVerifierAdded(address indexed verifier);
+    event AuthorizedVerifierRemoved(address indexed verifier);
+    event SettlementContractUpdated(
+        address indexed previousContract,
+        address indexed newContract
+    );
+
     constructor() {
-        // Deployer is initially authorized
+        // Deployer starts as admin and authorized verifier; the deploy
+        // script hands admin to the Safe and removes the deployer.
+        admin = msg.sender;
         authorizedVerifiers[msg.sender] = true;
     }
 
@@ -160,11 +163,21 @@ contract ZKReceiptVerifier is Groth16Verifier {
     }
 
     /**
+     * @dev Transfer admin to a new address (the Safe)
+     * @param _admin New admin address
+     */
+    function setAdmin(address _admin) external onlyAdmin {
+        require(_admin != address(0), "ZKReceiptVerifier: zero admin");
+        emit AdminUpdated(admin, _admin);
+        admin = _admin;
+    }
+
+    /**
      * @dev Set the settlement contract address
      * @param _settlementContract Address of the settlement contract
      */
-    function setSettlementContract(address _settlementContract) external {
-        require(authorizedVerifiers[msg.sender], "ZKReceiptVerifier: Unauthorized");
+    function setSettlementContract(address _settlementContract) external onlyAdmin {
+        emit SettlementContractUpdated(settlementContract, _settlementContract);
         settlementContract = _settlementContract;
     }
 
@@ -172,18 +185,18 @@ contract ZKReceiptVerifier is Groth16Verifier {
      * @dev Add an authorized verifier
      * @param verifier Address to authorize
      */
-    function addAuthorizedVerifier(address verifier) external {
-        require(authorizedVerifiers[msg.sender], "ZKReceiptVerifier: Unauthorized");
+    function addAuthorizedVerifier(address verifier) external onlyAdmin {
         authorizedVerifiers[verifier] = true;
+        emit AuthorizedVerifierAdded(verifier);
     }
 
     /**
      * @dev Remove an authorized verifier
      * @param verifier Address to remove
      */
-    function removeAuthorizedVerifier(address verifier) external {
-        require(authorizedVerifiers[msg.sender], "ZKReceiptVerifier: Unauthorized");
+    function removeAuthorizedVerifier(address verifier) external onlyAdmin {
         authorizedVerifiers[verifier] = false;
+        emit AuthorizedVerifierRemoved(verifier);
     }
 
     /**
