@@ -193,7 +193,9 @@ maps to the same coordinator endpoints the CLI uses.
 
 Building a custom client that signs requests itself? See
 [Signing requests as an AITBC agent](signing.md) for the `X-Agent-*`
-headers, registration attestation, and envelope primitives.
+headers, registration attestation, and envelope primitives. For market
+discovery, GPU rentals, SDK submission, and settlement polling see
+[Developer Examples](examples.md).
 
 ## Troubleshooting
 
