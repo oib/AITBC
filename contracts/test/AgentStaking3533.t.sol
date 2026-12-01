@@ -141,6 +141,11 @@ contract AgentStaking3533Test is Test {
         // Open a slash round that cannot finish in one call, so
         // continueSlashing would succeed while paused on pre-fix code.
         staking.setMaxSlashBatch(1);
+        // #3541: checkAndSlashAgent requires at least one performance
+        // submission -- give the agent a low-accuracy one so the slash round
+        // can open at all (same pattern as the reportMalicious pin).
+        vm.prank(oracle);
+        staking.updateAgentPerformance(agent, 10, false);
         staking.checkAndSlashAgent(agent); // slashes 1 of 2 stakes
         staking.pause();
         vm.expectRevert("Pausable: paused");
