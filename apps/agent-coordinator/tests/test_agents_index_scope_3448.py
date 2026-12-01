@@ -119,10 +119,25 @@ class TestIndexLookupsDropInactive:
         assert len(agents) == 2
 
 
-def _signed_headers(agent_id: str) -> dict[str, str]:
+def _signed_headers(
+    agent_id: str,
+    *,
+    method: str = "GET",
+    path: str = "",
+    body: bytes | str | None = None,
+) -> dict[str, str]:
+    from aitbc.crypto.agent_envelope import request_body_digest
+
     ts = datetime.now(UTC).isoformat()
     nc = uuid4().hex
-    claim = request_claim(agent_id=agent_id, timestamp=ts, nonce=nc)
+    claim = request_claim(
+        agent_id=agent_id,
+        timestamp=ts,
+        nonce=nc,
+        method=method,
+        path=path,
+        body_sha256=request_body_digest(body),
+    )
     return {
         "X-Agent-Id": agent_id,
         "X-Agent-Signature": sign_request_claim(claim, ACCOUNT.key.hex()),
@@ -145,7 +160,7 @@ class TestDirectoryRoutes:
         client = TestClient(app)
         resp = client.get(
             "/api/v1/agent/messages/agents/service/svc-route",
-            headers=_signed_headers("agent-live-3448"),
+            headers=_signed_headers("agent-live-3448", path="/api/v1/agent/messages/agents/service/svc-route"),
         )
 
         assert resp.status_code == 200, resp.text
@@ -166,7 +181,7 @@ class TestDirectoryRoutes:
         client = TestClient(app)
         resp = client.get(
             "/api/v1/agent/messages/agents/service/svc-route2?status=inactive",
-            headers=_signed_headers("agent-caller-3448"),
+            headers=_signed_headers("agent-caller-3448", path="/api/v1/agent/messages/agents/service/svc-route2"),
         )
 
         assert resp.status_code == 200, resp.text
@@ -184,6 +199,6 @@ class TestDirectoryRoutes:
         client = TestClient(app)
         resp = client.get(
             "/api/v1/agent/messages/agents/service/anything?status=bogus",
-            headers=_signed_headers("agent-caller-3448"),
+            headers=_signed_headers("agent-caller-3448", path="/api/v1/agent/messages/agents/service/anything"),
         )
         assert resp.status_code == 400, resp.text

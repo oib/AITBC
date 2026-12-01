@@ -16,6 +16,7 @@ carry CIDs and prices, not secrets. Escrow settlement goes through the same
 from __future__ import annotations
 
 import hashlib
+import json
 import os
 import time
 import uuid
@@ -181,7 +182,7 @@ def _ensure_buyer_agent_binding(
     silent rebind attempt. Transient lookup failures stay soft: advisory
     coordinators still accept unsigned traffic.
     """
-    headers = signed_request_headers(agent_id, private_key)
+    headers = signed_request_headers(agent_id, private_key, method="GET", path=f"/v1/agents/{agent_id}")
     try:
         data = client.get(f"/v1/agents/{agent_id}", headers=headers)
     except _OPS_ERRORS as e:
@@ -259,7 +260,11 @@ def _inbox(
     params: dict[str, Any] = {"agent_id": agent_id, "limit": limit}
     if unread_only:
         params["unread_only"] = "true"
-    headers = signed_request_headers(agent_id, signing_key) if signing_key else None
+    headers = (
+        signed_request_headers(agent_id, signing_key, method="GET", path="/api/v1/agent/messages/inbox")
+        if signing_key
+        else None
+    )
     try:
         data = client.get("/api/v1/agent/messages/inbox", params=params, headers=headers)
     except _OPS_ERRORS as e:
@@ -282,7 +287,11 @@ def _task_escrow(
     signing is configured. Unsigned stays unsigned — the coordinator still
     answers 401 under enabled auth rather than exposing escrow metadata.
     """
-    headers = signed_request_headers(agent_id, signing_key) if signing_key else None
+    headers = (
+        signed_request_headers(agent_id, signing_key, method="GET", path=f"/v1/tasks/{task_id}/escrow")
+        if signing_key
+        else None
+    )
     data = client.get(f"/v1/tasks/{task_id}/escrow", headers=headers)
     escrow = data.get("escrow") if isinstance(data, dict) else None
     return escrow if isinstance(escrow, dict) else None
@@ -328,7 +337,11 @@ def _resolve_provider_wallet(
     buyer's own registered agent — via ``X-Agent-*`` headers; without it
     the call stays unsigned for disabled/advisory coordinators.
     """
-    headers = signed_request_headers(signing_agent_id, signing_key) if signing_agent_id and signing_key else None
+    headers = (
+        signed_request_headers(signing_agent_id, signing_key, method="GET", path=f"/v1/agents/{agent_id}")
+        if signing_agent_id and signing_key
+        else None
+    )
     try:
         data = client.get(f"/v1/agents/{agent_id}", headers=headers)
     except _OPS_ERRORS as e:
@@ -583,33 +596,46 @@ def _submit_task(
         raise click.Abort() from e
 
     amount_units = ait_to_units(max_price_ait)
+    submit_payload = {
+        "task_data": {
+            "task_id": task_id,
+            "service_type": service_type,
+            "model": model,
+            "payload_ref": payload_ref,
+            "to_agent": to_agent,
+            "buyer_agent": buyer_agent,
+        },
+        "priority": "normal",
+        "payment": {
+            "requester": buyer_address,
+            "agent": provider_wallet,
+            "amount": amount_units,
+            "timeout_seconds": timeout_seconds,
+            # Same shape market escrow uses: signature embedded in the tx.
+            "lock_tx": {**lock_tx, "signature": lock_signature},
+            "lock_signature": lock_signature,
+        },
+    }
     # Enforce mode requires a resolvable principal; the buyer's X-Agent-* signed
     # headers carry the same wallet that signs the escrow lock and envelopes.
-    headers = signed_request_headers(buyer_agent, signing_key) if signing_key else None
+    # #3425: the signature binds the exact wire body — ``requests`` serializes
+    # ``json=`` with ``json.dumps(..., allow_nan=False)``, so sign those bytes.
+    headers = (
+        signed_request_headers(
+            buyer_agent,
+            signing_key,
+            method="POST",
+            path="/v1/tasks/submit",
+            body=json.dumps(submit_payload, allow_nan=False),
+        )
+        if signing_key
+        else None
+    )
     try:
         submission = client.post(
             "/v1/tasks/submit",
             headers=headers,
-            json={
-                "task_data": {
-                    "task_id": task_id,
-                    "service_type": service_type,
-                    "model": model,
-                    "payload_ref": payload_ref,
-                    "to_agent": to_agent,
-                    "buyer_agent": buyer_agent,
-                },
-                "priority": "normal",
-                "payment": {
-                    "requester": buyer_address,
-                    "agent": provider_wallet,
-                    "amount": amount_units,
-                    "timeout_seconds": timeout_seconds,
-                    # Same shape market escrow uses: signature embedded in the tx.
-                    "lock_tx": {**lock_tx, "signature": lock_signature},
-                    "lock_signature": lock_signature,
-                },
-            },
+            json=submit_payload,
         )
     except _OPS_ERRORS as e:
         # #2738: a 502 here can still leave a persisted escrow (and sometimes a
@@ -699,7 +725,7 @@ def _fetch_result_via_coordinator(
 
     headers = dict(client.headers or {})
     if signing_key:
-        headers.update(signed_request_headers(agent_id, signing_key))
+        headers.update(signed_request_headers(agent_id, signing_key, method="GET", path=f"/v1/tasks/{task_id}/result"))
     url = f"{client.base_url}/v1/tasks/{task_id}/result"
     with _requests.get(url, headers=headers, timeout=(5, 120), stream=True) as resp:
         resp.raise_for_status()

@@ -89,12 +89,23 @@ def advisory(client, monkeypatch):
     return client
 
 
-def _register(client, agent_id: str, headers: dict | None = None, public_key: str | None = None):
-    return client.post(
-        "/api/v1/agent/keys/register",
-        json={"agent_id": agent_id, "public_key": public_key or _b64(_PEM_RSA), "key_id": "k1"},
-        headers=headers or {},
-    )
+def _register(
+    client,
+    agent_id: str,
+    headers: dict | None = None,
+    public_key: str | None = None,
+    signed: tuple | None = None,
+):
+    body = {"agent_id": agent_id, "public_key": public_key or _b64(_PEM_RSA), "key_id": "k1"}
+    if signed is not None:
+        headers = _signed_headers(
+            signed[0],
+            signed[1],
+            method="POST",
+            path="/api/v1/agent/keys/register",
+            body=json.dumps(body, ensure_ascii=False, separators=(",", ":")),
+        )
+    return client.post("/api/v1/agent/keys/register", json=body, headers=headers or {})
 
 
 class TestFirstWriteOwnership:
@@ -104,14 +115,14 @@ class TestFirstWriteOwnership:
     def test_advisory_other_agent_first_write_403(self, advisory):
         _register_bound(advisory, "agent-1", ACCOUNT)
         _register_bound(advisory, "agent-2", OTHER_ACCOUNT)
-        resp = _register(advisory, "agent-1", _signed_headers("agent-2", OTHER_ACCOUNT))
+        resp = _register(advisory, "agent-1", signed=("agent-2", OTHER_ACCOUNT))
         assert resp.status_code == 403
         assert resp.json()["detail"] == "key_register_requires_bound_agent_or_admin"
         assert "agent-1" not in public_keys.PUBLIC_KEY_REGISTRY
 
     def test_advisory_bound_agent_first_write_ok(self, advisory):
         _register_bound(advisory, "agent-1", ACCOUNT)
-        resp = _register(advisory, "agent-1", _signed_headers("agent-1", ACCOUNT))
+        resp = _register(advisory, "agent-1", signed=("agent-1", ACCOUNT))
         assert resp.status_code == 200, resp.text
         assert "agent-1" in public_keys.PUBLIC_KEY_REGISTRY
 
@@ -128,7 +139,7 @@ class TestFirstWriteOwnership:
         monkeypatch.setattr(settings, "agent_msg_signature_mode", "enforce")
         _register_bound(client, "agent-1", ACCOUNT)
         _register_bound(client, "agent-2", OTHER_ACCOUNT)
-        resp = _register(client, "agent-1", _signed_headers("agent-2", OTHER_ACCOUNT))
+        resp = _register(client, "agent-1", signed=("agent-2", OTHER_ACCOUNT))
         assert resp.status_code == 403
         assert "agent-1" not in public_keys.PUBLIC_KEY_REGISTRY
 
@@ -149,13 +160,13 @@ class TestKeyValidation:
     )
     def test_invalid_key_400(self, advisory, public_key):
         _register_bound(advisory, "agent-1", ACCOUNT)
-        resp = _register(advisory, "agent-1", _signed_headers("agent-1", ACCOUNT), public_key=public_key)
+        resp = _register(advisory, "agent-1", signed=("agent-1", ACCOUNT), public_key=public_key)
         assert resp.status_code == 400, resp.text
         assert "agent-1" not in public_keys.PUBLIC_KEY_REGISTRY
 
     def test_valid_key_200(self, advisory):
         _register_bound(advisory, "agent-1", ACCOUNT)
-        resp = _register(advisory, "agent-1", _signed_headers("agent-1", ACCOUNT))
+        resp = _register(advisory, "agent-1", signed=("agent-1", ACCOUNT))
         assert resp.status_code == 200, resp.text
 
 
