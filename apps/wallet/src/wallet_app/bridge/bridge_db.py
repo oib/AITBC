@@ -22,6 +22,7 @@ if TYPE_CHECKING:
         get_deposit_by_tx_hash,
         get_deposit_scan_cursor,
         get_deposits_by_recipient,
+        get_exchange_prepay_eth_reserve,
         get_pending_deposits,
         insert_deposit,
         insert_exchange_prepay_deposit,
@@ -32,7 +33,9 @@ if TYPE_CHECKING:
     from .bridge_db_sell import (
         _SELL_ETH_PROVEN_ABSENT_STATUSES as _SELL_ETH_PROVEN_ABSENT_STATUSES,
         _SELL_LOCK_KEYS as _SELL_LOCK_KEYS,
+        _SELL_LOCK_STATUSES as _SELL_LOCK_STATUSES,
         _SELL_OPEN_STATUSES as _SELL_OPEN_STATUSES,
+        _SELL_TERMINAL_STATUSES as _SELL_TERMINAL_STATUSES,
         _SELL_QUOTE_KEYS as _SELL_QUOTE_KEYS,
         _SELL_RESERVE_STATUSES as _SELL_RESERVE_STATUSES,
         count_open_sell_quotes,
@@ -52,6 +55,7 @@ if TYPE_CHECKING:
         get_sell_quotes_by_status,
         insert_sell_lock,
         insert_sell_quote,
+        purge_old_sell_quotes,
         update_sell_lock_status,
         update_sell_lock_block,
         update_sell_quote_status,
@@ -64,18 +68,26 @@ if TYPE_CHECKING:
         _EXCHANGE_SETTLEMENT_STATUSES as _EXCHANGE_SETTLEMENT_STATUSES,
         _SETTLEMENT_SELECT_COLS as _SETTLEMENT_SELECT_COLS,
         _row_to_settlement as _row_to_settlement,
+        exchange_trade_ids_in_eth_reserve,
         find_exchange_settlements,
+        find_order_refund_by_lock_tx_hash,
         get_exchange_eth_committed_since,
         get_exchange_inflight_sweep,
         get_exchange_pending_eth_reserve,
         get_exchange_settlement,
         get_open_exchange_settlements,
+        delete_monitor_mark,
+        exchange_escrow_inflight_blocker,
         insert_exchange_settlement,
         insert_monitor_mark,
+        insert_order_refund_with_lock_mark,
         list_exchange_settlements,
+        resolve_exchange_settlement_guarded,
         monitor_mark,
+        monitor_marks_with_prefix,
         update_exchange_settlement,
         update_monitor_mark,
+        upsert_monitor_mark,
     )
     from .bridge_db_withdrawals import (
         _WITHDRAWAL_ETH_COMMITTED_STATUSES as _WITHDRAWAL_ETH_COMMITTED_STATUSES,
@@ -501,6 +513,7 @@ def init_db() -> None:
             escrow_out_nonce INTEGER,
             escrow_out_tx TEXT,
             sweep_rebroadcasts INTEGER NOT NULL DEFAULT 0,
+            sweep_last_height INTEGER,
             locked_height INTEGER,
             locked_at TIMESTAMP,
             error TEXT,
@@ -521,6 +534,10 @@ def init_db() -> None:
     # #3043: re-broadcast budget for the current sweep intent — an
     # unlandable blob escalates to needs_review_sweep instead of looping.
     _add_column_if_not_exists(conn, "bridge_sell_locks", "sweep_rebroadcasts", "INTEGER NOT NULL DEFAULT 0")
+    # #3355: chain-height high-water mark for the re-broadcast budget — the
+    # count advances only when the head moves, so a stalled chain cannot
+    # exhaust it.
+    _add_column_if_not_exists(conn, "bridge_sell_locks", "sweep_last_height", "INTEGER")
     # #2889: canonical-recheck anchor — the block hash the lock tx sealed in,
     # so a same-height reorg is detectable, not just a height change.
     _add_column_if_not_exists(conn, "bridge_sell_locks", "lock_block_hash", "TEXT")
@@ -531,6 +548,13 @@ def init_db() -> None:
     _add_column_if_not_exists(conn, "bridge_sell_locks", "operator_note", "TEXT")
 
     conn.execute("CREATE INDEX IF NOT EXISTS idx_bridge_sell_locks_status ON bridge_sell_locks(status)")
+    # #3363: the per-shop quote lookups filter LOWER(shop_ait_address) —
+    # an expression index keeps them off a full table scan; the plain
+    # status index serves the poll's get_sell_quotes_by_status worklist.
+    conn.execute(
+        "CREATE INDEX IF NOT EXISTS idx_bridge_sell_quotes_shop_status ON bridge_sell_quotes(LOWER(shop_ait_address), status)"
+    )
+    conn.execute("CREATE INDEX IF NOT EXISTS idx_bridge_sell_quotes_status ON bridge_sell_quotes(status)")
 
     # ETH-8 phase 3 (dark): trade settlement ledger. The authoritative state
     # machine for exchange trades — the exchange service only ever *mirrors*
@@ -567,6 +591,7 @@ def init_db() -> None:
             escrow_out_nonce INTEGER,
             escrow_out_tx TEXT,
             sweep_rebroadcasts INTEGER NOT NULL DEFAULT 0,
+            sweep_last_height INTEGER,
             error TEXT,
             created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
             released_at TIMESTAMP,
@@ -590,6 +615,8 @@ def init_db() -> None:
     # #3043: re-broadcast budget for the current sweep intent — same
     # escalation bound as the sell lane's column above.
     _add_column_if_not_exists(conn, "exchange_settlements", "sweep_rebroadcasts", "INTEGER NOT NULL DEFAULT 0")
+    # #3355: same height high-water mark as the sell lane's column above.
+    _add_column_if_not_exists(conn, "exchange_settlements", "sweep_last_height", "INTEGER")
     conn.execute("CREATE INDEX IF NOT EXISTS idx_exchange_settlements_status ON exchange_settlements(status)")
 
     # Monitor-private dedupe/audit marks — one row per processed chain
@@ -768,6 +795,7 @@ _NAME_TO_MODULE = {
     # eth_deposits rows + status vocabulary
     "insert_deposit": "bridge_db_deposits",
     "insert_exchange_prepay_deposit": "bridge_db_deposits",
+    "get_exchange_prepay_eth_reserve": "bridge_db_deposits",
     "get_pending_deposits": "bridge_db_deposits",
     "_ETH_DEPOSIT_STATUSES": "bridge_db_deposits",
     "update_deposit_status": "bridge_db_deposits",
@@ -795,6 +823,7 @@ _NAME_TO_MODULE = {
     "count_withdrawals": "bridge_db_withdrawals",
     "_WITHDRAWAL_STATUSES": "bridge_db_withdrawals",
     "update_withdrawal_status": "bridge_db_withdrawals",
+    "release_failure_outcome_label": "bridge_db_withdrawals",
     "_WITHDRAWAL_ETH_COMMITTED_STATUSES": "bridge_db_withdrawals",
     "get_withdrawal_eth_committed_since": "bridge_db_withdrawals",
     "get_withdraw_scan_cursor": "bridge_db_withdrawals",
@@ -808,8 +837,11 @@ _NAME_TO_MODULE = {
     "_SELL_RESERVE_STATUSES": "bridge_db_sell",
     "_SELL_ETH_PROVEN_ABSENT_STATUSES": "bridge_db_sell",
     "_SELL_OPEN_STATUSES": "bridge_db_sell",
+    "_SELL_LOCK_STATUSES": "bridge_db_sell",
+    "_SELL_TERMINAL_STATUSES": "bridge_db_sell",
     "insert_sell_quote": "bridge_db_sell",
     "insert_sell_quote_capped": "bridge_db_sell",
+    "purge_old_sell_quotes": "bridge_db_sell",
     "get_sell_quote": "bridge_db_sell",
     "get_all_sell_quotes": "bridge_db_sell",
     "count_open_sell_quotes": "bridge_db_sell",
@@ -834,7 +866,11 @@ _NAME_TO_MODULE = {
     "_EXCHANGE_SETTLEMENT_OPEN_STATUSES": "bridge_db_settlement",
     "_EXCHANGE_SETTLEMENT_INFLIGHT_SWEEP_STATUSES": "bridge_db_settlement",
     "_EXCHANGE_SETTLEMENT_RESERVE_STATUSES": "bridge_db_settlement",
+    "exchange_escrow_inflight_blocker": "bridge_db_settlement",
     "insert_exchange_settlement": "bridge_db_settlement",
+    "insert_order_refund_with_lock_mark": "bridge_db_settlement",
+    "find_order_refund_by_lock_tx_hash": "bridge_db_settlement",
+    "resolve_exchange_settlement_guarded": "bridge_db_settlement",
     "_row_to_settlement": "bridge_db_settlement",
     "_SETTLEMENT_SELECT_COLS": "bridge_db_settlement",
     "get_exchange_settlement": "bridge_db_settlement",
@@ -843,12 +879,17 @@ _NAME_TO_MODULE = {
     "get_exchange_inflight_sweep": "bridge_db_settlement",
     "get_exchange_pending_eth_reserve": "bridge_db_settlement",
     "_EXCHANGE_ETH_PROVEN_ABSENT_STATUSES": "bridge_db_settlement",
+    "exchange_trade_ids_in_eth_reserve": "bridge_db_settlement",
+    "_EXCHANGE_ETH_COMMITTED_STATUSES": "bridge_db_settlement",
     "get_exchange_eth_committed_since": "bridge_db_settlement",
     "list_exchange_settlements": "bridge_db_settlement",
     "update_exchange_settlement": "bridge_db_settlement",
     "insert_monitor_mark": "bridge_db_settlement",
+    "delete_monitor_mark": "bridge_db_settlement",
     "update_monitor_mark": "bridge_db_settlement",
+    "upsert_monitor_mark": "bridge_db_settlement",
     "monitor_mark": "bridge_db_settlement",
+    "monitor_marks_with_prefix": "bridge_db_settlement",
 }
 
 # Public surface for ``from wallet_app.bridge.bridge_db import *`` — core
@@ -863,6 +904,7 @@ __all__ = [
     "eth_release_lock_holder_pid",
     "insert_deposit",
     "insert_exchange_prepay_deposit",
+    "get_exchange_prepay_eth_reserve",
     "get_pending_deposits",
     "update_deposit_status",
     "update_deposit_tx_hash",
@@ -889,6 +931,7 @@ __all__ = [
     "update_release_attempt",
     "get_release_attempts",
     "insert_sell_quote",
+    "purge_old_sell_quotes",
     "get_sell_quote",
     "get_all_sell_quotes",
     "count_open_sell_quotes",
@@ -908,18 +951,26 @@ __all__ = [
     "update_sell_lock_block",
     "get_sell_pending_eth_reserve",
     "get_sell_eth_committed_since",
+    "exchange_escrow_inflight_blocker",
     "insert_exchange_settlement",
+    "insert_order_refund_with_lock_mark",
+    "find_order_refund_by_lock_tx_hash",
+    "resolve_exchange_settlement_guarded",
     "get_exchange_settlement",
     "find_exchange_settlements",
     "get_open_exchange_settlements",
     "get_exchange_inflight_sweep",
     "get_exchange_pending_eth_reserve",
+    "exchange_trade_ids_in_eth_reserve",
     "get_exchange_eth_committed_since",
     "list_exchange_settlements",
     "update_exchange_settlement",
     "insert_monitor_mark",
+    "delete_monitor_mark",
     "update_monitor_mark",
+    "upsert_monitor_mark",
     "monitor_mark",
+    "monitor_marks_with_prefix",
 ]
 
 _PACKAGE = __name__.rpartition(".")[0] or "wallet_app.bridge"

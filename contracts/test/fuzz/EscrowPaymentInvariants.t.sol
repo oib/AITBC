@@ -6,7 +6,7 @@ import "../../contracts/EscrowService.sol";
 import "../../contracts/PaymentProcessor.sol";
 import "../../contracts/AIPowerRental.sol";
 import "../../contracts/AIToken.sol";
-import "../../contracts/MockVerifier.sol";
+import "../mocks/MockVerifier.sol";
 
 /// @title PaymentProcessor + EscrowService core-invariant fuzz tests (batch v3, items 14-15)
 /// @dev Encodes the *correct* escrow/payment invariants and fuzzes the amount,

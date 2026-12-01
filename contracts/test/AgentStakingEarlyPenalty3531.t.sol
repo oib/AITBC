@@ -105,7 +105,7 @@ contract AgentStakingEarlyPenalty3531Test is Test {
 
         vm.warp(earlyExit);
         vm.prank(staker);
-        vm.expectRevert("Lock period not ended");
+        vm.expectRevert(AgentStaking.LockPeriodNotEnded.selector);
         staking.unbondStake(id);
     }
 

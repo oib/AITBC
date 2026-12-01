@@ -289,6 +289,6 @@ class TestSellListAuth:
             "get_sell_quote",
             lambda _id: {"quote_id": "q1", "status": "open", "shop_ait_address": "0xaaa"},
         )
-        monkeypatch.setattr(bridge_routes, "get_sell_lock_by_quote_id", lambda _id: None)
+        monkeypatch.setattr(bridge_routes, "get_sell_lock_by_quote_id", lambda _id, **_kw: None)
         resp = sell_client.get("/v1/bridge/sell/status/q1")
         assert resp.status_code == 200

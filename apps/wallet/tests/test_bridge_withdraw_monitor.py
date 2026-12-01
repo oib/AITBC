@@ -2311,6 +2311,103 @@ class TestMempoolPendingCanonical:
         assert get_withdrawal_by_ait_tx_hash(ait)["status"] == "releasing"
 
 
+class TestErrorRowLedger(TestWithdrawSealDepth):
+    """#3335: an 'error' outcome must still leave a resumable ledger row —
+    without one the scan cursor forgets the tx once newer withdrawals fill
+    page 1, and the burned AIT has no row, no release and no refund."""
+
+    @pytest.mark.asyncio
+    async def test_pricing_error_ledgers_awaiting_depth_and_drain_heals(self, monitor_env, monkeypatch):
+        released = self._wire_poll(monitor_env, monkeypatch, head=100)
+        tx = self._tx(1, 50)
+
+        async def _fetch(before_id=None):
+            return [tx] if before_id is None else []
+
+        async def _canonical(h):
+            return {"block_height": 50, "block_hash": tx["block_hash"], "status": "confirmed"}
+
+        async def _price_fails(gross):
+            raise RuntimeError("pricing rpc down")
+
+        monkeypatch.setattr(monitor_env, "get_bridge_withdraw_transactions", _fetch)
+        monkeypatch.setattr(monitor_env, "_fetch_withdraw_tx", _canonical)
+        monkeypatch.setattr(monitor_env, "calculate_eth_amount", _price_fails)
+
+        summary = await monitor_env.poll_withdrawals_once()
+        assert summary["error"] == 1
+        row = get_withdrawal_by_ait_tx_hash(tx["tx_hash"])
+        assert row is not None
+        assert row["status"] == "awaiting_depth"
+        assert released == []
+
+        # Next poll the row dedupes; the awaiting-depth drain owns the retry
+        # and releases once pricing recovers.
+        async def _price_ok(gross):
+            return {"amount_eth": Decimal("0.001"), "fee_ait": Decimal("0.05"), "net_ait": gross - Decimal("0.05")}
+
+        monkeypatch.setattr(monitor_env, "calculate_eth_amount", _price_ok)
+        # The next poll's awaiting-depth drain (which runs before the scan)
+        # owns the retry: re-price, CAS pending, release — while the scan
+        # itself dedupes the row.
+        summary2 = await monitor_env.poll_withdrawals_once()
+        assert summary2["duplicate"] == 1
+        assert len(released) == 1
+        assert get_withdrawal_by_ait_tx_hash(tx["tx_hash"])["status"] == "releasing"
+
+    @pytest.mark.asyncio
+    async def test_processing_exception_ledgers_row(self, monitor_env, monkeypatch):
+        self._wire_poll(monitor_env, monkeypatch, head=100)
+        tx = self._tx(2, 50)
+
+        async def _fetch(before_id=None):
+            return [tx] if before_id is None else []
+
+        async def _canonical_boom(h):
+            raise RuntimeError("canonical rpc down")
+
+        monkeypatch.setattr(monitor_env, "get_bridge_withdraw_transactions", _fetch)
+        monkeypatch.setattr(monitor_env, "_fetch_withdraw_tx", _canonical_boom)
+
+        summary = await monitor_env.poll_withdrawals_once()
+        assert summary["error"] == 1
+        row = get_withdrawal_by_ait_tx_hash(tx["tx_hash"])
+        assert row is not None
+        assert row["status"] == "awaiting_depth"
+        # #3338 composition: even scan-error rows carry the best-effort
+        # reserve estimate when pricing itself is healthy.
+        assert Decimal(str(row["amount_eth"])) == Decimal("0.001")
+
+    @pytest.mark.asyncio
+    async def test_existing_row_left_authoritative(self, monitor_env):
+        """A row that already exists (e.g. a priced 'pending' row whose
+        release raised mid-flight) is left untouched — the error-ledger
+        must not downgrade it to awaiting_depth."""
+        tx_hash = "0x" + "33" * 32
+        insert_withdrawal(
+            ait_tx_hash=tx_hash,
+            from_address="0x" + "11" * 20,
+            eth_address="0x" + "22" * 20,
+            amount_ait=Decimal("10"),
+            fee_ait=Decimal("0.05"),
+            net_ait=Decimal("9.95"),
+            amount_eth=Decimal("0.001"),
+            status="pending",
+        )
+        await monitor_env._ledger_error_withdrawal(
+            {
+                "tx_hash": tx_hash,
+                "sender": "0x" + "11" * 20,
+                "payload": {"eth_address": "0x" + "22" * 20},
+                "value": 10**18,
+                "block_height": 50,
+            }
+        )
+        row = get_withdrawal_by_ait_tx_hash(tx_hash)
+        assert row["status"] == "pending"
+        assert Decimal(str(row["amount_eth"])) == Decimal("0.001")
+
+
 class TestRejectedThenSealed:
     """#3326/AUDIT-WALLET-WITHDRAW-REJECTED-THEN-SEALED-ORPHANED-1: an
     apply-rejected listing (status 'rejected', no block_height — documented
@@ -2867,6 +2964,8 @@ class TestRefundIntentPersist:
         with pytest.raises(RuntimeError, match="intent"):
             await monitor_env._submit_bridge_refund("0x" + "22" * 20, Decimal("1"), on_intent=lambda h: False)
         assert posts == []
+
+
 class TestUnresolvableLogOnce:
     """#3332: an unresolvable row reports ERROR once per process, then
     stays at debug — the resume pass must not spam every poll."""
@@ -2902,6 +3001,8 @@ class TestUnresolvableLogOnce:
             monitor_env._log_unresolvable("0xh2", "nonce_consumed", "other row %s", "x")
         errors = [r for r in caplog.records if r.levelno >= logging.ERROR]
         assert len(errors) == 3  # first, new reason, new row — the repeat stayed debug
+
+
 class TestConfirmReleaseAbsence:
     """#3333: the second-endpoint absence proof behind absent_expired."""
 

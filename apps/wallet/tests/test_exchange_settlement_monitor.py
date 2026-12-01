@@ -12,6 +12,8 @@ import logging
 import sqlite3
 from decimal import Decimal
 from pathlib import Path
+
+from aitbc.security.encryption import encrypt_value
 from typing import Any
 from unittest.mock import patch
 
@@ -19,6 +21,7 @@ import pytest
 
 from wallet_app.bridge import bridge_db
 from wallet_app.bridge import bridge_withdraw_monitor as wdm
+from wallet_app.bridge import exchange_settlement_driver as esd
 from wallet_app.bridge import exchange_settlement_monitor as esm
 from wallet_app.bridge import sell_escrow_monitor as sellmon
 from wallet_app.bridge.bridge_db import (
@@ -27,6 +30,7 @@ from wallet_app.bridge.bridge_db import (
     init_db,
     insert_exchange_prepay_deposit,
     insert_exchange_settlement,
+    insert_monitor_mark,
     insert_sell_lock,
     monitor_mark,
     update_exchange_settlement,
@@ -36,6 +40,7 @@ from wallet_app.bridge.bridge_db import (
 TEST_ETH_PRIVATE_KEY = "0x" + "11" * 32
 TEST_ETH_ADDRESS = "0x19E7E376E7C213B7E7e7e46cc70A5dD086DAff2A"
 TEST_ESCROW_KEY = "0x" + "22" * 32
+_ESCROW_PASSWORD = "test-escrow-pass"
 TEST_TREASURY = "0x3333333333333333333333333333333333333333"
 BUYER_AIT = "0x4444444444444444444444444444444444444444"
 SELLER_AIT = "0x5555555555555555555555555555555555555555"
@@ -93,7 +98,11 @@ def exchange_env(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
     escrow = _escrow_address()
 
     wallet_file = tmp_path / "escrow.json"
-    wallet_file.write_text(json.dumps({"address": escrow, "private_key": TEST_ESCROW_KEY}))
+    wallet_file.write_text(json.dumps({"address": escrow, "private_key": encrypt_value(TEST_ESCROW_KEY, _ESCROW_PASSWORD)}))
+    wallet_file.chmod(0o600)
+    cred_dir = tmp_path / "creds"
+    cred_dir.mkdir()
+    (cred_dir / "sell-escrow-pass").write_text(_ESCROW_PASSWORD + "\n")
 
     monkeypatch.setenv("BRIDGE_ENABLED", "true")
     monkeypatch.setenv("EXCHANGE_SETTLEMENT_ENABLED", "true")
@@ -105,7 +114,7 @@ def exchange_env(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
     monkeypatch.setenv("AIT_SELL_ESCROW", escrow)
     monkeypatch.setenv("SELL_ESCROW_WALLET_PATH", str(wallet_file))
     monkeypatch.delenv("SELL_ESCROW_CREDENTIAL_FILE", raising=False)
-    monkeypatch.delenv("CREDENTIALS_DIRECTORY", raising=False)
+    monkeypatch.setenv("CREDENTIALS_DIRECTORY", str(cred_dir))
     monkeypatch.setenv("SELL_TREASURY_ADDRESS", TEST_TREASURY)
     monkeypatch.setenv("SELL_ESCROW_ENABLED", "true")
     monkeypatch.setenv("CHAIN_ID", "ait-testnet")
@@ -558,10 +567,11 @@ class TestLockScan:
         assert monitor_mark("lock:0xhttpfail")["outcome"] == "funded"
 
     @pytest.mark.asyncio
-    @pytest.mark.parametrize("status_code", [404, 409])
+    @pytest.mark.parametrize("status_code", [400, 404, 409])
     async def test_terminal_refusal_still_refunds_and_marks(self, exchange_env, status_code):
-        """404 (order gone) / 409 (lock under cover) stay terminal: the lock
-        is refunded to its sender (ref_id −oid) and marked."""
+        """400 (deterministic refusal — #3370) / 404 (order gone) / 409 (lock
+        under cover) stay terminal: the lock is refunded to its sender
+        (ref_id −oid) and marked."""
         cfg = _cfg(exchange_env)
         oid = _insert_order(exchange_env, order_type="SELL", funded_state="unfunded")
         lock = _lock_tx(oid, f"0xgone{status_code}", SELLER_AIT, 72_000_000)
@@ -573,6 +583,58 @@ class TestLockScan:
         assert monitor_mark(f"lock:0xgone{status_code}")["outcome"] == "refunding"
         row = get_exchange_settlement("order_refund", -oid)
         assert row is not None and row["seller_address"] == SELLER_AIT
+
+    @pytest.mark.asyncio
+    async def test_buy_order_lock_refunds_without_posting(self, exchange_env):
+        """#3370: a lock naming the owner's own open, unfunded BUY order
+        passes the open+unfunded+owner check but order_funded only applies
+        to SELL orders — the exchange's deterministic 400 was treated as
+        transient, so the lock was never refunded, never ledgered, and
+        re-posted every poll. Non-SELL orders now go straight to the
+        lock-refund path: no post, an order_refund row, a terminal mark."""
+        cfg = _cfg(exchange_env)
+        oid = _insert_order(exchange_env, order_type="BUY", funded_state="unfunded")
+        lock = _lock_tx(oid, "0xbuylock", SELLER_AIT, 72_000_000)
+        lock["recipient"] = exchange_env["escrow"]
+        exchange_env["transfers"].append(lock)
+
+        stats = await esm._scan_order_locks(cfg, head=1000)
+
+        assert stats["refunds"] == 1 and stats["funded"] == 0 and stats["http_refused"] == 0
+        assert not any(p["event"] == "order_funded" for p in exchange_env["posts"])
+        assert monitor_mark("lock:0xbuylock")["outcome"] == "refunding"
+        row = get_exchange_settlement("order_refund", -oid)
+        assert row is not None and row["seller_address"] == SELLER_AIT
+        assert Decimal(str(row["amount_ait"])) == Decimal("2")
+
+        # Marked terminal — a re-poll posts nothing and writes no rows.
+        conn = bridge_db._connect_db()
+        n_rows = conn.execute("SELECT COUNT(*) FROM exchange_settlements").fetchone()[0]
+        conn.close()
+        stats = await esm._scan_order_locks(cfg, head=1000)
+        assert stats["refunds"] == 0 and stats["funded"] == 0 and stats["http_refused"] == 0
+        conn = bridge_db._connect_db()
+        assert conn.execute("SELECT COUNT(*) FROM exchange_settlements").fetchone()[0] == n_rows
+        conn.close()
+
+    @pytest.mark.asyncio
+    async def test_buy_order_stranger_lock_refunds_to_sender(self, exchange_env):
+        """#3370: the non-SELL refund path is not owner-gated — a stranger's
+        lock on a BUY order refunds to its sender like any other stray."""
+        cfg = _cfg(exchange_env)
+        stranger = "0x6666666666666666666666666666666666666666"
+        oid = _insert_order(exchange_env, order_type="BUY", funded_state="unfunded")
+        lock = _lock_tx(oid, "0xbuystray", stranger, 72_000_000)
+        lock["recipient"] = exchange_env["escrow"]
+        exchange_env["transfers"].append(lock)
+
+        stats = await esm._scan_order_locks(cfg, head=1000)
+
+        assert stats["refunds"] == 1 and stats["funded"] == 0
+        assert not any(p["event"] == "order_funded" for p in exchange_env["posts"])
+        row = get_exchange_settlement("order_refund", -oid)
+        assert row is not None and row["seller_address"] == stranger
+        assert monitor_mark("lock:0xbuystray")["outcome"] == "refunding"
 
     @pytest.mark.asyncio
     async def test_recorded_reobserve_normalizes_hash_spelling(self, exchange_env):
@@ -834,6 +896,144 @@ class TestLockScan:
         await esm._scan_order_locks(cfg, head=1000)
         assert not [r for r in caplog.records if r.levelno >= logging.WARNING]
 
+    @pytest.mark.asyncio
+    async def test_failed_outer_mark_write_still_commits_row_and_mark(self, exchange_env, monkeypatch):
+        """#3364: the order_refund row and its ``lock:<hash>`` mark commit in
+        ONE transaction — when the scan's separate mark write fails after
+        the outcome, both are already durable, so the rescan sees the mark
+        and never re-enters the refund path."""
+        cfg = _cfg(exchange_env)
+        oid = _insert_order(exchange_env, order_type="SELL", funded_state="unfunded")
+        lock = _lock_tx(oid, "0xatomic1", SELLER_AIT, 72_000_000)
+        lock["recipient"] = exchange_env["escrow"]
+        exchange_env["transfers"].append(lock)
+        exchange_env["post_responses"]["order_funded"] = (409, {"error": "lock under cover"})
+
+        real_mark = esm.insert_monitor_mark
+        calls = {"n": 0}
+
+        def _flaky_mark(*args: Any, **kwargs: Any):
+            calls["n"] += 1
+            if calls["n"] == 1:
+                raise RuntimeError("simulated mark-write failure")
+            return real_mark(*args, **kwargs)
+
+        monkeypatch.setattr(esm, "insert_monitor_mark", _flaky_mark)
+        # Main's scan contains a failed outer mark write (logs and moves
+        # on — the row containment except added with the scan cursor) —
+        # the point stands either way: row AND mark already committed
+        # inside the settlement transaction before this write ran.
+        await esm._scan_order_locks(cfg, head=1000)
+        # Row AND mark both committed with the settlement insert.
+        assert get_exchange_settlement("order_refund", -oid) is not None
+        assert monitor_mark("lock:0xatomic1")["outcome"] == "refunding"
+        # Rescan: the mark short-circuits before any outcome work.
+        stats = await esm._scan_order_locks(cfg, head=1000)
+        assert stats["refunds"] == 0
+        conn = bridge_db._connect_db()
+        assert conn.execute("SELECT COUNT(*) FROM exchange_settlements").fetchone()[0] == 1
+        conn.close()
+
+    @pytest.mark.asyncio
+    async def test_markless_refund_row_dedupes_rescan_on_normalized_hash(self, exchange_env):
+        """#3364: a pre-fix order_refund row whose mark write failed (row
+        durable, mark absent) must NOT let the rescan take the owner
+        lock-keyed fallback for a SECOND refund of the same lock — the
+        normalized lock_tx_hash lookup dedupes first, whatever ref_id slot
+        the surviving row took and whatever spelling it stored."""
+        cfg = _cfg(exchange_env)
+        oid = _insert_order(exchange_env, order_type="SELL", funded_state="unfunded")
+        # Hold -order_id so an un-deduped rescan would take the fallback.
+        insert_exchange_settlement(
+            "order_refund",
+            -oid,
+            seller_address="0x6666666666666666666666666666666666666666",
+            amount_ait=Decimal("1"),
+            fee_ait=Decimal(0),
+        )
+        # The surviving refund row: lock-keyed ref_id, MIXED-CASE hash —
+        # the wire spelling the RPC used when it first committed.
+        survivor_ref = esm._lock_refund_ref_id("0x0bb2")
+        assert survivor_ref is not None and survivor_ref < -(1 << 59)
+        insert_exchange_settlement(
+            "order_refund",
+            survivor_ref,
+            seller_address=SELLER_AIT,
+            amount_ait=Decimal("2"),
+            fee_ait=Decimal(0),
+            lock_tx_hash="0x0BB2",
+        )
+        # Rescan observes the same lock lowercase — mark absent (the
+        # pre-fix failure window), hash spelling differs.
+        lock = _lock_tx(oid, "0x0bb2", SELLER_AIT, 72_000_000)
+        lock["recipient"] = exchange_env["escrow"]
+        exchange_env["transfers"].append(lock)
+        exchange_env["post_responses"]["order_funded"] = (409, {"error": "lock under cover"})
+        stats = await esm._scan_order_locks(cfg, head=1000)
+        assert stats["refunds"] == 0
+        conn = bridge_db._connect_db()
+        rows = conn.execute("SELECT ref_id FROM exchange_settlements WHERE kind = 'order_refund' ORDER BY ref_id").fetchall()
+        conn.close()
+        # Only the two pre-existing rows — no second refund for 0x0bb2.
+        assert [r[0] for r in rows] == sorted([-oid, survivor_ref])
+        # The rescan still marks the lock terminal so it is not re-evaluated.
+        assert monitor_mark("lock:0x0bb2")["outcome"] == "duplicate"
+
+
+# ---------------------------------------------------------------------------
+# #3374 — stranded-park atomicity + strict refund recipient
+# ---------------------------------------------------------------------------
+
+
+class TestStrandedParkAtomicity:
+    @pytest.mark.asyncio
+    async def test_parked_row_is_born_needs_review_sweep(self, exchange_env):
+        """#3374: the parked row must exist ONLY at needs_review_sweep — the
+        old two-commit version left a 'locked' window the same poll's drain
+        could auto-refund."""
+        tx_hash = "0x" + "ab" * 32
+        esm._park_stranded_lock_refund(7, "0x" + "66" * 20, Decimal("1.5"), tx_hash, "test park")
+        row = get_exchange_settlement("order_refund", esm._lock_refund_ref_id(tx_hash))
+        assert row is not None
+        assert row["status"] == "needs_review_sweep"
+        assert "operator refund needed" in (row["error"] or "")
+
+    @pytest.mark.asyncio
+    async def test_parked_row_is_terminal_for_the_drain(self, exchange_env):
+        """#3374: _process_settlement returns immediately on
+        needs_review_sweep — no escrow outflow is ever signed for a parked
+        row, even when its sender_address is empty."""
+        cfg = _cfg(exchange_env)
+        tx_hash = "0x" + "cd" * 32
+        esm._park_stranded_lock_refund(7, "", Decimal("1.5"), tx_hash, "no sender")
+        row = get_exchange_settlement("order_refund", esm._lock_refund_ref_id(tx_hash))
+        assert row["seller_address"] is None
+        await esm._process_settlement(cfg, row)
+        assert exchange_env["ait_sends"] == []
+        assert get_exchange_settlement("order_refund", row["ref_id"])["status"] == "needs_review_sweep"
+
+    @pytest.mark.asyncio
+    async def test_refund_with_unparseable_recipient_refuses_to_sign(self, exchange_env):
+        """#3374: str(None)→'none' used to reach _sign_escrow_transfer — a
+        sender-less lock got an escrow transfer signed to 'none'. The
+        strict parse refuses and parks the row for the operator instead."""
+        cfg = _cfg(exchange_env)
+        oid = _insert_order(exchange_env, order_type="SELL", funded_state="unfunded")
+        insert_exchange_settlement(
+            "order_refund",
+            -oid,
+            seller_address=None,
+            amount_ait=Decimal("1"),
+            fee_ait=Decimal(0),
+            lock_tx_hash="0x" + "00" * 32,
+        )
+        row = get_exchange_settlement("order_refund", -oid)
+        await esm._process_settlement(cfg, row)
+        fresh = get_exchange_settlement("order_refund", -oid)
+        assert fresh["status"] == "needs_review_sweep"
+        assert "recipient" in (fresh["error"] or "")
+        assert exchange_env["ait_sends"] == []
+
 
 # ---------------------------------------------------------------------------
 # Lane 2 — prepay deposit scan
@@ -886,6 +1086,68 @@ class TestPrepayScan:
         stats = await esm._scan_prepay_credits(cfg, head=1000)
         assert stats["unattributable"] == 0
         assert len([p for p in exchange_env["posts"] if p["event"] == "prepaid_credit"]) == 1
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("node_status", ["seeded", "suspended"])
+    async def test_409_ineligible_node_retries_until_registered(self, exchange_env, node_status):
+        """#3369: the endpoint 409s for EVERY non-'registered' node — a
+        seeded/suspended node is temporarily ineligible, not unattributable.
+        No terminal mark: the deposit retries each poll and credits once the
+        node registers."""
+        from aitbc.crypto.signature_recovery import canonical_address
+
+        cfg = _cfg(exchange_env)
+        exchange_env["post_responses"]["prepaid_credit"] = (409, {"error": "node not registered"})
+        node = canonical_address(SELLER_AIT, strict=True)
+        conn = _exdb(exchange_env)
+        conn.execute(
+            "INSERT INTO node_registry (address, label, status) VALUES (?, ?, ?)",
+            (node, "node-under-test", node_status),
+        )
+        conn.commit()
+        conn.close()
+        insert_exchange_prepay_deposit("0xdepI", "0xfrom", Decimal("0.01"), SELLER_AIT)
+
+        stats = await esm._scan_prepay_credits(cfg, head=1000)
+        assert stats["ineligible"] == 1 and stats["unattributable"] == 0
+        assert monitor_mark("credit:0xdepI") is None
+        # Still unmarked on the next poll — the endpoint keeps refusing.
+        stats = await esm._scan_prepay_credits(cfg, head=1000)
+        assert stats["ineligible"] == 1
+        assert len([p for p in exchange_env["posts"] if p["event"] == "prepaid_credit"]) == 2
+
+        # The node registers — the same deposit credits on the next poll.
+        conn = _exdb(exchange_env)
+        conn.execute("UPDATE node_registry SET status = 'registered' WHERE address = ?", (node,))
+        conn.commit()
+        conn.close()
+        exchange_env["post_responses"].pop("prepaid_credit")
+        stats = await esm._scan_prepay_credits(cfg, head=1000)
+        assert stats["credited"] == 1
+        assert monitor_mark("credit:0xdepI")["outcome"] == "credited"
+
+    @pytest.mark.asyncio
+    async def test_409_registered_race_still_retries(self, exchange_env):
+        """#3369: the registry read happens after the endpoint's — a node
+        that registered in between reads 'registered' here, which must
+        retry (never terminal-mark) so the next poll credits it."""
+        from aitbc.crypto.signature_recovery import canonical_address
+
+        cfg = _cfg(exchange_env)
+        exchange_env["post_responses"]["prepaid_credit"] = (409, {"error": "node not registered"})
+        node = canonical_address(SELLER_AIT, strict=True)
+        conn = _exdb(exchange_env)
+        conn.execute(
+            "INSERT INTO node_registry (address, label, status) VALUES (?, ?, 'registered')",
+            (node, "node-raced"),
+        )
+        conn.commit()
+        conn.close()
+        insert_exchange_prepay_deposit("0xdepR", "0xfrom", Decimal("0.01"), SELLER_AIT)
+
+        stats = await esm._scan_prepay_credits(cfg, head=1000)
+        assert stats["ineligible"] == 1 and stats["unattributable"] == 0
+        assert monitor_mark("credit:0xdepR") is None
 
     @pytest.mark.asyncio
     async def test_400_marked_rejected_not_retried(self, exchange_env):
@@ -1105,6 +1367,89 @@ class TestBackingScan:
 
 
 # ---------------------------------------------------------------------------
+# #3367 — committed-but-unsettled buyer ETH reserve term
+# ---------------------------------------------------------------------------
+
+
+class TestCommittedUnsettledEth:
+    def test_non_terminal_states_sum_terminal_do_not(self, exchange_env):
+        """Every settlement_state that is not 'settled'/'refunded' still
+        owes buyer ETH — locked, in-flight, refund lane, and 'failed'
+        (committed_eth is only released on 'refunded'). NULL-state trades
+        never entered the settlement machine and owe nothing here."""
+        _insert_trade(exchange_env, total="0.10", settlement_state="locked")
+        _insert_trade(exchange_env, total="0.20", settlement_state="released")
+        _insert_trade(exchange_env, total="0.30", settlement_state="refunding")
+        _insert_trade(exchange_env, total="0.40", settlement_state="refund_pending")
+        _insert_trade(exchange_env, total="0.50", settlement_state="failed")
+        _insert_trade(exchange_env, total="0.60", settlement_state="settled")
+        _insert_trade(exchange_env, total="0.70", settlement_state="refunded")
+        _insert_trade(exchange_env, total="0.80", settlement_state=None)
+        assert esm.exchange_committed_unsettled_eth() == Decimal("1.50")
+
+    def test_unlinked_trade_still_reserves(self, exchange_env):
+        """A trade with NULL order links can never get a settlement row
+        (_ensure_trade_rows marks it terminal) — the mirror sum is the
+        only thing holding its buyer ETH."""
+        _insert_trade(exchange_env, total="0.25", settlement_state="locked", buy_order_id=None, sell_order_id=None)
+        assert esm.exchange_committed_unsettled_eth() == Decimal("0.25")
+
+    def test_reserve_covered_trade_is_not_double_counted(self, exchange_env):
+        """A trade whose settlement row sits in a reserve status is
+        already counted by get_exchange_pending_eth_reserve — the
+        committed sum must skip it or the same ETH reserves twice."""
+        covered_tid = _insert_trade(exchange_env, total="0.10", settlement_state="locked")
+        _insert_trade(exchange_env, total="0.20", settlement_state="refunding")
+        sid = insert_exchange_settlement(
+            "trade",
+            covered_tid,
+            amount_ait=Decimal("10"),
+            eth_amount=Decimal("0.10"),
+            fee_ait=Decimal("0.05"),
+        )
+        assert sid is not None
+        # Row sits in 'locked' — a reserve status — so the trade is covered.
+        assert esm.exchange_committed_unsettled_eth() == Decimal("0.20")
+        # A refund-lane settlement row is NOT a reserve status: the row
+        # term misses it, so the mirror must count the trade.
+        refund_tid = _insert_trade(exchange_env, total="0.30", settlement_state="refunding")
+        sid2 = insert_exchange_settlement(
+            "trade",
+            refund_tid,
+            amount_ait=Decimal("10"),
+            eth_amount=Decimal("0.30"),
+            fee_ait=Decimal("0.05"),
+        )
+        assert sid2 is not None
+        update_exchange_settlement(sid2, "refunding")
+        assert esm.exchange_committed_unsettled_eth() == Decimal("0.50")
+
+    def test_exclude_trade_id_skips_the_payout_trade(self, exchange_env):
+        """A release pass discounts the trade it is about to pay — the
+        mirror sum must not reserve against itself (#2894 analogue)."""
+        tid = _insert_trade(exchange_env, total="0.10", settlement_state="locked")
+        _insert_trade(exchange_env, total="0.20", settlement_state="locked")
+        assert esm.exchange_committed_unsettled_eth(exclude_trade_id=tid) == Decimal("0.20")
+
+    def test_missing_database_is_zero(self, tmp_path, monkeypatch):
+        monkeypatch.setenv("EXCHANGE_DATABASE_URL", f"sqlite:///{tmp_path}/absent/exchange.db")
+        assert esm.exchange_committed_unsettled_eth() == Decimal("0")
+
+    def test_exchange_db_without_trades_table_fails_closed(self, tmp_path, monkeypatch):
+        """Same #3072 contract as the prepaid term: an exchange.db that
+        exists but lacks the trades table is a schema mismatch — the
+        error propagates so _pending_eth_reserve fails the lanes closed."""
+        db = tmp_path / "exchange.db"
+        conn = sqlite3.connect(db)
+        conn.execute("CREATE TABLE unrelated (id INTEGER)")
+        conn.commit()
+        conn.close()
+        monkeypatch.setenv("EXCHANGE_DATABASE_URL", f"sqlite:///{db}")
+        with pytest.raises(sqlite3.Error):
+            esm.exchange_committed_unsettled_eth()
+
+
+# ---------------------------------------------------------------------------
 # Trade-row ensure + mirror
 # ---------------------------------------------------------------------------
 
@@ -1264,6 +1609,41 @@ class TestTradeRows:
         fresh = get_exchange_settlement("trade", tid)
         assert fresh["status"] == "settled" and fresh["settle_ait_tx_hash"] == "0xait1"
 
+    @pytest.mark.asyncio
+    async def test_mirror_read_failure_never_raises(self, exchange_env, monkeypatch):
+        """#3376: an exchange.db read error inside _mirror_trade_state is
+        logged and swallowed — after a successful ETH broadcast it used to
+        propagate into _resolve_release_failure and park a normal release
+        as needs_review."""
+        cfg = _cfg(exchange_env)
+        tid = _insert_trade(exchange_env, settlement_state="locked")
+        row = _trade_row(tid, status="releasing")
+
+        def _boom(_cfg_arg: Any, _sql: str, _params: tuple = ()) -> None:
+            raise sqlite3.OperationalError("database is locked")
+
+        monkeypatch.setattr(esm, "_ro_one", _boom)
+        # Must not raise; the ledger row is untouched by the failed mirror.
+        await esm._mirror_trade_state(cfg, str(tid), "released", row)
+        assert get_exchange_settlement("trade", tid)["status"] == "releasing"
+
+    @pytest.mark.asyncio
+    async def test_set_status_mirror_read_failure_still_persists(self, exchange_env, monkeypatch):
+        """#3376 end-to-end: the ledger transition completes even when the
+        mirror's exchange.db read faults — the mirror is best-effort."""
+        cfg = _cfg(exchange_env)
+        tid = _insert_trade(exchange_env, settlement_state="settling")
+        row = _trade_row(tid, status="settling")
+
+        def _boom(_cfg_arg: Any, _sql: str, _params: tuple = ()) -> None:
+            raise sqlite3.OperationalError("database is locked")
+
+        monkeypatch.setattr(esm, "_ro_one", _boom)
+        persisted = await esm._set_status_and_mirror(cfg, row, "settled", settle_ait_tx_hash="0xait1")
+        assert persisted is True
+        fresh = get_exchange_settlement("trade", tid)
+        assert fresh["status"] == "settled" and fresh["settle_ait_tx_hash"] == "0xait1"
+
 
 # ---------------------------------------------------------------------------
 # Trade driver — status handlers
@@ -1302,6 +1682,60 @@ class TestDriver:
         assert get_exchange_settlement("trade", 1)["status"] == "needs_review"
 
     @pytest.mark.asyncio
+    async def test_release_deadline_refunds_stuck_pre_release_row(self, exchange_env):
+        """#3368: a 'locked' row older than EXCHANGE_SETTLEMENT_RELEASE_DEADLINE refunds
+        instead of parking forever — over-cap, dead-reserve and reorged-lock
+        rows all funnel here. The refund sweep runs the normal AIT leg."""
+        cfg = _cfg(exchange_env)
+        # #3373: the mirror replays only for trades present in exchange.db —
+        # seed the exchange-side row (bridge ref "trade", 1 ⇒ tid 1).
+        _insert_trade(exchange_env)
+        row = _trade_row(status="queued_reserve", error="0.5 ETH exceeds EXCHANGE_SETTLEMENT_MAX_ETH_PER_TX=0.05")
+        conn = bridge_db._connect_db()
+        conn.execute(
+            "UPDATE exchange_settlements SET created_at = ? WHERE id = ?",
+            ("2020-01-01 00:00:00", row["id"]),
+        )
+        conn.commit()
+        conn.close()
+
+        await esm._handle_locked(cfg, get_exchange_settlement("trade", 1))
+
+        fresh = get_exchange_settlement("trade", 1)
+        assert fresh["status"] == "refunding"
+        assert fresh["escrow_out_nonce"] == 0
+        assert len(exchange_env["ait_sends"]) == 1
+        assert exchange_env["eth_sends"] == []
+        # The mirror saw the canonical refund-lane replay.
+        states = [p["state"] for p in exchange_env["posts"] if p["event"] == "trade_state"]
+        assert "refund_pending" in states
+
+    @pytest.mark.asyncio
+    async def test_release_deadline_leaves_fresh_rows_alone(self, exchange_env):
+        """#3368: the deadline keys on row age — a fresh 'locked' row still
+        takes the normal release path."""
+        cfg = _cfg(exchange_env)
+        _trade_row()
+        await esm._handle_locked(cfg, get_exchange_settlement("trade", 1))
+        assert get_exchange_settlement("trade", 1)["status"] == "releasing"
+        assert len(exchange_env["eth_sends"]) == 1
+
+    @pytest.mark.asyncio
+    async def test_over_cap_park_logs_warning(self, exchange_env, monkeypatch, caplog):
+        """#3368: the per-tx-cap park never self-recovers — it must not be
+        silent until the release deadline."""
+        monkeypatch.setenv("EXCHANGE_SETTLEMENT_MAX_ETH_PER_TX", "0.0005")
+        cfg = _cfg(exchange_env)
+        _trade_row()
+        with caplog.at_level(logging.WARNING, logger="wallet_app.bridge.exchange_settlement_driver"):
+            await esm._handle_locked(cfg, get_exchange_settlement("trade", 1))
+        fresh = get_exchange_settlement("trade", 1)
+        assert fresh["status"] == "queued_reserve"
+        assert "MAX_ETH_PER_TX" in str(fresh["error"])
+        assert any("exceeds EXCHANGE_SETTLEMENT_MAX_ETH_PER_TX" in r.message for r in caplog.records)
+        assert exchange_env["eth_sends"] == []
+
+    @pytest.mark.asyncio
     async def test_releasing_confirmed_receipt_releases(self, exchange_env):
         cfg = _cfg(exchange_env)
         exchange_env["receipts"]["0xeth1"] = {"status": "0x1", "blockNumber": "0x100"}
@@ -1324,6 +1758,47 @@ class TestDriver:
         # The refund leg: amount+fee back to the seller (AIT address).
         sent = exchange_env["ait_sends"][0]
         assert sent["payload"]["exs_ref"] == row["id"]
+
+    @pytest.mark.asyncio
+    async def test_young_pending_release_logs_warning_not_error(self, exchange_env, monkeypatch, caplog):
+        """#3375 (ETH-18 port): a just-broadcast release still unverifiable
+        on chain is a routine delay — WARNING, never ERROR."""
+        import logging
+
+        cfg = _cfg(exchange_env)
+        tid = _insert_trade(exchange_env, settlement_state="locked")
+        row = _trade_row(tid, status="releasing", eth_tx_hash="0xeth1", release_nonce=7)
+
+        async def _unknown(_row: dict[str, Any]) -> tuple[str, str]:
+            return ("unknown", "chain_view")
+
+        monkeypatch.setattr(esd, "_verify_settlement_release_outcome", _unknown)
+        with caplog.at_level(logging.WARNING, logger="wallet_app.bridge.exchange_settlement_monitor"):
+            await esm._handle_inflight(cfg, row)
+        assert get_exchange_settlement("trade", tid)["status"] == "needs_review"
+        msgs = [(r.levelno, r.getMessage()) for r in caplog.records]
+        assert any(lvl == logging.WARNING and "reason=chain_view" in m and "age=" in m for lvl, m in msgs)
+        assert not any(lvl >= logging.ERROR for lvl, m in msgs)
+
+    @pytest.mark.asyncio
+    async def test_old_pending_release_still_logs_error(self, exchange_env, monkeypatch, caplog):
+        """#3375: the same pending view past the grace window is genuinely
+        unverifiable — stays ERROR with reason and age named."""
+        import logging
+
+        cfg = _cfg(exchange_env)
+        tid = _insert_trade(exchange_env, settlement_state="locked")
+        row = _trade_row(tid, status="releasing", eth_tx_hash="0xeth1", release_nonce=7)
+
+        async def _unknown(_row: dict[str, Any]) -> tuple[str, str]:
+            return ("unknown", "chain_view")
+
+        monkeypatch.setattr(esd, "_verify_settlement_release_outcome", _unknown)
+        monkeypatch.setattr(wdm, "_release_intent_age_seconds", lambda _r: 7000.0)
+        with caplog.at_level(logging.WARNING, logger="wallet_app.bridge.exchange_settlement_monitor"):
+            await esm._handle_inflight(cfg, row)
+        msgs = [(r.levelno, r.getMessage()) for r in caplog.records]
+        assert any(lvl >= logging.ERROR and "unverifiable" in m and "reason=chain_view" in m for lvl, m in msgs)
 
     @pytest.mark.asyncio
     async def test_released_starts_settle_leg1(self, exchange_env):
@@ -1408,6 +1883,39 @@ class TestDriver:
         await esm._resolve_sweep(cfg, row)
         assert exchange_env["ait_sends"][-1] == blob
         assert get_exchange_settlement("trade", 1)["status"] == "refunding"
+
+    @pytest.mark.asyncio
+    async def test_rebroadcast_defers_while_other_sweep_inflight(self, exchange_env):
+        """#3371: the resolver's re-broadcast re-enters serialization — a
+        sell-lane sweep in flight defers it (no broadcast, budget
+        untouched) instead of putting two escrow sweeps in flight."""
+        from wallet_app.bridge.bridge_db import insert_sell_lock, update_sell_lock_status
+
+        insert_sell_lock(
+            ait_tx_hash="0xsellblk",
+            shop_ait_address="0xsender",
+            amount_ait=Decimal("1"),
+            quote_id="sq_blk",
+        )
+        update_sell_lock_status("0xsellblk", "settling", escrow_out_nonce=1, escrow_out_tx="{}")
+        cfg = _cfg(exchange_env)
+        blob = {"signed": "yes"}
+        row = _trade_row(status="refunding", escrow_out_nonce=3, escrow_out_tx=json.dumps(blob))
+        await esm._resolve_sweep(cfg, row)
+        assert exchange_env["ait_sends"] == []
+        fresh = get_exchange_settlement("trade", 1)
+        assert fresh["status"] == "refunding" and not fresh["sweep_rebroadcasts"]
+        # Once the sell sweep resolves, the next poll re-broadcasts.
+        update_sell_lock_status("0xsellblk", "refunded")
+        await esm._resolve_sweep(cfg, row)
+        assert exchange_env["ait_sends"][-1] == blob
+        # #3355: the first post-deferral poll records the baseline height and
+        # counts nothing — the budget burns on chain advancements the blob
+        # fails to seal at, not on polls.
+        assert get_exchange_settlement("trade", 1)["sweep_rebroadcasts"] == 0
+        exchange_env["chain_height"] = 1001
+        await esm._resolve_sweep(cfg, get_exchange_settlement("trade", 1))
+        assert get_exchange_settlement("trade", 1)["sweep_rebroadcasts"] == 1
 
     @pytest.mark.asyncio
     async def test_needs_review_sweep_is_parked(self, exchange_env):
@@ -1555,6 +2063,26 @@ class TestLedgerAdditions:
         assert mark["detail"] == "0xs" and mark["outcome"] == "funded"
         bridge_db.update_monitor_mark("lock:0x1", "ignored")
         assert bridge_db.monitor_mark("lock:0x1")["outcome"] == "ignored"
+
+    def test_prepay_reserve_counts_only_uncredited(self, exchange_env):
+        """#3369: uncredited exchange_prepay deposits reserve their ETH in
+        the shared float; a 'credited' mark hands the liability to the
+        exchange_prepaid term (no double count); terminal-but-unresolved
+        marks (unattributable) keep reserving until an operator resolves
+        the deposit; a status-flipped row leaves the term."""
+        insert_exchange_prepay_deposit("0xres1", "0xfrom", Decimal("0.5"), SELLER_AIT)
+        insert_exchange_prepay_deposit("0xres2", "0xfrom", Decimal("0.25"), SELLER_AIT)
+        insert_monitor_mark("credit:0xres2", detail=SELLER_AIT, outcome="credited")
+        insert_exchange_prepay_deposit("0xres3", "0xfrom", Decimal("0.125"), SELLER_AIT)
+        insert_monitor_mark("credit:0xres3", detail=SELLER_AIT, outcome="unattributable")
+        insert_exchange_prepay_deposit("0xres4", "0xfrom", Decimal("9"), SELLER_AIT)
+        dep4 = bridge_db.get_deposit_by_tx_hash("0xres4")
+        assert dep4 is not None
+        assert bridge_db.update_deposit_status(dep4["id"], "rejected", expected_statuses={"exchange_prepay"})
+
+        assert bridge_db.get_exchange_prepay_eth_reserve() == Decimal("0.625")
+        # The reserve term itself sees the same sum — no other lane holds rows here.
+        assert wdm._pending_eth_reserve() == Decimal("0.625")
 
     def test_exchange_prepay_deposit_stays_out_of_payout_lane(self, exchange_env):
         did = insert_exchange_prepay_deposit("0xpre", "0xfrom", Decimal("0.01"), "0xN0DE")
@@ -2325,3 +2853,124 @@ class TestPreIntentReleaseRetry:
         fresh = get_exchange_settlement("trade", 1)
         assert fresh["status"] == "releasing"
         assert len(exchange_env["eth_sends"]) == 1
+
+
+class TestPerPollScanBounds:
+    """#3373: per-poll work must not scale with all history — synced mirror
+    rows, resolved stray locks, and credited prepay deposits are bounded
+    by marks instead of being re-scanned (and re-posted) every poll."""
+
+    @pytest.mark.asyncio
+    async def test_mirror_pass_skips_synced_rows(self, exchange_env):
+        """A trade whose mirror already sits at the ledger status is marked
+        ``mirror:<ref>`` and the next pass never opens exchange.db for it."""
+        cfg = _cfg(exchange_env)
+        tid = _insert_trade(exchange_env, settlement_state="settled")
+        sid = insert_exchange_settlement("trade", tid)
+        update_exchange_settlement(sid, "settled")
+        await esm._mirror_pass(cfg)  # first pass: reads mirror, marks synced
+        assert monitor_mark(f"mirror:{tid}")["detail"] == "settled"
+        with patch(
+            "wallet_app.bridge.exchange_settlement_driver._ro_one",
+            side_effect=AssertionError("exchange.db read on a synced row"),
+        ):
+            await esm._mirror_pass(cfg)
+        assert [p for p in exchange_env["posts"] if p["event"] == "trade_state"] == []
+
+    @pytest.mark.asyncio
+    async def test_mirror_pass_missing_trade_is_terminal_unknown_once(self, exchange_env, caplog):
+        """A settlement row whose trade is gone from exchange.db (written
+        off / pruned) logs ONE error, gets a ``mirror_absent`` mark, and is
+        never replayed — previously it replayed-from-'locked' and 404-posted
+        every poll."""
+        cfg = _cfg(exchange_env)
+        sid = insert_exchange_settlement("trade", 999999)  # deliberately no trades row
+        update_exchange_settlement(sid, "settled")
+        with caplog.at_level(logging.ERROR):
+            await esm._mirror_pass(cfg)
+            await esm._mirror_pass(cfg)
+        errs = [r for r in caplog.records if r.levelno >= logging.ERROR and "999999" in r.getMessage()]
+        assert len(errs) == 1
+        assert monitor_mark("mirror_absent:999999") is not None
+        assert exchange_env["posts"] == []
+        # The absent mark filters the row out of the pass entirely.
+        with patch(
+            "wallet_app.bridge.exchange_settlement_driver._ro_one",
+            side_effect=AssertionError("exchange.db read on an absent-marked row"),
+        ):
+            await esm._mirror_pass(cfg)
+
+    @pytest.mark.asyncio
+    async def test_mirror_pass_reprocesses_on_status_change(self, exchange_env):
+        """The sync mark records WHICH status was replayed — a ledger
+        transition re-opens the row for the next pass."""
+        cfg = _cfg(exchange_env)
+        tid = _insert_trade(exchange_env, settlement_state="locked")
+        sid = insert_exchange_settlement("trade", tid)
+        update_exchange_settlement(sid, "releasing")
+        await esm._mirror_pass(cfg)
+        assert monitor_mark(f"mirror:{tid}")["detail"] == "releasing"
+        n_posts = len(exchange_env["posts"])
+        await esm._mirror_pass(cfg)  # synced at 'releasing' — quiet
+        assert len(exchange_env["posts"]) == n_posts
+        update_exchange_settlement(sid, "settled")
+        await esm._mirror_pass(cfg)  # status moved — replays the new path
+        assert len(exchange_env["posts"]) > n_posts
+        assert monitor_mark(f"mirror:{tid}")["detail"] == "settled"
+
+    def test_prepay_rows_exclude_marked_deposits(self, exchange_env):
+        """Deposits carrying a terminal ``credit:`` mark never leave the
+        SQL — the scan set is only rows still owed a decision."""
+        insert_exchange_prepay_deposit("0xold1", "0xfrom", Decimal("0.01"), SELLER_AIT)
+        insert_exchange_prepay_deposit("0xold2", "0xfrom", Decimal("0.01"), SELLER_AIT)
+        insert_exchange_prepay_deposit("0xfresh", "0xfrom", Decimal("0.01"), SELLER_AIT)
+        insert_monitor_mark("credit:0xold1", outcome="credited")
+        insert_monitor_mark("credit:0xold2", outcome="unattributable")
+        rows = esm._bridge_db_prepay_rows()
+        assert [r[0] for r in rows] == ["0xfresh"]
+
+    @pytest.mark.asyncio
+    async def test_straylock_mark_skips_resolved_orders(self, exchange_env):
+        """An order whose remainder already refunded is marked
+        ``straylock:<id>`` — the next scan makes no per-order trade reads."""
+        cfg = _cfg(exchange_env)
+        oid = _insert_order(
+            exchange_env,
+            status="expired",
+            funded_state="backing_expired",
+            backing_tx_hash="0xback",
+            locked_ticks=1_500_000_000,
+        )
+        _insert_trade(exchange_env, amount="10", fee_ait="0.05", sell_order_id=oid, settlement_state="settled")
+        stats = {"refunds": 0}
+        await esm._refund_stranded_locks(cfg, stats)
+        assert stats["refunds"] == 1
+        assert monitor_mark(f"straylock:{oid}")["outcome"] == "refunding"
+        real_ro_all = esm._ro_all
+
+        def _guard_ro_all(cfg_, sql, params=()):
+            if "FROM trades" in sql:
+                raise AssertionError("per-order trade query on a resolved order")
+            return real_ro_all(cfg_, sql, params)
+
+        with patch("wallet_app.bridge.exchange_settlement_monitor._ro_all", _guard_ro_all):
+            await esm._refund_stranded_locks(cfg, {})
+
+    @pytest.mark.asyncio
+    async def test_straylock_no_remainder_marked_terminal(self, exchange_env):
+        """A fully-drawn lock marks ``no_remainder`` — the remainder can
+        only shrink, so the order is never re-evaluated."""
+        cfg = _cfg(exchange_env)
+        oid = _insert_order(
+            exchange_env,
+            status="expired",
+            funded_state="backing_expired",
+            backing_tx_hash="0xback",
+            locked_ticks=1_000_000_000,  # 10 AIT locked
+        )
+        _insert_trade(exchange_env, amount="10", fee_ait="0", sell_order_id=oid, settlement_state="settled")
+        stats = {"refunds": 0}
+        await esm._refund_stranded_locks(cfg, stats)
+        assert stats["refunds"] == 0
+        assert monitor_mark(f"straylock:{oid}")["outcome"] == "no_remainder"
+        assert get_exchange_settlement("order_refund", oid) is None

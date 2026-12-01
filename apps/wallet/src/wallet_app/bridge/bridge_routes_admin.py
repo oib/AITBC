@@ -18,6 +18,7 @@ from wallet_app.utc_time import utc_now
 
 from .bridge_db import _money_str, list_exchange_settlements
 from .bridge_routes_common import bridge_router
+from .price_api import decimal_env
 from .url_redact import redact_text
 
 
@@ -132,7 +133,7 @@ async def bridge_float(
         "today": _release_window(now.replace(hour=0, minute=0, second=0, microsecond=0)),
         "last_24h": _release_window(now - timedelta(hours=24)),
     }
-    cap = Decimal(os.getenv("SELL_MAX_ETH_PER_DAY", "0.03"))
+    cap = decimal_env("SELL_MAX_ETH_PER_DAY", "0.03", minimum=Decimal("0"))
     sell_committed = Decimal(windows["last_24h"]["sell_eth"])
     return {
         "eth_address": address,

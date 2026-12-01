@@ -409,6 +409,7 @@ contract PaymentProcessor is Ownable, ReentrancyGuard, Pausable {
         external
         paymentExists(_paymentId)
         nonReentrant
+        whenNotPaused
     {
         Payment storage payment = payments[_paymentId];
 
@@ -609,6 +610,7 @@ contract PaymentProcessor is Ownable, ReentrancyGuard, Pausable {
     function releaseEscrow(uint256 _escrowId)
         external
         nonReentrant
+        whenNotPaused
     {
         EscrowAccount storage escrow = escrowAccounts[_escrowId];
 
@@ -732,7 +734,7 @@ contract PaymentProcessor is Ownable, ReentrancyGuard, Pausable {
         uint256 _paymentId,
         uint256 _resolutionAmount,
         bool _resolveInFavorOfPayer
-    ) external onlyOwner paymentExists(_paymentId) nonReentrant {
+    ) external onlyOwner paymentExists(_paymentId) nonReentrant whenNotPaused {
         Payment storage payment = payments[_paymentId];
 
         require(payment.status == PaymentStatus.Disputed, "Payment not disputed");

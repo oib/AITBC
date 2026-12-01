@@ -149,7 +149,7 @@ contract AgentStaking3535Test is Test {
         vm.warp(block.timestamp + 10 days);
         uint256 start0 = _startTime(id0);
         assertEq(
-            staking.calculateRewards(id0),
+            staking.calculateAccruedRewards(id0),
             _expectedRewards(MIN_STAKE, bronzeApy, block.timestamp - start0),
             "pre-change rewards must accrue at the BRONZE APY"
         );
@@ -173,7 +173,7 @@ contract AgentStaking3535Test is Test {
         // price at the new APY (retroactive, same as the old eager refresh).
         vm.warp(block.timestamp + 21 days); // past the 30-day lock for unbond
         assertEq(
-            staking.calculateRewards(id0),
+            staking.calculateAccruedRewards(id0),
             _expectedRewards(MIN_STAKE, diamondApy, block.timestamp - start0),
             "post-change rewards must accrue at the DIAMOND APY over the full window"
         );
@@ -182,7 +182,7 @@ contract AgentStaking3535Test is Test {
         vm.prank(_staker(1));
         staking.unbondStake(id1);
         assertEq(
-            staking.calculateRewards(id1),
+            staking.calculateAccruedRewards(id1),
             _expectedRewards(MIN_STAKE, diamondApy, block.timestamp - _startTime(id1)),
             "unbond-time accrual must use the live DIAMOND APY"
         );

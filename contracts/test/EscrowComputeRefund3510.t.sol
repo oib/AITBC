@@ -3,7 +3,7 @@ pragma solidity ^0.8.19;
 
 import "forge-std/Test.sol";
 import "../contracts/EscrowService.sol";
-import "../contracts/mocks/MockEnergyPricing.sol";
+import "./mocks/MockEnergyPricing.sol";
 import "../contracts/AIToken.sol";
 
 /**

@@ -2,7 +2,7 @@
 pragma solidity ^0.8.19;
 
 import "@openzeppelin/contracts/utils/math/Math.sol";
-import "../IEnergyPricing.sol";
+import "../../contracts/IEnergyPricing.sol";
 
 contract MockEnergyPricing is IEnergyPricing {
     /// @dev Mirrors DynamicPricing.MAX_SETTLEMENT_UNIT_SCALE.

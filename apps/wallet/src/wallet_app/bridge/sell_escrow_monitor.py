@@ -32,6 +32,7 @@ import asyncio
 import json
 import os
 from dataclasses import dataclass
+from datetime import timedelta
 
 from wallet_app.rpc_parse import require_account_view
 from wallet_app.utc_time import parse_stored, utc_now
@@ -56,6 +57,7 @@ from .bridge_db import (
     init_db,
     insert_sell_lock,
     monitor_mark,
+    purge_old_sell_quotes,
     update_sell_lock_status as update_sell_lock_status,
     update_sell_quote_status,
 )
@@ -150,6 +152,7 @@ class SellConfig:
     orphan_blocks: int
     sell_seal_depth: int
     quote_expiry_seconds: int
+    quote_retention_seconds: int
     poll_interval: int
 
 
@@ -180,6 +183,18 @@ def _positive_int_env(env: str, default: str) -> int:
     return value
 
 
+def _payout_fraction_env() -> Decimal:
+    """``BRIDGE_MAX_PAYOUT_FRACTION`` is a fraction: ``0 < f <= 1`` (#3357).
+
+    ``_decimal_env`` already refuses non-finite/non-positive; a value above
+    # 1 would size releases off more than the whole float.
+    """
+    value = _decimal_env("BRIDGE_MAX_PAYOUT_FRACTION", "0.5")
+    if value > 1:
+        raise ValueError(f"BRIDGE_MAX_PAYOUT_FRACTION={value} must be <= 1")
+    return value
+
+
 def _sell_config() -> SellConfig:
     """Parse and validate sell-escrow env config.
 
@@ -207,29 +222,59 @@ def _sell_config() -> SellConfig:
     if not chain_id:
         raise ValueError("CHAIN_ID not configured — refusing to sign escrow sweeps")
 
+    escrow_addr = canonical_address(escrow_address)
+    treasury_addr = canonical_address(treasury)
+    # #3357: treasury == escrow turns every orphan refund into an
+    # escrow→escrow sweep that locks again and refunds again — an endless
+    # loop burning the 0.01 AIT sweep fee each cycle.
+    if escrow_addr.lower() == treasury_addr.lower():
+        raise ValueError("SELL_TREASURY_ADDRESS must differ from AIT_SELL_ESCROW — escrow→escrow refunds loop forever")
+
+    max_eth_per_tx = _decimal_env("SELL_MAX_ETH_PER_TX", "0.01")
+    max_eth_per_day = _decimal_env("SELL_MAX_ETH_PER_DAY", "0.03")
+    min_reserve_eth = _decimal_env("ETH_WITHDRAW_MIN_RESERVE", "0.005")
+    max_payout_fraction = _payout_fraction_env()
+    release_deadline_seconds = _positive_int_env("SELL_RELEASE_DEADLINE", "3600")
+    orphan_blocks = _positive_int_env("SELL_LOCK_ORPHAN_BLOCKS", "150")
+    # #1269: AIT-side seal depth a sell lock must reach before the monitor
+    # spends anything on it (ETH release or AIT refund). Same convention as
+    # bridge_withdraw_monitor.WITHDRAW_SEAL_DEPTH: defaults to the
+    # deposit-side BRIDGE_CONFIRMATIONS (3); a tip-height lock can still
+    # reorg out, which would leave ETH released against un-sealed AIT.
+    # #2895: route through _positive_int_env — a raw int() accepted
+    # SELL_SEAL_DEPTH=0/-1, silently disabling the reorg gate.
+    sell_seal_depth = _positive_int_env("SELL_SEAL_DEPTH", os.getenv("BRIDGE_CONFIRMATIONS", "3"))
+    # #3357: an orphan window shorter than the seal depth refunds locks
+    # before the depth gate has had its say.
+    if orphan_blocks < sell_seal_depth:
+        raise ValueError(
+            f"SELL_LOCK_ORPHAN_BLOCKS ({orphan_blocks}) must be >= the sell seal depth ({sell_seal_depth}) — "
+            "a shorter orphan window refunds before the depth gate"
+        )
+    quote_expiry_seconds = _positive_int_env("SELL_QUOTE_EXPIRY_SECONDS", "900")
+    # #3363: dead quotes ('expired'/'locked', unreferenced by an open
+    # lock) are purged past this age — the table was never pruned, so
+    # every per-shop quote request and poll full-scanned history.
+    quote_retention_seconds = _positive_int_env("SELL_QUOTE_RETENTION_SECONDS", "604800")
+    poll_interval = _positive_int_env("SELL_POLL_INTERVAL", "30")
+
     return SellConfig(
-        escrow_address=canonical_address(escrow_address),
+        escrow_address=escrow_addr,
         escrow_wallet_path=wallet_path,
         escrow_credential_file=credential_file,
         escrow_credential_name=credential_name,
-        treasury_address=canonical_address(treasury),
+        treasury_address=treasury_addr,
         chain_id=chain_id,
-        max_eth_per_tx=_decimal_env("SELL_MAX_ETH_PER_TX", "0.01"),
-        max_eth_per_day=_decimal_env("SELL_MAX_ETH_PER_DAY", "0.03"),
-        min_reserve_eth=_decimal_env("ETH_WITHDRAW_MIN_RESERVE", "0.005"),
-        max_payout_fraction=_decimal_env("BRIDGE_MAX_PAYOUT_FRACTION", "0.5"),
-        release_deadline_seconds=_positive_int_env("SELL_RELEASE_DEADLINE", "3600"),
-        orphan_blocks=_positive_int_env("SELL_LOCK_ORPHAN_BLOCKS", "150"),
-        # #1269: AIT-side seal depth a sell lock must reach before the monitor
-        # spends anything on it (ETH release or AIT refund). Same convention as
-        # bridge_withdraw_monitor.WITHDRAW_SEAL_DEPTH: defaults to the
-        # deposit-side BRIDGE_CONFIRMATIONS (3); a tip-height lock can still
-        # reorg out, which would leave ETH released against un-sealed AIT.
-        # #2895: route through _positive_int_env — a raw int() accepted
-        # SELL_SEAL_DEPTH=0/-1, silently disabling the reorg gate.
-        sell_seal_depth=_positive_int_env("SELL_SEAL_DEPTH", os.getenv("BRIDGE_CONFIRMATIONS", "3")),
-        quote_expiry_seconds=_positive_int_env("SELL_QUOTE_EXPIRY_SECONDS", "900"),
-        poll_interval=_positive_int_env("SELL_POLL_INTERVAL", "30"),
+        max_eth_per_tx=max_eth_per_tx,
+        max_eth_per_day=max_eth_per_day,
+        min_reserve_eth=min_reserve_eth,
+        max_payout_fraction=max_payout_fraction,
+        release_deadline_seconds=release_deadline_seconds,
+        orphan_blocks=orphan_blocks,
+        sell_seal_depth=sell_seal_depth,
+        quote_expiry_seconds=quote_expiry_seconds,
+        quote_retention_seconds=quote_retention_seconds,
+        poll_interval=poll_interval,
     )
 
 
@@ -265,6 +310,7 @@ def sell_status_document() -> dict[str, Any]:
     doc: dict[str, Any] = {
         "enabled": enabled,
         "reason": reason,
+        "auto_poll": is_sell_polling_enabled(),
         "feature_enabled": sell_feature_enabled(),
         "flags": {
             "bridge_enabled": bool(wdm.BRIDGE_ENABLED),
@@ -288,6 +334,7 @@ def sell_status_document() -> dict[str, Any]:
         "release_deadline_seconds": cfg.release_deadline_seconds,
         "orphan_blocks": cfg.orphan_blocks,
         "quote_expiry_seconds": cfg.quote_expiry_seconds,
+        "quote_retention_seconds": cfg.quote_retention_seconds,
         "poll_interval": cfg.poll_interval,
         "escrow_wallet_configured": bool(cfg.escrow_wallet_path),
         "escrow_credential_configured": bool(cfg.escrow_credential_file and cfg.escrow_credential_name),
@@ -390,25 +437,49 @@ def _escrow_credential_password(cfg: SellConfig) -> str:
     return _credential_via_systemd_creds(cfg)
 
 
+def _check_key_slot_file(path: Any, what: str) -> None:
+    """The escrow wallet JSON gets the same custody check as the sealed
+    credential: absolute path, owned by root or the service account, and
+    readable by nobody else (#3358 — only the credential file was checked,
+    the key slot itself was not)."""
+    import stat
+    from pathlib import Path
+
+    path = Path(path)
+    if not path.is_absolute():
+        raise _CredentialMissing(f"{what} path not absolute")
+    try:
+        st = path.stat()
+    except OSError:
+        raise _CredentialMissing(f"{what} file missing or unreadable") from None
+    if st.st_uid not in (0, os.geteuid()):
+        raise _CredentialMissing(f"{what} file not owned by root or the service user")
+    if stat.S_IMODE(st.st_mode) != 0o600:
+        raise _CredentialMissing(f"{what} file mode not 0600")
+
+
 def _load_escrow_key(cfg: SellConfig) -> Any:
     """Decrypt the escrow key slot and return the private key object.
 
-    Mirrors aitbc_ops_signer.signer._load_wallet/_private_key: wallet JSON
-    carries ``address`` + ``private_key`` (``decrypt_value``-sealed dict or
-    hex). The key exists only inside the caller's frame.
+    Mirrors aitbc_ops_signer.signer._load_wallet/_private_key, tightened for
+    the escrow slot (#3358): the wallet JSON must be owner-only 0600, and
+    ``private_key`` must be a ``decrypt_value``-sealed dict — a plaintext
+    hex key in the slot is refused outright. The decrypted key exists only
+    inside the caller's frame.
     """
     from pathlib import Path
 
     from aitbc.security.encryption import decrypt_value
     from eth_keys import keys as eth_keys
 
-    data: dict[str, Any] = json.loads(Path(cfg.escrow_wallet_path).read_text())
+    wallet_path = Path(cfg.escrow_wallet_path)
+    _check_key_slot_file(wallet_path, "escrow wallet")
+    data: dict[str, Any] = json.loads(wallet_path.read_text())
     priv = data.get("private_key")
-    if isinstance(priv, dict):
-        priv = decrypt_value(priv, _escrow_credential_password(cfg))
-    if not isinstance(priv, str):
-        raise ValueError("escrow wallet carries no private_key")
-    hexkey = priv[2:] if priv.startswith("0x") else priv
+    if not isinstance(priv, dict):
+        raise ValueError("escrow wallet private_key must be credential-sealed — plaintext key material refused")
+    hexkey = decrypt_value(priv, _escrow_credential_password(cfg))
+    hexkey = hexkey[2:] if hexkey.startswith("0x") else hexkey
     key = eth_keys.PrivateKey(bytes.fromhex(hexkey))
     derived = key.public_key.to_checksum_address()
     if canonical_address(derived).lower() != cfg.escrow_address.lower():
@@ -819,7 +890,7 @@ def _handle_escrow_lock_tx(cfg: SellConfig, tx: dict[str, Any], funding: set[str
         quote = None
         error = "lock sender does not match quote's shop_ait_address"
     status = "locked" if quote else "orphaned"
-    insert_sell_lock(
+    lock_id = insert_sell_lock(
         ait_tx_hash=ait_tx_hash,
         shop_ait_address=sender,
         shop_eth_address=(quote or {}).get("shop_eth_address"),
@@ -830,6 +901,10 @@ def _handle_escrow_lock_tx(cfg: SellConfig, tx: dict[str, Any], funding: set[str
         lock_block_hash=tx.get("block_hash"),
         error=error,
     )
+    if lock_id is None:
+        # ait_tx_hash dedupe or PK collision handled inside insert_sell_lock —
+        # still a scanned candidate, just not a new record (#3362).
+        return True, False
     logger.info(
         "Recorded sell lock %s: %s AIT from %s (quote %s)",
         ait_tx_hash,
@@ -865,8 +940,9 @@ def _lock_age_seconds(row: dict[str, Any]) -> float:
         return 0.0
 
 
-def _expire_stale_quotes() -> int:
-    """Mark 'quoted' rows past their expiry 'expired' — bookkeeping only."""
+def _expire_stale_quotes(cfg: SellConfig) -> int:
+    """Mark 'quoted' rows past their expiry 'expired' — bookkeeping only —
+    then purge dead quotes past the retention horizon (#3363)."""
     expired = 0
     for quote in get_sell_quotes_by_status(("quoted",)):
         try:
@@ -875,6 +951,11 @@ def _expire_stale_quotes() -> int:
                 expired += 1
         except Exception:  # noqa: BLE001 - bad quote row skipped — expired count stays accurate
             continue
+    cutoff = (utc_now() - timedelta(seconds=cfg.quote_retention_seconds)).isoformat()
+    try:
+        purge_old_sell_quotes(cutoff)
+    except Exception as e:  # noqa: BLE001 - purge failure must not kill the poll
+        logger.warning("Sell quote purge failed — skipping this cycle: %s", e)
     return expired
 
 
@@ -889,9 +970,13 @@ async def poll_sells_once() -> dict[str, Any]:
     except ValueError as e:
         return {"scanned": 0, "recorded": 0, "processed": 0, "skipped": True, "reason": str(e)}
 
-    key_error = _validate_escrow_key(cfg)
-    if key_error:
-        return {"scanned": 0, "recorded": 0, "processed": 0, "skipped": True, "reason": key_error}
+    # Cheap per-poll gate: the slot's presence/ownership/mode is stat-only —
+    # no decrypt, no systemd-creds spawn. Full key validation runs once at
+    # startup and inside every signing call (#3358).
+    try:
+        _check_key_slot_file(cfg.escrow_wallet_path, "escrow wallet")
+    except _CredentialMissing as e:
+        return {"scanned": 0, "recorded": 0, "processed": 0, "skipped": True, "reason": f"escrow key slot unusable: {e}"}
     # #3328: the ETH release key is preflighted too — a bad/missing key
     # must park the whole lane, not fail row-by-row into the refund path.
     release_key, release_key_error = wdm._validate_release_key()
@@ -901,7 +986,7 @@ async def poll_sells_once() -> dict[str, Any]:
         return {"scanned": 0, "recorded": 0, "processed": 0, "skipped": True, "reason": "ETH_WALLET_ADDRESS not set"}
 
     _ensure_db()
-    _expire_stale_quotes()
+    _expire_stale_quotes(cfg)
 
     try:
         scanned = await _scan_escrow_locks(cfg)
@@ -1016,18 +1101,20 @@ def start_sell_monitoring() -> asyncio.Task[None] | None:
         return None
 
     try:
-        task = create_task_with_logging(sell_monitor_loop(), name="sell_escrow_monitor")
-        return task
+        return create_task_with_logging(sell_monitor_loop(), name="sell_escrow_monitor")
     except RuntimeError:
-        logger.debug("No event loop running; starting sell monitor in a thread", exc_info=True)
-        import threading
-
-        def _run_sync() -> None:
-            asyncio.run(sell_monitor_loop())
-
-        monitor_thread = threading.Thread(target=_run_sync, daemon=True)
-        monitor_thread.start()
+        # #3362: no fallback thread — the lane shares AIT_ESCROW_SWEEP_LOCK
+        # with the exchange settlement lane and that asyncio.Lock is
+        # loop-bound; a second loop in a spawned thread would split its
+        # exclusion. The only caller is the app lifespan, which always has
+        # a running loop; anything else is a wiring bug and must be loud.
+        logger.error("No running event loop — sell escrow monitor not started")
         return None
+
+
+def is_sell_polling_enabled() -> bool:
+    """Return whether the sell escrow auto-poll loop is enabled."""
+    return _sell_polling_enabled
 
 
 def set_sell_polling_enabled(enabled: bool) -> None:

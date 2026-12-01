@@ -64,6 +64,7 @@ _SELL_LOCK_KEYS = [
     "operator_note",
     "lock_block_hash",
     "sweep_rebroadcasts",
+    "sweep_last_height",
 ]
 
 # Lock statuses whose ETH release is still possible — they reserve float.
@@ -132,6 +133,13 @@ _SELL_OPEN_STATUSES = (
     "needs_review_sweep",
     "orphaned",
 )
+
+# #3359: the sell-lock status vocabulary as data, not call-site literals.
+# Terminal rows leave every worklist — a typo'd status would silently drop
+# a lock from the poll AND every reserve/cap sum. update_sell_lock_status
+# and insert_sell_lock validate against this set.
+_SELL_TERMINAL_STATUSES = frozenset({"settled", "refunded", "reorged", "written_off", "below_fee", "failed"})
+_SELL_LOCK_STATUSES = frozenset(_SELL_OPEN_STATUSES) | _SELL_TERMINAL_STATUSES
 
 
 def _insert_sell_quote_row(
@@ -357,6 +365,37 @@ def update_sell_quote_status(quote_id: str, status: str) -> bool:
     return rows_affected > 0
 
 
+def purge_old_sell_quotes(cutoff_iso: str) -> int:
+    """Delete dead sell quotes older than ``cutoff_iso`` — #3363: the table
+    was never purged, so every per-shop quote request and poll full-scanned
+    an ever-growing history.
+
+    Only statuses that can no longer start anything are eligible:
+    'expired' and 'locked' (a bound quote is pure history once its lock is
+    done). 'quoted' rows stay — the poll's expiry pass owns them. A quote
+    still referenced by a NON-TERMINAL lock also stays: the settlement
+    path re-reads it for admission/requote, so deleting it mid-flight
+    would orphan a live lock into a refund. Returns rows deleted."""
+    conn = _connect_db()
+    cursor = conn.cursor()
+    open_placeholders = ", ".join("?" for _ in _SELL_OPEN_STATUSES)
+    cursor.execute(
+        f"""DELETE FROM bridge_sell_quotes
+            WHERE created_at < ?
+              AND status IN ('expired', 'locked')
+              AND NOT EXISTS (
+                SELECT 1 FROM bridge_sell_locks l
+                WHERE l.quote_id = bridge_sell_quotes.id
+                  AND l.status IN ({open_placeholders})
+              )""",  # nosec
+        (cutoff_iso, *_SELL_OPEN_STATUSES),
+    )
+    deleted = cursor.rowcount
+    conn.commit()
+    conn.close()
+    return deleted
+
+
 def insert_sell_lock(
     ait_tx_hash: str,
     shop_ait_address: str,
@@ -373,7 +412,12 @@ def insert_sell_lock(
     ait_tx_hash was already recorded (dedupe — INSERT OR IGNORE)."""
     import uuid
 
-    lock_id = f"sell_{uuid.uuid4().hex[:8]}"
+    if status not in _SELL_LOCK_STATUSES:
+        raise ValueError(f"unknown sell lock status {status!r} — not in _SELL_LOCK_STATUSES")
+    # full-hex id kept: the branch's hex[:8] truncation (32 bits) would risk
+    # INSERT OR IGNORE silently dropping a legitimate lock on collision —
+    # not part of the row's stated intent.
+    lock_id = f"sell_{uuid.uuid4().hex}"
     conn = _connect_db()
     cursor = conn.cursor()
     cursor.execute(
@@ -402,6 +446,18 @@ def insert_sell_lock(
         ),
     )
     inserted = cursor.rowcount > 0
+    if not inserted:
+        # INSERT OR IGNORE swallowed a conflict — find out which one.
+        # ait_tx_hash already recorded = the intended dedupe -> None.
+        # Anything else (the id PK) is a real collision that must not be
+        # silently dropped: the lock's AIT is escrowed and unrecorded.
+        cursor.execute(
+            "SELECT id FROM bridge_sell_locks WHERE ait_tx_hash = ?",
+            (ait_tx_hash,),
+        )
+        if cursor.fetchone() is None:
+            conn.close()
+            raise RuntimeError(f"sell lock insert conflict on id {lock_id} — no ait_tx_hash row exists")
     conn.commit()
     conn.close()
     return lock_id if inserted else None
@@ -444,11 +500,20 @@ def get_sell_lock_by_quote_id(
     exclude_ait_tx_hash: str | None = None,
     statuses: tuple[str, ...] | None = None,
     before_created_at: str | None = None,
+    shop_ait_address: str | None = None,
 ) -> dict[str, Any] | None:
     """The lock bound to a quote, if any — a quote admits exactly one lock.
     ``statuses`` narrows which sibling rows count (terminal siblings do not
     consume the quote); ``before_created_at`` restricts to siblings recorded
-    before a timestamp, so the earliest lock wins the quote."""
+    before a timestamp, so the earliest lock wins the quote.
+
+    #3361: ``shop_ait_address`` scopes the lookup to locks paid by the
+    quote's shop — quote ids are listable via /sell/list, so a stranger
+    can pay into the escrow naming a live quote and mint an orphan lock
+    that would otherwise win the earliest-created ordering on the public
+    /sell/status/<quote_id> lookup. Non-orphaned (quote-bound) locks sort
+    before orphans so a same-shop re-lock after an orphaned attempt still
+    surfaces the bound row."""
     conn = _connect_db()
     cursor = conn.cursor()
     # _SELL_LOCK_KEYS is a module constant; every value is bound via ?
@@ -463,7 +528,11 @@ def get_sell_lock_by_quote_id(
     if before_created_at:
         query += " AND created_at < ?"
         params.append(before_created_at)
-    cursor.execute(query + " ORDER BY created_at ASC LIMIT 1", params)
+    if shop_ait_address:
+        query += " AND LOWER(shop_ait_address) = LOWER(?)"
+        params.append(shop_ait_address)
+    query += " ORDER BY (status = 'orphaned'), created_at ASC LIMIT 1"
+    cursor.execute(query, params)
     row = cursor.fetchone()
     conn.close()
     if not row:
@@ -582,8 +651,11 @@ def update_sell_lock_status(
     resolved_at: str | None = None,
     operator_note: str | None = None,
     sweep_rebroadcasts: int | None = None,
+    sweep_last_height: int | None = None,
     error: str | None = None,
     expected_statuses: Collection[str] | None = None,
+    clear_error: bool = False,
+    clear_escrow_intent: bool = False,
 ) -> bool:
     """Update a sell lock's status and optional lifecycle fields.
 
@@ -591,7 +663,17 @@ def update_sell_lock_status(
     update_deposit_status (#1796): when given, the UPDATE only lands while
     the row still sits in one of those statuses, so a stale writer cannot
     overwrite a state that has already moved on. rowcount 0 -> False.
+
+    #3359: ``status`` is validated against ``_SELL_LOCK_STATUSES`` — an
+    unknown value would drop the row from every worklist and reserve sum
+    silently. Field writes stay COALESCE (None = keep), except the two
+    explicit clears: ``clear_error`` NULLs ``error`` (a stale error later
+    becomes the on-chain refund reason via ``_refund_pending_lock``), and
+    ``clear_escrow_intent`` NULLs ``escrow_out_nonce``/``escrow_out_tx``
+    (same shape as the exchange lane's clear_escrow_intent, #3365).
     """
+    if status not in _SELL_LOCK_STATUSES:
+        raise ValueError(f"unknown sell lock status {status!r} — not in _SELL_LOCK_STATUSES")
     conn = _connect_db()
     cursor = conn.cursor()
 
@@ -603,98 +685,59 @@ def update_sell_lock_status(
     elif status == "refunded":
         timestamp_field = "refunded_at"
 
+    sets = ["status = ?"]
+    params: list[Any] = [status]
     if timestamp_field:
         # timestamp_field is a hardcoded literal above, never caller input.
         # #3352: lifecycle stamps are first-write-wins — a same-status
         # rewrite ('released' after 'releasing', an operator audit stamp,
         # a re-driven lane) must not re-stamp released_at, or the 24h
         # committed-since window would restart on every touch.
-        query = f"""
-            UPDATE bridge_sell_locks
-            SET status = ?, {timestamp_field} = COALESCE({timestamp_field}, ?),
-                quote_id = COALESCE(?, quote_id),
-                shop_eth_address = COALESCE(?, shop_eth_address),
-                eth_amount = COALESCE(?, eth_amount),
-                requoted = COALESCE(?, requoted),
-                eth_tx_hash = COALESCE(?, eth_tx_hash),
-                release_nonce = COALESCE(?, release_nonce),
-                settle_tx_hash = COALESCE(?, settle_tx_hash),
-                refund_tx_hash = COALESCE(?, refund_tx_hash),
-                escrow_out_nonce = COALESCE(?, escrow_out_nonce),
-                escrow_out_tx = COALESCE(?, escrow_out_tx),
-                resolved_by = COALESCE(?, resolved_by),
-                resolved_at = COALESCE(?, resolved_at),
-                operator_note = COALESCE(?, operator_note),
-                sweep_rebroadcasts = COALESCE(?, sweep_rebroadcasts),
-                error = COALESCE(?, error)
-            WHERE ait_tx_hash = ?
-        """  # nosec
-        params: tuple = (
-            status,
-            utc_now_iso(),
-            quote_id,
-            shop_eth_address,
-            None if eth_amount is None else _money_str(eth_amount),
-            requoted,
-            eth_tx_hash,
-            release_nonce,
-            settle_tx_hash,
-            refund_tx_hash,
-            escrow_out_nonce,
-            escrow_out_tx,
-            resolved_by,
-            resolved_at,
-            operator_note,
-            sweep_rebroadcasts,
-            error,
-            ait_tx_hash,
-        )
+        sets.append(f"{timestamp_field} = COALESCE({timestamp_field}, ?)")
+        params.append(utc_now_iso())
+    coalesce_fields = [
+        ("quote_id", quote_id),
+        ("shop_eth_address", shop_eth_address),
+        ("eth_amount", None if eth_amount is None else _money_str(eth_amount)),
+        ("requoted", requoted),
+        ("eth_tx_hash", eth_tx_hash),
+        ("release_nonce", release_nonce),
+        ("settle_tx_hash", settle_tx_hash),
+        ("refund_tx_hash", refund_tx_hash),
+        ("resolved_by", resolved_by),
+        ("resolved_at", resolved_at),
+        ("operator_note", operator_note),
+        ("sweep_rebroadcasts", sweep_rebroadcasts),
+        ("sweep_last_height", sweep_last_height),
+    ]
+    for column, value in coalesce_fields:
+        # column names are hardcoded literals above, never caller input
+        sets.append(f"{column} = COALESCE(?, {column})")
+        params.append(value)
+    if clear_escrow_intent:
+        sets.append("escrow_out_nonce = NULL")
+        sets.append("escrow_out_tx = NULL")
     else:
-        query = """
-            UPDATE bridge_sell_locks
-            SET status = ?,
-                quote_id = COALESCE(?, quote_id),
-                shop_eth_address = COALESCE(?, shop_eth_address),
-                eth_amount = COALESCE(?, eth_amount),
-                requoted = COALESCE(?, requoted),
-                eth_tx_hash = COALESCE(?, eth_tx_hash),
-                release_nonce = COALESCE(?, release_nonce),
-                settle_tx_hash = COALESCE(?, settle_tx_hash),
-                refund_tx_hash = COALESCE(?, refund_tx_hash),
-                escrow_out_nonce = COALESCE(?, escrow_out_nonce),
-                escrow_out_tx = COALESCE(?, escrow_out_tx),
-                resolved_by = COALESCE(?, resolved_by),
-                resolved_at = COALESCE(?, resolved_at),
-                operator_note = COALESCE(?, operator_note),
-                sweep_rebroadcasts = COALESCE(?, sweep_rebroadcasts),
-                error = COALESCE(?, error)
-            WHERE ait_tx_hash = ?
-        """
-        params = (
-            status,
-            quote_id,
-            shop_eth_address,
-            None if eth_amount is None else _money_str(eth_amount),
-            requoted,
-            eth_tx_hash,
-            release_nonce,
-            settle_tx_hash,
-            refund_tx_hash,
-            escrow_out_nonce,
-            escrow_out_tx,
-            resolved_by,
-            resolved_at,
-            operator_note,
-            sweep_rebroadcasts,
-            error,
-            ait_tx_hash,
-        )
+        sets.append("escrow_out_nonce = COALESCE(?, escrow_out_nonce)")
+        params.append(escrow_out_nonce)
+        sets.append("escrow_out_tx = COALESCE(?, escrow_out_tx)")
+        params.append(escrow_out_tx)
+    if clear_error:
+        sets.append("error = NULL")
+    else:
+        sets.append("error = COALESCE(?, error)")
+        params.append(error)
+
+    # every identifier in `sets` is a hardcoded literal above — column names
+    # and the timestamp_field choice are never caller input; all values bound
+    query = "UPDATE bridge_sell_locks SET " + ", ".join(sets) + " WHERE ait_tx_hash = ?"  # nosec
+    params.append(ait_tx_hash)
     if expected_statuses:
-        # Both query variants end `WHERE ait_tx_hash = ?`; the CAS clause
-        # appends after it. Placeholders are literal '?' per expected value.
+        # The WHERE clause ends `ait_tx_hash = ?`; the CAS clause appends
+        # after it. Placeholders are literal '?' per expected value.
         expected = tuple(expected_statuses)
         query += f" AND status IN ({', '.join('?' for _ in expected)})"
-        params = (*params, *expected)
+        params.extend(expected)
     cursor.execute(query, params)
     conn.commit()
     rows_affected = cursor.rowcount
@@ -722,29 +765,33 @@ def get_sell_pending_eth_reserve(exclude_ait_tx_hash: str | None = None) -> Deci
     """ETH committed to sell locks that may still release — reserves float.
 
     Excludes `failed` rows: a failed lock's refund moves AIT, not ETH, so
-    counting it would park float forever (the wart ETH-7 §4 flagged in
-    get_pending_withdrawals does not repeat here).
+    counting it would park float forever (#3338 aligned the withdrawal
+    reserve's 'failed' handling the same way).
 
     ``exclude_ait_tx_hash`` (#2894) lets a release pass discount its own
     row: the row's eth_amount is already inside ``required`` for the
     payment being checked, so counting it in the reserve double-charges
     it and a max-size release can never clear the available-balance gate.
+
+    #3363: eth_amount is a TEXT column — SQL SUM() would coerce every
+    row through binary float before Decimal(str()) ever saw it. Sum in
+    Python like get_exchange_pending_eth_reserve.
     """
     conn = _connect_db()
     cursor = conn.cursor()
     placeholders = ", ".join("?" for _ in _SELL_RESERVE_STATUSES)
     sql = (
         # placeholders are literal '?' generated from _SELL_RESERVE_STATUSES; all values bound
-        f"SELECT COALESCE(SUM(eth_amount), 0) FROM bridge_sell_locks WHERE status IN ({placeholders})"  # nosec
+        f"SELECT eth_amount FROM bridge_sell_locks WHERE status IN ({placeholders})"  # nosec
     )
     params: tuple = _SELL_RESERVE_STATUSES
     if exclude_ait_tx_hash is not None:
         sql += " AND ait_tx_hash != ?"
         params = (*params, exclude_ait_tx_hash)
     cursor.execute(sql, params)
-    total = cursor.fetchone()[0]
+    total = _sum_decimal_rows(cursor.fetchall())
     conn.close()
-    return Decimal(str(total)) if total is not None else Decimal("0")
+    return total
 
 
 def get_sell_eth_committed_since(since_iso: str) -> Decimal:
@@ -785,4 +832,14 @@ def get_sell_eth_committed_since(since_iso: str) -> Decimal:
         if amount is not None:
             total += amount if isinstance(amount, Decimal) else Decimal(str(amount))
     conn.close()
+    return total
+
+
+def _sum_decimal_rows(rows: list[tuple[Any, ...]]) -> Decimal:
+    """Sum a single-column eth_amount result set as Decimal — the TEXT
+    column must never pass through SQL SUM()'s binary float (#3363)."""
+    total = Decimal(0)
+    for (amount,) in rows:
+        if amount is not None:
+            total += amount if isinstance(amount, Decimal) else Decimal(str(amount))
     return total

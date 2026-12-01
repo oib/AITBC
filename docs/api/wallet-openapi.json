@@ -1121,7 +1121,7 @@
           "bridge"
         ],
         "summary": "Set Bridge Polling",
-        "description": "Enable or disable the automatic bridge polling loop (admin operation).",
+        "description": "Enable or disable the automatic bridge polling loops (admin operation).",
         "operationId": "set_bridge_polling_v1_bridge_polling_post",
         "requestBody": {
           "content": {

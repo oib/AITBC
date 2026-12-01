@@ -23,6 +23,8 @@ from unittest.mock import patch
 import pytest
 from fastapi import HTTPException
 
+from aitbc.security.encryption import encrypt_value
+
 from wallet_app.bridge import bridge_routes, bridge_withdraw_monitor as wdm
 from wallet_app.bridge import sell_escrow_monitor as sellmon
 from wallet_app.bridge import sell_escrow_settlement as ses
@@ -32,12 +34,14 @@ from wallet_app.bridge.bridge_db import (
     get_sell_eth_committed_since,
     get_sell_lock_by_ait_tx_hash,
     get_sell_lock_by_quote_id,
+    get_sell_pending_eth_reserve,
     get_sell_quote,
     init_db,
     insert_monitor_mark,
     insert_sell_lock,
     insert_sell_quote,
     insert_sell_quote_capped,
+    purge_old_sell_quotes,
     update_sell_lock_status,
     update_sell_quote_status,
 )
@@ -46,6 +50,7 @@ from wallet_app.bridge.bridge_db import (
 TEST_ETH_PRIVATE_KEY = "0x" + "11" * 32
 TEST_ETH_ADDRESS = "0x19E7E376E7C213B7E7e7e46cc70A5dD086DAff2A"
 TEST_ESCROW_KEY = "0x" + "22" * 32
+_ESCROW_PASSWORD = "test-escrow-pass"
 TEST_TREASURY = "0x3333333333333333333333333333333333333333"
 SHOP_AIT = "0x4444444444444444444444444444444444444444"
 SHOP_ETH = "0x5555555555555555555555555555555555555555"
@@ -186,15 +191,20 @@ def sell_env(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
     db_path = tmp_path / "bridge.db"
     escrow = _escrow_address()
 
-    # Throwaway escrow key slot: the ops-signer wallet format with a plain-hex
-    # private_key — no credential needed (encrypted dicts are what need it).
+    # Throwaway escrow key slot: ops-signer wallet format with the key
+    # credential-sealed (#3358 refuses plaintext) + 0600, password via
+    # CREDENTIALS_DIRECTORY.
     wallet_file = tmp_path / "escrow.json"
-    wallet_file.write_text(json.dumps({"address": escrow, "private_key": TEST_ESCROW_KEY}))
+    wallet_file.write_text(json.dumps({"address": escrow, "private_key": encrypt_value(TEST_ESCROW_KEY, _ESCROW_PASSWORD)}))
+    wallet_file.chmod(0o600)
+    cred_dir = tmp_path / "creds"
+    cred_dir.mkdir()
+    (cred_dir / "sell-escrow-pass").write_text(_ESCROW_PASSWORD + "\n")
 
     monkeypatch.setenv("AIT_SELL_ESCROW", escrow)
     monkeypatch.setenv("SELL_ESCROW_WALLET_PATH", str(wallet_file))
     monkeypatch.delenv("SELL_ESCROW_CREDENTIAL_FILE", raising=False)
-    monkeypatch.delenv("CREDENTIALS_DIRECTORY", raising=False)
+    monkeypatch.setenv("CREDENTIALS_DIRECTORY", str(cred_dir))
     monkeypatch.setenv("SELL_TREASURY_ADDRESS", TEST_TREASURY)
     monkeypatch.setenv("SELL_ESCROW_ENABLED", "true")
     # #3336: release lanes are hub-only — tests play the hub role.
@@ -1553,13 +1563,14 @@ class TestEscrowFeeFloat:
             assert error.count("escrow fee float deficit") == 1
             assert error.startswith("orphan lock — no matching quote")
 
-        # Funded: the sweep proceeds carrying the ORIGINAL reason on-chain.
+        # Funded: the sweep proceeds — the on-chain reason is the fixed
+        # #3354 vocabulary token, not the free-form ledger text.
         sell_env["escrow_balance"] = Decimal("11")
         await sellmon.poll_sells_once()
         row = get_sell_lock_by_ait_tx_hash("0x" + "f3" * 32)
         assert row["status"] == "refunding"
         assert sell_env["ait_sends"][0]["to"] == SHOP_AIT
-        assert sell_env["ait_sends"][0]["payload"]["reason"] == "orphan lock — no matching quote"
+        assert sell_env["ait_sends"][0]["payload"]["reason"] == "orphan_lock"
 
 
 class TestConfigSafety:
@@ -2575,3 +2586,285 @@ class TestQuoteExpiryAtSealTime3360:
         out = await sellmon._price_lock_eth_amount(None, row, quote, quote_id)
         assert out == Decimal("0.5")
         assert get_sell_lock_by_ait_tx_hash(row["ait_tx_hash"])["requoted"] == 1
+
+
+class TestSellStatusImpostorLock3361:
+    """#3361: /sell/status/<quote_id> ran get_sell_lock_by_quote_id
+    unfiltered — quote ids are listable via /sell/list, so a stranger
+    paying into the escrow naming a live quote minted an orphan lock
+    that won the earliest-created ordering over the shop's real lock."""
+
+    STRANGER = "0x6666666666666666666666666666666666666666"
+
+    def _impostor_then_real(self):
+        quote_id = _insert_quote()
+        # Stranger's payment naming the live quote id — recorded first,
+        # so it wins plain created_at ordering.
+        insert_sell_lock(
+            ait_tx_hash="0x" + "e1" * 32,
+            shop_ait_address=self.STRANGER,
+            amount_ait=Decimal("10"),
+            quote_id=quote_id,
+            status="orphaned",
+            error="lock sender does not match quote's shop_ait_address",
+        )
+        insert_sell_lock(
+            ait_tx_hash="0x" + "e2" * 32,
+            shop_ait_address=SHOP_AIT,
+            amount_ait=Decimal("10"),
+            quote_id=quote_id,
+            status="locked",
+        )
+        return quote_id
+
+    def test_db_lookup_filters_to_quote_shop(self, sell_env):
+        quote_id = self._impostor_then_real()
+        # Orphan-last ordering means even the unfiltered call surfaces the
+        # bound lock — but the shop filter is what makes an impostor-only
+        # quote show lock=None instead of a stranger's row.
+        assert get_sell_lock_by_quote_id(quote_id)["status"] == "locked"
+        scoped = get_sell_lock_by_quote_id(quote_id, shop_ait_address=SHOP_AIT)
+        assert scoped["ait_tx_hash"] == "0x" + "e2" * 32
+        assert scoped["status"] == "locked"
+
+    def test_impostor_only_quote_scopes_to_none(self, sell_env):
+        quote_id = _insert_quote()
+        insert_sell_lock(
+            ait_tx_hash="0x" + "e5" * 32,
+            shop_ait_address=self.STRANGER,
+            amount_ait=Decimal("10"),
+            quote_id=quote_id,
+            status="orphaned",
+            error="lock sender does not match quote's shop_ait_address",
+        )
+        # Unfiltered still finds the orphan (admin/debug visibility);
+        # the shop-scoped status lookup must not surface it.
+        assert get_sell_lock_by_quote_id(quote_id) is not None
+        assert get_sell_lock_by_quote_id(quote_id, shop_ait_address=SHOP_AIT) is None
+
+    def test_non_orphan_preferred_within_shop(self, sell_env):
+        quote_id = _insert_quote()
+        # Same-shop orphan first (e.g. paid before the quote row was
+        # visible to the scan), bound lock second — the bound row wins.
+        insert_sell_lock(
+            ait_tx_hash="0x" + "e3" * 32,
+            shop_ait_address=SHOP_AIT,
+            amount_ait=Decimal("10"),
+            quote_id=quote_id,
+            status="orphaned",
+        )
+        insert_sell_lock(
+            ait_tx_hash="0x" + "e4" * 32,
+            shop_ait_address=SHOP_AIT,
+            amount_ait=Decimal("10"),
+            quote_id=quote_id,
+            status="locked",
+        )
+        lock = get_sell_lock_by_quote_id(quote_id, shop_ait_address=SHOP_AIT)
+        assert lock["ait_tx_hash"] == "0x" + "e4" * 32
+
+    def test_status_route_returns_shop_lock_not_impostor(self, sell_env):
+        from fastapi import FastAPI
+        from fastapi.testclient import TestClient
+
+        from wallet_app.bridge.bridge_routes import bridge_router
+
+        quote_id = self._impostor_then_real()
+        app = FastAPI()
+        app.include_router(bridge_router)
+        client = TestClient(app)
+        resp = client.get(f"/v1/bridge/sell/status/{quote_id}")
+        assert resp.status_code == 200
+        body = resp.json()
+        assert body["kind"] == "quote"
+        assert body["lock"]["shop_ait_address"] == SHOP_AIT
+        assert body["lock"]["status"] == "locked"
+
+
+class TestSellFloatSumsAndQuotePurge3363:
+    """#3363: sell-lane float sums ran SQL SUM() over TEXT eth_amount
+    (binary-float rounding before Decimal ever saw it), and
+    bridge_sell_quotes was never purged — every per-shop quote request
+    and poll full-scanned an ever-growing history."""
+
+    def test_pending_reserve_sums_as_exact_decimal(self, sell_env):
+        # 0.1 + 0.2 is 0.30000000000000004 through binary float — the
+        # reserve must come back as exact Decimal.
+        insert_sell_lock(
+            ait_tx_hash="0x" + "a1" * 32,
+            shop_ait_address=SHOP_AIT,
+            amount_ait=Decimal("10"),
+            eth_amount=Decimal("0.1"),
+            status="locked",
+        )
+        insert_sell_lock(
+            ait_tx_hash="0x" + "a2" * 32,
+            shop_ait_address=SHOP_AIT,
+            amount_ait=Decimal("10"),
+            eth_amount=Decimal("0.2"),
+            status="queued_reserve",
+        )
+        assert get_sell_pending_eth_reserve() == Decimal("0.3")
+
+    def test_committed_since_sums_as_exact_decimal(self, sell_env):
+        for i, amt in enumerate(("0.1", "0.2")):
+            txh = "0x" + f"b{i}" * 32
+            insert_sell_lock(
+                ait_tx_hash=txh,
+                shop_ait_address=SHOP_AIT,
+                amount_ait=Decimal("10"),
+                eth_amount=Decimal(amt),
+                status="locked",
+            )
+            # 'released' stamps released_at — the committed-since filter
+            # key. #3352: the count keys on a recorded release hash — a
+            # real 'released' row always carries one.
+            assert update_sell_lock_status(txh, "released", eth_tx_hash="0x" + f"c{i}" * 32)
+        assert get_sell_eth_committed_since("2000-01-01T00:00:00+00:00") == Decimal("0.3")
+
+    def _age_quote(self, quote_id: str, status: str, created_at: str) -> None:
+        from wallet_app.bridge import bridge_db as db
+
+        conn = db._connect_db()
+        conn.execute(
+            "UPDATE bridge_sell_quotes SET status = ?, created_at = ? WHERE id = ?",
+            (status, created_at, quote_id),
+        )
+        conn.commit()
+        conn.close()
+
+    def test_purge_drops_dead_quotes_keeps_live_references(self, sell_env):
+        old = (datetime.now(UTC) - timedelta(days=30)).isoformat()
+        recent = (datetime.now(UTC) - timedelta(hours=1)).isoformat()
+
+        q_expired_old = _insert_quote()
+        self._age_quote(q_expired_old, "expired", old)
+        q_locked_old = _insert_quote()
+        self._age_quote(q_locked_old, "locked", old)
+        q_quoted_old = _insert_quote()
+        self._age_quote(q_quoted_old, "quoted", old)  # poll's expiry pass owns 'quoted'
+        q_recent = _insert_quote()
+        self._age_quote(q_recent, "expired", recent)
+
+        # An old 'locked' quote still bound to an OPEN lock must survive —
+        # the settlement path re-reads it for admission/requote.
+        q_bound_open = _insert_quote()
+        self._age_quote(q_bound_open, "locked", old)
+        insert_sell_lock(
+            ait_tx_hash="0x" + "c1" * 32,
+            shop_ait_address=SHOP_AIT,
+            amount_ait=Decimal("10"),
+            quote_id=q_bound_open,
+            status="locked",
+        )
+        # Same for a quote bound to a TERMINAL lock — dead history, purge it.
+        q_bound_done = _insert_quote()
+        self._age_quote(q_bound_done, "locked", old)
+        insert_sell_lock(
+            ait_tx_hash="0x" + "c2" * 32,
+            shop_ait_address=SHOP_AIT,
+            amount_ait=Decimal("10"),
+            quote_id=q_bound_done,
+            status="refunded",
+        )
+
+        cutoff = (datetime.now(UTC) - timedelta(days=7)).isoformat()
+        deleted = purge_old_sell_quotes(cutoff)
+        assert deleted == 3  # expired_old, locked_old, locked+terminal-lock
+
+        assert get_sell_quote(q_expired_old) is None
+        assert get_sell_quote(q_locked_old) is None
+        assert get_sell_quote(q_bound_done) is None
+        assert get_sell_quote(q_quoted_old) is not None
+        assert get_sell_quote(q_recent) is not None
+        assert get_sell_quote(q_bound_open) is not None
+
+    def test_shop_status_index_exists(self, sell_env):
+        from wallet_app.bridge import bridge_db as db
+
+        conn = db._connect_db()
+        names = {
+            r[0]
+            for r in conn.execute("SELECT name FROM sqlite_master WHERE type = 'index' AND tbl_name = 'bridge_sell_quotes'")
+        }
+        conn.close()
+        assert "idx_bridge_sell_quotes_shop_status" in names
+        assert "idx_bridge_sell_quotes_status" in names
+
+    def test_expire_pass_purges_past_retention(self, sell_env, monkeypatch):
+        monkeypatch.setenv("SELL_QUOTE_RETENTION_SECONDS", "60")
+        cfg = sellmon._sell_config()
+        old = (datetime.now(UTC) - timedelta(days=30)).isoformat()
+        q = _insert_quote()
+        update_sell_quote_status(q, "expired")
+        self._age_quote(q, "expired", old)
+        sellmon._expire_stale_quotes(cfg)
+        assert get_sell_quote(q) is None
+
+
+class TestSellLockStatusVocabulary3359:
+    """#3359: update_sell_lock_status wrote any status string — a typo
+    dropped the row from every worklist and reserve sum silently — and
+    COALESCE writes could never clear a stale error that later becomes
+    the on-chain refund reason."""
+
+    def test_unknown_status_rejected_on_update(self, sell_env):
+        txh = "0x" + "a9" * 32
+        insert_sell_lock(ait_tx_hash=txh, shop_ait_address=SHOP_AIT, amount_ait=Decimal("10"))
+        with pytest.raises(ValueError, match="unknown sell lock status"):
+            update_sell_lock_status(txh, "relasing")  # typo'd status
+        row = get_sell_lock_by_ait_tx_hash(txh)
+        assert row["status"] == "locked"  # untouched — still on the worklist
+
+    def test_unknown_status_rejected_on_insert(self, sell_env):
+        with pytest.raises(ValueError, match="unknown sell lock status"):
+            insert_sell_lock(
+                ait_tx_hash="0x" + "b9" * 32,
+                shop_ait_address=SHOP_AIT,
+                amount_ait=Decimal("10"),
+                status="qued",
+            )
+
+    def test_clear_error_nulls_stale_reason(self, sell_env):
+        txh = "0x" + "c9" * 32
+        insert_sell_lock(ait_tx_hash=txh, shop_ait_address=SHOP_AIT, amount_ait=Decimal("10"))
+        assert update_sell_lock_status(txh, "needs_review", error="rpc timeout")
+        row = get_sell_lock_by_ait_tx_hash(txh)
+        assert row["error"] == "rpc timeout"
+        # Requeue clears the stale error — it must not become the refund reason.
+        assert update_sell_lock_status(txh, "refund_pending", clear_error=True)
+        row = get_sell_lock_by_ait_tx_hash(txh)
+        assert row["status"] == "refund_pending"
+        assert row["error"] is None
+
+    def test_clear_error_wins_over_passed_value(self, sell_env):
+        txh = "0x" + "d9" * 32
+        insert_sell_lock(ait_tx_hash=txh, shop_ait_address=SHOP_AIT, amount_ait=Decimal("10"))
+        assert update_sell_lock_status(txh, "needs_review", error="stale")
+        assert update_sell_lock_status(txh, "needs_review", error="new", clear_error=True)
+        assert get_sell_lock_by_ait_tx_hash(txh)["error"] is None
+
+    def test_clear_escrow_intent_nulls_sweep_fields(self, sell_env):
+        txh = "0x" + "e9" * 32
+        insert_sell_lock(ait_tx_hash=txh, shop_ait_address=SHOP_AIT, amount_ait=Decimal("10"))
+        assert update_sell_lock_status(txh, "settling", escrow_out_nonce=7, escrow_out_tx="0x" + "ee" * 32)
+        row = get_sell_lock_by_ait_tx_hash(txh)
+        assert row["escrow_out_nonce"] == 7
+        assert update_sell_lock_status(txh, "settling", clear_escrow_intent=True)
+        row = get_sell_lock_by_ait_tx_hash(txh)
+        assert row["escrow_out_nonce"] is None
+        assert row["escrow_out_tx"] is None
+
+    def test_vocabulary_covers_handlers_and_partitions(self):
+        from wallet_app.bridge import bridge_db as db
+        from wallet_app.bridge import sell_escrow_settlement as settlement
+
+        vocab = db._SELL_LOCK_STATUSES
+        assert set(db._SELL_OPEN_STATUSES).isdisjoint(db._SELL_TERMINAL_STATUSES)
+        assert vocab == set(db._SELL_OPEN_STATUSES) | set(db._SELL_TERMINAL_STATUSES)
+        # Every poll worklist status has a handler; every handler status is in vocab.
+        for status in db._SELL_OPEN_STATUSES:
+            if status != "needs_review_sweep":
+                assert status in settlement._SELL_STATUS_HANDLERS
+        for status in settlement._SELL_STATUS_HANDLERS:
+            assert status in vocab
