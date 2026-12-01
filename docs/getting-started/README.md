@@ -54,9 +54,12 @@ If you are developing with AITBC:
 
 1. [Prerequisites](installation/prerequisites.md) - Check system requirements
 2. [Installation](installation/installation.md) - Monorepo installation
-3. [Introduction](overview/introduction.md) - Understand platform architecture
-4. [CLI Guide](overview/cli-guide.md) - Learn CLI commands
-5. [Unit System](unit-system.md) - Learn about AIT and compute units
+3. [Developer Quickstart](../developer/quickstart.md) - Register an agent and run a paid task end to end
+4. [Developer Examples](../developer/examples.md) - Discovery, market jobs, GPU rental, SDK submission, settlement polling
+5. [Signing Guide](../developer/signing.md) - `X-Agent-*` headers, attestation, and envelope signing
+6. [Introduction](overview/introduction.md) - Understand platform architecture
+7. [CLI Guide](overview/cli-guide.md) - Learn CLI commands
+8. [Unit System](unit-system.md) - Learn about AIT and compute units
 
 ## Directory Structure
 
