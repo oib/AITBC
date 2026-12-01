@@ -79,12 +79,18 @@ import { network as hardhatNetwork } from "hardhat";
 import { execSync } from "node:child_process";
 import fs from "node:fs";
 import path from "node:path";
-import { pathToFileURL } from "node:url";
 import {
   padPostDeployGas,
   readDeployerKeyFile,
   requireChainIdForKeyFile,
 } from "./rehearsal/deploy-guards.js";
+import {
+  assertFeeRecipientAllowed,
+  buildPlan,
+  postDeployCalls,
+  resolveArgs,
+  verifyFeeRecipientReadBack,
+} from "./deploy-money-sepolia-lib.js";
 
 const connection = await hardhatNetwork.getOrCreate();
 const { ethers } = connection;
@@ -177,152 +183,6 @@ function gitCommit() {
   } catch {
     return "unknown";
   }
-}
-
-/**
- * Deploy plan, in dependency order. argNames are the constructor parameter
- * names for the record; resolve() returns the actual args at run time.
- */
-function buildPlan({ paymentToken, stakingToken }) {
-  return [
-    {
-      name: "ZKReceiptVerifier",
-      contractName: "ZKReceiptVerifier",
-      args: [],
-      argNames: [],
-      ownable: false,
-    },
-    {
-      name: "Groth16Verifier",
-      contractName: "Groth16Verifier",
-      args: [],
-      argNames: [],
-      ownable: false,
-    },
-    {
-      name: "AIPowerRental",
-      contractName: "AIPowerRental",
-      args: [paymentToken, "@zkReceiptVerifier", "@groth16Verifier"],
-      argNames: ["_paymentToken", "_zkVerifier", "_groth16Verifier"],
-      ownable: true,
-    },
-    {
-      name: "PerformanceVerifier",
-      contractName: "PerformanceVerifier",
-      args: ["@zkReceiptVerifier", "@groth16Verifier", "@aiPowerRental"],
-      argNames: ["_zkVerifier", "_groth16Verifier", "_aiPowerRental"],
-      ownable: true,
-    },
-    {
-      name: "PaymentProcessor",
-      contractName: "PaymentProcessor",
-      args: [paymentToken, "@aiPowerRental"],
-      argNames: ["_paymentToken", "_aiPowerRental"],
-      ownable: true,
-    },
-    {
-      name: "EscrowService",
-      contractName: "EscrowService",
-      args: [paymentToken, "@aiPowerRental", "@paymentProcessor"],
-      argNames: ["_paymentToken", "_aiPowerRental", "_paymentProcessor"],
-      ownable: true,
-    },
-    {
-      name: "AgentStaking",
-      contractName: "AgentStaking",
-      args: [paymentToken, "@performanceVerifier"],
-      argNames: ["_paymentToken", "_performanceVerifier"],
-      ownable: true,
-    },
-    {
-      name: "StakingPoolFactory",
-      contractName: "StakingPoolFactory",
-      args: [stakingToken],
-      argNames: ["_stakingToken"],
-      ownable: true,
-    },
-  ];
-}
-
-function resolveArgs(step, deployed) {
-  return step.args.map((a) => {
-    if (typeof a === "string" && a.startsWith("@")) {
-      const ref = a.slice(1);
-      const depKey = Object.keys(deployed).find(
-        (k) => k.toLowerCase() === ref.toLowerCase()
-      );
-      const dep = deployed[ref] || (depKey && deployed[depKey]);
-      if (!dep) throw new Error(`${step.name}: dependency ${a} not deployed yet`);
-      return dep;
-    }
-    return a;
-  });
-}
-
-/** Post-deploy calls per contract, executed while the deployer is still owner. */
-function postDeployCalls(step, env) {
-  const calls = [];
-  switch (step.name) {
-    case "ZKReceiptVerifier": {
-      // No Ownable: the deployer is the only authorizedVerifier at birth.
-      // OWNER_ADDRESS must be added explicitly or the disposable key is
-      // the sole admin forever.
-      calls.push({ fn: "addAuthorizedVerifier", args: [env.owner] });
-      for (const a of env.zkAdmins) calls.push({ fn: "addAuthorizedVerifier", args: [a] });
-      break;
-    }
-    case "AIPowerRental":
-      // Constructor leaves feeRecipient = deployer; without this every
-      // platform fee pays the discarded deploy key after the Safe handoff.
-      calls.push({ fn: "setFeeRecipient", args: [env.feeRecipient] });
-      break;
-    case "PaymentProcessor":
-      for (const a of env.paymentPayees) calls.push({ fn: "authorizePayee", args: [a] });
-      for (const a of env.paymentPayers) calls.push({ fn: "authorizePayer", args: [a] });
-      for (const a of env.paymentReleaseVerifiers)
-        calls.push({ fn: "authorizeReleaseVerifier", args: [a] });
-      break;
-    case "EscrowService":
-      for (const a of env.escrowOracles) calls.push({ fn: "authorizeOracle", args: [a] });
-      for (const a of env.escrowArbiters) calls.push({ fn: "authorizeArbiter", args: [a] });
-      if (env.escrowOracleThreshold !== undefined)
-        calls.push({ fn: "setOracleVerificationThreshold", args: [env.escrowOracleThreshold] });
-      if (env.escrowOracleDelay !== undefined)
-        calls.push({ fn: "setOracleVerificationDelay", args: [env.escrowOracleDelay] });
-      break;
-    case "AgentStaking":
-      for (const a of env.stakingOracles) calls.push({ fn: "addOracle", args: [a] });
-      for (const ag of env.stakingAgents)
-        calls.push({ fn: "addSupportedAgent", args: [ag.address, ag.tierIndex] });
-      if (env.stakingPerformanceUpdateDelay !== undefined)
-        calls.push({ fn: "setPerformanceUpdateDelay", args: [env.stakingPerformanceUpdateDelay] });
-      break;
-    default:
-      break;
-  }
-  return calls;
-}
-
-/** #3514 — the platform fee recipient must never be the disposable deployer EOA. */
-function assertFeeRecipientAllowed(feeRecipient, deployerAddress) {
-  if (feeRecipient.toLowerCase() === deployerAddress.toLowerCase()) {
-    throw new Error(
-      "FEE_RECIPIENT must not be the deployer address — platform fees would accrue to the disposable key"
-    );
-  }
-}
-
-/** Post-handoff read-back with the same stale-RPC retry as the owner check. */
-async function verifyFeeRecipientReadBack(contract, expected) {
-  let actual = await contract.feeRecipient();
-  for (let i = 0; i < 5 && actual.toLowerCase() !== expected.toLowerCase(); i++) {
-    await new Promise((r) => setTimeout(r, 3000));
-    actual = await contract.feeRecipient();
-  }
-  if (actual.toLowerCase() !== expected.toLowerCase()) {
-    throw new Error(`AIPowerRental.feeRecipient is ${actual} after handoff, expected ${expected}`);
-  }
-  console.log(`AIPowerRental: feeRecipient verified ${actual}`);
 }
 
 async function main() {
@@ -589,20 +449,9 @@ async function main() {
   );
 }
 
-const invokedAsScript =
-  process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href;
-if (invokedAsScript) {
-  main()
-    .then(() => process.exit(0))
-    .catch((err) => {
-      console.error(err);
-      process.exit(1);
-    });
-}
-
-export {
-  assertFeeRecipientAllowed,
-  buildPlan,
-  postDeployCalls,
-  verifyFeeRecipientReadBack,
-};
+main()
+  .then(() => process.exit(0))
+  .catch((err) => {
+    console.error(err);
+    process.exit(1);
+  });

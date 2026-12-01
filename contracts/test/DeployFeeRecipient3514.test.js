@@ -8,6 +8,7 @@
  */
 import { expect } from "chai";
 import { network } from "hardhat";
+import fs from "node:fs";
 
 const { ethers } = await network.getOrCreate();
 
@@ -15,7 +16,12 @@ import {
   assertFeeRecipientAllowed,
   postDeployCalls,
   verifyFeeRecipientReadBack,
-} from "../scripts/deploy-money-sepolia.js";
+} from "../scripts/deploy-money-sepolia-lib.js";
+
+const deployScriptSrc = fs.readFileSync(
+  new URL("../scripts/deploy-money-sepolia.js", import.meta.url),
+  "utf8"
+);
 
 const SAFE = "0xdd32618fa14eeeC4731882C958Ac80b194EA5aC7";
 const DEPLOYER = "0x1111111111111111111111111111111111111111";
@@ -94,5 +100,15 @@ describe("deploy-money-sepolia AIPowerRental feeRecipient (#3514)", function () 
     await expect(
       verifyFeeRecipientReadBack(rental, deployer.address)
     ).to.be.rejectedWith(/feeRecipient/);
+  });
+
+  it("deploy entrypoint runs main() unconditionally — no argv/import.meta.url guard", () => {
+    // #3514 bounce regression: under `npx hardhat run` process.argv[1] is
+    // the hardhat binary, so an invokedAsScript guard silently skips
+    // main() and the deploy does nothing. Helpers live in
+    // deploy-money-sepolia-lib.js so the entrypoint needs no guard.
+    expect(deployScriptSrc).to.not.match(/invokedAsScript|pathToFileURL|import\.meta\.url/);
+    expect(deployScriptSrc).to.match(/from "\.\/deploy-money-sepolia-lib\.js"/);
+    expect(deployScriptSrc).to.match(/main\(\)\s*\.then\(\s*\(\)\s*=>\s*process\.exit\(0\)/);
   });
 });
