@@ -2,7 +2,7 @@
 
 **Complete catalog of all documentation files and directories**
 
-**Last Updated**: 2026-11-28
+**Last Updated**: 2026-12-01
 
 ---
 
@@ -27,6 +27,7 @@ docs/
 ├── decisions/
 ├── deployment/
 ├── design/
+├── developer/
 ├── development/
 ├── features/
 ├── getting-started/
@@ -57,8 +58,8 @@ docs/
 
 ## Directory stats
 
-- **Top-level directories**: 35
-- **Markdown files under docs/**: 1508
+- **Top-level directories**: 36
+- **Markdown files under docs/**: 1509
 
 | Directory | Files | Description |
 |---|---|---|
@@ -79,6 +80,7 @@ docs/
 | [decisions](decisions/) | 3 | Decision log — dated choices with recorded reasons |
 | [deployment](deployment/) | 30 | Deployment and infrastructure setup |
 | [design](design/) | 22 | Design documents and decisions |
+| [developer](developer/) | 1 | Developer-facing quickstarts and integration guides |
 | [development](development/) | 23 | Developer guides and workflow |
 | [features](features/) | 92 | Feature specifications and deep dives |
 | [getting-started](getting-started/) | 29 | New-user onboarding and setup |
@@ -947,6 +949,7 @@ Inbound markdown links per document (top referrers).
 | [design/v18-deterministic-committed-apply.md](design/v18-deterministic-committed-apply.md) | [decisions/README.md](decisions/README.md), [design/README.md](design/README.md), [ops/v18-activation-runbook.md](ops/v18-activation-runbook.md) |
 | [design/v3-side-table-root-shadow.md](design/v3-side-table-root-shadow.md) | [decisions/README.md](decisions/README.md), [design/README.md](design/README.md), [design/v14-aux-root-nondeterminism.md](design/v14-aux-root-nondeterminism.md), +1 more |
 | [design/v9-unsigned-protocol-transfers.md](design/v9-unsigned-protocol-transfers.md) | [api/README.md](api/README.md), [decisions/README.md](decisions/README.md), [decisions/v1-v9-live-exercise-waivers.md](decisions/v1-v9-live-exercise-waivers.md), +8 more |
+| [developer/quickstart.md](developer/quickstart.md) | [getting-started/README.md](getting-started/README.md) |
 | [development/10_ethereum-wallet-setup.md](development/10_ethereum-wallet-setup.md) | [development/README.md](development/README.md) |
 | [development/12_market-extensions.md](development/12_market-extensions.md) | [development/README.md](development/README.md) |
 | [development/15_ecosystem-initiatives.md](development/15_ecosystem-initiatives.md) | [development/README.md](development/README.md) |
