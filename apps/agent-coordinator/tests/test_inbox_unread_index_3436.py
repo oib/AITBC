@@ -76,6 +76,17 @@ class FakeRedis:
             z.pop(member, None)
         return len(removed)
 
+    async def zremrangebyscore(self, key, min_score, max_score):
+        z = self.zsets.get(key)
+        if not z:
+            return 0
+        lo = float("-inf") if min_score == "-inf" else float(min_score)
+        hi = float("inf") if max_score in ("+inf", "inf") else float(max_score)
+        removed = [m for m, s in z.items() if lo <= s <= hi]
+        for m in removed:
+            z.pop(m, None)
+        return len(removed)
+
     async def zrevrange(self, key, start, end):
         z = self.zsets.get(key, {})
         ordered = sorted(z.items(), key=lambda kv: kv[1], reverse=True)

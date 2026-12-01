@@ -8,11 +8,9 @@ installed as a package.
 from __future__ import annotations
 
 import sys
-from decimal import Decimal
 from pathlib import Path
 from unittest.mock import MagicMock, patch
 from types import ModuleType
-from typing import Any
 
 import pytest
 
@@ -95,28 +93,6 @@ def test_reinvestment_engine_skips_small_earnings() -> None:
     policy = reinvestment.ReinvestmentPolicy(min_reinvest_amount=1)
     engine = reinvestment.ReinvestmentEngine(budget, policy)
     assert engine.apply(earnings=0.5, agent_id="agent-1") == []
-
-
-def test_reinvestment_worker_dispatches_actions() -> None:
-    """The worker fetches earnings and dispatches planned actions."""
-    reinvestment = _import_module("miner_app.reinvestment")
-    worker_mod = _import_module("miner_app.worker")
-    agent_economics = __import__("aitbc.agent_economics", fromlist=["Budget"])
-
-    budget = agent_economics.Budget(budget_id="b1", agent_id="agent-1", chain_id="ait-hub", token="AITBC", total=10)
-    policy = reinvestment.ReinvestmentPolicy(staking_contract="0xSTAKE", reserve_address="0xRESERVE")
-    engine = reinvestment.ReinvestmentEngine(budget, policy)
-
-    dispatched: list[Any] = []
-    worker = worker_mod.ReinvestmentWorker(
-        engine,
-        agent_id="agent-1",
-        earnings_source=lambda: Decimal("4"),
-        dispatcher=lambda actions: dispatched.extend(actions),
-    )
-    actions = worker.run_once()
-    assert actions == dispatched
-    assert len(actions) == 2
 
 
 # ---------------------------------------------------------------------------

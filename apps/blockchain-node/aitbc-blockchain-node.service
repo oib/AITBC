@@ -45,7 +45,7 @@ MemoryMax=2G
 CPUQuota=50%
 # Security hardening (v0.5.0)
 # Security hardening (v0.5.0)
-ReadWritePaths=/opt/aitbc /var/lib/aitbc /var/log/aitbc /run/aitbc
+ReadWritePaths=/var/lib/aitbc /var/log/aitbc /run/aitbc
 
 # Security hardening (v0.5.0)
 # WatchdogSec=30 # Disabled - requires application-level sd_notify support
@@ -64,8 +64,8 @@ LockPersonality=yes
 MemoryDenyWriteExecute=no
 SystemCallArchitectures=native
 SystemCallFilter=@system-service
-ProtectSystem=full
-ReadWritePaths=/opt/aitbc /var/lib/aitbc /var/log/aitbc /run/aitbc
+ProtectSystem=strict
+ReadWritePaths=/var/lib/aitbc /var/log/aitbc /run/aitbc
 # AITBC security hardening (v0.5.0)
 # WatchdogSec=30 # Disabled - requires application-level sd_notify support
 [Install]

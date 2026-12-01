@@ -10,7 +10,6 @@ import "@openzeppelin/contracts/governance/extensions/GovernorTimelockControl.so
 import "@openzeppelin/contracts/governance/TimelockController.sol";
 import "@openzeppelin/contracts/token/ERC20/IERC20.sol";
 import "@openzeppelin/contracts/access/Ownable.sol";
-import "./SafeMath.sol";
 
 /**
  * @title AgentDAO
@@ -26,14 +25,14 @@ contract AgentDAO is
     GovernorTimelockControl,
     Ownable
 {
-    using SafeMath for uint256;
-
-    // Voting parameters — BLOCK heights, not seconds (#3596). The token's
-    // CLOCK_MODE is blocknumber, so Governor reads these as block counts;
-    // the old 1 days / 7 days values meant ~12 / ~84 days at ~12s blocks.
-    // 7200 / 50400 blocks ≈ 1 / 7 days at the chain's ~12s block time.
-    uint256 private constant VOTING_DELAY = 7200;
-    uint256 private constant VOTING_PERIOD = 50400;
+    // Voting parameters — SECONDS, matching the governance token's
+    // timestamp clock (#3586). The Governor reads delay/period in the
+    // token's clock() units; AITBCGovernanceToken now implements IVotes
+    // with CLOCK_MODE=timestamp, so these are wall-clock seconds.
+    // 86400 / 604800 seconds ≈ 1 / 7 days — the same wall-clock the
+    // #3596 block-height values (7200 / 50400 blocks at ~12s) targeted.
+    uint256 private constant VOTING_DELAY = 86_400;
+    uint256 private constant VOTING_PERIOD = 604_800;
     uint256 private constant PROPOSAL_THRESHOLD = 1000e18; // 1000 tokens
     uint256 private constant QUORUM_PERCENTAGE = 4; // 4%
     uint256 private constant MAX_VOTING_POWER_PERCENTAGE = 5; // 5% max per address
@@ -60,13 +59,15 @@ contract AgentDAO is
     // #3595: an unresolved challenge blocks bond settlement only until the
     // owner rules or this window lapses — claimBond then treats it as a
     // rejected challenge so bonds cannot be stranded by owner inaction.
-    // #3596: block units like challengeEnd — ~30 days at ~12s blocks.
-    uint256 private constant CHALLENGE_RESOLUTION_TIMEOUT = 216_000;
+    // #3586: timestamp units like challengeEnd — 30 days in seconds
+    // (the old 216_000 blocks ≈ 30 days at ~12s).
+    uint256 private constant CHALLENGE_RESOLUTION_TIMEOUT = 2_592_000;
 
     // #3596: the challenge window runs from the voting snapshot through
-    // the first ~2 days of voting (14400 blocks at ~12s) — previously a
-    // 2-day wall-clock window that always expired before voting opened.
-    uint256 private constant CHALLENGE_PERIOD_BLOCKS = 14_400;
+    // the first ~2 days of voting — previously a 2-day wall-clock window
+    // that always expired before voting opened. #3586: timestamp units
+    // (172800 seconds = 2 days; was 14_400 blocks ≈ 2 days at ~12s).
+    uint256 private constant CHALLENGE_PERIOD = 172_800;
 
     // Snapshot structure for anti-flash-loan protection. Only the fields
     // actually written by createVotingSnapshot are kept — the per-voter
@@ -103,8 +104,10 @@ contract AgentDAO is
         uint256 proposalBond;
         bool challenged;
         address challenger;
-        // #3596: block height (snapshot.blockNumber + delay + challenge
-        // window), not a timestamp — the Governor clock is block.number.
+        // #3586: TIMESTAMP deadline (snapshot.timestamp + delay +
+        // challenge window) — the Governor clock is the token's
+        // timestamp clock, so every comparison against this field uses
+        // block.timestamp.
         uint256 challengeEnd;
         // #3595: bonds were taken but never settled — defeated/expired/
         // cancelled proposals and every challenge kept the bond forever.
@@ -137,9 +140,14 @@ contract AgentDAO is
     mapping(address => bool) public multiSigSigners;
     uint256 public multiSigRequired = 3;
     mapping(uint256 => mapping(address => bool)) public multiSigApprovals;
-    // #1117: real approval count — the mapping cannot be iterated, so a
-    // counter is incremented once per signer under the already-approved guard.
-    mapping(uint256 => uint256) public multiSigApprovalCount;
+    // #3601: approvals are also kept as an ordered list so
+    // getMultiSigApprovals can count only CURRENT signers — a removed
+    // signer's stale approval no longer counts toward the threshold.
+    mapping(uint256 => address[]) private multiSigApprovalList;
+
+    // #3601: reputation feeds applyReputationBonus as a multiplier, so an
+    // unbounded value let any signer overflow-revert an agent's vote.
+    uint256 public constant MAX_AGENT_REPUTATION = 1000;
 
     // Events
     event ProposalCreated(
@@ -156,6 +164,26 @@ contract AgentDAO is
     event ChallengeResolved(uint256 indexed proposalId, address challenger, bool upheld);
     event BondClaimed(uint256 indexed proposalId, address indexed proposer, uint256 amount);
     event MultiSigApproval(uint256 indexed proposalId, address signer);
+    event MultiSigSignerAdded(address indexed signer);
+    event MultiSigSignerRemoved(address indexed signer);
+    event AgentReputationUpdated(address indexed agent, uint256 reputation);
+
+    // Errors — custom errors keep the deployed bytecode under the EIP-170
+    // 24KB limit where long revert strings would not fit. Revert reasons
+    // asserted by tests stay require() strings; the rest revert here.
+    error NotAuthorized();
+    error InsufficientVotingPower();
+    error BondTransferFailed();
+    error VotingNotActive();
+    error AlreadyChallenged();
+    error ChallengeBondFailed();
+    error NotChallenged();
+    error NoBondToClaim();
+    error NotMultiSigSigner();
+    error ProposalNotSuccessful();
+    error InvalidSigner();
+    error AlreadyASigner();
+    error NotASigner();
 
     constructor(
         address _governanceToken,
@@ -171,6 +199,11 @@ contract AgentDAO is
         governanceToken = IERC20(_governanceToken);
         // Initialize multi-sig signers (deployer + initial signers)
         multiSigSigners[msg.sender] = true;
+        // #3601: signer/reputation administration was a single-key gate —
+        // the owner EOA could add and remove signers at will. Ownership
+        // moves to the timelock so those changes only happen through a
+        // passed proposal.
+        transferOwnership(address(_timelock));
     }
 
     /**
@@ -182,7 +215,10 @@ contract AgentDAO is
         VotingSnapshot storage snapshot = votingSnapshots[snapshotId];
 
         snapshot.timestamp = block.timestamp;
-        snapshot.blockNumber = block.number - 1; // strictly-past: ERC20Votes rejects the current block
+        // strictly-past record only (#3586): with the token's timestamp
+        // clock + strictly-before lookup, same-timestamp checkpoints are
+        // already excluded — nothing reads this field for votes anymore.
+        snapshot.blockNumber = block.number - 1;
         snapshot.totalSupply = governanceToken.totalSupply();
 
         // Calculate 24-hour TWAS for all token holders
@@ -199,7 +235,7 @@ contract AgentDAO is
      * @param role Agent role in the swarm
      */
     function registerAgentWallet(address agent, AgentRole role) external {
-        require(msg.sender == agent || multiSigSigners[msg.sender], "Not authorized");
+        if (msg.sender != agent && !multiSigSigners[msg.sender]) revert NotAuthorized();
 
         AgentWallet storage wallet = agentWallets[agent];
         wallet.owner = agent;
@@ -246,10 +282,10 @@ contract AgentDAO is
         // #1117: gate on current delegated power — getVotingPower(snapshotCounter)
         // reads the NEXT (not yet created) snapshot and always returned 0.
         uint256 votingPower = IVotes(address(governanceToken)).getVotes(msg.sender);
-        require(votingPower >= PROPOSAL_THRESHOLD, "Insufficient voting power");
+        if (votingPower < PROPOSAL_THRESHOLD) revert InsufficientVotingPower();
 
         // Require proposal bond
-        require(governanceToken.transferFrom(msg.sender, address(this), PROPOSAL_THRESHOLD), "Bond transfer failed");
+        if (!governanceToken.transferFrom(msg.sender, address(this), PROPOSAL_THRESHOLD)) revert BondTransferFailed();
 
         // Create new snapshot for this proposal
         uint256 snapshotId = createVotingSnapshot();
@@ -264,9 +300,12 @@ contract AgentDAO is
         proposal.snapshotId = snapshotId;
         proposal.proposalType = proposalType;
         proposal.proposalBond = PROPOSAL_THRESHOLD;
-        // challengeEnd is a BLOCK height (#3596): snapshot.blockNumber is
-        // block.number - 1 (set by createVotingSnapshot above, same tx).
-        proposal.challengeEnd = block.number - 1 + VOTING_DELAY + CHALLENGE_PERIOD_BLOCKS;
+        // challengeEnd is a TIMESTAMP deadline (#3586): the snapshot's
+        // timestamp + voting delay + the challenge window — derived from
+        // the proposal's VotingSnapshot so it tracks the Governor's
+        // timestamp clock exactly (snapshot.timestamp == the clock()
+        // reading propose() just used, same transaction).
+        proposal.challengeEnd = votingSnapshots[snapshotId].timestamp + VOTING_DELAY + CHALLENGE_PERIOD;
         proposal.targets = targets;
         proposal.values = values;
         proposal.calldatas = calldatas;
@@ -285,7 +324,7 @@ contract AgentDAO is
             multiSigSigners[msg.sender]
         ) {
             multiSigApprovals[proposalId][msg.sender] = true;
-            multiSigApprovalCount[proposalId] += 1;
+            multiSigApprovalList[proposalId].push(msg.sender);
             emit MultiSigApproval(proposalId, msg.sender);
         }
 
@@ -339,13 +378,10 @@ contract AgentDAO is
     }
 
     function _voteGuards(uint256 proposalId, address voter) internal view {
-        require(
-            state(proposalId) == ProposalState.Active,
-            "AgentDAO: voting is not active"
-        );
+        if (state(proposalId) != ProposalState.Active) revert VotingNotActive();
 
         Proposal storage proposal = proposals[proposalId];
-        require(!proposal.challenged || block.number > proposal.challengeEnd, "Proposal challenged");
+        _requireChallengeWindowOpen(proposal);
 
         // #3593: eligibility is checked at the SAME timepoint OZ counts —
         // proposalSnapshot(pid) is voteStart (propose + delay), not the
@@ -386,17 +422,17 @@ contract AgentDAO is
      */
     function challengeProposal(uint256 proposalId) external {
         Proposal storage proposal = proposals[proposalId];
-        // #3596: challengeEnd is a block height derived from the voting
-        // snapshot, so the window overlaps the voting period.
-        require(block.number < proposal.challengeEnd, "Challenge period ended");
-        require(!proposal.challenged, "Already challenged");
+        // #3586: challengeEnd is a timestamp deadline derived from the
+        // voting snapshot, so the window overlaps the voting period.
+        require(block.timestamp < proposal.challengeEnd, "Challenge period ended");
+        if (proposal.challenged) revert AlreadyChallenged();
 
         proposal.challenged = true;
         proposal.challenger = msg.sender;
         proposal.challengerBond = PROPOSAL_THRESHOLD;
 
         // Transfer challenge bond
-        require(governanceToken.transferFrom(msg.sender, address(this), PROPOSAL_THRESHOLD), "Challenge bond failed");
+        if (!governanceToken.transferFrom(msg.sender, address(this), PROPOSAL_THRESHOLD)) revert ChallengeBondFailed();
 
         emit ProposalChallenged(proposalId, msg.sender);
     }
@@ -409,14 +445,14 @@ contract AgentDAO is
      */
     function resolveChallenge(uint256 proposalId, bool upheld) external onlyOwner {
         Proposal storage proposal = proposals[proposalId];
-        require(proposal.proposer != address(0), "Unknown proposal");
-        require(proposal.challenged, "Not challenged");
+        _requireKnownProposal(proposal);
+        if (!proposal.challenged) revert NotChallenged();
         require(!proposal.challengeResolved, "Already resolved");
         // #3595 rework: past the resolution timeout the challenge is
         // treated as rejected — a late upheld ruling must not resurrect
         // it and double-allocate the proposer bond.
         require(
-            block.number <= proposal.challengeEnd + CHALLENGE_RESOLUTION_TIMEOUT,
+            block.timestamp <= proposal.challengeEnd + CHALLENGE_RESOLUTION_TIMEOUT,
             "Challenge resolution expired"
         );
 
@@ -447,9 +483,9 @@ contract AgentDAO is
      */
     function claimBond(uint256 proposalId) external {
         Proposal storage proposal = proposals[proposalId];
-        require(proposal.proposer != address(0), "Unknown proposal");
+        _requireKnownProposal(proposal);
         require(!proposal.bondSettled, "Bond already settled");
-        require(proposal.proposalBond > 0, "No bond to claim");
+        if (proposal.proposalBond == 0) revert NoBondToClaim();
 
         ProposalState st = state(proposalId);
         require(
@@ -492,7 +528,7 @@ contract AgentDAO is
     function _expireUnresolvedChallenge(Proposal storage proposal) internal {
         if (proposal.challenged && !proposal.challengeResolved) {
             require(
-                block.number > proposal.challengeEnd + CHALLENGE_RESOLUTION_TIMEOUT,
+                block.timestamp > proposal.challengeEnd + CHALLENGE_RESOLUTION_TIMEOUT,
                 "Challenge unresolved"
             );
             // Timeout with no owner ruling: treat as a rejected challenge.
@@ -501,16 +537,43 @@ contract AgentDAO is
         }
     }
 
+    /// Shared guard: the proposal must exist via the typed-propose path.
+    function _requireKnownProposal(Proposal storage proposal) internal view {
+        require(proposal.proposer != address(0), "Unknown proposal");
+    }
+
+    /// Shared guard: an unresolved challenge freezes voting, queueing and
+    /// execution until the challenge window lapses. Keeps the asserted
+    /// "Proposal challenged" reason in one place.
+    function _requireChallengeWindowOpen(Proposal storage proposal) internal view {
+        require(!proposal.challenged || block.timestamp > proposal.challengeEnd, "Proposal challenged");
+    }
+
+    /// Shared guard: EMERGENCY_ACTION / PROTOCOL_UPGRADE proposals need
+    /// multiSigRequired approvals from current signers before they may be
+    /// queued or executed.
+    function _requireMultiSigIfCritical(
+        uint256 proposalId,
+        Proposal storage proposal
+    ) internal view {
+        if (
+            proposal.proposalType == ProposalType.EMERGENCY_ACTION ||
+            proposal.proposalType == ProposalType.PROTOCOL_UPGRADE
+        ) {
+            require(getMultiSigApprovals(proposalId) >= multiSigRequired, "Insufficient multi-sig approvals");
+        }
+    }
+
     /**
      * @dev Multi-sig approval for critical proposals
      * @param proposalId ID of the proposal
      */
     function approveMultiSig(uint256 proposalId) external {
-        require(multiSigSigners[msg.sender], "Not a multi-sig signer");
+        if (!multiSigSigners[msg.sender]) revert NotMultiSigSigner();
         require(!multiSigApprovals[proposalId][msg.sender], "Already approved");
 
         multiSigApprovals[proposalId][msg.sender] = true;
-        multiSigApprovalCount[proposalId] += 1;
+        multiSigApprovalList[proposalId].push(msg.sender);
         emit MultiSigApproval(proposalId, msg.sender);
     }
 
@@ -543,7 +606,10 @@ contract AgentDAO is
         VotingSnapshot storage snapshot = votingSnapshots[snapshotId];
         // #1117: real checkpointed power — the per-voter map was never
         // written, so votes always reverted. The token is IVotes.
-        return IVotes(address(governanceToken)).getPastVotes(voter, snapshot.blockNumber);
+        // #3586: the Governor clock is the token's TIMESTAMP clock, so
+        // the lookup timepoint is snapshot.timestamp (was blockNumber
+        // under the never-deployed block-clock assumption).
+        return IVotes(address(governanceToken)).getPastVotes(voter, snapshot.timestamp);
     }
 
     /**
@@ -578,23 +644,17 @@ contract AgentDAO is
         // #3591: accept Succeeded OR Queued — with GovernorTimelockControl
         // a passed proposal must be queued before the timelock delay
         // elapses, so requiring Succeeded made every execute dead.
-        require(
-            st == ProposalState.Succeeded || st == ProposalState.Queued,
-            "AgentDAO: proposal not successful"
-        );
+        if (st != ProposalState.Succeeded && st != ProposalState.Queued) revert ProposalNotSuccessful();
         // #1117: a proposal still inside its challenge window must not
         // execute through either entrypoint.
-        require(!proposal.challenged || block.number > proposal.challengeEnd, "Proposal challenged");
+        _requireChallengeWindowOpen(proposal);
         // #3595 rework: an unresolved challenge must not let execution
         // settle the proposer bond while the challenger bond is still
         // pending an owner ruling — block until resolved or timed out.
         _expireUnresolvedChallenge(proposal);
 
         // Check multi-sig for critical proposals
-        if (proposal.proposalType == ProposalType.EMERGENCY_ACTION ||
-            proposal.proposalType == ProposalType.PROTOCOL_UPGRADE) {
-            require(getMultiSigApprovals(proposalId) >= multiSigRequired, "Insufficient multi-sig approvals");
-        }
+        _requireMultiSigIfCritical(proposalId, proposal);
 
         proposal.executed = true;
         super.execute(
@@ -623,7 +683,17 @@ contract AgentDAO is
      * @return approvalCount Number of multi-sig approvals
      */
     function getMultiSigApprovals(uint256 proposalId) public view returns (uint256) {
-        return multiSigApprovalCount[proposalId];
+        // #3601: count only approvals from CURRENT signers — removing a
+        // signer must not leave their past approvals counting toward the
+        // threshold.
+        address[] storage approvals = multiSigApprovalList[proposalId];
+        uint256 count;
+        for (uint256 i = 0; i < approvals.length; i++) {
+            if (multiSigSigners[approvals[i]]) {
+                count++;
+            }
+        }
+        return count;
     }
 
     /**
@@ -662,28 +732,13 @@ contract AgentDAO is
         return activeProposals;
     }
 
-    // Required overrides
-    // #3611: the constant-returning overrides are gone — these forward to
-    // GovernorSettings storage (same constructor values, now owner-tunable
-    // via the GovernorSettings setters instead of shadowing them).
-    function votingDelay()
-        public
-        view
-        override(Governor, GovernorSettings)
-        returns (uint256)
-    {
-        return GovernorSettings.votingDelay();
-    }
-
-    function votingPeriod()
-        public
-        view
-        override(Governor, GovernorSettings)
-        returns (uint256)
-    {
-        return GovernorSettings.votingPeriod();
-    }
-
+    // #3611: the constant-returning overrides are gone — votingDelay,
+    // votingPeriod and quorum are inherited straight from GovernorSettings /
+    // GovernorVotesQuorumFraction (Governor declares them bodyless-virtual,
+    // so the extension bodies are unambiguous). proposalThreshold, state,
+    // proposalNeedsQueuing and the timelock internals still need explicit
+    // overrides: Governor ships default bodies for them, so the extension
+    // overrides alone leave two candidate definitions.
     function proposalThreshold()
         public
         view
@@ -691,18 +746,6 @@ contract AgentDAO is
         returns (uint256)
     {
         return GovernorSettings.proposalThreshold();
-    }
-
-    // Same disambiguation for quorum: forward to GovernorVotesQuorumFraction
-    // (4% of getPastTotalSupply at the timepoint) instead of the old
-    // current-totalSupply override (#3611).
-    function quorum(uint256 timepoint)
-        public
-        view
-        override(Governor, GovernorVotesQuorumFraction)
-        returns (uint256)
-    {
-        return GovernorVotesQuorumFraction.quorum(timepoint);
     }
 
     function state(uint256 proposalId)
@@ -735,18 +778,13 @@ contract AgentDAO is
         // multi-sig gate, the challenge freeze and the typed-propose bond
         // by going straight to the timelock.
         Proposal storage proposal = proposals[proposalId];
-        require(proposal.proposer != address(0), "Unknown proposal");
-        require(!proposal.challenged || block.number > proposal.challengeEnd, "Proposal challenged");
+        _requireKnownProposal(proposal);
+        _requireChallengeWindowOpen(proposal);
         // #3595 rework: same unresolved-challenge block as execute() —
         // otherwise a queued op could run on the timelock while the
         // challenge bond is still pending an owner ruling.
         _expireUnresolvedChallenge(proposal);
-        if (
-            proposal.proposalType == ProposalType.EMERGENCY_ACTION ||
-            proposal.proposalType == ProposalType.PROTOCOL_UPGRADE
-        ) {
-            require(getMultiSigApprovals(proposalId) >= multiSigRequired, "Insufficient multi-sig approvals");
-        }
+        _requireMultiSigIfCritical(proposalId, proposal);
         return
             super._queueOperations(
                 proposalId,
@@ -796,7 +834,10 @@ contract AgentDAO is
      * @param signer Address of the new signer
      */
     function addMultiSigSigner(address signer) external onlyOwner {
+        if (signer == address(0)) revert InvalidSigner();
+        if (multiSigSigners[signer]) revert AlreadyASigner();
         multiSigSigners[signer] = true;
+        emit MultiSigSignerAdded(signer);
     }
 
     /**
@@ -804,7 +845,9 @@ contract AgentDAO is
      * @param signer Address to remove
      */
     function removeMultiSigSigner(address signer) external onlyOwner {
+        if (!multiSigSigners[signer]) revert NotASigner();
         multiSigSigners[signer] = false;
+        emit MultiSigSignerRemoved(signer);
     }
 
     /**
@@ -813,7 +856,11 @@ contract AgentDAO is
      * @param reputation New reputation score
      */
     function updateAgentReputation(address agent, uint256 reputation) external {
-        require(multiSigSigners[msg.sender], "Not authorized");
+        if (!multiSigSigners[msg.sender]) revert NotAuthorized();
+        // #3601: reputation multiplies voting power — an unbounded value
+        // overflow-reverts the agent's vote in applyReputationBonus.
+        require(reputation <= MAX_AGENT_REPUTATION, "Reputation too high");
         agentWallets[agent].reputation = reputation;
+        emit AgentReputationUpdated(agent, reputation);
     }
 }

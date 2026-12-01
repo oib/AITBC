@@ -23,6 +23,7 @@ from __future__ import annotations
 import json
 import os
 import threading
+import time
 from types import SimpleNamespace
 
 import pytest
@@ -72,24 +73,31 @@ def test_crash_before_rename_keeps_previous_file_and_rolls_back_memory(tmp_path,
 
     assert path.read_text() == good  # the previous good file is untouched
     assert j.votes_at(2, "0xv") == []  # no phantom vote in memory
-    assert (tmp_path / "vj.json.tmp").exists()  # the torn temp is left behind...
+    # #3137: the pid-unique tmp is unlinked even on a mid-write crash — no litter.
+    assert not list(tmp_path.glob("*.tmp"))
     # ...and a restart sees exactly the durable state
     assert [v.block_hash for v in VoteJournal(CHAIN, path).votes_at(1, "0xv")] == ["0xaaaa"]
     assert VoteJournal(CHAIN, path).votes_at(2, "0xv") == []
 
 
-def test_stale_tmp_file_is_overwritten_by_the_next_write(tmp_path):
+def test_stale_tmp_file_is_swept_by_the_next_write(tmp_path):
+    """#3137: a crashed writer's ``<name>.<pid>.tmp`` (or legacy ``<name>.tmp``)
+    older than the staleness bound is removed by the next write."""
     path = tmp_path / "vj.json"
-    (tmp_path / "vj.json.tmp").write_text("{garbage from a crashed writer")
+    stale = tmp_path / "vj.json.424242.tmp"
+    stale.write_text("{garbage from a crashed writer")
+    old = time.time() - 7200
+    os.utime(stale, (old, old))
     j = VoteJournal(CHAIN, path)
     assert j.record(1, "0xv", "0xaaaa", KIND_ATTEST, now=T0) is True
-    assert not (tmp_path / "vj.json.tmp").exists()
+    assert not stale.exists()
+    assert not list(tmp_path.glob("vj.json.*.tmp"))
     assert len(_rows(path)) == 1
 
 
 def test_fsync_failure_refuses_the_vote(tmp_path, monkeypatch):
     j = VoteJournal(CHAIN, tmp_path / "vj.json")
-    monkeypatch.setattr(vote_journal.os, "fsync", lambda fd: (_ for _ in ()).throw(OSError("EIO")))
+    monkeypatch.setattr(os, "fsync", lambda fd: (_ for _ in ()).throw(OSError("EIO")))
     with pytest.raises(VoteJournalError):
         j.record(1, "0xv", "0xaaaa", KIND_ATTEST)
     assert j.height_count() == 0
@@ -240,7 +248,7 @@ def test_justification_round_trips_through_a_restart(tmp_path):
 def test_file_is_written_with_fsync_before_rename(tmp_path, monkeypatch):
     order: list[str] = []
     real_fsync = os.fsync
-    monkeypatch.setattr(vote_journal.os, "fsync", lambda fd: (order.append("fsync"), real_fsync(fd))[1])
+    monkeypatch.setattr(os, "fsync", lambda fd: (order.append("fsync"), real_fsync(fd))[1])
     real_replace = type(tmp_path).replace
     monkeypatch.setattr(type(tmp_path), "replace", lambda self, t: (order.append("rename"), real_replace(self, t))[1])
     VoteJournal(CHAIN, tmp_path / "vj.json").record(1, "0xv", "0xaaaa", KIND_ATTEST, now=T0)

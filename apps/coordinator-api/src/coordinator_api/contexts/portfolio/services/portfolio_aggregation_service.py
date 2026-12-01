@@ -41,13 +41,12 @@ class PortfolioAggregationService:
         self.exchange_service_url = os.getenv("EXCHANGE_SERVICE_URL", "http://localhost:8106")
         self.market_service_url = market_getenv("MARKET_SERVICE_URL", "http://localhost:8102")
         self.trading_service_url = os.getenv("TRADING_SERVICE_URL", "http://localhost:8104")
-        self.ai_service_url = os.getenv("AI_SERVICE_URL", "http://localhost:8005")
         # Wallet admin routes (/v1/wallets) require X-API-Key = WALLET_API_KEY,
         # with COORDINATOR_API_KEY as the documented shared fallback.
         self._wallet_api_key = os.getenv("WALLET_API_KEY") or os.getenv("COORDINATOR_API_KEY") or ""
-        # The AI engine expects ``Authorization: Bearer $AI_ENGINE_API_KEY``
-        # (ai-engine/src/ai_service.py verify_auth).
-        self._ai_api_key = os.getenv("AI_ENGINE_API_KEY") or ""
+        # #3753: the trade-signal stub app is retired — the AI engine on :8005
+        # is the aitbc_ai job service, which has no trade-signal route. The
+        # AI-signal aggregation path is removed with it.
         # Trading routes sit behind X-Trading-Api-Key = TRADING_API_KEY
         # (trading_service/dependencies.py require_trading_api_key).
         self._trading_api_key = os.getenv("TRADING_API_KEY") or ""
@@ -64,17 +63,14 @@ class PortfolioAggregationService:
 
         Returns:
             Unified portfolio data containing wallet balances, exchange rates,
-            market stats, trading analytics, and AI signals
+            market stats, and trading analytics
         """
         try:
             wallet_data = await self._get_wallet_balances(agent_address, allowed_addresses)
             exchange_data = await self._get_exchange_rates()
             market_data = await self._get_market_stats()
             trading_data = await self._get_trading_analytics(agent_address)
-            ai_data = await self._get_ai_trade_signals()
-            portfolio_summary = self._calculate_portfolio_summary(
-                wallet_data, exchange_data, market_data, trading_data, ai_data
-            )
+            portfolio_summary = self._calculate_portfolio_summary(wallet_data, exchange_data, market_data, trading_data)
             return {
                 "timestamp": datetime.now(UTC).isoformat(),
                 "agent_address": agent_address,
@@ -82,7 +78,6 @@ class PortfolioAggregationService:
                 "exchange": exchange_data,
                 "market": market_data,
                 "trading": trading_data,
-                "ai_signals": ai_data,
                 "summary": portfolio_summary,
             }
         except _OPS_ERRORS as e:
@@ -208,54 +203,12 @@ class PortfolioAggregationService:
             logger.error("Error fetching trading analytics: %s", str(e))
             return {"error": str(e)}
 
-    async def _get_ai_trade_signals(self) -> dict[str, Any]:
-        """Fetch AI trade signals from AI service.
-
-        The AI engine is a simulation placeholder — it only answers when the
-        operator sets ``AI_ENGINE_ALLOW_SIMULATION=true``, and its payload is
-        labelled ``simulated: true``. We propagate that label verbatim so the
-        aggregate cannot launder fabricated signals as real ones.
-        """
-        try:
-            response = await self.http_client.post(
-                f"{self.ai_service_url}/api/ai/trade",
-                json={"symbol": "AITBC/ETH", "strategy": "ai_enhanced"},
-                headers={"Authorization": f"Bearer {self._ai_api_key}"} if self._ai_api_key else None,
-            )
-            if response.status_code == 200:
-                data = response.json()
-                if data.get("status") == "success" and "decision" in data:
-                    decision = data["decision"]
-                    return {
-                        "simulated": bool(data.get("simulated", False)),
-                        "notice": data.get("notice"),
-                        "signals": [
-                            {
-                                "symbol": decision.get("symbol"),
-                                "signal": decision.get("signal"),
-                                "confidence": decision.get("confidence"),
-                                "price": decision.get("price"),
-                                "reasoning": decision.get("reasoning"),
-                                "timestamp": decision.get("timestamp"),
-                            }
-                        ],
-                    }
-                else:
-                    return {"signals": [], "error": data.get("message") or "Invalid response format"}
-            else:
-                logger.warning("AI service returned status %s", response.status_code)
-                return {"signals": [], "error": "AI service unavailable"}
-        except _OPS_ERRORS as e:
-            logger.error("Error fetching AI signals: %s", str(e))
-            return {"signals": [], "error": str(e)}
-
     def _calculate_portfolio_summary(
         self,
         wallet_data: dict[str, Any],
         exchange_data: dict[str, Any],
         market_data: dict[str, Any],
         trading_data: dict[str, Any],
-        ai_data: dict[str, Any],
     ) -> dict[str, Any]:
         """Calculate portfolio summary metrics from aggregated data"""
         try:
@@ -274,10 +227,6 @@ class PortfolioAggregationService:
             total_trades = trading_data.get("total_trades", 0)
             completed_trades = trading_data.get("completed_trades", 0)
             success_rate = completed_trades / total_trades * 100 if total_trades > 0 else 0
-            signals = ai_data.get("signals", [])
-            avg_signal_confidence = 0.0
-            if signals:
-                avg_signal_confidence = sum(s.get("confidence", 0) for s in signals) / len(signals)
             return {
                 "total_aitbc_balance": total_aitbc_balance,
                 "eth_equivalent": eth_value,
@@ -290,11 +239,6 @@ class PortfolioAggregationService:
                     "total_trades": total_trades,
                     "completed_trades": completed_trades,
                     "success_rate": success_rate,
-                },
-                "ai_signal_summary": {
-                    "total_signals": len(signals),
-                    "average_confidence": avg_signal_confidence,
-                    "simulated": bool(ai_data.get("simulated", False)),
                 },
             }
         except _OPS_ERRORS as e:

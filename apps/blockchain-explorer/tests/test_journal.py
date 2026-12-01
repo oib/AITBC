@@ -4,6 +4,8 @@
 validation and the aitbc-only filter are what get exercised.
 """
 
+import time
+
 import pytest
 from fastapi.testclient import TestClient
 
@@ -165,7 +167,7 @@ def test_text_error_levels_map_down_to_err(client, monkeypatch):
 def test_real_run_merges_priority_and_grep_passes(monkeypatch):
     calls = []
 
-    def fake_jctl(extra, since_minutes, limit):
+    def fake_jctl(extra, since_minutes, limit, **_kw):
         calls.append(extra[0])
         if extra[0] == "-p":
             return [_record("init.scope", priority=3)]
@@ -181,7 +183,7 @@ def test_real_run_dedupes_overlapping_passes(monkeypatch):
     shared = _record("aitbc-x.service", message="[ERROR] e", priority=6)
     shared["__CURSOR"] = "s=c1"
 
-    def fake_jctl(extra, since_minutes, limit):
+    def fake_jctl(extra, since_minutes, limit, **_kw):
         return [shared]  # both passes return the same entry
 
     monkeypatch.setattr(journal_mod, "_journalctl", fake_jctl)
@@ -290,6 +292,43 @@ def test_journal_recent_cache_key_includes_params(client, monkeypatch):
     client.get("/api/journal/recent?unit=aitbc-y")
     client.get("/api/journal/recent?priority=err")
     assert calls == ["aitbc-x.service", "aitbc-y.service", None]
+
+
+def test_journal_snapshot_reused_across_limits_and_since_bucket(client, monkeypatch):
+    now_us = int(time.time()) * 1_000_000
+    calls = []
+
+    def fake(priority, since_minutes, limit, unit):
+        calls.append(since_minutes)
+        return [
+            _record("aitbc-x.service", "new", ts_us=now_us - 10_000_000),
+            _record("aitbc-x.service", "middle", ts_us=now_us - 90_000_000),
+            _record("aitbc-x.service", "old", ts_us=now_us - 270_000_000),
+        ]
+
+    monkeypatch.setattr(journal_mod, "_run_journalctl", fake)
+    monkeypatch.setattr(journal_mod, "_journald_reachable", lambda: True)
+    for window, limit, expected in [(4, 1, ["new"]), (4, 3, ["new", "middle"]), (3, 2, ["new", "middle"])]:
+        body = client.get("/api/journal/recent", params={"since_minutes": window, "limit": limit}).json()
+        assert [entry["message"] for entry in body["entries"]] == expected
+        assert body["count"] == len(expected)
+    assert calls == [5]
+
+
+def test_journal_cache_evicts_least_recently_used_snapshot(client, monkeypatch):
+    monkeypatch.setattr(journal_mod, "_RECENT_CACHE_MAX", 2)
+    calls = []
+
+    def fake(priority, since_minutes, limit, unit):
+        calls.append(unit)
+        return []
+
+    monkeypatch.setattr(journal_mod, "_run_journalctl", fake)
+    monkeypatch.setattr(journal_mod, "_journald_reachable", lambda: True)
+    for unit in ("aitbc-a", "aitbc-b", "aitbc-a", "aitbc-c", "aitbc-a", "aitbc-b"):
+        response = client.get("/api/journal/recent", params={"unit": unit})
+        assert response.status_code == 200
+    assert calls == ["aitbc-a.service", "aitbc-b.service", "aitbc-c.service", "aitbc-b.service"]
 
 
 def test_journal_counts_prometheus_down(client, monkeypatch):

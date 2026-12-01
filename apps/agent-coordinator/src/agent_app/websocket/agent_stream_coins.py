@@ -33,6 +33,7 @@ from uuid import uuid4
 from fastapi import WebSocket
 
 from aitbc.constants import BLOCKCHAIN_RPC_URL
+from aitbc.crypto.transaction_service import FAUCET_SIGNER_LOCK
 from aitbc.utils.units import ait_to_units, format_ait
 
 from . import agent_stream as _agent_stream
@@ -548,7 +549,7 @@ async def _pending_coin_response(
 
 
 def _wallet_mismatch_response(
-    sender: str, wallet_address: str, connection_manager: ConnectionManager
+    sender: str, wallet_address: str, connection_manager: ConnectionManager, websocket: WebSocket | None = None
 ) -> dict[str, Any] | None:
     """Phase C payout-address gate. ``None`` means the request may proceed.
 
@@ -557,14 +558,15 @@ def _wallet_mismatch_response(
     principal proved it controls. An unauthenticated connection (or an
     operator principal, which carries no wallet) cannot name an address;
     advisory logs ``coin_wallet_mismatch`` and allows; disabled keeps the
-    pre-auth behaviour.
+    pre-auth behaviour. The wallet is resolved on the socket the frame
+    arrived on — per-(agent, stream) since #3426.
     """
     from ..config import settings
 
     mode = settings.agent_msg_signature_mode
     if mode == "disabled":
         return None
-    auth_wallet = connection_manager.connection_wallets.get(sender)
+    auth_wallet = connection_manager.wallet_for(sender, websocket)
     if _wallet_match(auth_wallet, wallet_address):
         return None
     logger.warning(
@@ -591,18 +593,21 @@ def _sign_submit_claim(wallet_address: str, amount: int, claim_id: str) -> tuple
     (#3402) — the ledger must never show FAILED for a payout that may have
     landed.
     """
-    transaction = _agent_stream.TransactionService().generate_signed_transaction(wallet_address, amount)
-    if not transaction:
-        _finish_claimed_coin_request(claim_id, "", failed=True)
-        return "", {"action": "coin_request_failed", "error": "Failed to generate signed transaction"}
+    # FAUCET_SIGNER_LOCK serialises nonce read→sign→submit against the
+    # /execute path — both draw on the same faucet account (#3407).
+    with FAUCET_SIGNER_LOCK:
+        transaction = _agent_stream.TransactionService().generate_signed_transaction(wallet_address, amount)
+        if not transaction:
+            _finish_claimed_coin_request(claim_id, "", failed=True)
+            return "", {"action": "coin_request_failed", "error": "Failed to generate signed transaction"}
 
-    # #3402: record the attempt nonce on the claim BEFORE submit — if the
-    # outcome comes back ambiguous the row keeps enough to reconcile by
-    # nonce, the same convention /execute uses (#851).
-    if transaction.get("nonce") is not None:
-        _annotate_claim_nonce(claim_id, transaction["nonce"])
+        # #3402: record the attempt nonce on the claim BEFORE submit — if the
+        # outcome comes back ambiguous the row keeps enough to reconcile by
+        # nonce, the same convention /execute uses (#851).
+        if transaction.get("nonce") is not None:
+            _annotate_claim_nonce(claim_id, transaction["nonce"])
 
-    result = _agent_stream._submit_transaction(transaction)
+        result = _agent_stream._submit_transaction(transaction)
     outcome = result.get("_outcome") if isinstance(result, dict) else None
     if outcome is None:
         # Test doubles return the bare node payload — infer the old contract.
@@ -818,7 +823,7 @@ async def request_coins_handler(
         if not wallet_address or wallet_address == "unknown":
             return {"action": "coin_request_failed", "error": "No wallet address provided"}
 
-        gate = _wallet_mismatch_response(sender, wallet_address, connection_manager)
+        gate = _wallet_mismatch_response(sender, wallet_address, connection_manager, websocket)
         if gate is not None:
             return gate
 

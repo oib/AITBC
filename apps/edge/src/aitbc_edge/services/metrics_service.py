@@ -3,6 +3,7 @@
 from typing import Any
 from uuid import uuid4
 
+from sqlalchemy.exc import IntegrityError
 from sqlmodel import delete, select
 
 from ..schemas.metrics import EdgeMetrics
@@ -20,13 +21,19 @@ class MetricsService:
     async def record_metrics(self, gpu_id: str, metrics: dict[str, Any]) -> dict[str, Any]:
         """Record edge metrics"""
         async with get_session() as session:
-            metric_id = f"metric_{uuid4().hex[:8]}"
-
-            metric = EdgeMetrics(metric_id=metric_id, gpu_id=gpu_id, metrics_data=metrics)
-            session.add(metric)
-            await session.commit()
-
-            return {"success": True, "metric_id": metric_id, "message": f"Metrics {metric_id} recorded"}
+            for attempt in range(3):
+                metric_id = f"metric_{uuid4().hex}"
+                metric = EdgeMetrics(metric_id=metric_id, gpu_id=gpu_id, metrics_data=metrics)
+                session.add(metric)
+                try:
+                    await session.commit()
+                except IntegrityError:
+                    await session.rollback()
+                    if attempt == 2:
+                        raise
+                else:
+                    return {"success": True, "metric_id": metric_id, "message": f"Metrics {metric_id} recorded"}
+            raise RuntimeError("unreachable")
 
     async def get_metrics(self, metric_id: str) -> dict[str, Any] | None:
         """Get metric details"""

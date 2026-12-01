@@ -191,26 +191,19 @@ def test_peers_success(runner, mock_client):
     mock_client.get.assert_called_once_with("/api/v1/agent/messages/discover", headers=None)
 
 
-def test_display_ws_url_strips_token():
-    """#1942: the bearer JWT in the WS URL must never reach stdout."""
-    from aitbc_cli.commands.agent import _display_ws_url
+def test_build_ws_url_carries_no_credential():
+    """#3427: the WS URL must never carry the bearer JWT — it travels in the
+    first auth frame, so proxy access logs cannot record it."""
+    from aitbc_cli.commands.agent import _build_ws_url
 
-    url = "wss://hub.example.net/agent/api/v1/agent/messages/stream?agent_id=follower&token=eyJhbGciOi.secret"
-    display = _display_ws_url(url)
-    assert "token=" not in display
-    assert "eyJhbGciOi" not in display
-    assert display == "wss://hub.example.net/agent/api/v1/agent/messages/stream?agent_id=follower"
-
-
-def test_display_ws_url_no_token_passthrough():
-    from aitbc_cli.commands.agent import _display_ws_url
-
-    url = "ws://localhost:8107/api/v1/agent/messages/stream?agent_id=follower"
-    assert _display_ws_url(url) == url
+    url = _build_ws_url("https://hub.example.net", "follower")
+    assert url == "wss://hub.example.net/api/v1/agent/messages/stream?agent_id=follower"
+    assert "token=" not in url
 
 
-def test_display_ws_url_token_only_query():
-    from aitbc_cli.commands.agent import _display_ws_url
+def test_build_ws_url_http_scheme():
+    from aitbc_cli.commands.agent import _build_ws_url
 
-    url = "wss://h.example/stream?token=abc"
-    assert _display_ws_url(url) == "wss://h.example/stream"
+    assert _build_ws_url("http://localhost:8107", "follower") == (
+        "ws://localhost:8107/api/v1/agent/messages/stream?agent_id=follower"
+    )

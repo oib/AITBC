@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import asyncio
 import os
+from decimal import Decimal
 from typing import Annotated, Any
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Request, status
@@ -67,6 +68,14 @@ _OPS_ERRORS = (
 # because the GPU purchase path and existing clients still price jobs directly; an
 # operator who wants every paid job to trace back to a published quote turns it on.
 _OFFER_REQUIRE = os.getenv("COORDINATOR_REQUIRE_OFFER", "false").lower() == "true"
+
+# PAYMENT-FLOOR-WEDGE-1 (#3125): the payment API refuses amounts below
+# 0.0001 AITBC (the JobPaymentCreate/PaymentRequest validators), so a job
+# created under that floor can never secure its escrow — it would sit
+# pending until TTL with no path to execution. The submit path refuses it
+# symmetrically. Checked after offer resolution because _apply_offer_quote
+# injects quote.total via model_copy, which bypasses schema validators.
+_MIN_JOB_PAYMENT_AMOUNT = Decimal("0.0001")
 
 
 async def _apply_offer_quote(req: JobCreate) -> tuple[JobCreate, OfferQuote | None]:
@@ -158,6 +167,22 @@ async def submit_job(
     return view
 
 
+def _require_payment_floor(req: JobCreate) -> None:
+    """Refuse a priced job below the payment API's minimum (#3125).
+
+    A positive ``payment_amount`` under 0.0001 AITBC can never be paid —
+    ``JobPaymentCreate`` rejects it — so the job would wedge pending until
+    TTL. ``None``/non-positive amounts stay untouched: they are the
+    unpriced path the market quote flow relies on.
+    """
+    amount = req.payment_amount
+    if amount is not None and Decimal("0") < amount < _MIN_JOB_PAYMENT_AMOUNT:
+        raise HTTPException(
+            status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+            detail=f"payment_amount {amount} is below the minimum payable amount of {_MIN_JOB_PAYMENT_AMOUNT} AITBC",
+        )
+
+
 def _require_priced_gpu_compute(req: JobCreate) -> None:
     """Refuse a gpu_compute job that carries no usable price.
 
@@ -221,6 +246,7 @@ async def _submit_job_impl(
     user: AdminOrClientDep,
 ) -> JobView:
     req, quote = await _apply_offer_quote(req)
+    _require_payment_floor(req)
     _require_priced_gpu_compute(req)
     _require_zk_circuit_model(req)
 

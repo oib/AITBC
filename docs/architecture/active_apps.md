@@ -44,7 +44,7 @@ This document lists AITBC applications and their status. Per-app dates were drop
 **Status**: deployed (aitbc-api-gateway is in the live fleet)
 **Purpose**: AI model training and inference
 **Maintainer**: @aitbc-public
-**Service Files**: `aitbc-ai.service`, `aitbc-learning.service`, `aitbc-modality-optimization.service`, `aitbc-multimodal.service`
+**Service Files**: `aitbc-ai.service`
 
 ### Whisper
 

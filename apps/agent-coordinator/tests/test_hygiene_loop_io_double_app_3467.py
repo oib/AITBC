@@ -145,6 +145,7 @@ class TestSingleAppBuild:
             captured["kwargs"] = kwargs
 
         monkeypatch.setattr(main_mod.uvicorn, "run", fake_run)
+        monkeypatch.setattr(main_mod.settings, "host", "127.0.0.1")
         monkeypatch.delenv("UVICORN_RELOAD", raising=False)
 
         main_mod.main()

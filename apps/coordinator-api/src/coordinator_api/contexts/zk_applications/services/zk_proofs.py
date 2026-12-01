@@ -196,16 +196,6 @@ VERIFICATION_DISABLED = (
     "whoever holds the setup secret forge proofs that verify."
 )
 
-#: Circuits that expose a "success" public output in addition to the Groth16 proof itself.
-#: The value is the index of that signal in the public-signals array, or ``-1`` to mean
-#: the last public signal (used when the success flag is appended after other public outputs).
-CIRCUIT_SUCCESS_SIGNALS: dict[str, int | None] = {
-    "ml_inference_verification": 0,  # output ``verified`` is the only public signal
-    "ml_training_verification": -1,  # ``training_complete`` is the last public signal
-    "modular_ml_components": -1,  # ``training_complete`` is the last public signal
-    "receipt_public": None,
-}
-
 
 def _resolve_proving_key(circuits_dir: Path, circuit: str) -> Path | None:
     """Return the highest-numbered contribution for ``circuit``, or None if unusable.
@@ -360,29 +350,10 @@ def _vkey_shape_mismatch(vkey: dict, declared: int, vkey_path: Path, export_it: 
     return None
 
 
-def _computation_correct(circuit_name: str, public_signals: list[str], is_verified: bool) -> bool:
-    """Evaluate the circuit's success signal, if it declares one.
-
-    No success signal: a verified Groth16 proof only shows that the statement
-    selected by the public inputs is internally consistent. It does not, on its
-    own, show that the statement is the one the coordinator wanted (e.g.
-    receipt_public only proves hash consistency; receipt_model needs
-    public-signal binding in verify_model_proof).
-    """
-    success_index = CIRCUIT_SUCCESS_SIGNALS.get(circuit_name)
-    if not is_verified or success_index is None:
-        return False
-    if success_index == -1:
-        success_value = public_signals[-1] if public_signals else None
-    else:
-        success_value = public_signals[success_index] if len(public_signals) > success_index else None
-    return success_value == "1"
-
-
 class ZKProofService:
     """Service for generating zero-knowledge proofs for receipts and ML operations"""
 
-    def __init__(self, circuits_dir: Path | None = None) -> None:
+    def __init__(self, circuits_dir: Path | None = None, *, include_experimental_ml: bool = False) -> None:
         # V23-26: artifacts exist in two trees — this in-package copy (what the
         # service loads; artifacts from its own ceremony) and apps/zk-circuits/
         # (the build workspace, which has its own zkeys/vkeys). Sources are kept
@@ -391,36 +362,17 @@ class ZKProofService:
         # deployments are unaffected.
         configured = os.getenv("COORDINATOR_ZK_CIRCUITS_DIR")
         self.circuits_dir = circuits_dir or (Path(configured) if configured else Path(__file__).parent.parent / "zk-circuits")
+        circuit_names: tuple[str, ...] = ("receipt_model", "receipt_public")
+        if include_experimental_ml:
+            # For offline circuit tests only; the coordinator never enables these circuits.
+            circuit_names += ("ml_inference_verification", "ml_training_verification", "modular_ml_components")
         self.circuits = {
-            "receipt_model": {
-                "zkey_path": _resolve_proving_key(self.circuits_dir, "receipt_model"),
-                "wasm_path": self.circuits_dir / "receipt_model_js" / "receipt_model.wasm",
-                "vkey_path": self.circuits_dir / "receipt_model_js" / "verification_key.json",
-            },
-            "receipt_public": {
-                "zkey_path": _resolve_proving_key(self.circuits_dir, "receipt_public"),
-                "wasm_path": self.circuits_dir / "receipt_public_js" / "receipt_public.wasm",
-                "vkey_path": self.circuits_dir / "receipt_public_js" / "verification_key.json",
-            },
-            "ml_inference_verification": {
-                "zkey_path": _resolve_proving_key(self.circuits_dir, "ml_inference_verification"),
-                "wasm_path": self.circuits_dir / "ml_inference_verification_js" / "ml_inference_verification.wasm",
-                "vkey_path": self.circuits_dir / "ml_inference_verification_js" / "verification_key.json",
-            },
-            "ml_training_verification": {
-                "zkey_path": _resolve_proving_key(self.circuits_dir, "ml_training_verification"),
-                "wasm_path": self.circuits_dir / "ml_training_verification_js" / "ml_training_verification.wasm",
-                "vkey_path": self.circuits_dir / "ml_training_verification_js" / "verification_key.json",
-            },
-            "modular_ml_components": {
-                "zkey_path": _resolve_proving_key(self.circuits_dir, "modular_ml_components"),
-                "wasm_path": self.circuits_dir / "modular_ml_components_js" / "modular_ml_components.wasm",
-                # The other three read their key from `<circuit>_js/`, which is where snarkjs
-                # writes and where the .wasm already lives. This one pointed at the root of
-                # circuits_dir, a path no circuit's key occupies, so the circuit was withheld
-                # for a missing file that was never going to be there (V23-91).
-                "vkey_path": self.circuits_dir / "modular_ml_components_js" / "verification_key.json",
-            },
+            name: {
+                "zkey_path": _resolve_proving_key(self.circuits_dir, name),
+                "wasm_path": self.circuits_dir / f"{name}_js" / f"{name}.wasm",
+                "vkey_path": self.circuits_dir / f"{name}_js" / "verification_key.json",
+            }
+            for name in circuit_names
         }
         # V23-46: `available_circuits` holds only circuits that passed every check, so its
         # paths are never None -- but `circuits` above is inferred as `Path | None` because
@@ -615,8 +567,8 @@ class ZKProofService:
 
         The key is chosen by ``circuit_name`` from the circuits on disk. It is deliberately
         **not** a parameter: this method used to accept a caller-supplied
-        ``verification_key`` and verify against it, which the ``/zk/verify`` and
-        ``/zk/ml/verify/*`` endpoints exposed straight through to the network. Anyone could
+        ``verification_key`` and verify against it, which the ``/zk/verify`` endpoint and
+        the now-retired ML verify routes exposed straight through to the network. Anyone could
         generate their own Groth16 keypair, prove any statement they liked, submit proof and
         key together, and be told ``verified: true``. A verifier that accepts the verifier's
         key from the party being verified is not checking anything.
@@ -661,8 +613,7 @@ class ZKProofService:
                     "privacy_preserved": False,
                     "error": error,
                 }
-            computation_correct = _computation_correct(circuit_name, public_signals, is_verified)
-            return {"verified": is_verified, "computation_correct": computation_correct, "privacy_preserved": is_verified}
+            return {"verified": is_verified, "computation_correct": False, "privacy_preserved": is_verified}
         except _OPS_ERRORS as e:
             logger.error("Failed to verify proof: %s", e)
             return {"verified": False, "error": str(e)}

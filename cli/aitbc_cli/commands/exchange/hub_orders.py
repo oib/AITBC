@@ -212,7 +212,9 @@ def _funding_hint(result: dict[str, Any]) -> None:
             f"{funding.get('bridge_eth_address')} with the input-data tag "
             f"'{funding.get('tag')}' — the deposit monitor records it "
             "exchange_prepay and the settlement monitor credits your "
-            "prepaid balance."
+            "prepaid balance. Send from an EOA directly: contract wallets, "
+            "account-abstraction and batch senders are invisible to the "
+            "deposit watcher (#3702)."
         )
     elif funding.get("type") == "ait_lock":
         payload = funding.get("payload") or f"sell_quote={result.get('id')}"

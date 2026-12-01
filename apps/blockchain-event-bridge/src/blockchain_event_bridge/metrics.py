@@ -9,18 +9,9 @@ events_received_total = Counter(
 
 events_processed_total = Counter("bridge_events_processed_total", "Total number of events processed", ["event_type", "status"])
 
-# Action metrics
-actions_triggered_total = Counter("bridge_actions_triggered_total", "Total number of actions triggered", ["action_type"])
-
-actions_failed_total = Counter("bridge_actions_failed_total", "Total number of actions that failed", ["action_type"])
-
 # Performance metrics
 event_processing_duration_seconds = Histogram(
     "bridge_event_processing_duration_seconds", "Time spent processing events", ["event_type"]
-)
-
-action_execution_duration_seconds = Histogram(
-    "bridge_action_execution_duration_seconds", "Time spent executing actions", ["action_type"]
 )
 
 # Queue metrics

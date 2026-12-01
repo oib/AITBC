@@ -78,6 +78,14 @@ if [ -n "${AITBC_EXTRA_EXTRAS:-}" ]; then
     EXTRAS="${EXTRAS}${EXTRAS:+ }${AITBC_EXTRA_EXTRAS}"
 fi
 
+# aitbc-whisper is an opt-in shop service (never auto-enabled by setup.sh):
+# add its dep extra only when this node actually runs it — signalled by the
+# service env file or an enabled unit — so the ctranslate2/onnxruntime
+# stack does not land on every follower (#3772).
+if [ -f /etc/aitbc/aitbc-whisper.env ] || systemctl is-enabled aitbc-whisper >/dev/null 2>&1; then
+    EXTRAS="${EXTRAS}${EXTRAS:+ }whisper"
+fi
+
 # Ensure a Poetry >=2.4.1 venv exists. If the venv is stale (e.g. created by
 # an older setup.sh with Poetry 1.8.x), re-run pip install --upgrade so
 # pyproject.toml's [project] / package-mode metadata is understood.

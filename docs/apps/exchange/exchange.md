@@ -176,7 +176,11 @@ flag off placement never emits a `funding` block and the monitors idle.
 - **BUY** (`eth_prepay`): `needed_eth`, `tag=EXCHANGE_DEPOSIT:<your address>`,
   `bridge_eth_address`. Send the ETH **on Sepolia** to the bridge wallet with
   that tag as the tx input data — `aitbc exchange order place` prints the
-  instruction when it applies.
+  instruction when it applies. Send from an EOA directly: the deposit
+  watcher only sees top-level transactions, so ETH routed through a
+  contract wallet, ERC-4337 account or batch sender never gets a ledger
+  row (the monitor's balance-delta reconcile alerts on the surplus, but
+  the deposit still must be reconciled by hand — #3702).
 - **SELL** (`ait_lock`): `escrow`, `payload=sell_quote=<order id>`,
   `required_ait` (amount + fee). Send a chain `TRANSFER` of at least that
   amount to the escrow account with that payload, **from the order owner's

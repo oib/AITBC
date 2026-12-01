@@ -59,7 +59,19 @@ def _registry_row(gpu_id: str) -> dict[str, Any] | None:
 
         async with get_session() as session:
             row = (await session.execute(select(GPURegistry).where(GPURegistry.id == gpu_id))).scalars().first()
-            return None if row is None else {"status": row.status, "price_per_hour": str(row.price_per_hour)}
+            return (
+                None
+                if row is None
+                else {
+                    "status": row.status,
+                    "price_per_hour": str(row.price_per_hour),
+                    "miner_id": row.miner_id,
+                    "model": row.model,
+                    "memory_gb": row.memory_gb,
+                    "region": row.region,
+                    "capabilities": row.capabilities,
+                }
+            )
 
     return asyncio.run(_run())
 
@@ -99,9 +111,9 @@ def test_valid_offer_still_accepted(client):
     assert client.calls == [_signed_tx(gpu_id)]
 
 
-def test_explicit_available_status_accepted(client):
-    gpu_id = "gpu_offer_avail"
-    resp = _post(client, gpu_id, status="available")
+def test_unsigned_status_is_ignored(client):
+    gpu_id = "gpu_offer_unsigned_status"
+    resp = _post(client, gpu_id, status="booked")
     assert resp.status_code == 200, resp.text
     assert _registry_row(gpu_id)["status"] == "available"  # type: ignore[index]
 
@@ -109,7 +121,7 @@ def test_explicit_available_status_accepted(client):
 @pytest.mark.parametrize("bad_status", ["booked", "in_use", "bogus", "offline"])
 def test_non_available_status_rejected(client, bad_status):
     gpu_id = f"gpu_offer_st_{bad_status}"
-    resp = _post(client, gpu_id, status=bad_status)
+    resp = _post(client, gpu_id, tx=_signed_tx(gpu_id, status=bad_status))
     assert resp.status_code == 400, resp.text
     assert _registry_row(gpu_id) is None
     assert client.calls == [], "invalid offer must be refused before chain submission"
@@ -123,6 +135,52 @@ def test_signed_payload_status_is_authoritative(client):
     assert resp.status_code == 400, resp.text
     assert _registry_row(gpu_id) is None
     assert client.calls == []
+
+
+@pytest.mark.parametrize("field", ["gpu_id", "miner_id"])
+def test_required_offer_identity_must_be_signed(client, field):
+    gpu_id = f"gpu_offer_unsigned_{field}"
+    tx = _signed_tx(gpu_id)
+    del tx["payload"][field]
+    resp = _post(client, gpu_id, tx=tx, offer_id=gpu_id, provider_node_id="unsigned-miner")
+    assert resp.status_code == 400, resp.text
+    assert client.calls == []
+    assert _registry_row(gpu_id) is None
+
+
+def test_unsigned_hardware_is_not_mirrored(client):
+    gpu_id = "gpu_offer_unsigned_fields"
+    tx = _signed_tx(gpu_id)
+    del tx["payload"]["region"]
+    del tx["payload"]["capabilities"]
+    resp = _post(
+        client,
+        gpu_id,
+        tx=tx,
+        offer_id=gpu_id,
+        provider_node_id="unsigned-miner",
+        specs={"model": "unsigned-model", "memory_gb": 1, "region": "unsigned-region", "capabilities": ["unsigned"]},
+    )
+    assert resp.status_code == 200, resp.text
+    assert client.calls == [tx]
+    row = _registry_row(gpu_id)
+    assert row is not None
+    assert row["miner_id"] == "miner-1"
+    assert row["model"] == "A100"
+    assert row["memory_gb"] == 80
+    assert row["region"] == ""
+    assert row["capabilities"] == []
+    assert row["status"] == "available"
+
+
+def test_non_registration_envelope_refused_before_relay(client):
+    gpu_id = "gpu_offer_wrong_type"
+    tx = _signed_tx(gpu_id)
+    tx["type"] = "TRANSFER"
+    resp = _post(client, gpu_id, tx=tx)
+    assert resp.status_code == 400, resp.text
+    assert client.calls == []
+    assert _registry_row(gpu_id) is None
 
 
 @pytest.mark.parametrize("bad_price", ["-5", "-0.00000001", "abc", "NaN", "Infinity", "1e30"])

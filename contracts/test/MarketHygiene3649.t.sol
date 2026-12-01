@@ -131,12 +131,12 @@ contract MarketHygiene3649Test is Test {
         vm.startPrank(consumer);
         token.approve(address(mv2), 100e18);
         uint256 subId = mv2.subscribeToCapability(id, type(uint256).max);
-        assertTrue(mv2.checkSubscription(id, subId));
+        assertTrue(mv2.checkSubscription(id, subId, consumer));
 
         vm.expectEmit(true, true, false, true);
         emit SubscriptionCancelled(subId, id, consumer);
         mv2.cancelSubscription(subId);
-        assertFalse(mv2.checkSubscription(id, subId));
+        assertFalse(mv2.checkSubscription(id, subId, consumer));
 
         vm.expectRevert("Subscription not active");
         mv2.cancelSubscription(subId);

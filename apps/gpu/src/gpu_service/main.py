@@ -3,6 +3,7 @@ GPU Service main application
 Manages GPU resource operations
 """
 
+import asyncio
 import os
 import subprocess
 
@@ -12,7 +13,7 @@ from contextlib import asynccontextmanager
 from decimal import Decimal, InvalidOperation
 from typing import Annotated, Any
 
-from fastapi import Depends, FastAPI, HTTPException
+from fastapi import Depends, FastAPI, HTTPException, Query
 from fastapi.responses import JSONResponse
 from pydantic import BaseModel
 from sqlalchemy.exc import SQLAlchemyError
@@ -32,7 +33,7 @@ from aitbc.middleware import (
 )
 
 from .config import settings  # noqa: E402
-from .domain.gpu_market import BOOKABLE_GPU_STATUSES  # noqa: E402
+from .domain.gpu_market import BOOKABLE_GPU_STATUSES, GPUArchitecture  # noqa: E402
 from .services.edge_gpu_service import EdgeGPUService, JobStateError, probe_cuda_version
 from .storage import get_session, init_db
 
@@ -99,7 +100,6 @@ _GPU_STATUS_TO_OFFER: dict[str, OfferStatus] = {
     "available": OfferStatus.AVAILABLE,
     "booked": OfferStatus.RESERVED,
     "online": OfferStatus.AVAILABLE,
-    "offline": OfferStatus.DELISTED,
     # AUDIT-EDGE-GPU-DELIST-RESURRECT (#2904): operator/deregister delists
     # get a terminal spelling outside BOOKABLE_GPU_STATUSES so the next
     # heartbeat cannot flip deliberately removed capacity back to
@@ -141,22 +141,17 @@ def _parse_price_per_hour(price_raw: Any) -> Decimal:
     return price
 
 
-def _validate_gpu_offer(payload: dict[str, Any], transaction_data: dict[str, Any]) -> tuple[str, Decimal] | JSONResponse:
+def _validate_gpu_offer(payload: dict[str, Any]) -> tuple[str, Decimal] | JSONResponse:
     """Validate a gpu_market offer before it writes a GPURegistry row (#1389).
 
     This path bypasses the OfferFSM validation PUT /v1/gpu/{id} applies. A
     registration is a new listing, so the only legal initial status is
     "available" — anything else ("booked", "bogus", ...) would persist a
     committed or off-vocabulary state no reservation flow produced. The
-    signed envelope's payload is authoritative; the outer transaction_data
-    fields are unsigned caller input consulted only for the status
-    fallback (constrained to 'available' below, so it cannot persist a
-    divergent state). price_per_hour must come from the signed payload —
-    an unsigned fallback would let the local listing diverge from the
-    on-chain offer (AUDIT-EDGE-GPU-OFFER-UNSIGNED-FALLBACK #2805). Returns
-    ``(status, price)`` or a 400 ``JSONResponse``.
+    signed payload is authoritative for price and status; unsigned outer
+    status is ignored. Returns ``(status, price)`` or a 400 ``JSONResponse``.
     """
-    offer_status = payload.get("status", transaction_data.get("status", "available"))
+    offer_status = payload.get("status", "available")
     if offer_status != "available":
         return JSONResponse(
             status_code=400,
@@ -184,14 +179,24 @@ def _validate_gpu_status_transition(current: str, new: str) -> str:
 
     Maps GPURegistry status strings to OfferStatus, validates the transition,
     and returns the new GPURegistry status string. Raises ValueError on invalid
-    transitions.
+    transitions or on status strings outside the OfferFSM map (#3715) — an
+    unknown current state must not be treated as AVAILABLE (that let a
+    deregistered GPU walk back to booked) and an unknown new status must not
+    be stored verbatim. ``offline`` is a local nonterminal liveness state;
+    the existing terminal ``deregistered`` state remains terminal.
     """
-    current_offer = _GPU_STATUS_TO_OFFER.get(current, OfferStatus.AVAILABLE)
+    if current == "offline" or new == "offline":
+        if current == "offline" and new in ("available", "online"):
+            return "available"
+        if current == "offline" and new == "deregistered":
+            return "deregistered"
+        if current in BOOKABLE_GPU_STATUSES and new == "offline":
+            return "offline"
+        raise ValueError(f"Invalid GPU status transition: {current!r} -> {new!r}")
+    current_offer = _GPU_STATUS_TO_OFFER.get(current)
     new_offer = _GPU_STATUS_TO_OFFER.get(new)
-    if new_offer is None:
-        # Unknown status string — allow as-is but log a warning
-        logger.warning("Unknown GPU status '%s', skipping FSM validation", new)
-        return new
+    if current_offer is None or new_offer is None:
+        raise ValueError(f"Unknown GPU status (current={current!r}, new={new!r})")
     fsm = OfferFSM(current_offer)
     fsm.transition(new_offer)
     mapped = _OFFER_TO_GPU_STATUS.get(new_offer, new)
@@ -435,15 +440,22 @@ async def update_gpu(
 async def get_consumer_gpu_profiles(
     svc: Annotated[EdgeGPUService, Depends(get_edge_service)],
     authenticated: Annotated[dict[str, Any], Depends(require_gpu_api_key)],
-    architecture: str | None = None,
+    architecture: GPUArchitecture | None = None,
     edge_optimized: bool | None = None,
     min_memory_gb: int | None = None,
 ):
     """Get consumer GPU profiles"""
-    from .domain.gpu_market import GPUArchitecture
+    return await svc.list_profiles(architecture=architecture, edge_optimized=edge_optimized, min_memory_gb=min_memory_gb)
 
-    arch = GPUArchitecture(architecture) if architecture else None
-    return await svc.list_profiles(architecture=arch, edge_optimized=edge_optimized, min_memory_gb=min_memory_gb)
+
+# #3727: edge GPU metrics have a reader (EdgeGPUService.list_metrics /
+# EdgeGPUMetrics table) but no writer — create_metric has no caller and no
+# route, so this endpoint could only ever answer []. 501 is the honest
+# answer until a bounded, authenticated metrics writer exists.
+_EDGE_METRICS_NOT_IMPLEMENTED = (
+    "Edge GPU metrics collection is not implemented in the GPU service. "
+    "No metrics writer exists, so there is no data to return."
+)
 
 
 @app.get("/v1/market/edge-gpu/metrics/{gpu_id}")
@@ -453,8 +465,8 @@ async def get_edge_gpu_metrics(
     authenticated: Annotated[dict[str, Any], Depends(require_gpu_api_key)],
     limit: int = 100,
 ):
-    """Get edge GPU metrics"""
-    return await svc.list_metrics(gpu_id=gpu_id, limit=limit)
+    """Get edge GPU metrics — not implemented (no writer exists)."""
+    raise HTTPException(status_code=501, detail=_EDGE_METRICS_NOT_IMPLEMENTED)
 
 
 @app.post("/v1/market/edge-gpu/scan/{miner_id}")
@@ -489,8 +501,13 @@ async def optimize_inference(
     # the placeholder grows real behavior.
     authenticated: Annotated[dict[str, Any], Depends(require_gpu_api_key)],
 ):
-    """Optimize ML inference request for edge GPU"""
-    return svc.optimize_inference_for_edge(gpu_id, request.model_name, request.request_data)
+    """Optimize ML inference request for edge GPU — not implemented.
+
+    #3723: the service method this delegated to always answered
+    ``optimized: true`` without doing any optimization. 501 until a real
+    optimizer exists.
+    """
+    raise HTTPException(status_code=501, detail=_JOB_DISPATCH_NOT_IMPLEMENTED)
 
 
 @app.post("/v1/gpu/queue")
@@ -580,10 +597,135 @@ async def complete_gpu_queue(
     }
 
 
+@app.post("/v1/gpu/queue/{job_id}/fail")
+async def fail_gpu_queue(
+    job_id: str,
+    svc: Annotated[EdgeGPUService, Depends(get_edge_service)],
+    authenticated: Annotated[dict[str, Any], Depends(require_gpu_api_key)],
+) -> Any:
+    """Mark a running GPU job as failed (#3726)."""
+    try:
+        job = await svc.fail_job(job_id)
+    except JobStateError as e:
+        return JSONResponse(status_code=409, content={"error": str(e)})
+    if not job:
+        return JSONResponse(status_code=404, content={"error": "Job not found"})
+    return {
+        "job_id": job.id,
+        "status": job.status.value,
+        "completed_at": job.completed_at.isoformat() if job.completed_at else None,
+    }
+
+
+@app.post("/v1/gpu/queue/{job_id}/cancel")
+async def cancel_gpu_queue(
+    job_id: str,
+    svc: Annotated[EdgeGPUService, Depends(get_edge_service)],
+    authenticated: Annotated[dict[str, Any], Depends(require_gpu_api_key)],
+) -> Any:
+    """Cancel a queued or running GPU job (#3726)."""
+    try:
+        job = await svc.cancel_job(job_id)
+    except JobStateError as e:
+        return JSONResponse(status_code=409, content={"error": str(e)})
+    if not job:
+        return JSONResponse(status_code=404, content={"error": "Job not found"})
+    return {
+        "job_id": job.id,
+        "status": job.status.value,
+        "completed_at": job.completed_at.isoformat() if job.completed_at else None,
+    }
+
+
+def _gpu_register_payload(signed_tx: dict[str, Any]) -> tuple[dict[str, Any], str, str] | JSONResponse:
+    if signed_tx.get("type") != "GPU_REGISTER":
+        return JSONResponse(status_code=400, content={"error": "GPU offer requires a signed GPU_REGISTER transaction"})
+    payload = signed_tx.get("payload")
+    if not isinstance(payload, dict):
+        return JSONResponse(status_code=400, content={"error": "signed GPU_REGISTER payload must be an object"})
+    gpu_id = payload.get("gpu_id")
+    miner_id = payload.get("miner_id")
+    if not isinstance(gpu_id, str) or not gpu_id.strip() or not isinstance(miner_id, str) or not miner_id.strip():
+        return JSONResponse(status_code=400, content={"error": "signed payload must carry nonempty gpu_id and miner_id"})
+    return payload, gpu_id, miner_id
+
+
+def _existing_offer_refusal(existing_gpu: Any, miner_id: str) -> JSONResponse | None:
+    """409 refusal for a gpu_id that already has a mirror row (#3718).
+
+    The offer path upserts keyed on the signed ``gpu_id``, but a re-offer must
+    never reset committed capacity — the upsert writes status 'available',
+    which would silently un-book an in-flight reservation or resurrect a
+    deregistered GPU. Only uncommitted rows (``BOOKABLE_GPU_STATUSES``:
+    available/offline/online) may be refreshed. Returns ``None`` when the
+    same-owner row is safe to upsert.
+    """
+    if existing_gpu.miner_id != miner_id:
+        return JSONResponse(
+            status_code=409,
+            content={"error": "gpu_id already registered by a different miner"},
+        )
+    if existing_gpu.status not in BOOKABLE_GPU_STATUSES:
+        return JSONResponse(
+            status_code=409,
+            content={"error": (f"gpu_id re-offer refused: existing status {existing_gpu.status!r} is committed or terminal")},
+        )
+    return None
+
+
+async def _mirror_gpu_offer(
+    session: AsyncSession,
+    gpu_data: dict[str, Any],
+    existing_gpu: Any,
+    blockchain_tx_hash: str | None,
+) -> dict[str, Any] | JSONResponse:
+    """Upsert the local GPURegistry mirror after on-chain admission (#3718).
+
+    ``existing_gpu`` is the row the pre-admission check in
+    ``_handle_gpu_offer`` found for the signed ``gpu_id`` (``None`` on a first
+    registration). The upsert refreshes only offer-declared fields —
+    reputation (``average_rating``/``total_reviews``), ``hardware_uuid`` and
+    ``cuda_version`` survive a same-owner re-offer. Committed rows never reach
+    here: the caller refuses them before chain submission.
+
+    On commit failure the GPU_REGISTER was already admitted on-chain, so the
+    500 must carry ``blockchain_tx_hash`` — the caller needs it to reconcile
+    the missing mirror row.
+    """
+    from .domain.gpu_market import GPURegistry
+
+    if existing_gpu is None:
+        session.add(GPURegistry(**gpu_data))
+    else:
+        for key, value in gpu_data.items():
+            if key != "id":
+                setattr(existing_gpu, key, value)
+        session.add(existing_gpu)
+    try:
+        await session.commit()
+    except Exception:
+        await session.rollback()
+        logger.exception("GPU mirror write failed after on-chain admission (tx %s)", blockchain_tx_hash)
+        return JSONResponse(
+            status_code=500,
+            content={
+                "error": "blockchain admitted the offer but the local mirror write failed",
+                "blockchain_tx_hash": blockchain_tx_hash,
+            },
+        )
+    response_data: dict[str, Any] = {
+        "status": "success",
+        "transaction_id": gpu_data["id"],
+        "blockchain_registered": blockchain_tx_hash is not None,
+    }
+    if blockchain_tx_hash:
+        response_data["blockchain_tx_hash"] = blockchain_tx_hash
+    return response_data
+
+
 async def _handle_gpu_offer(session: AsyncSession, transaction_data: dict[str, Any]) -> dict[str, Any] | JSONResponse:
     """gpu_market/offer: relay a signed GPU_REGISTER envelope and mirror the
     listing locally (#1389 validation lives in ``_validate_gpu_offer``)."""
-    gpu_specs = transaction_data.get("specs", {})
     signed_tx = transaction_data.get("tx")
     if not isinstance(signed_tx, dict):
         return JSONResponse(
@@ -597,16 +739,34 @@ async def _handle_gpu_offer(session: AsyncSession, transaction_data: dict[str, A
                 )
             },
         )
-    payload = signed_tx.get("payload") or {}
+    parsed = _gpu_register_payload(signed_tx)
+    if isinstance(parsed, JSONResponse):
+        return parsed
+    payload, gpu_id, miner_id = parsed
 
-    offer_validation = _validate_gpu_offer(payload, transaction_data)
+    offer_validation = _validate_gpu_offer(payload)
     if isinstance(offer_validation, JSONResponse):
         return offer_validation
     offer_status, offer_price = offer_validation
 
+    # #3718: the mirror row is an upsert keyed on the signed gpu_id, but a
+    # re-offer must never reset committed capacity. Refuse BEFORE spending an
+    # on-chain GPU_REGISTER when the existing row belongs to a different miner
+    # or sits in a committed/terminal status (booked/in_use/deregistered).
+    # Only uncommitted rows (BOOKABLE_GPU_STATUSES) may be refreshed.
+    from sqlalchemy import select
+
+    from .domain.gpu_market import GPURegistry
+
+    existing_gpu = (await session.execute(select(GPURegistry).where(GPURegistry.id == gpu_id))).scalars().first()
+    if existing_gpu is not None:
+        offer_refusal = _existing_offer_refusal(existing_gpu, miner_id)
+        if offer_refusal is not None:
+            return offer_refusal
+
     logger.info(
         "Relaying signed GPU_REGISTER for %s from %s",
-        payload.get("gpu_id") or payload.get("model", "unknown"),
+        gpu_id,
         signed_tx.get("from", ""),
     )
     blockchain_tx_hash = None
@@ -648,33 +808,18 @@ async def _handle_gpu_offer(session: AsyncSession, transaction_data: dict[str, A
             status_code=503,
             content={"error": "blockchain submission failed; offer not mirrored locally", "detail": str(blockchain_error)},
         )
-    miner_id = payload.get("miner_id") or transaction_data.get("provider_node_id", "default_miner")
     gpu_data = {
-        # id comes from the signed payload only — an unsigned caller-supplied
-        # offer_id could collide with an existing row and 500 the request.
-        "id": payload.get("gpu_id") or f"gpu_{miner_id}",
+        "id": gpu_id,
         "miner_id": miner_id,
-        "model": payload.get("model", gpu_specs.get("model", "Unknown")),
-        "memory_gb": payload.get("memory_gb", gpu_specs.get("memory_gb", 0)),
+        "model": payload.get("model", "Unknown"),
+        "memory_gb": payload.get("memory_gb", 0),
         "price_per_hour": offer_price,
         "status": offer_status,
-        "region": payload.get("region", gpu_specs.get("region", "")),
-        "capabilities": payload.get("capabilities", gpu_specs.get("capabilities", [])),
+        "region": payload.get("region", ""),
+        "capabilities": payload.get("capabilities", []),
         "chain_id": signed_tx.get("chain_id", settings.default_chain_id),
     }
-    from .domain.gpu_market import GPURegistry
-
-    gpu = GPURegistry(**gpu_data)
-    session.add(gpu)
-    await session.commit()
-    response_data: dict[str, Any] = {
-        "status": "success",
-        "transaction_id": payload.get("gpu_id"),
-        "blockchain_registered": blockchain_tx_hash is not None,
-    }
-    if blockchain_tx_hash:
-        response_data["blockchain_tx_hash"] = blockchain_tx_hash
-    return response_data
+    return await _mirror_gpu_offer(session, gpu_data, existing_gpu, blockchain_tx_hash)
 
 
 @app.post("/v1/transactions")
@@ -708,38 +853,90 @@ async def get_transactions(
     action: str | None = None,
     status: str | None = None,
     island_id: str | None = None,
+    limit: int = Query(default=500, ge=1, le=1000),
 ):
-    """Query GPU market transactions"""
+    """Query GPU market transactions.
+
+    This service's transaction table is the GPU offer registry: every row is an
+    ``offer``. ``transaction_type`` must be ``gpu_market`` (same contract as
+    POST /v1/transactions); ``action`` values other than ``offer`` match nothing.
+    ``island_id`` filters on the row's ``miner_id`` — the registry has no separate
+    island column. Results are bounded by ``limit`` (max 1000).
+    """
     from sqlalchemy import select
 
     from .domain.gpu_market import GPURegistry
 
     try:
-        transactions = []
-        result = await session.execute(select(GPURegistry))
-        gpus = result.scalars().all()
-        for gpu in gpus:
-            transactions.append(
-                {
-                    "id": gpu.id,
-                    "action": "offer",
-                    "model": gpu.model,
-                    "memory_gb": gpu.memory_gb,
-                    "price_per_hour": str(gpu.price_per_hour),
-                    "status": gpu.status,
-                    "region": gpu.region,
-                    "miner_id": gpu.miner_id,
-                    "created_at": gpu.created_at.isoformat() if gpu.created_at else None,
-                }
-            )
+        if transaction_type is not None and transaction_type != "gpu_market":
+            return JSONResponse(status_code=400, content={"error": "Invalid transaction type for GPU service"})
+        if action is not None and action != "offer":
+            return []
+
+        stmt = select(GPURegistry)
         if status:
-            transactions = [t for t in transactions if t.get("status") == status]
+            stmt = stmt.where(GPURegistry.status == status)
         if island_id:
-            transactions = [t for t in transactions if t.get("miner_id") == island_id]
-        return transactions
+            stmt = stmt.where(GPURegistry.miner_id == island_id)
+        stmt = stmt.order_by(GPURegistry.created_at.desc()).limit(limit)
+
+        result = await session.execute(stmt)
+        gpus = result.scalars().all()
+        return [
+            {
+                "id": gpu.id,
+                "action": "offer",
+                "model": gpu.model,
+                "memory_gb": gpu.memory_gb,
+                "price_per_hour": str(gpu.price_per_hour),
+                "status": gpu.status,
+                "region": gpu.region,
+                "miner_id": gpu.miner_id,
+                "created_at": gpu.created_at.isoformat() if gpu.created_at else None,
+            }
+            for gpu in gpus
+        ]
     except Exception:
         logger.exception("Transaction query error")
         return JSONResponse(status_code=500, content={"error": "Internal server error"})
+
+
+async def _find_owned_gpu_row(session: AsyncSession, gpu_id: str, miner_id: str, hardware_uuid: str | None) -> Any:
+    """Find the GPURegistry row a registration may update, miner-scoped (#3722).
+
+    ``hardware_uuid`` is canonical per physical GPU and ``id`` is the primary
+    key — a match owned by a different miner is a 409 naming the real owner,
+    never a silent rewrite. Returns the row, or None when nothing matches.
+    """
+    from sqlalchemy import select
+
+    from .domain.gpu_market import GPURegistry
+
+    if hardware_uuid:
+        result = await session.execute(select(GPURegistry).where(GPURegistry.hardware_uuid == hardware_uuid))
+        hw_match = result.scalar_one_or_none()
+        if hw_match is not None and hw_match.miner_id != miner_id:
+            return JSONResponse(
+                status_code=409,
+                content={
+                    "error": f"hardware_uuid already registered by miner {hw_match.miner_id}",
+                    "owner_miner_id": hw_match.miner_id,
+                },
+            )
+        if hw_match is not None:
+            return hw_match
+
+    result = await session.execute(select(GPURegistry).where(GPURegistry.id == gpu_id))
+    id_match = result.scalar_one_or_none()
+    if id_match is not None and id_match.miner_id != miner_id:
+        return JSONResponse(
+            status_code=409,
+            content={
+                "error": f"gpu_id already registered by miner {id_match.miner_id}",
+                "owner_miner_id": id_match.miner_id,
+            },
+        )
+    return id_match
 
 
 @app.post("/v1/gpu/register")
@@ -751,8 +948,6 @@ async def register_gpu(
     """Register a GPU with the service and record on blockchain"""
     from uuid import uuid4
 
-    from sqlalchemy import select
-
     from .domain.gpu_market import GPURegistry
 
     try:
@@ -762,7 +957,7 @@ async def register_gpu(
         gpu_data.get("registered_by", "0x0000000000000000000000000000000000000000")  # noqa: unawaited-async  # dict.get is sync
         if not specs:
             logger.info("No specs provided, auto-discovering via nvidia-smi")
-            specs = discover_gpu_specs()
+            specs = await asyncio.to_thread(discover_gpu_specs)
             if specs:
                 logger.info("Auto-discovered GPU specs: %s", specs)
             else:
@@ -772,14 +967,10 @@ async def register_gpu(
         # This prevents multiple registrations of the same hardware.
         hardware_uuid = specs.get("uuid") or gpu_data.get("hardware_uuid") or specs.get("hardware_uuid")
 
-        existing_gpu = None
-        if hardware_uuid:
-            result = await session.execute(select(GPURegistry).where(GPURegistry.hardware_uuid == hardware_uuid))
-            existing_gpu = result.scalar_one_or_none()
-
-        if not existing_gpu:
-            result = await session.execute(select(GPURegistry).where(GPURegistry.id == gpu_id))
-            existing_gpu = result.scalar_one_or_none()
+        match = await _find_owned_gpu_row(session, gpu_id, miner_id, hardware_uuid)
+        if isinstance(match, JSONResponse):
+            return match
+        existing_gpu = match
 
         if existing_gpu:
             if specs:
@@ -787,6 +978,7 @@ async def register_gpu(
                 existing_gpu.memory_gb = specs.get("memory_gb", existing_gpu.memory_gb)
                 existing_gpu.cuda_version = specs.get("cuda_version", existing_gpu.cuda_version)
                 existing_gpu.region = specs.get("region", existing_gpu.region)
+                existing_gpu.chain_id = settings.default_chain_id
                 existing_gpu.capabilities = specs.get("capabilities", existing_gpu.capabilities)
                 if hardware_uuid:
                     existing_gpu.hardware_uuid = hardware_uuid
@@ -799,6 +991,7 @@ async def register_gpu(
             new_gpu = GPURegistry(
                 id=gpu_id,
                 miner_id=miner_id,
+                chain_id=settings.default_chain_id,
                 model=specs.get("model", "Unknown"),
                 memory_gb=specs.get("memory_gb", 0),
                 cuda_version=specs.get("cuda_version", ""),
@@ -832,7 +1025,6 @@ async def register_miner(
 
     try:
         miner_id = miner_data.get("miner_id", f"miner_{uuid4().hex[:8]}")
-        session_token = f"token_{uuid4().hex[:16]}"
         result = await session.execute(select(GPURegistry).where(GPURegistry.miner_id == miner_id))
         existing_gpus = result.scalars().all()
         if existing_gpus:
@@ -840,7 +1032,9 @@ async def register_miner(
                 if gpu.status in BOOKABLE_GPU_STATUSES:
                     gpu.status = "available"
             await session.commit()
-        return {"status": "ok", "miner_id": miner_id, "session_token": session_token, "gpu_count": len(existing_gpus)}
+        # #3723: no session_token — nothing stores or checks one, so handing
+        # one out implied an auth session that does not exist.
+        return {"status": "ok", "miner_id": miner_id, "gpu_count": len(existing_gpus)}
     except Exception:
         logger.exception("Miner registration error")
         return JSONResponse(status_code=500, content={"error": "Internal server error"})
@@ -898,6 +1092,8 @@ async def get_miner_gpus(
                 "status": gpu.status,
                 "price_per_hour": str(gpu.price_per_hour),
                 "region": gpu.region,
+                "capabilities": gpu.capabilities,
+                "cuda_version": gpu.cuda_version,
                 "created_at": gpu.created_at.isoformat() if gpu.created_at else None,
             }
             for gpu in gpus
@@ -952,9 +1148,12 @@ def update_miner_capabilities(
     session: Annotated[AsyncSession, Depends(get_session_dep)],
     authenticated: Annotated[dict[str, Any], Depends(require_gpu_api_key)],
 ):
-    """Update miner capabilities"""
-    capabilities = capabilities_data.get("capabilities", {})
-    return {"status": "ok", "miner_id": miner_id, "capabilities": capabilities}
+    """Update miner capabilities — not implemented.
+
+    #3723: this route returned ``ok`` and discarded the payload. There is no
+    miner-capabilities store; 501 until one exists.
+    """
+    raise HTTPException(status_code=501, detail=_JOB_DISPATCH_NOT_IMPLEMENTED)
 
 
 @app.delete("/v1/miners/{miner_id}")
@@ -964,11 +1163,34 @@ async def deregister_miner(
     authenticated: Annotated[dict[str, Any], Depends(require_gpu_api_key)],
 ):
     """Deregister miner"""
-    from sqlalchemy import update
+    from sqlalchemy import func, select, update
 
     from .domain.gpu_market import GPURegistry
 
     try:
+        # #3717: deregistration must not silently end live reservations —
+        # the OfferFSM forbids RESERVED → DELISTED and the #1388 liveness
+        # paths protect committed rows. Refuse while any GPU is booked or
+        # in_use; uncommitted rows all go terminal together.
+        committed = (
+            select(func.count())
+            .select_from(GPURegistry)
+            .where(
+                GPURegistry.miner_id == miner_id,  # type: ignore[arg-type]
+                GPURegistry.status.in_(("booked", "in_use")),  # type: ignore[attr-defined]
+            )
+        )
+        committed_count = (await session.execute(committed)).scalar_one()
+        if committed_count:
+            return JSONResponse(
+                status_code=409,
+                content={
+                    "error": (
+                        f"Miner has {committed_count} committed GPU(s) "
+                        "(booked/in_use); release or complete them before deregistering"
+                    )
+                },
+            )
         stmt = (
             update(GPURegistry)
             .where(GPURegistry.miner_id == miner_id)  # type: ignore[arg-type]

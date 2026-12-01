@@ -7,10 +7,12 @@ stub RPC clients for the blockchain boundary. No network, no real DB files.
 
 from __future__ import annotations
 
+import asyncio
 import json
 from contextlib import asynccontextmanager
 from datetime import UTC, datetime, timedelta
 from typing import Any
+from uuid import UUID
 
 import httpx
 import pytest
@@ -325,6 +327,16 @@ async def test_init_database_success_does_not_500(monkeypatch, engine):
 
 
 @pytest.mark.asyncio
+async def test_init_database_commit_race_returns_one_duplicate(monkeypatch, engine):
+    _patch_sessions(monkeypatch, engine, db_svc_mod)
+    svc = DatabaseService()
+    outcomes = await asyncio.gather(svc.init_database("db-race", "island", 1), svc.init_database("db-race", "island", 2))
+    assert sorted(r["success"] for r in outcomes) == [False, True]
+    assert len(await svc.list_databases()) == 1
+    assert (await svc.get_database("db-race"))["id"] == next(r["id"] for r in outcomes if r["success"])
+
+
+@pytest.mark.asyncio
 async def test_database_lifecycle(monkeypatch, engine):
     _patch_sessions(monkeypatch, engine, db_svc_mod)
     svc = DatabaseService()
@@ -420,6 +432,24 @@ async def test_metrics_crud(monkeypatch, engine):
 
 
 @pytest.mark.asyncio
+async def test_record_metrics_retries_metric_id_collision(monkeypatch, engine):
+    _patch_sessions(monkeypatch, engine, metrics_svc_mod)
+    uuids = iter([UUID(int=1), UUID(int=1), UUID(int=2)])
+    monkeypatch.setattr(metrics_svc_mod, "uuid4", lambda: next(uuids))
+    svc = MetricsService()
+
+    first = await svc.record_metrics("gpu-collision", {"payload": 1})
+    second = await svc.record_metrics("gpu-collision", {"payload": 2})
+
+    expected_first = f"metric_{UUID(int=1).hex}"
+    expected_second = f"metric_{UUID(int=2).hex}"
+    assert first["metric_id"] == expected_first
+    assert second["metric_id"] == expected_second
+    assert (await svc.get_metrics(expected_first))["metrics_data"] == {"payload": 1}
+    assert (await svc.get_metrics(expected_second))["metrics_data"] == {"payload": 2}
+
+
+@pytest.mark.asyncio
 async def test_list_metrics_respects_limit(monkeypatch, engine):
     """#1384: list_metrics accepted ``limit`` but never applied it to the query."""
     _patch_sessions(monkeypatch, engine, metrics_svc_mod)
@@ -453,11 +483,15 @@ class _StubGPUClient:
     async def get_gpu_profiles(self, *a, **kw):
         return list(self.profiles)
 
+    async def get_miner_gpus(self, *a, **kw):
+        return list(self.profiles)
+
 
 @pytest.mark.asyncio
 async def test_list_gpus_does_not_duplicate_listing_rows(monkeypatch, engine):
     """#1385: every list_gpus call appended a fresh gpu_listings row per
     profile with no dedup — the table grew on every read."""
+    monkeypatch.setattr(gpu_svc_mod.settings, "edge_gpu_miner_id", "miner-1")
     _patch_sessions(monkeypatch, engine, gpu_svc_mod)
     _StubGPUClient.profiles = [
         {"id": "gpu-a", "model": "RTX 4090", "memory_gb": 24, "region": "eu", "capabilities": ["inference"]},
@@ -479,10 +513,11 @@ async def test_list_gpus_does_not_duplicate_listing_rows(monkeypatch, engine):
 
 @pytest.mark.asyncio
 async def test_get_gpu_listing_falls_back_to_db(monkeypatch, engine):
+    monkeypatch.setattr(gpu_svc_mod.settings, "edge_gpu_miner_id", "miner-1")
     _patch_sessions(monkeypatch, engine, gpu_svc_mod)
 
     class _FailingClient(_StubGPUClient):
-        async def get_gpu_profiles(self, *a, **kw):
+        async def get_miner_gpus(self, *a, **kw):
             raise httpx.ConnectError("gpu service down")
 
     monkeypatch.setattr(gpu_svc_mod, "GPUServiceClient", _FailingClient)
@@ -496,6 +531,7 @@ async def test_get_gpu_listing_falls_back_to_db(monkeypatch, engine):
                 cuda_version="12.1",
                 region="ap",
                 capabilities=["edge"],
+                miner_id="miner-1",
             )
         )
         await session.commit()
@@ -511,10 +547,11 @@ async def test_get_gpu_listing_falls_back_to_db(monkeypatch, engine):
 @pytest.mark.asyncio
 async def test_advertise_to_market_reports_failure_without_raising(monkeypatch):
     """Market advertise must degrade to a labelled failure, not an exception."""
+    monkeypatch.setattr(gpu_svc_mod.settings, "edge_gpu_miner_id", "miner-1")
     import httpx as _httpx
 
     class _FailingProfiles(_StubGPUClient):
-        profiles = [{"model": "RTX", "memory_gb": 8}]
+        profiles = [{"id": "gpu-a", "model": "RTX", "memory_gb": 8}]
 
     async def _boom(*a, **kw):
         raise _httpx.ConnectError("market down")
@@ -533,6 +570,7 @@ async def test_advertise_to_market_reports_failure_without_raising(monkeypatch):
 # ---------------------------------------------------------------------------
 
 
+@pytest.mark.usefixtures("compute_test_inventory")
 @pytest.mark.asyncio
 async def test_serve_request_lifecycle_and_owner_scope(monkeypatch, engine):
     _patch_sessions(monkeypatch, engine, serve_svc_mod)
@@ -566,6 +604,7 @@ async def test_serve_request_lifecycle_and_owner_scope(monkeypatch, engine):
         assert row.completed_at is not None
 
 
+@pytest.mark.usefixtures("compute_test_inventory")
 @pytest.mark.asyncio
 async def test_cancel_only_queued_or_running(monkeypatch, engine):
     _patch_sessions(monkeypatch, engine, serve_svc_mod)
@@ -582,6 +621,7 @@ async def test_cancel_only_queued_or_running(monkeypatch, engine):
     assert await svc.cancel_compute_request(rid) is False
 
 
+@pytest.mark.usefixtures("compute_test_inventory")
 @pytest.mark.asyncio
 async def test_get_compute_result_requires_owner_match(monkeypatch, engine):
     _patch_sessions(monkeypatch, engine, serve_svc_mod)
@@ -607,6 +647,7 @@ async def test_get_compute_result_requires_owner_match(monkeypatch, engine):
     assert await svc.get_compute_result(rid) is not None  # admin path
 
 
+@pytest.mark.usefixtures("compute_test_inventory")
 @pytest.mark.asyncio
 async def test_expired_compute_result_is_not_served(monkeypatch, engine):
     """#1386: ComputeResult.expires_at/cache_ttl are written by the worker but

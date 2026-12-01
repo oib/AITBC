@@ -218,8 +218,7 @@ contract AgentMarketplaceV2FuzzTest is Test {
         vm.prank(consumer);
         uint256 subscriptionId = marketplace.subscribeToCapability(capabilityId, type(uint256).max);
 
-        vm.prank(consumer);
-        bool isValid = marketplace.checkSubscription(capabilityId, subscriptionId);
+        bool isValid = marketplace.checkSubscription(capabilityId, subscriptionId, consumer);
         assertTrue(isValid);
     }
 

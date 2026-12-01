@@ -152,7 +152,7 @@ def test_rejected_orphan_refund_retries_on_chain(monkeypatch):
 
     # The refund tx dies on-chain; the reconcile proves it and restores LOCKED.
     rejected_rpc = _StubChain(tx_status={REFUND_TX: {"status": "rejected", "rejected_reason": "nonce too low"}})
-    assert reconcile_rejected_refund(rejected_rpc, entry) is True
+    assert reconcile_rejected_refund(rejected_rpc, entry, escrow) is True
     refreshed = escrow.get_escrow(entry.escrow_id)
     assert refreshed.status == EscrowStatus.LOCKED
     assert refreshed.tx_hash_lock == LOCK_TX  # the backfill survived the transition

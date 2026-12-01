@@ -3,7 +3,8 @@
 ``DistributedConsensus`` used to hold nodes, proposals, votes, and history in
 process-local dicts, so every agent-coordinator restart wiped consensus state
 and replicas diverged. The module now writes through to the shared agent
-SQLite DB (``aitbc.db``) via ``ConsensusStore`` and hydrates on init.
+SQLite DB (``aitbc.db``) via ``ConsensusStore`` and hydrates lazily on
+first use (#3463 — construction no longer touches the DB).
 
 These tests point ``AGENT_DB_PATH`` at a tmp file, reset the cached engine,
 and construct fresh ``DistributedConsensus(store=ConsensusStore())``
@@ -50,6 +51,7 @@ def test_pending_proposal_and_votes_survive_restart(consensus_db):
 
     # "Restart": a brand-new instance over the same DB.
     second = DistributedConsensus(store=ConsensusStore())
+    second.ensure_hydrated()
     assert set(second.nodes) == {"n1", "n2", "n3"}
     assert second.nodes["n2"].endpoint == "http://n2:9000"
 
@@ -80,6 +82,7 @@ def test_finalized_history_and_statistics_survive_restart(consensus_db):
     assert first.consensus_history[0]["approved"] is True
 
     second = DistributedConsensus(store=ConsensusStore())
+    second.ensure_hydrated()
     # The finalized proposal row is gone (same cleanup as before restart)…
     assert second.get_proposal_status(proposal_id)["status"] == "error"
     # …but its history record and the derived statistics survived.
@@ -99,6 +102,7 @@ def test_node_status_and_algorithm_survive_restart(consensus_db):
     assert first.set_consensus_algorithm("supermajority")["status"] == "success"
 
     second = DistributedConsensus(store=ConsensusStore())
+    second.ensure_hydrated()
     assert second.nodes["n2"].is_active is False
     assert second.current_algorithm == "supermajority"
     assert sum(1 for n in second.nodes.values() if n.is_active) == 1

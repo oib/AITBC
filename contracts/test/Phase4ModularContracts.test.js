@@ -74,10 +74,10 @@ describe("Phase 4 Modular Smart Contracts", function () {
     // longer stand in for contracts.
     const MockVerifier = await ethers.getContractFactory("MockVerifier");
     registryStubs = [];
-    // Indices 0-4 take registry ids below; 5-6 stay unregistered so the
+    // Indices 0-3 take registry ids below; 4-5 stay unregistered so the
     // ad-hoc "TestContract"/"GasTest" registrations don't hit the
     // AddressAliasedToOtherId check.
-    for (let i = 0; i < 7; i++) {
+    for (let i = 0; i < 6; i++) {
       const stub = await MockVerifier.deploy();
       await stub.waitForDeployment();
       registryStubs.push(await stub.getAddress());
@@ -110,18 +110,17 @@ describe("Phase 4 Modular Smart Contracts", function () {
     // hold both ids under the alias check.
     await contractRegistry.registerContract(
       ethers.keccak256(ethers.toUtf8Bytes("DAOGovernanceEnhanced")),
-      registryStubs[4]
+      registryStubs[0]
     );
     await contractRegistry.registerContract(
       ethers.keccak256(ethers.toUtf8Bytes("DAOGovernance")),
       await daoGovernanceEnhanced.getAddress()
     );
 
-    // Register mock contracts that PerformanceAggregator.initialize() requires
-    await contractRegistry.registerContract(
-      ethers.keccak256(ethers.toUtf8Bytes("CrossChainGovernance")),
-      registryStubs[0]
-    );
+    // Register the integration ids the modular contracts resolve.
+    // "CrossChainGovernance" is intentionally absent: DAOGovernanceEnhanced
+    // no longer binds it from the registry — the owner opts in via
+    // setCrossChainGovernance (#3585), and no implementation ships.
     await contractRegistry.registerContract(
       ethers.keccak256(ethers.toUtf8Bytes("PerformanceVerifier")),
       registryStubs[1]
@@ -147,20 +146,20 @@ describe("Phase 4 Modular Smart Contracts", function () {
     it("Should register and retrieve contracts", async function () {
       const testContractId = ethers.keccak256(ethers.toUtf8Bytes("TestContract"));
 
-      await contractRegistry.registerContract(testContractId, registryStubs[5]);
+      await contractRegistry.registerContract(testContractId, registryStubs[4]);
 
       const retrievedAddress = await contractRegistry.getContract(testContractId);
-      expect(retrievedAddress).to.equal(registryStubs[5]);
+      expect(retrievedAddress).to.equal(registryStubs[4]);
     });
 
     it("Should update contract addresses", async function () {
       const testContractId = ethers.keccak256(ethers.toUtf8Bytes("TestContract"));
 
-      await contractRegistry.registerContract(testContractId, registryStubs[5]);
-      await contractRegistry.updateContract(testContractId, registryStubs[6]);
+      await contractRegistry.registerContract(testContractId, registryStubs[4]);
+      await contractRegistry.updateContract(testContractId, registryStubs[5]);
 
       const retrievedAddress = await contractRegistry.getContract(testContractId);
-      expect(retrievedAddress).to.equal(registryStubs[6]);
+      expect(retrievedAddress).to.equal(registryStubs[5]);
     });
 
     it("Should list all contracts", async function () {
@@ -513,7 +512,7 @@ describe("Phase 4 Modular Smart Contracts", function () {
     it("Should track gas usage for key operations", async function () {
       // Test gas usage for contract registration
       const testContractId = ethers.keccak256(ethers.toUtf8Bytes("GasTest"));
-      const tx = await contractRegistry.registerContract(testContractId, registryStubs[5]);
+      const tx = await contractRegistry.registerContract(testContractId, registryStubs[4]);
       const receipt = await tx.wait();
 
       console.log("Gas used for contract registration:", receipt.gasUsed.toString());

@@ -33,10 +33,35 @@ export function resolveRecord(env = process.env) {
 
 export function readDeployerKey(file) {
   const st = fs.statSync(file);
-  if ((st.mode & 0o777) !== 0o600) throw new Error("DEPLOYER_KEY_FILE must be mode 0600");
+  // Same rule as lib.js assertKeyFileMode: refuse group/other bits; owner
+  // bits other than read (e.g. 0400) are acceptable (#3666).
+  if (st.mode & 0o077) throw new Error("DEPLOYER_KEY_FILE must not be readable by group/other (mode 0600 or stricter)");
   const raw = fs.readFileSync(file, "utf8").trim();
   if (!KEY_RE.test(raw)) throw new Error("DEPLOYER_KEY_FILE must hold one 64-hex key");
   return raw.startsWith("0x") ? raw : `0x${raw}`;
+}
+
+/**
+ * #3666: a resumed deploy record must still describe the connected chain.
+ * Refuses when the recorded chain id differs, or when any recorded contract
+ * address has no code on the chain (e.g. the local node was restarted and
+ * the chain is empty while the record survives). `getCode` is injected so
+ * the check stays pure/testable — pass `(addr) => pc.getBytecode({address: addr})`.
+ */
+export async function assertRecordMatchesChain(record, chainId, getCode) {
+  if (Number(record.network) !== Number(chainId)) {
+    throw new Error(
+      `record chain id ${record.network} != connected chain ${chainId} — refusing to resume across chains`
+    );
+  }
+  for (const [name, dep] of Object.entries(record.deployed ?? {})) {
+    const code = await getCode(dep.address);
+    if (!code || code === "0x") {
+      throw new Error(
+        `recorded ${name} at ${dep.address} has no code on chain ${chainId} — refusing to resume against an empty chain`
+      );
+    }
+  }
 }
 
 const DEPLOYMENTS_BRIDGE_SEPOLIA = path.join(CONTRACTS_DIR, "deployments-bridge-sepolia.json");

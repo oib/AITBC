@@ -412,6 +412,7 @@ contract BountyIntegrationFuzzTest is Test {
         vm.prank(address(this));
         uint256 agreementId = rental.createRental(SUBMITTER, address(this), 3600, 1 ether, "GPU", 1);
         pv.authorizeOracle(address(0x0E), 100);
+        vm.prank(SUBMITTER); // #3556: only the agreement provider or an oracle may submit
         uint256 verificationId = pv.submitPerformance(
             agreementId, 500, 95, 99, 1, 1, 1, 1, "", ""
         );
@@ -506,6 +507,7 @@ contract BountyIntegrationFuzzTest is Test {
         rental.authorizeConsumer(address(this));
         uint256 agreementId = rental.createRental(SUBMITTER, address(this), 3600, 1 ether, "GPU", 1);
         pv.authorizeOracle(address(0x0E), 100);
+        vm.prank(SUBMITTER); // #3556: only the agreement provider or an oracle may submit
         verificationId = pv.submitPerformance(agreementId, 500, accuracy, 99, 1, 1, 1, 1, "", "");
         vm.prank(address(0x0E));
         pv.verifyPerformance(verificationId, true, "ok");
@@ -610,6 +612,7 @@ contract BountyIntegrationFuzzTest is Test {
         vm.prank(address(this));
         uint256 agreementId = rental.createRental(unsupported, address(this), 3600, 1 ether, "GPU", 1);
         pv.authorizeOracle(address(0x0E), 100);
+        vm.prank(unsupported); // #3556: only the agreement provider or an oracle may submit
         uint256 verificationId = pv.submitPerformance(
             agreementId, 500, 95, 99, 1, 1, 1, 1, "", ""
         );

@@ -43,6 +43,10 @@ RestrictSUIDSGID=yes
 RestrictRealtime=yes
 RestrictNamespaces=yes
 LockPersonality=yes
+# #3686: same code-tree rule as the app units — the checkout must not be
+# writable by the service user; state lives under /var/lib/aitbc.
+ProtectSystem=strict
+ReadWritePaths=/var/lib/aitbc /var/log/aitbc
 
 [Install]
 WantedBy=multi-user.target

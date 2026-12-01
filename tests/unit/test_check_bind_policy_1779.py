@@ -149,3 +149,43 @@ def test_main_passes_when_port_column_authorizes(
     monkeypatch.setattr(cbp, "PORTS_DOC", ports_doc)
     monkeypatch.setattr(cbp, "POLICY_DOC", policy_doc)
     assert cbp.main() == 0
+
+
+def _agent_unit(tmp_path: Path, execstart: str) -> Path:
+    unit = tmp_path / "aitbc-agent-coordinator.service"
+    unit.write_text(
+        f"""\
+[Unit]
+Description=fixture
+
+[Service]
+Environment=AGENT_COORDINATOR_BIND_HOST=0.0.0.0
+EnvironmentFile=/etc/aitbc/aitbc-agent-coordinator.env
+{execstart}
+
+[Install]
+WantedBy=multi-user.target
+""",
+        encoding="utf-8",
+    )
+    return unit
+
+
+def test_agent_coordinator_env_only_bind_is_not_a_pin(tmp_path: Path) -> None:
+    unit = _agent_unit(
+        tmp_path,
+        "ExecStart=/opt/aitbc/venv/bin/python /opt/aitbc/apps/agent-coordinator/aitbc-agent-coordinator-wrapper.py",
+    )
+    assert not cbp.agent_coordinator_bind_is_pinned(unit)
+
+
+def test_agent_coordinator_execstart_pin_holds_despite_env_override(tmp_path: Path) -> None:
+    unit = _agent_unit(
+        tmp_path,
+        "ExecStart=/opt/aitbc/venv/bin/python /opt/aitbc/apps/agent-coordinator/aitbc-agent-coordinator-wrapper.py --bind-host 127.0.0.1",
+    )
+    assert cbp.agent_coordinator_bind_is_pinned(unit)
+
+
+def test_real_agent_coordinator_unit_execstart_is_pinned() -> None:
+    assert cbp.agent_coordinator_bind_is_pinned(REPO / cbp.AGENT_COORDINATOR_UNIT)

@@ -82,7 +82,7 @@ class TestReconcileRejectedRelease:
             transport=_rpc_returning({"status": "rejected", "rejected_reason": REJECT_REASON}),
         )
 
-        assert chain_escrow.reconcile_rejected_release(client, entry) is True
+        assert chain_escrow.reconcile_rejected_release(client, entry, escrow) is True
         assert entry.status == EscrowStatus.LOCKED
         assert entry.released_at is None
         assert entry.metadata["release_rejected_reason"] == REJECT_REASON
@@ -94,7 +94,7 @@ class TestReconcileRejectedRelease:
         entry = _released_entry(escrow)
         client = ChainEscrowClient("http://rpc.test", transport=_rpc_returning({"status": "confirmed"}))
 
-        assert chain_escrow.reconcile_rejected_release(client, entry) is False
+        assert chain_escrow.reconcile_rejected_release(client, entry, escrow) is False
         assert entry.status == EscrowStatus.RELEASED
 
     def test_pending_view_never_rejected(self):
@@ -106,7 +106,7 @@ class TestReconcileRejectedRelease:
             transport=_rpc_returning({"status": "rejected", "state": "pending"}),
         )
 
-        assert chain_escrow.reconcile_rejected_release(client, entry) is False
+        assert chain_escrow.reconcile_rejected_release(client, entry, escrow) is False
         assert entry.status == EscrowStatus.RELEASED
 
     def test_unreadable_never_rejected(self):
@@ -114,23 +114,23 @@ class TestReconcileRejectedRelease:
         entry = _released_entry(escrow)
         client = ChainEscrowClient("http://rpc.test", transport=_rpc_returning(None, status_code=404))
 
-        assert chain_escrow.reconcile_rejected_release(client, entry) is False
+        assert chain_escrow.reconcile_rejected_release(client, entry, escrow) is False
         assert entry.status == EscrowStatus.RELEASED
 
     def test_no_rpc_or_no_hash_untouched(self):
         escrow = PaymentEscrow()
         entry = _released_entry(escrow)
-        assert chain_escrow.reconcile_rejected_release(None, entry) is False
+        assert chain_escrow.reconcile_rejected_release(None, entry, escrow) is False
         entry.tx_hash_release = None
         client = ChainEscrowClient("http://rpc.test", transport=_rpc_returning({"status": "rejected"}))
-        assert chain_escrow.reconcile_rejected_release(client, entry) is False
+        assert chain_escrow.reconcile_rejected_release(client, entry, escrow) is False
 
     def test_locked_entry_untouched_by_release_probe(self):
         escrow = PaymentEscrow()
         entry = escrow.create_escrow(task_id="task-locked", chain_id=CHAIN_ID, requester="0xB", agent="0xA", amount=100)
         escrow.lock(entry.escrow_id, submitter=lambda *_a: "0x" + "aa" * 32)
         client = ChainEscrowClient("http://rpc.test", transport=_rpc_returning({"status": "rejected"}))
-        assert chain_escrow.reconcile_rejected_release(client, entry) is False
+        assert chain_escrow.reconcile_rejected_release(client, entry, escrow) is False
         assert entry.status == EscrowStatus.LOCKED
 
 
@@ -143,7 +143,7 @@ class TestReconcileRejectedRefund:
             transport=_rpc_returning({"status": "rejected", "rejected_reason": REJECT_REASON}),
         )
 
-        assert chain_escrow.reconcile_rejected_refund(client, entry) is True
+        assert chain_escrow.reconcile_rejected_refund(client, entry, escrow) is True
         assert entry.status == EscrowStatus.LOCKED
         assert entry.metadata["refund_rejected_reason"] == REJECT_REASON
         assert entry.tx_hash_refund == "0x" + "cc" * 32
@@ -153,14 +153,14 @@ class TestReconcileRejectedRefund:
         entry = _refunded_entry(escrow)
         client = ChainEscrowClient("http://rpc.test", transport=_rpc_returning({"status": "confirmed"}))
 
-        assert chain_escrow.reconcile_rejected_refund(client, entry) is False
+        assert chain_escrow.reconcile_rejected_refund(client, entry, escrow) is False
         assert entry.status == EscrowStatus.REFUNDED
 
     def test_released_entry_untouched_by_refund_probe(self):
         escrow = PaymentEscrow()
         entry = _released_entry(escrow)
         client = ChainEscrowClient("http://rpc.test", transport=_rpc_returning({"status": "rejected"}))
-        assert chain_escrow.reconcile_rejected_refund(client, entry) is False
+        assert chain_escrow.reconcile_rejected_refund(client, entry, escrow) is False
         assert entry.status == EscrowStatus.RELEASED
 
 

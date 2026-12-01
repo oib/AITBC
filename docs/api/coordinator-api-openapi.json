@@ -7862,7 +7862,7 @@
           "zk-proofs"
         ],
         "summary": "Generate ZK proof",
-        "description": "Generate a zero-knowledge proof for AI computation.\n\nThis creates a privacy-preserving proof that:\n- Computation was performed correctly\n- Results match claimed output\n- Without revealing computation details",
+        "description": "Generate a proof against a supported circuit; it does not establish job correctness.",
         "operationId": "generate_proof_v1_zk_generate_post",
         "requestBody": {
           "content": {
@@ -9688,7 +9688,7 @@
           "portfolio"
         ],
         "summary": "Get Unified Portfolio",
-        "description": "Get unified portfolio view aggregating data from all AITBC services\n\nAggregates data from:\n- Wallet service (8108): Wallet balances\n- Exchange service (8106): Exchange rates\n- Market service (8102): Market stats\n- Trading service (8104): Trading analytics\n- AI service (8005): AI trade signals (simulation-labelled)",
+        "description": "Get unified portfolio view aggregating data from all AITBC services\n\nAggregates data from:\n- Wallet service (8108): Wallet balances\n- Exchange service (8106): Exchange rates\n- Market service (8102): Market stats\n- Trading service (8104): Trading analytics",
         "operationId": "get_unified_portfolio_v1_portfolio_unified_get",
         "parameters": [
           {
@@ -26036,78 +26036,25 @@
         }
       }
     },
-    "/v1/ml-zk/prove/training": {
+    "/v1/ml-zk/verify/inference": {
       "post": {
         "tags": [
           "ml-zk"
         ],
-        "summary": "Prove Ml Training",
-        "description": "Generate ZK proof for ML training verification",
-        "operationId": "prove_ml_training_v1_ml_zk_prove_training_post",
-        "requestBody": {
-          "content": {
-            "application/json": {
-              "schema": {
-                "$ref": "#/components/schemas/MLProofRequest"
-              }
-            }
-          },
-          "required": true
-        },
+        "summary": "ML proof endpoint retired",
+        "description": "The legacy circuits do not bind proofs to a specific training or inference run.",
+        "operationId": "retired_ml_proof_v1_ml_zk_verify_inference_post",
         "responses": {
-          "200": {
+          "410": {
             "description": "Successful Response",
             "content": {
               "application/json": {
-                "schema": {
-                  "additionalProperties": true,
-                  "type": "object",
-                  "title": "Response Prove Ml Training V1 Ml Zk Prove Training Post"
-                }
-              }
-            }
-          },
-          "422": {
-            "description": "Validation Error",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/HTTPValidationError"
-                }
-              }
-            }
-          },
-          "400": {
-            "description": "Bad Request",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ErrorResponse"
-                }
-              }
-            }
-          },
-          "503": {
-            "description": "This circuit has no usable proving key on this node / ZK proving runtime (snarkjs) is unavailable on this node",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ErrorResponse"
-                }
-              }
-            }
-          },
-          "504": {
-            "description": "Gateway Timeout",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ErrorResponse"
-                }
+                "schema": {}
               }
             }
           }
-        }
+        },
+        "deprecated": true
       }
     },
     "/v1/ml-zk/verify/training": {
@@ -26115,53 +26062,20 @@
         "tags": [
           "ml-zk"
         ],
-        "summary": "Verify Ml Training",
-        "description": "Verify ZK proof for ML training.\n\n``verified: true`` means the proof is cryptographically valid for the\npublic signals the *caller* supplied \u2014 nothing here binds those signals\nto a real training run. It is not evidence a computation happened; any\nconsumer that needs that must compare the signals against\nserver-derived expectations first.",
-        "operationId": "verify_ml_training_v1_ml_zk_verify_training_post",
-        "requestBody": {
-          "content": {
-            "application/json": {
-              "schema": {
-                "$ref": "#/components/schemas/MLVerifyRequest"
-              }
-            }
-          },
-          "required": true
-        },
+        "summary": "ML proof endpoint retired",
+        "description": "The legacy circuits do not bind proofs to a specific training or inference run.",
+        "operationId": "retired_ml_proof_v1_ml_zk_verify_training_post",
         "responses": {
-          "200": {
+          "410": {
             "description": "Successful Response",
             "content": {
               "application/json": {
-                "schema": {
-                  "additionalProperties": true,
-                  "type": "object",
-                  "title": "Response Verify Ml Training V1 Ml Zk Verify Training Post"
-                }
-              }
-            }
-          },
-          "422": {
-            "description": "Validation Error",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/HTTPValidationError"
-                }
-              }
-            }
-          },
-          "500": {
-            "description": "Internal server error",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ErrorResponse"
-                }
+                "schema": {}
               }
             }
           }
-        }
+        },
+        "deprecated": true
       }
     },
     "/v1/ml-zk/prove/modular": {
@@ -26169,127 +26083,41 @@
         "tags": [
           "ml-zk"
         ],
-        "summary": "Prove Modular Ml",
-        "description": "Generate ZK proof using the modular ML circuit",
-        "operationId": "prove_modular_ml_v1_ml_zk_prove_modular_post",
-        "requestBody": {
-          "content": {
-            "application/json": {
-              "schema": {
-                "$ref": "#/components/schemas/MLProofRequest"
-              }
-            }
-          },
-          "required": true
-        },
+        "summary": "ML proof endpoint retired",
+        "description": "The legacy circuits do not bind proofs to a specific training or inference run.",
+        "operationId": "retired_ml_proof_v1_ml_zk_prove_modular_post",
         "responses": {
-          "200": {
+          "410": {
             "description": "Successful Response",
             "content": {
               "application/json": {
-                "schema": {
-                  "additionalProperties": true,
-                  "type": "object",
-                  "title": "Response Prove Modular Ml V1 Ml Zk Prove Modular Post"
-                }
-              }
-            }
-          },
-          "422": {
-            "description": "Validation Error",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/HTTPValidationError"
-                }
-              }
-            }
-          },
-          "400": {
-            "description": "Bad Request",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ErrorResponse"
-                }
-              }
-            }
-          },
-          "503": {
-            "description": "This circuit has no usable proving key on this node / ZK proving runtime (snarkjs) is unavailable on this node",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ErrorResponse"
-                }
-              }
-            }
-          },
-          "504": {
-            "description": "Gateway Timeout",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ErrorResponse"
-                }
+                "schema": {}
               }
             }
           }
-        }
+        },
+        "deprecated": true
       }
     },
-    "/v1/ml-zk/verify/inference": {
+    "/v1/ml-zk/prove/training": {
       "post": {
         "tags": [
           "ml-zk"
         ],
-        "summary": "Verify Ml Inference",
-        "description": "Verify ZK proof for ML inference.\n\nSame caveat as ``/verify/training``: ``verified`` is validity for the\ncaller-supplied signals only, not proof a real inference ran.",
-        "operationId": "verify_ml_inference_v1_ml_zk_verify_inference_post",
-        "requestBody": {
-          "content": {
-            "application/json": {
-              "schema": {
-                "$ref": "#/components/schemas/MLVerifyRequest"
-              }
-            }
-          },
-          "required": true
-        },
+        "summary": "ML proof endpoint retired",
+        "description": "The legacy circuits do not bind proofs to a specific training or inference run.",
+        "operationId": "retired_ml_proof_v1_ml_zk_prove_training_post",
         "responses": {
-          "200": {
+          "410": {
             "description": "Successful Response",
             "content": {
               "application/json": {
-                "schema": {
-                  "additionalProperties": true,
-                  "type": "object",
-                  "title": "Response Verify Ml Inference V1 Ml Zk Verify Inference Post"
-                }
-              }
-            }
-          },
-          "422": {
-            "description": "Validation Error",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/HTTPValidationError"
-                }
-              }
-            }
-          },
-          "500": {
-            "description": "Internal server error",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ErrorResponse"
-                }
+                "schema": {}
               }
             }
           }
-        }
+        },
+        "deprecated": true
       }
     },
     "/v1/ml-zk/circuits": {
@@ -26298,7 +26126,7 @@
           "ml-zk"
         ],
         "summary": "List Ml Circuits",
-        "description": "List available ML ZK circuits",
+        "description": "List available ML ZK circuits. No circuits are offered.",
         "operationId": "list_ml_circuits_v1_ml_zk_circuits_get",
         "responses": {
           "200": {
@@ -31439,6 +31267,59 @@
               "application/json": {
                 "schema": {
                   "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "Internal server error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/v1/reputation/provider/{provider_key}/subscores": {
+      "get": {
+        "tags": [
+          "reputation"
+        ],
+        "summary": "Get Provider Subscores",
+        "description": "Get measurable performance subscores for a provider (#3135).\n\nPublic read like the profile endpoints: the key is either a wallet address\nor a miner/agent id, resolved to the provider's job/payment/miner/GPU\nground truth. Always answers 200 \u2014 a provider with no measurable history\ngets ``insufficient_data`` subscores, not a 404.",
+        "operationId": "get_provider_subscores_v1_reputation_provider__provider_key__subscores_get",
+        "parameters": [
+          {
+            "name": "provider_key",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Provider Key"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProviderSubscoresResponse"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
                 }
               }
             }
@@ -44066,56 +43947,6 @@
         "title": "LearningStrategy",
         "description": "Learning strategy enumeration"
       },
-      "MLProofRequest": {
-        "properties": {
-          "inputs": {
-            "additionalProperties": true,
-            "type": "object",
-            "title": "Inputs"
-          },
-          "private_inputs": {
-            "anyOf": [
-              {
-                "additionalProperties": true,
-                "type": "object"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "title": "Private Inputs"
-          }
-        },
-        "type": "object",
-        "required": [
-          "inputs"
-        ],
-        "title": "MLProofRequest",
-        "description": "Body for both ML prove endpoints.\n\nThis was ``dict[str, Any]``, read with ``proof_request[\"inputs\"]`` and\n``proof_request[\"private_inputs\"]``, so a caller who omitted either got a ``KeyError``\nreported as ``500 Internal server error``. ``private_inputs`` was mandatory here even\nthough ``generate_proof`` defaults it to ``None`` and does nothing with a falsy value\n(V23-94)."
-      },
-      "MLVerifyRequest": {
-        "properties": {
-          "proof": {
-            "additionalProperties": true,
-            "type": "object",
-            "title": "Proof"
-          },
-          "public_signals": {
-            "items": {
-              "type": "string"
-            },
-            "type": "array",
-            "title": "Public Signals"
-          }
-        },
-        "type": "object",
-        "required": [
-          "proof",
-          "public_signals"
-        ],
-        "title": "MLVerifyRequest",
-        "description": "Body for both ML verify endpoints.\n\n``verification_key`` is absent by design: the key is chosen server-side from the circuit,\nbecause a verifier that accepts the key from the party being verified checks nothing."
-      },
       "MarketOfferView": {
         "properties": {
           "id": {
@@ -45369,11 +45200,6 @@
             "type": "object",
             "title": "Trading"
           },
-          "ai_signals": {
-            "additionalProperties": true,
-            "type": "object",
-            "title": "Ai Signals"
-          },
           "summary": {
             "additionalProperties": true,
             "type": "object",
@@ -45388,7 +45214,6 @@
           "exchange",
           "market",
           "trading",
-          "ai_signals",
           "summary"
         ],
         "title": "PortfolioSummaryResponse",
@@ -45682,6 +45507,142 @@
           "cancelled"
         ],
         "title": "ProposalStatus"
+      },
+      "ProviderSubscore": {
+        "properties": {
+          "score": {
+            "anyOf": [
+              {
+                "type": "number",
+                "maximum": 100.0,
+                "minimum": 0.0
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Score",
+            "description": "Subscore 0-100; null when insufficient_data"
+          },
+          "samples": {
+            "type": "integer",
+            "minimum": 0.0,
+            "title": "Samples",
+            "description": "Ground-truth observations behind this subscore"
+          },
+          "status": {
+            "type": "string",
+            "title": "Status",
+            "description": "'ok' or 'insufficient_data'"
+          },
+          "detail": {
+            "anyOf": [
+              {
+                "additionalProperties": true,
+                "type": "object"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Detail",
+            "description": "Subscore-specific evidence"
+          }
+        },
+        "type": "object",
+        "required": [
+          "samples",
+          "status"
+        ],
+        "title": "ProviderSubscore",
+        "description": "One measurable provider subscore (#3135).\n\n``score`` is 0\u2013100 when ``status`` is ``\"ok\"`` and ``null`` when\n``\"insufficient_data\"`` \u2014 the sample count is always reported so callers can\nsee how thin the evidence is. ``detail`` carries subscore-specific evidence\n(counts, averages, heartbeat age) for auditability."
+      },
+      "ProviderSubscoresResponse": {
+        "properties": {
+          "provider_key": {
+            "type": "string",
+            "title": "Provider Key"
+          },
+          "provider_kind": {
+            "type": "string",
+            "title": "Provider Kind",
+            "description": "'wallet_address', 'miner_id' or 'unknown'"
+          },
+          "resolved_miner_ids": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array",
+            "title": "Resolved Miner Ids"
+          },
+          "resolved_wallet_addresses": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array",
+            "title": "Resolved Wallet Addresses"
+          },
+          "success_rate": {
+            "$ref": "#/components/schemas/ProviderSubscore"
+          },
+          "settlement_rate": {
+            "$ref": "#/components/schemas/ProviderSubscore"
+          },
+          "exec_time": {
+            "$ref": "#/components/schemas/ProviderSubscore"
+          },
+          "uptime": {
+            "$ref": "#/components/schemas/ProviderSubscore"
+          },
+          "verified_hw": {
+            "$ref": "#/components/schemas/ProviderSubscore"
+          },
+          "performance_score": {
+            "anyOf": [
+              {
+                "type": "number",
+                "maximum": 100.0,
+                "minimum": 0.0
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Performance Score",
+            "description": "Weighted mean of ok subscores; null when none are measurable"
+          },
+          "min_samples": {
+            "type": "integer",
+            "title": "Min Samples",
+            "description": "Sample floor below which event-derived subscores report insufficient_data"
+          },
+          "jobs_evaluated": {
+            "type": "integer",
+            "title": "Jobs Evaluated",
+            "description": "Provider job rows the derivation saw"
+          },
+          "calculated_at": {
+            "type": "string",
+            "title": "Calculated At"
+          }
+        },
+        "type": "object",
+        "required": [
+          "provider_key",
+          "provider_kind",
+          "resolved_miner_ids",
+          "resolved_wallet_addresses",
+          "success_rate",
+          "settlement_rate",
+          "exec_time",
+          "uptime",
+          "verified_hw",
+          "min_samples",
+          "jobs_evaluated",
+          "calculated_at"
+        ],
+        "title": "ProviderSubscoresResponse",
+        "description": "Measurable subscores for one provider (#3135 REP-DERIVE-1).\n\n``provider_key`` accepts a wallet address (``Job.provider_address`` /\nminer ``wallet_address`` capability) or a miner/agent id\n(``Job.assigned_miner_id``); ``resolved_*`` echo the identity cluster the\nkey expanded to. ``performance_score`` is a weighted mean of the ``ok``\nsubscores \u2014 deliberately separate from the legacy ``trust_score``\ncomposite, which this layer does not feed."
       },
       "ReceiptListResponse": {
         "properties": {
