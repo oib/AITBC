@@ -45,7 +45,6 @@ Production Solidity contracts live in `contracts/contracts/`:
 | `Groth16Verifier` | [Groth16Verifier.sol](../../contracts/contracts/Groth16Verifier.sol) |
 | `KnowledgeGraphMarket` | [KnowledgeGraphMarket.sol](../../contracts/contracts/KnowledgeGraphMarket.sol) |
 | `MemoryVerifier` | [MemoryVerifier.sol](../../contracts/contracts/MemoryVerifier.sol) |
-| `MockVerifier` | [MockVerifier.sol](../../contracts/contracts/MockVerifier.sol) |
 | `PaymentProcessor` | [PaymentProcessor.sol](../../contracts/contracts/PaymentProcessor.sol) |
 | `PerformanceAggregator` | [PerformanceAggregator.sol](../../contracts/contracts/PerformanceAggregator.sol) |
 | `PerformanceVerifier` | [PerformanceVerifier.sol](../../contracts/contracts/PerformanceVerifier.sol) |

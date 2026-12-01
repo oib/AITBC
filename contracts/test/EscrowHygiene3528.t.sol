@@ -6,7 +6,7 @@ import "../contracts/EscrowService.sol";
 import "../contracts/AIPowerRental.sol";
 import "../contracts/PaymentProcessor.sol";
 import "../contracts/ZKReceiptVerifier.sol";
-import "../contracts/mocks/MockEnergyPricing.sol";
+import "./mocks/MockEnergyPricing.sol";
 import "../contracts/IEnergyPricing.sol";
 import "../contracts/AIToken.sol";
 
