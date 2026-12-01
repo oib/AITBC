@@ -132,17 +132,20 @@ integration, compromised-session negatives.
 - `contracts/test/fuzz/AgentWallet.t.sol`
 - `apps/blockchain-node/tests/test_guardian_contract.py` (library behavior only)
 
-## Sepolia AgentWallet C1 rehearsal (#1143 / #1149)
+## Sepolia AgentWallet C1 rehearsal (#1143 / #1149 / #1151)
 
-Two Sepolia deployments are recorded in `contracts/deployments-agent-wallet-sepolia.json`:
+Two Sepolia deployments are recorded in `contracts/deployments-agent-wallet-sepolia.json`.
+**Both are deprecated and capturable on live Sepolia** (#3567):
 
-| Address | Git | Managed registration |
-|---------|-----|----------------------|
-| `0x2F66f3eb7e6E31aa8A9Bdbb60f557854FBb9ad5e` | `c610d0f10` | **No agent consent** (1149B squatter risk — legacy rehearsal only) |
-| `0x5e595F5112450276980958e3e197F0307aa371c5` | `1ff11a641` | **`proposeManagedAgentRegistration` + `acceptManagedAgentRegistration(agent, expectedPolicyOwner)`** (#1149) |
+| Address | Git | Status |
+|---------|-----|--------|
+| `0x2F66f3eb7e6E31aa8A9Bdbb60f557854FBb9ad5e` | `c610d0f10` | **Deprecated** — no agent consent (#1149) **and** unbound accept (#1151); anyone can capture any agent and withdraw later deposits |
+| `0x5e595F5112450276980958e3e197F0307aa371c5` | `1ff11a641` | **Deprecated** — #1149 consent present, but `acceptManagedAgentRegistration` still accepts whatever proposal is pending (#1151 front-run captures the agent on accept) |
 
-**Mainnet v1** must ship the consent API (`1ff11a641` lineage), not the pre-consent
-bytecode at `0x2F66f3…`. For new Sepolia rehearsal, prefer **`0x5e595F…`**.
+Neither instance is safe for managed-registration rehearsal. The fixed lineage is
+`ee38c86827` or later on `main` — consent API **and** accept bound to the intended
+`expectedPolicyOwner`. **Mainnet v1** must ship that lineage. A replacement Sepolia
+deployment is tracked in #3567 (operator step).
 
 ---
 
