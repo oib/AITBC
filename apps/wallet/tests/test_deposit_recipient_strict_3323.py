@@ -57,25 +57,23 @@ def test_parse_recipient_raw_20_bytes_still_works():
     assert bm._parse_recipient_from_input(tx_input) == "0x" + "11" * 20
 
 
-def test_resolve_recipient_junk_input_no_default(monkeypatch):
+def test_resolve_recipient_junk_input_no_default():
     bm = _bm()
-    monkeypatch.setattr(bm, "DEFAULT_RECIPIENT", "")
     junk = "0x" + "z" * 40
     tx_input = "0x" + junk.encode().hex()
     assert bm._resolve_deposit_recipient(tx_input, "0xeth") is None
 
 
-def test_resolve_recipient_junk_input_falls_back_to_default(monkeypatch):
+def test_resolve_recipient_junk_input_no_fallback():
+    # #3312 removed the DEFAULT_RECIPIENT/operator-wallet fallback: a junk or
+    # missing recipient must fail closed, never substitute any default address.
     bm = _bm()
-    default = "0x" + "cd" * 20
-    monkeypatch.setattr(bm, "DEFAULT_RECIPIENT", default)
     junk = "0x" + "z" * 40
     tx_input = "0x" + junk.encode().hex()
-    out = bm._resolve_deposit_recipient(tx_input, "0xeth")
-    assert out is not None and out.lower() == default
+    assert bm._resolve_deposit_recipient(tx_input, "0xeth") is None
+    assert not hasattr(bm, "DEFAULT_RECIPIENT")
 
 
-def test_resolve_recipient_junk_default_rejected(monkeypatch):
+def test_resolve_recipient_empty_input_rejected():
     bm = _bm()
-    monkeypatch.setattr(bm, "DEFAULT_RECIPIENT", "0x" + "z" * 40)
     assert bm._resolve_deposit_recipient("0x", "0xeth") is None
