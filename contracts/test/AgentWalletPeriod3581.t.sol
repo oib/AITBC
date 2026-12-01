@@ -41,14 +41,14 @@ contract AgentWalletPeriod3581Test is Test {
     function testProposeAllowsBothZero() public {
         vm.prank(policyOwner);
         wallet.proposeManagedAgentRegistration(agent, 100 ether, 0, 0);
-        (,,,, bool active) = wallet.pendingManagedRegistration(agent);
+        (,,, bool active) = wallet.pendingManagedRegistration(agent, policyOwner);
         assertTrue(active);
     }
 
     function testProposeAllowsBothNonzero() public {
         vm.prank(policyOwner);
         wallet.proposeManagedAgentRegistration(agent, 100 ether, 10 ether, 1 days);
-        (,,,, bool active) = wallet.pendingManagedRegistration(agent);
+        (,,, bool active) = wallet.pendingManagedRegistration(agent, policyOwner);
         assertTrue(active);
     }
 

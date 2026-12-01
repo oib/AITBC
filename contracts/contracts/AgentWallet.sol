@@ -33,8 +33,10 @@ contract AgentWallet is Ownable, ReentrancyGuard {
         string purpose;
     }
 
+    // #3580: keyed by (agent, policyOwner) — the proposer is the inner key,
+    // so concurrent proposals cannot collide and the agent accepts the one
+    // it names. policyOwner is not stored in the struct: it IS the key.
     struct PendingManagedRegistration {
-        address policyOwner;
         uint256 lifetimeLimit;
         uint256 periodLimit;
         uint256 periodDurationSeconds;
@@ -59,7 +61,7 @@ contract AgentWallet is Ownable, ReentrancyGuard {
     mapping(address => bool) public allowlistRequired;
     mapping(address => mapping(address => bool)) public allowedRecipient;
     mapping(address => uint256) public periodDurationSeconds;
-    mapping(address => PendingManagedRegistration) public pendingManagedRegistration;
+    mapping(address => mapping(address => PendingManagedRegistration)) public pendingManagedRegistration;
     uint256 public constant MAX_PURPOSE_BYTES = 256;
 
     // Events
@@ -166,12 +168,10 @@ contract AgentWallet is Ownable, ReentrancyGuard {
             totalSpent: 0,
             isActive: true
         });
-        // Self-registration supersedes any managed proposal — drop it so a
-        // stale entry cannot be mistaken for a live offer to accept (#1151).
-        if (pendingManagedRegistration[_agent].active) {
-            delete pendingManagedRegistration[_agent];
-            emit ManagedAgentProposalCancelled(_agent, _agent);
-        }
+        // Self-registration supersedes any managed proposal — pending entries
+        // are keyed by (agent, policyOwner) and cannot be enumerated, but they
+        // are inert: propose and accept both require an unregistered agent, so
+        // a stale entry can never be accepted (#1151, #3580).
 
         emit AgentRegistered(_agent, msg.sender);
     }
@@ -193,8 +193,10 @@ contract AgentWallet is Ownable, ReentrancyGuard {
             (_periodLimit == 0) == (_periodDurationSeconds_ == 0),
             "Period limit and duration must both be set or both be zero"
         );
-        pendingManagedRegistration[_agent] = PendingManagedRegistration({
-            policyOwner: msg.sender,
+        // #3580: the proposer is the inner key — a second policy owner can
+        // propose for the same agent without overwriting the first offer,
+        // and the agent accepts exactly the (agent, policyOwner) pair it names.
+        pendingManagedRegistration[_agent][msg.sender] = PendingManagedRegistration({
             lifetimeLimit: _lifetimeLimit,
             periodLimit: _periodLimit,
             periodDurationSeconds: _periodDurationSeconds_,
@@ -209,14 +211,14 @@ contract AgentWallet is Ownable, ReentrancyGuard {
         );
     }
 
-    function cancelManagedAgentProposal(address _agent) external {
-        PendingManagedRegistration storage pending = pendingManagedRegistration[_agent];
+    function cancelManagedAgentProposal(address _agent, address _policyOwner) external {
+        PendingManagedRegistration storage pending = pendingManagedRegistration[_agent][_policyOwner];
         require(pending.active, "No pending proposal");
         require(
-            msg.sender == _agent || msg.sender == pending.policyOwner,
+            msg.sender == _agent || msg.sender == _policyOwner,
             "Not agent or policy owner"
         );
-        delete pendingManagedRegistration[_agent];
+        delete pendingManagedRegistration[_agent][_policyOwner];
         emit ManagedAgentProposalCancelled(_agent, msg.sender);
     }
 
@@ -226,19 +228,15 @@ contract AgentWallet is Ownable, ReentrancyGuard {
     function acceptManagedAgentRegistration(address _agent, address _expectedPolicyOwner) external {
         require(msg.sender == _agent, "Only agent can accept");
         require(agents[_agent].owner == address(0), "Agent already registered");
-        PendingManagedRegistration memory pending = pendingManagedRegistration[_agent];
+        // #3580: the expected policy owner is the inner map key, so the
+        // lookup itself binds the accept — a front-running proposal lands in
+        // a different slot and cannot swap or block the one the agent names.
+        PendingManagedRegistration memory pending = pendingManagedRegistration[_agent][_expectedPolicyOwner];
         require(pending.active, "No pending proposal");
-        // Bind the accept to the proposal the agent intends — without this a
-        // front-running proposeManagedAgentRegistration swaps the pending
-        // policy owner and the agent accepts the attacker's terms (#1151).
-        require(
-            pending.policyOwner == _expectedPolicyOwner,
-            "Proposal not from expected policy owner"
-        );
-        delete pendingManagedRegistration[_agent];
+        delete pendingManagedRegistration[_agent][_expectedPolicyOwner];
         _finalizeManagedAgentRegistration(
             _agent,
-            pending.policyOwner,
+            _expectedPolicyOwner,
             pending.lifetimeLimit,
             pending.periodLimit,
             pending.periodDurationSeconds
