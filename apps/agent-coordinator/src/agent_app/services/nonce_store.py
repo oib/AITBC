@@ -58,6 +58,16 @@ REGISTRATION_NONCE_TTL_SECONDS = 300
 #: Login nonces share the registration TTL — both guard a one-time proof.
 LOGIN_NONCE_TTL_SECONDS = REGISTRATION_NONCE_TTL_SECONDS
 
+#: #3430: the in-memory fallback is bounded — expired entries are swept on
+#: a time check (not a background task: the store is a lazy singleton used
+#: from whichever event loop is running) and the map is hard-capped.
+MEMORY_NONCE_SWEEP_INTERVAL_SECONDS = 60.0
+MEMORY_NONCE_MAX_ENTRIES = 50_000
+
+#: Atomic GET+DEL for Redis < 6.2 (no GETDEL): one Lua execution means two
+#: concurrent consumes cannot both observe the nonce (#3430).
+_GETDEL_LUA = "local v = redis.call('GET', KEYS[1]); if v then redis.call('DEL', KEYS[1]) end; return v"
+
 # Nonce keys live under agentnonce:* — NOT under agent:*, which the
 # agent-discovery registry scans at startup expecting JSON agent records.
 _REGISTRATION_KEY_PREFIX = "agentnonce:reg:"
@@ -91,8 +101,31 @@ class NonceStore:
     def __init__(self) -> None:
         # key -> (value, expiry_epoch); used only when Redis is unavailable.
         self._memory: dict[str, tuple[str, float]] = {}
+        self._last_memory_sweep = 0.0
 
     # -- in-memory fallback ---------------------------------------------------
+
+    def _sweep_memory_if_due(self) -> None:
+        """Expire-and-cap ``_memory`` (#3430).
+
+        Called on the write path: sweeps once the interval has elapsed, and
+        always when the map exceeds the hard cap (expired entries first,
+        then soonest-to-expire — the least valuable nonces).
+        """
+        now = time.time()
+        if (
+            now - self._last_memory_sweep < MEMORY_NONCE_SWEEP_INTERVAL_SECONDS
+            and len(self._memory) <= MEMORY_NONCE_MAX_ENTRIES
+        ):
+            return
+        self._last_memory_sweep = now
+        for k in [k for k, (_, exp) in self._memory.items() if exp <= now]:
+            del self._memory[k]
+        overflow = len(self._memory) - MEMORY_NONCE_MAX_ENTRIES
+        if overflow > 0:
+            by_expiry = sorted(self._memory.items(), key=lambda kv: kv[1][1])
+            for k, _ in by_expiry[:overflow]:
+                del self._memory[k]
 
     def _memory_get(self, key: str) -> str | None:
         entry = self._memory.get(key)
@@ -105,6 +138,7 @@ class NonceStore:
         return value
 
     def _memory_set(self, key: str, value: str, ttl: int) -> None:
+        self._sweep_memory_if_due()
         self._memory[key] = (value, time.time() + ttl)
 
     def _memory_pop_match(self, key: str, expected: str) -> bool:
@@ -138,18 +172,35 @@ class NonceStore:
                 getdel = getattr(redis, "getdel", None)
                 if getdel is not None:
                     stored = await getdel(key)
-                else:  # redis < 6.2: read-then-delete is not atomic, still one-time
-                    stored = await redis.get(key)
-                    if stored is not None:
-                        await redis.delete(key)
-                return _as_str(stored) == nonce
+                else:
+                    eval_cmd = getattr(redis, "eval", None)
+                    if eval_cmd is not None:
+                        # redis < 6.2: Lua GET+DEL stays atomic inside one
+                        # execution — the old get-then-delete let two
+                        # concurrent consumes both observe the nonce.
+                        stored = await eval_cmd(_GETDEL_LUA, 1, key)
+                    else:  # last resort: read-then-delete is not atomic
+                        stored = await redis.get(key)
+                        if stored is not None:
+                            await redis.delete(key)
+                if _as_str(stored) == nonce:
+                    return True
             except _OPS_ERRORS as e:
                 logger.warning("Redis nonce consume failed, trying memory fallback: %s", e)
+        # #3430: a nonce issued while Redis was down lives only in memory —
+        # with Redis healthy again it must still be consumable, and its
+        # absence from Redis must not report failure while the nonce is
+        # still valid.
         return self._memory_pop_match(key, nonce)
 
     async def _dedup(self, key: str, ttl: int) -> bool:
         """Record ``key`` for ``ttl`` seconds; True iff it was not already seen."""
         expiry = max(int(ttl), 1)
+        # #3430: a marker written while Redis was down lives only in memory
+        # — Redis being healthy again must not let the same (agent, nonce)
+        # pair through a second time.
+        if self._memory_get(key) is not None:
+            return False
         redis = _shared_redis()
         if redis is not None:
             try:

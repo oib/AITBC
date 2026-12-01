@@ -86,6 +86,17 @@ class FakeRedis:
             z.pop(member, None)
         return len(removed)
 
+    async def zremrangebyscore(self, key, min_score, max_score):
+        z = self.zsets.get(key)
+        if not z:
+            return 0
+        lo = float("-inf") if min_score == "-inf" else float(min_score)
+        hi = float("inf") if max_score in ("+inf", "inf") else float(max_score)
+        removed = [m for m, s in z.items() if lo <= s <= hi]
+        for m in removed:
+            z.pop(m, None)
+        return len(removed)
+
     async def zrevrange(self, key, start, end):
         z = self.zsets.get(key, {})
         ordered = sorted(z.items(), key=lambda kv: kv[1], reverse=True)
@@ -152,19 +163,30 @@ def _storage(redis: FakeRedis) -> MessageStorage:
     return s
 
 
-def _msg(mid: str, sender: str = "a", receiver: str = "b", ts: str = "2026-08-21T12:00:00+00:00") -> dict:
-    return {"message_id": mid, "sender_id": sender, "receiver_id": receiver, "content": "x", "timestamp": ts}
+def _msg(mid: str, sender: str = "a", receiver: str = "b", ts: str | None = None) -> dict:
+    # #3443: the global timestamp index is score-trimmed at the message
+    # TTL, so fixtures must carry a fresh timestamp or the store path
+    # evicts them immediately.
+    return {
+        "message_id": mid,
+        "sender_id": sender,
+        "receiver_id": receiver,
+        "content": "x",
+        "timestamp": ts or datetime.now(UTC).isoformat(),
+    }
 
 
 @pytest.mark.asyncio
 async def test_store_message_sets_ttl_and_zset_indexes():
     r = FakeRedis()
     s = _storage(r)
-    await s.store_message("m1", _msg("m1"))
+    msg = _msg("m1")
+    score = datetime.fromisoformat(msg["timestamp"]).timestamp()
+    await s.store_message("m1", msg)
 
     assert r.ttls["message:m1"] == MESSAGE_TTL_SECONDS
-    assert r.zsets["messages:sender:a"] == {"m1": pytest.approx(1787313600.0)}
-    assert r.zsets["messages:receiver:b"] == {"m1": pytest.approx(1787313600.0)}
+    assert r.zsets["messages:sender:a"] == {"m1": pytest.approx(score)}
+    assert r.zsets["messages:receiver:b"] == {"m1": pytest.approx(score)}
     assert "m1" in r.zsets["messages:timestamp"]
 
 

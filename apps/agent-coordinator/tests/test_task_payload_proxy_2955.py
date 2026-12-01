@@ -38,6 +38,10 @@ class FakeEscrowRPC:
     def create(self, **_kwargs) -> dict:
         return {"lock_tx_hash": LOCK_TX, "contract_id": "contract-1"}
 
+    def node_chain_info(self) -> dict:
+        # #3394: submit validates the caller chain against the served chain.
+        return {"chain_id": settings.default_chain_id, "supported_chains": [settings.default_chain_id]}
+
     async def transaction_status_async(self, tx_hash, chain_id=None):
         self.status_calls += 1
         if not self.sealed:
@@ -237,6 +241,44 @@ class TestPayloadEndpoint:
         monkeypatch.setattr(settings, "agent_msg_signature_mode", "enforce")
         resp = test_client.get("/v1/tasks/t-p6/payload")
         assert resp.status_code == 401
+
+
+class TestExpectBinding:
+    """#3138: ?expect= binds the served ref — the proxy may not substitute."""
+
+    def test_expect_match_serves_bytes_and_ref_header(self, client, monkeypatch):
+        test_client, fake_state = client
+        _mk_entry(fake_state, "t-exp1")
+        _install_fake_ipfs(monkeypatch, cat_content=b"payload-bytes")
+        resp = test_client.get(f"/v1/tasks/t-exp1/payload?expect={PAYLOAD_REF}")
+        assert resp.status_code == 200, resp.text
+        assert resp.content == b"payload-bytes"
+        assert resp.headers["x-aitbc-served-ref"] == PAYLOAD_REF
+
+    def test_expect_mismatch_409_never_reaches_kubo(self, client, monkeypatch):
+        """HEADLINE PIN: a caller naming a different CID gets refused."""
+        test_client, fake_state = client
+        _mk_entry(fake_state, "t-exp2")
+        calls = _install_fake_ipfs(monkeypatch)
+        resp = test_client.get("/v1/tasks/t-exp2/payload?expect=QmNotThePayload")
+        assert resp.status_code == 409
+        assert calls == []
+
+    def test_malformed_expect_400(self, client, monkeypatch):
+        test_client, fake_state = client
+        _mk_entry(fake_state, "t-exp3")
+        calls = _install_fake_ipfs(monkeypatch)
+        resp = test_client.get("/v1/tasks/t-exp3/payload?expect=../../etc/passwd")
+        assert resp.status_code == 400
+        assert calls == []
+
+    def test_no_expect_keeps_legacy_behavior(self, client, monkeypatch):
+        test_client, fake_state = client
+        _mk_entry(fake_state, "t-exp4")
+        _install_fake_ipfs(monkeypatch, cat_content=b"legacy-ok")
+        resp = test_client.get("/v1/tasks/t-exp4/payload")
+        assert resp.status_code == 200
+        assert resp.content == b"legacy-ok"
 
 
 @pytest.mark.asyncio

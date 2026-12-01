@@ -11,6 +11,7 @@ from aitbc.aitbc_logging import configure_logging, get_logger
 from aitbc.crypto.signature_recovery import canonical_address
 from aitbc.ethereum_rpc import EthereumRPCClient
 from aitbc.oracles.price_oracle import get_price_oracle
+from aitbc.utils import resolve_secret
 from aitbc.utils.chain_id import resolve_chain_id
 from aitbc.utils.units import DEFAULT_TX_FEE_UNITS, ait_to_units
 
@@ -87,9 +88,13 @@ def _recipient_from_decoded_bytes(decoded_bytes: bytes) -> str | None:
     try:
         decoded = decoded_bytes.decode("utf-8").strip()
         if decoded:
-            canonical = canonical_address(decoded)
-            if canonical.startswith("0x") and len(canonical) == 42:
-                return canonical
+            # Strict EVM check (#3323): the lenient form plus a 0x/42-length
+            # test accepted 0x + 40 non-hex chars — a junk recipient that
+            # only failed later at payout time.
+            try:
+                return canonical_address(decoded, strict=True)
+            except ValueError:
+                pass
     except UnicodeDecodeError:
         pass
     if len(decoded_bytes) == 20:
@@ -132,10 +137,18 @@ class BridgeMonitor(BridgeMonitorRuntime):
         self.genesis_wallet_address = os.getenv("BRIDGE_PAYOUT_ADDRESS") or os.getenv("GENESIS_WALLET_ADDRESS")
         if not self.genesis_wallet_address:
             raise RuntimeError("BRIDGE_PAYOUT_ADDRESS or GENESIS_WALLET_ADDRESS environment variable is required")
+        try:
+            canonical_address(self.genesis_wallet_address, strict=True)
+        except ValueError as e:
+            raise RuntimeError(
+                f"payout address env is not a valid EVM address (0x + 40 hex): {self.genesis_wallet_address!r}"
+            ) from e
         self.genesis_private_key = os.getenv("BRIDGE_PAYOUT_PRIVATE_KEY") or os.getenv("GENESIS_WALLET_PRIVATE_KEY")
+        payout_key = resolve_secret("BRIDGE_PAYOUT_PRIVATE_KEY")
+        self.genesis_private_key = payout_key or resolve_secret("GENESIS_WALLET_PRIVATE_KEY")
         if not self.genesis_private_key:
             logger.warning("BRIDGE_PAYOUT_PRIVATE_KEY not set - cannot sign AIT transfers")
-        elif not os.getenv("BRIDGE_PAYOUT_PRIVATE_KEY"):
+        elif not payout_key:
             logger.warning("Payouts signed with GENESIS_WALLET_PRIVATE_KEY; configure a dedicated BRIDGE_PAYOUT_PRIVATE_KEY")
         # The wallet-side deposit watcher mints from GENESIS_WALLET_ADDRESS
         # and reads the same fleet env files, so this process sees the

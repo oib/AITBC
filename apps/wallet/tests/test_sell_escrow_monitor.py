@@ -23,25 +23,34 @@ from unittest.mock import patch
 import pytest
 from fastapi import HTTPException
 
+from aitbc.security.encryption import encrypt_value
+
 from wallet_app.bridge import bridge_routes, bridge_withdraw_monitor as wdm
 from wallet_app.bridge import sell_escrow_monitor as sellmon
+from wallet_app.bridge import sell_escrow_settlement as ses
 from wallet_app.bridge.bridge_db import (
     _SELL_OPEN_STATUSES,
+    count_open_sell_quotes,
     get_sell_eth_committed_since,
     get_sell_lock_by_ait_tx_hash,
     get_sell_lock_by_quote_id,
+    get_sell_pending_eth_reserve,
     get_sell_quote,
     init_db,
     insert_monitor_mark,
     insert_sell_lock,
     insert_sell_quote,
+    insert_sell_quote_capped,
+    purge_old_sell_quotes,
     update_sell_lock_status,
+    update_sell_quote_status,
 )
 
 # Throwaway test keys — generated constants, never real material.
 TEST_ETH_PRIVATE_KEY = "0x" + "11" * 32
 TEST_ETH_ADDRESS = "0x19E7E376E7C213B7E7e7e46cc70A5dD086DAff2A"
 TEST_ESCROW_KEY = "0x" + "22" * 32
+_ESCROW_PASSWORD = "test-escrow-pass"
 TEST_TREASURY = "0x3333333333333333333333333333333333333333"
 SHOP_AIT = "0x4444444444444444444444444444444444444444"
 SHOP_ETH = "0x5555555555555555555555555555555555555555"
@@ -95,54 +104,39 @@ def _eth_rpc_stub(
     return _stub
 
 
-@pytest.fixture
-def sell_env(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
-    """Sell-monitor environment: tmp DB, escrow/signer/treasury configured,
-    all chain + ETH RPC calls stubbed at the module seams."""
-    db_path = tmp_path / "bridge.db"
-    escrow = _escrow_address()
+def _canonical_tx_view(state: dict, tx_hash: str) -> dict | None:
+    """#2889 canonical recheck stub: default = the chain agrees with the
+    ledger row (sealed 'confirmed' at the recorded position).
+    ``state["canonical_txs"][hash]`` overrides per-test — set to None for a
+    reorged-out tx, a dict for a re-sealed/mempool view. #2891: hashes that
+    are not sell-lock rows (escrow sweep outflows) default to a canonically
+    sealed tx at a deep height — the depth-0 transfers view and the
+    canonical view agree unless overridden."""
+    canon = state.setdefault("canonical_txs", {})
+    if tx_hash in canon:
+        return canon[tx_hash]
+    row = get_sell_lock_by_ait_tx_hash(tx_hash)
+    if row is None:
+        return {
+            "tx_hash": tx_hash,
+            "status": "confirmed",
+            "block_height": 1,
+            "block_hash": None,
+        }
+    return {
+        "tx_hash": tx_hash,
+        "status": "confirmed",
+        "block_height": row.get("locked_height") or 1,
+        "block_hash": row.get("lock_block_hash"),
+    }
 
-    # Throwaway escrow key slot: the ops-signer wallet format with a plain-hex
-    # private_key — no credential needed (encrypted dicts are what need it).
-    wallet_file = tmp_path / "escrow.json"
-    wallet_file.write_text(json.dumps({"address": escrow, "private_key": TEST_ESCROW_KEY}))
 
-    monkeypatch.setenv("AIT_SELL_ESCROW", escrow)
-    monkeypatch.setenv("SELL_ESCROW_WALLET_PATH", str(wallet_file))
-    monkeypatch.delenv("SELL_ESCROW_CREDENTIAL_FILE", raising=False)
-    monkeypatch.delenv("CREDENTIALS_DIRECTORY", raising=False)
-    monkeypatch.setenv("SELL_TREASURY_ADDRESS", TEST_TREASURY)
-    monkeypatch.setenv("SELL_ESCROW_ENABLED", "true")
-    monkeypatch.setenv("AIT_USD_FIXED_PRICE", "0.28")
-    monkeypatch.setenv("CHAIN_ID", "ait-testnet")
-    monkeypatch.setenv("BLOCKCHAIN_RPC_URL", "http://localhost:0")
-    monkeypatch.delenv("SELL_ESCROW_FUNDING_SOURCES", raising=False)
-    monkeypatch.delenv("SELL_MAX_ETH_PER_TX", raising=False)
-    monkeypatch.delenv("SELL_MAX_ETH_PER_DAY", raising=False)
-    monkeypatch.delenv("SELL_RELEASE_DEADLINE", raising=False)
-    monkeypatch.delenv("SELL_LOCK_ORPHAN_BLOCKS", raising=False)
-    monkeypatch.delenv("ETH_WITHDRAW_MIN_RESERVE", raising=False)
-
-    monkeypatch.setattr(wdm, "BRIDGE_ENABLED", True)
-    monkeypatch.setattr(wdm, "ETH_WALLET_ADDRESS", TEST_ETH_ADDRESS)
-    monkeypatch.setattr(wdm, "ETH_WALLET_PRIVATE_KEY", TEST_ETH_PRIVATE_KEY)
-    monkeypatch.setattr(wdm, "BRIDGE_ADMIN_PRIVATE_KEY", "")
-    # No static gas override — the release path must estimate (ETH-14).
-    monkeypatch.setattr(wdm, "ETH_WITHDRAW_GAS", "")
-    monkeypatch.setattr(wdm, "BLOCKCHAIN_RPC_URL", "http://localhost:0")
+def _install_chain_stubs(monkeypatch: pytest.MonkeyPatch, state: dict) -> None:
+    """All chain + ETH RPC stubs for ``sell_env`` — extracted so the fixture
+    stays under the complexity ratchet."""
 
     async def _coro(value):
         return value
-
-    state = {
-        "eth_sends": [],
-        "ait_sends": [],
-        "escrow_nonce": 0,
-        "escrow_balance": Decimal("1000"),
-        "chain_height": 1000,
-        "receipts": {},
-        "nonces": {"latest": 0, "pending": 0},
-    }
 
     monkeypatch.setattr(wdm, "_eth_balance", lambda address: _coro(Decimal("0.1")))
     monkeypatch.setattr(wdm, "_eth_gas_price", lambda: _coro(1_000_000_000))
@@ -164,43 +158,86 @@ def sell_env(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
         state.setdefault("scan_limits", []).append(limit)
         return list(state.get("transfers", []))
 
+    async def _no_escrow_below(address: str, before_id: int) -> list[dict]:
+        return []
+
     async def _height() -> int:
         return int(state["chain_height"])
 
     async def _fetch_tx(tx_hash: str) -> dict | None:
-        # #2889 canonical recheck: default = the chain agrees with the
-        # ledger row (sealed 'confirmed' at the recorded position).
-        # ``state["canonical_txs"][hash]`` overrides per-test — set to None
-        # for a reorged-out tx, a dict for a re-sealed/mempool view.
-        # #2891: hashes that are not sell-lock rows (escrow sweep outflows)
-        # default to a canonically sealed tx at a deep height — the depth-0
-        # transfers view and the canonical view agree unless overridden.
-        canon = state.setdefault("canonical_txs", {})
-        if tx_hash in canon:
-            return canon[tx_hash]
-        row = get_sell_lock_by_ait_tx_hash(tx_hash)
-        if row is None:
-            return {
-                "tx_hash": tx_hash,
-                "status": "confirmed",
-                "block_height": 1,
-                "block_hash": None,
-            }
-        return {
-            "tx_hash": tx_hash,
-            "status": "confirmed",
-            "block_height": row.get("locked_height") or 1,
-            "block_hash": row.get("lock_block_hash"),
-        }
+        return _canonical_tx_view(state, tx_hash)
 
     monkeypatch.setattr(wdm, "_broadcast_release_tx", _broadcast)
     monkeypatch.setattr(sellmon, "_broadcast_ait_tx", _ait_broadcast)
     monkeypatch.setattr(sellmon, "_account_view", _account_view)
-    monkeypatch.setattr(sellmon, "_fetch_transfers", _transfers)
+    monkeypatch.setattr(sellmon, "_fetch_transfers_scan", _transfers)
+    monkeypatch.setattr(sellmon, "_fetch_escrow_below", _no_escrow_below)
     monkeypatch.setattr(sellmon, "_fetch_tx_by_hash", _fetch_tx)
     monkeypatch.setattr(sellmon, "_chain_height", _height)
+    # #3350: loop-liveness state is process-global — each test starts
+    # unknown so a dead loop in one test cannot leak a 503 into the gate.
+    sellmon._sell_monitor_state.update({"alive": None, "last_poll_at": None})
+    # #3347: the repeated-absence counter is module state — a verdict
+    # earned in one test must not leak into the next.
+    ses._inbound_absent_counts.clear()
     monkeypatch.setattr(sellmon, "get_eth_prices_fresh", lambda: _coro(_fresh_feed()))
     monkeypatch.setattr(sellmon, "_db_initialized", False)
+
+
+@pytest.fixture
+def sell_env(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
+    """Sell-monitor environment: tmp DB, escrow/signer/treasury configured,
+    all chain + ETH RPC calls stubbed at the module seams."""
+    db_path = tmp_path / "bridge.db"
+    escrow = _escrow_address()
+
+    # Throwaway escrow key slot: ops-signer wallet format with the key
+    # credential-sealed (#3358 refuses plaintext) + 0600, password via
+    # CREDENTIALS_DIRECTORY.
+    wallet_file = tmp_path / "escrow.json"
+    wallet_file.write_text(json.dumps({"address": escrow, "private_key": encrypt_value(TEST_ESCROW_KEY, _ESCROW_PASSWORD)}))
+    wallet_file.chmod(0o600)
+    cred_dir = tmp_path / "creds"
+    cred_dir.mkdir()
+    (cred_dir / "sell-escrow-pass").write_text(_ESCROW_PASSWORD + "\n")
+
+    monkeypatch.setenv("AIT_SELL_ESCROW", escrow)
+    monkeypatch.setenv("SELL_ESCROW_WALLET_PATH", str(wallet_file))
+    monkeypatch.delenv("SELL_ESCROW_CREDENTIAL_FILE", raising=False)
+    monkeypatch.setenv("CREDENTIALS_DIRECTORY", str(cred_dir))
+    monkeypatch.setenv("SELL_TREASURY_ADDRESS", TEST_TREASURY)
+    monkeypatch.setenv("SELL_ESCROW_ENABLED", "true")
+    # #3336: release lanes are hub-only — tests play the hub role.
+    monkeypatch.setenv("BLOCKCHAIN_MODE", "hub")
+    monkeypatch.setenv("AIT_USD_FIXED_PRICE", "0.28")
+    monkeypatch.setenv("CHAIN_ID", "ait-testnet")
+    monkeypatch.setenv("BLOCKCHAIN_RPC_URL", "http://localhost:0")
+    monkeypatch.delenv("SELL_ESCROW_FUNDING_SOURCES", raising=False)
+    monkeypatch.delenv("SELL_MAX_ETH_PER_TX", raising=False)
+    monkeypatch.delenv("SELL_MAX_ETH_PER_DAY", raising=False)
+    monkeypatch.delenv("SELL_RELEASE_DEADLINE", raising=False)
+    monkeypatch.delenv("SELL_LOCK_ORPHAN_BLOCKS", raising=False)
+    monkeypatch.delenv("ETH_WITHDRAW_MIN_RESERVE", raising=False)
+
+    monkeypatch.setattr(wdm, "BRIDGE_ENABLED", True)
+    monkeypatch.setattr(wdm, "ETH_WALLET_ADDRESS", TEST_ETH_ADDRESS)
+    monkeypatch.setattr(wdm, "ETH_WALLET_PRIVATE_KEY", TEST_ETH_PRIVATE_KEY)
+    monkeypatch.setattr(wdm, "BRIDGE_ADMIN_PRIVATE_KEY", "")
+    # No static gas override — the release path must estimate (ETH-14).
+    monkeypatch.setattr(wdm, "ETH_WITHDRAW_GAS", "")
+    monkeypatch.setattr(wdm, "BLOCKCHAIN_RPC_URL", "http://localhost:0")
+
+    state = {
+        "eth_sends": [],
+        "ait_sends": [],
+        "escrow_nonce": 0,
+        "escrow_balance": Decimal("1000"),
+        "chain_height": 1000,
+        "receipts": {},
+        "nonces": {"latest": 0, "pending": 0},
+    }
+
+    _install_chain_stubs(monkeypatch, state)
 
     with patch("wallet_app.bridge.bridge_db.DB_PATH", str(db_path)):
         init_db()
@@ -390,7 +427,7 @@ class TestSellRouteGateHardening:
         )
         with caplog.at_level(logging.WARNING, logger="wallet_app.bridge.bridge_routes"):
             with pytest.raises(HTTPException) as excinfo:
-                await bridge_routes.bridge_sell_quote({}, None)
+                await bridge_routes.bridge_sell_quote({}, None, None)
         assert excinfo.value.status_code == 503
         assert excinfo.value.detail == "Sell escrow disabled"
         assert "AIT_SELL_ESCROW" not in excinfo.value.detail
@@ -754,7 +791,9 @@ class TestCapsAndReserve:
             amount_ait=Decimal("300"),
             status="locked",
         )
-        update_sell_lock_status("0x" + "dd" * 32, "released", eth_amount=Decimal("0.0295"))
+        # #3352: the committed sum is hash-driven — a real release always
+        # recorded eth_tx_hash with the 'releasing' intent.
+        update_sell_lock_status("0x" + "dd" * 32, "released", eth_amount=Decimal("0.0295"), eth_tx_hash="0x" + "ab" * 32)
         update_sell_lock_status("0x" + "dd" * 32, "settled")
 
         quote_id = _insert_quote()
@@ -1171,10 +1210,10 @@ class TestDeadlines:
         )
         monkeypatch.setattr(sellmon, "_lock_age_seconds", lambda row: 7200.0)
 
-        async def _scan_fail(address: str, limit: int = 500) -> list[dict]:
+        async def _scan_fail(address: str) -> list[dict]:
             raise ConnectionError("chain RPC down")
 
-        monkeypatch.setattr(sellmon, "_fetch_transfers", _scan_fail)
+        monkeypatch.setattr(sellmon, "_fetch_transfers_scan", _scan_fail)
         result = await sellmon.poll_sells_once()
         assert result["skipped"] is True
         row = get_sell_lock_by_ait_tx_hash("0x" + "df" * 32)
@@ -1524,13 +1563,14 @@ class TestEscrowFeeFloat:
             assert error.count("escrow fee float deficit") == 1
             assert error.startswith("orphan lock — no matching quote")
 
-        # Funded: the sweep proceeds carrying the ORIGINAL reason on-chain.
+        # Funded: the sweep proceeds — the on-chain reason is the fixed
+        # #3354 vocabulary token, not the free-form ledger text.
         sell_env["escrow_balance"] = Decimal("11")
         await sellmon.poll_sells_once()
         row = get_sell_lock_by_ait_tx_hash("0x" + "f3" * 32)
         assert row["status"] == "refunding"
         assert sell_env["ait_sends"][0]["to"] == SHOP_AIT
-        assert sell_env["ait_sends"][0]["payload"]["reason"] == "orphan lock — no matching quote"
+        assert sell_env["ait_sends"][0]["payload"]["reason"] == "orphan_lock"
 
 
 class TestConfigSafety:
@@ -1551,8 +1591,9 @@ class TestConfigSafety:
 
     @pytest.mark.asyncio
     async def test_scan_fetches_unbounded(self, sell_env):
-        """The lock scan requests limit=0 — the endpoint's unbounded mode —
-        so a poll can never page-truncate away a lock."""
+        """The lock scan goes through the cursor-bounded fetch — coverage
+        comes from the persisted high-water cursor, so a poll can never
+        page-truncate away a lock (#3349)."""
         await sellmon.poll_sells_once()
         assert sell_env["scan_limits"]  # the scan ran
         assert all(limit == 0 for limit in sell_env["scan_limits"])
@@ -1716,6 +1757,127 @@ class TestSellRoutes:
         assert resp.status_code == 503
         assert "disabled" in resp.json()["detail"].lower()
 
+    def test_expired_quotes_do_not_hold_cap_slots(self, sell_env, client, monkeypatch):
+        """#3348: 'expired' quotes still admit late locks but hold no cap
+        slot — nothing ever leaves 'expired', so counting them let a few
+        quotes lock a shop out permanently."""
+        monkeypatch.setenv("SELL_MAX_OPEN_QUOTES_PER_SHOP", "1")
+        monkeypatch.setenv("SELL_QUOTE_MIN_INTERVAL_SECONDS", "0")
+        victim = "0x" + "99" * 20
+        for _ in range(3):
+            qid = _insert_quote()
+            update_sell_quote_status(qid, "expired")
+        # All three quotes belong to SHOP_AIT; rewrite them onto the victim
+        # is unnecessary — the cap keys on shop_ait_address, so use the
+        # victim directly via the capped insert for a precise pin instead.
+        conn_qid, reject = insert_sell_quote_capped(
+            shop_ait_address=victim,
+            shop_eth_address=SHOP_ETH,
+            ait_amount=Decimal("10"),
+            rate_eth_usd=Decimal("3000"),
+            ait_usd=Decimal("0.28"),
+            fee_ait=Decimal("0.05"),
+            eth_amount=Decimal("0.0009"),
+            expires_at="2999-01-01T00:00:00+00:00",
+            feed_age_seconds=None,
+            max_open=1,
+            min_interval_seconds=0,
+        )
+        assert reject is None and conn_qid
+        # One live 'quoted' quote now fills the victim's single slot.
+        _qid2, reject2 = insert_sell_quote_capped(
+            shop_ait_address=victim,
+            shop_eth_address=SHOP_ETH,
+            ait_amount=Decimal("10"),
+            rate_eth_usd=Decimal("3000"),
+            ait_usd=Decimal("0.28"),
+            fee_ait=Decimal("0.05"),
+            eth_amount=Decimal("0.0009"),
+            expires_at="2999-01-01T00:00:00+00:00",
+            feed_age_seconds=None,
+            max_open=1,
+            min_interval_seconds=0,
+        )
+        assert reject2 == "open_cap"
+        # Expire the live quote — the slot frees even though 'expired'
+        # rows still exist for the shop.
+        update_sell_quote_status(conn_qid, "expired")
+        qid3, reject3 = insert_sell_quote_capped(
+            shop_ait_address=victim,
+            shop_eth_address=SHOP_ETH,
+            ait_amount=Decimal("10"),
+            rate_eth_usd=Decimal("3000"),
+            ait_usd=Decimal("0.28"),
+            fee_ait=Decimal("0.05"),
+            eth_amount=Decimal("0.0009"),
+            expires_at="2999-01-01T00:00:00+00:00",
+            feed_age_seconds=None,
+            max_open=1,
+            min_interval_seconds=0,
+        )
+        assert reject3 is None and qid3
+        # And the count helper agrees: only 'quoted' rows count.
+        assert count_open_sell_quotes(victim) == 1
+        update_sell_quote_status(qid3, "expired")
+        assert count_open_sell_quotes(victim) == 0
+
+    def test_capped_insert_rejects_interval_atomically(self, sell_env):
+        """#3348: the min-interval check inside the IMMEDIATE transaction
+        rejects a too-soon second quote without inserting a row."""
+        victim = "0x" + "88" * 20
+        before = count_open_sell_quotes(victim)
+        qid, reject = insert_sell_quote_capped(
+            shop_ait_address=victim,
+            shop_eth_address=SHOP_ETH,
+            ait_amount=Decimal("10"),
+            rate_eth_usd=Decimal("3000"),
+            ait_usd=Decimal("0.28"),
+            fee_ait=Decimal("0.05"),
+            eth_amount=Decimal("0.0009"),
+            expires_at="2999-01-01T00:00:00+00:00",
+            feed_age_seconds=None,
+            max_open=5,
+            min_interval_seconds=3600,
+        )
+        assert reject is None and qid
+        _qid2, reject2 = insert_sell_quote_capped(
+            shop_ait_address=victim,
+            shop_eth_address=SHOP_ETH,
+            ait_amount=Decimal("10"),
+            rate_eth_usd=Decimal("3000"),
+            ait_usd=Decimal("0.28"),
+            fee_ait=Decimal("0.05"),
+            eth_amount=Decimal("0.0009"),
+            expires_at="2999-01-01T00:00:00+00:00",
+            feed_age_seconds=None,
+            max_open=5,
+            min_interval_seconds=3600,
+        )
+        assert reject2 == "interval"
+        assert count_open_sell_quotes(victim) == before + 1
+
+    def test_client_keyed_limit_cannot_be_spoofed_per_shop(self, client, monkeypatch):
+        """#3348: rotating ait_address does not mint fresh buckets — the
+        caller-keyed quota binds the client IP, not the claimed shop."""
+        monkeypatch.setenv("SELL_QUOTE_MAX_PER_CLIENT_HOUR", "2")
+        monkeypatch.setenv("SELL_MAX_OPEN_QUOTES_PER_SHOP", "50")
+        monkeypatch.setenv("SELL_QUOTE_MIN_INTERVAL_SECONDS", "0")
+        codes = []
+        for i in range(3):
+            # Each quote names a DIFFERENT shop — per-shop limits never bind.
+            resp = client.post(
+                "/v1/bridge/sell/quote",
+                json={
+                    "ait_amount": "10",
+                    "eth_address": SHOP_ETH,
+                    "ait_address": "0x" + f"{i:040x}",
+                },
+            )
+            codes.append(resp.status_code)
+        assert codes[:2] == [200, 200]
+        assert codes[2] == 429
+        assert "client" in resp.json()["detail"].lower()
+
 
 class TestStatusHandlerDispatch:
     """The status->handler table must cover every open sell-lock status except
@@ -1790,7 +1952,8 @@ class TestEthAmountStorage:
         for i, amount in enumerate(("0.015", "0.005")):
             h = "0x" + str(i) * 64
             insert_sell_lock(ait_tx_hash=h, shop_ait_address=SHOP_AIT, amount_ait=Decimal("10"), status="locked")
-            update_sell_lock_status(h, "released", eth_amount=Decimal(amount))
+            # #3352: committed rows carry the release hash like production.
+            update_sell_lock_status(h, "released", eth_amount=Decimal(amount), eth_tx_hash="0x" + "cd" * 32 + str(i))
             update_sell_lock_status(h, "settled")
 
         committed = get_sell_eth_committed_since((datetime.now(UTC) - timedelta(hours=1)).isoformat())
@@ -1883,6 +2046,16 @@ class TestCanonicalRecheck:
 
         await sellmon.poll_sells_once()
         row = get_sell_lock_by_ait_tx_hash("0x" + "aa" * 32)
+        # #3347: one 404 is not proof — the row waits for repeated absence.
+        assert row["status"] != "reorged"
+        assert sell_env["eth_sends"] == []
+        assert sell_env["ait_sends"] == []
+
+        for _ in range(ses._INBOUND_ABSENT_POLLS):
+            await sellmon.poll_sells_once()
+            if get_sell_lock_by_ait_tx_hash("0x" + "aa" * 32)["status"] == "reorged":
+                break
+        row = get_sell_lock_by_ait_tx_hash("0x" + "aa" * 32)
         assert row["status"] == "reorged"
         assert sell_env["eth_sends"] == []
         assert sell_env["ait_sends"] == []
@@ -1932,7 +2105,10 @@ class TestCanonicalRecheck:
         # The lock reorged out before the orphan window even elapsed — the
         # refund sweep must refuse to pay out AIT that never arrived.
         sell_env["canonical_txs"] = {"0x" + "bb" * 32: None}
-        await sellmon.poll_sells_once()
+        for _ in range(ses._INBOUND_ABSENT_POLLS + 1):
+            await sellmon.poll_sells_once()
+            if get_sell_lock_by_ait_tx_hash("0x" + "bb" * 32)["status"] == "reorged":
+                break
         row = get_sell_lock_by_ait_tx_hash("0x" + "bb" * 32)
         assert row["status"] == "reorged"
         assert sell_env["ait_sends"] == []
@@ -1950,11 +2126,58 @@ class TestCanonicalRecheck:
         )
         sell_env["canonical_txs"] = {"0x" + "f5" * 32: None}
         cfg = sellmon._sell_config()
-        row = get_sell_lock_by_ait_tx_hash("0x" + "f5" * 32)
-        await sellmon._settle_lock(cfg, row)
+        for _ in range(ses._INBOUND_ABSENT_POLLS):
+            await sellmon._settle_lock(cfg, get_sell_lock_by_ait_tx_hash("0x" + "f5" * 32))
+            if get_sell_lock_by_ait_tx_hash("0x" + "f5" * 32)["status"] == "reorged":
+                break
         row = get_sell_lock_by_ait_tx_hash("0x" + "f5" * 32)
         assert row["status"] == "reorged"
         assert sell_env["ait_sends"] == []
+
+    @pytest.mark.asyncio
+    async def test_flapping_absence_never_reorgs(self, sell_env):
+        """#3347: the absence count is consecutive-only — a canonical view
+        that flaps (404, sealed, 404) must never accumulate to the
+        'reorged' verdict."""
+        lock_hash = "0x" + "d4" * 32
+        insert_sell_lock(
+            ait_tx_hash=lock_hash,
+            shop_ait_address=SHOP_AIT,
+            shop_eth_address=SHOP_ETH,
+            amount_ait=Decimal("10"),
+            eth_amount=Decimal("0.0009"),
+            status="released",
+            locked_height=900,
+        )
+        row = {"ait_tx_hash": lock_hash}
+
+        sell_env["canonical_txs"] = {lock_hash: None}
+        assert (await ses._check_inbound_lock(row))[0] == "wait"
+        sell_env["canonical_txs"] = {}  # sealed 'confirmed' again — resets
+        assert (await ses._check_inbound_lock(row))[0] == "ok"
+        # Two more absences — still short of the threshold, never reorged.
+        sell_env["canonical_txs"] = {lock_hash: None}
+        assert (await ses._check_inbound_lock(row))[0] == "wait"
+        assert (await ses._check_inbound_lock(row))[0] == "wait"
+        assert (await ses._check_inbound_lock(row))[0] == "reorged"
+
+    @pytest.mark.asyncio
+    async def test_failed_sealed_lock_reorgs_without_grace(self, sell_env):
+        """#3347: a canonically sealed-but-failed inbound tx is chain data,
+        not absence — it stays immediately terminal, no repeated polls."""
+        lock_hash = "0x" + "e5" * 32
+        insert_sell_lock(
+            ait_tx_hash=lock_hash,
+            shop_ait_address=SHOP_AIT,
+            shop_eth_address=SHOP_ETH,
+            amount_ait=Decimal("10"),
+            eth_amount=Decimal("0.0009"),
+            status="released",
+            locked_height=900,
+        )
+        row = {"ait_tx_hash": lock_hash}
+        sell_env["canonical_txs"] = {lock_hash: {"status": "failed", "block_height": 500, "block_hash": None}}
+        assert (await ses._check_inbound_lock(row))[0] == "reorged"
 
 
 class TestOutflowSealDepthGate:
@@ -2251,3 +2474,285 @@ class TestPreIntentReleaseRetry:
         row = get_sell_lock_by_ait_tx_hash("0x" + "aa" * 32)
         assert row["status"] == "releasing"
         assert len(sell_env["eth_sends"]) == 1
+
+
+class TestSellStatusImpostorLock3361:
+    """#3361: /sell/status/<quote_id> ran get_sell_lock_by_quote_id
+    unfiltered — quote ids are listable via /sell/list, so a stranger
+    paying into the escrow naming a live quote minted an orphan lock
+    that won the earliest-created ordering over the shop's real lock."""
+
+    STRANGER = "0x6666666666666666666666666666666666666666"
+
+    def _impostor_then_real(self):
+        quote_id = _insert_quote()
+        # Stranger's payment naming the live quote id — recorded first,
+        # so it wins plain created_at ordering.
+        insert_sell_lock(
+            ait_tx_hash="0x" + "e1" * 32,
+            shop_ait_address=self.STRANGER,
+            amount_ait=Decimal("10"),
+            quote_id=quote_id,
+            status="orphaned",
+            error="lock sender does not match quote's shop_ait_address",
+        )
+        insert_sell_lock(
+            ait_tx_hash="0x" + "e2" * 32,
+            shop_ait_address=SHOP_AIT,
+            amount_ait=Decimal("10"),
+            quote_id=quote_id,
+            status="locked",
+        )
+        return quote_id
+
+    def test_db_lookup_filters_to_quote_shop(self, sell_env):
+        quote_id = self._impostor_then_real()
+        # Orphan-last ordering means even the unfiltered call surfaces the
+        # bound lock — but the shop filter is what makes an impostor-only
+        # quote show lock=None instead of a stranger's row.
+        assert get_sell_lock_by_quote_id(quote_id)["status"] == "locked"
+        scoped = get_sell_lock_by_quote_id(quote_id, shop_ait_address=SHOP_AIT)
+        assert scoped["ait_tx_hash"] == "0x" + "e2" * 32
+        assert scoped["status"] == "locked"
+
+    def test_impostor_only_quote_scopes_to_none(self, sell_env):
+        quote_id = _insert_quote()
+        insert_sell_lock(
+            ait_tx_hash="0x" + "e5" * 32,
+            shop_ait_address=self.STRANGER,
+            amount_ait=Decimal("10"),
+            quote_id=quote_id,
+            status="orphaned",
+            error="lock sender does not match quote's shop_ait_address",
+        )
+        # Unfiltered still finds the orphan (admin/debug visibility);
+        # the shop-scoped status lookup must not surface it.
+        assert get_sell_lock_by_quote_id(quote_id) is not None
+        assert get_sell_lock_by_quote_id(quote_id, shop_ait_address=SHOP_AIT) is None
+
+    def test_non_orphan_preferred_within_shop(self, sell_env):
+        quote_id = _insert_quote()
+        # Same-shop orphan first (e.g. paid before the quote row was
+        # visible to the scan), bound lock second — the bound row wins.
+        insert_sell_lock(
+            ait_tx_hash="0x" + "e3" * 32,
+            shop_ait_address=SHOP_AIT,
+            amount_ait=Decimal("10"),
+            quote_id=quote_id,
+            status="orphaned",
+        )
+        insert_sell_lock(
+            ait_tx_hash="0x" + "e4" * 32,
+            shop_ait_address=SHOP_AIT,
+            amount_ait=Decimal("10"),
+            quote_id=quote_id,
+            status="locked",
+        )
+        lock = get_sell_lock_by_quote_id(quote_id, shop_ait_address=SHOP_AIT)
+        assert lock["ait_tx_hash"] == "0x" + "e4" * 32
+
+    def test_status_route_returns_shop_lock_not_impostor(self, sell_env):
+        from fastapi import FastAPI
+        from fastapi.testclient import TestClient
+
+        from wallet_app.bridge.bridge_routes import bridge_router
+
+        quote_id = self._impostor_then_real()
+        app = FastAPI()
+        app.include_router(bridge_router)
+        client = TestClient(app)
+        resp = client.get(f"/v1/bridge/sell/status/{quote_id}")
+        assert resp.status_code == 200
+        body = resp.json()
+        assert body["kind"] == "quote"
+        assert body["lock"]["shop_ait_address"] == SHOP_AIT
+        assert body["lock"]["status"] == "locked"
+
+
+class TestSellFloatSumsAndQuotePurge3363:
+    """#3363: sell-lane float sums ran SQL SUM() over TEXT eth_amount
+    (binary-float rounding before Decimal ever saw it), and
+    bridge_sell_quotes was never purged — every per-shop quote request
+    and poll full-scanned an ever-growing history."""
+
+    def test_pending_reserve_sums_as_exact_decimal(self, sell_env):
+        # 0.1 + 0.2 is 0.30000000000000004 through binary float — the
+        # reserve must come back as exact Decimal.
+        insert_sell_lock(
+            ait_tx_hash="0x" + "a1" * 32,
+            shop_ait_address=SHOP_AIT,
+            amount_ait=Decimal("10"),
+            eth_amount=Decimal("0.1"),
+            status="locked",
+        )
+        insert_sell_lock(
+            ait_tx_hash="0x" + "a2" * 32,
+            shop_ait_address=SHOP_AIT,
+            amount_ait=Decimal("10"),
+            eth_amount=Decimal("0.2"),
+            status="queued_reserve",
+        )
+        assert get_sell_pending_eth_reserve() == Decimal("0.3")
+
+    def test_committed_since_sums_as_exact_decimal(self, sell_env):
+        for i, amt in enumerate(("0.1", "0.2")):
+            txh = "0x" + f"b{i}" * 32
+            insert_sell_lock(
+                ait_tx_hash=txh,
+                shop_ait_address=SHOP_AIT,
+                amount_ait=Decimal("10"),
+                eth_amount=Decimal(amt),
+                status="locked",
+            )
+            # 'released' stamps released_at — the committed-since filter
+            # key. #3352: the count keys on a recorded release hash — a
+            # real 'released' row always carries one.
+            assert update_sell_lock_status(txh, "released", eth_tx_hash="0x" + f"c{i}" * 32)
+        assert get_sell_eth_committed_since("2000-01-01T00:00:00+00:00") == Decimal("0.3")
+
+    def _age_quote(self, quote_id: str, status: str, created_at: str) -> None:
+        from wallet_app.bridge import bridge_db as db
+
+        conn = db._connect_db()
+        conn.execute(
+            "UPDATE bridge_sell_quotes SET status = ?, created_at = ? WHERE id = ?",
+            (status, created_at, quote_id),
+        )
+        conn.commit()
+        conn.close()
+
+    def test_purge_drops_dead_quotes_keeps_live_references(self, sell_env):
+        old = (datetime.now(UTC) - timedelta(days=30)).isoformat()
+        recent = (datetime.now(UTC) - timedelta(hours=1)).isoformat()
+
+        q_expired_old = _insert_quote()
+        self._age_quote(q_expired_old, "expired", old)
+        q_locked_old = _insert_quote()
+        self._age_quote(q_locked_old, "locked", old)
+        q_quoted_old = _insert_quote()
+        self._age_quote(q_quoted_old, "quoted", old)  # poll's expiry pass owns 'quoted'
+        q_recent = _insert_quote()
+        self._age_quote(q_recent, "expired", recent)
+
+        # An old 'locked' quote still bound to an OPEN lock must survive —
+        # the settlement path re-reads it for admission/requote.
+        q_bound_open = _insert_quote()
+        self._age_quote(q_bound_open, "locked", old)
+        insert_sell_lock(
+            ait_tx_hash="0x" + "c1" * 32,
+            shop_ait_address=SHOP_AIT,
+            amount_ait=Decimal("10"),
+            quote_id=q_bound_open,
+            status="locked",
+        )
+        # Same for a quote bound to a TERMINAL lock — dead history, purge it.
+        q_bound_done = _insert_quote()
+        self._age_quote(q_bound_done, "locked", old)
+        insert_sell_lock(
+            ait_tx_hash="0x" + "c2" * 32,
+            shop_ait_address=SHOP_AIT,
+            amount_ait=Decimal("10"),
+            quote_id=q_bound_done,
+            status="refunded",
+        )
+
+        cutoff = (datetime.now(UTC) - timedelta(days=7)).isoformat()
+        deleted = purge_old_sell_quotes(cutoff)
+        assert deleted == 3  # expired_old, locked_old, locked+terminal-lock
+
+        assert get_sell_quote(q_expired_old) is None
+        assert get_sell_quote(q_locked_old) is None
+        assert get_sell_quote(q_bound_done) is None
+        assert get_sell_quote(q_quoted_old) is not None
+        assert get_sell_quote(q_recent) is not None
+        assert get_sell_quote(q_bound_open) is not None
+
+    def test_shop_status_index_exists(self, sell_env):
+        from wallet_app.bridge import bridge_db as db
+
+        conn = db._connect_db()
+        names = {
+            r[0]
+            for r in conn.execute("SELECT name FROM sqlite_master WHERE type = 'index' AND tbl_name = 'bridge_sell_quotes'")
+        }
+        conn.close()
+        assert "idx_bridge_sell_quotes_shop_status" in names
+        assert "idx_bridge_sell_quotes_status" in names
+
+    def test_expire_pass_purges_past_retention(self, sell_env, monkeypatch):
+        monkeypatch.setenv("SELL_QUOTE_RETENTION_SECONDS", "60")
+        cfg = sellmon._sell_config()
+        old = (datetime.now(UTC) - timedelta(days=30)).isoformat()
+        q = _insert_quote()
+        update_sell_quote_status(q, "expired")
+        self._age_quote(q, "expired", old)
+        sellmon._expire_stale_quotes(cfg)
+        assert get_sell_quote(q) is None
+
+
+class TestSellLockStatusVocabulary3359:
+    """#3359: update_sell_lock_status wrote any status string — a typo
+    dropped the row from every worklist and reserve sum silently — and
+    COALESCE writes could never clear a stale error that later becomes
+    the on-chain refund reason."""
+
+    def test_unknown_status_rejected_on_update(self, sell_env):
+        txh = "0x" + "a9" * 32
+        insert_sell_lock(ait_tx_hash=txh, shop_ait_address=SHOP_AIT, amount_ait=Decimal("10"))
+        with pytest.raises(ValueError, match="unknown sell lock status"):
+            update_sell_lock_status(txh, "relasing")  # typo'd status
+        row = get_sell_lock_by_ait_tx_hash(txh)
+        assert row["status"] == "locked"  # untouched — still on the worklist
+
+    def test_unknown_status_rejected_on_insert(self, sell_env):
+        with pytest.raises(ValueError, match="unknown sell lock status"):
+            insert_sell_lock(
+                ait_tx_hash="0x" + "b9" * 32,
+                shop_ait_address=SHOP_AIT,
+                amount_ait=Decimal("10"),
+                status="qued",
+            )
+
+    def test_clear_error_nulls_stale_reason(self, sell_env):
+        txh = "0x" + "c9" * 32
+        insert_sell_lock(ait_tx_hash=txh, shop_ait_address=SHOP_AIT, amount_ait=Decimal("10"))
+        assert update_sell_lock_status(txh, "needs_review", error="rpc timeout")
+        row = get_sell_lock_by_ait_tx_hash(txh)
+        assert row["error"] == "rpc timeout"
+        # Requeue clears the stale error — it must not become the refund reason.
+        assert update_sell_lock_status(txh, "refund_pending", clear_error=True)
+        row = get_sell_lock_by_ait_tx_hash(txh)
+        assert row["status"] == "refund_pending"
+        assert row["error"] is None
+
+    def test_clear_error_wins_over_passed_value(self, sell_env):
+        txh = "0x" + "d9" * 32
+        insert_sell_lock(ait_tx_hash=txh, shop_ait_address=SHOP_AIT, amount_ait=Decimal("10"))
+        assert update_sell_lock_status(txh, "needs_review", error="stale")
+        assert update_sell_lock_status(txh, "needs_review", error="new", clear_error=True)
+        assert get_sell_lock_by_ait_tx_hash(txh)["error"] is None
+
+    def test_clear_escrow_intent_nulls_sweep_fields(self, sell_env):
+        txh = "0x" + "e9" * 32
+        insert_sell_lock(ait_tx_hash=txh, shop_ait_address=SHOP_AIT, amount_ait=Decimal("10"))
+        assert update_sell_lock_status(txh, "settling", escrow_out_nonce=7, escrow_out_tx="0x" + "ee" * 32)
+        row = get_sell_lock_by_ait_tx_hash(txh)
+        assert row["escrow_out_nonce"] == 7
+        assert update_sell_lock_status(txh, "settling", clear_escrow_intent=True)
+        row = get_sell_lock_by_ait_tx_hash(txh)
+        assert row["escrow_out_nonce"] is None
+        assert row["escrow_out_tx"] is None
+
+    def test_vocabulary_covers_handlers_and_partitions(self):
+        from wallet_app.bridge import bridge_db as db
+        from wallet_app.bridge import sell_escrow_settlement as settlement
+
+        vocab = db._SELL_LOCK_STATUSES
+        assert set(db._SELL_OPEN_STATUSES).isdisjoint(db._SELL_TERMINAL_STATUSES)
+        assert vocab == set(db._SELL_OPEN_STATUSES) | set(db._SELL_TERMINAL_STATUSES)
+        # Every poll worklist status has a handler; every handler status is in vocab.
+        for status in db._SELL_OPEN_STATUSES:
+            if status != "needs_review_sweep":
+                assert status in settlement._SELL_STATUS_HANDLERS
+        for status in settlement._SELL_STATUS_HANDLERS:
+            assert status in vocab

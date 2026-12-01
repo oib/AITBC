@@ -207,12 +207,13 @@ contract DAOGovernanceEnhancedDrainTest is Test {
         // _createCrossChainProposal used to carry its own nonReentrant, so the
         // call reverted under OZ 4.9 before reaching any logic (issue #1111).
         // #3604: the cross-chain path now requires an initialized DAO with a
-        // registered CrossChainGovernance integration.
+        // configured CrossChainGovernance integration; #3585: that binding
+        // is an explicit owner opt-in, not a registry lookup.
         ContractRegistry registry = new ContractRegistry();
         MockTarget ccStub = new MockTarget();
         registry.registerContract(keccak256(abi.encodePacked("DAOGovernanceEnhanced")), address(target));
-        registry.registerContract(keccak256(abi.encodePacked("CrossChainGovernance")), address(ccStub));
         dao.initialize(address(registry));
+        dao.setCrossChainGovernance(address(ccStub));
 
         _stake(attacker, MIN_STAKE);
         vm.prank(attacker);

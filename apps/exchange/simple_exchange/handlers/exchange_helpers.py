@@ -77,9 +77,16 @@ _PAYOUT_ACTION = "exchange_set_payout"
 # the release/refund lanes; terminal states accept nothing. Same-state
 # re-posts are handled separately as no-op dedupes.
 _TRADE_STATE_FORWARD: dict[str, frozenset[str]] = {
-    "locked": frozenset({"releasing", "queued_reserve", "needs_review"}),
-    "queued_reserve": frozenset({"releasing", "needs_review"}),
-    "releasing": frozenset({"released", "needs_review", "needs_review_release", "refund_pending"}),
+    # #3366: 'failed' is the operator write-off terminal — reachable only
+    # from the pre-release states the wallet's write-off verb may hit
+    # ('locked'/'queued_reserve' ledger rows; the mirror never saw a
+    # later state). Like 'refunded' it releases the buyer's committed
+    # ETH; the AIT leg is the wallet's problem.
+    "locked": frozenset({"releasing", "queued_reserve", "needs_review", "failed"}),
+    "queued_reserve": frozenset({"releasing", "needs_review", "failed"}),
+    # #3372: needs_review_release was a dead status and stays out of the
+    # release-decision forward set.
+    "releasing": frozenset({"released", "needs_review", "refund_pending"}),
     "released": frozenset({"settling", "queued_fee_settle", "needs_review_sweep", "refund_pending"}),
     "queued_fee_settle": frozenset({"settling", "needs_review_sweep"}),
     "settling": frozenset({"settled", "needs_review_sweep"}),
@@ -87,7 +94,6 @@ _TRADE_STATE_FORWARD: dict[str, frozenset[str]] = {
     "queued_fee_refund": frozenset({"refunding", "needs_review_sweep"}),
     "refunding": frozenset({"refunded", "needs_review_sweep"}),
     "needs_review": frozenset({"releasing", "refund_pending"}),
-    "needs_review_release": frozenset({"released", "refund_pending"}),
     # #3048: needs_review_sweep resumes along the sweep lanes only — a
     # direct jump to 'settled'/'refunded' skipped every intermediate state
     # (and the refunded recredit's evidence check is only meaningful on

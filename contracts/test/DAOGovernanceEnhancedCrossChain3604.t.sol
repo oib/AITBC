@@ -65,6 +65,12 @@ contract StubPerformanceAggregator {
  *    cross-chain proposal ended ExecutionFailed;
  *  - validateCrossChainVote was an ownerless passthrough that made the DAO
  *    call the cross-chain contract with an arbitrary proof.
+ *
+ * #3585 update: registry registration under the "CrossChainGovernance" id
+ * no longer binds anything — the owner opts in explicitly via
+ * setCrossChainGovernance(). Tests that exercise the cross-chain path call
+ * the setter; test_RegistryRegistrationAloneDoesNotBind pins that the id
+ * alone leaves the feature off.
  */
 contract DAOGovernanceEnhancedCrossChain3604Test is Test {
     CcMockToken token;
@@ -103,6 +109,8 @@ contract DAOGovernanceEnhancedCrossChain3604Test is Test {
             );
         }
         dao.initialize(address(registry));
+        // #3585: registering the id does NOT bind crossChainGovernance —
+        // tests that need the feature opt in via the owner setter below.
     }
 
     function setUp() public {
@@ -125,6 +133,24 @@ contract DAOGovernanceEnhancedCrossChain3604Test is Test {
         assertEq(address(dao.crossChainGovernance()), address(0));
     }
 
+    /// #3585 decisive pin: a contract registered under the
+    /// "CrossChainGovernance" id WITHOUT an explicit
+    /// setCrossChainGovernance call must not become the binding — the old
+    /// auto-resolution made any registered contract an allowed proposal
+    /// target and vote passthrough. Dies on the pre-fix code, which bound
+    /// it during initialize().
+    function test_RegistryRegistrationAloneDoesNotBind() public {
+        _initWithCc(true); // id registered, setter never called
+        assertEq(address(dao.crossChainGovernance()), address(0));
+        assertFalse(dao.allowedTargets(address(cc)));
+
+        _stakeVoter();
+        vm.roll(block.number + 1);
+        vm.prank(voter);
+        vm.expectRevert("Cross-chain governance not configured");
+        dao.submitCrossChainProposal(7, bytes32(uint256(1)), "cc");
+    }
+
     /// With no cross-chain contract configured, submitting a cross-chain
     /// proposal must revert instead of creating an unexecutable proposal.
     function test_SubmitCrossChainRequiresConfigured() public {
@@ -142,6 +168,9 @@ contract DAOGovernanceEnhancedCrossChain3604Test is Test {
     /// validateCrossChainProposal and the proposal ended ExecutionFailed.
     function test_CrossChainProposalExecutesInterfaceCall() public {
         _initWithCc(true);
+        // #3585: the owner opts the integration in explicitly; the setter
+        // also allowlists the target, which proposal execution requires.
+        dao.setCrossChainGovernance(address(cc));
         _stakeVoter();
         vm.roll(block.number + 1);
         vm.prank(voter);
@@ -165,6 +194,7 @@ contract DAOGovernanceEnhancedCrossChain3604Test is Test {
     /// not reach it; the owner path must arrive with msg.sender == dao.
     function test_ValidateCrossChainVoteOwnerOnly() public {
         _initWithCc(true);
+        dao.setCrossChainGovernance(address(cc));
 
         vm.prank(stranger);
         vm.expectRevert();

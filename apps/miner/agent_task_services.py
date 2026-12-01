@@ -224,7 +224,11 @@ def _exec_ffmpeg(req: dict[str, Any], payload: bytes) -> bytes:
         files={"file": ("input", payload)},
         data={"output_format": "mp4", "codec": "h264"},
         headers=_shop_access_headers(req),
-        timeout=1800,
+        # #3761: must outwait the service's worst case — ffmpeg 3600s +
+        # probes/hash + IPFS add/pin (600s each) ≈ 4950s. 5400s keeps the
+        # caller from abandoning a job the provider is still billing, and
+        # stays under the 7200s job TTL.
+        timeout=5400,
         stream=True,
     )
     resp.raise_for_status()

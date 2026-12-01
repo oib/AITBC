@@ -497,6 +497,9 @@ contracts/node_modules/
 # ZK Powers-of-Tau ceremony files
 *.ptau
 
+# Local ZK compilation cache
+.zk_cache/
+
 # Deployment secrets
 scripts/deployment/*.secret.*
 

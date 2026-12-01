@@ -981,7 +981,10 @@ def _run_ffmpeg(
     )
     # endpoint scheme validated
     try:
-        with _urllib.urlopen(req, timeout=3600) as resp:  # nosec B310
+        # #3761: outwait the service's worst case (ffmpeg 3600s + probes +
+        # IPFS add/pin ≈ 4950s) — 3600 used to abandon calls the provider
+        # was still running and billing. Still under the 7200s job TTL.
+        with _urllib.urlopen(req, timeout=5400) as resp:  # nosec B310
             resp_data = _read_response_json_capped(resp, "FFmpeg")
     except BaseException:
         _refund_orphaned_escrow(ctx, job_id, contract_id)

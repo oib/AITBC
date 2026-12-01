@@ -52,10 +52,11 @@ contract StakingPoolFactory1106Test is Test {
 
         uint256 poolId = factory.createPool("p", 1000, 30 days);
         assertEq(poolId, 1);
-        // Reward pools are funded at creation now (#1105): the factory must
-        // hold a reward float on top of staked principal or the best-effort
-        // rewards leg silently skips claim creation.
-        token.transfer(address(factory), STAKE);
+        // Reward payouts come only out of the explicit rewardReserve
+        // (#3537): fund it via depositRewards — a raw transfer no longer
+        // counts and the rewards leg would silently skip claim creation.
+        token.approve(address(factory), STAKE);
+        factory.depositRewards(STAKE);
         token.transfer(staker, STAKE);
         vm.prank(staker);
         token.approve(address(factory), STAKE);
@@ -121,6 +122,21 @@ contract StakingPoolFactory1106Test is Test {
         vm.prank(staker);
         factory.unstakeFromPool(1, STAKE);
         assertEq(token.balanceOf(staker), STAKE, "sub-1x multiplier must not lock principal");
+    }
+
+    function test_PerformanceMultiplierClampedAt5x() public {
+        // Composition of #3562 with #3553: the reputation-keyed performance
+        // bonus is dropped entirely (#3553 — positions carry no agent
+        // binding, so the bonus could never be applied correctly), making the
+        // factory-side half of the #3562 clamp moot. A 20x tier must
+        // therefore pay exactly the base rewards — no bonus at any multiplier.
+        agg.setMultiplier(200000); // 20x
+        vm.prank(staker);
+        factory.unstakeFromPool(1, STAKE);
+        uint256 claimId = _claimIdOf(staker);
+        uint256 baseRewards = (STAKE * 1000 * 31 days) / (10000 * 365 days);
+        (, , , uint256 amount, , , ) = distributor.rewardClaims(claimId);
+        assertEq(amount, baseRewards, "no reputation-keyed bonus post-#3553");
     }
 
     function test_SecondPositionUnstakeAfterFirst() public {

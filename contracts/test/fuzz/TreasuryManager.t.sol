@@ -77,7 +77,8 @@ contract TreasuryManagerFuzzTest is Test {
     }
 
     function testFuzz_AllocateFunds(string memory category, address recipient, uint256 amount) public {
-        vm.assume(amount > 0);
+        // #3614: MIN_ALLOCATION is enforced — sub-minimum amounts revert.
+        vm.assume(amount >= treasuryManager.MIN_ALLOCATION());
         vm.assume(amount <= 10_000 * 10**18);
         vm.assume(recipient != address(0));
         vm.assume(bytes(category).length > 0);
@@ -168,7 +169,7 @@ contract TreasuryManagerFuzzTest is Test {
     function testFuzz_GetBudgetBalance(string memory category, uint256 budget, uint256 allocated) public {
         // The treasury is funded with 100_000 tokens in setUp; allocations above
         // that balance revert with InsufficientBalance before touching the budget.
-        allocated = bound(allocated, 1, 100_000 * 10**18);
+        allocated = bound(allocated, treasuryManager.MIN_ALLOCATION(), 100_000 * 10**18);
         budget = bound(budget, allocated, 1_000_000 * 10**18);
         vm.assume(bytes(category).length > 0);
         vm.assume(bytes(category).length <= 100);

@@ -657,6 +657,14 @@ setup_service_users() {
         fi
     done
 
+    # Hermes runs under a private user and group, unlike shared service users.
+    if ! getent group aitbc-hermes >/dev/null 2>&1; then
+        groupadd --system aitbc-hermes
+    fi
+    if ! id aitbc-hermes >/dev/null 2>&1; then
+        useradd --system --shell /bin/false --gid aitbc-hermes --home-dir "${AITBC_DATA_DIR}/hermes" aitbc-hermes
+    fi
+
     # Add supplementary groups for specialized users
     if id aitbc-gpu >/dev/null 2>&1; then
         log "Adding aitbc-gpu to video group..."
@@ -673,15 +681,13 @@ setup_service_users() {
     log "Creating service-specific directories..."
     mkdir -p ${AITBC_DATA_DIR}/wallets
     mkdir -p ${AITBC_DATA_DIR}/whisper-cache
-    mkdir -p ${AITBC_DATA_DIR}/hermes
+    install -d -o aitbc-hermes -g aitbc-hermes -m 0700 "${AITBC_DATA_DIR}/hermes"
 
     # Set ownership for service-specific directories
     chown -R aitbc-wallet:aitbc-services ${AITBC_DATA_DIR}/wallets
     chown -R aitbc-public:aitbc-services ${AITBC_DATA_DIR}/whisper-cache
-    chown -R aitbc:aitbc ${AITBC_DATA_DIR}/hermes
     chmod 750 ${AITBC_DATA_DIR}/wallets
     chmod 750 ${AITBC_DATA_DIR}/whisper-cache
-    chmod 750 ${AITBC_DATA_DIR}/hermes
 
     # Fix data directory ownership now that aitbc user exists
     # (setup_runtime_directories runs before this step, so chown may have been skipped)

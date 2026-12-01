@@ -20,6 +20,8 @@ from typing import Any
 
 from aitbc.constants import DATA_DIR
 
+from ..atomic_file import atomic_write_text
+
 logger = logging.getLogger(__name__)
 
 _VERSION = 1
@@ -38,15 +40,10 @@ class PbftSafetyStore:
             {"v": _VERSION, "commit_locks": commit_locks_json, "view_change": view_change_json},
             sort_keys=True,
         )
-        tmp = self.path.with_name(self.path.name + ".tmp")
         with self._lock:
             try:
-                self.path.parent.mkdir(parents=True, exist_ok=True)
-                with open(tmp, "w", encoding="utf-8") as fh:
-                    fh.write(payload)
-                    fh.flush()
-                    os.fsync(fh.fileno())
-                os.replace(tmp, self.path)
+                # #3137: pid-unique tmp — restart overlap must not share a staging file.
+                atomic_write_text(self.path, payload, fsync=True)
                 dir_fd = os.open(self.path.parent, os.O_RDONLY)
                 try:
                     os.fsync(dir_fd)
@@ -55,10 +52,6 @@ class PbftSafetyStore:
                 return True
             except OSError as exc:
                 logger.error("pbft safety store write failed (%s): %s", self.path, exc)
-                try:
-                    tmp.unlink(missing_ok=True)
-                except OSError:
-                    pass
                 return False
 
     def load(self) -> dict[str, Any] | None:

@@ -21,6 +21,9 @@ class MarketOffer(SQLModel, table=True):
 
     id: str = Field(default_factory=lambda: uuid4().hex, primary_key=True)
     provider: str | None = Field(default=None, index=True)
+    # #3133 MKT-PROVTYPE-1: compute_gpu | software_service | hybrid — mirrors
+    # the provider Miner row's kind so offers are queryable by provider type.
+    provider_kind: str = Field(default="compute_gpu", index=True)
     capacity: int = Field(default=0, nullable=False)
     price: Decimal = Field(default=Decimal("0"), sa_column=Column(Numeric(20, 8), nullable=False))
     sla: str = Field(default="")

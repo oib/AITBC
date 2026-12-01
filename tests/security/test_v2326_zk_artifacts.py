@@ -149,7 +149,8 @@ def test_shipped_contributed_keys_report_their_count() -> None:
     """Filename `_0001` is not evidence of a contribution (V23-91)."""
     by_name = {zkey.name: read_zkey_contribution_count(zkey) for zkey in _zkeys(SERVICE_TREE)}
 
-    assert by_name["ml_inference_verification_0000.zkey"] == 0
+    # Zero-contribution `_0000` keys are refused by the loader and no longer ship (#3739).
+    assert "ml_inference_verification_0000.zkey" not in by_name
     assert by_name["receipt_public_0001.zkey"] == 1
     assert by_name["ml_inference_verification_0001.zkey"] == 1
     assert by_name["ml_training_verification_0001.zkey"] == 1

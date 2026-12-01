@@ -19,6 +19,9 @@ from aitbc_edge.routers import metrics as metrics_router
 from aitbc_edge.routers import serve as serve_router
 
 
+pytestmark = pytest.mark.usefixtures("compute_test_inventory")
+
+
 def _token(sub: str = "user-1", role: str = "client") -> str:
     return create_access_token(sub, role)
 

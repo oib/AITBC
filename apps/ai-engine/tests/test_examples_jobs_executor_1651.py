@@ -13,6 +13,7 @@ import pytest
 _DB_DIR = Path(tempfile.mkdtemp(prefix="aitbc_ai_exec_test_"))
 os.environ.setdefault("AI_SERVICE_DATABASE_URL", f"sqlite+aiosqlite:///{_DB_DIR / 'ai_exec.db'}")
 os.environ["AITBC_AI_CLIENT_KEYS"] = "test-key-a:tenant-a"
+os.environ["AITBC_AI_RECEIPT_SECRET"] = "test-receipt-secret-3757"
 os.environ["AITBC_AI_EXECUTE_JOBS"] = "true"
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "examples" / "src"))
 

@@ -72,8 +72,8 @@ class Settings(ServiceSettings):
     debug: bool = False
 
     # Server settings (standardized: AGENT_COORDINATOR_BIND_HOST/PORT, fallback to HOST/PORT for backward compatibility)
-    # code default only; the effective bind is pinned per host in the systemd unit. the containers run no firewall of their own, so a bind-all default is reachable by every other container on the bridge; accepted deviation tracked in docs/deployment/NETWORK_POLICY.md, not a safe fallback
-    host: str = os.getenv("AGENT_COORDINATOR_BIND_HOST", os.getenv("HOST", "0.0.0.0"))
+    # The deployed unit pins loopback via --bind-host; direct starts also default to loopback.
+    host: str = os.getenv("AGENT_COORDINATOR_BIND_HOST", os.getenv("HOST", "127.0.0.1"))
     port: int = int(os.getenv("AGENT_COORDINATOR_BIND_PORT", os.getenv("PORT", "8107")))
 
     # Redis settings
@@ -113,6 +113,10 @@ class Settings(ServiceSettings):
     message_ttl: int = 300  # 5 minutes
     max_message_size: int = 1024 * 1024  # 1MB
     connection_timeout: int = 30
+
+    # Alerting/SLA evaluation cadence (#3459): evaluate_rules only fires
+    # when the lifespan loop feeds it real metrics; 0 disables the loop.
+    agent_alert_eval_seconds: float = float(os.getenv("AGENT_ALERT_EVAL_SECONDS", "60"))
 
     # Security settings
     secret_key: str = os.getenv("SECRET_KEY", "")  # Required field
@@ -275,6 +279,9 @@ class Settings(ServiceSettings):
     agent_msg_signature_mode: str = os.getenv("AGENT_MSG_SIGNATURE_MODE", "enforce")
     # not-money: a duration in seconds; the envelope timestamp tolerance
     agent_msg_max_skew_seconds: int = int(os.getenv("AGENT_MSG_MAX_SKEW_SECONDS", "300"))
+    # not-money: a duration in seconds; caps the client-signed ttl's
+    # contribution to the envelope freshness window (#3441)
+    agent_msg_max_ttl_seconds: int = int(os.getenv("AGENT_MSG_MAX_TTL_SECONDS", "3600"))
 
     @field_validator("agent_msg_signature_mode")
     @classmethod
