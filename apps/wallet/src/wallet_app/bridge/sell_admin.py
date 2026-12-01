@@ -468,7 +468,7 @@ async def _resweep_absence_proof(sellmon: Any, cfg: Any, row: dict[str, Any]) ->
        blob can still seal; requeue is the exit, not a fresh sweep.
     """
     ait_tx_hash = str(row["ait_tx_hash"])
-    txs = await sellmon._fetch_transfers(cfg.escrow_address)
+    txs = await sellmon._fetch_transfers_scan(cfg.escrow_address)
     for tx in txs:
         sender = (tx.get("sender") or tx.get("from") or "").lower()
         if sender != cfg.escrow_address.lower():
