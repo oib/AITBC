@@ -44,7 +44,6 @@ Production Solidity contracts live in `contracts/contracts/`:
 | `EscrowService` | [EscrowService.sol](../../contracts/contracts/EscrowService.sol) |
 | `Groth16Verifier` | [Groth16Verifier.sol](../../contracts/contracts/Groth16Verifier.sol) |
 | `KnowledgeGraphMarket` | [KnowledgeGraphMarket.sol](../../contracts/contracts/KnowledgeGraphMarket.sol) |
-| `MemoryVerifier` | [MemoryVerifier.sol](../../contracts/contracts/MemoryVerifier.sol) |
 | `PaymentProcessor` | [PaymentProcessor.sol](../../contracts/contracts/PaymentProcessor.sol) |
 | `PerformanceAggregator` | [PerformanceAggregator.sol](../../contracts/contracts/PerformanceAggregator.sol) |
 | `PerformanceVerifier` | [PerformanceVerifier.sol](../../contracts/contracts/PerformanceVerifier.sol) |
@@ -55,7 +54,7 @@ Production Solidity contracts live in `contracts/contracts/`:
 
 > **External/phase-N only:** `AgentCommunication`, `AgentMemory`,
 > `CrossChainReputation`, `KnowledgeGraphMarket`,
-> `MemoryVerifier`, `AgentMarketplaceV2`, `DAOGovernance`,
+> `AgentMarketplaceV2`, `DAOGovernance`,
 > `DAOGovernanceEnhanced`, `ContractRegistry`, `TreasuryManager`,
 > `RewardDistributor`, `PerformanceAggregator` and `StakingPoolFactory`
 > currently have **no in-repo consumers** — they are kept for external
