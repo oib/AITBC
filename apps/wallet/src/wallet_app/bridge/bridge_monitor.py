@@ -15,7 +15,7 @@ import httpx
 from aitbc.aitbc_logging import get_logger
 from aitbc.async_tasks import create_task_with_logging
 from aitbc.network import SharedHttpClient
-from aitbc.utils import ait_to_units, resolve_secret
+from aitbc.utils import ait_to_units, resolve_secret, units_to_ait
 from aitbc.utils.chain_id import resolve_chain_id
 
 from aitbc.crypto.signature_recovery import canonical_address
@@ -24,17 +24,19 @@ from .bridge_db import (
     get_deposit_by_tx_hash,
     get_deposit_scan_cursor,
     get_monitor_state,
+    get_verified_mint_rows,
     init_db,
     insert_deposit,
     insert_exchange_prepay_deposit,
     set_deposit_scan_cursor,
     set_monitor_state,
+    sum_pending_mint_ait,
     update_deposit_status,
     update_deposit_tx_hash,
 )
 from .price_api import calculate_ait_amount
 from .url_redact import redact_text
-from wallet_app.rpc_parse import require_account_nonce
+from wallet_app.rpc_parse import parse_account_balance, require_account_nonce
 from aitbc_errors import AITBCError
 from eth_keys.exceptions import BadSignature
 from eth_utils.exceptions import ValidationError as EthValidationError
@@ -88,6 +90,49 @@ GENESIS_WALLET_PRIVATE_KEY = resolve_secret("GENESIS_WALLET_PRIVATE_KEY")
 # BRIDGE_FUNDING_SOURCES. Case-insensitive on both sides.
 _FUNDING_SOURCES = frozenset(a.strip().lower() for a in os.getenv("BRIDGE_FUNDING_SOURCES", "").split(",") if a.strip())
 MIN_ETH_DEPOSIT = Decimal(os.getenv("MIN_ETH_DEPOSIT", "0.001"))
+
+
+# #3314 auto-mint caps — the same env names and defaults as the dedicated
+# bridge-monitor's #2828 payout policy, applied to the genesis mint
+# account's AIT float: a single mint may not exceed
+# BRIDGE_MAX_PAYOUT_FRACTION of the *available* float (balance minus AIT
+# committed to other non-terminal wallet mint rows, minus one fee
+# headroom) nor the absolute BRIDGE_MAX_PAYOUT_AIT ceiling; the stricter
+# binds. Non-finite env values are rejected here rather than downstream —
+# Decimal("NaN") would raise InvalidOperation inside every comparison and
+# Decimal("Infinity") would overflow ait_to_units (#2822 precedent).
+def _parse_mint_payout_caps() -> tuple[Decimal, Decimal | None]:
+    try:
+        fraction = Decimal(os.getenv("BRIDGE_MAX_PAYOUT_FRACTION", "0.5"))
+    except ArithmeticError:
+        fraction = Decimal("0.5")
+    if not fraction.is_finite() or not (Decimal(0) < fraction <= Decimal(1)):
+        logger.warning(
+            "BRIDGE_MAX_PAYOUT_FRACTION %s outside (0,1] — falling back to 0.5; "
+            "a misconfigured cap must not silently disable a safety control",
+            fraction,
+        )
+        fraction = Decimal("0.5")
+    max_payout_ait: Decimal | None = None
+    raw_abs = os.getenv("BRIDGE_MAX_PAYOUT_AIT", "")
+    if raw_abs:
+        try:
+            parsed_abs = Decimal(raw_abs)
+            if parsed_abs.is_finite() and parsed_abs > 0:
+                max_payout_ait = parsed_abs
+            elif not parsed_abs.is_finite():
+                logger.warning("BRIDGE_MAX_PAYOUT_AIT %s not finite — ignored", raw_abs)
+            else:
+                logger.warning("BRIDGE_MAX_PAYOUT_AIT %s not positive — ignored", raw_abs)
+        except ArithmeticError:
+            logger.warning("BRIDGE_MAX_PAYOUT_AIT %r unparseable — ignored", raw_abs)
+    return fraction, max_payout_ait
+
+
+_MINT_MAX_PAYOUT_FRACTION, _MINT_MAX_PAYOUT_AIT = _parse_mint_payout_caps()
+_MINT_FEE_AIT = Decimal("0.01")
+_MINT_MEMPOOL_LIMIT = 500
+_VERIFIED_MINT_DRAIN_LIMIT = 50
 
 _db_initialized = False
 _bridge_polling_enabled: bool = True
@@ -744,8 +789,229 @@ def _persist_mint_tx_hash(deposit_id: str, tx_hash: str, expected_statuses: set[
         )
 
 
+async def _mint_account_view(address: str) -> tuple[int, int | None]:
+    """``(sealed_nonce, balance_units|None)`` for the mint account (#3314).
+
+    The nonce parse stays strict (#3044 — a malformed 200 has no nonce to
+    sign at); the balance is best-effort: absent or malformed degrades to
+    None so the fraction cap is unevaluated while an absolute
+    BRIDGE_MAX_PAYOUT_AIT still binds — the dedicated monitor's
+    fail-open-on-balance rule (#2828).
+    """
+    account_resp = await SharedHttpClient.get(f"{BLOCKCHAIN_RPC_URL}/rpc/account/{address}", timeout=10.0)
+    account_data = account_resp.json()
+    nonce = require_account_nonce(account_data, context=address)
+    return nonce, parse_account_balance(account_data)
+
+
+def _exceeds_mint_cap(amount_ait: Decimal, balance_units: int | None, *, exclude_deposit_id: str) -> tuple[bool, str]:
+    """True when a mint exceeds the #3314 payout caps — the wallet-side
+    mirror of the dedicated monitor's ``_exceeds_payout_cap`` (#2828).
+
+    The fraction cap binds ``BRIDGE_MAX_PAYOUT_FRACTION`` of the *available*
+    float: balance minus AIT committed to other non-terminal wallet mint
+    rows (``exclude_deposit_id`` drops the row being evaluated) minus one
+    fee headroom. Without the committed term two ~fraction-sized mints
+    both pass while the first TRANSFER is still unsealed. An unreadable
+    balance fails open on the fraction only — the absolute
+    BRIDGE_MAX_PAYOUT_AIT needs no balance.
+    """
+    amount_units = Decimal(ait_to_units(amount_ait))
+    abs_cap = (
+        Decimal(ait_to_units(_MINT_MAX_PAYOUT_AIT))
+        if _MINT_MAX_PAYOUT_AIT is not None and _MINT_MAX_PAYOUT_AIT.is_finite()
+        else None
+    )
+    if balance_units is None:
+        if abs_cap is not None and amount_units > abs_cap:
+            return True, f"{amount_ait} AIT > mint cap {units_to_ait(abs_cap)} AIT (BRIDGE_MAX_PAYOUT_AIT; balance unknown)"
+        return False, "balance unknown — fraction cap unevaluated"
+    committed_units = Decimal(ait_to_units(sum_pending_mint_ait(exclude_deposit_id)))
+    available = Decimal(balance_units) - committed_units - Decimal(ait_to_units(_MINT_FEE_AIT))
+    available = max(Decimal(0), available)
+    cap = available * _MINT_MAX_PAYOUT_FRACTION
+    origin = f"{_MINT_MAX_PAYOUT_FRACTION} of available float"
+    if abs_cap is not None and abs_cap < cap:
+        cap, origin = abs_cap, "BRIDGE_MAX_PAYOUT_AIT"
+    if amount_units > cap:
+        return True, (
+            f"{amount_ait} AIT > mint cap {units_to_ait(cap)} AIT "
+            f"({origin}; float {units_to_ait(balance_units)} AIT, "
+            f"{units_to_ait(committed_units)} AIT committed)"
+        )
+    return False, ""
+
+
+async def _pending_mint_nonce(sealed_nonce: int, sender: str) -> int:
+    """Lowest signable nonce at or above ``sealed_nonce`` that no pending
+    mempool transaction from ``sender`` occupies (#3314, the #2395/#2745
+    floor semantics the CLI mint uses).
+
+    The sealed account nonce ignores the sender's own in-flight
+    TRANSFERs, so back-to-back deposits signed the same slot and the
+    second stranded. The floor fills the *lowest* gap rather than jumping
+    past the highest pending nonce: apply seals nonces sequentially, so a
+    dead entry ahead of a hole must not push the next signature into
+    future-nonce territory. A probe miss degrades to the sealed nonce —
+    the node's nonce refusal is the backstop and the outcome is a safe
+    'failed' park, never a double pay.
+    """
+    try:
+        mempool_resp = await SharedHttpClient.get(
+            f"{BLOCKCHAIN_RPC_URL}/mempool",
+            params={"chain_id": resolve_chain_id(), "limit": _MINT_MEMPOOL_LIMIT},
+            timeout=10.0,
+        )
+        pending_txs = mempool_resp.json().get("transactions") or []
+    except _OPS_ERRORS as e:
+        logger.warning("Mint nonce mempool probe failed for %s: %s — signing at sealed nonce", sender, e)
+        return sealed_nonce
+    occupied = set()
+    for tx in pending_txs:
+        if not isinstance(tx, dict):
+            continue
+        if str(tx.get("from") or tx.get("sender") or "").lower() != sender.lower():
+            continue
+        nonce = tx.get("nonce")
+        if isinstance(nonce, int) and not isinstance(nonce, bool):
+            occupied.add(nonce)
+    nonce = sealed_nonce
+    while nonce in occupied:
+        nonce += 1
+    return nonce
+
+
+async def _sealed_mint_tx_hash(deposit_id: str) -> str | None:
+    """Sealed TRANSFER carrying ``payload.deposit_id == deposit_id``, or
+    None — the wallet-side mirror of the CLI resume guard's sealed half
+    (#2545). Used to recover the mint hash for 'verified' rows whose
+    best-effort ``ait_tx_hash`` write never landed."""
+    try:
+        resp = await SharedHttpClient.get(
+            f"{BLOCKCHAIN_RPC_URL}/rpc/transactions",
+            params={
+                "transaction_type": "TRANSFER",
+                "sender": GENESIS_WALLET_ADDRESS,
+                "limit": 100,
+                "chain_id": resolve_chain_id(),
+            },
+            timeout=10.0,
+        )
+        txs = resp.json()
+    except _OPS_ERRORS as e:
+        logger.warning("Mint tx lookup failed for deposit %s: %s", deposit_id, e)
+        return None
+    for tx in txs if isinstance(txs, list) else []:
+        if not isinstance(tx, dict):
+            continue
+        payload = tx.get("payload") or {}
+        if payload.get("deposit_id") == deposit_id and tx.get("tx_hash"):
+            return str(tx["tx_hash"])
+    return None
+
+
+async def _resolve_mint_tx_hash(row: dict[str, Any]) -> str | None:
+    """The mint tx_hash for a 'verified' row: the recorded ``ait_tx_hash``
+    wins; otherwise find the sealed mint by its on-chain ``deposit_id``
+    tag (pre-#3310 rows and lost best-effort hash writes). None means no
+    sealed match is provable — the row stays 'verified' rather than risk
+    re-minting on an unproven absence."""
+    tx_hash = row.get("ait_tx_hash")
+    if tx_hash:
+        return str(tx_hash)
+    deposit_id = str(row["id"])
+    found = await _sealed_mint_tx_hash(deposit_id)
+    if not found:
+        return None
+    _persist_mint_tx_hash(deposit_id, found, {"verified"})
+    return found
+
+
+def _mint_seal_verdict(body: Any) -> str:
+    """'confirmed' only on a sealed receipt (status confirmed + a block
+    height), 'rejected' on a chain refusal, else 'pending'."""
+    if not isinstance(body, dict):
+        return "pending"
+    if body.get("status") == "confirmed" and body.get("block_height") is not None:
+        return "confirmed"
+    if body.get("status") == "rejected":
+        return "rejected"
+    return "pending"
+
+
+async def _settle_verified_mint(row: dict[str, Any]) -> str:
+    """One seal check for a 'verified' auto-mint row (#3314).
+
+    Returns 'completed' only when ``/rpc/transaction/{hash}`` reports a
+    confirmed seal — mempool admission is not payment (the CLI's
+    ``_wait_tx_sealed`` #2546 contract). 'rejected' parks 'failed'
+    (nothing was paid). Pending, 404, and probe failures leave the row
+    'verified' — not re-mintable, not adoptable, visible to the stranded
+    alert — and the next poll retries.
+    """
+    deposit_id = str(row["id"])
+    tx_hash = await _resolve_mint_tx_hash(row)
+    if not tx_hash:
+        return "pending"
+    try:
+        resp = await SharedHttpClient.get(
+            f"{BLOCKCHAIN_RPC_URL}/rpc/transaction/{tx_hash}",
+            params={"chain_id": resolve_chain_id()},
+            timeout=10.0,
+        )
+    except _OPS_ERRORS as e:
+        logger.debug("Mint seal probe failed for %s: %s", tx_hash, e)
+        return "error"
+    if resp.status_code == 404:
+        return "pending"
+    if resp.status_code != 200:
+        logger.debug("Mint seal probe %s returned HTTP %s", tx_hash, resp.status_code)
+        return "error"
+    try:
+        verdict = _mint_seal_verdict(resp.json())
+    except _OPS_ERRORS:
+        return "error"
+    if verdict == "confirmed":
+        if update_deposit_status(deposit_id, "completed", expected_statuses={"verified"}):
+            logger.info("Auto-mint %s sealed — deposit %s completed", tx_hash, deposit_id)
+            return "completed"
+        logger.error("Auto-mint completed CAS lost for deposit %s (tx: %s) — row moved on", deposit_id, tx_hash)
+        return "error"
+    if verdict == "rejected":
+        if update_deposit_status(deposit_id, "failed", expected_statuses={"verified"}):
+            logger.error(
+                "Auto-mint %s REJECTED on-chain — deposit %s failed; nothing was paid, reconcile manually",
+                tx_hash,
+                deposit_id,
+            )
+            return "failed"
+        logger.error("Auto-mint rejected 'failed' CAS lost for deposit %s", deposit_id)
+        return "error"
+    return "pending"
+
+
+async def _drain_verified_mints() -> dict[str, int]:
+    """Settle 'verified' auto-mint rows against chain seal state (#3314) —
+    the drain that owns the pending→verified→completed walk's last hop."""
+    counts = {"completed": 0, "failed": 0, "pending": 0, "error": 0}
+    try:
+        rows = get_verified_mint_rows(limit=_VERIFIED_MINT_DRAIN_LIMIT)
+    except _OPS_ERRORS as e:
+        logger.error("Verified-mint drain read failed: %s", e)
+        return counts
+    for row in rows:
+        try:
+            outcome = await _settle_verified_mint(row)
+        except _OPS_ERRORS as e:
+            logger.error("Verified-mint settle failed for %s: %s", row.get("id"), e)
+            outcome = "error"
+        counts[outcome] = counts.get(outcome, 0) + 1
+    return counts
+
+
 async def _mint_deposit(deposit_id: str, recipient: str, amount_ait: Decimal) -> None:
-    """Verify, sign, submit AIT transfer, and mark deposit completed."""
+    """Verify, cap-check, sign, submit AIT transfer; seal settlement is
+    the verified-mint drain's job (#3314)."""
     genesis_address = _canonical_address(GENESIS_WALLET_ADDRESS)
     if not _mint_preflight_ok(deposit_id, genesis_address):
         return
@@ -760,18 +1026,34 @@ async def _mint_deposit(deposit_id: str, recipient: str, amount_ait: Decimal) ->
         )
         return
 
-    # 2. Get nonce
+    # 2. Account view — sealed nonce + balance in one read (#3314). The
+    # nonce signs the TRANSFER; the balance feeds the payout cap. A
+    # failed/malformed read re-pends — nothing was signed or sent.
     try:
-        account_resp = await SharedHttpClient.get(f"{BLOCKCHAIN_RPC_URL}/rpc/account/{genesis_address}", timeout=10.0)
-        account_data = account_resp.json()
-        # #3044: a malformed 200 must not fabricate nonce 0 — that signs a
-        # doomed TRANSFER from the funding account. require_account_nonce
-        # raises ValueError → the _OPS_ERRORS path re-pends, never signs.
-        nonce = require_account_nonce(account_data, context=genesis_address or GENESIS_WALLET_ADDRESS)
+        sealed_nonce, balance_units = await _mint_account_view(genesis_address or GENESIS_WALLET_ADDRESS)
     except _OPS_ERRORS as e:
-        logger.error("Failed to fetch genesis nonce for auto-mint: %s", e)
+        logger.error("Failed to fetch genesis account for auto-mint: %s", e)
         update_deposit_status(deposit_id, "pending", expected_statuses={"pending", "verified"})
         return
+
+    # 3. Payout cap (#3314, the monitor's #2828 policy): an over-cap mint
+    # parks 'failed' — terminal for both deposit vocabularies — BEFORE any
+    # signing. A bad price pin or a drained float must never reach the
+    # treasury; reconcile is deliberate (top up, then operator mint).
+    over_cap, cap_reason = _exceeds_mint_cap(amount_ait, balance_units, exclude_deposit_id=deposit_id)
+    if over_cap:
+        logger.critical("Auto-mint cap refused deposit %s: %s", deposit_id, cap_reason)
+        if not update_deposit_status(deposit_id, "failed", expected_statuses={"verified"}):
+            logger.error(
+                "Auto-mint cap 'failed' write lost CAS for deposit %s — row moved on; reconcile needed",
+                deposit_id,
+            )
+        return
+
+    # 4. Pending-aware nonce floor (#3314): the sealed nonce ignores this
+    # account's own in-flight TRANSFERs — back-to-back deposits signed the
+    # same slot and stranded the second as 'failed'.
+    nonce = await _pending_mint_nonce(sealed_nonce, genesis_address or GENESIS_WALLET_ADDRESS)
 
     # Set the moment _submit_transfer returns a chain hash: from here
     # on the TRANSFER may be in flight or already landed, so NO failure
@@ -788,7 +1070,7 @@ async def _mint_deposit(deposit_id: str, recipient: str, amount_ait: Decimal) ->
         from eth_utils import keccak
 
         amount_seconds = ait_to_units(amount_ait)
-        fee_seconds = ait_to_units(Decimal("0.01"))
+        fee_seconds = ait_to_units(_MINT_FEE_AIT)
 
         tx_payload = {
             "type": "TRANSFER",
@@ -852,22 +1134,19 @@ async def _mint_deposit(deposit_id: str, recipient: str, amount_ait: Decimal) ->
         # the deposit_id payload tag covers the chain-side lookup too.
         _persist_mint_tx_hash(deposit_id, tx_hash, {"verified"})
 
-        # 5. Complete — CAS returns checked (#1839): a lost completed-write
-        # means the tx already hit the chain but the row moved on (admin
-        # write-off, second caller); that divergence needs an operator,
-        # not a silent pass. A lost tx_hash write leaves a completed row
-        # without its hash — logged for reconcile.
-        if not update_deposit_status(deposit_id, "completed", expected_statuses={"verified"}):
-            logger.error(
-                "Auto-mint tx %s submitted for deposit %s but the row left 'verified' — "
-                "paid-on-chain without a completed marker; manual reconcile needed",
-                tx_hash,
-                deposit_id,
-            )
-            return
-        if not update_deposit_tx_hash(deposit_id, tx_hash, expected_statuses={"completed"}):
-            logger.error("Auto-mint tx hash %s not recorded for completed deposit %s", tx_hash, deposit_id)
-        logger.info("Auto-minted %s AIT to %s (tx: %s) for deposit %s", amount_ait, recipient, tx_hash, deposit_id)
+        # 6. No 'completed' write here (#3314): mempool admission is not
+        # payment — an evicted TRANSFER would read as paid. The row stays
+        # 'verified' with its hash recorded and _drain_verified_mints
+        # completes it only after /rpc/transaction reports a confirmed
+        # seal (the CLI's _wait_tx_sealed #2546 contract, drain-shaped so
+        # a restart mid-wait loses nothing).
+        logger.info(
+            "Auto-mint submitted %s AIT to %s for deposit %s (tx: %s) — awaiting seal",
+            amount_ait,
+            recipient,
+            deposit_id,
+            tx_hash,
+        )
     except _OPS_ERRORS as e:
         logger.error("Error during auto-mint: %s", e)
         _resolve_mint_failure(deposit_id, submitted_tx_hash, e)
@@ -987,10 +1266,15 @@ async def poll_once() -> dict[str, Any]:
         except _OPS_ERRORS as e:
             logger.error("Deposit scan cursor rollback persist failed: %s", e)
 
+    # #3314: settle 'verified' auto-mint rows against chain seal state —
+    # 'completed' only on a confirmed seal, never on mempool admission.
+    mint_settlements = await _drain_verified_mints()
+
     return {
         "scanned": len(transactions),
         "recorded": recorded,
         "cursor_held": cursor_held,
+        "verified_mints": mint_settlements,
         "skipped": False,
         "address": ETH_WALLET_ADDRESS,
     }
