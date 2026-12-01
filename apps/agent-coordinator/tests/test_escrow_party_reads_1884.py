@@ -97,10 +97,26 @@ def _registration_fields(agent_id: str, account, nonce: str) -> dict:
     }
 
 
-def _signed_headers(agent_id: str, account) -> dict[str, str]:
+def _signed_headers(
+    agent_id: str,
+    account,
+    *,
+    method: str = "GET",
+    path: str = "",
+    body: bytes | str | None = None,
+) -> dict[str, str]:
+    from aitbc.crypto.agent_envelope import request_body_digest
+
     ts = datetime.now(UTC).isoformat()
     nc = uuid.uuid4().hex
-    claim = request_claim(agent_id=agent_id, timestamp=ts, nonce=nc)
+    claim = request_claim(
+        agent_id=agent_id,
+        timestamp=ts,
+        nonce=nc,
+        method=method,
+        path=path,
+        body_sha256=request_body_digest(body),
+    )
     return {
         "X-Agent-Id": agent_id,
         "X-Agent-Timestamp": ts,
@@ -158,17 +174,33 @@ class TestEscrowReadPartyScope:
         """A bound agent whose wallet is neither party gets 403 in enforce."""
         escrow_id, task_id = _seed_escrow(fake_state, agent_addr=ACCOUNT.address)
         _register_bound(enforce, "agent-other", OTHER_ACCOUNT)
-        h1 = _signed_headers("agent-other", OTHER_ACCOUNT)
-        h2 = _signed_headers("agent-other", OTHER_ACCOUNT)
-        assert enforce.get(f"/v1/tasks/escrow/{escrow_id}", headers=h1).status_code == 403
-        assert enforce.get(f"/v1/tasks/{task_id}/escrow", headers=h2).status_code == 403
+        assert (
+            enforce.get(
+                f"/v1/tasks/escrow/{escrow_id}",
+                headers=_signed_headers("agent-other", OTHER_ACCOUNT, path=f"/v1/tasks/escrow/{escrow_id}"),
+            ).status_code
+            == 403
+        )
+        assert (
+            enforce.get(
+                f"/v1/tasks/{task_id}/escrow",
+                headers=_signed_headers("agent-other", OTHER_ACCOUNT, path=f"/v1/tasks/{task_id}/escrow"),
+            ).status_code
+            == 403
+        )
 
     def test_party_agent_reads_200(self, enforce, fake_state):
         """The escrow's provider agent (entry.agent) may read its own escrow."""
         escrow_id, task_id = _seed_escrow(fake_state, agent_addr=ACCOUNT.address)
         _register_bound(enforce, "agent-payee", ACCOUNT)
-        r1 = enforce.get(f"/v1/tasks/escrow/{escrow_id}", headers=_signed_headers("agent-payee", ACCOUNT))
-        r2 = enforce.get(f"/v1/tasks/{task_id}/escrow", headers=_signed_headers("agent-payee", ACCOUNT))
+        r1 = enforce.get(
+            f"/v1/tasks/escrow/{escrow_id}",
+            headers=_signed_headers("agent-payee", ACCOUNT, path=f"/v1/tasks/escrow/{escrow_id}"),
+        )
+        r2 = enforce.get(
+            f"/v1/tasks/{task_id}/escrow",
+            headers=_signed_headers("agent-payee", ACCOUNT, path=f"/v1/tasks/{task_id}/escrow"),
+        )
         assert r1.status_code == 200 and r1.json()["escrow"]["escrow_id"] == escrow_id
         assert r2.status_code == 200 and r2.json()["escrow"]["task_id"] == task_id
 
@@ -185,5 +217,5 @@ class TestEscrowReadPartyScope:
         fake_state.task_distributor.get_queue_sizes = MagicMock(return_value={})
         _register_bound(enforce, "agent-any", OTHER_ACCOUNT)
         for path in ("/v1/tasks/status", "/v1/tasks/queues", "/v1/tasks/queues/stats"):
-            r = enforce.get(path, headers=_signed_headers("agent-any", OTHER_ACCOUNT))
+            r = enforce.get(path, headers=_signed_headers("agent-any", OTHER_ACCOUNT, path=path))
             assert r.status_code == 200, f"{path}: {r.status_code} {r.text}"

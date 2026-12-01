@@ -41,41 +41,61 @@ def _http_error(status_code: int) -> requests.exceptions.HTTPError:
 
 
 class TestDiscoverProbeSigned:
-    """The /v1/tasks/status probe must carry the same X-Agent-* headers as the
-    discover POST — it is an auth-gated route too (#2212)."""
+    """The /v1/tasks/status probe and the discover POST each carry their own
+    X-Agent-* headers — #3425 binds a signature to one method/path/body, so
+    the two auth-gated requests cannot share a header set (#2212, #2405)."""
 
-    def _invoke(self, runner, signed_headers):
+    def _invoke(self, runner, wallet):
         from aitbc_cli.commands import agent_sdk
 
         client = MagicMock()
         client.get.return_value = {"status": "ok"}
         client.post.return_value = {"agents": [], "count": 0}
+        minted = []
+
+        def fake_sign(agent_id, private_key, *, method, path, body=None):
+            minted.append({"method": method, "path": path, "body": body})
+            return {"X-Agent-Id": agent_id, "X-Agent-Signature": f"0x{method} {path}"}
+
         with (
-            patch.object(agent_sdk, "signed_read_headers", return_value=signed_headers),
+            patch.object(agent_sdk, "load_signing_wallet", return_value=wallet),
+            patch.object(agent_sdk, "signed_request_headers", side_effect=fake_sign),
             patch.object(agent_sdk, "auth_client_kwargs", return_value={}),
             patch.object(agent_sdk, "AITBCHTTPClient", return_value=client),
         ):
             result = runner.invoke(
                 agent_sdk.agent,
-                ["discover", "agents", "--coordinator-url", "http://coord"],
+                [
+                    "discover",
+                    "agents",
+                    "--signing-agent-id",
+                    "agent-1",
+                    "--coordinator-url",
+                    "http://coord",
+                ],
                 obj={"output_format": "json"},
             )
-        return result, client
+        return result, client, minted
 
-    def test_probe_and_discover_carry_signed_headers(self, runner):
-        signed = {"X-Agent-Id": "agent-1", "X-Agent-Signature": "0xsig"}
-        result, client = self._invoke(runner, signed)
+    def test_probe_and_discover_carry_per_request_headers(self, runner):
+        result, client, minted = self._invoke(runner, ("0xwallet", "0xkey"))
         assert result.exit_code == 0, result.output
+
+        assert [m["method"] for m in minted] == ["GET", "POST"]
+        assert minted[0]["path"] == "/v1/tasks/status"
+        assert minted[1]["path"] == "/v1/agents/discover"
+        assert minted[1]["body"] is not None
 
         probe = next(c for c in client.get.call_args_list if c.args[0] == "/v1/tasks/status")
-        assert probe.kwargs["headers"] == signed
+        assert probe.kwargs["headers"]["X-Agent-Signature"] == "0xGET /v1/tasks/status"
         discover = next(c for c in client.post.call_args_list if c.args[0] == "/v1/agents/discover")
-        assert discover.kwargs["headers"] == signed
+        assert discover.kwargs["headers"]["X-Agent-Signature"] == "0xPOST /v1/agents/discover"
 
     def test_unsigned_probe_still_works(self, runner):
-        """No signing configured → the probe goes out unsigned (headers=None)."""
-        result, client = self._invoke(runner, None)
+        """No signing configured → both requests go out unsigned (headers=None)."""
+        result, client, minted = self._invoke(runner, None)
         assert result.exit_code == 0, result.output
+        assert minted == []
         probe = next(c for c in client.get.call_args_list if c.args[0] == "/v1/tasks/status")
         assert probe.kwargs["headers"] is None
 

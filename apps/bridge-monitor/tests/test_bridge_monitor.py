@@ -1692,6 +1692,9 @@ class TestDocsCoverage:
                 if fname.endswith(".py"):
                     text = open(os.path.join(dirpath, fname)).read()
                     names.update(re.findall(r"""os\.getenv\(["']([A-Z0-9_]+)["']""", text))
+                    # #3140: secrets resolve via resolve_secret() (systemd
+                    # credentials first, env fallback) — still env-read names.
+                    names.update(re.findall(r"""resolve_secret\(["']([A-Z0-9_]+)["']""", text))
         return names
 
     def test_every_env_var_is_documented(self):

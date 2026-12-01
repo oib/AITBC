@@ -231,8 +231,10 @@ class BondSlashingService:
         # that systemd EnvironmentFile does not strip) into an immediate error
         # instead of a silent every-comparison-fails mismatch downstream.
         self.slash_authority = _env_evm_address("BOND_SLASH_AUTHORITY_ADDRESS")
+        from aitbc.utils import resolve_secret
+
         self.slash_private_key = self._validated_slash_private_key(
-            os.getenv("BOND_SLASH_PRIVATE_KEY", ""), self.slash_authority
+            resolve_secret("BOND_SLASH_PRIVATE_KEY"), self.slash_authority
         )
         self.bond_burn_address = _env_evm_address("BOND_BURN_ADDRESS")
         self.chain_id = resolve_chain_id()

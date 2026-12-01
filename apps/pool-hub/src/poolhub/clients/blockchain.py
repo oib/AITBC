@@ -31,6 +31,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from aitbc.config.hub import hub_agent_url
 from aitbc.constants import BLOCKCHAIN_RPC_URL
 from aitbc.market import BlockchainRPCClient
+from aitbc.utils import resolve_secret
 from aitbc.rewards import (
     MAX_REWARD_PER_EPOCH,
     MINIMUM_PAYOUT,
@@ -142,7 +143,7 @@ class PoolHubBlockchainClient:
         self._coordinator_url = coordinator_url or hub_agent_url() or ""
         self._reward_policy = RewardPolicy()
         self._signer_address = signer_address or os.getenv("POOL_REWARD_ADDRESS")
-        self._signer_private_key = signer_private_key or os.getenv("POOL_REWARD_PRIVATE_KEY")
+        self._signer_private_key = signer_private_key or resolve_secret("POOL_REWARD_PRIVATE_KEY")
         self._finality_confirmations = finality_confirmations
         self._reconcile_min_age_seconds = reconcile_min_age_seconds
         self._max_reconcile_attempts = max_reconcile_attempts
