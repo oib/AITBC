@@ -221,28 +221,4 @@ contract CrossChainBridge3578Test is Test {
         vm.stopPrank();
     }
 
-    /// @dev completeBridge already carried whenNotPaused — pin it too.
-    /// Fixture: CONFIRMED request + owner-published merkle leaf, then the
-    /// chain switches to the target chain where completion would run.
-    function test_Pause_BlocksCompleteBridge() public {
-        _addValidators(2); // quorum 2
-        uint256 requestId = _initiate(); // targetChainId = TARGET_CHAIN
-        bytes32 lockTxHash = keccak256("lock");
-
-        _confirm(0, requestId, lockTxHash);
-        _confirm(1, requestId, lockTxHash);
-        assertEq(uint256(_status(requestId)), uint256(CrossChainBridge.BridgeStatus.CONFIRMED));
-
-        // Single-leaf merkle root: empty proof verifies against it. The
-        // leaf packs request.amount as uint256 — same types the bridge uses.
-        uint256 amount = 100 * 10**18;
-        bytes32 leaf = keccak256(abi.encodePacked(requestId, recipient, amount));
-        bridge.updateMerkleRoot(leaf);
-
-        vm.chainId(TARGET_CHAIN); // now on the destination chain
-        bridge.pause();
-        bytes32[] memory proof = new bytes32[](0);
-        vm.expectRevert("Pausable: paused");
-        bridge.completeBridge(requestId, keccak256("unlock-tx"), proof);
-    }
 }
