@@ -103,7 +103,12 @@ def test_wallet_routes_source_has_no_fee_fields():
 
 
 def test_exchange_handler_source_has_no_fee_fields():
-    src = (_REPO_ROOT / "apps/exchange/simple_exchange/handlers/bridge.py").read_text()
+    handler = _REPO_ROOT / "apps/exchange/simple_exchange/handlers/bridge.py"
+    if not handler.exists():
+        # #3234 removed the dead exchange bridge surface entirely — the
+        # phantom-fee surface is vacuously absent.
+        return
+    src = handler.read_text()
     assert '"fee_eth"' not in src
     assert '"net_eth"' not in src
 
