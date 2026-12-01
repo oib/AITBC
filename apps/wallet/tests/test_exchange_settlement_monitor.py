@@ -1687,6 +1687,9 @@ class TestDriver:
         instead of parking forever — over-cap, dead-reserve and reorged-lock
         rows all funnel here. The refund sweep runs the normal AIT leg."""
         cfg = _cfg(exchange_env)
+        # #3373: the mirror replays only for trades present in exchange.db —
+        # seed the exchange-side row (bridge ref "trade", 1 ⇒ tid 1).
+        _insert_trade(exchange_env)
         row = _trade_row(status="queued_reserve", error="0.5 ETH exceeds EXCHANGE_SETTLEMENT_MAX_ETH_PER_TX=0.05")
         conn = bridge_db._connect_db()
         conn.execute(
@@ -1906,6 +1909,12 @@ class TestDriver:
         update_sell_lock_status("0xsellblk", "refunded")
         await esm._resolve_sweep(cfg, row)
         assert exchange_env["ait_sends"][-1] == blob
+        # #3355: the first post-deferral poll records the baseline height and
+        # counts nothing — the budget burns on chain advancements the blob
+        # fails to seal at, not on polls.
+        assert get_exchange_settlement("trade", 1)["sweep_rebroadcasts"] == 0
+        exchange_env["chain_height"] = 1001
+        await esm._resolve_sweep(cfg, get_exchange_settlement("trade", 1))
         assert get_exchange_settlement("trade", 1)["sweep_rebroadcasts"] == 1
 
     @pytest.mark.asyncio
