@@ -84,6 +84,13 @@ contract StakingPoolFactory is IStakingPoolFactory, Ownable, ReentrancyGuard, Pa
     // Counters
     uint256 public poolCounter;
     uint256 public positionCounter;
+    // #3551: principal held for open positions across all pools —
+    // emergencyWithdraw may only take the surplus above this.
+    uint256 public totalPrincipalStaked;
+    // #3552: rewards that could not be paid out (distributor unwired,
+    // below MIN_REWARD_AMOUNT, or a failed leg) accrue here and stay
+    // claimable via claimOwedRewards instead of being silently dropped.
+    mapping(address => uint256) public owedRewards;
     uint256[] public activePoolIds;
 
     // Constants
@@ -95,12 +102,17 @@ contract StakingPoolFactory is IStakingPoolFactory, Ownable, ReentrancyGuard, Pa
     uint256 public constant DEFAULT_MAX_STAKE = 1000000 * 10**18; // 1M tokens
     uint256 public constant PERFORMANCE_UPDATE_INTERVAL = 1 days;
     uint256 public constant BASIS_POINTS = 10000;
+    /// @dev PerformanceAggregator caps tier multipliers at 5x; clamp here
+    /// too so a misconfigured tier can never over-pay the bonus (#3562).
+    uint256 public constant MAX_PERFORMANCE_MULTIPLIER = 50000;
 
     // Events
     event PoolCreated(uint256 indexed poolId, string poolName, uint256 baseAPY, uint256 lockPeriod);
     event PoolUpdated(uint256 indexed poolId, uint256 newAPY);
     event Staked(uint256 indexed positionId, uint256 indexed poolId, address indexed staker, uint256 amount);
     event Unstaked(uint256 indexed positionId, address indexed staker, uint256 amount, uint256 rewards);
+    event RewardsOwed(address indexed staker, uint256 amount);
+    event OwedRewardsClaimed(address indexed staker, uint256 amount);
     event RewardsDistributed(uint256 indexed poolId, uint256 totalAmount);
     event PoolDeactivated(uint256 indexed poolId);
     event PerformanceUpdated(uint256 indexed poolId, uint256 newAPY);
@@ -115,6 +127,8 @@ contract StakingPoolFactory is IStakingPoolFactory, Ownable, ReentrancyGuard, Pa
     error InvalidLockPeriod(uint256 period);
     error InvalidAPY(uint256 apy);
     error InsufficientBalance(uint256 requested, uint256 available);
+    error NoOwedRewards();
+    error RewardPayoutUnavailable();
     error LockPeriodNotEnded(uint256 positionId);
     error MaxStakeReached(uint256 poolId);
     error RegistryNotSet();
@@ -411,6 +425,7 @@ contract StakingPoolFactory is IStakingPoolFactory, Ownable, ReentrancyGuard, Pa
 
         // Update pool
         pool.totalStaked += amount;
+        totalPrincipalStaked += amount;
         pool.totalStakers++;
         poolStakers[poolId].push(positionId);
         stakerPositions[msg.sender].push(positionId);
@@ -484,6 +499,7 @@ contract StakingPoolFactory is IStakingPoolFactory, Ownable, ReentrancyGuard, Pa
         // Update pool
         StakingPool storage pool = stakingPools[poolId];
         pool.totalStaked -= amount;
+        totalPrincipalStaked -= amount;
         if (position.amount == 0) {
             pool.totalStakers--;
         }
@@ -494,34 +510,78 @@ contract StakingPoolFactory is IStakingPoolFactory, Ownable, ReentrancyGuard, Pa
         // Transfer tokens and rewards
         stakingToken.safeTransfer(msg.sender, amount);
 
-        // Rewards are paid only out of rewardReserve — the explicit pot
-        // funded by depositRewards. rewardReserve only grows via real
-        // deposits and only shrinks via a successful createRewardPool
-        // pull, so balance - sum(totalStaked) >= rewardReserve always;
-        // capping payouts at rewardReserve means this leg can never dip
-        // into stakers' principal (#3537).
-        uint256 rewardsPayable = rewards < rewardReserve ? rewards : rewardReserve;
-        if (rewardsPayable > 0 && address(rewardDistributor) != address(0)) {
-            // Record a real claim for the staker in the distributor: the
-            // returned pool id, the caller as recipient, the computed amount.
-            // The old code distributed pool 1 to [address(0)] with amounts
-            // [0] — distributeRewards rejects a zero recipient, so every
-            // unstake with rewards reverted and locked the principal. A
-            // distributor-side failure must still never lock the
-            // principal, so the whole leg is best-effort (#1106).
-            try stakingToken.approve(address(rewardDistributor), rewardsPayable) {
-                try rewardDistributor.createRewardPool(address(stakingToken), rewardsPayable) returns (uint256 rewardPoolId) {
-                    rewardReserve -= rewardsPayable;
-                    address[] memory recipients = new address[](1);
-                    recipients[0] = msg.sender;
-                    uint256[] memory amounts = new uint256[](1);
-                    amounts[0] = rewardsPayable;
-                    try rewardDistributor.distributeRewards(rewardPoolId, recipients, amounts) {} catch {}
-                } catch {}
-            } catch {}
+        // Pay out this unstake's rewards plus anything previously owed.
+        // Sub-minimum and failed payouts roll into owedRewards instead of
+        // being dropped — the emitted amount is what was actually
+        // submitted to the distributor, not the computed figure (#3552).
+        uint256 payout = rewards + owedRewards[msg.sender];
+        uint256 paid = _tryPayStakingRewards(msg.sender, payout);
+        owedRewards[msg.sender] = payout - paid;
+        if (paid < payout) {
+            emit RewardsOwed(msg.sender, payout - paid);
         }
 
-        emit Unstaked(positionId, msg.sender, amount, rewards);
+        emit Unstaked(positionId, msg.sender, amount, paid);
+    }
+
+    /**
+     * @dev Claim accrued owed rewards once the payout can clear the
+     * distributor minimum. Reverts when nothing is owed or the payout
+     * still cannot be made (#3552).
+     */
+    function claimOwedRewards() external whenNotPaused nonReentrant {
+        uint256 owed = owedRewards[msg.sender];
+        if (owed == 0) revert NoOwedRewards();
+        uint256 paid = _tryPayStakingRewards(msg.sender, owed);
+        if (paid == 0) revert RewardPayoutUnavailable();
+        owedRewards[msg.sender] = 0;
+        emit OwedRewardsClaimed(msg.sender, paid);
+    }
+
+    /**
+     * @dev Best-effort reward payout through the distributor. Returns the
+     * amount actually submitted — 0 when the distributor is unwired, the
+     * amount is below MIN_REWARD_AMOUNT, or any leg fails. Never reverts:
+     * a distributor-side failure must not lock the principal (#1106, #3552).
+     */
+    function _tryPayStakingRewards(address staker, uint256 amount) internal returns (uint256) {
+        if (amount == 0 || address(rewardDistributor) == address(0)) {
+            return 0;
+        }
+        // #3537: rewards are paid only out of rewardReserve — the explicit
+        // pot funded by depositRewards — so this leg can never dip into
+        // stakers' principal. The unpaid remainder stays owed (#3552) and
+        // can be claimed once the reserve is replenished.
+        if (amount > rewardReserve) {
+            amount = rewardReserve;
+        }
+        if (amount < rewardDistributor.MIN_REWARD_AMOUNT()) {
+            return 0;
+        }
+        // Record a real claim for the staker in the distributor: the
+        // returned pool id, the caller as recipient, the computed amount.
+        try stakingToken.approve(address(rewardDistributor), amount) {
+            try rewardDistributor.createRewardPool(address(stakingToken), amount) returns (uint256 rewardPoolId) {
+                rewardReserve -= amount;
+                address[] memory recipients = new address[](1);
+                recipients[0] = staker;
+                uint256[] memory amounts = new uint256[](1);
+                amounts[0] = amount;
+                try rewardDistributor.distributeRewards(rewardPoolId, recipients, amounts) {
+                    // #3559: one pool per unstake would grow the distributor's
+                    // activePoolIds forever; claims stay payable after
+                    // deactivation, so retire it immediately.
+                    try rewardDistributor.deactivatePool(rewardPoolId) {} catch {}
+                    return amount;
+                } catch {
+                    // The pool was funded but claims failed — the tokens
+                    // are escrowed in the distributor, so count the payout
+                    // as made rather than double-paying it later.
+                    return amount;
+                }
+            } catch {}
+        } catch {}
+        return 0;
     }
 
     /**
@@ -564,25 +624,14 @@ contract StakingPoolFactory is IStakingPoolFactory, Ownable, ReentrancyGuard, Pa
      */
     function _calculateRewards(StakingPosition memory position) internal view returns (uint256) {
         uint256 timeElapsed = block.timestamp - position.lastRewardTime;
-        uint256 stakingDuration = block.timestamp - position.lockStart;
 
-        // Base rewards calculation
-        uint256 baseRewards = (position.amount * position.apyAtStake * timeElapsed) / (BASIS_POINTS * 365 days);
-
-        // Performance bonus — only ever additive. A sub-1x multiplier
-        // underflowed the subtraction and reverted unstake for every
-        // low-reputation staker, re-locking the principal the same way the
-        // zero-recipient bug did (#1106 residual found in deploy rehearsal).
-        uint256 performanceBonus = 0;
-        if (address(performanceAggregator) != address(0)) {
-            uint256 reputationScore = performanceAggregator.getReputationScore(position.staker);
-            uint256 multiplier = performanceAggregator.calculateAPYMultiplier(reputationScore);
-            if (multiplier > BASIS_POINTS) {
-                performanceBonus = (baseRewards * (multiplier - BASIS_POINTS)) / BASIS_POINTS;
-            }
-        }
-
-        return baseRewards + performanceBonus;
+        // Base rewards only. The old performance bonus keyed a up-to-2x
+        // multiplier on the staker's own PerformanceAggregator agent
+        // reputation, so an agent address earned double while ordinary
+        // stakers did not — and positions carry no agent binding, so the
+        // bonus could never be applied correctly (#3553). It is dropped
+        // rather than guessed at.
+        return (position.amount * position.apyAtStake * timeElapsed) / (BASIS_POINTS * 365 days);
     }
 
     /**
@@ -717,6 +766,12 @@ contract StakingPoolFactory is IStakingPoolFactory, Ownable, ReentrancyGuard, Pa
      */
     function emergencyWithdraw(address token, uint256 amount) external onlyOwner {
         if (token == address(stakingToken)) {
+            // Stakers' principal is reserved: only the surplus above
+            // totalPrincipalStaked may leave through this path, matching
+            // the RewardDistributor guard from #1105 (#3551).
+            uint256 balance = stakingToken.balanceOf(address(this));
+            uint256 unreserved = balance > totalPrincipalStaked ? balance - totalPrincipalStaked : 0;
+            if (amount > unreserved) revert InsufficientBalance(amount, unreserved);
             stakingToken.safeTransfer(msg.sender, amount);
         } else {
             IERC20(token).safeTransfer(msg.sender, amount);

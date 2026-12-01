@@ -662,12 +662,28 @@ class JWTHandler:
             if not validation["valid"] or validation["payload"].get("type") != "refresh":
                 return {"status": "error", "message": "Invalid or expired refresh token"}
             payload = validation["payload"]
+            user_id = payload.get("user_id") or payload.get("sub")
+            role = payload.get("role")
+            permissions = payload.get("permissions", [])
+            # #3432: the RBAC store is the source of truth for users it
+            # knows — a demoted user's still-valid refresh token must not
+            # re-mint the stale role/permissions baked into the payload.
+            # Unknown subjects (agent tokens, pre-store users) keep claims.
+            if user_id:
+                from .permissions import permission_manager
+
+                stored = permission_manager.get_user_role(str(user_id))
+                if stored.get("status") == "success":
+                    role = stored["role"]
+                    stored_perms = permission_manager.get_user_permissions(str(user_id))
+                    if stored_perms.get("status") == "success":
+                        permissions = stored_perms["permissions"]
             user_payload = {
                 "sub": payload.get("sub") or payload.get("user_id"),
                 "user_id": payload.get("user_id") or payload.get("sub"),
                 "username": payload.get("username"),
-                "role": payload.get("role"),
-                "permissions": payload.get("permissions", []),
+                "role": role,
+                "permissions": permissions,
             }
             return self.generate_token(user_payload)
         except _JWT_HANDLER_ERRORS as e:

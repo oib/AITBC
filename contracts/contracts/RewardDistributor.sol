@@ -56,8 +56,8 @@ contract RewardDistributor is IRewardDistributor, Ownable, ReentrancyGuard, Paus
         uint256 finalAmount;
         bool isDistributed;
         uint256 distributedAt;
-        // Pool the reward pays out of; 0 marks rewards created before pools
-        // were required (they can never become claims).
+        // Pool the reward pays out of — always a live pool id since
+        // createPerformanceReward requires validPool (#3559).
         uint256 poolId;
     }
 
@@ -97,7 +97,7 @@ contract RewardDistributor is IRewardDistributor, Ownable, ReentrancyGuard, Paus
     event PerformanceRewardCreated(uint256 indexed rewardId, address indexed agent, uint256 baseAmount);
     event PerformanceRewardDistributed(uint256 indexed rewardId, address indexed agent, uint256 finalAmount);
     event PoolDeactivated(uint256 indexed poolId);
-    event TokensDeposited(address indexed token, address indexed depositor, uint256 amount);
+    event IntegrationAddressUpdated(string indexed contractId, address indexed newAddress);
 
     // Errors
     error InvalidAmount(uint256 amount);
@@ -190,6 +190,26 @@ contract RewardDistributor is IRewardDistributor, Ownable, ReentrancyGuard, Paus
         } catch {
             stakingPoolFactory = address(0);
         }
+    }
+
+    /**
+     * @dev Update the PerformanceAggregator integration address. initialize
+     * freezes whatever the registry held at that moment — a dependency
+     * registered later stays invisible forever without this (#3559).
+     */
+    function setPerformanceAggregator(address _aggregator) external onlyOwner {
+        require(_aggregator != address(0), "Invalid address");
+        performanceAggregator = _aggregator;
+        emit IntegrationAddressUpdated("PerformanceAggregator", _aggregator);
+    }
+
+    /**
+     * @dev Update the StakingPoolFactory integration address (#3559).
+     */
+    function setStakingPoolFactory(address _factory) external onlyOwner {
+        require(_factory != address(0), "Invalid address");
+        stakingPoolFactory = _factory;
+        emit IntegrationAddressUpdated("StakingPoolFactory", _factory);
     }
 
     /**
@@ -468,21 +488,17 @@ contract RewardDistributor is IRewardDistributor, Ownable, ReentrancyGuard, Paus
         reward.isDistributed = true;
         reward.distributedAt = block.timestamp;
 
-        if (reward.poolId != 0) {
-            // Turn the reward into a real claim against its pool so the
-            // agent can actually be paid (previously this only bumped
-            // userTotalRewards — a counter nothing could pay out).
-            RewardPool storage pool = rewardPools[reward.poolId];
-            uint256 availableBalance = pool.totalRewards - pool.distributedRewards;
-            if (reward.finalAmount > availableBalance) {
-                revert InsufficientPoolBalance(reward.poolId, reward.finalAmount, availableBalance);
-            }
-            _createClaim(reward.poolId, reward.agent, reward.finalAmount);
-        } else {
-            // Legacy rewards created before pools were required have no
-            // backing pool; keep the counter-only behaviour for them.
-            userTotalRewards[reward.agent] += reward.finalAmount;
+        // Turn the reward into a real claim against its pool so the
+        // agent can actually be paid (previously this only bumped
+        // userTotalRewards — a counter nothing could pay out). poolId is
+        // always a live pool: createPerformanceReward requires validPool,
+        // so the old poolId == 0 counter-only branch was dead (#3559).
+        RewardPool storage pool = rewardPools[reward.poolId];
+        uint256 availableBalance = pool.totalRewards - pool.distributedRewards;
+        if (reward.finalAmount > availableBalance) {
+            revert InsufficientPoolBalance(reward.poolId, reward.finalAmount, availableBalance);
         }
+        _createClaim(reward.poolId, reward.agent, reward.finalAmount);
 
         emit PerformanceRewardDistributed(rewardId, reward.agent, reward.finalAmount);
     }
@@ -583,7 +599,19 @@ contract RewardDistributor is IRewardDistributor, Ownable, ReentrancyGuard, Paus
      * @dev Deactivate a reward pool
      */
     function deactivatePool(uint256 poolId) external onlyAuthorized validPool(poolId) {
-        rewardPools[poolId].isActive = false;
+        RewardPool storage pool = rewardPools[poolId];
+        pool.isActive = false;
+
+        // Release the never-distributable remainder from the token reserve.
+        // Claims already created stay reserved until claimed (claimReward
+        // releases per claim); the undistributed tail can never be claimed
+        // once the pool is inactive, so holding it reserved would lock it
+        // forever (#3558). The tokens stay in the contract as unreserved
+        // surplus, retrievable via emergencyWithdraw.
+        uint256 undistributed = pool.totalRewards - pool.distributedRewards;
+        if (undistributed > 0) {
+            reservedByToken[pool.token] -= undistributed;
+        }
 
         // Remove from active pools
         for (uint256 i = 0; i < activePoolIds.length; i++) {
@@ -595,17 +623,6 @@ contract RewardDistributor is IRewardDistributor, Ownable, ReentrancyGuard, Paus
         }
 
         emit PoolDeactivated(poolId);
-    }
-
-    /**
-     * @dev Deposit tokens for rewards
-     */
-    function depositTokens(address token, uint256 amount) external whenNotPaused validAmount(amount) {
-        if (token == address(0)) revert InvalidToken(token);
-
-        IERC20(token).safeTransferFrom(msg.sender, address(this), amount);
-
-        emit TokensDeposited(token, msg.sender, amount);
     }
 
     /**

@@ -18,7 +18,8 @@ contract MockToken3614Api is ERC20 {
 ///  - the dead reserveCounted lazy-migration branch is gone
 ///  - reactivateCategory restores a deactivated category
 ///  - TreasuryWithdrawn carries the token
-///  - a vested release is not blocked by pause
+///  - a vested release is not blocked by pause — superseded by #3797
+///    (pause now gates the release; see TreasuryManager3614Behavior)
 contract TreasuryManager3614ApiTest is Test {
     // Mirror declaration so expectEmit can encode the expected topics.
     event TreasuryWithdrawn(address indexed token, address indexed recipient, uint256 amount);

@@ -31,6 +31,9 @@ contract PerformanceAggregator is IPerformanceAggregator, Ownable, ReentrancyGua
         uint256 lastUpdated;
         uint256 reputationScore;
         uint256 performanceTier; // 0-5 performance tiers
+        // #3563: accuracy is only sampled on detailed updates — dividing by
+        // totalTasks diluted it with every plain update.
+        uint256 accuracySamples;
     }
 
     // Performance history
@@ -57,6 +60,9 @@ contract PerformanceAggregator is IPerformanceAggregator, Ownable, ReentrancyGua
     mapping(address => PerformanceMetrics) public agentMetrics;
     mapping(uint256 => PerformanceRecord) public performanceRecords;
     mapping(address => uint256[]) public agentRecords;
+    // #3561: ring-buffer head — oldest live slot once history is full, so
+    // trimming costs O(1) instead of shifting MAX_HISTORY_RECORDS entries.
+    mapping(address => uint256) public agentHistoryHead;
     mapping(uint256 => address) public recordToAgent;
     mapping(uint256 => PerformanceTier) public performanceTiers;
 
@@ -65,6 +71,14 @@ contract PerformanceAggregator is IPerformanceAggregator, Ownable, ReentrancyGua
     uint256 public tierCounter;
     uint256[] public recordIds;
 
+    // #3563: real aggregator stats — maintained incrementally so
+    // getAggregatorStats never has to iterate every agent.
+    uint256 public totalAgents;
+    uint256 public reputationScoreSum;
+    uint256 public activeWindowStart;
+    mapping(address => uint256) public agentLastActiveEpoch;
+    uint256 public agentsActiveInWindow;
+
     // Constants
     uint256 public constant INITIAL_REPUTATION = 5000; // 50% initial reputation
     uint256 public constant MAX_REPUTATION = 10000; // 100% max reputation
@@ -72,6 +86,7 @@ contract PerformanceAggregator is IPerformanceAggregator, Ownable, ReentrancyGua
     uint256 public constant REPUTATION_DECAY_RATE = 100; // 1% decay per day
     uint256 public constant DECAY_INTERVAL = 1 days;
     uint256 public constant MAX_HISTORY_RECORDS = 1000; // Max records per agent
+    uint256 public constant ACTIVE_WINDOW_SECONDS = 30 days; // stats "active" window
 
     // Events
     event PerformanceUpdated(address indexed agent, uint256 score, uint256 reputation);
@@ -139,10 +154,19 @@ contract PerformanceAggregator is IPerformanceAggregator, Ownable, ReentrancyGua
             registry.registerContract(contractId, address(this));
         }
 
-        // Get integration addresses from registry
-        performanceVerifier = registry.getContract(keccak256(abi.encodePacked("PerformanceVerifier")));
-        agentBounty = registry.getContract(keccak256(abi.encodePacked("AgentBounty")));
-        agentStaking = registry.getContract(keccak256(abi.encodePacked("AgentStaking")));
+        // Get integration addresses from registry — each is optional:
+        // unregistered ids leave the slot unset instead of reverting
+        // initialize, and onlyAuthorized then admits just the owner
+        // until the dependency is registered (#3563).
+        try registry.getContract(keccak256(abi.encodePacked("PerformanceVerifier"))) returns (address a) {
+            performanceVerifier = a;
+        } catch {}
+        try registry.getContract(keccak256(abi.encodePacked("AgentBounty"))) returns (address a) {
+            agentBounty = a;
+        } catch {}
+        try registry.getContract(keccak256(abi.encodePacked("AgentStaking"))) returns (address a) {
+            agentStaking = a;
+        } catch {}
     }
 
     /**
@@ -237,13 +261,28 @@ contract PerformanceAggregator is IPerformanceAggregator, Ownable, ReentrancyGua
     {
         require(agents.length == scores.length, "Array length mismatch");
 
+        // Emit only the entries actually applied — skipped rows (zero
+        // address, score above MAX_REPUTATION) must not appear in the
+        // event (#3561).
+        uint256 valid;
+        for (uint256 i = 0; i < agents.length; i++) {
+            if (agents[i] != address(0) && scores[i] <= MAX_REPUTATION) {
+                valid++;
+            }
+        }
+        address[] memory appliedAgents = new address[](valid);
+        uint256[] memory appliedScores = new uint256[](valid);
+        uint256 applied;
         for (uint256 i = 0; i < agents.length; i++) {
             if (agents[i] != address(0) && scores[i] <= MAX_REPUTATION) {
                 _updatePerformance(agents[i], scores[i], 0, 0, "batch", true);
+                appliedAgents[applied] = agents[i];
+                appliedScores[applied] = scores[i];
+                applied++;
             }
         }
 
-        emit BatchPerformanceUpdated(agents, scores);
+        emit BatchPerformanceUpdated(appliedAgents, appliedScores);
     }
 
     /**
@@ -268,6 +307,11 @@ contract PerformanceAggregator is IPerformanceAggregator, Ownable, ReentrancyGua
             metrics.totalEarnings = 0;
             metrics.reputationScore = INITIAL_REPUTATION;
             metrics.performanceTier = 0;
+            metrics.accuracySamples = 0;
+            // The agent enters the stats sums at its initial reputation —
+            // later updates adjust by delta so the sum stays exact.
+            totalAgents++;
+            reputationScoreSum += INITIAL_REPUTATION;
         }
 
         // Update metrics
@@ -278,9 +322,13 @@ contract PerformanceAggregator is IPerformanceAggregator, Ownable, ReentrancyGua
             metrics.failedTasks++;
         }
 
-        // Update average accuracy
+        // Update average accuracy over accuracy samples only — plain
+        // updates carry accuracy == 0 and must not dilute the mean (#3563).
         if (accuracy > 0) {
-            metrics.averageAccuracy = (metrics.averageAccuracy * (metrics.totalTasks - 1) + accuracy) / metrics.totalTasks;
+            metrics.averageAccuracy = metrics.accuracySamples == 0
+                ? accuracy
+                : (metrics.averageAccuracy * metrics.accuracySamples + accuracy) / (metrics.accuracySamples + 1);
+            metrics.accuracySamples++;
         }
 
         // Update earnings
@@ -294,9 +342,23 @@ contract PerformanceAggregator is IPerformanceAggregator, Ownable, ReentrancyGua
         uint256 newTier = _getPerformanceTier(newReputation);
 
         // Update reputation and tier
+        reputationScoreSum = reputationScoreSum - metrics.reputationScore + newReputation;
         metrics.reputationScore = newReputation;
         metrics.performanceTier = newTier;
         metrics.lastUpdated = block.timestamp;
+
+        // Active-window accounting: one slot per agent per window epoch.
+        // +1 keeps epoch >= 1 so the unset agentLastActiveEpoch (0) never
+        // collides with a real epoch.
+        uint256 epoch = block.timestamp / ACTIVE_WINDOW_SECONDS + 1;
+        if (epoch != activeWindowStart && activeWindowStart != 0) {
+            agentsActiveInWindow = 0;
+        }
+        if (agentLastActiveEpoch[agent] != epoch) {
+            agentLastActiveEpoch[agent] = epoch;
+            agentsActiveInWindow++;
+            activeWindowStart = epoch;
+        }
 
         // Add performance record
         uint256 recordId = ++recordCounter;
@@ -311,21 +373,21 @@ contract PerformanceAggregator is IPerformanceAggregator, Ownable, ReentrancyGua
             isPositive: isPositive
         });
 
-        agentRecords[agent].push(recordId);
+        uint256[] storage history = agentRecords[agent];
         recordToAgent[recordId] = agent;
         recordIds.push(recordId);
 
-        // Limit history size
-        if (agentRecords[agent].length > MAX_HISTORY_RECORDS) {
-            uint256 oldRecordId = agentRecords[agent][0];
+        // Limit history size — ring buffer: once full, overwrite the slot
+        // at the head index instead of shifting every entry (#3561).
+        if (history.length < MAX_HISTORY_RECORDS) {
+            history.push(recordId);
+        } else {
+            uint256 head = agentHistoryHead[agent];
+            uint256 oldRecordId = history[head];
             delete performanceRecords[oldRecordId];
             delete recordToAgent[oldRecordId];
-
-            // Shift array
-            for (uint256 i = 0; i < agentRecords[agent].length - 1; i++) {
-                agentRecords[agent][i] = agentRecords[agent][i + 1];
-            }
-            agentRecords[agent].pop();
+            history[head] = recordId;
+            agentHistoryHead[agent] = (head + 1) % MAX_HISTORY_RECORDS;
         }
 
         emit PerformanceUpdated(agent, score, newReputation);
@@ -341,22 +403,26 @@ contract PerformanceAggregator is IPerformanceAggregator, Ownable, ReentrancyGua
      * @dev Calculate reputation score based on metrics
      */
     function _calculateReputation(PerformanceMetrics memory metrics, uint256 currentScore) internal view returns (uint256) {
-        // Base score from current performance
-        uint256 baseScore = currentScore;
-
         // Adjust based on task completion rate
         uint256 completionRate = metrics.totalTasks > 0 ?
             (metrics.completedTasks * 10000) / metrics.totalTasks : 0;
 
-        // Adjust based on average accuracy
-        uint256 accuracyBonus = metrics.averageAccuracy > 0 ?
-            (metrics.averageAccuracy * 2000) / 10000 : 0; // Max 20% bonus
+        // Reputation is a weighted average of the report score, the
+        // completion rate and the average accuracy — the old clamped sum
+        // let completionRate + accuracyBonus alone reach MAX_REPUTATION on
+        // a score-0 report (#3560). Weights: score 70%, completion 20%,
+        // accuracy 10%.
+        uint256 blended = (currentScore * 7000 + completionRate * 2000 + metrics.averageAccuracy * 1000) / 10000;
 
-        // Adjust based on earnings (logarithmic scaling)
+        // Earnings bonus: documented "every 10x increase adds 10%" — the
+        // old /10000 divisor made it ~0 (#3560). Capped at 20% so earnings
+        // stay a bonus rather than a reputation driver.
         uint256 earningsBonus = 0;
         if (metrics.totalEarnings > 0) {
-            // Logarithmic scaling: every 10x increase in earnings adds 10% bonus
-            earningsBonus = (1000 * log10(metrics.totalEarnings)) / 10000;
+            earningsBonus = log10(metrics.totalEarnings) * 1000;
+            if (earningsBonus > 2000) {
+                earningsBonus = 2000;
+            }
         }
 
         // Apply time decay. A fresh agent has lastUpdated == 0, which would
@@ -367,15 +433,12 @@ contract PerformanceAggregator is IPerformanceAggregator, Ownable, ReentrancyGua
             decayAmount = (timeSinceLastUpdate * REPUTATION_DECAY_RATE) / DECAY_INTERVAL;
         }
 
-        // Calculate final reputation
-        uint256 totalScore = baseScore + completionRate + accuracyBonus + earningsBonus;
+        uint256 totalScore = blended + earningsBonus;
         uint256 finalScore = totalScore > decayAmount ? totalScore - decayAmount : 0;
 
         // Clamp to valid range
         if (finalScore > MAX_REPUTATION) {
             finalScore = MAX_REPUTATION;
-        } else if (finalScore < MIN_REPUTATION) {
-            finalScore = MIN_REPUTATION;
         }
 
         return finalScore;
@@ -416,7 +479,17 @@ contract PerformanceAggregator is IPerformanceAggregator, Ownable, ReentrancyGua
      * @dev Get reputation score for agent
      */
     function getReputationScore(address agent) external view override returns (uint256) {
-        return agentMetrics[agent].reputationScore;
+        // Decay applies to the stored value on read, not only inside the
+        // next update — otherwise a stale agent's reputation looked fresh
+        // until it reported again (#3560).
+        PerformanceMetrics memory metrics = agentMetrics[agent];
+        uint256 reputation = metrics.reputationScore;
+        if (metrics.lastUpdated > 0 && reputation > 0) {
+            uint256 decayAmount =
+                ((block.timestamp - metrics.lastUpdated) * REPUTATION_DECAY_RATE) / DECAY_INTERVAL;
+            reputation = reputation > decayAmount ? reputation - decayAmount : 0;
+        }
+        return reputation;
     }
 
     /**
@@ -434,7 +507,15 @@ contract PerformanceAggregator is IPerformanceAggregator, Ownable, ReentrancyGua
      * @dev Get performance history for agent
      */
     function getPerformanceHistory(address agent) external view override returns (uint256[] memory) {
-        return agentRecords[agent];
+        // Ring order: chronological entries start at the head index once
+        // the buffer is full (#3561).
+        uint256[] storage history = agentRecords[agent];
+        uint256 head = agentHistoryHead[agent];
+        uint256[] memory ordered = new uint256[](history.length);
+        for (uint256 i = 0; i < history.length; i++) {
+            ordered[i] = history[(head + i) % history.length];
+        }
+        return ordered;
     }
 
     /**
@@ -527,6 +608,11 @@ contract PerformanceAggregator is IPerformanceAggregator, Ownable, ReentrancyGua
         string memory name
     ) external onlyOwner {
         require(tierId > 0 && tierId <= tierCounter, "Invalid tier ID");
+        // Same bounds addPerformanceTier enforces — the update path used to
+        // skip them, letting a tier carry minScore > maxScore (dead range)
+        // or a multiplier above the documented 5x cap (#3562).
+        require(minScore <= maxScore, "Invalid score range");
+        require(apyMultiplier <= 50000, "Multiplier too high"); // Max 5x
 
         performanceTiers[tierId] = PerformanceTier({
             minScore: minScore,
@@ -610,23 +696,19 @@ contract PerformanceAggregator is IPerformanceAggregator, Ownable, ReentrancyGua
      * @dev Get aggregator statistics
      */
     function getAggregatorStats() external view returns (
-        uint256 totalAgents,
-        uint256 totalRecords,
-        uint256 averageReputation,
-        uint256 activeAgents
+        uint256 _totalAgents,
+        uint256 _totalRecords,
+        uint256 _averageReputation,
+        uint256 _activeAgents
     ) {
-        uint256 _totalAgents = 0;
-        uint256 _totalReputation = 0;
-        uint256 _activeAgents = 0;
-
-        // This would require iterating through all agents, which is gas-intensive
-        // For production, consider using a different approach or off-chain calculation
-
+        // The active window expires lazily — a stale epoch reports zero
+        // actives until the next update re-arms the counter.
+        uint256 currentEpoch = block.timestamp / ACTIVE_WINDOW_SECONDS + 1;
         return (
-            _totalAgents,
+            totalAgents,
             recordCounter,
-            _totalReputation,
-            _activeAgents
+            totalAgents > 0 ? reputationScoreSum / totalAgents : 0,
+            currentEpoch == activeWindowStart ? agentsActiveInWindow : 0
         );
     }
 }

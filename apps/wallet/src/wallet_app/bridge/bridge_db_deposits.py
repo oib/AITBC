@@ -28,6 +28,22 @@ def get_monitor_state(key: str) -> str | None:
         conn.close()
 
 
+def set_monitor_state(key: str, value: str | None) -> None:
+    """Write (or clear, on None) a ``bridge_monitor_state`` value."""
+    conn = _connect_db()
+    try:
+        if value is None:
+            conn.execute("DELETE FROM bridge_monitor_state WHERE key = ?", (key,))
+        else:
+            conn.execute(
+                "INSERT OR REPLACE INTO bridge_monitor_state (key, value) VALUES (?, ?)",
+                (key, value),
+            )
+        conn.commit()
+    finally:
+        conn.close()
+
+
 # #3311: the embedded deposit watcher's block cursor, persisted in the
 # shared bridge_monitor_state channel so a restart or outage cannot make
 # the in-memory _LAST_SCANNED_BLOCK forget blocks it never scanned. The
@@ -119,7 +135,6 @@ def insert_deposit(
         conn.commit()
         return deposit_id
     except sqlite3.IntegrityError:
-        conn.close()
         raise ValueError(f"Deposit with tx_hash {tx_hash} already exists") from None
     finally:
         conn.close()
@@ -161,6 +176,39 @@ def insert_exchange_prepay_deposit(tx_hash: str, from_address: str, amount_eth: 
         conn.close()
 
 
+def get_exchange_prepay_eth_reserve() -> Decimal:
+    """ETH held for exchange-prepay deposits not yet credited
+    exchange-side (#3369).
+
+    ``eth_deposits`` rows at 'exchange_prepay' are user ETH sitting in
+    the shared float from deposit until the settlement monitor's
+    ``prepaid_credit`` lands — and forever for terminal-but-unresolved
+    marks (unattributable/rejected/malformed_tag). Credited deposits drop
+    out of this term: ``exchange_prepaid_float_liability`` already counts
+    them via exchange.db's ``prepaid_deposits`` minus committed debits,
+    so counting both would double-reserve the same wei. The join keys on
+    the stored ``tx_hash`` spelling — the same string the monitor marks
+    ``credit:<tx_hash>`` with.
+    """
+    conn = _connect_db()
+    try:
+        rows = conn.execute(
+            """
+            SELECT d.amount_eth
+            FROM eth_deposits d
+            LEFT JOIN exchange_monitor_marks m ON m.mark = 'credit:' || d.tx_hash
+            WHERE d.status = 'exchange_prepay'
+              AND (m.mark IS NULL OR m.outcome != 'credited')
+            """
+        ).fetchall()
+    finally:
+        conn.close()
+    total = Decimal(0)
+    for (amount_eth,) in rows:
+        total += Decimal(str(amount_eth))
+    return total
+
+
 def get_pending_deposits(limit: int = 500, offset: int = 0) -> list[dict[str, Any]]:
     """Get pending deposits (bounded — was an unbounded full-table scan, #1408).
 
@@ -170,21 +218,22 @@ def get_pending_deposits(limit: int = 500, offset: int = 0) -> list[dict[str, An
     visible) exactly as before the column existed.
     """
     conn = _connect_db()
-    cursor = conn.cursor()
+    try:
+        cursor = conn.cursor()
+        cursor.execute(
+            """
+            SELECT id, tx_hash, from_address, amount_eth, amount_ait, status, created_at, verified_at, completed_at, recipient, ait_tx_hash
+            FROM eth_deposits
+            WHERE status = 'pending' AND (owner IS NULL OR owner = 'wallet')
+            ORDER BY created_at DESC
+            LIMIT ? OFFSET ?
+        """,
+            (limit, offset),
+        )
 
-    cursor.execute(
-        """
-        SELECT id, tx_hash, from_address, amount_eth, amount_ait, status, created_at, verified_at, completed_at, recipient, ait_tx_hash
-        FROM eth_deposits
-        WHERE status = 'pending' AND (owner IS NULL OR owner = 'wallet')
-        ORDER BY created_at DESC
-        LIMIT ? OFFSET ?
-    """,
-        (limit, offset),
-    )
-
-    rows = cursor.fetchall()
-    conn.close()
+        rows = cursor.fetchall()
+    finally:
+        conn.close()
 
     return [
         {
@@ -237,8 +286,6 @@ def update_deposit_status(deposit_id: str, status: str, *, expected_statuses: Co
     """
     if status not in _ETH_DEPOSIT_STATUSES:
         raise ValueError(f"unknown deposit status: {status!r}")
-    conn = _connect_db()
-    cursor = conn.cursor()
 
     # Only the status's own timestamp column is stamped: stamping
     # completed_at on a 'pending' reset fabricated a completion time that
@@ -264,11 +311,14 @@ def update_deposit_status(deposit_id: str, status: str, *, expected_statuses: Co
         expected = tuple(expected_statuses)
         query += f" AND status IN ({', '.join('?' for _ in expected)})"
         params = (*params, *expected)
-    cursor.execute(query, params)
-
-    conn.commit()
-    rows_affected = cursor.rowcount
-    conn.close()
+    conn = _connect_db()
+    try:
+        cursor = conn.cursor()
+        cursor.execute(query, params)
+        conn.commit()
+        rows_affected = cursor.rowcount
+    finally:
+        conn.close()
 
     return rows_affected > 0
 
@@ -280,37 +330,40 @@ def update_deposit_tx_hash(deposit_id: str, ait_tx_hash: str, *, expected_status
     ``{"completed"}`` so a delayed writer cannot stamp a hash onto a row
     that has since moved to another state.
     """
-    conn = _connect_db()
-    cursor = conn.cursor()
     query = "UPDATE eth_deposits SET ait_tx_hash = ? WHERE id = ?"
     params: tuple = (ait_tx_hash, deposit_id)
     if expected_statuses:
         expected = tuple(expected_statuses)
         query += f" AND status IN ({', '.join('?' for _ in expected)})"
         params = (*params, *expected)
-    cursor.execute(query, params)
-    conn.commit()
-    rows_affected = cursor.rowcount
-    conn.close()
+    conn = _connect_db()
+    try:
+        cursor = conn.cursor()
+        cursor.execute(query, params)
+        conn.commit()
+        rows_affected = cursor.rowcount
+    finally:
+        conn.close()
     return rows_affected > 0
 
 
 def get_deposit_by_tx_hash(tx_hash: str) -> dict[str, Any] | None:
     """Get deposit by transaction hash."""
     conn = _connect_db()
-    cursor = conn.cursor()
+    try:
+        cursor = conn.cursor()
+        cursor.execute(
+            """
+            SELECT id, tx_hash, from_address, amount_eth, amount_ait, status, created_at, verified_at, completed_at, recipient, ait_tx_hash
+            FROM eth_deposits
+            WHERE lower(tx_hash) IN (?, ?)
+        """,
+            _tx_hash_keys(tx_hash),
+        )
 
-    cursor.execute(
-        """
-        SELECT id, tx_hash, from_address, amount_eth, amount_ait, status, created_at, verified_at, completed_at, recipient, ait_tx_hash
-        FROM eth_deposits
-        WHERE lower(tx_hash) IN (?, ?)
-    """,
-        _tx_hash_keys(tx_hash),
-    )
-
-    row = cursor.fetchone()
-    conn.close()
+        row = cursor.fetchone()
+    finally:
+        conn.close()
 
     if not row:
         return None
@@ -333,19 +386,20 @@ def get_deposit_by_tx_hash(tx_hash: str) -> dict[str, Any] | None:
 def get_deposit_by_id(deposit_id: str) -> dict[str, Any] | None:
     """Get deposit by its local deposit id."""
     conn = _connect_db()
-    cursor = conn.cursor()
+    try:
+        cursor = conn.cursor()
+        cursor.execute(
+            """
+            SELECT id, tx_hash, from_address, amount_eth, amount_ait, status, created_at, verified_at, completed_at, recipient, ait_tx_hash
+            FROM eth_deposits
+            WHERE id = ?
+        """,
+            (deposit_id,),
+        )
 
-    cursor.execute(
-        """
-        SELECT id, tx_hash, from_address, amount_eth, amount_ait, status, created_at, verified_at, completed_at, recipient, ait_tx_hash
-        FROM eth_deposits
-        WHERE id = ?
-    """,
-        (deposit_id,),
-    )
-
-    row = cursor.fetchone()
-    conn.close()
+        row = cursor.fetchone()
+    finally:
+        conn.close()
 
     if not row:
         return None
@@ -368,20 +422,21 @@ def get_deposit_by_id(deposit_id: str) -> dict[str, Any] | None:
 def get_all_deposits(limit: int = 50, offset: int = 0) -> list[dict[str, Any]]:
     """Get all deposits with pagination."""
     conn = _connect_db()
-    cursor = conn.cursor()
+    try:
+        cursor = conn.cursor()
+        cursor.execute(
+            """
+            SELECT id, tx_hash, from_address, amount_eth, amount_ait, status, created_at, verified_at, completed_at, recipient, ait_tx_hash
+            FROM eth_deposits
+            ORDER BY created_at DESC
+            LIMIT ? OFFSET ?
+        """,
+            (limit, offset),
+        )
 
-    cursor.execute(
-        """
-        SELECT id, tx_hash, from_address, amount_eth, amount_ait, status, created_at, verified_at, completed_at, recipient, ait_tx_hash
-        FROM eth_deposits
-        ORDER BY created_at DESC
-        LIMIT ? OFFSET ?
-    """,
-        (limit, offset),
-    )
-
-    rows = cursor.fetchall()
-    conn.close()
+        rows = cursor.fetchall()
+    finally:
+        conn.close()
 
     return [
         {
@@ -408,21 +463,22 @@ def get_deposits_by_status(status: str, limit: int = 50, offset: int = 0) -> lis
     ``_ETH_DEPOSIT_STATUSES`` before reaching the route layer.
     """
     conn = _connect_db()
-    cursor = conn.cursor()
+    try:
+        cursor = conn.cursor()
+        cursor.execute(
+            """
+            SELECT id, tx_hash, from_address, amount_eth, amount_ait, status, created_at, verified_at, completed_at, recipient, ait_tx_hash
+            FROM eth_deposits
+            WHERE status = ?
+            ORDER BY created_at DESC
+            LIMIT ? OFFSET ?
+        """,
+            (status, limit, offset),
+        )
 
-    cursor.execute(
-        """
-        SELECT id, tx_hash, from_address, amount_eth, amount_ait, status, created_at, verified_at, completed_at, recipient, ait_tx_hash
-        FROM eth_deposits
-        WHERE status = ?
-        ORDER BY created_at DESC
-        LIMIT ? OFFSET ?
-    """,
-        (status, limit, offset),
-    )
-
-    rows = cursor.fetchall()
-    conn.close()
+        rows = cursor.fetchall()
+    finally:
+        conn.close()
 
     return [
         {
@@ -452,21 +508,22 @@ def get_deposits_by_recipient(recipient: str, limit: int = 10) -> list[dict[str,
     the transaction data field.
     """
     conn = _connect_db()
-    cursor = conn.cursor()
+    try:
+        cursor = conn.cursor()
+        cursor.execute(
+            """
+            SELECT id, tx_hash, from_address, amount_eth, amount_ait, status, created_at, verified_at, completed_at, recipient, ait_tx_hash
+            FROM eth_deposits
+            WHERE LOWER(recipient) = LOWER(?)
+            ORDER BY created_at DESC
+            LIMIT ?
+        """,
+            (recipient, limit),
+        )
 
-    cursor.execute(
-        """
-        SELECT id, tx_hash, from_address, amount_eth, amount_ait, status, created_at, verified_at, completed_at, recipient, ait_tx_hash
-        FROM eth_deposits
-        WHERE LOWER(recipient) = LOWER(?)
-        ORDER BY created_at DESC
-        LIMIT ?
-    """,
-        (recipient, limit),
-    )
-
-    rows = cursor.fetchall()
-    conn.close()
+        rows = cursor.fetchall()
+    finally:
+        conn.close()
 
     return [
         {

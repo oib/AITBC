@@ -66,12 +66,12 @@ contract AgentWalletPolicyTest is Test {
         wallet.proposeManagedAgentRegistration(agent, 100 ether, 0, 0);
         (address owner,,,,) = wallet.agents(agent);
         assertEq(owner, address(0));
-        (,,,, bool active) = wallet.pendingManagedRegistration(agent);
+        (,,, bool active) = wallet.pendingManagedRegistration(agent, squatter);
         assertTrue(active);
 
         vm.prank(agent);
-        wallet.cancelManagedAgentProposal(agent);
-        (,,,, active) = wallet.pendingManagedRegistration(agent);
+        wallet.cancelManagedAgentProposal(agent, squatter);
+        (,,, active) = wallet.pendingManagedRegistration(agent, squatter);
         assertFalse(active);
     }
 
@@ -135,33 +135,52 @@ contract AgentWalletPolicyTest is Test {
         vm.expectRevert("Purpose too long");
         wallet.executeMicroTransaction(payee, 1 wei, string(longPurpose));
     }
-    // #1151: the accept must be bound to the intended policy owner — a
-    // front-running proposal must not swap who the agent accepts.
-    function testFrontRunProposalCannotSwapPolicyOwner() public {
+    // #3580: proposals are keyed by (agent, policyOwner) — a squatter's
+    // parallel offer lands in its own slot and can neither overwrite nor
+    // block the legitimate one. The agent accepts exactly the pair it names.
+    function testParallelProposalsDoNotCollide() public {
         vm.prank(policyOwner);
         wallet.proposeManagedAgentRegistration(agent, 100 ether, 10 ether, 1 days);
         vm.prank(squatter);
         wallet.proposeManagedAgentRegistration(agent, 1 ether, 0, 0);
 
-        vm.prank(agent);
-        vm.expectRevert("Proposal not from expected policy owner");
-        wallet.acceptManagedAgentRegistration(agent, policyOwner);
+        // Both offers coexist.
+        (,,, bool ownerActive) = wallet.pendingManagedRegistration(agent, policyOwner);
+        (,,, bool squatterActive) = wallet.pendingManagedRegistration(agent, squatter);
+        assertTrue(ownerActive);
+        assertTrue(squatterActive);
 
+        // The agent accepts the policy owner's offer — the grief is dead.
         vm.prank(agent);
-        wallet.acceptManagedAgentRegistration(agent, squatter);
-        assertEq(wallet.agentPolicyOwner(agent), squatter);
+        wallet.acceptManagedAgentRegistration(agent, policyOwner);
+        assertEq(wallet.agentPolicyOwner(agent), policyOwner);
+        (,,, ownerActive) = wallet.pendingManagedRegistration(agent, policyOwner);
+        assertFalse(ownerActive);
     }
 
-    // #1151: self-registration supersedes a pending proposal — the orphaned
-    // entry is cleared instead of lingering as a fake live offer.
-    function testSelfRegistrationDropsPendingProposal() public {
+    // #3580: naming a proposer with no offer reverts — the agent cannot be
+    // tricked into accepting terms it did not see under that owner's key.
+    function testAcceptUnknownProposerReverts() public {
+        vm.prank(policyOwner);
+        wallet.proposeManagedAgentRegistration(agent, 100 ether, 0, 0);
+        vm.prank(agent);
+        vm.expectRevert("No pending proposal");
+        wallet.acceptManagedAgentRegistration(agent, squatter);
+    }
+
+    // #1151/#3580: self-registration supersedes pending proposals — entries
+    // are keyed per proposer and cannot be enumerated, but they are inert:
+    // accept requires an unregistered agent, so a stale offer can never land.
+    function testSelfRegistrationInertsPendingProposal() public {
         vm.prank(policyOwner);
         wallet.proposeManagedAgentRegistration(agent, 100 ether, 0, 0);
         vm.prank(agent);
         wallet.registerAgent(agent, 50 ether);
 
-        (,,,, bool active) = wallet.pendingManagedRegistration(agent);
-        assertFalse(active);
+        // The keyed entry may linger, but it can never be accepted.
+        vm.prank(agent);
+        vm.expectRevert("Agent already registered");
+        wallet.acceptManagedAgentRegistration(agent, policyOwner);
         (address owner,,,,) = wallet.agents(agent);
         assertEq(owner, agent);
     }

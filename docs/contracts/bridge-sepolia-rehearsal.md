@@ -251,10 +251,13 @@ rehearsal AIT symbol is unconnected to any AITBC-side asset).
   0.1 AIT landed at feeRecipient, 10 AIT locked in the bridge, request 1
   reached CONFIRMED at 3/3 validator confirmations (MIN_CONFIRMATIONS
   applies — source chain 11155111 has no chain entry).
-- `completeBridge` is unreachable on a single chain by construction:
-  `initiateBridge` forbids same-chain targets while `completeBridge`
-  requires `block.chainid == targetChainId`. The withdraw leg was proven
-  via `emergencyWithdraw` through the Safe instead — funds recovered.
+- `completeBridge` was unreachable on a single chain by construction at
+  rehearsal time: `initiateBridge` forbids same-chain targets while
+  `completeBridge` required `block.chainid == targetChainId` — the bug
+  later fixed by #3565, which replaced it with source-side
+  quorum-attested `markReleased` and gated the CONFIRMED-expiry refund
+  behind a not-released quorum. The withdraw leg was proven via
+  `emergencyWithdraw` through the Safe instead — funds recovered.
 - Stale-RPC strike again: `initiateBridge`'s estimateGas read the
   allowance before the approve receipt had indexed on that backend and
   reverted `ERC20: insufficient allowance`. Poll the precondition

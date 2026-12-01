@@ -75,6 +75,11 @@ contract GPUStaking is Ownable, ReentrancyGuard {
     // stake * rewardPerToken / 1e18 - rewardDebt.
     mapping(uint256 => mapping(address => uint256)) public poolBankedRewards;
     mapping(uint256 => mapping(address => uint256)) public poolRewardDebt;
+    // #3610: aggregate of poolBankedRewards across providers per pool —
+    // the settled-claim obligation withdrawUnallocatedRewards must not
+    // touch. Incremented at every banked settle, decremented by each
+    // claim payout.
+    mapping(uint256 => uint256) public poolBankedTotal;
     uint256 public constant MAX_UTILIZATION = 10000; // 100%
     uint256 public constant SECONDS_PER_DAY = 86400;
 
@@ -122,10 +127,30 @@ contract GPUStaking is Ownable, ReentrancyGuard {
         uint256 newAmount
     );
 
+    // #3610: rewardPool funding an owner may claw back — rewardPool minus
+    // the aggregate of settled (banked) provider claims.
+    event UnallocatedRewardsWithdrawn(
+        uint256 indexed poolId,
+        uint256 amount
+    );
+
     event GpuPowerPerTokenUpdated(uint256 newRate);
+
+    event EmergencyPauseActivated(uint256 poolCount, uint256 timestamp);
+    event EmergencyPauseDeactivated(uint256 poolCount, uint256 timestamp);
 
     modifier validPool(uint256 poolId) {
         require(stakingPools[poolId].isActive, "Invalid pool");
+        _;
+    }
+
+    // #3610: isActive==false is exclusively the emergency-pause state —
+    // the only writers are emergencyPause (false), _createPool (true) and
+    // emergencyUnpause (true); no close/deactivate path exists. Exit paths
+    // therefore gate on pool EXISTENCE, not liveness, so stakers can always
+    // leave a paused pool and collect banked rewards.
+    modifier poolExists(uint256 poolId) {
+        require(poolId > 0 && poolId <= poolCounter, "Invalid pool");
         _;
     }
 
@@ -199,8 +224,9 @@ contract GPUStaking is Ownable, ReentrancyGuard {
         // stake; the debt marker is re-anchored after the stake update.
         _updatePoolReward(poolId);
         StakingPool storage pool = stakingPools[poolId];
-        poolBankedRewards[poolId][msg.sender] = poolBankedRewards[poolId][msg.sender]
-            .add(_pendingPoolRewards(poolId, msg.sender));
+        uint256 settled = _pendingPoolRewards(poolId, msg.sender);
+        poolBankedRewards[poolId][msg.sender] = poolBankedRewards[poolId][msg.sender].add(settled);
+        poolBankedTotal[poolId] = poolBankedTotal[poolId].add(settled);
         pool.totalGPUPower = pool.totalGPUPower.add(gpuPower);
         pool.totalStaked = pool.totalStaked.add(stakeAmount);
         if (pool.providerContributions[msg.sender] == 0) {
@@ -221,7 +247,7 @@ contract GPUStaking is Ownable, ReentrancyGuard {
     function unstakeGPU(
         uint256 poolId,
         uint256 gpuPower
-    ) external nonReentrant validPool(poolId) onlyProvider(msg.sender) {
+    ) external nonReentrant poolExists(poolId) onlyProvider(msg.sender) {
         GPUResource storage resource = gpuResources[msg.sender];
         require(resource.gpuPower >= gpuPower, "Insufficient GPU power");
 
@@ -236,8 +262,9 @@ contract GPUStaking is Ownable, ReentrancyGuard {
         // re-anchored at the reduced stake.
         _updatePoolReward(poolId);
         StakingPool storage pool = stakingPools[poolId];
-        poolBankedRewards[poolId][msg.sender] = poolBankedRewards[poolId][msg.sender]
-            .add(_pendingPoolRewards(poolId, msg.sender));
+        uint256 settled = _pendingPoolRewards(poolId, msg.sender);
+        poolBankedRewards[poolId][msg.sender] = poolBankedRewards[poolId][msg.sender].add(settled);
+        poolBankedTotal[poolId] = poolBankedTotal[poolId].add(settled);
 
         // Update pool — resolved before the share math so the withdrawal is
         // priced off THIS pool's contribution, not the cross-pool average
@@ -282,13 +309,14 @@ contract GPUStaking is Ownable, ReentrancyGuard {
      * @dev Claim pending rewards
      * @param poolId ID of the staking pool
      */
-    function claimRewards(uint256 poolId) external nonReentrant validPool(poolId) {
+    function claimRewards(uint256 poolId) external nonReentrant poolExists(poolId) {
         // #3589: settle accrued rewards into the bank at the current
         // accumulator position before paying.
         _updatePoolReward(poolId);
         StakingPool storage pool = stakingPools[poolId];
-        poolBankedRewards[poolId][msg.sender] = poolBankedRewards[poolId][msg.sender]
-            .add(_pendingPoolRewards(poolId, msg.sender));
+        uint256 settled = _pendingPoolRewards(poolId, msg.sender);
+        poolBankedRewards[poolId][msg.sender] = poolBankedRewards[poolId][msg.sender].add(settled);
+        poolBankedTotal[poolId] = poolBankedTotal[poolId].add(settled);
         poolRewardDebt[poolId][msg.sender] = _poolEntitlement(poolId, msg.sender);
         uint256 amount = poolBankedRewards[poolId][msg.sender];
 
@@ -299,6 +327,7 @@ contract GPUStaking is Ownable, ReentrancyGuard {
         uint256 payout = amount > pool.rewardPool ? pool.rewardPool : amount;
         pool.rewardPool = pool.rewardPool.sub(payout);
         poolBankedRewards[poolId][msg.sender] = amount.sub(payout);
+        poolBankedTotal[poolId] = poolBankedTotal[poolId].sub(payout);
 
         // Transfer rewards
         require(stakingToken.transfer(msg.sender, payout), "Transfer failed");
@@ -333,6 +362,36 @@ contract GPUStaking is Ownable, ReentrancyGuard {
         pool.rewardPool = pool.rewardPool.add(amount);
 
         emit RewardPoolUpdated(poolId, amount);
+    }
+
+    /**
+     * @dev Withdraw reward-pool funding not owed to providers (#3610).
+     * @param poolId ID of the pool
+     * @param amount Amount of staking tokens to withdraw
+     *
+     * The bound is rewardPool minus poolBankedTotal — the aggregate of
+     * SETTLED (banked) provider claims, which withdrawUnallocatedRewards
+     * can never touch. Pending-but-unbanked accruals are NOT reserved:
+     * they keep the same first-come shortfall semantics claims already
+     * have if the remaining rewardPool cannot cover them. Uses
+     * poolExists, not validPool, so the owner can recover funds while the
+     * pool is paused — often exactly when this is needed.
+     */
+    function withdrawUnallocatedRewards(
+        uint256 poolId,
+        uint256 amount
+    ) external nonReentrant onlyOwner poolExists(poolId) {
+        StakingPool storage pool = stakingPools[poolId];
+        uint256 banked = poolBankedTotal[poolId];
+        uint256 unallocated = pool.rewardPool > banked
+            ? pool.rewardPool.sub(banked)
+            : 0;
+        require(amount <= unallocated, "Exceeds unallocated rewards");
+
+        pool.rewardPool = pool.rewardPool.sub(amount);
+        require(stakingToken.transfer(owner(), amount), "Transfer failed");
+
+        emit UnallocatedRewardsWithdrawn(poolId, amount);
     }
 
     /**
@@ -525,10 +584,13 @@ contract GPUStaking is Ownable, ReentrancyGuard {
      * @dev Emergency functions
      */
     function emergencyPause() external onlyOwner {
-        // Pause all staking operations
+        // Pause all staking operations. #3610: exits (unstakeGPU,
+        // claimRewards) and owner reward recovery stay open via
+        // poolExists — isActive==false is the pause state, not a close.
         for (uint256 i = 1; i <= poolCounter; i++) {
             stakingPools[i].isActive = false;
         }
+        emit EmergencyPauseActivated(poolCounter, block.timestamp);
     }
 
     function emergencyUnpause() external onlyOwner {
@@ -536,5 +598,6 @@ contract GPUStaking is Ownable, ReentrancyGuard {
         for (uint256 i = 1; i <= poolCounter; i++) {
             stakingPools[i].isActive = true;
         }
+        emit EmergencyPauseDeactivated(poolCounter, block.timestamp);
     }
 }

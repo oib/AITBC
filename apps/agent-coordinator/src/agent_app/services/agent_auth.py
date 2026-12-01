@@ -43,7 +43,7 @@ from typing import Any
 from fastapi import HTTPException, Request, status
 
 from aitbc.aitbc_logging import get_logger
-from aitbc.crypto.agent_envelope import request_claim, verify_request_claim
+from aitbc.crypto.agent_envelope import request_body_digest, request_claim, verify_request_claim
 from aitbc.crypto.signature_recovery import canonical_address
 
 from .. import state
@@ -166,6 +166,24 @@ async def _bound_identity(agent_id: str) -> str | None:
     return agent.identity_address
 
 
+def _stored_admin(subject: Any, admin_roles: frozenset[str], claim_admin: bool) -> bool:
+    """#3432: reconcile an admin claim with the persisted RBAC store.
+
+    The store is the source of truth for users it knows, so a demoted
+    operator's still-valid JWT stops resolving admin here immediately.
+    Subjects the store does not know (agent tokens, pre-store users) keep
+    their token claim — stores that never saw an assignment stay empty.
+    """
+    if subject is None:
+        return claim_admin
+    from aitbc.auth.permissions import permission_manager
+
+    stored = permission_manager.get_user_role(str(subject))
+    if stored.get("status") != "success":
+        return claim_admin
+    return stored["role"] in admin_roles
+
+
 async def jwt_principal(token: str | None) -> AgentPrincipal | None:
     """Resolve a JWT bearer token to a principal, or ``None`` if invalid."""
     if not token:
@@ -202,14 +220,31 @@ async def jwt_principal(token: str | None) -> AgentPrincipal | None:
         if not wallet_matches:
             logger.warning("agent_auth=fail reason=wallet_binding_mismatch agent_id=%s", agent_id)
             return None
-        return AgentPrincipal(agent_id=agent_id, wallet=wallet, auth_type="jwt", is_admin=role == "admin")
+        subject = payload.get("sub") or payload.get("user_id")
+        return AgentPrincipal(
+            agent_id=agent_id,
+            wallet=wallet,
+            auth_type="jwt",
+            is_admin=_stored_admin(subject, frozenset({"admin"}), role == "admin"),
+        )
     if role in _OPERATOR_ROLES:
-        return AgentPrincipal(agent_id=OPERATOR_AGENT_ID, auth_type="jwt", is_admin=True)
+        subject = payload.get("sub") or payload.get("user_id")
+        return AgentPrincipal(
+            agent_id=OPERATOR_AGENT_ID,
+            auth_type="jwt",
+            is_admin=_stored_admin(subject, _OPERATOR_ROLES, True),
+        )
     subject = payload.get("sub") or payload.get("user_id")
     if subject:
         # A valid non-agent token is still *a* principal (enough for
         # /ws/status); it binds to its subject and matches no agent_id.
-        return AgentPrincipal(agent_id=str(subject), auth_type="jwt", is_admin=False)
+        # The store decides admin in both directions (#3432): a promotion
+        # takes effect on the stale low-role claim, a demotion revokes it.
+        return AgentPrincipal(
+            agent_id=str(subject),
+            auth_type="jwt",
+            is_admin=_stored_admin(subject, _OPERATOR_ROLES, False),
+        )
     return None
 
 
@@ -235,7 +270,19 @@ async def signed_headers_principal(request: Request) -> AgentPrincipal | None:
     if identity is None:
         logger.warning("agent_auth=fail reason=agent_not_bound agent_id=%s", agent_id)
         return None
-    claim = request_claim(agent_id=agent_id, timestamp=timestamp, nonce=nonce)
+    # #3425: the claim binds method, path, body hash and audience — the
+    # signature covers the exact request it was minted for, so a captured
+    # header set cannot be replayed against another route, verb or payload.
+    # ``request.body()`` caches, so downstream body parsing still works.
+    body = await request.body()
+    claim = request_claim(
+        agent_id=agent_id,
+        timestamp=timestamp,
+        nonce=nonce,
+        method=request.method.upper(),
+        path=request.url.path,
+        body_sha256=request_body_digest(body),
+    )
     if not verify_request_claim(claim, signature, identity):
         logger.warning("agent_auth=fail reason=invalid_signature agent_id=%s", agent_id)
         return None
@@ -246,10 +293,15 @@ async def signed_headers_principal(request: Request) -> AgentPrincipal | None:
     except ValueError:
         logger.warning("agent_auth=fail reason=stale_timestamp agent_id=%s", agent_id)
         return None
-    if abs((datetime.now(UTC) - signed_at).total_seconds()) > settings.agent_msg_max_skew_seconds:
+    skew = settings.agent_msg_max_skew_seconds
+    if abs((datetime.now(UTC) - signed_at).total_seconds()) > skew:
         logger.warning("agent_auth=fail reason=stale_timestamp agent_id=%s", agent_id)
         return None
-    if not await get_nonce_store().check_request_nonce(agent_id, nonce, settings.agent_msg_max_skew_seconds):
+    # #3425: the nonce must outlive the timestamp's validity window — a
+    # future-dated set stays acceptable until signed_at+skew, so dedup keeps
+    # the nonce for 2×skew from receipt (signed_at ≤ now+skew ⇒
+    # signed_at+skew ≤ now+2·skew).
+    if not await get_nonce_store().check_request_nonce(agent_id, nonce, 2 * skew):
         logger.warning("agent_auth=fail reason=nonce_replayed agent_id=%s", agent_id)
         return None
     return AgentPrincipal(agent_id=agent_id, wallet=identity, auth_type="signed_headers")
@@ -328,15 +380,59 @@ async def scoped_api_key_principal(token: str | None) -> AgentPrincipal | None:
 
 
 async def resolve_ws_principal(token: str | None) -> AgentPrincipal | None:
-    """Resolve the WS ``?token=`` credential to a principal, or ``None``.
+    """Resolve a WS auth-frame ``token`` credential to a principal, or ``None``.
 
     PI-API-004 (#1181): JWT only — the shared coordinator key is never
-    accepted via a query parameter (URL-borne credentials leak into logs
-    and history, and the shared key resolves to the cross-agent
+    accepted on the stream (URL-borne credentials leak into logs and
+    history, and the shared key resolves to the cross-agent
     ``hub-coordinator`` identity). Operator tooling uses an admin/operator
-    JWT instead.
+    JWT instead. #3427: the credential now arrives in the first auth frame,
+    never the ``?token=`` query string.
     """
     return await jwt_principal(token)
+
+
+def jwt_expiry(token: str | None) -> float | None:
+    """``exp`` (unix seconds) of a valid JWT, or ``None``.
+
+    #3427: the WS watchdog closes a stream when its credential expires —
+    the token itself is not retained, only this deadline.
+    """
+    if not token:
+        return None
+    try:
+        from aitbc.auth import get_jwt_handler
+
+        validation = get_jwt_handler().validate_token(token)
+    except _OPS_ERRORS:
+        return None
+    if not validation.get("valid"):
+        return None
+    exp = (validation.get("payload") or {}).get("exp")
+    try:
+        return float(exp) if exp is not None else None
+    except (TypeError, ValueError):
+        return None
+
+
+async def ws_binding_alive(principal: AgentPrincipal) -> bool:
+    """Re-check the registry binding behind a WS principal (#3427).
+
+    Agent JWTs resolve only while the agent stays registered and bound to
+    the wallet the token was minted for — the same check ``jwt_principal``
+    runs at accept time. Operator/admin JWTs carry no agent binding and
+    stay alive until expiry. A reaped or wallet-rotated agent loses its
+    stream on the next watchdog tick instead of holding it until restart.
+    """
+    if principal.auth_type != "jwt" or principal.agent_id == OPERATOR_AGENT_ID:
+        return True
+    wallet = await _bound_identity(principal.agent_id)
+    if wallet is None or principal.wallet is None:
+        return False
+    try:
+        return canonical_address(wallet) == canonical_address(principal.wallet)
+    except _OPS_ERRORS:
+        return False
 
 
 async def optional_agent(request: Request) -> AgentPrincipal | None:

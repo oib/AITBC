@@ -147,16 +147,16 @@ USER_FORBIDDEN_CALLS = [
     ("GET", "/alerts/rules", {}),
     ("GET", "/sla", {}),
     ("POST", "/sla/api_error_rate_sla/record?value=1.5", {}),
+    ("GET", "/system/status", {}),
     ("POST", "/api/v1/auth/api-key/generate?user_id=someone", {"json": ["agent:view"]}),
     ("DELETE", "/api/v1/auth/api-key", {"headers": {"X-Api-Key": "key-to-revoke"}}),
 ]
 
-# Routes a Role.USER principal MAY reach: self-scoped permission reads,
-# the auth-only system status, and system health (USER holds
-# SYSTEM_HEALTH).
+# Routes a Role.USER principal MAY reach: self-scoped permission reads and
+# system health (USER holds SYSTEM_HEALTH). /system/status requires
+# SYSTEM_STATS, which USER lacks (#3460).
 USER_ALLOWED_CALLS = [
     ("GET", f"/users/{USER_USER}/permissions", {}),
-    ("GET", "/system/status", {}),
     ("GET", "/system/health", {}),
 ]
 

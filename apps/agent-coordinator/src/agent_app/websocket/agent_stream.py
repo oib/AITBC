@@ -17,6 +17,7 @@ from typing import TYPE_CHECKING, Any
 
 import httpx
 from fastapi import WebSocket, WebSocketDisconnect
+from starlette.websockets import WebSocketState
 
 if TYPE_CHECKING:
     from ..services.agent_auth import AgentPrincipal
@@ -180,7 +181,11 @@ class ConnectionManager:
                 await old_websocket.close()
             except _OPS_ERRORS as e:
                 logger.warning("Error closing old WebSocket for %s: %s", agent_id, e)
-        await websocket.accept()
+        # #3427: the endpoint accepts the socket up front so the first-frame
+        # auth exchange can run before the stream registers — accept is
+        # skipped when the socket is already CONNECTED.
+        if websocket.application_state != WebSocketState.CONNECTED:
+            await websocket.accept()
         self.active_connections[key] = websocket
         self.agent_topics[key] = set()
         # #3446: never WIPE agent_inboxes here — connect() runs before

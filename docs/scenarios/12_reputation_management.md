@@ -313,6 +313,24 @@ asyncio.run(agent.get_reputation())   # should return a dict with overall_score
 
 ---
 
+## Measurable provider subscores (#3135)
+
+Alongside the legacy `trust_score` composite, the coordinator exposes
+`GET /v1/reputation/provider/{provider_key}/subscores` — a derivation layer
+that computes five measurable subscores (`success_rate`, `settlement_rate`,
+`exec_time`, `uptime`, `verified_hw`) from recorded `Job`/`JobPayment`/
+`Miner`/`GPURegistry` rows, each with its sample count and an
+`ok`/`insufficient_data` status, plus a separate `performance_score`
+composite. `provider_key` accepts a provider wallet address or a miner/agent
+id. Subscores below `min_samples` (10) observations report
+`insufficient_data` rather than a misleading score; `uptime` is a
+point-in-time heartbeat approximation and `verified_hw` is registry-listing
+evidence, not hardware attestation. The formula definitions live in
+`apps/coordinator-api/src/coordinator_api/contexts/reputation/README.md`
+and the `reputation_derivation.py` module docstring.
+
+---
+
 ## Storage truth
 
 The live coordinator stores `agent_reputation` in its service database. On the

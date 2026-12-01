@@ -23,6 +23,7 @@ logger = logging.getLogger(__name__)
 
 from aitbc.utils import ait_to_units, units_to_ait
 from aitbc.utils.chain_id import ChainIdNotConfigured, resolve_chain_id
+from aitbc.utils.units import DEFAULT_TX_FEE_AIT, UNITS_PER_AIT
 from aitbc.utils.validation import validate_address_strict
 
 # Forward-compatible import used in "/v1/bridge/status"
@@ -68,12 +69,12 @@ from .bridge_db import (
     get_sell_quote,
     get_withdrawal_by_ait_tx_hash,
     get_withdrawals_by_status,
-    insert_sell_quote,
+    insert_sell_quote_capped,
     update_deposit_status,
     update_deposit_tx_hash,
 )
 from .bridge_monitor import (
-    is_bridge_polling_enabled,
+    bridge_auto_poll_active,
     poll_once,
     set_bridge_polling_enabled,
 )
@@ -307,7 +308,7 @@ def get_bridge_status() -> dict[str, Any]:
         "wallet_address": os.getenv("ETH_WALLET_ADDRESS", ""),
         "rpc_url": _public_rpc_url(),
         "poll_interval": int(os.getenv("BRIDGE_POLL_INTERVAL", "30")),
-        "auto_poll": is_bridge_polling_enabled(),
+        "auto_poll": bridge_auto_poll_active(),
     }
 
 
@@ -325,7 +326,7 @@ def get_bridge_v1_status() -> dict[str, Any]:
         "network": os.getenv("ETH_NETWORK", "sepolia"),
         "rpc_url": _public_rpc_url(),
         "poll_interval": int(os.getenv("BRIDGE_POLL_INTERVAL", "30")),
-        "auto_poll": is_bridge_polling_enabled(),
+        "auto_poll": bridge_auto_poll_active(),
         "fee_rate": float(os.getenv("BRIDGE_FEE_RATE", "0.005")),
         "min_deposit": os.getenv("MIN_ETH_DEPOSIT", "0.001"),
     }
@@ -404,13 +405,32 @@ def set_bridge_polling(
     body: dict[str, Any],
     _admin: Annotated[None, Depends(require_admin_api_key)],
 ) -> dict[str, Any]:
-    """Enable or disable the automatic bridge polling loop (admin operation)."""
-    enabled = bool(body.get("enabled", True))
+    """Enable or disable the automatic bridge polling loops (admin operation)."""
+    # #3362: one switch for every auto-poll lane — deposits, sell escrow,
+    # and exchange settlement — so an operator pause actually stops the
+    # money-moving lanes too, not just the deposit scanner.
+    # Strict boolean parse (#3321): bool("false") is True — a string
+    # "false" used to ENABLE polling. Accept real booleans and the
+    # unambiguous string forms; reject everything else.
+    raw = body.get("enabled", True)
+    if isinstance(raw, bool):
+        enabled = raw
+    elif isinstance(raw, str) and raw.strip().lower() in {"true", "1", "yes"}:
+        enabled = True
+    elif isinstance(raw, str) and raw.strip().lower() in {"false", "0", "no"}:
+        enabled = False
+    else:
+        raise HTTPException(status_code=422, detail="enabled must be a boolean")
     set_bridge_polling_enabled(enabled)
+    from .exchange_settlement_monitor import set_exchange_polling_enabled
+    from .sell_escrow_monitor import set_sell_polling_enabled
+
+    set_sell_polling_enabled(enabled)
+    set_exchange_polling_enabled(enabled)
     return {
         "success": True,
         "message": f"Bridge auto-poll {'enabled' if enabled else 'disabled'}",
-        "auto_poll": enabled,
+        "auto_poll": bridge_auto_poll_active(),
     }
 
 
@@ -489,10 +509,6 @@ async def bridge_deposit(request: Request, body: dict[str, Any]) -> dict[str, An
     eth_usd_price = str(rate_info["eth_usd"]) if rate_info.get("success") else None
     ait_usd_price = str(rate_info["ait_usd"]) if rate_info.get("success") else None
 
-    fee_rate = Decimal(os.getenv("BRIDGE_FEE_RATE", "0.005"))
-    fee_eth = eth_amount * fee_rate
-    net_eth = eth_amount - fee_eth
-
     transaction_data_hex = "0x" + ait_address.encode("utf-8").hex()
 
     # Strongest demand signal there is: someone just asked where to send ETH.
@@ -513,8 +529,6 @@ async def bridge_deposit(request: Request, body: dict[str, Any]) -> dict[str, An
         },
         "estimate": {
             "eth_amount": _money_str(eth_amount),
-            "fee_eth": _money_str(round(fee_eth, 8)),
-            "net_eth": _money_str(round(net_eth, 8)),
             "estimated_ait_amount": _money_str(round(ait_amount, 6)),
             "eth_usd_price": _money_str(eth_usd_price),
             "ait_usd_price": _money_str(ait_usd_price),
@@ -553,17 +567,9 @@ async def bridge_estimate(eth_amount: Decimal, ait_address: str) -> dict[str, An
     if ait_amount is None:
         raise HTTPException(status_code=503, detail="Failed to calculate AIT amount")
 
-    import os
-
-    fee_rate = Decimal(os.getenv("BRIDGE_FEE_RATE", "0.005"))
-    fee_eth = eth_amount * fee_rate
-    net_eth = eth_amount - fee_eth
-
     return {
         "eth_amount": _money_str(eth_amount),
         "ait_amount": _money_str(ait_amount),
-        "fee_eth": _money_str(round(fee_eth, 8)),
-        "net_eth": _money_str(round(net_eth, 8)),
         "ait_recipient": ait_address,
     }
 
@@ -847,10 +853,12 @@ def _normalize_withdrawal(withdrawal: dict[str, Any]) -> dict[str, Any]:
 # names through this module's globals, so monkeypatches on
 # wallet_app.bridge.bridge_routes keep intercepting them.
 from .bridge_routes_sell import (
+    _check_sell_quote_client_limit,
     _check_sell_quote_rate_limit,
     _normalize_sell_lock,
     _normalize_sell_quote,
     _sell_gate,
+    _sell_quote_limits,
 )
 
 
@@ -859,8 +867,14 @@ def _validate_sell_quote_params(body: dict[str, Any]) -> tuple[Decimal, str, str
     ait_amount = _positive_decimal_field(body, "ait_amount")
 
     min_sell = Decimal(os.getenv("MIN_AIT_WITHDRAW", "0.01"))
+    # #3356: a sale at/below the refund sweep fee can never be refunded —
+    # _refund_lock parks it 'below_fee' with the AIT stranded in escrow.
+    # The minimum sell must sit strictly above the fee (one chain unit of
+    # headroom), whichever is larger.
+    fee_floor = Decimal(str(DEFAULT_TX_FEE_AIT)) + Decimal(1) / Decimal(UNITS_PER_AIT)
+    min_sell = max(min_sell, fee_floor)
     if ait_amount < min_sell:
-        raise HTTPException(status_code=400, detail=f"Minimum sell is {min_sell} AIT")
+        raise HTTPException(status_code=400, detail=f"Minimum sell is {min_sell:.8f} AIT")
 
     eth_address = body.get("eth_address") or ""
     if not eth_address:
@@ -884,6 +898,7 @@ def _validate_sell_quote_params(body: dict[str, Any]) -> tuple[Decimal, str, str
 @bridge_router.post("/sell/quote")
 async def bridge_sell_quote(
     body: dict[str, Any],
+    request: Request,
     _admin: Annotated[None, Depends(require_admin_api_key)],
 ) -> dict[str, Any]:
     """Issue a quote for selling AIT for ETH via the hub escrow."""
@@ -898,6 +913,9 @@ async def bridge_sell_quote(
         logger.warning("Sell escrow disabled: %s", redact_text(str(exc)))
         raise HTTPException(status_code=503, detail="Sell escrow disabled") from exc
 
+    # #3348: the caller-keyed quota runs before the shop-keyed checks —
+    # ait_address is a body field anyone can set to a victim's address.
+    _check_sell_quote_client_limit(request)
     _check_sell_quote_rate_limit(ait_address)
 
     computed = await compute_sell_quote(ait_amount)
@@ -911,8 +929,12 @@ async def bridge_sell_quote(
         )
 
     expires_at = (utc_now() + timedelta(seconds=cfg.quote_expiry_seconds)).isoformat()
+    max_open, min_interval = _sell_quote_limits()
 
-    quote_id = insert_sell_quote(
+    # #3348: cap check + INSERT in one IMMEDIATE transaction — a concurrent
+    # burst cannot overshoot the per-shop open-quote cap between the
+    # advisory check above and this write.
+    quote_id, reject = insert_sell_quote_capped(
         shop_ait_address=ait_address,
         shop_eth_address=eth_address,
         ait_amount=ait_amount,
@@ -922,7 +944,21 @@ async def bridge_sell_quote(
         eth_amount=computed["eth_amount"],
         expires_at=expires_at,
         feed_age_seconds=computed["feed_age_seconds"],
+        max_open=max_open,
+        min_interval_seconds=min_interval,
     )
+    if reject == "open_cap":
+        raise HTTPException(
+            status_code=429,
+            detail=f"Too many open sell quotes for this shop (max {max_open}) — let one expire or lock first",
+        )
+    if reject == "interval":
+        raise HTTPException(
+            status_code=429,
+            detail=f"Quote rate limit: wait {min_interval}s between quotes",
+        )
+    if quote_id is None:
+        raise HTTPException(status_code=409, detail="Sell quote insert rejected")
 
     return {
         "quote_id": quote_id,
@@ -941,19 +977,22 @@ def bridge_sell_status(identifier: str) -> dict[str, Any]:
     quote = get_sell_quote(identifier)
     if quote:
         # The escrow address is env-config, not a quote column — the lock CLI
-        # needs it to build the lock TRANSFER.
-        lock = get_sell_lock_by_quote_id(identifier)
+        # needs it to build the lock TRANSFER. #3361: scope to the quote's
+        # shop — quote ids are listable, so an unfiltered earliest-created
+        # lookup can surface a stranger's orphan lock naming the same quote.
+        lock = get_sell_lock_by_quote_id(identifier, shop_ait_address=quote.get("shop_ait_address"))
         return {
             "kind": "quote",
             "escrow_address": os.getenv("AIT_SELL_ESCROW", ""),
             **_normalize_sell_quote(quote),
             # The quote row stays 'locked' once a lock is recorded — the live
             # state lives on the lock row (settled/refunded/...), so embed it.
-            "lock": _normalize_sell_lock(lock) if lock else None,
+            # #3354: public route — coarse error bucket, never raw ledger text.
+            "lock": _normalize_sell_lock(lock, public=True) if lock else None,
         }
     lock = get_sell_lock_by_ait_tx_hash(identifier) or get_sell_lock_by_id(identifier)
     if lock:
-        return {"kind": "lock", **_normalize_sell_lock(lock)}
+        return {"kind": "lock", **_normalize_sell_lock(lock, public=True)}
     raise HTTPException(status_code=404, detail="Sell quote or lock not found")
 
 

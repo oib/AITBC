@@ -167,7 +167,9 @@ def test_consensus_echo_reports_disabled(monkeypatch):
     out = consensus_router.get_advanced_features_status(request=None, principal=None)
     assert out["features"]["realtime_learning"] == {"status": "disabled"}
     assert out["features"]["advanced_ai"] == {"status": "disabled"}
-    assert out["features"]["distributed_consensus"]["status"] == "active"
+    # #3462: consensus is simulated (self-registered nodes, no real network
+    # consumer) — the echo must not claim "active".
+    assert out["features"]["distributed_consensus"]["status"] == "simulated"
 
 
 def test_consensus_echo_reports_active_when_enabled(monkeypatch):
@@ -191,3 +193,4 @@ def test_consensus_echo_reports_active_when_enabled(monkeypatch):
     assert out["features"]["realtime_learning"]["experiences"] == 7
     assert out["features"]["advanced_ai"]["status"] == "active"
     assert out["features"]["advanced_ai"]["models"] == 1
+    assert out["features"]["distributed_consensus"]["status"] == "simulated"

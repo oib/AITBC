@@ -100,16 +100,40 @@ def _registration_fields(agent_id: str, account, nonce: str, chain_id: str = CHA
     }
 
 
-def _signed_headers(agent_id: str, account, nonce: str | None = None) -> dict[str, str]:
+def _signed_headers(
+    agent_id: str,
+    account,
+    nonce: str | None = None,
+    *,
+    method: str = "GET",
+    path: str = "",
+    body: bytes | str | None = None,
+) -> dict[str, str]:
+    from aitbc.crypto.agent_envelope import request_body_digest
+
     ts = datetime.now(UTC).isoformat()
     nc = nonce or uuid.uuid4().hex
-    claim = request_claim(agent_id=agent_id, timestamp=ts, nonce=nc)
+    claim = request_claim(
+        agent_id=agent_id,
+        timestamp=ts,
+        nonce=nc,
+        method=method,
+        path=path,
+        body_sha256=request_body_digest(body),
+    )
     return {
         "X-Agent-Id": agent_id,
         "X-Agent-Timestamp": ts,
         "X-Agent-Nonce": nc,
         "X-Agent-Signature": sign_request_claim(claim, account.key.hex()),
     }
+
+
+def _signed_for(agent_id: str, account, method: str, url: str, kwargs: dict) -> dict[str, str]:
+    """Sign headers bound to the exact request _call will send (#3425)."""
+    j = kwargs.get("json")
+    body = json.dumps(j, ensure_ascii=False, separators=(",", ":"), allow_nan=False) if j is not None else None
+    return _signed_headers(agent_id, account, method=method, path=url.split("?", 1)[0], body=body)
 
 
 def _req_v1_signature(task_id: str, pk: str, timestamp: str, nonce: str, **extra) -> str:
@@ -283,7 +307,7 @@ class TestAdminRouteGates:
         """A bound agent principal is not an operator."""
         fake_state.payment_escrow = PaymentEscrow()
         _register_bound(enforce, "agent-1", ACCOUNT)
-        headers = _signed_headers("agent-1", ACCOUNT)
+        headers = _signed_for("agent-1", ACCOUNT, method, url, kwargs)
         resp = self._call(enforce, method, url, kwargs, headers=headers)
         assert resp.status_code == 403, f"{method} {url}: {resp.text}"
 
@@ -314,7 +338,10 @@ class TestAdminRouteGates:
     def test_advisory_non_admin_allowed(self, client, fake_state, monkeypatch):
         monkeypatch.setattr(settings, "agent_msg_signature_mode", "advisory")
         _register_bound(client, "agent-1", ACCOUNT)
-        resp = client.get("/api/v1/agent/messages/load-balancer/stats", headers=_signed_headers("agent-1", ACCOUNT))
+        resp = client.get(
+            "/api/v1/agent/messages/load-balancer/stats",
+            headers=_signed_headers("agent-1", ACCOUNT, path="/api/v1/agent/messages/load-balancer/stats"),
+        )
         assert resp.status_code == 200
 
 
@@ -341,14 +368,20 @@ class TestBroadcastDerivedSender:
 class TestAgentScopedRoutes:
     def test_enforce_heartbeat_own_ok(self, enforce):
         _register_bound(enforce, "agent-1", ACCOUNT)
-        resp = enforce.post("/v1/agents/agent-1/heartbeat", headers=_signed_headers("agent-1", ACCOUNT))
+        resp = enforce.post(
+            "/v1/agents/agent-1/heartbeat",
+            headers=_signed_headers("agent-1", ACCOUNT, method="POST", path="/v1/agents/agent-1/heartbeat"),
+        )
         assert resp.status_code == 200
         assert resp.json()["agent_id"] == "agent-1"
 
     def test_enforce_heartbeat_other_403(self, enforce):
         _register_bound(enforce, "agent-1", ACCOUNT)
         _register_bound(enforce, "agent-2", OTHER_ACCOUNT)
-        resp = enforce.post("/v1/agents/agent-2/heartbeat", headers=_signed_headers("agent-1", ACCOUNT))
+        resp = enforce.post(
+            "/v1/agents/agent-2/heartbeat",
+            headers=_signed_headers("agent-1", ACCOUNT, method="POST", path="/v1/agents/agent-2/heartbeat"),
+        )
         assert resp.status_code == 403
 
     def test_enforce_heartbeat_anonymous_401(self, enforce):
@@ -371,7 +404,9 @@ class TestAgentScopedRoutes:
         resp = enforce.put(
             "/v1/agents/agent-1/status",
             json={"status": "busy"},
-            headers=_signed_headers("agent-1", ACCOUNT),
+            headers=_signed_headers(
+                "agent-1", ACCOUNT, method="PUT", path="/v1/agents/agent-1/status", body='{"status":"busy"}'
+            ),
         )
         assert resp.status_code == 200
         assert resp.json()["new_status"] == "busy"
@@ -382,7 +417,9 @@ class TestAgentScopedRoutes:
         resp = enforce.put(
             "/v1/agents/agent-2/status",
             json={"status": "busy"},
-            headers=_signed_headers("agent-1", ACCOUNT),
+            headers=_signed_headers(
+                "agent-1", ACCOUNT, method="PUT", path="/v1/agents/agent-2/status", body='{"status":"busy"}'
+            ),
         )
         assert resp.status_code == 403
 
@@ -410,7 +447,15 @@ class TestKeyRegistration:
     def test_enforce_own_key_registers_and_binds_identity(self, enforce):
         _register_bound(enforce, "agent-1", ACCOUNT)
         resp = enforce.post(
-            "/api/v1/agent/keys/register", json=self._body("agent-1"), headers=_signed_headers("agent-1", ACCOUNT)
+            "/api/v1/agent/keys/register",
+            json=self._body("agent-1"),
+            headers=_signed_headers(
+                "agent-1",
+                ACCOUNT,
+                method="POST",
+                path="/api/v1/agent/keys/register",
+                body=json.dumps(self._body("agent-1"), ensure_ascii=False, separators=(",", ":")),
+            ),
         )
         assert resp.status_code == 200
         assert public_keys.PUBLIC_KEY_REGISTRY["agent-1"]["identity_address"] == ACCOUNT.address
@@ -419,7 +464,15 @@ class TestKeyRegistration:
         _register_bound(enforce, "agent-1", ACCOUNT)
         _register_bound(enforce, "agent-2", OTHER_ACCOUNT)
         resp = enforce.post(
-            "/api/v1/agent/keys/register", json=self._body("agent-2"), headers=_signed_headers("agent-1", ACCOUNT)
+            "/api/v1/agent/keys/register",
+            json=self._body("agent-2"),
+            headers=_signed_headers(
+                "agent-1",
+                ACCOUNT,
+                method="POST",
+                path="/api/v1/agent/keys/register",
+                body=json.dumps(self._body("agent-2"), ensure_ascii=False, separators=(",", ":")),
+            ),
         )
         assert resp.status_code == 403
         assert "agent-2" not in public_keys.PUBLIC_KEY_REGISTRY
