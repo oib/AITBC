@@ -10,6 +10,7 @@ from typing import Any, Literal, Optional
 from aitbc_agent_core import get_active_brand
 from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 
+from ..contexts.infrastructure.domain.miner import PROVIDER_KINDS
 from ..custom_types import Constraints, JobState
 
 _brand = get_active_brand()
@@ -440,9 +441,20 @@ class MinerRegister(BaseModel):
     capabilities: dict[str, Any]
     concurrency: int = Field(default=1, ge=1, le=64)
     region: str | None = None
+    # #3133 MKT-PROVTYPE-1: compute_gpu | software_service | hybrid. Optional —
+    # when omitted the service derives it from capabilities (explicit
+    # capabilities["provider_kind"] wins over inference).
+    provider_kind: str | None = Field(default=None, description="Provider kind: compute_gpu, software_service, or hybrid")
     # G2: the address escrow releases pay out to. A miner that declares none cannot
     # be matched against an escrow's provider and so will not be given escrowed work.
     wallet_address: str | None = Field(default=None, description="Payout wallet address for escrow releases")
+
+    @field_validator("provider_kind")
+    @classmethod
+    def _valid_provider_kind(cls, value: str | None) -> str | None:
+        if value is not None and value not in PROVIDER_KINDS:
+            raise ValueError(f"provider_kind must be one of {sorted(PROVIDER_KINDS)}")
+        return value
 
 
 class MinerHeartbeat(BaseModel):
@@ -578,6 +590,7 @@ class JobFailSubmit(BaseModel):
 class MarketOfferView(BaseModel):
     id: str
     provider: str
+    provider_kind: str = "compute_gpu"
     capacity: int
     price: Decimal
     sla: str
