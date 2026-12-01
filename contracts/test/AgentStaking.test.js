@@ -159,7 +159,7 @@ describe("AgentStaking High-Priority Tests", function () {
       // Try to unbond immediately
       await expect(
         agentStaking.connect(staker).unbondStake(stakeId)
-      ).to.be.revertedWith("Lock period not ended");
+      ).to.be.revertedWithCustomError(agentStaking, "LockPeriodNotEnded");
     });
   });
 

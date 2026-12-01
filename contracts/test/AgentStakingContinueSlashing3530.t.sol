@@ -65,7 +65,7 @@ contract AgentStakingContinueSlashing3530Test is Test {
         uint256 ownerBefore = token.balanceOf(address(staking.owner()));
 
         vm.prank(attacker);
-        vm.expectRevert("Nothing left to slash");
+        vm.expectRevert(AgentStaking.NothingLeftToSlash.selector);
         staking.continueSlashing(agent);
 
         // Stakes untouched, nothing confiscated.
@@ -94,7 +94,7 @@ contract AgentStakingContinueSlashing3530Test is Test {
         // The round is finished: nothing left in-range. Pre-fix this call
         // re-read the live length, saw index 2, and slashed the late stake.
         vm.prank(attacker);
-        vm.expectRevert("Nothing left to slash");
+        vm.expectRevert(AgentStaking.NothingLeftToSlash.selector);
         staking.continueSlashing(agent);
 
         (,,,,,,, AgentStaking.StakeStatus lateStatus,,,,,,) = staking.stakes(lateId);

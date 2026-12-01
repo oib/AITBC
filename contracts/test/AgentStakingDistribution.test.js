@@ -98,9 +98,7 @@ describe("AgentStaking earnings distribution (SC-05)", function () {
     await staking.connect(distributor).distributeAgentEarnings(agent.address, EARNINGS);
     await staking.connect(stakerA).claimPoolRewards(agent.address);
 
-    await expect(staking.connect(stakerA).claimPoolRewards(agent.address)).to.be.revertedWith(
-      "No rewards to claim",
-    );
+    await expect(staking.connect(stakerA).claimPoolRewards(agent.address)).to.be.revertedWithCustomError(staking, "NoRewardsToClaim");
   });
 
   it("accumulates across multiple distributions", async function () {

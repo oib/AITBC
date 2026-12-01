@@ -66,7 +66,7 @@ describe("AgentStaking oracle bookkeeping (#3547)", function () {
 
     // Re-add is a membership change: blocked inside the rotation period,
     // allowed after it — and must not duplicate the list entry.
-    await expect(staking.addOracle(o2.address)).to.be.revertedWith("Rotation too soon");
+    await expect(staking.addOracle(o2.address)).to.be.revertedWithCustomError(staking, "RotationTooSoon");
     await ethers.provider.send("evm_increaseTime", [31 * 24 * 60 * 60]);
     await ethers.provider.send("evm_mine");
     await staking.addOracle(o2.address);
@@ -82,10 +82,10 @@ describe("AgentStaking oracle bookkeeping (#3547)", function () {
     await staking.addOracle(o2.address);
     await staking.removeOracle(o1.address); // stamps lastOracleRotation
 
-    await expect(staking.addOracle(o3.address)).to.be.revertedWith("Rotation too soon");
+    await expect(staking.addOracle(o3.address)).to.be.revertedWithCustomError(staking, "RotationTooSoon");
     await expect(
       staking.rotateOracle(o2.address, o3.address)
-    ).to.be.revertedWith("Rotation too soon");
+    ).to.be.revertedWithCustomError(staking, "RotationTooSoon");
 
     await ethers.provider.send("evm_increaseTime", [31 * 24 * 60 * 60]);
     await ethers.provider.send("evm_mine");
