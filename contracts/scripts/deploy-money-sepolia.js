@@ -41,7 +41,11 @@
  *                                (ruling comment 29652 item 8). ZKReceiptVerifier
  *                                has no Ownable — OWNER_ADDRESS is added via
  *                                addAuthorizedVerifier so the disposable
- *                                deployer key is never the only admin.
+ *                                deployer key is never the only admin, and the
+ *                                deployer itself is then removed via
+ *                                removeAuthorizedVerifier as the last ZK call
+ *                                (#3651) unless it is itself OWNER_ADDRESS or a
+ *                                ZK_RECEIPT_VERIFIER_ADMINS entry.
  *
  * Optional post-deploy authorisation lists (comma-separated addresses;
  * executed by the deployer BEFORE transferOwnership, so they must be
@@ -251,6 +255,23 @@ function resolveArgs(step, deployed) {
   });
 }
 
+/**
+ * #3651: true when the deployer is also a meant-to-stay ZKReceiptVerifier
+ * admin — i.e. it IS OWNER_ADDRESS or appears in ZK_RECEIPT_VERIFIER_ADMINS.
+ * Removing its birth authorizedVerifier slot would then strip a real admin,
+ * so postDeployCalls skips removeAuthorizedVerifier(deployer) and the
+ * post-deploy read-back expects it to stay authorized.
+ */
+function zkDeployerKeepsAdmin(env) {
+  const d = env.deployerAddress;
+  if (!d) return false;
+  const dl = d.toLowerCase();
+  return (
+    dl === env.owner.toLowerCase() ||
+    env.zkAdmins.some((a) => a.toLowerCase() === dl)
+  );
+}
+
 /** Post-deploy calls per contract, executed while the deployer is still owner. */
 function postDeployCalls(step, env) {
   const calls = [];
@@ -258,9 +279,24 @@ function postDeployCalls(step, env) {
     case "ZKReceiptVerifier": {
       // No Ownable: the deployer is the only authorizedVerifier at birth.
       // OWNER_ADDRESS must be added explicitly or the disposable key is
-      // the sole admin forever.
+      // the sole admin forever — and the deployer itself must then be
+      // removed LAST (#3651), once the real admins exist to act without it.
+      // removeAuthorizedVerifier requires msg.sender to be an
+      // authorizedVerifier, which the deployer still is at this point.
       calls.push({ fn: "addAuthorizedVerifier", args: [env.owner] });
       for (const a of env.zkAdmins) calls.push({ fn: "addAuthorizedVerifier", args: [a] });
+      if (!env.deployerAddress) {
+        console.warn(
+          "ZKReceiptVerifier: no deployer address — removeAuthorizedVerifier(deployer) not planned"
+        );
+      } else if (zkDeployerKeepsAdmin(env)) {
+        console.warn(
+          `ZKReceiptVerifier: deployer ${env.deployerAddress} is OWNER_ADDRESS/zkAdmin — ` +
+            "keeping its authorizedVerifier slot (removeAuthorizedVerifier skipped)"
+        );
+      } else {
+        calls.push({ fn: "removeAuthorizedVerifier", args: [env.deployerAddress] });
+      }
       break;
     }
     case "PaymentProcessor":
@@ -301,6 +337,12 @@ async function authorizationInPlace(step, call, c) {
   switch (`${step.name}.${call.fn}`) {
     case "ZKReceiptVerifier.addAuthorizedVerifier":
       return c.authorizedVerifiers(arg);
+    case "ZKReceiptVerifier.removeAuthorizedVerifier":
+      // #3651: in place = the deployer is already NOT an authorizedVerifier
+      // (removal already landed on a prior run) — skip the resend. Must
+      // await: the mapping getter returns a promise, and `!promise` is
+      // always false.
+      return !(await c.authorizedVerifiers(arg));
     case "PaymentProcessor.authorizePayee":
       return c.authorizedPayees(arg);
     case "PaymentProcessor.authorizePayer":
@@ -358,8 +400,21 @@ async function main() {
   const stakingToken = requireAddress("STAKING_TOKEN", paymentToken);
   const owner = requireAddress("OWNER_ADDRESS", DEFAULT_OWNER);
 
+  // Resolve deployer (never printed secrets; address only) — before env so
+  // postDeployCalls can name it in ZKReceiptVerifier.removeAuthorizedVerifier
+  // (#3651: the deployer is authorizedVerifier at birth and must be removed
+  // last). Undefined in a signer-less dry run; --live refuses without one.
+  const keyFile = process.env.DEPLOYER_KEY_FILE;
+  let deployer = null;
+  if (keyFile) {
+    deployer = new ethers.Wallet(readDeployerKeyFile(keyFile), ethers.provider);
+  } else {
+    [deployer] = await ethers.getSigners();
+  }
+
   const env = {
     owner,
+    deployerAddress: deployer ? deployer.address : undefined,
     paymentPayees: addressList("PAYMENT_PAYEES"),
     paymentPayers: addressList("PAYMENT_PAYERS"),
     paymentReleaseVerifiers: addressList("PAYMENT_RELEASE_VERIFIERS"),
@@ -381,15 +436,6 @@ async function main() {
   }
 
   const plan = buildPlan({ paymentToken, stakingToken });
-
-  // Resolve deployer (never printed secrets; address only).
-  const keyFile = process.env.DEPLOYER_KEY_FILE;
-  let deployer = null;
-  if (keyFile) {
-    deployer = new ethers.Wallet(readDeployerKeyFile(keyFile), ethers.provider);
-  } else {
-    [deployer] = await ethers.getSigners();
-  }
 
   // Load any existing record for resume: name -> latest address.
   const deployed = {};
@@ -507,7 +553,10 @@ async function main() {
       contract: step.contractName,
       address,
       deployer: deployer.address,
-      owner,
+      // #3651: only Ownable contracts have an owner — ZKReceiptVerifier and
+      // Groth16Verifier (ownable:false) have no owner(), so the key is
+      // omitted entirely rather than recording the Safe as their "owner".
+      ...(step.ownable ? { owner } : {}),
       network: "sepolia",
       chainId: SEPOLIA_CHAIN_ID.toString(),
       timestamp: new Date().toISOString(),
@@ -531,6 +580,23 @@ async function main() {
 
     if (step.name === "ZKReceiptVerifier") {
       await runPostDeployCalls(step, c, address, sendCall, env);
+      // #3651: the deployer is authorizedVerifier at birth — the last
+      // post-deploy call removes it. Read back like the owner() check
+      // below: public RPCs can serve pre-receipt state right after
+      // tx.wait(). Skipped when the deployer is a meant-to-stay admin
+      // (the zkDeployerKeepsAdmin guard in postDeployCalls).
+      if (env.deployerAddress && !zkDeployerKeepsAdmin(env)) {
+        let deployerAuthorized = await c.authorizedVerifiers(deployer.address);
+        for (let i = 0; i < 5 && deployerAuthorized; i++) {
+          await new Promise((r) => setTimeout(r, 3000));
+          deployerAuthorized = await c.authorizedVerifiers(deployer.address);
+        }
+        if (deployerAuthorized) {
+          throw new Error(
+            "ZKReceiptVerifier: deployer still authorizedVerifier after removeAuthorizedVerifier"
+          );
+        }
+      }
       continue; // no Ownable / no transferOwnership
     }
     if (!step.ownable) {
