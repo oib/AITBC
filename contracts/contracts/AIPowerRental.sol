@@ -692,6 +692,7 @@ contract AIPowerRental is Ownable, ReentrancyGuard, Pausable {
         validStatus(_agreementId, RentalStatus.Active)
         onlyParticipant(_agreementId)
         nonReentrant
+        whenNotPaused
     {
         _settleCompletedAgreement(_agreementId);
     }
@@ -780,6 +781,7 @@ contract AIPowerRental is Ownable, ReentrancyGuard, Pausable {
         external
         agreementExists(_agreementId)
         nonReentrant
+        whenNotPaused
     {
         DisputeInfo storage dispute = disputes[_agreementId];
         require(dispute.exists, "No dispute exists");
@@ -990,7 +992,7 @@ contract AIPowerRental is Ownable, ReentrancyGuard, Pausable {
         uint256 _agreementId,
         uint256 _resolutionAmount,
         bool _resolveInFavorOfProvider
-    ) external onlyOwner agreementExists(_agreementId) nonReentrant {
+    ) external onlyOwner agreementExists(_agreementId) nonReentrant whenNotPaused {
         require(disputes[_agreementId].exists, "No dispute exists");
         require(!disputes[_agreementId].resolved, "Dispute already resolved");
 
