@@ -352,3 +352,60 @@ class TestPersistence:
         svc_mem.register_arbitrator("0xarb9")
         assert svc_mem.is_arbitrator("0xarb9") is True
         assert svc_db.is_arbitrator("0xarb9") is False
+
+
+class TestCacheBounds:
+    """#3852: terminal disputes must not accumulate in the hot cache.
+
+    ``_disputes`` used to retain every dispute ever filed — resolved cases
+    were never evicted and ``_hydrate`` reloaded ALL rows (with every
+    evidence/vote child row) on every boot. Resolved/closed cases are
+    terminal: they are evicted on resolution and skipped at hydration,
+    while point reads still fall back to the DB so API semantics hold.
+    """
+
+    @staticmethod
+    def _factory(db_engine) -> Callable[[], Session]:
+        return lambda: Session(db_engine)
+
+    @staticmethod
+    def _resolve(svc: DisputeResolutionService, job_id: str) -> str:
+        # Keep the returned DisputeCase: once resolved it is evicted from
+        # ``_disputes``, so a ``get_dispute`` here would just re-cache it.
+        dispute = svc.file_dispute(job_id=job_id, client=CLIENT, provider=PROVIDER, amount=10_000, reason="r", filed_by=CLIENT)
+        did = dispute.dispute_id
+        _register(svc, "0xarb1", "0xarb2", "0xarb3")
+        dispute.evidence_deadline = datetime.now(UTC) - timedelta(seconds=1)
+        for a in ("0xarb1", "0xarb2", "0xarb3"):
+            svc.cast_vote(did, a, "client_wins", "r", 5000)
+        assert dispute.status == DisputeStatus.resolved
+        return did
+
+    def test_resolved_disputes_evicted_on_resolution(self, db_engine) -> None:
+        factory = self._factory(db_engine)
+        svc = DisputeResolutionService(factory)
+        self._resolve(svc, "job-a")
+        self._resolve(svc, "job-b")
+        self._resolve(svc, "job-c")
+        # Every dispute reached a terminal state — none may linger in cache.
+        assert len(svc._disputes) == 0
+        assert svc.list_disputes() == []
+
+    def test_hydration_skips_terminal_but_reads_fall_back(self, db_engine) -> None:
+        factory = self._factory(db_engine)
+        svc1 = DisputeResolutionService(factory)
+        did_resolved = self._resolve(svc1, "job-done")
+        did_open = _file(svc1, job_id="job-open")
+
+        # A second instance over the same DB = a coordinator restart.
+        svc2 = DisputeResolutionService(factory)
+        # Only the in-flight dispute is hydrated; the resolved one is not.
+        assert set(svc2._disputes) == {did_open}
+        # Point reads still resolve terminal cases from the DB.
+        d = svc2.get_dispute(did_resolved)
+        assert d is not None and d.status == DisputeStatus.resolved
+        assert d.outcome == DisputeOutcome.client_wins
+        assert len(d.votes) == 3
+        # And the open dispute keeps working normally.
+        d_open = svc2.get_dispute(did_open)
+        assert d_open is not None and d_open.status == DisputeStatus.evidence_phase
