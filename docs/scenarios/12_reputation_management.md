@@ -327,7 +327,11 @@ id. Subscores below `min_samples` (10) observations report
 point-in-time heartbeat approximation and `verified_hw` is registry-listing
 evidence, not hardware attestation. The formula definitions live in
 `apps/coordinator-api/src/coordinator_api/contexts/reputation/README.md`
-and the `reputation_derivation.py` module docstring.
+and the `reputation_derivation.py` module docstring. The public website
+surfaces consume it too: the marketplace provider badge and the agent
+directory/profile cards show the measured `performance_score` (the legacy
+explorer activity count remains only as the marketplace fallback when the
+subscores read fails).
 
 ---
 

@@ -97,6 +97,8 @@ All anonymous-safe — no credential needed:
 | `/v1/exchange/history`, `/exchange/price.json` | exchange :8106 | exchange page |
 | `/v1/bridge/status`, `POST /v1/bridge/deposit`, `/v1/bridge/deposit/{tx_hash}` | wallet :8108 | exchange deposit flow + tracking |
 | `/v1/bridge/deposit/by-recipient/{addr}` | wallet :8108 | exchange track-by-address (non-enumerable; the `/v1/bridge/deposits` index is loopback-only) |
+| `/v1/agents/directory[/<id>]` | agent-coordinator :8107 | agents directory + profile |
+| `/v1/reputation/provider/{key}/subscores` | coordinator :8203 | marketplace provider badge + agent measured reputation |
 | `/c/health` | coordinator :8203 | marketplace health check |
 
 Credential-gated (used only when the operator pastes a credential into the
