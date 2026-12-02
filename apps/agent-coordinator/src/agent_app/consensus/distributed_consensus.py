@@ -16,6 +16,7 @@ from typing import TYPE_CHECKING, Any
 
 from aitbc.aitbc_logging import get_logger
 
+from ..storage.consensus_store import CONSENSUS_HISTORY_WINDOW
 from ..storage.consensus_store import ConsensusStore as _ConsensusStore
 
 if TYPE_CHECKING:
@@ -168,7 +169,9 @@ class DistributedConsensus:
                 current_votes=dict(raw["current_votes"]),
                 status=raw["status"],
             )
-        self.consensus_history = [dict(record) for record in state["history"]]
+        # #3829: the store already LIMITs hydration to the newest window;
+        # the slice is a defensive bound for stores that return more.
+        self.consensus_history = [dict(record) for record in state["history"]][-CONSENSUS_HISTORY_WINDOW:]
         algorithm = state.get("algorithm")
         if algorithm in _VALID_ALGORITHMS:
             self.current_algorithm = algorithm
@@ -423,6 +426,11 @@ class DistributedConsensus:
                 "algorithm": self.current_algorithm,
             }
             self.consensus_history.append(history_record)
+            # #3829: bound the in-memory window — records carry
+            # proposal_data + votes (KBs each) and the list grew forever.
+            # Only get_consensus_statistics consumes it, so statistics are
+            # computed over this retained window.
+            del self.consensus_history[:-CONSENSUS_HISTORY_WINDOW]
             self._save_history(history_record)
             self._cleanup_old_proposals()
             logger.info("Proposal %s %s: %s", proposal.proposal_id, "approved" if approved else "rejected", reason)
@@ -490,7 +498,12 @@ class DistributedConsensus:
         return {"status": "success", "algorithm": algorithm, "changed_at": datetime.now(UTC).isoformat()}
 
     def get_consensus_statistics(self) -> dict[str, Any]:
-        """Get comprehensive consensus statistics"""
+        """Get comprehensive consensus statistics.
+
+        #3829: computed over the retained ``consensus_history`` window
+        (newest ``CONSENSUS_HISTORY_WINDOW`` finalized proposals), not the
+        full lifetime log — field names are unchanged.
+        """
         try:
             self.ensure_hydrated()
             total_proposals = len(self.consensus_history)

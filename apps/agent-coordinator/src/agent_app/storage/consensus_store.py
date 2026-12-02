@@ -34,6 +34,36 @@ logger = get_logger(__name__)
 
 _ALGORITHM_KEY = "current_algorithm"
 
+# #3829 (MEM-AGENTCOORD-HISTORY-1): finalized-proposal history is a bounded
+# recent window, not an ever-growing log. Each record carries
+# ``proposal_data`` + the full ``votes`` dict (KBs each); unbounded append +
+# full-table hydration + a per-node statistics scan made memory, restart
+# RSS, and DB size grow monotonically. ``load_all`` hydrates only the
+# newest ``CONSENSUS_HISTORY_WINDOW`` rows, ``append_history`` trims the
+# table to the same bound, and ``purge_history`` (wired into the hourly
+# ``expire_old_requests`` retention pass) trims rows written before the
+# bound existed. ``DistributedConsensus.consensus_history`` mirrors this
+# window, so ``get_consensus_statistics`` is computed over the retained
+# window — its field names are unchanged.
+CONSENSUS_HISTORY_WINDOW = 1000
+
+
+def _trim_history_to_window(session: Any, keep: int) -> int:
+    """Delete all but the newest ``keep`` ``consensus_history`` rows.
+
+    The boundary is the ``keep``-th newest row id; everything older is
+    deleted. Returns the number of rows deleted (0 when the table already
+    fits inside the window).
+    """
+    boundary = (
+        session.query(ConsensusHistoryRecord.id).order_by(ConsensusHistoryRecord.id.desc()).offset(keep - 1).limit(1).scalar()
+    )
+    if boundary is None:
+        return 0
+    return int(
+        session.query(ConsensusHistoryRecord).filter(ConsensusHistoryRecord.id < boundary).delete(synchronize_session=False)
+    )
+
 
 class ConsensusStore:
     """SQLite-backed persistence for ``DistributedConsensus`` state."""
@@ -59,7 +89,8 @@ class ConsensusStore:
                 "proposals": [{proposal_id, proposer_id, proposal_data,
                                timestamp, deadline, required_votes,
                                current_votes, status}],
-                "history":   [<consensus_history record dicts, append order>],
+                "history":   [<consensus_history record dicts, append order,
+                               newest CONSENSUS_HISTORY_WINDOW rows only>],
                 "algorithm": <current_algorithm string or None>,
             }
 
@@ -105,8 +136,17 @@ class ConsensusStore:
                         "status": proposal_row.status,
                     }
                 )
+            # #3829: hydrate only the newest window — the table is append-
+            # ordered by autoincrement id, so DESC + LIMIT + reverse keeps
+            # append order while bounding restart RSS.
             history = []
-            history_rows = session.query(ConsensusHistoryRecord).order_by(ConsensusHistoryRecord.id).all()
+            history_rows = (
+                session.query(ConsensusHistoryRecord)
+                .order_by(ConsensusHistoryRecord.id.desc())
+                .limit(CONSENSUS_HISTORY_WINDOW)
+                .all()
+            )
+            history_rows.reverse()
             for history_row in history_rows:
                 try:
                     history.append(json.loads(history_row.record))
@@ -161,13 +201,36 @@ class ConsensusStore:
                 session.delete(row)
 
     def append_history(self, record: dict[str, Any]) -> None:
-        """Append a finalized-proposal record to ``consensus_history``."""
+        """Append a finalized-proposal record and trim to the window (#3829).
+
+        The trim runs in the same session/transaction as the insert, so the
+        table never exceeds ``CONSENSUS_HISTORY_WINDOW`` rows between calls.
+        """
         self._ensure()
         with get_db_session() as session:
             history_row = ConsensusHistoryRecord()
             history_row.proposal_id = str(record.get("proposal_id", ""))
             history_row.record = json.dumps(record)
             session.add(history_row)
+            # autoflush is off — flush so the new row's id is visible to the
+            # boundary query, otherwise the trim deletes one row too many.
+            session.flush()
+            _trim_history_to_window(session, CONSENSUS_HISTORY_WINDOW)
+
+    def purge_history(self, keep: int | None = None) -> int:
+        """Delete all but the newest ``keep`` history rows; return the count.
+
+        ``keep`` defaults to ``CONSENSUS_HISTORY_WINDOW``. Wired into the
+        hourly ``expire_old_requests`` retention pass so rows written before
+        the bound existed are trimmed without waiting for the next append.
+        """
+        window = max(1, CONSENSUS_HISTORY_WINDOW if keep is None else keep)
+        self._ensure()
+        with get_db_session() as session:
+            deleted = _trim_history_to_window(session, window)
+        if deleted:
+            logger.info("Purged %s consensus history rows beyond the %s-record window", deleted, window)
+        return deleted
 
     def set_algorithm(self, algorithm: str) -> None:
         """Persist the selected consensus algorithm."""
