@@ -764,12 +764,28 @@ def _fail_task(task_id: str, provider_wallet: str, reason: str | None = None) ->
 _TASK_MAX_PAYLOAD_ENV = "AGENT_TASK_MAX_PAYLOAD_BYTES"
 _TASK_DEFAULT_MAX_BYTES = 512 * 1024 * 1024  # sized to the ffmpeg upload limit
 
+# #3841: service *responses* get their own bound, separate from the payload
+# cap. Every handler answer is small JSON/text — whisper returns a transcript
+# document, ffmpeg returns the output's IPFS CID (the media itself is never
+# inlined), ollama is clamped to _OLLAMA_MAX_NUM_PREDICT tokens — so the
+# 512 MiB payload bound let one paid task buffer ~512 MiB of RSS for no
+# legitimate reason. 16 MiB is >100x the largest realistic response.
+_TASK_RESPONSE_MAX_PAYLOAD_ENV = "AGENT_TASK_MAX_RESPONSE_BYTES"
+_TASK_DEFAULT_RESPONSE_MAX_BYTES = 16 * 1024 * 1024
+
 
 def _task_max_payload_bytes() -> int:
     try:
         return max(1, int(os.environ.get(_TASK_MAX_PAYLOAD_ENV, _TASK_DEFAULT_MAX_BYTES)))
     except ValueError:
         return _TASK_DEFAULT_MAX_BYTES
+
+
+def _task_response_max_bytes() -> int:
+    try:
+        return max(1, int(os.environ.get(_TASK_RESPONSE_MAX_PAYLOAD_ENV, _TASK_DEFAULT_RESPONSE_MAX_BYTES)))
+    except ValueError:
+        return _TASK_DEFAULT_RESPONSE_MAX_BYTES
 
 
 def _ipfs_cat(cid: str, timeout: int = 120, max_bytes: int | None = None) -> bytes:
@@ -931,7 +947,7 @@ def _exec_ollama(req: dict[str, Any], payload: bytes) -> bytes:
         stream=True,
     )
     resp.raise_for_status()
-    return _bounded_content(resp, _task_max_payload_bytes())
+    return _bounded_content(resp, _task_response_max_bytes())
 
 
 def _ipfs_unpin(cid: str) -> None:
