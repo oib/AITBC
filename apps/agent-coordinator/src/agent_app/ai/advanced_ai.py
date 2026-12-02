@@ -11,15 +11,41 @@ import uuid
 from collections import defaultdict, deque
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 from aitbc.aitbc_logging import get_logger
 
-np: Any = None
-try:
+
+class _LazyNumpy:
+    """numpy on first attribute access, not at module import (#3831).
+
+    This module sits in the service startup import graph via
+    ``agent_app.routers.ai``/``consensus``, where a top-level
+    ``import numpy`` cost tens of MiB of RSS on every start even though the
+    ``/v1/ai`` surface is default-disabled (``AGENT_AI_ROUTES_ENABLED``,
+    #3487). The ``np.`` call sites below stay untouched: the first one
+    triggers the real import and swaps the module into ``globals()`` so
+    later lookups are direct — the ``_LazyNumpy`` precedent in
+    ``coordinator_api/.../dynamic_pricing_common.py`` (#3818).
+    """
+
+    def __getattr__(self, name: str) -> Any:
+        try:
+            import numpy as real_np
+        except ImportError:
+            # Preserve the old ``np = None`` fallback: a missing numpy
+            # surfaces as AttributeError on first use, which _OPS_ERRORS
+            # already maps to the module's ``{"status": "error"}`` result.
+            globals()["np"] = None
+            raise AttributeError(name) from None
+        globals()["np"] = real_np
+        return getattr(real_np, name)
+
+
+if TYPE_CHECKING:
     import numpy as np
-except ImportError:
-    pass
+else:
+    np = _LazyNumpy()
 
 logger = get_logger(__name__)
 
@@ -183,16 +209,18 @@ class AdvancedAIIntegration:
 
     def _sigmoid(self, x: np.ndarray) -> np.ndarray:
         """Sigmoid activation function"""
-        return 1 / (1 + np.exp(-np.clip(x, -500, 500)))
+        # np.asarray keeps the declared ndarray return under mypy — numpy's
+        # scalar-op stubs type ``1 / (1 + arr)`` as Any (#3831).
+        return np.asarray(1 / (1 + np.exp(-np.clip(x, -500, 500))))
 
     def _sigmoid_derivative(self, x: np.ndarray) -> np.ndarray:
         """Derivative of sigmoid function"""
         s = self._sigmoid(x)
-        return s * (1 - s)
+        return np.asarray(s * (1 - s))
 
     def _relu(self, x: np.ndarray) -> np.ndarray:
         """ReLU activation function"""
-        return np.maximum(0, x)
+        return np.asarray(np.maximum(0, x))
 
     def _relu_derivative(self, x: np.ndarray) -> np.ndarray:
         """Derivative of ReLU function"""
