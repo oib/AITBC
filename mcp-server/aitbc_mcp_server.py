@@ -766,6 +766,41 @@ def _execution_context(host: str) -> dict[str, str]:
     return {**base, "target": _ssh_target(host), "mode": "ssh"}
 
 
+# MEM-LATENT-BOUNDS-1 (#3860): ``subprocess.run(capture_output=True)``
+# buffered unbounded stdout/stderr — a runaway remote command could grow
+# the MCP server's heap without limit (the scratch-read tool already caps
+# at SCRATCH_READ_MAX_BYTES). Captured streams are truncated to a bounded
+# head+tail before entering the result envelope; the JSON-parse path in
+# _run_aitbc_cli is unaffected because an over-cap stream can no longer
+# parse anyway. Env-overridable per deployment.
+COMMAND_OUTPUT_MAX_BYTES = int(os.getenv("AITBC_MCP_OUTPUT_MAX_BYTES", str(4 * 1024 * 1024)))
+
+_OUTPUT_TRUNCATION_MARKER = b"\n...[output truncated]...\n"
+
+
+def _cap_output(text: Any, max_bytes: int | None = None) -> tuple[str, bool]:
+    """Bound one captured stream to ``max_bytes`` keeping head and tail.
+
+    Returns ``(text, truncated)``. Under the cap the text passes through
+    unchanged; over it, the middle is replaced by a marker so log tails
+    and error banners both survive. Truncation is measured on UTF-8 bytes
+    and the result decodes with replacement chars, matching
+    ``_decode_partial``. ``max_bytes`` defaults to the module constant at
+    call time so tests/deployments can retune it.
+    """
+    limit = COMMAND_OUTPUT_MAX_BYTES if max_bytes is None else max_bytes
+    if not text:
+        return "", False
+    data = text.encode("utf-8", errors="replace") if isinstance(text, str) else bytes(text)
+    if len(data) <= limit:
+        return data.decode("utf-8", errors="replace"), False
+    budget = max(0, limit - len(_OUTPUT_TRUNCATION_MARKER))
+    head_len = budget // 2
+    tail_len = budget - head_len
+    capped = data[:head_len] + _OUTPUT_TRUNCATION_MARKER + (data[-tail_len:] if tail_len else b"")
+    return capped.decode("utf-8", errors="replace"), True
+
+
 def _decode_partial(value: Any) -> str:
     """Decode captured subprocess output to text.
 
@@ -856,17 +891,21 @@ def _result_status(result: dict[str, Any]) -> dict[str, Any]:
 
 def _timeout_result(context: dict[str, str], command: str, timeout: int, e: subprocess.TimeoutExpired) -> dict[str, Any]:
     stderr_parts = [f"timeout after {timeout}s"]
-    partial_err = _decode_partial(e.stderr)
+    partial_err, err_trunc = _cap_output(_decode_partial(e.stderr))
     if partial_err.strip():
         stderr_parts.append(partial_err.strip())
-    return {
+    stdout, out_trunc = _cap_output(_decode_partial(e.stdout))
+    result = {
         **context,
         "command": command,
         "returncode": -1,
         "timed_out": True,
-        "stdout": _decode_partial(e.stdout),
+        "stdout": stdout,
         "stderr": "\n".join(stderr_parts),
     }
+    if out_trunc or err_trunc:
+        result["output_truncated"] = True
+    return result
 
 
 _ENV_ASSIGNMENT_RE = re.compile(r"[A-Za-z_][A-Za-z0-9_]*=")
@@ -894,6 +933,27 @@ def _split_posix_prefix(command: str) -> tuple[dict[str, str], str | None, list[
         name, _, value = argv.pop(0).partition("=")
         env[name] = value
     return env, cwd, argv
+
+
+def _command_result(context: dict[str, str], command: str, returncode: int, stdout: Any, stderr: Any) -> dict[str, Any]:
+    """Build a capped command-result envelope and stamp its status.
+
+    Both ``_run_remote`` branches funnel through here so the output cap
+    (#3860) and ``_result_status`` stamping apply identically to local and
+    ssh executions — and so ``_run_remote`` stays under the C901 ceiling.
+    """
+    capped_out, out_trunc = _cap_output(stdout)
+    capped_err, err_trunc = _cap_output(stderr)
+    result = {
+        **context,
+        "command": command,
+        "returncode": returncode,
+        "stdout": capped_out,
+        "stderr": capped_err,
+    }
+    if out_trunc or err_trunc:
+        result["output_truncated"] = True
+    return _result_status(result)
 
 
 def _stdin_run_kwargs(stdin_text: str | None) -> dict[str, Any]:
@@ -934,15 +994,7 @@ def _run_remote(host: str, command: str, timeout: int = 60, stdin_text: str | No
                 cwd=cwd,
                 **_stdin_run_kwargs(stdin_text),
             )
-            return _result_status(
-                {
-                    **context,
-                    "command": command,
-                    "returncode": res.returncode,
-                    "stdout": res.stdout,
-                    "stderr": res.stderr,
-                }
-            )
+            return _command_result(context, command, res.returncode, res.stdout, res.stderr)
         except subprocess.TimeoutExpired as e:
             return _result_status(_timeout_result(context, command, timeout, e))
         except FileNotFoundError as e:
@@ -971,15 +1023,7 @@ def _run_remote(host: str, command: str, timeout: int = 60, stdin_text: str | No
     cmd = ["ssh"] + _ssh_opts(host) + [context["target"], "--", command]
     try:
         res = subprocess.run(cmd, capture_output=True, text=True, timeout=timeout, **_stdin_run_kwargs(stdin_text))
-        return _result_status(
-            {
-                **context,
-                "command": command,
-                "returncode": res.returncode,
-                "stdout": res.stdout,
-                "stderr": res.stderr,
-            }
-        )
+        return _command_result(context, command, res.returncode, res.stdout, res.stderr)
     except subprocess.TimeoutExpired as e:
         return _result_status(_timeout_result(context, command, timeout, e))
     except FileNotFoundError:

@@ -57,6 +57,15 @@ class Settings(ServiceSettings):
     # toward memory_max_total_bytes via the record's accounted_bytes.
     memory_max_metadata_bytes: int = 64 * 1024
 
+    # MEM-LATENT-BOUNDS-1 (#3860): the idempotent store path adds every
+    # requesting owner to the blob's owner set, which was unbounded and
+    # excluded from byte accounting — open mode let a caller grow one
+    # blob's owners forever (256-byte owner strings, ~100 req/min),
+    # bypassing MEMORY_MAX_BLOBS/BYTES. Cap owners per blob and count
+    # each admitted owner toward accounted_bytes so the store byte bound
+    # still applies.
+    memory_max_blob_owners: int = 256
+
     # Optional shared-secret gate (#1682): when set, /store, /retrieve and
     # DELETE require the X-API-Key header (constant-time compare). Unset
     # keeps the previous open behavior — deployments that expose the port

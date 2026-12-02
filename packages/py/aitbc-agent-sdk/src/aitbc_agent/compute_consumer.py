@@ -19,6 +19,24 @@ from .agent import Agent, AgentCapabilities, AgentIdentity, generate_agent_addre
 
 logger = get_logger(__name__)
 
+# MEM-LATENT-BOUNDS-1 (#3860): pending_jobs only shrank on an explicit
+# cancel_job — a consumer that never cancels grew the list forever, and
+# completed_jobs had no bound either. Both are capped; the oldest entries
+# drop first (they are the least likely to still be cancellable).
+_MAX_PENDING_JOBS = 1024
+_MAX_COMPLETED_JOBS = 1024
+
+# Coordinator-api JobView.state values (JobState StrEnum) after which a job
+# can never run again — observed via get_job_status, never polled for.
+_TERMINAL_JOB_STATES = frozenset({"COMPLETED", "FAILED", "CANCELED", "EXPIRED"})
+
+
+def _append_bounded(items: list[Any], item: Any, maxlen: int) -> None:
+    """Append ``item`` and drop the oldest entries past ``maxlen``."""
+    items.append(item)
+    if len(items) > maxlen:
+        del items[: len(items) - maxlen]
+
 
 @dataclass
 class JobRequest:
@@ -72,6 +90,8 @@ class ComputeConsumer(Agent):
         ).rstrip("/")
         self.pending_jobs: list[JobRequest] = []
         self.completed_jobs: list[JobResult] = []
+        self._max_pending_jobs = _MAX_PENDING_JOBS
+        self._max_completed_jobs = _MAX_COMPLETED_JOBS
         self.total_spent: Decimal = Decimal("0")
 
     @classmethod
@@ -191,7 +211,7 @@ class ComputeConsumer(Agent):
                         logger.error("Coordinator accepted job but returned no job_id: %s", result)
                         return ""
                     job.job_id = job_id
-                    self.pending_jobs.append(job)
+                    _append_bounded(self.pending_jobs, job, self._max_pending_jobs)
                     return job_id
                 logger.error("Failed to submit job to coordinator: %s %s", response.status_code, response.text)
                 return ""
@@ -213,12 +233,26 @@ class ComputeConsumer(Agent):
                     timeout=30,
                 )
                 if response.status_code == 200:
-                    return response.json()
+                    view = response.json()
+                    self._drop_terminal_pending(job_id, view)
+                    return view
                 else:
                     return {"job_id": job_id, "status": "error", "error": f"HTTP {response.status_code}"}
         except (httpx.HTTPError, ValueError, TypeError, AttributeError, RuntimeError, OSError) as e:
             logger.error("Error querying job status: %s", e)
             return {"job_id": job_id, "status": "error", "error": str(e)}
+
+    def _drop_terminal_pending(self, job_id: str, view: dict[str, Any]) -> None:
+        """Remove ``job_id`` from pending_jobs when its observed state is terminal.
+
+        ``get_job_status`` is the only status read the SDK performs; when
+        the coordinator reports a terminal JobState the job can never be
+        cancelled again, so keeping it in pending_jobs is pure leak (#3860).
+        Non-terminal or unrecognised states leave tracking untouched.
+        """
+        state = str(view.get("state") or view.get("status") or "").upper()
+        if state in _TERMINAL_JOB_STATES:
+            self.pending_jobs = [j for j in self.pending_jobs if j.job_id != job_id]
 
     async def cancel_job(self, job_id: str) -> bool:
         """Cancel a job via coordinator-api's ``POST /v1/jobs/{id}/cancel``.
@@ -267,7 +301,7 @@ class ComputeConsumer(Agent):
 
     async def __aexit__(self, exc_type, exc_val, exc_tb) -> None:
         """Async context manager exit - cancel pending jobs and close the client"""
-        for job in self.pending_jobs[:]:
+        for job in list(self.pending_jobs):
             if job.job_id:
                 await self.cancel_job(job.job_id)
         await self.http_client.close()
