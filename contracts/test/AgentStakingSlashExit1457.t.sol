@@ -221,8 +221,9 @@ contract AgentStakingSlashExit1457Test is Test {
     }
 
     /// While still SLASHED (inside the appeal window), an approved appeal
-    /// restores ACTIVE, refunds the escrowed share (#3532), and the stake
-    /// keeps only its un-slashed amount.
+    /// refunds the escrowed share (#3532) but does NOT resurrect the
+    /// position (R1 ruling): the stake stays SLASHED and exits via the
+    /// slashed remainder path.
     function test_AppealRestoreStillWorks() public {
         uint256 id = _stake(staker, STAKE_AMOUNT);
         uint256 slashAmount = _slashPctAmount(STAKE_AMOUNT);
@@ -238,11 +239,12 @@ contract AgentStakingSlashExit1457Test is Test {
         // #3532: the confiscated share went back to the staker.
         assertEq(token.balanceOf(staker) - stakerBefore, slashAmount);
 
+        // R1: still SLASHED -- restitution without reactivation.
         (,,,,,, AgentStaking.StakeStatus status,,,,) = staking.getStake(id);
-        assertEq(uint8(status), uint8(AgentStaking.StakeStatus.ACTIVE));
+        assertEq(uint8(status), uint8(AgentStaking.StakeStatus.SLASHED));
 
-        // Remainder still accounted exactly once: metrics/pool hold it, and a
-        // later normal unbond pays out only the remainder (slash share gone).
+        // Remainder still accounted exactly once: metrics/pool hold it, and
+        // the slashed exit pays out only the remainder (slash share gone).
         (uint256 metricsStaked,,,,,,,) = staking.getAgentMetrics(agent);
         assertEq(metricsStaked, STAKE_AMOUNT - slashAmount);
     }
