@@ -5,7 +5,6 @@ Used by both consensus/poa.py (block proposal) and sync.py (block verification).
 
 from __future__ import annotations
 
-import time
 
 from sqlalchemy import text
 from sqlalchemy.exc import SQLAlchemyError
@@ -36,17 +35,20 @@ def compute_state_root_full(session: Session, chain_id: str, deadline: float | N
     """
     try:
         state_manager = StateManager()
-        rows = session.execute(
-            text("SELECT address, balance, nonce FROM account WHERE chain_id = :chain_id"),
-            {"chain_id": chain_id},
-        ).all()
-        account_dict = {}
-        for idx, (address, balance, nonce) in enumerate(rows):
-            if deadline is not None and (idx & 8191) == 0 and time.monotonic() > deadline:
-                raise TimeoutError("state root row-build deadline")
-            account = Account(chain_id=chain_id, address=address, balance=balance, nonce=nonce)
-            account_dict[account.address] = account
-        root = state_manager.compute_state_root(account_dict, deadline=deadline)
+        rows = [
+            (row[0], row[1], row[2])
+            for row in session.execute(
+                text("SELECT address, balance, nonce FROM account WHERE chain_id = :chain_id"),
+                {"chain_id": chain_id},
+            ).all()
+        ]
+        # Feed the raw rows straight into the trie builder (#3871): the
+        # previous path wrapped every row in an Account ORM object plus a
+        # keyed dict — ~2-4KiB of transient per account on top of the row
+        # itself. ``compute_state_root_rows`` produces the identical root
+        # (the MPT root depends on the key/value set, not insertion order,
+        # and ``_encode_address`` canonicalizes each key the same way).
+        root = state_manager.compute_state_root_rows(rows, deadline=deadline)
         return "0x" + root.hex()
     except TimeoutError:
         raise
