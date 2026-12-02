@@ -284,6 +284,15 @@ class AuthMiddleware:
 # RateLimiter (agent-coordinator compatible)
 # ---------------------------------------------------------------------------
 
+# Upper bound on keys tracked by the in-memory rate-limit fallback
+# (``RateLimiter.memory_requests``). ``user_id`` values are attacker-chosen
+# (one per distinct JWT subject / API key), so without a cap the dict grows
+# for the life of the process once the memory path engages during a Redis
+# outage (MEM-AUTHMEM-RATELIMIT-1). Mirrors the bound in
+# ``aitbc/security/rate_limiter.py``: at the cap the stalest entry is
+# evicted — its owner just gets a fresh window, never a lockout.
+_MAX_TRACKED_KEYS = 100_000
+
 
 class RateLimiter:
     """Distributed rate limiter using Redis with in-memory fallback."""
@@ -296,6 +305,7 @@ class RateLimiter:
         # Guards concurrent mutation of the in-memory rate-limiting cache.
         self._lock = asyncio.Lock()
         self.memory_requests: dict[str, deque[float]] = {}
+        self._memory_last_sweep = 0.0
         self.limits = {
             "default": {"requests": 100, "window": 3600},
             "admin": {"requests": 1000, "window": 3600},
@@ -348,6 +358,35 @@ class RateLimiter:
             logger.error("Redis rate limiting error, falling back to in-memory: %s", e)
             return await self._is_allowed_memory(user_id, user_role, current_time, max_requests, window_seconds)
 
+    def _sweep_stale_memory_keys(self, now: float, window_seconds: float) -> None:
+        """Drop memory-fallback keys whose newest request fell outside the window.
+
+        Amortised: runs at most once per ``window_seconds``. Without it,
+        one-shot user/API-key ids accumulated one permanent dict entry each.
+        """
+        if now - self._memory_last_sweep < window_seconds:
+            return
+        self._memory_last_sweep = now
+        window_start = now - window_seconds
+        for key in [k for k, times in self.memory_requests.items() if not times or times[-1] <= window_start]:
+            del self.memory_requests[key]
+
+    def _evict_memory_to_cap(self, now: float, window_seconds: float) -> None:
+        """Enforce ``_MAX_TRACKED_KEYS`` when a new key arrives at a full table.
+
+        Sweep first (stale keys leave for free), then evict the stalest
+        entries until there is room. An evicted key is only reset, never
+        refused.
+        """
+        self._memory_last_sweep = now - window_seconds  # force the sweep branch
+        self._sweep_stale_memory_keys(now, window_seconds)
+        while len(self.memory_requests) >= _MAX_TRACKED_KEYS:
+            stalest = min(
+                self.memory_requests,
+                key=lambda k: self.memory_requests[k][-1] if self.memory_requests[k] else 0.0,
+            )
+            del self.memory_requests[stalest]
+
     async def _is_allowed_memory(
         self, user_id: str, user_role: str, current_time: float, max_requests: int, window_seconds: int
     ) -> dict[str, Any]:
@@ -355,6 +394,9 @@ class RateLimiter:
         from collections import deque
 
         async with self._lock:
+            self._sweep_stale_memory_keys(current_time, window_seconds)
+            if user_id not in self.memory_requests and len(self.memory_requests) >= _MAX_TRACKED_KEYS:
+                self._evict_memory_to_cap(current_time, window_seconds)
             if user_id not in self.memory_requests:
                 self.memory_requests[user_id] = deque()
             user_requests = self.memory_requests[user_id]
