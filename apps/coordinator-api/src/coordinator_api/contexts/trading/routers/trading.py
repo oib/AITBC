@@ -11,7 +11,7 @@ from uuid import uuid4
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Request
 from pydantic import BaseModel, Field, field_validator
-from sqlalchemy import desc, distinct, func, or_
+from sqlalchemy import desc, distinct, func, or_, text
 from sqlalchemy.orm import Session
 from sqlmodel import col, select
 from starlette.concurrency import run_in_threadpool
@@ -66,6 +66,26 @@ def _db_naive_utc(dt: datetime) -> datetime:
     if dt.tzinfo is None:
         return dt
     return dt.astimezone(UTC).replace(tzinfo=None)
+
+
+# #3878 (MEM-TRADING-READS-1): the analytics window was caller-controlled
+# with no span bound — start_date=1970 materialized the full JSON-bearing
+# trading tables per request. 366 days covers every legitimate reporting
+# period while keeping each query's row set bounded.
+MAX_ANALYTICS_WINDOW_DAYS = 366
+
+
+def _elapsed_seconds_expr(session: Session, start_col: Any, end_col: Any) -> Any:
+    """SQL expression for ``(end - start)`` in seconds (#3878).
+
+    SQLite has no interval type — the ``julianday`` diff scaled by 86400
+    gives float seconds; PostgreSQL subtracts timestamps into an interval
+    and ``EXTRACT(EPOCH FROM ...)`` reads the seconds out. ``func.avg``
+    then aggregates server-side so no row ever crosses the wire.
+    """
+    if session.get_bind().dialect.name == "sqlite":
+        return (func.julianday(end_col) - func.julianday(start_col)) * 86400.0
+    return func.extract("epoch", end_col - start_col)
 
 
 class TradeRequestRequest(BaseModel):
@@ -764,40 +784,62 @@ def _agreement_period_stats(session: Session, start_dt: datetime, end_dt: dateti
     }
 
 
-def _mean_seconds(pairs: Any) -> float:
-    """Mean of ``(end - start).total_seconds()`` over (start, end) pairs."""
-    seconds = [(end - start).total_seconds() for start, end in pairs if start is not None and end is not None]
-    return sum(seconds) / len(seconds) if seconds else 0.0
-
-
 def _timing_averages(session: Session, start_dt: datetime, end_dt: datetime) -> dict[str, float]:
-    """Average matching/negotiation/settlement times for the period."""
-    # Matching time: request creation -> earliest match, one row per request.
-    match_pairs = session.execute(
-        select(TradeRequest.created_at, func.min(TradeMatch.created_at))
-        .join(TradeMatch, col(TradeMatch.request_id) == col(TradeRequest.request_id))
-        .where(TradeRequest.created_at >= start_dt, TradeRequest.created_at <= end_dt)
-        .group_by(TradeRequest.id)
-    ).all()
-    average_matching_time = _mean_seconds(match_pairs)
+    """Average matching/negotiation/settlement times for the period.
 
-    # Negotiation time: created -> completed (or last update while open).
-    negotiation_pairs = session.execute(
-        select(TradeNegotiation.created_at, TradeNegotiation.completed_at, TradeNegotiation.updated_at).where(
-            TradeNegotiation.created_at >= start_dt, TradeNegotiation.created_at <= end_dt
+    #3878 (MEM-TRADING-READS-1): the deltas are aggregated in SQL — the
+    previous version pulled every TradeRequest⋈TradeMatch group row, every
+    TradeNegotiation row and every TradeSettlement row in the window into
+    Python just to average a timestamp difference.
+    """
+    # Matching time: request creation -> earliest match, one row per request.
+    request_matches = (
+        select(
+            col(TradeRequest.created_at).label("request_created_at"),
+            func.min(col(TradeMatch.created_at)).label("first_match_at"),
         )
-    ).all()
-    average_negotiation_time = _mean_seconds(
-        [(created, completed or updated) for created, completed, updated in negotiation_pairs]
+        .join(TradeMatch, col(TradeMatch.request_id) == col(TradeRequest.request_id))
+        .where(col(TradeRequest.created_at) >= start_dt, col(TradeRequest.created_at) <= end_dt)
+        .group_by(col(TradeRequest.id))
+        .subquery()
+    )
+    average_matching_time = float(
+        session.execute(
+            select(
+                func.avg(
+                    _elapsed_seconds_expr(session, request_matches.c.request_created_at, request_matches.c.first_match_at)
+                )
+            )
+        ).scalar()
+        or 0.0
     )
 
-    # Settlement time: initiated -> completed.
-    settlement_pairs = session.execute(
-        select(TradeSettlement.initiated_at, TradeSettlement.completed_at).where(
-            TradeSettlement.initiated_at >= start_dt, TradeSettlement.initiated_at <= end_dt
-        )
-    ).all()
-    average_settlement_time = _mean_seconds(settlement_pairs)
+    # Negotiation time: created -> completed (or last update while open).
+    negotiation_end = func.coalesce(col(TradeNegotiation.completed_at), col(TradeNegotiation.updated_at))
+    average_negotiation_time = float(
+        session.execute(
+            select(func.avg(_elapsed_seconds_expr(session, col(TradeNegotiation.created_at), negotiation_end))).where(
+                col(TradeNegotiation.created_at) >= start_dt,
+                col(TradeNegotiation.created_at) <= end_dt,
+            )
+        ).scalar()
+        or 0.0
+    )
+
+    # Settlement time: initiated -> completed (open settlements have no
+    # end timestamp; func.avg skips the NULL deltas, matching the old
+    # _mean_seconds None-filter).
+    average_settlement_time = float(
+        session.execute(
+            select(
+                func.avg(_elapsed_seconds_expr(session, col(TradeSettlement.initiated_at), col(TradeSettlement.completed_at)))
+            ).where(
+                col(TradeSettlement.initiated_at) >= start_dt,
+                col(TradeSettlement.initiated_at) <= end_dt,
+            )
+        ).scalar()
+        or 0.0
+    )
 
     return {
         "average_matching_time": average_matching_time,
@@ -807,22 +849,40 @@ def _timing_averages(session: Session, start_dt: datetime, end_dt: datetime) -> 
 
 
 def _regional_histogram(session: Session, start_dt: datetime, end_dt: datetime) -> dict[str, int]:
-    """Region counts from buyer ``preferred_regions`` on period requests."""
-    regional_distribution: dict[str, int] = {}
-    for regions in (
-        session.execute(
-            select(TradeRequest.preferred_regions).where(
-                TradeRequest.created_at >= start_dt, TradeRequest.created_at <= end_dt
-            )
+    """Region counts from buyer ``preferred_regions`` on period requests.
+
+    #3878 (MEM-TRADING-READS-1): the JSON list column is un-nested in SQL
+    #(``json_each`` on SQLite, ``json_array_elements_text`` on PostgreSQL)
+    #and counted with GROUP BY — the previous version selected every
+    #``preferred_regions`` blob in the window and counted in Python.
+    """
+    params = {"start": start_dt, "end": end_dt}
+    # The window + json-type filter lives in an inner subquery so the
+    # set-returning unnest only ever sees array-typed rows — a flat
+    # ``FROM trade_requests, json_each(...)`` would invoke the SRF on rows
+    # the WHERE clause later discards (and error on non-array JSON).
+    if session.get_bind().dialect.name == "sqlite":
+        stmt = text(
+            "SELECT je.value AS region, COUNT(*) AS n "
+            "FROM ("
+            "  SELECT preferred_regions FROM trade_requests "
+            "  WHERE created_at >= :start AND created_at <= :end "
+            "  AND json_type(preferred_regions) = 'array'"
+            ") AS tr, json_each(tr.preferred_regions) AS je "
+            "GROUP BY je.value"
         )
-        .scalars()
-        .all()
-    ):
-        if isinstance(regions, list):
-            for region in regions:
-                key = str(region)
-                regional_distribution[key] = regional_distribution.get(key, 0) + 1
-    return regional_distribution
+    else:
+        stmt = text(
+            "SELECT r.region, COUNT(*) AS n "
+            "FROM ("
+            "  SELECT preferred_regions FROM trade_requests "
+            "  WHERE created_at >= :start AND created_at <= :end "
+            "  AND json_typeof(preferred_regions) = 'array'"
+            ") AS tr "
+            "CROSS JOIN LATERAL json_array_elements_text(tr.preferred_regions) AS r(region) "
+            "GROUP BY r.region"
+        )
+    return {str(region): int(n) for region, n in session.execute(stmt, params).all()}
 
 
 @router.get("/analytics")
@@ -847,11 +907,18 @@ def get_trading_analytics(
             end_dt = _parse_period_bound(end_date)
     except ValueError as e:
         raise HTTPException(status_code=422, detail=f"invalid date parameter: {e}") from e
+    if not start_dt:
+        start_dt = datetime.now(UTC) - timedelta(days=30)
+    if not end_dt:
+        end_dt = datetime.now(UTC)
+    # #3878: reject oversized windows as a client error — raised before the
+    # try so it is not swallowed into a 500 by the broad except below.
+    if end_dt - start_dt > timedelta(days=MAX_ANALYTICS_WINDOW_DAYS):
+        raise HTTPException(
+            status_code=422,
+            detail=f"analytics window exceeds the maximum of {MAX_ANALYTICS_WINDOW_DAYS} days",
+        )
     try:
-        if not start_dt:
-            start_dt = datetime.now(UTC) - timedelta(days=30)
-        if not end_dt:
-            end_dt = datetime.now(UTC)
         sql_start = _db_naive_utc(start_dt)
         sql_end = _db_naive_utc(end_dt)
 
