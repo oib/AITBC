@@ -834,6 +834,9 @@ async def _find_contract_id(mgr: _er.Any, job_id: str) -> str | None:
     """Find contract_id by job_id, loading from DB if missing."""
     for cid, contract in mgr.escrow_contracts.items():
         if contract.job_id == job_id:
+            note_read = getattr(mgr, "note_contract_read", None)
+            if note_read is not None:
+                note_read(str(cid))
             return str(cid)
     # Load from DB on demand before giving up.
     try:
