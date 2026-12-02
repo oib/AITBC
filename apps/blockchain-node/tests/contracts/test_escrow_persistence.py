@@ -109,6 +109,20 @@ class TestEscrowManagerPersistence:
         assert contract is not None
         assert contract.amount == Decimal(5)
 
+    def test_lazy_loaded_terminal_contracts_are_bounded(self, escrow_engine, session):
+        """Read-through loading may keep terminal rows for idempotency, but not without a bound (#3821)."""
+        manager = EscrowManager(terminal_cache_limit=1)
+        _insert_escrow(session, "job-terminal-cache-1", refunded_at=datetime.now(UTC))
+        _insert_escrow(session, "job-terminal-cache-2", refunded_at=datetime.now(UTC))
+
+        first = asyncio.run(manager.get_or_load_contract("job-terminal-cache-1"))
+        second = asyncio.run(manager.get_or_load_contract("job-terminal-cache-2"))
+
+        assert first is not None and second is not None
+        assert first.contract_id not in manager.escrow_contracts
+        assert second.contract_id in manager.escrow_contracts
+        assert len(manager.escrow_contracts) == 1
+
 
 @pytest.mark.unit
 class TestEscrowRefundRoute:

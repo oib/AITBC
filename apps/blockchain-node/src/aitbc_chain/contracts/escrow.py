@@ -7,6 +7,7 @@ Handles automated payment holding and release for AI job market
 
 import hashlib
 import time
+from collections import OrderedDict
 from dataclasses import dataclass
 from datetime import datetime, timedelta
 from decimal import Decimal, ROUND_HALF_UP
@@ -75,6 +76,14 @@ class EscrowState(Enum):
     RELEASED = "released"
     REFUNDED = "refunded"
     EXPIRED = "expired"
+
+
+# States with no outgoing transition in this manager. JOB_COMPLETED is
+# deliberately absent: it is the state release_payment settles from, not a
+# terminal state. Terminal contracts are still cached briefly for settlement
+# idempotency and status reads, but their number must stay bounded (#3821).
+TERMINAL_ESCROW_STATES = frozenset({EscrowState.RESOLVED, EscrowState.RELEASED, EscrowState.REFUNDED, EscrowState.EXPIRED})
+DEFAULT_TERMINAL_CACHE_LIMIT = 10_000
 
 
 class DisputeReason(Enum):
@@ -519,10 +528,19 @@ def promote_settled_row_from_chain(session: Any, record: Escrow) -> bool:
 class EscrowManager:
     """Manages escrow contracts for AI job market"""
 
-    def __init__(self) -> None:
+    def __init__(self, terminal_cache_limit: int = DEFAULT_TERMINAL_CACHE_LIMIT) -> None:
+        if terminal_cache_limit < 1:
+            raise ValueError("terminal_cache_limit must be at least 1")
         self.escrow_contracts: dict[str, EscrowContract] = {}
         self.active_contracts: set[str] = set()
         self.disputed_contracts: set[str] = set()
+        # Terminal entries are useful for a short while: refund/release retries
+        # and status reads consult them. Without a bound they nevertheless pin
+        # every quote snapshot, milestone and evidence object for the process
+        # lifetime. This order indexes only terminal entries; active contracts
+        # are not evicted by it (#3821).
+        self.terminal_cache_limit = terminal_cache_limit
+        self._terminal_cache_order: OrderedDict[str, None] = OrderedDict()
         self.default_fee_rate = Decimal("0.025")
         self.max_contract_duration = MAX_CONTRACT_DURATION_SECONDS
         self.dispute_timeout = 86400 * 7
@@ -531,6 +549,41 @@ class EscrowManager:
         self.min_milestone_amount = Decimal("0.01")
         self.max_milestones = 10
         self.verification_timeout = 86400
+
+    def _track_terminal_cache_entry(self, contract_id: str, contract: EscrowContract) -> None:
+        """Track a terminal cached contract and evict the least-recently-read overflow.
+
+        ``escrow_contracts`` deliberately remains a plain dict: active escrows are
+        working state, not cache overflow candidates. Terminal entries are the
+        bounded read-through cache. The state machine mutates existing objects,
+        so every transition into a terminal state must pass through here; reads
+        can pass through ``note_contract_read`` to refresh recency.
+        """
+        if contract.state not in TERMINAL_ESCROW_STATES:
+            self._terminal_cache_order.pop(contract_id, None)
+            return
+        if contract_id in self._terminal_cache_order:
+            self._terminal_cache_order.move_to_end(contract_id)
+        else:
+            self._terminal_cache_order[contract_id] = None
+        while len(self._terminal_cache_order) > self.terminal_cache_limit:
+            evict_id, _ = self._terminal_cache_order.popitem(last=False)
+            cached = self.escrow_contracts.get(evict_id)
+            # The refund retry path can reset a residue-marked REFUNDED object to
+            # FUNDED without rebuilding it. Such an id may still be in the order;
+            # it is stale ordering metadata, never a reason to evict active state.
+            if cached is None or cached.state not in TERMINAL_ESCROW_STATES:
+                continue
+            self.escrow_contracts.pop(evict_id, None)
+            self.active_contracts.discard(evict_id)
+            self.disputed_contracts.discard(evict_id)
+            log_info(f"Evicted terminal contract from the bounded cache: {evict_id}")
+
+    def note_contract_read(self, contract_id: str) -> None:
+        """Refresh terminal-cache recency for a contract read by contract id."""
+        contract = self.escrow_contracts.get(contract_id)
+        if contract is not None:
+            self._track_terminal_cache_entry(contract_id, contract)
 
     async def create_contract(
         self,
@@ -611,6 +664,7 @@ class EscrowManager:
                 energy_fee_basis_points=energy_fee_basis_points,
             )
             self.escrow_contracts[contract_id] = contract
+            self._track_terminal_cache_entry(contract_id, contract)
             log_info(f"Escrow contract created: {contract_id} for job {job_id}")
             return (True, "Contract created successfully", contract_id)
         except Exception as e:  # noqa: BLE001 - contract boundary reports failure to caller
@@ -698,6 +752,7 @@ class EscrowManager:
                         lock_tx_hash=record.lock_tx_hash,
                     )
                     self.escrow_contracts[contract_id] = contract
+                    self._track_terminal_cache_entry(contract_id, contract)
                     self.active_contracts.add(contract_id)
                     logger.info("Loaded escrow contract %s for job %s from DB", contract_id, record.job_id)
         except _ESCROW_DB_ERRORS as e:
@@ -847,7 +902,8 @@ class EscrowManager:
             lock_tx_hash=record.lock_tx_hash,
         )
         self.escrow_contracts[contract_id] = contract
-        if state not in {EscrowState.RELEASED, EscrowState.REFUNDED}:
+        self._track_terminal_cache_entry(contract_id, contract)
+        if state not in TERMINAL_ESCROW_STATES:
             self.active_contracts.add(contract_id)
         return contract
 
@@ -855,6 +911,7 @@ class EscrowManager:
         """Find a contract by job_id, loading from DB if not in memory."""
         for contract in self.escrow_contracts.values():
             if contract.job_id == job_id:
+                self.note_contract_read(contract.contract_id)
                 return contract
         try:
             from ..database import session_scope
@@ -1065,6 +1122,7 @@ class EscrowManager:
 
         contract.state = EscrowState.RELEASED
         self.active_contracts.discard(contract_id)
+        self._track_terminal_cache_entry(contract_id, contract)
         log_info(f"Payment released for contract: {contract_id} - billed {billable} of {total_milestone_amount}")
         return (True, "Payment released successfully")
 
@@ -1087,6 +1145,7 @@ class EscrowManager:
         self.escrow_contracts.pop(contract_id, None)
         self.active_contracts.discard(contract_id)
         self.disputed_contracts.discard(contract_id)
+        self._terminal_cache_order.pop(contract_id, None)
         if known:
             log_info(f"Evicted unsettled contract from the cache: {contract_id}")
         return known
@@ -1140,6 +1199,7 @@ class EscrowManager:
         contract.refunded_amount += client_refund
         self.disputed_contracts.discard(contract_id)
         self.active_contracts.discard(contract_id)
+        self._track_terminal_cache_entry(contract_id, contract)
         log_info(f"Dispute resolved for contract: {contract_id} - Winner: {winner}")
         return (True, "Dispute resolved successfully")
 
@@ -1157,6 +1217,7 @@ class EscrowManager:
         contract.refunded_amount = refund_amount
         self.active_contracts.discard(contract_id)
         self.disputed_contracts.discard(contract_id)
+        self._track_terminal_cache_entry(contract_id, contract)
         log_info(f"Contract refunded: {contract_id} - Amount: {refund_amount}")
         return (True, "Contract refunded successfully")
 
@@ -1174,11 +1235,15 @@ class EscrowManager:
         contract.state = EscrowState.EXPIRED
         self.active_contracts.discard(contract_id)
         self.disputed_contracts.discard(contract_id)
+        self._track_terminal_cache_entry(contract_id, contract)
         return (True, "Contract expired successfully")
 
     async def get_contract_info(self, contract_id: str) -> EscrowContract | None:
         """Get contract information"""
-        return self.escrow_contracts.get(contract_id)
+        contract = self.escrow_contracts.get(contract_id)
+        if contract is not None:
+            self.note_contract_read(contract_id)
+        return contract
 
     async def get_contracts_by_client(self, client_address: str) -> list[EscrowContract]:
         """Get contracts for specific client"""
@@ -1290,6 +1355,7 @@ class EscrowManager:
                 completed_amount += milestone.get("amount", Decimal("0"))
         refund_amount = contract.amount - completed_amount - contract.released_amount
         contract.refunded_amount = refund_amount
+        self._track_terminal_cache_entry(contract_id, contract)
         return (True, f"Job failed, refund amount: {refund_amount}")
 
     async def reassign_job(self, contract_id: str, new_agent_address: str) -> tuple[bool, str]:
@@ -1322,6 +1388,7 @@ class EscrowManager:
         contract.state = EscrowState.REFUNDED
         self.active_contracts.discard(contract_id)
         self.disputed_contracts.discard(contract_id)
+        self._track_terminal_cache_entry(contract_id, contract)
         return (True, refund_amount)
 
     async def process_partial_payment(self, contract_id: str) -> tuple[Decimal, Decimal]:
