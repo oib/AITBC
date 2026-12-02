@@ -205,10 +205,16 @@ def slashing_event_record(event: SlashingEvent) -> dict:
 
 
 def _max_events_per_height() -> int:
-    """``slashing_max_events_per_height`` (0 = unbounded, the legacy behaviour)."""
-    from ..config import settings
+    """``slashing_max_events_per_height`` (0 = unbounded, the explicit legacy opt-out).
 
-    return int(getattr(settings, "slashing_max_events_per_height", 0) or 0)
+    The shipped default is the named bounded default from ``config_consensus`` —
+    not zero — even when a settings object lacks the attribute (for example a
+    mixed-version test double). Only an explicit configured 0 disables the cap.
+    """
+    from ..config import settings
+    from ..config_consensus import DEFAULT_SLASHING_MAX_EVENTS_PER_HEIGHT
+
+    return int(getattr(settings, "slashing_max_events_per_height", DEFAULT_SLASHING_MAX_EVENTS_PER_HEIGHT) or 0)
 
 
 def _height_key(event: SlashingEvent) -> tuple[str, str, int]:
@@ -242,10 +248,64 @@ def cap_history_per_height(events: list[SlashingEvent], cap: int) -> list[Slashi
 
 
 def _persist_max_per_validator() -> int:
-    """``slashing_history_persist_max_per_validator`` (0 = unbounded, legacy)."""
+    """``slashing_history_persist_max_per_validator`` (0 = unbounded, explicit opt-out)."""
     from ..config import settings
+    from ..config_consensus import DEFAULT_SLASHING_HISTORY_PERSIST_MAX_PER_VALIDATOR
 
-    return int(getattr(settings, "slashing_history_persist_max_per_validator", 0) or 0)
+    return int(
+        getattr(settings, "slashing_history_persist_max_per_validator", DEFAULT_SLASHING_HISTORY_PERSIST_MAX_PER_VALIDATOR)
+        or 0
+    )
+
+
+def _fold_pruned_summary(summary: dict[str, dict], validator: str, dropped_keys: list[str]) -> None:
+    """Fold one batch of dropped dedup keys into a validator's count/digest."""
+    if not dropped_keys:
+        return
+    keys = sorted(dropped_keys)
+    prev = summary.get(validator, {"count": 0, "digest": ""})
+    digest = hashlib.sha256((prev["digest"] + "".join(keys)).encode()).hexdigest()
+    summary[validator] = {"count": prev["count"] + len(keys), "digest": digest}
+
+
+def prune_expired_advisory_events(
+    events: list[SlashingEvent], min_block_height: int | None, summary: dict[str, dict] | None = None
+) -> tuple[list[SlashingEvent], dict[str, dict]]:
+    """Drop expired unsigned advisory DOUBLE_SIGN records; summarise the rest (#3822).
+
+    ``min_block_height`` is exclusive: events at or above it are retained. Only a
+    record that is all three of (a) DOUBLE_SIGN, (b) unlevied and (c) unsigned may
+    be age-pruned. The on-chain TTL expires only DOUBLE_SIGN evidence; levied events
+    are the audit record of an executed penalty (#2127); and signature-bearing events
+    are the only records that can satisfy the armed deactivation evidence gate. The
+    TTL is chain-parameter controlled and may be changed later, so this local cache
+    deliberately keeps verifiable evidence even after the current horizon rather than
+    making a one-way deletion of the only useful proof. Unsigned advisories can never
+    satisfy that gate; once they are beyond TTL plus the caller's reorg margin they
+    are memory pressure, not consensus evidence.
+    """
+    from aitbc.crypto.signature_recovery import canonical_address
+
+    out_summary = {k: dict(v) for k, v in (summary or {}).items()}
+    if min_block_height is None:
+        return events, out_summary
+    kept: list[SlashingEvent] = []
+    dropped: dict[str, list[str]] = {}
+    for event in events:
+        prunable = (
+            event.condition is SlashingCondition.DOUBLE_SIGN
+            and event.block_height < min_block_height
+            and not event.is_applied
+            and event_signature_evidence(event) is None
+        )
+        if not prunable:
+            kept.append(event)
+            continue
+        validator = canonical_address(event.validator_address)
+        dropped.setdefault(validator, []).append(_equivocation_dedup_key(event))
+    for validator, keys in dropped.items():
+        _fold_pruned_summary(out_summary, validator, keys)
+    return kept, out_summary
 
 
 def bound_history_per_validator(
@@ -278,11 +338,8 @@ def bound_history_per_validator(
         room = max(limit - len(levied), 0)
         kept = levied + (signed[::-1] + unsigned[::-1])[:room]
         keep.update(id(e) for e in kept)
-        dropped = sorted(_equivocation_dedup_key(e) for e in bucket if id(e) not in keep)
-        if dropped:
-            prev = out_summary.get(validator, {"count": 0, "digest": ""})
-            digest = hashlib.sha256((prev["digest"] + "".join(dropped)).encode()).hexdigest()
-            out_summary[validator] = {"count": prev["count"] + len(dropped), "digest": digest}
+        dropped = [_equivocation_dedup_key(e) for e in bucket if id(e) not in keep]
+        _fold_pruned_summary(out_summary, validator, dropped)
     return [e for e in events if id(e) in keep], out_summary
 
 

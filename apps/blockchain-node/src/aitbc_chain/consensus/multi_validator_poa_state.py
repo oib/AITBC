@@ -693,6 +693,58 @@ class _StateMixin:
             logger.error("Failed to load consensus state for %s: %s", self.chain_id, e)
             return self._load_validator_set_from_settings()
 
+    def _slashing_evidence_retention_floor(self, session: Session) -> int | None:
+        """Exclusive height floor for expired advisory slashing records (#3822).
+
+        The only evidence-expiry horizon consensus defines is the chain parameter
+        ``validator_deactivation_evidence_ttl_blocks``: when it is unset there is no
+        expiry horizon, so this returns None and nothing is age-pruned. When armed,
+        the floor additionally retreats by ``consensus_slashing_evidence_finality_depth``
+        so a reorg inside the finality horizon cannot make an already-pruned record
+        unexpired again. Events exactly at the returned height are retained; strictly
+        lower unsigned advisory DOUBLE_SIGN events are beyond TTL + margin.
+        """
+        from sqlalchemy import func
+        from sqlmodel import select
+
+        try:
+            head = session.exec(select(func.max(Block.height)).where(Block.chain_id == self.chain_id)).first()
+            if head is None:
+                return None
+            from ..state.state_transition import _chain_parameter_value
+
+            raw_ttl = _chain_parameter_value(session, self.chain_id, "validator_deactivation_evidence_ttl_blocks", head)
+            if raw_ttl is None:
+                return None
+            try:
+                ttl = int(str(raw_ttl).strip())
+            except ValueError:
+                return None  # malformed resolves to no expiry, exactly like the apply gate
+            if ttl <= 0:
+                return None
+            depth = max(0, int(getattr(settings, "consensus_slashing_evidence_finality_depth", 10) or 0))
+            return head - ttl - depth
+        except (SQLAlchemyError, OSError, RuntimeError, ValueError, TypeError, AttributeError, KeyError) as e:
+            # Retention pruning is an optimisation. A lookup failure must never turn
+            # a state load into a failure — and failing closed here means keeping data.
+            logger.warning("Slashing evidence-retention floor lookup failed for %s: %s", self.chain_id, e)
+            return None
+
+    @staticmethod
+    def _apply_slashing_evidence_horizon(
+        events: list[Any], summary: dict[str, dict], floor: int | None
+    ) -> tuple[list[Any], dict[str, dict]]:
+        """Apply the advisory-only horizon prune and count it (#3822)."""
+        from ..metrics import metrics_registry
+        from .slashing import prune_expired_advisory_events
+
+        before = len(events)
+        kept, out_summary = prune_expired_advisory_events(events, floor, summary)
+        pruned = before - len(kept)
+        if pruned:
+            metrics_registry.increment("slashing_events_evidence_horizon_pruned_total", pruned)
+        return kept, out_summary
+
     def _load_slashing_history(self, session: Any, model: Any, fingerprint: tuple[Any, Any]) -> None:
         """Restore the persisted slashing history, parsing only when the row changed.
 
@@ -700,20 +752,33 @@ class _StateMixin:
         ``updated_at`` on every write, so an equal fingerprint means the stored
         blob is byte-for-byte the one parsed last time (#2143). The cache holds
         the capped parse result; a hit hands the manager a fresh list copy.
+
+        The cached list is deliberately retained: it is a shallow list of references
+        to the same SlashingEvent objects, not a deep second copy of the evidence
+        payloads, and it is what lets an unchanged 67 MB row restore list membership
+        after caller mutation without parsing the blob again (pinned in
+        test_load_state_blob_2143). Removing it would not eliminate duplicate event
+        objects — there are none — but would remove that cache-hit guarantee.
         """
         import json
 
         from .slashing import _max_events_per_height, cap_history_per_height
 
         cap = _max_events_per_height()
+        floor = self._slashing_evidence_retention_floor(session)
         cached = getattr(self, "_slashing_load_cache", None)
         if cached is not None and cached[0] == (fingerprint, cap):
-            self._slashing_manager.slashing_events = list(cached[1])
-            self._slashing_manager.pruned_summary = dict(cached[2])
+            events = list(cached[1])
+            summary = dict(cached[2])
+            events, summary = self._apply_slashing_evidence_horizon(events, summary, floor)
+            self._slashing_manager.slashing_events = events
+            self._slashing_manager.pruned_summary = summary
+            self._slashing_load_cache = ((fingerprint, cap), list(events), dict(summary))
             return
         raw = session.query(model.slashing_events_json).filter(model.chain_id == self.chain_id).scalar()
         records, summary = self._split_pruned_summary(json.loads(raw) if raw else [])
         events = cap_history_per_height(self._parse_slashing_events(records), cap)
+        events, summary = self._apply_slashing_evidence_horizon(events, summary, floor)
         self._slashing_manager.pruned_summary = summary
         self._slashing_manager.slashing_events = events
         self._slashing_load_cache = ((fingerprint, cap), list(events), dict(summary))
