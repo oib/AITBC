@@ -14,13 +14,9 @@ from aitbc.security import RateLimiter
 
 from ..config import settings
 from ..gossip import (
-    BroadcastGossipBackend,
     GossipBackend,
     GossipBroker,
-    InMemoryGossipBackend,
-    MeshGossipBackend,
     TopicSubscription,
-    WebsocketGossipBackend,
     gossip_broker,
 )
 from ..gossip._internal import _message_id, _peer_name, bounded_topic_label
@@ -278,6 +274,12 @@ def _topic_targets_other_chain(topic: str, chain_id: str) -> bool:
 
 def _backend_from_url(url: str, chain_id: str | None = None) -> GossipBackend | None:
     """Build a gossip backend from a ``GOSSIP_BACKENDS`` URL by scheme."""
+    # #3857: backend modules are imported lazily — only the scheme actually
+    # configured pulls in its heavy dependency (redis / websockets).
+    from ..gossip.backends.broadcast import BroadcastGossipBackend
+    from ..gossip.backends.in_memory import InMemoryGossipBackend
+    from ..gossip.backends.websocket import WebsocketGossipBackend
+
     scheme = url.split("://", 1)[0].lower() if "://" in url else url.strip().lower()
     if scheme in {"redis", "rediss"}:
         return BroadcastGossipBackend(url)
@@ -298,6 +300,9 @@ def _backend_for_chain(chain_id: str) -> GossipBackend | None:
     unserved — a mesh backend cannot be built without its local bus, and
     falling back to the default backend would leak topics across chains.
     """
+    from ..gossip.backends.mesh import MeshGossipBackend
+    from ..gossip.backends.websocket import WebsocketGossipBackend
+
     local_url = settings.gossip_backend_map().get(chain_id)
     peer_urls = settings.mesh_peer_urls_for_chain(chain_id)
     if not local_url:
