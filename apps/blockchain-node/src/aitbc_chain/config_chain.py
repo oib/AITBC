@@ -184,6 +184,14 @@ class SyncConfig(BaseModel):
     # Island inactive threshold in seconds (v0.6.3).
     island_inactive_threshold: int = 600
 
+    # Island/bridge mutation bounds (#3876 MEM-NETWORK-LEAKS-1). The serving
+    # RPC process never runs the island manager background tasks, so these
+    # caps are the only bound on API-keyed /islands/join and
+    # /islands/bridge growth (persisted to the shared islands.json).
+    max_island_memberships: int = 64
+    max_island_chain_ids: int = 16
+    max_bridge_requests: int = 1024
+
     # Gossip topic migration (v0.6.3).
     gossip_tx_topic_v1: str = "transactions"
     gossip_tx_topic_v2_template: str = "transactions.{chain_id}"
@@ -305,6 +313,11 @@ class SyncConfig(BaseModel):
     # Format: "chain_id:offset,chain_id:offset,..."
     # Env var: CHAIN_PORT_OFFSETS
     chain_port_offsets: str = ""
+
+    # Max chain instances tracked by MultiChainManager (#3876
+    # MEM-NETWORK-LEAKS-1). Terminal (STOPPED/ERROR) entries are evicted
+    # oldest-first once the map exceeds this bound.
+    max_chain_instances: int = 32
 
     # Multi-chain startup retry config (v0.6.4).
     # Main chain fails fast; secondary chains retry with exponential backoff.

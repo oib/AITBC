@@ -7,6 +7,7 @@ import asyncio
 import fcntl
 import json
 import os
+import re
 import time
 import uuid
 from collections.abc import Iterator
@@ -25,6 +26,19 @@ from ..atomic_file import atomic_write_text
 from ..config import settings
 
 logger = get_logger(__name__)
+
+# Island/chain identifiers are persisted to islands.json and used as
+# database directory names, so API-keyed join/bridge callers must not be
+# able to mint path-traversal strings, empty keys, or unbounded values
+# (#3876 MEM-NETWORK-LEAKS-1). Conservative charset: alnum start, then
+# alnum/./_/- — covers UUIDs, ``ait-<island8>`` chain ids and dotted
+# island names while rejecting ``/``, ``\``, whitespace and ``..`` tricks.
+_SAFE_ID_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$")
+
+
+def _is_safe_id(value: str) -> bool:
+    """True when *value* is a bounded, path-safe island/chain identifier."""
+    return isinstance(value, str) and bool(_SAFE_ID_RE.match(value)) and ".." not in value
 
 
 class IslandStatus(Enum):
@@ -285,9 +299,34 @@ class IslandManager:
         if not chain_ids:
             logger.warning("Cannot join island %s with empty chain_ids", island_id)
             return False
+        # #3876: the serving RPC process never runs the island background
+        # tasks, so join_island is the only gate before memberships are
+        # persisted to the shared islands.json — validate ids and cap both
+        # the per-join chain list and the total membership count here.
+        if not _is_safe_id(island_id):
+            logger.warning("Refusing join: invalid island_id %r", island_id)
+            return False
+        max_chain_ids = int(getattr(settings, "max_island_chain_ids", 16))
+        if len(chain_ids) > max_chain_ids or any(not _is_safe_id(c) for c in chain_ids):
+            logger.warning(
+                "Refusing join to island %s: invalid or too many chain_ids (%d > %d or bad chars)",
+                island_id,
+                len(chain_ids),
+                max_chain_ids,
+            )
+            return False
         with self._state_transaction():
             if island_id in self.islands:
                 logger.warning("Already member of island %s", island_id)
+                return False
+            max_memberships = int(getattr(settings, "max_island_memberships", 64))
+            if len(self.islands) >= max_memberships:
+                logger.warning(
+                    "Refusing join to island %s: membership cap reached (%d >= %d)",
+                    island_id,
+                    len(self.islands),
+                    max_memberships,
+                )
                 return False
             self.islands[island_id] = IslandMembership(
                 island_id=island_id,
@@ -345,6 +384,9 @@ class IslandManager:
     def request_bridge(self, target_island_id: str) -> str:
         """Request bridge to another island"""
         self._refresh()
+        if not _is_safe_id(target_island_id):
+            logger.warning("Refusing bridge request: invalid target island_id %r", target_island_id)
+            return ""
         if target_island_id in self.islands:
             logger.warning("Already member of island %s", target_island_id)
             return ""
@@ -358,15 +400,48 @@ class IslandManager:
             status="pending",
         )
         self.bridge_requests[request_id] = request
+        self._cap_bridge_requests()
         logger.info("Requested bridge to island %s (request_id: %s)", target_island_id, request_id)
         return request_id
 
+    def _cap_bridge_requests(self) -> None:
+        """Bound ``bridge_requests``: evict the oldest rows past the cap.
+
+        The serving RPC process never runs ``_bridge_request_monitor``, so
+        without this bound API-keyed ``/islands/bridge`` calls grow the dict
+        forever (#3876).
+        """
+        max_requests = int(getattr(settings, "max_bridge_requests", 1024))
+        excess = len(self.bridge_requests) - max_requests
+        if excess <= 0:
+            return
+        oldest = sorted(self.bridge_requests.items(), key=lambda item: item[1].timestamp)
+        for req_id, _request in oldest[:excess]:
+            del self.bridge_requests[req_id]
+        logger.warning("Evicted %d oldest bridge requests (cap %d)", excess, max_requests)
+
+    def _expire_bridge_requests(self, current_time: float) -> int:
+        """Delete bridge requests older than ``bridge_request_expiry``.
+
+        Applies to every status, not just ``pending`` — terminal rows are
+        already removed on approve/reject, but a status written by an older
+        build must not persist forever either. Returns the evicted count.
+        """
+        expiry = float(getattr(settings, "bridge_request_expiry", 3600))
+        expired = [req_id for req_id, req in self.bridge_requests.items() if current_time - req.timestamp > expiry]
+        for req_id in expired:
+            del self.bridge_requests[req_id]
+        return len(expired)
+
     def approve_bridge_request(self, request_id: str) -> bool:
         """Approve a bridge request"""
-        if request_id not in self.bridge_requests:
+        # Terminal rows are deleted, not kept: the monitor does not run in
+        # the serving RPC process, so anything left behind leaks forever
+        # (#3876).
+        request = self.bridge_requests.pop(request_id, None)
+        if request is None:
             logger.warning("Unknown bridge request %s", request_id)
             return False
-        request = self.bridge_requests[request_id]
         request.status = "approved"
         bridge_chain_id = f"bridge-{request.target_island_id[:8]}"
         self.join_island(
@@ -381,10 +456,10 @@ class IslandManager:
 
     def reject_bridge_request(self, request_id: str) -> bool:
         """Reject a bridge request"""
-        if request_id not in self.bridge_requests:
+        request = self.bridge_requests.pop(request_id, None)
+        if request is None:
             logger.warning("Unknown bridge request %s", request_id)
             return False
-        request = self.bridge_requests[request_id]
         request.status = "rejected"
         logger.info("Rejected bridge request %s from island %s", request_id, request.source_island_id)
         return True
@@ -439,15 +514,9 @@ class IslandManager:
         """Monitor bridge requests and handle timeouts"""
         while self.running:
             try:
-                current_time = time.time()
-                expired_requests = [
-                    req_id
-                    for req_id, req in self.bridge_requests.items()
-                    if current_time - req.timestamp > 3600 and req.status == "pending"
-                ]
-                for req_id in expired_requests:
-                    del self.bridge_requests[req_id]
-                    logger.info("Removed expired bridge request %s", req_id)
+                expired = self._expire_bridge_requests(time.time())
+                if expired:
+                    logger.info("Removed %d expired bridge requests", expired)
                 await asyncio.sleep(60)
             except (OSError, ValueError, TypeError, RuntimeError, AttributeError, LookupError) as e:
                 logger.error("Bridge request monitor error: %s", e)

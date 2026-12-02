@@ -581,15 +581,17 @@ def get_logs_route(request: Request, logs_request: GetLogsRequest, chain_id: str
 
 
 @router.post("/chains/start", summary="Start a secondary chain (v0.6.4)", dependencies=[Depends(verify_rpc_api_key)])
-async def start_chain_route(request: ChainActionRequest) -> ChainActionResponse:
+@rate_limit(rate=10, per=60)
+async def start_chain_route(request: Request, body: ChainActionRequest) -> ChainActionResponse:
     """Start a secondary chain instance via MultiChainManager"""
-    return await start_chain(request)
+    return await start_chain(body)
 
 
 @router.post("/chains/stop", summary="Stop a secondary chain (v0.6.4)", dependencies=[Depends(verify_rpc_api_key)])
-async def stop_chain_route(request: ChainActionRequest) -> ChainActionResponse:
+@rate_limit(rate=10, per=60)
+async def stop_chain_route(request: Request, body: ChainActionRequest) -> ChainActionResponse:
     """Stop a secondary chain instance via MultiChainManager"""
-    return await stop_chain(request)
+    return await stop_chain(body)
 
 
 @router.get("/chains", summary="List all chain instances (v0.6.4)", dependencies=[Depends(verify_rpc_fleet_read_key)])
