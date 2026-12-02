@@ -389,9 +389,91 @@ document.addEventListener('DOMContentLoaded', function() {
     fetchNetworkStats();
 });
 
+// Provider reputation (#3135 REP-SERVE-1): the measured subscores endpoint
+// on coordinator-api is authoritative. The legacy explorer activity count
+// stays only as the rollout fallback for when the subscores read itself
+// fails (network error, non-2xx, coordinator not deployed yet) — an ok
+// response with performance_score null is insufficient data, not a reason
+// to fall back.
+const PROVIDER_SUBSCORE_FIELDS = [
+    ['success_rate', 'success'],
+    ['settlement_rate', 'settlement'],
+    ['exec_time', 'exec_time'],
+    ['uptime', 'uptime'],
+    ['verified_hw', 'verified_hw'],
+];
+
+// Same bands the legacy explorer level used, applied to performance_score.
+function subscoreBand(score) {
+    if (score >= 80) return 'Elite';
+    if (score >= 60) return 'Trusted';
+    if (score >= 40) return 'Established';
+    if (score >= 20) return 'Growing';
+    return 'New';
+}
+
+function subscoreIsOk(sub) {
+    return !!sub && sub.status === 'ok' && sub.score != null && isFinite(Number(sub.score));
+}
+
+function subscoreSamples(sub) {
+    return sub && isFinite(Number(sub.samples)) ? Number(sub.samples) : 0;
+}
+
+// Compact title tooltip: only ok subscores plus a count of the thin ones.
+function subscoreTooltip(data) {
+    const parts = [];
+    let thin = 0;
+    PROVIDER_SUBSCORE_FIELDS.forEach(([field, label]) => {
+        const sub = data[field];
+        if (subscoreIsOk(sub)) {
+            parts.push(`${label} ${Number(sub.score).toFixed(1)} (${subscoreSamples(sub)})`);
+        } else {
+            thin += 1;
+        }
+    });
+    let tip = parts.length ? parts.join(' · ') : 'no measurable subscores';
+    tip += ' — measured subscores, not activity';
+    if (thin) tip += `; ${thin} with insufficient data`;
+    return tip;
+}
+
+function renderSubscoresBadge(el, data) {
+    const scoreEl = el.querySelector('.rep-score');
+    const levelEl = el.querySelector('.rep-level');
+    const score = data.performance_score;
+    if (score == null || !isFinite(Number(score))) {
+        if (scoreEl) scoreEl.textContent = '—';
+        if (levelEl) {
+            levelEl.textContent = 'Insufficient data';
+            levelEl.className = 'rep-level';
+        }
+    } else {
+        const n = Number(score);
+        if (scoreEl) scoreEl.textContent = n.toFixed(1);
+        if (levelEl) {
+            const band = subscoreBand(n);
+            levelEl.textContent = band;
+            levelEl.className = 'rep-level rep-' + band.toLowerCase();
+        }
+    }
+    el.title = subscoreTooltip(data);
+}
+
 // Fetch and display provider reputation
 async function fetchReputation(providerId, elementId) {
     if (!providerId) return;
+    const r = await readJson(`/v1/reputation/provider/${encodeURIComponent(providerId)}/subscores`);
+    if (r.ok && r.data && typeof r.data === 'object') {
+        const el = document.getElementById(elementId);
+        if (el) renderSubscoresBadge(el, r.data);
+        return;
+    }
+    await fetchReputationLegacy(providerId, elementId);
+}
+
+// Legacy fallback: on-chain activity count from the explorer API.
+async function fetchReputationLegacy(providerId, elementId) {
     try {
         const response = await fetch(`/explorer-api/api/analytics/provider-reputation/${encodeURIComponent(providerId)}?chain_id=${window.AITBC_CONFIG.chainId}`);
         if (!response.ok) throw new Error('HTTP ' + response.status);

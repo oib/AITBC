@@ -102,7 +102,12 @@
         if (p.hardware || p.gpu_model) {
             rows += '<p class="endpoint-note">Hardware: ' + escapeHtml([p.hardware, p.gpu_model].filter(Boolean).join(' · ')) + '</p>';
         }
-        return '<div class="card" style="margin-bottom:1rem">' +
+        // #3135: lazy measured-reputation line — only agents with a bound
+        // wallet get a fetch (agent_id fallback would double request count).
+        var repKey = agent.identity_address || '';
+        var repAttrs = repKey ? ' data-rep-key="' + escapeHtml(repKey) + '"' : '';
+        var repLine = repKey ? '<p class="endpoint-note measured-rep-line" data-rep-line hidden></p>' : '';
+        return '<div class="card" style="margin-bottom:1rem"' + repAttrs + '>' +
             '<h3><a href="/agent.html?id=' + encodeURIComponent(agent.agent_id) + '">' + escapeHtml(profileName(agent)) + '</a> ' + statusBadge(agent.status) + ' ' + verifiedBadge(agent) + '</h3>' +
             '<p class="endpoint-note">' + escapeHtml(agent.agent_type || '') +
             (agent.island_id ? ' · island ' + escapeHtml(agent.island_id) : '') +
@@ -111,6 +116,7 @@
             '<p><strong>Capabilities:</strong> ' + chipList(agent.capabilities) + '</p>' +
             '<p><strong>Services:</strong> ' + chipList(agent.services) + '</p>' +
             rows +
+            repLine +
             '</div>';
     }
 
@@ -133,9 +139,10 @@
                 if (!agents.length) {
                     list.innerHTML = '<p class="endpoint-note">No agents currently registered' +
                         (directoryQuery() ? ' matching these filters' : '') + '.</p>';
-                    return;
+                } else {
+                    list.innerHTML = agents.map(renderAgentCard).join('');
                 }
-                list.innerHTML = agents.map(renderAgentCard).join('');
+                observeMeasuredReputation(list);
             })
             .catch(function (err) {
                 loading.hidden = true;
@@ -163,6 +170,72 @@
         loadDirectory();
     }
 
+    /* ── Measured reputation (#3135 REP-SERVE-1) ─────────────────
+     *
+     * Per-card lazy fetch of /v1/reputation/provider/<wallet>/subscores.
+     * Cards fetch only when scrolled near the viewport, at most
+     * REP_FETCH_CONCURRENCY requests in flight, and any failure renders
+     * nothing — the directory must never break or retry-storm on it.
+     * Where IntersectionObserver is missing (old browsers, jsdom) the
+     * whole feature no-ops.
+     */
+
+    var REP_FETCH_CONCURRENCY = 4;
+    var repInFlight = 0;
+    var repQueue = [];
+    var repObserver = null;
+
+    function subscoresUrl(key) {
+        return '/v1/reputation/provider/' + encodeURIComponent(key) + '/subscores';
+    }
+
+    function observeMeasuredReputation(root) {
+        // Every directory (re)load drops pending lazy fetches — the cards
+        // they targeted are gone. Safe to call with no observer support.
+        if (repObserver) { repObserver.disconnect(); repObserver = null; }
+        repQueue = [];
+        if (typeof IntersectionObserver !== 'function') return;
+        var cards = root.querySelectorAll('[data-rep-key]');
+        if (!cards.length) return;
+        var io = new IntersectionObserver(function (entries) {
+            entries.forEach(function (entry) {
+                if (entry.isIntersecting) {
+                    io.unobserve(entry.target);
+                    repQueue.push(entry.target);
+                    pumpMeasuredRep();
+                }
+            });
+        }, { rootMargin: '200px' });
+        repObserver = io;
+        Array.prototype.forEach.call(cards, function (card) { io.observe(card); });
+    }
+
+    function pumpMeasuredRep() {
+        while (repInFlight < REP_FETCH_CONCURRENCY && repQueue.length) {
+            var card = repQueue.shift();
+            repInFlight += 1;
+            loadCardReputation(card, function () {
+                repInFlight -= 1;
+                pumpMeasuredRep();
+            });
+        }
+    }
+
+    function loadCardReputation(card, done) {
+        var line = card.querySelector('[data-rep-line]');
+        var key = card.getAttribute('data-rep-key');
+        if (!line || !key) { done(); return; }
+        fetchJson(subscoresUrl(key)).then(
+            function (data) {
+                var score = data && data.performance_score;
+                line.textContent = 'Measured reputation: ' +
+                    (score != null && isFinite(Number(score)) ? Number(score).toFixed(1) : 'insufficient data');
+                line.hidden = false;
+            },
+            function () { /* silent — no error UI, no retry storm */ }
+        ).then(done, done);
+    }
+
     /* ── Profile mode ───────────────────────────────────────────── */
 
     function profileRow(label, valueHtml) {
@@ -183,7 +256,7 @@
             ? '<code>' + escapeHtml(agent.identity_address) + '</code>' + (agent.identity_verified ? ' ' + verifiedBadge(agent) : '')
             : 'unbound');
         rows += profileRow('Version', escapeHtml(agent.version || '—'));
-        if (p.reputation != null) rows += profileRow('Reputation', escapeHtml(String(p.reputation)));
+        if (p.reputation != null) rows += profileRow('Reputation (self-reported)', escapeHtml(String(p.reputation)));
         rows += profileRow('Capabilities', chipList(agent.capabilities));
         rows += profileRow('Services', chipList(agent.services));
         if (p.models || p.supported_models || p.model) {
@@ -202,6 +275,7 @@
             '<div class="endpoint table-card" role="region" tabindex="0" aria-label="Agent details">' +
             '<table class="block-list-table"><tbody>' + rows + '</tbody></table>' +
             '</div></div>' +
+            '<div id="measured-reputation"></div>' +
             '<p class="endpoint-note">Public fields only — endpoints, registration proofs and internal metrics are never published by the directory.</p>';
     }
 
@@ -225,6 +299,7 @@
                 loading.hidden = true;
                 content.innerHTML = renderProfile(data.agent);
                 content.hidden = false;
+                loadMeasuredReputation(data.agent);
                 document.title = profileName(data.agent) + ' — Agent Profile — AITBC';
             })
             .catch(function (err) {
@@ -238,6 +313,68 @@
                 }
                 errorBox.hidden = false;
             });
+    }
+
+    /* Measured reputation block (#3135): the coordinator's computed
+     * subscores, kept visually separate from the self-reported profile
+     * fields above. Silent on any fetch failure — the profile renders
+     * fine without it. */
+
+    var MEASURED_SUBSCORE_LABELS = [
+        ['success_rate', 'Success rate'],
+        ['settlement_rate', 'Settlement rate'],
+        ['exec_time', 'Execution time'],
+        ['uptime', 'Uptime'],
+        ['verified_hw', 'Verified hardware']
+    ];
+
+    function measuredSubscoreOk(sub) {
+        return !!sub && sub.status === 'ok' && sub.score != null && isFinite(Number(sub.score));
+    }
+
+    function measuredSubscoreSamples(sub) {
+        return sub && isFinite(Number(sub.samples)) ? Number(sub.samples) : 0;
+    }
+
+    function measuredReputationCard(data) {
+        var score = data && data.performance_score;
+        var hasScore = score != null && isFinite(Number(score));
+        var rows = '';
+        MEASURED_SUBSCORE_LABELS.forEach(function (def) {
+            var sub = data ? data[def[0]] : null;
+            var samples = measuredSubscoreSamples(sub);
+            var value = measuredSubscoreOk(sub)
+                ? escapeHtml(Number(sub.score).toFixed(1)) + ' <span class="endpoint-note">(' + escapeHtml(String(samples)) + ' samples)</span>'
+                : '<span class="endpoint-note">insufficient data (' + escapeHtml(String(samples)) + ' samples)</span>';
+            rows += '<tr><th scope="row">' + escapeHtml(def[1]) + '</th><td>' + value + '</td></tr>';
+        });
+        return '<div class="card" style="margin-top:1rem">' +
+            '<h3>Measured reputation</h3>' +
+            '<p><strong>Performance score:</strong> ' +
+            (hasScore
+                ? escapeHtml(Number(score).toFixed(1)) + ' <span class="endpoint-note">/ 100 — weighted mean of the measurable subscores</span>'
+                : '<span class="endpoint-note">insufficient data — no measurable subscores yet</span>') +
+            '</p>' +
+            '<div class="endpoint table-card" role="region" tabindex="0" aria-label="Measured reputation subscores">' +
+            '<table class="block-list-table"><tbody>' + rows + '</tbody></table>' +
+            '</div>' +
+            '<p class="endpoint-note">Computed from recorded jobs, payments and miner signals — not self-reported.</p>' +
+            '</div>';
+    }
+
+    function loadMeasuredReputation(agent) {
+        var mount = el('measured-reputation');
+        if (!mount) return;
+        // Wallet key first; agent_id is the endpoint's other accepted key.
+        var key = agent.identity_address || agent.agent_id || '';
+        if (!key) return;
+        fetchJson(subscoresUrl(key))
+            .then(function (data) {
+                if (data && typeof data === 'object') {
+                    mount.innerHTML = measuredReputationCard(data);
+                }
+            })
+            .catch(function () { /* silent — profile must render without it */ });
     }
 
     function initProfile() {

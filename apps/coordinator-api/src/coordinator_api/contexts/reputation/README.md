@@ -73,3 +73,8 @@ Full derivation notes live in the
 - **performance_score** = weighted mean of `ok` subscores
   (success .40, settlement .25, exec_time .20, uptime .10, verified_hw .05,
   renormalized); `null` when nothing is measurable.
+
+Public website surfaces read this endpoint (#3135 REP-SERVE-1):
+`website/marketplace.js` provider badges (with the legacy explorer
+activity count kept only as a fetch-failure fallback) and
+`website/agents.js` agent profiles/directory cards.
