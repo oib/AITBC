@@ -18,6 +18,10 @@ from aitbc.async_tasks import create_task_with_logging
 
 logger = get_logger(__name__)
 
+# #3882: bound the append-only cross_chain_syncs list — the sibling caches
+# above are already TTLCache-bounded; this list had no cap.
+_MAX_CROSS_CHAIN_SYNCS = 10_000
+
 # Expected failure surface for the best-effort handlers below: in-memory
 # dict/enumeration access, asyncio primitives, and lazy stdlib imports.
 # RuntimeError preserves catch of abort-style raises; BaseExceptions
@@ -377,6 +381,8 @@ class CrossChainReputationService:
                     is_verified=True,
                 )
                 self.cross_chain_syncs.append(sync)
+                if len(self.cross_chain_syncs) > _MAX_CROSS_CHAIN_SYNCS:
+                    del self.cross_chain_syncs[:-_MAX_CROSS_CHAIN_SYNCS]
                 if target_chain not in self.chain_reputations[agent_id]:
                     self.chain_reputations[agent_id][target_chain] = ReputationScore(
                         agent_id=agent_id,

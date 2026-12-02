@@ -26,6 +26,13 @@ from aitbc.http_client import RequestIDPropagatingClient
 
 logger = get_logger(__name__)
 
+# #3882: ``AggregatedPriceFeed._prices``/``_last_update`` are keyed by pair
+# string. Anonymous GETs cannot mint keys (unmapped pairs never cache), but
+# the admin ``set_price`` path accepts arbitrary pair names — cap the cache
+# so admin input cannot grow it forever. Fetched prices only ever cover the
+# small fixed feed/coin_map sets, so 100 leaves ample headroom.
+_MAX_ORACLE_PAIRS = 100
+
 # Expected failure surface for the price-feed helpers: filesystem/JSON,
 # data-shape, runtime, httpx transport/decoding errors and decimal parse
 # failures. BaseExceptions still propagate.
@@ -293,6 +300,8 @@ class AggregatedPriceFeed:
             raise ValueError(f"invalid oracle confidence {confidence!r}: must be a finite number")
         if not 0.0 <= confidence <= 1.0:
             raise ValueError(f"invalid oracle confidence {confidence!r}: must be within [0, 1]")
+        if pair not in self._prices and len(self._prices) >= _MAX_ORACLE_PAIRS:
+            raise ValueError(f"oracle pair cache is full ({_MAX_ORACLE_PAIRS} pairs); refusing new pair {pair!r}")
         data = PriceData(pair=pair, price=price, source=PriceSource.manual, timestamp=datetime.now(UTC), confidence=confidence)
         self._prices[pair] = data
         self._last_update[pair] = data.timestamp
