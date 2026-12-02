@@ -34,24 +34,49 @@ from ..domain import Job, JobReceipt
 
 logger = get_logger(__name__)
 
-# Keys inside receipt ``metadata`` that carry job internals: the client's
-# payload/constraints and the miner's raw result. They belong to the
-# owner-gated receipt route (/v1/jobs/{id}/receipts), not the public
-# explorer listing (AUDIT-COORD-EXPLORER-RECEIPTS-PUBLIC-JOB-PAYLOAD-AND-RESULT-1).
-_RECEIPT_PRIVATE_METADATA_KEYS = frozenset({"job_payload", "job_constraints", "result"})
+# #3879 (MEM-EXPLORER-RECEIPTS-1): GET /v1/explorer/receipts is
+# unauthenticated and returns up to 200 rows per request, so the served
+# payload is projected to a fixed public subset. Everything else in the
+# stored ``JobReceipt.payload`` — signatures, attestations, ``zk_proof``
+# (potentially megabytes), billing internals and any future key — stays on
+# the owner-gated route (/v1/jobs/{job_id}/receipts), which returns the
+# full payload. ``metadata`` is reduced to ``metrics``: the billing/units
+# data receipts exist to prove (job_payload/job_constraints/result were
+# already stripped for #2675).
+_RECEIPT_PUBLIC_PAYLOAD_KEYS = frozenset(
+    {
+        "version",
+        "receipt_id",
+        "job_id",
+        "provider",
+        "client",
+        "status",
+        "units",
+        "unit_type",
+        "unit_price",
+        "price",
+        "completed_at",
+        "started_at",
+        "zk_status",
+        "metadata",
+    }
+)
 
 
 def _public_receipt_payload(payload: dict) -> dict:
-    """Receipt payload safe for the unauthenticated explorer listing.
+    """Receipt payload projected to the public-safe field set.
 
-    Returns a copy — the stored ``JobReceipt.payload`` must not be mutated
-    (SQLModel would dirty-track it). ``metadata.metrics`` stays: it is the
-    billing/units data receipts exist to prove.
+    Returns a new dict — the stored ``JobReceipt.payload`` must not be
+    mutated (SQLModel would dirty-track it).
     """
-    public = dict(payload)
+    public = {key: value for key, value in payload.items() if key in _RECEIPT_PUBLIC_PAYLOAD_KEYS}
     metadata = public.get("metadata")
     if isinstance(metadata, dict):
-        public["metadata"] = {k: v for k, v in metadata.items() if k not in _RECEIPT_PRIVATE_METADATA_KEYS}
+        metrics = metadata.get("metrics")
+        if metrics is not None:
+            public["metadata"] = {"metrics": metrics}
+        else:
+            del public["metadata"]
     return public
 
 
