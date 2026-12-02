@@ -3,6 +3,10 @@ from __future__ import annotations
 import asyncio
 import hashlib
 import json
+import sys
+import time
+from collections import OrderedDict
+from collections.abc import Callable
 from typing import Any
 
 from ..config import settings
@@ -121,6 +125,130 @@ def _message_id(topic: str, message: Any) -> str:
     payload = json.dumps(message, sort_keys=True, default=str)
     digest = hashlib.sha256(payload.encode("utf-8")).hexdigest()
     return f"{topic}:{digest}"
+
+
+# --- per-message derived-artifact cache (#3874, MEM-GOSSIP-SERIAL-1) ---------
+#
+# ``GossipBroker.publish`` hands the SAME message object to every peer
+# backend and every subscriber queue, so deriving the message id, the
+# websocket wire serialization and the RPC ``send_json`` text once per
+# object — instead of once per consumer — removes the per-peer /
+# per-subscriber serialization and digest churn on multi-hundred-KB block
+# gossip payloads.
+#
+# Entries are keyed by ``id(message)`` and hold a strong reference, so the
+# id cannot be recycled while an entry lives. Callers must not mutate a
+# message while it is in flight through the gossip fan-out (nothing in the
+# gossip path does); a mutated object would keep serving the artifacts
+# derived from its first-seen state until the entry expires.
+
+
+class _MessageArtifacts:
+    """Memoized derivations of one in-flight gossip message object."""
+
+    __slots__ = ("message", "event_ids", "wire", "rpc_text", "ts")
+
+    def __init__(self, message: Any) -> None:
+        self.message = message
+        self.event_ids: dict[str, str] = {}
+        self.wire: str | None = None
+        self.rpc_text: str | None = None
+        self.ts = time.monotonic()
+
+
+_MESSAGE_ARTIFACTS_MAX_ENTRIES = 2048
+_MESSAGE_ARTIFACTS_TTL_SECONDS = 30.0
+# Serialized payloads dominate retained memory; bound their total so a burst
+# of large block messages cannot pin the heap. Fan-out completes in
+# milliseconds, so the TTL — not the budget — is the real lifetime bound.
+_MESSAGE_ARTIFACTS_MAX_PAYLOAD_BYTES = 64 * 1024 * 1024
+
+_message_artifacts: OrderedDict[int, _MessageArtifacts] = OrderedDict()
+_message_artifacts_payload_bytes = 0
+
+
+def _artifacts_payload_size(entry: _MessageArtifacts) -> int:
+    return sys.getsizeof(entry.wire or "") + sys.getsizeof(entry.rpc_text or "")
+
+
+def _evict_message_artifacts() -> None:
+    global _message_artifacts_payload_bytes
+    now = time.monotonic()
+    for key, entry in list(_message_artifacts.items()):
+        if now - entry.ts > _MESSAGE_ARTIFACTS_TTL_SECONDS:
+            _message_artifacts_payload_bytes -= _artifacts_payload_size(entry)
+            del _message_artifacts[key]
+    while _message_artifacts and (
+        len(_message_artifacts) > _MESSAGE_ARTIFACTS_MAX_ENTRIES
+        or _message_artifacts_payload_bytes > _MESSAGE_ARTIFACTS_MAX_PAYLOAD_BYTES
+    ):
+        _, entry = _message_artifacts.popitem(last=False)
+        _message_artifacts_payload_bytes -= _artifacts_payload_size(entry)
+
+
+def _artifacts_for(message: Any) -> _MessageArtifacts:
+    key = id(message)
+    entry = _message_artifacts.get(key)
+    if entry is not None and entry.message is message:
+        entry.ts = time.monotonic()
+        _message_artifacts.move_to_end(key)
+        return entry
+    entry = _MessageArtifacts(message)
+    _message_artifacts[key] = entry
+    _message_artifacts.move_to_end(key)
+    _evict_message_artifacts()
+    return entry
+
+
+def _artifact_text(entry: _MessageArtifacts, field: str, compute: Callable[[], str]) -> str:
+    """Return the memoized text for ``field``, computing + accounting on miss."""
+    global _message_artifacts_payload_bytes
+    value: str | None = getattr(entry, field)
+    if value is None:
+        value = compute()
+        setattr(entry, field, value)
+        _message_artifacts_payload_bytes += sys.getsizeof(value)
+        _evict_message_artifacts()
+    return value
+
+
+def _cached_message_id(topic: str, message: Any) -> str:
+    """``_message_id`` memoized per (topic, message object).
+
+    Identical result to ``_message_id`` — only the derivation is shared, so
+    broker dedup, peer-publish telemetry, ack bookkeeping and RPC echo
+    records all key on the same id without re-digesting per consumer.
+    """
+    entry = _artifacts_for(message)
+    event_id = entry.event_ids.get(topic)
+    if event_id is None:
+        event_id = _message_id(topic, message)
+        entry.event_ids[topic] = event_id
+    return event_id
+
+
+def _cached_wire_payload(message: Any) -> str:
+    """``json.dumps(message, default=str)`` computed once per message object.
+
+    This is the exact serialization ``WebsocketGossipBackend`` puts on the
+    wire; every peer backend publishes the same object, so the dumps runs
+    once per publish instead of once per peer connection (#3874).
+    """
+    entry = _artifacts_for(message)
+    return _artifact_text(entry, "wire", lambda: json.dumps(message, default=str))
+
+
+def _cached_send_json_text(message: Any) -> str:
+    """Text identical to ``starlette.WebSocket.send_json(message)``.
+
+    ``send_json`` serializes on every call; gossip subscribers all receive
+    the same message object, so the dumps is shared once per publish and
+    each connection only pays the ASGI send (#3874). The parameters MUST
+    match starlette's ``send_json`` exactly (``separators=(",", ":")``,
+    ``ensure_ascii=False``, no ``default``) to preserve the wire format.
+    """
+    entry = _artifacts_for(message)
+    return _artifact_text(entry, "rpc_text", lambda: json.dumps(message, separators=(",", ":"), ensure_ascii=False))
 
 
 def _peer_name(url: str) -> str:

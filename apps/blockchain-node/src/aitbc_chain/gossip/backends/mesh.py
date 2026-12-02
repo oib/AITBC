@@ -10,7 +10,13 @@ from typing import Any
 from aitbc.async_tasks import create_task_with_logging
 
 from ...metrics import metrics_registry
-from .._internal import _increment_publication, _message_id, _set_queue_gauge, bounded_topic_label
+from .._internal import (
+    _cached_message_id,
+    _increment_publication,
+    _message_id,
+    _set_queue_gauge,
+    bounded_topic_label,
+)
 from ..telemetry import gossip_event, gossip_mesh_cap_terminal_total, gossip_mesh_message_forward_total
 from .base import GossipBackend, TopicSubscription
 
@@ -126,7 +132,9 @@ class MeshGossipBackend(GossipBackend):
         # For publish_batch the id is a hash of the whole list — it does NOT
         # match the per-message ids the receiver's message_forward events use
         # (documented limitation; batch correlation is by topic+peer+time).
-        event_id = _message_id(topic, message)
+        # _cached_message_id: this runs once per peer spawn; the memoized id
+        # is shared with the broker/backend publish path (#3874).
+        event_id = _cached_message_id(topic, message)
         batch_field = {"batch_size": batch_size} if batch_size is not None else {}
         if len(inflight) >= self._max_inflight_per_peer:
             metrics_registry.increment("gossip_mesh_peer_publish_dropped_total")

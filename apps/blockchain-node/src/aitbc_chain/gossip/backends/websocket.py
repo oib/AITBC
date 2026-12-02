@@ -16,7 +16,13 @@ from aitbc.crypto.consensus_signing import sign_consensus_message
 from aitbc.crypto.signature_recovery import canonical_address
 
 from ...config import settings
-from .._internal import _message_id, _peer_name, bounded_topic_label
+from .._internal import (
+    _cached_message_id,
+    _cached_wire_payload,
+    _message_id,
+    _peer_name,
+    bounded_topic_label,
+)
 from ..gossip_auth import build_auth_message, channel_scope
 from ..telemetry import (
     close_code_class,
@@ -192,8 +198,13 @@ class WebsocketGossipBackend(GossipBackend):
         """Compute a stable message identifier for echo suppression and ack matching."""
         return _message_id(topic, message)
 
-    async def _record_sent(self, topic: str, message: Any) -> None:
-        msg_id = self._compute_message_id(topic, message)
+    async def _record_sent(self, msg_id: str) -> None:
+        """Record an already-computed message id for echo suppression.
+
+        The id is derived once per publish in ``_publish_with_ack``
+        (``_cached_message_id``) and threaded through here — recomputing it
+        would re-digest multi-hundred-KB payloads a second time (#3874).
+        """
         now = time.monotonic()
         async with self._sent_lock:
             self._sent_message_ids[msg_id] = now
@@ -828,7 +839,10 @@ class WebsocketGossipBackend(GossipBackend):
         logger = get_logger(__name__)
         if _publish_t0 is None:
             _publish_t0 = time.monotonic()
-        msg_id = self._compute_message_id(topic, message)
+        # #3874: both derivations are memoized per message object, so the
+        # retry attempt below and every sibling peer backend sharing this
+        # publish reuse them instead of re-digesting / re-serializing.
+        msg_id = _cached_message_id(topic, message)
         topic_class = bounded_topic_label(topic)
         ack_event = asyncio.Event()
         outcome = "error"
@@ -836,6 +850,10 @@ class WebsocketGossipBackend(GossipBackend):
         failure: BaseException | None = None
         ack_wait_reached = False
         try:
+            # #3874: serialize ONCE per publish — the cached payload is the
+            # exact ``json.dumps(message, default=str)`` wire form and is
+            # shared by every peer backend publishing this same object.
+            payload = _cached_wire_payload(message)
             async with self._connect_lock(topic):
                 # #2731: register INSIDE the connect lock — a concurrent
                 # publish of the identical message must not overwrite this
@@ -843,10 +861,10 @@ class WebsocketGossipBackend(GossipBackend):
                 async with self._ack_lock:
                     self._ack_events[msg_id] = (ack_event, _attempt)
                 await self._ensure_connection_unsafe(topic)
-                await self._record_sent(topic, message)
+                await self._record_sent(msg_id)
                 ws = self._websockets[topic]
                 send_t0 = time.monotonic()
-                await ws.send(json.dumps(message, default=str))
+                await ws.send(payload)
                 logger.debug("Published websocket message for %s; awaiting ack", topic)
                 ack_wait_reached = True
                 await asyncio.wait_for(ack_event.wait(), timeout=self._ack_timeout)
