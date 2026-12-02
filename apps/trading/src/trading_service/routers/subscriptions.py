@@ -110,6 +110,60 @@ def _validated_price_filters(filters: dict[str, Any]) -> tuple[Decimal | None, D
 # revoked only when the node's last connection closes.
 _ws_connections_by_node: dict[str, int] = {}
 
+# MEM-WS-BOUNDS-1 (#3903): active offer-WS connections per client key. The
+# endpoint is shared-key auth'd, so without a cap one holder could park
+# unbounded sockets (each holding a lease refcount + feed slot + tasks).
+_ws_connections_by_ip: dict[str, int] = {}
+
+
+def _ws_client_key(websocket: WebSocket) -> str:
+    """Client identity for the per-IP connection cap.
+
+    Trading binds loopback; remote peers arrive through a trusted local
+    proxy that sets X-Forwarded-For/X-Real-IP, so forwarded headers are
+    honored only when the TCP peer itself is loopback (direct clients can
+    spoof them otherwise).
+    """
+    peer = websocket.client.host if websocket.client else ""
+    if peer in ("", "127.0.0.1", "::1", "localhost"):
+        forwarded = websocket.headers.get("x-forwarded-for", "")
+        if forwarded:
+            return forwarded.split(",", 1)[0].strip()[:64] or "unknown"
+        real_ip = websocket.headers.get("x-real-ip", "")
+        if real_ip:
+            return real_ip.strip()[:64]
+    return peer or "unknown"
+
+
+async def _ws_send_json(websocket: WebSocket, payload: Any) -> None:
+    """send_json bounded by offer_ws_send_timeout_seconds (#3903).
+
+    A peer that stops reading can otherwise park the heartbeat, the notify
+    callback, or the handshake forever on a kernel-buffered write.
+    """
+    await asyncio.wait_for(websocket.send_json(payload), timeout=settings.offer_ws_send_timeout_seconds)
+
+
+def _ws_message_oversize(message: str) -> bool:
+    return len(message.encode("utf-8", "ignore")) > settings.offer_ws_max_message_bytes
+
+
+def _ws_ip_try_acquire(client_key: str) -> bool:
+    """Count one connection against the per-client cap; False when full."""
+    if _ws_connections_by_ip.get(client_key, 0) >= settings.offer_ws_max_connections_per_ip:
+        return False
+    _ws_connections_by_ip[client_key] = _ws_connections_by_ip.get(client_key, 0) + 1
+    return True
+
+
+def _ws_ip_release(client_key: str) -> None:
+    remaining = _ws_connections_by_ip.get(client_key, 0) - 1
+    if remaining > 0:
+        _ws_connections_by_ip[client_key] = remaining
+    else:
+        _ws_connections_by_ip.pop(client_key, None)
+
+
 # #3282: active WebSocket subscribers per chain_id. Every distinct chain_id
 # used to spawn an offer-sub/reconnect task pair plus a dedicated gossip
 # Redis connection that survived the socket forever — unbounded task/FD/Redis
@@ -313,12 +367,12 @@ async def _offer_ws_lease_gate(
         active, stored_hash = await sub_svc.lease_token_state(node_id)
     except _ops_error_types() as e:
         logger.warning("WebSocket lease token check failed for %s: %s", node_id, e)
-        await websocket.send_json({"error": "lease store unavailable"})
+        await _ws_send_json(websocket, {"error": "lease store unavailable"})
         # 1013 try-again-later: the store may recover; the client can retry.
         await websocket.close(code=1013)
         return None
     if active and (stored_hash is None or not _lease_token_ok(presented_token, stored_hash)):
-        await websocket.send_json({"error": "lease_token missing or does not match the active lease for node_id"})
+        await _ws_send_json(websocket, {"error": "lease_token missing or does not match the active lease for node_id"})
         await websocket.close(code=1008)
         return None
     return active, stored_hash
@@ -348,6 +402,31 @@ async def _offer_ws_lease_ensure(sub_svc: Any, node_id: str, chain_id: str, acti
     return lease_expiry, lease_token_out
 
 
+async def _offer_ws_read_config(websocket: WebSocket, conn: dict[str, Any]) -> dict[str, Any] | None:
+    """Bounded receive + parse of the handshake config frame (#3903).
+
+    Returns the decoded dict, or None after sending an error + close when
+    the frame is late, oversized, or not JSON.
+    """
+    try:
+        message = await asyncio.wait_for(websocket.receive_text(), timeout=settings.offer_ws_receive_timeout_seconds)
+    except TimeoutError:
+        await websocket.close(code=1001)
+        return None
+    if _ws_message_oversize(message):
+        await _ws_send_json(websocket, {"error": "message too large"})
+        await websocket.close(code=1009)
+        return None
+    try:
+        data = json.loads(message)
+    except json.JSONDecodeError:
+        await _ws_send_json(websocket, {"error": "Invalid JSON"})
+        await websocket.close(code=1008)
+        return None
+    conn["last_rx"] = time.time()
+    return data
+
+
 async def _offer_ws_setup(
     websocket: WebSocket,
     sub_svc: Any,
@@ -359,13 +438,8 @@ async def _offer_ws_setup(
     after sending an error + close when the config is unusable. Progress is
     reported through ``conn`` so the caller's ``finally`` can clean up a
     partially-registered connection exactly as the inline version did."""
-    # Receive first message with subscription config
-    message = await websocket.receive_text()
-    try:
-        data = json.loads(message)
-    except json.JSONDecodeError:
-        await websocket.send_json({"error": "Invalid JSON"})
-        await websocket.close(code=1008)
+    data = await _offer_ws_read_config(websocket, conn)
+    if data is None:
         return False
 
     node_id = data.get("node_id", "")
@@ -374,22 +448,22 @@ async def _offer_ws_setup(
     conn["node_id"] = node_id
 
     if not node_id:
-        await websocket.send_json({"error": "node_id is required"})
+        await _ws_send_json(websocket, {"error": "node_id is required"})
         await websocket.close(code=1008)
         return False
     chain_error = _ws_chain_id_error(chain_id, sub_svc)
     if chain_error is not None:
-        await websocket.send_json({"error": chain_error})
+        await _ws_send_json(websocket, {"error": chain_error})
         await websocket.close(code=1008)
         return False
     if not isinstance(filters, dict):
-        await websocket.send_json({"error": "filters must be an object"})
+        await _ws_send_json(websocket, {"error": "filters must be an object"})
         await websocket.close(code=1008)
         return False
     try:
         min_price, max_price = _validated_price_filters(filters)
     except ValueError as exc:
-        await websocket.send_json({"error": str(exc)})
+        await _ws_send_json(websocket, {"error": str(exc)})
         await websocket.close(code=1008)
         return False
 
@@ -425,7 +499,7 @@ async def _offer_ws_setup(
     # Notification callback — sends batch to this WebSocket
     async def _notify(notification: OfferNotification) -> None:
         try:
-            await websocket.send_json(notification.to_dict())
+            await _ws_send_json(websocket, notification.to_dict())
         except _ops_error_types() as e:
             logger.debug("Notification send failed for %s: %s", subscriber_id, e)
 
@@ -439,7 +513,8 @@ async def _offer_ws_setup(
     # Start chain subscription if not already running
     await sub_svc.start_chain(chain_id)
 
-    await websocket.send_json(
+    await _ws_send_json(
+        websocket,
         {
             "status": "subscribed",
             "node_id": node_id,
@@ -449,66 +524,117 @@ async def _offer_ws_setup(
             # Plaintext bearer token only when this socket issued the
             # lease; null when it joined an existing bound lease.
             "lease_token": lease_token_out,
-        }
+        },
     )
     return True
 
 
-async def _offer_ws_heartbeat(websocket: WebSocket, sub_svc: Any, node_id: str, subscriber_id: str) -> None:
-    """Ping the socket every heartbeat interval and renew the node lease."""
+async def _offer_ws_heartbeat(
+    websocket: WebSocket, sub_svc: Any, node_id: str, subscriber_id: str, conn: dict[str, Any]
+) -> None:
+    """Ping the socket every heartbeat interval and renew the node lease.
+
+    MEM-WS-BOUNDS-1 (#3903): the lease is only renewed while the client is
+    demonstrably alive — ``conn["last_rx"]`` is stamped on every inbound
+    frame, so a silent peer stops being renewed and the socket is closed
+    instead of holding the lease + feed slot forever.
+    """
     try:
         while True:
             await asyncio.sleep(settings.offer_subscription_heartbeat_seconds)
+            last_rx = conn.get("last_rx", 0.0)
+            if time.time() - last_rx > settings.offer_ws_receive_timeout_seconds:
+                logger.info("Offer WS client %s silent past liveness window — closing", subscriber_id)
+                try:
+                    await websocket.close(code=1001)
+                except _ops_error_types():
+                    pass
+                return
             # v0.10.1 §B19: Renew lease on each heartbeat
             try:
                 await sub_svc.renew_lease(node_id=node_id)
             except _ops_error_types() as e:
                 logger.debug("Lease renewal failed for %s: %s", node_id, e)
-            await websocket.send_json({"type": "ping", "timestamp": time.time()})
+            await _ws_send_json(websocket, {"type": "ping", "timestamp": time.time()})
     except WebSocketDisconnect:
         pass
     except _ops_error_types() as e:
         logger.debug("Offer heartbeat task ended for %s: %s", subscriber_id, e)
 
 
-async def _offer_ws_receive(websocket: WebSocket, sub_svc: Any, node_id: str, subscriber_id: str) -> None:
+async def _offer_ws_receive(
+    websocket: WebSocket, sub_svc: Any, node_id: str, subscriber_id: str, conn: dict[str, Any]
+) -> None:
     """Read client frames; a ``pong`` triggers lease validation and an
-    expired lease closes the socket."""
+    expired lease closes the socket.
+
+    MEM-WS-BOUNDS-1 (#3903): receive_text is bounded by
+    ``offer_ws_receive_timeout_seconds`` — the client must send *something*
+    (the protocol expects a pong per ping) inside the window or the task
+    exits and the endpoint's finally releases the lease/feed slot. Every
+    frame also refreshes ``conn["last_rx"]`` for the heartbeat's liveness
+    gate, and oversized frames close the socket.
+    """
     try:
         while True:
-            msg = await websocket.receive_text()
+            msg = await _offer_ws_next_frame(websocket, subscriber_id)
+            if msg is None:
+                return
+            conn["last_rx"] = time.time()
             try:
                 parsed = json.loads(msg)
-                if parsed.get("type") == "pong":
-                    # v0.10.1 §B19: Validate lease on WebSocket receive
-                    try:
-                        valid = await sub_svc.validate_lease(node_id=node_id)
-                        if not valid:
-                            logger.info("Lease invalid for %s — closing WebSocket", node_id)
-                            await websocket.send_json({"error": "lease expired"})
-                            await websocket.close(code=1008)
-                            return
-                    except _ops_error_types() as e:
-                        # Tolerate lease-check errors; the lease TTL
-                        # still bounds a dead subscription.
-                        logger.debug("Lease validation failed for %s: %s", node_id, e)
-                    continue
             except json.JSONDecodeError:
                 continue
+            if parsed.get("type") == "pong" and not await _offer_ws_pong(websocket, sub_svc, node_id):
+                return
     except WebSocketDisconnect:
         pass
     except _ops_error_types() as e:
         logger.debug("Offer receive task ended for %s: %s", subscriber_id, e)
 
 
-async def _offer_ws_run(websocket: WebSocket, sub_svc: Any, node_id: str, subscriber_id: str) -> None:
+async def _offer_ws_next_frame(websocket: WebSocket, subscriber_id: str) -> str | None:
+    """One bounded receive_text; None after timeout/oversize close (#3903)."""
+    try:
+        msg = await asyncio.wait_for(websocket.receive_text(), timeout=settings.offer_ws_receive_timeout_seconds)
+    except TimeoutError:
+        logger.info("Offer WS client %s exceeded receive timeout — closing", subscriber_id)
+        try:
+            await websocket.close(code=1001)
+        except _ops_error_types():
+            pass
+        return None
+    if _ws_message_oversize(msg):
+        await _ws_send_json(websocket, {"error": "message too large"})
+        await websocket.close(code=1009)
+        return None
+    return msg
+
+
+async def _offer_ws_pong(websocket: WebSocket, sub_svc: Any, node_id: str) -> bool:
+    """Lease validation on a client pong; False means the socket was closed."""
+    # v0.10.1 §B19: Validate lease on WebSocket receive
+    try:
+        valid = await sub_svc.validate_lease(node_id=node_id)
+        if not valid:
+            logger.info("Lease invalid for %s — closing WebSocket", node_id)
+            await _ws_send_json(websocket, {"error": "lease expired"})
+            await websocket.close(code=1008)
+            return False
+    except _ops_error_types() as e:
+        # Tolerate lease-check errors; the lease TTL still bounds a dead subscription.
+        logger.debug("Lease validation failed for %s: %s", node_id, e)
+    return True
+
+
+async def _offer_ws_run(websocket: WebSocket, sub_svc: Any, node_id: str, subscriber_id: str, conn: dict[str, Any]) -> None:
     """Run the heartbeat + receive tasks until the first completes, then
     cancel the survivor."""
     heartbeat_task = create_task_with_logging(
-        _offer_ws_heartbeat(websocket, sub_svc, node_id, subscriber_id), name="trading_offer_heartbeat"
+        _offer_ws_heartbeat(websocket, sub_svc, node_id, subscriber_id, conn), name="trading_offer_heartbeat"
     )
     receive_task = create_task_with_logging(
-        _offer_ws_receive(websocket, sub_svc, node_id, subscriber_id), name="trading_offer_receive"
+        _offer_ws_receive(websocket, sub_svc, node_id, subscriber_id, conn), name="trading_offer_receive"
     )
     done, pending = await asyncio.wait([heartbeat_task, receive_task], return_when=asyncio.FIRST_COMPLETED)
     for task in pending:
@@ -531,20 +657,28 @@ async def offer_subscription_websocket(websocket: WebSocket):
     4. Events are debounced into batches via OfferNotificationService
     """
     await websocket.accept()
-    conn: dict[str, Any] = {"node_id": "", "subscriber_id": None}
+    conn: dict[str, Any] = {"node_id": "", "subscriber_id": None, "last_rx": time.time()}
+    client_key = _ws_client_key(websocket)
+    # MEM-WS-BOUNDS-1 (#3903): per-client connection cap — counted here so a
+    # refused socket never reaches lease/feed side effects.
+    if not _ws_ip_try_acquire(client_key):
+        await _ws_send_json(websocket, {"error": "too many connections"})
+        await websocket.close(code=1013)
+        return
     sub_svc = get_subscription_service()
     notif_svc = get_notification_service()
 
     try:
         if not await _offer_ws_setup(websocket, sub_svc, notif_svc, conn):
             return
-        await _offer_ws_run(websocket, sub_svc, conn["node_id"], conn["subscriber_id"])
+        await _offer_ws_run(websocket, sub_svc, conn["node_id"], conn["subscriber_id"], conn)
 
     except WebSocketDisconnect:
         logger.info("Offer WebSocket subscriber disconnected: %s", conn["subscriber_id"])
     except _ops_error_types() as e:
         logger.error("Offer WebSocket error for %s: %s", conn["subscriber_id"], e)
     finally:
+        _ws_ip_release(client_key)
         subscriber_id = conn["subscriber_id"]
         node_id = conn["node_id"]
         if subscriber_id:

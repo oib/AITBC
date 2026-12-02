@@ -71,6 +71,16 @@ class Settings(ServiceSettings):
     offer_subscription_debounce_ms: int = Field(default=1000)
     offer_subscription_fallback_to_polling: bool = Field(default=True)
     offer_subscription_heartbeat_seconds: int = Field(default=20)
+    # MEM-WS-BOUNDS-1 (#3903): bounds for the offers subscribe WebSocket.
+    # receive_timeout is the client-liveness window — the protocol expects a
+    # pong per heartbeat ping, so ~3 missed intervals means a dead socket;
+    # max_message_bytes caps one inbound text frame; per-IP conn cap bounds
+    # concurrent sockets per client; send_timeout bounds every server->client
+    # write so a stalled peer cannot park a flush/heartbeat task forever.
+    offer_ws_receive_timeout_seconds: int = Field(default=60)
+    offer_ws_max_message_bytes: int = Field(default=65536)
+    offer_ws_max_connections_per_ip: int = Field(default=16)
+    offer_ws_send_timeout_seconds: float = Field(default=5.0)
     # v0.8.2 §B20: Polling fallback thresholds
     subscription_silent_threshold_multiplier: int = Field(default=2)  # silent after 2x heartbeat
     subscription_reconnect_interval_seconds: int = Field(default=60)  # re-establish gossip every 60s

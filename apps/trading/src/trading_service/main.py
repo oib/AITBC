@@ -154,11 +154,17 @@ app.include_router(subscriptions_router, dependencies=[Depends(require_trading_a
 app.include_router(settlement_router, dependencies=[Depends(require_trading_api_key)])
 
 
-if __name__ == "__main__":
+def main() -> None:
     import uvicorn
 
     # code default only; the effective bind is pinned per host in the systemd unit. the containers run no firewall of their own, so a bind-all default is reachable by every other container on the bridge; accepted deviation tracked in docs/deployment/NETWORK_POLICY.md, not a safe fallback
     host = os.getenv("TRADING_BIND_HOST", "0.0.0.0")
     port = int(os.getenv("TRADING_BIND_PORT", "8104"))
 
-    uvicorn.run(app, host=host, port=port, log_level="critical", access_log=False)
+    # MEM-WS-BOUNDS-1 (#3903): cap websocket message size — uvicorn's
+    # 16MiB default lets one peer buffer huge frames per connection.
+    uvicorn.run(app, host=host, port=port, log_level="critical", access_log=False, ws_max_size=1024 * 1024)
+
+
+if __name__ == "__main__":
+    main()

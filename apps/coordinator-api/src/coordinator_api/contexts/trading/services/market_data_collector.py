@@ -5,6 +5,7 @@ Collects real-time market data from various sources for pricing calculations
 
 import asyncio
 import json
+import uuid
 from collections.abc import Callable
 from dataclasses import dataclass, field
 from datetime import UTC, datetime, timedelta
@@ -20,6 +21,12 @@ from aitbc.aitbc_logging import get_logger
 from aitbc.async_tasks import create_task_with_logging
 
 logger = get_logger(__name__)
+
+# MEM-WS-BOUNDS-1 (#3903): websocket fan-out bounds for the dormant
+# collector — capped client count and per-send timeout so one stalled peer
+# cannot park a broadcast (or grow the connection dict) without bound.
+_MAX_WS_CONNECTIONS = 256
+_WS_SEND_TIMEOUT_SECONDS = 5.0
 
 # Expected failure surface for the collector/aggregator/websocket fallbacks
 # below: arithmetic on collected metrics (ArithmeticError covers
@@ -537,7 +544,17 @@ class MarketDataCollector:
         async def handle_websocket(websocket) -> None:
             """Handle WebSocket connections"""
             try:
-                connection_id = f"{websocket.remote_address}_{datetime.now(UTC).timestamp()}"
+                # MEM-WS-BOUNDS-1 (#3903): uuid conn id (the old
+                # remote_address+timestamp key could collide/leak shape) and
+                # a hard cap so a client flood cannot grow the dict — and
+                # every broadcast send below — without bound.
+                if len(self.websocket_connections) >= _MAX_WS_CONNECTIONS:
+                    try:
+                        await websocket.close()
+                    except _OPS_ERRORS:
+                        pass
+                    return
+                connection_id = uuid.uuid4().hex
                 self.websocket_connections[connection_id] = websocket
                 logger.info("WebSocket client connected: %s", connection_id)
                 try:
@@ -573,15 +590,29 @@ class MarketDataCollector:
             "metadata": data_point.metadata,
         }
         message_str = json.dumps(message)
-        disconnected = []
-        for connection_id, websocket in self.websocket_connections.items():
+
+        async def _send(connection_id: str, websocket) -> str | None:
+            """One bounded send; returns the conn id to drop, else None.
+
+            MEM-WS-BOUNDS-1 (#3903): sends run concurrently under a per-send
+            timeout — a stalled client previously parked the whole broadcast
+            loop (and every later data point behind it) indefinitely.
+            """
             try:
-                await websocket.send(message_str)
+                await asyncio.wait_for(websocket.send(message_str), timeout=_WS_SEND_TIMEOUT_SECONDS)
+                return None
+            except TimeoutError:
+                logger.warning("WebSocket send timed out for %s", connection_id)
+                return connection_id
             except websockets.exceptions.ConnectionClosed:
-                disconnected.append(connection_id)
+                return connection_id
             except _OPS_ERRORS as e:
                 logger.error("Error sending WebSocket message: %s", e)
-                disconnected.append(connection_id)
-        for connection_id in disconnected:
+                return connection_id
+
+        results = await asyncio.gather(
+            *(_send(connection_id, websocket) for connection_id, websocket in self.websocket_connections.items())
+        )
+        for connection_id in (r for r in results if r is not None):
             if connection_id in self.websocket_connections:
                 del self.websocket_connections[connection_id]
