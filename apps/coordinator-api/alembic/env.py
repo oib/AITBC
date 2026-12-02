@@ -111,6 +111,25 @@ def run_migrations_online() -> None:
         poolclass=pool.NullPool,
     )
 
+    # #3912: the migration integration tests shell out to `python -m alembic`
+    # against throwaway sqlite files on disk-backed filesystems (btrfs on the
+    # fleet's storage nodes), where per-statement fsyncs push a full
+    # upgrade/downgrade roundtrip past the 60s pytest-timeout. When the test
+    # suite sets AITBC_TEST_SQLITE_NOSYNC, skip the durability machinery —
+    # production alembic runs never set it.
+    if os.environ.get("AITBC_TEST_SQLITE_NOSYNC") and str(_db_url).startswith("sqlite"):
+        import sqlite3
+
+        from sqlalchemy import event
+
+        @event.listens_for(connectable, "connect")
+        def _sqlite_test_pragmas(dbapi_connection, _connection_record) -> None:
+            if isinstance(dbapi_connection, sqlite3.Connection):
+                cursor = dbapi_connection.cursor()
+                cursor.execute("PRAGMA synchronous=OFF")
+                cursor.execute("PRAGMA journal_mode=MEMORY")
+                cursor.close()
+
     with connectable.connect() as connection:
         context.configure(
             connection=connection,

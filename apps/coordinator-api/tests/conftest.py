@@ -3,11 +3,13 @@
 from __future__ import annotations
 
 import os
+import sqlite3
 import tempfile
+import time
 from collections.abc import Generator
 
 import pytest
-from sqlalchemy import create_engine
+from sqlalchemy import Engine, create_engine, event
 from sqlmodel import Session, SQLModel
 
 # Point the app at a throwaway DB and disable auth middleware before importing main.
@@ -37,6 +39,32 @@ os.environ.setdefault("AITBC_DATA_DIR", tempfile.mkdtemp(prefix="aitbc-coordinat
 
 from coordinator_api.main import app  # noqa: E402
 from coordinator_api.storage import get_session  # noqa: E402
+
+
+# #3912: with basetemp on real disk (btrfs on the fleet's storage nodes)
+# every per-test sqlite DB pays btrfs transaction commits + fsync per write —
+# the suite's sqlite I/O went from tmpfs-fast to minutes-per-test and the
+# alembic integration tests blew the 60s pytest-timeout inside plain
+# CREATE TABLE. These DBs are throwaway and durability is not under test, so
+# every sqlite connection this process opens gets synchronous=OFF +
+# journal_mode=MEMORY (class-level listener: covers db_engine AND the dozens
+# of ad-hoc engines other fixtures/helpers create). Non-sqlite DBAPIs are
+# skipped by the isinstance guard.
+@event.listens_for(Engine, "connect")
+def _sqlite_test_pragmas(dbapi_connection, _connection_record) -> None:
+    if not isinstance(dbapi_connection, sqlite3.Connection):
+        return
+    cursor = dbapi_connection.cursor()
+    cursor.execute("PRAGMA synchronous=OFF")
+    cursor.execute("PRAGMA journal_mode=MEMORY")
+    cursor.close()
+
+
+# The alembic integration tests shell out to ``python -m alembic``
+# subprocesses whose engines never see the listener above; env.py applies
+# the same pragmas when this flag is set (it is read only in tests —
+# production alembic runs never set it).
+os.environ.setdefault("AITBC_TEST_SQLITE_NOSYNC", "1")
 
 
 @pytest.fixture(autouse=True)
@@ -78,6 +106,19 @@ def db_engine(tmp_path):
     # nearly every test. Without dispose() each engine's QueuePool keeps its
     # sqlite file handles open until cyclic GC; hundreds of tests per run
     # exhausted RLIMIT_NOFILE under coverage.
+    #
+    # #3912: dispose() closes EVERY pooled connection — including ones still
+    # checked out to leaked anyio/run_in_threadpool workers. A worker mid-
+    # execute on a connection the main thread closes underneath it segfaults
+    # inside sqlite3 (reproduced 4x in the vbatch4 sweep). Give in-flight
+    # checkouts a bounded window to return before closing; a worker that
+    # never lets go falls through to the old behavior rather than hanging
+    # the suite.
+    checkedout = getattr(engine.pool, "checkedout", None)
+    if checkedout is not None:
+        deadline = time.monotonic() + 5.0
+        while checkedout() and time.monotonic() < deadline:
+            time.sleep(0.05)
     engine.dispose()
 
 
