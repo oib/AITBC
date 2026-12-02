@@ -77,6 +77,31 @@ os.environ.setdefault("AITBC_CHAIN_ENV_FILE", "")
 # directory moves every derived path at once — including any service added later, which is the
 # reason to fix it here rather than in a conftest per app. `setdefault`, so a deliberate
 # override still wins.
+
+
+# #3912: pytest's basetemp derives from tempfile.gettempdir(), i.e. $TMPDIR or /tmp.
+# On hosts where /tmp is a tmpfs (node2: 32G tmpfs on a 24G no-swap box) every
+# tmp_path — including the per-test sqlite DBs — lands on RAM, and stale
+# pytest-of-*/pytest-* basetemp dirs accumulated to ~14G of pinned page cache,
+# OOM-ing the box mid-suite. Redirect TMPDIR to real disk only when /tmp is
+# tmpfs; hosts with a disk-backed /tmp are untouched. `tempfile.tempdir = None`
+# clears gettempdir()'s cache so the new TMPDIR takes effect for this process.
+def _tmp_is_tmpfs() -> bool:
+    try:
+        with open("/proc/mounts", encoding="utf-8") as mounts:
+            for line in mounts:
+                parts = line.split()
+                if len(parts) >= 3 and parts[1] == "/tmp":  # nosec B108 - detecting the tmpfs mountpoint is the point
+                    return parts[2] == "tmpfs"
+    except OSError:
+        pass
+    return False
+
+
+if _tmp_is_tmpfs() and "TMPDIR" not in os.environ and os.path.isdir("/var/tmp"):  # nosec B108 - test tempdir redirect target
+    os.environ["TMPDIR"] = "/var/tmp"  # nosec B108 - test tempdir redirect target
+    tempfile.tempdir = None
+
 _TEST_DATA_DIR = tempfile.mkdtemp(prefix="aitbc-tests-data-")
 atexit.register(shutil.rmtree, _TEST_DATA_DIR, True)
 os.makedirs(os.path.join(_TEST_DATA_DIR, "data"), exist_ok=True)
