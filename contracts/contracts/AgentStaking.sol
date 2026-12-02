@@ -1130,18 +1130,26 @@ contract AgentStaking is Ownable, ReentrancyGuard, Pausable, EIP712 {
         }
     }
 
-    function _calculateAgentTier(address _agentWallet) internal view returns (PerformanceTier) {
+    /**
+     * @dev Computed performance score behind the tier buckets (#3546):
+     * 50% averageAccuracy + 50% successRate. Stored verbatim in tierScore --
+     * the old code wrote the bucket floor via _getTierScore, so a PLATINUM
+     * agent scoring 91 and one scoring 99 were indistinguishable.
+     */
+    function _agentScore(address _agentWallet) internal view returns (uint256 score) {
         AgentMetrics storage metrics = agentMetrics[_agentWallet];
 
         uint256 successRate = metrics.totalSubmissions > 0 ?
             (metrics.successfulSubmissions * 100) / metrics.totalSubmissions : 0;
 
-        uint256 score = (metrics.averageAccuracy * 50) / 100 + (successRate * 50) / 100;
+        score = (metrics.averageAccuracy * 50) / 100 + (successRate * 50) / 100;
+    }
 
-        if (score >= 95) return PerformanceTier.DIAMOND;
-        if (score >= 90) return PerformanceTier.PLATINUM;
-        if (score >= 80) return PerformanceTier.GOLD;
-        if (score >= 70) return PerformanceTier.SILVER;
+    function _tierFromScore(uint256 _score) internal pure returns (PerformanceTier) {
+        if (_score >= 95) return PerformanceTier.DIAMOND;
+        if (_score >= 90) return PerformanceTier.PLATINUM;
+        if (_score >= 80) return PerformanceTier.GOLD;
+        if (_score >= 70) return PerformanceTier.SILVER;
         return PerformanceTier.BRONZE;
     }
 
@@ -1156,20 +1164,16 @@ contract AgentStaking is Ownable, ReentrancyGuard, Pausable, EIP712 {
     function _updateAgentMetrics(address _agentWallet, uint256 _amount, bool _isStake) internal {
         AgentMetrics storage metrics = agentMetrics[_agentWallet];
 
+        // #3546: totalStaked only. stakerCount moved to _updateStakingPool
+        // (distinct stakers on stakerShares transitions -- the old code capped
+        // it at 1), and the tier is no longer recomputed here: it is
+        // performance-driven via _updateAgentPerformanceInternal, so staking
+        // flows must not overwrite the owner-assigned initial tier.
         if (_isStake) {
             metrics.totalStaked += _amount;
-            if (metrics.totalStaked == _amount) {
-                metrics.stakerCount = 1;
-            }
         } else {
             metrics.totalStaked -= _amount;
-            if (metrics.totalStaked == 0) {
-                metrics.stakerCount = 0;
-            }
         }
-
-        metrics.currentTier = _calculateAgentTier(_agentWallet);
-        metrics.tierScore = _getTierScore(metrics.currentTier);
     }
 
     function _updateStakingPool(address _agentWallet, address _staker, uint256 _amount, bool _isStake) internal {
@@ -1193,19 +1197,22 @@ contract AgentStaking is Ownable, ReentrancyGuard, Pausable, EIP712 {
         if (_isStake) {
             if (sharesBefore == 0) {
                 pool.stakerCount += 1;
+                // #3546: count distinct stakers on the 0 -> nonzero share
+                // transition (the old totalStaked-based code capped this at 1).
+                agentMetrics[_agentWallet].stakerCount++;
             }
             sharesAfter = sharesBefore + _amount;
             pool.stakerShares[_staker] = sharesAfter;
             pool.totalStaked += _amount;
         } else {
-            // Decrement stakerCount exactly on the >0 -> 0 share transition,
-            // evaluated pre-subtraction. A repeated zero-amount unwind of an
-            // already-removed stake (e.g. a 100%-slashed stake's later exit
-            // via _settleStakeExit, or a zero-amount _applySlash) is a no-op
-            // here rather than a double decrement. No membership list is
-            // needed at all: nothing iterates pool members since #3536.
+            // Decrement both live-member counts exactly on the >0 -> 0 share
+            // transition, evaluated pre-subtraction. A repeated zero-amount
+            // unwind of an already-removed stake is a no-op here rather
+            // than a double decrement. No membership list is needed at all:
+            // nothing iterates pool members since #3536.
             if (_amount != 0 && sharesBefore == _amount) {
                 pool.stakerCount -= 1;
+                agentMetrics[_agentWallet].stakerCount--;
             }
             sharesAfter = sharesBefore - _amount;
             pool.stakerShares[_staker] = sharesAfter;
@@ -1874,8 +1881,11 @@ contract AgentStaking is Ownable, ReentrancyGuard, Pausable, EIP712 {
 
         metrics.lastUpdateTime = block.timestamp;
 
-        // Calculate new tier
-        PerformanceTier newTier = _calculateAgentTier(_agentWallet);
+        // Calculate new tier from the real score (#3546): tierScore stores
+        // the computed score, not the bucket floor.
+        uint256 score = _agentScore(_agentWallet);
+        metrics.tierScore = score;
+        PerformanceTier newTier = _tierFromScore(score);
         PerformanceTier oldTier = metrics.currentTier;
 
         if (newTier != oldTier) {
