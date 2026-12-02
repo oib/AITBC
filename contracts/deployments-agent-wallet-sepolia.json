@@ -9,6 +9,8 @@
     "timestamp": "2026-11-05T06:38:00Z",
     "txHash": "0x9865d666ba1582fec4646d1610fafd744c95454a8e5747c1fadf25ea2bff492e",
     "gitCommit": "c610d0f10",
+    "deprecated": true,
+    "deprecated_reason": "Capturable on live Sepolia: registerManagedAgent lacks agent consent (#1149 — anyone registers any agent as managed and becomes its policy owner) and acceptManagedAgentRegistration accepts whatever proposal is pending (#1151 — front-run overwrite captures the agent on accept). Attacker withdraws every later deposit. Superseded by the ee38c86827+ AgentWallet lineage; redeploy tracked in #3567.",
     "note": "Phase C1 (#1143). Operator go deploy + 1149B: rehearsal-only; registerManagedAgent lacks agent consent (#1149) — fix before mainnet v1."
   },
   {
@@ -21,6 +23,8 @@
     "timestamp": "2026-11-05T09:47:36.953Z",
     "txHash": "0xb48444dae6a20a0063334e3c3b523b80e1d3680064348a8adfbf878963c501c4",
     "gitCommit": "1ff11a641",
+    "deprecated": true,
+    "deprecated_reason": "Capturable on live Sepolia: #1149 consent is fixed here but acceptManagedAgentRegistration still accepts whatever proposal is pending (#1151 — a front-run overwrite makes the attacker the policy owner on accept). Attacker withdraws every later deposit. Superseded by the ee38c86827+ AgentWallet lineage; redeploy tracked in #3567.",
     "note": "Phase C1 + #1149 consent (propose/accept managed registration). Operator go deploy consent; use this address for post-1149 Sepolia rehearsal; pre-consent bytecode remains at 0x2F66f3…."
   }
 ]
