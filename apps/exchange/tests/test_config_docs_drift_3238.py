@@ -32,7 +32,10 @@ def _rpc_base_url(env: dict[str, str]) -> str:
     code = "import apps.exchange.simple_exchange.handlers.base as b;print(b.RPC_BASE_URL)"
     run_env = {k: v for k, v in os.environ.items() if not k.startswith("BLOCKCHAIN_RPC")}
     run_env.update(env)
-    run_env["PYTHONPATH"] = str(_REPO_ROOT)
+    # Append, don't replace: harnesses that carry deps via PYTHONPATH (no
+    # installed venv behind sys.executable) lose them if the subprocess
+    # env drops the inherited value (#3808).
+    run_env["PYTHONPATH"] = os.pathsep.join(p for p in (str(_REPO_ROOT), os.environ.get("PYTHONPATH", "")) if p)
     out = subprocess.run(
         [sys.executable, "-c", code],
         env=run_env,
