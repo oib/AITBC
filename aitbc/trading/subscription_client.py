@@ -393,9 +393,31 @@ class OfferSubscriptionClient:
 
     async def _iter_ws_messages(self, websocket: Any) -> AsyncIterator[OfferEvent]:
         async for raw in websocket:
+            await self._reply_pong_on_ping(websocket, raw)
             event = self._parse_message(raw)
             if event is not None:
                 yield event
+
+    @staticmethod
+    async def _reply_pong_on_ping(websocket: Any, raw: Any) -> None:
+        """Answer the server's app-level ``{"type": "ping"}`` keepalive.
+
+        MEM-WS-BOUNDS-1 (#3903): the trading offer-WS server bounds client
+        silence at ``offer_ws_receive_timeout_seconds`` and refreshes its
+        liveness gate on every inbound frame — it expects a pong per ping.
+        The websockets library's own ping_interval only answers *protocol*
+        pings, which the server never sees via ``receive_text``; without
+        this reply every subscriber would be closed ~60s after connect and
+        reconnect-loop forever.
+        """
+        data = raw
+        if isinstance(raw, (str, bytes)):
+            try:
+                data = json.loads(raw)
+            except (json.JSONDecodeError, UnicodeDecodeError):
+                return
+        if isinstance(data, dict) and data.get("type") == "ping":
+            await websocket.send(json.dumps({"type": "pong"}))
 
     def _reconnect_exhausted(self, chain_id: str, reconnect_attempts: int) -> bool:
         if reconnect_attempts > self._max_reconnect_attempts:
