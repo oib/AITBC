@@ -169,6 +169,148 @@ async def test_fanout_survives_peer_failure(monkeypatch):
 
 
 # ---------------------------------------------------------------------------
+# #3837 (MEM-RPC-TX-FANOUT-1): fan-out backends are cached per (peer URL,
+# dial chain) — a fresh websocket dial + auth handshake + publish-with-ack
+# per peer PER TRANSACTION made every REST submit cost ~60s of sequential
+# dial/task/socket churn. The wire contract is unchanged: same backend
+# class, same ctor args, same topic and message — only the handshake is
+# amortized across submits.
+# ---------------------------------------------------------------------------
+
+
+@pytest.mark.anyio
+@pytest.mark.asyncio
+async def test_fanout_reuses_backend_per_peer_across_submits(monkeypatch):
+    constructed: list[tuple[str, str | None]] = []
+    published: list[tuple[str, str]] = []
+    shutdowns: list[str] = []
+
+    class FakeBackend:
+        def __init__(self, url: str, chain_id: str | None = None):
+            constructed.append((url, chain_id))
+            self.url = url
+
+        async def start(self) -> None:
+            pass
+
+        async def publish(self, topic: str, message: dict) -> None:
+            published.append((self.url, topic))
+
+        async def shutdown(self) -> None:
+            shutdowns.append(self.url)
+
+    import aitbc_chain.gossip.backends.websocket as ws_mod
+
+    monkeypatch.setattr(ws_mod, "WebsocketGossipBackend", FakeBackend)
+    monkeypatch.setattr(
+        aitbc_settings,
+        "gossip_mesh_peer_urls",
+        "ws://peer1:8202/rpc/gossip/ws,ws://peer2:8202/rpc/gossip/ws",
+    )
+    txmod._reset_peer_fanout_backends()
+    try:
+        await txmod._fanout_transaction_to_peers("ait-test", {"from": "0x1"})
+        await txmod._fanout_transaction_to_peers("ait-test", {"from": "0x2"})
+    finally:
+        txmod._reset_peer_fanout_backends()
+
+    # One construction per peer, not per submit; publishes still reach every
+    # peer on the unchanged topic for every transaction.
+    assert constructed == [
+        ("ws://peer1:8202/rpc/gossip/ws", "ait-test"),
+        ("ws://peer2:8202/rpc/gossip/ws", "ait-test"),
+    ]
+    assert published == [
+        ("ws://peer1:8202/rpc/gossip/ws", "transactions.ait-test"),
+        ("ws://peer2:8202/rpc/gossip/ws", "transactions.ait-test"),
+        ("ws://peer1:8202/rpc/gossip/ws", "transactions.ait-test"),
+        ("ws://peer2:8202/rpc/gossip/ws", "transactions.ait-test"),
+    ]
+    # Cached backends are NOT shut down per submit — that teardown is what
+    # forced the redial on the next transaction.
+    assert shutdowns == []
+
+
+@pytest.mark.anyio
+@pytest.mark.asyncio
+async def test_fanout_backend_cache_is_chain_scoped(monkeypatch):
+    """The same peer URL serving two chains gets one backend per chain —
+    the dial chain is part of the cache key (``?chain=`` + auth scope)."""
+    constructed: list[tuple[str, str | None]] = []
+
+    class FakeBackend:
+        def __init__(self, url: str, chain_id: str | None = None):
+            constructed.append((url, chain_id))
+            self.url = url
+
+        async def start(self) -> None:
+            pass
+
+        async def publish(self, topic: str, message: dict) -> None:
+            pass
+
+        async def shutdown(self) -> None:
+            pass
+
+    import aitbc_chain.gossip.backends.websocket as ws_mod
+
+    monkeypatch.setattr(ws_mod, "WebsocketGossipBackend", FakeBackend)
+    # Untagged entry serves the default chain (ait-test); the tagged entry
+    # resolves to the SAME url for ait-other — only the dial chain differs.
+    monkeypatch.setattr(
+        aitbc_settings,
+        "gossip_mesh_peer_urls",
+        "ws://peer:8202/rpc/gossip/ws,ait-other:ws://peer:8202/rpc/gossip/ws",
+    )
+    txmod._reset_peer_fanout_backends()
+    try:
+        await txmod._fanout_transaction_to_peers("ait-test", {"from": "0x1"})
+        await txmod._fanout_transaction_to_peers("ait-other", {"from": "0x2"})
+    finally:
+        txmod._reset_peer_fanout_backends()
+
+    assert constructed == [
+        ("ws://peer:8202/rpc/gossip/ws", "ait-test"),
+        ("ws://peer:8202/rpc/gossip/ws", "ait-other"),
+    ]
+
+
+@pytest.mark.anyio
+@pytest.mark.asyncio
+async def test_close_peer_fanout_backends_shuts_down_cache(monkeypatch):
+    constructed: list[str] = []
+    shutdowns: list[str] = []
+
+    class FakeBackend:
+        def __init__(self, url: str, chain_id: str | None = None):
+            constructed.append(url)
+            self.url = url
+
+        async def start(self) -> None:
+            pass
+
+        async def publish(self, topic: str, message: dict) -> None:
+            pass
+
+        async def shutdown(self) -> None:
+            shutdowns.append(self.url)
+
+    import aitbc_chain.gossip.backends.websocket as ws_mod
+
+    monkeypatch.setattr(ws_mod, "WebsocketGossipBackend", FakeBackend)
+    monkeypatch.setattr(aitbc_settings, "gossip_mesh_peer_urls", "ws://peer:8202/rpc/gossip/ws")
+    txmod._reset_peer_fanout_backends()
+    await txmod._fanout_transaction_to_peers("ait-test", {"from": "0x1"})
+    await txmod.close_peer_fanout_backends()
+    assert shutdowns == ["ws://peer:8202/rpc/gossip/ws"]
+    # Cache is empty afterwards: the next submit constructs a fresh backend
+    # (the sync reset only drops references — it does not call shutdown).
+    await txmod._fanout_transaction_to_peers("ait-test", {"from": "0x2"})
+    assert constructed == ["ws://peer:8202/rpc/gossip/ws"] * 2
+    txmod._reset_peer_fanout_backends()
+
+
+# ---------------------------------------------------------------------------
 # #1215: _queue_peer_fanout must reach the app loop from sync REST handlers.
 # FastAPI `def` endpoints run on the anyio threadpool — get_running_loop()
 # raises there, which is why every REST submit logged "no running event loop"

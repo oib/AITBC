@@ -853,6 +853,16 @@ async def _shutdown_node(proposers: list[Any], mempool_sweeper: Any, settlement_
         "Gossip broker shutdown timed out during shutdown",
         "Failed to shut down gossip broker: %s",
     )
+    # #3837: cached tx fan-out backends hold one websocket per mesh peer —
+    # close them with the app instead of leaking sockets past shutdown.
+    from .rpc.transactions import close_peer_fanout_backends
+
+    await _await_bounded(
+        close_peer_fanout_backends(),
+        5.0,
+        "Tx fan-out backend shutdown timed out during shutdown",
+        "Failed to shut down tx fan-out backends: %s",
+    )
     await _await_bounded(
         shutdown_chain_brokers(timeout=4.0),
         8.0,

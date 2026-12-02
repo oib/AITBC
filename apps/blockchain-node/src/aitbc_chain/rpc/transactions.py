@@ -558,6 +558,39 @@ def _fanout_dial_plan(chain_id: str) -> tuple[list[str], str]:
     return settings.mesh_peer_urls_for_service(chain_id), chain_id
 
 
+# MEM-RPC-TX-FANOUT-1 (#3837): fan-out backends are cached per
+# (peer URL, dial chain) instead of constructed per transaction. The old
+# path dialled a fresh websocket + auth handshake + publish-with-ack per
+# peer PER SUBMIT, iterated sequentially, then shut the socket down —
+# ~60s of task/socket churn per tx and unbounded concurrent dials under
+# submit bursts. The wire contract is unchanged: same
+# ``WebsocketGossipBackend`` class, same constructor args, same
+# ``transactions.<chain>`` topic and ``new_transaction`` envelope — only
+# the handshake is amortized. Entries are bound to the event loop that
+# created them (websocket primitives are loop-affine); a fan-out running
+# on a different loop simply misses and rebuilds. Concurrent publishes to
+# one peer already serialise on the backend's per-topic connect lock, so
+# in-flight fan-out work stays bounded at one publish per peer.
+_FANOUT_BACKENDS: "dict[tuple[str, str], tuple[asyncio.AbstractEventLoop, Any]]" = {}
+_FANOUT_BACKENDS_MAX = 256
+
+
+def _reset_peer_fanout_backends() -> None:
+    """Drop every cached fan-out backend (tests; shutdown uses the async close)."""
+    _FANOUT_BACKENDS.clear()
+
+
+async def close_peer_fanout_backends() -> None:
+    """Shut down every cached fan-out backend — app lifespan shutdown hook."""
+    entries = list(_FANOUT_BACKENDS.values())
+    _FANOUT_BACKENDS.clear()
+    for _loop, backend in entries:
+        try:
+            await backend.shutdown()
+        except Exception as e:  # noqa: BLE001 - shutdown failure during fan-out teardown
+            _logger.debug("tx fan-out backend shutdown failed: %s", type(e).__name__)
+
+
 async def _fanout_transaction_to_peers(chain_id: str, tx_data: dict[str, Any]) -> dict[str, Any]:
     """Best-effort relay of a locally submitted transaction to mesh peers.
 
@@ -574,6 +607,17 @@ async def _fanout_transaction_to_peers(chain_id: str, tx_data: dict[str, Any]) -
     the tx actually reached a proposing host's mempool — a silent fan-out
     failure on a non-proposing host strands the tx (and its nonce slot)
     until mempool expiry.
+
+    #3837: peers are served by cached backends (see ``_FANOUT_BACKENDS``)
+    so a submit burst reuses one authenticated socket per peer instead of
+    dialling per transaction. Routing through ``gossip_broker`` was
+    rejected: the default-chain mesh backend covers only the untagged peer
+    set (non-default chains resolve via ``_broker_for_chain``, which has
+    no backend without a ``GOSSIP_BACKENDS`` local-bus entry even though
+    chain-tagged peers exist), its publish also writes the local bus and
+    fires per-peer tasks with no accept signal — the ``peer_relay``
+    summary below could no longer be computed — and broker dedup could
+    skip a resubmitted identical envelope.
     """
     from ..gossip.backends.websocket import WebsocketGossipBackend
 
@@ -591,19 +635,30 @@ async def _fanout_transaction_to_peers(chain_id: str, tx_data: dict[str, Any]) -
         return {"status": "skipped", "attempted": 0, "accepted": 0}
 
     accepted = 0
+    loop = asyncio.get_running_loop()
     for url in peer_urls:
-        backend = WebsocketGossipBackend(url, chain_id=dial_chain)
+        key = (url, dial_chain)
+        entry = _FANOUT_BACKENDS.get(key)
+        backend = entry[1] if entry is not None and entry[0] is loop else None
+        if backend is None:
+            candidate = WebsocketGossipBackend(url, chain_id=dial_chain)
+            try:
+                await candidate.start()
+            except Exception as e:  # noqa: BLE001 - pluggable gossip backend start surface is untyped
+                _logger.warning("tx fan-out to %s failed: %s", url, e)
+                continue
+            if len(_FANOUT_BACKENDS) >= _FANOUT_BACKENDS_MAX:
+                _FANOUT_BACKENDS.clear()
+            _FANOUT_BACKENDS[key] = (loop, candidate)
+            backend = candidate
         try:
-            await backend.start()
             await backend.publish(f"transactions.{chain_id}", {"type": "new_transaction", "tx": tx_data})
             accepted += 1
         except Exception as e:  # noqa: BLE001 - pluggable gossip backend publish surface is untyped
+            # A failed publish leaves the backend cached: its own reconnect
+            # path re-dials on the next submit, which is exactly the
+            # resilience the per-tx construction used to buy expensively.
             _logger.warning("tx fan-out to %s failed: %s", url, e)
-        finally:
-            try:
-                await backend.shutdown()
-            except Exception as e:  # noqa: BLE001 - shutdown failure during fan-out teardown
-                _logger.debug("tx fan-out backend shutdown failed: %s", type(e).__name__)
     attempted = len(peer_urls)
     status = "ok" if accepted == attempted else ("failed" if accepted == 0 else "partial")
     return {"status": status, "attempted": attempted, "accepted": accepted}
