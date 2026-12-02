@@ -230,14 +230,29 @@ class TestAlertsOptimizations:
     def test_read_events_cache_invalidates_on_mtime(self, alert_log):
         _write_log(alert_log, [_event("prometheus_alert_firing", "A")])
         first = alerts_mod._read_events()
+        cached = alerts_mod._events_cache
         second = alerts_mod._read_events()
-        assert first is second
+        assert first == second
+        assert alerts_mod._events_cache is cached
 
         time.sleep(0.02)
         _write_log(alert_log, [_event("prometheus_alert_firing", "A"), _event("prometheus_alert_firing", "B")])
         third = alerts_mod._read_events()
         assert third is not first
         assert len(third) == 2
+
+    def test_events_cache_retains_bounded_text_not_parsed_dicts(self, alert_log):
+        """MEM-EXPLORER-EVENTSCACHE-1 (#3833): the cache must hold the raw tail
+        text (~_MAX_LOG_READ_BYTES), not a list of parsed dicts — 8 MiB of
+        alert JSON materializes to tens of MiB of heap retained for the
+        process lifetime."""
+        _write_log(alert_log, [_event("prometheus_alert_firing", "A")])
+        alerts_mod._read_events()
+        cached = alerts_mod._events_cache
+        assert cached is not None
+        assert isinstance(cached[2], str)
+        assert '"alertname"' in cached[2]
+        assert len(cached[2]) <= alerts_mod._MAX_LOG_READ_BYTES
 
     def test_tail_history_matches_newest_on_unfiltered_large_log(self, client, alert_log):
         # ~1 MiB of padding so the 512 KiB tail window cannot see the whole file.
