@@ -19,12 +19,32 @@ from pydantic import BaseModel, Field
 
 from aitbc.rate_limiting import rate_limit
 
+from ...chain_isolation_metrics import known_chain_ids
+from ...config import settings
 from ...logger import get_logger
 from ..escrow_routes import verify_rpc_api_key
 
 _logger = get_logger(__name__)
 
 router = APIRouter(prefix="/bridge/ledger", tags=["bridge-ledger"], dependencies=[Depends(verify_rpc_api_key)])
+
+
+def _validate_ledger_chain_id(chain_id: str, field: str) -> None:
+    """Reject a chain id outside the configured chain sets at register (#3906).
+
+    ``source_chain``/``target_chain`` land verbatim in ``cross_chain_transfer``
+    rows and feed the bridge gauges — an unvalidated string becomes a metric
+    label and a worklist key. The allowed set is locally served chains plus
+    configured bridge peers (``known_chain_ids``). Validation only applies
+    once ``bridge_supported_chains`` is configured — the same
+    configured-means-enforced convention as the bridge release guards — so
+    unconfigured deployments and tests keep the permissive path.
+    """
+    if not (getattr(settings, "bridge_supported_chains", "") or "").strip():
+        return
+    if chain_id not in known_chain_ids():
+        raise HTTPException(status_code=400, detail=f"{field} '{chain_id}' is not a configured chain")
+
 
 # Monotonic lifecycle ranks. pending/locked are interchangeable intake
 # states; confirmed is relayed; completed/failed/refunded are terminal.
@@ -92,6 +112,8 @@ def ledger_register_route(request: Request, body: LedgerRegisterRequest) -> dict
     A re-register of an existing row returns it unchanged — the service
     never regresses a status the relayer already advanced.
     """
+    _validate_ledger_chain_id(body.source_chain, "source_chain")
+    _validate_ledger_chain_id(body.target_chain, "target_chain")
     try:
         from ...base_models import CrossChainTransfer
         from ...database import session_scope
