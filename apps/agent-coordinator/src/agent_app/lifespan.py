@@ -137,11 +137,22 @@ def purge_terminal_coin_requests(session, *, retention_days: int | None = None) 
 
 
 def _expire_old_requests_once() -> tuple[int, int]:
-    """Synchronous DB leg of ``expire_old_requests`` — runs via to_thread."""
+    """Synchronous DB leg of ``expire_old_requests`` — runs via to_thread.
+
+    The same hourly pass also trims persisted consensus history to its
+    bounded window (#3829) — separate try so a consensus-store failure
+    cannot roll back the coin-request expire/purge above.
+    """
     with get_db_session() as session:
         expired = sweep_expired_coin_requests(session)
         purged = purge_terminal_coin_requests(session)
-        return expired, purged
+    try:
+        from .storage.consensus_store import ConsensusStore
+
+        ConsensusStore().purge_history()
+    except _OPS_ERRORS as e:
+        logger.error("Error purging old consensus history: %s", e)
+    return expired, purged
 
 
 async def expire_old_requests() -> None:
