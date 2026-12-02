@@ -53,9 +53,18 @@ def _render_metric_samples(name: str, metric_data: dict[str, Any]) -> list[str]:
                 lines.append(f"{name} {value}")
     elif metric_data["type"] == "histogram":
         for key, count in metric_data["counts"].items():
-            lines.append(f"{name}_count{{{key}}} {count}")
+            # #3846: a label-less histogram keys on "_default" — emitting it
+            # inside braces produces `{_default}`, which is not valid
+            # `name="value"` exposition and fails the whole scrape.
+            if key == "_default":
+                lines.append(f"{name}_count {count}")
+            else:
+                lines.append(f"{name}_count{{{key}}} {count}")
         for key, sum_val in metric_data["sums"].items():
-            lines.append(f"{name}_sum{{{key}}} {sum_val}")
+            if key == "_default":
+                lines.append(f"{name}_sum {sum_val}")
+            else:
+                lines.append(f"{name}_sum{{{key}}} {sum_val}")
     return lines
 
 
