@@ -641,11 +641,11 @@ server {
         add_header Strict-Transport-Security "max-age=31536000; includeSubDomains" always;
     }
 
-    # Operator diagnostics are not public (#3704). Browser Basic auth is
-    # same-origin, and its credentials must not reach the explorer upstream.
+    # Operator diagnostics are intentionally anonymous by operator policy
+    # reversal of #3704 (2026-12-02): every hub page except awstats is
+    # public. Keep stripping Authorization upstream so a browser-stored
+    # credential can never reach the explorer service.
     location ~ ^/explorer-api/api/(?:alerts|journal)(?:/|$) {
-        auth_basic "AITBC Operator Diagnostics";
-        auth_basic_user_file /etc/nginx/aitbc-operator-alerts.htpasswd;
         limit_req zone=explorer_api burst=50 nodelay;
         limit_req_status 429;
         rewrite ^/explorer-api(/.*)$ $1 break;
@@ -658,8 +658,6 @@ server {
     }
 
     location = /operator-alerts.html {
-        auth_basic "AITBC Operator Diagnostics";
-        auth_basic_user_file /etc/nginx/aitbc-operator-alerts.htpasswd;
         expires -1;
         try_files $uri =404;
     }
