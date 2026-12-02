@@ -7,6 +7,8 @@ Hash fields cannot expire individually, so exchange payments moved to
 
 from __future__ import annotations
 
+import time
+
 import pytest
 
 from coordinator_api.contexts.infrastructure.services.redis_state import RedisStateManager
@@ -84,3 +86,99 @@ async def test_docs_memory_fallback():
     assert docs == {"p1": {"a": 1}}
     await m.delete_doc("exchange", "p1")
     assert await m.docs("exchange") == {}
+
+
+def _patched_clock(monkeypatch):
+    now = 1_000.0
+    monkeypatch.setattr(time, "monotonic", lambda: now)
+
+    def advance(seconds: float) -> None:
+        nonlocal now
+        now += seconds
+
+    return advance
+
+
+@pytest.mark.asyncio
+async def test_memory_doc_ttl_expires_lazily(monkeypatch):
+    advance = _patched_clock(monkeypatch)
+    m = RedisStateManager()
+    m._redis = None
+
+    await m.set_doc("exchange", "pay-ttl", {"status": "pending"}, ttl=5)
+    assert await m.get_doc("exchange", "pay-ttl") == {"status": "pending"}
+
+    advance(6)
+    assert await m.get_doc("exchange", "pay-ttl") is None
+    assert "exchange:pay-ttl" not in m._memory
+
+
+@pytest.mark.asyncio
+async def test_memory_docs_excludes_expired_documents(monkeypatch):
+    advance = _patched_clock(monkeypatch)
+    m = RedisStateManager()
+    m._redis = None
+
+    await m.set_doc("exchange", "expired", {"a": 1}, ttl=5)
+    await m.set_doc("exchange", "retained", {"a": 2})
+
+    advance(6)
+    assert await m.docs("exchange") == {"retained": {"a": 2}}
+    assert "exchange:expired" not in m._memory
+
+
+@pytest.mark.asyncio
+async def test_memory_cache_ttl_expires_lazily(monkeypatch):
+    advance = _patched_clock(monkeypatch)
+    m = RedisStateManager()
+    m._redis = None
+
+    await m.cache_set("exchange", "stats", {"volume": 1}, ttl=5)
+    assert await m.cache_get("exchange", "stats") == {"volume": 1}
+
+    advance(6)
+    assert await m.cache_get("exchange", "stats") is None
+    assert m._cache_key("exchange", "stats") not in m._memory
+
+
+@pytest.mark.asyncio
+async def test_memory_amortized_sweep_reclaims_unread_expired_docs(monkeypatch):
+    advance = _patched_clock(monkeypatch)
+    m = RedisStateManager()
+    m._redis = None
+    m._memory_sweep_interval_seconds = 1
+
+    await m.set_doc("exchange", "expired-unread", {"a": 1}, ttl=5)
+    advance(6)
+    await m.set_doc("exchange", "later-write", {"a": 2})
+
+    assert "exchange:expired-unread" not in m._memory
+    assert m.memory_fallback_stats()["expired_keys"] == 1
+
+
+@pytest.mark.asyncio
+async def test_memory_lpush_is_bounded_and_keeps_newest_first():
+    m = RedisStateManager()
+    m._redis = None
+    m._memory_list_max_length = 3
+
+    for i in range(5):
+        await m.lpush("agents", "messages", {"n": i})
+
+    assert await m.lrange("agents", "messages") == [{"n": 4}, {"n": 3}, {"n": 2}]
+
+
+@pytest.mark.asyncio
+async def test_memory_key_cap_evicts_oldest_ttl_tracked_document():
+    m = RedisStateManager()
+    m._redis = None
+    m._memory_max_keys = 3
+
+    for key in ("p1", "p2", "p3"):
+        await m.set_doc("exchange", key, {"key": key})
+    await m.set_doc("exchange", "p4", {"key": "p4"})
+
+    assert len(m._memory) <= 3
+    assert await m.get_doc("exchange", "p1") is None
+    assert await m.docs("exchange") == {"p2": {"key": "p2"}, "p3": {"key": "p3"}, "p4": {"key": "p4"}}
+    assert m.memory_fallback_stats()["evicted_keys"] == 1

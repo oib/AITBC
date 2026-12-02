@@ -13,6 +13,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import time
 from typing import Any
 
 from redis.exceptions import RedisError
@@ -46,9 +47,103 @@ class RedisStateManager:
     def __init__(self) -> None:
         self._redis: Any = None
         self._memory: dict[str, Any] = {}
+        # ``_memory`` must keep its established value shapes (hash buckets,
+        # bare docs, counters, lists): tests and operators inspect it, and the
+        # fallback is a drop-in for the Redis API. TTL metadata therefore lives
+        # beside it, keyed by the same in-memory key. Presence in this map also
+        # marks the entry as a per-key doc/cache value eligible for cap
+        # eviction; hash buckets, counters, and lists are never cap victims.
+        self._memory_expiry: dict[str, float | None] = {}
+        self._last_memory_sweep = 0.0
+        self._memory_sweep_interval_seconds = 60.0
+        self._memory_max_keys = 10_000
+        self._memory_list_max_length = 1_000
+        self._memory_expired_keys = 0
+        self._memory_evicted_keys = 0
         self._initialized = False
         self._cache_prefix = "aitbc:coordinator:cache"
         self._loop: asyncio.AbstractEventLoop | None = None
+
+    def _drop_memory_key(self, key: str) -> None:
+        """Drop a fallback value and any TTL/cap tracking metadata."""
+        self._memory.pop(key, None)
+        self._memory_expiry.pop(key, None)
+
+    def _expire_memory_key_if_due(self, key: str, now: float | None = None) -> bool:
+        """Lazily expire one fallback key, returning True when it was due."""
+        expires_at = self._memory_expiry.get(key)
+        if expires_at is None:
+            return False
+        if now is None:
+            now = time.monotonic()
+        if expires_at > now:
+            return False
+        self._drop_memory_key(key)
+        self._memory_expired_keys += 1
+        return True
+
+    def _sweep_expired_memory(self, *, force: bool = False) -> None:
+        """Amortized expiry sweep for fallback keys nobody touches again.
+
+        Lazy expiry bounds correctness at the read path but cannot reclaim a key
+        that is never read. Scanning only the small TTL-metadata map at most once
+        per interval keeps the sweep O(number of TTL-tracked keys) without adding
+        a background task whose lifetime would have to be managed by callers.
+        """
+        now = time.monotonic()
+        if not force and now - self._last_memory_sweep < self._memory_sweep_interval_seconds:
+            return
+        self._last_memory_sweep = now
+        expired = [key for key, expires_at in self._memory_expiry.items() if expires_at is not None and expires_at <= now]
+        for key in expired:
+            self._drop_memory_key(key)
+        self._memory_expired_keys += len(expired)
+
+    def _track_memory_key(self, key: str, ttl: int | None) -> None:
+        """Record fallback expiry metadata for a per-key document/cache value."""
+        expires_at = time.monotonic() + ttl if ttl is not None else None
+        # Rewriting a key makes it the newest cap victim candidate. Plain dicts
+        # are insertion-ordered but have no move_to_end(), so reinsert.
+        self._memory_expiry.pop(key, None)
+        self._memory_expiry[key] = expires_at
+        self._sweep_expired_memory()
+        self._enforce_memory_key_cap()
+
+    def _enforce_memory_key_cap(self) -> None:
+        """Bound fallback key count by evicting cache/doc entries oldest-first.
+
+        Disposable cache entries are preferred over documents. Structural hash
+        buckets, counters, and bounded lists are never evicted here because they
+        represent non-TTL state whose fallback semantics predate this safety
+        bound; if only those remain, the map may legitimately stay above the
+        cap and the sizes are visible through ``memory_fallback_stats()``.
+        """
+        cache_prefix = f"{self._cache_prefix}:"
+        while len(self._memory) > self._memory_max_keys:
+            victim = next(
+                (key for key in self._memory_expiry if key in self._memory and key.startswith(cache_prefix)),
+                None,
+            )
+            if victim is None:
+                victim = next((key for key in self._memory_expiry if key in self._memory), None)
+            if victim is None:
+                break
+            self._drop_memory_key(victim)
+            self._memory_evicted_keys += 1
+
+    def memory_fallback_stats(self) -> dict[str, int]:
+        """Small observability hook for the process-local fallback footprint."""
+        now = time.monotonic()
+        return {
+            "keys": len(self._memory),
+            "ttl_tracked_keys": len(self._memory_expiry),
+            "expired_pending_keys": sum(
+                1 for expires_at in self._memory_expiry.values() if expires_at is not None and expires_at <= now
+            ),
+            "list_items": sum(len(value) for value in self._memory.values() if isinstance(value, list)),
+            "expired_keys": self._memory_expired_keys,
+            "evicted_keys": self._memory_evicted_keys,
+        }
 
     def _is_stale_loop(self) -> bool:
         """Check if the Redis client is bound to a closed/different event loop."""
@@ -88,7 +183,7 @@ class RedisStateManager:
         else:
             keys_to_remove = [k for k in self._memory if k.startswith(f"{self._cache_prefix}:{namespace}:")]
             for k in keys_to_remove:
-                self._memory.pop(k, None)
+                self._drop_memory_key(k)
 
     @classmethod
     async def get_instance(cls) -> RedisStateManager:
@@ -161,6 +256,7 @@ class RedisStateManager:
             if namespace not in self._memory:
                 self._memory[namespace] = {}
             self._memory[namespace][key] = value
+            self._sweep_expired_memory()
         await self._invalidate_cache(namespace)
 
     async def hget(self, namespace: str, key: str) -> dict[str, Any] | None:
@@ -208,7 +304,9 @@ class RedisStateManager:
             else:
                 await self._redis.set(rkey, payload)
         else:
-            self._memory[f"{namespace}:{key}"] = value
+            mem_key = f"{namespace}:{key}"
+            self._memory[mem_key] = value
+            self._track_memory_key(mem_key, ttl)
         await self._invalidate_cache(namespace)
 
     async def get_doc(self, namespace: str, key: str) -> dict[str, Any] | None:
@@ -216,7 +314,9 @@ class RedisStateManager:
         if self._redis:
             raw = await self._redis.get(self._key(namespace, key))
             return json.loads(raw) if raw else None
-        doc = self._memory.get(f"{namespace}:{key}")
+        mem_key = f"{namespace}:{key}"
+        self._expire_memory_key_if_due(mem_key)
+        doc = self._memory.get(mem_key)
         return doc if isinstance(doc, dict) else None
 
     async def delete_doc(self, namespace: str, key: str) -> None:
@@ -224,7 +324,7 @@ class RedisStateManager:
         if self._redis:
             await self._redis.delete(self._key(namespace, key))
         else:
-            self._memory.pop(f"{namespace}:{key}", None)
+            self._drop_memory_key(f"{namespace}:{key}")
         await self._invalidate_cache(namespace)
 
     async def docs(self, namespace: str) -> dict[str, dict[str, Any]]:
@@ -249,6 +349,7 @@ class RedisStateManager:
                 if cursor == 0:
                     break
             return out
+        self._sweep_expired_memory(force=True)
         mem_prefix = f"{namespace}:"
         return {k[len(mem_prefix) :]: v for k, v in self._memory.items() if k.startswith(mem_prefix) and isinstance(v, dict)}
 
@@ -266,6 +367,7 @@ class RedisStateManager:
             current = self._memory.get(mem_key, 0)
             current += 1
             self._memory[mem_key] = current
+            self._sweep_expired_memory()
             return int(current)
 
     # ------------------------------------------------------------------
@@ -280,7 +382,13 @@ class RedisStateManager:
             mem_key = f"{namespace}:{key}"
             if mem_key not in self._memory:
                 self._memory[mem_key] = []
-            self._memory[mem_key].insert(0, value)  # noqa: unawaited-async — list.insert
+            items = self._memory[mem_key]
+            items.insert(0, value)  # noqa: unawaited-async — list.insert
+            # No in-tree coordinator consumer reads these legacy fallback
+            # message lists today; retain the newest-first tail rather than
+            # letting a disabled-Redis process accumulate entries forever.
+            del items[max(0, self._memory_list_max_length) :]
+            self._sweep_expired_memory()
         await self._invalidate_cache(namespace)
 
     async def lrange(self, namespace: str, key: str, start: int = 0, end: int = -1) -> list[dict[str, Any]]:
@@ -302,7 +410,9 @@ class RedisStateManager:
         if self._redis:
             await self._redis.setex(self._cache_key(namespace, key), ttl, json.dumps(value))
         else:
-            self._memory[self._cache_key(namespace, key)] = value
+            mem_key = self._cache_key(namespace, key)
+            self._memory[mem_key] = value
+            self._track_memory_key(mem_key, ttl)
 
     async def cache_get(self, namespace: str, key: str) -> Any | None:
         """Get a cached value."""
@@ -310,14 +420,16 @@ class RedisStateManager:
             raw = await self._redis.get(self._cache_key(namespace, key))
             return json.loads(raw) if raw else None
         else:
-            return self._memory.get(self._cache_key(namespace, key))
+            mem_key = self._cache_key(namespace, key)
+            self._expire_memory_key_if_due(mem_key)
+            return self._memory.get(mem_key)
 
     async def cache_delete(self, namespace: str, key: str) -> None:
         """Delete a cached value."""
         if self._redis:
             await self._redis.delete(self._cache_key(namespace, key))
         else:
-            self._memory.pop(self._cache_key(namespace, key), None)
+            self._drop_memory_key(self._cache_key(namespace, key))
 
     # ------------------------------------------------------------------
     # Cleanup
@@ -337,7 +449,7 @@ class RedisStateManager:
         else:
             keys_to_remove = [k for k in self._memory if k.startswith(f"{namespace}:") or k == namespace]
             for k in keys_to_remove:
-                self._memory.pop(k, None)
+                self._drop_memory_key(k)
 
 
 # Convenience: module-level getter for sync access (returns uninitialized manager)
