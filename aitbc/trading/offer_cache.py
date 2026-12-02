@@ -300,3 +300,29 @@ class OfferCache:
         RedisCache exposes no SCAN (#1418). Chains cached before this
         index existed re-register on their next write or sync."""
         return self._get_chain_registry()
+
+
+_default_offer_cache: OfferCache | None = None
+
+
+def get_offer_cache(
+    redis_url: str | None = None,
+    config: OfferSyncConfig | None = None,
+    default_ttl: int = 300,
+) -> OfferCache:
+    """Get the process-wide OfferCache for the default (no-argument) call.
+
+    ``OfferSyncService``/``OfferSubscriptionService`` are rebuilt per HTTP
+    request and per poll cycle; each ``OfferCache()`` constructed a fresh
+    ``RedisCache`` -> ``redis.from_url`` client + connection pool + socket
+    that was never closed — one leaked client per request for the process
+    lifetime (#3834). The no-argument call is therefore backed by a single
+    shared instance with identical Redis URL and TTL semantics. Callers
+    that pass explicit arguments still get a dedicated instance.
+    """
+    global _default_offer_cache
+    if redis_url is not None or config is not None or default_ttl != 300:
+        return OfferCache(redis_url=redis_url, config=config, default_ttl=default_ttl)
+    if _default_offer_cache is None:
+        _default_offer_cache = OfferCache()
+    return _default_offer_cache

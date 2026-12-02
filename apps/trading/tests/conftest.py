@@ -51,6 +51,18 @@ def _deposit_address_configured(monkeypatch):
     monkeypatch.setattr(settings, "exchange_deposit_address", "0x" + "11" * 20)
 
 
+@pytest.fixture(autouse=True)
+def _reset_offer_cache_singleton():
+    """#3834: ``get_offer_cache()`` is a process-wide singleton — reset it
+    per test so no-arg service constructions cannot see another test's
+    offers when Redis is unavailable (in-memory fallback)."""
+    import aitbc.trading.offer_cache as offer_cache
+
+    offer_cache._default_offer_cache = None  # noqa: SLF001
+    yield
+    offer_cache._default_offer_cache = None  # noqa: SLF001
+
+
 @pytest.fixture
 def client():
     """Authenticated TestClient for the Trading service."""
