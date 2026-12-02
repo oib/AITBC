@@ -274,6 +274,45 @@ def test_non_exempt_path_untouched_by_guard():
     assert inner.called is True
 
 
+# --- #3907: exempt-prefix envelope bound ------------------------------------
+
+
+def test_media_upload_over_envelope_cap_rejected():
+    """Declared Content-Length above the exempt ceiling fails closed with 413
+    before Starlette can spool the multipart body to a temp file."""
+    inner = _InnerApp()
+    guard = ExemptPrefixBodyGuardMiddleware(inner, ("/v1/media/",), max_bytes=1024)
+    sent = _run_guard(guard, "/v1/media/upload", [(b"content-length", b"2048")])
+    assert sent[0]["status"] == 413
+    assert inner.called is False
+
+
+def test_media_upload_at_envelope_cap_passes():
+    inner = _InnerApp()
+    guard = ExemptPrefixBodyGuardMiddleware(inner, ("/v1/media/",), max_bytes=1024)
+    sent = _run_guard(guard, "/v1/media/upload", [(b"content-length", b"1024")])
+    assert sent[0]["status"] == 200
+    assert inner.called is True
+
+
+def test_media_upload_malformed_content_length_rejected():
+    inner = _InnerApp()
+    guard = ExemptPrefixBodyGuardMiddleware(inner, ("/v1/media/",), max_bytes=1024)
+    sent = _run_guard(guard, "/v1/media/upload", [(b"content-length", b"not-a-number")])
+    assert sent[0]["status"] == 400
+    assert inner.called is False
+
+
+def test_non_exempt_path_ignores_envelope_cap():
+    """The ceiling applies only to exempt prefixes — SecurityGateMiddleware's
+    own cap governs everything else."""
+    inner = _InnerApp()
+    guard = ExemptPrefixBodyGuardMiddleware(inner, ("/v1/media/",), max_bytes=1)
+    sent = _run_guard(guard, "/v1/jobs", [(b"content-length", b"999999")])
+    assert sent[0]["status"] == 200
+    assert inner.called is True
+
+
 # --- F4: inference batch bounds --------------------------------------------
 
 

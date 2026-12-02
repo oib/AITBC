@@ -741,7 +741,7 @@ class SecurityGateMiddleware:
 
 
 class ExemptPrefixBodyGuardMiddleware:
-    """Reject chunked bodies on the body-cap-exempt prefixes (#1948).
+    """Reject chunked and oversized bodies on the body-cap-exempt prefixes (#1948, #3907).
 
     ``RequestValidationMiddleware`` passes exempt prefixes through untouched,
     and ``SecurityGateMiddleware``'s Content-Length check cannot see a chunked
@@ -749,12 +749,16 @@ class ExemptPrefixBodyGuardMiddleware:
     Starlette spools the whole multipart to a temp file before the route's
     per-file cap ever runs. Clients that send a body always declare
     Content-Length, so a Transfer-Encoding header on these prefixes fails
-    closed with 411.
+    closed with 411. The declared Content-Length is then bounded by
+    ``max_request_body_exempt_max_bytes`` — without it a single request could
+    spool an arbitrarily large body to disk (internal callers bypass the
+    nginx 100M edge bound).
     """
 
-    def __init__(self, app: ASGIApp, exempt_prefixes: tuple[str, ...]) -> None:
+    def __init__(self, app: ASGIApp, exempt_prefixes: tuple[str, ...], max_bytes: int | None = None) -> None:
         self.app = app
         self.exempt_prefixes = exempt_prefixes
+        self._max_bytes = max_bytes if max_bytes is not None else settings.max_request_body_exempt_max_bytes
 
     async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
         if scope["type"] != "http" or not scope.get("path", "").startswith(self.exempt_prefixes):
@@ -767,6 +771,24 @@ class ExemptPrefixBodyGuardMiddleware:
                 content={"detail": "Content-Length is required on this endpoint"},
             )(scope, receive, send)
             return
+        content_length = headers.get(b"content-length")
+        if content_length is not None:
+            try:
+                declared = int(content_length)
+            except ValueError:
+                declared = -1
+            if declared < 0:
+                await JSONResponse(status_code=400, content={"detail": "Invalid Content-Length"})(scope, receive, send)
+                return
+            if declared > self._max_bytes:
+                logger.warning(
+                    "Exempt-prefix body too large: %s bytes > %s on %s",
+                    declared,
+                    self._max_bytes,
+                    scope.get("path", ""),
+                )
+                await JSONResponse(status_code=413, content={"detail": "Request entity too large"})(scope, receive, send)
+                return
         await self.app(scope, receive, send)
 
 
