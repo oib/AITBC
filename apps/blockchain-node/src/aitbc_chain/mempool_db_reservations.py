@@ -617,8 +617,13 @@ class _DbReservationMixin:
             with Session(self._engine) as session:
                 return set(session.exec(select(MempoolEntry.tx_hash).where(MempoolEntry.chain_id == chain_id)).all())
 
-    def get_pending_transactions(self, chain_id: str | None = None, limit: int = 100) -> list[dict[str, Any]]:
-        """Get pending transactions for RPC endpoint"""
+    def get_pending_entries(self, chain_id: str | None = None, limit: int = 100) -> list[PendingTransaction]:
+        """Pending entries (stored tx_hash + content) in get_pending order.
+
+        Same fee-desc/tx_hash-asc ordering as ``get_pending_transactions``;
+        the stored ``tx_hash`` is authoritative — recomputing from content
+        can differ for entries admitted with an explicit hash (#3875).
+        """
         from .config import settings
 
         if chain_id is None:
@@ -633,7 +638,21 @@ class _DbReservationMixin:
                     .limit(limit)
                 ).all()
 
-        return [json.loads(e.content) for e in entries]
+        return [
+            PendingTransaction(
+                tx_hash=e.tx_hash,
+                content=json.loads(e.content),
+                fee=e.fee,
+                size_bytes=e.size_bytes,
+                received_at=e.received_at,
+            )
+            for e in entries
+        ]
+
+    def get_pending_transactions(self, chain_id: str | None = None, limit: int = 100) -> list[dict[str, Any]]:
+        """Get pending transactions for RPC endpoint"""
+        # Return only the content, limited by the limit parameter
+        return [entry.content for entry in self.get_pending_entries(chain_id, limit=limit)]
 
     def _update_gauge(self, chain_id: str | None = None) -> None:
         """Refresh both metric surfaces for a chain after a mutation.

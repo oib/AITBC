@@ -184,20 +184,35 @@ class P2PNetworkService:
             self._server.close()  # noqa: unawaited-async — asyncio.Server.close() is synchronous
             await self._server.wait_closed()
 
-    async def _send_message(self, writer: asyncio.StreamWriter, message: dict[str, Any]) -> None:
-        """Serialize and send a newline-delimited JSON message (compressed when enabled)."""
+    @staticmethod
+    def _encode_message(message: dict[str, Any]) -> bytes:
+        """Serialize *message* once for fan-out (#3875).
+
+        gzip+base64 encoding is the expensive part of a broadcast; every
+        peer receives identical bytes, so encode a single time and write
+        the same payload to each writer.
+        """
         from .network.compression import encode_payload
 
-        payload = (encode_payload(message)).encode() + b"\n"
+        return (encode_payload(message)).encode() + b"\n"
+
+    async def _send_message(self, writer: asyncio.StreamWriter, message: dict[str, Any]) -> None:
+        """Serialize and send a newline-delimited JSON message (compressed when enabled)."""
+        await self._send_encoded(writer, self._encode_message(message))
+
+    @staticmethod
+    async def _send_encoded(writer: asyncio.StreamWriter, payload: bytes) -> None:
+        """Write an already-encoded payload line and drain."""
         writer.write(payload)
         await writer.drain()
 
     async def broadcast_to_peers(self, message: dict[str, Any]) -> None:
         """Broadcast a message to all connected peers"""
+        payload = self._encode_message(message)
         writers = list(self.active_connections.values())
         for writer in writers:
             try:
-                await self._send_message(writer, message)
+                await self._send_encoded(writer, payload)
             except (OSError, RuntimeError, ValueError, TypeError, KeyError, AttributeError) as e:
                 logger.debug("Failed to broadcast to peer: %s", e)
 
@@ -206,9 +221,11 @@ class P2PNetworkService:
         while not self._stop_event.is_set():
             try:
                 writers = list(self.active_connections.items())
+                # Same ping for every peer — encode once per tick (#3875).
+                payload = self._encode_message({"type": "ping", "node_id": self.node_id})
                 for peer_id, writer in writers:
                     try:
-                        await self._send_message(writer, {"type": "ping", "node_id": self.node_id})
+                        await self._send_encoded(writer, payload)
                     except (OSError, RuntimeError, ValueError, TypeError, KeyError, AttributeError) as e:
                         logger.debug("Failed to ping %s: %s", peer_id, e)
             except Exception as e:  # noqa: BLE001 - ping loop must survive any per-tick failure
@@ -243,9 +260,14 @@ class P2PNetworkService:
     async def _broadcast_mempool_txs(self, txs_to_broadcast: list[Any]) -> None:
         for tx in txs_to_broadcast:
             msg = {"type": "new_transaction", "tx": tx}
+            # Encode once per tx, reuse the bytes across peers (#3875).
+            payload = self._encode_message(msg)
             writers = list(self.active_connections.values())
             for writer in writers:
-                await self._send_message(writer, msg)
+                try:
+                    await self._send_encoded(writer, payload)
+                except (OSError, RuntimeError, ValueError, TypeError, KeyError, AttributeError) as e:
+                    logger.debug("Failed to broadcast mempool tx to peer: %s", e)
 
     async def _mempool_sync_loop(self) -> None:
         """Periodically check local mempool and broadcast new transactions to peers"""
@@ -718,18 +740,26 @@ class P2PNetworkService:
         from .rpc.transactions import _validate_transaction_admission
 
         mempool = get_mempool_instance()
-        _validate_transaction_admission(tx_data, mempool)
+        _validate_transaction_admission(tx_data, mempool, tx_hash=tx_hash)
         logger.info("Received new P2P transaction: %s", tx_hash)
-        mempool.add(tx_data, chain_id=chain_id)
+        # The hash was computed once above for the seen-key; hand it to the
+        # pool so admission does not serialize+sha256 the body a second
+        # time (#3875).
+        mempool.add(tx_data, chain_id=chain_id, tx_hash=tx_hash)
         # Mark seen only after a successful add: a
         # transient rejection (e.g. mempool full)
         # stays retryable on the next relay.
         self.seen_txs.add(seen_key)
         forward_msg = {"type": "new_transaction", "tx": tx_data}
+        # Encode once, reuse the bytes for every peer (#3875).
+        payload = self._encode_message(forward_msg)
         writers = list(self.active_connections.values())
         for w in writers:
             if w != writer:
-                await self._send_message(w, forward_msg)
+                try:
+                    await self._send_encoded(w, payload)
+                except (OSError, RuntimeError, ValueError, TypeError, KeyError, AttributeError) as e:
+                    logger.debug("Failed to relay transaction to peer: %s", e)
 
     async def _handle_p2p_new_transaction(
         self, message: dict[str, Any], writer: asyncio.StreamWriter, peer_id: str | None

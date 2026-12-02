@@ -23,7 +23,7 @@ from aitbc.network import SharedHttpClient
 from ..contracts.escrow import DEFAULT_FEE_BPS, recompute_release_proofs, row_state_for
 from ..contracts.escrow_txn import escrow_row_lock
 from ..logger import get_logger
-from ..mempool import compute_mempool_entry_hash
+from ..mempool import mempool_response_tx_hash
 from ..models import Escrow, Transaction
 from .escrow_routes import _chain_id, _HUB_RPC_URL
 
@@ -105,14 +105,13 @@ async def _proposer_pending_hashes() -> set[str] | None:
         if not isinstance(txs, list):
             _logger.warning("settlement sweeper: proposer mempool transactions malformed (%r)", type(txs))
             return None
-        # /mempool returns each pending entry's submitted body verbatim: the
-        # tx_hash is the mempool table's primary key, never a key inside the
-        # body. Recompute it the way admission does (compute_tx_hash over the
-        # canonical body) — the same value the submit response returned and
-        # the row stored. An unhashable body must not silently empty the
-        # answer to "is my leg still pending": fail closed like any other
-        # unreadable probe.
-        return {compute_mempool_entry_hash(tx) for tx in txs}
+        # /mempool returns each pending entry's submitted body plus the
+        # stored tx_hash (#3875): read the field — it is the mempool table's
+        # primary key and matches the hash the submit response returned —
+        # and only fall back to the canonical recompute for older nodes.
+        # An unhashable body must not silently empty the answer to "is my
+        # leg still pending": fail closed like any other unreadable probe.
+        return {mempool_response_tx_hash(tx) for tx in txs}
     except Exception as e:  # noqa: BLE001 - any RPC/parse failure alike: probe reports unreadable
         _logger.warning("settlement sweeper: proposer mempool probe failed: %s", e)
         return None

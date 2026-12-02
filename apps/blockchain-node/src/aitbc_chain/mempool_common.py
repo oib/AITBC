@@ -64,18 +64,35 @@ def compute_tx_hash(tx: dict[str, Any]) -> str:
 
 # Keys the /mempool read path adds on top of the admitted tx body. They are
 # response decoration, never sealed content — hashing them yields a phantom
-# tx_hash that can never confirm (#2741).
-_MEMPOOL_RESPONSE_ONLY_KEYS = frozenset({"state"})
+# tx_hash that can never confirm (#2741). ``tx_hash`` joined the set in
+# #3875: the endpoint now returns the stored entry hash on each entry so
+# clients stop re-hashing bodies; it is decoration exactly like ``state``.
+_MEMPOOL_RESPONSE_ONLY_KEYS = frozenset({"state", "tx_hash"})
 
 
 def compute_mempool_entry_hash(tx: dict[str, Any]) -> str:
     """Canonical tx_hash for a ``/mempool`` response entry.
 
-    ``get_mempool`` tags survivors with ``state: "pending"`` (#2457); the tag
-    is not part of the admitted body, so strip response-only keys before the
-    canonical hash or every lookup returns a hash that never seals.
+    ``get_mempool`` tags survivors with ``state: "pending"`` (#2457) and
+    ``tx_hash`` (#3875); neither is part of the admitted body, so strip
+    response-only keys before the canonical hash or every lookup returns a
+    hash that never seals.
     """
     return compute_tx_hash({key: value for key, value in tx.items() if key not in _MEMPOOL_RESPONSE_ONLY_KEYS})
+
+
+def mempool_response_tx_hash(tx: dict[str, Any]) -> str:
+    """Sealable tx_hash for one ``/mempool`` response entry (#3875).
+
+    Nodes carrying the #3875 endpoint return the stored ``tx_hash`` on each
+    entry — authoritative even for explicit-hash admissions whose canonical
+    recompute differs. Older nodes omit the field; fall back to the
+    canonical recompute over the admitted body.
+    """
+    declared = tx.get("tx_hash")
+    if isinstance(declared, str) and declared:
+        return declared
+    return compute_mempool_entry_hash(tx)
 
 
 def _estimate_size(tx: dict[str, Any]) -> int:

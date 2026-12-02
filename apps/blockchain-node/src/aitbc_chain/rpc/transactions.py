@@ -509,8 +509,14 @@ def _admission_protocol_auth_gate(session: Any, chain_id: str, tx_data: dict[str
         raise ValueError(f"stale payload.auth nonce for '{signer}' on chain '{chain_id}'")
 
 
-def _validate_transaction_admission(tx_data: dict[str, Any], mempool: Any) -> None:
-    """Validate transaction can be admitted to mempool"""
+def _validate_transaction_admission(tx_data: dict[str, Any], mempool: Any, *, tx_hash: str | None = None) -> None:
+    """Validate transaction can be admitted to mempool
+
+    ``tx_hash`` lets a caller that already hashed this exact body (the p2p
+    relay computes it for its seen-key, #3875) skip the duplicate
+    serialize+sha256; the value is only a serializability probe, never
+    used downstream.
+    """
     from ..mempool import compute_tx_hash
 
     tx_type = _resolved_tx_type(tx_data)
@@ -520,7 +526,8 @@ def _validate_transaction_admission(tx_data: dict[str, Any], mempool: Any) -> No
     chain_id = tx_data["chain_id"]
     _require_supported_chain(chain_id)
 
-    compute_tx_hash(tx_data)
+    if tx_hash is None:
+        compute_tx_hash(tx_data)
 
     with session_scope() as session:
         _admission_protocol_auth_gate(session, chain_id, tx_data, tx_type)
@@ -902,8 +909,17 @@ def get_mempool(
             if len(entries) > limit:
                 return _incomplete_nonce_view()
             return _nonce_mempool_view(chain_id or None, entries)
-        pending_txs = mempool.get_pending_transactions(chain_id=chain_id or None, limit=limit)
-        pending_txs = _drop_sealed_pending(chain_id or None, mempool, pending_txs)
+        # Prefer entries so the stored tx_hash rides along to the response
+        # (#3875): the sealed-pending probe and every /mempool client then
+        # read the authoritative hash instead of re-serializing each body.
+        # Mempool doubles without get_pending_entries keep the old path —
+        # _drop_sealed_pending hashes each body once either way.
+        get_entries = getattr(mempool, "get_pending_entries", None)
+        if get_entries is not None:
+            pending_entries = get_entries(chain_id=chain_id or None, limit=limit)
+        else:
+            pending_entries = mempool.get_pending_transactions(chain_id=chain_id or None, limit=limit)
+        pending_txs = _drop_sealed_pending(chain_id or None, mempool, pending_entries)
 
         return {"success": True, "transactions": pending_txs, "count": len(pending_txs)}
     except Exception as e:
@@ -947,33 +963,52 @@ def _nonce_mempool_view(chain_id: str | None, entries: "list[PendingTransaction]
                         )
                     ).all()
                 )
-        eligible = [{**tx, "state": "pending"} for tx_hash, tx in by_hash.items() if tx_hash not in excluded]
+        eligible = [
+            {**tx, "state": "pending", "tx_hash": tx_hash} for tx_hash, tx in by_hash.items() if tx_hash not in excluded
+        ]
     except Exception as exc:  # noqa: BLE001 - inability to classify must not advertise a free slot
         _logger.debug("Nonce mempool classification failed: %s", type(exc).__name__)
         return _incomplete_nonce_view()
     return {"success": True, "nonce_view_complete": True, "transactions": eligible, "count": len(eligible)}
 
 
-def _drop_sealed_pending(chain_id: str | None, mempool: Any, pending_txs: list[dict[str, Any]]) -> list[dict[str, Any]]:
+def _drop_sealed_pending(
+    chain_id: str | None,
+    mempool: Any,
+    pending_entries: "list[Any]",
+) -> list[dict[str, Any]]:
     """Evict and hide pending rows the chain has already sealed (#2457).
 
     Block import removes included txs by hash, but protocol transfers can
     linger until the periodic reconcile sweep — and any entry whose hash
-    the chain confirms must never read as ``pending``. Recompute each
-    entry's hash (``get_pending_transactions`` returns raw content), ask
-    the transaction table which are confirmed, evict those from the pool,
-    and tag the survivors ``state: "pending"`` so status surfaces can
-    distinguish pool state from sealed history. Best-effort: a lookup
-    failure returns the unfiltered list rather than breaking the endpoint.
+    the chain confirms must never read as ``pending``. Each entry's stored
+    ``tx_hash`` is authoritative (#3875 — recomputing from content can
+    differ for explicit-hash admissions and costs a serialization per tx);
+    raw content dicts fall back to one canonical hash each. Ask the
+    transaction table which are confirmed, evict those from the pool, tag
+    the survivors ``state: "pending"`` and return their ``tx_hash`` so
+    clients never re-hash the body. Best-effort: a lookup failure returns
+    the unfiltered list rather than breaking the endpoint.
     """
-    if not pending_txs:
-        return pending_txs
+    if not pending_entries:
+        return []
     from ..config import settings
     from ..mempool import compute_tx_hash
 
     resolved_chain = chain_id or settings.chain_id
+    # Normalize PendingTransaction entries and raw content dicts to
+    # (content, stored_hash) pairs; the hash is computed lazily below only
+    # for dicts that do not carry one.
+    rows: list[tuple[dict[str, Any], str | None]] = []
+    for item in pending_entries:
+        content: Any = item if isinstance(item, dict) else getattr(item, "content", None)
+        declared: Any = item.get("tx_hash") if isinstance(item, dict) else getattr(item, "tx_hash", None)
+        if isinstance(content, dict):
+            rows.append((content, declared if isinstance(declared, str) and declared else None))
     try:
-        hashes = {compute_tx_hash(tx): tx for tx in pending_txs if isinstance(tx, dict)}
+        # One hash per entry, reused for the sealed probe, the filter and
+        # the response field — was two dumps+sha256 per tx per request.
+        pairs = [(content, stored or compute_tx_hash(content)) for content, stored in rows]
         with session_scope(resolved_chain) as session:
             sealed = set(
                 session.exec(
@@ -981,16 +1016,16 @@ def _drop_sealed_pending(chain_id: str | None, mempool: Any, pending_txs: list[d
                         Transaction.chain_id == resolved_chain,
                         Transaction.status == "confirmed",
                         Transaction.block_height.is_not(None),  # type: ignore[union-attr]
-                        Transaction.tx_hash.in_(list(hashes)),  # type: ignore[attr-defined]
+                        Transaction.tx_hash.in_([tx_hash for _, tx_hash in pairs]),  # type: ignore[attr-defined]
                     )
                 ).all()
             )
         if sealed:
             mempool.reconcile_sealed(resolved_chain, sealed)
-        return [{**tx, "state": "pending"} for tx in pending_txs if isinstance(tx, dict) and compute_tx_hash(tx) not in sealed]
+        return [{**content, "state": "pending", "tx_hash": tx_hash} for content, tx_hash in pairs if tx_hash not in sealed]
     except Exception as exc:  # noqa: BLE001 - read-path filter is best-effort
         _logger.debug("Sealed-pending filter skipped: %s", exc)
-        return [{**tx, "state": "pending"} if isinstance(tx, dict) else tx for tx in pending_txs]
+        return [{**content, "state": "pending", **({"tx_hash": stored} if stored else {})} for content, stored in rows]
 
 
 def _market_bond_min_amount() -> int:
