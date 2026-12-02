@@ -24,6 +24,26 @@ class TaskRegistry:
         self._tasks: dict[str, list[asyncio.Task[Any]]] = {}
         self._lock = Lock()
 
+    @staticmethod
+    def _prune_done(tasks: list[asyncio.Task[Any]]) -> None:
+        """Drop done tasks from a per-name list, keeping the most recent one.
+
+        #3813: done tasks pin their coroutine frames, closure variables and
+        results (gossip message/tx payloads), so retaining every done task
+        is an unbounded memory leak for high-frequency same-name spawns.
+        Live tasks are never dropped — #3111 requires cancel_all to reach
+        every one of them. The single most recent done task is kept in
+        place so get_status() can still report the terminal state for a
+        name whose work has finished.
+        """
+        last_done = -1
+        for i, t in enumerate(tasks):
+            if t.done():
+                last_done = i
+        if last_done < 0:
+            return
+        tasks[:] = [t for i, t in enumerate(tasks) if not t.done() or i == last_done]
+
     def create_task(
         self,
         coro: Callable[[], Any],
@@ -66,7 +86,9 @@ class TaskRegistry:
                 return live[0]
 
             task = asyncio.create_task(_wrapped(), name=name)
-            self._tasks.setdefault(name, []).append(task)
+            tasks = self._tasks.setdefault(name, [])
+            self._prune_done(tasks)
+            tasks.append(task)
             logger.info("Started background task: %s", name)
             return task
 
@@ -100,18 +122,23 @@ class TaskRegistry:
         Used by ``create_task_with_logging`` for fire-and-forget spawns that
         bypass ``create_task`` (which takes a callable, not a coroutine
         object). Without this, those tasks were invisible to shutdown
-        cancellation (#1602). Done tasks are pruned once the registry grows
-        past ``_TRACK_PRUNE_THRESHOLD`` so high-frequency per-request spawns
-        cannot grow it without bound. Multiple live tasks may share ``name``
-        (concurrent workflow runners are all named
+        cancellation (#1602). Done tasks are pruned per name on every track
+        (keeping only the most recent one for terminal-state reporting,
+        #3813), and all-done names are dropped once the registry grows past
+        ``_TRACK_PRUNE_THRESHOLD`` distinct names, so high-frequency
+        per-request spawns cannot grow it without bound. Multiple live
+        tasks may share ``name`` (concurrent workflow runners are all named
         ``execute_workflow_async``): every one is tracked under the name so
-        ``cancel_all`` reaches them all (#3111).
+        ``cancel_all`` reaches them all (#3111) — pruning only ever drops
+        done tasks.
         """
         with self._lock:
             if len(self._tasks) > _TRACK_PRUNE_THRESHOLD:
                 self._tasks = {n: ts for n, ts in self._tasks.items() if any(not t.done() for t in ts)}
                 self._tasks = {n: ts for n, ts in self._tasks.items() if ts}
-            self._tasks.setdefault(name, []).append(task)
+            tasks = self._tasks.setdefault(name, [])
+            self._prune_done(tasks)
+            tasks.append(task)
         return task
 
     def get_status(self) -> dict[str, str]:
