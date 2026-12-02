@@ -35,14 +35,27 @@ from .exceptions import (
     RetryError,
     ValidationError,
 )
-from .network import AITBCHTTPClient
+# ``.network`` (requests/httpx-backed HTTP clients) and ``.middleware``
+# (FastAPI middleware, incl. prometheus_client metrics) are imported lazily:
+# every ``import aitbc.<submodule>`` pays for ``aitbc/__init__.py``, and most
+# consumers never touch the HTTP client or ASGI middleware (#3883).
+# ``__getattr__`` below resolves the re-exported names and the two submodule
+# attributes on first access, so ``from aitbc import AITBCHTTPClient`` and
+# ``aitbc.network`` keep working exactly as before. The TYPE_CHECKING imports
+# keep the re-exported names fully typed for mypy without paying the runtime
+# import cost.
 
-from .middleware import (
-    ErrorHandlerMiddleware,
-    PerformanceLoggingMiddleware,
-    RequestIDMiddleware,
-    RequestValidationMiddleware,
-)
+from typing import TYPE_CHECKING
+
+if TYPE_CHECKING:
+    from .middleware import (
+        ErrorHandlerMiddleware,
+        PerformanceLoggingMiddleware,
+        RequestIDMiddleware,
+        RequestValidationMiddleware,
+    )
+    from .network import AITBCHTTPClient
+
 from .utils.env import (
     get_bool_env_var,
     get_env_var,
@@ -121,3 +134,34 @@ __all__ = [
     "resolve_path",
     "setup_logger",
 ]
+
+# Re-exported names whose owning submodule is imported on first access.
+_LAZY_EXPORTS = {
+    "AITBCHTTPClient": "network",
+    "ErrorHandlerMiddleware": "middleware",
+    "PerformanceLoggingMiddleware": "middleware",
+    "RequestIDMiddleware": "middleware",
+    "RequestValidationMiddleware": "middleware",
+}
+
+# Submodules that ``import aitbc`` used to import eagerly; keep them
+# resolvable as attributes (``aitbc.network``, ``aitbc.middleware``).
+_LAZY_SUBMODULES = frozenset({"network", "middleware"})
+
+
+def __getattr__(name: str):
+    """PEP 562 lazy resolution for the heavy re-exports (#3883)."""
+    import importlib
+
+    target = _LAZY_EXPORTS.get(name)
+    if target is not None:
+        value = getattr(importlib.import_module(f"{__name__}.{target}"), name)
+        globals()[name] = value
+        return value
+    if name in _LAZY_SUBMODULES:
+        return importlib.import_module(f"{__name__}.{name}")
+    raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
+
+
+def __dir__() -> list[str]:
+    return sorted(set(globals()) | set(__all__))
