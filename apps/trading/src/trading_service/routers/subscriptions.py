@@ -30,14 +30,10 @@ from ..state import (
 router = APIRouter(tags=["subscriptions"])
 logger = get_logger(__name__)
 
-# redis is an optional dependency (lazy-imported inside the lease/gossip
-# services); fold its error base into the ops tuple only when importable.
-try:
-    from redis.exceptions import RedisError as _RedisError
-
-    _REDIS_ERRORS: tuple[type[BaseException], ...] = (_RedisError,)
-except ImportError:
-    _REDIS_ERRORS = ()
+# redis is an optional dependency (lazy-imported inside the gossip/lease
+# services); its error base joins the ops tuple lazily via
+# _ops_error_types() (#3884) so importing redis.exceptions at module
+# top does not pull the redis-py stack into every importer.
 
 # Expected failure surface for the lease/WebSocket fallbacks below: Redis
 # transport errors via the lease tracker, WebSocket send/receive failures,
@@ -52,12 +48,35 @@ _OPS_ERRORS = (
     TypeError,
     AttributeError,
     RuntimeError,
-    *_REDIS_ERRORS,
     anyio.EndOfStream,
     anyio.BrokenResourceError,
     anyio.ClosedResourceError,
     ConnectionClosed,
 )
+
+_ops_error_types_cache: tuple[type[BaseException], ...] | None = None
+
+
+def _ops_error_types() -> tuple[type[BaseException], ...]:
+    """``_OPS_ERRORS`` plus ``redis.exceptions.RedisError`` when redis exists.
+
+    The except-clause call is evaluated only when an exception propagates,
+    and a real ``RedisError`` can only be raised by a call that already
+    imported redis (the gossip/lease services lazy-import it) — resolving
+    the type here keeps the redis-py stack out of this module's import
+    graph (#3884). Import failure degrades to the base tuple, matching an
+    environment without redis installed.
+    """
+    global _ops_error_types_cache
+    if _ops_error_types_cache is None:
+        try:
+            from redis.exceptions import RedisError
+        except ImportError:
+            _ops_error_types_cache = _OPS_ERRORS
+        else:
+            _ops_error_types_cache = _OPS_ERRORS + (RedisError,)
+    return _ops_error_types_cache
+
 
 # #1608: offer price filters are Decimal-compared against offer prices. Bound
 # them to finite, non-negative values within the same magnitude cap the
@@ -128,7 +147,7 @@ async def _ws_chain_release(sub_svc: Any, conn: dict[str, Any]) -> None:
     _ws_chain_subscribers.pop(chain_id, None)
     try:
         await sub_svc.stop_chain(chain_id)
-    except _OPS_ERRORS as e:
+    except _ops_error_types() as e:
         logger.debug("Chain subscription stop failed for %s: %s", chain_id, e)
 
 
@@ -156,7 +175,7 @@ async def _lease_token_state_or_503(svc: Any, node_id: str) -> tuple[bool, str |
     """Read ``(active, token_hash)`` for ``node_id``, failing closed."""
     try:
         return await svc.lease_token_state(node_id)
-    except _OPS_ERRORS as e:
+    except _ops_error_types() as e:
         logger.warning("Lease token state read failed for %s: %s", node_id, e)
         return JSONResponse(status_code=503, content={"error": "lease store unavailable"})
 
@@ -201,14 +220,14 @@ async def subscribe_to_offers(request: dict[str, Any]):
                 # Lease vanished between the check and the renewal.
                 lease_token_out = _new_lease_token()
                 expiry = await svc.register_lease(node_id=node_id, chain_id=chain_id, lease_token=lease_token_out)
-        except _OPS_ERRORS as e:
+        except _ops_error_types() as e:
             logger.warning("Lease renewal failed for %s: %s — using computed expiry", node_id, e)
             expiry = time.time() + lease_duration
     else:
         lease_token_out = _new_lease_token()
         try:
             expiry = await svc.register_lease(node_id=node_id, chain_id=chain_id, lease_token=lease_token_out)
-        except _OPS_ERRORS as e:
+        except _ops_error_types() as e:
             logger.warning("Lease registration failed for %s: %s — using computed expiry", node_id, e)
             expiry = time.time() + lease_duration
     return {
@@ -259,7 +278,7 @@ async def offer_heartbeat(request: dict[str, Any]):
                 # Lease vanished between the check and the renewal.
                 lease_token_out = _new_lease_token()
                 expiry = await svc.register_lease(node_id=node_id, chain_id=chain_id, lease_token=lease_token_out)
-        except _OPS_ERRORS as e:
+        except _ops_error_types() as e:
             logger.warning("Lease renewal failed for %s: %s — using computed expiry", node_id, e)
             expiry = time.time() + lease_duration
     else:
@@ -267,7 +286,7 @@ async def offer_heartbeat(request: dict[str, Any]):
         lease_token_out = _new_lease_token()
         try:
             expiry = await svc.register_lease(node_id=node_id, chain_id=chain_id, lease_token=lease_token_out)
-        except _OPS_ERRORS as e:
+        except _ops_error_types() as e:
             logger.warning("Lease registration failed for %s: %s — using computed expiry", node_id, e)
             expiry = time.time() + lease_duration
     return {
@@ -292,7 +311,7 @@ async def _offer_ws_lease_gate(
     """
     try:
         active, stored_hash = await sub_svc.lease_token_state(node_id)
-    except _OPS_ERRORS as e:
+    except _ops_error_types() as e:
         logger.warning("WebSocket lease token check failed for %s: %s", node_id, e)
         await websocket.send_json({"error": "lease store unavailable"})
         # 1013 try-again-later: the store may recover; the client can retry.
@@ -324,7 +343,7 @@ async def _offer_ws_lease_ensure(sub_svc: Any, node_id: str, chain_id: str, acti
         else:
             lease_token_out = _new_lease_token()
             lease_expiry = await sub_svc.register_lease(node_id=node_id, chain_id=chain_id, lease_token=lease_token_out)
-    except _OPS_ERRORS as e:
+    except _ops_error_types() as e:
         logger.warning("WebSocket lease registration failed for %s: %s", node_id, e)
     return lease_expiry, lease_token_out
 
@@ -407,7 +426,7 @@ async def _offer_ws_setup(
     async def _notify(notification: OfferNotification) -> None:
         try:
             await websocket.send_json(notification.to_dict())
-        except _OPS_ERRORS as e:
+        except _ops_error_types() as e:
             logger.debug("Notification send failed for %s: %s", subscriber_id, e)
 
     await notif_svc.register_subscriber(subscriber_id, subscription, _notify)
@@ -443,12 +462,12 @@ async def _offer_ws_heartbeat(websocket: WebSocket, sub_svc: Any, node_id: str, 
             # v0.10.1 §B19: Renew lease on each heartbeat
             try:
                 await sub_svc.renew_lease(node_id=node_id)
-            except _OPS_ERRORS as e:
+            except _ops_error_types() as e:
                 logger.debug("Lease renewal failed for %s: %s", node_id, e)
             await websocket.send_json({"type": "ping", "timestamp": time.time()})
     except WebSocketDisconnect:
         pass
-    except _OPS_ERRORS as e:
+    except _ops_error_types() as e:
         logger.debug("Offer heartbeat task ended for %s: %s", subscriber_id, e)
 
 
@@ -469,7 +488,7 @@ async def _offer_ws_receive(websocket: WebSocket, sub_svc: Any, node_id: str, su
                             await websocket.send_json({"error": "lease expired"})
                             await websocket.close(code=1008)
                             return
-                    except _OPS_ERRORS as e:
+                    except _ops_error_types() as e:
                         # Tolerate lease-check errors; the lease TTL
                         # still bounds a dead subscription.
                         logger.debug("Lease validation failed for %s: %s", node_id, e)
@@ -478,7 +497,7 @@ async def _offer_ws_receive(websocket: WebSocket, sub_svc: Any, node_id: str, su
                 continue
     except WebSocketDisconnect:
         pass
-    except _OPS_ERRORS as e:
+    except _ops_error_types() as e:
         logger.debug("Offer receive task ended for %s: %s", subscriber_id, e)
 
 
@@ -523,7 +542,7 @@ async def offer_subscription_websocket(websocket: WebSocket):
 
     except WebSocketDisconnect:
         logger.info("Offer WebSocket subscriber disconnected: %s", conn["subscriber_id"])
-    except _OPS_ERRORS as e:
+    except _ops_error_types() as e:
         logger.error("Offer WebSocket error for %s: %s", conn["subscriber_id"], e)
     finally:
         subscriber_id = conn["subscriber_id"]
@@ -534,7 +553,7 @@ async def offer_subscription_websocket(websocket: WebSocket):
             # node's refcount (subscriber_id embeds chain_id and a token).
             try:
                 await notif_svc.unregister_subscriber(subscriber_id)
-            except _OPS_ERRORS as e:
+            except _ops_error_types() as e:
                 logger.debug("Unregistering subscriber %s failed: %s", subscriber_id, e)
             # v0.10.1 §B19: Revoke the node's lease only when its last
             # WebSocket connection closes — sibling connections share it.
@@ -545,14 +564,14 @@ async def offer_subscription_websocket(websocket: WebSocket):
                 _ws_connections_by_node.pop(node_id, None)
                 try:
                     await sub_svc.revoke_lease(node_id)
-                except _OPS_ERRORS as e:
+                except _ops_error_types() as e:
                     logger.debug("Lease revocation failed for %s: %s", node_id, e)
         # #3282: last socket off a chain stops its feed — no immortal
         # offer-sub/reconnect tasks or gossip Redis connections.
         await _ws_chain_release(sub_svc, conn)
         try:
             await websocket.close()
-        except _OPS_ERRORS as e:
+        except _ops_error_types() as e:
             logger.debug("WebSocket close failed for %s: %s", subscriber_id, e)
 
 

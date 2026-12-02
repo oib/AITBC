@@ -17,8 +17,6 @@ from decimal import InvalidOperation
 from typing import Any, cast
 
 import httpx
-from eth_keys.exceptions import BadSignature
-from eth_utils.exceptions import ValidationError as EthValidationError
 
 from aitbc.crypto.signature_recovery import canonical_address
 from aitbc_errors import AITBCError
@@ -44,9 +42,31 @@ _OPS_ERRORS = (
     httpx.HTTPError,
     sqlite3.Error,
     AITBCError,
-    BadSignature,
-    EthValidationError,
 )
+
+_ops_error_types_cache: tuple[type[BaseException], ...] | None = None
+
+
+def _ops_error_types() -> tuple[type[BaseException], ...]:
+    """``_OPS_ERRORS`` plus the eth_keys/eth_utils signature-failure types.
+
+    Resolved lazily inside the except expression (#3884): a real
+    ``BadSignature``/``ValidationError`` can only be raised by a call that
+    already imported the eth stack, so this keeps eth_keys/eth_utils/eth_hash
+    out of the module's import graph. Import failure degrades to the base
+    tuple, matching an environment without the optional eth deps installed.
+    """
+    global _ops_error_types_cache
+    if _ops_error_types_cache is None:
+        try:
+            from eth_keys.exceptions import BadSignature
+            from eth_utils.exceptions import ValidationError as EthValidationError
+        except ImportError:
+            _ops_error_types_cache = _OPS_ERRORS
+        else:
+            _ops_error_types_cache = _OPS_ERRORS + (BadSignature, EthValidationError)
+    return _ops_error_types_cache
+
 
 ETH_NETWORK = os.getenv("ETH_NETWORK", "sepolia")
 BLOCKCHAIN_RPC_URL = os.getenv("BLOCKCHAIN_RPC_URL", "http://localhost:8202")
@@ -70,7 +90,7 @@ def _is_valid_eth_address(address: str) -> bool:
     """Return True if ``address`` is a canonical 42-character 0x address."""
     try:
         normalized = canonical_address(address)
-    except _OPS_ERRORS:
+    except _ops_error_types():
         return False
     return normalized.startswith("0x") and len(normalized) == 42
 

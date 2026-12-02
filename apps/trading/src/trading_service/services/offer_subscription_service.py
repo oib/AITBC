@@ -44,13 +44,9 @@ from .lease_tracker import OfferLeaseTracker, hash_lease_token
 logger = logging.getLogger(__name__)
 
 # redis is an optional dependency (lazy-imported inside the gossip/lease
-# services); fold its error base into the ops tuple only when importable.
-try:
-    from redis.exceptions import RedisError as _RedisError
-
-    _REDIS_ERRORS: tuple[type[BaseException], ...] = (_RedisError,)
-except ImportError:
-    _REDIS_ERRORS = ()
+# services); its error base joins the ops tuple lazily via
+# _ops_error_types() (#3884) so importing redis.exceptions at module
+# top does not pull the redis-py stack into every importer.
 
 # Expected failure surface below: Redis transport errors via the
 # lease/gossip services, HTTP/RPC I/O and sqlalchemy errors via the
@@ -68,8 +64,30 @@ _OPS_ERRORS = (
     RuntimeError,
     httpx.HTTPError,
     SQLAlchemyError,
-    *_REDIS_ERRORS,
 )
+
+_ops_error_types_cache: tuple[type[BaseException], ...] | None = None
+
+
+def _ops_error_types() -> tuple[type[BaseException], ...]:
+    """``_OPS_ERRORS`` plus ``redis.exceptions.RedisError`` when redis exists.
+
+    The except-clause call is evaluated only when an exception propagates,
+    and a real ``RedisError`` can only be raised by a call that already
+    imported redis (the gossip/lease services lazy-import it) — resolving
+    the type here keeps the redis-py stack out of this module's import
+    graph (#3884). Import failure degrades to the base tuple, matching an
+    environment without redis installed.
+    """
+    global _ops_error_types_cache
+    if _ops_error_types_cache is None:
+        try:
+            from redis.exceptions import RedisError
+        except ImportError:
+            _ops_error_types_cache = _OPS_ERRORS
+        else:
+            _ops_error_types_cache = _OPS_ERRORS + (RedisError,)
+    return _ops_error_types_cache
 
 
 class OfferSubscriptionService:
@@ -196,7 +214,7 @@ class OfferSubscriptionService:
         if sub is not None:
             try:
                 sub.close()  # noqa: unawaited-async
-            except _OPS_ERRORS:
+            except _ops_error_types():
                 logger.debug("Gossip subscription close failed for chain %s", chain_id, exc_info=True)
         self._chain_status[chain_id] = SubscriptionStatus.DISCONNECTED
         logger.info("Stopped offer subscription for chain %s", chain_id)
@@ -286,7 +304,7 @@ class OfferSubscriptionService:
                 await self._gossip_iteration(chain_id, self._current_queue(chain_id, queue), silent_threshold)
         except asyncio.CancelledError:
             pass
-        except _OPS_ERRORS as e:
+        except _ops_error_types() as e:
             logger.warning("Subscription loop error for chain %s: %s", chain_id, e)
             self._chain_status[chain_id] = SubscriptionStatus.RECONNECTING
         finally:
@@ -294,7 +312,7 @@ class OfferSubscriptionService:
             if subscription is not None and hasattr(subscription, "close"):
                 try:
                     subscription.close()  # noqa: unawaited-async
-                except _OPS_ERRORS:
+                except _ops_error_types():
                     logger.debug("Gossip subscription close failed for chain %s", chain_id, exc_info=True)
 
     def _current_queue(self, chain_id: str, fallback: asyncio.Queue[Any]) -> asyncio.Queue[Any]:
@@ -322,7 +340,7 @@ class OfferSubscriptionService:
             self._gossip_subscriptions[chain_id] = subscription
             self._chain_status[chain_id] = SubscriptionStatus.SUBSCRIBED
             logger.info("Gossip subscription active for topic %s (chain %s)", topic, chain_id)
-        except _OPS_ERRORS as e:
+        except _ops_error_types() as e:
             logger.warning("Failed to subscribe to gossip topic %s: %s — using in-memory fallback", topic, e)
             # In-memory fallback: create a bare queue so publish_event still works
             queue = asyncio.Queue(maxsize=100)
@@ -379,7 +397,7 @@ class OfferSubscriptionService:
         if isinstance(raw, dict):
             try:
                 return OfferEvent.from_dict(raw)
-            except _OPS_ERRORS:
+            except _ops_error_types():
                 logger.debug("Failed to decode gossip dict as OfferEvent for chain %s", chain_id, exc_info=True)
                 return None
         logger.debug("Unexpected gossip message type for chain %s: %s", chain_id, type(raw).__name__)
@@ -420,7 +438,7 @@ class OfferSubscriptionService:
                 await self._attempt_reconnect(chain_id)
         except asyncio.CancelledError:
             pass
-        except _OPS_ERRORS as e:
+        except _ops_error_types() as e:
             logger.warning("Reconnect loop error for chain %s: %s", chain_id, e)
 
     async def _poll_chain(self, chain_id: str) -> None:
@@ -434,7 +452,7 @@ class OfferSubscriptionService:
             sync_svc = result
             await sync_svc.sync_chain(chain_id)
             logger.info("Polling fallback sync completed for chain %s", chain_id)
-        except _OPS_ERRORS as e:
+        except _ops_error_types() as e:
             logger.warning("Polling fallback sync failed for chain %s: %s", chain_id, e)
 
     async def _attempt_reconnect(self, chain_id: str) -> None:
@@ -457,7 +475,7 @@ class OfferSubscriptionService:
             if old is not None and hasattr(old, "close"):
                 try:
                     old.close()  # noqa: unawaited-async
-                except _OPS_ERRORS:
+                except _ops_error_types():
                     logger.debug("Gossip subscription close failed for chain %s", chain_id, exc_info=True)
             self._gossip_subscriptions[chain_id] = new_sub
             self._last_event_time[chain_id] = time.monotonic()
@@ -467,7 +485,7 @@ class OfferSubscriptionService:
             elif self._chain_status[chain_id] == SubscriptionStatus.RECONNECTING:
                 self._chain_status[chain_id] = SubscriptionStatus.SUBSCRIBED
                 logger.info("Chain %s gossip subscription re-established", chain_id)
-        except _OPS_ERRORS as e:
+        except _ops_error_types() as e:
             logger.debug("Reconnect attempt failed for chain %s: %s", chain_id, e)
 
     async def _ensure_gossip_backend(self, client: Any) -> bool:
@@ -480,13 +498,13 @@ class OfferSubscriptionService:
         if not client.started:
             try:
                 await client.start()
-            except _OPS_ERRORS:
+            except _ops_error_types():
                 return False
         retry = getattr(client, "retry_backend", None)
         if retry is not None:
             try:
                 await retry()
-            except _OPS_ERRORS:
+            except _ops_error_types():
                 pass
         return True
 
@@ -582,7 +600,7 @@ class OfferSubscriptionService:
                 result = self._on_event(event)
                 if asyncio.iscoroutine(result):
                     await result
-            except _OPS_ERRORS as e:
+            except _ops_error_types() as e:
                 logger.warning("Event callback error: %s", e)
 
     def publish_event(self, event: OfferEvent) -> None:
@@ -615,7 +633,7 @@ class OfferSubscriptionService:
                     )
                 else:
                     loop.run_until_complete(client.publish_local(f"offers.{event.chain_id}", event))
-            except _OPS_ERRORS:
+            except _ops_error_types():
                 logger.debug("publish_event fallback failed for chain %s", event.chain_id, exc_info=True)
 
     async def inject_event(self, event: OfferEvent) -> None:

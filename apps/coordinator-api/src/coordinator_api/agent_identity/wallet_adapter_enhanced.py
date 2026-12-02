@@ -30,10 +30,15 @@ from ..utils.rpc_parse import parse_account_nonce
 logger = get_logger(__name__)
 
 # Expected failure surface for the fail-closed helpers below: ops/data
-# errors, lazy eth-* import failures, AITBC RPC client errors, and (when the
-# optional eth_keys stack is installed) signature-verification failures.
+# errors, lazy eth-* import failures, and AITBC RPC client errors.
 # RuntimeError covers abort-style raises; genuine BaseExceptions still
-# propagate (#1862).
+# propagate (#1862). The optional eth_keys signature-verification failures
+# are folded in lazily by _ops_error_types() (#3884): the except-clause call
+# is evaluated only when an exception propagates, and a real BadSignature /
+# ValidationError can only be raised by a call that already imported the eth
+# stack — resolving the types here keeps eth_keys/eth_utils/eth_hash out of
+# this module's import graph while the fail-closed verify paths keep their
+# old swallow-and-return-False behavior for malformed signatures.
 _OPS_ERRORS: tuple[type[BaseException], ...] = (
     OSError,
     ValueError,
@@ -46,18 +51,22 @@ _OPS_ERRORS: tuple[type[BaseException], ...] = (
     RateLimitError,
     CircuitBreakerOpenError,
 )
-try:
-    # eth_keys is an optional signing dep (the adapters lazy-import
-    # eth_account/eth_utils); include its verification failures when present
-    # so the fail-closed verify paths keep their old swallow-and-return-False
-    # behavior for malformed signatures.
-    from eth_keys.exceptions import BadSignature as _EthBadSignature
-    from eth_keys.exceptions import ValidationError as _EthValidationError
-except ImportError:
-    _eth_sig_errors: tuple[type[BaseException], ...] = ()
-else:
-    _eth_sig_errors = (_EthBadSignature, _EthValidationError)
-_OPS_ERRORS += _eth_sig_errors
+
+_ops_error_types_cache: tuple[type[BaseException], ...] | None = None
+
+
+def _ops_error_types() -> tuple[type[BaseException], ...]:
+    """``_OPS_ERRORS`` plus the eth_keys signature-failure types when installed."""
+    global _ops_error_types_cache
+    if _ops_error_types_cache is None:
+        try:
+            from eth_keys.exceptions import BadSignature as _EthBadSignature
+            from eth_keys.exceptions import ValidationError as _EthValidationError
+        except ImportError:
+            _ops_error_types_cache = _OPS_ERRORS
+        else:
+            _ops_error_types_cache = _OPS_ERRORS + (_EthBadSignature, _EthValidationError)
+    return _ops_error_types_cache
 
 
 class WalletStatus(StrEnum):
@@ -182,7 +191,7 @@ class EnhancedWalletAdapter(ABC):
             message_to_verify = f"{message}:{signature_data['timestamp']}:{signature_data['nonce']}"
             message_hash = hashlib.sha256(message_to_verify.encode()).hexdigest()
             return await self._verify_signature(message_hash, signature_data["signature"], address)
-        except _OPS_ERRORS as e:
+        except _ops_error_types() as e:
             logger.error("Error verifying signature: %s", e)
             return False
 
@@ -395,7 +404,7 @@ class EthereumWalletAdapter(EnhancedWalletAdapter):
                 return True
             except ValueError:
                 return False
-        except _OPS_ERRORS:
+        except _ops_error_types():
             return False
 
     async def get_transaction_history(
@@ -602,7 +611,7 @@ class EthereumWalletAdapter(EnhancedWalletAdapter):
             sig_bytes = bytes.fromhex(signature.removeprefix("0x"))
             recovered = Account._recover_hash(hash_bytes, signature=sig_bytes)
             return str(recovered).lower() == address.lower()
-        except _OPS_ERRORS as e:
+        except _ops_error_types() as e:
             logger.error("Failed to verify signature: %s", e)
             return False
 
@@ -822,7 +831,7 @@ class AITBCWalletAdapter(EnhancedWalletAdapter):
 
                 return is_checksum_address(address)
             return False
-        except _OPS_ERRORS:
+        except _ops_error_types():
             return False
 
     async def _get_nonce(self, address: str) -> int | None:
@@ -836,7 +845,7 @@ class AITBCWalletAdapter(EnhancedWalletAdapter):
         """
         try:
             response = self._http_client.get(f"rpc/account/{address}", params=self._chain_params())
-        except _OPS_ERRORS as e:
+        except _ops_error_types() as e:
             logger.error("Error getting nonce for %s: %s", address, e)
             return None
         nonce = parse_account_nonce(response)
@@ -887,7 +896,7 @@ class AITBCWalletAdapter(EnhancedWalletAdapter):
             sig_bytes = bytes.fromhex(signature.removeprefix("0x"))
             recovered = Account._recover_hash(hash_bytes, signature=sig_bytes)
             return str(recovered).lower() == address.lower()
-        except _OPS_ERRORS as e:
+        except _ops_error_types() as e:
             logger.error("Failed to verify signature: %s", e)
             return False
 

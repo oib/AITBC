@@ -8,13 +8,36 @@ import os
 from typing import Any
 
 import httpx
-from redis.exceptions import RedisError
 
 from aitbc.aitbc_logging import get_logger
 from aitbc.async_tasks import create_task_with_logging
 from aitbc.network import SharedHttpClient
 
 logger = get_logger("chain_sync")
+
+_redis_error_types_cache: tuple[type[BaseException], ...] | None = None
+
+
+def _redis_error_types() -> tuple[type[BaseException], ...]:
+    """``(redis.exceptions.RedisError,)`` when redis is importable, else ``()``.
+
+    Resolved lazily inside except expressions (#3884): importing
+    ``redis.exceptions`` at module top pulls the whole redis-py stack into
+    every importer, including processes that never connect. A real
+    ``RedisError`` can only be raised by a call that already imported redis,
+    so resolving the type here keeps that cost off the import path.
+    """
+    global _redis_error_types_cache
+    if _redis_error_types_cache is None:
+        try:
+            from redis.exceptions import RedisError
+        except ImportError:
+            _redis_error_types_cache = ()
+        else:
+            _redis_error_types_cache = (RedisError,)
+    return _redis_error_types_cache
+
+
 try:
     from .config import settings as chain_settings
 except ImportError:
@@ -60,7 +83,7 @@ class ChainSyncService:
             self._redis = redis.from_url(self.redis_url)
             await self._redis.ping()
             logger.info("Connected to Redis for chain sync")
-        except (ImportError, RedisError, OSError, ValueError) as e:
+        except (ImportError, OSError, ValueError) + _redis_error_types() as e:
             logger.error("Failed to connect to Redis: %s", e)
             return
         receive_task = create_task_with_logging(self._receive_blocks(), name="chain_sync_receive_blocks")
@@ -212,7 +235,7 @@ class ChainSyncService:
             channel = f"blocks.{self.chain_id}" if self.chain_id else "blocks"
             await self._redis.publish(channel, payload)
             logger.info("Broadcasted block %s on channel %s", block_data.get("height"), channel)
-        except (RedisError, OSError, ValueError, TypeError, KeyError, AttributeError) as e:
+        except _redis_error_types() + (OSError, ValueError, TypeError, KeyError, AttributeError) as e:
             logger.error("Error broadcasting block: %s", e)
 
     async def _import_block(self, block_data: dict[str, Any]) -> None:

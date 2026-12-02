@@ -6,8 +6,6 @@ from collections import defaultdict
 from contextlib import asynccontextmanager, suppress
 from typing import Any
 
-from redis.exceptions import RedisError
-
 from aitbc.async_tasks import create_task_with_logging
 
 from ...metrics import metrics_registry
@@ -19,6 +17,28 @@ from .._internal import (
     _set_queue_gauge,
 )
 from .base import GossipBackend, TopicSubscription
+
+_redis_error_types_cache: tuple[type[BaseException], ...] | None = None
+
+
+def _redis_error_types() -> tuple[type[BaseException], ...]:
+    """``(redis.exceptions.RedisError,)`` when redis is importable, else ``()``.
+
+    Resolved lazily inside except expressions (#3884): importing
+    ``redis.exceptions`` at module top pulls the whole redis-py stack into
+    every importer. A real ``RedisError`` can only be raised by a call that
+    already imported redis, so resolving the type here keeps that cost off
+    the import path.
+    """
+    global _redis_error_types_cache
+    if _redis_error_types_cache is None:
+        try:
+            from redis.exceptions import RedisError
+        except ImportError:
+            _redis_error_types_cache = ()
+        else:
+            _redis_error_types_cache = (RedisError,)
+    return _redis_error_types_cache
 
 
 async def _run_broadcast_subscription(
@@ -77,7 +97,7 @@ async def _run_broadcast_subscription(
             except asyncio.CancelledError:
                 logger.warning("[BROKER SUB] Decode/queue cancelled for topic: %s", topic)
                 break
-    except (RedisError, OSError, ValueError, TypeError, RuntimeError, AttributeError, LookupError) as e:
+    except _redis_error_types() + (OSError, ValueError, TypeError, RuntimeError, AttributeError, LookupError) as e:
         stats["last_error"] = f"{type(e).__name__}: {e}"
         logger.error("[BROKER SUB ERROR] Redis subscription error for topic %s: %s", topic, e)
     finally:
@@ -287,7 +307,7 @@ class BroadcastGossipBackend(GossipBackend):
         if self._redis:
             try:
                 await self._redis.aclose()
-            except (RedisError, OSError, ValueError, TypeError, RuntimeError) as e:
+            except _redis_error_types() + (OSError, ValueError, TypeError, RuntimeError) as e:
                 logger.warning("Failed to close broadcast redis connection: %s", e)
 
 

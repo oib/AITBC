@@ -29,8 +29,6 @@ from dataclasses import asdict, dataclass
 from enum import Enum
 from typing import Any, cast
 
-from redis.exceptions import RedisError
-
 from aitbc.aitbc_logging import get_logger
 from aitbc.async_tasks import create_task_with_logging
 from aitbc.constants import DATA_DIR, KEYSTORE_DIR
@@ -38,6 +36,28 @@ from aitbc.constants import DATA_DIR, KEYSTORE_DIR
 from ..config import settings
 
 logger = get_logger(__name__)
+
+_redis_error_types_cache: tuple[type[BaseException], ...] | None = None
+
+
+def _redis_error_types() -> tuple[type[BaseException], ...]:
+    """``(redis.exceptions.RedisError,)`` when redis is importable, else ``()``.
+
+    Resolved lazily inside except expressions (#3884): importing
+    ``redis.exceptions`` at module top pulls the whole redis-py stack into
+    every importer. A real ``RedisError`` can only be raised by a call that
+    already imported redis, so resolving the type here keeps that cost off
+    the import path.
+    """
+    global _redis_error_types_cache
+    if _redis_error_types_cache is None:
+        try:
+            from redis.exceptions import RedisError
+        except ImportError:
+            _redis_error_types_cache = ()
+        else:
+            _redis_error_types_cache = (RedisError,)
+    return _redis_error_types_cache
 
 
 class HubStatus(Enum):
@@ -117,7 +137,7 @@ class HubManager:
             safe_url = _sanitize_redis_url(self.redis_url)
             logger.info("Connected to Redis for hub persistence: %s", safe_url)
             return True
-        except (ImportError, RedisError, OSError, ValueError, TypeError) as e:
+        except (ImportError, OSError, ValueError, TypeError) + _redis_error_types() as e:
             logger.error("Failed to connect to Redis: %s", e)
             return False
 
@@ -134,7 +154,7 @@ class HubManager:
             await cast(Any, self._redis).setex(key, 3600, value)
             logger.info("Persisted hub registration to Redis: %s", key)
             return True
-        except (RedisError, OSError, ValueError, TypeError, RuntimeError, AttributeError) as e:
+        except _redis_error_types() + (OSError, ValueError, TypeError, RuntimeError, AttributeError) as e:
             logger.error("Failed to persist hub registration: %s", e)
             return False
 
@@ -150,7 +170,7 @@ class HubManager:
             await cast(Any, self._redis).delete(key)
             logger.info("Removed hub registration from Redis: %s", key)
             return True
-        except (RedisError, OSError, ValueError, TypeError, RuntimeError, AttributeError) as e:
+        except _redis_error_types() + (OSError, ValueError, TypeError, RuntimeError, AttributeError) as e:
             logger.error("Failed to remove hub registration: %s", e)
             return False
 
@@ -167,7 +187,7 @@ class HubManager:
                 data = json.loads(value)
                 return HubInfo(**data)
             return None
-        except (RedisError, ValueError, TypeError, OSError, RuntimeError, AttributeError) as e:
+        except _redis_error_types() + (ValueError, TypeError, OSError, RuntimeError, AttributeError) as e:
             logger.error("Failed to load hub registration: %s", e)
             return None
 

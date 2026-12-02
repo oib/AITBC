@@ -42,17 +42,34 @@ try:
 except ImportError:
     pass
 try:
-    from redis.exceptions import RedisError as _RedisError
-
-    _OPS_ERRORS += (_RedisError,)
-except ImportError:
-    pass
-try:
     from sqlalchemy.exc import SQLAlchemyError
 
     _OPS_ERRORS += (SQLAlchemyError,)
 except ImportError:
     pass
+
+_ops_error_types_cache: tuple[type[Exception], ...] | None = None
+
+
+def _ops_error_types() -> tuple[type[Exception], ...]:
+    """``_OPS_ERRORS`` plus ``redis.exceptions.RedisError`` when redis exists.
+
+    The except-clause call is evaluated only when an exception propagates,
+    and a real ``RedisError`` can only be raised by a call that already
+    imported redis (the lifespan lazy-imports the optional client) —
+    resolving the type here keeps the redis-py stack out of this module's
+    import graph (#3884). Import failure degrades to the base tuple.
+    """
+    global _ops_error_types_cache
+    if _ops_error_types_cache is None:
+        try:
+            from redis.exceptions import RedisError
+        except ImportError:
+            _ops_error_types_cache = _OPS_ERRORS
+        else:
+            _ops_error_types_cache = _OPS_ERRORS + (RedisError,)
+    return _ops_error_types_cache
+
 
 _task_registry = TaskRegistry()
 
@@ -68,7 +85,7 @@ def _sanitize_url(url: str) -> str:
             if parsed.port:
                 netloc += f":{parsed.port}"
             return urlunparse((parsed.scheme, netloc, parsed.path, parsed.params, parsed.query, parsed.fragment))
-    except _OPS_ERRORS:
+    except _ops_error_types():
         pass
     return url
 
@@ -150,7 +167,7 @@ def _expire_old_requests_once() -> tuple[int, int]:
         from .storage.consensus_store import ConsensusStore
 
         ConsensusStore().purge_history()
-    except _OPS_ERRORS as e:
+    except _ops_error_types() as e:
         logger.error("Error purging old consensus history: %s", e)
     return expired, purged
 
@@ -171,7 +188,7 @@ async def expire_old_requests() -> None:
                 logger.info("Expired %s coin requests past their TTL", expired)
             if purged:
                 logger.info("Purged %s terminal coin requests past retention", purged)
-        except _OPS_ERRORS as e:
+        except _ops_error_types() as e:
             logger.error("Error expiring old requests: %s", e)
         # #3881: same hourly cadence evicts agent_inboxes keys for
         # receiver_ids that never connected — in-memory, no DB leg needed.
@@ -766,7 +783,7 @@ async def sweep_stale_escrows() -> None:
                     logger.info("Expired %d stale escrow(s): %s", len(expired), [e.escrow_id for e in expired])
                     for entry in expired:
                         _settle_load_balancer_assignment(entry.task_id, success=False, error_message="escrow_expired")
-        except _OPS_ERRORS as e:
+        except _ops_error_types() as e:
             logger.error("Error sweeping stale escrows: %s", e)
         await asyncio.sleep(max(_settings.task_payment_sweep_seconds, 5.0))
 
@@ -813,7 +830,7 @@ async def sweep_orphaned_task_escrows() -> None:
                     counts["deferred"],
                     counts["skipped"],
                 )
-        except _OPS_ERRORS as e:
+        except _ops_error_types() as e:
             logger.error("Error sweeping orphaned escrows: %s", e)
         await asyncio.sleep(max(_settings.task_payment_orphan_sweep_seconds, 5.0))
 
@@ -858,7 +875,7 @@ async def sweep_terminal_settles() -> None:
                     counts["failed"],
                     counts["skipped"],
                 )
-        except _OPS_ERRORS as e:
+        except _ops_error_types() as e:
             logger.error("Error sweeping terminal escrows: %s", e)
         await asyncio.sleep(max(_settings.task_payment_terminal_sweep_seconds, 5.0))
 
@@ -876,7 +893,7 @@ async def purge_expired_fallback_messages() -> None:
         try:
             if state.message_storage is not None:
                 await state.message_storage.purge_expired_messages()
-        except _OPS_ERRORS as e:
+        except _ops_error_types() as e:
             logger.error("Error purging expired fallback messages: %s", e)
         await asyncio.sleep(3600)
 
@@ -899,7 +916,7 @@ async def sweep_stale_assignments() -> None:
                     logger.info("Timed out %d stale task assignment(s): %s", len(expired), expired)
                 if pending:
                     await asyncio.to_thread(state.load_balancer.persist_assignments, pending)
-        except _OPS_ERRORS as e:
+        except _ops_error_types() as e:
             logger.error("Error sweeping stale task assignments: %s", e)
         await asyncio.sleep(60)
 
@@ -942,7 +959,7 @@ def _evaluate_alert_cycle(alert_manager: Any) -> None:
         # Cheap synchronous pass — rule eval is dict work; triggered
         # notifications are scheduled via create_task_with_logging.
         alert_manager.evaluate_cycle(_collect_alert_metrics())
-    except _OPS_ERRORS as e:
+    except _ops_error_types() as e:
         logger.error("Error evaluating alert rules: %s", e)
 
 
