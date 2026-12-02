@@ -237,6 +237,9 @@ class _FetchSampler:
         self.hit = False
         self.task: asyncio.Task[None] | None = None
         self._stopped = False
+        # #3858: last time the sampler produced a sample or was touched by a
+        # gate caller — the eviction ranking key for _FETCH_SAMPLER_MAX.
+        self.last_activity_mono = time.monotonic()
 
     def cancel(self) -> None:
         self._stopped = True
@@ -250,6 +253,7 @@ class _FetchSampler:
             while not self._stopped:
                 found = await locate_voted_block(self.chain_id, self.height, self.hashes)
                 now = time.monotonic()
+                self.last_activity_mono = now
                 if found is not None:
                     self.hit = True
                     self.proven = False
@@ -284,6 +288,43 @@ class _FetchSampler:
 _FETCH_SAMPLERS: dict[tuple[str, int, str], _FetchSampler] = {}
 _FETCH_LOCK = asyncio.Lock()
 
+# #3858 (MEM-UNAVAIL-SAMPLERS-1): every distinct (chain, height, hash-set)
+# key spawns a sampler task that polls ``locate_voted_block`` forever —
+# nothing terminates it once armed. Bound the registry the same way the
+# probe bookkeeping is bounded (``_PROBE_BOOKKEEPING_MAX``); on overflow
+# the least-useful sampler (dead/stale first, then oldest activity) is
+# cancelled and evicted. Within the cap, behavior is identical.
+_FETCH_SAMPLER_MAX = 512
+
+
+def _evict_fetch_sampler() -> None:
+    """Cancel and drop the least-useful sampler to make room for a new key.
+
+    Ranking: dead (stopped/finished task) or stale (no sample within three
+    sampler cadences — the same freshness ``state()`` requires) samplers
+    evict first; ties and all-live overflows go to the oldest
+    ``last_activity_mono``. Caller must hold ``_FETCH_LOCK``.
+    """
+    now = time.monotonic()
+    stale_after = max(1.0, 3 * sample_seconds())
+
+    def _rank(item: tuple[tuple[str, int, str], _FetchSampler]) -> tuple[int, float]:
+        sampler = item[1]
+        dead = sampler._stopped or sampler.task is None or sampler.task.done()
+        stale = sampler.last_miss_mono is not None and now - sampler.last_miss_mono > stale_after
+        return (0 if dead or stale else 1, sampler.last_activity_mono)
+
+    victim_key, victim = min(_FETCH_SAMPLERS.items(), key=_rank)
+    victim.cancel()
+    _FETCH_SAMPLERS.pop(victim_key, None)
+    metrics_registry.increment("unavail_fetch_sampler_evicted_total")
+    logger.info(
+        "unavail fetch sampler evicted for %s h%s (registry cap %s)",
+        victim.chain_id,
+        victim.height,
+        _FETCH_SAMPLER_MAX,
+    )
+
 
 async def unfetchable_persists(
     chain_id: str,
@@ -312,7 +353,11 @@ async def unfetchable_persists(
     key = (chain_id, int(height), ",".join(wanted))
     async with _FETCH_LOCK:
         sampler = _FETCH_SAMPLERS.get(key)
-        if sampler is None or sampler._stopped:
+        if sampler is not None and not sampler._stopped:
+            sampler.last_activity_mono = time.monotonic()
+        else:
+            if sampler is None and len(_FETCH_SAMPLERS) >= _FETCH_SAMPLER_MAX:
+                _evict_fetch_sampler()
             sampler = _FetchSampler(chain_id, int(height), wanted)
             _FETCH_SAMPLERS[key] = sampler
             sampler.task = asyncio.ensure_future(sampler.run())
