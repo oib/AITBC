@@ -217,6 +217,9 @@ def _single_chain_row(table, cid: str, summary: dict[str, Any]) -> None:
 
 def _all_chains_rows(table, analytics: ChainAnalytics) -> None:
     analysis = analytics.get_cross_chain_analysis()
+    # One pass over the alert list for all chains — a per-chain scan inside
+    # the loop was O(chains × alerts) on every realtime frame (#3860).
+    alert_counts = analytics.chain_alert_counts()
     for chain_id, data in analysis.get("performance_comparison", {}).items():
         health_color = _health_color(data["health_score"])
         block_time = data["block_time"]
@@ -225,7 +228,7 @@ def _all_chains_rows(table, analytics: ChainAnalytics) -> None:
             _num(data["tps"]),
             f"{_num(block_time)}s" if block_time is not None else "unknown",
             f"[{health_color}]{data['health_score']:.1f}[/{health_color}]",
-            str(len([a for a in analytics.alerts if a.chain_id == chain_id])),
+            str(alert_counts.get(chain_id, 0)),
         )
 
 
@@ -324,11 +327,17 @@ def _snapshot_monitor(ctx: click.Context, analytics: ChainAnalytics, chain_id: s
   aitbc analytics monitor --realtime --interval 10"""
 )
 @click.option("--realtime", is_flag=True, help="Real-time monitoring")
-@click.option("--interval", default=30, help="Update interval in seconds")
+@click.option("--interval", type=int, default=30, help="Update interval in seconds")
 @click.option("--chain-id", help="Monitor specific chain")
 @click.pass_context
 def monitor(ctx, realtime, interval, chain_id):
     """Monitor chain performance in real time or take a single snapshot."""
+    # #3860: --interval had no type/ge check — "--interval 0" busy-looped
+    # (and a string value crashed time.sleep). Same guard as the exchange
+    # monitor (exchange/main.py).
+    if interval < 1:
+        abort(ctx, "--interval must be at least 1 second")
+        return
     try:
         config = load_multichain_config()
         analytics = ChainAnalytics(config)

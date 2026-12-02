@@ -22,6 +22,12 @@ from aitbc import get_logger
 
 logger = get_logger(__name__)
 
+# MEM-LATENT-BOUNDS-1 (#3860): ``self.alerts`` was pruned to a 24h window
+# but never count-capped — the realtime monitor appends up to ~4 alerts
+# per chain per interval, so the list grew without bound inside the
+# window and every render re-scanned all of it per chain.
+_MAX_ALERTS = 2000
+
 # Failure surface for the NodeClient/httpx collection paths plus the in-memory
 # stats arithmetic (TypeError/ValueError/ArithmeticError on bad metrics).
 _COLLECT_ERRORS = (
@@ -100,6 +106,7 @@ class ChainAnalytics:
         self.config = config
         self.metrics_history: dict[str, deque] = defaultdict(lambda: deque(maxlen=1000))
         self.alerts: list[ChainAlert] = []
+        self._max_alerts = _MAX_ALERTS
         self.predictions: dict[str, list[ChainPrediction]] = defaultdict(list)
         self.health_scores: dict[str, float] = {}
         self.performance_benchmarks: dict[str, dict[str, float]] = {}
@@ -466,6 +473,14 @@ class ChainAnalytics:
             "median": statistics.median(vals),
         }
 
+    def chain_alert_counts(self) -> dict[str, int]:
+        """Per-chain alert counts in one pass — renders must not rescan
+        ``self.alerts`` once per chain (#3860)."""
+        counts: dict[str, int] = {}
+        for alert in self.alerts:
+            counts[alert.chain_id] = counts.get(alert.chain_id, 0) + 1
+        return counts
+
     def get_cross_chain_analysis(self) -> dict[str, Any]:
         """Analyze performance across all chains"""
         if not self.metrics_history:
@@ -474,6 +489,18 @@ class ChainAnalytics:
             # fleet totals (#2219, same class as the #2222 cluster fix).
             return {}
 
+        # One pass for all severity counts — three separate scans of the
+        # (bounded but still large) alert list were pure waste (#3860).
+        total_alerts = 0
+        critical_alerts = 0
+        warning_alerts = 0
+        for alert in self.alerts:
+            total_alerts += 1
+            if alert.severity == "critical":
+                critical_alerts += 1
+            elif alert.severity == "warning":
+                warning_alerts += 1
+
         analysis: dict[str, Any] = {
             "total_chains": len(self.metrics_history),
             "active_chains": len([c for c in self.metrics_history.keys() if self.health_scores.get(c, 0) > 0.5]),
@@ -481,9 +508,9 @@ class ChainAnalytics:
             "performance_comparison": {},
             "resource_usage": self._resource_usage_totals(),
             "alerts_summary": {
-                "total_alerts": len(self.alerts),
-                "critical_alerts": len([a for a in self.alerts if a.severity == "critical"]),
-                "warning_alerts": len([a for a in self.alerts if a.severity == "warning"]),
+                "total_alerts": total_alerts,
+                "critical_alerts": critical_alerts,
+                "warning_alerts": warning_alerts,
             },
         }
 
@@ -759,9 +786,12 @@ class ChainAnalytics:
         # Add to alerts list
         self.alerts.extend(alerts)
 
-        # Keep only recent alerts (last 24 hours)
+        # Keep only recent alerts (last 24 hours), then bound the count —
+        # the window alone does not stop a fast monitor loop (#3860).
         cutoff_time = datetime.now() - timedelta(hours=24)
         self.alerts = [a for a in self.alerts if a.timestamp >= cutoff_time]
+        if len(self.alerts) > self._max_alerts:
+            self.alerts = self.alerts[-self._max_alerts :]
 
     def _block_time_ceiling(self, metrics: ChainMetrics) -> float:
         """Block-time ceiling for alerts/recommendations.

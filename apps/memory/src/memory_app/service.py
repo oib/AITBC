@@ -152,6 +152,38 @@ class MemoryStore:
                 f"memory store is full ({len(self._store)}/{max_blobs} blobs, {self._total_bytes}/{max_bytes} bytes)"
             )
 
+    def _add_owner(self, record: dict[str, Any], owner: str, now: datetime) -> None:
+        """Record ``owner`` on an existing blob's owner set, bounded (#3860).
+
+        The owner set was previously unbounded and excluded from
+        accounted_bytes, so repeated idempotent stores under distinct
+        owners grew heap forever. Two bounds now apply: at most
+        ``memory_max_blob_owners`` owners per blob, and each admitted
+        owner's bytes count toward ``accounted_bytes`` /
+        ``_total_bytes`` so MEMORY_MAX_TOTAL_BYTES still binds. A new
+        owner past either bound is refused with StoreFullError — the
+        blob itself is untouched and already-stored owners keep access.
+        """
+        owners = record["owners"]
+        if owner in owners:
+            record["last_accessed"] = now
+            return
+        # A non-positive configured cap still admits the original owner
+        # (record creation bypasses this path) but refuses all sharing.
+        max_owners = max(1, settings.memory_max_blob_owners)
+        if len(owners) >= max_owners:
+            raise StoreFullError(f"blob owner limit ({max_owners}) reached for {record['content_address']}")
+        owner_bytes = len(owner.encode("utf-8", "replace"))
+        if self._total_bytes + owner_bytes > settings.memory_max_total_bytes:
+            raise StoreFullError(
+                f"admitting owner for {record['content_address']} would exceed the "
+                f"{settings.memory_max_total_bytes}-byte store cap"
+            )
+        owners.add(owner)
+        record["accounted_bytes"] += owner_bytes
+        record["last_accessed"] = now
+        self._total_bytes += owner_bytes
+
     def store_blob(self, owner: str, data: bytes, tags: dict[str, Any] | None = None) -> ContentAddressedBlob:
         """Store a blob and return its content-addressed descriptor.
 
@@ -171,8 +203,7 @@ class MemoryStore:
                 # TTL-expired records behave as absent: re-store fresh.
                 self._drop(content_address)
             else:
-                existing["owners"].add(owner)
-                existing["last_accessed"] = now
+                self._add_owner(existing, owner, now)
                 return ContentAddressedBlob(
                     content_address=existing["content_address"],
                     # #2911: answer the caller's identity, not the first

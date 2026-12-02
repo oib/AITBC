@@ -24,6 +24,22 @@ from .agent import Agent, AgentCapabilities, AgentIdentity, generate_agent_addre
 
 logger = get_logger(__name__)
 
+# MEM-LATENT-BOUNDS-1 (#3860): current_offers and job_history grew on every
+# offer/job with no bound — a long-lived provider leaked heap forever.
+# active_jobs is bounded by _finish_job moving terminal jobs out, but the
+# same cap guards a job whose executor never returns.
+_MAX_CURRENT_OFFERS = 256
+_MAX_ACTIVE_JOBS = 1024
+_MAX_JOB_HISTORY = 4096
+
+
+def _append_bounded(items: list[Any], item: Any, maxlen: int) -> None:
+    """Append ``item`` and drop the oldest entries past ``maxlen``."""
+    items.append(item)
+    if len(items) > maxlen:
+        del items[: len(items) - maxlen]
+
+
 _FREQUENCY_UNITS = {
     "s": 1,
     "sec": 1,
@@ -95,6 +111,9 @@ class ComputeProvider(Agent):
         self.current_offers: list[ResourceOffer] = []
         self.active_jobs: list[JobExecution] = []
         self.job_history: list[JobExecution] = []
+        self._max_current_offers = _MAX_CURRENT_OFFERS
+        self._max_active_jobs = _MAX_ACTIVE_JOBS
+        self._max_job_history = _MAX_JOB_HISTORY
         self._job_executor = job_executor
         self.earnings: Decimal = Decimal("0")
         self.utilization_rate: float = 0.0
@@ -171,7 +190,7 @@ class ComputeProvider(Agent):
             # Submit to market and keep the id the market assigned — updates
             # and cancels address the offer by it, not by provider identity.
             offer.offer_id = await self._submit_to_market(offer)
-            self.current_offers.append(offer)
+            _append_bounded(self.current_offers, offer, self._max_current_offers)
 
             logger.info("Resource offer submitted: %s AITBC/hour", price_per_hour)
             return True
@@ -281,7 +300,7 @@ class ComputeProvider(Agent):
                 expected_duration=timedelta(hours=job_request["estimated_hours"]),
             )
 
-            self.active_jobs.append(job)
+            _append_bounded(self.active_jobs, job, self._max_active_jobs)
             self._update_utilization()
 
             # Execute job through the configured executor hook
@@ -353,7 +372,7 @@ class ComputeProvider(Agent):
         if job in self.active_jobs:
             self.active_jobs.remove(job)
         if job not in self.job_history:
-            self.job_history.append(job)
+            _append_bounded(self.job_history, job, self._max_job_history)
         self._update_utilization()
 
     async def _notify_job_completion(self, job: JobExecution, earnings: Decimal) -> None:
@@ -558,6 +577,38 @@ class ComputeProvider(Agent):
 
         return capabilities
 
+    def disable_dynamic_pricing(self) -> None:
+        """Stop the dynamic-pricing loop without tearing down the provider.
+
+        MEM-LATENT-BOUNDS-1 (#3860): previously the loop could only be
+        stopped by flipping ``dynamic_pricing["enabled"]`` by hand or by
+        ``__aexit__`` — a long-lived provider had no public off switch.
+        Idempotent and safe to call without a running event loop.
+        """
+        if hasattr(self, "dynamic_pricing") and isinstance(self.dynamic_pricing, dict):
+            self.dynamic_pricing["enabled"] = False
+        task = self._pricing_task
+        self._pricing_task = None
+        if task is not None and not task.done():
+            task.cancel()
+
+    async def shutdown(self) -> None:
+        """Release provider resources: stop pricing, close the market client,
+        and fail still-running jobs into ``job_history``.
+
+        Idempotent — ``__aexit__`` delegates here, and callers embedding the
+        provider without a context manager can await it directly (#3860).
+        """
+        self.disable_dynamic_pricing()
+        await self.market_client.close()
+
+        # Fail any remaining running jobs and record them in history
+        for job in list(self.active_jobs):
+            if job.status == "running":
+                job.status = "failed"
+                logger.warning("Job %s marked as failed due to provider shutdown", job.job_id)
+                self._finish_job(job)
+
     async def __aenter__(self) -> "ComputeProvider":
         """Async context manager entry - register provider and start services"""
         await super().__aenter__() if hasattr(super(), "__aenter__") else self.register()
@@ -568,20 +619,7 @@ class ComputeProvider(Agent):
 
     async def __aexit__(self, exc_type, exc_val, exc_tb) -> None:
         """Async context manager exit - cleanup provider resources"""
-        # Stop dynamic pricing
-        if hasattr(self, "dynamic_pricing"):
-            self.dynamic_pricing["enabled"] = False
-        if self._pricing_task is not None:
-            self._pricing_task.cancel()
-            self._pricing_task = None
-        await self.market_client.close()
-
-        # Fail any remaining running jobs and record them in history
-        for job in self.active_jobs[:]:
-            if job.status == "running":
-                job.status = "failed"
-                logger.warning("Job %s marked as failed due to provider shutdown", job.job_id)
-                self._finish_job(job)
+        await self.shutdown()
 
         # Call parent cleanup
         if hasattr(super(), "__aexit__"):
