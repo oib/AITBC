@@ -59,10 +59,20 @@ class NodeConfig(BaseModel):
     db_incremental_vacuum_max_pages: int = 500
 
     # Connection pooling (v0.6.0). Pool size for PostgreSQL/QueuePool-backed
-    # engines. SQLite uses StaticPool (single writer) so this only applies when
-    # a DATABASE_URL pointing at PostgreSQL is configured. Env var:
-    # DB_CONNECTION_POOL_SIZE (default 20).
+    # engines. Env var: DB_CONNECTION_POOL_SIZE (default 20).
     db_connection_pool_size: int = 20
+
+    # SQLite chain-engine pooling (#3828 MEM-RPC-SQLITE-POOL-1). NullPool
+    # opened a fresh connection per session, each carrying its own SQLite
+    # page cache — under the RPC's wide threadpool that multiplied anonymous
+    # RSS. QueuePool bounds concurrent connections so page caches are shared
+    # and reused. Idle pooled connections hold no open read transaction, so
+    # they do not pin the WAL snapshot the way the old StaticPool single
+    # connection did (#344558e9af). Env vars: DB_SQLITE_POOL_SIZE (default
+    # 10), DB_SQLITE_POOL_MAX_OVERFLOW (default 20); pool_size<=0 falls back
+    # to NullPool (fresh connection per session, the pre-#3828 behaviour).
+    db_sqlite_pool_size: int = 10
+    db_sqlite_pool_max_overflow: int = 20
 
     # Auto-resync configuration for Phase 1.3
     auto_resync_enabled: bool = True  # Enable automatic re-sync on rejection threshold

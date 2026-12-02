@@ -47,13 +47,19 @@ def test_off_by_default() -> None:
     assert settings.db_keeper_connection is False
 
 
-def test_without_a_keeper_closing_the_last_session_deletes_the_wal(chain, monkeypatch) -> None:
-    """The behaviour the keeper exists to avoid: every quiet moment ends in a checkpoint and a
-    WAL delete, which on a slow disk is an exclusive lock held for seconds."""
+def test_without_a_keeper_pooled_connections_keep_the_wal(chain, monkeypatch) -> None:
+    """#3828 MEM-RPC-SQLITE-POOL-1: with QueuePool the pooled connections stay
+    open between sessions, so the WAL survives session close exactly as it
+    does under a keeper — no session is ever the last connection. The
+    checkpoint-and-delete only runs when the pool is disposed at process
+    shutdown (``shutdown_db`` -> ``engine.dispose()``), which is also where
+    the wal file is reclaimed."""
     monkeypatch.setattr(settings, "db_keeper_connection", False)
     init_db(chain)
     _write_session(chain)
     assert chain not in database._keepers
+    assert _wal(chain).exists()
+    shutdown_db(chain)
     assert not _wal(chain).exists()
 
 
