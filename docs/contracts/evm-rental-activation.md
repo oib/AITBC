@@ -42,25 +42,36 @@ principal, total charge, model, live status, and `quoteDigest ==
 sha256(quote.canonical_json())`. Mismatch → payment `failed`; unreadable →
 stays `pending` (fail closed).
 
+Settlement path (CRIT-2, code-complete, awaiting deployment):
+
+- The dispatch gate accepts `confirmed` EVM payments
+  (`jobs._PAYMENT_DISPATCHABLE_STATES`), so a funded rental unblocks the
+  job immediately.
+- `completeRental`/`disputeRental`/`cancelRental` are `onlyParticipant` —
+  the coordinator deliberately has **no** write path. The participant
+  wallets settle on-chain via the CLI runbook
+  `aitbc market gpu agreement-settle | agreement-dispute | agreement-cancel`
+  (builders in `cli/aitbc_cli/utils/evm_contract.py`).
+- `EvmSettlementSweeper` (`COORDINATOR_EVM_SETTLEMENT_SWEEP_*`, default
+  on) mirrors the agreement's on-chain `RentalStatus` onto the
+  `JobPayment`: `Completed` becomes `released`; `Cancelled` becomes
+  `refunded` (post-funding this is only reachable via a consumer-win
+  `resolveDispute` — #3515 flips dispute resolution to a terminal status,
+  provider win → `Completed`, consumer win → `Cancelled`); an unresolved
+  `Disputed` becomes `disputed`; `Active` stays `confirmed`; anything
+  unreadable fails closed.
+- The coordinator release/refund routes refuse `payment_method=="evm"`
+  with HTTP 409 — there is no coordinator escrow leg to settle.
+
 ## Remaining activation requirements (NOT done — protocol work)
 
-1. **CRIT-2 settlement path (blocker).** Nothing in the coordinator calls
-   `completeRental`/`disputeRental`, and the native release/refund routes
-   only understand the native escrow RPC. A funded EVM rental therefore can
-   never settle through the coordinator: the job stays `confirmed`-but-
-   undispatchable (the dispatch gate refuses `confirmed`), and even a manual
-   on-chain `completeRental` is invisible to the coordinator's payment
-   state. Required: a coordinator→chain write path (or an explicit operator
-   runbook) that (a) lets the job dispatch on a `confirmed` EVM payment, and
-   (b) calls `completeRental`/`disputeRental` and syncs the outcome back to
-   `JobPayment`. Until then `COORDINATOR_EVM_RENTAL_ENABLED` must stay off.
-2. **Contract deployment.** None of the hardened functions exist on any
+1. **Contract deployment.** None of the hardened functions exist on any
    deployed `AIPowerRental`; the readback *requires* `agreementQuoteDigest`,
    so an old contract leaves every payment `pending` forever (safe but
    dead). Deploy the new contract, then set
    `ENERGY_RENTAL_CONTRACT_ADDRESS` (quote `evm_contract`) and
    `AIPOWER_RENTAL_CONTRACT_ADDRESS` consistently.
-3. **Quote digest convention.** The buyer must pass
+2. **Quote digest convention.** The buyer must pass
    `bytes32 = sha256hex(EnergyQuote.canonical_json())` — i.e.
    `EnergyQuote.digest_sha256()` — as `_quoteDigest` when calling
    `createProtectedRental`. The CLI has no protected-create builder yet;
@@ -68,16 +79,16 @@ stays `pending` (fail closed).
    which carries no digest (acceptable only while
    `requireProtectedRentals` is off — protected-only mode makes it
    unusable).
-4. **Provider accept flow.** Providers need a way to call
+3. **Provider accept flow.** Providers need a way to call
    `acceptAgreement(agreementId)` (cast/wallet or a future CLI command)
    between agreement creation and `startRental`; `_buy_evm` fails early
    with guidance when `providerAccepted` is false.
-5. **DisputeResolution wrapper.** Still operationally incoherent under the
+4. **DisputeResolution wrapper.** Still operationally incoherent under the
    normal topology (it must own the rental for `resolveDispute`, which also
    makes it `feeRecipient`-adjacent and `onlyOwner` for arbitration). With
    `feeRecipient` split out, fees no longer trap in the wrapper, but the
    ownership hand-off remains a deployment decision, not a code fix.
-6. **Performance verifier.** `ZKReceiptVerifier.verifyPerformanceProof`
+5. **Performance verifier.** `ZKReceiptVerifier.verifyPerformanceProof`
    still reverts unconditionally (#1100) — every submission settles at the
    SLA penalty branch until a real circuit lands. The contract now handles
    all failure shapes uniformly, but `withinSLA` can never be true.

@@ -168,6 +168,48 @@ _AIPOWER_RENTAL_ABI: list[dict[str, Any]] = [
         "stateMutability": "nonpayable",
         "type": "function",
     },
+    {
+        "inputs": [
+            {"name": "_agreementId", "type": "uint256"},
+            {"name": "_reason", "type": "string"},
+        ],
+        "name": "disputeRental",
+        "outputs": [],
+        "stateMutability": "nonpayable",
+        "type": "function",
+    },
+    {
+        "inputs": [{"name": "_agreementId", "type": "uint256"}],
+        "name": "cancelRental",
+        "outputs": [],
+        "stateMutability": "nonpayable",
+        "type": "function",
+    },
+    {
+        "inputs": [{"name": "_agreementId", "type": "uint256"}],
+        "name": "getDisputeInfo",
+        # DisputeInfo struct: (exists, initiator, reason, disputeTime,
+        # resolved, resolutionAmount). Unlike getRentalAgreement — whose
+        # contract function returns 12 flat values — this function really
+        # returns a struct, so the tuple output is the correct ABI shape
+        # and web3 decodes it to an AttributeDict (#2756 was the flat case).
+        "outputs": [
+            {
+                "name": "",
+                "type": "tuple",
+                "components": [
+                    {"name": "exists", "type": "bool"},
+                    {"name": "initiator", "type": "address"},
+                    {"name": "reason", "type": "string"},
+                    {"name": "disputeTime", "type": "uint256"},
+                    {"name": "resolved", "type": "bool"},
+                    {"name": "resolutionAmount", "type": "uint256"},
+                ],
+            }
+        ],
+        "stateMutability": "view",
+        "type": "function",
+    },
 ]
 
 _ERC20_ABI: list[dict[str, Any]] = [
@@ -263,6 +305,10 @@ class EVMContractClient:
             function_name=function_name,
             args=args or [],
         )
+
+    def get_dispute_info(self, agreement_id: int) -> Any:
+        """Read the DisputeInfo struct for an agreement (exists/resolved/...)."""
+        return self._rental_view("getDisputeInfo", [agreement_id])
 
     def agreement_counter(self) -> int:
         """Next agreement id the contract will mint (agreementCounter)."""
@@ -441,6 +487,61 @@ class EVMContractClient:
             "data": data,
             "value": 0,
         }
+
+    def _build_agreement_tx(
+        self,
+        function_name: str,
+        args: list[Any],
+        from_address: str,
+        nonce: int,
+        gas_limit: int | None,
+        gas_price: int | None,
+    ) -> dict[str, Any]:
+        """Shared builder for the participant settlement calls."""
+        if gas_price is None:
+            gas_price = int(self.rpc.get_gas_price()["wei"])
+        data = self.rpc.encode_function_call(
+            abi=_AIPOWER_RENTAL_ABI,
+            function_name=function_name,
+            args=args,
+        )
+        return {
+            "to": self.rental_contract,
+            "from": from_address,
+            "nonce": nonce,
+            "gas": self._gas_limit(
+                function_name,
+                {"from": from_address, "to": self.rental_contract, "data": data, "value": 0},
+                gas_limit,
+            ),
+            "gasPrice": gas_price,
+            "chainId": self.chain_id,
+            "data": data,
+            "value": 0,
+        }
+
+    def build_dispute_rental_tx(
+        self,
+        agreement_id: int,
+        reason: str,
+        from_address: str,
+        nonce: int,
+        gas_limit: int | None = None,
+        gas_price: int | None = None,
+    ) -> dict[str, Any]:
+        """Build an AIPowerRental.disputeRental transaction dict (participant only)."""
+        return self._build_agreement_tx("disputeRental", [agreement_id, reason], from_address, nonce, gas_limit, gas_price)
+
+    def build_cancel_rental_tx(
+        self,
+        agreement_id: int,
+        from_address: str,
+        nonce: int,
+        gas_limit: int | None = None,
+        gas_price: int | None = None,
+    ) -> dict[str, Any]:
+        """Build an AIPowerRental.cancelRental transaction dict (Created status only)."""
+        return self._build_agreement_tx("cancelRental", [agreement_id], from_address, nonce, gas_limit, gas_price)
 
     def sign_transaction(self, tx: dict[str, Any], private_key: str) -> str:
         """Sign an EVM transaction and return the raw hex string."""
