@@ -150,7 +150,9 @@ class BridgeClientAdapter:
         """Initialize bridge service with chain configurations"""
         try:
             for chain_id, config in chain_configs.items():
-                adapter = WalletAdapterFactory.create_adapter(
+                # Shared per-config adapter (#3855): initialize_bridge runs
+                # per request and each fresh adapter rebuilt its transports.
+                adapter = WalletAdapterFactory.get_shared_adapter(
                     chain_id=chain_id,
                     rpc_url=config["rpc_url"],
                     security_level=SecurityLevel(config.get("security_level", "medium")),

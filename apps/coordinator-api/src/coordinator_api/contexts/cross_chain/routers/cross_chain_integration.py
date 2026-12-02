@@ -157,8 +157,8 @@ def _wallet_service(session: Session) -> SecureWalletService:
 def _create_adapter(
     chain_id: int, rpc_url: str, security_level: SecurityLevel = SecurityLevel.MEDIUM
 ) -> EnhancedWalletAdapter:
-    """Create a wallet adapter using a server-resolved RPC URL."""
-    return WalletAdapterFactory.create_adapter(chain_id, rpc_url, security_level)
+    """Return the shared wallet adapter for a server-resolved RPC URL (#3855)."""
+    return WalletAdapterFactory.get_shared_adapter(chain_id, rpc_url, security_level)
 
 
 @router.post("/wallets/create", response_model=dict[str, Any])

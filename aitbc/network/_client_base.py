@@ -8,11 +8,13 @@ these names so ``aitbc.network.client.<name>`` keeps resolving.
 """
 
 import json
+import threading
 from typing import Any
 from urllib.parse import urlparse
 
 import httpx
 import requests
+from requests.adapters import HTTPAdapter
 
 from ..aitbc_logging import get_logger
 from .json_types import JSONResponse
@@ -165,6 +167,55 @@ class _CredentialSafeSession(requests.Session):
         new_scheme = (new.scheme or "").lower()
         if old_host != new_host or old_scheme != new_scheme:
             _strip_credential_headers(prepared_request.headers)
+
+
+# Process-wide connection pool (#3855 MEM-HTTP-CLIENT-CHURN-1): coordinator-api
+# builds a fresh AITBCHTTPClient per request, and each used to get a Session
+# with its own HTTPAdapter — so every request opened a new TCP/TLS pool whose
+# sockets lingered until GC because no call site ever called close().
+#
+# Each client still gets its own Session object: session.headers carry
+# per-client credentials (X-API-Key, Authorization bearer) and a shared
+# Session would leak one client's default headers into another's requests.
+# What is shared is the layer below — one HTTPAdapter (and therefore one
+# urllib3 pool per host) mounted on every session, so connections are reused
+# process-wide. Per-instance state (circuit breaker, rate limiter, cache)
+# stays per client, preserving existing semantics.
+#
+# pool_maxsize is raised above the requests default (10) because the pool is
+# now shared by every client in the process — concurrent FastAPI threadpool
+# workers would otherwise queue on 10 sockets per host.
+_SHARED_POOL_CONNECTIONS = 20
+_SHARED_POOL_MAXSIZE = 50
+_shared_adapter: HTTPAdapter | None = None
+_shared_adapter_lock = threading.Lock()
+
+
+def _shared_http_adapter() -> HTTPAdapter:
+    """The process-wide ``HTTPAdapter`` whose pool all sessions share."""
+    global _shared_adapter
+    if _shared_adapter is None:
+        with _shared_adapter_lock:
+            if _shared_adapter is None:
+                _shared_adapter = HTTPAdapter(
+                    pool_connections=_SHARED_POOL_CONNECTIONS,
+                    pool_maxsize=_SHARED_POOL_MAXSIZE,
+                )
+    return _shared_adapter
+
+
+def _pooled_session() -> "_CredentialSafeSession":
+    """A ``_CredentialSafeSession`` mounted on the shared pool adapters.
+
+    ``requests`` matches mounts by URL prefix, so one adapter instance serves
+    both ``http://`` and ``https://`` — the pool keys still separate by
+    scheme, host and port.
+    """
+    session = _CredentialSafeSession()
+    adapter = _shared_http_adapter()
+    session.mount("http://", adapter)
+    session.mount("https://", adapter)
+    return session
 
 
 def _check_api_key_target(base_url: str, api_key: str | None = None, headers: dict[str, str] | None = None) -> None:

@@ -34,6 +34,12 @@ from starlette.concurrency import run_in_threadpool
 
 logger = get_logger(__name__)
 
+# Bound on the statistics row scan (#3855): the created_at window already
+# limits by time, but a high-volume deployment could still pull an unbounded
+# row set into memory. When the window exceeds the cap the statistics cover
+# the newest rows (ordered by created_at DESC).
+_TRANSACTION_STATS_ROW_LIMIT = 100_000
+
 # Expected failure surface for the best-effort handlers below: sqlmodel
 # session/DBAPI errors, wallet-adapter/bridge network errors (aitbc
 # NetworkError family + httpx), lazy eth-*/web3 imports, and data-shape
@@ -97,7 +103,9 @@ class ChainTransactionManager:
         """Initialize transaction manager with chain configurations"""
         try:
             for chain_id, config in chain_configs.items():
-                adapter = WalletAdapterFactory.create_adapter(
+                # Shared per-config adapter (#3855): initialize() runs per
+                # request and each fresh adapter rebuilt its transports.
+                adapter = WalletAdapterFactory.get_shared_adapter(
                     chain_id=chain_id,
                     rpc_url=config["rpc_url"],
                     security_level=SecurityLevel(config.get("security_level", "medium")),
@@ -340,6 +348,7 @@ class ChainTransactionManager:
             stmt = select(ChainTransaction).where(ChainTransaction.created_at >= cutoff_time)
             if chain_id:
                 stmt = stmt.where(ChainTransaction.chain_id == chain_id)
+            stmt = stmt.order_by(desc(ChainTransaction.created_at)).limit(_TRANSACTION_STATS_ROW_LIMIT)  # type: ignore[arg-type]
             transactions = (await run_in_threadpool(self.session.execute, stmt)).scalars().all()
             total_transactions = len(transactions)
             successful_transactions = len([tx for tx in transactions if tx.status == TransactionStatus.COMPLETED])

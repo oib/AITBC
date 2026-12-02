@@ -82,7 +82,9 @@ class AgentWalletManager:
         self.rpc_url = settings.blockchain_rpc_url
 
     def _get_adapter(self, chain_id: int) -> EnhancedWalletAdapter:
-        return WalletAdapterFactory.create_adapter(chain_id, self.rpc_url, SecurityLevel.MEDIUM)
+        # Shared per-config adapter (#3855): this runs per request and each
+        # fresh adapter used to rebuild its Web3/RPC transports.
+        return WalletAdapterFactory.get_shared_adapter(chain_id, self.rpc_url, SecurityLevel.MEDIUM)
 
     @staticmethod
     def _security_config() -> dict[str, Any]:

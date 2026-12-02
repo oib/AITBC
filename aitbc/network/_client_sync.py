@@ -10,7 +10,7 @@ import requests
 
 from ..aitbc_logging import get_logger
 from ..exceptions import AmbiguousRequestError, CircuitBreakerOpenError, NetworkError, RateLimitError, RetryError
-from ._client_base import _CredentialSafeSession, _check_api_key_target, _detail_suffix
+from ._client_base import _check_api_key_target, _detail_suffix, _pooled_session
 from .cache_layer import CacheLayer
 from .circuit_breaker import CircuitBreaker, record_breaker_outcome
 from .json_types import JSONResponse, expect_object
@@ -68,7 +68,11 @@ class AITBCHTTPClient:
         _check_api_key_target(base_url, headers=self.headers)
         self.correlation_id = correlation_id
         self.logger = get_logger(__name__)
-        self.session = _CredentialSafeSession()
+        # Own Session per client (per-client default headers must not leak
+        # across clients) but mounted on the process-wide shared pool
+        # adapters — transient per-request clients reuse connections instead
+        # of leaking a fresh pool to GC (#3855).
+        self.session = _pooled_session()
         self.session.headers.update(self.headers)
 
         # Initialize components

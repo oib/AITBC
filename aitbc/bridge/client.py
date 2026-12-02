@@ -13,7 +13,9 @@ automatically — keeping the client thin and predictable).
 
 from __future__ import annotations
 
+import asyncio
 import logging
+import threading
 from typing import Any, cast
 
 import httpx
@@ -21,6 +23,36 @@ import httpx
 from .types import BridgeConfig, BridgeStatus, BridgeTransfer
 
 logger = logging.getLogger(__name__)
+
+
+# Process-wide transport pool (#3855 MEM-HTTP-CLIENT-CHURN-1): coordinator-api
+# builds a BridgeClientAdapter — and therefore a BridgeClient — per request,
+# and each used to allocate a fresh ``httpx.AsyncClient`` that no caller ever
+# closed. Clients are now shared per ``(rpc_url, timeout)`` and rebound when
+# the event loop changes (the coordinator-api call pattern runs each request
+# through its own ``asyncio.run`` loop, which SharedHttpClient-style loop
+# tracking handles the same way).
+#
+# ``close()`` drops only the instance's reference: aclosing the shared
+# transport here would break every other user of the pool. The pool itself
+# is reclaimed at process exit or when its owning loop is replaced.
+_shared_clients: dict[tuple[str, int], tuple[httpx.AsyncClient, asyncio.AbstractEventLoop]] = {}
+_shared_clients_lock = threading.Lock()
+
+
+def _shared_client(rpc_url: str, timeout: int) -> httpx.AsyncClient:
+    """Return the pooled ``httpx.AsyncClient`` for this config on this loop."""
+    key = (rpc_url, timeout)
+    loop = asyncio.get_running_loop()
+    with _shared_clients_lock:
+        entry = _shared_clients.get(key)
+        if entry is not None and entry[1] is loop:
+            return entry[0]
+        # Loop changed (or first use): the old client is bound to a dead or
+        # foreign loop and is dropped for GC — same policy as SharedHttpClient.
+        client = httpx.AsyncClient(base_url=rpc_url, timeout=timeout)
+        _shared_clients[key] = (client, loop)
+        return client
 
 
 class BridgeClient:
@@ -47,10 +79,7 @@ class BridgeClient:
         return self._config
 
     async def __aenter__(self) -> BridgeClient:
-        self._client = httpx.AsyncClient(
-            base_url=self._config.rpc_url,
-            timeout=self._config.timeout,
-        )
+        self._client = _shared_client(self._config.rpc_url, self._config.timeout)
         return self
 
     async def __aexit__(self, exc_type: Any, exc_val: Any, exc_tb: Any) -> None:
@@ -58,10 +87,7 @@ class BridgeClient:
 
     def _ensure_client(self) -> httpx.AsyncClient:
         if self._client is None:
-            self._client = httpx.AsyncClient(
-                base_url=self._config.rpc_url,
-                timeout=self._config.timeout,
-            )
+            self._client = _shared_client(self._config.rpc_url, self._config.timeout)
         return self._client
 
     async def lock(
@@ -177,10 +203,14 @@ class BridgeClient:
         return []
 
     async def close(self) -> None:
-        """Close the HTTP client."""
-        if self._client:
-            await self._client.aclose()
-            self._client = None
+        """Release this instance's reference to the shared transport.
+
+        The underlying ``httpx.AsyncClient`` is a process-wide pool keyed by
+        ``(rpc_url, timeout)`` (#3855) — aclosing it here would break every
+        other user, so ``close()`` only drops the reference. The pool is
+        reclaimed at process exit or when its owning event loop is replaced.
+        """
+        self._client = None
 
     def __del__(self) -> None:
         if hasattr(self, "_client") and self._client is not None:
