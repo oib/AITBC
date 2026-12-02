@@ -43,6 +43,12 @@ def _task_max_payload_bytes() -> int:
     return cap
 
 
+def _task_response_max_bytes() -> int:
+    """Deferred delegate to ``agent_task_executor._task_response_max_bytes`` (#3841)."""
+    cap: int = _ate()._task_response_max_bytes()
+    return cap
+
+
 def _ipfs_unpin(cid: str) -> None:
     """Deferred delegate to ``agent_task_executor._ipfs_unpin``."""
     _ate()._ipfs_unpin(cid)
@@ -215,7 +221,7 @@ def _exec_whisper(req: dict[str, Any], payload: bytes) -> bytes:
         stream=True,
     )
     resp.raise_for_status()
-    return _bounded_content(resp, _task_max_payload_bytes())
+    return _bounded_content(resp, _task_response_max_bytes())
 
 
 def _exec_ffmpeg(req: dict[str, Any], payload: bytes) -> bytes:
@@ -232,7 +238,7 @@ def _exec_ffmpeg(req: dict[str, Any], payload: bytes) -> bytes:
         stream=True,
     )
     resp.raise_for_status()
-    return _bounded_content(resp, _task_max_payload_bytes())
+    return _bounded_content(resp, _task_response_max_bytes())
 
 
 def _exec_ipfs(req: dict[str, Any], payload: bytes) -> bytes:
