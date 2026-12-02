@@ -102,3 +102,74 @@ async def test_track_same_name_tasks_all_reach_cancel_all_3111() -> None:
         for t in (t1, t2):
             if not t.done():
                 t.cancel()
+
+
+async def test_track_does_not_retain_done_tasks_same_name_3813() -> None:
+    """#3813: high-frequency same-name spawns (mesh-gossip-publish:<peer>:<topic>)
+    used to accumulate every done task forever — the prune keyed on distinct
+    names, and a list with one live entry kept all its done tasks. Done tasks
+    pin coroutine frames and message payloads."""
+    registry = TaskRegistry()
+
+    async def quick() -> int:
+        return 1
+
+    name = "mesh-gossip-publish:peer:topic"
+    for _ in range(20):
+        t = asyncio.create_task(quick())
+        registry.track(t, name=name)
+        await t
+    # trigger one more prune cycle after the last task has completed
+    tail = asyncio.create_task(quick())
+    registry.track(tail, name=name)
+    await tail
+    assert len(registry._tasks[name]) <= 2
+
+
+async def test_track_keeps_terminal_status_after_prune_3813() -> None:
+    """#3813: pruning must keep the most recent done task per name so
+    get_status() still reports completed/error/cancelled terminal states."""
+    registry = TaskRegistry()
+
+    async def quick() -> int:
+        return 1
+
+    name = "one-shot-worker"
+    for _ in range(5):
+        t = asyncio.create_task(quick())
+        registry.track(t, name=name)
+        await t
+    tail = asyncio.create_task(quick())
+    registry.track(tail, name=name)
+    await tail
+    assert registry.get_status()[name] == "completed"
+
+
+async def test_track_never_prunes_live_tasks_3813() -> None:
+    """#3813 interacting with #3111: pruning must only ever drop DONE tasks —
+    every live same-name task stays tracked so cancel_all reaches it."""
+    registry = TaskRegistry()
+    blocker = asyncio.Event()
+
+    async def runner() -> None:
+        await blocker.wait()
+
+    async def quick() -> int:
+        return 1
+
+    name = "execute_workflow_async"
+    done1 = asyncio.create_task(quick())
+    registry.track(done1, name=name)
+    await done1
+    lives = [asyncio.create_task(runner()) for _ in range(3)]
+    for t in lives:
+        registry.track(t, name=name)
+    try:
+        kept = registry._tasks[name]
+        assert sum(1 for t in kept if not t.done()) == 3
+        assert all(t in kept for t in lives)
+    finally:
+        blocker.set()
+        for t in lives:
+            if not t.done():
+                t.cancel()
