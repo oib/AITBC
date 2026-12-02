@@ -244,65 +244,75 @@ class SubscriptionClient:
     async def _heartbeat_loop(self) -> None:
         """Heartbeat loop to extend lease."""
         logger.info("Starting heartbeat loop", extra={"node_id": self._node_id, "hub_url": self._hub_url})
-        while self._running:
-            try:
-                await asyncio.sleep(settings.heartbeat_interval)
-                now = time.time()
-                time_until_expiry = self._lease_expiry - now
-                if self._lease_expiry > 0:
-                    local_height = -1
-                    try:
-                        from .database import session_scope
-                        from .sync import ChainSync
-
-                        chain_id = self._chain_id
-                        sync = ChainSync(
-                            session_factory=lambda cid=chain_id: session_scope(cid),
-                            chain_id=chain_id,
+        # MEM-HYGIENE-DEPS-1 (#3861): ChainSync owns an httpx.AsyncClient, so
+        # constructing one per heartbeat leaked a client every interval
+        # (~1-2k objects/day, never aclose()d). Build it lazily once and reuse
+        # it — only get_sync_status() is called here, which never touches the
+        # HTTP client. Closed in the finally below on loop exit.
+        sync: ChainSync | None = None
+        try:
+            while self._running:
+                try:
+                    await asyncio.sleep(settings.heartbeat_interval)
+                    now = time.time()
+                    time_until_expiry = self._lease_expiry - now
+                    if self._lease_expiry > 0:
+                        local_height = -1
+                        try:
+                            if sync is None:
+                                sync = ChainSync(
+                                    session_factory=lambda cid=self._chain_id: session_scope(cid),
+                                    chain_id=self._chain_id,
+                                )
+                            local_height = sync.get_sync_status().get("head_height", -1)
+                        except (
+                            ImportError,
+                            SQLAlchemyError,
+                            OSError,
+                            ValueError,
+                            TypeError,
+                            RuntimeError,
+                            AttributeError,
+                            LookupError,
+                        ) as e:
+                            logger.debug("Failed to get local height for heartbeat: %s", e)
+                        logger.info(
+                            "Lease status",
+                            extra={
+                                "node_id": self._node_id,
+                                "local_height": local_height,
+                                "sync_mode": self._sync_mode,
+                                "lease_remaining_seconds": int(time_until_expiry),
+                            },
                         )
-                        local_height = sync.get_sync_status().get("head_height", -1)
-                    except (
-                        ImportError,
-                        SQLAlchemyError,
-                        OSError,
-                        ValueError,
-                        TypeError,
-                        RuntimeError,
-                        AttributeError,
-                        LookupError,
-                    ) as e:
-                        logger.debug("Failed to get local height for heartbeat: %s", e)
-                    logger.info(
-                        "Lease status",
-                        extra={
-                            "node_id": self._node_id,
-                            "local_height": local_height,
-                            "sync_mode": self._sync_mode,
-                            "lease_remaining_seconds": int(time_until_expiry),
-                        },
-                    )
-                    metrics_registry.set_gauge("lease_remaining_seconds", time_until_expiry)
-                if time_until_expiry < settings.lease_renewal_threshold:
-                    logger.warning(
-                        "Lease expiring soon, renewing",
-                        extra={
-                            "node_id": self._node_id,
-                            "lease_remaining_seconds": time_until_expiry,
-                            "threshold": settings.lease_renewal_threshold,
-                        },
-                    )
-                    if not await self._heartbeat():
+                        metrics_registry.set_gauge("lease_remaining_seconds", time_until_expiry)
+                    if time_until_expiry < settings.lease_renewal_threshold:
                         logger.warning(
-                            "Heartbeat failed, switching to pull mode",
-                            extra={"node_id": self._node_id, "hub_url": self._hub_url},
+                            "Lease expiring soon, renewing",
+                            extra={
+                                "node_id": self._node_id,
+                                "lease_remaining_seconds": time_until_expiry,
+                                "threshold": settings.lease_renewal_threshold,
+                            },
                         )
-                        self._set_sync_mode("pull")
-            except (OSError, ValueError, TypeError, RuntimeError, AttributeError, LookupError) as e:
-                logger.error(
-                    "Heartbeat loop error: %s",
-                    str(e),
-                    extra={"node_id": self._node_id, "hub_url": self._hub_url},
-                )
+                        if not await self._heartbeat():
+                            logger.warning(
+                                "Heartbeat failed, switching to pull mode",
+                                extra={"node_id": self._node_id, "hub_url": self._hub_url},
+                            )
+                            self._set_sync_mode("pull")
+                except (OSError, ValueError, TypeError, RuntimeError, AttributeError, LookupError) as e:
+                    logger.error(
+                        "Heartbeat loop error: %s",
+                        str(e),
+                        extra={"node_id": self._node_id, "hub_url": self._hub_url},
+                    )
+        finally:
+            if sync is not None:
+                try:
+                    await sync.close()
+                except (OSError, RuntimeError, ValueError, TypeError) as e:
+                    logger.debug("Failed to close heartbeat ChainSync client: %s", e)
 
     async def _receive_via_websocket(self) -> None:
         """Receive blocks via WebSocket."""

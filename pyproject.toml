@@ -60,7 +60,10 @@ bech32 = "1.2.0"
 web3 = "7.16.0"
 eth-account = "0.14.0"
 # Data Processing
-pandas = "3.0.3"
+# pandas is optional: no module in the repo imports it (verified #3861 —
+# numpy stays required because several modules lazy-import it function-locally).
+# Install via the `data` extra only if a workload actually needs it.
+pandas = {version = "3.0.3", optional = true}
 numpy = "2.4.6"
 # Machine Learning & AI (optional; only needed for ML/AI services)
 torch = {version = "2.13.0", optional = true}
@@ -611,6 +614,7 @@ sqlcipher = ["sqlcipher3-binary"]
 security = ["detect-secrets"]
 observability = ["opentelemetry-sdk", "opentelemetry-exporter-otlp"]
 whisper = ["faster-whisper", "av", "ctranslate2", "onnxruntime", "tokenizers", "huggingface-hub"]
+data = ["pandas"]
 
 [build-system]
 requires = ["poetry-core>=1.0.0"]

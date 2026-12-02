@@ -8,7 +8,7 @@ import functools
 import io
 import pstats
 import time
-from collections import defaultdict
+from collections import defaultdict, deque
 from collections.abc import Callable
 from contextlib import contextmanager
 from dataclasses import dataclass
@@ -17,6 +17,13 @@ from typing import Any, overload
 from .aitbc_logging import get_logger
 
 logger = get_logger(__name__)
+
+# Per-function sample cap. ``_stats`` lists used to grow one entry per call
+# forever; the global profiler is a process-lifetime singleton, so a hot
+# decorated function was an unbounded-memory leak (MEM-HYGIENE-DEPS-1). Only
+# the most recent samples are retained; ``call_count`` still reports the true
+# total via ``_call_counts``.
+DEFAULT_MAX_SAMPLES = 1_000
 
 
 @dataclass
@@ -37,9 +44,20 @@ class PerformanceProfiler:
     Tracks execution statistics for function calls.
     """
 
-    def __init__(self):
-        """Initialize performance profiler"""
-        self._stats: dict[str, list] = defaultdict(list)
+    def __init__(self, max_samples: int = DEFAULT_MAX_SAMPLES):
+        """Initialize performance profiler
+
+        Args:
+            max_samples: Maximum number of recent timing samples retained per
+                function (default 1_000; must be >= 1)
+        """
+        if max_samples < 1:
+            raise ValueError("max_samples must be >= 1")
+        self._max_samples = max_samples
+        self._stats: dict[str, deque[float]] = defaultdict(lambda: deque(maxlen=max_samples))
+        # True per-function call totals — the deques above only retain the
+        # last ``max_samples`` timings.
+        self._call_counts: dict[str, int] = defaultdict(int)
         self._enabled = True
 
     def enable(self) -> None:
@@ -62,6 +80,7 @@ class PerformanceProfiler:
         """
         if self._enabled:
             self._stats[function_name].append(execution_time)
+            self._call_counts[function_name] += 1
 
     @overload
     def get_stats(self, function_name: str) -> ProfilingResult: ...
@@ -78,7 +97,7 @@ class PerformanceProfiler:
             ProfilingResult or dictionary of results
         """
         if function_name:
-            times = self._stats.get(function_name, [])
+            times = self._stats.get(function_name)
             if not times:
                 return ProfilingResult(
                     function_name=function_name, total_time=0, call_count=0, avg_time=0, max_time=0, min_time=0
@@ -86,7 +105,7 @@ class PerformanceProfiler:
             return ProfilingResult(
                 function_name=function_name,
                 total_time=sum(times),
-                call_count=len(times),
+                call_count=self._call_counts.get(function_name, 0),
                 avg_time=sum(times) / len(times),
                 max_time=max(times),
                 min_time=min(times),
@@ -97,6 +116,7 @@ class PerformanceProfiler:
     def clear_stats(self) -> None:
         """Clear all profiling statistics"""
         self._stats.clear()
+        self._call_counts.clear()
         logger.info("Profiling statistics cleared")
 
     def print_stats(self, function_name: str | None = None) -> None:

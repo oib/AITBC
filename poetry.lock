@@ -5299,9 +5299,10 @@ files = [
 name = "pandas"
 version = "3.0.3"
 description = "Powerful data structures for data analysis, time series, and statistics"
-optional = false
+optional = true
 python-versions = ">=3.11"
 groups = ["main"]
+markers = "extra == \"data\""
 files = [
     {file = "pandas-3.0.3-cp311-cp311-macosx_10_9_x86_64.whl", hash = "sha256:455f6f8139d4282188f526868dbc3c828470e88a3d9d59a891bd46a455f21b98"},
     {file = "pandas-3.0.3-cp311-cp311-macosx_11_0_arm64.whl", hash = "sha256:4e15135e2ee5df1063313e2425ceef8ac0f4ae775893815b0923651b806a5639"},
@@ -8280,10 +8281,10 @@ typing-extensions = ">=4.12.0"
 name = "tzdata"
 version = "2026.2"
 description = "Provider of IANA time zone data"
-optional = false
+optional = true
 python-versions = ">=2"
 groups = ["main"]
-markers = "sys_platform == \"win32\" or sys_platform == \"emscripten\""
+markers = "extra == \"data\" and (sys_platform == \"win32\" or sys_platform == \"emscripten\")"
 files = [
     {file = "tzdata-2026.2-py2.py3-none-any.whl", hash = "sha256:bbe9af844f658da81a5f95019480da3a89415801f6cc966806612cc7169bffe7"},
     {file = "tzdata-2026.2.tar.gz", hash = "sha256:9173fde7d80d9018e02a662e168e5a2d04f87c41ea174b139fbef642eda62d10"},
@@ -9156,6 +9157,7 @@ cffi = {version = ">=1.11", markers = "platform_python_implementation == \"PyPy\
 cffi = ["cffi (>=1.11)"]
 
 [extras]
+data = ["pandas"]
 fhe = ["tenseal"]
 gpu = ["pycuda"]
 ml = ["opencv-python", "pillow", "torch", "torchvision"]
@@ -9168,4 +9170,4 @@ whisper = ["av", "ctranslate2", "faster-whisper", "huggingface-hub", "onnxruntim
 [metadata]
 lock-version = "2.1"
 python-versions = "==3.13.5"
-content-hash = "9ccb876b9df2322587ee1d0f16b5acb17ebd7be1864b085cbb03b8f565a2887d"
+content-hash = "176f5183805a3b5fb3031dafded86a65d443ba2cf2d7a7fd2e92436b95bc4e19"
