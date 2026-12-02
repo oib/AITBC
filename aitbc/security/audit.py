@@ -12,6 +12,15 @@ from aitbc.aitbc_logging import get_logger
 
 logger = get_logger(__name__)
 
+# Upper bound on retained in-memory audit entries. ``audit_logs`` backs only
+# the query helpers — the durable record is the ``log_file`` sink and the
+# application logger — and module-level auditor singletons (e.g. the market
+# RPC auditor logging every market create/delete and bad-signature warning on
+# all fleet nodes) would otherwise grow the list for the life of the process
+# (MEM-AUDITLOGS-CAP-1). Oldest entries are evicted first; an evicted entry
+# is still on disk and in the app log.
+_MAX_AUDIT_LOGS = 10_000
+
 
 @dataclass
 class SecurityAuditLog:
@@ -69,6 +78,12 @@ class SecurityAuditor:
         )
 
         self.audit_logs.append(log_entry)
+
+        # Bound the in-memory window: drop the oldest entries once the cap is
+        # exceeded. Eviction is oldest-first, so get_recent_logs and friends
+        # always see the freshest events.
+        if len(self.audit_logs) > _MAX_AUDIT_LOGS:
+            del self.audit_logs[: len(self.audit_logs) - _MAX_AUDIT_LOGS]
 
         # Log to file if configured
         if self.log_file:
