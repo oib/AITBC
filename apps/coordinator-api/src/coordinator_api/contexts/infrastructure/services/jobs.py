@@ -9,6 +9,7 @@ from typing import Any
 
 from sqlalchemy import and_, exists, func, not_, or_
 from sqlalchemy.exc import SQLAlchemyError
+from sqlalchemy.orm import defer
 from sqlmodel import Session, col, select, update
 
 from fastapi import HTTPException, status
@@ -894,6 +895,16 @@ class JobService:
                 funded.desc(),
                 Job.requested_at.asc(),  # type: ignore[attr-defined]
             ).limit(self._QUEUE_SCAN_LIMIT)
+            # #3817: the scan windows up to _QUEUE_SCAN_LIMIT rows per poll, but
+            # payload/result/receipt are megabyte-class JSON blobs and the scan
+            # gates only read payload for the rare zk-required row (and for the
+            # single job actually claimed). Defer the blob columns so the scan
+            # loads row metadata only; the few rows that genuinely need a blob
+            # lazy-load exactly that row instead of the whole window wholesale.
+            # (the ignore is on the tuple line: sqlmodel types these Mapped
+            # columns as their python type, which defer()'s stub rejects)
+            blob_defers = (defer(Job.payload), defer(Job.result), defer(Job.receipt))  # type: ignore[arg-type]
+            statement = statement.options(*blob_defers)
             jobs = list(self.session.scalars(statement).all())
             if len(jobs) >= self._QUEUE_SCAN_LIMIT:
                 logger.warning(

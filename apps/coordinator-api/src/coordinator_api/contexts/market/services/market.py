@@ -1,11 +1,10 @@
 from __future__ import annotations
 
 from decimal import Decimal
-from statistics import mean
 from typing import Any
 
 from aitbc_shared import MarketOffer
-from sqlmodel import Session, select
+from sqlmodel import Session, col, func, select
 
 from ....schemas import (
     MarketOfferView,
@@ -47,19 +46,27 @@ class MarketService:
         return [self._to_offer_view(o) for o in offers]
 
     def get_stats(self) -> MarketStatsView:
-        offers = self.session.execute(select(MarketOffer)).scalars().all()
-        open_offers = [offer for offer in offers if offer.status == "open"]
-
-        total_offers = len(offers)
-        open_capacity = sum(offer.capacity for offer in open_offers)
-        average_price = (
-            mean([offer.price for offer in open_offers]) if open_offers else 0.0
-        )  # not-money: statistical summary over values, not a stored amount
+        # #3817: aggregate in SQL instead of loading every MarketOffer row into
+        # memory. Semantics are unchanged: total counts all rows, capacity and
+        # the average price cover only status='open' offers.
+        total_offers = self.session.execute(select(func.count(col(MarketOffer.id)))).scalar() or 0
+        open_row = self.session.execute(
+            select(
+                func.coalesce(func.sum(col(MarketOffer.capacity)), 0),
+                func.avg(col(MarketOffer.price)),
+            ).where(col(MarketOffer.status) == "open")
+        ).one()
+        open_capacity = int(open_row[0] or 0)
+        avg_raw = open_row[1]
+        # not-money: statistical summary over values, not a stored amount.
+        # str() keeps the SQLite float avg out of binary-noise territory before
+        # the same round(..., 4) the row loop applied.
+        average_price = round(Decimal(str(avg_raw)), 4) if avg_raw is not None else Decimal("0.0")
 
         return MarketStatsView(
             totalOffers=total_offers,
             openCapacity=open_capacity,
-            averagePrice=round(average_price, 4),
+            averagePrice=average_price,
             activeBids=0,  # Bids deprecated in v0.4.7
         )
 
