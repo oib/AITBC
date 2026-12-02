@@ -342,8 +342,39 @@ for _refused_op in ("create", "refund", "release"):
     escrow_settlement_refused_total.labels(op=_refused_op)
 
 # Legacy MetricsRegistry for backward compatibility
+import logging  # noqa: E402
+import os  # noqa: E402
 from dataclasses import dataclass  # noqa: E402
 from threading import Lock  # noqa: E402
+
+_logger = logging.getLogger(__name__)
+
+# MEM-METRICS-DYNKEYS-1 (#3824): the registry keys series by plain metric
+# name and many call sites build dynamic f-string names embedding suffixes
+# (chain ids, proposer ids, reason tokens). Every key used to be permanent,
+# so any future user-controlled suffix would be an unbounded memory leak.
+# The registry therefore caps the number of distinct keys per kind. The
+# tree carries ~257 static literal names plus 25 bounded dynamic families
+# (grep ``metrics_registry\.(increment|set_gauge|observe)\(``), so the
+# default of 10000 per kind is far above any legitimate cardinality and
+# only pathological growth ever hits it. Keys beyond the cap are DROPPED —
+# never merged into another series — so no legitimate series can be
+# corrupted; drops are observable via a once-logged warning per kind and
+# the ``metrics_registry_keys_dropped_total`` series in render_prometheus
+# (emitted only when drops occurred, so healthy output is unchanged).
+DEFAULT_MAX_KEYS = 10000
+MAX_KEYS_ENV = "AITBC_METRICS_REGISTRY_MAX_KEYS"
+
+DROPPED_KEYS_METRIC = "metrics_registry_keys_dropped_total"
+
+
+def _max_keys_from_env() -> int:
+    raw = os.environ.get(MAX_KEYS_ENV, "")
+    try:
+        value = int(raw)
+    except (TypeError, ValueError):
+        return DEFAULT_MAX_KEYS
+    return value if value > 0 else DEFAULT_MAX_KEYS
 
 
 @dataclass
@@ -353,31 +384,78 @@ class MetricValue:
 
 
 class MetricsRegistry:
-    def __init__(self) -> None:
+    """Bounded legacy metrics registry.
+
+    Distinct keys per kind (counters, gauges, summaries) are capped at
+    ``max_keys`` (default: ``AITBC_METRICS_REGISTRY_MAX_KEYS`` env or
+    10000). New keys beyond the cap are dropped — never folded into an
+    existing series — with a once-logged warning per kind; updates to
+    already-registered keys always apply. ``reset()`` clears the drop
+    state along with all series.
+    """
+
+    def __init__(self, max_keys: int | None = None) -> None:
         self._counters: dict[str, float] = {}
         self._gauges: dict[str, float] = {}
         self._summaries: dict[str, tuple[float, float]] = {}
+        self._max_keys = max_keys if max_keys is not None else _max_keys_from_env()
+        self._dropped_keys = 0.0
+        self._warned_kinds: set[str] = set()
         self._lock = Lock()
+
+    @property
+    def max_keys(self) -> int:
+        return self._max_keys
+
+    def _drop(self, kind: str, name: str) -> None:
+        """Record a dropped key. Caller must hold the lock."""
+        self._dropped_keys += 1.0
+        if kind not in self._warned_kinds:
+            self._warned_kinds.add(kind)
+            _logger.warning(
+                "metrics registry %s key cap (%d) reached — dropped new series %r; "
+                "further %s drops are counted in %s but not logged",
+                kind,
+                self._max_keys,
+                name,
+                kind,
+                DROPPED_KEYS_METRIC,
+            )
 
     # not-money: a metrics counter increment, in the same units as the counter
     def increment(self, name: str, amount: float = 1.0) -> None:
         with self._lock:
-            self._counters[name] = self._counters.get(name, 0.0) + amount
+            if name in self._counters:
+                self._counters[name] += amount
+            elif len(self._counters) < self._max_keys:
+                self._counters[name] = amount
+            else:
+                self._drop("counter", name)
 
     def set_gauge(self, name: str, value: float) -> None:
         with self._lock:
-            self._gauges[name] = value
+            if name in self._gauges or len(self._gauges) < self._max_keys:
+                self._gauges[name] = value
+            else:
+                self._drop("gauge", name)
 
     def observe(self, name: str, value: float) -> None:
         with self._lock:
-            count, total = self._summaries.get(name, (0.0, 0.0))
-            self._summaries[name] = (count + 1.0, total + value)
+            if name in self._summaries:
+                count, total = self._summaries[name]
+                self._summaries[name] = (count + 1.0, total + value)
+            elif len(self._summaries) < self._max_keys:
+                self._summaries[name] = (1.0, value)
+            else:
+                self._drop("summary", name)
 
     def reset(self) -> None:
         with self._lock:
             self._counters.clear()
             self._gauges.clear()
             self._summaries.clear()
+            self._dropped_keys = 0.0
+            self._warned_kinds.clear()
 
     def _sanitize_name(self, name: str) -> str:
         """Make a metric name valid for the Prometheus text format."""
@@ -402,6 +480,9 @@ class MetricsRegistry:
                 lines.append(f"# TYPE {safe} summary")
                 lines.append(f"{safe}_count {count}")
                 lines.append(f"{safe}_sum {total}")
+            if self._dropped_keys:
+                lines.append(f"# TYPE {DROPPED_KEYS_METRIC} counter")
+                lines.append(f"{DROPPED_KEYS_METRIC} {self._dropped_keys}")
             return "\n".join(lines) + "\n"
 
 
