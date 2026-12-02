@@ -312,8 +312,10 @@ describe("AgentStaking Security Tests", function () {
         agentStaking.resolveSlashAppeal(stakeId, true)
       ).to.emit(agentStaking, "SlashAppealApproved");
 
+      // #3532 R1: approval refunds the escrowed share but does not
+      // resurrect the position -- the stake stays SLASHED.
       const stake = await agentStaking.stakes(stakeId);
-      expect(stake.status).to.equal(0); // ACTIVE
+      expect(stake.status).to.equal(3); // SLASHED
     });
 
     it("should allow owner to reject appeal", async function () {
@@ -811,9 +813,11 @@ describe("AgentStaking Security Tests", function () {
       expect(metrics[5]).to.equal(1);
     });
 
-    it("approved appeal restores ACTIVE and a signed update still verifies", async function () {
+    it("approved appeal refunds without reactivating and a signed update still verifies", async function () {
       // Slash -> appeal inside the slashedAt-anchored window (#1461) ->
-      // approved appeal restores ACTIVE -> EIP-712 update path unaffected.
+      // approved appeal refunds the share but the stake stays SLASHED
+      // (#3532 R1: restitution, not resurrection) -> EIP-712 update path
+      // unaffected.
       await paymentToken.connect(staker).approve(
         await agentStaking.getAddress(),
         ethers.parseEther("1000")
@@ -830,7 +834,7 @@ describe("AgentStaking Security Tests", function () {
       await agentStaking.resolveSlashAppeal(0, true);
 
       const stake = await agentStaking.stakes(0);
-      expect(stake.status).to.equal(0); // ACTIVE again
+      expect(stake.status).to.equal(3); // SLASHED -- R1: no resurrection
 
       // performanceUpdateDelay may already be consumed by earlier tests in
       // this file? No — each `it` gets a fresh deployment via beforeEach.

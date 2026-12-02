@@ -6,11 +6,13 @@ import "../contracts/AgentStaking.sol";
 import "../contracts/AIToken.sol";
 import "../contracts/PerformanceVerifier.sol";
 
-/// #3540 pins: a stake reinstated by an approved appeal (SLASHED -> ACTIVE)
-/// used to sit below slashProgress forever -- checkAndSlashAgent,
-/// reportMaliciousAgent and continueSlashing never reached it again, even
-/// after the staker topped it up. resolveSlashAppeal now re-appends the id
-/// to agentStakes so the next slash round walks it.
+/// #3540 pins, superseded by the #3532 R1 ruling: an approved appeal used to
+/// reinstate the stake (SLASHED -> ACTIVE) and re-append its id to
+/// agentStakes so future slash rounds could reach it again. The ruling
+/// made approval a monetary reversal only -- the escrowed share is
+/// refunded but the position never resurrects. These tests now pin the
+/// negative accounting: no reactivation, no re-append, no re-slashed
+/// ambiguity, and the staker still exits whole via the slashed path.
 contract AgentStakingReinstatedSlash3540Test is Test {
     AIToken token;
     AgentStaking staking;
@@ -65,10 +67,11 @@ contract AgentStakingReinstatedSlash3540Test is Test {
         return amount;
     }
 
-    /// Headline: round 1 slashes both stakes; stake 0's appeal is approved
-    /// (reinstated). Round 2 must slash it again -- unfixed the cursor is
-    /// already past its index and it stays ACTIVE forever.
-    function test_ReinstatedStakeSlashedByNextRound() public {
+    /// Headline (R1): round 1 slashes both stakes; stake 0's appeal is
+    /// approved -- refunded but NOT reinstated. It stays SLASHED, stays
+    /// out of every active list, is not re-appended to agentStakes, and
+    /// the next slash round cannot reach it again (SLASHED is terminal).
+    function test_ApprovedAppealDoesNotReactivate() public {
         uint256 idA = _stake(STAKE_AMOUNT);
         _stake(STAKE_AMOUNT);
         _makeSlashable();
@@ -76,47 +79,70 @@ contract AgentStakingReinstatedSlash3540Test is Test {
         // Round 1: default 10% on both ACTIVE stakes.
         staking.checkAndSlashAgent(agent);
         assertEq(uint256(_status(idA)), uint256(AgentStaking.StakeStatus.SLASHED));
+        uint256 lenBefore = staking.getAgentStakes(agent).length;
 
-        // Appeal approved -> ACTIVE again.
+        // Appeal approved -> refund paid, stake stays SLASHED.
         vm.prank(staker);
         staking.appealSlashing(idA, "not my fault");
         staking.resolveSlashAppeal(idA, true);
-        assertEq(uint256(_status(idA)), uint256(AgentStaking.StakeStatus.ACTIVE));
+        assertEq(uint256(_status(idA)), uint256(AgentStaking.StakeStatus.SLASHED));
 
-        // Round 2 must reach the reinstated stake.
+        // No reactivation bookkeeping: agentStakes keeps its length (no
+        // re-append below/above the slashProgress cursor) and the global
+        // active list is empty -- both stakes were slashed.
+        assertEq(staking.getAgentStakes(agent).length, lenBefore);
+        assertEq(staking.getActiveStakes().length, 0);
+
+        // Terminal guards: cannot top up, cannot unbond normally, cannot
+        // be slashed again.
+        vm.prank(staker);
+        vm.expectRevert();
+        staking.addToStake(idA, 500e18);
+        vm.prank(staker);
+        vm.expectRevert();
+        staking.unbondStake(idA);
+        vm.prank(address(this));
+        vm.expectRevert();
+        staking.slashStake(idA, 10, "again");
+
+        // Round 2 touches nothing -- the SLASHED stake is invisible to
+        // every slash path now and forever.
         staking.checkAndSlashAgent(agent);
         assertEq(uint256(_status(idA)), uint256(AgentStaking.StakeStatus.SLASHED));
-        // 10% off the already-reduced remainder: 900 - 90 = 810.
-        assertEq(_amount(idA), 810e18);
+        assertEq(_amount(idA), 900e18);
     }
 
-    /// The topped-up amount is slashable too: addToStake after reinstatement
-    /// raises the balance the next round confiscates from.
-    function test_ReinstatedStakeTopUpSlashed() public {
+    /// The refunded share plus the reduced remainder still exit: the
+    /// staker is made whole through the slashed path without the position
+    /// ever becoming active again.
+    function test_ApprovedRefundThenSlashedExitMakesStakerWhole() public {
         uint256 idA = _stake(STAKE_AMOUNT);
-        _stake(STAKE_AMOUNT);
         _makeSlashable();
 
         staking.checkAndSlashAgent(agent);
+        uint256 slashAmount = (STAKE_AMOUNT * 10) / 100; // 100e18
+        uint256 remainder = STAKE_AMOUNT - slashAmount;
+
         vm.prank(staker);
         staking.appealSlashing(idA, "appeal");
+        uint256 stakerBefore = token.balanceOf(staker);
         staking.resolveSlashAppeal(idA, true);
+        assertEq(token.balanceOf(staker) - stakerBefore, slashAmount);
 
-        // Top up while ACTIVE.
+        // Slashed exit after the unbonding period pays the remainder.
+        uint256 exitAt = block.timestamp + staking.unbondingPeriod() + 1;
+        vm.warp(exitAt);
         vm.prank(staker);
-        staking.addToStake(idA, 500e18);
-        assertEq(_amount(idA), 1400e18); // 900 remainder + 500
-
-        staking.checkAndSlashAgent(agent);
-        assertEq(uint256(_status(idA)), uint256(AgentStaking.StakeStatus.SLASHED));
-        // 10% of 1400 = 140 confiscated.
-        assertEq(_amount(idA), 1260e18);
+        staking.withdrawSlashedStake(idA);
+        assertEq(token.balanceOf(staker) - stakerBefore, STAKE_AMOUNT);
+        assertEq(_amount(idA), remainder);
+        assertEq(uint256(_status(idA)), uint256(AgentStaking.StakeStatus.COMPLETED));
     }
 
-    /// Snapshot semantics hold: a round already open when the appeal is
-    /// approved does not include the re-appended stake (it sits at index
-    /// endIndex); the NEXT round does.
-    function test_OpenRoundDoesNotReachReinstatedStake() public {
+    /// Snapshot semantics are now trivially safe: with no re-append there
+    /// is no cursor edge case -- an open round's endIndex and
+    /// slashProgress behave exactly as if the appeal never happened.
+    function test_OpenRoundUnaffectedByApprovedAppeal() public {
         staking.setMaxSlashBatch(1);
         uint256 idA = _stake(STAKE_AMOUNT);
         uint256 idB = _stake(STAKE_AMOUNT);
@@ -128,26 +154,28 @@ contract AgentStakingReinstatedSlash3540Test is Test {
         assertEq(uint256(_status(idA)), uint256(AgentStaking.StakeStatus.SLASHED));
         assertEq(uint256(_status(idB)), uint256(AgentStaking.StakeStatus.ACTIVE));
 
-        // Reinstate idA mid-round: re-appended at index 2 == endIndex, so
-        // the open round's continueSlashing must not touch it.
+        // Approved appeal mid-round: refund paid, idA stays SLASHED and
+        // is NOT re-appended -- agentStakes length is unchanged.
         vm.prank(staker);
         staking.appealSlashing(idA, "appeal");
         staking.resolveSlashAppeal(idA, true);
-        assertEq(staking.agentStakes(agent, 2), idA);
+        assertEq(staking.getAgentStakes(agent).length, 2);
 
         // Finish the open round: idB slashed, idA untouched.
         staking.continueSlashing(agent);
         assertEq(uint256(_status(idB)), uint256(AgentStaking.StakeStatus.SLASHED));
-        assertEq(uint256(_status(idA)), uint256(AgentStaking.StakeStatus.ACTIVE));
+        assertEq(uint256(_status(idA)), uint256(AgentStaking.StakeStatus.SLASHED));
 
-        // Next round walks index 2 and slashes the reinstated stake.
+        // A later round still cannot reach idA -- SLASHED is terminal.
         staking.checkAndSlashAgent(agent);
         assertEq(uint256(_status(idA)), uint256(AgentStaking.StakeStatus.SLASHED));
+        assertEq(_amount(idA), 900e18);
     }
 
-    /// Guard: a rejected appeal does not re-append -- the history array
-    /// keeps its length and the stake stays SLASHED.
-    function test_RejectedAppealDoesNotReappend() public {
+    /// Guard: a rejected appeal pays nothing, clears the record, and the
+    /// stake stays SLASHED with its escrow intact for the owner to
+    /// collect after the window.
+    function test_RejectedAppealKeepsStakeSlashed() public {
         uint256 idA = _stake(STAKE_AMOUNT);
         _stake(STAKE_AMOUNT);
         _makeSlashable();
