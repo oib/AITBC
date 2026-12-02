@@ -9960,7 +9960,7 @@
           "bounty"
         ],
         "summary": "List available bounties",
-        "description": "List bounties with optional status/tag filtering (real DB reads)",
+        "description": "List bounties with optional status/tag filtering (real DB reads).\n\n``tag`` filtering is applied in Python over the newest\n``_TAG_FILTER_SCAN_LIMIT`` (500) rows matching the other filters \u2014\nthe JSON ``tags`` column cannot be filtered in SQL \u2014 so a tagged\nbounty older than that window will not appear in tag-filtered\nresults (#3880).",
         "operationId": "list_bounties_v1_bounty_list_get",
         "parameters": [
           {

@@ -13,8 +13,8 @@ from decimal import Decimal
 
 from sqlmodel import Session
 
-from coordinator_api.contexts.bounty.domain.bounty import BountyStatus, SubmissionStatus
-from coordinator_api.contexts.bounty.services.bounty_service import BountyService
+from coordinator_api.contexts.bounty.domain.bounty import Bounty, BountyStatus, SubmissionStatus
+from coordinator_api.contexts.bounty.services.bounty_service import BountyService, _TAG_FILTER_SCAN_LIMIT
 
 
 def _create_kwargs() -> dict:
@@ -71,3 +71,40 @@ async def test_dispute_after_verify_survives_naive_roundtrip(db_session: Session
     await service.verify_submission(bounty.bounty_id, submission.submission_id, True, "verifier-1")
     disputed = await service.create_dispute(bounty.bounty_id, submission.submission_id, "0x" + "22" * 20, "result is wrong")
     assert disputed.status == SubmissionStatus.DISPUTED
+
+
+def _bounty_row(bounty_id: str, *, tags: list[str], creation_time: datetime) -> Bounty:
+    return Bounty(
+        bounty_id=bounty_id,
+        title="scan window pin",
+        description="a sufficiently long description",
+        reward_amount=Decimal("10.0"),
+        creator_id="creator-agent-1",
+        status=BountyStatus.ACTIVE,
+        deadline=datetime.now(UTC) + timedelta(days=7),
+        tags=tags,
+        creation_time=creation_time,
+    )
+
+
+async def test_tag_filter_scan_is_bounded_to_newest_window(db_session: Session) -> None:
+    """#3880 (MEM-BOUNTY-TAG-1): the tag filter cannot use SQL, so the
+    pre-filter scan is capped at the newest _TAG_FILTER_SCAN_LIMIT rows.
+    A tagged bounty inside the window is found; one older than the window
+    is not (documented narrowing on GET /v1/bounty/list?tag=)."""
+    now = datetime.now(UTC)
+    old_tagged = _bounty_row("bounty-scan-old", tags=["needle"], creation_time=now - timedelta(days=60))
+    fresh_tagged = _bounty_row("bounty-scan-fresh", tags=["needle"], creation_time=now)
+    fillers = [
+        _bounty_row(f"bounty-scan-fill-{i}", tags=[], creation_time=now - timedelta(minutes=i + 1))
+        for i in range(_TAG_FILTER_SCAN_LIMIT)
+    ]
+    db_session.add_all([old_tagged, fresh_tagged, *fillers])
+    db_session.commit()
+
+    service = BountyService(db_session)
+    matches = await service.get_bounties(tags=["needle"])
+    # The window holds the _TAG_FILTER_SCAN_LIMIT newest rows: the fresh
+    # tagged bounty plus the fillers; the 60-day-old tagged row falls
+    # outside it and must not be materialized.
+    assert [b.bounty_id for b in matches] == ["bounty-scan-fresh"]
