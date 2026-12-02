@@ -4,6 +4,7 @@ Multi-Modal Fusion Engine - Main service for multi-modal fusion operations
 """
 
 import os
+from collections.abc import Callable
 from datetime import UTC, datetime
 from typing import Any
 from uuid import uuid4
@@ -17,6 +18,7 @@ from aitbc.aitbc_logging import get_logger
 from aitbc.async_tasks import create_task_with_logging
 
 from coordinator_api.contexts.multimodal.domain import FusionModel
+from coordinator_api.storage.db import detached_session_factory
 from .neural_modules import AdaptiveModalityWeighting, CrossModalAttention, MultiModalTransformer
 from starlette.concurrency import run_in_threadpool
 
@@ -276,9 +278,16 @@ class MultiModalFusionEngine:
         session.add(fusion_model)
         (await run_in_threadpool(session.commit))
         (await run_in_threadpool(session.refresh, fusion_model))
-        create_task_with_logging(self.train_fusion_model(session, fusion_id), name="train_fusion_model")
+        create_task_with_logging(
+            self._train_fusion_model_detached(fusion_id, detached_session_factory(session)), name="train_fusion_model"
+        )
         logger.info("Created fusion model %s with strategy %s", fusion_id, fusion_strategy)
         return fusion_model
+
+    async def _train_fusion_model_detached(self, fusion_id: str, session_factory: Callable[[], Session]) -> None:
+        """Train in a session owned by the background task."""
+        with session_factory() as session:
+            await self.train_fusion_model(session, fusion_id)
 
     async def train_fusion_model(self, session: Session, fusion_id: str) -> dict[str, Any]:
         """Train a fusion model"""

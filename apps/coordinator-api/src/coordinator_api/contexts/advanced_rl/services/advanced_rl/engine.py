@@ -5,6 +5,7 @@ Main engine class for RL-based market strategies and agent optimization
 """
 
 import asyncio
+from collections.abc import Callable
 from datetime import UTC, datetime
 from typing import Any
 from uuid import uuid4
@@ -18,6 +19,7 @@ from sqlmodel import Session, select
 from aitbc.aitbc_logging import get_logger
 from aitbc.async_tasks import create_task_with_logging
 from coordinator_api.contexts.advanced_rl.domain import ReinforcementLearningConfig
+from coordinator_api.storage.db import detached_session_factory
 
 from .agents import PPOAgent, RainbowDQNAgent, SACAgent
 from starlette.concurrency import run_in_threadpool
@@ -384,9 +386,16 @@ class AdvancedReinforcementLearningEngine:
         session.add(rl_config)
         (await run_in_threadpool(session.commit))
         (await run_in_threadpool(session.refresh, rl_config))
-        create_task_with_logging(self.train_rl_agent(session, config_id), name="train_rl_agent")
+        create_task_with_logging(
+            self._train_rl_agent_detached(config_id, detached_session_factory(session)), name="train_rl_agent"
+        )
         logger.info("Created RL agent with algorithm %s", algorithm)
         return rl_config
+
+    async def _train_rl_agent_detached(self, config_id: str, session_factory: Callable[[], Session]) -> None:
+        """Train in a session owned by the background task."""
+        with session_factory() as session:
+            await self.train_rl_agent(session, config_id)
 
     async def train_rl_agent(self, session: Session, config_id: str) -> dict[str, Any]:
         """Train RL agent"""

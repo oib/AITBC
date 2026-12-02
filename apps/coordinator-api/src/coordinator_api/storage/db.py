@@ -6,7 +6,7 @@ Provides SQLite and PostgreSQL support with connection pooling.
 
 from __future__ import annotations
 
-from collections.abc import AsyncGenerator, Generator
+from collections.abc import AsyncGenerator, Callable, Generator
 from contextlib import asynccontextmanager, contextmanager
 
 from sqlalchemy import Engine, create_engine
@@ -86,6 +86,17 @@ def get_session() -> Generator[Session]:
     engine = get_engine()
     with Session(engine, expire_on_commit=False) as session:
         yield session
+
+
+def detached_session_factory(session: Session) -> Callable[[], Session]:
+    """Return a factory for independent sessions bound to the same engine.
+
+    Request-scoped sessions are closed by the dependency that created them.
+    Background work must therefore keep only the engine binding and open its
+    own session once the detached task starts.
+    """
+    bind = session.get_bind()
+    return lambda: Session(bind, expire_on_commit=False)
 
 
 async def get_async_engine() -> AsyncEngine:
