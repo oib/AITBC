@@ -6,7 +6,7 @@ from decimal import Decimal
 from typing import Any, cast
 
 from redis.asyncio import Redis
-from sqlalchemy import select, update
+from sqlalchemy import or_, select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from ..models import Miner, MinerStatus
@@ -168,7 +168,24 @@ class MinerRepository:
             else float(settings.heartbeat_grace_seconds + settings.session_ttl_seconds)
         )
         cutoff = dt.datetime.now(dt.UTC) - dt.timedelta(seconds=window)
-        stmt = select(Miner, MinerStatus).join(MinerStatus, MinerStatus.miner_id == Miner.miner_id, isouter=True)
+        # #3844: push the freshness predicate into SQL. "Fresh" means the most
+        # recent of last_seen_at / last_heartbeat_at is within the window —
+        # equivalent to "at least one of them is >= cutoff" (NULLs fail the
+        # comparison, matching the Python-side None checks below). Without the
+        # WHERE, miner registration is anonymous so the table can grow without
+        # bound and every /v1/match materialized every row. No LIMIT: the
+        # health endpoint reports len() of this result as miners_online, so a
+        # cap would silently undercount.
+        stmt = (
+            select(Miner, MinerStatus)
+            .join(MinerStatus, MinerStatus.miner_id == Miner.miner_id, isouter=True)
+            .where(
+                or_(
+                    Miner.last_seen_at >= cutoff,
+                    MinerStatus.last_heartbeat_at >= cutoff,
+                )
+            )
+        )
         result = await self._session.execute(stmt)
         records: list[tuple[Miner, MinerStatus | None, float]] = []
 
