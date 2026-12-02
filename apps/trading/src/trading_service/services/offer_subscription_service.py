@@ -33,7 +33,7 @@ import httpx
 from sqlalchemy.exc import SQLAlchemyError
 
 from aitbc.async_tasks import create_task_with_logging
-from aitbc.trading.offer_cache import OfferCache
+from aitbc.trading.offer_cache import OfferCache, get_offer_cache
 from aitbc.trading.offer_types import OfferEventType
 from aitbc.trading.subscription_types import OfferEvent, SubscriptionStatus
 
@@ -88,7 +88,9 @@ class OfferSubscriptionService:
         lease_tracker: OfferLeaseTracker | None = None,
         offer_sync_factory: Any | None = None,
     ) -> None:
-        self._cache = cache or OfferCache()
+        # #3834: share the process-wide OfferCache — a fresh OfferCache()
+        # per subscription leaked a redis client/pool/socket each time.
+        self._cache = cache or get_offer_cache()
         self._on_event = on_event_callback
         self._subscription_tasks: dict[str, asyncio.Task[None]] = {}
         self._chain_status: dict[str, SubscriptionStatus] = {}

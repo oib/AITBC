@@ -25,7 +25,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from sqlmodel import select
 
 from aitbc.market.blockchain_rpc import BlockchainRPCClient
-from aitbc.trading.offer_cache import OfferCache
+from aitbc.trading.offer_cache import OfferCache, get_offer_cache
 from aitbc.trading.offer_types import (
     OfferDiscoveryRequest,
     OfferDiscoveryResult,
@@ -137,7 +137,10 @@ class OfferSyncService:
         blockchain_client: BlockchainRPCClient | None = None,
     ) -> None:
         self.session = session
-        self._cache = cache or OfferCache()
+        # #3834: per-request instances must share one OfferCache — a fresh
+        # OfferCache() per request leaked a redis client/pool/socket each
+        # time (never closed). Explicit ``cache`` args still win.
+        self._cache = cache or get_offer_cache()
         self._blockchain = blockchain_client or BlockchainRPCClient(
             rpc_url=settings.blockchain_rpc_url,
             timeout=settings.http_timeout,

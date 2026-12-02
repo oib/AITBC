@@ -160,9 +160,9 @@ def get_search_service() -> OfferSearchService:
     if _search_service is None:
         _search_service = OfferSearchService()
         try:
-            from aitbc.trading.offer_cache import OfferCache
+            from aitbc.trading.offer_cache import get_offer_cache
 
-            indexed = _search_service.reindex_from_cache(OfferCache())
+            indexed = _search_service.reindex_from_cache(get_offer_cache())
             if indexed:
                 logger.info("Search index backfilled %d offers from cache", indexed)
         except Exception as exc:  # noqa: BLE001 - backfill is best-effort
