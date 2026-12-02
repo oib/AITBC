@@ -84,6 +84,18 @@ def mock_request():
     return Mock()
 
 
+async def _raw_response_body(response) -> bytes:
+    """Collect a streaming response as any ordinary HTTP client would."""
+    chunks = []
+    async for chunk in response.body_iterator:
+        chunks.append(chunk.encode("utf-8") if isinstance(chunk, str) else chunk)
+    return b"".join(chunks)
+
+
+async def _json_response_body(response) -> dict:
+    return json.loads(await _raw_response_body(response))
+
+
 @pytest.mark.asyncio
 async def test_export_chain_filters_records_by_chain_id(isolated_engine, mock_request):
     with Session(isolated_engine) as session:
@@ -156,10 +168,8 @@ async def test_export_chain_filters_records_by_chain_id(isolated_engine, mock_re
         )
         session.commit()
 
-    # export_chain returns a JSONResponse with the body already serialized
-    # (single-serialization fix, #1506) — decode it for assertions.
     response = rpc_sync.export_chain(mock_request, chain_id="chain-a")
-    result = json.loads(response.body)
+    result = await _json_response_body(response)
 
     assert result["success"] is True
     assert isinstance(result["export_size_bytes"], int) and result["export_size_bytes"] > 0
@@ -867,3 +877,101 @@ async def test_force_sync_peer_invalid_json_is_502(mock_request, admin_signer, m
     with pytest.raises(HTTPException) as exc_info:
         await rpc_sync.force_sync(mock_request, signed)
     assert exc_info.value.status_code == 502
+
+
+@pytest.mark.asyncio
+async def test_export_chain_streams_bounded_json_document(isolated_engine, mock_request):
+    """MEM-SYNC-EXPORT-STREAM-1: export must be a streamable single JSON
+    document, not one giant materialized ORM/dict tree held in memory."""
+    from starlette.responses import StreamingResponse
+
+    with Session(isolated_engine) as session:
+        session.add(
+            Block(
+                chain_id="chain-a",
+                height=0,
+                hash=_hex("stream-export-block-0"),
+                parent_hash="0x00",
+                proposer="node-a",
+                timestamp=datetime(2026, 1, 1, 0, 0, 0),
+                tx_count=1,
+            )
+        )
+        session.add(Account(chain_id="chain-a", address="alice", balance=10, nonce=1))
+        session.add(
+            Transaction(
+                chain_id="chain-a",
+                tx_hash=_hex("stream-export-tx"),
+                block_height=0,
+                sender="alice",
+                recipient="bob",
+                payload={"kind": "payment"},
+                value=7,
+                fee=1,
+                nonce=2,
+                status="confirmed",
+                timestamp="2026-01-01T00:00:00",
+                tx_metadata="meta-a",
+            )
+        )
+        session.commit()
+
+    response = rpc_sync.export_chain(mock_request, chain_id="chain-a")
+    assert isinstance(response, StreamingResponse)
+
+    raw_body = await _raw_response_body(response)
+    result = json.loads(raw_body)
+
+    assert result["success"] is True
+    assert isinstance(result["export_size_bytes"], int) and result["export_size_bytes"] > 0
+    prefix = b'{"success": true, "export_data": '
+    suffix = b', "export_size_bytes": '
+    assert raw_body.startswith(prefix)
+    inner_end = raw_body.rindex(suffix)
+    assert result["export_size_bytes"] == inner_end - len(prefix)
+    # Whitespace stays json.dumps-compatible too, so the size field keeps
+    # its legacy meaning for clients that parse and re-serialize export_data.
+    assert result["export_size_bytes"] == len(json.dumps(result["export_data"]).encode("utf-8"))
+    assert result["export_data"]["block_count"] == 1
+    assert result["export_data"]["blocks"][0]["hash"] == _hex("stream-export-block-0")
+    assert result["export_data"]["accounts"] == [{"chain_id": "chain-a", "address": "alice", "balance": 10, "nonce": 1}]
+    assert result["export_data"]["transactions"][0]["tx_hash"] == _hex("stream-export-tx")
+
+
+@pytest.mark.asyncio
+async def test_import_chain_flushes_object_batches(isolated_engine, mock_request, admin_signer, monkeypatch):
+    """MEM-SYNC-EXPORT-STREAM-1: import validation stays total, but ORM
+    insertion must happen in bounded batches rather than one identity-map
+    accumulation of the whole payload."""
+    monkeypatch.setattr(rpc_sync, "_IMPORT_BATCH_SIZE", 2, raising=False)
+    payload = _valid_import_payload("chain-a")
+    payload["blocks"] = [
+        {
+            "chain_id": "chain-a",
+            "height": height,
+            "hash": _hex(f"batch-import-block-{height}"),
+            "parent_hash": "0x00" if height == 0 else _hex(f"batch-import-block-{height - 1}"),
+            "proposer": "node-a",
+            "timestamp": f"2026-01-02T00:00:{height:02d}",
+            "tx_count": 0,
+        }
+        for height in range(7)
+    ]
+
+    max_new_at_flush = 0
+    real_flush = Session.flush
+
+    def _counting_flush(self, *args, **kwargs):
+        nonlocal max_new_at_flush
+        max_new_at_flush = max(max_new_at_flush, len(self.new))
+        return real_flush(self, *args, **kwargs)
+
+    monkeypatch.setattr(Session, "flush", _counting_flush)
+
+    result = await rpc_sync.import_chain(mock_request, admin_signer(payload))
+
+    assert result["success"] is True
+    assert result["imported_blocks"] == 7
+    # Seven rows at batch size two must never appear as one large pending
+    # batch. The old importer accumulated every ORM object before flushing.
+    assert max_new_at_flush <= 2
