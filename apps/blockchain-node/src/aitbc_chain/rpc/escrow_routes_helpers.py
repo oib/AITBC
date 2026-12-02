@@ -530,9 +530,11 @@ async def _find_pending_escrow_tx(job_id: str, tx_type: str) -> str | None:
             payload = tx.get("payload") or {}
             if tx.get("type") != tx_type or payload.get("job_id") != job_id:
                 continue
-            from ..mempool_common import compute_mempool_entry_hash
+            # #3875: prefer the endpoint's stored tx_hash; the canonical
+            # recompute remains for older nodes that omit the field.
+            from ..mempool_common import mempool_response_tx_hash
 
-            return compute_mempool_entry_hash(tx)
+            return mempool_response_tx_hash(tx)
     except _er._HTTP_PROBE_ERRORS as e:
         _er._logger.warning("%s: pending-tx lookup failed for job_id=%s: %s", tx_type, job_id, e)
     return None

@@ -491,8 +491,13 @@ class BlockchainNode:
         # key could fill the pool with signed junk carrying an
         # arbitrary fee and evict genuine transactions.
         try:
-            _validate_transaction_admission(tx_data, mempool)
-            mempool.add(tx_data, chain_id=chain_id)
+            # Hash once and hand it to both gates (#3875): admission
+            # validation and mempool.add would each re-serialize the body.
+            from .mempool import compute_tx_hash
+
+            tx_hash = compute_tx_hash(tx_data)
+            _validate_transaction_admission(tx_data, mempool, tx_hash=tx_hash)
+            mempool.add(tx_data, chain_id=chain_id, tx_hash=tx_hash)
         except ValueError as exc:
             gossip_tx_rejected_total.labels(reason="admission").inc()
             logger.debug(

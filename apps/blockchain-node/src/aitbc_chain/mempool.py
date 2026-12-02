@@ -59,6 +59,7 @@ from .mempool_common import (
     compute_mempool_entry_hash as compute_mempool_entry_hash,
     compute_tx_hash as compute_tx_hash,
     mempool_metadata as mempool_metadata,
+    mempool_response_tx_hash as mempool_response_tx_hash,
 )
 from .mempool_db_admission import _DbAdmissionMixin as _DbAdmissionMixin
 from .mempool_db_helpers import (
@@ -371,8 +372,13 @@ class InMemoryMempool:
                 removed += 1
         return removed
 
-    def get_pending_transactions(self, chain_id: str | None = None, limit: int = 100) -> list[dict[str, Any]]:
-        """Get pending transactions for RPC endpoint"""
+    def get_pending_entries(self, chain_id: str | None = None, limit: int = 100) -> list[PendingTransaction]:
+        """Pending entries (stored tx_hash + content) in get_pending order.
+
+        Same fee-desc/tx_hash-asc ordering as ``get_pending_transactions``;
+        the stored ``tx_hash`` is authoritative — recomputing from content
+        can differ for entries admitted with an explicit hash (#3875).
+        """
         from .config import settings
 
         if chain_id is None:
@@ -381,9 +387,12 @@ class InMemoryMempool:
         with self._lock:
             # Get transactions sorted by fee (highest first) and tx_hash (deterministic tiebreaker)
             sorted_txs = sorted(self._get_chain_transactions(chain_id).values(), key=lambda t: (-t.fee, t.tx_hash))
+            return sorted_txs[:limit]
 
-            # Return only the content, limited by the limit parameter
-            return [tx.content for tx in sorted_txs[:limit]]
+    def get_pending_transactions(self, chain_id: str | None = None, limit: int = 100) -> list[dict[str, Any]]:
+        """Get pending transactions for RPC endpoint"""
+        # Return only the content, limited by the limit parameter
+        return [tx.content for tx in self.get_pending_entries(chain_id, limit=limit)]
 
     def _drop_entry(self, chain_id: str, entry: PendingTransaction) -> None:
         """Remove an entry and its nonce-slot index record. Lock held by caller."""
