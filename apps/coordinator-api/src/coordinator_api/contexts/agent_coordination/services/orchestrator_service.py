@@ -4,6 +4,7 @@ Implements core orchestration logic and state management for AI agent workflows
 """
 
 import asyncio
+from collections.abc import Callable
 from datetime import UTC, datetime, timedelta
 from typing import Any
 
@@ -13,6 +14,7 @@ from sqlmodel import Session, col, select, update
 from aitbc.aitbc_logging import get_logger
 from aitbc.async_tasks import create_task_with_logging
 
+from coordinator_api.storage.db import detached_session_factory
 from coordinator_api.utils.client_resolver import resolve_client
 
 from coordinator_api.contexts.agent_coordination.domain.agent import (
@@ -240,9 +242,15 @@ class AgentVerifier:
 class AIAgentOrchestrator:
     """Orchestrates execution of AI agent workflows"""
 
-    def __init__(self, session: Session, coordinator_client: CoordinatorClient) -> None:
+    def __init__(
+        self,
+        session: Session,
+        coordinator_client: CoordinatorClient,
+        session_factory: Callable[[], Session] | None = None,
+    ) -> None:
         self.session = session
         self.coordinator = coordinator_client
+        self._session_factory = session_factory or detached_session_factory(session)
         self.state_manager = AgentStateManager(session)
         self.verifier = AgentVerifier()
 
@@ -260,7 +268,10 @@ class AIAgentOrchestrator:
             await self.state_manager.update_execution_status(
                 execution.id, status=AgentStatus.RUNNING, started_at=datetime.now(UTC), total_steps=len(workflow.steps)
             )
-            create_task_with_logging(self._execute_steps_async(execution.id, request.inputs), name="execute_steps_async")
+            create_task_with_logging(
+                self._execute_steps_detached(self._session_factory, self.coordinator, execution.id, dict(request.inputs)),
+                name="execute_steps_async",
+            )
             return AgentExecutionResponse(  # not-money: strategy/score computation, not a settled amount
                 execution_id=execution.id,
                 workflow_id=workflow.id,
@@ -296,6 +307,18 @@ class AIAgentOrchestrator:
             total_cost=execution.total_cost,
             verification_proof=execution.verification_proof,
         )
+
+    @staticmethod
+    async def _execute_steps_detached(
+        session_factory: Callable[[], Session],
+        coordinator_client: CoordinatorClient,
+        execution_id: str,
+        inputs: dict[str, Any],
+    ) -> None:
+        """Execute workflow steps in a session owned by the background task."""
+        with session_factory() as session:
+            orchestrator = AIAgentOrchestrator(session, coordinator_client, session_factory=session_factory)
+            await orchestrator._execute_steps_async(execution_id, inputs)
 
     async def _execute_steps_async(self, execution_id: str, inputs: dict[str, Any]) -> None:
         """Execute workflow steps in dependency order"""

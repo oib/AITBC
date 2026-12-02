@@ -3,6 +3,7 @@ Advanced Agent Performance Service
 Implements meta-learning, resource optimization, and performance enhancement for agent agents
 """
 
+from collections.abc import Callable
 from datetime import UTC, datetime
 from typing import Any
 from uuid import uuid4
@@ -12,6 +13,7 @@ from sqlmodel import Session, select
 from aitbc.aitbc_logging import get_logger
 from aitbc.async_tasks import create_task_with_logging
 
+from coordinator_api.storage.db import detached_session_factory
 from coordinator_api.contexts.agent_coordination.domain.agent_performance import (
     AgentCapability,
     AgentPerformanceProfile,
@@ -76,9 +78,16 @@ class MetaLearningEngine:
         session.add(model)
         (await run_in_threadpool(session.commit))
         (await run_in_threadpool(session.refresh, model))
-        create_task_with_logging(self.train_meta_model(session, model_id), name="train_meta_model")
+        create_task_with_logging(
+            self._train_meta_model_detached(model_id, detached_session_factory(session)), name="train_meta_model"
+        )
         logger.info("Created meta-learning model %s with strategy %s", model_id, meta_strategy.value)
         return model
+
+    async def _train_meta_model_detached(self, model_id: str, session_factory: Callable[[], Session]) -> None:
+        """Train in a session owned by the background task."""
+        with session_factory() as session:
+            await self.train_meta_model(session, model_id)
 
     async def train_meta_model(self, session: Session, model_id: str) -> dict[str, Any]:
         """Train a meta-learning model"""

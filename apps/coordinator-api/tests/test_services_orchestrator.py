@@ -259,7 +259,7 @@ class TestOrchestrator:
     ) -> None:
         orch = _orchestrator(db_session)
         wf = _seed_workflow(db_session, n_steps=3)
-        monkeypatch.setattr(orch, "_execute_steps_async", lambda *a, **k: _noop())
+        monkeypatch.setattr(orch, "_execute_steps_detached", lambda *a, **k: _noop())
         request = AgentExecutionRequest(workflow_id=wf.id, inputs={"x": 1})
         response = await orch.execute_workflow(request, "client1")
         assert response.workflow_id == wf.id
