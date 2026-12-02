@@ -8,6 +8,7 @@ from decimal import Decimal
 from typing import Any, TypedDict
 from uuid import uuid4
 
+from sqlalchemy import func
 from sqlmodel import Session, col, or_, select
 
 from aitbc.aitbc_logging import get_logger
@@ -729,52 +730,62 @@ class P2PTradingProtocol:
         return {seller_id: scores.get(seller_id, 500.0) for seller_id in seller_ids}
 
     def get_trading_summary(self, agent_id: str) -> dict[str, Any]:
-        """Get comprehensive trading summary for an agent"""
-        requests = self.session.execute(select(TradeRequest).where(TradeRequest.buyer_agent_id == agent_id)).scalars().all()
-        matches = (
-            self.session.execute(
-                select(TradeMatch).where(or_(TradeMatch.buyer_agent_id == agent_id, TradeMatch.seller_agent_id == agent_id))
-            )
-            .scalars()
-            .all()
-        )
-        negotiations = (
-            self.session.execute(
-                select(TradeNegotiation).where(
-                    or_(TradeNegotiation.buyer_agent_id == agent_id, TradeNegotiation.seller_agent_id == agent_id)
-                )
-            )
-            .scalars()
-            .all()
-        )
-        agreements = (
-            self.session.execute(
-                select(TradeAgreement).where(
-                    or_(TradeAgreement.buyer_agent_id == agent_id, TradeAgreement.seller_agent_id == agent_id)
-                )
-            )
-            .scalars()
-            .all()
-        )
-        cutoff = datetime.now(UTC) - timedelta(days=30)
+        """Get comprehensive trading summary for an agent.
 
-        def _within_30d(created_at: datetime | None) -> bool:
-            if created_at is None:
-                return False
-            return _as_aware_utc(created_at) >= cutoff
+        #3878 (MEM-TRADING-READS-1): counts and aggregates run in SQL over
+        scalar columns only. The previous version materialized every
+        TradeRequest/TradeMatch/TradeNegotiation/TradeAgreement row for the
+        agent — ~14 JSON blob columns per row, ~40-200MiB transient at 10k
+        lifetime requests — and computed len()/sum()/avg() in Python.
+        """
+        # ORM DateTime columns store naive UTC (the router binds the same
+        # convention via _db_naive_utc), so the 30d cutoff binds naive too.
+        cutoff = (datetime.now(UTC) - timedelta(days=30)).replace(tzinfo=None)
+
+        requests_total, requests_30d = self.session.execute(
+            select(
+                func.count(),
+                func.count().filter(col(TradeRequest.created_at) >= cutoff),
+            ).where(TradeRequest.buyer_agent_id == agent_id)
+        ).one()
+
+        match_count, match_count_30d, match_score_sum = self.session.execute(
+            select(
+                func.count(),
+                func.count().filter(col(TradeMatch.created_at) >= cutoff),
+                func.coalesce(func.sum(TradeMatch.match_score), 0),
+            ).where(or_(TradeMatch.buyer_agent_id == agent_id, TradeMatch.seller_agent_id == agent_id))
+        ).one()
+        matches = int(match_count)
+
+        negotiation_count, negotiation_count_30d = self.session.execute(
+            select(
+                func.count(),
+                func.count().filter(col(TradeNegotiation.created_at) >= cutoff),
+            ).where(or_(TradeNegotiation.buyer_agent_id == agent_id, TradeNegotiation.seller_agent_id == agent_id))
+        ).one()
+
+        agreement_count, agreement_count_30d, agreement_volume = self.session.execute(
+            select(
+                func.count(),
+                func.count().filter(col(TradeAgreement.created_at) >= cutoff),
+                func.coalesce(func.sum(TradeAgreement.total_price), 0),
+            ).where(or_(TradeAgreement.buyer_agent_id == agent_id, TradeAgreement.seller_agent_id == agent_id))
+        ).one()
+        agreements = int(agreement_count)
 
         return {
             "agent_id": agent_id,
-            "trade_requests": len(requests),
-            "trade_matches": len(matches),
-            "negotiations": len(negotiations),
-            "agreements": len(agreements),
-            "success_rate": len(agreements) / len(matches) if matches else 0.0,
-            "average_match_score": sum(m.match_score for m in matches) / len(matches) if matches else 0.0,
-            "total_trade_volume": sum(a.total_price for a in agreements),
+            "trade_requests": int(requests_total),
+            "trade_matches": matches,
+            "negotiations": int(negotiation_count),
+            "agreements": agreements,
+            "success_rate": agreements / matches if matches else 0.0,
+            "average_match_score": (float(match_score_sum) / matches) if matches else 0.0,
+            "total_trade_volume": Decimal(str(agreement_volume or 0)),
             "recent_activity": {
-                "requests_last_30d": len([r for r in requests if _within_30d(r.created_at)]),
-                "matches_last_30d": len([m for m in matches if _within_30d(m.created_at)]),
-                "agreements_last_30d": len([a for a in agreements if _within_30d(a.created_at)]),
+                "requests_last_30d": int(requests_30d),
+                "matches_last_30d": int(match_count_30d),
+                "agreements_last_30d": int(agreement_count_30d),
             },
         }
