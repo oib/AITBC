@@ -89,10 +89,14 @@ async def list_miner_jobs(
         raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="miner_id does not match authenticated miner")
     try:
         service = JobService(session)
-        jobs = await run_in_threadpool(service.list_jobs, assigned_miner_id=miner_id, limit=limit, offset=offset, **filters)
+        # #3864: blob-free list projection — payload/result are narrowed to
+        # the type/model scalars; detail reads still return full documents.
+        entries = await run_in_threadpool(
+            service.list_job_entries, assigned_miner_id=miner_id, limit=limit, offset=offset, **filters
+        )
         return {
-            "jobs": service.to_views(jobs),
-            "total": len(jobs),
+            "jobs": service.to_list_views(entries),
+            "total": len(entries),
             "limit": limit,
             "offset": offset,
             "miner_id": miner_id,
@@ -155,8 +159,11 @@ async def get_miner_earnings(
         job_service = JobService(session)
         start = datetime.fromisoformat(from_time).replace(tzinfo=None) if from_time else None
         end = datetime.fromisoformat(to_time).replace(tzinfo=None) if to_time else None
-        completed_jobs = await run_in_threadpool(
-            job_service.list_jobs,
+        # #3864: earnings only reads payment linkage columns — take the
+        # blob-free projection so a miner's whole COMPLETED history does not
+        # drag megabyte-class JSON documents into memory (limit=None).
+        completed_entries = await run_in_threadpool(
+            job_service.list_job_entries,
             assigned_miner_id=miner_id,
             state="COMPLETED",
             limit=None,
@@ -164,6 +171,7 @@ async def get_miner_earnings(
             completed_from=start,
             completed_to=end,
         )
+        completed_jobs = [entry.job for entry in completed_entries]
 
         total_earnings = Decimal("0")
         pending_earnings = Decimal("0")

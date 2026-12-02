@@ -253,8 +253,17 @@ def list_jobs(
     user: AdminDep,
 ) -> dict[str, list[dict]]:
     from ...infrastructure.domain import Job
+    from ..services.jobs import _JOB_LIST_DEFER_OPTIONS
 
-    jobs = session.execute(select(Job).order_by(desc(Job.requested_at)).limit(100)).scalars().all()  # type: ignore[arg-type]
+    # #3864: this view only reads scalar columns — defer the megabyte-class
+    # Job JSON blobs so the page query does not materialize them.
+    jobs = (
+        session.execute(
+            select(Job).options(*_JOB_LIST_DEFER_OPTIONS).order_by(desc(Job.requested_at)).limit(100)  # type: ignore[arg-type]
+        )
+        .scalars()
+        .all()
+    )
     return {
         "items": [
             {

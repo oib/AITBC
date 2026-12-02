@@ -116,7 +116,8 @@ class TestMinerRouteOwnership:
             raise RuntimeError("secret-internal-error-detail")
 
         monkeypatch.setattr(
-            "coordinator_api.contexts.infrastructure.services.jobs.JobService.list_jobs",
+            # #3864: earnings reads the blob-free list_job_entries projection.
+            "coordinator_api.contexts.infrastructure.services.jobs.JobService.list_job_entries",
             _boom,
         )
         client = caller_client({"sub": VICTIM, "role": "miner"})
