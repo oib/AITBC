@@ -1053,12 +1053,14 @@ class TestCaptureHardening:
             row = session.exec(select(ChainParameter).where(ChainParameter.parameter == "p")).one()
             assert row.value == "v0"
 
-    def test_digest_row_cap_marks_journal_incomplete(self, session_factory, monkeypatch):
-        """A side table over the digest row cap poisons the block's undo —
-        fail closed per operator decision, not journal-only revert."""
+    def test_unresolvable_digest_marks_journal_incomplete(self, session_factory, monkeypatch):
+        """A side table whose digest cannot be computed poisons the block's
+        undo — fail closed per operator decision, not journal-only revert.
+        (#3872 removed the row cap: the streaming digest covers any size, so
+        ``None`` now only means the table is unresolvable.)"""
         from aitbc_chain.state import block_deltas
 
-        monkeypatch.setattr(block_deltas, "_DIGEST_ROW_LIMIT", 0)
+        monkeypatch.setattr(block_deltas, "_table_digest", lambda *a, **k: None)
         with session_factory() as session:
             session.add(ChainParameter(chain_id=CHAIN, parameter="existing", value="v"))
             session.commit()
@@ -1070,6 +1072,42 @@ class TestCaptureHardening:
 
         with session_factory() as session:
             assert journal_status(session, CHAIN, 1) == "incomplete"
+
+    def test_digest_is_versioned_and_deterministic(self, session_factory):
+        """#3872: digests carry the ``h2:`` streaming-digest prefix, are
+        deterministic across calls, and change when table contents change."""
+        from aitbc_chain.state import block_deltas
+
+        with session_factory() as session:
+            session.add(ChainParameter(chain_id=CHAIN, parameter="a", value="1"))
+            session.add(ChainParameter(chain_id=CHAIN, parameter="b", value="2"))
+            session.commit()
+            d1 = block_deltas._table_digest(session, "chain_parameter", CHAIN)
+            d1_again = block_deltas._table_digest(session, "chain_parameter", CHAIN)
+        assert d1 is not None and d1.startswith(block_deltas._DIGEST_V2_PREFIX)
+        assert d1_again == d1
+        with session_factory() as session:
+            session.add(ChainParameter(chain_id=CHAIN, parameter="c", value="3"))
+            session.commit()
+            d2 = block_deltas._table_digest(session, "chain_parameter", CHAIN)
+        assert d2 != d1
+
+    def test_legacy_digest_still_verifies(self, session_factory):
+        """Journals recorded before #3872 carry bare-hex sorted-rows digests;
+        ``_digest_for_recorded`` must recompute them with the legacy
+        algorithm so in-flight journals still verify at revert."""
+        from aitbc_chain.state import block_deltas
+
+        with session_factory() as session:
+            session.add(ChainParameter(chain_id=CHAIN, parameter="a", value="1"))
+            session.commit()
+            legacy = block_deltas._table_digest_legacy(session, "chain_parameter", CHAIN)
+            v2 = block_deltas._table_digest(session, "chain_parameter", CHAIN)
+        assert legacy is not None and not legacy.startswith(block_deltas._DIGEST_V2_PREFIX)
+        assert v2 is not None and v2 != legacy
+        with session_factory() as session:
+            assert block_deltas._digest_for_recorded(session, "chain_parameter", CHAIN, legacy) == legacy
+            assert block_deltas._digest_for_recorded(session, "chain_parameter", CHAIN, v2) == v2
 
     def test_leftover_transaction_row_fails_revert(self, session_factory):
         """The structural check: a transaction row surviving undo (its ins

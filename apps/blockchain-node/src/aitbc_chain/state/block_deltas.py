@@ -86,16 +86,29 @@ _INCOMPLETE_TABLE = "__journal__"
 _OP_META = "meta"
 _DIGEST_TABLE = "__digest__"
 
+# Digest format versioning (#3872): ``h2:``-prefixed values are the streaming
+# order-independent digest; bare hex is the legacy sorted-rows digest written
+# by journals before the upgrade. The digest is node-local (recorded in the
+# journal meta row, recomputed at local revert, never shipped or compared
+# cross-node), so the algorithm only needs self-consistency — revert
+# verification selects the algorithm from the recorded value and in-flight
+# pre-upgrade journals still verify.
+_DIGEST_V2_PREFIX = "h2:"
+# Rows per fetch partition — bounds the digest's transient memory to one
+# batch regardless of table size.
+_DIGEST_PARTITION = 512
+_DIGEST_ACC_MOD = 1 << 128
+
 # Structural/ephemeral tables excluded from the digest: account is covered by
 # the ancestor state root; transaction/block are handled by ins-undo and grow
 # unboundedly; mempool is node-local. Everything else is digested at first
-# touch, capped at _DIGEST_ROW_LIMIT rows. ``bridge_block_header`` is NOT in
+# touch. ``bridge_block_header`` is NOT in
 # the exclude set: it is written only by the bridge finalizer in its own
 # session, so it can never appear in a block journal — should a future apply
-# path ever write it, an over-cap table is deliberately fail-closed (recorded
-# in digest_skipped → revert escalates) rather than silently unproven.
+# path ever write it, the table is digested like any other and an
+# unresolvable digest is deliberately fail-closed (recorded in
+# digest_skipped → revert escalates) rather than silently unproven.
 _DIGEST_EXCLUDE = frozenset({"account", "transaction", "block", "mempool", "block_state_delta"})
-_DIGEST_ROW_LIMIT = 100_000
 
 # ---------------------------------------------------------------------------
 # Fleet table classification (v0.25.8)
@@ -409,29 +422,69 @@ DIGEST_ADDRESS_COLUMNS = frozenset(
 
 
 def _table_digest(session: Session, table_name: str, chain_id: str) -> str | None:
-    """Canonical SHA-256 over a table's current rows, chain-scoped when the
-    table carries a chain_id column. Returns None when the table exceeds the
-    row cap — the caller records that as skipped coverage, not a match."""
+    """Canonical digest over a table's current rows, chain-scoped when the
+    table carries a chain_id column.
+
+    Order-independent (row count + sum of per-row SHA-256s) and streamed in
+    partitions, so transient memory is one batch regardless of table size —
+    the pre-#3872 sorted-rows digest materialized every encoded row and
+    returned None past a row cap, which permanently marked journals
+    incomplete once a digested table grew past it. The digest is node-local
+    (recorded in the journal meta row, recomputed at local revert, never
+    shipped), so order-independence is sufficient — no cross-node canonical
+    ordering is required. Work is still O(rows) per touched table per block;
+    rolling/incremental digests are the follow-up for very large tables.
+    Returns None only when the table is unknown to chain_metadata."""
     table = chain_metadata.tables.get(table_name)
     if table is None:
         return None
     stmt = table.select()
     if "chain_id" in table.c:
         stmt = stmt.where(table.c.chain_id == chain_id)
-    # Bound the read in SQL, not after it: fetching cap+1 rows is enough to
-    # know the table overflows — materializing the whole table first made the
-    # "cap" pay an unbounded read on every flush that touches it (#1513).
-    # Ordering is irrelevant for the overflow check; under the cap every row
-    # is still fetched for the digest.
-    stmt = stmt.limit(_DIGEST_ROW_LIMIT + 1)
+    conn = session.connection()
+    rows = 0
+    acc = 0
+    for partition in conn.execute(stmt, execution_options={"stream_results": True}).mappings().partitions(_DIGEST_PARTITION):
+        for row in partition:
+            row_hash = hashlib.sha256(_encode_row(dict(row)).encode()).digest()
+            acc = (acc + int.from_bytes(row_hash[:16], "big")) % _DIGEST_ACC_MOD
+            rows += 1
+    inner = hashlib.sha256(f"{rows}:{acc:032x}".encode()).hexdigest()
+    return _DIGEST_V2_PREFIX + inner
+
+
+# Row cap retained ONLY for the legacy digest below — pre-#3872 journals
+# recorded "skipped" coverage when a table exceeded it.
+_LEGACY_DIGEST_ROW_LIMIT = 100_000
+
+
+def _table_digest_legacy(session: Session, table_name: str, chain_id: str) -> str | None:
+    """Pre-#3872 sorted-rows digest, retained solely to verify journal meta
+    rows recorded before the streaming digest shipped."""
+    table = chain_metadata.tables.get(table_name)
+    if table is None:
+        return None
+    stmt = table.select()
+    if "chain_id" in table.c:
+        stmt = stmt.where(table.c.chain_id == chain_id)
+    stmt = stmt.limit(_LEGACY_DIGEST_ROW_LIMIT + 1)
     rows = session.connection().execute(stmt).mappings().all()
-    if len(rows) > _DIGEST_ROW_LIMIT:
+    if len(rows) > _LEGACY_DIGEST_ROW_LIMIT:
         return None
     digest = hashlib.sha256()
     for encoded in sorted(_encode_row(dict(row)) for row in rows):
         digest.update(encoded.encode())
         digest.update(b"\x00")
     return digest.hexdigest()
+
+
+def _digest_for_recorded(session: Session, table_name: str, chain_id: str, recorded: str) -> str | None:
+    """Recompute the digest using the algorithm that produced ``recorded`` —
+    ``h2:``-prefixed values use the streaming digest, bare hex the legacy
+    sorted-rows digest."""
+    if recorded.startswith(_DIGEST_V2_PREFIX):
+        return _table_digest(session, table_name, chain_id)
+    return _table_digest_legacy(session, table_name, chain_id)
 
 
 def _encode_value(value: Any) -> Any:
@@ -670,14 +723,15 @@ class BlockDeltaJournal:
             digest = _table_digest(session, name, self.chain_id)
             if digest is None:
                 self._digest_skipped.append(name)
-                # A table too big to prove is a table we cannot undo with
-                # proof — the block escalates rather than reverting journal-
-                # only (operator decision: fail closed on digest skips).
+                # A table whose digest cannot be computed is a table we
+                # cannot undo with proof — the block escalates rather than
+                # reverting journal-only (operator decision: fail closed on
+                # digest skips). With the streaming digest this now only
+                # fires for tables missing from chain_metadata.
                 self._incomplete = True
                 logger.warning(
-                    "Delta journal: side-table %r exceeds the %s-row digest cap at height %s — marked incomplete",
+                    "Delta journal: side-table %r digest unresolvable at height %s — marked incomplete",
                     name,
-                    _DIGEST_ROW_LIMIT,
                     self.height,
                 )
             else:
@@ -1142,7 +1196,7 @@ def _side_table_digests_match(session: Session, chain_id: str, pre_digests: dict
         for table_name, digest in pre_digests[height].items():
             expected_digest.setdefault(table_name, digest)
     for table_name, want in sorted(expected_digest.items()):
-        got = _table_digest(session, table_name, chain_id)
+        got = _digest_for_recorded(session, table_name, chain_id, want)
         if got != want:
             logger.error(
                 "Fork undo side-table digest mismatch on %r: recorded=%s reverted=%s — refusing revert",
