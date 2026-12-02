@@ -83,7 +83,7 @@ from dataclasses import dataclass, field
 from datetime import UTC, datetime, timedelta
 from typing import Any
 
-from sqlalchemy import or_
+from sqlalchemy import desc, or_
 from sqlmodel import Session, col, select
 
 from aitbc.aitbc_logging import get_logger
@@ -107,6 +107,12 @@ logger = get_logger(__name__)
 # score at all (#3135 design comment: "minimum sample size before subscores
 # display (suggest n>=10 else insufficient_data)").
 MIN_SAMPLES = 10
+
+# ``_provider_jobs`` feeds every job-derived subscore; loading a provider's
+# entire job history per call grew without bound (#3840 MEM-COORD-SQL-ALL-1).
+# Reputation is a recent-history signal, so the subscores evaluate the most
+# recent ``_MAX_PROVIDER_JOBS`` jobs instead.
+_MAX_PROVIDER_JOBS = 10_000
 
 # Job.state values that represent an outcome the provider can be judged on.
 # JobState also has QUEUED/RUNNING (not outcomes) and CANCELED (client abort —
@@ -316,7 +322,11 @@ def _provider_jobs(session: Session, identity: ProviderIdentity, key: str) -> li
     conditions = [col(Job.assigned_miner_id).in_(identity.match_miner_ids(key))]
     if addr_spellings:
         conditions.append(col(Job.provider_address).in_(addr_spellings))
-    return list(session.scalars(select(Job).where(or_(*conditions))).all())
+    return list(
+        session.scalars(
+            select(Job).where(or_(*conditions)).order_by(desc(col(Job.requested_at))).limit(_MAX_PROVIDER_JOBS)
+        ).all()
+    )
 
 
 def _success_rate(jobs: list[Job]) -> dict[str, Any]:

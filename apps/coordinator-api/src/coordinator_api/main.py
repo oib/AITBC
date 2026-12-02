@@ -235,9 +235,15 @@ async def _start_sweepers(task_manager) -> None:
     # confirmed EVM JobPayments.
     # MinerUptimeSampler (#3135 REP-UPTIME-1): record per-miner availability
     # samples so reputation uptime measures history instead of a snapshot.
+    # AuditLogRetentionSweeper (#3839): purge AgentAuditLog rows past the
+    # retention window, keeping requires_investigation rows.
     """
     from aitbc.operation_reconciler import OperationReconciler
 
+    from .contexts.agent_coordination.services.audit_retention import (
+        AuditLogRetentionSweeper,
+        sweeper_enabled as audit_retention_sweeper_enabled,
+    )
     from .contexts.infrastructure.services.miner_uptime_sampler import (
         MinerUptimeSampler,
         sampler_enabled as miner_uptime_sampler_enabled,
@@ -396,6 +402,19 @@ async def _start_sweepers(task_manager) -> None:
         "Miner uptime sampler started",
         "Miner uptime sampler disabled (COORDINATOR_UPTIME_SAMPLER_ENABLED=false)",
         stagger_index=10,
+    )
+    # AuditLogRetentionSweeper (#3839 MEM-COORD-AUDITLOG-RETENTION-1):
+    # AgentAuditLog rows carry KB-sized JSON blobs and nothing ever deleted
+    # them — purge rows past the retention window, keeping flagged
+    # requires_investigation rows for review.
+    await _maybe_start_sweeper(
+        task_manager,
+        "audit_log_retention",
+        audit_retention_sweeper_enabled,
+        AuditLogRetentionSweeper,
+        "Audit log retention sweeper started",
+        "Audit log retention sweeper disabled (COORDINATOR_AUDIT_RETENTION_ENABLED=false)",
+        stagger_index=11,
     )
 
 

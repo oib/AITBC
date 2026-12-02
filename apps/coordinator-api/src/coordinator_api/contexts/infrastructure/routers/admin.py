@@ -4,7 +4,7 @@ from datetime import UTC, datetime
 from typing import Annotated, Any
 
 from fastapi import APIRouter, Depends, HTTPException, Request
-from sqlalchemy import desc
+from sqlalchemy import desc, func
 from sqlmodel import Session, col, select
 from starlette.concurrency import run_in_threadpool
 
@@ -42,6 +42,23 @@ _OPS_ERRORS = (
     ImportError,
     SQLAlchemyError,
 )
+
+# Rows per keyset batch in the dispute auto-adjudication scan (#3840).
+_DISPUTE_BATCH_SIZE = 500
+
+
+def _disputed_payment_batch(session: Session, last_id: str) -> list[JobPayment]:
+    """One keyset page of DISPUTED payments, ordered by id for stable paging."""
+    return list(
+        session.execute(
+            select(JobPayment)
+            .where(JobPayment.status == DISPUTED, JobPayment.id > last_id)
+            .order_by(JobPayment.id)
+            .limit(_DISPUTE_BATCH_SIZE)
+        )
+        .scalars()
+        .all()
+    )
 
 
 @router.get("/debug-settings", summary="Debug settings")
@@ -189,7 +206,9 @@ def list_miners(
 
     from ...infrastructure.domain import Miner
 
-    miners = session.execute(select(Miner)).scalars().all()
+    # Bounded: the fleet miner count is small, but the endpoint must not load
+    # an unbounded table if it ever grows (#3840 MEM-COORD-SQL-ALL-1).
+    miners = session.execute(select(Miner).order_by(Miner.id).limit(1000)).scalars().all()
     miner_list = [
         {
             "miner_id": miner.id,
@@ -405,60 +424,71 @@ async def auto_adjudicate_disputes(
 
     payment_service = PaymentService(session)
 
-    # Find all disputed payments
-    disputed = await run_in_threadpool(
-        lambda: session.execute(select(JobPayment).where(JobPayment.status == DISPUTED)).scalars().all()
+    # Find all disputed payments. Keyset pagination (#3840 MEM-COORD-SQL-ALL-1):
+    # adjudication moves rows out of DISPUTED, so offset paging would skip
+    # rows; ``id > last_id`` stays correct either way, and each batch bounds
+    # the rows held in memory at once.
+    total_disputed = await run_in_threadpool(
+        lambda: session.execute(select(func.count()).select_from(JobPayment).where(JobPayment.status == DISPUTED)).scalar_one()
     )
 
     adjudicated = []
     skipped = []
 
-    for payment in disputed:
-        job = await run_in_threadpool(session.get, Job, payment.job_id) if payment.job_id else None
-        if not job:
-            skipped.append({"payment_id": payment.id, "reason": "job not found"})
-            continue
-
-        evidence = await run_in_threadpool(payment_service.get_dispute_evidence, job.id)
-        if not evidence:
-            skipped.append({"payment_id": payment.id, "job_id": job.id, "reason": "no spot-check evidence"})
-            continue
-
-        if evidence["match"] is True:
-            skipped.append({"payment_id": payment.id, "job_id": job.id, "reason": "spot-check matched — manual ruling needed"})
-            continue
-
-        if evidence["match"] is False:
-            # Mismatch: auto-refund + slash
-            reason = f"Auto-adjudicated: spot-check mismatch (original={evidence['original_output_hash']}, spot={evidence['spot_output_hash']})"
-            settled = await payment_service.refund_payment(job.client_id, job.id, payment.id, reason=reason, is_admin=True)
-            if not settled:
-                skipped.append({"payment_id": payment.id, "job_id": job.id, "reason": "refund did not settle on-chain"})
+    last_id = ""
+    while True:
+        batch = await run_in_threadpool(_disputed_payment_batch, session, last_id)
+        if not batch:
+            break
+        last_id = batch[-1].id
+        for payment in batch:
+            job = await run_in_threadpool(session.get, Job, payment.job_id) if payment.job_id else None
+            if not job:
+                skipped.append({"payment_id": payment.id, "reason": "job not found"})
                 continue
 
-            # Slash the bond if one was posted
-            if job.constraints and job.constraints.get("bond_required"):
-                await BondSlashingService(session).slash(job, SlashingCondition.FRAUD, reason)
+            evidence = await run_in_threadpool(payment_service.get_dispute_evidence, job.id)
+            if not evidence:
+                skipped.append({"payment_id": payment.id, "job_id": job.id, "reason": "no spot-check evidence"})
+                continue
 
-            job.payment_status = payment.status
-            session.add(job)
-            await run_in_threadpool(session.commit)
+            if evidence["match"] is True:
+                skipped.append(
+                    {"payment_id": payment.id, "job_id": job.id, "reason": "spot-check matched — manual ruling needed"}
+                )
+                continue
 
-            adjudicated.append(
-                {
-                    "payment_id": payment.id,
-                    "job_id": job.id,
-                    "outcome": "refund",
-                    "bond_slashed": bool(job.constraints and job.constraints.get("bond_required")),
-                    "evidence": evidence,
-                }
-            )
-            logger.info("Auto-adjudicated dispute on job %s: spot-check mismatch → refund + slash", job.id)
+            if evidence["match"] is False:
+                # Mismatch: auto-refund + slash
+                reason = f"Auto-adjudicated: spot-check mismatch (original={evidence['original_output_hash']}, spot={evidence['spot_output_hash']})"
+                settled = await payment_service.refund_payment(job.client_id, job.id, payment.id, reason=reason, is_admin=True)
+                if not settled:
+                    skipped.append({"payment_id": payment.id, "job_id": job.id, "reason": "refund did not settle on-chain"})
+                    continue
+
+                # Slash the bond if one was posted
+                if job.constraints and job.constraints.get("bond_required"):
+                    await BondSlashingService(session).slash(job, SlashingCondition.FRAUD, reason)
+
+                job.payment_status = payment.status
+                session.add(job)
+                await run_in_threadpool(session.commit)
+
+                adjudicated.append(
+                    {
+                        "payment_id": payment.id,
+                        "job_id": job.id,
+                        "outcome": "refund",
+                        "bond_slashed": bool(job.constraints and job.constraints.get("bond_required")),
+                        "evidence": evidence,
+                    }
+                )
+                logger.info("Auto-adjudicated dispute on job %s: spot-check mismatch → refund + slash", job.id)
 
     return {
         "adjudicated": adjudicated,
         "skipped": skipped,
-        "total_disputed": len(disputed),
+        "total_disputed": total_disputed,
         "total_adjudicated": len(adjudicated),
         "total_skipped": len(skipped),
     }
