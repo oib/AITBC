@@ -26,8 +26,6 @@ from ..spend_policy import assert_transfer_allowed
 from ..settings import settings
 from aitbc.aitbc_logging import get_logger
 from aitbc.utils.validation import validate_address
-from eth_keys.exceptions import BadSignature
-from eth_utils.exceptions import ValidationError as EthValidationError
 
 logger = get_logger(__name__)
 
@@ -58,9 +56,33 @@ _OPS_ERRORS = (
     httpx.HTTPError,
     sqlite3.Error,
     EncryptionError,
-    BadSignature,
-    EthValidationError,
 )
+
+_ops_error_types_cache: tuple[type[BaseException], ...] | None = None
+
+
+def _ops_error_types() -> tuple[type[BaseException], ...]:
+    """``_OPS_ERRORS`` plus the eth_keys/eth_utils signature-failure types.
+
+    The except-clause call is evaluated only when an exception propagates,
+    and a real ``BadSignature``/``ValidationError`` can only be raised by a
+    call that already imported the eth stack (the signing paths below
+    lazy-import it) — so resolving the types here keeps eth_keys/eth_utils/
+    eth_hash out of this module's import graph (#3884). Import failure
+    degrades to the base tuple, matching an environment without the optional
+    eth deps installed.
+    """
+    global _ops_error_types_cache
+    if _ops_error_types_cache is None:
+        try:
+            from eth_keys.exceptions import BadSignature
+            from eth_utils.exceptions import ValidationError as EthValidationError
+        except ImportError:
+            _ops_error_types_cache = _OPS_ERRORS
+        else:
+            _ops_error_types_cache = _OPS_ERRORS + (BadSignature, EthValidationError)
+    return _ops_error_types_cache
+
 
 _DEFAULT_DB = settings.ledger_db_path.parent / "keystore.db"
 
@@ -295,7 +317,7 @@ class PersistentKeystoreService:
                 "message": result.get("message", ""),
                 "balance": result.get("balance", 0),
             }
-        except _OPS_ERRORS as e:
+        except _ops_error_types() as e:
             # Log but don't fail - wallet is still created locally
             return {
                 "success": False,
@@ -321,6 +343,7 @@ class PersistentKeystoreService:
             secret_bytes = secret
 
         from eth_keys import keys as _eth_keys
+        from eth_utils.exceptions import ValidationError as EthValidationError
 
         try:
             pk_obj = _eth_keys.PrivateKey(secret_bytes)
@@ -502,7 +525,7 @@ class PersistentKeystoreService:
                 return signature.to_bytes()
             finally:
                 wipe_buffer(secret_bytes)
-        except _OPS_ERRORS:
+        except _ops_error_types():
             self._log_access(wallet_id, "sign_failed", False, ip_address)
             raise
 
@@ -682,7 +705,7 @@ class PersistentKeystoreService:
                 if nonce_lock_acquired:
                     nonce_lock.release()
 
-        except _OPS_ERRORS as e:
+        except _ops_error_types() as e:
             self._log_access(wallet_id, "transaction_failed", False, ip_address)
             return {
                 "success": False,
@@ -766,7 +789,7 @@ class PersistentKeystoreService:
             while nonce in occupied:
                 nonce += 1
             return nonce
-        except _OPS_ERRORS:
+        except _ops_error_types():
             return None
 
     def _submit_transaction_to_chain(self, tx_data: dict[str, Any], signature: str) -> dict[str, Any]:
@@ -862,7 +885,7 @@ class PersistentKeystoreService:
                     (_ACCESS_LOG_MAX_ROWS,),
                 )
                 conn.commit()
-            except _OPS_ERRORS:
+            except _ops_error_types():
                 # Don't fail the main operation if logging fails
                 logger.debug("Wallet access log write failed for %s (%s)", wallet_id, action, exc_info=True)
             finally:
@@ -952,7 +975,7 @@ class PersistentKeystoreService:
             except OSError as exc:  # pragma: no cover - platform/filesystem dependent
                 logger.warning("Could not restrict backup permissions on %s: %s", backup_path, exc)
             return True
-        except _OPS_ERRORS:
+        except _ops_error_types():
             return False
 
     def verify_integrity(self) -> dict[str, Any]:

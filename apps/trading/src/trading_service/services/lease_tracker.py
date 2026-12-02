@@ -29,14 +29,10 @@ def hash_lease_token(token: str) -> str:
     return hashlib.sha256(token.encode("utf-8")).hexdigest()
 
 
-# redis is an optional dependency (lazy-imported in start()); fold its error
-# base into the ops tuple only when importable.
-try:
-    from redis.exceptions import RedisError as _RedisError
-
-    _REDIS_ERRORS: tuple[type[BaseException], ...] = (_RedisError,)
-except ImportError:
-    _REDIS_ERRORS = ()
+# redis is an optional dependency (lazy-imported inside the gossip/lease
+# services); its error base joins the ops tuple lazily via
+# _ops_error_types() (#3884) so importing redis.exceptions at module
+# top does not pull the redis-py stack into every importer.
 
 # Expected failure surface below: lazy redis import (ImportError), Redis
 # transport errors, URL parse failures, float decode (ValueError), and
@@ -50,8 +46,30 @@ _OPS_ERRORS = (
     TypeError,
     AttributeError,
     RuntimeError,
-    *_REDIS_ERRORS,
 )
+
+_ops_error_types_cache: tuple[type[BaseException], ...] | None = None
+
+
+def _ops_error_types() -> tuple[type[BaseException], ...]:
+    """``_OPS_ERRORS`` plus ``redis.exceptions.RedisError`` when redis exists.
+
+    The except-clause call is evaluated only when an exception propagates,
+    and a real ``RedisError`` can only be raised by a call that already
+    imported redis (the gossip/lease services lazy-import it) — resolving
+    the type here keeps the redis-py stack out of this module's import
+    graph (#3884). Import failure degrades to the base tuple, matching an
+    environment without redis installed.
+    """
+    global _ops_error_types_cache
+    if _ops_error_types_cache is None:
+        try:
+            from redis.exceptions import RedisError
+        except ImportError:
+            _ops_error_types_cache = _OPS_ERRORS
+        else:
+            _ops_error_types_cache = _OPS_ERRORS + (RedisError,)
+    return _ops_error_types_cache
 
 
 def _sanitize_url(url: str) -> str:
@@ -65,7 +83,7 @@ def _sanitize_url(url: str) -> str:
             if parsed.port:
                 netloc += f":{parsed.port}"
             return urlunparse((parsed.scheme, netloc, parsed.path, parsed.params, parsed.query, parsed.fragment))
-    except _OPS_ERRORS:
+    except _ops_error_types():
         logger.debug("URL sanitize failed; using raw URL", exc_info=True)
     return url
 
@@ -103,7 +121,7 @@ class OfferLeaseTracker:
             )
             pong = await self._redis.ping()
             logger.info("OfferLeaseTracker connected to Redis (%s): ping=%s", _sanitize_url(self._redis_url), pong)
-        except _OPS_ERRORS as e:
+        except _ops_error_types() as e:
             logger.warning(
                 "OfferLeaseTracker Redis connection failed (%s), using in-memory fallback: %s",
                 _sanitize_url(self._redis_url),
@@ -118,7 +136,7 @@ class OfferLeaseTracker:
         if self._redis is not None:
             try:
                 await self._redis.aclose()
-            except _OPS_ERRORS:
+            except _ops_error_types():
                 logger.debug("Redis close failed during lease tracker shutdown", exc_info=True)
             self._redis = None
         self._mem_leases.clear()
@@ -155,7 +173,7 @@ class OfferLeaseTracker:
                 await self._redis.hset(key, mapping=mapping)
                 await self._redis.expire(key, duration + 60)
                 logger.info("Registered offer subscriber %s (chain=%s) expiry=%s", node_id, chain_id, expiry)
-            except _OPS_ERRORS as e:
+            except _ops_error_types() as e:
                 logger.warning("Redis register failed for %s, using in-memory: %s", node_id, e)
                 self._mem_leases[node_id] = expiry
                 if token_hash is not None:
@@ -219,7 +237,7 @@ class OfferLeaseTracker:
                 await self._redis.expire(key, duration + 60)
                 logger.info("Extended offer lease for %s to %s", node_id, new_expiry)
                 return new_expiry
-            except _OPS_ERRORS as e:
+            except _ops_error_types() as e:
                 logger.warning("Redis extend failed for %s, using in-memory: %s", node_id, e)
                 if node_id not in self._mem_leases:
                     return 0.0
@@ -275,7 +293,7 @@ class OfferLeaseTracker:
             try:
                 result = await self._redis.delete(key)
                 return bool(result)
-            except _OPS_ERRORS as e:
+            except _ops_error_types() as e:
                 logger.warning("Redis revoke failed for %s, using in-memory: %s", node_id, e)
                 self._mem_lease_tokens.pop(node_id, None)
                 return self._mem_leases.pop(node_id, None) is not None
@@ -301,7 +319,7 @@ class OfferLeaseTracker:
                     await self.revoke_lease(node_id)
                     return 0.0
                 return expiry
-            except _OPS_ERRORS as e:
+            except _ops_error_types() as e:
                 logger.warning("Redis get-expiry failed for %s, using in-memory: %s", node_id, e)
                 expiry = self._mem_leases.get(node_id, 0.0)
                 if expiry and expiry < time.time():

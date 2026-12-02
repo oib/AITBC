@@ -38,8 +38,6 @@ from .price_api import calculate_ait_amount
 from .url_redact import redact_text
 from wallet_app.rpc_parse import parse_account_balance, require_account_nonce
 from aitbc_errors import AITBCError
-from eth_keys.exceptions import BadSignature
-from eth_utils.exceptions import ValidationError as EthValidationError
 
 logger = get_logger(__name__)
 
@@ -60,9 +58,33 @@ _OPS_ERRORS = (
     httpx.HTTPError,
     sqlite3.Error,
     AITBCError,
-    BadSignature,
-    EthValidationError,
 )
+
+_ops_error_types_cache: tuple[type[BaseException], ...] | None = None
+
+
+def _ops_error_types() -> tuple[type[BaseException], ...]:
+    """``_OPS_ERRORS`` plus the eth_keys/eth_utils signature-failure types.
+
+    The except-clause call is evaluated only when an exception propagates,
+    and a real ``BadSignature``/``ValidationError`` can only be raised by a
+    call that already imported the eth stack (the signing paths below
+    lazy-import it) — so resolving the types here keeps eth_keys/eth_utils/
+    eth_hash out of this module's import graph (#3884). Import failure
+    degrades to the base tuple, matching an environment without the optional
+    eth deps installed.
+    """
+    global _ops_error_types_cache
+    if _ops_error_types_cache is None:
+        try:
+            from eth_keys.exceptions import BadSignature
+            from eth_utils.exceptions import ValidationError as EthValidationError
+        except ImportError:
+            _ops_error_types_cache = _OPS_ERRORS
+        else:
+            _ops_error_types_cache = _OPS_ERRORS + (BadSignature, EthValidationError)
+    return _ops_error_types_cache
+
 
 # Configuration
 ETH_RPC_URL = os.getenv("ETH_RPC_URL", "https://eth.llamarpc.com")
@@ -370,7 +392,7 @@ def _scan_window_start(confirmed_head: int, lookback: int, reorg_margin: int) ->
         return max(0, _LAST_SCANNED_BLOCK - reorg_margin + 1)
     try:
         persisted = get_deposit_scan_cursor()
-    except _OPS_ERRORS as e:
+    except _ops_error_types() as e:
         logger.warning("Deposit scan cursor read failed (%s) — bootstrapping lookback window", e)
         persisted = None
     if persisted is not None:
@@ -388,7 +410,7 @@ def _advance_scan_cursor(block: int) -> None:
     _LAST_SCANNED_BLOCK = block
     try:
         set_deposit_scan_cursor(block)
-    except _OPS_ERRORS as e:
+    except _ops_error_types() as e:
         logger.warning("Deposit scan cursor persist failed: %s", e)
 
 
@@ -463,7 +485,7 @@ async def get_eth_transactions(address: str) -> list[dict[str, Any]]:
         if not any_error:
             _advance_scan_cursor(scan_end)
         return relevant_txs
-    except _OPS_ERRORS as e:
+    except _ops_error_types() as e:
         logger.error("Error fetching ETH transactions: %s", e)
         return []
 
@@ -606,7 +628,7 @@ async def _insert_and_mint_deposit(
     except ValueError:
         logger.warning("Deposit already exists for tx %s", tx_hash)
         return "duplicate"
-    except _OPS_ERRORS as e:
+    except _ops_error_types() as e:
         # #3311: a DB fault must not drop the tx — 'error' holds the cursor.
         logger.error("Error recording deposit: %s", e)
         return "error"
@@ -651,7 +673,7 @@ def _record_failed_deposit(tx_hash: str, from_address: str, amount_eth: Decimal,
     except ValueError:
         logger.warning("Deposit already exists for tx %s", tx_hash)
         return "duplicate"
-    except _OPS_ERRORS as e:
+    except _ops_error_types() as e:
         logger.error("Error recording failed deposit for tx %s: %s", tx_hash, e)
         return "error"
 
@@ -701,7 +723,7 @@ async def _maybe_auto_mint(deposit_id: str, recipient: str, amount_ait: Decimal)
     if _canonical_address(GENESIS_WALLET_ADDRESS) and GENESIS_WALLET_PRIVATE_KEY:
         try:
             await _mint_deposit(deposit_id, recipient, amount_ait)
-        except _OPS_ERRORS as e:
+        except _ops_error_types() as e:
             logger.error("Auto-mint failed for deposit %s: %s", deposit_id, e)
     else:
         logger.info("Auto-mint skipped: GENESIS_WALLET_ADDRESS/PRIVATE_KEY not configured")
@@ -779,7 +801,7 @@ def _persist_mint_tx_hash(deposit_id: str, tx_hash: str, expected_statuses: set[
                 deposit_id,
                 sorted(expected_statuses),
             )
-    except _OPS_ERRORS as e:
+    except _ops_error_types() as e:
         logger.error(
             "Auto-mint tx-hash persist failed for deposit %s (%s: %s) — "
             "a later write will retry; deposit_id tag still binds the transfer",
@@ -863,7 +885,7 @@ async def _pending_mint_nonce(sealed_nonce: int, sender: str) -> int:
             timeout=10.0,
         )
         pending_txs = mempool_resp.json().get("transactions") or []
-    except _OPS_ERRORS as e:
+    except _ops_error_types() as e:
         logger.warning("Mint nonce mempool probe failed for %s: %s — signing at sealed nonce", sender, e)
         return sealed_nonce
     occupied = set()
@@ -898,7 +920,7 @@ async def _sealed_mint_tx_hash(deposit_id: str) -> str | None:
             timeout=10.0,
         )
         txs = resp.json()
-    except _OPS_ERRORS as e:
+    except _ops_error_types() as e:
         logger.warning("Mint tx lookup failed for deposit %s: %s", deposit_id, e)
         return None
     for tx in txs if isinstance(txs, list) else []:
@@ -959,7 +981,7 @@ async def _settle_verified_mint(row: dict[str, Any]) -> str:
             params={"chain_id": resolve_chain_id()},
             timeout=10.0,
         )
-    except _OPS_ERRORS as e:
+    except _ops_error_types() as e:
         logger.debug("Mint seal probe failed for %s: %s", tx_hash, e)
         return "error"
     if resp.status_code == 404:
@@ -969,7 +991,7 @@ async def _settle_verified_mint(row: dict[str, Any]) -> str:
         return "error"
     try:
         verdict = _mint_seal_verdict(resp.json())
-    except _OPS_ERRORS:
+    except _ops_error_types():
         return "error"
     if verdict == "confirmed":
         if update_deposit_status(deposit_id, "completed", expected_statuses={"verified"}):
@@ -996,13 +1018,13 @@ async def _drain_verified_mints() -> dict[str, int]:
     counts = {"completed": 0, "failed": 0, "pending": 0, "error": 0}
     try:
         rows = get_verified_mint_rows(limit=_VERIFIED_MINT_DRAIN_LIMIT)
-    except _OPS_ERRORS as e:
+    except _ops_error_types() as e:
         logger.error("Verified-mint drain read failed: %s", e)
         return counts
     for row in rows:
         try:
             outcome = await _settle_verified_mint(row)
-        except _OPS_ERRORS as e:
+        except _ops_error_types() as e:
             logger.error("Verified-mint settle failed for %s: %s", row.get("id"), e)
             outcome = "error"
         counts[outcome] = counts.get(outcome, 0) + 1
@@ -1031,7 +1053,7 @@ async def _mint_deposit(deposit_id: str, recipient: str, amount_ait: Decimal) ->
     # failed/malformed read re-pends — nothing was signed or sent.
     try:
         sealed_nonce, balance_units = await _mint_account_view(genesis_address or GENESIS_WALLET_ADDRESS)
-    except _OPS_ERRORS as e:
+    except _ops_error_types() as e:
         logger.error("Failed to fetch genesis account for auto-mint: %s", e)
         update_deposit_status(deposit_id, "pending", expected_statuses={"pending", "verified"})
         return
@@ -1107,7 +1129,7 @@ async def _mint_deposit(deposit_id: str, recipient: str, amount_ait: Decimal) ->
         # 'failed' for operator reconcile.
         try:
             tx_hash = await _submit_transfer(tx_payload)
-        except _OPS_ERRORS as e:
+        except _ops_error_types() as e:
             if isinstance(e, (httpx.ConnectError, httpx.ConnectTimeout, httpx.PoolTimeout)):
                 raise
             logger.error(
@@ -1147,7 +1169,7 @@ async def _mint_deposit(deposit_id: str, recipient: str, amount_ait: Decimal) ->
             deposit_id,
             tx_hash,
         )
-    except _OPS_ERRORS as e:
+    except _ops_error_types() as e:
         logger.error("Error during auto-mint: %s", e)
         _resolve_mint_failure(deposit_id, submitted_tx_hash, e)
 
@@ -1187,7 +1209,7 @@ def _resolve_mint_failure(deposit_id: str, submitted_tx_hash: str | None, exc: B
                 "manual reconcile needed",
                 deposit_id,
             )
-    except _OPS_ERRORS as inner:
+    except _ops_error_types() as inner:
         logger.error(
             "Auto-mint post-submit 'failed' write failed for deposit %s (%s: %s) — "
             "row stays 'verified' for the stranded alert; manual reconcile needed",
@@ -1234,7 +1256,7 @@ async def poll_once() -> dict[str, Any]:
     prev_global_cursor = _LAST_SCANNED_BLOCK
     try:
         prev_persisted_cursor = get_deposit_scan_cursor()
-    except _OPS_ERRORS:
+    except _ops_error_types():
         prev_persisted_cursor = None
 
     transactions = await get_eth_transactions(ETH_WALLET_ADDRESS)
@@ -1243,7 +1265,7 @@ async def poll_once() -> dict[str, Any]:
     for tx in transactions:
         try:
             outcome = await process_transaction(tx)
-        except _OPS_ERRORS as e:
+        except _ops_error_types() as e:
             outcome = "error"
             logger.error("Error processing tx %s: %s", tx.get("hash", ""), e)
         if outcome == "recorded":
@@ -1263,7 +1285,7 @@ async def poll_once() -> dict[str, Any]:
         _LAST_SCANNED_BLOCK = prev_global_cursor
         try:
             set_deposit_scan_cursor(prev_persisted_cursor)
-        except _OPS_ERRORS as e:
+        except _ops_error_types() as e:
             logger.error("Deposit scan cursor rollback persist failed: %s", e)
 
     # #3314: settle 'verified' auto-mint rows against chain seal state —
@@ -1319,7 +1341,7 @@ async def monitor_loop() -> None:
                 # to DEBUG so journal stays a signal channel.
                 log = logger.info if summary.get("recorded", 0) > 0 else logger.debug
                 log("Bridge poll completed: %s", summary)
-        except _OPS_ERRORS as e:
+        except _ops_error_types() as e:
             logger.error("Error in monitor loop: %s", e)
 
         for _ in range(POLL_INTERVAL):

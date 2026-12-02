@@ -113,10 +113,11 @@ from ..contexts.developer_platform.routers.developer_platform import router as d
 # Retired in issue #701: ecosystem.routers.ecosystem_dashboard was imported
 # here but never mounted; the module has been deleted.
 
-# partners is deliberately unmounted: imported for the module contract (and
-# its tests), but main.py never include_router's it — see the note at the
-# registration site.
-from ..contexts.enterprise_integration.routers.partners import router as partners  # noqa: E402
+# partners is deliberately unmounted: main.py never include_router's it —
+# see the note at the registration site. The router module itself is only
+# imported by its tests, so it is re-exported lazily through __getattr__
+# (#3884): the eager import cost ~0.8MiB for a router nothing mounts, while
+# 'from coordinator_api.routers import partners' keeps working.
 
 # Retired in issue #701: gpu_multimodal.routers.gpu_multimodal_health,
 # multimodal.routers.multimodal_health, and
@@ -180,3 +181,18 @@ __all__ = [
     "disputes",
     "media",
 ]
+
+
+def __getattr__(name: str) -> object:
+    """Lazy re-export for deliberately-unmounted routers (#3884).
+
+    ``partners`` stays importable as ``coordinator_api.routers.partners``
+    for its tests and any external importer, but resolving it here keeps the
+    router module out of the package's eager import graph — main.py never
+    mounts it.
+    """
+    if name == "partners":
+        from ..contexts.enterprise_integration.routers.partners import router
+
+        return router
+    raise AttributeError(f"module {__name__!r} has no attribute {name!r}")

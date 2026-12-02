@@ -46,12 +46,30 @@ _OPS_ERRORS: tuple[type[Exception], ...] = (
     RuntimeError,
 )
 _OPS_ERRORS: tuple[type[Exception], ...] = _OPS_ERRORS
-try:
-    from redis.exceptions import RedisError as _RedisError
 
-    _OPS_ERRORS += (_RedisError,)
-except ImportError:
-    pass
+_ops_error_types_cache: tuple[type[Exception], ...] | None = None
+
+
+def _ops_error_types() -> tuple[type[Exception], ...]:
+    """``_OPS_ERRORS`` plus ``redis.exceptions.RedisError`` when redis exists.
+
+    The except-clause call is evaluated only when an exception propagates,
+    and a real ``RedisError`` can only be raised by a call that already
+    imported redis (the store only touches clients the registry/message
+    storage already created) — resolving the type here keeps the redis-py
+    stack out of this module's import graph (#3884). Import failure
+    degrades to the base tuple.
+    """
+    global _ops_error_types_cache
+    if _ops_error_types_cache is None:
+        try:
+            from redis.exceptions import RedisError
+        except ImportError:
+            _ops_error_types_cache = _OPS_ERRORS
+        else:
+            _ops_error_types_cache = _OPS_ERRORS + (RedisError,)
+    return _ops_error_types_cache
+
 
 REGISTRATION_NONCE_TTL_SECONDS = 300
 
@@ -157,7 +175,7 @@ class NonceStore:
             try:
                 await redis.set(key, nonce, ex=ttl)
                 return nonce
-            except _OPS_ERRORS as e:
+            except _ops_error_types() as e:
                 logger.warning("Redis nonce issue failed, using memory fallback: %s", e)
         self._memory_set(key, nonce, ttl)
         return nonce
@@ -185,7 +203,7 @@ class NonceStore:
                             await redis.delete(key)
                 if _as_str(stored) == nonce:
                     return True
-            except _OPS_ERRORS as e:
+            except _ops_error_types() as e:
                 logger.warning("Redis nonce consume failed, trying memory fallback: %s", e)
         # #3430: a nonce issued while Redis was down lives only in memory —
         # with Redis healthy again it must still be consumable, and its
@@ -206,7 +224,7 @@ class NonceStore:
             try:
                 was_set = await redis.set(key, "1", ex=expiry, nx=True)
                 return bool(was_set)
-            except _OPS_ERRORS as e:
+            except _ops_error_types() as e:
                 logger.warning("Redis nonce dedup failed, using memory fallback: %s", e)
         if self._memory_get(key) is not None:
             return False

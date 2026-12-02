@@ -39,13 +39,30 @@ _OPS_ERRORS_BASE = (
     ImportError,
     RuntimeError,
 )
-_OPS_ERRORS: tuple[type[Exception], ...]
-try:
-    from redis.exceptions import RedisError as _RedisError
+_OPS_ERRORS: tuple[type[Exception], ...] = _OPS_ERRORS_BASE
 
-    _OPS_ERRORS = _OPS_ERRORS_BASE + (_RedisError,)
-except ImportError:
-    _OPS_ERRORS = _OPS_ERRORS_BASE
+_ops_error_types_cache: tuple[type[Exception], ...] | None = None
+
+
+def _ops_error_types() -> tuple[type[Exception], ...]:
+    """``_OPS_ERRORS`` plus ``redis.exceptions.RedisError`` when redis exists.
+
+    The except-clause call is evaluated only when an exception propagates,
+    and a real ``RedisError`` can only be raised by a call that already
+    imported redis (the registry lazy-imports the optional client) —
+    resolving the type here keeps the redis-py stack out of this module's
+    import graph (#3884). Import failure degrades to the base tuple.
+    """
+    global _ops_error_types_cache
+    if _ops_error_types_cache is None:
+        try:
+            from redis.exceptions import RedisError
+        except ImportError:
+            _ops_error_types_cache = _OPS_ERRORS
+        else:
+            _ops_error_types_cache = _OPS_ERRORS + (RedisError,)
+    return _ops_error_types_cache
+
 
 #: Bounds for ``discover_agents`` — the query dict comes from an untrusted
 #: POST body, so an absent ``limit`` must not mean "return every agent" and a
@@ -376,7 +393,7 @@ class AgentRegistry:
             await self._publish_agent_event("agent_registered", agent_info)
             logger.info("Agent %s registered successfully", agent_info.agent_id)
             return True
-        except _OPS_ERRORS as e:
+        except _ops_error_types() as e:
             logger.error("Error registering agent %s: %s", agent_info.agent_id, e)
             return False
 
@@ -422,7 +439,7 @@ class AgentRegistry:
                 agent.registered_proof = registered_proof
             logger.info("Agent %s identity rotated to %s", agent_id, identity_address)
             return "updated"
-        except _OPS_ERRORS as e:
+        except _ops_error_types() as e:
             logger.error("Error updating identity for agent %s: %s", agent_id, e)
             return "error"
 
@@ -443,7 +460,7 @@ class AgentRegistry:
             await self._publish_agent_event("agent_unregistered", agent_info)
             logger.info("Agent %s unregistered successfully", agent_id)
             return True
-        except _OPS_ERRORS as e:
+        except _ops_error_types() as e:
             logger.error("Error unregistering agent %s: %s", agent_id, e)
             return False
 
@@ -476,7 +493,7 @@ class AgentRegistry:
                 agent_info.health_score = candidate.health_score
             await self._publish_agent_event("agent_status_updated", agent_info)
             return True
-        except _OPS_ERRORS as e:
+        except _ops_error_types() as e:
             logger.error("Error updating agent status %s: %s", agent_id, e)
             return False
 
@@ -507,7 +524,7 @@ class AgentRegistry:
                 agent_info.health_score = candidate.health_score
             await self._publish_agent_event("agent_status_updated", agent_info)
             return True
-        except _OPS_ERRORS as e:
+        except _ops_error_types() as e:
             logger.error("Error marking agent %s inactive: %s", agent_id, e)
             return False
 
@@ -578,7 +595,7 @@ class AgentRegistry:
             present_filters = [key for key in _DISCOVERY_QUERY_KEYS if key in query]
             logger.info("Discovered %s agents (filters: %s)", len(results), present_filters)
             return results
-        except _OPS_ERRORS as e:
+        except _ops_error_types() as e:
             logger.error("Error discovering agents: %s", e)
             return []
 
@@ -758,12 +775,12 @@ class AgentRegistry:
                         await self._save_agent_to_redis(agent_info)
                     self.agents[agent_info.agent_id] = agent_info
                     self._update_indexes(agent_info)
-                except _OPS_ERRORS:
+                except _ops_error_types():
                     # One bad key must not abort the whole load; log the key
                     # name only, never the value.
                     logger.debug("Skipping unreadable agent key in Redis scan: %s", key, exc_info=True)
             logger.info("Loaded %s agents from Redis", len(self.agents))
-        except _OPS_ERRORS as e:
+        except _ops_error_types() as e:
             logger.error("Error loading agents from Redis: %s", e)
 
     async def _publish_agent_event(self, event_type: str, agent_info: AgentInfo) -> None:
@@ -788,7 +805,7 @@ class AgentRegistry:
                             # stamp now() and restart retention at reap time.
                             await self.mark_agent_inactive(agent_id)
                             logger.warning("Agent %s marked as inactive due to old heartbeat", agent_id)
-            except _OPS_ERRORS as e:
+            except _ops_error_types() as e:
                 logger.error("Error in heartbeat monitor: %s", e)
                 await asyncio.sleep(5)
 
@@ -798,7 +815,7 @@ class AgentRegistry:
             try:
                 await asyncio.sleep(self.cleanup_interval)
                 await self._retire_expired_agents()
-            except _OPS_ERRORS as e:
+            except _ops_error_types() as e:
                 logger.error("Error in cleanup task: %s", e)
                 await asyncio.sleep(5)
 

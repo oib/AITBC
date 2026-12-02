@@ -10,9 +10,10 @@ import time
 from collections.abc import Iterable
 from datetime import UTC, datetime
 from pathlib import Path
-from typing import Any, cast
+from typing import TYPE_CHECKING, Any, cast
 
-from fastapi import HTTPException
+if TYPE_CHECKING:
+    from fastapi import HTTPException
 
 from aitbc.constants import DATA_DIR
 
@@ -22,6 +23,23 @@ from ..config import settings
 from ..logger import get_logger
 
 _logger = get_logger(__name__)
+
+
+def _http_exception(status_code: int, detail: str) -> "HTTPException":
+    """Build the FastAPI ``HTTPException`` for an RPC error response.
+
+    Resolved lazily (#3884): this module is imported by the p2p/consensus
+    path (``state.state_transition`` ← ``consensus.poa`` ← ``main``) where
+    fastapi is never needed, and a top-level ``from fastapi import
+    HTTPException`` pulled fastapi+starlette (~5-10MiB) into every
+    blockchain-node and p2p process. A real ``HTTPException`` can only be
+    raised on the RPC request path, where fastapi is already loaded, so the
+    import here costs nothing at runtime.
+    """
+    from fastapi import HTTPException
+
+    return HTTPException(status_code=status_code, detail=detail)
+
 
 _poa_proposers: dict[str, Any] = {}
 
@@ -516,7 +534,7 @@ def get_chain_db(chain_id: str | None = None) -> Any:
 
     resolved_chain_id = get_chain_id(chain_id)
     if not validate_chain_id(resolved_chain_id):
-        raise HTTPException(status_code=400, detail=f"Chain {resolved_chain_id} not in supported_chains")
+        raise _http_exception(400, f"Chain {resolved_chain_id} not in supported_chains")
     return get_engine(resolved_chain_id)
 
 
@@ -855,9 +873,9 @@ def apply_replay_guard_fields(
             metrics.replay_guard_requests_total.labels(endpoint=endpoint, form="legacy_refused").inc()
         except Exception:  # pragma: no cover - metrics must never break a route
             _logger.exception("replay-guard counter increment failed")
-        raise HTTPException(
-            status_code=400,
-            detail=f"{label} require a replay-guarded signature (issued_at + nonce)",
+        raise _http_exception(
+            400,
+            f"{label} require a replay-guarded signature (issued_at + nonce)",
         )
     return sign_data, False
 
@@ -872,12 +890,12 @@ def check_signed_request_freshness(sign_data: dict[str, Any], *, nonce_key: str)
     """
     issued = _parse_issued_at(sign_data.get("issued_at"))
     if issued is None or abs(time.time() - issued) > _ADMIN_MAX_SKEW_SECS:
-        raise HTTPException(status_code=403, detail="Signature requires a fresh issued_at (±5 min)")
+        raise _http_exception(403, "Signature requires a fresh issued_at (±5 min)")
     nonce = sign_data.get("nonce")
     if not isinstance(nonce, str) or not nonce:
-        raise HTTPException(status_code=403, detail="Signature requires a nonce")
+        raise _http_exception(403, "Signature requires a nonce")
     if _nonce_seen(nonce_key):
-        raise HTTPException(status_code=403, detail="Nonce already used — this signed body cannot be replayed")
+        raise _http_exception(403, "Nonce already used — this signed body cannot be replayed")
 
 
 def verify_signed_request_with_freshness(
@@ -894,7 +912,7 @@ def verify_signed_request_with_freshness(
     caller must not be able to burn a nonce ahead of its legitimate use.
     """
     if not verify_request_signature(sender, signature, sign_data):
-        raise HTTPException(status_code=403, detail="Invalid sender signature")
+        raise _http_exception(403, "Invalid sender signature")
     if guarded:
         check_signed_request_freshness(sign_data, nonce_key=nonce_key)
 
@@ -951,4 +969,4 @@ def require_admin_signature(payload: dict[str, Any], admin_address: str | None, 
     if reason is None:
         return
     _logger.warning("Rejected admin request: %s", reason)
-    raise HTTPException(status_code=403, detail=f"Invalid or unauthorized admin signature: {reason}")
+    raise _http_exception(403, f"Invalid or unauthorized admin signature: {reason}")

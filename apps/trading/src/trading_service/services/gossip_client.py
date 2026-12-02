@@ -32,14 +32,10 @@ from aitbc.network import decompress_json
 
 logger = logging.getLogger(__name__)
 
-# redis is an optional dependency (lazy-imported below); fold its error base
-# into the ops tuple only when importable.
-try:
-    from redis.exceptions import RedisError as _RedisError
-
-    _REDIS_ERRORS: tuple[type[BaseException], ...] = (_RedisError,)
-except ImportError:
-    _REDIS_ERRORS = ()
+# redis is an optional dependency (lazy-imported inside the gossip/lease
+# services); its error base joins the ops tuple lazily via
+# _ops_error_types() (#3884) so importing redis.exceptions at module
+# top does not pull the redis-py stack into every importer.
 
 # Expected failure surface below: lazy redis import (ImportError), Redis
 # transport errors, payload decode failures (binascii/JSON are ValueError;
@@ -57,8 +53,31 @@ _OPS_ERRORS = (
     TypeError,
     AttributeError,
     RuntimeError,
-    *_REDIS_ERRORS,
 )
+
+_ops_error_types_cache: tuple[type[BaseException], ...] | None = None
+
+
+def _ops_error_types() -> tuple[type[BaseException], ...]:
+    """``_OPS_ERRORS`` plus ``redis.exceptions.RedisError`` when redis exists.
+
+    The except-clause call is evaluated only when an exception propagates,
+    and a real ``RedisError`` can only be raised by a call that already
+    imported redis (the gossip/lease services lazy-import it) — resolving
+    the type here keeps the redis-py stack out of this module's import
+    graph (#3884). Import failure degrades to the base tuple, matching an
+    environment without redis installed.
+    """
+    global _ops_error_types_cache
+    if _ops_error_types_cache is None:
+        try:
+            from redis.exceptions import RedisError
+        except ImportError:
+            _ops_error_types_cache = _OPS_ERRORS
+        else:
+            _ops_error_types_cache = _OPS_ERRORS + (RedisError,)
+    return _ops_error_types_cache
+
 
 # Magic prefix that marks a compressed payload (mirrors blockchain-node).
 COMPRESSION_PREFIX = "GZ:"
@@ -75,7 +94,7 @@ def _sanitize_url(url: str) -> str:
             if parsed.port:
                 netloc += f":{parsed.port}"
             return urlunparse((parsed.scheme, netloc, parsed.path, parsed.params, parsed.query, parsed.fragment))
-    except _OPS_ERRORS:
+    except _ops_error_types():
         logger.debug("URL sanitize failed; using raw URL", exc_info=True)
     return url
 
@@ -95,7 +114,7 @@ def _decode_payload(data: Any) -> Any:
                 # Cap the inflate: a tiny compressed blob can expand without
                 # bound (#1547). 4 MiB is ~4x the P2P gossip payload cap.
                 return decompress_json(compressed, max_bytes=4 * 1024 * 1024)
-            except _OPS_ERRORS:
+            except _ops_error_types():
                 # fall through to JSON parse
                 logger.debug("Gossip payload decompress failed; trying plain JSON", exc_info=True)
         try:
@@ -168,7 +187,7 @@ class GossipSubscription:
         """Unsubscribe and release resources."""
         try:
             self._close_fn()
-        except _OPS_ERRORS:
+        except _ops_error_types():
             logger.debug("Error closing gossip subscription for %s", self.topic, exc_info=True)
 
 
@@ -219,7 +238,7 @@ class GossipClient:
                     await asyncio.to_thread(lambda: None)  # yield
                     pong = await self._redis.ping()
                     logger.info("GossipClient connected to Redis (%s): ping=%s", _sanitize_url(self._redis_url), pong)
-                except _OPS_ERRORS as e:
+                except _ops_error_types() as e:
                     logger.warning(
                         "GossipClient Redis connection failed (%s), using in-memory fallback: %s",
                         _sanitize_url(self._redis_url),
@@ -248,7 +267,7 @@ class GossipClient:
                 pong = await candidate.ping()
                 self._redis = candidate
                 logger.info("GossipClient Redis reconnected (%s): ping=%s", _sanitize_url(self._redis_url), pong)
-            except _OPS_ERRORS as e:
+            except _ops_error_types() as e:
                 logger.debug("GossipClient Redis retry failed (%s): %s", _sanitize_url(self._redis_url), e)
 
     async def stop(self) -> None:
@@ -258,13 +277,13 @@ class GossipClient:
             task.cancel()
             try:
                 await task
-            except (asyncio.CancelledError, *_OPS_ERRORS):
+            except (asyncio.CancelledError, *_ops_error_types()):
                 logger.debug("Gossip task did not stop cleanly during shutdown", exc_info=True)
         self._tasks.clear()
         if self._redis is not None:
             try:
                 await self._redis.aclose()
-            except _OPS_ERRORS:
+            except _ops_error_types():
                 logger.debug("Redis close failed during gossip shutdown", exc_info=True)
             self._redis = None
         async with self._mem_lock:
@@ -336,11 +355,11 @@ class GossipClient:
                             await queue.put(item)
                     else:
                         await queue.put(decoded)
-                except _OPS_ERRORS:
+                except _ops_error_types():
                     logger.debug("Error decoding gossip message for %s", topic, exc_info=True)
         except asyncio.CancelledError:
             pass
-        except _OPS_ERRORS as e:
+        except _ops_error_types() as e:
             logger.warning("GossipClient Redis subscription error for %s: %s", topic, e)
         finally:
             await _close_gossip_subscription(pubsub, sub_redis, topic)

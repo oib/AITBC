@@ -22,13 +22,9 @@ from .storage import get_session
 logger = logging.getLogger(__name__)
 
 # redis is an optional dependency (lazy-imported inside the gossip/lease
-# services); fold its error base into the ops tuple only when importable.
-try:
-    from redis.exceptions import RedisError as _RedisError
-
-    _REDIS_ERRORS: tuple[type[BaseException], ...] = (_RedisError,)
-except ImportError:
-    _REDIS_ERRORS = ()
+# services); its error base joins the ops tuple lazily via
+# _ops_error_types() (#3884) so importing redis.exceptions at module
+# top does not pull the redis-py stack into every importer.
 
 # Expected failure surface for the shutdown fallbacks below: Redis
 # transport errors via the gossip/lease services' close paths and
@@ -41,8 +37,30 @@ _OPS_ERRORS = (
     TypeError,
     AttributeError,
     RuntimeError,
-    *_REDIS_ERRORS,
 )
+
+_ops_error_types_cache: tuple[type[BaseException], ...] | None = None
+
+
+def _ops_error_types() -> tuple[type[BaseException], ...]:
+    """``_OPS_ERRORS`` plus ``redis.exceptions.RedisError`` when redis exists.
+
+    The except-clause call is evaluated only when an exception propagates,
+    and a real ``RedisError`` can only be raised by a call that already
+    imported redis (the gossip/lease services lazy-import it) — resolving
+    the type here keeps the redis-py stack out of this module's import
+    graph (#3884). Import failure degrades to the base tuple, matching an
+    environment without redis installed.
+    """
+    global _ops_error_types_cache
+    if _ops_error_types_cache is None:
+        try:
+            from redis.exceptions import RedisError
+        except ImportError:
+            _ops_error_types_cache = _OPS_ERRORS
+        else:
+            _ops_error_types_cache = _OPS_ERRORS + (RedisError,)
+    return _ops_error_types_cache
 
 
 _subscription_service: OfferSubscriptionService | None = None
@@ -177,17 +195,17 @@ async def shutdown() -> None:
     if _subscription_service is not None:
         try:
             await _subscription_service.stop_all()
-        except _OPS_ERRORS:
+        except _ops_error_types():
             logger.debug("Subscription service stop failed during shutdown", exc_info=True)
     if _gossip_client is not None:
         try:
             await _gossip_client.stop()
-        except _OPS_ERRORS:
+        except _ops_error_types():
             logger.debug("Gossip client stop failed during shutdown", exc_info=True)
         _gossip_client = None
     if _lease_tracker is not None:
         try:
             await _lease_tracker.stop()
-        except _OPS_ERRORS:
+        except _ops_error_types():
             logger.debug("Lease tracker stop failed during shutdown", exc_info=True)
         _lease_tracker = None

@@ -7,7 +7,6 @@ import time
 from typing import Any
 
 from fastapi import APIRouter, Request, WebSocket, WebSocketDisconnect
-from redis.exceptions import RedisError
 
 from aitbc.rate_limiting import client_ip_from_peer_and_headers, rate_limit
 from aitbc.security import RateLimiter
@@ -62,6 +61,29 @@ from .escrow_routes import rpc_fleet_key_accepted, rpc_peer_key_accepted
 
 router = APIRouter(prefix="", tags=["ws"])
 logger = get_logger(__name__)
+
+_redis_error_types_cache: tuple[type[BaseException], ...] | None = None
+
+
+def _redis_error_types() -> tuple[type[BaseException], ...]:
+    """``(redis.exceptions.RedisError,)`` when redis is importable, else ``()``.
+
+    Resolved lazily inside except expressions (#3884): importing
+    ``redis.exceptions`` at module top pulls the whole redis-py stack into
+    every importer. A real ``RedisError`` can only be raised by a call that
+    already imported redis, so resolving the type here keeps that cost off
+    the import path.
+    """
+    global _redis_error_types_cache
+    if _redis_error_types_cache is None:
+        try:
+            from redis.exceptions import RedisError
+        except ImportError:
+            _redis_error_types_cache = ()
+        else:
+            _redis_error_types_cache = (RedisError,)
+    return _redis_error_types_cache
+
 
 # Keyed on (node_id, chain_id): a node following several chains opens one
 # connection per chain, and keying on node_id alone dropped all but the last.
@@ -1078,7 +1100,7 @@ async def _subscribe_authorize(websocket: WebSocket, node_id: Any, chain_id: Any
             )
             await _gossip_ws_close(websocket, code=1008)
             return False
-    except (RedisError, OSError, ValueError, TypeError, RuntimeError, AttributeError, LookupError) as e:
+    except _redis_error_types() + (OSError, ValueError, TypeError, RuntimeError, AttributeError, LookupError) as e:
         logger.error("Failed to validate lease for %s: %s", node_id, e)
         await _gossip_ws_send_json(websocket, {"error": "Failed to validate lease"})
         await _gossip_ws_close(websocket, code=1011)
@@ -1175,7 +1197,7 @@ async def _subscribe_heartbeat(websocket: WebSocket, node_id: str, chain_id: str
             # is transient and must not drop live subscribers.
             try:
                 lease_expiry = await lease_tracker.get_lease_expiry(node_id, chain_id)
-            except (RedisError, OSError, ValueError, TypeError, RuntimeError, AttributeError, LookupError) as e:
+            except _redis_error_types() + (OSError, ValueError, TypeError, RuntimeError, AttributeError, LookupError) as e:
                 logger.warning("Lease revalidation failed for %s: %s", node_id, e)
                 lease_expiry = time.time() + 1
             if lease_expiry <= time.time():

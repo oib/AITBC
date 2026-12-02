@@ -52,12 +52,28 @@ MAX_STEP_RETRIES = 100
 #: yield the event loop instead of spinning synchronously.
 _RETRY_BACKOFF_BASE = 0.25
 _RETRY_BACKOFF_CAP = 5.0
-try:
-    from redis.exceptions import RedisError as _RedisError
 
-    _OPS_ERRORS += (_RedisError,)
-except ImportError:
-    pass
+_ops_error_types_cache: tuple[type[Exception], ...] | None = None
+
+
+def _ops_error_types() -> tuple[type[Exception], ...]:
+    """``_OPS_ERRORS`` plus ``redis.exceptions.RedisError`` when redis exists.
+
+    The except-clause call is evaluated only when an exception propagates,
+    and a real ``RedisError`` can only be raised by a call that already
+    imported redis (the orchestrator lazy-imports the optional client) —
+    resolving the type here keeps the redis-py stack out of this module's
+    import graph (#3884). Import failure degrades to the base tuple.
+    """
+    global _ops_error_types_cache
+    if _ops_error_types_cache is None:
+        try:
+            from redis.exceptions import RedisError
+        except ImportError:
+            _ops_error_types_cache = _OPS_ERRORS
+        else:
+            _ops_error_types_cache = _OPS_ERRORS + (RedisError,)
+    return _ops_error_types_cache
 
 
 class WorkflowStatus(StrEnum):
@@ -291,7 +307,7 @@ class WorkflowOrchestrator:
         self.redis_client = redis_client.from_url(self.redis_url)
         try:
             await self.redis_client.ping()
-        except _OPS_ERRORS as e:
+        except _ops_error_types() as e:
             # #2014: an unreachable Redis must degrade explicitly — every
             # persistence call would otherwise 500 per request. Memory-only
             # mode at least keeps the API shape honest about the warning.
@@ -478,7 +494,7 @@ class WorkflowOrchestrator:
                     if data:
                         workflows.append(WorkflowDefinition.from_dict(json.loads(data)))
                 return workflows
-            except _OPS_ERRORS as e:
+            except _ops_error_types() as e:
                 logger.error("Error listing workflows: %s", e)
                 return []
         # #3481: memory-only mode lists from the fallback store.
@@ -503,7 +519,7 @@ class WorkflowOrchestrator:
                     if data:
                         executions.append(WorkflowExecution.from_dict(json.loads(data)))
                 return executions
-            except _OPS_ERRORS as e:
+            except _ops_error_types() as e:
                 logger.error("Error listing executions: %s", e)
                 return []
         # #3481: memory-only mode lists from the fallback store. Execution
@@ -569,7 +585,7 @@ class WorkflowOrchestrator:
             execution.completed_at = datetime.now(UTC)
             await self._save_workflow_execution(execution)
             logger.info("Workflow execution %s completed successfully", execution.execution_id)
-        except _OPS_ERRORS as e:
+        except _ops_error_types() as e:
             if self._is_cancelled(execution):
                 # Cancelled mid-flight: keep the cancellation, don't
                 # rewrite it FAILED (#3479).
@@ -612,7 +628,7 @@ class WorkflowOrchestrator:
                 completed_steps.add(step.step_id)
                 execution.results[step.step_id] = step.result
                 return
-            except _OPS_ERRORS as e:
+            except _ops_error_types() as e:
                 step.error = str(e)
                 step.completed_at = datetime.now(UTC)
                 step.retry_count += 1
@@ -760,7 +776,7 @@ class WorkflowOrchestrator:
                     interrupted += 1
             if interrupted:
                 logger.warning("Failed %s workflow executions interrupted by service restart", interrupted)
-        except _OPS_ERRORS as e:
+        except _ops_error_types() as e:
             logger.error("Error loading active executions: %s", e)
 
 
