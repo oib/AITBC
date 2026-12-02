@@ -18,6 +18,16 @@ from starlette.concurrency import run_in_threadpool
 
 logger = get_logger(__name__)
 
+# #3880 (MEM-BOUNTY-TAG-1): ``Bounty.tags`` is a plain JSON column and the
+# tag filter cannot be expressed in SQL (``.contains`` renders a LIKE that
+# never matches the serialized list — see get_bounties), so a tag-filtered
+# read would otherwise materialize the entire filtered table for an
+# unauthenticated caller (GET /v1/bounty/list?tag=, 100/min). The
+# pre-filter scan is bounded to the newest ``_TAG_FILTER_SCAN_LIMIT``
+# rows; a tagged bounty older than that window will not appear in
+# tag-filtered listings — accepted narrowing, documented on the endpoint.
+_TAG_FILTER_SCAN_LIMIT = 500
+
 
 def _as_utc(dt: datetime) -> datetime:
     """Normalize a possibly-naive datetime (e.g. round-tripped through sqlite) to aware UTC."""
@@ -165,11 +175,15 @@ class BountyService:
             )
             # Tag filtering is applied in Python below: Bounty.tags is a plain
             # JSON column and .contains([tag]) renders a LIKE that can never
-            # match the serialized list (#1341). Bounty volumes are small;
-            # fetch the filtered superset and paginate after tag-matching.
+            # match the serialized list (#1341). The pre-filter scan is
+            # bounded to the newest _TAG_FILTER_SCAN_LIMIT rows (#3880) so an
+            # unauthenticated ?tag= read cannot materialize the whole table;
+            # paginate after tag-matching within that window.
             query = query.order_by(desc(Bounty.creation_time))  # type: ignore[arg-type]
             if tags:
-                rows = list((await run_in_threadpool(self.session.execute, query)).scalars().all())  # type: ignore[union-attr]
+                rows = list(
+                    (await run_in_threadpool(self.session.execute, query.limit(_TAG_FILTER_SCAN_LIMIT))).scalars().all()  # type: ignore[union-attr]
+                )
                 wanted = set(tags)
                 rows = [b for b in rows if wanted.issubset(set(b.tags or []))]
                 offset = (page - 1) * limit

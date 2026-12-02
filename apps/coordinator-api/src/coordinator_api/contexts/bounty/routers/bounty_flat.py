@@ -106,7 +106,14 @@ async def list_bounties(
     status: str | None = None,
     tag: str | None = None,
 ) -> dict[str, Any]:
-    """List bounties with optional status/tag filtering (real DB reads)"""
+    """List bounties with optional status/tag filtering (real DB reads).
+
+    ``tag`` filtering is applied in Python over the newest
+    ``_TAG_FILTER_SCAN_LIMIT`` (500) rows matching the other filters —
+    the JSON ``tags`` column cannot be filtered in SQL — so a tagged
+    bounty older than that window will not appear in tag-filtered
+    results (#3880).
+    """
     bounty_status: BountyStatus | None = None
     if status is not None:
         try:
