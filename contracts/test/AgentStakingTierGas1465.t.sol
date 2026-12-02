@@ -48,6 +48,11 @@ contract AgentStakingTierGas1465Test is Test {
         return staking.stakeOnAgent(agent, MIN_STAKE, 30 days, false);
     }
 
+    function _status(uint256 stakeId) internal view returns (AgentStaking.StakeStatus) {
+        (,,,,,,, AgentStaking.StakeStatus status,,,,,,) = staking.stakes(stakeId);
+        return status;
+    }
+
     function _complete(address staker, uint256 stakeId) internal {
         vm.prank(staker);
         staking.unbondStake(stakeId);
@@ -56,8 +61,9 @@ contract AgentStakingTierGas1465Test is Test {
     }
 
     /// agentActiveStakes must mirror every status transition: added on
-    /// stakeOnAgent, removed on unbond/slash, re-added when a slash appeal is
-    /// approved.
+    /// stakeOnAgent, removed on unbond/slash. An approved appeal refunds
+    /// the share but does NOT re-add the stake (#3532 R1: restitution,
+    /// not resurrection).
     function test_ActiveListTracksTransitions() public {
         uint256 id0 = _stake(stakerA);
         uint256 id1 = _stake(stakerB);
@@ -76,15 +82,16 @@ contract AgentStakingTierGas1465Test is Test {
         staking.slashStake(id2, 10, "test");
         assertEq(staking.getAgentActiveStakes(agent).length, 1);
 
-        // Approved appeal re-activates the stake and re-adds it.
+        // Approved appeal refunds but does not re-activate: the stake
+        // stays SLASHED and stays out of the active list.
         vm.prank(stakerA);
         staking.appealSlashing(id2, "appeal");
         vm.prank(address(this));
         staking.resolveSlashAppeal(id2, true);
         uint256[] memory active = staking.getAgentActiveStakes(agent);
-        assertEq(active.length, 2);
-        assertTrue(active[0] == id1 || active[1] == id1);
-        assertTrue(active[0] == id2 || active[1] == id2);
+        assertEq(active.length, 1);
+        assertTrue(active[0] == id1);
+        assertEq(uint256(_status(id2)), uint256(AgentStaking.StakeStatus.SLASHED));
     }
 
     /// The exploit shape: an agent accumulates far more historical stakes than

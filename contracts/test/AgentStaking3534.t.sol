@@ -205,9 +205,10 @@ contract AgentStaking3534Test is Test {
         assertEq(staking.getActiveStakes().length, 0);
     }
 
-    /// An approved appeal flips SLASHED -> ACTIVE and must re-add the stake
-    /// to the global list exactly once (the slash removed it).
-    function test_SlashAppealReaddsExactlyOnce() public {
+    /// An approved appeal refunds the escrowed share but does NOT flip
+    /// SLASHED -> ACTIVE (#3532 R1 ruling): the stake stays out of the
+    /// global active list and is never re-added.
+    function test_SlashAppealDoesNotReadd() public {
         uint256 idA = _stake(stakerA, agent, STAKE_AMOUNT);
         uint256 idB = _stake(stakerB, agent, STAKE_AMOUNT);
 
@@ -221,10 +222,10 @@ contract AgentStaking3534Test is Test {
         staking.resolveSlashAppeal(idA, true);
 
         uint256[] memory active = staking.getActiveStakes();
-        assertEq(active.length, 2);
-        assertEq(_count(active, idA), 1, "re-added stake must appear exactly once");
+        assertEq(active.length, 1);
+        assertFalse(_contains(active, idA));
         assertTrue(_contains(active, idB));
-        assertEq(uint256(_status(idA)), uint256(AgentStaking.StakeStatus.ACTIVE));
+        assertEq(uint256(_status(idA)), uint256(AgentStaking.StakeStatus.SLASHED));
     }
 
     /// End-to-end: after a mixed stake / unbond / slash / withdraw / appeal /
@@ -251,7 +252,8 @@ contract AgentStaking3534Test is Test {
         vm.prank(stakerB);
         staking.withdrawSlashedStake(idB);
 
-        // idC: slashed then appeal-approved back to ACTIVE.
+        // idC: slashed then appeal-approved -- refunded but stays SLASHED
+        // (#3532 R1: restitution, not resurrection).
         vm.prank(address(this));
         staking.slashStake(idC, 10, "test");
         vm.prank(stakerA);
@@ -266,10 +268,11 @@ contract AgentStaking3534Test is Test {
         vm.prank(address(this));
         staking.checkAndSlashAgent(agent2);
 
-        // Expected survivors: idC (re-activated) and idD only.
+        // Expected survivor: idD only -- idC stays SLASHED after the
+        // approved appeal (#3532 R1).
         uint256[] memory active = staking.getActiveStakes();
-        assertEq(active.length, 2);
-        assertTrue(_contains(active, idC));
+        assertEq(active.length, 1);
+        assertFalse(_contains(active, idC));
         assertTrue(_contains(active, idD));
         assertFalse(_contains(active, idA));
         assertFalse(_contains(active, idB));
@@ -281,7 +284,7 @@ contract AgentStaking3534Test is Test {
         for (uint256 id = 0; id < staking.stakeCounter(); id++) {
             if (_status(id) == AgentStaking.StakeStatus.ACTIVE) activeCount++;
         }
-        assertEq(activeCount, 2);
+        assertEq(activeCount, 1);
         assertEq(active.length, activeCount);
         for (uint256 i = 0; i < active.length; i++) {
             assertEq(uint256(_status(active[i])), uint256(AgentStaking.StakeStatus.ACTIVE));
