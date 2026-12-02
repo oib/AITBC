@@ -46,6 +46,14 @@ _OPS_ERRORS = (
 # Rows per keyset batch in the dispute auto-adjudication scan (#3840).
 _DISPUTE_BATCH_SIZE = 500
 
+# #3866 MEM-ADMIN-ADJUDICATE-1: bound one invocation. At most this many
+# DISPUTED payments are examined per call (the scan resumes where it left
+# off on the next call — adjudicated rows leave DISPUTED, skipped rows are
+# re-scanned), and each result list keeps only the first
+# ``_DISPUTE_RESULT_SAMPLE`` entries while the ``total_*`` counts stay exact.
+_DISPUTE_SCAN_LIMIT = 1000
+_DISPUTE_RESULT_SAMPLE = 100
+
 
 def _disputed_payment_batch(session: Session, last_id: str) -> list[JobPayment]:
     """One keyset page of DISPUTED payments, ordered by id for stable paging."""
@@ -59,6 +67,74 @@ def _disputed_payment_batch(session: Session, last_id: str) -> list[JobPayment]:
         .scalars()
         .all()
     )
+
+
+def _jobs_by_ids(session: Session, job_ids: list[str]) -> dict[str, Any]:
+    """One IN() query for a page of jobs — the batched lookup that replaced
+    the per-payment ``session.get`` in auto-adjudication (#3866)."""
+    from ...infrastructure.domain import Job
+
+    return {j.id: j for j in session.execute(select(Job).where(col(Job.id).in_(job_ids))).scalars().all()}
+
+
+async def _adjudicate_one_dispute(
+    session: Session,
+    payment_service: Any,
+    payment: JobPayment,
+    jobs_by_id: dict[str, Any],
+    evidence_map: dict[str, dict[str, Any]],
+) -> tuple[str, dict[str, Any]]:
+    """Adjudicate one DISPUTED payment from a pre-fetched page.
+
+    Returns ``(outcome, sample_entry)`` where outcome is ``"adjudicated"``,
+    ``"skipped"`` or ``"ignored"`` (evidence present but ``match`` neither
+    True nor False — the historical fall-through, counted nowhere). The
+    entry is the bounded-sample row the caller may append to its result
+    list; adjudication side effects (refund, bond slash, commit) happen
+    here exactly as the inline loop did before #3866.
+    """
+    from ...market.services.bond_slashing import BondSlashingService, SlashingCondition
+
+    job = jobs_by_id.get(payment.job_id) if payment.job_id else None
+    if not job:
+        return "skipped", {"payment_id": payment.id, "reason": "job not found"}
+
+    evidence = evidence_map.get(job.id)
+    if not evidence:
+        return "skipped", {"payment_id": payment.id, "job_id": job.id, "reason": "no spot-check evidence"}
+
+    if evidence["match"] is True:
+        return "skipped", {
+            "payment_id": payment.id,
+            "job_id": job.id,
+            "reason": "spot-check matched — manual ruling needed",
+        }
+
+    if evidence["match"] is not False:
+        return "ignored", {}
+
+    # Mismatch: auto-refund + slash
+    reason = f"Auto-adjudicated: spot-check mismatch (original={evidence['original_output_hash']}, spot={evidence['spot_output_hash']})"
+    settled = await payment_service.refund_payment(job.client_id, job.id, payment.id, reason=reason, is_admin=True)
+    if not settled:
+        return "skipped", {"payment_id": payment.id, "job_id": job.id, "reason": "refund did not settle on-chain"}
+
+    # Slash the bond if one was posted
+    if job.constraints and job.constraints.get("bond_required"):
+        await BondSlashingService(session).slash(job, SlashingCondition.FRAUD, reason)
+
+    job.payment_status = payment.status
+    session.add(job)
+    await run_in_threadpool(session.commit)
+
+    logger.info("Auto-adjudicated dispute on job %s: spot-check mismatch → refund + slash", job.id)
+    return "adjudicated", {
+        "payment_id": payment.id,
+        "job_id": job.id,
+        "outcome": "refund",
+        "bond_slashed": bool(job.constraints and job.constraints.get("bond_required")),
+        "evidence": evidence,
+    }
 
 
 @router.get("/debug-settings", summary="Debug settings")
@@ -415,12 +491,18 @@ async def auto_adjudicate_disputes(
     /disputes/{{job_id}}/resolve.
 
     Returns a summary of what was adjudicated.
+
+    Bounded per invocation (#3866 MEM-ADMIN-ADJUDICATE-1): at most a fixed
+    number of payments are examined per call — when the cap is hit
+    ``truncated`` is true and ``scanned`` reports how far the scan got;
+    call again to continue (adjudicated rows leave DISPUTED, skipped rows
+    are re-scanned). ``adjudicated``/``skipped`` carry only a bounded
+    sample of entries each — a response-shape narrowing — while
+    ``total_adjudicated``/``total_skipped`` remain exact counts.
     """
     from sqlmodel import select
-    from ...infrastructure.domain import Job
     from ...payments.acceptance import DISPUTED
     from ...payments.services.payments import PaymentService
-    from ...market.services.bond_slashing import BondSlashingService, SlashingCondition
 
     payment_service = PaymentService(session)
 
@@ -432,65 +514,51 @@ async def auto_adjudicate_disputes(
         lambda: session.execute(select(func.count()).select_from(JobPayment).where(JobPayment.status == DISPUTED)).scalar_one()
     )
 
-    adjudicated = []
-    skipped = []
+    adjudicated: list[dict[str, Any]] = []
+    skipped: list[dict[str, Any]] = []
+    adjudicated_total = 0
+    skipped_total = 0
+    scanned = 0
 
     last_id = ""
-    while True:
+    while scanned < _DISPUTE_SCAN_LIMIT:
         batch = await run_in_threadpool(_disputed_payment_batch, session, last_id)
         if not batch:
             break
         last_id = batch[-1].id
+
+        # Batch the per-row lookups (#3866): one IN() query for the jobs and
+        # one for the completed shadow jobs replaces the previous
+        # session.get + get_dispute_evidence pair per payment.
+        job_ids = list(dict.fromkeys(p.job_id for p in batch if p.job_id))
+        jobs_by_id: dict[str, Any] = await run_in_threadpool(_jobs_by_ids, session, job_ids) if job_ids else {}
+        evidence_map = await run_in_threadpool(payment_service.get_dispute_evidence_map, list(jobs_by_id))
+
         for payment in batch:
-            job = await run_in_threadpool(session.get, Job, payment.job_id) if payment.job_id else None
-            if not job:
-                skipped.append({"payment_id": payment.id, "reason": "job not found"})
-                continue
+            if scanned >= _DISPUTE_SCAN_LIMIT:
+                break
+            scanned += 1
+            outcome, entry = await _adjudicate_one_dispute(session, payment_service, payment, jobs_by_id, evidence_map)
+            if outcome == "adjudicated":
+                adjudicated_total += 1
+                if len(adjudicated) < _DISPUTE_RESULT_SAMPLE:
+                    adjudicated.append(entry)
+            elif outcome == "skipped":
+                skipped_total += 1
+                if len(skipped) < _DISPUTE_RESULT_SAMPLE:
+                    skipped.append(entry)
 
-            evidence = await run_in_threadpool(payment_service.get_dispute_evidence, job.id)
-            if not evidence:
-                skipped.append({"payment_id": payment.id, "job_id": job.id, "reason": "no spot-check evidence"})
-                continue
-
-            if evidence["match"] is True:
-                skipped.append(
-                    {"payment_id": payment.id, "job_id": job.id, "reason": "spot-check matched — manual ruling needed"}
-                )
-                continue
-
-            if evidence["match"] is False:
-                # Mismatch: auto-refund + slash
-                reason = f"Auto-adjudicated: spot-check mismatch (original={evidence['original_output_hash']}, spot={evidence['spot_output_hash']})"
-                settled = await payment_service.refund_payment(job.client_id, job.id, payment.id, reason=reason, is_admin=True)
-                if not settled:
-                    skipped.append({"payment_id": payment.id, "job_id": job.id, "reason": "refund did not settle on-chain"})
-                    continue
-
-                # Slash the bond if one was posted
-                if job.constraints and job.constraints.get("bond_required"):
-                    await BondSlashingService(session).slash(job, SlashingCondition.FRAUD, reason)
-
-                job.payment_status = payment.status
-                session.add(job)
-                await run_in_threadpool(session.commit)
-
-                adjudicated.append(
-                    {
-                        "payment_id": payment.id,
-                        "job_id": job.id,
-                        "outcome": "refund",
-                        "bond_slashed": bool(job.constraints and job.constraints.get("bond_required")),
-                        "evidence": evidence,
-                    }
-                )
-                logger.info("Auto-adjudicated dispute on job %s: spot-check mismatch → refund + slash", job.id)
+        if scanned >= _DISPUTE_SCAN_LIMIT:
+            break
 
     return {
         "adjudicated": adjudicated,
         "skipped": skipped,
         "total_disputed": total_disputed,
-        "total_adjudicated": len(adjudicated),
-        "total_skipped": len(skipped),
+        "total_adjudicated": adjudicated_total,
+        "total_skipped": skipped_total,
+        "scanned": scanned,
+        "truncated": scanned >= _DISPUTE_SCAN_LIMIT,
     }
 
 
