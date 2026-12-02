@@ -13,6 +13,7 @@ if the TCP mesh is ever re-enabled, its intake must not be weaker than REST.
 import asyncio
 import json
 import os
+import time
 from collections.abc import Callable
 from typing import Any, cast
 
@@ -74,6 +75,9 @@ class P2PNetworkService:
         self._stop_event = asyncio.Event()
         self.active_connections: dict[str, asyncio.StreamWriter] = {}
         self.connected_endpoints: set[tuple[str, int]] = set()
+        # peer_id -> claimed island_id, recorded at handshake so
+        # _close_stream can undo island_manager.add_island_peer (#3877).
+        self._peer_islands: dict[str, str] = {}
         # #1630: inbound connections still in handshake hold an FD but are not
         # yet in active_connections — count them per source IP so a pre-auth
         # flood cannot bypass the per-IP/total caps.
@@ -180,6 +184,7 @@ class P2PNetworkService:
                 logger.debug("p2p writer close failed: %s", type(e).__name__)
         self.active_connections.clear()
         self.connected_endpoints.clear()
+        self._peer_islands.clear()
         if self._server:
             self._server.close()  # noqa: unawaited-async — asyncio.Server.close() is synchronous
             await self._server.wait_closed()
@@ -234,6 +239,11 @@ class P2PNetworkService:
 
     def _collect_unseen_mempool_txs(self, mempool: Any) -> list[Any]:
         """Pending tx contents not yet seen by ``self.seen_txs`` (marks them seen)."""
+        # Same bound as the inbound relay path (#3877): without it the
+        # outbound dedup set grows forever since _mempool_sync_loop adds a
+        # (chain_id, tx_hash) entry for every pending tx every second.
+        if len(getattr(self, "seen_txs", ())) >= 200_000:
+            self.seen_txs.clear()
         txs_to_broadcast = []
         if hasattr(mempool, "_transactions"):
             with mempool._lock:
@@ -320,6 +330,7 @@ class P2PNetworkService:
     async def _dial_peer(self, host: str, port: int) -> None:
         """Attempt to establish an outbound TCP connection to a peer"""
         endpoint = (host, port)
+        writer: asyncio.StreamWriter | None = None
         try:
             reader, writer = await asyncio.open_connection(host, port)
             logger.info("Successfully dialed outbound peer at %s:%s", host, port)
@@ -344,6 +355,17 @@ class P2PNetworkService:
         except ConnectionRefusedError:
             logger.debug("Peer %s:%s refused connection (offline?)", host, port)
         except (OSError, RuntimeError, ValueError, TypeError, KeyError, AttributeError) as e:
+            # #3877: a failed handshake send used to leave the endpoint in
+            # connected_endpoints (peer skipped forever) AND leak the open
+            # writer FD. Discard + close on any post-connect failure.
+            self.connected_endpoints.discard(endpoint)
+            if writer is not None:
+                writer.close()  # noqa: unawaited-async — StreamWriter.close/Event.set are synchronous
+                try:
+                    await writer.wait_closed()
+                # intentional silent cleanup
+                except Exception as close_err:  # noqa: BLE001,S110 - connection teardown
+                    logger.debug("dial peer writer close failed: %s", type(close_err).__name__)
             logger.debug("Failed to dial peer %s:%s: %s", host, port, e)
 
     def _prune_peer_session_state(self, peer_id: str | None) -> None:
@@ -501,7 +523,15 @@ class P2PNetworkService:
         peer_protocol_version = peer["protocol_version"]
         peer_block_height = peer["block_height"]
         peer_block_range = peer["block_range"]
-        # v0.6.2: Track legacy peers (protocol_version < 2)
+        if peer_block_height > 0:
+            logger.debug("Peer %s block_height=%s", peer_node_id, peer_block_height)
+        if peer_node_id in self.active_connections:
+            logger.info("Already connected to node %s. Dropping duplicate inbound.", peer_node_id)
+            writer.close()  # noqa: unawaited-async — StreamWriter.close/Event.set are synchronous
+            return
+        # v0.6.2: Track legacy peers (protocol_version < 2). Added only
+        # after the duplicate check so rejected peers cannot mint
+        # _legacy_peers entries (#3877).
         if peer_protocol_version < self._protocol_version:
             self._legacy_peers.add(peer_node_id)
             logger.info(
@@ -510,12 +540,6 @@ class P2PNetworkService:
                 peer_protocol_version,
                 self._protocol_version,
             )
-        if peer_block_height > 0:
-            logger.debug("Peer %s block_height=%s", peer_node_id, peer_block_height)
-        if peer_node_id in self.active_connections:
-            logger.info("Already connected to node %s. Dropping duplicate inbound.", peer_node_id)
-            writer.close()  # noqa: unawaited-async — StreamWriter.close/Event.set are synchronous
-            return
         self.active_connections[peer_node_id] = writer
         remote_ip = addr[0]
         endpoint = (remote_ip, peer_listen_port)
@@ -535,6 +559,7 @@ class P2PNetworkService:
                     has_state=True,
                 )
             if self.island_manager and peer_island_id:
+                self._peer_islands[peer_node_id] = peer_island_id
                 self.island_manager.add_island_peer(peer_island_id, peer_node_id)
             if self.hub_manager:
                 from .network.hub_manager import PeerInfo
@@ -548,7 +573,10 @@ class P2PNetworkService:
                         is_hub=peer_is_hub,
                         public_address=peer_public_address,
                         public_port=peer_public_port,
-                        last_seen=asyncio.get_event_loop().time(),
+                        # Wall clock: HubManager cleanup compares against
+                        # time.time() — a monotonic stamp here made every
+                        # peer look instantly stale (#3877).
+                        last_seen=time.time(),
                     )
                 )
             reply_handshake = {
@@ -574,6 +602,7 @@ class P2PNetworkService:
             # caps (AUDIT-BN-P2P-INBOUND-FAILED-HANDSHAKE-LEAKS-SLOT-1).
             self.active_connections.pop(peer_node_id, None)
             self.connected_endpoints.discard(endpoint)
+            self._peer_islands.pop(peer_node_id, None)
             self._prune_peer_session_state(peer_node_id)
             if self.island_manager and peer_island_id:
                 self.island_manager.remove_island_peer(peer_island_id, peer_node_id)
@@ -622,14 +651,6 @@ class P2PNetworkService:
         if not peer_id or peer_id == self.node_id:
             logger.warning("Invalid handshake reply from %s. Closing.", addr)
             return None
-        # v0.6.2: Track legacy peers
-        if peer_protocol_version < self._protocol_version:
-            self._legacy_peers.add(peer_id)
-            logger.info(
-                "Peer %s using legacy protocol v%s — batching/prioritization disabled",
-                peer_id,
-                peer_protocol_version,
-            )
         if peer_chain_id and self.chain_id and (peer_chain_id != self.chain_id):
             logger.warning(
                 "Peer %s chain_id mismatch: %s != %s. Closing connection.",
@@ -641,6 +662,15 @@ class P2PNetworkService:
         if peer_id in self.active_connections:
             logger.info("Already connected to node %s. Closing duplicate outbound.", peer_id)
             return None
+        # v0.6.2: Track legacy peers — only after every early-return above
+        # so rejected replies cannot mint _legacy_peers entries (#3877).
+        if peer_protocol_version < self._protocol_version:
+            self._legacy_peers.add(peer_id)
+            logger.info(
+                "Peer %s using legacy protocol v%s — batching/prioritization disabled",
+                peer_id,
+                peer_protocol_version,
+            )
         self.active_connections[peer_id] = writer
         self._register_outbound_peer(
             peer_id, message, addr, peer_island_id, peer_is_hub, peer_chain_id, peer_block_height, peer_block_range
@@ -678,6 +708,7 @@ class P2PNetworkService:
                 has_state=True,
             )
         if self.island_manager and peer_island_id:
+            self._peer_islands[peer_id] = peer_island_id
             self.island_manager.add_island_peer(peer_island_id, peer_id)
         if self.hub_manager:
             from .network.hub_manager import PeerInfo
@@ -691,7 +722,8 @@ class P2PNetworkService:
                     is_hub=peer_is_hub,
                     public_address=message.get("public_address"),
                     public_port=message.get("public_port"),
-                    last_seen=asyncio.get_event_loop().time(),
+                    # Wall clock to match HubManager cleanup (#3877).
+                    last_seen=time.time(),
                 )
             )
 
@@ -861,7 +893,16 @@ class P2PNetworkService:
         logger.info("Connection closed to %s", peer_id or addr)
         if peer_id and peer_id in self.active_connections:
             del self.active_connections[peer_id]
+        # #3877: HubManager.start() is never invoked, so its cleanup loops
+        # are dead code — disconnect is the only reliable teardown. Undo
+        # the handshake-time registrations or peer_registry /
+        # island_peers grow forever with attacker-claimed ids.
+        peer_island_id = self._peer_islands.pop(peer_id, None) if peer_id else None
         self._prune_peer_session_state(peer_id)
+        if peer_id and self.island_manager and peer_island_id:
+            self.island_manager.remove_island_peer(peer_island_id, peer_id)
+        if peer_id and self.hub_manager:
+            self.hub_manager.unregister_peer(peer_id)
         if self._peer_disconnect_callback and peer_id:
             try:
                 self._peer_disconnect_callback(peer_id, chain_id=self.chain_id or None)
