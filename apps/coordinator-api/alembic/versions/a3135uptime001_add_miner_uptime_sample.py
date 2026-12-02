@@ -1,7 +1,7 @@
 """add miner_uptime_sample table
 
 Revision ID: a3135uptime001
-Revises: d2995pdup001
+Revises: j4k5l6m7n8o9
 Create Date: 2026-11-26 12:00:00.000000+00:00
 
 #3135 (REP-UPTIME-1): the reputation derivation's ``uptime`` subscore was a
@@ -25,7 +25,7 @@ import sqlalchemy as sa
 
 # revision identifiers, used by Alembic.
 revision: str = "a3135uptime001"
-down_revision: str | Sequence[str] | None = "d2995pdup001"
+down_revision: str | Sequence[str] | None = "j4k5l6m7n8o9"
 branch_labels: str | Sequence[str] | None = None
 depends_on: str | Sequence[str] | None = None
 
