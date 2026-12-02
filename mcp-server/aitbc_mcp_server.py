@@ -33,6 +33,7 @@ import shlex
 import socket
 import subprocess
 import sys
+import tempfile
 import time
 from pathlib import Path
 from typing import Any, Literal
@@ -769,10 +770,12 @@ def _execution_context(host: str) -> dict[str, str]:
 # MEM-LATENT-BOUNDS-1 (#3860): ``subprocess.run(capture_output=True)``
 # buffered unbounded stdout/stderr — a runaway remote command could grow
 # the MCP server's heap without limit (the scratch-read tool already caps
-# at SCRATCH_READ_MAX_BYTES). Captured streams are truncated to a bounded
-# head+tail before entering the result envelope; the JSON-parse path in
-# _run_aitbc_cli is unaffected because an over-cap stream can no longer
-# parse anyway. Env-overridable per deployment.
+# at SCRATCH_READ_MAX_BYTES). #3889 moved the subprocess layer to temp-file
+# redirect + capped read-back so the transient buffer is bounded too;
+# captured streams are still truncated to a bounded head+tail before
+# entering the result envelope; the JSON-parse path in _run_aitbc_cli is
+# unaffected because an over-cap stream can no longer parse anyway.
+# Env-overridable per deployment.
 COMMAND_OUTPUT_MAX_BYTES = int(os.getenv("AITBC_MCP_OUTPUT_MAX_BYTES", str(4 * 1024 * 1024)))
 
 _OUTPUT_TRUNCATION_MARKER = b"\n...[output truncated]...\n"
@@ -889,7 +892,14 @@ def _result_status(result: dict[str, Any]) -> dict[str, Any]:
     return result
 
 
-def _timeout_result(context: dict[str, str], command: str, timeout: int, e: subprocess.TimeoutExpired) -> dict[str, Any]:
+def _timeout_result(
+    context: dict[str, str],
+    command: str,
+    timeout: int,
+    e: subprocess.TimeoutExpired,
+    *,
+    truncated: bool = False,
+) -> dict[str, Any]:
     stderr_parts = [f"timeout after {timeout}s"]
     partial_err, err_trunc = _cap_output(_decode_partial(e.stderr))
     if partial_err.strip():
@@ -903,7 +913,7 @@ def _timeout_result(context: dict[str, str], command: str, timeout: int, e: subp
         "stdout": stdout,
         "stderr": "\n".join(stderr_parts),
     }
-    if out_trunc or err_trunc:
+    if out_trunc or err_trunc or truncated:
         result["output_truncated"] = True
     return result
 
@@ -935,12 +945,77 @@ def _split_posix_prefix(command: str) -> tuple[dict[str, str], str | None, list[
     return env, cwd, argv
 
 
-def _command_result(context: dict[str, str], command: str, returncode: int, stdout: Any, stderr: Any) -> dict[str, Any]:
+def _read_capped(stream: Any, max_bytes: int | None = None) -> tuple[str, bool]:
+    """Read a temp file back as ``(text, truncated)`` keeping head and tail.
+
+    #3889: the subprocess layer now redirects stdout/stderr to unlinked temp
+    files so a runaway command cannot grow the MCP server's heap before the
+    envelope cap applies. Only ``max_bytes`` are read back — head half, tail
+    half, ``_OUTPUT_TRUNCATION_MARKER`` between — matching ``_cap_output``'s
+    shape so the retained-envelope cap stays the second layer.
+    """
+    limit = COMMAND_OUTPUT_MAX_BYTES if max_bytes is None else max_bytes
+    size = os.fstat(stream.fileno()).st_size
+    stream.seek(0)
+    if size <= limit:
+        return stream.read().decode("utf-8", errors="replace"), False
+    budget = max(0, limit - len(_OUTPUT_TRUNCATION_MARKER))
+    head_len = budget // 2
+    tail_len = budget - head_len
+    head = stream.read(head_len)
+    stream.seek(max(0, size - tail_len) if tail_len else size)
+    tail = stream.read(tail_len) if tail_len else b""
+    return (head + _OUTPUT_TRUNCATION_MARKER + tail).decode("utf-8", errors="replace"), True
+
+
+def _run_captured(cmd: list[str], run_kwargs: dict[str, Any]) -> tuple[subprocess.CompletedProcess, bool]:
+    """``subprocess.run`` with stdout/stderr redirected to temp files (#3889).
+
+    Returns ``(CompletedProcess, output_truncated)``. On the file path the
+    child's full output never enters the heap: ``.stdout``/``.stderr`` are
+    populated with the capped head+tail text and the truncation flag is set.
+    When the callee returns captured text directly (e.g. tests stubbing
+    ``subprocess.run``), the flag is False and ``_cap_output`` in
+    ``_command_result`` remains the capping layer. On ``TimeoutExpired`` the
+    temp files still hold the partial output — it is read back (capped) onto
+    the exception so ``_timeout_result`` keeps its SM-09 partial-output
+    behaviour; exception-supplied partials are never overwritten.
+    """
+    with tempfile.TemporaryFile() as out_f, tempfile.TemporaryFile() as err_f:
+        try:
+            res = subprocess.run(cmd, stdout=out_f, stderr=err_f, **run_kwargs)
+        except subprocess.TimeoutExpired as e:
+            out_text, out_trunc = _read_capped(out_f)
+            err_text, err_trunc = _read_capped(err_f)
+            if out_text:
+                e.output = out_text
+            if err_text:
+                e.stderr = err_text
+            e.output_truncated = out_trunc or err_trunc
+            raise
+        if res.stdout is None and res.stderr is None:
+            res.stdout, out_trunc = _read_capped(out_f)
+            res.stderr, err_trunc = _read_capped(err_f)
+            return res, out_trunc or err_trunc
+        return res, False
+
+
+def _command_result(
+    context: dict[str, str],
+    command: str,
+    returncode: int,
+    stdout: Any,
+    stderr: Any,
+    *,
+    truncated: bool | None = None,
+) -> dict[str, Any]:
     """Build a capped command-result envelope and stamp its status.
 
     Both ``_run_remote`` branches funnel through here so the output cap
     (#3860) and ``_result_status`` stamping apply identically to local and
     ssh executions — and so ``_run_remote`` stays under the C901 ceiling.
+    ``truncated`` carries the subprocess-layer flag (#3889); ``None`` lets
+    ``_cap_output`` decide (stubbed/direct callers).
     """
     capped_out, out_trunc = _cap_output(stdout)
     capped_err, err_trunc = _cap_output(stderr)
@@ -951,7 +1026,8 @@ def _command_result(context: dict[str, str], command: str, returncode: int, stdo
         "stdout": capped_out,
         "stderr": capped_err,
     }
-    if out_trunc or err_trunc:
+    is_truncated = out_trunc or err_trunc or bool(truncated)
+    if is_truncated:
         result["output_truncated"] = True
     return _result_status(result)
 
@@ -984,19 +1060,21 @@ def _run_remote(host: str, command: str, timeout: int = 60, stdin_text: str | No
         if env:
             child_env = {**os.environ, **env}
         try:
-            res = subprocess.run(
+            res, output_truncated = _run_captured(
                 argv,
-                capture_output=True,
-                text=True,
-                timeout=timeout,
-                shell=False,
-                env=child_env,
-                cwd=cwd,
-                **_stdin_run_kwargs(stdin_text),
+                {
+                    "timeout": timeout,
+                    "shell": False,
+                    "env": child_env,
+                    "cwd": cwd,
+                    **_stdin_run_kwargs(stdin_text),
+                },
             )
-            return _command_result(context, command, res.returncode, res.stdout, res.stderr)
+            return _command_result(context, command, res.returncode, res.stdout, res.stderr, truncated=output_truncated)
         except subprocess.TimeoutExpired as e:
-            return _result_status(_timeout_result(context, command, timeout, e))
+            return _result_status(
+                _timeout_result(context, command, timeout, e, truncated=getattr(e, "output_truncated", False))
+            )
         except FileNotFoundError as e:
             return _result_status(
                 {
@@ -1022,10 +1100,10 @@ def _run_remote(host: str, command: str, timeout: int = 60, stdin_text: str | No
 
     cmd = ["ssh"] + _ssh_opts(host) + [context["target"], "--", command]
     try:
-        res = subprocess.run(cmd, capture_output=True, text=True, timeout=timeout, **_stdin_run_kwargs(stdin_text))
-        return _command_result(context, command, res.returncode, res.stdout, res.stderr)
+        res, output_truncated = _run_captured(cmd, {"timeout": timeout, **_stdin_run_kwargs(stdin_text)})
+        return _command_result(context, command, res.returncode, res.stdout, res.stderr, truncated=output_truncated)
     except subprocess.TimeoutExpired as e:
-        return _result_status(_timeout_result(context, command, timeout, e))
+        return _result_status(_timeout_result(context, command, timeout, e, truncated=getattr(e, "output_truncated", False)))
     except FileNotFoundError:
         return _result_status(
             {
