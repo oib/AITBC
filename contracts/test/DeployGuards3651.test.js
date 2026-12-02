@@ -7,19 +7,23 @@
  * deployer is no longer an authorizedVerifier and fail loudly if not;
  * (d) stop recording an owner for the non-Ownable verifiers. Reverting
  * any of these removes the markers and fails the suite.
+ *
+ * Reads deploy-money-sepolia.js + deploy-money-sepolia-lib.js concatenated
+ * (post-#3514 restructure — validator composition adaptation).
  */
 import { expect } from "chai";
 import fs from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 
-const file = path.resolve(
-  path.dirname(fileURLToPath(import.meta.url)),
-  "..",
-  "scripts",
-  "deploy-money-sepolia.js"
-);
-const src = fs.readFileSync(file, "utf8");
+// Validator composition note (#3514×#3651): #3514 split the deploy logic
+// into deploy-money-sepolia-lib.js, so this pin reads script + lib
+// concatenated — the assertions are file-location-blind markers, and the
+// restructure must not be able to dodge them by moving code across the seam.
+const here = path.dirname(fileURLToPath(import.meta.url));
+const src = ["deploy-money-sepolia.js", "deploy-money-sepolia-lib.js"]
+  .map((f) => fs.readFileSync(path.resolve(here, "..", "scripts", f), "utf8"))
+  .join("\n");
 
 describe("DeployGuards3651 ZK deployer admin removal", function () {
   it("plans removeAuthorizedVerifier(deployer) inside the ZKReceiptVerifier case", function () {
