@@ -113,6 +113,12 @@ class TestExplorerPublic:
             "price": 0.24,
             "completed_at": 1700000000,
             "started_at": 1699999988,
+            # #3879: heavy/sensitive fields that must not reach the
+            # unauthenticated listing — they stay on the owner-gated route.
+            "signature": "ab" * 64,
+            "attestations": ["cd" * 64],
+            "zk_proof": {"pi_a": ["huge"], "pi_b": ["proof"], "pi_c": ["blob"]},
+            "internal_note": "not part of the public contract",
             "metadata": {
                 "job_payload": {"prompt": "secret client prompt"},
                 "job_constraints": {"gpu": "h100", "internal": "spec"},
@@ -138,6 +144,27 @@ class TestExplorerPublic:
         assert "result" not in meta
         assert meta["metrics"]["units"] == 12.0
         assert item["payload"]["price"] == 0.24
+        # #3879: the listing projects a fixed field set — signatures,
+        # attestations, zk_proof and unknown keys never leave the service.
+        served = item["payload"]
+        for heavy in ("signature", "attestations", "zk_proof", "internal_note"):
+            assert heavy not in served
+        assert set(served) <= {
+            "version",
+            "receipt_id",
+            "job_id",
+            "provider",
+            "client",
+            "status",
+            "units",
+            "unit_type",
+            "unit_price",
+            "price",
+            "completed_at",
+            "started_at",
+            "zk_status",
+            "metadata",
+        }
         # the stored row is untouched — only the served copy is sanitized
         from sqlmodel import select
 
