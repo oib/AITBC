@@ -328,6 +328,17 @@ class _PbftBaseMixin:
         for nv_key in [k for k in self._new_views if _int_key_seq(f"{k[0]}:{k[1]}") < sequence]:
             self._new_views.pop(nv_key, None)
 
+        # #3814: the local vote markers share the buckets' lifetime — they
+        # only dedupe this node's own prepare/commit for in-flight heights,
+        # so entries below the executed sequence can never be consulted
+        # again and grew one key per height forever (~200-300 B/height
+        # across both sets). Their absence at executed heights is the same
+        # state a restarted node is always in, which the network tolerates.
+        for key in [k for k in self._local_prepared if _int_key_seq(k) < sequence]:
+            self._local_prepared.discard(key)
+        for key in [k for k in self._local_committed if _int_key_seq(k) < sequence]:
+            self._local_committed.discard(key)
+
     def _adopt_round_as_view(self, view: int) -> None:
         """Move to the round the network is in, keeping the messages for it.
 
