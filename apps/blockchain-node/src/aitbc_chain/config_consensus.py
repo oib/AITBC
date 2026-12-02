@@ -8,6 +8,15 @@ from pydantic import BaseModel, Field
 from .config_env import UC_TIMING_MARGIN_SECONDS
 
 
+# #2169/#3822: the slashing-history retention caps are part of the shipped
+# consensus configuration, not fleet-local tunables that happen to be set on
+# some nodes. Keep the defaults named so the runtime fallback in slashing.py
+# cannot silently revert to the pre-#2169 unbounded zero when a settings
+# attribute is absent. Zero remains the explicit unbounded opt-out.
+DEFAULT_SLASHING_MAX_EVENTS_PER_HEIGHT = 8
+DEFAULT_SLASHING_HISTORY_PERSIST_MAX_PER_VALIDATOR = 1000
+
+
 # Flags that only take effect with the vote-journal master on (#1281/#1301/#1306).
 _JOURNAL_DEPENDENT_FLAGS = (
     "vote_journal_justification_enabled",
@@ -272,7 +281,7 @@ class ConsensusConfig(BaseModel):
     # history to 67 MB (30,245 events at one height) and stalled the RPC
     # worker. Bounded by default since #2169 (0 = unbounded, the legacy opt-out); the
     # cap applies on record and when a persisted history is loaded.
-    slashing_max_events_per_height: int = 8
+    slashing_max_events_per_height: int = DEFAULT_SLASHING_MAX_EVENTS_PER_HEIGHT
     # #2130: verify equivocation evidence before it is recorded or levied. When
     # armed, an equivocation claim is admitted only if its two signatures verify
     # against the accused (same height/round, differing hashes, signer == accused),
@@ -286,7 +295,7 @@ class ConsensusConfig(BaseModel):
     # Bounded by default since #2169 (0 = unbounded, the legacy opt-out). An existing
     # oversized blob is compacted on the first persist after the bound applies;
     # nothing is pruned while this is 0.
-    slashing_history_persist_max_per_validator: int = 1000
+    slashing_history_persist_max_per_validator: int = DEFAULT_SLASHING_HISTORY_PERSIST_MAX_PER_VALIDATOR
     # U2 failure-evidence window for cross-round signing: after observing a
     # later-round attest_request at the same height, the locked round's
     # gates window must fully elapse before a rival hash may be signed.
