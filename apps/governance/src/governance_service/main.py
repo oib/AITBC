@@ -221,6 +221,12 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
             drift,
         )
     sweep_task = asyncio.create_task(_proposal_expiry_loop())
+    # MEM-GOV-CLIENT-LEAK-1 (#3893): one shared BlockchainClient for every
+    # request — building it per request leaked an httpx.AsyncClient (fds,
+    # connection pool) per chain-touching call. Closed in the finally below.
+    from .clients.blockchain import BlockchainClient
+
+    app.state.blockchain_client = BlockchainClient(rpc_url=settings.blockchain_rpc_url)
     try:
         yield
     finally:
@@ -229,6 +235,9 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
             await sweep_task
         except asyncio.CancelledError:
             pass
+        client = getattr(app.state, "blockchain_client", None)
+        if client is not None:
+            await client.aclose()
         logger.info("Shutting down Governance Service")
 
 
@@ -312,13 +321,35 @@ def governance_status() -> dict[str, Any]:
     }
 
 
-async def get_governance_service(session: Annotated[AsyncSession, Depends(get_session_dep)]) -> GovernanceService:
-    """Get governance service instance"""
-    from .clients.blockchain import BlockchainClient
-    from .config import settings
+async def get_governance_service(
+    request: Request,
+    session: Annotated[AsyncSession, Depends(get_session_dep)],
+) -> GovernanceService:
+    """Get governance service instance.
 
-    blockchain_client = BlockchainClient(rpc_url=settings.blockchain_rpc_url)
-    return GovernanceService(session, blockchain_client=blockchain_client)
+    MEM-GOV-CLIENT-LEAK-1 (#3893): the BlockchainClient — and the
+    httpx.AsyncClient it lazily opens — is shared app-wide (created by the
+    lifespan, closed on shutdown) instead of built per request. GovernanceService
+    itself stays per-request: it only wraps the session plus the shared client.
+    """
+    client = getattr(request.app.state, "blockchain_client", None)
+    if client is None:
+        # Lifespan never ran (bare TestClient / direct ASGI): fall back to
+        # building once and parking it on app.state so subsequent requests
+        # still share — the lock keeps concurrent first-requests from
+        # building two.
+        lock = getattr(request.app.state, "blockchain_client_lock", None)
+        if lock is None:
+            lock = asyncio.Lock()
+            request.app.state.blockchain_client_lock = lock
+        async with lock:
+            client = getattr(request.app.state, "blockchain_client", None)
+            if client is None:
+                from .clients.blockchain import BlockchainClient
+
+                client = BlockchainClient(rpc_url=settings.blockchain_rpc_url)
+                request.app.state.blockchain_client = client
+    return GovernanceService(session, blockchain_client=client)
 
 
 @app.get("/v1/governance/profiles")
