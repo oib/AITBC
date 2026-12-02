@@ -11,6 +11,7 @@ import hashlib
 from decimal import Decimal
 
 import pytest
+from sqlalchemy import event
 from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
 
 from poolhub.models import Base, Miner, MinerStatus
@@ -93,3 +94,37 @@ class TestActiveMinerFreshness:
             await s.commit()
             miners = await repo.list_active_miners()
             assert {m.miner_id for m, _s, _sc in miners} == {"m-1"}
+
+    @pytest.mark.asyncio
+    async def test_freshness_predicate_pushed_to_sql(self):
+        """#3844: stale miners must be filtered in SQL, not materialized and
+        looped over in Python — POST /v1/miners/register is anonymous, so the
+        miners table can grow without bound and every /v1/match paid
+        O(all miners) ORM materialization."""
+        engine = create_async_engine("sqlite+aiosqlite:///:memory:")
+        statements: list[str] = []
+
+        def _capture(conn, cursor, statement, parameters, context, executemany):
+            statements.append(statement)
+
+        event.listen(engine.sync_engine, "before_cursor_execute", _capture)
+        try:
+            async with engine.begin() as conn:
+                await conn.run_sync(Base.metadata.create_all)
+            factory = async_sessionmaker(engine, expire_on_commit=False)
+            async with factory() as s:
+                repo = MinerRepository(s, FakeRedis())
+                s.add(_miner("fresh", last_seen_at=dt.datetime.now(dt.UTC)))
+                await s.commit()
+                statements.clear()
+                miners = await repo.list_active_miners()
+            assert {m.miner_id for m, _s, _sc in miners} == {"fresh"}
+            join_selects = [st for st in statements if st.lstrip().upper().startswith("SELECT") and "miner_status" in st]
+            assert join_selects, "expected the miners/miner_status join query"
+            sql = join_selects[-1].lower()
+            assert "where" in sql
+            assert "last_seen_at" in sql
+            assert "last_heartbeat_at" in sql
+        finally:
+            event.remove(engine.sync_engine, "before_cursor_execute", _capture)
+            await engine.dispose()
