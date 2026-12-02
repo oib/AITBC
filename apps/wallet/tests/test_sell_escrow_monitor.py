@@ -183,6 +183,17 @@ def _install_chain_stubs(monkeypatch: pytest.MonkeyPatch, state: dict) -> None:
     monkeypatch.setattr(sellmon, "get_eth_prices_fresh", lambda: _coro(_fresh_feed()))
     monkeypatch.setattr(sellmon, "_db_initialized", False)
 
+    async def _no_seal_block(height: int):
+        return None
+
+    # #3360: the seal-time block read is a new RPC seam — stub it dead by
+    # default so legacy pins keep the processing-clock fallback on every
+    # host. An unstubbed httpx call to the "localhost:0" dead URL is NOT
+    # dead on live nodes: httpx treats port 0 as falsy and connects to
+    # port 80, which proxies the real chain RPC there. The #3360 pins
+    # override this per-test with explicit block fixtures.
+    monkeypatch.setattr(ses, "_fetch_block_by_height", _no_seal_block)
+
 
 @pytest.fixture
 def sell_env(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
@@ -496,10 +507,20 @@ class TestQuoteAndLockMatching:
         assert row["status"] == "releasing"
 
     @pytest.mark.asyncio
-    async def test_lock_on_expired_quote_requotes(self, sell_env):
+    async def test_lock_on_expired_quote_requotes(self, sell_env, monkeypatch):
         quote_id = _insert_quote(expired=True)
         sell_env["transfers"] = [_lock_tx(quote_id)]
 
+        # #3360: expiry is judged at seal time — pin the seal AFTER the
+        # quote's expiry so the requote fires via the primary seal-time
+        # path end-to-end, not the unprovable-seal processing-clock
+        # fallback the sell_env default provides.
+        seal_ts = datetime.now(UTC).isoformat()
+
+        async def _block(height):
+            return {"height": height, "hash": "0x" + "bb" * 32, "timestamp": seal_ts}
+
+        monkeypatch.setattr(ses, "_fetch_block_by_height", _block)
         result = await sellmon.poll_sells_once()
         assert result["recorded"] == 1
         row = get_sell_lock_by_ait_tx_hash("0x" + "aa" * 32)
@@ -507,6 +528,31 @@ class TestQuoteAndLockMatching:
         assert row["eth_amount"] is not None
         assert row["status"] == "releasing"
         assert get_sell_quote(quote_id)["status"] == "expired"
+
+        await _prove_release_sent(sell_env, "0x" + "aa" * 32)
+        assert get_sell_lock_by_ait_tx_hash("0x" + "aa" * 32)["status"] == "released"
+
+    @pytest.mark.asyncio
+    async def test_lock_sealed_before_expiry_keeps_quote_rate(self, sell_env, monkeypatch):
+        """#3360 e2e: a lock sealed before expires_at honors the quoted
+        rate however late processing runs — no requote, release proceeds."""
+        quote_id = _insert_quote(expired=True)
+        sell_env["transfers"] = [_lock_tx(quote_id)]
+
+        # Sealed 2h ago — before the quote's 60s-past expiry.
+        seal_ts = (datetime.now(UTC) - timedelta(hours=2)).isoformat()
+
+        async def _block(height):
+            return {"height": height, "hash": "0x" + "bb" * 32, "timestamp": seal_ts}
+
+        monkeypatch.setattr(ses, "_fetch_block_by_height", _block)
+        result = await sellmon.poll_sells_once()
+        assert result["recorded"] == 1
+        row = get_sell_lock_by_ait_tx_hash("0x" + "aa" * 32)
+        assert not row["requoted"]
+        assert row["eth_amount"] is not None
+        assert row["status"] == "releasing"
+        assert get_sell_quote(quote_id)["status"] == "locked"
 
         await _prove_release_sent(sell_env, "0x" + "aa" * 32)
         assert get_sell_lock_by_ait_tx_hash("0x" + "aa" * 32)["status"] == "released"
@@ -2474,6 +2520,118 @@ class TestPreIntentReleaseRetry:
         row = get_sell_lock_by_ait_tx_hash("0x" + "aa" * 32)
         assert row["status"] == "releasing"
         assert len(sell_env["eth_sends"]) == 1
+
+
+class TestQuoteExpiryAtSealTime3360:
+    """#3360: quote expiry was judged at processing time — a lock sealed
+    before expires_at but processed after it (seal depth, poll lag,
+    prechecks) got re-priced at the live rate. Expiry now compares
+    expires_at against the sealing block's timestamp."""
+
+    def _expired_quote_and_lock(self, sell_env):
+        """Quote expired 1h ago; lock row sealed at height 500."""
+        from wallet_app.bridge import bridge_db as db
+
+        quote_id = _insert_quote()
+        past = (datetime.now(UTC) - timedelta(hours=1)).isoformat()
+        conn = db._connect_db()
+        conn.execute("UPDATE bridge_sell_quotes SET expires_at = ? WHERE id = ?", (past, quote_id))
+        conn.commit()
+        conn.close()
+        txh = "0x" + "f1" * 32
+        insert_sell_lock(
+            ait_tx_hash=txh,
+            shop_ait_address=SHOP_AIT,
+            amount_ait=Decimal("10"),
+            quote_id=quote_id,
+            status="locked",
+            locked_height=500,
+            lock_block_hash="0x" + "bb" * 32,
+        )
+        row = get_sell_lock_by_ait_tx_hash(txh)
+        quote = get_sell_quote(quote_id)
+        return quote_id, row, quote
+
+    @pytest.mark.asyncio
+    async def test_seal_before_expiry_keeps_quote_rate(self, sell_env, monkeypatch):
+        from wallet_app.bridge import sell_escrow_settlement as settlement
+
+        quote_id, row, quote = self._expired_quote_and_lock(sell_env)
+        # Sealed 2h ago — before the quote's 1h-ago expiry.
+        seal_ts = (datetime.now(UTC) - timedelta(hours=2)).isoformat()
+
+        async def _block(height):
+            return {"height": height, "hash": "0x" + "bb" * 32, "timestamp": seal_ts}
+
+        monkeypatch.setattr(settlement, "_fetch_block_by_height", _block)
+        out = await sellmon._price_lock_eth_amount(None, row, quote, quote_id)
+        assert out == Decimal(str(quote["eth_amount"]))
+        row2 = get_sell_lock_by_ait_tx_hash(row["ait_tx_hash"])
+        assert row2["status"] == "locked"
+        assert not row2["requoted"]
+        assert get_sell_quote(quote_id)["status"] == "locked"
+
+    @pytest.mark.asyncio
+    async def test_seal_after_expiry_requotes(self, sell_env, monkeypatch):
+        from wallet_app.bridge import sell_escrow_settlement as settlement
+
+        quote_id, row, quote = self._expired_quote_and_lock(sell_env)
+        # Sealed 30min ago — after the quote's 1h-ago expiry: genuinely late.
+        seal_ts = (datetime.now(UTC) - timedelta(minutes=30)).isoformat()
+
+        async def _block(height):
+            return {"height": height, "hash": "0x" + "bb" * 32, "timestamp": seal_ts}
+
+        async def _recompute(ait):
+            return {"eth_amount": Decimal("0.5")}
+
+        monkeypatch.setattr(settlement, "_fetch_block_by_height", _block)
+        monkeypatch.setattr(settlement, "compute_sell_quote", _recompute)
+        out = await sellmon._price_lock_eth_amount(None, row, quote, quote_id)
+        assert out == Decimal("0.5")
+        row2 = get_sell_lock_by_ait_tx_hash(row["ait_tx_hash"])
+        assert row2["requoted"] == 1
+        assert row2["error"] == "requoted after expiry"
+        assert get_sell_quote(quote_id)["status"] == "expired"
+
+    @pytest.mark.asyncio
+    async def test_unprovable_seal_time_falls_back_to_processing_clock(self, sell_env, monkeypatch):
+        from wallet_app.bridge import sell_escrow_settlement as settlement
+
+        quote_id, row, quote = self._expired_quote_and_lock(sell_env)
+
+        async def _block(height):
+            return None  # block read failed — seal time unprovable
+
+        async def _recompute(ait):
+            return {"eth_amount": Decimal("0.5")}
+
+        monkeypatch.setattr(settlement, "_fetch_block_by_height", _block)
+        monkeypatch.setattr(settlement, "compute_sell_quote", _recompute)
+        out = await sellmon._price_lock_eth_amount(None, row, quote, quote_id)
+        assert out == Decimal("0.5")  # expired at processing -> requote, pre-#3360 behavior
+        assert get_sell_lock_by_ait_tx_hash(row["ait_tx_hash"])["requoted"] == 1
+
+    @pytest.mark.asyncio
+    async def test_hash_mismatch_seal_time_unprovable(self, sell_env, monkeypatch):
+        from wallet_app.bridge import sell_escrow_settlement as settlement
+
+        quote_id, row, quote = self._expired_quote_and_lock(sell_env)
+        seal_ts = (datetime.now(UTC) - timedelta(hours=2)).isoformat()
+
+        async def _block(height):
+            # Re-sealed at the same height under a different hash — the
+            # recorded anchor no longer names this block.
+            return {"height": height, "hash": "0x" + "cc" * 32, "timestamp": seal_ts}
+
+        async def _recompute(ait):
+            return {"eth_amount": Decimal("0.5")}
+
+        monkeypatch.setattr(settlement, "_fetch_block_by_height", _block)
+        monkeypatch.setattr(settlement, "compute_sell_quote", _recompute)
+        out = await sellmon._price_lock_eth_amount(None, row, quote, quote_id)
+        assert out == Decimal("0.5")
+        assert get_sell_lock_by_ait_tx_hash(row["ait_tx_hash"])["requoted"] == 1
 
 
 class TestSellStatusImpostorLock3361:
