@@ -287,6 +287,10 @@ class GossipClient:
             stop_event = asyncio.Event()
             task = create_task_with_logging(self._redis_listen(topic, queue, stop_event), name=f"gossip-sub-{topic}")
             self._tasks.add(task)
+            # Drop done listeners immediately — otherwise every closed
+            # subscription leaves its task (and payload frames) pinned until
+            # stop() (#3868).
+            task.add_done_callback(self._tasks.discard)
 
             def _close() -> None:
                 stop_event.set()

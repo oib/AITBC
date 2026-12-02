@@ -122,9 +122,15 @@ class _PricingFactorsMixin:
                 price = last_price + (max_change if price > last_price else -max_change)
                 logger.info("Applied max change constraint for %s", resource_id)
         if factors.market_volatility > self.circuit_breaker_threshold:
-            self.circuit_breakers[resource_id] = True
-            logger.warning("Triggered circuit breaker for %s due to high volatility", resource_id)
-            create_task_with_logging(self._reset_circuit_breaker(resource_id, 3600), name="reset_circuit_breaker")
+            if not self.circuit_breakers.get(resource_id, False):
+                # Only spawn the 1h reset sleeper on the False->True
+                # transition — repeated trips while the breaker is already
+                # active must not pile up parallel sleepers (#3868).
+                self.circuit_breakers[resource_id] = True
+                logger.warning("Triggered circuit breaker for %s due to high volatility", resource_id)
+                create_task_with_logging(self._reset_circuit_breaker(resource_id, 3600), name="reset_circuit_breaker")
+            else:
+                logger.warning("Circuit breaker already active for %s, skipping reset spawn", resource_id)
         return price
 
     def _calculate_demand_multiplier(self, demand_level: float, strategy: PricingStrategy) -> Decimal:

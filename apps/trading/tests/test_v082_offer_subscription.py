@@ -799,3 +799,36 @@ class TestStaleEventGuard1696:
         await svc.inject_event(self._ev("created", "2026-11-11T10:05:00+00:00", _make_offer()))
         await svc.inject_event(self._ev("deleted", ""))
         assert cache.get_offer("offer-1", "ait-hub") is None
+
+
+class TestPublishEventScheduling:
+    @pytest.mark.asyncio
+    async def test_publish_event_routes_through_create_task_with_logging(self, monkeypatch) -> None:
+        """#3868: the sync publish_event fallback must use
+        create_task_with_logging (strong ref + failure logging), not a bare
+        ensure_future that can be GC'd mid-flight."""
+        import trading_service.services.offer_subscription_service as mod
+        from trading_service.services.offer_subscription_service import OfferSubscriptionService
+
+        scheduled: list[str] = []
+
+        def _fake_create(coro, *, name):
+            coro.close()
+            scheduled.append(name)
+
+        monkeypatch.setattr(mod, "create_task_with_logging", _fake_create)
+
+        published: list[tuple[str, object]] = []
+
+        class _FakeGossip:
+            async def publish_local(self, topic: str, message: object) -> None:
+                published.append((topic, message))
+
+        svc = OfferSubscriptionService(gossip_client=_FakeGossip())
+        event = _make_event("created", chain_id="ait-pin")
+        svc.publish_event(event)
+
+        assert scheduled == ["publish_local-offers.ait-pin"]
+        # The fake helper closed the coroutine, so publish_local never ran —
+        # the pin is the scheduling path, not delivery.
+        assert published == []

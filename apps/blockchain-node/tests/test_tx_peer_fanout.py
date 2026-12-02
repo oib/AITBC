@@ -518,3 +518,58 @@ def test_fanout_response_fields_pending_reports_info_not_warning(monkeypatch, pr
     info = fields["info"]
     for needle in ("local mempool", "pending", "unknown", "not confirmed"):
         assert needle in info
+
+
+# ---------------------------------------------------------------------------
+# #3868 — fan-out tasks must be strongly held while in flight and discarded
+# when done; concurrent fan-outs are capped.
+# ---------------------------------------------------------------------------
+
+
+@pytest.mark.anyio
+@pytest.mark.asyncio
+async def test_queue_peer_fanout_holds_task_until_done(monkeypatch):
+    gate = asyncio.Event()
+
+    async def _fake(chain_id, tx_data):
+        await gate.wait()
+        return {"status": "ok", "attempted": 1, "accepted": 1}
+
+    monkeypatch.setattr(txmod, "_fanout_transaction_to_peers", _fake)
+    txmod._PEER_FANOUT_TASKS.clear()
+    try:
+        task = txmod._queue_peer_fanout("ait-test", {"from": "0xabc"})
+        assert task in txmod._PEER_FANOUT_TASKS
+        gate.set()
+        await task
+        for _ in range(20):
+            await asyncio.sleep(0)
+            if task not in txmod._PEER_FANOUT_TASKS:
+                break
+        assert task not in txmod._PEER_FANOUT_TASKS
+    finally:
+        txmod._PEER_FANOUT_TASKS.discard(task)  # type: ignore[arg-type]
+
+
+@pytest.mark.anyio
+@pytest.mark.asyncio
+async def test_queue_peer_fanout_skips_when_inflight_cap_reached(monkeypatch):
+    async def _fake(chain_id, tx_data):
+        await asyncio.sleep(60)
+        return {"status": "ok", "attempted": 0, "accepted": 0}
+
+    monkeypatch.setattr(txmod, "_fanout_transaction_to_peers", _fake)
+    monkeypatch.setattr(txmod, "_PEER_FANOUT_MAX_INFLIGHT", 1)
+    txmod._PEER_FANOUT_TASKS.clear()
+    try:
+        first = txmod._queue_peer_fanout("ait-test", {"from": "0xabc"})
+        assert first is not None
+        second = txmod._queue_peer_fanout("ait-test", {"from": "0xdef"})
+        assert second is None  # over cap: relay skipped, submit unaffected
+        first.cancel()
+        try:
+            await first
+        except asyncio.CancelledError:
+            pass
+    finally:
+        txmod._PEER_FANOUT_TASKS.clear()
