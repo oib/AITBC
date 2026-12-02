@@ -397,6 +397,7 @@ contract AgentStaking is Ownable, ReentrancyGuard, Pausable, EIP712 {
     error LockPeriodTooLong();
     error LockPeriodNotEnded();
     error StakeNotActive();
+    error StakeNotSlashable();
     error UnbondingPeriodNotEnded();
     error StakeNotSlashed();
     error NoRewardsToClaim();
@@ -1326,7 +1327,9 @@ contract AgentStaking is Ownable, ReentrancyGuard, Pausable, EIP712 {
         string memory _reason
     ) external onlyOwner whenNotPaused {
         Stake storage stake = stakes[_stakeId];
-        if (stake.status != StakeStatus.ACTIVE) revert StakeNotActive();
+        // #3544: UNBONDING is slashable too (amount reduced, status kept) --
+        // see _slashAllStakesForAgent.
+        if (stake.status != StakeStatus.ACTIVE && stake.status != StakeStatus.UNBONDING) revert StakeNotSlashable();
         // #3545: a 0% manual slash used to flip the stake to SLASHED while
         // taking nothing -- the staker then exited via withdrawSlashedStake
         // after 7 days, bypassing the lock and the exit penalty for free.
@@ -1422,9 +1425,11 @@ contract AgentStaking is Ownable, ReentrancyGuard, Pausable, EIP712 {
     }
 
     /**
-     * @dev Applies a slash to one ACTIVE stake: reduces the amount by the
-     * percentage, marks it SLASHED, and unwinds the confiscated share from
-     * agent metrics and pool accounting (#1457). Shared by slashStake and
+     * @dev Applies a slash to one ACTIVE or UNBONDING stake (#3544): reduces
+     * the amount by the percentage, marks an ACTIVE stake SLASHED (an
+     * UNBONDING stake keeps its status so completeUnbonding pays the reduced
+     * amount), and unwinds the confiscated share from agent metrics and pool
+     * accounting (#1457). Shared by slashStake and
      * _slashAllStakesForAgent -- kept as one internal function because
      * AgentStaking sits at the 24KB contract-size limit.
      *
@@ -1437,13 +1442,19 @@ contract AgentStaking is Ownable, ReentrancyGuard, Pausable, EIP712 {
     function _applySlash(Stake storage stake, uint256 _slashingPercentage) internal returns (uint256 slashAmount) {
         slashAmount = (stake.amount * _slashingPercentage) / 100;
         stake.amount -= slashAmount;
-        stake.status = StakeStatus.SLASHED;
-        stake.slashedAt = block.timestamp;
-        // #3534: a slashed stake is no longer ACTIVE -- drop it from the
-        // global list too, not just the per-agent one. Covers slashStake,
-        // checkAndSlashAgent and the _slashAllStakesForAgent batch path.
-        _removeActiveStakeId(stake.stakeId);
-        _removeAgentActiveStake(stake.agentWallet, stake.stakeId);
+        if (stake.status == StakeStatus.ACTIVE) {
+            stake.status = StakeStatus.SLASHED;
+            stake.slashedAt = block.timestamp;
+            // #3534: a slashed ACTIVE stake is no longer active -- drop it
+            // from the global list too, not just the per-agent one. Covers
+            // slashStake, checkAndSlashAgent and the batch path.
+            _removeActiveStakeId(stake.stakeId);
+            _removeAgentActiveStake(stake.agentWallet, stake.stakeId);
+        }
+        // #3544: an UNBONDING stake keeps its status -- completeUnbonding
+        // still pays out stake.amount (now reduced), so the slash lands
+        // without rerouting the exit through withdrawSlashedStake. Both list
+        // entries were already removed at unbond time.
         _updateAgentMetrics(stake.agentWallet, slashAmount, false);
         _updateStakingPool(stake.agentWallet, stake.staker, slashAmount, false);
     }
@@ -1495,7 +1506,10 @@ contract AgentStaking is Ownable, ReentrancyGuard, Pausable, EIP712 {
             uint256 stakeId = stakesForAgent[i];
             Stake storage stake = stakes[stakeId];
 
-            if (stake.status == StakeStatus.ACTIVE && stake.amount > 0) {
+            // #3544: UNBONDING stakes stay slashable -- otherwise a staker
+            // past its lock could front-run a report with unbondStake and
+            // exit at full value while every slash path skipped the stake.
+            if ((stake.status == StakeStatus.ACTIVE || stake.status == StakeStatus.UNBONDING) && stake.amount > 0) {
                 uint256 slashAmount = _applySlash(stake, _slashingPercentage);
                 slashedTotal += slashAmount;
 
