@@ -15,7 +15,7 @@ from .base_models import Account, Block, ChainParameter, _to_ait_address, record
 from .config import is_block_producer, settings
 from .logger import get_logger
 from .metrics import metrics_registry
-from .state import state_root_utils
+from .state.state_root_utils import compute_state_root_full_rows
 from .sync_base import SyncBase
 from .sync_divergence import Divergence, report_divergence
 from .sync_peer_http import PeerResponseTooLarge, get_json_bounded
@@ -92,6 +92,40 @@ def _upsert_chain_parameters(
             session, chain_id, str(name), str(h.get("value", "")), h.get("proposal_id"), int(height)
         )
     return applied
+
+
+# #3873: peer-controlled address lists are looked up in chunks — one IN (...)
+# of millions of addresses would exceed the bound-variable limit, and the
+# whole point of the change is to hydrate only the rows the payload touches
+# instead of the entire Account table into the session identity map.
+_ACCOUNT_LOOKUP_CHUNK_SIZE = 500
+
+
+def _fetch_accounts_by_address(
+    session: Any,
+    chain_id: str,
+    addresses: list[str],
+) -> dict[str, Account]:
+    """Fetch only the Account rows for ``addresses``.
+
+    Returns ``{_to_ait_address(acc.address): acc}`` — the same canonical
+    keying the state-sync apply loops have always used, so
+    ``apply_state_diff`` lookups behave exactly as with the old full-table
+    map for every address the payload actually names.
+    """
+    account_map: dict[str, Account] = {}
+    unique = list(dict.fromkeys(addresses))
+    for i in range(0, len(unique), _ACCOUNT_LOOKUP_CHUNK_SIZE):
+        chunk = unique[i : i + _ACCOUNT_LOOKUP_CHUNK_SIZE]
+        rows = session.exec(
+            select(Account).where(
+                Account.chain_id == chain_id,
+                Account.address.in_(chunk),  # type: ignore[attr-defined]
+            )
+        ).all()
+        for acc in rows:
+            account_map[_to_ait_address(acc.address)] = acc
+    return account_map
 
 
 class StateSyncMixin(SyncBase):
@@ -312,10 +346,13 @@ class StateSyncMixin(SyncBase):
         created = 0
         updated = 0
         with self._session_factory() as session:
-            # Batch-fetch all existing accounts for the chain in one query
-            # (eliminates the N+1 per-account session.get() lookup).
-            existing_accounts = session.exec(select(Account).where(Account.chain_id == self._chain_id)).all()
-            account_map: dict[str, Account] = {_to_ait_address(acc.address): acc for acc in existing_accounts}
+            # #3873: hydrate only the accounts the snapshot names — the apply
+            # loop never touches local-only rows (the snapshot does not delete
+            # them), so the old full-table select only inflated the identity
+            # map. Chunked IN lookups keep bound variables under the SQLite
+            # limit for large snapshots.
+            remote_addrs = list(dict.fromkeys(_to_ait_address(a["address"]) for a in remote_accounts))
+            account_map = _fetch_accounts_by_address(session, self._chain_id, remote_addrs)
             for acct_data in remote_accounts:
                 addr = _to_ait_address(acct_data["address"])
                 balance = acct_data["balance"]
@@ -358,7 +395,7 @@ class StateSyncMixin(SyncBase):
             # a snapshot that applied cleanly but produces a different root must
             # never reach the account table.
             session.flush()  # noqa: unawaited-async — sync sqlmodel Session
-            computed_hex = state_root_utils.compute_state_root_full(session, self._chain_id)
+            computed_hex = compute_state_root_full_rows(session, self._chain_id)
             if computed_hex is None:
                 computed_hex = "0x" + "\x00" * 32
             if local_root and computed_hex != local_root:
@@ -561,8 +598,12 @@ class StateSyncMixin(SyncBase):
         when the transaction committed.
         """
         with self._session_factory() as session:
-            existing_accounts = session.exec(select(Account).where(Account.chain_id == self._chain_id)).all()
-            account_map: dict[str, Any] = {_to_ait_address(acc.address): acc for acc in existing_accounts}
+            # #3873: a delta touches only diff.changes addresses — hydrate
+            # just those instead of the entire Account table every interval.
+            # apply_state_diff only ever looks up change.address in this map,
+            # so the result is identical to the old full-table map.
+            change_addrs = list(dict.fromkeys(_to_ait_address(c.address) for c in diff.changes))
+            account_map: dict[str, Any] = _fetch_accounts_by_address(session, self._chain_id, change_addrs)
             changed = apply_state_diff(diff, account_map)
             # Handle new accounts (created as dicts by apply_state_diff)
             for raw_addr in changed:
@@ -613,7 +654,7 @@ class StateSyncMixin(SyncBase):
             # checked above; this catches a diff whose contents do not
             # reproduce our head state.
             session.flush()  # noqa: unawaited-async — sync sqlmodel Session
-            computed_hex = state_root_utils.compute_state_root_full(session, self._chain_id)
+            computed_hex = compute_state_root_full_rows(session, self._chain_id)
             if computed_hex is None:
                 computed_hex = "0x" + "\x00" * 32
             if computed_hex != local_root:
