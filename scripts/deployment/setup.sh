@@ -26,6 +26,7 @@ AITBC_DATA_DIR="${AITBC_DATA_DIR:-/var/lib/aitbc}"
 AITBC_LOG_DIR="${AITBC_LOG_DIR:-/var/log/aitbc}"
 AITBC_RUN_DIR="${AITBC_RUN_DIR:-/run/aitbc}"
 AITBC_BIN_DIR="${AITBC_BIN_DIR:-/usr/local/bin}"
+AITBC_MEMINFO="${AITBC_MEMINFO:-/proc/meminfo}"
 
 # Parse command line arguments
 OPEN_ISLAND_HUB=""
@@ -1799,9 +1800,38 @@ ensure_service_env_files() {
     success "Per-service environment files verified"
 }
 
+# #3917: the stock tmp.mount sizes /tmp tmpfs at 50% of *host-visible*
+# RAM. On nodes whose RAM is smaller than the host's (containers) that
+# ceiling can exceed the node's own memory — a 24G node ran with a 31.4G
+# /tmp cap and no swap, so stale scratch OOM-killed the box. tmpfs pages
+# are unevictable, so the ceiling must stay well under RAM. Drop in a
+# cap of half of MemTotal, clamped to [1G, 8G]. The drop-in repeats the
+# stock Options= line in full: .mount Options= does not reliably merge
+# partial overrides, and a complete line is correct under either
+# semantic; the later size= wins over the unit's size=50% when merged.
+setup_tmp_mount_cap() {
+    [ -f "$AITBC_MEMINFO" ] || return 0
+    local kb cap_gib
+    kb=$(awk '/^MemTotal:/ {print $2}' "$AITBC_MEMINFO" 2>/dev/null) || true
+    [ -n "$kb" ] || { warning "cannot read MemTotal — leaving tmp.mount stock size"; return 0; }
+    cap_gib=$(( kb / 1024 / 1024 / 2 ))
+    [ "$cap_gib" -lt 1 ] && cap_gib=1
+    [ "$cap_gib" -gt 8 ] && cap_gib=8
+    local dropin_dir="${AITBC_SYSTEMD_DIR}/tmp.mount.d"
+    mkdir -p "$dropin_dir"
+    printf '[Mount]\nOptions=mode=1777,strictatime,nosuid,nodev,size=%sG,nr_inodes=1m\n' \
+        "$cap_gib" > "${dropin_dir}/50-aitbc-tmp-size.conf"
+    if command -v systemctl >/dev/null 2>&1; then
+        systemctl daemon-reload || warning "daemon-reload failed — tmp.mount cap applies at next boot"
+    fi
+    log "tmp.mount /tmp tmpfs capped at ${cap_gib}G (half of MemTotal, clamped 1-8G)"
+}
+
 # Install systemd services
 install_services() {
     log "Installing systemd services..."
+
+    setup_tmp_mount_cap
 
     # Use link-systemd.sh script for consistent service linking
     if [ -f "${AITBC_ROOT}/scripts/utils/link-systemd.sh" ]; then
