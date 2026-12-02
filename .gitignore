@@ -492,7 +492,7 @@ docker-compose.yml
 .dockerignore
 
 # Contract toolchain
-contracts/node_modules/
+contracts/node_modules
 
 # ZK Powers-of-Tau ceremony files
 *.ptau
