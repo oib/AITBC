@@ -300,13 +300,13 @@ def exchange_committed_unsettled_eth(exclude_trade_id: int | None = None) -> Dec
     ``exchange_settlements`` rows only exist once ``_ensure_trade_rows``
     can derive them — a seller with no payout address, an unlinked trade,
     or the match-to-row window leaves committed buyer ETH invisible to
-    the row-based reserve, and refund-lane/'failed' rows sit outside the
-    reserve statuses while ``prepaid_debits.committed_eth`` still holds
-    the cost. ``trades.total`` for every non-terminal ``settlement_state``
-    is the authoritative committed-but-unsettled amount: 'settled' paid
-    the ETH out and 'refunded' released the debit; everything else —
-    including 'failed' — is still owed to seller or buyer and must stay
-    reserved against withdrawals and sell releases.
+    the row-based reserve, and refund-lane rows sit outside the reserve
+    statuses while ``prepaid_debits.committed_eth`` still holds the cost.
+    ``trades.total`` for every non-terminal ``settlement_state`` is the
+    authoritative committed-but-unsettled amount: 'settled' paid the ETH
+    out, while 'refunded' and the #3366 operator-write-off 'failed' state
+    release the debit; every other state is still owed to seller or buyer
+    and must stay reserved against withdrawals and sell releases.
 
     Trades already covered by a reserve-status settlement row are skipped
     (``exchange_trade_ids_in_eth_reserve``) so the same ETH is not
@@ -333,7 +333,7 @@ def exchange_committed_unsettled_eth(exclude_trade_id: int | None = None) -> Dec
         total = Decimal("0")
         for trade_id, amount in conn.execute(
             "SELECT id, total FROM trades WHERE settlement_state IS NOT NULL "
-            "AND settlement_state NOT IN ('settled', 'refunded')"
+            "AND settlement_state NOT IN ('settled', 'refunded', 'failed')"
         ):
             if int(trade_id) in covered:
                 continue

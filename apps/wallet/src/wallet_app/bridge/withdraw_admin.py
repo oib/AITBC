@@ -167,10 +167,11 @@ def _host_gates() -> int:
 
 
 def _sync_wdm_env(wdm: Any) -> None:
-    """Re-apply the loaded env to the monitor's import-time constants.
+    """Re-apply the loaded env to the monitor's env-derived constants.
 
     The package __init__ imports bridge_withdraw_monitor before --env-file
-    is read, so its module-level os.getenv() results must be refreshed here.
+    is read, so its module-level os.getenv() results and any lazily cached
+    constants must be refreshed here (#3339).
     """
     # #3140: signing keys may arrive as systemd credentials — resolve those
     # before the env var so a migrated unit's SIGHUP reload picks them up.
@@ -194,12 +195,12 @@ def _sync_wdm_env(wdm: Any) -> None:
             val = os.getenv(name)
         if val is not None:
             setattr(wdm, name, val)
-    wdm.ETH_WITHDRAW_GAS_MARGIN = Decimal(os.getenv("ETH_WITHDRAW_GAS_MARGIN", "1.25"))
-    wdm.ETH_WITHDRAW_GAS_MAX = int(os.getenv("ETH_WITHDRAW_GAS_MAX", "300000"))
-    wdm.ETH_RELEASE_CONFIRMATIONS = int(os.getenv("BRIDGE_RELEASE_CONFIRMATIONS", os.getenv("BRIDGE_CONFIRMATIONS", "3")))
-    wdm.ETH_RELEASE_ABSENCE_GRACE_SECONDS = int(os.getenv("ETH_RELEASE_ABSENCE_GRACE_SECONDS", "600"))
-    wdm.BRIDGE_ENABLED = os.getenv("BRIDGE_ENABLED", "false").lower() == "true"
-    wdm.WITHDRAW_ENABLED = os.getenv("BRIDGE_WITHDRAW_ENABLED", "true").lower() == "true"
+    from . import bridge_withdraw_config as wcfg
+
+    wdm._reload_withdraw_env()
+    wcfg.validate_withdraw_env()
+    wdm.BRIDGE_ENABLED = wcfg._env_flag("BRIDGE_ENABLED")
+    wdm.WITHDRAW_ENABLED = wcfg._env_flag("BRIDGE_WITHDRAW_ENABLED")
 
 
 async def _rpc_call(rpc_url: str, method: str, params: list[Any]) -> Any:

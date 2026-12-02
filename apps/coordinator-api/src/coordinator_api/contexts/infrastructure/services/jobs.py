@@ -136,11 +136,15 @@ def _bond_required_for(job: Job, payment: JobPayment | None = None) -> bool:
 # so an escrow failure there was recorded as payment_status="skipped" and the job
 # stayed dispatchable. A provider then burned GPU time for work nobody paid for.
 #
-# The allowlist is deliberate. "escrowed" is the one state the rest of the payment
+# The allowlist is deliberate. "escrowed" is the state the rest of the payment
 # path treats as funds-locked: settlement_reconciler queries it, and miner.py will
-# only release from it. Anything else -- pending, skipped, failed, released,
-# refunded, or a state added later -- fails closed.
-_PAYMENT_DISPATCHABLE_STATES = frozenset({"escrowed"})
+# only release from it. "confirmed" is written only by the gated EVM funding path
+# once the buyer's on-chain rental is verified funded (#3070 CRIT-2): the money
+# is committed on-chain, so the job must dispatch — settlement is reconciled
+# on-chain by EvmSettlementSweeper, not via coordinator escrow. Anything else --
+# pending, skipped, failed, released, refunded, disputed, or a state added
+# later -- fails closed.
+_PAYMENT_DISPATCHABLE_STATES = frozenset({"escrowed", "confirmed"})
 _PAYMENT_REQUIRE = os.getenv("COORDINATOR_REQUIRE_PAYMENT", "true").lower() == "true"
 
 

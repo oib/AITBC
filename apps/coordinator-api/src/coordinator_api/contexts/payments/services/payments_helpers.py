@@ -398,6 +398,28 @@ def _bind_evm_agreement_or_fail(
     return int(observed_agreement)
 
 
+def _reject_evm_coordinator_settlement(payment: JobPayment) -> None:
+    """Refuse coordinator release/refund for EVM rental payments (#3070 CRIT-2).
+
+    The EVM lane has no coordinator write path: ``completeRental``,
+    ``disputeRental`` and ``cancelRental`` are ``onlyParticipant`` on
+    AIPowerRental, so settlement is the consumer/provider wallets' job (the
+    ``aitbc market gpu agreement-*`` commands) mirrored onto the JobPayment
+    by ``EvmSettlementSweeper``. A coordinator escrow release or refund for
+    such a payment cannot exist on-chain, so both routes fail closed with
+    409 instead of the generic 400 a ``False`` return would produce.
+    """
+    if (payment.payment_method or "") == "evm":
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail=(
+                "EVM rental payments settle on-chain via participant calls "
+                "(aitbc market gpu agreement-settle|agreement-dispute|agreement-cancel); "
+                "the coordinator cannot release or refund them"
+            ),
+        )
+
+
 def _evm_tx_hash(payment: JobPayment) -> str | None:
     """The buyer-submitted EVM tx hash recorded at creation, if any."""
     meta = payment.meta_data or {}

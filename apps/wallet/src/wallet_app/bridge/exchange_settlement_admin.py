@@ -32,9 +32,11 @@ Commands:
                                           consumed nonces, and blob-less parks
                                           (reorg/anchor refusals) that requeue
                                           cannot help
-    write-off <ref> --reason …            terminal abandon; pre-release rows only
-                                          ('locked'/'queued_reserve' -> 'failed'),
-                                          same boundary as the sell lane's write-off
+    write-off <ref> --reason …            terminal abandon; pre-release trade rows only
+                                          ('locked'/'queued_reserve' -> 'failed') AND only
+                                          once the inbound lock is proven gone — a sealed
+                                          lock's escrowed AIT is owed a refund, not an
+                                          abandon; order_refund rows are refused outright
     prepay-redrive <tx_hash>              delete the terminal credit:<tx> monitor
                                           mark so the settlement monitor re-posts
                                           prepaid_credit next poll (#3369)
@@ -64,10 +66,14 @@ Safety rules (mirror sell_admin, ETH-13):
   escrow sweep is in flight — the two-table union (exchange settlements
   AND sell locks, one shared escrow nonce space) checked inside the same
   BEGIN IMMEDIATE transaction as the status write (#3371).
-- write-off is a pre-release abandon only: it refuses every status past the
-  release decision — released/settling/refunding/queued_*/needs_review*
-  rows already spent ETH or still owe an AIT leg. Abandoning those strands
-  money with no sweep owner; resolve the open leg instead.
+- write-off is a proven-gone pre-release abandon only: it refuses every
+  status past the release decision — released/settling/refunding/queued_*/
+  needs_review* rows already spent ETH or still owe an AIT leg. Abandoning
+  those strands money with no sweep owner; resolve the open leg instead.
+  It also refuses kind=order_refund rows (the refund IS the owed leg) and
+  any row whose inbound lock is not canonically proven gone — 'failed' on
+  the exchange mirror releases the buyer's committed ETH, so the abandon
+  is only honest when no AIT ever arrived to refund.
 - 'redrive' is the dead-intent exit: it refuses while the recorded intent
   may still seal (nonce free + blob present → use 'requeue' for the
   same-nonce re-broadcast), while a matching sealed outflow exists
@@ -590,6 +596,31 @@ async def _cmd_redrive(db: Any, mon: Any, drv: Any, sellmon: Any, args: argparse
     return 0
 
 
+async def _write_off_proof_refusal(row: dict[str, Any]) -> str | None:
+    """#3366: the proof gates write-off must pass before 'failed' is honest.
+
+    kind=order_refund rows ARE the owed leg — writing one off abandons a
+    refund the sender is still owed. And the inbound lock must be
+    canonically proven gone: a still-sealed lock means the seller's
+    AIT+fee sits in escrow and is owed back — the refund lane's job,
+    not an abandon. 'wait' (RPC error / mempool) is not proof either.
+    Returns the refusal text, or None when the write-off may proceed."""
+    if str(row.get("kind")) != "trade":
+        return f"kind={row['kind']} rows owe their refund leg — write-off is trade-only; let the refund lane run (or escalate)"
+    lock_tx_hash = row.get("lock_tx_hash")
+    if not lock_tx_hash:
+        return "no lock_tx_hash anchor — the inbound lock cannot be proven gone"
+    from . import exchange_settlement_driver as drv
+
+    lock_state, _tx = await drv._inbound_lock_state(str(lock_tx_hash))
+    if lock_state != "reorged":
+        return (
+            f"inbound lock {lock_tx_hash} is {lock_state!r}, not proven gone — "
+            "a sealed lock's escrowed AIT is owed a refund, not an abandon"
+        )
+    return None
+
+
 async def _cmd_write_off(db: Any, args: argparse.Namespace) -> int:
     ref = args.ref
     rows = db.find_exchange_settlements(ref)
@@ -614,10 +645,15 @@ async def _cmd_write_off(db: Any, args: argparse.Namespace) -> int:
             "(confirm-swept / requeue) or let the monitor decide"
         )
         return 1
+    refusal = await _write_off_proof_refusal(row)
+    if refusal is not None:
+        click.echo(f"refusing: {refusal}")
+        return 1
 
     click.echo(f"planned write: status=failed reason={args.reason}")
     click.echo(
-        "note: 'failed' is terminal for the machine; the mirror may keep the trade's last state — reconcile on the exchange side"
+        "note: 'failed' is terminal for the machine; the exchange mirror replays locked->failed "
+        "and releases the buyer's committed ETH — reconcile the exchange side if the trade still shows open"
     )
     if not args.confirm:
         click.echo("dry-run: no write. Re-run with --confirm --note '…' to write off.")

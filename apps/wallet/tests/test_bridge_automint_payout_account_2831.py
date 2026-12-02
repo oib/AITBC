@@ -130,7 +130,11 @@ async def test_distinct_payout_account_mints(tmp_path: Path, monkeypatch):
     await bm._mint_deposit(deposit_id, recipient, Decimal("100"))
 
     assert scripted.calls != []
-    assert bridge_db.get_deposit_by_id(deposit_id)["status"] == "completed"
+    # #3314: 'completed' is the drain's write after a confirmed seal —
+    # the submit leaves the row 'verified' with the hash recorded.
+    row = bridge_db.get_deposit_by_id(deposit_id)
+    assert row["status"] == "verified"
+    assert row["ait_tx_hash"] == "0xminted"
 
 
 @pytest.mark.asyncio
@@ -142,4 +146,8 @@ async def test_absent_payout_account_mints(tmp_path: Path, monkeypatch):
     await bm._mint_deposit(deposit_id, recipient, Decimal("100"))
 
     assert scripted.calls != []
-    assert bridge_db.get_deposit_by_id(deposit_id)["status"] == "completed"
+    # #3314: 'completed' is the drain's write after a confirmed seal —
+    # the submit leaves the row 'verified' with the hash recorded.
+    row = bridge_db.get_deposit_by_id(deposit_id)
+    assert row["status"] == "verified"
+    assert row["ait_tx_hash"] == "0xminted"

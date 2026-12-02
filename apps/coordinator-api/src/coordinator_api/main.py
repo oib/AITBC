@@ -230,6 +230,9 @@ async def _start_sweepers(task_manager) -> None:
     # escrow can be refunded and re-matching stops.
     # StrandedEscrowRefundSweeper (#2996): refund failed payments whose
     # escrow lock sealed after the create response was lost.
+    # EvmSettlementSweeper (#3070 CRIT-2): mirror on-chain AIPowerRental
+    # settlement (complete/dispute/cancel are participant-only) onto
+    # confirmed EVM JobPayments.
     """
     from aitbc.operation_reconciler import OperationReconciler
 
@@ -252,6 +255,10 @@ async def _start_sweepers(task_manager) -> None:
     from .contexts.payments.services.evm_payment_sweeper import (
         EvmPaymentVerifySweeper,
         evm_payment_sweeper_enabled,
+    )
+    from .contexts.payments.services.evm_settlement_sweeper import (
+        EvmSettlementSweeper,
+        evm_settlement_sweeper_enabled,
     )
     from .contexts.payments.services.stuck_escrow_sweeper import (
         StuckEscrowSweeper,
@@ -345,6 +352,20 @@ async def _start_sweepers(task_manager) -> None:
         "EVM payment verify sweeper started",
         "EVM payment verify sweeper disabled (COORDINATOR_EVM_PAYMENT_SWEEP_ENABLED=false)",
         stagger_index=8,
+    )
+    # EvmSettlementSweeper (#3070 CRIT-2): confirmed EVM payments have no
+    # coordinator write path — complete/dispute/cancel are onlyParticipant
+    # on AIPowerRental — so this pass mirrors the agreement's on-chain
+    # RentalStatus onto the JobPayment (Completed/dispute-resolved ->
+    # released, unresolved dispute -> disputed).
+    await _maybe_start_sweeper(
+        task_manager,
+        "evm_settlement_sweeper",
+        evm_settlement_sweeper_enabled,
+        EvmSettlementSweeper,
+        "EVM settlement sweeper started",
+        "EVM settlement sweeper disabled (COORDINATOR_EVM_SETTLEMENT_SWEEP_ENABLED=false)",
+        stagger_index=10,
     )
     # StrandedEscrowRefundSweeper (#2996): a failed payment whose escrow lock
     # sealed after the create response was lost leaves buyer funds locked on

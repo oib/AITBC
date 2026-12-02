@@ -2,12 +2,12 @@
 
 # MCP tool inventory
 
-**824 tools** across 142 modules.
+**827 tools** across 142 modules.
 
 | Kind | Tools |
 |---|---|
 | cli | 136 |
-| generated | 564 |
+| generated | 567 |
 | other | 9 |
 | rpc | 115 |
 
@@ -64,7 +64,7 @@
 | mcp-server/aitbc_mcp_cli_tools_generated_market_download.py | 1 |
 | mcp-server/aitbc_mcp_cli_tools_generated_market_escrow.py | 4 |
 | mcp-server/aitbc_mcp_cli_tools_generated_market_exchange.py | 6 |
-| mcp-server/aitbc_mcp_cli_tools_generated_market_gpu.py | 8 |
+| mcp-server/aitbc_mcp_cli_tools_generated_market_gpu.py | 11 |
 | mcp-server/aitbc_mcp_cli_tools_generated_market_hermes.py | 1 |
 | mcp-server/aitbc_mcp_cli_tools_generated_market_host.py | 1 |
 | mcp-server/aitbc_mcp_cli_tools_generated_market_hosting_status.py | 1 |
@@ -597,7 +597,10 @@
 | `aitbc_market_exchange_price` | mcp-server/aitbc_mcp_cli_tools_generated_market_exchange.py | generated | `aitbc market exchange price` |
 | `aitbc_market_exchange_status` | mcp-server/aitbc_mcp_cli_tools_generated_market_exchange.py | generated | `aitbc market exchange status` |
 | `aitbc_market_exchange_withdraw_eth` | mcp-server/aitbc_mcp_cli_tools_generated_market_exchange.py | generated | `aitbc market exchange withdraw-eth` |
+| `aitbc_market_gpu_agreement_cancel` | mcp-server/aitbc_mcp_cli_tools_generated_market_gpu.py | generated | `aitbc market gpu agreement-cancel` |
 | `aitbc_market_gpu_agreement_create` | mcp-server/aitbc_mcp_cli_tools_generated_market_gpu.py | generated | `aitbc market gpu agreement-create` |
+| `aitbc_market_gpu_agreement_dispute` | mcp-server/aitbc_mcp_cli_tools_generated_market_gpu.py | generated | `aitbc market gpu agreement-dispute` |
+| `aitbc_market_gpu_agreement_settle` | mcp-server/aitbc_mcp_cli_tools_generated_market_gpu.py | generated | `aitbc market gpu agreement-settle` |
 | `aitbc_market_gpu_buy` | mcp-server/aitbc_mcp_cli_tools_generated_market_gpu.py | generated | `aitbc market gpu buy` |
 | `aitbc_market_gpu_list` | mcp-server/aitbc_mcp_cli_tools_generated_market_gpu.py | generated | `aitbc market gpu list` |
 | `aitbc_market_gpu_quote` | mcp-server/aitbc_mcp_cli_tools_generated_market_gpu.py | generated | `aitbc market gpu quote` |

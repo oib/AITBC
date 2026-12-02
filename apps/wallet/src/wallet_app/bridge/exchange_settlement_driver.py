@@ -108,8 +108,12 @@ def _legacy_anchorless(row: dict[str, Any]) -> bool:
 # the exchange handler's _TRADE_STATE_FORWARD; the ledger's own transitions
 # are driven by the monitor, the map exists only for mirror replay.
 _MIRROR_FORWARD: dict[str, frozenset[str]] = {
-    "locked": frozenset({"releasing", "queued_reserve", "needs_review"}),
-    "queued_reserve": frozenset({"releasing", "needs_review"}),
+    # #3366 parity with the endpoint's _TRADE_STATE_FORWARD: 'failed' is
+    # the operator write-off terminal, reachable only from the
+    # pre-release states write-off may hit.
+    "locked": frozenset({"releasing", "queued_reserve", "needs_review", "failed"}),
+    "queued_reserve": frozenset({"releasing", "needs_review", "failed"}),
+    # #3372: needs_review_release was dead vocabulary and stays removed.
     "releasing": frozenset({"released", "needs_review", "refund_pending"}),
     "released": frozenset({"settling", "queued_fee_settle", "needs_review_sweep", "refund_pending"}),
     "queued_fee_settle": frozenset({"settling", "needs_review_sweep"}),
