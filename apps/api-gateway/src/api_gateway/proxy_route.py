@@ -17,10 +17,12 @@ from typing import TYPE_CHECKING, Annotated
 
 import httpx
 from fastapi import Depends, Request, Response, status
-from fastapi.responses import JSONResponse
+from fastapi.responses import JSONResponse, StreamingResponse
 from starlette.datastructures import Headers
 
 if TYPE_CHECKING:
+    from collections.abc import AsyncIterator
+
     # Names that live in api_gateway.main's namespace at exec time; imported
     # here only so ruff/mypy resolve them. The retry/routing helpers come
     # from proxy_upstream.py, exec'd immediately before this file.
@@ -293,6 +295,26 @@ def _forward_headers(request: Request) -> dict[str, str]:
     return headers
 
 
+async def _metered_upstream_stream(
+    service_name: str, method: str, url: str, stream: AsyncIterator[bytes]
+) -> AsyncIterator[bytes]:
+    """Pass upstream chunks through; meter a mid-stream abort against the breaker.
+
+    MEM-APIGW-RESP-1 (#3900): once headers reached the client the response
+    can only be aborted, not answered 502 — but an over-cap or deadline-blown
+    body is still an upstream failure, so it counts toward the circuit
+    breaker exactly like the pre-stream failures do. Client disconnects
+    surface as CancelledError (BaseException) and are not metered.
+    """
+    try:
+        async for chunk in stream:
+            yield chunk
+    except (_ResponseTooLarge, TimeoutError) as exc:
+        logger.error("Upstream stream aborted mid-body for %s %s: %r", method, url, exc)
+        record_failure(service_name)
+        raise
+
+
 @app.api_route("/{path:path}", methods=["GET", "POST", "PUT", "DELETE", "PATCH", "OPTIONS"])
 @rate_limit(RATE_LIMIT)
 async def proxy_request(
@@ -350,7 +372,7 @@ async def proxy_request(
         retry_ambiguous = request.method in ("GET", "HEAD", "OPTIONS") or _write_retry_is_deduped(
             service_name, _upstream_path(service_name, target_url), request.headers
         )
-        upstream_status, upstream_headers, upstream_body = await proxy_with_retry(
+        upstream_status, upstream_headers, body_stream = await proxy_with_retry(
             client,
             request.method,
             target_url,
@@ -364,7 +386,16 @@ async def proxy_request(
         # Any HTTP response — including a half-open probe's — settles the
         # breaker before the body is handed to the client.
         note_upstream_response(service_name, upstream_status)
-        return Response(content=upstream_body, status_code=upstream_status, headers=upstream_headers)
+        # MEM-APIGW-RESP-1 (#3900): stream the body instead of buffering it —
+        # peak memory per in-flight request drops from ~2x the 64MB cap to
+        # one chunk. The cap/deadline still abort mid-stream via
+        # _metered_upstream_stream; a declared over-cap length already got a
+        # real 502 inside proxy_with_retry.
+        return StreamingResponse(
+            content=_metered_upstream_stream(service_name, request.method, target_url, body_stream),
+            status_code=upstream_status,
+            headers=upstream_headers,
+        )
     except _ResponseTooLarge:
         logger.error("Upstream response over cap for %s %s", request.method, target_url)
         record_failure(service_name)
