@@ -199,6 +199,9 @@ class CommunicationProtocol:
                         dropped.get("id"),
                     )
                 queue.append(message_data)
+                # #3881: stamp inbox activity so the hourly sweep can evict
+                # keys for receiver_ids that never connect.
+                connection_manager.note_inbox_activity(message.receiver_id)
                 logger.info("Queued message for offline agent %s", message.receiver_id)
             return True
         except _OPS_ERRORS as e:

@@ -43,6 +43,12 @@ WS_FRAME_WINDOW_SECONDS = 60.0
 #: dropped instead of stalling every recipient behind it (#3422).
 BROADCAST_SEND_TIMEOUT_SECONDS = 5.0
 
+#: #3881: an ``agent_inboxes`` key for an agent that never connects (or
+#: whose last queued mail is this old) is evicted by the hourly hygiene
+#: sweep. Queued AgentMessages carry their own ``ttl`` (default 300s), so
+#: mail idle this long would be dropped as expired on delivery anyway.
+OFFLINE_INBOX_TTL_SECONDS = 24 * 3600.0
+
 #: Stream names. Connections are keyed per ``(agent_id, stream)`` so the
 #: message and presence streams coexist — before #3426 a second stream
 #: evicted the first and its ``finally`` teardown wiped the replacement's
@@ -103,6 +109,11 @@ class ConnectionManager:
         self.agent_topics: dict[ConnKey, set[str]] = {}
         self.message_handlers: dict[str, list[Callable[[dict[str, Any], ConnectionManager, WebSocket], Any]]] = {}
         self.agent_inboxes: dict[str, list[dict[str, Any]]] = {}
+        # #3881: monotonic last-activity per inbox key. A key is only popped
+        # on full disconnect today, so a receiver_id that never connects
+        # pins its dict entry forever — the timestamp lets the hourly
+        # sweep evict idle never-connected keys.
+        self._inbox_last_seen: dict[str, float] = {}
         self.message_storage: Any | None = None
         # v2.0 B1: the principal each connection authenticated as (auth_type only —
         # the credential itself is never stored).
@@ -193,6 +204,7 @@ class ConnectionManager:
         # queue undeliverable. setdefault only materializes the empty key; it
         # cannot destroy queued entries.
         self.agent_inboxes.setdefault(agent_id, [])
+        self._touch_inbox(agent_id)
         # deliver_queued_messages() in handle_message_stream, so resetting the
         # inbox made the offline queue undeliverable. Entries queued while
         # the agent was offline drain on this connect; disconnect() still
@@ -288,7 +300,38 @@ class ConnectionManager:
             self._frame_window.pop(key, None)
         if not self._conn_keys(agent_id):
             self.agent_inboxes.pop(agent_id, None)
+            self._inbox_last_seen.pop(agent_id, None)
         logger.info("Agent %s disconnected from WebSocket", agent_id)
+
+    def _touch_inbox(self, agent_id: str) -> None:
+        """Stamp inbox activity — called on connect and on every enqueue."""
+        self._inbox_last_seen[agent_id] = time.monotonic()
+
+    def note_inbox_activity(self, agent_id: str) -> None:
+        """Public touch for the offline-queue writer in protocols/communication."""
+        self._touch_inbox(agent_id)
+
+    def sweep_stale_inboxes(self, *, now: float | None = None, ttl_seconds: float = OFFLINE_INBOX_TTL_SECONDS) -> int:
+        """Evict ``agent_inboxes`` keys for agents with no live connection (#3881).
+
+        A key is stale when its last activity is older than ``ttl_seconds``
+        — or when it carries no timestamp at all (every writer stamps, so
+        an unstamped key is by definition untracked). Connected agents are
+        never swept: their key is popped by ``disconnect`` on the last
+        stream anyway. Returns the number of keys evicted.
+        """
+        now = time.monotonic() if now is None else now
+        stale = [
+            agent_id
+            for agent_id in self.agent_inboxes
+            if not self._conn_keys(agent_id) and now - self._inbox_last_seen.get(agent_id, 0.0) > ttl_seconds
+        ]
+        for agent_id in stale:
+            self.agent_inboxes.pop(agent_id, None)
+            self._inbox_last_seen.pop(agent_id, None)
+        if stale:
+            logger.info("Evicted %s stale agent inbox(es): %s", len(stale), stale[:10])
+        return len(stale)
 
     async def send_personal_message(self, message: dict[str, Any], agent_id: str) -> bool:
         """Send a message to a specific agent's preferred stream."""
