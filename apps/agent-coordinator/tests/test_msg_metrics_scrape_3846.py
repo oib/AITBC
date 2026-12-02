@@ -80,7 +80,21 @@ def test_v1_metrics_exposes_messages_sent_total_after_send(client):
     body = c.get("/v1/metrics").text
     assert "messages_sent_total" in body
     assert 'messages_sent_total{message_type="direct",status="pending"} 1.0' in body
-    assert "message_size_bytes_count" in body
+    # Label-less histogram must render `name_count value` — `{_default}` is
+    # invalid exposition and fails the entire prometheus scrape.
+    assert "message_size_bytes_count 1" in body
+    assert "{_default}" not in body
+
+
+def test_label_less_histogram_renders_valid_exposition() -> None:
+    """Direct pin on the renderer: no-label histogram → no braces."""
+    from agent_app.routers.monitoring import _render_metric_samples
+
+    lines = _render_metric_samples(
+        "h",
+        {"type": "histogram", "counts": {"_default": 2}, "sums": {"_default": 3.5}},
+    )
+    assert lines == ["h_count 2", "h_sum 3.5"]
 
 
 def test_failed_send_records_nothing(client):
