@@ -441,8 +441,17 @@ def _apply_and_verify(
     probe_block_data["signature"] = proposer_signature or ""
     probe_block_data["block_metadata"] = _local_metadata(header.get("block_metadata"), version)
     importer = _AttestationProbeImporter(chain_id, scratch)
-    # Deep copies: the probe must never mutate the caller's request objects,
-    # and _append_block normalizes tx dicts in place.
+    # Deep copies: the probe must never mutate the caller's request objects.
+    # #3885 audit note: ``_normalize_import_tx`` already shallow-copies each
+    # tx dict and every mutation found in the apply path is a top-level write
+    # on those copies (nonce/value sync), while ``payload``/``envelope``
+    # subtrees are read-only — so sharing is *probably* safe today. deepcopy
+    # stays anyway: the apply surface spans every tx-type handler, the
+    # attestation caller reuses ``txs`` on transient-lock retry
+    # (remote_attestation_v9), and the gate is dormant fleet-wide
+    # (``attestation_post_state_height`` unset everywhere), so the copy cost
+    # is theoretical while a missed nested write would corrupt a consensus
+    # verdict. Revisit only with a dedicated no-mutation pin test.
     try:
         result = importer._append_block(
             scratch,

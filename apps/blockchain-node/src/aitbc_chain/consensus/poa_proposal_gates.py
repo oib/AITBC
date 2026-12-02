@@ -41,6 +41,7 @@ from aitbc.network import SharedHttpClient
 from datetime import UTC, datetime
 from sqlalchemy import text
 from sqlalchemy.exc import SQLAlchemyError
+from sqlalchemy.orm import defer
 from sqlmodel import Session, select
 import time
 
@@ -1328,14 +1329,33 @@ class _ProposalGatesMixin(_PoaBaseMixin):
         )
         self._logger.info("[PROPOSE] drained %s txs from mempool, chain=%s", len(pending_txs), self._config.chain_id)
         # Include transactions that were pre-registered in the DB (e.g. bridge releases)
-        # but not yet assigned to a block.
-        pre_registered = session.exec(
-            select(Transaction).where(
-                Transaction.chain_id == self._config.chain_id,
-                Transaction.block_height.is_(None),  # type: ignore[union-attr]
-                Transaction.status == "confirmed",
+        # but not yet assigned to a block. #3885: bound the drain — hydrate at
+        # most ``max_txs`` rows, oldest-first (created_at, id), skipping the
+        # unused ``envelope`` JSON, and stop once the remaining byte budget is
+        # spent. A stuck backlog can no longer grow the proposal linearly, and
+        # oldest-first ordering drains it over successive proposals instead of
+        # starving behind newer rows. Legacy preregistered rows live only in
+        # this drain (the block-scoped path re-submits them through the
+        # mempool), so they keep their own per-block ceiling rather than the
+        # mempool's leftover capacity — which would starve them under a full
+        # pool.
+        pre_registered: list[Transaction] = []
+        if max_txs > 0:
+            pre_registered = list(
+                session.exec(
+                    select(Transaction)
+                    .options(defer(Transaction.envelope))  # type: ignore[arg-type]
+                    .where(
+                        Transaction.chain_id == self._config.chain_id,
+                        Transaction.block_height.is_(None),  # type: ignore[union-attr]
+                        Transaction.status == "confirmed",
+                    )
+                    .order_by(Transaction.created_at, Transaction.id)  # type: ignore[arg-type]
+                    .limit(max_txs)
+                ).all()
             )
-        ).all()
+        byte_budget = max_bytes - sum(getattr(tx, "size_bytes", 0) or 0 for tx in pending_txs)
+        added_pre_registered = 0
         for tx_rec in pre_registered:
             content = {
                 "from": tx_rec.sender or "bridge_release",
@@ -1348,17 +1368,30 @@ class _ProposalGatesMixin(_PoaBaseMixin):
                 "payload": tx_rec.payload or {},
                 "signature": "",
             }
+            size_bytes = len(str(content).encode())
+            if size_bytes > byte_budget:
+                # Same skip-and-continue rule as the mempool drain: an
+                # over-budget row waits for the next proposal while smaller
+                # rows behind it may still fit.
+                continue
+            byte_budget -= size_bytes
             pending_txs.append(
                 MempoolPendingTx(
                     tx_hash=tx_rec.tx_hash,
                     content=content,
                     received_at=0.0,
                     fee=content["fee"],  # type: ignore[arg-type]
-                    size_bytes=len(str(content).encode()),
+                    size_bytes=size_bytes,
                 )
             )
-        if pre_registered:
-            self._logger.info("[PROPOSE] added %s pre-registered DB txs, chain=%s", len(pre_registered), self._config.chain_id)
+            added_pre_registered += 1
+        if added_pre_registered:
+            self._logger.info(
+                "[PROPOSE] added %s pre-registered DB txs (of %s candidates), chain=%s",
+                added_pre_registered,
+                len(pre_registered),
+                self._config.chain_id,
+            )
         # Batch-fetch all unique sender, recipient and v3 escrow accounts in one
         # query (eliminates the per-tx session.get() round-trips).
         unique_addresses: set[str] = set()
