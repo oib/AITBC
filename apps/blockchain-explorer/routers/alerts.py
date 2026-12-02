@@ -37,8 +37,13 @@ _TAIL_HISTORY_BYTES = 512 * 1024
 _MAX_LOG_READ_BYTES = 8 * 1024 * 1024
 _ALERTS_TTL_SECONDS = 5.0
 
-# Parsed event log cache keyed by (mtime_ns, size).
-_events_cache: tuple[int, int, list[dict[str, Any]]] | None = None
+# MEM-EXPLORER-EVENTSCACHE-1 (#3833): the cache used to retain every parsed
+# dict for the whole window — ~8 MiB of alert JSON is tens of MiB of heap held
+# for the process lifetime while the endpoints return at most a few hundred
+# rows. It now retains only the decoded tail text (<= _MAX_LOG_READ_BYTES);
+# lines are parsed on each call, which is a few ms of json.loads.
+# Cache keyed by (mtime_ns, size) holding the decoded tail text.
+_events_cache: tuple[int, int, str] | None = None
 # Short-lived live-view cache when the log file is unchanged (Prometheus may still refresh).
 _alerts_live_cache: tuple[float, int, int, dict[str, Any]] | None = None
 
@@ -66,26 +71,36 @@ def _parse_log_lines(lines: list[str]) -> list[dict[str, Any]]:
     return events
 
 
-def _tail_events(path: Path, size: int, nbytes: int) -> tuple[list[dict[str, Any]], int]:
-    """Parse the trailing ``nbytes`` of the log. Returns (events, lines_scanned)."""
+def _read_log_tail(path: Path, size: int, nbytes: int) -> tuple[str, bool]:
+    """Read and decode the trailing ``nbytes`` of the log.
+
+    Returns (text, truncated): ``truncated`` is True when the window did not
+    reach the start of the file, so the first split line may be partial.
+    """
     if size == 0:
-        return [], 0
+        return "", False
     nbytes = min(size, nbytes)
     try:
         with path.open("rb") as fh:
             fh.seek(size - nbytes)
             chunk = fh.read(nbytes)
     except OSError:
-        return [], 0
-    text = chunk.decode("utf-8", errors="replace")
+        return "", False
+    return chunk.decode("utf-8", errors="replace"), nbytes < size
+
+
+def _tail_events(path: Path, size: int, nbytes: int) -> tuple[list[dict[str, Any]], int]:
+    """Parse the trailing ``nbytes`` of the log. Returns (events, lines_scanned)."""
+    text, truncated = _read_log_tail(path, size, nbytes)
     lines = text.splitlines()
-    if nbytes < size and lines:
+    if truncated and lines:
         lines = lines[1:]  # drop partial first line after seek
     return _parse_log_lines(lines), len(lines)
 
 
 def _read_events() -> list[dict[str, Any]]:
-    """Parse the watcher's JSON-lines log tail. Cached by (mtime_ns, size)."""
+    """Parse the watcher's JSON-lines log tail. The decoded tail text is
+    cached by (mtime_ns, size); lines are parsed on each call."""
     global _events_cache
     path = _alert_log_path()
     try:
@@ -94,10 +109,14 @@ def _read_events() -> list[dict[str, Any]]:
         return []
     key = (st.st_mtime_ns, st.st_size)
     if _events_cache is not None and _events_cache[0:2] == key:
-        return _events_cache[2]
-    events, _scanned = _tail_events(path, st.st_size, _MAX_LOG_READ_BYTES)
-    _events_cache = (key[0], key[1], events)
-    return events
+        text = _events_cache[2]
+    else:
+        text, _truncated = _read_log_tail(path, st.st_size, _MAX_LOG_READ_BYTES)
+        _events_cache = (key[0], key[1], text)
+    lines = text.splitlines()
+    if st.st_size > _MAX_LOG_READ_BYTES and lines:
+        lines = lines[1:]  # drop partial first line after seek
+    return _parse_log_lines(lines)
 
 
 def _read_events_tail() -> tuple[list[dict[str, Any]], int]:
