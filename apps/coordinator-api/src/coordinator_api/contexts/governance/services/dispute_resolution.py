@@ -55,6 +55,14 @@ class DisputeOutcome(Enum):
     canceled = "canceled"
 
 
+# Statuses after which a dispute can no longer change (#3852): terminal cases
+# are history, not hot state. They stay in the DB but are evicted from the
+# in-memory ``_disputes`` cache — on resolution and by exclusion at
+# hydration — so the cache tracks only live disputes instead of growing
+# monotonically with every dispute ever filed.
+_TERMINAL_STATUSES = frozenset({DisputeStatus.resolved, DisputeStatus.closed})
+
+
 @dataclass
 class DisputeEvidence:
     """Evidence submitted for a dispute"""
@@ -201,8 +209,62 @@ class DisputeResolutionService:
             return value.replace(tzinfo=UTC)
         return value
 
+    @staticmethod
+    def _evidence_from_row(row: DisputeEvidenceRow) -> DisputeEvidence:
+        return DisputeEvidence(
+            submitted_by=row.submitted_by,
+            evidence_type=row.evidence_type,
+            description=row.description,
+            ipfs_hash=row.ipfs_hash,
+            timestamp=DisputeResolutionService._from_db_dt(row.timestamp) or datetime.now(UTC),
+            tx_hash=row.tx_hash,
+        )
+
+    @staticmethod
+    def _vote_from_row(row: DisputeVoteRow) -> ArbitratorVote:
+        return ArbitratorVote(
+            arbitrator=row.arbitrator,
+            outcome=DisputeOutcome(row.outcome),
+            reasoning=row.reasoning,
+            stake_amount=int(row.stake_amount),
+            timestamp=DisputeResolutionService._from_db_dt(row.timestamp) or datetime.now(UTC),
+        )
+
+    def _case_from_row(
+        self,
+        case_row: DisputeCaseRow,
+        evidence: list[DisputeEvidence],
+        votes: list[ArbitratorVote],
+    ) -> DisputeCase:
+        dispute = DisputeCase(
+            dispute_id=case_row.dispute_id,
+            job_id=case_row.job_id,
+            client=case_row.client,
+            provider=case_row.provider,
+            amount=int(case_row.amount),
+            reason=case_row.reason,
+            filed_by=case_row.filed_by,
+        )
+        dispute.status = DisputeStatus(case_row.status)
+        dispute.outcome = DisputeOutcome(case_row.outcome) if case_row.outcome else None
+        dispute.created_at = self._from_db_dt(case_row.created_at) or dispute.created_at
+        dispute.evidence_deadline = self._from_db_dt(case_row.evidence_deadline)
+        dispute.voting_deadline = self._from_db_dt(case_row.voting_deadline)
+        dispute.resolved_at = self._from_db_dt(case_row.resolved_at)
+        dispute.refund_amount = int(case_row.refund_amount)
+        dispute.payout_amount = int(case_row.payout_amount)
+        dispute.evidence = evidence
+        dispute.votes = votes
+        return dispute
+
     def _hydrate(self) -> None:
-        """Load persisted disputes/arbitrators into the in-memory caches.
+        """Load persisted live disputes/arbitrators into the in-memory caches.
+
+        Only non-terminal disputes are hydrated (#3852): resolved/closed
+        cases are history kept in the DB and are reached on demand through
+        ``_load_dispute`` — boot no longer pays for, or resurrects, every
+        dispute ever filed. Evidence/vote child rows are fetched only for
+        the hydrated disputes, not table-wide.
 
         Best-effort: if the tables do not exist yet (migration pending) or
         the DB is unreachable, the service still boots with an empty cache —
@@ -213,9 +275,28 @@ class DisputeResolutionService:
             with self._session() as session:
                 if session is None:
                     return
-                case_rows = session.exec(select(DisputeCaseRow)).all()
-                evidence_rows = session.exec(select(DisputeEvidenceRow).order_by(col(DisputeEvidenceRow.id))).all()
-                vote_rows = session.exec(select(DisputeVoteRow).order_by(col(DisputeVoteRow.id))).all()
+                case_rows = session.exec(
+                    select(DisputeCaseRow).where(col(DisputeCaseRow.status).not_in([s.value for s in _TERMINAL_STATUSES]))
+                ).all()
+                live_ids = [row.dispute_id for row in case_rows]
+                evidence_rows = (
+                    session.exec(
+                        select(DisputeEvidenceRow)
+                        .where(col(DisputeEvidenceRow.dispute_id).in_(live_ids))
+                        .order_by(col(DisputeEvidenceRow.id))
+                    ).all()
+                    if live_ids
+                    else []
+                )
+                vote_rows = (
+                    session.exec(
+                        select(DisputeVoteRow)
+                        .where(col(DisputeVoteRow.dispute_id).in_(live_ids))
+                        .order_by(col(DisputeVoteRow.id))
+                    ).all()
+                    if live_ids
+                    else []
+                )
                 arb_rows = session.exec(select(DisputeArbitratorRow)).all()
         except Exception as e:  # noqa: BLE001 - boot must survive a missing migration
             logger.warning("Dispute service hydration failed; starting with empty cache: %s", e)
@@ -223,55 +304,68 @@ class DisputeResolutionService:
 
         evidence_by_dispute: dict[str, list[DisputeEvidence]] = {}
         for row in evidence_rows:
-            evidence_by_dispute.setdefault(row.dispute_id, []).append(
-                DisputeEvidence(
-                    submitted_by=row.submitted_by,
-                    evidence_type=row.evidence_type,
-                    description=row.description,
-                    ipfs_hash=row.ipfs_hash,
-                    timestamp=self._from_db_dt(row.timestamp) or datetime.now(UTC),
-                    tx_hash=row.tx_hash,
-                )
-            )
+            evidence_by_dispute.setdefault(row.dispute_id, []).append(self._evidence_from_row(row))
         votes_by_dispute: dict[str, list[ArbitratorVote]] = {}
         for row in vote_rows:
-            votes_by_dispute.setdefault(row.dispute_id, []).append(
-                ArbitratorVote(
-                    arbitrator=row.arbitrator,
-                    outcome=DisputeOutcome(row.outcome),
-                    reasoning=row.reasoning,
-                    stake_amount=int(row.stake_amount),
-                    timestamp=self._from_db_dt(row.timestamp) or datetime.now(UTC),
-                )
-            )
+            votes_by_dispute.setdefault(row.dispute_id, []).append(self._vote_from_row(row))
         for row in case_rows:
-            dispute = DisputeCase(
-                dispute_id=row.dispute_id,
-                job_id=row.job_id,
-                client=row.client,
-                provider=row.provider,
-                amount=int(row.amount),
-                reason=row.reason,
-                filed_by=row.filed_by,
+            self._disputes[row.dispute_id] = self._case_from_row(
+                row,
+                evidence_by_dispute.get(row.dispute_id, []),
+                votes_by_dispute.get(row.dispute_id, []),
             )
-            dispute.status = DisputeStatus(row.status)
-            dispute.outcome = DisputeOutcome(row.outcome) if row.outcome else None
-            dispute.created_at = self._from_db_dt(row.created_at) or dispute.created_at
-            dispute.evidence_deadline = self._from_db_dt(row.evidence_deadline)
-            dispute.voting_deadline = self._from_db_dt(row.voting_deadline)
-            dispute.resolved_at = self._from_db_dt(row.resolved_at)
-            dispute.refund_amount = int(row.refund_amount)
-            dispute.payout_amount = int(row.payout_amount)
-            dispute.evidence = evidence_by_dispute.get(row.dispute_id, [])
-            dispute.votes = votes_by_dispute.get(row.dispute_id, [])
-            self._disputes[row.dispute_id] = dispute
         self._arbitrators = {row.address for row in arb_rows}
         if case_rows or arb_rows:
             logger.info(
-                "Dispute service hydrated: %d disputes, %d arbitrators",
+                "Dispute service hydrated: %d live disputes, %d arbitrators",
                 len(case_rows),
                 len(arb_rows),
             )
+
+    def _load_dispute(self, dispute_id: str) -> DisputeCase | None:
+        """Read-through fallback for a dispute missing from the hot cache.
+
+        Terminal cases are neither hydrated nor kept after resolution (#3852),
+        so point lookups (``get_dispute``, evidence, votes) reach them here.
+        The loaded case is cached — including terminal ones — so repeated
+        reads of a live dispute stay in-memory; growth is bounded by actual
+        read traffic on unguessable ids rather than by total dispute history.
+        Returns ``None`` when there is no DB or the row does not exist.
+        """
+        if self._session_factory is None:
+            return None
+        try:
+            with self._session() as session:
+                if session is None:
+                    return None
+                case_row = session.get(DisputeCaseRow, dispute_id)
+                if case_row is None:
+                    return None
+                evidence_rows = session.exec(
+                    select(DisputeEvidenceRow)
+                    .where(col(DisputeEvidenceRow.dispute_id) == dispute_id)
+                    .order_by(col(DisputeEvidenceRow.id))
+                ).all()
+                vote_rows = session.exec(
+                    select(DisputeVoteRow).where(col(DisputeVoteRow.dispute_id) == dispute_id).order_by(col(DisputeVoteRow.id))
+                ).all()
+        except Exception as e:  # noqa: BLE001 - a failed fallback must not break reads
+            logger.warning("Dispute %s cache-miss DB load failed: %s", dispute_id, e)
+            return None
+        dispute = self._case_from_row(
+            case_row,
+            [self._evidence_from_row(row) for row in evidence_rows],
+            [self._vote_from_row(row) for row in vote_rows],
+        )
+        self._disputes[dispute_id] = dispute
+        return dispute
+
+    def _get_dispute(self, dispute_id: str) -> DisputeCase | None:
+        """Cache-first lookup with DB read-through for evicted cases."""
+        dispute = self._disputes.get(dispute_id)
+        if dispute is None:
+            dispute = self._load_dispute(dispute_id)
+        return dispute
 
     def _save_dispute(self, dispute: DisputeCase) -> None:
         """Write-through persist of a dispute and its evidence/votes.
@@ -418,7 +512,7 @@ class DisputeResolutionService:
         identity set (sub + wallet addresses) so a provider whose dispute
         party is stored as a wallet address still matches (#1854).
         """
-        dispute = self._disputes.get(dispute_id)
+        dispute = self._get_dispute(dispute_id)
         if not dispute:
             raise ValueError(f"Dispute {dispute_id} not found")
         if dispute.status != DisputeStatus.evidence_phase:
@@ -447,7 +541,7 @@ class DisputeResolutionService:
         Advances an evidence-phase dispute to voting_phase once its evidence
         deadline has passed, exactly as ``cast_vote`` did inline.
         """
-        dispute = self._disputes.get(dispute_id)
+        dispute = self._get_dispute(dispute_id)
         if not dispute:
             raise ValueError(f"Dispute {dispute_id} not found")
         if dispute.status not in [DisputeStatus.voting_phase, DisputeStatus.evidence_phase]:
@@ -503,6 +597,10 @@ class DisputeResolutionService:
         if len(dispute.votes) >= self.MIN_ARBITRATORS:
             self._resolve_dispute(dispute)
         self._save_dispute(dispute)
+        if dispute.status in _TERMINAL_STATUSES and self._session_factory is not None:
+            # #3852: terminal cases leave the hot cache — the DB row is the
+            # record and ``_load_dispute`` serves later point reads.
+            self._disputes.pop(dispute_id, None)
         return True
 
     def _resolve_dispute(self, dispute: DisputeCase) -> None:
@@ -537,8 +635,8 @@ class DisputeResolutionService:
         )
 
     def get_dispute(self, dispute_id: str) -> DisputeCase | None:
-        """Get dispute by ID"""
-        return self._disputes.get(dispute_id)
+        """Get dispute by ID (DB read-through for evicted cases, #3852)"""
+        return self._get_dispute(dispute_id)
 
     def list_disputes(self, status: str | None = None, party: str | None = None) -> list[DisputeCase]:
         """List disputes with optional filters"""
