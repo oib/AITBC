@@ -9,7 +9,9 @@ import threading
 from datetime import UTC, datetime, timedelta
 from typing import Any
 
-from cryptography.fernet import Fernet
+# cryptography imports are function-local (MEM-CRYPTO-LAZY-1, #3850): importing
+# this module must not pay the ~8-15 MiB RSS cost of ``cryptography`` on every
+# worker that touches aitbc.crypto.
 
 logger = logging.getLogger(__name__)
 
@@ -39,6 +41,8 @@ class SecretManager:
             encryption_key: Optional encryption key. If None, generates a new key.
             default_ttl_hours: Default time-to-live for secrets in hours
         """
+        from cryptography.fernet import Fernet
+
         if encryption_key:
             self.fernet = Fernet(encryption_key)
         else:
@@ -198,6 +202,8 @@ class SecretManager:
         Returns:
             True if rotation successful
         """
+        from cryptography.fernet import Fernet
+
         try:
             new_fernet = Fernet(new_key)
 

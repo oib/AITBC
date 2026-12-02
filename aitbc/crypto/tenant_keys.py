@@ -13,11 +13,14 @@ import os
 from dataclasses import dataclass, field
 from datetime import UTC, datetime, timedelta
 from enum import StrEnum
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
-from cryptography.fernet import Fernet, InvalidToken
-from cryptography.hazmat.primitives import hashes
-from cryptography.hazmat.primitives.kdf.pbkdf2 import PBKDF2HMAC
+# cryptography imports are function-local (MEM-CRYPTO-LAZY-1, #3850): importing
+# this module must not pay the ~8-15 MiB RSS cost of ``cryptography`` on every
+# worker that touches aitbc.crypto. ``Fernet`` stays importable for type
+# checking only.
+if TYPE_CHECKING:
+    from cryptography.fernet import Fernet
 
 from .errors import CryptoError
 
@@ -80,6 +83,8 @@ class TenantKey:
 
     def fernet(self) -> Fernet:
         """Return a Fernet instance for this key."""
+        from cryptography.fernet import Fernet
+
         url_safe_key = base64.urlsafe_b64encode(self.key_bytes)
         return Fernet(url_safe_key)
 
@@ -92,6 +97,9 @@ class TenantKeyManager:
 
     def _derive(self, secret: bytes, salt: bytes) -> bytes:
         """Derive a key using PBKDF2-HMAC-SHA256."""
+        from cryptography.hazmat.primitives import hashes
+        from cryptography.hazmat.primitives.kdf.pbkdf2 import PBKDF2HMAC
+
         kdf = PBKDF2HMAC(
             algorithm=hashes.SHA256(),
             length=self.policy.key_length,
@@ -149,6 +157,8 @@ class TenantKeyManager:
         """Decrypt ciphertext with the tenant key."""
         if key.status == TenantKeyStatus.REVOKED:
             raise CryptoError("key has been revoked")
+        from cryptography.fernet import InvalidToken
+
         try:
             return key.fernet().decrypt(ciphertext)
         except InvalidToken as exc:

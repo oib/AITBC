@@ -9,9 +9,9 @@ import secrets
 from datetime import UTC, datetime
 from typing import Any
 
-from cryptography.fernet import Fernet, InvalidToken
-from cryptography.hazmat.primitives import hashes
-from cryptography.hazmat.primitives.kdf.pbkdf2 import PBKDF2HMAC
+# cryptography imports are function-local (MEM-CRYPTO-LAZY-1, #3850): importing
+# this module must not pay the ~8-15 MiB RSS cost of ``cryptography`` on every
+# worker that touches aitbc.rate_limiting / aitbc.security.
 
 
 def derive_secure_key(password: str, salt: bytes | None = None) -> tuple[bytes, bytes]:
@@ -27,6 +27,9 @@ def derive_secure_key(password: str, salt: bytes | None = None) -> tuple[bytes, 
     Raises:
         ValueError: If password is empty or too weak
     """
+    from cryptography.hazmat.primitives import hashes
+    from cryptography.hazmat.primitives.kdf.pbkdf2 import PBKDF2HMAC
+
     if not password or len(password) < 8:
         raise ValueError("Password must be at least 8 characters long")
 
@@ -62,6 +65,8 @@ def encrypt_value(value: str, password: str) -> dict[str, Any]:
     if not value:
         raise ValueError("Cannot encrypt empty value")
 
+    from cryptography.fernet import Fernet
+
     fernet_key, salt = derive_secure_key(password)
 
     f = Fernet(fernet_key)
@@ -90,6 +95,8 @@ def decrypt_value(encrypted_data: dict[str, str] | str, password: str) -> str:
         ValueError: If decryption fails or password is wrong
         InvalidToken: If the encrypted data is corrupted
     """
+    from cryptography.fernet import Fernet, InvalidToken
+
     if isinstance(encrypted_data, str):
         raise ValueError(
             "Legacy encrypted format detected. "
