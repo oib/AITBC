@@ -377,6 +377,14 @@ class AlertManager:
 
     def __init__(self) -> None:
         self.alerts: dict[str, Any] = {}
+        # #3830: bound on retained terminal (resolved/suppressed) alerts.
+        # ACTIVE alerts are kept unconditionally — they are deduped per
+        # rule and represent live state — while resolved history is
+        # windowed to the most recent ``max_resolved_alerts`` so the dict
+        # (and every full-dict scan in _find_similar_active_alert /
+        # get_alert_history / get_alert_stats) stays O(active + bound)
+        # instead of O(alerts-ever).
+        self.max_resolved_alerts = 500
         self.rules: dict[str, Any] = {}
         self.notification_manager = NotificationManager()
         self.sla_monitor = SLAMonitor()
@@ -557,6 +565,7 @@ class AlertManager:
             }
         )
         self.alerts[alert_id] = alert
+        self._evict_terminal_alerts()
         message = self._generate_alert_message(alert, metrics)
         for channel in rule.notification_channels:
             create_task_with_logging(
@@ -590,7 +599,25 @@ class AlertManager:
         alert.status = AlertStatus.RESOLVED
         alert.resolved_at = datetime.now(UTC)
         alert.updated_at = datetime.now(UTC)
+        self._evict_terminal_alerts()
         return {"status": "success", "alert": alert.to_dict()}
+
+    def _evict_terminal_alerts(self) -> None:
+        """Drop the oldest terminal alerts beyond ``max_resolved_alerts`` (#3830).
+
+        Called from the alert mutation points (``_trigger_alert`` /
+        ``resolve_alert``). Eviction order is resolution time (falling
+        back to ``updated_at``/``created_at`` for alerts inserted
+        directly in a terminal state), oldest first; ACTIVE alerts are
+        never evicted.
+        """
+        terminal = [a for a in self.alerts.values() if a.status != AlertStatus.ACTIVE]
+        excess = len(terminal) - self.max_resolved_alerts
+        if excess <= 0:
+            return
+        terminal.sort(key=lambda a: (a.resolved_at or a.updated_at or a.created_at, a.alert_id))
+        for alert in terminal[:excess]:
+            self.alerts.pop(alert.alert_id, None)
 
     def get_active_alerts(self) -> list[dict[str, Any]]:
         """Get all active alerts"""
