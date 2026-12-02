@@ -76,7 +76,7 @@ class TestCoordinatorPayloadCat:
     def test_reads_party_scoped_endpoint_bounded(self, monkeypatch):
         monkeypatch.setattr(ate, "COORDINATOR_URL", "http://coord.local")
         monkeypatch.setattr(ate, "AGENT_EXECUTOR_ID", "aitbc-miner-1")
-        monkeypatch.setattr(ate, "_agent_request_headers", lambda agent_id: {"X-Agent-Id": agent_id})
+        monkeypatch.setattr(ate, "_agent_request_headers", lambda agent_id, **_kw: {"X-Agent-Id": agent_id})
         captured = {}
 
         def fake_get(url, headers=None, timeout=None, stream=None, params=None):
@@ -93,7 +93,7 @@ class TestCoordinatorPayloadCat:
 
     def test_caps_oversized_body(self, monkeypatch):
         monkeypatch.setattr(ate, "COORDINATOR_URL", "http://coord.local")
-        monkeypatch.setattr(ate, "_agent_request_headers", lambda agent_id: {})
+        monkeypatch.setattr(ate, "_agent_request_headers", lambda agent_id, **_kw: {})
 
         def fake_get(url, headers=None, timeout=None, stream=None, params=None):
             return _resp(content=b"x" * 2048)
@@ -105,7 +105,7 @@ class TestCoordinatorPayloadCat:
     def test_served_ref_mismatch_raises(self, monkeypatch):
         """#3138: a proxy answering with a different ref's bytes is refused."""
         monkeypatch.setattr(ate, "COORDINATOR_URL", "http://coord.local")
-        monkeypatch.setattr(ate, "_agent_request_headers", lambda agent_id: {})
+        monkeypatch.setattr(ate, "_agent_request_headers", lambda agent_id, **_kw: {})
 
         def fake_get(url, headers=None, timeout=None, stream=None, params=None):
             r = _resp(content=b"wrong-bytes")
@@ -118,7 +118,7 @@ class TestCoordinatorPayloadCat:
 
     def test_served_ref_match_passes(self, monkeypatch):
         monkeypatch.setattr(ate, "COORDINATOR_URL", "http://coord.local")
-        monkeypatch.setattr(ate, "_agent_request_headers", lambda agent_id: {})
+        monkeypatch.setattr(ate, "_agent_request_headers", lambda agent_id, **_kw: {})
 
         def fake_get(url, headers=None, timeout=None, stream=None, params=None):
             r = _resp(content=b"right-bytes")

@@ -407,27 +407,53 @@ def _sign_req_payload(payload: dict[str, Any], private_key: str) -> str:
     return "0x" + sign_transaction_hash(domain_digest(payload, AGENT_REQ_DOMAIN).hex(), private_key).removeprefix("0x")
 
 
-def _agent_request_headers(agent_id: str, timestamp: str | None = None, nonce: str | None = None) -> dict[str, str]:
+def _agent_request_headers(
+    agent_id: str,
+    *,
+    method: str,
+    path: str,
+    body: bytes | None = None,
+    timestamp: str | None = None,
+    nonce: str | None = None,
+) -> dict[str, str]:
     """Fresh ``X-Agent-*`` signed-request headers; empty dict when unsigned.
 
-    A new nonce + timestamp are generated per call unless supplied, so the
-    sweep loop cannot replay-collide on the coordinator's ``(agent, nonce)``
-    dedup. The signature covers ``{"agent_id","timestamp","nonce"}`` in the
-    ``aitbc-agent-req-v1`` domain.
+    #3847: since #3425 the coordinator verifies the *bound* request claim —
+    ``{"agent_id","timestamp","nonce","method","path","body_sha256","audience"}``
+    in the ``aitbc-agent-req-v1`` domain — so callers must pass the exact
+    request ``method``, the server-side ``path`` (decoded, no query string),
+    and ``body`` as the exact wire bytes (``None`` for bodyless calls). A new
+    nonce + timestamp are generated per call unless supplied, so the sweep
+    loop cannot replay-collide on the coordinator's ``(agent, nonce)`` dedup.
     """
     key, _address = _signing_material()
     if not key:
         return {}
     from aitbc.crypto import generate_nonce
+    from aitbc.crypto.agent_envelope import request_body_digest, request_claim, sign_request_claim
 
     ts = timestamp or datetime.now(UTC).isoformat()
     nc = nonce or generate_nonce(16)
+    claim = request_claim(
+        agent_id=agent_id,
+        timestamp=ts,
+        nonce=nc,
+        method=method,
+        path=path,
+        body_sha256=request_body_digest(body),
+    )
     return {
         "X-Agent-Id": agent_id,
-        "X-Agent-Signature": _sign_req_payload({"agent_id": agent_id, "timestamp": ts, "nonce": nc}, key),
+        "X-Agent-Signature": sign_request_claim(claim, key),
         "X-Agent-Timestamp": ts,
         "X-Agent-Nonce": nc,
     }
+
+
+def _json_body_bytes(body: dict[str, Any]) -> bytes:
+    """Serialize a request body exactly as ``requests``' ``json=`` would, so the
+    signed ``body_sha256`` claim covers the wire bytes byte-for-byte."""
+    return json.dumps(body, allow_nan=False).encode("utf-8")
 
 
 # --- Coordinator helpers ----------------------------------------------------
@@ -497,10 +523,13 @@ def _send_message(sender: str, recipient: str, message_type: str, content: dict[
 
 
 def _mark_read(message_id: str) -> None:
+    # claim path uses the raw id — the server verifies against the decoded
+    # request.url.path; the wire URL keeps _url_id percent-encoding (#2914).
+    path = f"/api/v1/agent/messages/id/{message_id}/read"
     try:
         requests.post(
             f"{COORDINATOR_URL}/api/v1/agent/messages/id/{_url_id(message_id)}/read",
-            headers=_agent_request_headers(AGENT_EXECUTOR_ID),
+            headers=_agent_request_headers(AGENT_EXECUTOR_ID, method="POST", path=path),
             timeout=HTTP_TIMEOUT,
         )
     except requests.RequestException:
@@ -512,7 +541,7 @@ def _fetch_inbox(agent_id: str, limit: int = 100) -> list[dict[str, Any]]:
         resp = requests.get(
             f"{COORDINATOR_URL}/api/v1/agent/messages/inbox",
             params={"agent_id": agent_id, "limit": str(limit), "unread_only": "true"},
-            headers=_agent_request_headers(agent_id),
+            headers=_agent_request_headers(agent_id, method="GET", path="/api/v1/agent/messages/inbox"),
             timeout=HTTP_TIMEOUT,
         )
         if resp.status_code != 200:
@@ -636,7 +665,7 @@ def _task_escrow_status(task_id: str) -> dict[str, Any] | None:
     try:
         resp = requests.get(
             f"{COORDINATOR_URL}/v1/tasks/{_url_id(task_id)}/escrow",
-            headers=_agent_request_headers(AGENT_EXECUTOR_ID),
+            headers=_agent_request_headers(AGENT_EXECUTOR_ID, method="GET", path=f"/v1/tasks/{task_id}/escrow"),
             timeout=HTTP_TIMEOUT,
         )
         if resp.status_code == 200:
@@ -726,13 +755,20 @@ def _complete_task(
             body["job_tx_hash"] = job_tx_hash
         if result_hash:
             body["result_hash"] = result_hash
+        body_bytes = _json_body_bytes(body)
         headers = _agent_request_headers(
             AGENT_EXECUTOR_ID,
+            method="POST",
+            path=f"/v1/tasks/{task_id}/complete",
+            body=body_bytes,
             timestamp=body.get("timestamp") if isinstance(body.get("timestamp"), str) else None,
             nonce=body.get("nonce") if isinstance(body.get("nonce"), str) else None,
         )
         resp = requests.post(
-            f"{COORDINATOR_URL}/v1/tasks/{_url_id(task_id)}/complete", json=body, headers=headers, timeout=HTTP_TIMEOUT
+            f"{COORDINATOR_URL}/v1/tasks/{_url_id(task_id)}/complete",
+            data=body_bytes,
+            headers={**headers, "Content-Type": "application/json"},
+            timeout=HTTP_TIMEOUT,
         )
         if resp.status_code == 200:
             data = resp.json()
@@ -747,12 +783,21 @@ def _fail_task(task_id: str, provider_wallet: str, reason: str | None = None) ->
     try:
         req_fields = {"reason": reason or "execution_failed"}
         body = _signed_body("fail", task_id, provider_wallet, req_fields=req_fields)
+        body_bytes = _json_body_bytes(body)
         headers = _agent_request_headers(
             AGENT_EXECUTOR_ID,
+            method="POST",
+            path=f"/v1/tasks/{task_id}/fail",
+            body=body_bytes,
             timestamp=body.get("timestamp") if isinstance(body.get("timestamp"), str) else None,
             nonce=body.get("nonce") if isinstance(body.get("nonce"), str) else None,
         )
-        requests.post(f"{COORDINATOR_URL}/v1/tasks/{_url_id(task_id)}/fail", json=body, headers=headers, timeout=HTTP_TIMEOUT)
+        requests.post(
+            f"{COORDINATOR_URL}/v1/tasks/{_url_id(task_id)}/fail",
+            data=body_bytes,
+            headers={**headers, "Content-Type": "application/json"},
+            timeout=HTTP_TIMEOUT,
+        )
     except requests.RequestException as e:
         logger.warning("Task fail call error: %s", e)
 
@@ -832,7 +877,7 @@ def _coordinator_payload_cat(task_id: str, cid: str, timeout: int = 120, max_byt
     params = {"expect": cid} if cid else None
     resp = requests.get(
         f"{COORDINATOR_URL}/v1/tasks/{_url_id(task_id)}/payload",
-        headers=_agent_request_headers(AGENT_EXECUTOR_ID),
+        headers=_agent_request_headers(AGENT_EXECUTOR_ID, method="GET", path=f"/v1/tasks/{task_id}/payload"),
         params=params,
         timeout=timeout,
         stream=True,

@@ -230,8 +230,8 @@ class TestExecution:
 
         calls = {}
 
-        def fake_post(url, json=None, headers=None, timeout=None):
-            calls["body"] = json
+        def fake_post(url, data=None, headers=None, timeout=None, **_kw):
+            calls["body"] = json.loads(data) if data is not None else _kw.get("json")
             resp = type("R", (), {"status_code": 200, "json": lambda self: {"tx_hash_release": "0x"}, "text": ""})()
             return resp
 
@@ -417,7 +417,7 @@ class TestEscrowCallerSigning:
         captured = {}
 
         def fake_post(url, **kwargs):
-            captured["json"] = kwargs.get("json")
+            captured["json"] = json.loads(kwargs["data"])
             return _resp({"tx_hash_release": "0xabc"})
 
         monkeypatch.setattr(ate.requests, "post", fake_post)
@@ -445,6 +445,23 @@ def _recover_req_payload(payload: dict, signature: str) -> str | None:
         return recover_address(domain_digest(payload, ate.AGENT_REQ_DOMAIN), signature)
     except SignatureMalformed:
         return None
+
+
+def _recover_req_headers(headers: dict, method: str, path: str, body: bytes | None = None) -> str | None:
+    """Recover the signer of the bound request_claim carried by X-Agent-*
+    headers — the same claim shape the coordinator rebuilds in
+    ``agent_auth.signed_headers_principal`` (#3847/#3425)."""
+    from aitbc.crypto.agent_envelope import request_body_digest, request_claim, recover_request_claim_signer
+
+    claim = request_claim(
+        agent_id=headers["X-Agent-Id"],
+        timestamp=headers["X-Agent-Timestamp"],
+        nonce=headers["X-Agent-Nonce"],
+        method=method,
+        path=path,
+        body_sha256=request_body_digest(body),
+    )
+    return recover_request_claim_signer(claim, headers.get("X-Agent-Signature"))
 
 
 class TestAgentSigningKey:
@@ -592,12 +609,7 @@ class TestSignedRequestHeaders:
         for call in calls:
             headers = call["headers"]
             assert headers["X-Agent-Id"] == "aitbc-miner-1"
-            payload = {
-                "agent_id": headers["X-Agent-Id"],
-                "timestamp": headers["X-Agent-Timestamp"],
-                "nonce": headers["X-Agent-Nonce"],
-            }
-            assert _recover_req_payload(payload, headers["X-Agent-Signature"]) == addr
+            assert _recover_req_headers(headers, "GET", "/api/v1/agent/messages/inbox") == addr
             nonces.add(headers["X-Agent-Nonce"])
         assert len(nonces) == 2  # no replay-collision across sweep calls
 
@@ -617,12 +629,7 @@ class TestSignedRequestHeaders:
         assert captured["url"].endswith("/v1/tasks/t-escrow-1/escrow")
         headers = captured["headers"]
         assert headers["X-Agent-Id"] == ate.AGENT_EXECUTOR_ID
-        payload = {
-            "agent_id": headers["X-Agent-Id"],
-            "timestamp": headers["X-Agent-Timestamp"],
-            "nonce": headers["X-Agent-Nonce"],
-        }
-        assert _recover_req_payload(payload, headers["X-Agent-Signature"]) == addr
+        assert _recover_req_headers(headers, "GET", "/v1/tasks/t-escrow-1/escrow") == addr
 
     def test_escrow_status_unsigned_without_key(self, monkeypatch):
         captured = {}
@@ -648,12 +655,7 @@ class TestSignedRequestHeaders:
         ate._mark_read("m-1")
         headers = captured["headers"]
         assert headers["X-Agent-Id"] == ate.AGENT_EXECUTOR_ID
-        payload = {
-            "agent_id": headers["X-Agent-Id"],
-            "timestamp": headers["X-Agent-Timestamp"],
-            "nonce": headers["X-Agent-Nonce"],
-        }
-        assert _recover_req_payload(payload, headers["X-Agent-Signature"]) == addr
+        assert _recover_req_headers(headers, "POST", "/api/v1/agent/messages/id/m-1/read") == addr
 
     def test_no_headers_without_key(self, monkeypatch):
         calls = self._capture_get(monkeypatch)
@@ -756,7 +758,8 @@ class TestEscrowCallSigning:
         captured = {}
 
         def fake_post(url, **kwargs):
-            captured["json"] = kwargs.get("json")
+            captured["json"] = json.loads(kwargs["data"])
+            captured["data"] = kwargs["data"]
             captured["headers"] = kwargs.get("headers")
             return _resp({"tx_hash_release": "0xrel"})
 
@@ -785,7 +788,7 @@ class TestEscrowCallSigning:
         captured = {}
 
         def fake_post(url, **kwargs):
-            captured["json"] = kwargs.get("json")
+            captured["json"] = json.loads(kwargs["data"])
             captured["headers"] = kwargs.get("headers")
             return _resp({})
 
@@ -802,11 +805,36 @@ class TestEscrowCallSigning:
         assert _recover_req_payload(req_payload, body["agent_signature"]) == addr
         assert "X-Agent-Signature" in captured["headers"]
 
+    def test_headers_bind_method_path_and_body(self, monkeypatch):
+        """#3847: X-Agent-Signature must verify as the bound request_claim —
+        a signature over the right key but the wrong method/path/body must not."""
+        pk, addr = _new_keypair()
+        monkeypatch.setenv("AGENT_SIGNING_KEY", pk)
+        captured = {}
+
+        def fake_post(url, **kwargs):
+            captured["data"] = kwargs.get("data")
+            captured["headers"] = kwargs.get("headers")
+            return _resp({"tx_hash_release": "0xrel"})
+
+        monkeypatch.setattr(ate.requests, "post", fake_post)
+        ate._complete_task("t-9", addr, amount_units=7)
+        headers = captured["headers"]
+        data = captured["data"]
+        assert isinstance(data, bytes)
+        # Exact binding verifies.
+        assert _recover_req_headers(headers, "POST", "/v1/tasks/t-9/complete", data) == addr
+        # Any deviation — method, path, or body bytes — must not.
+        assert _recover_req_headers(headers, "GET", "/v1/tasks/t-9/complete", data) != addr
+        assert _recover_req_headers(headers, "POST", "/v1/tasks/t-9/fail", data) != addr
+        assert _recover_req_headers(headers, "POST", "/v1/tasks/t-9/complete", data + b" ") != addr
+        assert _recover_req_headers(headers, "POST", "/v1/tasks/t-9/complete", None) != addr
+
     def test_unsigned_mode_has_no_new_fields(self, monkeypatch):
         captured = {}
 
         def fake_post(url, **kwargs):
-            captured["json"] = kwargs.get("json")
+            captured["json"] = json.loads(kwargs["data"])
             captured["headers"] = kwargs.get("headers")
             return _resp({"tx_hash_release": "0xrel"})
 
@@ -815,7 +843,7 @@ class TestEscrowCallSigning:
         body = captured["json"]
         assert "signature" not in body
         assert "agent_signature" not in body and "timestamp" not in body and "nonce" not in body
-        assert captured["headers"] == {}
+        assert not any(k.startswith("X-Agent-") for k in captured["headers"])
 
 
 class TestEscrowGateAndInboundSig:
