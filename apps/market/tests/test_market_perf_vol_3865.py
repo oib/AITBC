@@ -16,6 +16,7 @@ from decimal import Decimal
 from pathlib import Path
 
 import pytest
+from sqlalchemy import delete
 
 sys.path.insert(0, str(Path(__file__).parent.parent / "src"))
 
@@ -58,6 +59,13 @@ def _expected_volatility(prices: list[str]) -> Decimal:
 
 
 async def test_market_performance_volatility_is_sql_aggregated(session):
+    # #3870: the session-scoped throwaway DB is never cleaned between tests —
+    # every earlier completed bid would enter the volatility population and
+    # break the exact-value assertion. Empty the table so the population is
+    # exactly this test's rows.
+    await session.execute(delete(Bid))
+    await session.commit()
+
     now = datetime.now(UTC).replace(tzinfo=None)
     for i, price in enumerate(_PRICES):
         session.add(
