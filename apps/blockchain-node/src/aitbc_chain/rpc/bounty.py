@@ -6,7 +6,7 @@ from datetime import UTC, datetime
 from typing import Any
 
 from fastapi import HTTPException, Request
-from sqlmodel import Session, func, select
+from sqlmodel import Session, col, func, select
 
 from aitbc.rate_limiting import rate_limit
 
@@ -116,7 +116,17 @@ def _bounty_flow_tx_pending(
 
         from ..mempool_common import MempoolEntry
 
-        rows = session.exec(select(MempoolEntry.content).where(MempoolEntry.chain_id == chain_id)).all()
+        # #3843: pre-filter on the "bounty_id" JSON key so the scan is
+        # proportional to bounty-keyed entries, not pool size. Lossless —
+        # a row can only match when payload.bounty_id equals the id, and
+        # any serialized object carrying that key contains the literal
+        # substring regardless of separators/escaping.
+        rows = session.exec(
+            select(MempoolEntry.content).where(
+                MempoolEntry.chain_id == chain_id,
+                col(MempoolEntry.content).like('%"bounty_id"%'),
+            )
+        ).all()
     except Exception:  # noqa: BLE001 - mempool table absent (tests/minimal schemas): no pending copies exist
         return False
     for content in rows:
