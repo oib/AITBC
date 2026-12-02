@@ -385,3 +385,19 @@ repos:
         entry: python3 scripts/ci/check-unawaited-async.py
         language: system
         files: \.py$
+  # Self-referential-symlink ratchet (#3812) — a tracked symlink whose target
+  # mirrors its own repo path under an absolute prefix resolves to itself on
+  # the canonical /opt/aitbc checkout (ELOOP); merge ca8035e672 carried one
+  # fleet-wide via a routine ff and killed hardhat everywhere. Baseline+delta
+  # shape like c901: the pre-existing entry is baselined, new ones fail.
+  # Pre-push, not pre-commit: merge commits that introduce the blob never run
+  # the pre-commit stage.
+  - repo: local
+    hooks:
+      - id: tracked-symlink-ratchet
+        name: tracked-symlink-ratchet
+        entry: bash scripts/ci/check-tracked-symlinks.sh
+        language: system
+        pass_filenames: false
+        always_run: true
+        stages: [pre-push]
