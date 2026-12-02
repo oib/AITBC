@@ -117,21 +117,20 @@ function gitCommit() {
 /** #3654 parity: skip authorizations already in place on resume. */
 async function authorizationInPlace(call, c) {
   const arg = call.args[0];
+  let getter;
+  if (call.fn === "authorizeOracle") getter = () => c.authorizedOracles(arg);
+  else if (call.fn === "authorizeArbiter") getter = () => c.authorizedArbiters(arg);
+  else return false; // setters are idempotent — resending is harmless
   // Load-balanced public RPCs can serve pre-deploy state (empty returndata)
   // right after the deploy receipt — retry before believing "not in place".
-  let result;
   for (let i = 0; i < 5; i++) {
     try {
-      result = await (call.fn === "authorizeOracle"
-        ? c.authorizedOracles(arg)
-        : c.authorizedArbiters(arg));
-      break;
+      return await getter();
     } catch (e) {
       if (i === 4) throw e;
       await new Promise((r) => setTimeout(r, 3000));
     }
   }
-  return result;
 }
 
 async function main() {
