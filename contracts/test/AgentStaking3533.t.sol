@@ -211,7 +211,7 @@ contract AgentStaking3533Test is Test {
         // inside the 3-day appeal window measured from slashedAt.
         vm.prank(stakerA);
         staking.appealSlashing(idAppeal, "not fair");
-        staking.resolveSlashAppeal(idAppeal, true); // approves -> stake ACTIVE again
+        staking.resolveSlashAppeal(idAppeal, true); // approves -> refund, stays SLASHED (R1)
 
         // Past every lock (30d) and unbonding (7d) window, still paused.
         vm.warp(block.timestamp + 40 days);

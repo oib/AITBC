@@ -6,22 +6,26 @@ import "../contracts/AgentStaking.sol";
 import "../contracts/AIToken.sol";
 import "../contracts/PerformanceVerifier.sol";
 
-/// #3532 pins: resolveSlashAppeal used to flip an approved stake back to
-/// ACTIVE while the owner kept the confiscated share paid out at slash
-/// time -- the staker got nothing back, lost the slashed exit path, and a
-/// later slash of the same stake could never be appealed because the
-/// appeal record was never cleared.
+/// #3532 pins (Director ruling: refund-not-reactivate R1 + UNBONDING U1):
+/// resolveSlashAppeal used to flip an approved stake back to ACTIVE while
+/// the owner kept the confiscated share paid out at slash time -- the
+/// staker got nothing back, lost the slashed exit path, and a later slash
+/// of the same stake could never be appealed because the appeal record was
+/// never cleared.
 ///
-/// Slash proceeds are now escrowed per stake instead of paying the owner
-/// immediately: an approved appeal refunds the share to the staker AND
-/// re-activates a still-SLASHED stake (the #3534/#3540 bookkeeping
-/// composition -- the slash only de-accounted the confiscated share, so the
-/// reduced amount stays consistent), a rejected or absent appeal lets the
-/// owner collect via collectSlashProceeds once appealWindow has passed,
-/// and resolveSlashAppeal clears the appeal record either way. UNBONDING
-/// stakes slashed under #3544 escrow the same way and carry the same
-/// appeal right; approval refunds the share while the stake keeps
-/// exiting via completeUnbonding.
+/// ACTIVE slash proceeds are escrowed per stake instead of paying the
+/// owner immediately: an approved appeal refunds the share to the staker
+/// (minus the agent's outstanding reporter-reward debt, recovered
+/// pro-rata) while the stake stays SLASHED -- approval is a monetary
+/// reversal, never a resurrection -- and the staker exits via
+/// withdrawSlashedStake at the reduced remainder. A rejected or absent
+/// appeal lets the owner collect via collectSlashProceeds once
+/// appealWindow has passed, and resolveSlashAppeal deletes the appeal
+/// record either way so a later filing is not blocked.
+///
+/// UNBONDING stakes slashed under #3544 follow U1: the slash is final --
+/// the owner is paid immediately at slash time, nothing is escrowed, no
+/// slashedAt is stamped, and appealSlashing rejects them.
 contract AgentStakingSlashAppeal3532Test is Test {
     AIToken token;
     AgentStaking staking;
@@ -131,12 +135,13 @@ contract AgentStakingSlashAppeal3532Test is Test {
         assertTrue(_collect(id));
     }
 
-    /// The approved appeal refunds the confiscated share to the staker and
-    /// re-activates the still-SLASHED stake at its reduced amount (the
-    /// #3534/#3540 reactivation composition): the refund plus the reduced
-    /// principal still exit, so the staker is made whole. Pre-fix the owner
-    /// kept the share, the stake flipped ACTIVE with nothing returned, and
-    /// the appeal record stayed filed forever.
+    /// The approved appeal refunds the confiscated share to the staker but
+    /// does NOT resurrect the position (R1): the stake stays SLASHED and
+    /// exits through the slashed remainder path. Refund + remainder = the
+    /// original stake, so the staker is made whole without being forced
+    /// back under the lock. Pre-fix the owner kept the share, the stake
+    /// flipped ACTIVE with nothing returned, and the appeal record stayed
+    /// filed forever.
     function test_ApprovedAppealRefundsStakerShare() public {
         uint256 id = _stake(STAKE_AMOUNT);
         uint256 slashAmount = (STAKE_AMOUNT * SLASH_PCT) / 100;
@@ -151,22 +156,27 @@ contract AgentStakingSlashAppeal3532Test is Test {
 
         // The escrowed share went back to the staker, not the owner.
         assertEq(token.balanceOf(staker) - stakerBefore, slashAmount);
+        // R1: still SLASHED -- approval is restitution, not reactivation.
+        // It is NOT in the active lists and cannot be topped up or
+        // unbonded normally.
         (,,,,,,, AgentStaking.StakeStatus status,,,,,,) = staking.stakes(id);
-        assertEq(uint256(status), uint256(AgentStaking.StakeStatus.ACTIVE));
+        assertEq(uint256(status), uint256(AgentStaking.StakeStatus.SLASHED));
+        // Sole stake in the test -- the global active list must be empty:
+        // no reactivation bookkeeping ran.
+        assertEq(staking.getActiveStakes().length, 0);
 
         // Nothing left for the owner to collect.
         uint256 readyAt = block.timestamp + staking.appealWindow() + 1;
         vm.warp(readyAt);
         assertFalse(_collect(id));
 
-        // The re-activated stake exits via the normal unbond path at its
-        // reduced amount -- refund + remainder = the original stake.
-        uint256 lockEnd = block.timestamp + LOCK + staking.unbondingPeriod() + 1;
-        vm.warp(lockEnd);
+        // The SLASHED stake exits via withdrawSlashedStake at its reduced
+        // remainder once the unbonding period passes -- refund + remainder
+        // = the original stake.
+        uint256 exitAt = block.timestamp + staking.unbondingPeriod() + 1;
+        vm.warp(exitAt);
         vm.prank(staker);
-        staking.unbondStake(id);
-        vm.prank(staker);
-        staking.completeUnbonding(id);
+        staking.withdrawSlashedStake(id);
         assertEq(token.balanceOf(staker) - stakerBefore, STAKE_AMOUNT);
         assertGt(remainder, 0);
         assertEq(remainder, STAKE_AMOUNT - slashAmount);
@@ -265,11 +275,11 @@ contract AgentStakingSlashAppeal3532Test is Test {
         assertEq(token.balanceOf(staking.owner()) - ownerBefore, slashAmount);
     }
 
-    /// #3532 x #3544 composition: an UNBONDING stake keeps its status when
-    /// slashed but still escrows the confiscated share -- and carries the
-    /// same appeal right. Approved: refund to the staker, stake keeps
-    /// exiting via completeUnbonding at the reduced amount, staker whole.
-    function test_UnbondingSlashAppealRefundsAndExitPaysReduced() public {
+    /// U1 ruling: an UNBONDING stake's slash is final. The owner is paid
+    /// the confiscated share immediately at slash time, nothing is
+    /// escrowed, no slashedAt is stamped, and the stake has no appeal
+    /// right -- it exits via completeUnbonding at the reduced amount.
+    function test_UnbondingSlashPaysOwnerImmediatelyNoAppeal() public {
         uint256 id = _stake(STAKE_AMOUNT);
         uint256 slashAmount = (STAKE_AMOUNT * SLASH_PCT) / 100;
 
@@ -281,75 +291,147 @@ contract AgentStakingSlashAppeal3532Test is Test {
         (,,,,,,, AgentStaking.StakeStatus status,,,,,,) = staking.stakes(id);
         assertEq(uint256(status), uint256(AgentStaking.StakeStatus.UNBONDING));
 
+        uint256 ownerBefore = token.balanceOf(staking.owner());
         _slash(id);
         (,,, uint256 amount,,,, AgentStaking.StakeStatus status2,,,,,,) = staking.stakes(id);
         assertEq(uint256(status2), uint256(AgentStaking.StakeStatus.UNBONDING));
         assertEq(amount, STAKE_AMOUNT - slashAmount);
 
-        // The UNBONDING stake can appeal -- gated on live escrow, not status.
-        vm.prank(staker);
-        staking.appealSlashing(id, "slashed mid-exit");
-        vm.prank(address(this));
-        staking.resolveSlashAppeal(id, true);
+        // U1: owner paid NOW -- no escrow, no appeal window.
+        assertEq(token.balanceOf(staking.owner()) - ownerBefore, slashAmount);
+        uint256 readyAt = block.timestamp + staking.appealWindow() + 1;
+        vm.warp(readyAt);
+        assertFalse(_collect(id));
 
-        // Refund paid; stake still UNBONDING (never resurrected to ACTIVE).
-        assertEq(token.balanceOf(staker), 20000e18 - STAKE_AMOUNT + slashAmount);
-        (,,,,,,, AgentStaking.StakeStatus status3,,,,,,) = staking.stakes(id);
-        assertEq(uint256(status3), uint256(AgentStaking.StakeStatus.UNBONDING));
+        // No appeal right: a stake already exiting forfeits it.
+        vm.prank(staker);
+        vm.expectRevert(AgentStaking.NotSlashed.selector);
+        staking.appealSlashing(id, "slashed mid-exit");
 
         // completeUnbonding pays the reduced amount once its window ends.
         uint256 doneAt = block.timestamp + staking.unbondingPeriod() + 1;
         vm.warp(doneAt);
+        uint256 stakerBefore = token.balanceOf(staker);
         vm.prank(staker);
         staking.completeUnbonding(id);
-        assertEq(token.balanceOf(staker), 20000e18);
+        assertEq(token.balanceOf(staker) - stakerBefore, STAKE_AMOUNT - slashAmount);
     }
 
-    /// Repeated slashes of an UNBONDING stake accumulate escrow (validator
-    /// bounce: plain assignment would overwrite the earlier share), and the
-    /// owner collects the sum after the window measured from the latest
-    /// slash.
-    function test_UnbondingSlashEscrowAccumulatesAcrossSlashes() public {
+    /// U1: repeated slashes of an UNBONDING stake each pay the owner
+    /// immediately -- there is no escrow to accumulate and no window to
+    /// wait out. 10% of 1000 = 100, then 10% of the 900 remainder = 90.
+    function test_UnbondingSlashPaysOwnerEachTime() public {
         uint256 id = _stake(STAKE_AMOUNT);
         uint256 unbondAt = block.timestamp + LOCK + 1;
         vm.warp(unbondAt);
         vm.prank(staker);
         staking.unbondStake(id);
 
-        _slash(id); // 10% of 1000 = 100 -> amount 900
-        _slash(id); // 10% of 900 = 90 -> escrow total 190
-
         uint256 ownerBefore = token.balanceOf(staking.owner());
+        _slash(id);
+        _slash(id);
+        assertEq(token.balanceOf(staking.owner()) - ownerBefore, 190e18);
+
+        // And still nothing to collect -- UNBONDING never escrows.
         uint256 readyAt = block.timestamp + staking.appealWindow() + 1;
         vm.warp(readyAt);
-        assertTrue(_collect(id));
-        assertEq(token.balanceOf(staking.owner()) - ownerBefore, 190e18);
+        assertFalse(_collect(id));
     }
 
-    /// The appeal record is deleted on resolution: a stake slashed, appealed
-    /// and approved can be slashed AGAIN and appealed AGAIN -- the old
-    /// resolved-record behavior made every later slash unappealable.
-    function test_ResolvedAppealDoesNotBlockLaterSlashAppeal() public {
+    /// The appeal record is deleted on resolution: after an approved
+    /// appeal the staker can file AGAIN within the window (the old
+    /// resolved-record behavior made every later filing impossible), and a
+    /// second resolution cannot pay out twice -- the escrow was already
+    /// consumed by the first refund.
+    function test_ResolvedAppealDoesNotBlockLaterFiling() public {
         uint256 id = _stake(STAKE_AMOUNT);
+        uint256 slashAmount = (STAKE_AMOUNT * SLASH_PCT) / 100;
         _slash(id);
 
         vm.prank(staker);
         staking.appealSlashing(id, "first");
         vm.prank(address(this));
-        staking.resolveSlashAppeal(id, true); // refund + reactivate ACTIVE
+        staking.resolveSlashAppeal(id, true); // refund; stake stays SLASHED
 
-        // Second slash of the same stake -- new escrow, new appeal right.
-        _slash(id);
+        // Re-file within the window -- the deleted record does not block.
         vm.prank(staker);
         staking.appealSlashing(id, "second");
         vm.prank(address(this));
-        staking.resolveSlashAppeal(id, false); // reject -> owner collects
+        staking.resolveSlashAppeal(id, false); // reject -> record cleared
 
+        // The first refund already consumed the escrow: nothing left for
+        // the owner to collect and no second refund is possible.
         uint256 ownerBefore = token.balanceOf(staking.owner());
         uint256 readyAt = block.timestamp + staking.appealWindow() + 1;
         vm.warp(readyAt);
-        // Second slash took 10% of the reduced 900e18 = 90e18.
-        assertTrue(_collect(id));
-        assertEq(token.balanceOf(staking.owner()) - ownerBefore, 90e18);
+        assertFalse(_collect(id));
+        assertEq(token.balanceOf(staking.owner()), ownerBefore);
+        assertEq(slashAmount, 100e18);
+    }
+
+    /// Mandate 5: an approved appeal on a report-path slash recovers the
+    /// agent's outstanding reporter-reward debt pro-rata BEFORE paying the
+    /// staker. Without the cut the owner would keep the 5% advance AND the
+    /// staker the full share -- the general pool subsidizes the reward.
+    /// Here: 100e18 escrowed, 5e18 advance to owner; approval refunds the
+    /// staker 95e18 and zeroes the debt, so owner + staker == the slash.
+    function test_ApprovedAppealCutsRewardDebtBeforeRefund() public {
+        uint256 id = _stake(STAKE_AMOUNT);
+        uint256 slashAmount = (STAKE_AMOUNT * SLASH_PCT) / 100;
+
+        vm.prank(oracle);
+        staking.updateAgentPerformance(agent, 30, false);
+        uint256 rewardBps = staking.slashReporterReward();
+        uint256 expectedReward = (slashAmount * rewardBps) / 10000;
+        assertGt(expectedReward, 0);
+
+        uint256 stakerBefore = token.balanceOf(staker);
+        uint256 ownerBefore = token.balanceOf(staking.owner());
+        vm.prank(oracle);
+        staking.reportMaliciousAgent(agent, "bad output");
+        // Owner took only the reward advance; the share sits in escrow.
+        assertEq(token.balanceOf(staking.owner()) - ownerBefore, expectedReward);
+
+        vm.prank(staker);
+        staking.appealSlashing(id, "appeal");
+        vm.prank(address(this));
+        staking.resolveSlashAppeal(id, true);
+
+        // Staker refund = escrow minus the debt cut.
+        assertEq(token.balanceOf(staker) - stakerBefore, slashAmount - expectedReward);
+        // Owner keeps exactly the advance; nothing remains to collect.
+        assertEq(token.balanceOf(staking.owner()) - ownerBefore, expectedReward);
+        uint256 readyAt = block.timestamp + staking.appealWindow() + 1;
+        vm.warp(readyAt);
+        assertFalse(_collect(id));
+    }
+
+    /// U1 conservation: a report that slashes ONLY an UNBONDING stake pays
+    /// the owner the full slashed total immediately -- the reward advance
+    /// is capped at the escrowed (ACTIVE) total, so owner entitlement is
+    /// exactly totalSlashed and no debt is stranded against empty escrow.
+    function test_UnbondingOnlyReportPaysOwnerExactlySlashedTotal() public {
+        uint256 id = _stake(STAKE_AMOUNT);
+        uint256 unbondAt = block.timestamp + LOCK + 1;
+        vm.warp(unbondAt);
+        vm.prank(staker);
+        staking.unbondStake(id);
+
+        vm.prank(oracle);
+        staking.updateAgentPerformance(agent, 30, false);
+        // No conditions set -> defaultSlashingPercentage (10%) applies:
+        // 10% of 1000e18 = 100e18 slashed.
+        uint256 expectedSlash = (STAKE_AMOUNT * 10) / 100;
+
+        uint256 ownerBefore = token.balanceOf(staking.owner());
+        vm.prank(oracle);
+        staking.reportMaliciousAgent(agent, "bad output");
+
+        // Owner got the whole slashed share once -- NOT share + a second
+        // reward advance drawn from the general pool.
+        assertEq(token.balanceOf(staking.owner()) - ownerBefore, expectedSlash);
+        // The event still reports the notional reward for accountability.
+        uint256 rewardBps = staking.slashReporterReward();
+        assertEq((expectedSlash * rewardBps) / 10000, 5e18);
     }
 }
