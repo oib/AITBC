@@ -544,6 +544,8 @@ def _sweeper_specs() -> list[tuple[str, Any, Any, str]]:
     sweeper module failing to import degrades this one row instead of the whole
     admin router.
     """
+    from ...infrastructure.services.miner_uptime_sampler import MinerUptimeSampler
+    from ...infrastructure.services.miner_uptime_sampler import sampler_enabled as uptime_sampler_enabled
     from ...infrastructure.services.stale_job_reaper import StaleJobReaper
     from ...infrastructure.services.stale_job_reaper import reaper_enabled as stale_job_enabled
     from ...infrastructure.services.stale_miner_reaper import StaleMinerReaper
@@ -609,6 +611,12 @@ def _sweeper_specs() -> list[tuple[str, Any, Any, str]]:
             stale_job_enabled,
             StaleJobReaper,
             "Expire abandoned QUEUED/RUNNING jobs whose TTL passed or whose miner went dark",
+        ),
+        (
+            "miner_uptime_sampler",
+            uptime_sampler_enabled,
+            MinerUptimeSampler,
+            "Record per-miner availability samples for reputation uptime",
         ),
     ]
 

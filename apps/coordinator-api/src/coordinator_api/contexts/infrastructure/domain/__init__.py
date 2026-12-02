@@ -12,12 +12,14 @@ from coordinator_api.contexts.infrastructure.domain.miner import (
     derive_provider_kind,
     resolve_provider_kind,
 )
+from coordinator_api.contexts.infrastructure.domain.miner_uptime_sample import MinerUptimeSample
 from coordinator_api.contexts.infrastructure.domain.user import Transaction, User, Wallet
 
 __all__ = [
     "Job",
     "JobReceipt",
     "Miner",
+    "MinerUptimeSample",
     "PROVIDER_KINDS",
     "Transaction",
     "User",

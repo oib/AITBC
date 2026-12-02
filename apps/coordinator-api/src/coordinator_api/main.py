@@ -233,9 +233,15 @@ async def _start_sweepers(task_manager) -> None:
     # EvmSettlementSweeper (#3070 CRIT-2): mirror on-chain AIPowerRental
     # settlement (complete/dispute/cancel are participant-only) onto
     # confirmed EVM JobPayments.
+    # MinerUptimeSampler (#3135 REP-UPTIME-1): record per-miner availability
+    # samples so reputation uptime measures history instead of a snapshot.
     """
     from aitbc.operation_reconciler import OperationReconciler
 
+    from .contexts.infrastructure.services.miner_uptime_sampler import (
+        MinerUptimeSampler,
+        sampler_enabled as miner_uptime_sampler_enabled,
+    )
     from .contexts.infrastructure.services.stale_job_reaper import (
         StaleJobReaper,
         reaper_enabled as stale_job_reaper_enabled,
@@ -379,6 +385,17 @@ async def _start_sweepers(task_manager) -> None:
         "Stranded escrow refund sweeper enabled",
         "Stranded escrow refund sweeper disabled (set COORDINATOR_STRANDED_ESCROW_SWEEP_ENABLED=true to enable)",
         stagger_index=9,
+    )
+    # MinerUptimeSampler (#3135 REP-UPTIME-1): on by default — without the
+    # samples the reputation uptime subscore can only ever be point-in-time.
+    await _maybe_start_sweeper(
+        task_manager,
+        "miner_uptime_sampler",
+        miner_uptime_sampler_enabled,
+        MinerUptimeSampler,
+        "Miner uptime sampler started",
+        "Miner uptime sampler disabled (COORDINATOR_UPTIME_SAMPLER_ENABLED=false)",
+        stagger_index=10,
     )
 
 

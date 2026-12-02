@@ -111,6 +111,7 @@ def test_the_real_spec_table_matches_the_tasks_main_starts():
         "bond_slash_sweeper",
         "stale_miner_reaper",
         "stale_job_reaper",
+        "miner_uptime_sampler",
     }
 
 

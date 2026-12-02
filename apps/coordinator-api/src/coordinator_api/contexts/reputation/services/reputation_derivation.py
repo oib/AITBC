@@ -25,12 +25,19 @@ Subscores (all 0–100 unless noted):
   signal. No per-job ETA/quoted duration exists for inference-class jobs
   (``Job.duration_seconds``/payload durations only appear on rentals), so the
   average is normalized against fixed documented bands rather than a quote.
-- ``uptime`` — point-in-time approximation: ``Miner.status`` plus
-  ``last_heartbeat`` freshness, scored on the same bar dispatch uses for
-  "online" (``status == ONLINE`` and heartbeat fresher than
-  ``COORDINATOR_MINER_HEARTBEAT_CUTOFF_SECONDS``, default 300 s). This is a
-  snapshot, not historical uptime — ``AgentReputation.uptime_percentage`` is
-  never written and no heartbeat history table exists yet (REP-UPTIME-1).
+- ``uptime`` — measured availability when history exists, point-in-time
+  otherwise (REP-UPTIME-1). ``MinerUptimeSampler`` records one
+  ``MinerUptimeSample`` row per miner per sample bucket
+  (``COORDINATOR_UPTIME_SAMPLE_INTERVAL_SECONDS``, default 60 s); a miner
+  with ≥ ``_UPTIME_MIN_WINDOW_SAMPLES`` samples inside the trailing
+  ``_UPTIME_WINDOW_SECONDS`` (24 h) scores ``100 × online_samples /
+  total_samples``. Miners below that gate — and deployments where the
+  sampler has not run — keep the point-in-time approximation:
+  ``Miner.status`` plus ``last_heartbeat`` freshness on the dispatch
+  "online" bar (``status == ONLINE`` and heartbeat fresher than
+  ``COORDINATOR_MINER_HEARTBEAT_CUTOFF_SECONDS``, default 300 s).
+  Best-of across resolved miners either way; ``detail.point_in_time`` is
+  true only when *no* resolved miner had enough samples.
 - ``verified_hw`` — evidence-existence signal, *not* hardware attestation:
   ``GPURegistry`` rows linked to the provider's miner ids. A listing bound to
   an on-chain energy ``resource_id`` scores 100; an unbound (self-declared
@@ -40,11 +47,12 @@ Subscores (all 0–100 unless noted):
 
 ``MIN_SAMPLES`` (10, per the #3135 design comment) gates the three
 event-derived subscores — ``success_rate``, ``settlement_rate`` and
-``exec_time`` — whose ``samples`` are statistical counts. ``uptime`` and
-``verified_hw`` are single-observation signals: their ``samples`` report what
-was observed (miner rows evaluated / registry listings found) and they answer
-``ok`` whenever that evidence exists, because a count threshold cannot make a
-heartbeat snapshot or a listing more truthful.
+``exec_time`` — whose ``samples`` are statistical counts. ``uptime`` has its
+own per-miner history gate (``_UPTIME_MIN_WINDOW_SAMPLES`` samples in the
+trailing window before the measured fraction is trusted) and ``verified_hw``
+is a single-observation signal: both answer ``ok`` whenever their evidence
+exists, because a count threshold cannot make a heartbeat snapshot, a
+listing, or a too-short sample window more truthful.
 
 Provider key resolution accepts either a wallet address (``Job.provider_address``
 / ``Miner.capabilities.wallet_address``) or a miner/agent id
@@ -72,7 +80,7 @@ fold into the old score.
 from __future__ import annotations
 
 from dataclasses import dataclass, field
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from typing import Any
 
 from sqlalchemy import or_
@@ -84,6 +92,7 @@ from aitbc_shared import JobPayment
 
 from ...infrastructure.domain.job import Job
 from ...infrastructure.domain.miner import Miner
+from ...infrastructure.domain.miner_uptime_sample import MinerUptimeSample
 from ...infrastructure.services.jobs import _MINER_ONLINE_HEARTBEAT_CUTOFF_SECONDS
 from ...market.domain.gpu_market import GPURegistry
 from ...payments.provider_binding import (
@@ -140,6 +149,17 @@ _UPTIME_ONLINE_BANDS: tuple[tuple[float, float], ...] = (
 _UPTIME_STALE_SCORE = 15.0
 _UPTIME_OFFLINE_SCORE = 10.0
 
+# uptime accumulated path (REP-UPTIME-1): MinerUptimeSampler writes one
+# MinerUptimeSample per miner per COORDINATOR_UPTIME_SAMPLE_INTERVAL_SECONDS
+# bucket; the derivation prefers the measured online fraction over the
+# trailing window once a miner has enough samples, and falls back to the
+# point-in-time snapshot below that.
+_UPTIME_WINDOW_SECONDS = 24 * 60 * 60  # trailing day
+# ≈30 min of history at the default 60 s sampler cadence — enough that one
+# missed/restarted bucket cannot dominate the measured fraction, few enough
+# that a freshly registered miner reaches it within the hour.
+_UPTIME_MIN_WINDOW_SAMPLES = 30
+
 # verified_hw tiers: a GPURegistry row bound to an on-chain energy resource_id
 # is the strongest hardware evidence the database holds; an unbound listing is
 # self-declared specs only.
@@ -163,6 +183,13 @@ def _to_utc(dt: datetime | None) -> datetime | None:
     if dt.tzinfo is None:
         return dt.replace(tzinfo=UTC)
     return dt
+
+
+def _to_naive_utc(dt: datetime) -> datetime:
+    """Make a datetime naive UTC for comparison with stored timestamps."""
+    if dt.tzinfo is None:
+        return dt
+    return dt.astimezone(UTC).replace(tzinfo=None)
 
 
 def _ok_subscore(score: float, samples: int, detail: dict[str, Any] | None = None) -> dict[str, Any]:
@@ -380,19 +407,74 @@ def _exec_time(jobs: list[Job]) -> dict[str, Any]:
     return _ok_subscore(score, len(durations), detail)
 
 
-def _uptime(miners: list[Miner], now: datetime) -> dict[str, Any]:
+def _uptime_window_samples(session: Session, miner_ids: list[str], now: datetime) -> dict[str, list[MinerUptimeSample]]:
+    """Uptime samples for ``miner_ids`` inside the trailing ``_UPTIME_WINDOW_SECONDS``."""
+    if not miner_ids:
+        return {}
+    window_start = _to_naive_utc(now - timedelta(seconds=_UPTIME_WINDOW_SECONDS))
+    window_end = _to_naive_utc(now)
+    rows = session.scalars(
+        select(MinerUptimeSample).where(
+            col(MinerUptimeSample.miner_id).in_(miner_ids),
+            col(MinerUptimeSample.sampled_at) >= window_start,
+            col(MinerUptimeSample.sampled_at) <= window_end,
+        )
+    ).all()
+    grouped: dict[str, list[MinerUptimeSample]] = {}
+    for row in rows:
+        grouped.setdefault(row.miner_id, []).append(row)
+    return grouped
+
+
+def _uptime(session: Session, miners: list[Miner], now: datetime) -> dict[str, Any]:
     if not miners:
         return _insufficient_subscore(0, {"miners_evaluated": 0})
-    scored = [(_miner_uptime_score(m, now), m) for m in miners]
+    window_samples = _uptime_window_samples(session, [m.id for m in miners], now)
+    scored: list[tuple[tuple[float, dict[str, Any]], Miner]] = []
+    accumulated = 0
+    for miner in miners:
+        samples = window_samples.get(miner.id, [])
+        if len(samples) >= _UPTIME_MIN_WINDOW_SAMPLES:
+            accumulated += 1
+            scored.append((_accumulated_miner_uptime(miner, samples, now), miner))
+        else:
+            scored.append((_miner_uptime_score(miner, now), miner))
     (best_score, best_detail), best_miner = max(scored, key=lambda pair: pair[0][0])
     detail = {
         "miners_evaluated": len(miners),
         "best_miner_id": best_miner.id,
         "best_miner_status": (best_miner.status or "").upper(),
         "best_heartbeat_age_seconds": best_detail.get("heartbeat_age_seconds"),
-        "point_in_time": True,
+        "window_seconds": _UPTIME_WINDOW_SECONDS,
+        "min_window_samples": _UPTIME_MIN_WINDOW_SAMPLES,
+        "accumulated_miners": accumulated,
+        "point_in_time_miners": len(miners) - accumulated,
+        "best_miner_basis": best_detail.get("basis", "point_in_time"),
+        # Per-miner window counts behind an accumulated best score; null when
+        # the best miner was scored point-in-time.
+        "best_miner_window_samples": best_detail.get("window_samples"),
+        "best_miner_window_online_samples": best_detail.get("window_online_samples"),
+        "point_in_time": accumulated == 0,
     }
     return _ok_subscore(best_score, len(miners), detail)
+
+
+def _accumulated_miner_uptime(miner: Miner, samples: list[MinerUptimeSample], now: datetime) -> tuple[float, dict[str, Any]]:
+    """Score one miner from its recorded availability samples (REP-UPTIME-1)."""
+    total = len(samples)
+    online = sum(1 for s in samples if s.online)
+    heartbeat = _to_utc(miner.last_heartbeat)
+    age = (now - heartbeat).total_seconds() if heartbeat is not None else None
+    detail = {
+        "miner_id": miner.id,
+        "basis": "accumulated",
+        "window_samples": total,
+        "window_online_samples": online,
+        "window_seconds": _UPTIME_WINDOW_SECONDS,
+        "miner_status": (miner.status or "").upper(),
+        "heartbeat_age_seconds": round(age, 3) if age is not None else None,
+    }
+    return 100.0 * online / total, detail
 
 
 def _miner_uptime_score(miner: Miner, now: datetime) -> tuple[float, dict[str, Any]]:
@@ -402,6 +484,7 @@ def _miner_uptime_score(miner: Miner, now: datetime) -> tuple[float, dict[str, A
     age = (now - heartbeat).total_seconds() if heartbeat is not None else None
     detail = {
         "miner_id": miner.id,
+        "basis": "point_in_time",
         "miner_status": status,
         "heartbeat_age_seconds": round(age, 3) if age is not None else None,
     }
@@ -472,7 +555,7 @@ class ProviderSubscoreService:
             "success_rate": _success_rate(jobs),
             "settlement_rate": _settlement_rate(jobs, payments),
             "exec_time": _exec_time(jobs),
-            "uptime": _uptime(identity.miners, datetime.now(UTC)),
+            "uptime": _uptime(self.session, identity.miners, datetime.now(UTC)),
             "verified_hw": _verified_hw(gpu_rows),
         }
         return {
