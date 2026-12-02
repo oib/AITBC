@@ -24,6 +24,9 @@ logger = logging.getLogger(__name__)
 # arbitrary callback code raising data/OS/abort-style errors.
 # RuntimeError covers abort-style raises; genuine BaseExceptions still
 # propagate (#1862).
+# MEM-WS-BOUNDS-1 (#3903): upper bound on one subscriber callback invocation.
+_CALLBACK_TIMEOUT_SECONDS = 10.0
+
 _OPS_ERRORS = (
     OSError,
     ValueError,
@@ -167,7 +170,13 @@ class OfferNotificationService:
             try:
                 result = callback(notification)
                 if asyncio.iscoroutine(result):
-                    await result
+                    # MEM-WS-BOUNDS-1 (#3903): a subscriber callback that
+                    # never returns (e.g. an unbounded websocket send) must
+                    # not park the flush task — and its pending batch —
+                    # forever.
+                    await asyncio.wait_for(result, timeout=_CALLBACK_TIMEOUT_SECONDS)
+            except TimeoutError:
+                logger.warning("Notification callback timed out for %s", subscriber_id)
             except _OPS_ERRORS as e:
                 logger.warning("Notification callback error for %s: %s", subscriber_id, e)
 
