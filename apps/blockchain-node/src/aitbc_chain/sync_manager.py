@@ -108,7 +108,7 @@ class SyncManager:
             sync_sources=settings.chain_sync_sources,
             default_url=settings.default_peer_rpc_url,
         )
-        self._peer_tracker = PeerCapabilityTracker()
+        self._peer_tracker = PeerCapabilityTracker(max_peers=getattr(settings, "sync_peer_tracker_max_peers", 256))
         self._chain_states: dict[str, ChainSyncState] = {}
         self._stop_event = asyncio.Event()
         self._tasks: list[asyncio.Task[Any]] = []
@@ -244,6 +244,21 @@ class SyncManager:
         self._peer_tracker.register_peer(
             PeerCapability(peer_id=peer_id, rpc_url=rpc_url, block_range=block_range, has_state=has_state)
         )
+
+    def unregister_sync_peer(self, peer_id: str, chain_id: str | None = None) -> None:
+        """Drop a peer from the capability trackers (disconnect path, #3859).
+
+        Always clears the manager-level tracker; clears the per-chain
+        ChainSync tracker for ``chain_id`` when given, else for every chain.
+        """
+        self._peer_tracker.remove_peer(peer_id)
+        if chain_id in self._chain_states:
+            states = [self._chain_states[chain_id]]
+        else:
+            states = list(self._chain_states.values())
+        for state in states:
+            if state.chain_sync:
+                state.chain_sync.remove_sync_peer(peer_id)
 
     async def force_catch_up(self, chain_id: str) -> None:
         state = self._chain_states.get(chain_id)

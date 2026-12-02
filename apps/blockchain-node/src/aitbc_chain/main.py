@@ -679,12 +679,20 @@ class BlockchainNode:
                                 )
                             )
                         )
+                        p2p_service.set_peer_disconnect_callback(
+                            lambda peer_id, chain_id=None: self._sync_manager.unregister_sync_peer(
+                                peer_id, chain_id or default_chain
+                            )
+                        )
                     else:
                         self._sync = ChainSync(session_factory=lambda: session_scope(default_chain), chain_id=default_chain)
                         p2p_service.set_peer_capability_callback(
                             lambda peer_id, rpc_url, block_range, has_state=True, chain_id=None: self._sync.register_sync_peer(
                                 peer_id, rpc_url, block_range, has_state
                             )
+                        )
+                        p2p_service.set_peer_disconnect_callback(
+                            lambda peer_id, chain_id=None: self._sync.remove_sync_peer(peer_id)
                         )
                     logger.info("P2P peer capability callback wired to SyncManager")
                 except (TypeError, ValueError, AttributeError, KeyError, RuntimeError, OSError) as e:

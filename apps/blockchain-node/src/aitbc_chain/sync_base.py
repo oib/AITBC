@@ -47,6 +47,7 @@ class SyncBase(Protocol):
 
     # Peer lifecycle
     def register_sync_peer(self, peer_id: str, rpc_url: str, block_range: tuple[int, int], has_state: bool = True) -> None: ...
+    def remove_sync_peer(self, peer_id: str) -> None: ...
 
     # Block import
     def import_block(

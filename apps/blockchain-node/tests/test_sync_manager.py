@@ -264,3 +264,22 @@ def test_handle_block_skips_self_proposed(sync_manager, monkeypatch):
     assert not result.accepted
     assert "Self-proposed block" in result.reason
     assert chain_sync.import_block.call_count == 0
+
+
+def test_unregister_sync_peer_evicts_from_both_trackers(sync_manager):
+    """#3859: disconnect path drops the peer from the manager tracker and the
+    per-chain ChainSync tracker."""
+    sm = sync_manager
+    sm.register_sync_peer("test-chain", "peer-x", "http://peer-x:8202", (0, 100), has_state=True)
+    assert sm._peer_tracker.get_peer("peer-x") is not None
+    sm.unregister_sync_peer("peer-x", "test-chain")
+    assert sm._peer_tracker.get_peer("peer-x") is None
+    sm._chain_states["test-chain"].chain_sync.remove_sync_peer.assert_called_once_with("peer-x")
+
+
+def test_unregister_sync_peer_without_chain_clears_all(sync_manager):
+    sm = sync_manager
+    sm.register_sync_peer("test-chain", "peer-y", "http://peer-y:8202", (0, 100), has_state=True)
+    sm.unregister_sync_peer("peer-y")
+    assert sm._peer_tracker.get_peer("peer-y") is None
+    sm._chain_states["test-chain"].chain_sync.remove_sync_peer.assert_called_once_with("peer-y")

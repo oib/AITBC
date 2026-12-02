@@ -95,6 +95,9 @@ class P2PNetworkService:
         # peers with the PeerCapabilityTracker. Optional; if None, capability
         # exchange still works but peers are not registered with the tracker.
         self._peer_capability_callback: Callable[..., None] | None = None
+        # #3859: counterpart of the capability callback — invoked when a peer's
+        # stream ends so the sync layer can drop the peer's capability entry.
+        self._peer_disconnect_callback: Callable[..., None] | None = None
 
     def set_peer_capability_callback(self, callback: Callable[..., None]) -> None:
         """Set callback called when a peer's capability is discovered.
@@ -103,6 +106,15 @@ class P2PNetworkService:
             callback: Called with (peer_id, rpc_url, block_range, *, chain_id, has_state) when a peer connects.
         """
         self._peer_capability_callback = callback
+
+    def set_peer_disconnect_callback(self, callback: Callable[..., None]) -> None:
+        """Set callback called when a peer's stream disconnects.
+
+        Args:
+            callback: Called with (peer_id, *, chain_id) when a peer's
+                connection closes.
+        """
+        self._peer_disconnect_callback = callback
 
     async def start(self) -> None:
         """Start P2P network service"""
@@ -820,6 +832,11 @@ class P2PNetworkService:
         if peer_id and peer_id in self.active_connections:
             del self.active_connections[peer_id]
         self._prune_peer_session_state(peer_id)
+        if self._peer_disconnect_callback and peer_id:
+            try:
+                self._peer_disconnect_callback(peer_id, chain_id=self.chain_id or None)
+            except Exception as e:  # noqa: BLE001 - teardown hook must not break stream close
+                logger.debug("peer disconnect callback failed: %s", type(e).__name__)
         if endpoint in self.connected_endpoints:
             self.connected_endpoints.remove(endpoint)
         writer.close()  # noqa: unawaited-async — StreamWriter.close/Event.set are synchronous

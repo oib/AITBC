@@ -68,7 +68,7 @@ class ChainSync(BulkSyncMixin, StateSyncMixin, BlockImportMixin, DivergenceMixin
         # classified by reconcile_orphaned_transactions once the winning
         # branch is imported (the "lost" check needs it in the DB first).
         self._orphan_reconcile_pending: list[dict[str, Any]] = []
-        self._peer_tracker = PeerCapabilityTracker()
+        self._peer_tracker = PeerCapabilityTracker(max_peers=getattr(settings, "sync_peer_tracker_max_peers", 256))
 
     def register_sync_peer(self, peer_id: str, rpc_url: str, block_range: tuple[int, int], has_state: bool = True) -> None:
         """Register a peer for sync."""
@@ -80,6 +80,10 @@ class ChainSync(BulkSyncMixin, StateSyncMixin, BlockImportMixin, DivergenceMixin
                 has_state=has_state,
             )
         )
+
+    def remove_sync_peer(self, peer_id: str) -> None:
+        """Remove a peer from the capability tracker (disconnect path)."""
+        self._peer_tracker.remove_peer(peer_id)
 
     def update_peer_capability(self, peer_id: str, block_range: tuple[int, int]) -> None:
         """Update a peer's block range after fetching remote head."""
