@@ -239,6 +239,12 @@ async def _ensure_bid_tx_hash_unique(conn) -> None:
         )
 
 
+# #3838: page size for the startup access-secret scan. MarketJob.payload
+# carries multi-KB JSON — materializing both tables whole made every boot
+# proportional to total job history.
+_MIGRATE_ACCESS_SECRETS_PAGE_SIZE = 500
+
+
 async def _migrate_access_secrets() -> None:
     """Hash plaintext access_secret values left by pre-migration versions.
 
@@ -247,28 +253,75 @@ async def _migrate_access_secrets() -> None:
     ``ipfs_rental_token.access_secret`` column and the ``payload`` JSON
     on ``MarketJob`` rows. Imported lazily so module import order is
     unchanged.
+
+    #3838: the scan is keyset-paged on each table's primary key. Loading
+    both tables in full materialized every ``MarketJob.payload`` (multi-KB
+    JSON bounded only by the request cap) on every service start. Each page
+    is flushed and expunged so the session identity map never retains more
+    than one batch; the single commit at the end keeps the writes atomic.
     """
     from .domain.market import IpfsRentalToken, MarketJob
     from .services.market_service import hash_access_secret, is_hashed_secret
 
+    def rehash_token(token: IpfsRentalToken) -> bool:
+        if token.access_secret and not is_hashed_secret(token.access_secret):
+            token.access_secret = hash_access_secret(token.access_secret)
+            return True
+        return False
+
+    def rehash_job(job: MarketJob) -> bool:
+        payload = job.payload
+        if isinstance(payload, dict):
+            secret = payload.get("access_secret")
+            if secret and not is_hashed_secret(secret):
+                payload = dict(payload)
+                payload["access_secret"] = hash_access_secret(secret)
+                job.payload = payload
+                return True
+        return False
+
     changed = 0
     async with AsyncSession(engine, expire_on_commit=False) as session:
-        for token in (await session.execute(select(IpfsRentalToken))).scalars():
-            if token.access_secret and not is_hashed_secret(token.access_secret):
-                token.access_secret = hash_access_secret(token.access_secret)
-                changed += 1
-        for job in (await session.execute(select(MarketJob))).scalars():
-            payload = job.payload
-            if isinstance(payload, dict):
-                secret = payload.get("access_secret")
-                if secret and not is_hashed_secret(secret):
-                    payload = dict(payload)
-                    payload["access_secret"] = hash_access_secret(secret)
-                    job.payload = payload
-                    changed += 1
+        scans: list[tuple[Any, str, Callable[[Any], bool]]] = [
+            (IpfsRentalToken, "access_key", rehash_token),
+            (MarketJob, "id", rehash_job),
+        ]
+        for model, pk_name, rehash in scans:
+            changed += await _scan_table_for_plaintext_secrets(session, model, pk_name, rehash)
         if changed:
             await session.commit()
             logger.info("Migrated %d plaintext access_secret values to sha256 digests", changed)
+
+
+async def _scan_table_for_plaintext_secrets(
+    session: AsyncSession, model: Any, pk_name: str, rehash: Callable[[Any], bool]
+) -> int:
+    """#3838: keyset-page one table, applying ``rehash`` to each row.
+
+    ``pk_name`` is the primary-key attribute used for ``pk > last`` paging.
+    Each page is flushed and expunged so the session identity map never
+    retains more than one batch of (possibly multi-KB) rows; the caller's
+    single commit lands all rewrites atomically. Returns rows rewritten.
+    """
+    pk_col = getattr(model, pk_name)
+    changed = 0
+    last: Any = None
+    while True:
+        stmt = select(model).order_by(pk_col).limit(_MIGRATE_ACCESS_SECRETS_PAGE_SIZE)
+        if last is not None:
+            stmt = stmt.where(pk_col > last)
+        rows = list((await session.execute(stmt)).scalars())
+        if not rows:
+            break
+        for row in rows:
+            if rehash(row):
+                changed += 1
+        last = getattr(rows[-1], pk_name)
+        # Flush before expunging so pending rewrites are not lost; they
+        # still land in the caller's single commit.
+        await session.flush()
+        session.expunge_all()
+    return changed
 
 
 async def get_session() -> AsyncIterator[AsyncSession]:
