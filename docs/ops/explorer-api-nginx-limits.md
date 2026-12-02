@@ -28,14 +28,14 @@ location /explorer-api/ {
 
 ## Operator diagnostics
 
-The reference vhost requires HTTPS Basic authentication for `/operator-alerts.html`
-and the `/explorer-api/api/alerts` and `/explorer-api/api/journal` route families.
-Provision `/etc/nginx/aitbc-operator-alerts.htpasswd` outside the repository, readable
-by the nginx worker and restricted from other users, before applying the template.
-The operator UI uses same-origin requests; the proxy strips the Authorization header
-before forwarding to the loopback explorer. `/alerts.html` and
-`/explorer-api/api/status/public` remain anonymous. Apply and verify the same rule in
-any custom deployed vhost, and do not publish the explorer listener directly.
+By operator policy reversal of #3704 (2026-12-02), `/operator-alerts.html`
+and the `/explorer-api/api/alerts` and `/explorer-api/api/journal` route
+families are intentionally anonymous: every hub page except awstats is public.
+The proxy still strips the Authorization header before forwarding to the
+loopback explorer so a browser-stored credential cannot leak upstream. These
+routes expose internal alert and journal detail by design; keep the explorer
+itself loopback/proxied and rely on the nginx rate limit as the availability
+boundary.
 
 ## Keying
 
