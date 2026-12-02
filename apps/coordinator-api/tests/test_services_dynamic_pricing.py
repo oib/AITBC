@@ -290,3 +290,39 @@ async def test_market_conditions_gpu_empty_falls_back_neutral(engine, monkeypatc
     assert cond.supply_level == 0.5
     assert cond.competitor_prices == []
     assert cond.average_price == Decimal("0")
+
+
+# ---------------------------------------------------------------------------
+# #3868: circuit-breaker reset dedup
+# ---------------------------------------------------------------------------
+
+
+async def test_circuit_breaker_reset_spawned_once_per_trip(engine, monkeypatch):
+    """Repeated volatility trips while the breaker is already active must not
+    spawn parallel 1h reset sleepers (#3868)."""
+    spawned: list[str] = []
+
+    def _fake_create(coro, *, name):
+        coro.close()  # don't actually sleep for an hour in the test
+        spawned.append(name)
+
+    monkeypatch.setattr(
+        "coordinator_api.contexts.trading.services.trading_market.dynamic_pricing_factors.create_task_with_logging",
+        _fake_create,
+    )
+
+    from coordinator_api.contexts.trading.services.trading_market.dynamic_pricing import PricingFactors
+
+    factors = PricingFactors(base_price=Decimal("1"))
+    factors.market_volatility = engine.circuit_breaker_threshold + 0.1
+
+    await engine._apply_constraints_and_risk("gpu-1", Decimal("1"), None, factors)
+    await engine._apply_constraints_and_risk("gpu-1", Decimal("1"), None, factors)
+    await engine._apply_constraints_and_risk("gpu-1", Decimal("1"), None, factors)
+
+    assert spawned == ["reset_circuit_breaker"]
+    assert engine.circuit_breakers["gpu-1"] is True
+
+    # A fresh resource still trips independently.
+    await engine._apply_constraints_and_risk("gpu-2", Decimal("1"), None, factors)
+    assert spawned == ["reset_circuit_breaker", "reset_circuit_breaker"]

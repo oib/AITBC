@@ -606,7 +606,13 @@ class OfferSubscriptionService:
                 # publish_local is async but we are sync here; schedule it
                 loop = asyncio.get_event_loop()
                 if loop.is_running():
-                    asyncio.ensure_future(client.publish_local(f"offers.{event.chain_id}", event))
+                    # create_task_with_logging keeps a strong ref and logs
+                    # failures; bare ensure_future could be GC'd mid-flight
+                    # (#3868).
+                    create_task_with_logging(
+                        client.publish_local(f"offers.{event.chain_id}", event),
+                        name=f"publish_local-offers.{event.chain_id}",
+                    )
                 else:
                     loop.run_until_complete(client.publish_local(f"offers.{event.chain_id}", event))
             except _OPS_ERRORS:

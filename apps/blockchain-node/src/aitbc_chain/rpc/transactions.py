@@ -670,6 +670,17 @@ async def _fanout_transaction_to_peers(chain_id: str, tx_data: dict[str, Any]) -
 # in the local mempool until this host happened to propose (#1215).
 _PEER_FANOUT_LOOP: "asyncio.AbstractEventLoop | None" = None
 
+# Strong refs for in-flight peer fan-out tasks. The event loop only holds
+# scheduled tasks weakly, so a bare ``loop.create_task`` under burst could be
+# GC'd mid-flight; done tasks self-discard so the set stays bounded to live
+# work (#3868).
+_PEER_FANOUT_TASKS: "set[asyncio.Task[dict[str, Any]]]" = set()
+
+# Cap concurrent fan-outs under submit bursts; over the cap the relay is
+# skipped with a warning (the tx still lands in the local mempool and the
+# submit response reports the relay outcome, #2361).
+_PEER_FANOUT_MAX_INFLIGHT = int(os.getenv("TX_FANOUT_MAX_INFLIGHT", "256"))
+
 
 def set_peer_fanout_loop(loop: "asyncio.AbstractEventLoop | None") -> None:
     """Register the app's main loop for cross-thread fan-out scheduling."""
@@ -713,7 +724,18 @@ def _queue_peer_fanout(
             _logger.warning("tx fan-out scheduling failed for chain %s: %s", chain_id, e)
             coro.close()
             return None
+    if len(_PEER_FANOUT_TASKS) >= _PEER_FANOUT_MAX_INFLIGHT:
+        _logger.warning(
+            "tx fan-out skipped for chain %s: %d fan-outs already in flight (cap %d)",
+            chain_id,
+            len(_PEER_FANOUT_TASKS),
+            _PEER_FANOUT_MAX_INFLIGHT,
+        )
+        coro.close()
+        return None
     task = loop.create_task(coro)
+    _PEER_FANOUT_TASKS.add(task)
+    task.add_done_callback(_PEER_FANOUT_TASKS.discard)
     task.add_done_callback(_fanout_done)
     return task
 

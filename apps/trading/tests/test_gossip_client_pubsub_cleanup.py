@@ -99,3 +99,24 @@ async def test_close_releases_pubsub_and_connection(fake_redis: type[_FakeRedis]
     assert listener.closed
 
     await client.stop()
+
+
+async def test_closed_listener_task_is_discarded_from_tasks(fake_redis: type[_FakeRedis]) -> None:
+    """#3868: done listener tasks must leave ``client._tasks`` immediately —
+    previously they accumulated until ``stop()``."""
+    client = GossipClient(backend="broadcast", redis_url="redis://localhost:6379")
+    await client.start()
+    assert client.using_redis
+
+    sub = await client.subscribe("offers.chain-a")
+    assert len(client._tasks) == 1
+
+    sub.close()
+    # The done-callback discard runs on the loop; a few turns suffice.
+    for _ in range(50):
+        await asyncio.sleep(0)
+        if not client._tasks:
+            break
+
+    assert client._tasks == set(), "closed listener task still tracked in _tasks"
+    await client.stop()
