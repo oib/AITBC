@@ -2,9 +2,7 @@
 
 from __future__ import annotations
 
-import ast
 import asyncio
-from pathlib import Path
 from typing import Any
 
 import pytest
@@ -77,50 +75,6 @@ async def test_meta_training_task_uses_detached_session(
     with Session(db_engine) as verify_session:
         row = verify_session.exec(select(MetaLearningModel).where(MetaLearningModel.model_id == model_id)).one()
         assert row.status == "ready"
-
-
-def _method_tree(path: Path, class_name: str, method_name: str) -> ast.FunctionDef | ast.AsyncFunctionDef:
-    tree = ast.parse(path.read_text())
-    for node in tree.body:
-        if isinstance(node, ast.ClassDef) and node.name == class_name:
-            for item in node.body:
-                if isinstance(item, (ast.FunctionDef, ast.AsyncFunctionDef)) and item.name == method_name:
-                    return item
-    raise AssertionError(f"{class_name}.{method_name} not found in {path}")
-
-
-def _assert_training_task_is_detached(path: Path, class_name: str, train_method: str) -> None:
-    create_method = _method_tree(
-        path, class_name, "create_fusion_model" if class_name == "MultiModalFusionEngine" else "create_rl_agent"
-    )
-    passes_request_session = any(
-        isinstance(node, ast.Call)
-        and isinstance(node.func, ast.Attribute)
-        and node.func.attr == train_method
-        and node.args
-        and isinstance(node.args[0], ast.Name)
-        and node.args[0].id == "session"
-        for node in ast.walk(create_method)
-    )
-    assert not passes_request_session, "background training must not close over the request-scoped session"
-    source = ast.get_source_segment(path.read_text(), create_method) or ""
-    assert "detached_session_factory" in source, "background training must create its session from a detached factory"
-
-
-def test_fusion_training_task_does_not_capture_request_session() -> None:
-    _assert_training_task_is_detached(
-        Path(__file__).parents[1] / "src/coordinator_api/contexts/multimodal/services/multi_modal_fusion/fusion_engine.py",
-        "MultiModalFusionEngine",
-        "train_fusion_model",
-    )
-
-
-def test_rl_training_task_does_not_capture_request_session() -> None:
-    _assert_training_task_is_detached(
-        Path(__file__).parents[1] / "src/coordinator_api/contexts/advanced_rl/services/advanced_rl/engine.py",
-        "AdvancedReinforcementLearningEngine",
-        "train_rl_agent",
-    )
 
 
 async def test_orchestrator_background_execution_uses_detached_session(

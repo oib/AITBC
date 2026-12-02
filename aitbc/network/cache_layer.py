@@ -14,7 +14,13 @@ from .json_types import JSONResponse
 class CacheLayer:
     """HTTP response caching layer"""
 
-    def __init__(self, enable: bool = False, ttl: int = 300, enable_logging: bool = False):
+    # Hard cap on resident entries. Expired entries are otherwise only dropped
+    # when their own key is read again or cleanup_expired() runs — and nothing
+    # in production calls cleanup_expired() (#3845). A cache-enabled client
+    # hitting many distinct URLs would grow the dict without bound.
+    DEFAULT_MAX_SIZE = 1024
+
+    def __init__(self, enable: bool = False, ttl: int = 300, enable_logging: bool = False, max_size: int | None = None):
         """
         Initialize cache layer.
 
@@ -22,10 +28,14 @@ class CacheLayer:
             enable: Enable caching
             ttl: Cache time-to-live in seconds
             enable_logging: Enable logging of cache operations
+            max_size: Maximum resident entries; oldest entries are evicted
+                first once the cap is reached (expired entries are swept
+                first). ``None`` uses DEFAULT_MAX_SIZE.
         """
         self.enable = enable
         self.ttl = ttl
         self.enable_logging = enable_logging
+        self.max_size = self.DEFAULT_MAX_SIZE if max_size is None else max_size
         self.cache: dict[str, tuple[JSONResponse, datetime]] = {}
         self._lock = Lock()
         self.logger = get_logger(__name__)
@@ -58,9 +68,25 @@ class CacheLayer:
         """Cache response data."""
         if self.enable:
             with self._lock:
+                if len(self.cache) >= self.max_size:
+                    self._evict_for_insert()
                 self.cache[cache_key] = (data, datetime.now(UTC))
                 if self.enable_logging:
                     self.logger.info("Cached response for %s", cache_key)
+
+    def _evict_for_insert(self) -> None:
+        """Make room for one more entry: drop expired keys, then the oldest.
+
+        Caller must hold ``self._lock``. Timestamps are stored aware
+        (datetime.now(UTC)); the subtraction is safe (#1575).
+        """
+        now = datetime.now(UTC)
+        expired = [key for key, (_, timestamp) in self.cache.items() if (now - timestamp).total_seconds() >= self.ttl]
+        for key in expired:
+            del self.cache[key]
+        while self.cache and len(self.cache) >= self.max_size:
+            oldest_key = min(self.cache, key=lambda k: self.cache[k][1])
+            del self.cache[oldest_key]
 
     def invalidate(self, cache_key: str) -> bool:
         """Invalidate a specific cache entry."""

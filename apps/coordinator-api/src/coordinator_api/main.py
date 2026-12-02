@@ -59,7 +59,6 @@ from .contexts.ipfs.routers import router as ipfs
 from .contexts.market.routers import market, market_gpu, market_offers, bonds as market_bonds
 from .contexts.payments.routers import escrow_relay, escrow_refund_relay, escrow_release_relay, payments
 from .contexts.portfolio.routers import portfolio_router
-from .database_async import close_async_db
 from .exceptions import AITBCError, ErrorResponse
 from .routers import (
     admin,
@@ -604,6 +603,8 @@ async def _shutdown(task_manager) -> None:
         except _OPS_ERRORS as e:
             logger.warning("Error closing database connections: %s", e)
         try:
+            from .storage.db import close_async_db
+
             await close_async_db()
             logger.info("Async database connections closed successfully")
         except _OPS_ERRORS as e:

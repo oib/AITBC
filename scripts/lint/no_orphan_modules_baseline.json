@@ -1,37 +1,28 @@
 {
   "_comment": "Modules under the guarded roots that nothing in this repository imports, recorded so the guard fails only on new ones. This list may shrink and must never grow. Regenerate after deleting something with: python scripts/lint/no_orphan_modules.py --update-baseline. 'verdict' is the reviewed decision for each entry -- 'delete' means it is queued for removal, 'keep' means it is unreachable on purpose and 'why' says why. An entry is debt with a number attached, not an accepted state.",
-  "total_modules": 32,
-  "total_lines": 6673,
+  "total_modules": 23,
+  "total_lines": 5079,
   "orphans": {
     "apps/coordinator-api/src/coordinator_api/adapters/agent_core_adapters.py": {
-      "lines": 224,
+      "lines": 239,
       "verdict": "keep",
       "why": "The adapter half of the same design document."
     },
     "apps/coordinator-api/src/coordinator_api/agent_identity/core.py": {
-      "lines": 385,
+      "lines": 402,
       "verdict": "unreviewed"
     },
     "apps/coordinator-api/src/coordinator_api/agent_identity/registry.py": {
-      "lines": 450,
+      "lines": 473,
       "verdict": "unreviewed"
     },
     "apps/coordinator-api/src/coordinator_api/agent_identity/sdk/communication.py": {
-      "lines": 493,
+      "lines": 508,
       "verdict": "unreviewed"
     },
     "apps/coordinator-api/src/coordinator_api/contexts/advanced_ai/schemas/federated_learning.py": {
       "lines": 42,
       "verdict": "unreviewed"
-    },
-    "apps/coordinator-api/src/coordinator_api/contexts/advanced_rl/domain/rl_config.py": {
-      "lines": 83,
-      "verdict": "unreviewed"
-    },
-    "apps/coordinator-api/src/coordinator_api/contexts/agent_coordination/services/agent_service.py": {
-      "lines": 318,
-      "verdict": "keep",
-      "why": "Named by docs/archive/architecture/agent-service-di-architecture.md as a design target."
     },
     "apps/coordinator-api/src/coordinator_api/contexts/agent_identity/storage/schema.py": {
       "lines": 11,
@@ -50,13 +41,9 @@
       "verdict": "unreviewed"
     },
     "apps/coordinator-api/src/coordinator_api/contexts/cross_chain/services/multi_chain_transaction_manager.py": {
-      "lines": 597,
+      "lines": 628,
       "verdict": "keep",
       "why": "Live service used by the mounted cross_chain_integration router (absolute import at routers/cross_chain_integration.py:29). Flagged only because the deleted market service was its sole relative-path importer; the lint resolver cannot see absolute coordinator_api.* imports."
-    },
-    "apps/coordinator-api/src/coordinator_api/contexts/ecosystem/domain/ecosystem.py": {
-      "lines": 68,
-      "verdict": "unreviewed"
     },
     "apps/coordinator-api/src/coordinator_api/contexts/edge_gpu/domain/gpu_models.py": {
       "lines": 108,
@@ -66,12 +53,8 @@
       "lines": 34,
       "verdict": "unreviewed"
     },
-    "apps/coordinator-api/src/coordinator_api/contexts/infrastructure/services/explorer.py": {
-      "lines": 359,
-      "verdict": "unreviewed"
-    },
     "apps/coordinator-api/src/coordinator_api/contexts/infrastructure/services/miners.py": {
-      "lines": 141,
+      "lines": 151,
       "verdict": "unreviewed"
     },
     "apps/coordinator-api/src/coordinator_api/contexts/ipfs/schemas/decentralized_memory.py": {
@@ -79,34 +62,22 @@
       "verdict": "unreviewed"
     },
     "apps/coordinator-api/src/coordinator_api/contexts/market/services/external_providers.py": {
-      "lines": 189,
+      "lines": 203,
       "verdict": "keep",
       "why": "Documented with a working usage example in 06-external-providers.md."
     },
     "apps/coordinator-api/src/coordinator_api/contexts/market/services/market_analytics.py": {
-      "lines": 122,
+      "lines": 136,
       "verdict": "keep",
       "why": "Documented in 05-analytics.md and docs/features/market-stats.md."
     },
     "apps/coordinator-api/src/coordinator_api/contexts/market/services/resource_matcher.py": {
-      "lines": 227,
+      "lines": 241,
       "verdict": "keep",
       "why": "Documented with a working usage example in docs/market/advanced-market/04-ml-search.md and named by skills/agent-autonomy-testing/SKILL.md."
     },
-    "apps/coordinator-api/src/coordinator_api/contexts/multimodal/domain/fusion_model.py": {
-      "lines": 67,
-      "verdict": "unreviewed"
-    },
     "apps/coordinator-api/src/coordinator_api/contexts/payments/storage/schema.py": {
       "lines": 11,
-      "verdict": "unreviewed"
-    },
-    "apps/coordinator-api/src/coordinator_api/contexts/security/services/kyc_aml_providers.py": {
-      "lines": 365,
-      "verdict": "unreviewed"
-    },
-    "apps/coordinator-api/src/coordinator_api/contexts/security/services/quota_enforcement.py": {
-      "lines": 369,
       "verdict": "unreviewed"
     },
     "apps/coordinator-api/src/coordinator_api/contexts/trading/domain/pricing_strategies.py": {
@@ -122,16 +93,8 @@
       "verdict": "keep",
       "why": "A deliberate stub. Its docstring records that the BFV implementation it replaced was not cryptographically secure and is disabled pending a vetted FHE library. Deleting it deletes a security decision."
     },
-    "apps/coordinator-api/src/coordinator_api/core/middleware.py": {
-      "lines": 72,
-      "verdict": "unreviewed"
-    },
-    "apps/coordinator-api/src/coordinator_api/middleware/compliance.py": {
-      "lines": 60,
-      "verdict": "unreviewed"
-    },
     "apps/coordinator-api/src/coordinator_api/sdk/enterprise_client.py": {
-      "lines": 455,
+      "lines": 469,
       "verdict": "keep",
       "why": "An SDK client is outward-facing surface. Nothing inside the service is supposed to import it, so 'unimported' is the expected state, not a defect."
     },
