@@ -5,7 +5,6 @@ import json
 import os
 import re
 import time
-from collections import defaultdict
 from collections.abc import AsyncIterator, Callable, MutableMapping
 from contextlib import asynccontextmanager
 from pathlib import Path
@@ -15,6 +14,7 @@ from anyio import to_thread
 from fastapi import APIRouter, FastAPI, HTTPException, Request, Response
 from aitbc.middleware import LegacyPathRewriteMiddleware, RequestValidationMiddleware, setup_cors
 from aitbc.rate_limiting import client_ip_for_rate_limit
+from aitbc.security import RateLimiter
 from fastapi.middleware.gzip import GZipMiddleware
 from fastapi.responses import JSONResponse, PlainTextResponse
 from prometheus_client import CONTENT_TYPE_LATEST, generate_latest
@@ -153,13 +153,20 @@ class RateLimitMiddleware:
     N × ``max_requests`` and a client can hit 429 on one retry and 200
     on the next depending on which worker serves it. Size
     ``max_requests`` for the per-worker share, not the total.
+
+    The bookkeeping is delegated to the shared
+    ``aitbc.security.RateLimiter``: it sweeps stale keys once per window
+    and caps the table at ``_MAX_TRACKED_KEYS``, so one-shot internet
+    scan traffic cannot grow the per-IP dict monotonically (#3823,
+    MEM-RPC-RATELIMIT-KEYS-1). The old inline dict trimmed timestamps
+    inside each list but never deleted the key itself.
     """
 
     def __init__(self, app: Any, max_requests: int = 1000, window_seconds: int = 60) -> None:
         self.app = app
         self._max_requests = max_requests
         self._window = window_seconds
-        self._requests: dict[str, list[float]] = defaultdict(list)
+        self._limiter = RateLimiter(rate=max_requests, per=window_seconds)
 
     async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
         if scope["type"] != "http":
@@ -167,16 +174,13 @@ class RateLimitMiddleware:
             return
         request = Request(scope)
         client_ip = request.client.host if request.client else "unknown"
-        now = time.time()
-        self._requests[client_ip] = [t for t in self._requests[client_ip] if now - t < self._window]
-        if len(self._requests[client_ip]) >= self._max_requests:
+        if not self._limiter.is_allowed(client_ip):
             metrics_registry.increment("rpc_rate_limited_total")
             response = JSONResponse(
                 status_code=429, content={"detail": "Rate limit exceeded"}, headers={"Retry-After": str(self._window)}
             )
             await response(scope, receive, send)
             return
-        self._requests[client_ip].append(now)
         await self.app(scope, receive, send)
 
 
