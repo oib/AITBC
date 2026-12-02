@@ -12,6 +12,7 @@ from __future__ import annotations
 
 from pathlib import Path
 
+import pytest
 from fastapi.testclient import TestClient
 
 from apps.exchange.simple_exchange.main import app
@@ -88,6 +89,10 @@ def test_ready_still_reports_not_ready(exchange_db, monkeypatch, tmp_path):
 
 
 def _price_json_block() -> str:
+    if not _NGINX_EXAMPLE.exists():
+        # Filtered/export trees exclude examples/ — the pin cannot assert
+        # content that is not in the tree (#3808).
+        pytest.skip(f"{_NGINX_EXAMPLE} not present in this tree")
     conf = _NGINX_EXAMPLE.read_text()
     marker = "location /exchange/price.json {"
     start = conf.index(marker)
