@@ -59,17 +59,24 @@ Full derivation notes live in the
   purchased window). No per-job ETA exists, so the average is banded:
   ≤60 s→100, ≤300→80, ≤900 (job TTL)→60, ≤1800→40, ≤3600 (rental cap)→20,
   else 5.
-- **uptime** = point-in-time `Miner.status` + `last_heartbeat` freshness on
-  the dispatch "online" bar (`ONLINE` + heartbeat < `COORDINATOR_MINER_HEARTBEAT_CUTOFF_SECONDS`,
-  default 300 s): fresh→100, ≤900 s→70, ≤3600 s→40, staler/missing→15,
-  non-ONLINE→10; best-of across resolved miners. **Not** historical uptime.
+- **uptime** = measured availability when history exists, point-in-time
+  otherwise (REP-UPTIME-1). `MinerUptimeSampler` (on by default; env
+  `COORDINATOR_UPTIME_SAMPLER_ENABLED`, `..._INTERVAL_SECONDS` default 60,
+  `..._RETENTION_DAYS` default 30) records one `MinerUptimeSample` per miner
+  per bucket on the dispatch "online" bar (`ONLINE` + heartbeat <
+  `COORDINATOR_MINER_HEARTBEAT_CUTOFF_SECONDS`, default 300 s). A miner with
+  ≥30 samples in the trailing 24 h scores `100 × online/total`; miners below
+  the gate keep the snapshot bands (fresh→100, ≤900 s→70, ≤3600 s→40,
+  staler/missing→15, non-ONLINE→10). Best-of across resolved miners either
+  way; `detail.point_in_time` is true only when no miner had enough samples.
 - **verified_hw** = `GPURegistry` listings linked to the provider's miners:
   100 when any listing carries an on-chain `resource_id`, 60 for unbound
   (self-declared) listings, `insufficient_data` when none exist. Registry
   presence is not hardware attestation.
 - **MIN_SAMPLES = 10** gates the three event-derived subscores
-  (success_rate, settlement_rate, exec_time). uptime/verified_hw are
-  single-observation signals and report whenever their evidence exists.
+  (success_rate, settlement_rate, exec_time). uptime has its own per-miner
+  30-sample history gate and verified_hw is a single-observation signal —
+  both report whenever their evidence exists.
 - **performance_score** = weighted mean of `ok` subscores
   (success .40, settlement .25, exec_time .20, uptime .10, verified_hw .05,
   renormalized); `null` when nothing is measurable.

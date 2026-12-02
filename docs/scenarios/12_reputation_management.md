@@ -323,9 +323,14 @@ that computes five measurable subscores (`success_rate`, `settlement_rate`,
 `ok`/`insufficient_data` status, plus a separate `performance_score`
 composite. `provider_key` accepts a provider wallet address or a miner/agent
 id. Subscores below `min_samples` (10) observations report
-`insufficient_data` rather than a misleading score; `uptime` is a
-point-in-time heartbeat approximation and `verified_hw` is registry-listing
-evidence, not hardware attestation. The formula definitions live in
+`insufficient_data` rather than a misleading score; `verified_hw` is
+registry-listing evidence, not hardware attestation. `uptime` is measured
+availability when history exists — the coordinator's miner uptime sampler
+records one availability sample per miner per minute
+(`COORDINATOR_UPTIME_SAMPLER_*` env vars control it) and a miner with at
+least 30 samples in the trailing 24 h scores its measured online fraction;
+miners below that gate fall back to a point-in-time heartbeat snapshot. The
+formula definitions live in
 `apps/coordinator-api/src/coordinator_api/contexts/reputation/README.md`
 and the `reputation_derivation.py` module docstring. The public website
 surfaces consume it too: the marketplace provider badge and the agent

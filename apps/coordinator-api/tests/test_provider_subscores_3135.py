@@ -20,6 +20,7 @@ from fastapi.testclient import TestClient
 from sqlmodel import Session
 
 from coordinator_api.contexts.infrastructure.domain import Job, Miner
+from coordinator_api.contexts.infrastructure.domain.miner_uptime_sample import MinerUptimeSample
 from coordinator_api.contexts.market.domain.gpu_market import GPURegistry
 from coordinator_api.contexts.reputation.services.reputation_derivation import (
     MIN_SAMPLES,
@@ -334,7 +335,7 @@ def test_exec_time_bands() -> None:
     assert _exec_time(jobs_at(30, n=MIN_SAMPLES - 1))["status"] == "insufficient_data"
 
 
-def test_uptime_scoring_bands() -> None:
+def test_uptime_scoring_bands(db_session) -> None:
     now = datetime.now(UTC)
 
     def miner(status: str, age_seconds: float | None) -> Miner:
@@ -357,11 +358,156 @@ def test_uptime_scoring_bands() -> None:
     # Missing heartbeat on an ONLINE miner reads as stale.
     assert _miner_uptime_score(miner("ONLINE", None), now)[0] == pytest.approx(15.0)
     # No miners at all -> insufficient_data.
-    assert _uptime([], now)["status"] == "insufficient_data"
+    assert _uptime(db_session, [], now)["status"] == "insufficient_data"
     # Best-of semantics: provider is reachable if any resolved miner is online.
-    best = _uptime([miner("OFFLINE", 10), miner("ONLINE", 100)], now)
+    best = _uptime(db_session, [miner("OFFLINE", 10), miner("ONLINE", 100)], now)
     assert best["score"] == pytest.approx(100.0)
     assert best["samples"] == 2
+    # No MinerUptimeSample rows -> the point-in-time basis is reported honestly.
+    assert best["detail"]["point_in_time"] is True
+    assert best["detail"]["accumulated_miners"] == 0
+    assert best["detail"]["point_in_time_miners"] == 2
+    assert best["detail"]["best_miner_basis"] == "point_in_time"
+    assert best["detail"]["window_seconds"] == 86400
+
+
+def _seed_uptime_samples(
+    session: Session,
+    miner_id: str,
+    *,
+    online: int,
+    total: int,
+    age: timedelta = timedelta(minutes=10),
+) -> None:
+    """Seed ``total`` MinerUptimeSample rows for ``miner_id`` inside the window.
+
+    The first ``online`` rows are online, the rest offline; ``age`` backdates
+    the whole block (use > 24 h to place it outside the derivation window).
+    """
+    now = datetime.now(UTC).replace(tzinfo=None)
+    for i in range(total):
+        session.add(
+            MinerUptimeSample(
+                miner_id=miner_id,
+                sampled_at=now - age - timedelta(minutes=i),
+                online=i < online,
+            )
+        )
+    session.commit()
+
+
+def test_uptime_accumulated_samples_override_snapshot(client: TestClient, provider_data, db_session) -> None:
+    """≥30 in-window samples → the measured online fraction, not the snapshot."""
+    _seed_uptime_samples(db_session, MINER, online=21, total=30)
+
+    response = client.get(f"{BASE}/provider/{MINER}/subscores")
+    assert response.status_code == 200
+    up = response.json()["uptime"]
+
+    # MINER is ONLINE with a fresh heartbeat (snapshot would score 100), but
+    # the accumulated 21/30 = 70 % measured fraction is what gets reported.
+    assert up["status"] == "ok"
+    assert up["samples"] == 1
+    assert up["score"] == pytest.approx(70.0)
+    detail = up["detail"]
+    assert detail["point_in_time"] is False
+    assert detail["accumulated_miners"] == 1
+    assert detail["point_in_time_miners"] == 0
+    assert detail["best_miner_basis"] == "accumulated"
+    assert detail["best_miner_id"] == MINER
+    assert detail["window_seconds"] == 86400
+    assert detail["min_window_samples"] == 30
+    assert detail["best_miner_window_samples"] == 30
+    assert detail["best_miner_window_online_samples"] == 21
+
+
+def test_uptime_below_sample_gate_falls_back_to_snapshot(client: TestClient, provider_data, db_session) -> None:
+    """29 in-window samples (< the 30-sample gate) → point-in-time still scores."""
+    _seed_uptime_samples(db_session, MINER, online=0, total=29)
+
+    response = client.get(f"{BASE}/provider/{MINER}/subscores")
+    assert response.status_code == 200
+    up = response.json()["uptime"]
+
+    # All-offline samples are below the gate and ignored: the miner is ONLINE
+    # with a fresh heartbeat, so the snapshot scores 100.
+    assert up["score"] == pytest.approx(100.0)
+    assert up["detail"]["point_in_time"] is True
+    assert up["detail"]["accumulated_miners"] == 0
+    assert up["detail"]["point_in_time_miners"] == 1
+    assert up["detail"]["best_miner_basis"] == "point_in_time"
+
+
+def test_uptime_samples_outside_window_ignored(client: TestClient, provider_data, db_session) -> None:
+    """Samples older than the trailing 24 h window do not count toward the gate."""
+    _seed_uptime_samples(db_session, MINER, online=0, total=40, age=timedelta(hours=25))
+
+    response = client.get(f"{BASE}/provider/{MINER}/subscores")
+    assert response.status_code == 200
+    up = response.json()["uptime"]
+
+    assert up["score"] == pytest.approx(100.0)
+    assert up["detail"]["point_in_time"] is True
+    assert up["detail"]["accumulated_miners"] == 0
+
+
+def test_uptime_mixed_miners_best_of_across_bases(client: TestClient, provider_data, db_session) -> None:
+    """Best-of semantics span both bases inside one provider cluster."""
+    # A second miner sharing MINER's payout wallet joins the resolved cluster.
+    db_session.add(
+        Miner(
+            id="cluster-mate-1",
+            capabilities={"wallet_address": WALLET},
+            status="ONLINE",
+            last_heartbeat=datetime.now(UTC),
+        )
+    )
+    _seed_uptime_samples(db_session, MINER, online=18, total=30)  # measured 60 %
+    db_session.commit()
+
+    response = client.get(f"{BASE}/provider/{MINER}/subscores")
+    assert response.status_code == 200
+    body = response.json()
+    up = body["uptime"]
+
+    assert sorted(body["resolved_miner_ids"]) == sorted([MINER, "cluster-mate-1"])
+    # cluster-mate's point-in-time 100 beats MINER's accumulated 60.
+    assert up["score"] == pytest.approx(100.0)
+    assert up["samples"] == 2
+    detail = up["detail"]
+    assert detail["point_in_time"] is False
+    assert detail["accumulated_miners"] == 1
+    assert detail["point_in_time_miners"] == 1
+    assert detail["best_miner_basis"] == "point_in_time"
+    assert detail["best_miner_id"] == "cluster-mate-1"
+
+
+def test_uptime_accumulated_fraction_can_lose_to_snapshot(client: TestClient, provider_data, db_session) -> None:
+    """The measured fraction is used as-is — it is not floored at the snapshot."""
+    db_session.add(
+        Miner(
+            id="cluster-mate-2",
+            capabilities={"wallet_address": WALLET},
+            status="OFFLINE",
+            last_heartbeat=datetime.now(UTC) - timedelta(hours=1),
+        )
+    )
+    _seed_uptime_samples(db_session, MINER, online=27, total=30)  # measured 90 %
+    db_session.commit()
+
+    response = client.get(f"{BASE}/provider/{MINER}/subscores")
+    assert response.status_code == 200
+    up = response.json()["uptime"]
+
+    # MINER's own snapshot would be 100, but the accumulated 90 % is the
+    # reported score — and still beats the OFFLINE cluster-mate's 10.
+    assert up["score"] == pytest.approx(90.0)
+    detail = up["detail"]
+    assert detail["point_in_time"] is False
+    assert detail["accumulated_miners"] == 1
+    assert detail["point_in_time_miners"] == 1
+    assert detail["best_miner_basis"] == "accumulated"
+    assert detail["best_miner_id"] == MINER
 
 
 def test_verified_hw_tiers() -> None:
