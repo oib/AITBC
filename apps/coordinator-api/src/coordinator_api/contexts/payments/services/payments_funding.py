@@ -27,7 +27,7 @@ from ....schemas import JobPaymentCreate
 from ...infrastructure.domain.job import Job
 
 from .payments_helpers import (
-    _OPS_ERRORS,
+    _ops_error_types,
     _bind_evm_agreement_or_fail,
     _fail_evm_payment,
     _resolve_authoritative_inputs,
@@ -414,7 +414,7 @@ class PaymentFundingMixin(PaymentEscrowMixin):
                 )
                 if escrow is not None:
                     self.session.add(escrow)
-            except _OPS_ERRORS as e:
+            except _ops_error_types() as e:
                 logger.warning("Token escrow not available, skipping payment: %s", e)
                 payment.status = "skipped"
         elif payment_data.payment_method == "ethereum":
@@ -539,7 +539,7 @@ class PaymentFundingMixin(PaymentEscrowMixin):
             await run_in_threadpool(self.session.refresh, payment)
             logger.info("Payment created successfully: %s", payment.id)
             return payment
-        except _OPS_ERRORS as e:
+        except _ops_error_types() as e:
             await run_in_threadpool(self.session.rollback)
             logger.error("Failed to create payment: %s", e)
             raise
@@ -613,7 +613,7 @@ class PaymentFundingMixin(PaymentEscrowMixin):
         except HTTPException as exc:
             # _fail_evm_payment already set status='failed' before raising.
             verify_exc = exc
-        except _OPS_ERRORS as e:
+        except _ops_error_types() as e:
             logger.warning("EVM payment resume re-verify raised for %s: %s", payment.id, e)
             return payment
         self._apply_resumed_evm_outcome(job, payment, effective)
@@ -739,7 +739,7 @@ class PaymentFundingMixin(PaymentEscrowMixin):
             logger.info("EVM protected payment %s confirmed for job %s", payment.id, payment.job_id)
         except HTTPException:
             raise
-        except _OPS_ERRORS as exc:
+        except _ops_error_types() as exc:
             logger.warning("EVM receipt verification failed for %s: %s", evm_tx_hash, exc)
             payment.status = "pending"
 
@@ -834,7 +834,7 @@ class PaymentFundingMixin(PaymentEscrowMixin):
         try:
             agreement = rpc.call_contract(contract, _EVM_RENTAL_READBACK_ABI, "getRentalAgreement", [agreement_id])
             onchain_digest = rpc.call_contract(contract, _EVM_RENTAL_READBACK_ABI, "agreementQuoteDigest", [agreement_id])
-        except _OPS_ERRORS as exc:
+        except _ops_error_types() as exc:
             logger.warning(
                 "EVM agreement %s readback from %s failed: %s",
                 agreement_id,
@@ -855,7 +855,7 @@ class PaymentFundingMixin(PaymentEscrowMixin):
         """
         try:
             dispute = rpc.call_contract(contract, _EVM_RENTAL_READBACK_ABI, "disputes", [agreement_id])
-        except _OPS_ERRORS as exc:
+        except _ops_error_types() as exc:
             logger.warning(
                 "EVM dispute readback for agreement %s on %s failed: %s",
                 agreement_id,

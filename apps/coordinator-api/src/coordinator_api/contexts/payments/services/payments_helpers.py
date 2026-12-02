@@ -13,8 +13,6 @@ from fastapi import HTTPException, status
 from sqlalchemy.exc import SQLAlchemyError
 from sqlmodel import Session, select
 
-from web3.exceptions import Web3Exception
-
 from aitbc.aitbc_logging import get_logger
 from aitbc.exceptions import AITBCError
 from aitbc.network import AsyncAITBCHTTPClient
@@ -44,6 +42,9 @@ logger = get_logger(__name__)
 # it, so it stays in the tuple to keep money-path semantics identical.
 # Handlers that must re-raise HTTPException keep their explicit arms ahead
 # of this tuple. BaseExceptions (incl. asyncio.CancelledError) propagate.
+# web3's Web3Exception is resolved lazily by _ops_error_types() (#3849): the
+# eager import cost ~30MiB RSS at startup for a type that is only needed
+# when an exception is already propagating.
 _OPS_ERRORS = (
     OSError,
     ValueError,
@@ -58,11 +59,32 @@ _OPS_ERRORS = (
     SQLAlchemyError,
     AITBCError,
     httpx.HTTPError,
-    Web3Exception,
     InvalidOperation,
     HTTPException,
     EnergyPricingError,
 )
+
+_ops_error_types_cache: tuple[type[BaseException], ...] | None = None
+
+
+def _ops_error_types() -> tuple[type[BaseException], ...]:
+    """``_OPS_ERRORS`` plus ``web3.exceptions.Web3Exception`` when web3 exists.
+
+    The except-clause call is evaluated only when an exception propagates,
+    and a real Web3Exception can only be raised by a call that already
+    imported web3 — so resolving the type here keeps startup web3-free
+    without changing what the handlers catch. Import failure degrades to
+    the base tuple, matching an environment without web3 installed.
+    """
+    global _ops_error_types_cache
+    if _ops_error_types_cache is None:
+        try:
+            from web3.exceptions import Web3Exception
+        except ImportError:
+            _ops_error_types_cache = _OPS_ERRORS
+        else:
+            _ops_error_types_cache = _OPS_ERRORS + (Web3Exception,)
+    return _ops_error_types_cache
 
 
 def _resolve_authoritative_inputs(quote: EnergyQuote, session: Session | None = None) -> tuple[Any, Any]:
@@ -90,7 +112,7 @@ def _resolve_authoritative_inputs(quote: EnergyQuote, session: Session | None = 
             profile = native_oracle.get_profile(quote.resource_id)
             rate = native_oracle.get_rate()
             return profile, rate
-        except _OPS_ERRORS as exc:
+        except _ops_error_types() as exc:
             logger.warning(
                 "Native energy oracle read failed for resource %s; refusing protected funding: %s",
                 quote.resource_id,
@@ -118,7 +140,7 @@ def _resolve_authoritative_inputs(quote: EnergyQuote, session: Session | None = 
         profile = evm_oracle.get_profile(quote.resource_id, block_identifier=block)
         rate = evm_oracle.get_rate(block_identifier=block)
         return profile, rate
-    except _OPS_ERRORS as exc:
+    except _ops_error_types() as exc:
         logger.warning(
             "Authoritative energy oracle read failed for resource %s; refusing protected funding: %s",
             quote.resource_id,
@@ -205,7 +227,7 @@ async def _lookup_escrow_record(blockchain_rpc_url: str, client: AsyncAITBCHTTPC
     """
     try:
         return await client.get(f"{blockchain_rpc_url}/rpc/escrow/{job_id}")
-    except _OPS_ERRORS as e:
+    except _ops_error_types() as e:
         status_error = _find_http_status_error(e)
         if status_error is not None and status_error.response.status_code == 404:
             return None

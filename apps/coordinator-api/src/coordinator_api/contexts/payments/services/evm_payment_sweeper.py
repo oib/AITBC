@@ -35,7 +35,7 @@ from aitbc_shared import JobPayment
 from ....storage.db import get_engine
 from ...infrastructure.domain.job import Job
 from .payments import PaymentService
-from .payments_helpers import _OPS_ERRORS, _evm_tx_hash, _rebuild_evm_quote, _rebuild_payment_data
+from .payments_helpers import _ops_error_types, _evm_tx_hash, _rebuild_evm_quote, _rebuild_payment_data
 
 logger = get_logger(__name__)
 
@@ -154,7 +154,7 @@ class EvmPaymentVerifySweeper:
             except HTTPException:
                 # _fail_evm_payment already set status='failed' before raising.
                 pass
-            except _OPS_ERRORS as e:
+            except _ops_error_types() as e:
                 logger.warning("EVM payment sweep re-verify raised for %s: %s", payment.id, e)
                 return "pending"
             counts_key = (
@@ -197,7 +197,7 @@ class EvmPaymentVerifySweeper:
                 counts = await self.run_once()
             except asyncio.CancelledError:
                 raise
-            except _OPS_ERRORS as e:
+            except _ops_error_types() as e:
                 logger.error("EVM payment sweep failed: %s", e)
                 continue
             if counts["candidates"]:

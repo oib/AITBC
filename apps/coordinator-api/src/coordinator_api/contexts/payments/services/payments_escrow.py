@@ -27,7 +27,7 @@ from .escrow_agent_binding import assert_agent_address_binding, default_resolve_
 from ..provider_binding import same_address
 
 from .payments_helpers import (
-    _OPS_ERRORS,
+    _ops_error_types,
     _escrow_failure_reason,
     _escrow_record_is_settled,
     _find_http_status_error,
@@ -87,7 +87,7 @@ class PaymentEscrowMixin(PaymentCoreMixin):
             if nonce is None:
                 logger.warning("Account nonce response for %s carried no valid nonce", address)
             return nonce
-        except _OPS_ERRORS as e:
+        except _ops_error_types() as e:
             logger.warning("Failed to fetch nonce for %s: %s", address, e)
             return None
 
@@ -116,7 +116,7 @@ class PaymentEscrowMixin(PaymentCoreMixin):
             raise ValueError("NODE_WALLET_ADDRESS or GENESIS_WALLET_ADDRESS not configured")
         try:
             node_wallet = canonical_address(node_wallet)
-        except _OPS_ERRORS as e:
+        except _ops_error_types() as e:
             raise ValueError(f"Invalid node wallet address {node_wallet}: {e}") from e
         if not validate_address(node_wallet):
             raise ValueError(f"Invalid node wallet address {node_wallet}: not a valid 0x address")
@@ -191,7 +191,7 @@ class PaymentEscrowMixin(PaymentCoreMixin):
             return None
         try:
             canonical = canonical_address(address)
-        except _OPS_ERRORS:
+        except _ops_error_types():
             logger.warning("Invalid %s address for escrow: %s", role, address)
             return None
         if not validate_address(canonical):
@@ -297,7 +297,7 @@ class PaymentEscrowMixin(PaymentCoreMixin):
                 f"{self.blockchain_rpc_url}/rpc/escrow/create",
                 json=payload,
             )
-        except _OPS_ERRORS as e:
+        except _ops_error_types() as e:
             status_error = _find_http_status_error(e)
             if status_error is None or status_error.response.status_code != 425:
                 raise
@@ -357,7 +357,7 @@ class PaymentEscrowMixin(PaymentCoreMixin):
         while True:
             try:
                 lock_tx_hash = await _lookup_chain_lock(self.blockchain_rpc_url, client, job_id)
-            except _OPS_ERRORS as e:
+            except _ops_error_types() as e:
                 logger.warning("Lock-seal probe failed for job %s: %s", job_id, e)
                 lock_tx_hash = None
             if lock_tx_hash is not None:
@@ -477,7 +477,7 @@ class PaymentEscrowMixin(PaymentCoreMixin):
                     return None, False
             else:
                 lock_tx_hash = await _lookup_chain_lock(self.blockchain_rpc_url, client, payment.job_id)
-        except _OPS_ERRORS:
+        except _ops_error_types():
             self._mark_escrow_failed(
                 payment,
                 "funding_unknown",
@@ -598,7 +598,7 @@ class PaymentEscrowMixin(PaymentCoreMixin):
                 return None
 
             return await self._submit_escrow_create(payment, buyer, provider, lock_tx, meta)
-        except _OPS_ERRORS as e:
+        except _ops_error_types() as e:
             kind, detail = _escrow_failure_reason(e)
             if kind != "unavailable":
                 self._mark_escrow_failed(payment, kind, detail)
@@ -652,7 +652,7 @@ class PaymentEscrowMixin(PaymentCoreMixin):
                 payment.updated_at = datetime.now(UTC)
                 await run_in_threadpool(self.session.commit)
                 return None
-        except _OPS_ERRORS as e:
+        except _ops_error_types() as e:
             logger.error("Error creating crypto escrow: %s", e)
             payment.status = "failed"
             payment.updated_at = datetime.now(UTC)

@@ -32,7 +32,7 @@ from ..services.ollama_queue import get_queue
 from ....utils.sql_like import like_contains
 
 from .market_gpu import (
-    _OPS_ERRORS,
+    _ops_error_types,
     _cas_book_gpu,
     _expire_stale_booking,
     _RELEASE_SAFE_PAYMENT_STATUSES,
@@ -322,7 +322,7 @@ async def book_gpu(
             region=gpu.region,
         )
         current_price = dynamic_result.recommended_price
-    except _OPS_ERRORS as exc:
+    except _ops_error_types() as exc:
         # #1374: pricing-engine failure silently repriced the booking at the
         # static rate — log it so the fallback is visible in ops.
         logger.warning("Dynamic pricing failed for gpu %s, using static price: %s", gpu.id, exc)
@@ -663,7 +663,7 @@ def add_gpu_review(
         return {"status": "review_added", "gpu_id": gpu_id, "review_id": review.id, "average_rating": gpu.average_rating}
     except HTTPException:
         raise
-    except _OPS_ERRORS as e:
+    except _ops_error_types() as e:
         logger.error(
             "Failed to add review for GPU %s: %s",
             gpu_id,

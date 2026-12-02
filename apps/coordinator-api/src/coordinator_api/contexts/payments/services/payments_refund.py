@@ -27,7 +27,7 @@ from ..acceptance import (
 )
 
 from .payments_helpers import (
-    _OPS_ERRORS,
+    _ops_error_types,
     _find_http_status_error,
     _lookup_chain_lock,
     _lookup_chain_refund,
@@ -366,6 +366,6 @@ class PaymentRefundMixin(PaymentCoreMixin):
             # delivered output (#3084).
             await run_in_threadpool(self._cancel_live_job_for_refund, job, allow_completed=is_admin)
             return await self._submit_refund(client, payment, job, payment_id, job_id, reason)
-        except _OPS_ERRORS as e:
+        except _ops_error_types() as e:
             logger.error("Error refunding payment: %s", e)
             raise
