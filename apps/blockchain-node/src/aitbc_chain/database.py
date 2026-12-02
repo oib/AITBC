@@ -10,8 +10,6 @@ from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
-from eth_utils import keccak
-
 from sqlalchemy import Column, ColumnDefault, Engine, event, inspect, literal, text
 from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.orm import sessionmaker
@@ -1162,6 +1160,8 @@ def _bond_escrow_address() -> str:
     env = os.getenv("BOND_ESCROW_ADDRESS", "")
     if env:
         return canonical_address(env)
+    from eth_utils import keccak
+
     return canonical_address("0x" + keccak(b"aitbc.bond.escrow").hex()[:40])
 
 
@@ -1170,6 +1170,8 @@ def _bond_burn_address() -> str:
     env = os.getenv("BOND_BURN_ADDRESS", "")
     if env:
         return canonical_address(env)
+    from eth_utils import keccak
+
     return canonical_address("0x" + keccak(b"aitbc.bond.burn").hex()[:40])
 
 

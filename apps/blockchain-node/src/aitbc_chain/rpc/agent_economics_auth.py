@@ -7,7 +7,6 @@ import os
 from typing import Any
 
 from fastapi import HTTPException
-from eth_utils import keccak
 
 from aitbc.crypto.signature_recovery import canonical_address
 
@@ -68,6 +67,8 @@ def canonical_sign_payload(payload: dict[str, Any]) -> bytes:
 
 
 def payload_hash(payload: dict[str, Any]) -> bytes:
+    from eth_utils import keccak
+
     return keccak(canonical_sign_payload(payload))
 
 

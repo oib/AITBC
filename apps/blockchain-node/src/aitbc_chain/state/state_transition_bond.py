@@ -14,7 +14,6 @@ import os
 from datetime import UTC, datetime, timedelta
 from typing import Any
 
-from eth_utils import keccak
 from sqlmodel import Session, select
 
 from ..base_models import Bond, _to_ait_address
@@ -24,17 +23,23 @@ from aitbc.crypto.signature_recovery import canonical_address
 from . import state_transition as _st
 
 
-_BOND_ESCROW_ADDRESS = os.getenv("BOND_ESCROW_ADDRESS", "")
-if _BOND_ESCROW_ADDRESS:
-    _BOND_ESCROW_ADDRESS = canonical_address(_BOND_ESCROW_ADDRESS)
+# The defaults are precomputed canonical forms of
+# ``canonical_address("0x" + keccak(<label>).hex()[:40])`` — literals so this
+# module does not import eth_utils at load time (#3851); these names are
+# imported by value through the ``state_transition`` facade and by tests, so
+# they must stay plain module constants. The env vars still override. Pinned
+# against the derivation by tests/test_eth_utils_lazy_import_3851.py.
+_BOND_ESCROW_ENV = os.getenv("BOND_ESCROW_ADDRESS", "")
+if _BOND_ESCROW_ENV:
+    _BOND_ESCROW_ADDRESS = canonical_address(_BOND_ESCROW_ENV)
 else:
-    _BOND_ESCROW_ADDRESS = canonical_address("0x" + keccak(b"aitbc.bond.escrow").hex()[:40])
+    _BOND_ESCROW_ADDRESS = "0x73C3B1E1762f5CFbFDF6A5181a09399C4b37C411"  # keccak(b"aitbc.bond.escrow")
 
-_BOND_BURN_ADDRESS = os.getenv("BOND_BURN_ADDRESS", "")
-if _BOND_BURN_ADDRESS:
-    _BOND_BURN_ADDRESS = canonical_address(_BOND_BURN_ADDRESS)
+_BOND_BURN_ENV = os.getenv("BOND_BURN_ADDRESS", "")
+if _BOND_BURN_ENV:
+    _BOND_BURN_ADDRESS = canonical_address(_BOND_BURN_ENV)
 else:
-    _BOND_BURN_ADDRESS = canonical_address("0x" + keccak(b"aitbc.bond.burn").hex()[:40])
+    _BOND_BURN_ADDRESS = "0xF692DdDeFFe395394AC4f444504A1Bdad95Cf123"  # keccak(b"aitbc.bond.burn")
 
 
 def _bond_escrow_ait() -> str:

@@ -11,7 +11,6 @@ import json
 from collections.abc import Callable
 from typing import Any
 
-from eth_utils import keccak
 from sqlmodel import Session, select
 
 from ..base_models import Block, _to_ait_address
@@ -33,6 +32,8 @@ def _escrow_address(job_id: str) -> str:
     known private key, so the locked value is unspendable by the node
     wallet until a release or refund transaction moves it.
     """
+    from eth_utils import keccak
+
     return canonical_address("0x" + keccak(f"aitbc.escrow.{job_id}".encode()).hex()[:40])
 
 

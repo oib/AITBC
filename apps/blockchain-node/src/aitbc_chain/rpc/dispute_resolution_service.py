@@ -4,7 +4,6 @@ import os
 from typing import Any
 
 from eth_typing import HexStr
-from eth_utils import keccak
 
 from ..contracts.dispute_resolution import dispute_resolution_contract
 from ..logger import get_logger
@@ -22,7 +21,16 @@ _AGREEMENT_CONTRACT_ENV = "AITBC_DISPUTE_AGREEMENT_CONTRACT"
 # Static head of AIPowerRental.getRentalAgreement's return tuple:
 # (agreementId, provider, consumer, duration, price, startTime, endTime,
 #  platformFee, status) — 9 x 32 bytes before the dynamic tail.
-_GET_RENTAL_AGREEMENT_SELECTOR = "0x" + keccak(text="getRentalAgreement(uint256)")[:4].hex()
+# The function selector is derived lazily (#3851) so importing this module
+# does not pull eth_utils/eth_hash.
+
+
+def _get_rental_agreement_selector() -> str:
+    from eth_utils import keccak
+
+    return "0x" + keccak(text="getRentalAgreement(uint256)")[:4].hex()
+
+
 _AGREEMENT_HEAD_TYPES = [
     "uint256",
     "address",
@@ -123,7 +131,7 @@ class DisputeResolutionService:
             w3 = Web3(Web3.HTTPProvider(rpc_url, request_kwargs={"timeout": 15}))
             if not w3.is_connected():
                 return f"Agreement verification unavailable: cannot reach EVM RPC {rpc_url}"
-            call_data = HexStr(_GET_RENTAL_AGREEMENT_SELECTOR + encode(["uint256"], [agreement_id]).hex())
+            call_data = HexStr(_get_rental_agreement_selector() + encode(["uint256"], [agreement_id]).hex())
             raw = w3.eth.call({"to": to_checksum_address(contract_address), "data": call_data})
             head = decode(_AGREEMENT_HEAD_TYPES, raw[:_AGREEMENT_HEAD_LEN])
             _, provider, consumer = head[0], head[1].lower(), head[2].lower()
