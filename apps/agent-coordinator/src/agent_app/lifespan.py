@@ -173,6 +173,16 @@ async def expire_old_requests() -> None:
                 logger.info("Purged %s terminal coin requests past retention", purged)
         except _OPS_ERRORS as e:
             logger.error("Error expiring old requests: %s", e)
+        # #3881: same hourly cadence evicts agent_inboxes keys for
+        # receiver_ids that never connected — in-memory, no DB leg needed.
+        try:
+            from .websocket import get_connection_manager
+
+            evicted = get_connection_manager().sweep_stale_inboxes()
+            if evicted:
+                logger.info("Swept %s stale agent inbox key(s)", evicted)
+        except _OPS_ERRORS as e:
+            logger.error("Error sweeping stale agent inboxes: %s", e)
         await asyncio.sleep(3600)
 
 
