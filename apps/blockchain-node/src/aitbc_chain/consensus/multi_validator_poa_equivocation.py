@@ -71,6 +71,37 @@ class _EquivocationMixin(_StateMixin):
         seq_a, seq_b = cls._vote_sequence(a), cls._vote_sequence(b)
         return seq_a is None or seq_b is None or seq_a == seq_b
 
+    def _vote_evidence_floor(self) -> int | None:
+        """#3848: exclusive sequence floor for the vote-evidence window.
+
+        The prepare/commit stores are a *detection window*, not the
+        evidence store — ``apply_slashing`` persists detected offenses.
+        Same-slot conflicts only exist within ``(sequence, round)`` per
+        #2147, so a record whose sequence sits more than
+        ``pbft_vote_evidence_window_blocks`` below the last decided
+        sequence can never pair with a future record into a conflict and
+        is pruned. Returns None when the window is disabled (0), which
+        keeps the legacy unbounded lists.
+        """
+        try:
+            window = int(getattr(settings, "pbft_vote_evidence_window_blocks", 64))
+        except (TypeError, ValueError):
+            window = 64
+        if window <= 0:
+            return None
+        return self._pbft_sequence - window
+
+    @classmethod
+    def _prune_vote_records(cls, records: list[dict[str, Any]], floor: int | None) -> list[dict[str, Any]]:
+        """Drop records below ``floor``; unknown-sequence records always stay.
+
+        ``sequence_number=None`` legacy records can still match view-only
+        across heights (#2147), so they are never age-pruned.
+        """
+        if floor is None:
+            return records
+        return [r for r in records if (seq := cls._vote_sequence(r)) is None or seq >= floor]
+
     def _record_phase_vote(
         self,
         store: dict[str, list[dict[str, Any]]],
@@ -86,6 +117,13 @@ class _EquivocationMixin(_StateMixin):
 
         if validator not in store:
             store[validator] = []
+        else:
+            # #3848: bound the detection window BEFORE the conflict scan —
+            # the scan is O(len) per vote, so an unpruned list made every
+            # vote quadratic over uptime. Other validators' lists are
+            # pruned on their own next record; a silent validator's list
+            # simply stops growing.
+            store[validator] = self._prune_vote_records(store[validator], self._vote_evidence_floor())
 
         record = {"block_hash": block_hash, "round": round, "timestamp": time.time(), **self._vote_record_fields(message)}
 
