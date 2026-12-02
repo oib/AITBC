@@ -292,3 +292,49 @@ async def test_expired_ipfs_token_rejected_without_typeerror(session: AsyncSessi
     row = await session.get(IpfsRentalToken, ak)
     assert row is not None
     assert row.status == "expired"
+
+
+@pytest.mark.asyncio
+async def test_migrate_access_secrets_pages_scan(session: AsyncSession, monkeypatch: pytest.MonkeyPatch) -> None:
+    """#3838: the startup migration keyset-pages both tables — one SELECT per
+    page, not a single full-table materialization of every row (MarketJob
+    .payload carries multi-KB JSON) on every boot."""
+    from market_service import storage
+
+    monkeypatch.setattr(storage, "_MIGRATE_ACCESS_SECRETS_PAGE_SIZE", 1)
+
+    selects: list[object] = []
+    real_session_cls = storage.AsyncSession
+
+    class _CountingSession(real_session_cls):  # type: ignore[misc]
+        async def execute(self, statement: object, *args: Any, **kwargs: Any) -> Any:
+            selects.append(statement)
+            return await super().execute(statement, *args, **kwargs)
+
+    monkeypatch.setattr(storage, "AsyncSession", _CountingSession)
+
+    tokens = [IpfsRentalToken(**_token_data(_unique("akpg"), f"paged-secret-{i}")) for i in range(2)]
+    jobs = [
+        MarketJob(
+            service_type="ipfs",
+            state="RUNNING",
+            access_key=_unique("jakpg"),
+            payload={"cid": "QmPaged", "access_secret": f"paged-job-secret-{i}"},
+        )
+        for i in range(2)
+    ]
+    for row in (*tokens, *jobs):
+        session.add(row)
+    await session.commit()
+
+    await storage._migrate_access_secrets()  # noqa: SLF001
+
+    # Page size 1 forces multiple SELECTs per table (rows + terminating
+    # empty page); the old whole-table scan issued exactly two.
+    assert len(selects) > 2
+    for token in tokens:
+        await session.refresh(token)
+        assert is_hashed_secret(token.access_secret)
+    for job in jobs:
+        await session.refresh(job)
+        assert is_hashed_secret(job.payload["access_secret"])
