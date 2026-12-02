@@ -96,8 +96,9 @@ class MessageStorage:
         self._index_upgrade_locks: dict[str, asyncio.Lock] = {}
         # #3437: SQLite-fallback backlog tracking. ``None``/``True`` means a
         # COUNT check (or migration attempt) is due; ``False`` means the
-        # fallback table is known empty. ``_sqlite_migrate_after`` throttles
-        # retries while Redis is still flapping.
+        # fallback table holds no live (in-TTL) rows — expired rows left for
+        # the purge do not re-arm the scan (#3832). ``_sqlite_migrate_after``
+        # throttles retries while Redis is still flapping.
         self._sqlite_backlog: bool | None = None
         self._sqlite_migrate_after = 0.0
 
@@ -173,18 +174,28 @@ class MessageStorage:
     # SQLite fallback helpers
     # ------------------------------------------------------------------
 
-    async def _sqlite_purge_expired(self) -> None:
+    async def purge_expired_messages(self) -> int:
+        """#3832: public retention purge for the lifespan sweeper.
+
+        Same DELETE the store path runs, callable on a timer so an idle
+        fallback (Redis down, no new sends) cannot keep expired rows
+        forever. Returns the number of rows deleted.
+        """
+        return await self._sqlite_purge_expired()
+
+    async def _sqlite_purge_expired(self) -> int:
         """Delete fallback rows past ``MESSAGE_TTL_SECONDS`` (#1554).
 
         The Redis path expires message hashes after 7 days; the SQLite
         fallback had no equivalent, so rows accumulated forever whenever
         Redis was unavailable. Runs on the store path — one indexed DELETE
-        per write keeps the table bounded without a separate sweeper.
+        per write keeps the table bounded without a separate sweeper — and
+        hourly from the lifespan task (#3832).
         """
         if not self.sqlite_conn:
-            return
+            return 0
         try:
-            await self.sqlite_conn.execute(
+            cursor = await self.sqlite_conn.execute(
                 # #3438: also purge party-less stub rows — status updates used
                 # to INSERT (message_id, {"status": ...}) rows with NULL
                 # timestamp that this purge never matched, growing forever.
@@ -192,8 +203,10 @@ class MessageStorage:
                 (time.time() - MESSAGE_TTL_SECONDS,),
             )
             await self.sqlite_conn.commit()
+            return cursor.rowcount if cursor.rowcount is not None and cursor.rowcount >= 0 else 0
         except _OPS_ERRORS as e:
             logger.error("SQLite expiry purge failed: %s", e)
+            return 0
 
     async def _sqlite_store(self, message_id: str, message_data: dict[str, Any]) -> bool:
         if not self.sqlite_conn:
@@ -593,14 +606,30 @@ class MessageStorage:
         await self._drain_sqlite_backlog(redis, rows)
 
     async def _sqlite_backlog_rows(self) -> list[tuple[Any, Any]] | None:
-        """COUNT-gated scan of the fallback table; None when empty or error."""
+        """COUNT-gated scan of the fallback table; None when empty or error.
+
+        #3832: the scan is TTL-bounded like the Redis indexes — rows past
+        ``MESSAGE_TTL_SECONDS`` would already be expired there, so they are
+        neither hydrated into memory nor migrated with a fresh TTL. They
+        stay in the table for ``purge_expired_messages``/the store-path
+        purge to delete. NULL-timestamp stub rows (#3438) are still scanned
+        so the drain deletes them.
+        """
+        cutoff = time.time() - MESSAGE_TTL_SECONDS
+        live = "timestamp IS NULL OR timestamp >= ?"
         try:
-            cursor = await self.sqlite_conn.execute("SELECT COUNT(*) FROM messages")  # type: ignore[union-attr]
+            cursor = await self.sqlite_conn.execute(  # type: ignore[union-attr]
+                f"SELECT COUNT(*) FROM messages WHERE {live}",  # nosec
+                (cutoff,),
+            )
             row = await cursor.fetchone()
             if not row or row[0] == 0:
                 self._sqlite_backlog = False
                 return None
-            cursor = await self.sqlite_conn.execute("SELECT message_id, data FROM messages")  # type: ignore[union-attr]
+            cursor = await self.sqlite_conn.execute(  # type: ignore[union-attr]
+                f"SELECT message_id, data FROM messages WHERE {live}",  # nosec
+                (cutoff,),
+            )
             rows: list[tuple[Any, Any]] = await cursor.fetchall()
             return rows
         except _OPS_ERRORS as e:

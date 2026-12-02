@@ -16,6 +16,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import time
 from datetime import UTC, datetime, timedelta
 
 import pytest
@@ -212,7 +213,10 @@ def test_redis_wins_on_id_conflict(dual_storage):
     asyncio.run(
         cursor.execute(
             "INSERT OR REPLACE INTO messages (message_id, data, sender, receiver, timestamp, status) VALUES (?,?,?,?,?,?)",
-            ("dup-1", json.dumps(_msg("dup-1", minutes_ago=30.0)), "provider-1", "exec-1", 1.0, "pending"),
+            # #3832: timestamp must be inside MESSAGE_TTL_SECONDS — the
+            # backlog scan no longer hydrates expired rows (they are the
+            # purge's job), so epoch-0 would leave this row behind.
+            ("dup-1", json.dumps(_msg("dup-1", minutes_ago=30.0)), "provider-1", "exec-1", time.time(), "pending"),
         )
     )
     asyncio.run(cursor.commit())

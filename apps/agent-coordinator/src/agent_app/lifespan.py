@@ -853,6 +853,24 @@ async def sweep_terminal_settles() -> None:
         await asyncio.sleep(max(_settings.task_payment_terminal_sweep_seconds, 5.0))
 
 
+async def purge_expired_fallback_messages() -> None:
+    """Background task: hourly retention purge for the SQLite message fallback (#3832).
+
+    ``MessageStorage`` purges expired rows on the store path, so while Redis
+    is down *and* traffic is idle nothing ever deleted them — the table grew
+    (or kept dead rows) forever. This loop runs the same TTL DELETE on a
+    timer, mirroring ``expire_old_requests``' hourly cadence. No-op when no
+    SQLite fallback is configured; the first pass runs at startup.
+    """
+    while True:
+        try:
+            if state.message_storage is not None:
+                await state.message_storage.purge_expired_messages()
+        except _OPS_ERRORS as e:
+            logger.error("Error purging expired fallback messages: %s", e)
+        await asyncio.sleep(3600)
+
+
 async def sweep_stale_assignments() -> None:
     """Background task: fail load-balancer assignments that never reported (#1749).
 
@@ -994,6 +1012,11 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
     connection_manager.message_storage = state.message_storage
 
     _task_registry.create_task(state.task_distributor.start_distribution, name="task_distribution")
+
+    # #3832: periodic TTL purge for the SQLite message fallback — the
+    # store-path purge alone leaves expired rows while Redis is down and
+    # no new messages arrive.
+    _task_registry.create_task(purge_expired_fallback_messages, name="message_fallback_purge")
 
     # v0.6.5: Initialize payment escrow (feature-flagged via settings)
     if settings.task_payment_escrow_enabled:
