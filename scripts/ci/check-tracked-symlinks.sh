@@ -29,26 +29,36 @@ update=0
 current="$(mktemp)"
 trap 'rm -f "$current"' EXIT
 
-# Emit "<repo-path>" for every tracked symlink whose target mirrors its own
-# repo-relative path under an absolute prefix (or equals it outright).
+# Emit "<repo-path>" for every tracked symlink that resolves to itself:
+#   - absolute target: after lexical normalization (real normpath: collapses
+#     //, resolves . and .., strips trailing /) the target ends with the
+#     link's own repo path under some absolute prefix — the incident shape
+#     (/opt/aitbc/contracts/node_modules for link contracts/node_modules).
+#     Checkout-root independent: any deploy root ending in the link path is
+#     self-referential on that host.
+#   - relative target: resolved against the link's own directory and
+#     compared to the link path — catches `x -> ./x` / `x -> y/../x` style
+#     direct self-loops without flagging `x -> a/b/x` (which resolves to
+#     a/b/a/b/x, not the link).
 git ls-files -s -z | while IFS= read -r -d '' entry; do
   mode="${entry%% *}"
   [ "$mode" = "120000" ] || continue
   # entry: "120000 <sha> <stage>\t<path>"
-  meta="${entry#*$'\t'}"
-  path="${meta#*$'\t'}"
+  path="${entry#*$'\t'}"
   sha="$(printf '%s' "$entry" | awk '{print $2}')"
   target="$(git cat-file -p "$sha")"
+  [ -n "$target" ] || continue
   case "$target" in
     /*)
-      # Absolute target: self-referential iff it ends with "/<repo-path>".
-      case "$target" in
+      norm="$(realpath -m -- "$target" 2>/dev/null)" || continue
+      case "$norm" in
         *"/$path") printf '%s\n' "$path" ;;
       esac
       ;;
     *)
-      # Relative target equal to the link's own path is a direct self-loop.
-      [ "$target" = "$path" ] && printf '%s\n' "$path"
+      dir="$(dirname -- "$path")"
+      resolved="$(realpath -m --relative-to="$REPO_ROOT" "$REPO_ROOT/$dir/$target" 2>/dev/null)" || continue
+      [ "$resolved" = "$path" ] && printf '%s\n' "$path"
       ;;
   esac
 done | sort -u > "$current"
