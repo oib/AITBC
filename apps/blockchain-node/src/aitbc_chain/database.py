@@ -15,7 +15,7 @@ from eth_utils import keccak
 from sqlalchemy import Column, ColumnDefault, Engine, event, inspect, literal, text
 from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.orm import sessionmaker
-from sqlalchemy.pool import NullPool
+from sqlalchemy.pool import NullPool, QueuePool
 from sqlalchemy.sql.dml import Delete, Insert, Update
 from sqlmodel import Session, create_engine, select
 
@@ -807,12 +807,12 @@ def get_engine(chain_id: str = "", create_ok: bool = False, allow_foreign: bool 
                 key_bytes = f.read()
             key_hex = key_bytes.hex()
 
-            # Create engine with SQLCipher (NullPool: fresh connection per session)
+            # Create engine with SQLCipher (pooled per _sqlite_pool_kwargs).
             engine = create_engine(
                 f"sqlite:///{db_path}",
                 module=sqlite3,
                 echo=False,
-                poolclass=NullPool,
+                **_sqlite_pool_kwargs(),
                 connect_args={"check_same_thread": False, "timeout": 60.0},
             )
 
@@ -822,7 +822,7 @@ def get_engine(chain_id: str = "", create_ok: bool = False, allow_foreign: bool 
                 dbapi_connection.execute(f"PRAGMA key = '{key_hex}'")
                 _set_sqlite_pragmas(dbapi_connection, connection_record)
         else:
-            # Use standard SQLite (NullPool: fresh connection per session).
+            # Use standard SQLite (pooled per _sqlite_pool_kwargs).
             # `timeout` must match the SQLCipher branch and the legacy
             # `_engine` below (60s): without it sqlite3's 5s default applies
             # while `_set_sqlite_pragmas` still installs busy_timeout=60000 —
@@ -831,7 +831,7 @@ def get_engine(chain_id: str = "", create_ok: bool = False, allow_foreign: bool 
             engine = create_engine(
                 f"sqlite:///{db_path}",
                 echo=False,
-                poolclass=NullPool,
+                **_sqlite_pool_kwargs(),
                 connect_args={"check_same_thread": False, "timeout": 60.0},
             )
 
@@ -842,6 +842,24 @@ def get_engine(chain_id: str = "", create_ok: bool = False, allow_foreign: bool 
         _engines[resolved_chain_id] = engine
 
     return _engines[resolved_chain_id]
+
+
+def _sqlite_pool_kwargs() -> dict[str, Any]:
+    """Pool arguments for chain SQLite engines (#3828 MEM-RPC-SQLITE-POOL-1).
+
+    NullPool opened a fresh connection per session, each with its own SQLite
+    page cache — under the RPC's wide threadpool that multiplied anonymous
+    RSS. QueuePool bounds concurrent connections so page caches are shared
+    and reused. ``db_sqlite_pool_size <= 0`` restores NullPool semantics.
+    """
+    if settings.db_sqlite_pool_size <= 0:
+        return {"poolclass": NullPool}
+    return {
+        "poolclass": QueuePool,
+        "pool_size": settings.db_sqlite_pool_size,
+        "max_overflow": settings.db_sqlite_pool_max_overflow,
+        "pool_timeout": 30,
+    }
 
 
 def _set_sqlite_pragmas(dbapi_connection: Any, connection_record: Any) -> None:
@@ -875,7 +893,7 @@ _db_path = settings.db_path
 _engine = create_engine(
     f"sqlite:///{settings.db_path}",
     echo=False,
-    poolclass=NullPool,
+    **_sqlite_pool_kwargs(),
     connect_args={"check_same_thread": False, "timeout": 60.0},
 )
 
