@@ -130,6 +130,35 @@ def _chain_db_path() -> Path:
     return path
 
 
+def _connect_chain_db_readonly(chain_db_path: Path):
+    """Open ``chain.db`` for the read-only listing RPCs (#3869).
+
+    Prefers a ``mode=ro`` URI open plus ``PRAGMA query_only=ON``. A WAL
+    store whose ``-shm`` sidecar is gone (node stopped cleanly) refuses the
+    read-only open — the failure only surfaces on first schema touch, so it
+    is probed here — in that case fall back to a read-write handle still
+    guarded by ``query_only=ON``, exactly as the explorer's
+    ``chain_db_connect`` does. The 60s timeout matches the chain.db engine
+    budget (#1555).
+    """
+    import sqlite3
+
+    conn: sqlite3.Connection | None = None
+    try:
+        conn = sqlite3.connect(chain_db_path.resolve().as_uri() + "?mode=ro", uri=True, timeout=60.0)
+        # Force the open: a WAL db without -shm only fails once the schema
+        # is touched, not on connect.
+        conn.execute("SELECT name FROM sqlite_master LIMIT 1").fetchone()
+        conn.execute("PRAGMA query_only=ON")
+        return conn
+    except sqlite3.Error:
+        if conn is not None:
+            conn.close()
+    conn = sqlite3.connect(str(chain_db_path), timeout=60.0)
+    conn.execute("PRAGMA query_only=ON")
+    return conn
+
+
 @router.get("/market/listings", summary="List market items", tags=["market"])
 @rate_limit(rate=30, per=60)
 def market_listings(request: Request, limit: int = 100) -> dict[str, Any]:
@@ -142,16 +171,13 @@ def market_listings(request: Request, limit: int = 100) -> dict[str, Any]:
         metrics_registry.increment("rpc_market_listings_total")
 
         # Read GPU_MARKET transactions from blockchain
-        import sqlite3
-
         chain_db_path = _chain_db_path()
 
         listings = []
         if chain_db_path.exists():
-            # Explicit timeout matching the chain.db engine budget (60s) —
-            # the bare connect used sqlite3's 5s default under write-lock
-            # contention (#1555).
-            conn = sqlite3.connect(str(chain_db_path), timeout=60.0)
+            # Read-only handle (#3869): mode=ro URI + query_only=ON, with a
+            # query_only-guarded rw fallback for WAL stores missing -shm.
+            conn = _connect_chain_db_readonly(chain_db_path)
             cursor = conn.cursor()
             cursor.execute(
                 "SELECT id, sender, payload, timestamp FROM \"transaction\" WHERE type = 'GPU_MARKET' AND status = 'confirmed' ORDER BY timestamp DESC LIMIT ?",
@@ -388,15 +414,13 @@ def _get_onchain_listing(listing_id: str) -> dict[str, Any] | None:
     prefilter only narrows the candidate rows — ``withdrawn_listing_ids``
     still decides withdrawal exactly, and extra matches are ignored.
     """
-    import sqlite3
-
     tx_id = listing_id[3:]
     if not tx_id.isdigit():
         return None
     chain_db_path = _chain_db_path()
     if not chain_db_path.exists():
         return None
-    conn = sqlite3.connect(str(chain_db_path), timeout=60.0)
+    conn = _connect_chain_db_readonly(chain_db_path)
     try:
         cursor = conn.cursor()
         cursor.execute(
