@@ -10,10 +10,10 @@ from typing import Annotated, Any
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Request
 from pydantic import BaseModel, Field
-from sqlalchemy import and_, desc, func
+from sqlalchemy import and_, case, desc, func, select as sa_select
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
-from sqlmodel import select
+from sqlmodel import col, select
 from starlette.concurrency import run_in_threadpool
 
 from aitbc.aitbc_logging import get_logger
@@ -924,23 +924,35 @@ def get_cross_chain_analytics(
     try:
         total_agents = session.execute(select(func.count(AgentReputation.id))).scalar() or 0  # type: ignore[arg-type]
         avg_reputation = session.execute(select(func.avg(AgentReputation.trust_score))).scalar() or 0.0
-        reputations = session.execute(select(AgentReputation)).scalars().all()
+        # #3817: aggregate in SQL instead of loading every AgentReputation row.
+        # Two grouped passes replace the python loop with identical bucket
+        # semantics (trust_score / 1000 boundaries, unknown levels still counted).
         distribution = {"master": 0, "expert": 0, "advanced": 0, "intermediate": 0, "beginner": 0}
+        level_rows = session.execute(
+            select(col(AgentReputation.reputation_level), func.count()).group_by(col(AgentReputation.reputation_level))
+        ).all()
+        for level_value, count in level_rows:
+            key = level_value.value if isinstance(level_value, ReputationLevel) else str(level_value)
+            distribution[key] = distribution.get(key, 0) + count
+
         score_ranges = {"0.0-0.2": 0, "0.2-0.4": 0, "0.4-0.6": 0, "0.6-0.8": 0, "0.8-1.0": 0}
-        for rep in reputations:
-            level = rep.reputation_level.value
-            distribution[level] = distribution.get(level, 0) + 1
-            score = rep.trust_score / 1000.0
-            if score < 0.2:
-                score_ranges["0.0-0.2"] += 1
-            elif score < 0.4:
-                score_ranges["0.2-0.4"] += 1
-            elif score < 0.6:
-                score_ranges["0.4-0.6"] += 1
-            elif score < 0.8:
-                score_ranges["0.6-0.8"] += 1
-            else:
-                score_ranges["0.8-1.0"] += 1
+        bucket_row = session.execute(
+            sa_select(
+                func.sum(case((col(AgentReputation.trust_score) < 200, 1), else_=0)),
+                func.sum(
+                    case((and_(col(AgentReputation.trust_score) >= 200, col(AgentReputation.trust_score) < 400), 1), else_=0)
+                ),
+                func.sum(
+                    case((and_(col(AgentReputation.trust_score) >= 400, col(AgentReputation.trust_score) < 600), 1), else_=0)
+                ),
+                func.sum(
+                    case((and_(col(AgentReputation.trust_score) >= 600, col(AgentReputation.trust_score) < 800), 1), else_=0)
+                ),
+                func.sum(case((col(AgentReputation.trust_score) >= 800, 1), else_=0)),
+            )
+        ).one()
+        for key, value in zip(score_ranges, bucket_row, strict=True):
+            score_ranges[key] = int(value or 0)
         return {
             "chain_id": chain_id or 1,
             "total_agents": total_agents,

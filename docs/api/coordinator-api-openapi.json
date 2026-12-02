@@ -13597,7 +13597,7 @@
           "users"
         ],
         "summary": "Get User Transactions",
-        "description": "Get user's transaction history from the database.",
+        "description": "Get user's transaction history from the database.\n\nPaginated: ``limit`` defaults to 200 (capped at 1000) and ``offset``\nselects the page; ``total`` is the user's full transaction count.",
         "operationId": "get_user_transactions_v1_users__user_id__transactions_get",
         "parameters": [
           {
@@ -13607,6 +13607,26 @@
             "schema": {
               "type": "string",
               "title": "User Id"
+            }
+          },
+          {
+            "name": "limit",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "default": 200,
+              "title": "Limit"
+            }
+          },
+          {
+            "name": "offset",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "default": 0,
+              "title": "Offset"
             }
           }
         ],
@@ -13629,6 +13649,16 @@
               "application/json": {
                 "schema": {
                   "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "limit must be positive / offset must not be negative",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
                 }
               }
             }

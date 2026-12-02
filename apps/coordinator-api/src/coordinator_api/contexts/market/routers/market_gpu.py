@@ -23,7 +23,7 @@ from fastapi import status as http_status
 from pydantic import BaseModel, Field, field_validator, model_validator
 from sqlalchemy.exc import SQLAlchemyError
 from starlette.concurrency import run_in_threadpool
-from sqlmodel import Session, col, select, update
+from sqlmodel import Session, col, func, select, update
 from web3.exceptions import Web3Exception
 
 from aitbc.aitbc_logging import get_logger
@@ -836,7 +836,13 @@ async def get_pricing(
     collector: Annotated[MarketDataCollector, Depends(get_market_collector)],
 ) -> dict[str, Any]:
     """Get enhanced pricing information for a model with dynamic pricing."""
-    all_gpus = await run_in_threadpool(lambda: session.execute(select(GPURegistry)).scalars().all())
+    # #3817: filter in SQL instead of loading the whole GPU registry — the
+    # python-side match was a case-insensitive substring test, mirrored here.
+    all_gpus = await run_in_threadpool(
+        lambda: (
+            session.execute(select(GPURegistry).where(func.lower(GPURegistry.model).contains(model.lower()))).scalars().all()
+        )
+    )
     compatible = [g for g in all_gpus if model.lower() in g.model.lower()]
     if not compatible:
         raise HTTPException(status_code=http_status.HTTP_404_NOT_FOUND, detail=f"No GPUs found for model {model}")

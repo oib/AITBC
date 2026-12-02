@@ -19,7 +19,7 @@ from pathlib import Path
 from typing import Annotated, Any, cast
 
 from fastapi import APIRouter, Depends, HTTPException, Request, status
-from sqlmodel import Session, select
+from sqlmodel import Session, col, func, select
 from starlette.concurrency import run_in_threadpool
 
 from aitbc.auth import create_access_token, verify_access_token
@@ -563,24 +563,57 @@ async def logout_user(request: Request) -> dict[str, str]:
     return {"message": "Logged out successfully"}
 
 
+# #3817: the transaction history used to load every row the user ever had into
+# memory. The response shape is unchanged; the window is bounded instead.
+# ``limit`` defaults high enough that the common case (a user with a modest
+# history) still receives every row in one page, and ``total`` reports the
+# full count so callers can tell a truncated page apart from a complete one
+# and page further with ``offset``.
+_TRANSACTIONS_DEFAULT_LIMIT = 200
+_TRANSACTIONS_MAX_LIMIT = 1000
+
+
 @router.get("/users/{user_id}/transactions")
 @rate_limit(rate=50, per=60)
 async def get_user_transactions(
     user_id: str,
     request: Request,
     session: Annotated[Session, Depends(get_session)],
+    limit: int = _TRANSACTIONS_DEFAULT_LIMIT,
+    offset: int = 0,
 ) -> dict[str, Any]:
-    """Get user's transaction history from the database."""
+    """Get user's transaction history from the database.
+
+    Paginated: ``limit`` defaults to 200 (capped at 1000) and ``offset``
+    selects the page; ``total`` is the user's full transaction count.
+    """
     current_user = await _get_current_user_payload(request)
     _require_owner_or_admin(user_id, current_user)
+
+    if limit < 1:
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="limit must be positive")
+    if limit > _TRANSACTIONS_MAX_LIMIT:
+        limit = _TRANSACTIONS_MAX_LIMIT
+    if offset < 0:
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="offset must not be negative")
 
     user = await run_in_threadpool(lambda: session.execute(select(User).where(User.id == user_id)).scalars().first())
     if not user:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="User not found")
 
+    total = await run_in_threadpool(
+        lambda: session.execute(select(func.count(col(Transaction.id))).where(Transaction.user_id == user_id)).scalar() or 0
+    )
+
     txs = await run_in_threadpool(
         lambda: (
-            session.execute(select(Transaction).where(Transaction.user_id == user_id).order_by(Transaction.created_at.desc()))  # type: ignore[attr-defined]
+            session.execute(
+                select(Transaction)
+                .where(Transaction.user_id == user_id)
+                .order_by(Transaction.created_at.desc())  # type: ignore[attr-defined]
+                .offset(offset)
+                .limit(limit)
+            )
             .scalars()
             .all()
         )
@@ -600,4 +633,4 @@ async def get_user_transactions(
         for tx in txs
     ]
 
-    return {"user_id": user_id, "transactions": transactions, "total": len(transactions)}
+    return {"user_id": user_id, "transactions": transactions, "total": total}
