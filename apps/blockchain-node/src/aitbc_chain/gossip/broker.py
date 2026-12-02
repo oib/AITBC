@@ -16,6 +16,7 @@ from ..config import settings
 from ..metrics import metrics_registry
 
 from ._internal import (
+    _cached_message_id,
     _message_id,  # noqa: F401
     _peer_name,
 )
@@ -96,8 +97,13 @@ class GossipBroker:
             # call to avoid "no running event loop" at import time.
 
     def _compute_message_id(self, topic: str, message: Any) -> str:
-        """Compute a deterministic identifier for a (topic, message) pair (see ``_message_id``)."""
-        return _message_id(topic, message)
+        """Compute a deterministic identifier for a (topic, message) pair (see ``_message_id``).
+
+        Memoized per message object (#3874): the same id is reused by peer
+        publish telemetry, websocket ack bookkeeping and RPC echo records
+        without re-digesting the payload per consumer.
+        """
+        return _cached_message_id(topic, message)
 
     async def _is_duplicate(self, message_id: str) -> bool:
         """Return True if ``message_id`` was seen recently, otherwise record it."""

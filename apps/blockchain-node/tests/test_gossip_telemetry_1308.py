@@ -641,7 +641,9 @@ def test_ws_queue_depth_value_and_gauge_under_backlog(caplog, _ws_test_settings,
     monkeypatch.setattr(gossip_broker, "_priority_enabled", False)
     topic = "transactions"
     tc = bounded_topic_label(topic)
-    real_send = websocket_module._gossip_ws_send_json
+    # #3874: the echo forward now sends pre-serialized text via
+    # _gossip_ws_send_text (payloads are str, not dicts) — stall that seam.
+    real_send = websocket_module._gossip_ws_send_text
     gauge_at_send: list[float] = []
     state = {"n": 0}
 
@@ -657,7 +659,7 @@ def test_ws_queue_depth_value_and_gauge_under_backlog(caplog, _ws_test_settings,
                 await asyncio.sleep(0.01)
         return await real_send(ws, payload)
 
-    monkeypatch.setattr(websocket_module, "_gossip_ws_send_json", slow_send)
+    monkeypatch.setattr(websocket_module, "_gossip_ws_send_text", slow_send)
     records, detach = _collect_telemetry()
     try:
         with caplog.at_level(logging.DEBUG, logger=TELEMETRY_LOGGER):
@@ -691,14 +693,16 @@ def test_ws_echo_forward_failure_counted(caplog, _ws_test_settings, monkeypatch)
     topic = "transactions"
     tc = bounded_topic_label(topic)
     before_fail = _counter(gossip_ws_echo_forward_failed_total, topic_class=tc)
-    real_send = websocket_module._gossip_ws_send_json
+    # #3874: echo forwards go through _gossip_ws_send_text with the payload
+    # already serialized to a JSON str.
+    real_send = websocket_module._gossip_ws_send_text
 
     async def failing_send(ws, payload):
-        if isinstance(payload, dict) and "tx_hash" in payload:
+        if isinstance(payload, str) and '"tx_hash"' in payload:
             raise RuntimeError("injected echo send failure")
         return await real_send(ws, payload)
 
-    monkeypatch.setattr(websocket_module, "_gossip_ws_send_json", failing_send)
+    monkeypatch.setattr(websocket_module, "_gossip_ws_send_text", failing_send)
     records, detach = _collect_telemetry()
     try:
         with caplog.at_level(logging.DEBUG, logger=TELEMETRY_LOGGER):

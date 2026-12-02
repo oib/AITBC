@@ -19,7 +19,13 @@ from ..gossip import (
     TopicSubscription,
     gossip_broker,
 )
-from ..gossip._internal import _message_id, _peer_name, bounded_topic_label
+from ..gossip._internal import (
+    _cached_message_id,
+    _cached_send_json_text,
+    _message_id,
+    _peer_name,
+    bounded_topic_label,
+)
 from ..gossip.gossip_auth import (
     channel_scope,
     create_challenge,
@@ -138,6 +144,21 @@ async def _gossip_ws_send_json(websocket: WebSocket, payload: object) -> None:
     await asyncio.wait_for(websocket.send_json(payload), timeout=_GOSSIP_WS_OP_TIMEOUT)
 
 
+async def _gossip_ws_send_text(websocket: WebSocket, text: str) -> None:
+    """Send a pre-serialized JSON text frame, bounded by _GOSSIP_WS_OP_TIMEOUT.
+
+    Byte-identical to ``send_json`` (starlette emits
+    ``{"type": "websocket.send", "text": ...}``); the dumps itself is shared
+    across subscribers via ``_cached_send_json_text`` so a multi-hundred-KB
+    gossip payload is serialized once per publish, not once per subscriber
+    (#3874).
+    """
+    await asyncio.wait_for(
+        websocket.send_text(text),
+        timeout=_GOSSIP_WS_OP_TIMEOUT,
+    )
+
+
 def _rx_publish_extra_fields(data: object) -> dict[str, object]:
     """R7 publisher-identity + R3 lag fields for ``rx_publish`` records (#1308).
 
@@ -221,7 +242,10 @@ async def _stream_topic(topic: str, websocket: WebSocket) -> None:
     try:
         while True:
             message = await subscription.get()
-            await websocket.send_json(message)
+            # #3874: send_json re-serializes per subscriber; the cached text
+            # is byte-identical and shared across all subscribers of this
+            # publish (same message object reaches every queue).
+            await websocket.send_text(_cached_send_json_text(message))
     except WebSocketDisconnect:
         pass
     finally:
@@ -572,9 +596,12 @@ async def _gossip_forward_one_message(state: _GossipConnState, sub: TopicSubscri
     # the echo the client's ack wait resolves on, so its
     # presence/absence is what separates "delivered but
     # unacked" from "never reached the server".
-    event_id = _message_id(state.topic, message)
+    # _cached_message_id: the same object is about to be published, so this
+    # digest is shared with broker dedup and every subscriber's echo record
+    # instead of being recomputed per consumer (#3874).
+    event_id = _cached_message_id(state.topic, message)
     try:
-        await _gossip_ws_send_json(state.websocket, message)
+        await _gossip_ws_send_text(state.websocket, _cached_send_json_text(message))
     except (WebSocketDisconnect, OSError, RuntimeError, ValueError, TypeError, AttributeError) as send_exc:
         gossip_ws_echo_forward_failed_total.labels(topic_class=bounded_topic_label(state.topic)).inc()
         gossip_event(
@@ -771,8 +798,10 @@ async def _gossip_handle_publish(state: _GossipConnState, data: dict[str, Any]) 
 
     # #1308: server-side receive record — same deterministic
     # event id the publisher used, so a client-side ack timeout
-    # can be matched against rx/broker/echo stages.
-    event_id = _message_id(topic, data)
+    # can be matched against rx/broker/echo stages. Cached per message
+    # object (#3874) — broker.publish dedup and subscriber echo records
+    # reuse this same derivation.
+    event_id = _cached_message_id(topic, data)
     gossip_ws_rx_publish_total.labels(topic_class=bounded_topic_label(topic)).inc()
     queue_depth = _subscription_queue_depth(state.subscription)
     if queue_depth is not None:
