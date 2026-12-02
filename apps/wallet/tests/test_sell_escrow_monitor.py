@@ -507,10 +507,20 @@ class TestQuoteAndLockMatching:
         assert row["status"] == "releasing"
 
     @pytest.mark.asyncio
-    async def test_lock_on_expired_quote_requotes(self, sell_env):
+    async def test_lock_on_expired_quote_requotes(self, sell_env, monkeypatch):
         quote_id = _insert_quote(expired=True)
         sell_env["transfers"] = [_lock_tx(quote_id)]
 
+        # #3360: expiry is judged at seal time — pin the seal AFTER the
+        # quote's expiry so the requote fires via the primary seal-time
+        # path end-to-end, not the unprovable-seal processing-clock
+        # fallback the sell_env default provides.
+        seal_ts = datetime.now(UTC).isoformat()
+
+        async def _block(height):
+            return {"height": height, "hash": "0x" + "bb" * 32, "timestamp": seal_ts}
+
+        monkeypatch.setattr(ses, "_fetch_block_by_height", _block)
         result = await sellmon.poll_sells_once()
         assert result["recorded"] == 1
         row = get_sell_lock_by_ait_tx_hash("0x" + "aa" * 32)
@@ -518,6 +528,31 @@ class TestQuoteAndLockMatching:
         assert row["eth_amount"] is not None
         assert row["status"] == "releasing"
         assert get_sell_quote(quote_id)["status"] == "expired"
+
+        await _prove_release_sent(sell_env, "0x" + "aa" * 32)
+        assert get_sell_lock_by_ait_tx_hash("0x" + "aa" * 32)["status"] == "released"
+
+    @pytest.mark.asyncio
+    async def test_lock_sealed_before_expiry_keeps_quote_rate(self, sell_env, monkeypatch):
+        """#3360 e2e: a lock sealed before expires_at honors the quoted
+        rate however late processing runs — no requote, release proceeds."""
+        quote_id = _insert_quote(expired=True)
+        sell_env["transfers"] = [_lock_tx(quote_id)]
+
+        # Sealed 2h ago — before the quote's 60s-past expiry.
+        seal_ts = (datetime.now(UTC) - timedelta(hours=2)).isoformat()
+
+        async def _block(height):
+            return {"height": height, "hash": "0x" + "bb" * 32, "timestamp": seal_ts}
+
+        monkeypatch.setattr(ses, "_fetch_block_by_height", _block)
+        result = await sellmon.poll_sells_once()
+        assert result["recorded"] == 1
+        row = get_sell_lock_by_ait_tx_hash("0x" + "aa" * 32)
+        assert not row["requoted"]
+        assert row["eth_amount"] is not None
+        assert row["status"] == "releasing"
+        assert get_sell_quote(quote_id)["status"] == "locked"
 
         await _prove_release_sent(sell_env, "0x" + "aa" * 32)
         assert get_sell_lock_by_ait_tx_hash("0x" + "aa" * 32)["status"] == "released"
