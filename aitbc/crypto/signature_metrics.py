@@ -26,31 +26,64 @@ exposing ``/metrics`` publishes them without further wiring.
 
 from __future__ import annotations
 
-from prometheus_client import Counter
+import threading
+from typing import TYPE_CHECKING
 
-SIGNATURE_VERIFICATION_FAILURES = Counter(
-    "signature_verification_failures_total",
-    "Signature verifications that did not succeed, by why",
-    ["context", "outcome"],
-)
-
-# Verified signatures are counted too: "unparseable is 3% of attempts" is a different
-# statement from "there were 40 unparseable signatures", and only the first is actionable
-# without knowing the traffic.
-SIGNATURE_VERIFICATIONS = Counter(
-    "signature_verifications_total",
-    "Signature verification attempts",
-    ["context"],
-)
+if TYPE_CHECKING:
+    from prometheus_client import Counter
 
 MISMATCH = "mismatch"
 UNPARSEABLE = "unparseable"
 ERROR = "error"
 
+# #3887: ``prometheus_client`` is imported lazily on the first recorded
+# verification, not at module import — ``consensus_signing`` pulls this module
+# in at top level, so an eager import made every ``import aitbc.crypto``
+# (wallet ops, CLI, signing-only paths) pay for the metrics stack even when no
+# ``/metrics`` endpoint is ever mounted.
+_COUNTERS: dict[str, Counter] | None = None
+_COUNTERS_LOCK = threading.Lock()
+
+
+def _get_counters() -> dict[str, Counter]:
+    """Build (once) and return the two counters, importing prometheus_client here."""
+    global _COUNTERS
+    if _COUNTERS is None:
+        with _COUNTERS_LOCK:
+            if _COUNTERS is None:
+                from prometheus_client import Counter
+
+                _COUNTERS = {
+                    "SIGNATURE_VERIFICATION_FAILURES": Counter(
+                        "signature_verification_failures_total",
+                        "Signature verifications that did not succeed, by why",
+                        ["context", "outcome"],
+                    ),
+                    # Verified signatures are counted too: "unparseable is 3% of
+                    # attempts" is a different statement from "there were 40
+                    # unparseable signatures", and only the first is actionable
+                    # without knowing the traffic.
+                    "SIGNATURE_VERIFICATIONS": Counter(
+                        "signature_verifications_total",
+                        "Signature verification attempts",
+                        ["context"],
+                    ),
+                }
+    return _COUNTERS
+
+
+def __getattr__(name: str) -> Counter:
+    """PEP 562: resolve the Counter singletons on first attribute access."""
+    if name not in ("SIGNATURE_VERIFICATION_FAILURES", "SIGNATURE_VERIFICATIONS"):
+        raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
+    value = _get_counters()[name]
+    globals()[name] = value
+    return value
+
 
 def record_attempt(context: str) -> None:
     """Count a verification attempt. ``context`` names the call site, e.g. ``"block"``."""
-    SIGNATURE_VERIFICATIONS.labels(context=context).inc()
+    _get_counters()["SIGNATURE_VERIFICATIONS"].labels(context=context).inc()
 
 
 def record_failure(context: str, outcome: str) -> None:
@@ -60,4 +93,4 @@ def record_failure(context: str, outcome: str) -> None:
     ``UNPARSEABLE`` (the bytes are not a signature) or ``ERROR`` (anything unexpected,
     which is a bug rather than either of the above).
     """
-    SIGNATURE_VERIFICATION_FAILURES.labels(context=context, outcome=outcome).inc()
+    _get_counters()["SIGNATURE_VERIFICATION_FAILURES"].labels(context=context, outcome=outcome).inc()
