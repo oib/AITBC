@@ -671,7 +671,7 @@ class BridgeTransferFinalizerMixin(BridgeBase):
                     #
                     # to_thread is sound here: _finalizer_pass and everything it
                     # calls are plain ``def``, and every session is opened inside
-                    # the call from a NullPool engine with check_same_thread
+                    # the call from a pooled engine with check_same_thread
                     # disabled, so no session or connection crosses a thread.
                     try:
                         await asyncio.wait_for(asyncio.to_thread(_run), timeout=pass_timeout)

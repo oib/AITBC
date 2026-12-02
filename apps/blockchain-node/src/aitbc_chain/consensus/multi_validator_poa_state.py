@@ -363,7 +363,7 @@ class _StateMixin:
         # pbft_safety.json. save_state still runs at init, shutdown, and
         # validator-set mutations, where a briefly-held chain.db write lock
         # can fail the whole-row persist. Retry the transaction on a fresh
-        # NullPool connection before failing; the in-memory state is only
+        # pooled connection before failing; the in-memory state is only
         # mutated by callers' fail-closed wrappers, never here.
         for attempt in range(_SAVE_STATE_BUSY_RETRIES + 1):
             try:

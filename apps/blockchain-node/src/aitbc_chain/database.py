@@ -874,7 +874,17 @@ def _set_sqlite_pragmas(dbapi_connection: Any, connection_record: Any) -> None:
     cursor.execute("PRAGMA auto_vacuum=INCREMENTAL")
     cursor.execute("PRAGMA journal_mode=WAL")
     cursor.execute("PRAGMA synchronous=NORMAL")
-    cursor.execute("PRAGMA cache_size=-64000")
+    # #3867 MEM-SQLITE-CACHESIZE-1: the page cache is per-connection, so it is
+    # bounded by db_sqlite_cache_size_kib (default ~8 MiB) rather than the old
+    # hardcoded -64000 (~64 MiB). With the #3828 pool a full 30-connection
+    # engine now commits ~240 MiB of cache instead of ~1.9 GiB, and the bound
+    # holds per chain engine. A smaller cache only costs extra disk reads
+    # under heavy scans — WAL/checkpoint semantics are unaffected.
+    cursor.execute(f"PRAGMA cache_size=-{settings.db_sqlite_cache_size_kib}")
+    # temp_store=MEMORY keeps ORDER BY/GROUP BY temp b-trees off disk. Temp
+    # pages are not counted in cache_size and are transient per statement,
+    # so the RAM cost tracks sort working-set size rather than the pool; kept
+    # deliberately — the hot RPC read paths rely on it.
     cursor.execute("PRAGMA temp_store=MEMORY")
     cursor.execute("PRAGMA mmap_size=30000000000")
     cursor.execute("PRAGMA busy_timeout=60000")

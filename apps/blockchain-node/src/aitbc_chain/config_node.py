@@ -19,8 +19,9 @@ class NodeConfig(BaseModel):
     db_path: Path = DATA_DIR / "data" / "chain.db"
     db_encryption_enabled: bool = False  # Phase 2: SQLCipher database encryption flag (applies to the configured chain)
     db_encryption_key_path: Path = Path("/etc/aitbc/secrets/db_encryption.key")  # Phase 2: Encryption key file path
-    # Hold one idle SQLite connection per chain for the life of the process. Every session opens its
-    # own connection (NullPool), so whenever none is open the closing one is the *last*, and SQLite
+    # Hold one idle SQLite connection per chain for the life of the process. Chain sessions
+    # draw from the shared QueuePool (#3828), so connections stay open between sessions — but
+    # whenever the pool drains to empty the closing one is the *last*, and SQLite
     # checkpoints and deletes the WAL under an EXCLUSIVE lock while it syncs the disk. On btrfs over
     # spinning disks (fsync median ~220 ms, outliers over 1.7 s) that lock was held for seconds, and
     # every connection opened meanwhile failed after a 5 s wait with "database is locked". With a
@@ -73,6 +74,17 @@ class NodeConfig(BaseModel):
     # to NullPool (fresh connection per session, the pre-#3828 behaviour).
     db_sqlite_pool_size: int = 10
     db_sqlite_pool_max_overflow: int = 20
+    # Per-connection SQLite page cache in KiB, applied as ``PRAGMA cache_size=-N`` on every
+    # chain connection (#3867 MEM-SQLITE-CACHESIZE-1). #3828 bounded the connection count but
+    # not this: the old hardcoded -64000 gave ~64 MiB per connection, so a full pool of 30
+    # connections committed ~1.9 GiB of page cache per chain engine — multiplied again across
+    # per-chain engines. 8000 (~8 MiB) keeps hot index/B-tree pages resident for the RPC+node
+    # read/write mix while capping worst-case cache at ~240 MiB per engine; raise it on hosts
+    # with spare RAM and scan-heavy workloads, lower it on memory-tight ones. 0 falls back to
+    # SQLite's built-in default. This is a read-performance knob only — a smaller cache just
+    # means more disk reads under heavy scans, never a correctness or WAL-safety change.
+    # Env var: DB_SQLITE_CACHE_SIZE_KIB (default 8000).
+    db_sqlite_cache_size_kib: int = 8000
 
     # Auto-resync configuration for Phase 1.3
     auto_resync_enabled: bool = True  # Enable automatic re-sync on rejection threshold
