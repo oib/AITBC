@@ -114,6 +114,13 @@ class Settings(BaseAITBCConfig):
         default="/v1/media/",
         description="Comma-separated path prefixes exempt from the body cap (own size governance applies)",
     )
+    max_request_body_exempt_max_bytes: int = Field(
+        default=128 * 1024 * 1024,
+        description=(
+            "Envelope Content-Length ceiling for body-cap-exempt prefixes (#3907): "
+            "bounds the whole request body, not just the per-file upload cap"
+        ),
+    )
 
     # Database
     database: DatabaseConfig = Field(default_factory=DatabaseConfig, description="Database configuration")
