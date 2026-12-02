@@ -3,11 +3,13 @@ Market Strategy Optimizer
 Advanced market strategy optimization using RL
 """
 
-import asyncio
-from datetime import UTC, datetime
-from typing import Any
+from __future__ import annotations
 
-import numpy as np
+import asyncio
+import importlib
+from datetime import UTC, datetime
+from typing import TYPE_CHECKING, Any
+
 from sqlmodel import Session, select
 
 from aitbc.aitbc_logging import get_logger
@@ -15,6 +17,30 @@ from aitbc.aitbc_logging import get_logger
 from coordinator_api.contexts.advanced_rl.domain import ReinforcementLearningConfig
 from .engine import AdvancedReinforcementLearningEngine
 from starlette.concurrency import run_in_threadpool
+
+
+class _LazyNumpy:
+    """numpy on first attribute access, not at module import.
+
+    MEM-TORCH-LAZY-1 (#3818): same deferred-import pattern as
+    ``trading_market/dynamic_pricing_common.py`` — a top-level ``import
+    numpy`` here costs seconds of import time plus RSS on every
+    coordinator-api start even when the RL endpoints are never used. The
+    ``np.`` call sites below stay untouched: the first one triggers the real
+    import and swaps the module into ``globals()`` so later lookups are
+    direct. ``from __future__ import annotations`` keeps annotations lazy,
+    and the ``TYPE_CHECKING`` branch lets mypy see the real module.
+    """
+
+    def __getattr__(self, name: str) -> Any:
+        globals()["np"] = importlib.import_module("numpy")
+        return getattr(globals()["np"], name)
+
+
+if TYPE_CHECKING:
+    import numpy as np
+else:
+    np = _LazyNumpy()
 
 logger = get_logger(__name__)
 
