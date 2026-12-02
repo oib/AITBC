@@ -860,7 +860,21 @@ def _register_rate_limit_metrics(app: FastAPI) -> None:
     async def rate_limit_handler(request: Request, exc: RateLimitExceeded) -> JSONResponse:
         """Handle rate limit exceeded errors with proper 429 status."""
         request_id = request.headers.get("X-Request-ID")
-        endpoint = request.url.path
+        # #3891: label by the matched route *template*, never the raw path —
+        # /v1/jobs/<id> style URLs minted a permanent series per distinct id
+        # on this dedicated registry (same fix #3089 applied to
+        # PrometheusMetricsMiddleware). slowapi raises inside the matched
+        # endpoint, so scope["route"] is populated; state.route_path stays
+        # honoured for apps that set it; anything unrouted collapses to
+        # "unmatched".
+        endpoint = "unmatched"
+        if hasattr(request.state, "route_path"):
+            endpoint = request.state.route_path
+        else:
+            route = request.scope.get("route")
+            route_path = getattr(route, "path", None) or getattr(route, "path_format", None)
+            if route_path:
+                endpoint = route_path
         method = request.method
         limit_detail = str(exc.detail) if hasattr(exc, "detail") else "unknown"
         rate_limit_hits_total.labels(endpoint=endpoint, method=method, limit=limit_detail).inc()
