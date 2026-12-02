@@ -4,16 +4,15 @@ Advanced Reinforcement Learning Engine
 Main engine class for RL-based market strategies and agent optimization
 """
 
+from __future__ import annotations
+
 import asyncio
+import importlib
 from collections.abc import Callable
 from datetime import UTC, datetime
-from typing import Any
+from typing import TYPE_CHECKING, Any
 from uuid import uuid4
 
-import numpy as np
-import torch
-import torch.nn as nn
-import torch.optim as optim
 from sqlmodel import Session, select
 
 from aitbc.aitbc_logging import get_logger
@@ -21,8 +20,46 @@ from aitbc.async_tasks import create_task_with_logging
 from coordinator_api.contexts.advanced_rl.domain import ReinforcementLearningConfig
 from coordinator_api.storage.db import detached_session_factory
 
-from .agents import PPOAgent, RainbowDQNAgent, SACAgent
 from starlette.concurrency import run_in_threadpool
+
+
+class _LazyModule:
+    """Heavy ML module on first attribute access, not at module import.
+
+    MEM-TORCH-LAZY-1 (#3818): this module sits in coordinator-api's startup
+    import graph through the package re-export chain, where a top-level
+    ``import torch`` costs seconds of import time plus hundreds of MiB of
+    native RSS on every service start — even though the RL endpoints may
+    never be called (the ``_LazyNumpy`` precedent in
+    ``trading_market/dynamic_pricing_common.py`` did the same for numpy's
+    ~9.4s). The ``torch.``/``nn.``/``optim.``/``np.`` call sites below stay
+    untouched: the first one triggers the real import and swaps the module
+    into ``globals()`` so later lookups are direct. ``from __future__ import
+    annotations`` keeps the ``torch.Tensor``/``nn.Module``/``np.ndarray``
+    annotations lazy as well, and the ``TYPE_CHECKING`` branch lets mypy see
+    the real modules.
+    """
+
+    def __init__(self, module_name: str, global_name: str) -> None:
+        self._module_name = module_name
+        self._global_name = global_name
+
+    def __getattr__(self, name: str) -> Any:
+        module = importlib.import_module(self._module_name)
+        globals()[self._global_name] = module
+        return getattr(module, name)
+
+
+if TYPE_CHECKING:
+    import numpy as np
+    import torch
+    import torch.nn as nn
+    import torch.optim as optim
+else:
+    np = _LazyModule("numpy", "np")
+    torch = _LazyModule("torch", "torch")
+    nn = _LazyModule("torch.nn", "nn")
+    optim = _LazyModule("torch.optim", "optim")
 
 logger = get_logger(__name__)
 
@@ -69,6 +106,12 @@ class AdvancedReinforcementLearningEngine:
         self, session: Session, config: ReinforcementLearningConfig, training_data: list[dict[str, Any]]
     ) -> dict[str, Any]:
         """Enhanced PPO implementation with GPU acceleration"""
+        # Local import (MEM-TORCH-LAZY-1 #3818): the agent modules define
+        # torch.nn.Module subclasses, so importing them is inherently
+        # torch-bound. They load here — at actual training time — rather
+        # than at module import.
+        from .agents.ppo_agent import PPOAgent
+
         state_dim = len(self.state_spaces["market_state"]) + len(self.state_spaces["agent_state"])
         action_dim = len(self.action_spaces["pricing"])
         agent = PPOAgent(state_dim, action_dim).to(self.device)
@@ -145,6 +188,9 @@ class AdvancedReinforcementLearningEngine:
         self, session: Session, config: ReinforcementLearningConfig, training_data: list[dict[str, Any]]
     ) -> dict[str, Any]:
         """Enhanced SAC implementation for continuous action spaces"""
+        # Local import — see proximal_policy_optimization (#3818).
+        from .agents.sac_agent import SACAgent
+
         state_dim = len(self.state_spaces["market_state"]) + len(self.state_spaces["agent_state"])
         action_dim = len(self.action_spaces["pricing"])
         agent = SACAgent(state_dim, action_dim).to(self.device)
@@ -187,6 +233,9 @@ class AdvancedReinforcementLearningEngine:
         self, session: Session, config: ReinforcementLearningConfig, training_data: list[dict[str, Any]]
     ) -> dict[str, Any]:
         """Enhanced Rainbow DQN implementation with distributional RL"""
+        # Local import — see proximal_policy_optimization (#3818).
+        from .agents.rainbow_dqn_agent import RainbowDQNAgent
+
         state_dim = len(self.state_spaces["market_state"]) + len(self.state_spaces["agent_state"])
         action_dim = len(self.action_spaces["pricing"])
         agent = RainbowDQNAgent(state_dim, action_dim).to(self.device)
@@ -274,6 +323,11 @@ class AdvancedReinforcementLearningEngine:
 
     async def load_trained_agent(self, agent_id: str, algorithm: str) -> nn.Module | None:
         """Load a trained agent model"""
+        # Local import — see proximal_policy_optimization (#3818).
+        from .agents.ppo_agent import PPOAgent
+        from .agents.rainbow_dqn_agent import RainbowDQNAgent
+        from .agents.sac_agent import SACAgent
+
         model_key = f"{agent_id}_{algorithm}"
         async with self._lock:
             if model_key not in self.agents:

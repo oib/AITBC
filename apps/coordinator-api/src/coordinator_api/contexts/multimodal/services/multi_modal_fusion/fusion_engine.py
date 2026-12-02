@@ -3,15 +3,15 @@
 Multi-Modal Fusion Engine - Main service for multi-modal fusion operations
 """
 
+from __future__ import annotations
+
+import importlib
 import os
 from collections.abc import Callable
 from datetime import UTC, datetime
-from typing import Any
+from typing import TYPE_CHECKING, Any
 from uuid import uuid4
 
-import numpy as np
-import torch
-import torch.nn as nn
 from sqlmodel import Session, select
 
 from aitbc.aitbc_logging import get_logger
@@ -19,8 +19,43 @@ from aitbc.async_tasks import create_task_with_logging
 
 from coordinator_api.contexts.multimodal.domain import FusionModel
 from coordinator_api.storage.db import detached_session_factory
-from .neural_modules import AdaptiveModalityWeighting, CrossModalAttention, MultiModalTransformer
 from starlette.concurrency import run_in_threadpool
+
+
+class _LazyModule:
+    """Heavy ML module on first attribute access, not at module import.
+
+    MEM-TORCH-LAZY-1 (#3818): this module sits in coordinator-api's startup
+    import graph through the package re-export chain, where a top-level
+    ``import torch`` costs seconds of import time plus hundreds of MiB of
+    native RSS on every service start — even though the fusion endpoints may
+    never be called (the ``_LazyNumpy`` precedent in
+    ``trading_market/dynamic_pricing_common.py`` did the same for numpy's
+    ~9.4s). The ``torch.``/``nn.``/``np.`` call sites below stay untouched:
+    the first one triggers the real import and swaps the module into
+    ``globals()`` so later lookups are direct. ``from __future__ import
+    annotations`` keeps the ``torch.Tensor`` annotations lazy as well, and
+    the ``TYPE_CHECKING`` branch lets mypy see the real modules.
+    """
+
+    def __init__(self, module_name: str, global_name: str) -> None:
+        self._module_name = module_name
+        self._global_name = global_name
+
+    def __getattr__(self, name: str) -> Any:
+        module = importlib.import_module(self._module_name)
+        globals()[self._global_name] = module
+        return getattr(module, name)
+
+
+if TYPE_CHECKING:
+    import numpy as np
+    import torch
+    import torch.nn as nn
+else:
+    np = _LazyModule("numpy", "np")
+    torch = _LazyModule("torch", "torch")
+    nn = _LazyModule("torch.nn", "nn")
 
 logger = get_logger(__name__)
 
@@ -73,6 +108,12 @@ class MultiModalFusionEngine:
         self, session: Session, modal_data: dict[str, Any], fusion_config: dict[str, Any] | None = None
     ) -> dict[str, Any]:
         """Enhanced transformer-based multi-modal fusion"""
+        # Local import (MEM-TORCH-LAZY-1 #3818): neural_modules defines
+        # torch.nn.Module subclasses, so importing it is inherently
+        # torch-bound. It loads here — at actual fusion time — rather than
+        # at module import.
+        from .neural_modules import AdaptiveModalityWeighting, MultiModalTransformer
+
         default_config = {
             "embed_dim": 512,
             "num_layers": 6,
@@ -134,6 +175,9 @@ class MultiModalFusionEngine:
         self, session: Session, modal_data: dict[str, Any], fusion_config: dict[str, Any] | None = None
     ) -> dict[str, Any]:
         """Enhanced cross-modal attention fusion"""
+        # Local import — see transformer_fusion (#3818).
+        from .neural_modules import CrossModalAttention
+
         default_config = {"embed_dim": 512, "num_heads": 8, "learning_rate": 0.001, "epochs": 50}
         if fusion_config:
             default_config.update(fusion_config)
@@ -196,6 +240,9 @@ class MultiModalFusionEngine:
 
     async def evaluate_fusion_performance(self, model_id: str, test_data: dict[str, Any]) -> dict[str, float]:
         """Evaluate fusion model performance"""
+        # Local import — see transformer_fusion (#3818).
+        from .neural_modules import MultiModalTransformer
+
         if model_id not in self.fusion_models:
             return {"error": "Model not found"}  # type: ignore[dict-item]
         self._touch_fusion_model(model_id)
