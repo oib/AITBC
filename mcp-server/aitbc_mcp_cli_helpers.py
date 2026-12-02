@@ -281,13 +281,18 @@ DESTRUCTIVE_AITBC_SUBCOMMANDS = {
 # so can never match a token.
 DESTRUCTIVE_AITBC_PATHS = {
     "bond lock-onchain",
+    "bond resolve-appeal",
+    "bond suspend",
     "ai service test",
     "contract verify",
     "crosschain bridge",
     "dispute file",
     "edge island bridge",
     "liquidity-stake",
+    "market gpu agreement-cancel",
     "market gpu agreement-create",
+    "market gpu agreement-dispute",
+    "market gpu agreement-settle",
     "monitor alerts",
     "monitor webhooks",
     "restart",
