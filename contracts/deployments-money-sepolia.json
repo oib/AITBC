@@ -94,7 +94,8 @@
       "_aiPowerRental": "0x7bD9485aE10c7d5AB63071D72cd666E02044986B",
       "_paymentProcessor": "0x535d8daf97efa4aCE5E4c4bd999891f3e7F86d5b"
     },
-    "note": "DEFAULTED rehearsal mapping per operator ruling 1B on #1557 — roles are Safe signer trio + DynamicPricing owner; NOT authoritative for mainnet #412"
+    "note": "DEFAULTED rehearsal mapping per operator ruling 1B on #1557 — roles are Safe signer trio + DynamicPricing owner; NOT authoritative for mainnet #412 | DEPRECATED 2026-12-02 (#3516): superseded by 0x6c9a8F810eE5560F1Ba6C16FeB924DE16c0DD549 — pre-eba2a82f23 bytecode had unconditional requiredVerifications=oracleVerificationThreshold (single-oracle panels unverifiable). escrowCounter=0, zero balance at supersede.",
+    "deprecated": true
   },
   {
     "contract": "AgentStaking",
@@ -128,5 +129,22 @@
       "_stakingToken": "0x87fCf1bB267Bd4d56539b22f4e44137dCF71423A"
     },
     "note": "DEFAULTED rehearsal mapping per operator ruling 1B on #1557 — roles are Safe signer trio + DynamicPricing owner; NOT authoritative for mainnet #412"
+  },
+  {
+    "contract": "EscrowService",
+    "address": "0x6c9a8F810eE5560F1Ba6C16FeB924DE16c0DD549",
+    "deployer": "0x72D78F5bb11fa4e9Fa3358890bEFa530F42a27F9",
+    "owner": "0xdd32618fa14eeeC4731882C958Ac80b194EA5aC7",
+    "network": "sepolia",
+    "chainId": "11155111",
+    "timestamp": "2026-12-02T05:20:39.065Z",
+    "txHash": "0x11af53bd4ece71c83d936faf355b9b4f9c7b667e22b4d1405de31478ae4b5b15",
+    "gitCommit": "0e9031c8dd",
+    "constructorArgs": {
+      "_paymentToken": "0x87fCf1bB267Bd4d56539b22f4e44137dCF71423A",
+      "_aiPowerRental": "0x7bD9485aE10c7d5AB63071D72cd666E02044986B",
+      "_paymentProcessor": "0x535d8daf97efa4aCE5E4c4bd999891f3e7F86d5b"
+    },
+    "note": "#3516 single-contract redeploy: carries eba2a82f23 panel-size requiredVerifications fix; supersedes 0xB04b5f73c83EeF9D517B25bC8F84Ac3e43a43F73 (zero escrows, zero balance at redeploy). Roles per 1B canonical mapping."
   }
 ]
