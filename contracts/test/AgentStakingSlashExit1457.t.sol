@@ -68,8 +68,10 @@ contract AgentStakingSlashExit1457Test is Test {
         vm.prank(address(this));
         staking.slashStake(id, SLASH_PCT, "test");
 
-        // Only the configured percentage was confiscated -- not 100%.
-        assertEq(token.balanceOf(address(this)) - ownerBefore, slashAmount);
+        // Only the configured percentage was confiscated -- and #3532: the
+        // owner is NOT paid at slash time; the share sits in per-stake
+        // escrow until the appeal window closes.
+        assertEq(token.balanceOf(address(this)) - ownerBefore, 0);
         assertEq(token.balanceOf(staker), stakerBefore); // nothing paid yet
 
         // Accounting: the confiscated share left metrics + pool at slash time.
@@ -108,6 +110,11 @@ contract AgentStakingSlashExit1457Test is Test {
         vm.prank(staker);
         vm.expectRevert(AgentStaking.StakeNotActive.selector);
         staking.unbondStake(id);
+
+        // #3532: the escrowed share is collectable once the appeal window
+        // (3d, already past) has closed -- no appeal was filed.
+        staking.collectSlashProceeds(id);
+        assertEq(token.balanceOf(address(this)) - ownerBefore, slashAmount);
     }
 
     /// checkAndSlashAgent -> _slashAllStakesForAgent path: same guarantees
@@ -131,7 +138,8 @@ contract AgentStakingSlashExit1457Test is Test {
         uint256 ownerBefore = token.balanceOf(address(this));
         vm.prank(address(this));
         staking.checkAndSlashAgent(agent);
-        assertEq(token.balanceOf(address(this)) - ownerBefore, slashEach * 2);
+        // #3532: proceeds escrow per stake, nothing reaches the owner yet.
+        assertEq(token.balanceOf(address(this)) - ownerBefore, 0);
 
         (uint256 metricsStaked,,,,,,,) = staking.getAgentMetrics(agent);
         assertEq(metricsStaked, remainderEach * 2);
@@ -150,6 +158,12 @@ contract AgentStakingSlashExit1457Test is Test {
 
         assertEq(token.balanceOf(staker) - stakerBefore, remainderEach);
         assertEq(token.balanceOf(other) - otherBefore, remainderEach);
+
+        // #3532: both stakes' escrowed shares collect to the owner now that
+        // the appeal window has passed.
+        staking.collectSlashProceeds(idA);
+        staking.collectSlashProceeds(idB);
+        assertEq(token.balanceOf(address(this)) - ownerBefore, slashEach * 2);
 
         (metricsStaked,,,,,,,) = staking.getAgentMetrics(agent);
         assertEq(metricsStaked, 0);
@@ -174,11 +188,12 @@ contract AgentStakingSlashExit1457Test is Test {
         staking.withdrawSlashedStake(id2);
     }
 
-    /// An approved appeal still restores ACTIVE -- but only while the stake
-    /// is SLASHED. Once the remainder is withdrawn the stake is COMPLETED and
-    /// the appeal can no longer resurrect a phantom balance.
+    /// #3532: an approved appeal on a stake whose remainder was already
+    /// withdrawn still refunds the escrowed share -- but must NOT resurrect
+    /// the COMPLETED stake (that would mint a phantom balance).
     function test_AppealCannotResurrectWithdrawnStake() public {
         uint256 id = _stake(staker, STAKE_AMOUNT);
+        uint256 slashAmount = _slashPctAmount(STAKE_AMOUNT);
         vm.prank(address(this));
         staking.slashStake(id, SLASH_PCT, "test");
 
@@ -188,22 +203,40 @@ contract AgentStakingSlashExit1457Test is Test {
         vm.prank(staker);
         staking.withdrawSlashedStake(id);
 
+        uint256 stakerBefore = token.balanceOf(staker);
         vm.prank(address(this));
-        vm.expectRevert(AgentStaking.StakeNoLongerSlashed.selector);
         staking.resolveSlashAppeal(id, true);
+
+        // Escrowed share refunded; status stays COMPLETED -- no phantom
+        // balance, and the resolved record is cleared.
+        assertEq(token.balanceOf(staker) - stakerBefore, slashAmount);
+        (,,,,,,, AgentStaking.StakeStatus status,,,,,,) = staking.stakes(id);
+        assertEq(uint8(status), uint8(AgentStaking.StakeStatus.COMPLETED));
+        (, address appellant,,,,) = staking.slashAppeals(id);
+        assertEq(appellant, address(0));
+
+        vm.prank(staker);
+        vm.expectRevert(AgentStaking.StakeNotActive.selector);
+        staking.unbondStake(id);
     }
 
     /// While still SLASHED (inside the appeal window), an approved appeal
-    /// restores ACTIVE and the stake keeps only its un-slashed amount.
+    /// restores ACTIVE, refunds the escrowed share (#3532), and the stake
+    /// keeps only its un-slashed amount.
     function test_AppealRestoreStillWorks() public {
         uint256 id = _stake(staker, STAKE_AMOUNT);
+        uint256 slashAmount = _slashPctAmount(STAKE_AMOUNT);
         vm.prank(address(this));
         staking.slashStake(id, SLASH_PCT, "test");
 
+        uint256 stakerBefore = token.balanceOf(staker);
         vm.prank(staker);
         staking.appealSlashing(id, "not my fault");
         vm.prank(address(this));
         staking.resolveSlashAppeal(id, true);
+
+        // #3532: the confiscated share went back to the staker.
+        assertEq(token.balanceOf(staker) - stakerBefore, slashAmount);
 
         (,,,,,, AgentStaking.StakeStatus status,,,,) = staking.getStake(id);
         assertEq(uint8(status), uint8(AgentStaking.StakeStatus.ACTIVE));
@@ -211,6 +244,6 @@ contract AgentStakingSlashExit1457Test is Test {
         // Remainder still accounted exactly once: metrics/pool hold it, and a
         // later normal unbond pays out only the remainder (slash share gone).
         (uint256 metricsStaked,,,,,,,) = staking.getAgentMetrics(agent);
-        assertEq(metricsStaked, STAKE_AMOUNT - _slashPctAmount(STAKE_AMOUNT));
+        assertEq(metricsStaked, STAKE_AMOUNT - slashAmount);
     }
 }
