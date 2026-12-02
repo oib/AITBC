@@ -36,6 +36,10 @@ coordinator-api. Then:
    aitbc agent register --agent-id my-buyer --wallet dev-buyer
    ```
 
+   `register` signs with the wallet, so it needs the password source from
+   [quickstart §2](quickstart.md#create-a-wallet) — the exported
+   `AITBC_WALLET_PASSWORD_FILE`, or a per-command `--password-stdin`.
+
 3. **Register a provider agent too** if you want the full hire→deliver→
    attest loop locally. Provider registration is an operator flow — see
    `docs/agent-coordinator/operator-registration.md`.

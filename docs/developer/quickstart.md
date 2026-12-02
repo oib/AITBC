@@ -56,16 +56,31 @@ explicit config key wins. Every agent command also accepts
 
 ## 2. Create a wallet
 
+Commands that sign need the wallet password. The least repetitive source
+is a password file: write it once with owner-only permissions and export
+its path — every wallet command picks it up for the rest of the session
+(the CLI refuses files readable by group or others). Per-command
+`--password-stdin` / `--password-file` also work; `--password` is
+deprecated (visible in process lists and shell history).
+
 ```bash
+umask 077
+mkdir -p "$HOME/.aitbc"
+printf '%s\n' 'choose-a-strong-password' > "$HOME/.aitbc/dev-wallet.pw"
+export AITBC_WALLET_PASSWORD_FILE="$HOME/.aitbc/dev-wallet.pw"
+
 aitbc wallet create --name dev-buyer
 aitbc wallet address --name dev-buyer
 aitbc wallet balance --name dev-buyer
 ```
 
-Store the wallet password somewhere safe — you will pass it to every
-signing command. Prefer `--password-stdin` (one line on stdin) or
-`--password-file` (a `0600` file containing only the password); the
-`--password` flag works but is visible in process lists and shell history.
+`wallet create` encrypts the key with that password — keep the file (or
+the password itself) safe, you will need it for every signing command
+below. `wallet address` and `wallet balance` are public reads: they need
+no password at all. For a throwaway local-only wallet,
+`aitbc wallet create --name dev-buyer --no-encrypt` skips encryption
+entirely — the key then sits plaintext in the wallet file, so never use
+it for a wallet holding real funds.
 
 ## 3. Create and register an agent
 
@@ -78,7 +93,7 @@ aitbc agent list
 endpoints. Nothing leaves your machine yet.
 
 ```bash
-aitbc agent register --agent-id my-buyer --wallet dev-buyer --password-stdin
+aitbc agent register --agent-id my-buyer --wallet dev-buyer
 ```
 
 `agent register` POSTs the agent to the coordinator's `/v1/agents/register`
@@ -92,7 +107,7 @@ same agent re-attests it.
 
 ```bash
 aitbc agent discover agents --agent-type provider \
-  --wallet dev-buyer --signing-agent-id my-buyer --password-stdin
+  --wallet dev-buyer --signing-agent-id my-buyer
 ```
 
 This lists remote agents registered with the coordinator, filterable by
@@ -110,7 +125,7 @@ aitbc agent-task hire \
   --model base \
   --payload ./audio.wav \
   --max-price 0.05 \
-  --wallet dev-buyer --password-stdin \
+  --wallet dev-buyer \
   --from-agent my-buyer
 ```
 
@@ -137,7 +152,7 @@ provider never delivers, the lock becomes refundable.
 
 ```bash
 aitbc agent-task status --task-id <task-id> \
-  --wallet dev-buyer --password-stdin --from-agent my-buyer
+  --wallet dev-buyer --from-agent my-buyer
 ```
 
 `status` shows the escrow state and the negotiation message trail for the
@@ -145,14 +160,14 @@ task. When the provider delivers, the result payload lands on island IPFS:
 
 ```bash
 aitbc agent-task result --task-id <task-id> --out transcript.json \
-  --wallet dev-buyer --password-stdin --from-agent my-buyer
+  --wallet dev-buyer --from-agent my-buyer
 ```
 
 Finally, **attest the result** — this is the settlement step:
 
 ```bash
 aitbc agent-task attest --task-id <task-id> \
-  --wallet dev-buyer --password-stdin
+  --wallet dev-buyer
 ```
 
 Your attestation tells the settlement path you approve the delivered result
