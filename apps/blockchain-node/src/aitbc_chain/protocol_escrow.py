@@ -35,8 +35,6 @@ import os
 import re
 from typing import Any
 
-from eth_utils import keccak
-
 from aitbc.crypto.signature_recovery import canonical_address
 
 from .base_models import _to_ait_address
@@ -45,18 +43,29 @@ from .logger import get_logger
 _logger = get_logger(__name__)
 
 
-def _derive(env_var: str, label: bytes) -> str:
+def _derive(env_var: str, default_address: str) -> str:
     configured = os.getenv(env_var, "")
     if configured:
         return canonical_address(configured)
-    return canonical_address("0x" + keccak(label).hex()[:40])
+    return default_address
 
 
 # Consensus staking (/rpc/staking/stake) and the agent-economy stake records
 # share one escrow: both hold user principal that is returned on withdrawal.
-_STAKE_ESCROW_ADDRESS = _derive("STAKE_ESCROW_ADDRESS", b"aitbc.stake.escrow")
-_BOUNTY_ESCROW_ADDRESS = _derive("BOUNTY_ESCROW_ADDRESS", b"aitbc.bounty.escrow")
-_HTLC_ESCROW_ADDRESS = _derive("HTLC_ESCROW_ADDRESS", b"aitbc.htlc.escrow")
+# The defaults are precomputed canonical forms of
+# ``canonical_address("0x" + keccak(<label>).hex()[:40])`` — literals so this
+# module does not import eth_utils at load time (#3851); the env vars still
+# override. Pinned against the derivation by
+# tests/test_eth_utils_lazy_import_3851.py.
+_STAKE_ESCROW_ADDRESS = _derive(
+    "STAKE_ESCROW_ADDRESS", "0x52917d68ae08046c8CC90E7f0cD158Bf182b0249"
+)  # keccak(b"aitbc.stake.escrow")
+_BOUNTY_ESCROW_ADDRESS = _derive(
+    "BOUNTY_ESCROW_ADDRESS", "0xca3DE80a4E5f2F6784a5ca3D66F61350A5d71641"
+)  # keccak(b"aitbc.bounty.escrow")
+_HTLC_ESCROW_ADDRESS = _derive(
+    "HTLC_ESCROW_ADDRESS", "0xEFe92E1E02046855CbE561B2c9f3B5c1e266EFd1"
+)  # keccak(b"aitbc.htlc.escrow")
 
 
 def stake_escrow_address() -> str:

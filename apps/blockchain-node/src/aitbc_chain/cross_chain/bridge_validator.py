@@ -6,7 +6,6 @@ import json as _json
 from datetime import UTC, datetime, timedelta
 from typing import Any
 
-from eth_utils import keccak
 from sqlalchemy.exc import SQLAlchemyError
 from sqlmodel import Session, func, select
 
@@ -286,6 +285,8 @@ class BridgeValidatorMixin(BridgeBase):
         message = _json.dumps(proof_for_signing, sort_keys=True, separators=(",", ":")).encode()
 
         try:
+            from eth_utils import keccak
+
             from aitbc.crypto.signature_recovery import SignatureMalformed, recover_address
 
             try:

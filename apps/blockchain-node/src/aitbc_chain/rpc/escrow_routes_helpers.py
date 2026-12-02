@@ -293,8 +293,10 @@ async def _get_account_nonce(address: str) -> int | None:
 
 def _compute_tx_signing_hash(tx: dict[str, _er.Any]) -> str:
     """Return the keccak hash the RPC verifies for a transaction signature."""
+    from eth_utils import keccak
+
     canonical = _er.json.dumps(_er._unsigned_tx_fields(tx), sort_keys=True, separators=(",", ":")).encode()
-    return "0x" + _er.keccak(canonical).hex()
+    return "0x" + keccak(canonical).hex()
 
 
 def _to_canonical(address: str) -> str:

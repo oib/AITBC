@@ -18,7 +18,20 @@ from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any
 
-from eth_utils import keccak, to_checksum_address
+
+def _keccak(data: bytes) -> bytes:
+    """Lazy ``eth_utils.keccak`` — keeps eth_utils/eth_hash out of the import
+    graph (#3851); only hashing paths pay for it."""
+    from eth_utils import keccak
+
+    return keccak(data)
+
+
+def _to_checksum_address(address: str) -> str:
+    """Lazy ``eth_utils.to_checksum_address`` (#3851)."""
+    from eth_utils import to_checksum_address
+
+    return to_checksum_address(address)
 
 
 @dataclass
@@ -57,7 +70,7 @@ class GuardianContract:
     """
 
     def __init__(self, agent_address: str, config: GuardianConfig, storage_path: str | None = None):
-        self.agent_address = to_checksum_address(agent_address)
+        self.agent_address = _to_checksum_address(agent_address)
         self.config = config
 
         # CRITICAL SECURITY FIX: Use persistent storage instead of in-memory
@@ -300,7 +313,7 @@ class GuardianContract:
     def _create_operation_hash(self, operation: dict[str, Any]) -> str:
         """Create hash for operation identification"""
         operation_str = json.dumps(operation, sort_keys=True)
-        return keccak(operation_str.encode()).hex()
+        return _keccak(operation_str.encode()).hex()
 
     def initiate_transaction(self, to_address: str, amount: int, data: str = "") -> dict[str, Any]:
         """
@@ -324,7 +337,7 @@ class GuardianContract:
 
         # Validate address
         try:
-            to_address = to_checksum_address(to_address)
+            to_address = _to_checksum_address(to_address)
         except Exception:  # noqa: BLE001 - any decode failure means invalid address
             return {"status": "rejected", "reason": "Invalid recipient address", "operation_id": None}
 
@@ -427,7 +440,7 @@ class GuardianContract:
         return {
             "status": "executed",
             "operation_id": operation_id,
-            "transaction_hash": f"0x{keccak(f'{operation_id}{signature}'.encode()).hex()}",
+            "transaction_hash": f"0x{_keccak(f'{operation_id}{signature}'.encode()).hex()}",
             "executed_at": record["executed_at"],
         }
 
@@ -585,8 +598,8 @@ def create_guardian_contract(
         )
 
     # Validate that guardians are different from agent address
-    agent_checksum = to_checksum_address(agent_address)
-    guardian_checksums = [to_checksum_address(g) for g in guardians]
+    agent_checksum = _to_checksum_address(agent_address)
+    guardian_checksums = [_to_checksum_address(g) for g in guardians]
 
     if agent_checksum in guardian_checksums:
         raise ValueError(
@@ -608,7 +621,7 @@ def create_guardian_contract(
         max_delay_hours=168,  # 1 week max
     )
 
-    config = GuardianConfig(limits=limits, time_lock=time_lock, guardians=[to_checksum_address(g) for g in guardians])
+    config = GuardianConfig(limits=limits, time_lock=time_lock, guardians=[_to_checksum_address(g) for g in guardians])
 
     return GuardianContract(agent_address, config)
 

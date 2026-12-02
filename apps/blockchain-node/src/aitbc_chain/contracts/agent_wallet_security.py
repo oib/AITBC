@@ -10,8 +10,6 @@ from dataclasses import dataclass
 from datetime import UTC, datetime
 from typing import Any
 
-from eth_utils import to_checksum_address
-
 from .guardian_contract import (
     AGGRESSIVE_CONFIG,
     CONSERVATIVE_CONFIG,
@@ -20,6 +18,14 @@ from .guardian_contract import (
     SpendingLimit,
     create_guardian_contract,
 )
+
+
+def _to_checksum_address(address: str) -> str:
+    """Lazy ``eth_utils.to_checksum_address`` — keeps eth_utils/eth_hash out of
+    the import graph (#3851); only address-normalizing paths pay for it."""
+    from eth_utils import to_checksum_address
+
+    return to_checksum_address(address)
 
 
 @dataclass
@@ -75,7 +81,7 @@ class AgentWalletSecurity:
             Registration result
         """
         try:
-            agent_address = to_checksum_address(agent_address)
+            agent_address = _to_checksum_address(agent_address)
 
             if agent_address in self.agent_profiles:
                 return {"status": "error", "reason": "Agent already registered"}
@@ -89,7 +95,7 @@ class AgentWalletSecurity:
                 guardian_addresses = [agent_address]  # Self-guardian (should be overridden)
 
             # Validate guardian addresses
-            guardian_addresses = [to_checksum_address(addr) for addr in guardian_addresses]
+            guardian_addresses = [_to_checksum_address(addr) for addr in guardian_addresses]
 
             # Create security profile
             profile = AgentSecurityProfile(
@@ -145,7 +151,7 @@ class AgentWalletSecurity:
             Protection result
         """
         try:
-            agent_address = to_checksum_address(agent_address)
+            agent_address = _to_checksum_address(agent_address)
 
             # Check if agent is registered
             if agent_address not in self.agent_profiles:
@@ -193,7 +199,7 @@ class AgentWalletSecurity:
             Execution result
         """
         try:
-            agent_address = to_checksum_address(agent_address)
+            agent_address = _to_checksum_address(agent_address)
 
             if agent_address not in self.guardian_contracts:
                 return {"status": "error", "reason": "Agent not registered"}
@@ -227,8 +233,8 @@ class AgentWalletSecurity:
             Pause result
         """
         try:
-            agent_address = to_checksum_address(agent_address)
-            guardian_address = to_checksum_address(guardian_address)
+            agent_address = _to_checksum_address(agent_address)
+            guardian_address = _to_checksum_address(guardian_address)
 
             if agent_address not in self.guardian_contracts:
                 return {"status": "error", "reason": "Agent not registered"}
@@ -260,8 +266,8 @@ class AgentWalletSecurity:
             Update result
         """
         try:
-            agent_address = to_checksum_address(agent_address)
-            guardian_address = to_checksum_address(guardian_address)
+            agent_address = _to_checksum_address(agent_address)
+            guardian_address = _to_checksum_address(guardian_address)
 
             if agent_address not in self.guardian_contracts:
                 return {"status": "error", "reason": "Agent not registered"}
@@ -303,7 +309,7 @@ class AgentWalletSecurity:
             Security status
         """
         try:
-            agent_address = to_checksum_address(agent_address)
+            agent_address = _to_checksum_address(agent_address)
 
             if agent_address not in self.agent_profiles:
                 return {"status": "not_registered", "message": "Agent not registered for security protection"}
@@ -362,7 +368,7 @@ class AgentWalletSecurity:
         events = self.security_events
 
         if agent_address:
-            agent_address = to_checksum_address(agent_address)
+            agent_address = _to_checksum_address(agent_address)
             events = [e for e in events if e.get("agent_address") == agent_address]
 
         return sorted(events, key=lambda x: x["timestamp"], reverse=True)[:limit]
@@ -384,8 +390,8 @@ class AgentWalletSecurity:
             Disable result
         """
         try:
-            agent_address = to_checksum_address(agent_address)
-            guardian_address = to_checksum_address(guardian_address)
+            agent_address = _to_checksum_address(agent_address)
+            guardian_address = _to_checksum_address(guardian_address)
 
             if agent_address not in self.agent_profiles:
                 return {"status": "error", "reason": "Agent not registered"}

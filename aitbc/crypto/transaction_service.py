@@ -40,16 +40,22 @@ _TX_ERRORS = (
     ValueError,
 )
 
-# Signing additionally exercises eth_keys/eth_utils, which are optional deps
-# imported lazily inside generate_signed_transaction — their exception types
-# simply cannot be raised when the packages are absent.
-_SIGN_TX_ERRORS: tuple[type[BaseException], ...]
-try:
-    from eth_keys.exceptions import BadSignature, ValidationError as _EthKeyValidationError
 
-    _SIGN_TX_ERRORS = _TX_ERRORS + (BadSignature, _EthKeyValidationError)
-except ImportError:
-    _SIGN_TX_ERRORS = _TX_ERRORS
+def _sign_tx_errors() -> tuple[type[BaseException], ...]:
+    """Exception surface for ``generate_signed_transaction``, resolved lazily.
+
+    Signing exercises eth_keys/eth_utils, which are optional deps imported
+    inside the signing path — resolving their exception types at call time
+    keeps eth_keys/eth_utils/eth_hash out of this module's import graph
+    (#3851). When the packages are absent the eth-specific types simply cannot
+    be raised, so the builtin/AITBCError surface alone is correct.
+    """
+    try:
+        from eth_keys.exceptions import BadSignature, ValidationError as _EthKeyValidationError
+
+        return _TX_ERRORS + (BadSignature, _EthKeyValidationError)
+    except ImportError:
+        return _TX_ERRORS
 
 
 def _canonical_signing_message(tx: dict[str, Any]) -> bytes:
@@ -208,7 +214,7 @@ class TransactionService:
 
             self.logger.info("Generated signed transaction for %s to %s", amount, to_address)
             return transaction
-        except _SIGN_TX_ERRORS as e:
+        except _sign_tx_errors() as e:
             self.logger.error("Error generating signed transaction: %s", e)
             return None
 

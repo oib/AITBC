@@ -11,7 +11,6 @@ import secrets
 from datetime import UTC, datetime
 from decimal import ROUND_FLOOR, Decimal
 
-from eth_utils import keccak
 from sqlmodel import Session
 
 from ..base_models import _to_ait_address
@@ -28,6 +27,8 @@ def _env_or_derived(label: bytes, env_var: str) -> str:
     env = os.getenv(env_var, "")
     if env:
         return canonical_address(env)
+    from eth_utils import keccak
+
     return canonical_address("0x" + keccak(label).hex()[:40])
 
 

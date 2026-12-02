@@ -402,9 +402,14 @@ class DisputeResolutionContract:
     @staticmethod
     def _arbitrators_from_env() -> dict[str, int]:
         """Parse ``AITBC_DISPUTE_ARBITRATORS`` = ``0xaddr:score[,0xaddr:score...]``."""
+        raw = os.getenv("AITBC_DISPUTE_ARBITRATORS", "")
+        # Nothing to parse — return before importing eth_utils so the
+        # module-level singleton's _load_state does not pull eth_utils/
+        # eth_hash into every importer (#3851).
+        if not raw.strip(" ,"):
+            return {}
         from eth_utils import to_checksum_address
 
-        raw = os.getenv("AITBC_DISPUTE_ARBITRATORS", "")
         out: dict[str, int] = {}
         for entry in raw.split(","):
             entry = entry.strip()

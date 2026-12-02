@@ -35,7 +35,6 @@ from aitbc.market.energy_pricing import (
     evaluate_quote,
 )
 from aitbc.utils import UNITS_PER_AIT as UNITS_PER_AIT, ait_to_units, resolve_secret, units_to_ait
-from eth_utils import keccak as keccak
 
 from ..chain_id import resolve_chain_id as resolve_chain_id
 from ..config import settings as settings
@@ -1072,3 +1071,17 @@ async def get_escrow(job_id: str) -> dict[str, Any]:
             **_escrow_agent_fields(db_record),
         }
     raise HTTPException(status_code=404, detail=f"No escrow found for job_id={job_id}") from None
+
+
+def __getattr__(name: str):
+    """Lazy re-export of ``eth_utils.keccak`` for the ``escrow_routes_*``
+    helper modules (``_er.keccak`` in ``escrow_routes_helpers``).
+
+    #3851: keeps eth_utils/eth_hash out of the import graph — the hash is only
+    needed when an escrow transaction signature is actually verified.
+    """
+    if name == "keccak":
+        from eth_utils import keccak
+
+        return keccak
+    raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
