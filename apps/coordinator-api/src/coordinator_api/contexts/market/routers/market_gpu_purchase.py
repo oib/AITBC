@@ -32,7 +32,7 @@ from ..domain.gpu_market import GPUBooking, GPURegistry
 from ....utils.client_resolver import resolve_client
 
 from .market_gpu import (
-    _OPS_ERRORS,
+    _ops_error_types,
     _cas_book_gpu,
     _expire_stale_booking,
     GPUBuyRequest,
@@ -100,7 +100,7 @@ async def _resolve_purchase_terms(
             region=gpu.region,
         )
         current_price = dynamic_result.recommended_price
-    except _OPS_ERRORS as exc:
+    except _ops_error_types() as exc:
         # #1374: pricing-engine failure silently repriced the booking at the
         # static rate — log it so the fallback is visible in ops.
         logger.warning("Dynamic pricing failed for gpu %s, using static price: %s", gpu.id, exc)
@@ -388,7 +388,7 @@ async def _create_purchase_payment(
         payment_status = payment.status
         payment_session.close()  # noqa: unawaited-async — SQLModelSession.close() is synchronous
         logger.info("Created payment %s for job %s", payment.id, job.id)
-    except _OPS_ERRORS as e:
+    except _ops_error_types() as e:
         logger.error("Failed to create payment for job %s: %s", job.id, e)
         payment_id = None
         payment_status = "failed"
@@ -454,7 +454,7 @@ async def _buy_gpu_job_payment(
         gpu.status = "available"
         await run_in_threadpool(session.commit)
         raise
-    except _OPS_ERRORS as e:
+    except _ops_error_types() as e:
         logger.error("Failed to create job/payment for GPU purchase: %s", e)
 
     # Payment failure rolls back booking and GPU; the job is cancelled if payment

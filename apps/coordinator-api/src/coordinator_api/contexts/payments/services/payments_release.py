@@ -35,7 +35,7 @@ from ..acceptance import (
 )
 
 from .payments_helpers import (
-    _OPS_ERRORS,
+    _ops_error_types,
     _computation_is_correct,
     _find_http_status_error,
     _parse_settled_at,
@@ -132,7 +132,7 @@ class PaymentReleaseMixin(PaymentCoreMixin):
             spot = SpotCheckService(self.session).schedule_if_eligible(job)
             if spot is not None:
                 logger.info("Scheduled spot-check %s for disputed job %s", spot.id, job.id)
-        except _OPS_ERRORS as e:
+        except _ops_error_types() as e:
             logger.warning("Spot-check scheduling failed for disputed job %s: %s", job.id, e)
         return True
 
@@ -643,7 +643,7 @@ class PaymentReleaseMixin(PaymentCoreMixin):
             # reinvest keys into it that the local `meta` does not have.
             await run_in_threadpool(self._end_425_streak, payment_id, dict(payment.meta_data or {}))
             return submitted
-        except _OPS_ERRORS as e:
+        except _ops_error_types() as e:
             # No definitive outcome (transport failure, ambiguous post-send
             # error): the attempt already counted, but the 425-deferral marker
             # must survive -- an unreachable node is not proof the streak

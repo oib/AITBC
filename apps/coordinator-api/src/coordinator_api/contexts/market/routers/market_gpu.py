@@ -24,7 +24,6 @@ from pydantic import BaseModel, Field, field_validator, model_validator
 from sqlalchemy.exc import SQLAlchemyError
 from starlette.concurrency import run_in_threadpool
 from sqlmodel import Session, col, func, select, update
-from web3.exceptions import Web3Exception
 
 from aitbc.aitbc_logging import get_logger
 from aitbc.ethereum_rpc import EthereumConfig, EthereumRPCClient
@@ -71,6 +70,9 @@ logger = get_logger(__name__)
 # HTTP/RPC I/O (httpx via the energy oracle and payment rails), energy-pricing
 # domain errors, Decimal parsing, lazy imports, and data-shape/runtime errors.
 # HTTPException is not in the tuple, so it propagates to the client untouched (#1863).
+# web3's Web3Exception is resolved lazily by _ops_error_types() (#3849): the
+# eager import cost ~30MiB RSS at startup for a type that is only needed when
+# an exception is already propagating.
 _OPS_ERRORS: tuple[type[BaseException], ...] = (
     AITBCError,
     ArithmeticError,
@@ -84,9 +86,31 @@ _OPS_ERRORS: tuple[type[BaseException], ...] = (
     SQLAlchemyError,
     TypeError,
     ValueError,
-    Web3Exception,
     httpx.HTTPError,
 )
+
+_ops_error_types_cache: tuple[type[BaseException], ...] | None = None
+
+
+def _ops_error_types() -> tuple[type[BaseException], ...]:
+    """``_OPS_ERRORS`` plus ``web3.exceptions.Web3Exception`` when web3 exists.
+
+    The except-clause call is evaluated only when an exception propagates,
+    and a real Web3Exception can only be raised by a call that already
+    imported web3 — so resolving the type here keeps startup web3-free
+    without changing what the handlers catch. Import failure degrades to
+    the base tuple, matching an environment without web3 installed.
+    """
+    global _ops_error_types_cache
+    if _ops_error_types_cache is None:
+        try:
+            from web3.exceptions import Web3Exception
+        except ImportError:
+            _ops_error_types_cache = _OPS_ERRORS
+        else:
+            _ops_error_types_cache = _OPS_ERRORS + (Web3Exception,)
+    return _ops_error_types_cache
+
 
 router = APIRouter(tags=["market-gpu"])
 pricing_engine = None
@@ -307,7 +331,7 @@ def _pending_payment_mined(payment: JobPayment) -> bool:
             return False
         observed = agreement_id_from_receipt_logs(receipt.get("log_entries") or [], contract)
         return observed is not None and int(observed) == int(agreement_id)
-    except _OPS_ERRORS:
+    except _ops_error_types():
         return False
 
 
@@ -451,7 +475,7 @@ def _build_energy_quote(
     try:
         profile = oracle.get_profile(gpu.resource_id)
         rate = oracle.get_rate()
-    except _OPS_ERRORS as exc:
+    except _ops_error_types() as exc:
         logger.error("Failed to read energy inputs for %s: %s", gpu.resource_id, exc)
         raise HTTPException(
             status_code=http_status.HTTP_503_SERVICE_UNAVAILABLE,
@@ -471,7 +495,7 @@ def _build_energy_quote(
             block = oracle.rpc.get_block("latest")
             evm_block_number = int(block["number"])
             evm_block_hash = block["hash"]
-        except _OPS_ERRORS as exc:
+        except _ops_error_types() as exc:
             logger.warning("Could not pin EVM block for energy quote: %s", exc)
 
     # #3070 HIGH-1: the quote's evm_contract must name the AIPowerRental
@@ -526,7 +550,7 @@ def _build_energy_quote(
                 operator_address=settings.energy_operator_address,
                 operator_signature=bytes.fromhex(signature_hex.removeprefix("0x")),
             )
-        except _OPS_ERRORS as exc:
+        except _ops_error_types() as exc:
             logger.error("Failed to sign energy quote: %s", exc)
             raise HTTPException(
                 status_code=http_status.HTTP_500_INTERNAL_SERVER_ERROR,
@@ -755,7 +779,7 @@ async def send_payment(
             job_id=payment_create.job_id,
             payment_data=payment_create,
         )
-    except _OPS_ERRORS as e:
+    except _ops_error_types() as e:
         logger.error("Payment failed for task %s: %s", request.task_id or request.booking_id, e)
         raise HTTPException(
             status_code=http_status.HTTP_402_PAYMENT_REQUIRED,
@@ -874,7 +898,7 @@ async def get_pricing(
                     "reasoning": dynamic_result.reasoning,
                 }
             )
-        except _OPS_ERRORS:
+        except _ops_error_types():
             dynamic_prices.append(
                 {
                     "gpu_id": gpu.id,
@@ -906,7 +930,7 @@ async def get_pricing(
                 "market_sentiment": market_data.market_sentiment,
                 "confidence_score": market_data.confidence_score,
             }
-    except _OPS_ERRORS:
+    except _ops_error_types():
         market_analysis = None
     # #1373: zero-priced listings make the static average 0 — the percent
     # change denominator must be guarded.

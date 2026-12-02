@@ -95,8 +95,10 @@ def test_market_gpu_tuple_covers_web3_aitbc_and_arithmetic() -> None:
 
     market_gpu_module = importlib.import_module("coordinator_api.contexts.market.routers.market_gpu")
 
+    # #3849: Web3Exception is resolved lazily via _ops_error_types() so the
+    # module no longer imports web3 at startup; the except sites use that.
     for exc in (Web3Exception, AITBCError, ArithmeticError):
-        assert exc in market_gpu_module._OPS_ERRORS
+        assert exc in market_gpu_module._ops_error_types()
 
 
 def test_agent_identity_tuple_covers_arithmetic() -> None:

@@ -46,7 +46,7 @@ from aitbc_shared import JobPayment
 
 from ....storage.db import get_engine
 from ...infrastructure.domain.job import Job
-from .payments_helpers import _OPS_ERRORS, _rebuild_evm_quote
+from .payments_helpers import _ops_error_types, _rebuild_evm_quote
 from .payments_funding import _EVM_RENTAL_READBACK_ABI
 
 logger = get_logger(__name__)
@@ -269,7 +269,7 @@ class EvmSettlementSweeper:
             from aitbc.ethereum_rpc import EthereumConfig, EthereumRPCClient
 
             rpc = EthereumRPCClient(EthereumConfig(rpc_url=rpc_url, network=str(_pm.settings.energy_pricing_chain_id)))
-        except _OPS_ERRORS as e:
+        except _ops_error_types() as e:
             logger.warning("EVM settlement sweep cannot build RPC client for payment %s: %s", payment.id, e)
             return None, None, None
         return rpc, contract, agreement_id
@@ -282,7 +282,7 @@ class EvmSettlementSweeper:
                 rpc.call_contract, contract, _EVM_RENTAL_READBACK_ABI, "getRentalAgreement", [agreement_id]
             )
             return int(agreement[8])
-        except _OPS_ERRORS as e:
+        except _ops_error_types() as e:
             logger.warning("EVM settlement readback for agreement %s failed: %s", agreement_id, e)
             return None
 
@@ -299,7 +299,7 @@ class EvmSettlementSweeper:
             if resolved is None:
                 return None
             return bool(resolved)
-        except _OPS_ERRORS as e:
+        except _ops_error_types() as e:
             logger.warning("EVM dispute readback for agreement %s failed: %s", agreement_id, e)
             return None
 
@@ -379,7 +379,7 @@ class EvmSettlementSweeper:
                 counts = await self.run_once()
             except asyncio.CancelledError:
                 raise
-            except _OPS_ERRORS as e:
+            except _ops_error_types() as e:
                 logger.error("EVM settlement sweep failed: %s", e)
                 continue
             if counts["candidates"]:
