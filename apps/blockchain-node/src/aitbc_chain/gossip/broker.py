@@ -1,12 +1,13 @@
 from __future__ import annotations
 
 import asyncio
+import importlib
 import logging
 import time
 import warnings
 from collections import OrderedDict
 from contextlib import suppress
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 from aitbc.async_tasks import create_task_with_logging
 from aitbc.gossip import PriorityMessageQueue, PrioritizedMessage
@@ -29,10 +30,12 @@ from ._internal import (  # noqa: F401
     _update_subscriber_metrics,
 )
 from .backends.base import GossipBackend, TopicSubscription
-from .backends.broadcast import BroadcastGossipBackend, _InProcessBroadcast  # noqa: F401
 from .backends.in_memory import InMemoryGossipBackend
-from .backends.mesh import MeshGossipBackend
-from .backends.websocket import WebsocketGossipBackend
+
+if TYPE_CHECKING:
+    from .backends.broadcast import BroadcastGossipBackend
+    from .backends.mesh import MeshGossipBackend
+    from .backends.websocket import WebsocketGossipBackend
 
 logger = logging.getLogger(__name__)
 
@@ -50,6 +53,29 @@ __all__ = [
     "create_backend",
     "gossip_broker",
 ]
+
+
+# #3857 (MEM-GOSSIP-LAZY-IMPORTS-1): the broadcast/websocket/mesh backend
+# modules pull in ``redis`` and ``websockets`` (~2-6 MiB) which most
+# processes never use. They are imported lazily — either through the
+# module ``__getattr__`` re-exports below or inside ``create_backend`` —
+# so ``import aitbc_chain.gossip.broker`` stays cheap.
+_LAZY_BACKENDS: dict[str, str] = {
+    "BroadcastGossipBackend": "broadcast",
+    "_InProcessBroadcast": "broadcast",
+    "MeshGossipBackend": "mesh",
+    "WebsocketGossipBackend": "websocket",
+}
+
+
+def __getattr__(name: str) -> Any:
+    """Lazily resolve re-exported backend classes on first access."""
+    module_name = _LAZY_BACKENDS.get(name)
+    if module_name is None:
+        raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
+    value = getattr(importlib.import_module(f".backends.{module_name}", __package__), name)
+    globals()[name] = value
+    return value
 
 
 class GossipBroker:
@@ -226,14 +252,22 @@ def create_backend(
     if backend in {"memory", "inmemory", "local"}:
         return InMemoryGossipBackend()
     if backend in {"broadcast", "starlette", "redis"}:
+        from .backends.broadcast import BroadcastGossipBackend
+
         if not broadcast_url:
             raise ValueError("Broadcast backend requires a gossip_broadcast_url setting")
         return BroadcastGossipBackend(broadcast_url)
     if backend in {"websocket", "wss", "ws"}:
+        from .backends.websocket import WebsocketGossipBackend
+
         if not websocket_url:
             raise ValueError("Websocket backend requires a gossip_websocket_url setting")
         return WebsocketGossipBackend(websocket_url, chain_id=settings.chain_id, peer_name=_peer_name(websocket_url))
     if backend == "mesh":
+        from .backends.broadcast import BroadcastGossipBackend
+        from .backends.mesh import MeshGossipBackend
+        from .backends.websocket import WebsocketGossipBackend
+
         if not broadcast_url:
             raise ValueError("Mesh backend requires a gossip_broadcast_url setting for the local bus")
         urls = [u.strip() for u in (mesh_peer_urls or []) if u and u.strip()]

@@ -4,11 +4,15 @@ import asyncio
 import time
 from dataclasses import dataclass
 from datetime import UTC, datetime
-from typing import Any
-
-import redis
+from typing import TYPE_CHECKING, Any
 
 from .config import settings
+
+if TYPE_CHECKING:
+    # #3857: redis is only needed once LeaseTracker.start() actually runs —
+    # keep the import out of module load so app/rpc processes that never
+    # start the tracker don't pay for it.
+    import redis
 
 
 def _fmt_expiry(expiry: float) -> str:
@@ -82,6 +86,8 @@ class LeaseTracker:
             logger.info("Lease tracker already running")
             return
         try:
+            import redis
+
             logger.info("Starting lease tracker with Redis URL: %s", _sanitize_url(self._redis_url or ""))
             if self._redis_url and self._redis_url.startswith("redis://"):
                 self._redis = redis.from_url(self._redis_url, decode_responses=True)
