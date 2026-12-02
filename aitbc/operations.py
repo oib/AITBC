@@ -153,7 +153,14 @@ class OperationLedger:
         return self._path
 
     def _connect(self) -> sqlite3.Connection:
-        return sqlite3.connect(self._path, timeout=self._timeout)
+        conn = sqlite3.connect(self._path, timeout=self._timeout)
+        # MEM-SQLITE-PRAGMA-RESIDUAL-1 (#3909): WAL + busy_timeout parity with
+        # the chain DB recipe — this ledger sees concurrent writers and the
+        # rollback journal + 5s default surfaced "database is locked" early.
+        conn.execute("PRAGMA journal_mode=WAL")
+        conn.execute("PRAGMA synchronous=NORMAL")
+        conn.execute("PRAGMA busy_timeout=30000")
+        return conn
 
     def _ensure_schema(self) -> None:
         with self._own_conn() as conn:

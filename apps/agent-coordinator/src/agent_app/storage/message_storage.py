@@ -123,6 +123,12 @@ class MessageStorage:
                 db_dir = os.path.dirname(self.sqlite_db_path) or "."
                 os.makedirs(db_dir, exist_ok=True)
                 self.sqlite_conn = await aiosqlite.connect(self.sqlite_db_path)
+                # MEM-SQLITE-PRAGMA-RESIDUAL-1 (#3909): WAL + busy_timeout
+                # parity with the #3869 recipe — aiosqlite defaults leave the
+                # rollback journal and ~5s busy wait in place.
+                await self.sqlite_conn.execute("PRAGMA journal_mode=WAL")
+                await self.sqlite_conn.execute("PRAGMA synchronous=NORMAL")
+                await self.sqlite_conn.execute("PRAGMA busy_timeout=30000")
                 await self.sqlite_conn.execute(
                     "CREATE TABLE IF NOT EXISTS messages ("
                     "message_id TEXT PRIMARY KEY, "
