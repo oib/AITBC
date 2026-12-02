@@ -85,8 +85,8 @@ _SEQUENTIAL_ONLY_TX_TYPES = SEQUENTIAL_ONLY_TX_TYPES
 # #2261 SYNC-IMPORT-DB-BUSY-1: WAL snapshot conflicts (SQLITE_BUSY_SNAPSHOT)
 # bypass the per-connection busy_timeout — the append loses the race against
 # a concurrent writer (e.g. the rpc bridge-release finalizer) and fails
-# immediately instead of waiting. Retry the whole append on a fresh NullPool
-# session with linear backoff before taking the generic failure path.
+# immediately instead of waiting. Retry the whole append on a fresh session
+# with linear backoff before taking the generic failure path.
 _BUSY_APPEND_RETRIES = 3
 _BUSY_APPEND_BACKOFF_S = 0.5
 
@@ -458,7 +458,7 @@ class BlockImportMixin(
 
         #2261: the failed session's read snapshot is poisoned
         (SQLITE_BUSY_SNAPSHOT bypasses busy_timeout), so each attempt opens a
-        new NullPool session and re-verifies the append preconditions — no
+        new session and re-verifies the append preconditions — no
         duplicate hash, height still next, parent still our tip — before
         re-appending. If the chain moved meanwhile the block is routed
         through the normal at-or-below-head / gap classification instead of
