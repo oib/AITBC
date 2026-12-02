@@ -183,6 +183,17 @@ def _install_chain_stubs(monkeypatch: pytest.MonkeyPatch, state: dict) -> None:
     monkeypatch.setattr(sellmon, "get_eth_prices_fresh", lambda: _coro(_fresh_feed()))
     monkeypatch.setattr(sellmon, "_db_initialized", False)
 
+    async def _no_seal_block(height: int):
+        return None
+
+    # #3360: the seal-time block read is a new RPC seam — stub it dead by
+    # default so legacy pins keep the processing-clock fallback on every
+    # host. An unstubbed httpx call to the "localhost:0" dead URL is NOT
+    # dead on live nodes: httpx treats port 0 as falsy and connects to
+    # port 80, which proxies the real chain RPC there. The #3360 pins
+    # override this per-test with explicit block fixtures.
+    monkeypatch.setattr(ses, "_fetch_block_by_height", _no_seal_block)
+
 
 @pytest.fixture
 def sell_env(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
