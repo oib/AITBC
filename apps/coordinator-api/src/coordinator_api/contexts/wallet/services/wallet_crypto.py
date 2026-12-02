@@ -7,9 +7,10 @@ import base64
 import secrets
 from typing import Any
 
-from cryptography.fernet import Fernet
-from cryptography.hazmat.primitives import hashes
-from cryptography.hazmat.primitives.kdf.pbkdf2 import PBKDF2HMAC
+# cryptography imports are function-local (MEM-CRYPTO-LAZY-RESIDUAL-1, #3862):
+# this module sits on the coordinator-api wallet import path and every worker
+# paid the ~8-15 MiB RSS cost even when no encrypt/decrypt ever ran. Same
+# pattern as #3850 in aitbc/crypto.
 
 # Failure surface: eth_account/eth_utils key parsing (ValueError/TypeError),
 # hex decoding, and the cryptography primitives' error types.
@@ -78,6 +79,9 @@ def derive_secure_key(password: str, salt: bytes | None = None) -> tuple[bytes, 
     Returns:
         Tuple of (key, salt) for storage
     """
+    from cryptography.hazmat.primitives import hashes
+    from cryptography.hazmat.primitives.kdf.pbkdf2 import PBKDF2HMAC
+
     if salt is None:
         salt = secrets.token_bytes(32)
 
@@ -103,6 +107,8 @@ def encrypt_private_key(private_key: str, password: str) -> dict[str, str]:
     Returns:
         Dict with encrypted data and salt
     """
+    from cryptography.fernet import Fernet
+
     # Derive encryption key
     fernet_key, salt = derive_secure_key(password)
 
@@ -132,6 +138,8 @@ def decrypt_private_key(encrypted_data: dict[str, str], password: str) -> str:
     Raises:
         ValueError: If decryption fails
     """
+    from cryptography.fernet import Fernet
+
     try:
         # Extract salt and encrypted key
         salt = base64.b64decode(encrypted_data["salt"])
@@ -182,12 +190,23 @@ def validate_private_key_format(private_key: str) -> bool:
 
 
 # Security configuration constants
+class _LazyHashAlgorithm:
+    """Resolve ``cryptography.hazmat.primitives.hashes.SHA256`` on attribute
+    access, so ``SecurityConfig.PBKDF2_ALGORITHM`` keeps its exact semantics
+    without importing ``cryptography`` at module load (#3862)."""
+
+    def __get__(self, obj: Any, objtype: type | None = None) -> Any:
+        from cryptography.hazmat.primitives import hashes
+
+        return hashes.SHA256
+
+
 class SecurityConfig:
     """Security configuration constants"""
 
     # PBKDF2 settings
     PBKDF2_ITERATIONS = 600_000
-    PBKDF2_ALGORITHM = hashes.SHA256
+    PBKDF2_ALGORITHM = _LazyHashAlgorithm()
     SALT_LENGTH = 32
 
     # Fernet settings
