@@ -482,6 +482,11 @@ class IslandManager:
             self.island_peers[island_id].discard(node_id)
             if island_id in self.islands:
                 self.islands[island_id].peer_count = len(self.island_peers[island_id])
+            # #3877: peers can claim arbitrary island_ids at handshake; once
+            # the last peer leaves an island this node is not a member of,
+            # drop the key so the map cannot accumulate bogus entries.
+            if not self.island_peers[island_id] and island_id not in self.islands:
+                del self.island_peers[island_id]
 
     def get_island_info(self, island_id: str) -> IslandMembership | None:
         """Get information about an island"""
