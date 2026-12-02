@@ -110,14 +110,15 @@ _EVM_AGREEMENT_LIVE_STATUSES = frozenset({1, 2, 3})
 # price at the payment schema's own precision.
 _PAYMENT_AMOUNT_QUANTUM = Decimal("0.00000001")
 
-# #3068: the EVM rental lane has no coordinator settlement path — a verified
-# payment lands in "confirmed", which the dispatch gate refuses forever, and
-# nothing calls AIPowerRental.completeRental/dispute (that sync is #3070's
-# scope). Accepting new EVM-route funding would lock buyer capital against a
-# job that can never execute while completeRental's penalty branch can still
-# half-pay the provider. The lane stays dormant until the settlement path
-# exists; this flag is the deliberate opt-in for operators running the lane
-# knowingly (e.g. against a patched contract).
+# #3068: the EVM rental lane stays dormant by default — a verified payment
+# lands in "confirmed" and, while #3070 CRIT-2 added the settlement mirror
+# (dispatch gate + EvmSettlementSweeper + participant CLI), the lane still
+# needs the hardened contract deployed and the remaining activation items
+# in docs/contracts/evm-rental-activation.md closed before real funds move.
+# Accepting new EVM-route funding without that would lock buyer capital
+# against infrastructure that is not yet proven end-to-end. This flag is
+# the deliberate opt-in for operators running the lane knowingly (e.g.
+# against a patched contract on a test chain).
 _EVM_RENTAL_ENABLED = os.getenv("COORDINATOR_EVM_RENTAL_ENABLED", "").strip().lower() in ("1", "true", "yes", "on")
 
 

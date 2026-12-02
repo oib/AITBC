@@ -37,6 +37,7 @@ def sync_offers(
             capabilities = miner.capabilities or {}
             offer = MarketOffer(
                 provider=miner.id,
+                provider_kind=miner.provider_kind or "compute_gpu",
                 capacity=miner.concurrency or 1,
                 price=capabilities.get("pricing_per_hour", Decimal("0.5")),
                 gpu_model=capabilities.get("gpu", None),
@@ -70,6 +71,7 @@ def list_miner_offers(
         offer_view = MarketOfferView(
             id=offer.id,
             provider=offer.provider,
+            provider_kind=offer.provider_kind or "compute_gpu",
             provider_id=offer.provider,
             provider_name=f"Miner {offer.provider}" if miner else "Unknown Miner",
             capacity=offer.capacity,
@@ -81,7 +83,7 @@ def list_miner_offers(
             region=attrs.get("region", "unknown"),
             status=offer.status,
             created_at=offer.created_at,
-            sla=attrs.get("sla", {}),
+            sla=offer.sla or "",
         )
         result.append(offer_view)
     return result

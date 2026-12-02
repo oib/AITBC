@@ -217,8 +217,10 @@ contract AgentStaking is Ownable, ReentrancyGuard, Pausable, EIP712 {
 
     // Index into agentStakes[agent] of the first stake not yet considered for slashing.
     // Forward-only: every stake below this index has already been slashed or was not
-    // eligible, and stakes only ever move ACTIVE -> SLASHED/WITHDRAWN, so they cannot
-    // become eligible again. New stakes are appended above it.
+    // eligible. A stake reinstated by an approved appeal moves SLASHED -> ACTIVE
+    // again, so resolveSlashAppeal re-appends its id to the end of agentStakes --
+    // below this cursor it would be skipped by every future slash round (#3540).
+    // New stakes are appended above it.
     mapping(address => uint256) public slashProgress;
 
     // Open slash rounds (#3530), internal not public: the auto-getter costs
@@ -248,6 +250,12 @@ contract AgentStaking is Ownable, ReentrancyGuard, Pausable, EIP712 {
     // Arrays
     address[] public supportedAgents;
     uint256[] public activeStakeIds;
+    // Position of stakeId inside the GLOBAL activeStakeIds list (#3534).
+    // activeStakeIds spans every agent's stakes, so the per-agent
+    // agentActiveStakeIndex cannot be reused; this map plays the same role
+    // for the global list and is kept in sync by _addActiveStakeId /
+    // _removeActiveStakeId (O(1) swap-remove).
+    mapping(uint256 => uint256) public activeStakeIndex;
 
     // Events
     event StakeCreated(
@@ -391,6 +399,7 @@ contract AgentStaking is Ownable, ReentrancyGuard, Pausable, EIP712 {
     error LockPeriodTooLong();
     error LockPeriodNotEnded();
     error StakeNotActive();
+    error StakeNotSlashable();
     error UnbondingPeriodNotEnded();
     error StakeNotSlashed();
     error NoRewardsToClaim();
@@ -534,7 +543,7 @@ contract AgentStaking is Ownable, ReentrancyGuard, Pausable, EIP712 {
         stakerStakes[msg.sender].push(stakeId);
         agentStakes[_agentWallet].push(stakeId);
         _addAgentActiveStake(_agentWallet, stakeId);
-        activeStakeIds.push(stakeId);
+        _addActiveStakeId(stakeId);
 
         // Transfer tokens to contract
         if (!paymentToken.transferFrom(msg.sender, address(this), _amount)) revert TransferFailed();
@@ -622,7 +631,7 @@ contract AgentStaking is Ownable, ReentrancyGuard, Pausable, EIP712 {
         emit UnbondingStarted(_stakeId, msg.sender, stake.amount);
 
         // Remove from active stakes
-        _removeFromActiveStakes(_stakeId);
+        _removeActiveStakeId(_stakeId);
         _removeAgentActiveStake(stake.agentWallet, _stakeId);
     }
 
@@ -1124,18 +1133,26 @@ contract AgentStaking is Ownable, ReentrancyGuard, Pausable, EIP712 {
         }
     }
 
-    function _calculateAgentTier(address _agentWallet) internal view returns (PerformanceTier) {
+    /**
+     * @dev Computed performance score behind the tier buckets (#3546):
+     * 50% averageAccuracy + 50% successRate. Stored verbatim in tierScore --
+     * the old code wrote the bucket floor via _getTierScore, so a PLATINUM
+     * agent scoring 91 and one scoring 99 were indistinguishable.
+     */
+    function _agentScore(address _agentWallet) internal view returns (uint256 score) {
         AgentMetrics storage metrics = agentMetrics[_agentWallet];
 
         uint256 successRate = metrics.totalSubmissions > 0 ?
             (metrics.successfulSubmissions * 100) / metrics.totalSubmissions : 0;
 
-        uint256 score = (metrics.averageAccuracy * 50) / 100 + (successRate * 50) / 100;
+        score = (metrics.averageAccuracy * 50) / 100 + (successRate * 50) / 100;
+    }
 
-        if (score >= 95) return PerformanceTier.DIAMOND;
-        if (score >= 90) return PerformanceTier.PLATINUM;
-        if (score >= 80) return PerformanceTier.GOLD;
-        if (score >= 70) return PerformanceTier.SILVER;
+    function _tierFromScore(uint256 _score) internal pure returns (PerformanceTier) {
+        if (_score >= 95) return PerformanceTier.DIAMOND;
+        if (_score >= 90) return PerformanceTier.PLATINUM;
+        if (_score >= 80) return PerformanceTier.GOLD;
+        if (_score >= 70) return PerformanceTier.SILVER;
         return PerformanceTier.BRONZE;
     }
 
@@ -1150,20 +1167,16 @@ contract AgentStaking is Ownable, ReentrancyGuard, Pausable, EIP712 {
     function _updateAgentMetrics(address _agentWallet, uint256 _amount, bool _isStake) internal {
         AgentMetrics storage metrics = agentMetrics[_agentWallet];
 
+        // #3546: totalStaked only. stakerCount moved to _updateStakingPool
+        // (distinct stakers on stakerShares transitions -- the old code capped
+        // it at 1), and the tier is no longer recomputed here: it is
+        // performance-driven via _updateAgentPerformanceInternal, so staking
+        // flows must not overwrite the owner-assigned initial tier.
         if (_isStake) {
             metrics.totalStaked += _amount;
-            if (metrics.totalStaked == _amount) {
-                metrics.stakerCount = 1;
-            }
         } else {
             metrics.totalStaked -= _amount;
-            if (metrics.totalStaked == 0) {
-                metrics.stakerCount = 0;
-            }
         }
-
-        metrics.currentTier = _calculateAgentTier(_agentWallet);
-        metrics.tierScore = _getTierScore(metrics.currentTier);
     }
 
     function _updateStakingPool(address _agentWallet, address _staker, uint256 _amount, bool _isStake) internal {
@@ -1187,19 +1200,22 @@ contract AgentStaking is Ownable, ReentrancyGuard, Pausable, EIP712 {
         if (_isStake) {
             if (sharesBefore == 0) {
                 pool.stakerCount += 1;
+                // #3546: count distinct stakers on the 0 -> nonzero share
+                // transition (the old totalStaked-based code capped this at 1).
+                agentMetrics[_agentWallet].stakerCount++;
             }
             sharesAfter = sharesBefore + _amount;
             pool.stakerShares[_staker] = sharesAfter;
             pool.totalStaked += _amount;
         } else {
-            // Decrement stakerCount exactly on the >0 -> 0 share transition,
-            // evaluated pre-subtraction. A repeated zero-amount unwind of an
-            // already-removed stake (e.g. a 100%-slashed stake's later exit
-            // via _settleStakeExit, or a zero-amount _applySlash) is a no-op
-            // here rather than a double decrement. No membership list is
-            // needed at all: nothing iterates pool members since #3536.
+            // Decrement both live-member counts exactly on the >0 -> 0 share
+            // transition, evaluated pre-subtraction. A repeated zero-amount
+            // unwind of an already-removed stake is a no-op here rather
+            // than a double decrement. No membership list is needed at all:
+            // nothing iterates pool members since #3536.
             if (_amount != 0 && sharesBefore == _amount) {
                 pool.stakerCount -= 1;
+                agentMetrics[_agentWallet].stakerCount--;
             }
             sharesAfter = sharesBefore - _amount;
             pool.stakerShares[_staker] = sharesAfter;
@@ -1217,14 +1233,37 @@ contract AgentStaking is Ownable, ReentrancyGuard, Pausable, EIP712 {
         }
     }
 
-    function _removeFromActiveStakes(uint256 _stakeId) internal {
-        for (uint256 i = 0; i < activeStakeIds.length; i++) {
-            if (activeStakeIds[i] == _stakeId) {
-                activeStakeIds[i] = activeStakeIds[activeStakeIds.length - 1];
-                activeStakeIds.pop();
-                break;
-            }
+    /**
+     * @dev Adds a stake to the global active-stake list (#3534). Idempotent:
+     * a stake already present is left untouched. Same stale-index guard
+     * style as _addAgentActiveStake.
+     */
+    function _addActiveStakeId(uint256 _stakeId) internal {
+        uint256 existing = activeStakeIndex[_stakeId];
+        if (existing < activeStakeIds.length && activeStakeIds[existing] == _stakeId) {
+            return;
         }
+        activeStakeIndex[_stakeId] = activeStakeIds.length;
+        activeStakeIds.push(_stakeId);
+    }
+
+    /**
+     * @dev Removes a stake from the global active-stake list (#3534) via
+     * swap-with-last, O(1). Tolerates stakes that were never added or already
+     * removed so every status transition can call it unconditionally. Same
+     * stale-index guard style as _removeAgentActiveStake.
+     */
+    function _removeActiveStakeId(uint256 _stakeId) internal {
+        uint256 idx = activeStakeIndex[_stakeId];
+        if (idx >= activeStakeIds.length || activeStakeIds[idx] != _stakeId) {
+            return;
+        }
+        uint256 lastIdx = activeStakeIds.length - 1;
+        uint256 movedId = activeStakeIds[lastIdx];
+        activeStakeIds[idx] = movedId;
+        activeStakeIndex[movedId] = idx;
+        activeStakeIds.pop();
+        delete activeStakeIndex[_stakeId];
     }
 
     /**
@@ -1290,7 +1329,9 @@ contract AgentStaking is Ownable, ReentrancyGuard, Pausable, EIP712 {
         string memory _reason
     ) external onlyOwner whenNotPaused {
         Stake storage stake = stakes[_stakeId];
-        if (stake.status != StakeStatus.ACTIVE) revert StakeNotActive();
+        // #3544: UNBONDING is slashable too (amount reduced, status kept) --
+        // see _slashAllStakesForAgent.
+        if (stake.status != StakeStatus.ACTIVE && stake.status != StakeStatus.UNBONDING) revert StakeNotSlashable();
         // #3545: a 0% manual slash used to flip the stake to SLASHED while
         // taking nothing -- the staker then exited via withdrawSlashedStake
         // after 7 days, bypassing the lock and the exit penalty for free.
@@ -1352,6 +1393,11 @@ contract AgentStaking is Ownable, ReentrancyGuard, Pausable, EIP712 {
      */
     function _settleStakeExit(Stake storage stake, uint256 _payoutAmount) internal {
         stake.status = StakeStatus.COMPLETED;
+        // #3534: idempotent global-list removal -- the unbond path already
+        // removed the id at unbondStake and the slashed path at _applySlash,
+        // so this is a guaranteed no-op today but keeps the list correct if a
+        // future exit path ever reaches here without one of those.
+        _removeActiveStakeId(stake.stakeId);
         // #3548: userStakeCount is an open-stake limit, not a lifetime
         // counter -- release the slot on exit so a staker who fully
         // unstaked is not locked out forever at maxStakesPerUser. Both
@@ -1381,9 +1427,11 @@ contract AgentStaking is Ownable, ReentrancyGuard, Pausable, EIP712 {
     }
 
     /**
-     * @dev Applies a slash to one ACTIVE stake: reduces the amount by the
-     * percentage, marks it SLASHED, and unwinds the confiscated share from
-     * agent metrics and pool accounting (#1457). Shared by slashStake and
+     * @dev Applies a slash to one ACTIVE or UNBONDING stake (#3544): reduces
+     * the amount by the percentage, marks an ACTIVE stake SLASHED (an
+     * UNBONDING stake keeps its status so completeUnbonding pays the reduced
+     * amount), and unwinds the confiscated share from agent metrics and pool
+     * accounting (#1457). Shared by slashStake and
      * _slashAllStakesForAgent -- kept as one internal function because
      * AgentStaking sits at the 24KB contract-size limit.
      *
@@ -1396,9 +1444,19 @@ contract AgentStaking is Ownable, ReentrancyGuard, Pausable, EIP712 {
     function _applySlash(Stake storage stake, uint256 _slashingPercentage) internal returns (uint256 slashAmount) {
         slashAmount = (stake.amount * _slashingPercentage) / 100;
         stake.amount -= slashAmount;
-        stake.status = StakeStatus.SLASHED;
-        stake.slashedAt = block.timestamp;
-        _removeAgentActiveStake(stake.agentWallet, stake.stakeId);
+        if (stake.status == StakeStatus.ACTIVE) {
+            stake.status = StakeStatus.SLASHED;
+            stake.slashedAt = block.timestamp;
+            // #3534: a slashed ACTIVE stake is no longer active -- drop it
+            // from the global list too, not just the per-agent one. Covers
+            // slashStake, checkAndSlashAgent and the batch path.
+            _removeActiveStakeId(stake.stakeId);
+            _removeAgentActiveStake(stake.agentWallet, stake.stakeId);
+        }
+        // #3544: an UNBONDING stake keeps its status -- completeUnbonding
+        // still pays out stake.amount (now reduced), so the slash lands
+        // without rerouting the exit through withdrawSlashedStake. Both list
+        // entries were already removed at unbond time.
         _updateAgentMetrics(stake.agentWallet, slashAmount, false);
         _updateStakingPool(stake.agentWallet, stake.staker, slashAmount, false);
     }
@@ -1450,7 +1508,10 @@ contract AgentStaking is Ownable, ReentrancyGuard, Pausable, EIP712 {
             uint256 stakeId = stakesForAgent[i];
             Stake storage stake = stakes[stakeId];
 
-            if (stake.status == StakeStatus.ACTIVE && stake.amount > 0) {
+            // #3544: UNBONDING stakes stay slashable -- otherwise a staker
+            // past its lock could front-run a report with unbondStake and
+            // exit at full value while every slash path skipped the stake.
+            if ((stake.status == StakeStatus.ACTIVE || stake.status == StakeStatus.UNBONDING) && stake.amount > 0) {
                 uint256 slashAmount = _applySlash(stake, _slashingPercentage);
                 slashedTotal += slashAmount;
 
@@ -1554,7 +1615,17 @@ contract AgentStaking is Ownable, ReentrancyGuard, Pausable, EIP712 {
             // phantom balance the staker could unbond a second time.
             if (stake.status != StakeStatus.SLASHED) revert StakeNoLongerSlashed();
             stake.status = StakeStatus.ACTIVE;
+            // #3534: re-add to the global list the slash removed -- the
+            // per-agent list alone would leave getActiveStakes() short.
+            _addActiveStakeId(_stakeId);
             _addAgentActiveStake(stake.agentWallet, _stakeId);
+            // #3540: slashProgress only moves forward through agentStakes, so
+            // without this re-append the reinstated stake sits below the cursor
+            // and no future checkAndSlashAgent/reportMaliciousAgent/
+            // continueSlashing round ever reaches it again. Appending also
+            // keeps round-endIndex snapshot semantics: a round already open
+            // does not include it, the next one does.
+            agentStakes[stake.agentWallet].push(_stakeId);
             emit SlashAppealApproved(_stakeId);
         } else {
             emit SlashAppealRejected(_stakeId);
@@ -1833,8 +1904,11 @@ contract AgentStaking is Ownable, ReentrancyGuard, Pausable, EIP712 {
 
         metrics.lastUpdateTime = block.timestamp;
 
-        // Calculate new tier
-        PerformanceTier newTier = _calculateAgentTier(_agentWallet);
+        // Calculate new tier from the real score (#3546): tierScore stores
+        // the computed score, not the bucket floor.
+        uint256 score = _agentScore(_agentWallet);
+        metrics.tierScore = score;
+        PerformanceTier newTier = _tierFromScore(score);
         PerformanceTier oldTier = metrics.currentTier;
 
         if (newTier != oldTier) {

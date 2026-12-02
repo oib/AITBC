@@ -150,9 +150,10 @@ def _pending_eth_reserve(
     # #3367: buyer ETH committed to matched trades is owed even while no
     # settlement row exists yet (no payout address, unlinked trade,
     # match-to-row window) and while the row sits outside the reserve
-    # statuses (refund lane, 'failed'). The exchange-side trades sum
-    # covers every non-terminal settlement_state; trades already inside
-    # the row reserve are skipped there so nothing counts twice.
+    # statuses (the refund lane). The exchange-side trades sum covers every
+    # settlement_state whose commitment is still held — post-#3366 'failed'
+    # releases it like 'refunded' — and trades already inside the row
+    # reserve are skipped there so nothing counts twice.
     committed_sum = _reserve_term(
         "exchange_committed_trades",
         exchange_committed_unsettled_eth,

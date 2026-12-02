@@ -6,14 +6,22 @@ migrated from flat app/domain/ in v0.5.14.
 
 from coordinator_api.contexts.infrastructure.domain.job import Job
 from coordinator_api.contexts.infrastructure.domain.job_receipt import JobReceipt
-from coordinator_api.contexts.infrastructure.domain.miner import Miner
+from coordinator_api.contexts.infrastructure.domain.miner import (
+    PROVIDER_KINDS,
+    Miner,
+    derive_provider_kind,
+    resolve_provider_kind,
+)
 from coordinator_api.contexts.infrastructure.domain.user import Transaction, User, Wallet
 
 __all__ = [
     "Job",
     "JobReceipt",
     "Miner",
+    "PROVIDER_KINDS",
     "Transaction",
     "User",
     "Wallet",
+    "derive_provider_kind",
+    "resolve_provider_kind",
 ]

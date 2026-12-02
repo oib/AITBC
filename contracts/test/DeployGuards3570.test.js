@@ -16,14 +16,17 @@ const here = path.dirname(fileURLToPath(import.meta.url));
 const read = (p) => fs.readFileSync(path.resolve(here, "..", p), "utf8");
 
 const script = read("scripts/deploy-money-sepolia.js");
+// #3514 moved the pure plan/post-deploy builders into deploy-money-sepolia-lib.js;
+// source-grep pins for postDeployCalls must read the lib, exec-flow pins stay on script.
+const lib = read("scripts/deploy-money-sepolia-lib.js");
 const contract = read("contracts/ZKReceiptVerifier.sol");
 const record = JSON.parse(read("deployments-money-sepolia.json"));
 
 describe("#3570 ZKReceiptVerifier admin handover", function () {
   it("postDeployCalls strips the deployer and setAdmin(owner) for ZKReceiptVerifier", function () {
-    const iAdd = script.indexOf('case "ZKReceiptVerifier"');
-    const iRemove = script.indexOf('removeAuthorizedVerifier", args: [deployerAddress]', iAdd);
-    const iSetAdmin = script.indexOf('setAdmin", args: [env.owner]', iAdd);
+    const iAdd = lib.indexOf('case "ZKReceiptVerifier"');
+    const iRemove = lib.indexOf('removeAuthorizedVerifier", args: [deployerAddress]', iAdd);
+    const iSetAdmin = lib.indexOf('setAdmin", args: [env.owner]', iAdd);
     expect(iAdd, "ZKReceiptVerifier postDeployCalls case").to.be.greaterThan(-1);
     expect(iRemove, "removeAuthorizedVerifier(deployer)").to.be.greaterThan(iAdd);
     expect(iSetAdmin, "setAdmin(owner)").to.be.greaterThan(iRemove);
