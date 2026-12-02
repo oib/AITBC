@@ -136,6 +136,34 @@ class PaymentReleaseMixin(PaymentCoreMixin):
             logger.warning("Spot-check scheduling failed for disputed job %s: %s", job.id, e)
         return True
 
+    @staticmethod
+    def _evidence_from_shadow(job_id: str, shadow: Job | None) -> dict[str, Any] | None:
+        """Extract spot-check evidence from a shadow job row (#3866 shared by
+        the single-job and batch evidence lookups)."""
+        if not shadow:
+            return None
+        shadow_constraints = shadow.constraints or {}
+        if not shadow_constraints.get("shadow_mode"):
+            return None
+
+        result = shadow_constraints.get("spot_check_result")
+        if not result or not isinstance(result, dict):
+            return None
+
+        # Verify the record is actually for this shadow job and the original.
+        if result.get("spot_check_job_id") != shadow.id:
+            return None
+        if result.get("original_job_id") != job_id:
+            return None
+
+        return {
+            "match": result.get("match"),
+            "original_output_hash": result.get("original_output_hash"),
+            "spot_output_hash": result.get("spot_output_hash"),
+            "spot_check_job_id": result.get("spot_check_job_id"),
+            "completed_at": result.get("completed_at"),
+        }
+
     def get_dispute_evidence(self, job_id: str) -> dict[str, Any] | None:
         """Return spot-check evidence for a disputed job, if any (A-1 / S-3).
 
@@ -151,8 +179,6 @@ class PaymentReleaseMixin(PaymentCoreMixin):
         if job is None:
             return None
 
-        from sqlmodel import select
-
         # Find the completed shadow re-run created by SpotCheckService.
         shadow = (
             self.session.execute(
@@ -164,29 +190,48 @@ class PaymentReleaseMixin(PaymentCoreMixin):
             .scalars()
             .first()
         )
-        if not shadow:
-            return None
-        shadow_constraints = shadow.constraints or {}
-        if not shadow_constraints.get("shadow_mode"):
-            return None
+        return self._evidence_from_shadow(job.id, shadow)
 
-        result = shadow_constraints.get("spot_check_result")
-        if not result or not isinstance(result, dict):
-            return None
+    def get_dispute_evidence_map(self, job_ids: list[str]) -> dict[str, dict[str, Any]]:
+        """Batched ``get_dispute_evidence`` (#3866 MEM-ADMIN-ADJUDICATE-1).
 
-        # Verify the record is actually for this shadow job and the original.
-        if result.get("spot_check_job_id") != shadow.id:
-            return None
-        if result.get("original_job_id") != job.id:
-            return None
+        One shadow-job query covers the whole id set instead of one query per
+        job. Returns ``{job_id: evidence}`` only for jobs that have usable
+        evidence; callers treat a missing key exactly like a ``None`` from
+        ``get_dispute_evidence``. Like the single-job path, only completed,
+        server-created shadow jobs whose ``spot_check_result`` verifies
+        against this shadow and the original are trusted.
+        """
+        if not job_ids:
+            return {}
 
-        return {
-            "match": result.get("match"),
-            "original_output_hash": result.get("original_output_hash"),
-            "spot_output_hash": result.get("spot_output_hash"),
-            "spot_check_job_id": result.get("spot_check_job_id"),
-            "completed_at": result.get("completed_at"),
-        }
+        # Latest completed shadow per original job: order globally by
+        # requested_at desc and keep the first shadow seen for each
+        # ``spot_check_for`` — the same row the single-job query's
+        # ``.first()`` would pick.
+        shadows = (
+            self.session.execute(
+                select(Job)
+                .where(Job.constraints["spot_check_for"].as_string().in_(job_ids))
+                .where(Job.state == "COMPLETED")
+                .order_by(Job.requested_at.desc())  # type: ignore[attr-defined]
+            )
+            .scalars()
+            .all()
+        )
+        wanted = set(job_ids)
+        latest_shadow: dict[str, Job] = {}
+        for shadow in shadows:
+            original_id = (shadow.constraints or {}).get("spot_check_for")
+            if original_id in wanted and original_id not in latest_shadow:
+                latest_shadow[original_id] = shadow
+
+        evidence: dict[str, dict[str, Any]] = {}
+        for job_id in wanted:
+            entry = self._evidence_from_shadow(job_id, latest_shadow.get(job_id))
+            if entry is not None:
+                evidence[job_id] = entry
+        return evidence
 
     def _get_receipt_of_record(self, job: Job | None) -> dict[str, Any] | None:
         """Return the canonical receipt for a job.
