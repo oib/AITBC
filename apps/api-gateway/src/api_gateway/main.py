@@ -29,9 +29,9 @@ from aitbc.middleware import (
 )
 
 try:
+    from limits.storage import MemoryStorage
     from slowapi import Limiter
     from slowapi.errors import RateLimitExceeded
-    from slowapi.util import get_remote_address
 
     SLOWAPI_AVAILABLE = True
 except ImportError:
@@ -41,11 +41,7 @@ except ImportError:
         def limit(self, limit: str) -> object:
             return lambda func: func
 
-    def _dummy_get_remote_address(request: Request) -> str:
-        return "unknown"
-
     Limiter = _DummyLimiter  # type: ignore[assignment,misc]
-    get_remote_address = _dummy_get_remote_address
 configure_logging(level="INFO", service_name="api-gateway", to_file=True)
 logger = get_logger(__name__)
 
@@ -63,7 +59,59 @@ _OPS_ERRORS = (
 )
 
 if SLOWAPI_AVAILABLE:
-    limiter: Limiter | None = Limiter(key_func=get_remote_address)
+
+    class _BoundedMemoryStorage(MemoryStorage):
+        """slowapi ``memory://`` storage keeps one dict entry per distinct key
+        with no ceiling — an authenticated caller rotating source addresses
+        grew it without bound (MEM-APIGW-RESP-1, #3900). Registered under its
+        own scheme so ``storage_from_string`` resolves it; same bound and
+        evict-expired-then-oldest policy as ``_PreAuthIpLimiter`` (#3692).
+        """
+
+        STORAGE_SCHEME = ["aitbc-bounded-memory"]
+        _MAX_KEYS = 100_000
+        _PRUNE_INTERVAL = 60.0
+
+        def _bound_keys(self) -> None:
+            if len(self.storage) < self._MAX_KEYS:
+                return
+            # Same #3692 lesson as _PreAuthIpLimiter: never scan the whole
+            # expiry table per request — prune expired entries at most once
+            # per interval, then evict oldest-inserted until the bound holds.
+            now = time.time()
+            last_prune = getattr(self, "_last_prune", 0.0)
+            if now - last_prune >= self._PRUNE_INTERVAL:
+                for key in [k for k, expiry in self.expirations.items() if expiry <= now]:
+                    self.storage.pop(key, None)
+                    self.expirations.pop(key, None)
+                    self.locks.pop(key, None)
+                    self.events.pop(key, None)
+                self._last_prune = now
+            while len(self.storage) >= self._MAX_KEYS:
+                oldest = next(iter(self.storage))
+                self.storage.pop(oldest, None)
+                self.expirations.pop(oldest, None)
+                self.locks.pop(oldest, None)
+                self.events.pop(oldest, None)
+
+        def incr(self, key: str, expiry: float, amount: int = 1) -> int:
+            self._bound_keys()
+            return super().incr(key, expiry, amount)
+
+        def acquire_entry(self, key: str, limit: int, expiry: int, amount: int = 1) -> bool:
+            self._bound_keys()
+            return super().acquire_entry(key, limit, expiry, amount)
+
+    def _post_auth_bucket_key(request: Request) -> str:
+        """Post-auth limiter bucket — the same post-realip, /64-normalized
+        client key the pre-auth limiter uses (#3692). Raw-address keying let
+        IPv6 source rotation mint a fresh rate window AND a fresh storage key
+        per address (MEM-APIGW-RESP-1, #3900); ``_preauth_bucket_key`` is
+        resolved at call time, long after this def executes.
+        """
+        return _preauth_bucket_key(request.client.host) if request.client else "unknown"
+
+    limiter: Limiter | None = Limiter(key_func=_post_auth_bucket_key, storage_uri="aitbc-bounded-memory://")
 else:
     limiter = None
 
