@@ -31,6 +31,10 @@
  *   ESCROW_ARBITERS            - comma-separated authorizeArbiter each.
  *   ESCROW_ORACLE_THRESHOLD    - setOracleVerificationThreshold (1..10).
  *   ESCROW_ORACLE_DELAY        - setOracleVerificationDelay (seconds).
+ *   ESCROW_SERVICE_ADDRESS      - resume: attach to an already-deployed
+ *                                EscrowService instead of deploying anew
+ *                                (used when a prior --live deployed but
+ *                                died before the post-deploy calls).
  *   MONEY_DEPLOY_RECORD        - record path override (default
  *                                contracts/deployments-money-sepolia.json).
  *   AITBC_DEPLOY_COMMIT / AITBC_DEPLOY_NOTE - record stamps.
@@ -113,14 +117,21 @@ function gitCommit() {
 /** #3654 parity: skip authorizations already in place on resume. */
 async function authorizationInPlace(call, c) {
   const arg = call.args[0];
-  switch (call.fn) {
-    case "authorizeOracle":
-      return c.authorizedOracles(arg);
-    case "authorizeArbiter":
-      return c.authorizedArbiters(arg);
-    default:
-      return false;
+  // Load-balanced public RPCs can serve pre-deploy state (empty returndata)
+  // right after the deploy receipt — retry before believing "not in place".
+  let result;
+  for (let i = 0; i < 5; i++) {
+    try {
+      result = await (call.fn === "authorizeOracle"
+        ? c.authorizedOracles(arg)
+        : c.authorizedArbiters(arg));
+      break;
+    } catch (e) {
+      if (i === 4) throw e;
+      await new Promise((r) => setTimeout(r, 3000));
+    }
   }
+  return result;
 }
 
 async function main() {
@@ -222,13 +233,26 @@ async function main() {
     throw lastErr;
   };
 
-  const Factory = await ethers.getContractFactory("EscrowService", deployer);
-  const tx = await Factory.deploy(paymentToken, aiPowerRental, paymentProcessor);
-  await tx.waitForDeployment();
-  const address = await tx.getAddress();
-  const txHash = tx.deploymentTransaction()?.hash || null;
-  const contract = await ethers.getContractAt("EscrowService", address, deployer);
-  console.log(`EscrowService deployed: ${address} (${txHash})`);
+  const existing = process.env.ESCROW_SERVICE_ADDRESS;
+  let address;
+  let txHash = process.env.ESCROW_DEPLOY_TXHASH || null;
+  let contract;
+  if (existing) {
+    if (!ethers.isAddress(existing)) {
+      throw new Error(`ESCROW_SERVICE_ADDRESS is not a valid address: ${existing}`);
+    }
+    address = ethers.getAddress(existing);
+    contract = await ethers.getContractAt("EscrowService", address, deployer);
+    console.log(`EscrowService resume: attaching to ${address}`);
+  } else {
+    const Factory = await ethers.getContractFactory("EscrowService", deployer);
+    const tx = await Factory.deploy(paymentToken, aiPowerRental, paymentProcessor);
+    await tx.waitForDeployment();
+    address = await tx.getAddress();
+    txHash = tx.deploymentTransaction()?.hash || null;
+    contract = await ethers.getContractAt("EscrowService", address, deployer);
+    console.log(`EscrowService deployed: ${address} (${txHash})`);
+  }
 
   // Authorisations while the deployer still owns — idempotent on resume.
   for (const call of calls) {
