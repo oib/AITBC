@@ -199,6 +199,13 @@ def _canonical_cell(value: Any) -> str:
 
 DIGEST_LEN = 16
 
+# Rows per fetch batch inside ``table_digest`` — bounds the raw-row
+# transient to one batch while the canonical strings are built. The
+# fingerprint is consensus-committed (aux_state_root), so the sorted
+# canonical strings must still all be resident for the byte-identical
+# digest; only the *raw* rows are streamed (#3871).
+_DIGEST_FETCH_BATCH = 1024
+
 
 def table_digest(conn: _DbConn, table: str) -> dict[str, Any]:
     """Committed canonical digest of one table: rows, kept columns and a
@@ -211,10 +218,19 @@ def table_digest(conn: _DbConn, table: str) -> dict[str, Any]:
     keep = [c for c in cols if not drop(c)]
     skipped = [c for c in cols if drop(c)]
     quoted = ", ".join(f'"{c}"' for c in keep)
-    # quoted identifiers from PRAGMA table_info over a fixed table list
-    rows = conn.execute(f'SELECT {quoted} FROM "{table}"').fetchall()  # nosec
-    rows = [tuple(_canonical_cell_value(v) for v in row) for row in rows]
-    canonical_rows = sorted("\x1f".join(_canonical_cell(v) for v in row) for row in rows)
+    # quoted identifiers from PRAGMA table_info over a fixed table list.
+    # Stream the rows and canonicalize each straight to its digest string —
+    # the previous fetchall()+tuple-list held every raw row AND every
+    # canonicalized tuple at once on top of the string list (#3871).
+    cursor = conn.execute(f'SELECT {quoted} FROM "{table}"')  # nosec
+    canonical_rows: list[str] = []
+    while True:
+        batch = cursor.fetchmany(_DIGEST_FETCH_BATCH)
+        if not batch:
+            break
+        for row in batch:
+            canonical_rows.append("\x1f".join(_canonical_cell(_canonical_cell_value(v)) for v in row))
+    canonical_rows.sort()
     h = hashlib.sha256()
     h.update(table.encode())
     h.update(b"\x00")
@@ -223,7 +239,7 @@ def table_digest(conn: _DbConn, table: str) -> dict[str, Any]:
     for row in canonical_rows:
         h.update(row.encode())
         h.update(b"\x1e")
-    return {"rows": len(rows), "digest": h.hexdigest()[:DIGEST_LEN], "skipped_cols": skipped}
+    return {"rows": len(canonical_rows), "digest": h.hexdigest()[:DIGEST_LEN], "skipped_cols": skipped}
 
 
 def committed_fingerprint(conn: _DbConn, block_version: int | None = None, deadline: float | None = None) -> dict[str, Any]:
