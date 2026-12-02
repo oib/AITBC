@@ -3,7 +3,9 @@
 import os
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
+from typing import Any
 
+from sqlalchemy import event
 from sqlalchemy.ext.asyncio import AsyncSession, create_async_engine
 
 from aitbc.aitbc_logging import get_logger
@@ -31,6 +33,22 @@ if DATABASE_URL.startswith("sqlite"):
         os.makedirs(db_dir, exist_ok=True)
         logger.info("Created database directory: %s", db_dir)
 engine = create_async_engine(DATABASE_URL, echo=False, pool_size=10, max_overflow=20, pool_pre_ping=True, pool_recycle=3600)
+
+
+if engine.dialect.name == "sqlite":
+    # MEM-SQLITE-PRAGMA-RESIDUAL-1 (#3909): WAL + busy_timeout parity with the
+    # #3869 recipe — without it pooled aiosqlite connections ran the rollback
+    # journal with pysqlite's ~5s default busy wait. Listeners go on the
+    # sync_engine: AsyncEngine rejects async "connect" events.
+    @event.listens_for(engine.sync_engine, "connect")
+    def _apply_sqlite_pragmas(dbapi_conn: Any, _record: Any) -> None:
+        cursor = dbapi_conn.cursor()
+        try:
+            cursor.execute("PRAGMA journal_mode=WAL")
+            cursor.execute("PRAGMA synchronous=NORMAL")
+            cursor.execute("PRAGMA busy_timeout=30000")
+        finally:
+            cursor.close()
 
 
 async def init_db() -> None:

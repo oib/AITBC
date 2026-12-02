@@ -39,6 +39,11 @@ class SQLiteLedgerAdapter:
 
     def _connect(self) -> sqlite3.Connection:
         conn = sqlite3.connect(self._db_path)
+        # MEM-SQLITE-PRAGMA-RESIDUAL-1 (#3909): WAL + busy_timeout parity with
+        # the #3869 recipe — the ledger mock shares files with live writers.
+        conn.execute("PRAGMA journal_mode=WAL")
+        conn.execute("PRAGMA synchronous=NORMAL")
+        conn.execute("PRAGMA busy_timeout=30000")
         conn.row_factory = sqlite3.Row
         return conn
 

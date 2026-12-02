@@ -57,6 +57,11 @@ class DailyLedger:
             # open write transaction holding the lock (that deadlocked admit).
             conn = sqlite3.connect(self._path, timeout=10, isolation_level=None)
             conn.execute("PRAGMA busy_timeout=10000")
+            # MEM-SQLITE-PRAGMA-RESIDUAL-1 (#3909): WAL + synchronous=NORMAL —
+            # busy_timeout was already tuned for the admit-lock protocol;
+            # the journal mode was still the rollback default.
+            conn.execute("PRAGMA journal_mode=WAL")
+            conn.execute("PRAGMA synchronous=NORMAL")
             self._local.conn = conn
         return conn
 

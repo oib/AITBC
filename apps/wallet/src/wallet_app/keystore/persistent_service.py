@@ -181,10 +181,23 @@ class PersistentKeystoreService:
             self._init_database()
             self._initialized = True
 
+    def _connect(self) -> sqlite3.Connection:
+        """Open a keystore connection with the #3869 pragma recipe (#3909).
+
+        WAL + busy_timeout=30000 + synchronous=NORMAL on every connection —
+        the keystore sees concurrent readers/writers and the rollback
+        journal + 5s default surfaced "database is locked" early.
+        """
+        conn = sqlite3.connect(self.db_path)
+        conn.execute("PRAGMA journal_mode=WAL")
+        conn.execute("PRAGMA synchronous=NORMAL")
+        conn.execute("PRAGMA busy_timeout=30000")
+        return conn
+
     def _init_database(self) -> None:
         """Initialize database schema"""
         with self._lock:
-            conn = sqlite3.connect(self.db_path)
+            conn = self._connect()
             # The keystore holds encrypted private keys; sqlite creates it with the
             # process umask (commonly 0644), leaving it readable by every local user.
             # Restrict to owner-only as soon as it exists.
@@ -231,7 +244,7 @@ class PersistentKeystoreService:
         """List all wallet IDs"""
         self._ensure_initialized()
         with self._lock:
-            conn = sqlite3.connect(self.db_path)
+            conn = self._connect()
             try:
                 cursor = conn.execute("SELECT wallet_id FROM wallets ORDER BY created_at DESC")
                 return [row[0] for row in cursor.fetchall()]
@@ -242,7 +255,7 @@ class PersistentKeystoreService:
         """List all wallet records"""
         self._ensure_initialized()
         with self._lock:
-            conn = sqlite3.connect(self.db_path)
+            conn = self._connect()
             try:
                 cursor = conn.execute("""
                     SELECT wallet_id, public_key, salt, nonce, ciphertext, metadata, created_at, updated_at
@@ -267,7 +280,7 @@ class PersistentKeystoreService:
 
     def _get_wallet_unlocked(self, wallet_id: str) -> WalletRecord | None:
         """Get wallet record by ID (internal method, assumes caller holds lock)"""
-        conn = sqlite3.connect(self.db_path)
+        conn = self._connect()
         try:
             cursor = conn.execute(
                 """
@@ -389,7 +402,7 @@ class PersistentKeystoreService:
             metadata_map.setdefault("key_scheme", "secp256k1")
             now = datetime.now(UTC).isoformat()
 
-            conn = sqlite3.connect(self.db_path)
+            conn = self._connect()
             try:
                 try:
                     conn.execute(
@@ -485,7 +498,7 @@ class PersistentKeystoreService:
         # threading.Lock is not reentrant.
         self._ensure_initialized()
         with self._lock:
-            conn = sqlite3.connect(self.db_path)
+            conn = self._connect()
             try:
                 # Delete access logs first
                 conn.execute("DELETE FROM wallet_access_log WHERE wallet_id = ?", (wallet_id,))
@@ -844,7 +857,7 @@ class PersistentKeystoreService:
         # Outside the lock: _ensure_initialized -> _init_database acquires it.
         self._ensure_initialized()
         with self._lock:
-            conn = sqlite3.connect(self.db_path)
+            conn = self._connect()
             try:
                 now = datetime.now(UTC).isoformat()
                 metadata_json = json.dumps(metadata)
@@ -866,7 +879,7 @@ class PersistentKeystoreService:
     def _log_access(self, wallet_id: str, action: str, success: bool, ip_address: str | None = None) -> None:
         """Log wallet access for audit trail"""
         with self._lock:
-            conn = sqlite3.connect(self.db_path)
+            conn = self._connect()
             try:
                 now = datetime.now(UTC).isoformat()
                 conn.execute(
@@ -894,7 +907,7 @@ class PersistentKeystoreService:
     def get_access_log(self, wallet_id: str, limit: int = 50) -> list[dict[str, Any]]:
         """Get access log for a wallet"""
         with self._lock:
-            conn = sqlite3.connect(self.db_path)
+            conn = self._connect()
             try:
                 cursor = conn.execute(
                     """
@@ -919,7 +932,7 @@ class PersistentKeystoreService:
         # Outside the lock: _ensure_initialized -> _init_database acquires it.
         self._ensure_initialized()
         with self._lock:
-            conn = sqlite3.connect(self.db_path)
+            conn = self._connect()
             try:
                 # Timestamps are stored as ISO-8601 with 'T'/offset; comparing
                 # them against SQLite's 'YYYY-MM-DD HH:MM:SS' datetime('now')
@@ -963,7 +976,7 @@ class PersistentKeystoreService:
         self._ensure_initialized()
         try:
             with self._lock:
-                conn = sqlite3.connect(self.db_path)
+                conn = self._connect()
                 backup_conn = sqlite3.connect(backup_path)
                 conn.backup(backup_conn)
                 conn.close()
@@ -981,7 +994,7 @@ class PersistentKeystoreService:
     def verify_integrity(self) -> dict[str, Any]:
         """Verify database integrity"""
         with self._lock:
-            conn = sqlite3.connect(self.db_path)
+            conn = self._connect()
             try:
                 # Run integrity check
                 result = conn.execute("PRAGMA integrity_check").fetchall()
