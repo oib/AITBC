@@ -696,11 +696,31 @@ class WebsocketGossipBackend(GossipBackend):
                 self._schedule_reconnect(topic)
 
     async def _cleanup(self, topic: str) -> None:
-        async with self._connect_lock(topic):
+        lock = self._connect_lock(topic)
+        async with lock:
             await self._cleanup_websocket_unsafe(topic)
+            # #3835 (MEM-GOSSIP-TOPIC-STATE-1): drop the per-topic connect
+            # lock once the topic is fully unsubscribed so distinct topics
+            # do not accumulate lock objects for the process lifetime.
+            # Deleting the dict entry is safe even if another task still
+            # holds this lock object — ``async with`` keeps working on the
+            # held object; the only hazard is a *queued* acquirer: it holds
+            # a reference to the popped lock while new callers get a fresh
+            # one, which would break mutual exclusion for
+            # ``_ensure_connection_unsafe``. ``asyncio.Lock._waiters`` holds
+            # every blocked acquirer (a woken waiter's future stays in the
+            # deque until it resumes), so an empty/dequeued-only-cancelled
+            # waiter list means no other task can still reach this object.
+            # Between this check and the ``async with`` release there is no
+            # await, so no new acquirer can slip in.
+            waiters = getattr(lock, "_waiters", None)
+            has_waiters = waiters is not None and any(not w.cancelled() for w in waiters)
+            if self._connect_locks.get(topic) is lock and not has_waiters:
+                self._connect_locks.pop(topic, None)
         async with self._lock:
             self._queues.pop(topic, None)
             self._ref_counts.pop(topic, None)
+            self._reconnect_backoff.pop(topic, None)
 
     async def publish(self, topic: str, message: Any) -> None:
         if not self._running:

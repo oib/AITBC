@@ -176,3 +176,30 @@ async def test_unsubscribe_removes_only_its_own_queue() -> None:
     sub2.close()
     await asyncio.sleep(0.05)
     assert TOPIC not in backend._queues
+
+
+@pytest.mark.asyncio
+async def test_unsubscribe_drops_per_topic_state_dicts() -> None:
+    """#3835 (MEM-GOSSIP-TOPIC-STATE-1): subscribe→unsubscribe must not leave
+    per-topic entries in ``_connect_locks``/``_reconnect_backoff`` — the
+    unauthenticated public-topic subscribe path made those dicts grow per
+    distinct topic for the process lifetime."""
+    backend = WebsocketGossipBackend("ws://127.0.0.1:1/rpc/gossip/ws")
+    backend._running = True
+
+    async def _no_connect_unsafe(topic: str) -> None:
+        # Mirror the real _ensure_connection_unsafe tail: a successful
+        # (re)connect seeds the backoff entry.
+        backend._reconnect_backoff[topic] = 0.5
+
+    backend._ensure_connection_unsafe = _no_connect_unsafe  # type: ignore[method-assign]
+    sub = await backend.subscribe(TOPIC, max_queue_size=10)
+    # The real subscribe path populates the connect lock via _ensure_connection.
+    assert TOPIC in backend._connect_locks
+    assert TOPIC in backend._reconnect_backoff
+    sub.close()
+    await asyncio.sleep(0.05)
+    assert TOPIC not in backend._queues
+    assert TOPIC not in backend._ref_counts
+    assert TOPIC not in backend._connect_locks
+    assert TOPIC not in backend._reconnect_backoff
