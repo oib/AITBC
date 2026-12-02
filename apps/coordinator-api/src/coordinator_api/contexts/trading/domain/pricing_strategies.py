@@ -9,6 +9,10 @@ from decimal import Decimal
 from enum import StrEnum
 from typing import Any
 
+# #3882: bound the dormant StrategyOptimizer per-strategy history lists —
+# optimize_strategy appended one entry per call with no cap.
+_MAX_STRATEGY_PERFORMANCE_ENTRIES = 500
+
 
 class PricingStrategy(StrEnum):
     """Dynamic pricing strategy types"""
@@ -517,6 +521,7 @@ class StrategyOptimizer:
             self.performance_history[strategy_id] = []
 
         self.performance_history[strategy_id].append({"timestamp": datetime.now(UTC), "performance": performance_data})
+        self.performance_history[strategy_id] = self.performance_history[strategy_id][-_MAX_STRATEGY_PERFORMANCE_ENTRIES:]
 
         # Apply optimization rules
         optimized_config = self._apply_optimization_rules(strategy_config, performance_data)

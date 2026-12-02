@@ -29,6 +29,13 @@ from starlette.concurrency import run_in_threadpool
 
 logger = get_logger(__name__)
 
+# #3882: bound the per-profile performance_history JSON column — every
+# metrics POST appended via whole-column rewrite and grew forever.
+# calculate_improvement_trends only reads the last two entries; 500 keeps
+# ample trend history while capping the row. Same pattern as the sibling
+# AgentTrustScore._MAX_VIOLATION_HISTORY=50 cap.
+_MAX_PERFORMANCE_HISTORY = 500
+
 
 class MetaLearningEngine:
     """Advanced meta-learning system for rapid skill acquisition"""
@@ -739,7 +746,7 @@ class AgentPerformanceService:
             # columns is not change-tracked and would silently not persist
             profile.performance_metrics = {**profile.performance_metrics, **new_metrics}
             history_entry = {"timestamp": datetime.now(UTC).isoformat(), "metrics": new_metrics, "context": task_context or {}}
-            profile.performance_history = [*profile.performance_history, history_entry]
+            profile.performance_history = [*profile.performance_history, history_entry][-_MAX_PERFORMANCE_HISTORY:]
             profile.overall_score = self.calculate_overall_score(profile.performance_metrics)
             profile.improvement_trends = self.calculate_improvement_trends(profile.performance_history)
             profile.updated_at = datetime.now(UTC)

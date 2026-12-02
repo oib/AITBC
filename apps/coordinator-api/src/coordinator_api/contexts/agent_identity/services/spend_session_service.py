@@ -6,7 +6,7 @@ from datetime import UTC, datetime
 from decimal import Decimal
 from uuid import uuid4
 
-from sqlalchemy import desc, update
+from sqlalchemy import delete, desc, update
 from sqlmodel import Session, select
 
 from aitbc.aitbc_logging import get_logger
@@ -15,6 +15,17 @@ from ..domain.agent_identity import AgentSpendSession, WalletAuditLog
 from ..domain.spend_policy import ALLOWED_PERMISSIONS, SpendSessionCapError
 
 logger = get_logger(__name__)
+
+# #3882: bound the two unbounded surfaces in this service.
+# ``list_sessions`` returned every row per agent; cap the page at the most
+# recent sessions (response stays a plain list — callers page by recency).
+_MAX_LISTED_SESSIONS = 200
+# ``_audit`` appends a permanent WalletAuditLog row per session op with no
+# retention anywhere. Count-based prune-on-write: after each audit insert,
+# delete the agent's rows beyond the newest _MAX_AUDIT_ROWS_PER_AGENT.
+# Count-based (not age-based) because audit value concentrates in recent
+# ops and a quiet agent's old rows cost nothing until it acts again.
+_MAX_AUDIT_ROWS_PER_AGENT = 500
 
 
 def _validate_cap_ait(cap_ait: Decimal) -> None:
@@ -69,6 +80,30 @@ class SpendSessionService:
             ref=ref,
         )
         self.session.add(row)
+        self._prune_audit_log(agent_id)
+
+    def _prune_audit_log(self, agent_id: str) -> None:
+        """Keep only the newest ``_MAX_AUDIT_ROWS_PER_AGENT`` audit rows (#3882).
+
+        Runs inside ``_audit`` on every session op — the autoflush before
+        the DELETE makes the just-added row visible to the keep-subquery,
+        and its fresh ``created_at`` puts it inside the retained window.
+        """
+        # Table columns, not ORM attributes: sqlmodel fields type as plain
+        # python types for mypy, so .not_in/.desc on them fail the ratchet.
+        tbl = WalletAuditLog.__table__  # type: ignore[attr-defined]
+        keep = (
+            select(tbl.c.id)
+            .where(tbl.c.agent_id == agent_id)
+            .order_by(desc(tbl.c.created_at), desc(tbl.c.id))
+            .limit(_MAX_AUDIT_ROWS_PER_AGENT)
+        )
+        self.session.execute(
+            delete(WalletAuditLog).where(
+                tbl.c.agent_id == agent_id,
+                tbl.c.id.not_in(keep.scalar_subquery()),
+            )
+        )
 
     def create_session(
         self,
@@ -104,7 +139,9 @@ class SpendSessionService:
         if not include_revoked:
             stmt = stmt.where(AgentSpendSession.revoked_at.is_(None))  # type: ignore[union-attr]
         return list(
-            self.session.exec(stmt.order_by(desc(AgentSpendSession.created_at))).all()  # type: ignore[arg-type]
+            self.session.exec(
+                stmt.order_by(desc(AgentSpendSession.created_at)).limit(_MAX_LISTED_SESSIONS)  # type: ignore[arg-type]
+            ).all()
         )
 
     def revoke_session(self, agent_id: str, session_id: str) -> AgentSpendSession:
