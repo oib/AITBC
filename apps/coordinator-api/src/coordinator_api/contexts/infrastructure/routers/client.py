@@ -347,12 +347,15 @@ def get_job_history(
     if job_type:
         filters["job_type"] = job_type  # type: ignore[assignment]
     try:
-        jobs = service.list_jobs(client_id=user["sub"], limit=limit, offset=offset, **filters)
+        # #3864: list_job_entries/to_list_views keep the megabyte-class Job
+        # JSON columns out of the page query; payload/result are narrowed
+        # (detail endpoint GET /v1/jobs/{id} still returns them in full).
+        entries = service.list_job_entries(client_id=user["sub"], limit=limit, offset=offset, **filters)
         total = service.count_jobs(client_id=user["sub"], **filters)
         return {
-            "items": service.to_views(jobs),
+            "items": service.to_list_views(entries),
             "total": total,
-            "has_more": offset + len(jobs) < total,
+            "has_more": offset + len(entries) < total,
             "limit": limit,
             "offset": offset,
             "from_time": from_time,
@@ -511,12 +514,13 @@ def list_jobs(
             filters["state"] = state
     if job_type:
         filters["job_type"] = job_type  # type: ignore[assignment]
-    jobs = service.list_jobs(client_id=user["sub"], limit=limit, offset=offset, **filters)
+    # #3864: blob-free list projection — see /jobs/history above.
+    entries = service.list_job_entries(client_id=user["sub"], limit=limit, offset=offset, **filters)
     total = service.count_jobs(client_id=user["sub"], **filters)
     return {
-        "items": service.to_views(jobs),
+        "items": service.to_list_views(entries),
         "total": total,
-        "has_more": offset + len(jobs) < total,
+        "has_more": offset + len(entries) < total,
         "limit": limit,
         "offset": offset,
     }

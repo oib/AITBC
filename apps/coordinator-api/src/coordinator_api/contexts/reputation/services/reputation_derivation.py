@@ -79,11 +79,13 @@ fold into the old score.
 
 from __future__ import annotations
 
+from collections.abc import Sequence
 from dataclasses import dataclass, field
 from datetime import UTC, datetime, timedelta
-from typing import Any
+from typing import Any, Protocol
 
 from sqlalchemy import desc, or_
+from sqlalchemy.orm import defer
 from sqlmodel import Session, col, select
 
 from aitbc.aitbc_logging import get_logger
@@ -113,6 +115,41 @@ MIN_SAMPLES = 10
 # Reputation is a recent-history signal, so the subscores evaluate the most
 # recent ``_MAX_PROVIDER_JOBS`` jobs instead.
 _MAX_PROVIDER_JOBS = 10_000
+
+
+class _SubscoreJobRow(Protocol):
+    """The Job attributes the subscore formulas read — nothing else.
+
+    ``Job`` satisfies this structurally; :class:`_ProviderJobRow` is the
+    scalar projection ``_provider_jobs`` actually queries (#3864).
+    """
+
+    state: str
+    payment_id: str | None
+    started_at: datetime | None
+    completed_at: datetime | None
+    payload: dict[str, Any]
+
+
+@dataclass
+class _ProviderJobRow:
+    """Scalar projection of one provider job for the subscore formulas.
+
+    #3864 MEM-JOB-BLOB-MATERIALIZE-1: ``Job`` carries megabyte-class JSON
+    columns (``payload``/``result``/``receipt``/``constraints``/
+    ``energy_quote_snapshot`` — caller-controlled up to the 10 MiB body
+    cap). Derivation reads only ``state``/``payment_id``/the two exec
+    timestamps, plus ``payload["type"]`` to exclude ``gpu_compute`` rentals
+    from ``exec_time`` — so the query extracts that single key in SQL
+    instead of materializing the documents.
+    """
+
+    state: str
+    payment_id: str | None
+    started_at: datetime | None
+    completed_at: datetime | None
+    payload: dict[str, Any] = field(default_factory=dict)
+
 
 # Job.state values that represent an outcome the provider can be judged on.
 # JobState also has QUEUED/RUNNING (not outcomes) and CANCELED (client abort —
@@ -267,7 +304,14 @@ def _resolve_identity(session: Session, provider_key: str) -> ProviderIdentity:
     wallet_like = looks_like_wallet_address(key)
     key_wallet = canonical_address(key) if wallet_like else None
 
-    all_miners = list(session.scalars(select(Miner)).all())
+    # #3864: only id/capabilities/status/last_heartbeat are read below and by
+    # _uptime — defer the extra_metadata JSON blob so the full Miner table
+    # scan does not drag it into memory per request. (the ignore: sqlmodel
+    # types the Mapped column as its python dict type, which defer()'s stub
+    # rejects — same workaround as the queued-job scan in services/jobs.py)
+    all_miners = list(
+        session.scalars(select(Miner).options(defer(Miner.extra_metadata))).all()  # type: ignore[arg-type]
+    )
     by_id = {m.id: m for m in all_miners}
     wallet_to_miners: dict[str, list[str]] = {}
     for m in all_miners:
@@ -317,19 +361,50 @@ def _provider_address_spellings(session: Session, identity: ProviderIdentity, ke
     return {a for a in spellings if any(same_address(a, p) for p in probes)}
 
 
-def _provider_jobs(session: Session, identity: ProviderIdentity, key: str) -> list[Job]:
+def _provider_jobs(session: Session, identity: ProviderIdentity, key: str) -> list[_ProviderJobRow]:
+    """The provider's most recent jobs as a scalar projection (#3864).
+
+    The entity select defers the megabyte-class JSON columns
+    (``payload`` body, ``result``, ``receipt``, ``constraints``,
+    ``energy_quote_snapshot``) so they never leave the database; the only
+    blob field derivation needs — ``payload["type"]`` for ``exec_time``'s
+    ``gpu_compute`` exclusion — is extracted as a scalar column. Each row
+    is then reduced to :class:`_ProviderJobRow`, so nothing downstream can
+    accidentally lazy-load a deferred document.
+    """
     addr_spellings = _provider_address_spellings(session, identity, key)
     conditions = [col(Job.assigned_miner_id).in_(identity.match_miner_ids(key))]
     if addr_spellings:
         conditions.append(col(Job.provider_address).in_(addr_spellings))
-    return list(
-        session.scalars(
-            select(Job).where(or_(*conditions)).order_by(desc(col(Job.requested_at))).limit(_MAX_PROVIDER_JOBS)
-        ).all()
-    )
+    # (the ignores: sqlmodel types these Mapped columns as their python dict
+    # type, which defer()'s stub rejects — same workaround as the
+    # queued-job scan's blob_defers in infrastructure/services/jobs.py)
+    rows = session.execute(
+        select(Job, Job.payload["type"].as_string().label("payload_type"))
+        .options(
+            defer(Job.payload),  # type: ignore[arg-type]
+            defer(Job.result),  # type: ignore[arg-type]
+            defer(Job.receipt),  # type: ignore[arg-type]
+            defer(Job.constraints),  # type: ignore[arg-type]
+            defer(Job.energy_quote_snapshot),  # type: ignore[arg-type]
+        )
+        .where(or_(*conditions))
+        .order_by(desc(col(Job.requested_at)))
+        .limit(_MAX_PROVIDER_JOBS)
+    ).all()
+    return [
+        _ProviderJobRow(
+            state=job.state,
+            payment_id=job.payment_id,
+            started_at=job.started_at,
+            completed_at=job.completed_at,
+            payload={"type": payload_type} if payload_type is not None else {},
+        )
+        for job, payload_type in rows
+    ]
 
 
-def _success_rate(jobs: list[Job]) -> dict[str, Any]:
+def _success_rate(jobs: Sequence[_SubscoreJobRow]) -> dict[str, Any]:
     terminal = [j for j in jobs if (j.state or "").upper() in _TERMINAL_JOB_STATES]
     completed = sum(1 for j in terminal if (j.state or "").upper() == _JOB_STATE_COMPLETED)
     failed = sum(1 for j in terminal if (j.state or "").upper() == "FAILED")
@@ -344,7 +419,7 @@ def _success_rate(jobs: list[Job]) -> dict[str, Any]:
     return _gated_rate(completed, len(terminal), detail)
 
 
-def _settlement_rate(jobs: list[Job], payments: dict[str, JobPayment]) -> dict[str, Any]:
+def _settlement_rate(jobs: Sequence[_SubscoreJobRow], payments: dict[str, JobPayment]) -> dict[str, Any]:
     terminal = 0
     released = 0
     refunded = 0
@@ -378,7 +453,7 @@ def _settlement_rate(jobs: list[Job], payments: dict[str, JobPayment]) -> dict[s
     return _gated_rate(released, terminal, detail)
 
 
-def _exec_time(jobs: list[Job]) -> dict[str, Any]:
+def _exec_time(jobs: Sequence[_SubscoreJobRow]) -> dict[str, Any]:
     durations: list[float] = []
     skipped_rentals = 0
     missing_timestamps = 0

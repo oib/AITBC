@@ -1,8 +1,10 @@
 from __future__ import annotations
 
+import json
 import math
 import os
 
+from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from decimal import Decimal, InvalidOperation
 from typing import Any
@@ -469,6 +471,55 @@ def _runtime_constraints_met(constraints: Constraints, capabilities: dict[str, A
     return True
 
 
+# #3864 MEM-JOB-BLOB-MATERIALIZE-1: the list endpoints (/v1/jobs,
+# /v1/jobs/history, POST /v1/miners/{id}/jobs, miner earnings) used to pull
+# full Job rows — including the megabyte-class JSON columns payload/result/
+# receipt/constraints/energy_quote_snapshot, caller-controlled up to the
+# 10 MiB body cap — for up to 200 rows per call. List views keep every
+# JobView field a list consumer can use by deferring the blob columns and
+# extracting the handful of scalars views read in SQL. Detail endpoints
+# (GET /v1/jobs/{id}, submit/accept/cancel responses, miner dispatch) still
+# load full rows through get_job/to_view/list_jobs.
+# (the ignores below: sqlmodel types these Mapped columns as their python
+# dict type, which defer()'s stub rejects — same workaround as the
+# queued-job scan's blob_defers)
+_JOB_LIST_DEFER_OPTIONS = (
+    defer(Job.payload),  # type: ignore[arg-type]
+    defer(Job.result),  # type: ignore[arg-type]
+    defer(Job.receipt),  # type: ignore[arg-type]
+    defer(Job.constraints),  # type: ignore[arg-type]
+    defer(Job.energy_quote_snapshot),  # type: ignore[arg-type]
+)
+
+
+def _job_json_text(column: Any, key: str) -> Any:
+    """``column[key].as_string()`` with an untyped hop.
+
+    SQLModel exposes the JSON columns to mypy as their python types —
+    ``dict``/``dict | None`` — which rejects ``__getitem__`` even though the
+    mapped JSON comparator supports path extraction at runtime. The seven
+    list-view extras built from this are inlined into ``list_job_entries``'
+    select: mypy cannot expand a starred tuple constant into select()'s
+    overloads.
+    """
+    return column[key].as_string()
+
+
+@dataclass
+class JobListEntry:
+    """One list-endpoint row: the Job entity (blob columns deferred) plus the
+    scalar JSON fields ``to_list_views`` surfaces in place of the documents."""
+
+    job: Job
+    payload_type: str | None = None
+    payload_model: str | None = None
+    zk_status: str | None = None
+    zk_proof: dict[str, Any] | None = None
+    reinvest_status: str | None = None
+    reinvest_stake_id: str | None = None
+    auto_reinvest_pct: str | None = None
+
+
 class JobService:
     def __init__(self, session: Session):
         self.session = session
@@ -584,6 +635,32 @@ class JobService:
         self.get_job(job_id, client_id=client_id)
         return list(self.session.execute(select(JobReceipt).where(JobReceipt.job_id == job_id)).scalars().all())
 
+    def _job_filter_clauses(
+        self,
+        client_id: str | None,
+        assigned_miner_id: str | None,
+        filters: dict[str, Any],
+        *,
+        completed_from: datetime | None = None,
+        completed_to: datetime | None = None,
+    ) -> list[Any]:
+        """WHERE clauses shared by ``list_jobs``, ``list_job_entries`` and
+        ``count_jobs`` so the three can never drift apart."""
+        clauses: list[Any] = []
+        if client_id:
+            clauses.append(Job.client_id == self._resolve_client_id(client_id))
+        if assigned_miner_id:
+            clauses.append(Job.assigned_miner_id == assigned_miner_id)
+        if "state" in filters:
+            clauses.append(Job.state == filters["state"])
+        if "job_type" in filters:
+            clauses.append(Job.payload["type"].as_string() == filters["job_type"])
+        if completed_from:
+            clauses.append(col(Job.completed_at) >= completed_from)
+        if completed_to:
+            clauses.append(col(Job.completed_at) <= completed_to)
+        return clauses
+
     def list_jobs(
         self,
         client_id: str | None = None,
@@ -595,23 +672,87 @@ class JobService:
         **filters: Any,
     ) -> list[Job]:
         """List jobs with optional filtering"""
-        query = select(Job).order_by(Job.requested_at.desc())  # type: ignore[attr-defined]
-        if client_id:
-            query = query.where(Job.client_id == self._resolve_client_id(client_id))
-        if assigned_miner_id:
-            query = query.where(Job.assigned_miner_id == assigned_miner_id)
-        if "state" in filters:
-            query = query.where(Job.state == filters["state"])
-        if "job_type" in filters:
-            query = query.where(Job.payload["type"].as_string() == filters["job_type"])
-        if completed_from:
-            query = query.where(col(Job.completed_at) >= completed_from)
-        if completed_to:
-            query = query.where(col(Job.completed_at) <= completed_to)
+        query = (
+            select(Job)
+            .where(
+                *self._job_filter_clauses(
+                    client_id, assigned_miner_id, filters, completed_from=completed_from, completed_to=completed_to
+                )
+            )
+            .order_by(Job.requested_at.desc())  # type: ignore[attr-defined]
+        )
         query = query.offset(offset)
         if limit is not None:
             query = query.limit(limit)
         return list(self.session.execute(query).scalars().all())
+
+    def list_job_entries(
+        self,
+        client_id: str | None = None,
+        assigned_miner_id: str | None = None,
+        limit: int | None = 20,
+        offset: int = 0,
+        completed_from: datetime | None = None,
+        completed_to: datetime | None = None,
+        **filters: Any,
+    ) -> list[JobListEntry]:
+        """#3864: the same page ``list_jobs`` returns, minus the blob columns.
+
+        Returns :class:`JobListEntry` rows for ``to_list_views`` — the Job
+        entity has ``payload``/``result``/``receipt``/``constraints``/
+        ``energy_quote_snapshot`` deferred so the SQL never selects them,
+        and the few scalars the list JobView still shows come back as extra
+        columns. Never pass these entries to ``to_view``/``to_assigned`` —
+        touching a deferred attribute lazy-loads the blob per row.
+        """
+        # select()'s typed overloads cap out below entity + 7 scalar columns,
+        # so the extras go on via add_columns (same SQL, untyped hop).
+        query = (
+            select(Job)
+            .options(*_JOB_LIST_DEFER_OPTIONS)
+            .add_columns(
+                _job_json_text(Job.payload, "type").label("list_payload_type"),
+                _job_json_text(Job.payload, "model").label("list_payload_model"),
+                _job_json_text(Job.receipt, "zk_status").label("list_zk_status"),
+                _job_json_text(Job.receipt, "zk_proof").label("list_zk_proof"),
+                _job_json_text(Job.receipt, "reinvest_status").label("list_reinvest_status"),
+                _job_json_text(Job.receipt, "reinvest_stake_id").label("list_reinvest_stake_id"),
+                _job_json_text(Job.constraints, "auto_reinvest_pct").label("list_auto_reinvest_pct"),
+            )
+            .where(
+                *self._job_filter_clauses(
+                    client_id, assigned_miner_id, filters, completed_from=completed_from, completed_to=completed_to
+                )
+            )
+            .order_by(Job.requested_at.desc())  # type: ignore[attr-defined]
+        )
+        query = query.offset(offset)
+        if limit is not None:
+            query = query.limit(limit)
+        entries: list[JobListEntry] = []
+        for row in self.session.execute(query).all():
+            zk_proof_raw = row.list_zk_proof
+            zk_proof: dict[str, Any] | None = None
+            if zk_proof_raw:
+                try:
+                    parsed = json.loads(zk_proof_raw)
+                except (TypeError, ValueError):
+                    parsed = None
+                if isinstance(parsed, dict):
+                    zk_proof = parsed
+            entries.append(
+                JobListEntry(
+                    job=row[0],
+                    payload_type=row.list_payload_type,
+                    payload_model=row.list_payload_model,
+                    zk_status=row.list_zk_status,
+                    zk_proof=zk_proof,
+                    reinvest_status=row.list_reinvest_status,
+                    reinvest_stake_id=row.list_reinvest_stake_id,
+                    auto_reinvest_pct=row.list_auto_reinvest_pct,
+                )
+            )
+        return entries
 
     def count_jobs(
         self,
@@ -625,15 +766,7 @@ class JobService:
         size, not the match count — so callers could not tell whether more
         rows existed.
         """
-        query = select(func.count()).select_from(Job)
-        if client_id:
-            query = query.where(Job.client_id == self._resolve_client_id(client_id))
-        if assigned_miner_id:
-            query = query.where(Job.assigned_miner_id == assigned_miner_id)
-        if "state" in filters:
-            query = query.where(Job.state == filters["state"])
-        if "job_type" in filters:
-            query = query.where(Job.payload["type"].as_string() == filters["job_type"])
+        query = select(func.count()).select_from(Job).where(*self._job_filter_clauses(client_id, assigned_miner_id, filters))
         return int(self.session.execute(query).scalar_one())
 
     def inflight_count(self, client_id: str | None = None) -> int:
@@ -680,19 +813,25 @@ class JobService:
             return None
         return self.session.get(JobPayment, job.payment_id)
 
-    def _build_view(self, job: Job, payment: JobPayment | None) -> JobView:
-        receipt = job.receipt or {}
-        zk_proof = receipt.get("zk_proof") or {}
-        offer_id: str | None = None
-        offer_unit_price: Decimal | None = None
-        offer_price_unit: str | None = None
-        offer_quantity: Decimal | None = None
-        acceptance_deadline: datetime | None = None
+    def _payment_view_fields(self, job: Job, payment: JobPayment | None) -> dict[str, Any]:
+        """The JobView fields sourced from the linked JobPayment row.
+
+        Shared by ``_build_view`` (full row, detail endpoints) and
+        ``_build_list_view`` (#3864 list projection) so the two can never
+        drift on settlement/offer semantics. ``meta`` is returned alongside
+        the view kwargs because ``reinvest_*`` falls back to receipt fields
+        that only the caller's row source can supply.
+        """
         # The payment's meta_data is the settlement record: release_payment writes
         # the reinvest outcome there on every release path, while the receipt only
         # carries it when the row was patched after the fact (GAP-43 -- a release
         # via the acceptance sweeper left the receipt, and so this view, null).
         meta: dict[str, Any] = payment.meta_data if payment and payment.meta_data else {}
+        acceptance_deadline: datetime | None = None
+        offer_id: str | None = None
+        offer_unit_price: Decimal | None = None
+        offer_price_unit: str | None = None
+        offer_quantity: Decimal | None = None
         if meta:
             # G3: a held payment tells the customer how long they have to object.
             acceptance_deadline = deadline_from(meta)
@@ -710,6 +849,27 @@ class JobService:
                     offer_quantity = Decimal(str(raw_quantity))
                 except (InvalidOperation, TypeError, ValueError):
                     pass
+        return {
+            "meta": meta,
+            "payment_status": payment.status if payment is not None else job.payment_status,
+            "payment_amount": payment.amount if payment else job.payment_amount,
+            "payment_token": payment.currency if payment else job.payment_token,
+            "buyer_address": (payment.meta_data or {}).get("buyer_address") if payment else None,
+            "offer_id": offer_id,
+            "offer_unit_price": offer_unit_price,
+            "offer_price_unit": offer_price_unit,
+            "offer_quantity": offer_quantity,
+            "acceptance_deadline": acceptance_deadline,
+            "escrow_tx_hash": meta.get("escrow_lock_tx_hash"),
+            "release_tx_hash": payment.transaction_hash if payment is not None else None,
+            "payment_error": meta.get("escrow_error") if payment is not None and payment.status == "failed" else None,
+        }
+
+    def _build_view(self, job: Job, payment: JobPayment | None) -> JobView:
+        receipt = job.receipt or {}
+        zk_proof = receipt.get("zk_proof") or {}
+        fields = self._payment_view_fields(job, payment)
+        meta: dict[str, Any] = fields.pop("meta")
         return JobView(
             job_id=job.id,
             state=job.state,
@@ -720,25 +880,58 @@ class JobService:
             payment_id=job.payment_id,
             payload=job.payload,
             result=job.result,
-            payment_status=payment.status if payment is not None else job.payment_status,
-            payment_amount=payment.amount if payment else job.payment_amount,
-            payment_token=payment.currency if payment else job.payment_token,
             provider_address=job.provider_address,
-            buyer_address=(payment.meta_data or {}).get("buyer_address") if payment else None,
             node_wallet_address=self.payment_service._get_node_wallet_address() or None,
-            offer_id=offer_id,
-            offer_unit_price=offer_unit_price,
-            offer_price_unit=offer_price_unit,
-            offer_quantity=offer_quantity,
             zk_status=receipt.get("zk_status"),
             zk_proof_id=zk_proof.get("circuit_hash"),
             auto_reinvest_pct=(job.constraints or {}).get("auto_reinvest_pct"),
             reinvest_status=meta.get("reinvest_status") or receipt.get("reinvest_status"),
             reinvest_stake_id=meta.get("reinvest_stake_id") or receipt.get("reinvest_stake_id"),
-            acceptance_deadline=acceptance_deadline,
-            escrow_tx_hash=meta.get("escrow_lock_tx_hash"),
-            release_tx_hash=payment.transaction_hash if payment is not None else None,
-            payment_error=(meta.get("escrow_error") if payment is not None and payment.status == "failed" else None),
+            **fields,
+        )
+
+    def _build_list_view(self, entry: JobListEntry, payment: JobPayment | None) -> JobView:
+        """#3864: JobView for a list row — same fields as ``_build_view`` but
+        built only from columns that were actually selected.
+
+        ``payload`` is narrowed to the ``type``/``model`` scalars extracted
+        in SQL (enough for list consumers like the dashboard's model column)
+        and ``result`` is omitted entirely: both documents are the
+        megabyte-class blobs the projection exists to avoid. Receipt-derived
+        scalars come from the ``_JOB_LIST_EXTRAS`` columns instead of the
+        deferred ``receipt``/``constraints`` documents. Fetch the full row
+        (``GET /v1/jobs/{id}`` or ``/result``) for the documents.
+        """
+        job = entry.job
+        fields = self._payment_view_fields(job, payment)
+        meta: dict[str, Any] = fields.pop("meta")
+        payload = {
+            key: value for key, value in (("type", entry.payload_type), ("model", entry.payload_model)) if value is not None
+        }
+        auto_reinvest_pct: Decimal | None = None
+        if entry.auto_reinvest_pct is not None:
+            try:
+                auto_reinvest_pct = Decimal(str(entry.auto_reinvest_pct))
+            except (InvalidOperation, TypeError, ValueError):
+                auto_reinvest_pct = None
+        return JobView(
+            job_id=job.id,
+            state=job.state,
+            assigned_miner_id=job.assigned_miner_id,
+            requested_at=job.requested_at,
+            expires_at=job.expires_at,
+            error=job.error,
+            payment_id=job.payment_id,
+            payload=payload or None,
+            result=None,
+            provider_address=job.provider_address,
+            node_wallet_address=self.payment_service._get_node_wallet_address() or None,
+            zk_status=entry.zk_status,
+            zk_proof_id=(entry.zk_proof or {}).get("circuit_hash"),
+            auto_reinvest_pct=auto_reinvest_pct,
+            reinvest_status=meta.get("reinvest_status") or entry.reinvest_status,
+            reinvest_stake_id=meta.get("reinvest_stake_id") or entry.reinvest_stake_id,
+            **fields,
         )
 
     def to_view(self, job: Job) -> JobView:
@@ -748,11 +941,30 @@ class JobService:
         # D4: batch-load JobPayment once for the whole list instead of one
         # session.get(JobPayment, ...) per job.
         payment_ids = [job.payment_id for job in jobs if job.payment_id]
-        payments: dict[str, JobPayment] = {}
-        if payment_ids:
-            statement = select(JobPayment).where(JobPayment.id.in_(payment_ids))  # type: ignore[attr-defined]
-            payments = {p.id: p for p in self.session.execute(statement).scalars().all()}
+        payments = self._batch_payments(self.session, payment_ids)
         return [self._build_view(job, payments.get(job.payment_id) if job.payment_id else None) for job in jobs]
+
+    @staticmethod
+    def _batch_payments(session: Session, payment_ids: list[str]) -> dict[str, JobPayment]:
+        """One IN-query JobPayment load shared by ``to_views``/``to_list_views``."""
+        if not payment_ids:
+            return {}
+        statement = select(JobPayment).where(JobPayment.id.in_(payment_ids))  # type: ignore[attr-defined]
+        return {p.id: p for p in session.execute(statement).scalars().all()}
+
+    def to_list_views(self, entries: list[JobListEntry]) -> list[JobView]:
+        """#3864: batch-build list views from ``list_job_entries`` rows.
+
+        Same payment batch-loading as ``to_views``; the views carry the
+        narrowed ``payload`` (type/model only) and no ``result`` — see
+        ``_build_list_view``.
+        """
+        payment_ids = [entry.job.payment_id for entry in entries if entry.job.payment_id]
+        payments = self._batch_payments(self.session, payment_ids)
+        return [
+            self._build_list_view(entry, payments.get(entry.job.payment_id) if entry.job.payment_id else None)
+            for entry in entries
+        ]
 
     def to_result(self, job: Job) -> JobResult:
         return JobResult(result=job.result, receipt=job.receipt)
