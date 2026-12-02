@@ -200,6 +200,12 @@ contract AgentStaking is Ownable, ReentrancyGuard, Pausable, EIP712 {
 
     mapping(address => SlashingCondition) public slashingConditions;
     mapping(uint256 => SlashAppeal) public slashAppeals;
+    // #3532: confiscated slash shares are escrowed per stake until the
+    // appeal window closes instead of paying the owner at slash time, so an
+    // approved appeal can refund the share. Reporter rewards are paid
+    // immediately but recovered from this agent's proceeds at collect time.
+    mapping(uint256 => uint256) internal stakeSlashProceeds;
+    mapping(address => uint256) internal slashRewardDebt;
 
     uint256 public defaultMinAccuracy = 50; // 50%
     uint256 public defaultMaxMissedJobs = 5;
@@ -1341,8 +1347,6 @@ contract AgentStaking is Ownable, ReentrancyGuard, Pausable, EIP712 {
 
         uint256 slashAmount = _applySlash(stake, _slashingPercentage);
 
-        _payout(owner(), slashAmount);
-
         emit StakeSlashed(_stakeId, stake.staker, slashAmount, _reason);
     }
 
@@ -1365,9 +1369,10 @@ contract AgentStaking is Ownable, ReentrancyGuard, Pausable, EIP712 {
         uint256 maxMissed = conditions.maxMissedJobs > 0 ? conditions.maxMissedJobs : defaultMaxMissedJobs;
         uint256 slashPct = _slashPct(_agentWallet);
 
-        uint256 slashedTotal;
+        // Proceeds stay escrowed per stake (#3532) — the owner claims each
+        // via collectSlashProceeds once the appeal window closes.
         if (slashPct > 0 && metrics.averageAccuracy < minAccuracy) {
-            slashedTotal = _slashAllStakesForAgent(_agentWallet, slashPct, "Low accuracy");
+            _slashAllStakesForAgent(_agentWallet, slashPct, "Low accuracy");
         } else {
             // #3541: consecutive misses, not lifetime failures -- a success
             // resets the counter, so a mostly-reliable agent is not
@@ -1375,13 +1380,9 @@ contract AgentStaking is Ownable, ReentrancyGuard, Pausable, EIP712 {
             // #3545: gated on slashPct -- a configured 0% disables slashing.
             uint256 missedJobs = consecutiveMissedJobs[_agentWallet];
             if (slashPct > 0 && missedJobs > maxMissed) {
-                slashedTotal = _slashAllStakesForAgent(_agentWallet, slashPct, "Too many missed jobs");
+                _slashAllStakesForAgent(_agentWallet, slashPct, "Too many missed jobs");
             }
         }
-
-        // The proceeds of this call go to the owner, same as before the
-        // transfer moved out of _slashAllStakesForAgent.
-        _payout(owner(), slashedTotal);
     }
 
     /**
@@ -1405,9 +1406,7 @@ contract AgentStaking is Ownable, ReentrancyGuard, Pausable, EIP712 {
         userStakeCount[stake.staker]--;
         _updateAgentMetrics(stake.agentWallet, stake.amount, false);
         _updateStakingPool(stake.agentWallet, stake.staker, stake.amount, false);
-        if (_payoutAmount > 0) {
-            if (!paymentToken.transfer(stake.staker, _payoutAmount)) revert TransferFailed();
-        }
+        _payout(stake.staker, _payoutAmount);
     }
 
     /**
@@ -1444,9 +1443,16 @@ contract AgentStaking is Ownable, ReentrancyGuard, Pausable, EIP712 {
     function _applySlash(Stake storage stake, uint256 _slashingPercentage) internal returns (uint256 slashAmount) {
         slashAmount = (stake.amount * _slashingPercentage) / 100;
         stake.amount -= slashAmount;
+        // #3532: record the slash time and escrow the confiscated share for
+        // BOTH slashable statuses -- an approved appeal refunds it via
+        // resolveSlashAppeal, otherwise the owner collects via
+        // collectSlashProceeds after the appeal window. UNBONDING stakes keep
+        // their status (#3544) but are slashable repeatedly, so the escrow
+        // accumulates and slashedAt tracks the latest slash.
+        stake.slashedAt = block.timestamp;
+        stakeSlashProceeds[stake.stakeId] += slashAmount;
         if (stake.status == StakeStatus.ACTIVE) {
             stake.status = StakeStatus.SLASHED;
-            stake.slashedAt = block.timestamp;
             // #3534: a slashed ACTIVE stake is no longer active -- drop it
             // from the global list too, not just the per-agent one. Covers
             // slashStake, checkAndSlashAgent and the batch path.
@@ -1550,7 +1556,6 @@ contract AgentStaking is Ownable, ReentrancyGuard, Pausable, EIP712 {
         // pct == 0 selects continue-mode inside _slashAllStakesForAgent:
         // the open round's recorded percentage and endIndex are used.
         uint256 slashedTotal = _slashAllStakesForAgent(_agentWallet, 0, "Continued slashing");
-        _payout(owner(), slashedTotal);
         return slashedTotal;
     }
 
@@ -1572,12 +1577,21 @@ contract AgentStaking is Ownable, ReentrancyGuard, Pausable, EIP712 {
     function appealSlashing(uint256 _stakeId, string memory _reason) external {
         Stake storage stake = stakes[_stakeId];
         if (stake.staker != msg.sender) revert NotStakeOwner();
-        if (stake.status != StakeStatus.SLASHED) revert NotSlashed();
+        // #3532: an UNBONDING stake slashed under #3544 keeps its status but
+        // still escrowed proceeds -- it gets the same appeal right, gated on
+        // live escrow so a stale slashedAt from an earlier resolved slash
+        // cannot qualify it.
+        bool appealable = stake.status == StakeStatus.SLASHED ||
+            (stake.status == StakeStatus.UNBONDING && stakeSlashProceeds[_stakeId] > 0);
+        if (!appealable) revert NotSlashed();
         // Measured from the slash itself (#1461). The old check used
         // lastRewardTime, which is only set at stake creation and refreshed by
         // _calculateRewards -- for any stake older than appealWindow the
         // window had already expired before the slash, so no stake older
-        // than 3 days could ever be appealed.
+        // than 3 days could ever be appealed. A resolved appeal does not
+        // block a later slash's appeal (#3532) -- resolveSlashAppeal deletes
+        // the record, so only an open appeal reaches AppealAlreadyFiled, and
+        // a legacy slashedAt==0 stake fails the window check below anyway.
         if (stake.slashedAt == 0) revert SlashTimeNotRecorded();
         if (block.timestamp - stake.slashedAt >= appealWindow) revert AppealWindowExpired();
         if (slashAppeals[_stakeId].appellant != address(0)) revert AppealAlreadyFiled();
@@ -1603,33 +1617,71 @@ contract AgentStaking is Ownable, ReentrancyGuard, Pausable, EIP712 {
         SlashAppeal storage appeal = slashAppeals[_stakeId];
         if (appeal.appellant == address(0)) revert NoAppealFound();
         if (appeal.resolved) revert AlreadyResolved();
-
-        appeal.resolved = true;
-        appeal.approved = _approved;
+        // #3532: clear the record so a later slash of the same stake can be
+        // appealed again (and so collectSlashProceeds sees a closed appeal).
+        delete slashAppeals[_stakeId];
 
         if (_approved) {
             Stake storage stake = stakes[_stakeId];
-            // #1457: only a still-SLASHED stake can be re-activated. Once the
-            // staker has withdrawn the remainder the stake is COMPLETED and
-            // its funds are gone -- flipping it back to ACTIVE would mint a
-            // phantom balance the staker could unbond a second time.
-            if (stake.status != StakeStatus.SLASHED) revert StakeNoLongerSlashed();
-            stake.status = StakeStatus.ACTIVE;
-            // #3534: re-add to the global list the slash removed -- the
-            // per-agent list alone would leave getActiveStakes() short.
-            _addActiveStakeId(_stakeId);
-            _addAgentActiveStake(stake.agentWallet, _stakeId);
-            // #3540: slashProgress only moves forward through agentStakes, so
-            // without this re-append the reinstated stake sits below the cursor
-            // and no future checkAndSlashAgent/reportMaliciousAgent/
-            // continueSlashing round ever reaches it again. Appending also
-            // keeps round-endIndex snapshot semantics: a round already open
-            // does not include it, the next one does.
-            agentStakes[stake.agentWallet].push(_stakeId);
+            // #3532: refund the escrowed share whether the stake is still
+            // SLASHED, mid-exit UNBONDING, or already withdrew the remainder
+            // (COMPLETED). The proceeds are held by the contract until
+            // resolution or collectSlashProceeds -- an appeal blocks collect,
+            // so they are always still there. Requiring SLASHED here
+            // deadlocked approval once withdrawal beat resolution.
+            uint256 refund = stakeSlashProceeds[_stakeId];
+            stakeSlashProceeds[_stakeId] = 0;
+            if (refund > 0) {
+                _payout(stake.staker, refund);
+            }
+            // #3534/#3540: a still-SLASHED stake re-activates -- the slash
+            // only removed the confiscated share from the accounting, so the
+            // reduced amount stays consistent and the refund restores the
+            // staker's total. UNBONDING keeps exiting (completeUnbonding pays
+            // the reduced amount; the refund restores the slash share) and
+            // COMPLETED already exited -- neither may be resurrected.
+            if (stake.status == StakeStatus.SLASHED) {
+                stake.status = StakeStatus.ACTIVE;
+                // #3534: re-add to the global list the slash removed -- the
+                // per-agent list alone would leave getActiveStakes() short.
+                _addActiveStakeId(_stakeId);
+                _addAgentActiveStake(stake.agentWallet, _stakeId);
+                // #3540: slashProgress only moves forward through agentStakes,
+                // so without this re-append the reinstated stake sits below the
+                // cursor and no future round ever reaches it again.
+                agentStakes[stake.agentWallet].push(_stakeId);
+            }
             emit SlashAppealApproved(_stakeId);
         } else {
             emit SlashAppealRejected(_stakeId);
         }
+    }
+
+    /**
+     * @dev Claim escrowed slash proceeds for a stake (#3532). Proceeds used
+     * to pay the owner at slash time; they now wait out appealWindow so an
+     * approved appeal can refund the share to the staker instead. Reporter
+     * rewards already paid are recovered from this agent's proceeds here.
+     * Callable by anyone; funds always go to the owner. No reentrancy guard
+     * needed: the escrow is zeroed before the payout and paymentToken is
+     * the protocol token.
+     */
+    function collectSlashProceeds(uint256 _stakeId) external {
+        uint256 amount = stakeSlashProceeds[_stakeId];
+        require(amount > 0, "No proceeds");
+        Stake storage stake = stakes[_stakeId];
+        require(block.timestamp >= stake.slashedAt + appealWindow, "Window open");
+        require(slashAppeals[_stakeId].appellant == address(0), "Appeal open");
+
+        stakeSlashProceeds[_stakeId] = 0;
+        uint256 debt = slashRewardDebt[stake.agentWallet];
+        uint256 payout = amount;
+        if (debt > 0) {
+            uint256 cut = debt < amount ? debt : amount;
+            payout = amount - cut;
+            slashRewardDebt[stake.agentWallet] = debt - cut;
+        }
+        _payout(owner(), payout);
     }
 
     /**
@@ -1676,15 +1728,19 @@ contract AgentStaking is Ownable, ReentrancyGuard, Pausable, EIP712 {
             // Paid out of the proceeds this call slashed (#1460): the owner's
             // share is totalSlashed - reward and the reporter gets reward, so
             // the reward can never draw on the pooled principal of stakes the
-            // report did not touch.
-            //
+            // report did not touch. #3532: proceeds are escrowed per stake
+            // and the reward is recovered from this agent's proceeds when
+            // they are collected, so escrow + reward still equals the slash.
             // #3543: the reporter share goes to the owner, not msg.sender. The
             // reporter is an authorized oracle -- the same role that writes
             // averageAccuracy -- so paying the bounty to it let one oracle
             // push an agent below the accuracy floor, report it, and collect a
             // share of every staker's slash. The event still records the
-            // reporter and the redirected amount for accountability.
-            _payout(owner(), totalSlashed);
+            // reporter and the redirected amount for accountability;
+            // slashRewardDebt still recovers the advance from the agent's
+            // escrowed proceeds at collect time.
+            slashRewardDebt[_agentWallet] += reward;
+            _payout(owner(), reward);
 
             emit MaliciousAgentReported(_agentWallet, msg.sender, reward);
         }

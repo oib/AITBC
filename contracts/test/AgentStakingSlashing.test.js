@@ -160,7 +160,7 @@ describe("AgentStaking slashing (SC-06)", function () {
   });
 
   describe("token movement", function () {
-    it("transfers the slashed total once, not once per stake", async function () {
+    it("escrows the slashed total per stake instead of paying out at slash time (#3532)", async function () {
       await makeStakes(4);
       const before = await token.balanceOf(owner.address);
 
@@ -176,7 +176,8 @@ describe("AgentStaking slashing (SC-06)", function () {
       });
       expect(slashEvents).to.have.lengthOf(4);
 
-      // ...but a single Transfer out of the staking contract.
+      // ...but ZERO Transfer out of the staking contract: the confiscated
+      // shares sit in per-stake escrow until the appeal window closes.
       const transfersOut = receipt.logs.filter((log) => {
         try {
           const parsed = token.interface.parseLog(log);
@@ -185,8 +186,15 @@ describe("AgentStaking slashing (SC-06)", function () {
           return false;
         }
       });
-      expect(transfersOut).to.have.lengthOf(1);
+      expect(transfersOut).to.have.lengthOf(0);
+      expect((await token.balanceOf(owner.address)) - before).to.equal(0n);
 
+      // After the window each stake's escrow collects to the owner.
+      await ethers.provider.send("evm_increaseTime", [Number(await staking.appealWindow()) + 1]);
+      for (let i = 0; i < 4; i++) {
+        const stakeId = await staking.agentStakes(agent.address, i);
+        await staking.collectSlashProceeds(stakeId);
+      }
       const expected = (STAKE * DEFAULT_SLASH_PCT) / 100n * 4n;
       expect((await token.balanceOf(owner.address)) - before).to.equal(expected);
     });
@@ -223,7 +231,17 @@ describe("AgentStaking slashing (SC-06)", function () {
       await staking.connect(oracle).reportMaliciousAgent(agent.address, "bad output");
 
       const slashed = (STAKE * DEFAULT_SLASH_PCT) / 100n * 3n;
+      const expectedReward = (slashed * (await staking.slashReporterReward())) / 10000n;
       expect(await token.balanceOf(oracle.address)).to.equal(oracleBefore);
+      // #3532: the owner gets only the reward advance now; the confiscated
+      // shares stay escrowed until the appeal window closes.
+      expect((await token.balanceOf(owner.address)) - ownerBefore).to.equal(expectedReward);
+
+      await ethers.provider.send("evm_increaseTime", [Number(await staking.appealWindow()) + 1]);
+      for (let i = 0; i < 3; i++) {
+        const stakeId = await staking.agentStakes(agent.address, i);
+        await staking.collectSlashProceeds(stakeId);
+      }
       expect((await token.balanceOf(owner.address)) - ownerBefore).to.equal(slashed);
     });
 
@@ -245,8 +263,10 @@ describe("AgentStaking slashing (SC-06)", function () {
       // #1460: the owner's share is totalSlashed - reward and the reporter's
       // is reward -- together exactly the slashed total, so the reward can
       // never draw on pooled principal of untouched stakes. #3543 redirects
-      // the reporter share to the owner: owner gets the full slashed total,
-      // the reporting oracle gets nothing.
+      // the reporter share to the owner; #3532 escrows the proceeds and
+      // recovers the reward advance at collect time, so owner total across
+      // report + collects still equals the full slashed total and the
+      // reporting oracle gets nothing.
       await makeStakes(3);
       await reportableAgent();
 
@@ -258,10 +278,17 @@ describe("AgentStaking slashing (SC-06)", function () {
       const expectedReward = (slashed * (await staking.slashReporterReward())) / 10000n;
 
       expect(await token.balanceOf(oracle.address)).to.equal(oracleBefore);
-      expect((await token.balanceOf(owner.address)) - ownerBefore).to.equal(slashed);
+      expect((await token.balanceOf(owner.address)) - ownerBefore).to.equal(expectedReward);
       // Sanity: the redirected share is still nonzero, so this test would
       // catch a regression that simply stopped paying out.
       expect(expectedReward).to.be.gt(0n);
+
+      await ethers.provider.send("evm_increaseTime", [Number(await staking.appealWindow()) + 1]);
+      for (let i = 0; i < 3; i++) {
+        const stakeId = await staking.agentStakes(agent.address, i);
+        await staking.collectSlashProceeds(stakeId);
+      }
+      expect((await token.balanceOf(owner.address)) - ownerBefore).to.equal(slashed);
     });
 
     it("rejects reports from non-oracles", async function () {
@@ -320,9 +347,10 @@ describe("AgentStaking slashing (SC-06)", function () {
       const stakerBefore = await token.balanceOf(staker.address);
       await staking.slashStake(stakeId, 10, "manual");
 
-      // Exactly 10% confiscated to the owner; nothing to the staker yet.
+      // Exactly 10% confiscated -- #3532: escrowed per stake, NOT paid to
+      // the owner at slash time; nothing to the staker yet either.
       const expectedSlash = (STAKE * 10n) / 100n;
-      expect((await token.balanceOf(owner.address)) - ownerBefore).to.equal(expectedSlash);
+      expect((await token.balanceOf(owner.address)) - ownerBefore).to.equal(0n);
       expect(await token.balanceOf(staker.address)).to.equal(stakerBefore);
 
       // Accounting unwound by the confiscated share only.
@@ -354,6 +382,11 @@ describe("AgentStaking slashing (SC-06)", function () {
       // Terminal: no second withdrawal, no normal unbond path.
       await expect(staking.connect(staker).withdrawSlashedStake(stakeId)).to.be.revertedWithCustomError(staking, "StakeNotSlashed");
       await expect(staking.connect(staker).unbondStake(stakeId)).to.be.revertedWithCustomError(staking, "StakeNotActive");
+
+      // #3532: the escrowed share collects to the owner once the appeal
+      // window (3d, already past) has closed.
+      await staking.collectSlashProceeds(stakeId);
+      expect((await token.balanceOf(owner.address)) - ownerBefore).to.equal(expectedSlash);
     });
 
     it("recovers remainders for every stake slashed by checkAndSlashAgent", async function () {
@@ -404,7 +437,15 @@ describe("AgentStaking slashing (SC-06)", function () {
       await ethers.provider.send("evm_increaseTime", [Number(unbonding) + 1]);
       await staking.connect(staker).withdrawSlashedStake(stakeId);
 
-      await expect(staking.resolveSlashAppeal(stakeId, true)).to.be.revertedWithCustomError(staking, "StakeNoLongerSlashed");
+      // #3532: approval refunds the escrowed share but must NOT resurrect
+      // the COMPLETED stake -- resolving succeeds, the record clears, and
+      // the stake stays terminal.
+      const stakerBefore = await token.balanceOf(staker.address);
+      await staking.resolveSlashAppeal(stakeId, true);
+      const expectedSlash = (STAKE * 10n) / 100n;
+      expect((await token.balanceOf(staker.address)) - stakerBefore).to.equal(expectedSlash);
+      expect((await staking.stakes(stakeId)).status).to.equal(2); // COMPLETED
+      await expect(staking.connect(staker).unbondStake(stakeId)).to.be.revertedWithCustomError(staking, "StakeNotActive");
     });
   });
 

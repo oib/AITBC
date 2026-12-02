@@ -55,6 +55,19 @@ describe("AgentStaking oracle self-bounty (#3543)", function () {
     await staking.connect(oracle).reportMaliciousAgent(agent.address, "bad output");
 
     expect(await token.balanceOf(oracle.address)).to.equal(oracleBefore);
+    // #3532: at report time the owner gets only the redirected reward
+    // advance; the confiscated shares sit in per-stake escrow.
+    expect((await token.balanceOf(owner.address)) - ownerBefore).to.equal(await bounty());
+
+    // Once the appeal window closes the owner collects each stake's
+    // escrowed proceeds -- the reward advance is recovered via
+    // slashRewardDebt, so owner total across report + collects still
+    // equals the full slashed total.
+    await ethers.provider.send("evm_increaseTime", [Number(await staking.appealWindow()) + 1]);
+    for (let i = 0; i < 3; i++) {
+      const stakeId = await staking.agentStakes(agent.address, i);
+      await staking.collectSlashProceeds(stakeId);
+    }
     expect((await token.balanceOf(owner.address)) - ownerBefore).to.equal(slashedTotal());
   });
 
