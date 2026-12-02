@@ -120,6 +120,10 @@ market_collector = None
 # binds a WebSocket port — a loser instance would orphan its loops).
 _singleton_init_lock = asyncio.Lock()
 
+# #3856: hard cap on the unauthenticated GET /market/pricing/{model} registry
+# scan — matches the /market/gpu/list default page size.
+_PRICING_GPU_SCAN_LIMIT = 100
+
 
 def _cas_book_gpu(session: Session, gpu_id: str) -> bool:
     """#1836: predicate-guarded available->booked CAS.
@@ -154,9 +158,19 @@ async def get_pricing_engine() -> DynamicPricingEngine:
     return pricing_engine
 
 
-async def get_market_collector() -> MarketDataCollector:
-    """Get market data collector instance"""
+async def get_market_collector() -> MarketDataCollector | None:
+    """Get market data collector instance.
+
+    #3856: gated behind ``settings.market_data_collector_enabled``
+    (MARKET_DATA_COLLECTOR_ENABLED, default off). initialize() spawns ~10
+    background loops and binds a localhost WebSocket port for the process
+    lifetime, and the only caller is an unauthenticated GET — so the first
+    request must not be able to trigger it. Disabled returns None; the
+    pricing endpoint then reports ``market_analysis: null``.
+    """
     global market_collector
+    if not settings.market_data_collector_enabled:
+        return None
     if market_collector is None:
         async with _singleton_init_lock:
             if market_collector is None:
@@ -857,14 +871,24 @@ async def get_pricing(
     model: str,
     session: Annotated[Session, Depends(get_session)],
     engine: Annotated[DynamicPricingEngine, Depends(get_pricing_engine)],
-    collector: Annotated[MarketDataCollector, Depends(get_market_collector)],
+    collector: Annotated[MarketDataCollector | None, Depends(get_market_collector)],
 ) -> dict[str, Any]:
     """Get enhanced pricing information for a model with dynamic pricing."""
     # #3817: filter in SQL instead of loading the whole GPU registry — the
     # python-side match was a case-insensitive substring test, mirrored here.
+    # #3856: the scan is capped — an unauthenticated substring match must not
+    # materialize (and then run a dynamic-price calculation per row of) an
+    # unbounded registry slice. order_by keeps the truncation deterministic.
     all_gpus = await run_in_threadpool(
         lambda: (
-            session.execute(select(GPURegistry).where(func.lower(GPURegistry.model).contains(model.lower()))).scalars().all()
+            session.execute(
+                select(GPURegistry)
+                .where(func.lower(GPURegistry.model).contains(model.lower()))
+                .order_by(GPURegistry.id)
+                .limit(_PRICING_GPU_SCAN_LIMIT)
+            )
+            .scalars()
+            .all()
         )
     )
     compatible = [g for g in all_gpus if model.lower() in g.model.lower()]
@@ -917,21 +941,22 @@ async def get_pricing(
         dynamic_prices, key=lambda x: x["dynamic_price"] / Decimal(str(x["confidence"])) if x["confidence"] else Decimal("1")
     )
     market_analysis = None
-    try:
-        regions = [gpu.region for gpu in compatible]
-        most_common_region = max(set(regions), key=regions.count) if regions else "global"
-        market_data = await collector.get_aggregated_data("gpu", most_common_region)
-        if market_data:
-            market_analysis = {
-                "demand_level": market_data.demand_level,
-                "supply_level": market_data.supply_level,
-                "market_volatility": market_data.price_volatility,
-                "utilization_rate": market_data.utilization_rate,
-                "market_sentiment": market_data.market_sentiment,
-                "confidence_score": market_data.confidence_score,
-            }
-    except _ops_error_types():
-        market_analysis = None
+    if collector is not None:
+        try:
+            regions = [gpu.region for gpu in compatible]
+            most_common_region = max(set(regions), key=regions.count) if regions else "global"
+            market_data = await collector.get_aggregated_data("gpu", most_common_region)
+            if market_data:
+                market_analysis = {
+                    "demand_level": market_data.demand_level,
+                    "supply_level": market_data.supply_level,
+                    "market_volatility": market_data.price_volatility,
+                    "utilization_rate": market_data.utilization_rate,
+                    "market_sentiment": market_data.market_sentiment,
+                    "confidence_score": market_data.confidence_score,
+                }
+        except _ops_error_types():
+            market_analysis = None
     # #1373: zero-priced listings make the static average 0 — the percent
     # change denominator must be guarded.
     avg_static_price = sum(static_prices) / len(static_prices)

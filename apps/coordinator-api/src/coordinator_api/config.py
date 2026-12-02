@@ -269,6 +269,17 @@ class Settings(BaseAITBCConfig):
     )
     rate_limit_exchange_payment: str = Field(default="20/minute", description="Rate limit for exchange payment")
 
+    # #3856: the lazy MarketDataCollector singleton behind
+    # GET /market/pricing/{model} spawns ~10 background asyncio loops plus a
+    # localhost WebSocket server on first use — for the process lifetime.
+    # Default off so an unauthenticated request cannot grow the footprint;
+    # operators opt in via MARKET_DATA_COLLECTOR_ENABLED=true. When off the
+    # endpoint still answers, just without market_analysis.
+    market_data_collector_enabled: bool = Field(
+        default=False,
+        description="Enable the market data collector loops behind pricing market_analysis (spawns ~10 loops + localhost WebSocket server)",
+    )
+
     # ETH treasury address that receives exchange deposits. Empty/unset (or the
     # zero address) means the deposit flow is not configured — create-payment
     # refuses with 501 rather than handing out a burn address (#2709).
