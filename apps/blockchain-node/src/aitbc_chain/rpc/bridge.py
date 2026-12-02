@@ -8,6 +8,7 @@ from fastapi import HTTPException, Request
 
 from aitbc.rate_limiting import rate_limit
 
+from ..chain_isolation_metrics import metric_chain_label
 from ..config import settings
 from ..database import ChainDbMissingError, ForeignChainDbError
 from ..logger import get_logger
@@ -49,15 +50,19 @@ def _update_bridge_metrics(bridge: Any) -> None:
         1 if getattr(settings, "bridge_release_enabled", False) else 0
     )
     pending = bridge.list_pending_transfers()
+    # MEM-METRICS-CHAINID-1 (#3906): transfer/balance chain ids come from DB
+    # rows that /bridge-ledger/register accepts verbatim — bucket to the
+    # configured chain sets up front so "other" aggregates correctly.
     pending_by_chain: dict[str, int] = {}
     for transfer in pending:
         source = getattr(transfer, "source_chain", settings.chain_id) or settings.chain_id
-        pending_by_chain[source] = pending_by_chain.get(source, 0) + 1
+        bucketed = metric_chain_label(source)
+        pending_by_chain[bucketed] = pending_by_chain.get(bucketed, 0) + 1
     for chain_id, count in pending_by_chain.items():
         bridge_pending_transfers.labels(chain_id=chain_id).set(count)
-    balances = bridge.get_bridge_balance()
+    balances = {metric_chain_label(chain_id): int(amount) for chain_id, amount in bridge.get_bridge_balance().items()}
     for chain_id, amount in balances.items():
-        bridge_total_locked_amount.labels(chain_id=chain_id, token="default").set(int(amount))
+        bridge_total_locked_amount.labels(chain_id=chain_id, token="default").set(amount)
     # Ensure every observed chain has both gauges set, defaulting to 0.
     all_chains = set(pending_by_chain) | set(balances)
     all_chains.add(settings.chain_id)
