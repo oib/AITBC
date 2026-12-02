@@ -9,8 +9,11 @@ from datetime import UTC, datetime, timedelta
 from decimal import Decimal
 from typing import Any
 
-from aitbc_shared.models import ReputationDTO
+from sqlalchemy import func
+from sqlalchemy.orm import defer
 from sqlmodel import Session, and_, col, desc, select
+
+from aitbc_shared.models import ReputationDTO
 
 from aitbc.aitbc_logging import get_logger
 
@@ -30,6 +33,26 @@ logger = get_logger(__name__)
 # this only guards against a pathological table; it comfortably exceeds the
 # route's limit=500 and any realistic agent population.
 _LEADERBOARD_MAX_CANDIDATES = 5000
+
+# #3863: the leaderboard only reads scalar metrics plus ``certifications``
+# (len() feeds the security component) and ``specialization_tags`` (echoed in
+# the response). The remaining JSON columns are unbounded blobs —
+# ``reputation_history`` grows on every trust-score event — so the candidate
+# SELECT defers them; nothing on the leaderboard path touches them, so no
+# per-row lazy load fires.
+_LEADERBOARD_DEFERRED = (
+    defer(AgentReputation.reputation_history),  # type: ignore[arg-type]
+    defer(AgentReputation.achievements),  # type: ignore[arg-type]
+    defer(AgentReputation.chain_scores),  # type: ignore[arg-type]
+    defer(AgentReputation.active_chains),  # type: ignore[arg-type]
+    defer(AgentReputation.service_categories),  # type: ignore[arg-type]
+)
+
+# #3863: ``reputation_history`` is a convenience mirror of the durable
+# ``ReputationEvent`` rows written on the same commit — the events table is
+# the complete audit trail, so the JSON column only needs to bound its own
+# growth. Keep the newest entries; older ones remain in ``reputation_events``.
+_REPUTATION_HISTORY_MAX_ENTRIES = 100
 
 
 class TrustScoreCalculator:
@@ -89,6 +112,22 @@ class TrustScoreCalculator:
         return self._reliability_score_from(reputation)
 
     @staticmethod
+    def _community_score_tail(feedback_count: int, weighted_sum: float, total_weight: float) -> float:
+        """Shared tail of the community component: weighted-average rating
+        scaled by a volume modifier. ``weighted_sum``/``total_weight`` may come
+        from either per-row Python accumulation or SQL ``SUM`` aggregates —
+        both feed identical math (#3863)."""
+        if total_weight > 0:
+            avg_rating = weighted_sum / total_weight
+            base_score = avg_rating / 5.0 * 1000
+        else:
+            base_score = 500.0
+        if feedback_count > 0:
+            volume_modifier = min(1.2, 1.0 + feedback_count / 100.0)
+            base_score *= volume_modifier
+        return min(1000.0, max(0.0, base_score))
+
+    @staticmethod
     def _community_score_from_feedbacks(feedbacks: Sequence[CommunityFeedback]) -> float:
         """Community component from already-fetched feedback rows."""
         if not feedbacks:
@@ -100,16 +139,7 @@ class TrustScoreCalculator:
             rating = feedback.overall_rating
             weighted_sum += rating * weight
             total_weight += weight
-        if total_weight > 0:
-            avg_rating = weighted_sum / total_weight
-            base_score = avg_rating / 5.0 * 1000
-        else:
-            base_score = 500.0
-        feedback_count = len(feedbacks)
-        if feedback_count > 0:
-            volume_modifier = min(1.2, 1.0 + feedback_count / 100.0)
-            base_score *= volume_modifier
-        return min(1000.0, max(0.0, base_score))
+        return TrustScoreCalculator._community_score_tail(len(feedbacks), weighted_sum, total_weight)
 
     def calculate_community_score(self, agent_id: str, session: Session, time_window: timedelta = timedelta(days=90)) -> float:
         """Calculate community-based trust score component"""
@@ -199,32 +229,43 @@ class TrustScoreCalculator:
         ~2 statements for the whole set instead of ~6 per agent. Used by the
         unauthenticated leaderboard, which may request up to 500 rows.
         """
-        feedback_by_agent: dict[str, list[CommunityFeedback]] = {}
+        # #3863: the community component needs only (count, Σ rating·weight,
+        # Σ weight) per agent — compute it in SQL instead of materializing
+        # every approved CommunityFeedback row (which carries feedback_text /
+        # feedback_context blobs) for the whole candidate set.
+        feedback_stats: dict[str, tuple[int, float, float]] = {}
         agent_ids = [reputation.agent_id for reputation in reputations]
         if agent_ids:
             cutoff_date = datetime.now(UTC) - time_window
-            feedback_rows = (
-                session.execute(
-                    select(CommunityFeedback).where(
-                        and_(
-                            col(CommunityFeedback.agent_id).in_(agent_ids),
-                            CommunityFeedback.created_at >= cutoff_date,
-                            CommunityFeedback.moderation_status == "approved",
-                        )
+            stats_rows = session.execute(
+                select(
+                    col(CommunityFeedback.agent_id),
+                    func.count(),
+                    func.sum(col(CommunityFeedback.overall_rating) * col(CommunityFeedback.verification_weight)),
+                    func.sum(col(CommunityFeedback.verification_weight)),
+                )
+                .where(
+                    and_(
+                        col(CommunityFeedback.agent_id).in_(agent_ids),
+                        CommunityFeedback.created_at >= cutoff_date,
+                        CommunityFeedback.moderation_status == "approved",
                     )
                 )
-                .scalars()
-                .all()
-            )
-            for feedback in feedback_rows:
-                feedback_by_agent.setdefault(feedback.agent_id, []).append(feedback)
+                .group_by(col(CommunityFeedback.agent_id))
+            ).all()
+            for agent_id, count, weighted_sum, total_weight in stats_rows:
+                feedback_stats[str(agent_id)] = (
+                    int(count),
+                    float(weighted_sum or 0.0),
+                    float(total_weight or 0.0),
+                )
 
         scores: dict[str, float] = {}
         for reputation in reputations:
             weighted_score = (
                 self._performance_score_from(reputation) * self.weights[TrustScoreCategory.PERFORMANCE]
                 + self._reliability_score_from(reputation) * self.weights[TrustScoreCategory.RELIABILITY]
-                + self._community_score_from_feedbacks(feedback_by_agent.get(reputation.agent_id, ()))
+                + self._community_score_tail(*feedback_stats.get(reputation.agent_id, (0, 0.0, 0.0)))
                 * self.weights[TrustScoreCategory.COMMUNITY]
                 + self._security_score_from(reputation) * self.weights[TrustScoreCategory.SECURITY]
                 + self._economic_score_from(reputation) * self.weights[TrustScoreCategory.ECONOMIC]
@@ -336,8 +377,11 @@ class ReputationService:
         }
         # Rebind a fresh list: in-place .append() on a plain JSON column is
         # not change-tracked and the UPDATE would drop the audit entry
-        # (#3055).
-        reputation.reputation_history = [*(reputation.reputation_history or []), history_entry]
+        # (#3055). The column is capped (#3863): ReputationEvent rows written
+        # above are the durable audit trail, so the JSON mirror keeps only the
+        # newest entries instead of growing without bound.
+        history = [*(reputation.reputation_history or []), history_entry]
+        reputation.reputation_history = history[-_REPUTATION_HISTORY_MAX_ENTRIES:]
         (await run_in_threadpool(self.session.commit))
         (await run_in_threadpool(self.session.refresh, reputation))
         logger.info("Updated trust score for agent %s: %s -> %s", agent_id, old_trust_score, new_trust_score)
@@ -549,10 +593,18 @@ class ReputationService:
             # candidate set, so fetch every matching row (bounded by
             # _LEADERBOARD_MAX_CANDIDATES) instead of a stored-score page.
             query = (
-                select(AgentReputation).order_by(getattr(AgentReputation, category).desc()).limit(_LEADERBOARD_MAX_CANDIDATES)
+                select(AgentReputation)
+                .order_by(getattr(AgentReputation, category).desc())
+                .limit(_LEADERBOARD_MAX_CANDIDATES)
+                .options(*_LEADERBOARD_DEFERRED)
             )
         else:
-            query = select(AgentReputation).order_by(getattr(AgentReputation, category).desc()).limit(limit)
+            query = (
+                select(AgentReputation)
+                .order_by(getattr(AgentReputation, category).desc())
+                .limit(limit)
+                .options(*_LEADERBOARD_DEFERRED)
+            )
         if region:
             query = query.where(AgentReputation.geographic_region == region)
         result = await run_in_threadpool(self.session.execute, query)
