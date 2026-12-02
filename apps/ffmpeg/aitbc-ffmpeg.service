@@ -40,6 +40,10 @@ SyslogIdentifier=aitbc-ffmpeg
 # is streamed to disk and refused past the cap, and the output hash is read in
 # chunks, so one request cannot turn an arbitrary upload into service RSS. That
 # env var and these two are one setting in three places -- raise them together.
+# FFMPEG_MAX_OUTPUT_MB (-fs cap, default 512M) is coupled the same way:
+# PrivateTmp spools are tmpfs and memcg-charged, so the output cap plus the
+# 512M upload cap plus ~768M non-tmpfs peak must stay under MemoryMax=2G
+# (#3842); there is no swap on the node, so MemoryHigh cannot reclaim tmpfs.
 MemoryHigh=1536M
 MemoryMax=2G
 # Security hardening (v0.5.0)
