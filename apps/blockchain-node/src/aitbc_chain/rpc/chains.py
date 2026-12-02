@@ -12,7 +12,7 @@ from fastapi import HTTPException
 from pydantic import BaseModel
 
 from ..logger import get_logger
-from ..network.multi_chain_manager import get_multi_chain_manager
+from ..network.multi_chain_manager import get_multi_chain_manager, is_valid_chain_id
 
 _logger = get_logger(__name__)
 
@@ -37,6 +37,10 @@ async def start_chain(request: ChainActionRequest) -> ChainActionResponse:
     mgr = get_multi_chain_manager()
     if mgr is None:
         raise HTTPException(status_code=503, detail="Multi-chain manager not available")
+    # chain_id becomes a data-dir path component — reject traversal or
+    # oversized ids before they reach MultiChainManager (#3876).
+    if not is_valid_chain_id(request.chain_id):
+        raise HTTPException(status_code=400, detail=f"Invalid chain_id: {request.chain_id!r}")
     from ..network.multi_chain_manager import ChainType
 
     try:
@@ -56,6 +60,8 @@ async def stop_chain(request: ChainActionRequest) -> ChainActionResponse:
     mgr = get_multi_chain_manager()
     if mgr is None:
         raise HTTPException(status_code=503, detail="Multi-chain manager not available")
+    if not is_valid_chain_id(request.chain_id):
+        raise HTTPException(status_code=400, detail=f"Invalid chain_id: {request.chain_id!r}")
     success = await mgr.stop_chain(request.chain_id)
     if success:
         return ChainActionResponse(success=True, chain_id=request.chain_id, message="Chain stopped successfully")

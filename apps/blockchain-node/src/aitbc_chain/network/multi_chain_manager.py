@@ -5,6 +5,7 @@ Manages parallel bilateral/micro-chains running alongside the default chain
 
 import asyncio
 import os
+import re
 import time
 from dataclasses import dataclass, field
 from enum import Enum
@@ -25,6 +26,20 @@ from ..database import init_db, session_scope, shutdown_db
 from ..gossip import gossip_broker
 
 logger = get_logger(__name__)
+
+# chain_id becomes a directory name under the data dir
+# (``<base>/parent/<chain_id>/chain.db``) and a key in the shared chains
+# map, so API-keyed /rpc/chains/start callers must not mint traversal
+# strings or unbounded keys (#3876 MEM-NETWORK-LEAKS-1). Same conservative
+# charset as IslandManager's island ids: alnum start, then
+# alnum/./_/- — covers ``ait-<island8>``, ``bridge-<island8>`` and dotted
+# ids while rejecting ``/``, ``\``, whitespace and ``..`` tricks.
+_CHAIN_ID_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$")
+
+
+def is_valid_chain_id(chain_id: str) -> bool:
+    """True when *chain_id* is a bounded, path-safe chain identifier."""
+    return isinstance(chain_id, str) and bool(_CHAIN_ID_RE.match(chain_id)) and ".." not in chain_id
 
 
 class ChainType(Enum):
@@ -148,12 +163,23 @@ class MultiChainManager:
         Returns:
             True if successful, False otherwise
         """
-        if chain_id in self.chains:
-            logger.warning("Chain %s already exists", chain_id)
+        if not is_valid_chain_id(chain_id):
+            logger.warning("Refusing to start chain with invalid chain_id %r", chain_id)
             return False
+        existing = self.chains.get(chain_id)
+        if existing is not None:
+            if existing.status == ChainStatus.ERROR:
+                # A failed start leaves a dead ERROR row that would block
+                # every retry forever — evict it and let this start proceed
+                # (#3876 MEM-NETWORK-LEAKS-1).
+                self._evict_chain(chain_id)
+            else:
+                logger.warning("Chain %s already exists", chain_id)
+                return False
         if chain_id == self.default_chain_id:
             logger.warning("Cannot start default chain (already running)")
             return False
+        self._enforce_chain_cap()
         rpc_port, p2p_port = self._allocate_ports(chain_id)
         db_path = self.base_db_path.parent / chain_id / "chain.db"
         chain = ChainInstance(
@@ -224,6 +250,41 @@ class MultiChainManager:
         logger.error("Failed to start chain %s after %s attempts: %s", chain_id, max_retries, last_error)
         return False
 
+    def _evict_chain(self, chain_id: str) -> None:
+        """Drop a chain entry from the map and release its database handle.
+
+        Only for terminal entries (ERROR/STOPPED) — never call on a RUNNING
+        chain; use ``stop_chain`` for that.
+        """
+        chain = self.chains.pop(chain_id, None)
+        if chain is None or chain_id == self.default_chain_id:
+            return
+        try:
+            shutdown_db(chain_id)
+        except Exception as e:  # noqa: BLE001 - eviction must not mask the caller
+            logger.debug("shutdown_db during chain eviction failed: %s", type(e).__name__)
+        logger.info("Evicted chain entry %s (status was %s)", chain_id, chain.status.value)
+
+    def _enforce_chain_cap(self) -> None:
+        """Bound ``self.chains``: evict oldest terminal entries past the cap.
+
+        RUNNING/STARTING entries are never evicted — the cap only reclaims
+        STOPPED/ERROR rows so API-keyed start/stop cycles cannot grow the
+        map without limit (#3876).
+        """
+        max_instances = int(getattr(settings, "max_chain_instances", 32))
+        excess = len(self.chains) - max_instances
+        if excess <= 0:
+            return
+        terminal = [
+            chain
+            for chain in self.chains.values()
+            if chain.chain_id != self.default_chain_id and chain.status in (ChainStatus.STOPPED, ChainStatus.ERROR)
+        ]
+        terminal.sort(key=lambda chain: chain.stopped_at or chain.started_at or 0.0)
+        for chain in terminal[:excess]:
+            self._evict_chain(chain.chain_id)
+
     async def stop_chain(self, chain_id: str) -> bool:
         """Stop a chain instance with graceful shutdown timeout."""
         if chain_id not in self.chains:
@@ -236,6 +297,11 @@ class MultiChainManager:
         if chain.status == ChainStatus.STOPPED:
             logger.warning("Chain %s already stopped", chain_id)
             return False
+        if chain.status == ChainStatus.ERROR:
+            # A failed start produced no live proposer — drop the entry so
+            # ERROR rows cannot accumulate forever (#3876).
+            self._evict_chain(chain_id)
+            return True
         chain.status = ChainStatus.STOPPING
         shutdown_timeout = getattr(settings, "chain_shutdown_timeout", 10)
         try:
