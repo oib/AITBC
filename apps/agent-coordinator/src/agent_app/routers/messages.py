@@ -24,6 +24,7 @@ from ..services.agent_auth import (
     authorize_any_principal,
     optional_agent,
 )
+from ..monitoring.prometheus_metrics import performance_monitor
 from ..services.nonce_store import get_nonce_store
 from ..storage.message_storage import StorageUnavailableError
 from ..websocket import MESSAGES_STREAM, get_connection_manager
@@ -586,6 +587,14 @@ async def send_message(request: Request, req: SendMessageRequest) -> dict[str, A
         # the event loop like every other manager call.
         await asyncio.to_thread(_note_task_escrow_evidence, req, message_id, signature_status)
 
+        # #3846: record the send — without this the messaging metrics were
+        # registered but never emitted, so /v1/metrics carried no samples.
+        performance_monitor.record_message_sent(
+            message_type=req.message_type,
+            status="delivered" if ws_delivered else "pending",
+            size=len(json.dumps(req.content, default=str).encode("utf-8")),
+        )
+
         return {
             "status": "success",
             "message_id": message_id,
@@ -914,6 +923,13 @@ async def _send_broadcast_to_agent(agent: Any, request: BroadcastRequest, messag
         stored = await state.message_storage.store_message(message.id, message_data)
     if state.communication_manager:
         await state.communication_manager.send_message("broadcast", message)
+    if stored:
+        # #3846: count each persisted broadcast copy as a sent message.
+        performance_monitor.record_message_sent(
+            message_type="broadcast",
+            status="pending",
+            size=len(json.dumps(request.payload, default=str).encode("utf-8")),
+        )
     return stored
 
 
