@@ -155,6 +155,23 @@ def test_process_passes_fs_output_cap(monkeypatch) -> None:
     assert cmd[-1].endswith(".mkv")
 
 
+# --- MEM-FFMPEG-OUTPUT-CAP-1 (#3842): -fs cap vs the unit's MemoryMax ---
+
+
+def test_output_cap_default_leaves_cgroup_headroom() -> None:
+    """PrivateTmp puts the upload and output spools on tmpfs, and tmpfs pages
+    are memcg-charged — so both spools count against the unit's MemoryMax=2G
+    (node2 has no swap, so MemoryHigh cannot reclaim them either). A
+    worst-case job must stay under MemoryMax: upload spool + output spool on
+    tmpfs plus the non-tmpfs peak (~768M: the measured 1.16G job held ~419M
+    of tmpfs), with margin. The shipped defaults must satisfy that budget;
+    raising FFMPEG_MAX_UPLOAD_MB or MemoryMax means revisiting this."""
+    mib = 1024**2
+    non_tmpfs_peak = 768 * mib
+    memory_max = 2048 * mib  # aitbc-ffmpeg.service MemoryMax=2G
+    assert ffmpeg_main._MAX_UPLOAD_BYTES + ffmpeg_main._MAX_OUTPUT_BYTES + non_tmpfs_peak <= memory_max - 256 * mib
+
+
 # --- FFMPEG-CONC-1: admission bound ---
 
 _AUTH_HEADERS = {"X-Access-Key": "a" * 32, "X-Access-Secret": "secret", "X-Job-Id": "job"}

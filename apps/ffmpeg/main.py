@@ -142,12 +142,20 @@ def _release_job_slot(job_id: str | None) -> None:
 # but duration is not, so a long input yields an unbounded file in the
 # unit's PrivateTmp. Allowlist non-segmenting containers, and pass -fs so an
 # oversized transcode fails loudly (via the #3760 duration check — ffmpeg
-# exits 0 at the cap) instead of filling the disk. 4G default:
-# generous for a legitimate 512MB-input transcode, small enough that two
-# concurrent jobs cannot exhaust a normal node disk.
+# exits 0 at the cap) instead of filling the disk.
+#
+# MEM-FFMPEG-OUTPUT-CAP-1 (#3842): the cap is bounded by the cgroup, not the
+# disk. PrivateTmp puts both spools on tmpfs and tmpfs pages are memcg-
+# charged against the unit's MemoryMax=2G (node2 has no swap, so MemoryHigh
+# cannot reclaim them either). Per job the cgroup holds the upload spool
+# (<= FFMPEG_MAX_UPLOAD_MB, 512M) plus this output cap plus ~768M of
+# non-tmpfs peak (the measured 1.16G job held ~419M of tmpfs). 512M keeps
+# the worst case at ~1.75G under MemoryMax with ~256M margin; the old 4G
+# default let a max-size transcode OOM-kill the whole service mid-job.
+# Raise MemoryMax and this together, or neither.
 _OUTPUT_FORMATS = {"mp4", "mov", "mkv", "webm"}
 _OUTPUT_SIZES = {"1080p": (1920, 1080), "720p": (1280, 720), "480p": (854, 480)}
-_MAX_OUTPUT_BYTES = int(os.getenv("FFMPEG_MAX_OUTPUT_MB", "4096")) * 1024 * 1024
+_MAX_OUTPUT_BYTES = int(os.getenv("FFMPEG_MAX_OUTPUT_MB", "512")) * 1024 * 1024
 
 
 @asynccontextmanager
@@ -838,7 +846,7 @@ async def process_video(
 
         elapsed = round(time.time() - t_start, 2)
 
-        # SHA-256 over up to 4 GiB is synchronous; keep it off the loop (#2909).
+        # SHA-256 over up to the output cap is synchronous; keep it off the loop (#2909).
         file_hash = await asyncio.to_thread(_hash_file, output_path)
 
         # Get file size
