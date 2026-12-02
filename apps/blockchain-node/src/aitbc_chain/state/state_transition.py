@@ -132,13 +132,52 @@ from .state_transition_txmeta import (
 )
 
 
-try:
-    from aitbc.caching import RedisCache
+class _LazyRedisCache:
+    """First-use ``RedisCache`` proxy for the state-transition apply path.
 
-    _REDIS_URL = os.getenv("REDIS_URL", "redis://localhost:6379/0")
-    _cache: RedisCache | None = RedisCache(redis_url=_REDIS_URL, default_ttl=30)
-except Exception:  # noqa: BLE001 - cache is optional; any init failure means no cache
-    _cache = None
+    ``RedisCache.__init__`` pings Redis eagerly, so constructing it at module
+    import made every importer of this module pay a live Redis round-trip —
+    and, on hosts without Redis, a warning + in-memory fallback — before any
+    block was ever applied (#3886). The proxy defers construction to the
+    first attribute access; ``__bool__`` resolves too, so the existing
+    ``if cache`` / ``cache.is_available()`` guards behave exactly as they
+    did with the eager ``RedisCache | None`` binding. Once construction
+    fails the proxy stays falsy and every later access is a no-op.
+    """
+
+    __slots__ = ("_inner", "_failed")
+
+    def __init__(self) -> None:
+        self._inner: Any = None
+        self._failed = False
+
+    def _resolve(self) -> Any:
+        if self._failed:
+            return None
+        if self._inner is None:
+            try:
+                from aitbc.caching import RedisCache
+
+                self._inner = RedisCache(
+                    redis_url=os.getenv("REDIS_URL", "redis://localhost:6379/0"),
+                    default_ttl=30,
+                )
+            except Exception:  # noqa: BLE001 - cache is optional; failure means no cache
+                self._failed = True
+                return None
+        return self._inner
+
+    def __bool__(self) -> bool:
+        return self._resolve() is not None
+
+    def __getattr__(self, name: str) -> Any:
+        inner = self._resolve()
+        if inner is None:
+            raise AttributeError(name)
+        return getattr(inner, name)
+
+
+_cache = _LazyRedisCache()
 logger = get_logger(__name__)
 
 
