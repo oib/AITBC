@@ -1036,20 +1036,24 @@ def address(
         abort(ctx, wallet_not_found_message(find_wallet_file_report(wallet_name)))
         return
 
-    password = resolve_wallet_password(
-        wallet_name,
-        password=password,
-        password_file=password_file,
-        password_stdin=password_stdin,
-        allow_unencrypted=True,
-        wallet_path=Path(wallet_path),
-        ctx=ctx,
-    )
+    # The address is public metadata stored plaintext in the wallet file —
+    # reading it must not require the decryption password (#3134). The
+    # --password* options stay accepted for script compatibility but are
+    # unused here.
+    try:
+        with open(wallet_path) as f:
+            wallet_data = json.load(f)
+    except (OSError, json.JSONDecodeError) as e:
+        abort(ctx, f"Wallet '{wallet_name}' file unreadable: {wallet_path} ({e})")
+        return
+    stored_address = wallet_data.get("address") if isinstance(wallet_data, dict) else None
+    if not stored_address:
+        abort(ctx, f"Wallet '{wallet_name}' has no address field in {wallet_path}")
+        return
     _emit_wallet_path_note(ctx)
-    wallet_data = _load_wallet(wallet_path, wallet_name, password=password)
 
     output(
-        {"wallet": wallet_name, "address": to_eip55(wallet_data["address"])},
+        {"wallet": wallet_name, "address": to_eip55(stored_address)},
         ctx.obj.get("output_format", "table"),
     )
 
