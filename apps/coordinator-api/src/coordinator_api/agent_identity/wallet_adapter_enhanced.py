@@ -8,6 +8,7 @@ import hashlib
 import json
 import os
 import secrets
+import threading
 from abc import ABC, abstractmethod
 from datetime import UTC, datetime
 from decimal import Decimal
@@ -938,6 +939,16 @@ class AITBCTestnetWalletAdapter(AITBCWalletAdapter):
         super().__init__(rpc_url, security_level, chain_id=1001)
 
 
+# Process-wide adapter cache (#3855 MEM-HTTP-CLIENT-CHURN-1): coordinator-api
+# built a fresh EnhancedWalletAdapter per request — each carrying a Web3Client
+# (whose constructor performs a blocking ``is_connected()`` RPC) or an
+# AITBCHTTPClient session. Adapters hold only config (chain_id, rpc_url,
+# security_level) plus their transport clients, which are now pooled
+# process-wide themselves, so one adapter per config is safe to share.
+_shared_adapters: dict[tuple[int, str, SecurityLevel], EnhancedWalletAdapter] = {}
+_shared_adapters_lock = threading.Lock()
+
+
 class WalletAdapterFactory:
     """Factory for creating wallet adapters for different chains"""
 
@@ -963,6 +974,34 @@ class WalletAdapterFactory:
         if chain_id in (1000, 1001):
             return adapter_class(rpc_url, security_level)  # type: ignore[no-any-return]
         return adapter_class(chain_id, rpc_url, security_level)  # type: ignore[no-any-return]
+
+    @staticmethod
+    def get_shared_adapter(
+        chain_id: int, rpc_url: str, security_level: SecurityLevel = SecurityLevel.MEDIUM
+    ) -> EnhancedWalletAdapter:
+        """Process-wide adapter for a chain config (#3855).
+
+        Same construction as :meth:`create_adapter`, but cached per
+        ``(chain_id, rpc_url, security_level)`` so per-request callers stop
+        rebuilding transports. Use this for stateless call paths; keep
+        ``create_adapter`` when a caller needs a guaranteed-fresh instance.
+        """
+        level = SecurityLevel(security_level)
+        key = (chain_id, rpc_url, level)
+        adapter = _shared_adapters.get(key)
+        if adapter is None:
+            with _shared_adapters_lock:
+                adapter = _shared_adapters.get(key)
+                if adapter is None:
+                    adapter = WalletAdapterFactory.create_adapter(chain_id, rpc_url, level)
+                    _shared_adapters[key] = adapter
+        return adapter
+
+    @staticmethod
+    def reset_shared_adapters() -> None:
+        """Drop all cached adapters (tests only)."""
+        with _shared_adapters_lock:
+            _shared_adapters.clear()
 
     @staticmethod
     def get_supported_chains() -> list[int]:

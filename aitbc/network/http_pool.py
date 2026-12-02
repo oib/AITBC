@@ -112,6 +112,11 @@ class SharedHttpClient:
         return await cls()._get_client().put(url, **kwargs)
 
     @classmethod
+    async def patch(cls, url: str, **kwargs: Any) -> httpx.Response:
+        """Perform an async PATCH request using the shared client."""
+        return await cls()._get_client().patch(url, **kwargs)
+
+    @classmethod
     async def delete(cls, url: str, **kwargs: Any) -> httpx.Response:
         """Perform an async DELETE request using the shared client."""
         return await cls()._get_client().delete(url, **kwargs)

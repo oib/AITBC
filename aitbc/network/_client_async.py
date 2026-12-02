@@ -12,6 +12,7 @@ from ..aitbc_logging import get_logger
 from ..exceptions import AmbiguousRequestError, CircuitBreakerOpenError, NetworkError, RateLimitError, RetryError
 from ._client_base import _check_api_key_target, _detail_suffix, _response_json
 from .cache_layer import CacheLayer
+from .http_pool import SharedHttpClient
 from .circuit_breaker import CircuitBreaker, record_breaker_outcome
 from .json_types import JSONResponse, expect_object
 from .rate_limiter import RateLimiter
@@ -176,10 +177,12 @@ class AsyncAITBCHTTPClient:
         start_time = datetime.now(UTC)
 
         async def _make_request():
-            async with httpx.AsyncClient(timeout=self.timeout) as client:
-                response = await client.get(url, params=params, headers=req_headers)
-                response.raise_for_status()
-                return _response_json(response)
+            # Shared pool (#3855): a fresh httpx.AsyncClient per call meant a
+            # new connection pool per request. SharedHttpClient keeps one
+            # pooled client per event loop; timeout stays per-request.
+            response = await SharedHttpClient.get(url, params=params, headers=req_headers, timeout=self.timeout)
+            response.raise_for_status()
+            return _response_json(response)
 
         try:
             result: JSONResponse = await self.retry_policy.execute_async(_make_request, method="GET")
@@ -248,10 +251,9 @@ class AsyncAITBCHTTPClient:
         start_time = datetime.now(UTC)
 
         async def _make_request():
-            async with httpx.AsyncClient(timeout=self.timeout) as client:
-                response = await client.post(url, data=data, json=json, headers=req_headers)
-                response.raise_for_status()
-                return _response_json(response)
+            response = await SharedHttpClient.post(url, data=data, json=json, headers=req_headers, timeout=self.timeout)
+            response.raise_for_status()
+            return _response_json(response)
 
         try:
             result: JSONResponse = await self.retry_policy.execute_async(
@@ -319,10 +321,9 @@ class AsyncAITBCHTTPClient:
         start_time = datetime.now(UTC)
 
         async def _make_request():
-            async with httpx.AsyncClient(timeout=self.timeout) as client:
-                response = await client.put(url, data=data, json=json, headers=req_headers)
-                response.raise_for_status()
-                return _response_json(response)
+            response = await SharedHttpClient.put(url, data=data, json=json, headers=req_headers, timeout=self.timeout)
+            response.raise_for_status()
+            return _response_json(response)
 
         try:
             result: JSONResponse = await self.retry_policy.execute_async(_make_request, method="PUT")
@@ -386,10 +387,9 @@ class AsyncAITBCHTTPClient:
         start_time = datetime.now(UTC)
 
         async def _make_request():
-            async with httpx.AsyncClient(timeout=self.timeout) as client:
-                response = await client.patch(url, data=data, json=json, headers=req_headers)
-                response.raise_for_status()
-                return _response_json(response)
+            response = await SharedHttpClient.patch(url, data=data, json=json, headers=req_headers, timeout=self.timeout)
+            response.raise_for_status()
+            return _response_json(response)
 
         try:
             result: JSONResponse = await self.retry_policy.execute_async(
@@ -455,10 +455,9 @@ class AsyncAITBCHTTPClient:
         start_time = datetime.now(UTC)
 
         async def _make_request():
-            async with httpx.AsyncClient(timeout=self.timeout) as client:
-                response = await client.delete(url, params=params, headers=req_headers)
-                response.raise_for_status()
-                return _response_json(response)
+            response = await SharedHttpClient.delete(url, params=params, headers=req_headers, timeout=self.timeout)
+            response.raise_for_status()
+            return _response_json(response)
 
         try:
             result = await self.retry_policy.execute_async(_make_request, method="DELETE")
@@ -485,7 +484,12 @@ class AsyncAITBCHTTPClient:
             raise NetworkError(f"DELETE request failed: {e}{_detail_suffix(e)}") from e
 
     async def close(self) -> None:
-        """Close the async HTTP client (no-op for requests)."""
+        """Release this client.
+
+        Requests ride the process-wide ``SharedHttpClient`` pool (#3855), so
+        there is no per-instance transport to close — the pool is reclaimed
+        at shutdown via ``SharedHttpClient.close_instance()``.
+        """
         pass
 
     async def __aenter__(self):

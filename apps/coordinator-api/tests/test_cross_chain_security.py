@@ -76,6 +76,12 @@ def _mock_factory():
             return adapter
 
         @staticmethod
+        def get_shared_adapter(chain_id, rpc_url, security_level=SecurityLevel.MEDIUM):
+            # #3855: router/service call sites use the shared cache; tests
+            # delegate to the per-test mock so patching still intercepts.
+            return _MockFactory.create_adapter(chain_id, rpc_url, security_level)
+
+        @staticmethod
         def get_supported_chains():
             return [1, 137, 56, 42161, 10, 43114, 1000, 1001]
 
