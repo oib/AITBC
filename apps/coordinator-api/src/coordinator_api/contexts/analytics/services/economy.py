@@ -227,19 +227,13 @@ class EconomyAnalyticsService:
         }
 
     def _avg_decimal(self, column: Any, *where: Any) -> Decimal | None:
-        q = select(column)
+        # Average in SQL (#3840 MEM-COORD-SQL-ALL-1): func.avg skips NULLs the
+        # same way the old Python loop did, without loading every row.
+        q = select(func.avg(column))
         for clause in where:
             q = q.where(clause)
-        total = Decimal("0")
-        n = 0
-        for value in self.session.exec(q).all():
-            v = _dec(value)
-            if v is not None:
-                total += v
-                n += 1
-        if n == 0:
-            return None
-        return (total / n).quantize(_PRICE_QUANT)
+        v = _dec(self.session.exec(q).one())
+        return v.quantize(_PRICE_QUANT) if v is not None else None
 
     # -- reference ---------------------------------------------------------
 

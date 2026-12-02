@@ -43,6 +43,13 @@ _OPS_ERRORS: tuple[type[BaseException], ...] = (
     SQLAlchemyError,
 )
 
+# ``violation_history`` lives inside the ``AgentTrustScore`` row that every
+# trust-score read loads whole; appending copied the full list each time, so
+# unbounded growth made writes quadratic and reads heavier forever (#3839).
+# Keep only the most recent entries — the counters above the JSON column
+# already carry the authoritative totals.
+_MAX_VIOLATION_HISTORY = 50
+
 
 class SecurityLevel(StrEnum):
     """Security classification levels for agent operations"""
@@ -348,14 +355,14 @@ class AgentTrustManager:
             trust_score.violation_history = [
                 *trust_score.violation_history,
                 {"timestamp": datetime.now(UTC).isoformat(), "type": "security_violation"},
-            ]
+            ][-_MAX_VIOLATION_HISTORY:]
         if policy_violation:
             trust_score.policy_violations += 1
             trust_score.last_violation = datetime.now(UTC)
             trust_score.violation_history = [
                 *trust_score.violation_history,
                 {"timestamp": datetime.now(UTC).isoformat(), "type": "policy_violation"},
-            ]
+            ][-_MAX_VIOLATION_HISTORY:]
         trust_score.trust_score = self._calculate_trust_score(trust_score)
         trust_score.reputation_score = self._calculate_reputation_score(trust_score)
         trust_score.verification_success_rate = (

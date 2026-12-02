@@ -358,17 +358,31 @@ class GovernanceService:
     def generate_transparency_report(self, period: str) -> Any:
         """Generate a transparency report for a given period."""
         from ..domain.governance import Proposal as DomainProposal, ProposalStatus, TransparencyReport, Vote as DomainVote
-        from sqlmodel import select as sm_select
+        from sqlalchemy import func
+        from sqlmodel import col, select as sm_select
 
-        proposals = self._session_factory.execute(sm_select(DomainProposal)).scalars().all()
-        votes = self._session_factory.execute(sm_select(DomainVote)).scalars().all()
-        passed = [p for p in proposals if p.status == ProposalStatus.SUCCEEDED or p.status == ProposalStatus.EXECUTED]
+        # Aggregate in SQL (#3840 MEM-COORD-SQL-ALL-1): the report only needs
+        # counts/sums, not the proposal and vote rows themselves.
+        total_proposals = self._session_factory.execute(
+            sm_select(func.count(DomainProposal.proposal_id)).select_from(DomainProposal)  # type: ignore[arg-type]
+        ).scalar_one()
+        passed_proposals = self._session_factory.execute(
+            sm_select(func.count(DomainProposal.proposal_id))  # type: ignore[arg-type]
+            .select_from(DomainProposal)
+            .where(col(DomainProposal.status).in_([ProposalStatus.SUCCEEDED, ProposalStatus.EXECUTED]))
+        ).scalar_one()
+        active_voters = self._session_factory.execute(
+            sm_select(func.count(func.distinct(DomainVote.voter_id))).select_from(DomainVote)
+        ).scalar_one()
+        total_voting_power = self._session_factory.execute(
+            sm_select(func.coalesce(func.sum(DomainVote.voting_power_used), 0)).select_from(DomainVote)
+        ).scalar_one()
         report = TransparencyReport(
             period=period,
-            total_proposals=len(proposals),
-            passed_proposals=len(passed),
-            active_voters=len({v.voter_id for v in votes}),
-            total_voting_power_participated=sum(v.voting_power_used for v in votes),
+            total_proposals=total_proposals,
+            passed_proposals=passed_proposals,
+            active_voters=active_voters,
+            total_voting_power_participated=float(total_voting_power),
             treasury_inflow=0.0,
             treasury_outflow=0.0,
         )

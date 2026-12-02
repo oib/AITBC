@@ -18,6 +18,10 @@ from decimal import Decimal
 logger = get_logger(__name__)
 router = APIRouter(tags=["market-offers"])
 
+# Miners are walked in keyset batches so a large fleet does not load every
+# ONLINE row into memory in one query (#3840 MEM-COORD-SQL-ALL-1).
+_SYNC_OFFERS_BATCH_SIZE = 500
+
 
 @router.post("/market/sync-offers", summary="Create offers from registered miners")
 @rate_limit(rate=30, per=60)
@@ -28,28 +32,42 @@ def sync_offers(
     request: Request,
 ) -> dict[str, Any]:
     """Create market offers from all registered miners"""
-    miners = session.execute(select(Miner).where(Miner.status == "ONLINE")).scalars().all()
     created_offers = []
     offer_objects = []
-    for miner in miners:
-        existing = session.execute(select(MarketOffer).where(MarketOffer.provider == miner.id)).scalars().first()
-        if not existing:
-            capabilities = miner.capabilities or {}
-            offer = MarketOffer(
-                provider=miner.id,
-                provider_kind=miner.provider_kind or "compute_gpu",
-                capacity=miner.concurrency or 1,
-                price=capabilities.get("pricing_per_hour", Decimal("0.5")),
-                gpu_model=capabilities.get("gpu", None),
-                gpu_memory_gb=capabilities.get("gpu_memory_gb", None),
-                gpu_count=capabilities.get("gpu_count", 1),
-                cuda_version=capabilities.get("cuda_version", None),
-                price_per_hour=capabilities.get("pricing_per_hour", Decimal("0.5")),
-                region=miner.region or None,
-                attributes={"supported_models": capabilities.get("supported_models", [])},
+    last_id = ""
+    while True:
+        miners = (
+            session.execute(
+                select(Miner)
+                .where(Miner.status == "ONLINE", Miner.id > last_id)
+                .order_by(Miner.id)
+                .limit(_SYNC_OFFERS_BATCH_SIZE)
             )
-            session.add(offer)
-            offer_objects.append(offer)
+            .scalars()
+            .all()
+        )
+        if not miners:
+            break
+        last_id = miners[-1].id
+        for miner in miners:
+            existing = session.execute(select(MarketOffer).where(MarketOffer.provider == miner.id)).scalars().first()
+            if not existing:
+                capabilities = miner.capabilities or {}
+                offer = MarketOffer(
+                    provider=miner.id,
+                    provider_kind=miner.provider_kind or "compute_gpu",
+                    capacity=miner.concurrency or 1,
+                    price=capabilities.get("pricing_per_hour", Decimal("0.5")),
+                    gpu_model=capabilities.get("gpu", None),
+                    gpu_memory_gb=capabilities.get("gpu_memory_gb", None),
+                    gpu_count=capabilities.get("gpu_count", 1),
+                    cuda_version=capabilities.get("cuda_version", None),
+                    price_per_hour=capabilities.get("pricing_per_hour", Decimal("0.5")),
+                    region=miner.region or None,
+                    attributes={"supported_models": capabilities.get("supported_models", [])},
+                )
+                session.add(offer)
+                offer_objects.append(offer)
     session.commit()
     for offer in offer_objects:
         created_offers.append(offer.id)
