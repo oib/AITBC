@@ -100,7 +100,13 @@ class InfraConfig(BaseModel):
     # Decompressed-size cap for /rpc/blocks-range bodies the bulk-sync client
     # reads (#1594): the serve-side span is clamped, but a buggy peer can still
     # ship an oversized payload; stream-read before ``json`` parse.
-    sync_blocks_range_response_max_bytes: int = 536_870_912
+    # #3873: lowered 512 MiB -> 64 MiB — the client holds the whole parsed
+    # batch live during import, and JSON parse inflates ~3-5x over wire size,
+    # so the old cap allowed ~1.5-2.5 GiB transient per batch during IBD.
+    # Legitimate batches are bounded by initial_sync_max_batch_size /
+    # large_gap_max_batch_size (<=200 blocks); raise this env knob only if a
+    # chain's blocks are genuinely this dense.
+    sync_blocks_range_response_max_bytes: int = 67_108_864
 
     # V-4 seal-path missing-data guard, dry-run mode (design
     # docs/design/bridge-state-root-grandfathering.md). Classifies every

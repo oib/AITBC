@@ -44,18 +44,18 @@ class BulkSyncMixin(SyncBase):
     def _calculate_dynamic_batch_size(self, gap_size: int) -> int:
         """Calculate dynamic batch size based on gap size.
 
-        Strategy:
-        - Initial sync gaps (>10,000): Very large batches (500-1000) for maximum throughput
-        - Large gaps (1,000-10,000): Accelerated batches (200-500)
-        - Medium gaps (500-1,000): Standard batches (100-200)
+        Strategy (#3873 — batches are memory-bound, not throughput-bound):
+        - Initial sync gaps (>10,000): Large batches (<= initial_sync_max_batch_size, default 100)
+        - Large gaps (1,000-10,000): Accelerated batches (<= large_gap_max_batch_size, default 200)
+        - Medium gaps (500-1,000): Standard batches (<= max_bulk_sync_batch_size, default 200)
         - Small gaps (<500): Precision batches (20-100)
         """
         min_batch = getattr(settings, "min_bulk_sync_batch_size", 20)
         max_batch = getattr(settings, "max_bulk_sync_batch_size", 200)
         initial_sync_threshold = getattr(settings, "initial_sync_threshold", 10000)
-        initial_sync_max_batch = getattr(settings, "initial_sync_max_batch_size", 1000)
+        initial_sync_max_batch = getattr(settings, "initial_sync_max_batch_size", 100)
         large_gap_threshold = getattr(settings, "large_gap_threshold", 1000)
-        large_gap_max_batch = getattr(settings, "large_gap_max_batch_size", 500)
+        large_gap_max_batch = getattr(settings, "large_gap_max_batch_size", 200)
         if gap_size > initial_sync_threshold:
             return min(gap_size, initial_sync_max_batch)
         elif gap_size > large_gap_threshold:

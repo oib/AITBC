@@ -5,6 +5,7 @@ Used by both consensus/poa.py (block proposal) and sync.py (block verification).
 
 from __future__ import annotations
 
+from typing import Any
 
 from sqlalchemy import text
 from sqlalchemy.exc import SQLAlchemyError
@@ -54,6 +55,36 @@ def compute_state_root_full(session: Session, chain_id: str, deadline: float | N
         raise
     except (SQLAlchemyError, OSError, RuntimeError, ValueError, TypeError, AttributeError, KeyError) as e:
         logger.warning("Failed to compute state root (full): %s", e)
+        return None
+
+
+def compute_state_root_full_rows(session: Session, chain_id: str, deadline: float | None = None) -> str | None:
+    """Compute state root from current account state (full recompute, row path).
+
+    Same query and same resulting root as :func:`compute_state_root_full`,
+    but feeds ``(address, balance, nonce)`` tuples straight into
+    ``StateManager.compute_state_root_rows`` — no per-account ``Account``
+    objects are constructed, which roughly halves the transient footprint
+    on large states (#3873). Used by the sync apply paths that already hold
+    a session transaction open.
+
+    ``deadline`` has the same meaning as in :func:`compute_state_root_full`.
+    """
+    try:
+        state_manager = StateManager()
+        rows: list[tuple[Any, Any, Any]] = [
+            (row[0], row[1], row[2])
+            for row in session.execute(
+                text("SELECT address, balance, nonce FROM account WHERE chain_id = :chain_id"),
+                {"chain_id": chain_id},
+            )
+        ]
+        root = state_manager.compute_state_root_rows(rows, deadline=deadline)
+        return "0x" + root.hex()
+    except TimeoutError:
+        raise
+    except (SQLAlchemyError, OSError, RuntimeError, ValueError, TypeError, AttributeError, KeyError) as e:
+        logger.warning("Failed to compute state root (full rows): %s", e)
         return None
 
 

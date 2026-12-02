@@ -91,11 +91,16 @@ class SyncConfig(BaseModel):
 
     # Adaptive sync settings
     initial_sync_threshold: int = 10000  # blocks gap threshold for initial sync mode
-    initial_sync_max_batch_size: int = 1000  # max batch size during initial sync
+    # #3873: each batch is one /rpc/blocks-range response held live (parsed
+    # JSON inflates ~3-5x over wire size) while blocks import one by one —
+    # 1000 blocks could mean >1 GiB transient during IBD. 100 keeps a batch
+    # in the tens-of-MiB range even for block-heavy ranges.
+    initial_sync_max_batch_size: int = 100
     initial_sync_poll_interval: float = 2.0  # poll interval during initial sync (seconds)
     initial_sync_bulk_interval: int = 10  # min seconds between bulk sync during initial sync
     large_gap_threshold: int = 1000  # blocks gap threshold for large gap mode
-    large_gap_max_batch_size: int = 500  # max batch size during large gap sync
+    # Same memory bound as initial_sync_max_batch_size (#3873).
+    large_gap_max_batch_size: int = 200  # max batch size during large gap sync
     large_gap_poll_interval: float = 3.0  # poll interval during large gap sync (seconds)
     large_gap_bulk_interval: int = 30  # min seconds between bulk sync during large gap
 
