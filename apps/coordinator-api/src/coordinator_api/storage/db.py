@@ -157,3 +157,18 @@ async def init_async_db() -> None:
     engine = await get_async_engine()
     # Just ensure the engine is created; schema is managed by Alembic.
     _ = engine
+
+
+async def close_async_db() -> None:
+    """Dispose the shared async engine on shutdown.
+
+    Replaces the dead ``database_async.close_async_db`` shim, which disposed a
+    module-global engine that nothing ever initialized (#3845). This disposes
+    the engine ``get_async_engine``/``init_async_db`` actually created.
+    """
+    global _async_engine
+    if _async_engine is not None:
+        logger.info("Closing async database connections...")
+        await _async_engine.dispose()
+        _async_engine = None
+        logger.info("Async database connections closed")

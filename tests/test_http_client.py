@@ -171,6 +171,30 @@ class TestCacheLayer:
         assert cache.get("fresh") == {"data": 1}
         assert cache.get("stale") is None
 
+    def test_cache_size_is_bounded(self):
+        """#3845: the dict must not grow without bound when cleanup_expired()
+        has no production caller — set() evicts expired-then-oldest at max_size."""
+        cache = CacheLayer(enable=True, ttl=300, max_size=3)
+        for i in range(5):
+            cache.set(f"key{i}", {"data": i})
+        assert cache.get_state()["cache_size"] == 3
+        # Oldest entries were evicted first.
+        assert cache.get("key0") is None
+        assert cache.get("key1") is None
+        assert cache.get("key4") == {"data": 4}
+
+    def test_cache_eviction_sweeps_expired_first(self):
+        cache = CacheLayer(enable=True, ttl=300, max_size=2)
+        cache.set("old", {"data": 1})
+        cache.set("fresh", {"data": 2})
+        # Age 'old' past the TTL without touching its key.
+        cache.cache["old"] = ({"data": 1}, datetime.now(UTC) - timedelta(seconds=400))
+        cache.set("new", {"data": 3})
+        # The expired 'old' was swept; 'fresh' survives alongside 'new'.
+        assert cache.get("old") is None
+        assert cache.get("fresh") == {"data": 2}
+        assert cache.get("new") == {"data": 3}
+
 
 class TestRetryPolicy:
     def test_success_first_attempt(self):
