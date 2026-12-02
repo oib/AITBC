@@ -6,8 +6,9 @@ like ``stake``, ``bond`` and ``governance_*`` are written by RPC paths
 ``governance vote`` on a follower read zero voting power, bond-gated
 checks diverged per node, proposal state existed only on the hub.
 
-These tables ride alongside ``/rpc/state/snapshot`` (all rows) and
-``/rpc/state/delta`` (rows touched inside the lookback window). They must
+These tables ride alongside ``/rpc/state/snapshot`` (all rows up to
+``sync_aux_max_rows`` per table — over-cap refuses the snapshot, #3836)
+and ``/rpc/state/delta`` (rows touched inside the lookback window). They must
 NEVER be folded into ``compute_state_root_full`` — the state root is
 account-only by design; changing it invalidates every sealed block's root.
 """

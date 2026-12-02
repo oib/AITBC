@@ -9,8 +9,9 @@ from __future__ import annotations
 
 import hashlib
 import time
+from collections.abc import Iterable
 from dataclasses import dataclass
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Any
 
 if TYPE_CHECKING:
     from ..models import Account
@@ -440,6 +441,41 @@ class StateManager:
                 raise TimeoutError("state root compute deadline")
             key = self._encode_address(address)
             value = self._encode_account(account.balance, account.nonce)
+            new_trie.put(key, value)
+
+        return new_trie.get_root()
+
+    def compute_state_root_rows(
+        self,
+        rows: Iterable[tuple[Any, Any, Any]],
+        deadline: float | None = None,
+    ) -> bytes:
+        """Compute the state root from ``(address, balance, nonce)`` rows.
+
+        Produces exactly the same trie as :meth:`compute_state_root` — the
+        rows are sorted by address before insertion, matching the dict
+        path's ordering — but never materializes an account dict or Account
+        objects. Bulk readers (``/rpc/state/snapshot``, #3836) hold the full
+        account set in memory anyway for the response payload; this keeps
+        the *root computation* from tripling that footprint with ORM
+        instances tracked in the session identity map.
+
+        Args:
+            rows: Iterable of ``(address, balance, nonce)`` tuples.
+            deadline: Optional absolute ``time.monotonic()`` budget — an
+                expired deadline raises ``TimeoutError`` (#2003), same as
+                :meth:`compute_state_root`.
+
+        Returns:
+            The state root hash
+        """
+        new_trie = MerklePatriciaTrie()
+
+        for idx, (address, balance, nonce) in enumerate(sorted(rows, key=lambda r: r[0])):
+            if deadline is not None and (idx & 8191) == 0 and time.monotonic() > deadline:
+                raise TimeoutError("state root compute deadline")
+            key = self._encode_address(str(address))
+            value = self._encode_account(balance, nonce)
             new_trie.put(key, value)
 
         return new_trie.get_root()

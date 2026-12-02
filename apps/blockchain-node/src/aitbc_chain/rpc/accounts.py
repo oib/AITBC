@@ -193,15 +193,44 @@ def get_state_snapshot(request: Request, chain_id: str | None = None) -> dict[st
 
     Returns the full account set (address, balance, nonce) so followers
     can reconcile their local state with the hub's state root.
+
+    This endpoint is inherently O(chain size): the response IS the full
+    account set, and the state root is a pure-Python Merkle Patricia Trie
+    rebuild. #3836 bounded what could be bounded without changing the
+    contract — accounts are read as bare ``(address, balance, nonce)``
+    column tuples instead of ORM entities (no session identity-map
+    retention of every Account), the root is computed by
+    ``StateManager.compute_state_root_rows`` directly over those tuples
+    (no intermediate ``dict[str, Account]``), and aux serialization is
+    capped at ``sync_aux_max_rows`` per table. Aux truncation refuses the
+    snapshot outright (503): the follower's ingest bound
+    (``upsert_aux_rows(max_rows_per_table=same cap)``) would reject an
+    over-cap payload anyway, and shipping a *partial* aux table would
+    silently diverge follower-local stake/bond reads. A chain whose aux
+    tables exceed the cap needs chunked aux sync — a redesign, not a
+    bigger limit.
     """
     chain_id = get_chain_id(chain_id)
     with session_scope(chain_id) as session:
-        accounts = session.exec(select(Account).where(Account.chain_id == chain_id)).all()
         from ..state.merkle_patricia_trie import StateManager
 
         state_manager = StateManager()
-        account_dict = {acc.address: acc for acc in accounts}
-        state_root = state_manager.compute_state_root(account_dict)
+        # Column-only select: ORM entities would pin every Account in the
+        # session identity map on top of the response payload and the trie.
+        # ORDER BY keeps the dump deterministic for diffing consumers.
+        account_rows: list[tuple[Any, Any, Any]] = [
+            (row[0], row[1], row[2])
+            for row in session.exec(
+                select(Account.address, Account.balance, Account.nonce)
+                .where(Account.chain_id == chain_id)
+                .order_by(Account.address)
+            ).all()
+        ]
+        state_root = state_manager.compute_state_root_rows(account_rows)
+        accounts_payload = [
+            {"address": address, "balance": balance, "nonce": nonce} for address, balance, nonce in account_rows
+        ]
+        del account_rows
         # Chain parameters are consensus-relevant state (governance_executors,
         # bond_slash_authority) but sit outside the account state root — ship
         # them alongside the snapshot or followers silently diverge.
@@ -209,11 +238,20 @@ def get_state_snapshot(request: Request, chain_id: str | None = None) -> dict[st
         parameter_history = session.exec(select(ChainParameterHistory).where(ChainParameterHistory.chain_id == chain_id)).all()
         # Side-effect tables (stake/bond/governance_*) are written by RPC and
         # tx paths but sit outside the account state root — the snapshot
-        # carries them all or follower-local reads silently diverge.
-        aux = serialize_aux_rows(session, chain_id)
+        # carries them all or follower-local reads silently diverge. The row
+        # cap matches the follower ingest bound: over-cap aux cannot sync
+        # anyway, so refuse before materializing it.
+        aux = serialize_aux_rows(session, chain_id, max_rows=settings.sync_aux_max_rows)
+        if aux["truncated"]:
+            raise HTTPException(
+                status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+                detail=(
+                    "auxiliary state tables exceed sync_aux_max_rows — snapshot cannot be served within follower ingest bounds"
+                ),
+            )
         return {
             "chain_id": chain_id,
-            "account_count": len(accounts),
+            "account_count": len(accounts_payload),
             "state_root": f"0x{state_root.hex()}",
             "chain_parameters": [
                 {
@@ -236,14 +274,7 @@ def get_state_snapshot(request: Request, chain_id: str | None = None) -> dict[st
                 for h in parameter_history
             ],
             "aux_state": aux["tables"],
-            "accounts": [
-                {
-                    "address": acc.address,
-                    "balance": acc.balance,
-                    "nonce": acc.nonce,
-                }
-                for acc in accounts
-            ],
+            "accounts": accounts_payload,
         }
 
 
