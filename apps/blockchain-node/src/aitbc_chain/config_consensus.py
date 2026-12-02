@@ -276,6 +276,14 @@ class ConsensusConfig(BaseModel):
     # justification an evidence_hash commits to. Defaults to max_reorg_depth's
     # value — evidence deeper than the deepest possible reorg is safe to cite.
     consensus_slashing_evidence_finality_depth: int = 10
+    # #3848: detection window (in sequences/blocks) for the PBFT prepare/commit
+    # vote-evidence lists in MultiValidatorPoA. Records for sequences more
+    # than this far below the last decided sequence are pruned on record —
+    # same-slot conflicts only exist within (sequence, round) per #2147, and
+    # detected offenses persist via apply_slashing, so the lists are a
+    # detection window, not the evidence store. Records with unknown
+    # (None) sequence are always kept. 0 = unbounded (legacy opt-out).
+    pbft_vote_evidence_window_blocks: int = 64
     # #2118: max recorded slashing events per (validator, condition, height).
     # A flood of distinct forged hash pairs at one height grew hub's persisted
     # history to 67 MB (30,245 events at one height) and stalled the RPC
