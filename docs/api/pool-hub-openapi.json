@@ -2312,6 +2312,7 @@
         "properties": {
           "job_id": {
             "type": "string",
+            "maxLength": 64,
             "title": "Job Id"
           },
           "requirements": {

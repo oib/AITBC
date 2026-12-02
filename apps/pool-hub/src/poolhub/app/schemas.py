@@ -1,18 +1,34 @@
 from __future__ import annotations
 
+import json
 from datetime import datetime
 from decimal import Decimal
 from typing import Any
 
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, Field, field_validator
+
+# MEM-POOLHUB-MATCH-BOUNDS-1 (#3897): anonymous POST /v1/match used to accept
+# requirements/hints of arbitrary size — stored verbatim in the JSONB columns
+# (8-day retention via the SLA sweep) and json.dumps'd whole into the
+# match-requests Redis list. Each embedded document is capped at ~64KiB
+# serialized; job_id is capped at the String(64) column width so an over-long
+# id answers 422 instead of 500ing on a DataError at flush time.
+_MAX_EMBEDDED_JSON_BYTES = 64 * 1024
 
 
 class MatchRequestPayload(BaseModel):
-    job_id: str
+    job_id: str = Field(max_length=64)
     requirements: dict[str, Any] = Field(default_factory=dict)
     hints: dict[str, Any] = Field(default_factory=dict)
     top_k: int = Field(default=1, ge=1, le=50)
     redis_error: str | None = None
+
+    @field_validator("requirements", "hints")
+    @classmethod
+    def _cap_serialized_size(cls, value: dict[str, Any]) -> dict[str, Any]:
+        if len(json.dumps(value).encode()) > _MAX_EMBEDDED_JSON_BYTES:
+            raise ValueError(f"serialized size exceeds {_MAX_EMBEDDED_JSON_BYTES} bytes")
+        return value
 
 
 class MatchCandidate(BaseModel):

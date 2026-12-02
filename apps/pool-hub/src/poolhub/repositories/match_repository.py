@@ -86,11 +86,15 @@ class MatchRepository:
         return request
 
     async def _enqueue_request(self, request: MatchRequest) -> None:
+        # MEM-POOLHUB-MATCH-BOUNDS-1 (#3897): nothing consumes this list —
+        # it is a notification queue, and the full request row (requirements,
+        # hints, top_k) already lives in Postgres keyed by request_id. Enqueue
+        # only the bounded identity fields so an entry is ~100 bytes instead
+        # of an unbounded JSONB echo; the 10k-entry trim then bounds the list
+        # to ~1MB total rather than 10k x arbitrary-size payloads.
         payload = {
             "request_id": str(request.id),
             "job_id": request.job_id,
-            "requirements": request.requirements,
-            "hints": request.hints,
             "top_k": request.top_k,
         }
         key = RedisKeys.match_requests()
