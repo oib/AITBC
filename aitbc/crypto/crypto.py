@@ -10,9 +10,9 @@ import logging
 import os
 from typing import Any
 
-from cryptography.fernet import Fernet
-from cryptography.hazmat.primitives import hashes
-from cryptography.hazmat.primitives.kdf.pbkdf2 import PBKDF2HMAC
+# cryptography imports are function-local (MEM-CRYPTO-LAZY-1, #3850): importing
+# this module must not pay the ~8-15 MiB RSS cost of ``cryptography`` on every
+# worker that touches aitbc.crypto.
 
 logger = logging.getLogger(__name__)
 
@@ -189,6 +189,10 @@ _KEYSTORE_V2_MARKER = b"AITK2"
 
 def encrypt_private_key(private_key: str, password: str) -> str:
     """Encrypt private key using Fernet symmetric encryption"""
+    from cryptography.fernet import Fernet
+    from cryptography.hazmat.primitives import hashes
+    from cryptography.hazmat.primitives.kdf.pbkdf2 import PBKDF2HMAC
+
     try:
         # Derive key from password
         password_bytes = password.encode("utf-8")
@@ -214,6 +218,10 @@ def encrypt_private_key(private_key: str, password: str) -> str:
 
 def decrypt_private_key(encrypted_key: str, password: str) -> str:
     """Decrypt private key using Fernet symmetric encryption"""
+    from cryptography.fernet import Fernet
+    from cryptography.hazmat.primitives import hashes
+    from cryptography.hazmat.primitives.kdf.pbkdf2 import PBKDF2HMAC
+
     try:
         # Decode combined blob
         combined = base64.urlsafe_b64decode(encrypted_key.encode("utf-8"))
