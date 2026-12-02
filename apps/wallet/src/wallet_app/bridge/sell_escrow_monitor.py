@@ -736,6 +736,18 @@ async def _fetch_tx_by_hash(tx_hash: str) -> dict[str, Any] | None:
     return cast(dict[str, Any], data) if isinstance(data, dict) else None
 
 
+async def _fetch_block_by_height(height: int) -> dict[str, Any] | None:
+    """Block header+txs at ``height`` — carries ``timestamp``/``hash``
+    (#3360: the sell lane's quote-expiry seal-time reference)."""
+    async with httpx.AsyncClient(timeout=10.0) as client:
+        resp = await client.get(f"{wdm.BLOCKCHAIN_RPC_URL}/rpc/block/{int(height)}")
+        if resp.status_code == 404:
+            return None
+        resp.raise_for_status()
+        data = resp.json()
+    return cast(dict[str, Any], data) if isinstance(data, dict) else None
+
+
 async def _account_view(address: str) -> tuple[int, Decimal]:
     """(nonce, balance in AIT) from the AITBC RPC in one call. A 404 (the
     account has no on-chain record yet) reads as zero.
