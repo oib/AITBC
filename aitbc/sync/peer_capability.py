@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import threading
 import time
+from collections import OrderedDict
 from dataclasses import dataclass, field
 from typing import Any
 
@@ -30,15 +31,30 @@ class PeerCapabilityTracker:
     MIN_REPUTATION = 0.3  # peers below this are excluded from selection
     REPUTATION_INCREMENT = 0.05
     REPUTATION_DECREMENT = 0.1
+    # #3859: peers are keyed by node_id/URL and, on the sync-bulk path, no
+    # disconnect signal ever fires — without a bound the registry grows for
+    # the process lifetime. LRU eviction caps it; remove_peer() remains the
+    # explicit unregister for paths that do observe disconnects.
+    DEFAULT_MAX_PEERS = 256
 
-    def __init__(self) -> None:
-        self._peers: dict[str, PeerCapability] = {}
+    def __init__(self, max_peers: int = DEFAULT_MAX_PEERS) -> None:
+        if max_peers < 1:
+            raise ValueError("max_peers must be >= 1")
+        self._max_peers = max_peers
+        self._peers: OrderedDict[str, PeerCapability] = OrderedDict()
         self._lock = threading.Lock()
 
     def register_peer(self, capability: PeerCapability) -> None:
-        """Register or update a peer's capabilities."""
+        """Register or update a peer's capabilities.
+
+        Refreshes the peer's recency; when the registry exceeds ``max_peers``
+        the least-recently-used entries are evicted.
+        """
         with self._lock:
             self._peers[capability.peer_id] = capability
+            self._peers.move_to_end(capability.peer_id)
+            while len(self._peers) > self._max_peers:
+                self._peers.popitem(last=False)
 
     def remove_peer(self, peer_id: str) -> None:
         """Remove a peer from the tracker."""
@@ -46,9 +62,12 @@ class PeerCapabilityTracker:
             self._peers.pop(peer_id, None)
 
     def get_peer(self, peer_id: str) -> PeerCapability | None:
-        """Get a peer's capability by ID."""
+        """Get a peer's capability by ID (a hit counts as LRU use)."""
         with self._lock:
-            return self._peers.get(peer_id)
+            peer = self._peers.get(peer_id)
+            if peer is not None:
+                self._peers.move_to_end(peer_id)
+            return peer
 
     def get_all_peers(self) -> list[PeerCapability]:
         """Get all registered peers, sorted by reputation (descending)."""

@@ -156,3 +156,40 @@ def test_get_all_peers_sorted_by_reputation():
     peers = tracker.get_all_peers()
     assert peers[0].peer_id == "high"
     assert peers[1].peer_id == "low"
+
+
+def test_tracker_evicts_oldest_beyond_max_peers():
+    """#3859: _peers must stay bounded — registering more peers than max_peers
+    evicts the least-recently-used entries."""
+    tracker = PeerCapabilityTracker(max_peers=3)
+    for i in range(5):
+        tracker.register_peer(PeerCapability(peer_id=f"p{i}", rpc_url=f"http://p{i}", block_range=(0, 1000)))
+    assert tracker.get_stats()["total_peers"] == 3
+    assert tracker.get_peer("p0") is None
+    assert tracker.get_peer("p1") is None
+    assert tracker.get_peer("p2") is not None
+    assert tracker.get_peer("p3") is not None
+    assert tracker.get_peer("p4") is not None
+
+
+def test_tracker_lru_refresh_on_get_peer():
+    """A get_peer hit counts as use: the touched peer survives the next eviction."""
+    tracker = PeerCapabilityTracker(max_peers=2)
+    tracker.register_peer(PeerCapability(peer_id="p0", rpc_url="http://p0", block_range=(0, 1000)))
+    tracker.register_peer(PeerCapability(peer_id="p1", rpc_url="http://p1", block_range=(0, 1000)))
+    assert tracker.get_peer("p0") is not None  # refresh p0 -> p1 is now oldest
+    tracker.register_peer(PeerCapability(peer_id="p2", rpc_url="http://p2", block_range=(0, 1000)))
+    assert tracker.get_peer("p0") is not None
+    assert tracker.get_peer("p1") is None
+    assert tracker.get_peer("p2") is not None
+
+
+def test_tracker_re_register_does_not_grow_or_evict():
+    """Re-registering an existing peer updates in place — no eviction, no growth."""
+    tracker = PeerCapabilityTracker(max_peers=2)
+    tracker.register_peer(PeerCapability(peer_id="p0", rpc_url="http://p0", block_range=(0, 10)))
+    tracker.register_peer(PeerCapability(peer_id="p1", rpc_url="http://p1", block_range=(0, 1000)))
+    tracker.register_peer(PeerCapability(peer_id="p0", rpc_url="http://p0", block_range=(0, 2000)))
+    assert tracker.get_stats()["total_peers"] == 2
+    assert tracker.get_peer("p1") is not None
+    assert tracker.get_peer("p0").block_range == (0, 2000)

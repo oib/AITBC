@@ -54,6 +54,10 @@ class SyncConfig(BaseModel):
     sync_manager_http_port: int = 8204
     sync_manager_http_host: str = "0.0.0.0"
     sync_parallel_peers: str = ""  # "url1,url2" or "chain_id:url1,..."
+    # #3859: bound on PeerCapabilityTracker entries per tracker instance —
+    # the sync-bulk path registers every source URL ever pulled and has no
+    # disconnect signal, so the registry is LRU-capped.
+    sync_peer_tracker_max_peers: int = 256
     state_sync_max_gap: int = 10
     # TEST-ONLY when false — construction refuses env-bound False (see the
     # validator above); the non-block-scoped path mutates committed tables
