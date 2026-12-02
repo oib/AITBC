@@ -81,6 +81,22 @@ def _run_release(routes, record):
         patch.object(routes, "_get_settlement_key", return_value="0x" + "22" * 32),
         patch.object(routes, "_get_settlement_address", return_value="0xabc"),
         patch.object(routes, "_find_existing_lock", AsyncMock(return_value="0xlock")),
+        # The sealed-lock gate (#2295/S-8) and the v2-era re-check both probe
+        # the sealed ``transactions`` view; without this mock the first-release
+        # path escapes to a real HTTP call and 503s on probe_ok=False.
+        patch.object(
+            routes,
+            "_find_existing_lock_tx_status",
+            AsyncMock(
+                return_value=(
+                    {"status": "confirmed", "block_height": 123, "payload": {"job_id": "job-1"}},
+                    True,
+                )
+            ),
+        ),
+        # #3502 seal gate: the submitted leg must probe as sealed or the row
+        # is never marked — same unmocked-HTTP escape as the lock gate above.
+        patch.object(routes, "_settlement_tx_seal_state", AsyncMock(return_value="sealed")),
         patch.object(routes, "_submit_payment_tx", AsyncMock(return_value="0xdeadbeef")),
         patch.object(routes, "session_scope", fake_scope),
     ):
