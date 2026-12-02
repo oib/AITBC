@@ -11,6 +11,7 @@ migrates them to TEXT via table rebuild.
 import logging
 import os
 import sqlite3
+from datetime import UTC, datetime, timedelta
 from decimal import Decimal, InvalidOperation
 
 from aitbc.constants import DATA_DIR
@@ -719,6 +720,13 @@ def init_db():
             "CREATE UNIQUE INDEX IF NOT EXISTS idx_orders_signer_envelope "
             "ON orders (user_address, envelope_hash) WHERE envelope_hash IS NOT NULL"
         )
+        # MEM-EXCHANGE-RETENTION-1 (#3895): the hot paths were full scans —
+        # order matching/book (status+type equality, price_ticks range+order),
+        # per-user order lists and node stats (user_address), and the recent
+        # trades tape (created_at DESC).
+        cursor.execute("CREATE INDEX IF NOT EXISTS idx_orders_status_type_price ON orders (status, order_type, price_ticks)")
+        cursor.execute("CREATE INDEX IF NOT EXISTS idx_orders_user_address ON orders (user_address)")
+        cursor.execute("CREATE INDEX IF NOT EXISTS idx_trades_created_at ON trades (created_at)")
         _seed_node_registry(cursor)
         conn.commit()
     except Exception:
@@ -726,3 +734,91 @@ def init_db():
         raise
 
     conn.close()
+
+
+# ---------------------------------------------------------------------------
+# MEM-EXCHANGE-RETENTION-1 (#3895): terminal-row retention.
+#
+# orders/trades grew forever and every hot query full-scanned. Terminal rows
+# older than the retention window are deleted in bounded batches by the
+# lifespan sweeper in main.py. Satellite tables (prepaid_debits,
+# order_nonces, payout audit) are untouched — they are small and keyed by
+# order id, so purged parents leave harmless orphans.
+# ---------------------------------------------------------------------------
+
+# orders.status values that end an order's lifecycle.
+_TERMINAL_ORDER_STATUSES = ("filled", "cancelled", "expired")
+# trades.settlement_state values that mean no in-flight settlement work;
+# NULL means settlement never started (or phase 3 is off) — equally safe.
+_SETTLED_TRADE_STATES = ("settled", "refunded", "failed")
+
+
+def _positive_int_env(name: str, default: int) -> int:
+    try:
+        value = int(os.getenv(name, ""))
+    except ValueError:
+        return default
+    return value if value > 0 else default
+
+
+def retention_settings() -> tuple[int, int, int, int]:
+    """(order_days, trade_days, interval_seconds, batch_size) from env."""
+    return (
+        _positive_int_env("EXCHANGE_ORDER_RETENTION_DAYS", 30),
+        _positive_int_env("EXCHANGE_TRADE_RETENTION_DAYS", 90),
+        _positive_int_env("EXCHANGE_RETENTION_INTERVAL_SECONDS", 3600),
+        _positive_int_env("EXCHANGE_RETENTION_BATCH", 1000),
+    )
+
+
+def purge_terminal_records(
+    *,
+    order_retention_days: int,
+    trade_retention_days: int,
+    batch_size: int = 1000,
+    max_batches: int = 50,
+) -> dict[str, int]:
+    """Delete terminal orders/trades older than their retention windows.
+
+    Batched ``DELETE ... WHERE id IN (SELECT ... LIMIT ?)`` keeps each write
+    transaction short on the WAL database; ``max_batches`` bounds one sweep
+    so a huge backlog cannot park the sweeper loop — the next interval
+    continues where this one stopped. ``created_at`` is CURRENT_TIMESTAMP
+    ('YYYY-MM-DD HH:MM:SS' UTC), so the lexical cutoff compare is exact.
+    Returns per-table deleted counts.
+    """
+    now = datetime.now(UTC)
+    order_cutoff = (now - timedelta(days=order_retention_days)).strftime("%Y-%m-%d %H:%M:%S")
+    trade_cutoff = (now - timedelta(days=trade_retention_days)).strftime("%Y-%m-%d %H:%M:%S")
+    order_statuses = ", ".join(f"'{s}'" for s in _TERMINAL_ORDER_STATUSES)
+    trade_states = ", ".join(f"'{s}'" for s in _SETTLED_TRADE_STATES)
+    sweeps = (
+        (
+            "orders",
+            f"status IN ({order_statuses})",
+            order_cutoff,
+        ),
+        (
+            "trades",
+            f"(settlement_state IS NULL OR settlement_state IN ({trade_states}))",
+            trade_cutoff,
+        ),
+    )
+    deleted = {"orders": 0, "trades": 0}
+    conn = connect_db()
+    try:
+        for table, predicate, cutoff in sweeps:
+            for _ in range(max_batches):
+                cursor = conn.execute(
+                    f"DELETE FROM {table} WHERE id IN "  # nosec B608 — table/predicate are fixed literals
+                    f"(SELECT id FROM {table} WHERE {predicate} AND created_at < ? LIMIT ?)",
+                    (cutoff, batch_size),
+                )
+                conn.commit()
+                count = cursor.rowcount
+                deleted[table] += count
+                if count < batch_size:
+                    break
+    finally:
+        conn.close()
+    return deleted

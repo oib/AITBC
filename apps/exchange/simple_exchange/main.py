@@ -19,8 +19,9 @@ from fastapi import FastAPI, Request
 from fastapi.responses import JSONResponse, Response
 
 from aitbc.aitbc_logging import configure_logging, get_logger
+from aitbc.async_tasks import create_task_with_logging
 from aitbc.middleware import register_request_validation_error_handler
-from .db import init_db
+from .db import _OPS_ERRORS, init_db, purge_terminal_records, retention_settings
 from .handlers import ExchangeAPIHandler
 from .handlers.base import MAX_BODY_BYTES, BodyRejected, get_operation_ledger
 
@@ -148,6 +149,31 @@ async def _dispatch(request: Request, method: str) -> Response:
     return response
 
 
+async def _retention_sweeper() -> None:
+    """Periodic purge of terminal orders/trades (#3895).
+
+    Runs off the event loop via ``asyncio.to_thread`` — the batched DELETEs
+    are synchronous sqlite work and must not stall request handling. The
+    first sweep waits a minute so boot isn't competing with it; intervals
+    and windows come from ``retention_settings()`` (env-tunable).
+    """
+    await asyncio.sleep(60)
+    while True:
+        order_days, trade_days, interval, batch = retention_settings()
+        try:
+            deleted = await asyncio.to_thread(
+                purge_terminal_records,
+                order_retention_days=order_days,
+                trade_retention_days=trade_days,
+                batch_size=batch,
+            )
+            if any(deleted.values()):
+                logger.info("Exchange retention sweep deleted rows: %s", deleted)
+        except _OPS_ERRORS as e:  # the sweeper must never die on a transient DB error
+            logger.warning("Exchange retention sweep failed: %s", e)
+        await asyncio.sleep(interval)
+
+
 @asynccontextmanager
 async def lifespan(app: FastAPI) -> AsyncIterator[None]:
     """Initialize the exchange database on startup."""
@@ -156,10 +182,18 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
     # Expire stale pending operation rows — unreachable from a crash (ledger
     # writes share the domain transaction) but possible after a DB restore.
     get_operation_ledger().reconcile()
-    yield
-    # Let in-flight handler threads finish their writes before exit.
-    _HANDLER_POOL.shutdown(wait=True)
-    logger.info("Shutting down AITBC Exchange Service")
+    sweeper = create_task_with_logging(_retention_sweeper(), name="exchange-retention-sweeper")
+    try:
+        yield
+    finally:
+        sweeper.cancel()
+        try:
+            await sweeper
+        except asyncio.CancelledError:
+            pass
+        # Let in-flight handler threads finish their writes before exit.
+        _HANDLER_POOL.shutdown(wait=True)
+        logger.info("Shutting down AITBC Exchange Service")
 
 
 app = FastAPI(
