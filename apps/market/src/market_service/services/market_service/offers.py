@@ -367,13 +367,20 @@ class _OffersMixin(_OffersSoftwareMixin):
         total_bids = int((await self.session.execute(bid_count_stmt)).scalar() or 0)
 
         # Price volatility: population stddev of completed bid prices, as a
-        # fraction of the mean — 0 when fewer than two trades exist.
-        prices_stmt = select(col(Bid.price)).where(col(Bid.status) == "completed")
-        prices = [Decimal(str(p)) for p in (await self.session.execute(prices_stmt)).scalars().all()]
+        # fraction of the mean — 0 when fewer than two trades exist. The
+        # variance is computed in SQL (#3865 MEM-MARKET-PERF-VOL-1) from the
+        # first two moments, E[x^2] - E[x]^2, so the endpoint never
+        # materializes one row per trade.
+        moments_stmt = select(func.avg(Bid.price), func.avg(Bid.price * Bid.price)).where(col(Bid.status) == "completed")
+        moments = (await self.session.execute(moments_stmt)).first()
         volatility = Decimal("0")
-        if len(prices) >= 2 and avg_price > 0:
-            mean = sum(prices, Decimal("0")) / Decimal(len(prices))
-            variance = sum(((p - mean) ** 2 for p in prices), Decimal("0")) / Decimal(len(prices))
+        if total_trades >= 2 and avg_price > 0 and moments and moments[0] is not None and moments[1] is not None:
+            mean = Decimal(str(moments[0]))
+            variance = Decimal(str(moments[1])) - mean * mean
+            if variance < 0:
+                # Float/Decimal moment cancellation can dip a hair below zero
+                # on near-constant prices; clamp rather than fail sqrt().
+                variance = Decimal("0")
             volatility = (variance.sqrt() / mean).quantize(Decimal("0.0001"))
 
         offer_stmt = select(
