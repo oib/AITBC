@@ -9,7 +9,7 @@ from contextlib import asynccontextmanager
 from datetime import datetime
 from decimal import Decimal
 
-from sqlalchemy import inspect, text
+from sqlalchemy import event, inspect, text
 from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.ext.asyncio import AsyncSession, create_async_engine
 
@@ -30,6 +30,18 @@ DATABASE_URL = os.getenv("DATABASE_URL", DEFAULT_DB)
 
 # Create async engine
 engine = create_async_engine(DATABASE_URL, echo=False)
+if engine.dialect.name == "sqlite":
+    # #3869: WAL + busy_timeout on every pooled sqlite connection — same
+    # pragmas as market storage (#1761) and coordinator-api (#1560).
+    @event.listens_for(engine.sync_engine, "connect")
+    def _apply_sqlite_pragmas(dbapi_conn: object, _record: object) -> None:
+        cursor = dbapi_conn.cursor()  # type: ignore[attr-defined]
+        try:
+            cursor.execute("PRAGMA journal_mode=WAL")
+            cursor.execute("PRAGMA synchronous=NORMAL")
+            cursor.execute("PRAGMA busy_timeout=30000")
+        finally:
+            cursor.close()
 
 
 def _format_default_value(value: object) -> str | None:

@@ -5,6 +5,7 @@ Database session management for Trading service
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
 
+from sqlalchemy import event
 from sqlalchemy.ext.asyncio import AsyncSession, create_async_engine
 
 from aitbc.aitbc_logging import get_logger
@@ -20,6 +21,18 @@ DATABASE_URL = resolve_service_database_url(default_url=DEFAULT_DB, default_db_n
 
 # Create async engine
 engine = create_async_engine(DATABASE_URL, echo=False)
+if engine.dialect.name == "sqlite":
+    # #3869: WAL + busy_timeout on every pooled sqlite connection — same
+    # pragmas as market storage (#1761) and coordinator-api (#1560).
+    @event.listens_for(engine.sync_engine, "connect")
+    def _apply_sqlite_pragmas(dbapi_conn: object, _record: object) -> None:
+        cursor = dbapi_conn.cursor()  # type: ignore[attr-defined]
+        try:
+            cursor.execute("PRAGMA journal_mode=WAL")
+            cursor.execute("PRAGMA synchronous=NORMAL")
+            cursor.execute("PRAGMA busy_timeout=30000")
+        finally:
+            cursor.close()
 
 
 async def init_db() -> None:
