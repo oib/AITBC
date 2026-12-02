@@ -52,6 +52,24 @@ _OPS_ERRORS: tuple[type[BaseException], ...] = (
     asyncio.TimeoutError,
 )
 
+# In-memory registry bounds (#3888): every create/setup/import call appends
+# to plain dicts that previously grew without limit. The service is dormant
+# today, so the caps are generous safety bounds, not working limits — the
+# eviction policy is oldest-inserted-first (dicts are insertion-ordered),
+# mirroring the _MAX_* prune-on-write pattern from #3882. ``learning_analytics``
+# is keyed 1:1 by model_id and shares the model cap; ``meta_learning_tasks``
+# currently has no write site but is bounded for when one is added.
+_MAX_MODELS = 500
+_MAX_LEARNING_SESSIONS = 1000
+_MAX_FEDERATED_NODES = 500
+_MAX_META_LEARNING_TASKS = 500
+
+
+def _evict_oldest(mapping: dict[str, Any], cap: int) -> None:
+    """Drop oldest-inserted entries until ``len(mapping) <= cap``."""
+    while len(mapping) > cap:
+        mapping.pop(next(iter(mapping)))
+
 
 class LearningType(StrEnum):
     """Types of learning approaches"""
@@ -227,6 +245,30 @@ class AdvancedLearningService:
         create_task_with_logging(self._cleanup_inactive_sessions(), name="cleanup_inactive_sessions")
         logger.info("Advanced Learning Service initialized")
 
+    def _evict_oldest_model(self) -> None:
+        """Evict the oldest-inserted model and everything keyed by it (#3888).
+
+        ``learning_analytics`` is 1:1 with ``models``; sessions referencing
+        the evicted model would ``KeyError`` inside ``_execute_learning_session``
+        (caught by ``_OPS_ERRORS`` but noisy), so they are dropped with it.
+        """
+        model_id = next(iter(self.models))
+        self.models.pop(model_id)
+        self.learning_analytics.pop(model_id, None)
+        orphaned = [sid for sid, session in self.learning_sessions.items() if session.model_id == model_id]
+        for session_id in orphaned:
+            self.learning_sessions.pop(session_id)
+        logger.warning("Evicted oldest model %s at _MAX_MODELS cap (+%d dependent session(s))", model_id, len(orphaned))
+
+    def _enforce_registry_caps(self) -> None:
+        """Prune-on-write bound for the in-memory registries (#3888)."""
+        _evict_oldest(self.learning_sessions, _MAX_LEARNING_SESSIONS)
+        _evict_oldest(self.federated_nodes, _MAX_FEDERATED_NODES)
+        _evict_oldest(self.meta_learning_tasks, _MAX_META_LEARNING_TASKS)
+        _evict_oldest(self.learning_analytics, _MAX_MODELS)
+        while len(self.models) > _MAX_MODELS:
+            self._evict_oldest_model()
+
     async def create_model(
         self, agent_id: str, model_type: ModelType, learning_type: LearningType, hyperparameters: dict[str, Any] | None = None
     ) -> LearningModel:
@@ -263,6 +305,7 @@ class AdvancedLearningService:
                 convergence_speed=0.0,
                 last_evaluation=datetime.now(UTC),
             )
+            self._enforce_registry_caps()
             logger.info("Model created: %s for agent %s", model_id, agent_id)
             return model
         except _OPS_ERRORS as e:
@@ -310,6 +353,7 @@ class AdvancedLearningService:
                 checkpoint_frequency=10,
             )
             self.learning_sessions[session_id] = session
+            self._enforce_registry_caps()
             model.status = LearningStatus.TRAINING
             model.last_updated = datetime.now(UTC)
             create_task_with_logging(self._execute_learning_session(session_id), name="execute_learning_session")
@@ -352,6 +396,7 @@ class AdvancedLearningService:
                 checkpoint_frequency=10,
             )
             self.learning_sessions[session_id] = session
+            self._enforce_registry_caps()
             create_task_with_logging(self._execute_meta_learning(session_id, algorithm), name="execute_meta_learning")
             logger.info("Meta-learning started: %s", session_id)
             return session_id
@@ -392,6 +437,7 @@ class AdvancedLearningService:
                 checkpoint_frequency=5,
             )
             self.learning_sessions[session_id] = session
+            self._enforce_registry_caps()
             create_task_with_logging(
                 self._execute_federated_learning(session_id, algorithm), name="execute_federated_learning"
             )
@@ -788,6 +834,7 @@ class AdvancedLearningService:
             for analytics_id, analytics_data in parsed_data.get("analytics", {}).items():
                 analytics_data["last_evaluation"] = datetime.fromisoformat(analytics_data["last_evaluation"])
                 self.learning_analytics[analytics_id] = LearningAnalytics(**analytics_data)
+            self._enforce_registry_caps()
             logger.info("Learning data imported successfully")
         else:
             raise ValueError(f"Unsupported format: {format}")
