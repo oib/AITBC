@@ -164,7 +164,15 @@ class MarketJobSweeper:
 
     async def sweep_once(self) -> dict[str, int]:
         """Run one sweep and return counts."""
-        counts = {"released": 0, "refunded": 0, "failed": 0, "offers_expired": 0, "disputed_frozen": 0, "adopted": 0}
+        counts = {
+            "released": 0,
+            "refunded": 0,
+            "failed": 0,
+            "offers_expired": 0,
+            "disputed_frozen": 0,
+            "adopted": 0,
+            "verdicts_adopted": 0,
+        }
 
         async with self._session_factory() as session:
             now = datetime.now(UTC)
@@ -174,6 +182,7 @@ class MarketJobSweeper:
             await self._expire_stale_reservations(session, now_naive)
             counts["offers_expired"] = await self._expire_stale_offers(session, now_naive)
             counts["adopted"] = await self._adopt_locked_pending_payments(session, now_naive)
+            counts["verdicts_adopted"] = await self._adopt_chain_verdicts(session, now_naive)
 
             # #1783: an open dispute freezes settlement — count them loudly
             # each sweep so a frozen escrow is never silent.
@@ -383,6 +392,109 @@ class MarketJobSweeper:
                 session.expunge(job)
                 continue
             logger.info("Market job %s expired (expires_at=%s)", job.id, job.expires_at)
+
+    async def _adopt_chain_verdicts(self, session: AsyncSession, now_naive: datetime) -> int:
+        """#3969: mirror terminal chain verdicts the market never drove.
+
+        QUEUED/RUNNING jobs enter neither the release nor the refund pass,
+        so when the escrow backing their payment resolves outside the market
+        — the live case: the coordinator sweep refunds the alias-bound
+        ``atask_*`` escrow after the underlying job dies, repaying the buyer
+        on-chain — the payment row keeps claiming ``escrowed`` forever. The
+        mirror then lies in both directions: the operator sees locked funds
+        that no longer exist, and a later settle pass would attempt to move
+        money already moved. Each sweep reads the alias-aware chain escrow
+        of every escrowed payment and adopts a terminal verdict
+        (``released``/``refunded``) into the payment mirror. Lifecycle state
+        is untouched — the expiry and settlement paths own it; the
+        access-token gate already fails closed on the live verify. Absent or
+        non-terminal rows are skipped: absence is ambiguous (prune vs
+        never-existed) and must never rewrite the mirror.
+        """
+        stmt = (
+            select(MarketJob, MarketJobPayment)
+            .join(MarketJobPayment, col(MarketJob.payment_id) == MarketJobPayment.id)
+            .where(col(MarketJobPayment.status) == "escrowed")
+            .where(col(MarketJobPayment.escrowed_at).is_not(None))
+            # the hole this pass closes is exactly the rows the settlement
+            # pipeline never scans: escrowed payments on QUEUED/RUNNING jobs.
+            # Everything else already converges through the release/refund
+            # passes and their deterministic-refusal verdict adoption —
+            # scanning those here would preempt machinery that also owns the
+            # lifecycle writes, so they are deliberately excluded.
+            .where(col(MarketJob.state).in_({"QUEUED", "RUNNING"}))
+            .where(_settleable_job_clause())
+            .limit(self.batch_size)
+        )
+        adopted = 0
+        for job, payment in (await session.execute(stmt)).all():
+            if payment is not None and await self._adopt_one_chain_verdict(session, job, payment, now_naive):
+                adopted += 1
+        return adopted
+
+    async def _adopt_one_chain_verdict(
+        self,
+        session: AsyncSession,
+        job: MarketJob,
+        payment: MarketJobPayment,
+        now_naive: datetime,
+    ) -> bool:
+        """Mirror a terminal chain verdict into one escrowed payment. False = nothing adopted."""
+        escrow_key = resolve_escrow_key(job)
+        try:
+            escrow = await self._rpc_client.verify_escrow(escrow_key)
+        except Exception as e:  # noqa: BLE001 - an unverifiable escrow must not rewrite the mirror
+            logger.debug("Verdict-adoption escrow check failed for job %s: %s", job.id, e)
+            return False
+        if not escrow:
+            return False
+        state = str(escrow.get("state") or "").lower()
+        if state not in {"released", "refunded"}:
+            return False
+        meta = dict(payment.meta_data or {})
+        meta["verdict_adopted_from_chain"] = state
+        meta["verdict_adoption_escrow_key"] = escrow_key
+        if state == "refunded":
+            values = {
+                "status": "refunded",
+                "refunded_at": now_naive,
+                "updated_at": now_naive,
+                "meta_data": meta,
+            }
+            tx_hash = escrow.get("refund_tx_hash")
+            if tx_hash:
+                values["refund_transaction_hash"] = tx_hash
+            refunded_amount = escrow.get("refunded_amount")
+            if refunded_amount is not None:
+                values["refunded_amount"] = Decimal(str(refunded_amount))
+        else:
+            values = {
+                "status": "released",
+                "released_at": now_naive,
+                "updated_at": now_naive,
+                "meta_data": meta,
+            }
+            tx_hash = escrow.get("release_tx_hash")
+            if tx_hash:
+                values["transaction_hash"] = tx_hash
+            released_amount = escrow.get("released_amount")
+            if released_amount is not None:
+                values["released_amount"] = Decimal(str(released_amount))
+        async with session.begin_nested():
+            flipped = await self._cas_payment_status(session, payment.id, _ESCROW_HELD_PAYMENT, values)
+            if not flipped:
+                return False
+            await session.execute(
+                update(MarketJob).where(col(MarketJob.id) == job.id).values(payment_status=state, updated_at=now_naive)
+            )
+        logger.warning(
+            "Adopted chain verdict '%s' for payment %s (job %s, key %s) — the escrow resolved outside the market",
+            state,
+            payment.id,
+            job.id,
+            escrow_key,
+        )
+        return True
 
     async def _adopt_locked_pending_payments(self, session: AsyncSession, now_naive: datetime) -> int:
         """#2348: flip pending payments whose on-chain escrow is locked.
