@@ -13,17 +13,17 @@
     <meta name="twitter:card" content="summary">
     <link rel="canonical" href="https://hub.aitbc.bubuit.net/exchange.html">
     <meta name="robots" content="index, follow">
-    <link rel="icon" type="image/svg+xml" href="/favicon.svg?v=39d104c140ef53c4">
-    <link rel="alternate" type="text/markdown" href="/llms.txt?v=39d104c140ef53c4" title="AITBC agent guide">
+    <link rel="icon" type="image/svg+xml" href="/favicon.svg?v=60e06d4ba7f624cc">
+    <link rel="alternate" type="text/markdown" href="/llms.txt?v=60e06d4ba7f624cc" title="AITBC agent guide">
 
     <!-- Stylesheet -->
-    <link rel="stylesheet" href="/style.css?v=39d104c140ef53c4">
-    <script src="config.js?v=39d104c140ef53c4" defer></script>
-    <script src="copy.js?v=39d104c140ef53c4" defer></script>
-    <script src="exchange.js?v=39d104c140ef53c4" defer></script>
-    <script src="exchange-book.js?v=39d104c140ef53c4" defer></script>
-    <script src="nav.js?v=39d104c140ef53c4" defer></script>
-    <script src="status.js?v=39d104c140ef53c4" defer></script>
+    <link rel="stylesheet" href="/style.css?v=60e06d4ba7f624cc">
+    <script src="config.js?v=60e06d4ba7f624cc" defer></script>
+    <script src="copy.js?v=60e06d4ba7f624cc" defer></script>
+    <script src="exchange.js?v=60e06d4ba7f624cc" defer></script>
+    <script src="exchange-book.js?v=60e06d4ba7f624cc" defer></script>
+    <script src="nav.js?v=60e06d4ba7f624cc" defer></script>
+    <script src="status.js?v=60e06d4ba7f624cc" defer></script>
 </head>
 <body>
     <!-- aitbc-skip:start -->
@@ -64,16 +64,86 @@
                 <span class="bridge-health-detail"></span>
             </div>
 
+        <!-- ═══ Order book and trades (read-only market view) ═══ -->
+        <div class="card">
+            <h2>Order book and trades · AIT/ETH</h2>
+            <p class="endpoint-note">Display only: nothing here settles yet · prices are Sepolia testnet order quotes, not market prices ·
+                <span id="ob-updated">updated —</span></p>
+            <div class="ob-stats">
+                <span>last: <strong id="ob-last">—</strong></span>
+                <span>spread: <strong id="ob-spread">—</strong></span>
+                <span>mid: <strong id="ob-mid">—</strong></span>
+            </div>
+            <div id="ob-error" class="error-box" hidden></div>
+            <div id="ob-tape-error" class="error-box" hidden></div>
+            <div id="ob-empty" class="ob-empty" hidden>
+                No live orders and no live trades yet. The book and the trade list
+                both answered and are empty. Earlier entries are inactive test data.
+            </div>
+            <h3 class="ob-subhead">Order book</h3>
+            <div id="ob-book-empty" class="ob-empty" hidden>
+                No live orders yet. The book answered and is empty.
+            </div>
+            <div id="ob-ladder" class="ob-ladder" hidden>
+                <div class="ob-scroll" role="region" tabindex="0" aria-label="Sell orders (asks)">
+                    <table class="ob-table" aria-label="Sell orders (asks)">
+                        <thead><tr>
+                            <th scope="col">price (ETH per AIT)</th><th scope="col">size (AIT)</th>
+                            <th scope="col">depth (AIT)</th><th scope="col">maker</th><th scope="col"><span class="visually-hidden">actions</span></th>
+                        </tr></thead>
+                        <tbody id="ob-asks-body"></tbody>
+                    </table>
+                </div>
+                <div class="ob-spread-row">asks ↑ · bids ↓</div>
+                <div class="ob-scroll" role="region" tabindex="0" aria-label="Buy orders (bids)">
+                    <table class="ob-table" aria-label="Buy orders (bids)">
+                        <thead><tr>
+                            <th scope="col">price (ETH per AIT)</th><th scope="col">size (AIT)</th>
+                            <th scope="col">depth (AIT)</th><th scope="col">maker</th><th scope="col"><span class="visually-hidden">actions</span></th>
+                        </tr></thead>
+                        <tbody id="ob-bids-body"></tbody>
+                    </table>
+                </div>
+            </div>
+            <h3 class="ob-subhead">Recent trades</h3>
+            <div class="ob-scroll" role="region" tabindex="0" aria-label="Recent trades">
+                <table class="ob-table" id="ob-tape-table" aria-label="Recent trades" hidden>
+                    <thead><tr><th scope="col">price (ETH per AIT)</th><th scope="col">size (AIT)</th><th scope="col">buyer ← seller</th><th scope="col">time (UTC)</th></tr></thead>
+                    <tbody id="ob-tape-body"></tbody>
+                </table>
+            </div>
+            <details id="ob-inactive" class="ob-inactive" hidden>
+                <summary><span id="ob-inactive-label">Inactive test data — earlier entries, units are not ETH per AIT</span></summary>
+                <div class="ob-scroll" role="region" tabindex="0" aria-label="Inactive test orders">
+                    <table class="ob-table" aria-label="Inactive test orders">
+                        <thead><tr><th scope="col">side</th><th scope="col">price</th><th scope="col">size</th><th scope="col">maker</th><th scope="col">date</th></tr></thead>
+                        <tbody id="ob-inactive-body"></tbody>
+                    </table>
+                </div>
+            </details>
+            <details id="ob-tape-inactive" class="ob-inactive" hidden>
+                <summary><span id="ob-tape-inactive-label">Inactive test data — earlier entries, units are not ETH per AIT</span></summary>
+                <div class="ob-scroll" role="region" tabindex="0" aria-label="Inactive test trades">
+                    <table class="ob-table" aria-label="Inactive test trades">
+                        <thead><tr><th scope="col">price</th><th scope="col">size</th><th scope="col">time (UTC)</th></tr></thead>
+                        <tbody id="ob-tape-inactive-body"></tbody>
+                    </table>
+                </div>
+            </details>
+        </div>
+
         <div class="exchange-grid">
         <!-- ═══ Reference price ═══ -->
         <div class="card value-card grid-price">
             <h2>Compute reference value</h2>
-            <p class="value-label">1 AIT &asymp; 1 Compute Hour</p>
-            <p class="value-price" id="hero-eur-value">&asymp; &euro;0.25</p>
-            <p class="value-eth" id="hero-eth-equivalent" aria-busy="true">Checking&hellip;</p>
-            <p class="value-eth" id="hero-eth-rate" aria-busy="true">Checking&hellip;</p>
-            <p class="price-ticker" id="price-ticker">loading...</p>
-            <p class="endpoint-note" id="ref-source">source: reference.json · read —</p>
+            <ul class="value-rows">
+                <li><span class="value-label">1 AIT &asymp; 1 Compute Hour</span></li>
+                <li><span class="value-price" id="hero-eur-value">&asymp; &euro;0.25</span></li>
+                <li><span class="value-eth" id="hero-eth-equivalent" aria-busy="true">Checking&hellip;</span></li>
+                <li><span class="value-eth" id="hero-eth-rate" aria-busy="true">Checking&hellip;</span></li>
+                <li><span class="price-ticker" id="price-ticker">loading...</span></li>
+                <li><span class="endpoint-note" id="ref-source">source: reference.json · read —</span></li>
+            </ul>
             <p class="value-note">Compute reference value — not a market price; AIT has no market listing.<br>EUR serves only as a pricing reference.<br>AIT represents compute, not fiat currency.<br>Derivation breakdown: "How AIT Is Valued" below.</p>
         </div>
 
@@ -157,101 +227,25 @@
             <div class="bridge-status-row">
                 <p class="muted-text">Bridge status: <span id="bridge-status-text">Loading...</span></p>
             </div>
-        </div>
 
-        <!-- ═══ Track Your Deposit ═══ -->
-        <div class="card track-card grid-track" id="track-card">
-            <h2>Track Your Deposit</h2>
-            <p class="muted-text">Enter your ETH transaction hash or AIT address to check bridge status.</p>
-            <div class="bridge-form">
-                <div class="form-row">
-                    <input type="text" id="track-input" aria-label="Track deposit: ETH transaction hash or AIT address" placeholder="0x... ETH tx hash  or  0x... AIT address" class="endpoint">
+            <!-- ═══ Track Your Deposit (part of Buy AIT with ETH) ═══ -->
+            <div class="track-inner" id="track-card">
+                <h3>Track Your Deposit</h3>
+                <p class="muted-text">Enter your ETH transaction hash or AIT address to check bridge status.</p>
+                <div class="bridge-form">
+                    <div class="form-row">
+                        <input type="text" id="track-input" aria-label="Track deposit: ETH transaction hash or AIT address" placeholder="0x... ETH tx hash  or  0x... AIT address" class="endpoint">
+                    </div>
+                    <button id="track-deposit-btn" class="btn-primary w-full">Check Status</button>
                 </div>
-                <button id="track-deposit-btn" class="btn-primary w-full">Check Status</button>
+                <div id="track-error" class="error-box" hidden></div>
+                <button id="track-retry-btn" type="button" class="bridge-retry mt-0-5" hidden>Try again</button>
+                <div id="track-result" class="estimate-box" hidden></div>
             </div>
-            <div id="track-error" class="error-box" hidden></div>
-            <button id="track-retry-btn" type="button" class="bridge-retry mt-0-5" hidden>Try again</button>
-            <div id="track-result" class="estimate-box" hidden></div>
+
+            <p class="muted-text">Track ETH &rarr; AIT bridge activity on the <a href="/bridges.html">bridge deposits page</a>.</p>
         </div>
         </div><!-- /exchange-grid -->
-
-        <!-- ═══ Order book and trades (read-only market view) ═══ -->
-        <div class="card">
-            <h2>Order book and trades · AIT/ETH</h2>
-            <p class="endpoint-note">Display only: nothing here settles yet · prices are Sepolia testnet order quotes, not market prices ·
-                <span id="ob-updated">updated —</span></p>
-            <div class="ob-stats">
-                <span>last: <strong id="ob-last">—</strong></span>
-                <span>spread: <strong id="ob-spread">—</strong></span>
-                <span>mid: <strong id="ob-mid">—</strong></span>
-            </div>
-            <div id="ob-error" class="error-box" hidden></div>
-            <div id="ob-tape-error" class="error-box" hidden></div>
-            <div id="ob-empty" class="ob-empty" hidden>
-                No live orders and no live trades yet. The book and the trade list
-                both answered and are empty. Earlier entries are inactive test data.
-            </div>
-            <h3 class="ob-subhead">Order book</h3>
-            <div id="ob-book-empty" class="ob-empty" hidden>
-                No live orders yet. The book answered and is empty.
-            </div>
-            <div id="ob-ladder" class="ob-ladder" hidden>
-                <div class="ob-scroll" role="region" tabindex="0" aria-label="Sell orders (asks)">
-                    <table class="ob-table" aria-label="Sell orders (asks)">
-                        <thead><tr>
-                            <th scope="col">price (ETH per AIT)</th><th scope="col">size (AIT)</th>
-                            <th scope="col">depth (AIT)</th><th scope="col">maker</th><th scope="col"><span class="visually-hidden">actions</span></th>
-                        </tr></thead>
-                        <tbody id="ob-asks-body"></tbody>
-                    </table>
-                </div>
-                <div class="ob-spread-row">asks ↑ · bids ↓</div>
-                <div class="ob-scroll" role="region" tabindex="0" aria-label="Buy orders (bids)">
-                    <table class="ob-table" aria-label="Buy orders (bids)">
-                        <thead><tr>
-                            <th scope="col">price (ETH per AIT)</th><th scope="col">size (AIT)</th>
-                            <th scope="col">depth (AIT)</th><th scope="col">maker</th><th scope="col"><span class="visually-hidden">actions</span></th>
-                        </tr></thead>
-                        <tbody id="ob-bids-body"></tbody>
-                    </table>
-                </div>
-            </div>
-            <h3 class="ob-subhead">Recent trades</h3>
-            <div id="ob-tape-empty" class="ob-empty" hidden>
-                No live trades yet. Earlier entries are inactive test data.
-            </div>
-            <div class="ob-scroll" role="region" tabindex="0" aria-label="Recent trades">
-                <table class="ob-table" id="ob-tape-table" aria-label="Recent trades" hidden>
-                    <thead><tr><th scope="col">price (ETH per AIT)</th><th scope="col">size (AIT)</th><th scope="col">buyer ← seller</th><th scope="col">time (UTC)</th></tr></thead>
-                    <tbody id="ob-tape-body"></tbody>
-                </table>
-            </div>
-            <details id="ob-inactive" class="ob-inactive" hidden>
-                <summary><span id="ob-inactive-label">Inactive test data — earlier entries, units are not ETH per AIT</span></summary>
-                <div class="ob-scroll" role="region" tabindex="0" aria-label="Inactive test orders">
-                    <table class="ob-table" aria-label="Inactive test orders">
-                        <thead><tr><th scope="col">side</th><th scope="col">price</th><th scope="col">size</th><th scope="col">maker</th><th scope="col">date</th></tr></thead>
-                        <tbody id="ob-inactive-body"></tbody>
-                    </table>
-                </div>
-            </details>
-            <details id="ob-tape-inactive" class="ob-inactive" hidden>
-                <summary><span id="ob-tape-inactive-label">Inactive test data — earlier entries, units are not ETH per AIT</span></summary>
-                <div class="ob-scroll" role="region" tabindex="0" aria-label="Inactive test trades">
-                    <table class="ob-table" aria-label="Inactive test trades">
-                        <thead><tr><th scope="col">price</th><th scope="col">size</th><th scope="col">time (UTC)</th></tr></thead>
-                        <tbody id="ob-tape-inactive-body"></tbody>
-                    </table>
-                </div>
-            </details>
-        </div>
-
-        <!-- ═══ Recent Bridge Deposits (link) ═══ -->
-        <div class="card">
-            <h2>Recent Bridge Deposits</h2>
-            <p class="muted-text">Track ETH &rarr; AIT bridge activity.</p>
-            <a href="/bridges.html" class="btn-secondary mt-1">View Bridge Deposits &rarr;</a>
-        </div>
 
         <!-- ═══ Or Get 3 AIT Free ═══ -->
         <div class="card early-bird">
