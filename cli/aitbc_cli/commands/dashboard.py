@@ -11,8 +11,8 @@ import click
 import httpx
 
 from aitbc.exceptions import AITBCError
-from ..auth import AuthManager
-from ..config import _resolve_wallet_api_key
+from ..auth import AuthManager, ExpiredClientToken
+from ..config import _resolve_market_api_key, _resolve_wallet_api_key
 from ..utils import error, info, output, success, warning
 from ..utils.address import to_canonical
 from ..utils.error_handling import CLIError, LOGIN_HINT, LOGIN_REJECTED_HINT, is_unauthorized
@@ -124,7 +124,17 @@ def _coord_headers(ctx: click.Context | dict[str, Any]) -> dict[str, str] | None
     before. A client JWT is never sent *instead of* a miner key — miner auth
     wins whenever it resolves.
     """
-    return _auth_headers(ctx, role="miner") or _auth_headers(ctx)
+    miner = _auth_headers(ctx, role="miner")
+    if miner is not None:
+        return miner
+    # #3949: an expired/absent client login must not abort the whole shop
+    # dashboard — get_client_token raises ExpiredClientToken, which is the
+    # fail-fast contract for customer-facing commands (#2138) but wrong here:
+    # sections degrade individually through _safe_get instead.
+    try:
+        return _auth_headers(ctx)
+    except ExpiredClientToken:
+        return None
 
 
 def _coordinator_base_url(ctx: click.Context) -> str:
@@ -537,7 +547,11 @@ def _shop_market_offers(ctx: click.Context, config, miner_id: str, limit: int) -
         market_client = AITBCHTTPClient(
             base_url=normalize_hub_base(hub) or hub,
             timeout=10,
-            headers=_auth_headers(ctx),
+            # #3949: GET /v1/market/offer is a public read — resolving a client
+            # JWT here only crashed the entire dashboard with ExpiredClientToken
+            # on shop nodes that carry no client login. The market key rides
+            # along best-effort in case the route is ever gated; None is fine.
+            api_key=_resolve_market_api_key(config),
         )
         shop_id = miner_id or config.node_id or ""
         offers_data = (

@@ -406,7 +406,7 @@ def _resolve_market_api_key(config: "CLIConfig") -> str | None:
     market_env = _parse_env_file(Path("/etc/aitbc/aitbc-market.env"))
     if market_env.get("MARKET_OPERATOR_API_KEY") or market_env.get("API_KEY"):
         return market_env.get("MARKET_OPERATOR_API_KEY") or market_env.get("API_KEY")
-    if config.api_key:
+    if getattr(config, "api_key", None):
         return str(config.api_key)
     return None
 
