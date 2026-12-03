@@ -40,6 +40,9 @@ Full-wave pass/fail lives in staging **`scenarios/runs/`**, not long table cells
 - **`agent get-identity`**: use the string **`agent_id`** from `register-identity`, not the numeric `identity_id` (e.g. `--agent-id 1` → RPC 404). See scenario **10**, step 6.
 - **`agent-msg ping`**: WebSocket needs an **agent-bound JWT**. Use `--wallet` (with `--password-file` if needed) for a wallet tied to a registered agent. A bare ping without auth fails fast with JWT guidance (#2981). See scenario **04**, step 7.
 - **`workflow list` / `run`**: coordinator workflows are **admin-gated**. `aitbc auth status` must show `admin@default` with **`role=admin`** before list/dry-run. See scenario **66**. Storing a non-admin JWT in the `admin` credential slot returns HTTP 403.
+- **`agent-task hire` (S54)**: buyer on **node0**, coordinator on **hub**, executor on **node2**; set `AITBC_COORDINATOR_URL` to hub https. Buyer needs **64-char user `API_KEY`** in `/etc/aitbc/aitbc-market.env`. Minimum **`--timeout 900`**. Timeout play: stop `aitbc-miner` on shop — loopback `agent-comm register` endpoints return **422**.
+- **`dashboard shop` (S34)**: on **node2**, `auth login` with the miner wallet before `dashboard shop` or GPU sections **401**.
+- **`dispute vote` (S55)**: cast each arbitrator vote on the host that holds that wallet; from remote hosts use **`--node-url`** to the filer's public RPC, not loopback on node0.
 
 ## Editing playbooks
 
