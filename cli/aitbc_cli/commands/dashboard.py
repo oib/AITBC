@@ -12,6 +12,7 @@ import httpx
 
 from aitbc.exceptions import AITBCError
 from ..auth import AuthManager
+from ..config import _resolve_wallet_api_key
 from ..utils import error, info, output, success, warning
 from ..utils.address import to_canonical
 from ..utils.error_handling import CLIError, LOGIN_HINT, LOGIN_REJECTED_HINT, is_unauthorized
@@ -424,7 +425,11 @@ def _wallet_balance_rows(
     """Wallet balances from the wallet daemon; empty when it is unreachable."""
     wallet_balances: list[dict[str, Any]] = []
     try:
-        wallet_client = AITBCHTTPClient(base_url=config.wallet_daemon_url, timeout=10, api_key=config.wallet_api_key)
+        wallet_client = AITBCHTTPClient(
+            base_url=config.wallet_daemon_url,
+            timeout=10,
+            api_key=_resolve_wallet_api_key(config),
+        )
         wallets_data = wallet_client.get_json("/v1/wallets") or {}
         wallets = wallets_data.get("items", []) if isinstance(wallets_data, dict) else []
         chain_id = ctx.obj.get("chain_id") or "ait-devnet"
@@ -505,7 +510,11 @@ def _shop_miner_activity(
 def _shop_gpus(config, miner_id: str) -> list[dict[str, Any]]:
     """GPUs on this node: miner-registered GPUs plus the local nvidia-smi spec."""
     gpus: list[dict[str, Any]] = []
-    gpu_client = AITBCHTTPClient(base_url=config.gpu_service_url or "http://localhost:8101", timeout=10)
+    gpu_client = AITBCHTTPClient(
+        base_url=config.gpu_service_url or "http://localhost:8101",
+        timeout=10,
+        api_key=getattr(config, "gpu_api_key", None),
+    )
     if miner_id:
         registered = _safe_get(gpu_client, f"/v1/miners/{miner_id}/gpus", section="gpus")
         if isinstance(registered, list):
