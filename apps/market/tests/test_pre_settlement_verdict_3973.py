@@ -23,12 +23,26 @@ from uuid import uuid4
 
 import pytest
 
+from sqlalchemy import delete
+
 from market_service.domain.market import MarketJob, MarketJobPayment
 from market_service.services.market_job_sweeper import MarketJobSweeper
 from market_service.services.market_service import MarketService
 from market_service.storage import get_session_context
 
 from .test_market_job_sweeper import StubRPC, _apply_lifecycle
+
+
+@pytest.fixture(autouse=True)
+async def _clean_job_tables():
+    """#3977: same isolation as the #3969 pins — the suite shares one
+    throwaway database, so sibling-file residue rows enter these sweeps
+    and pollute the ``rpc.refunded == []`` assertions."""
+    async with get_session_context() as session:
+        await session.execute(delete(MarketJob))
+        await session.execute(delete(MarketJobPayment))
+        await session.commit()
+    yield
 
 
 @pytest.fixture
