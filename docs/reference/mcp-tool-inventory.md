@@ -2,12 +2,12 @@
 
 # MCP tool inventory
 
-**827 tools** across 142 modules.
+**828 tools** across 142 modules.
 
 | Kind | Tools |
 |---|---|
 | cli | 136 |
-| generated | 567 |
+| generated | 568 |
 | other | 9 |
 | rpc | 115 |
 
@@ -21,7 +21,7 @@
 | mcp-server/aitbc_mcp_cli_tools_generated_agent_comm.py | 10 |
 | mcp-server/aitbc_mcp_cli_tools_generated_agent_msg.py | 5 |
 | mcp-server/aitbc_mcp_cli_tools_generated_agent_staking.py | 8 |
-| mcp-server/aitbc_mcp_cli_tools_generated_agent_task.py | 4 |
+| mcp-server/aitbc_mcp_cli_tools_generated_agent_task.py | 5 |
 | mcp-server/aitbc_mcp_cli_tools_generated_agent_wallet.py | 3 |
 | mcp-server/aitbc_mcp_cli_tools_generated_ai.py | 11 |
 | mcp-server/aitbc_mcp_cli_tools_generated_analytics.py | 4 |
@@ -319,6 +319,7 @@
 | `aitbc_agent_task_attest` | mcp-server/aitbc_mcp_cli_tools_generated_agent_task.py | generated | `aitbc agent-task attest` |
 | `aitbc_agent_task_hire` | mcp-server/aitbc_mcp_cli_tools_generated_agent_task.py | generated | `aitbc agent-task hire` |
 | `aitbc_agent_task_result` | mcp-server/aitbc_mcp_cli_tools_generated_agent_task.py | generated | `aitbc agent-task result` |
+| `aitbc_agent_task_resume` | mcp-server/aitbc_mcp_cli_tools_generated_agent_task.py | generated | `aitbc agent-task resume` |
 | `aitbc_agent_task_status` | mcp-server/aitbc_mcp_cli_tools_generated_agent_task.py | generated | `aitbc agent-task status` |
 | `aitbc_agent_wallet_balance` | mcp-server/aitbc_mcp_cli_tools_generated_agent_wallet.py | generated | `aitbc agent-wallet balance` |
 | `aitbc_agent_wallet_rebalance` | mcp-server/aitbc_mcp_cli_tools_generated_agent_wallet.py | generated | `aitbc agent-wallet rebalance` |

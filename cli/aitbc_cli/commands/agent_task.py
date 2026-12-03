@@ -1558,4 +1558,122 @@ def attest(
         raise click.Abort()
 
 
+def _task_counterparty(messages: list[dict[str, Any]], task_id: str) -> str | None:
+    """Sender of the first negotiation message for ``task_id`` — the provider agent."""
+    for message in messages:
+        mtype = str(message.get("message_type", ""))
+        if mtype not in ("task_quote", "task_result", "task_reject"):
+            continue
+        content = _message_content(message)
+        if content and content.get("task_id") == task_id:
+            sender = str(message.get("sender") or "")
+            if sender:
+                return sender
+    return None
+
+
+@agent_task.command()
+@click.option("--task-id", "task_id", required=True, help="Task id from a `hire --no-wait` run")
+@click.option("--to-agent", "to_agent", default=None, help="Provider agent (default: the quote/result sender)")
+@click.option("--from-agent", "from_agent", default=None, help="Buyer agent ID (default: $AGENT_ID or wallet-bound)")
+@click.option("--wallet", "wallet_name", default=None, help="Buyer wallet name (escrow lock signer)")
+@wallet_password_options
+@click.option("--wait-seconds", type=float, default=900.0, show_default=True, help="Max time to wait for quote/result")
+@click.option("--sign/--no-sign", default=True, show_default=True, help="Sign negotiation envelopes and inbox polls")
+@click.option("--coordinator-url", default=None, help="Agent coordinator URL")
+@click.pass_context
+def resume(
+    ctx,
+    task_id: str,
+    to_agent: str | None,
+    from_agent: str | None,
+    wallet_name: str | None,
+    password: str | None,
+    password_file: str | None,
+    password_stdin: bool,
+    wait_seconds: float,
+    sign: bool,
+    coordinator_url: str | None,
+):
+    """Resume a ``hire --no-wait`` task: accept the pending quote, wait, attest.
+
+    ``--no-wait`` returns after TaskRequest — the quote then sits in the
+    buyer inbox forever and the escrow expires unpaid (#3961). This command
+    picks the negotiation back up: it resolves the provider from the inbox
+    (or ``--to-agent``), then runs the same accept → wait → attest loop
+    ``hire --wait`` uses.
+    """
+    config = get_config()
+    base_url = _coordinator_url(ctx, coordinator_url)
+    client = AITBCHTTPClient(
+        base_url=base_url,
+        timeout=30,
+        **auth_client_kwargs(ctx.obj.get("api_key") if ctx.obj else None, get_config().api_key),
+    )
+    buyer_address, private_key, signing, signing_key, buyer_agent = _buyer_signing(
+        ctx, client, _explicit_buyer_agent(from_agent), wallet_name, password, password_file, password_stdin, sign
+    )
+
+    escrow = _task_escrow(client, task_id, buyer_agent, signing_key)
+    if escrow is None:
+        error(f"No escrow found for task {task_id} — check --task-id and --from-agent")
+        raise click.Abort()
+    escrow_status = str(escrow.get("escrow_status") or "")
+    if escrow_status in ("released", "refunded"):
+        info(f"Escrow for {task_id} is already {escrow_status} — nothing to resume")
+        return
+    escrow_id = str(escrow.get("escrow_id") or "")
+    if not escrow_id:
+        error(f"Escrow record for {task_id} carries no escrow_id — cannot accept the quote")
+        raise click.Abort()
+    from aitbc.utils.units import units_to_ait
+
+    try:
+        max_price_ait = units_to_ait(int(escrow.get("amount") or 0))
+    except (TypeError, ValueError, ArithmeticError):
+        max_price_ait = Decimal("0")
+    if max_price_ait <= 0:
+        error(f"Cannot read the escrow lock amount for {task_id} — refusing to accept quotes blind")
+        raise click.Abort()
+
+    deadline = time.time() + wait_seconds
+    provider_agent = to_agent
+    while not provider_agent and time.time() < deadline:
+        provider_agent = _task_counterparty(_inbox(client, buyer_agent, signing_key=signing_key), task_id)
+        if not provider_agent:
+            time.sleep(5)
+    if not provider_agent:
+        error(
+            f"No task_quote/task_result for {task_id} in the {buyer_agent} inbox within {wait_seconds:.0f}s — "
+            "pass --to-agent if the provider is known"
+        )
+        raise click.Abort()
+
+    provider_wallet = _resolve_provider_wallet(client, provider_agent, signing_agent_id=buyer_agent, signing_key=signing_key)
+    if not provider_wallet:
+        raise click.Abort()
+
+    remaining = max(1.0, deadline - time.time())
+    info(
+        f"Resuming {task_id}: provider={provider_agent} escrow={escrow_status or 'unknown'} "
+        f"cap={max_price_ait} AIT — accepting any pending quote, then waiting for the result"
+    )
+    _wait_for_task_result(
+        ctx,
+        client,
+        config,
+        buyer_agent,
+        provider_agent,
+        task_id,
+        escrow_id,
+        max_price_ait,
+        signing,
+        signing_key,
+        remaining,
+        provider_wallet,
+        buyer_address,
+        private_key,
+    )
+
+
 __all__ = ["agent_task"]
