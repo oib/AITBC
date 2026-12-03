@@ -12201,7 +12201,7 @@
             }
           },
           "502": {
-            "description": "Internal server error",
+            "description": "Ollama pull failed / Internal server error",
             "content": {
               "application/json": {
                 "schema": {

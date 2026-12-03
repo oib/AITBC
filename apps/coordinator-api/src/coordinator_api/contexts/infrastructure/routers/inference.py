@@ -272,13 +272,29 @@ async def list_models(request: Request) -> dict[str, Any]:
 async def pull_model(request: Request, model_name: str) -> dict[str, Any]:
     """Pull a model from Ollama registry"""
     try:
-        response = await SharedHttpClient.post(f"{OLLAMA_BASE_URL}/api/pull", json={"name": model_name}, timeout=300.0)
-        response.raise_for_status()
-        result = response.json()
+        # /api/pull answers NDJSON progress lines, not one JSON document —
+        # response.json() on the concatenated body raises JSONDecodeError
+        # ("Extra data") against a live Ollama. Consume the stream like
+        # generate_stream does and keep the final status object.
+        last: dict[str, Any] = {}
+        async with SharedHttpClient.stream(
+            "POST", f"{OLLAMA_BASE_URL}/api/pull", json={"name": model_name}, timeout=300.0
+        ) as response:
+            response.raise_for_status()
+            async for line in response.aiter_lines():
+                line = line.strip()
+                if not line:
+                    continue
+                try:
+                    last = json.loads(line)
+                except json.JSONDecodeError:
+                    continue
+                if last.get("error"):
+                    raise HTTPException(status_code=502, detail="Ollama pull failed") from None
         return {
             "model_name": model_name,
-            "status": result.get("status", "pulled"),
-            "completed": result.get("completed", True),
+            "status": last.get("status", "pulled"),
+            "completed": last.get("status") == "success",
         }
     except httpx.ConnectError:
         raise HTTPException(status_code=503, detail="Ollama service not available") from None
