@@ -43,6 +43,7 @@ from ..contracts.escrow import (
     backfill_settlement_legs,
     get_escrow_manager,
     promote_settled_row_from_chain,
+    row_state_for,
     serialise_milestones,
 )
 from ..contracts.escrow_txn import EscrowBusy, EscrowMutation as EscrowMutation, escrow_mutation
@@ -1027,8 +1028,8 @@ async def get_escrow(job_id: str) -> dict[str, Any]:
     except _DB_PROBE_ERRORS as e:
         _logger.warning("Failed to query Escrow DB: %s", e)
     derived_state = ""
-    if db_record:
-        derived_state = "refunded" if db_record.refunded_at else ("released" if db_record.released_at else "")
+    if db_record and (db_record.released_at is not None or db_record.refunded_at is not None):
+        derived_state = row_state_for(db_record.released_at, db_record.refunded_at)
     if mgr is not None:
         contract_id = await _find_contract_id(mgr, job_id)
         if contract_id:
