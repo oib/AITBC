@@ -4,7 +4,7 @@
 **Prerequisites**: AITBC CLI (`aitbc`) installed and on `$PATH`
 **Estimated Time**: 10–30 minutes per scenario
 **Last Updated**: 2026-12-03
-**Version**: 1.7
+**Version**: 1.8
 
 ## Navigation Path
 
@@ -149,8 +149,8 @@ Live validation of the product path (paid job + `ESCROW_RELEASE` + shop offer) i
 
 ---
 
-*Last updated: 2026-11-15 (scenario index hygiene)*
-*Version: 1.6*
+*Last updated: 2026-12-03 (fleet doc-complete wave: S54 v2.0, S55 quorum, S34 shop dashboard auth)*
+*Version: 1.8*
 
 ### Advanced Scenarios (Product-Feature End-to-End)
 

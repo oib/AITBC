@@ -1,12 +1,14 @@
 # Scenario 54: Paid agent-to-agent task delegation
 
-> **Fleet note (#1549):** `aitbc-whisper` (:8110) and `aitbc-ffmpeg` (:8230)
-> units are **not deployed** on the public island — the `--service-type whisper`
-> leg below and the whisper/ffmpeg preconditions are not reproducible there.
-> Use an Ollama/`aitbc ai submit`-capable provider or a shop node where those
-> units exist; payment/escrow mechanics are unaffected.
+**Level**: Advanced
+**Prerequisites**: [Scenario 04 — Messaging Basics](./04_messaging_basics.md) (agent-msg), [Scenario 16 — Agent Registration](./16_agent_registration.md), [Scenario 01 — Wallet Basics](./01_wallet_basics.md)
+**Estimated Time**: 30 minutes (step 4 adds ~15 minutes wall-clock)
+**Last Updated**: 2026-12-03
+**Version**: 2.0
 
 **Legs**: 4
+
+> **Fleet layout (Dec 2026):** Buyer CLI on **customer node** (`<node0>`); coordinator on **hub** only (`aitbc-agent-coordinator`, no coordinator unit on node0). Provider executor on **shop node** (`<node2>`: `aitbc-miner-1`, whisper/ffmpeg stack live). Set `AITBC_COORDINATOR_URL` to the hub nginx URL (e.g. `https://hub.example.net`) on the buyer. Whisper on node2 is the default paid leg; Ollama paths use the same escrow mechanics.
 
 ## Goal
 
@@ -31,54 +33,49 @@ provider   ── executes locally (whisper/ffmpeg/ollama/ipfs)
 The buyer locks `max_price`; the provider bills its quoted price; the chain
 refunds the unbilled remainder to the buyer automatically. If the provider
 never answers, the coordinator's `escrow_expiry_sweeper` refunds the lock
-after `timeout_seconds`.
+after `timeout_seconds` (fleet minimum **900** — `TASK_PAYMENT_MIN_TIMEOUT_SECONDS`).
 
 ## Preconditions
 
-- Hub: `aitbc-agent-coordinator` running with `TASK_PAYMENT_ESCROW_ENABLED=true`
-  and `BLOCKCHAIN_RPC_API_KEY` set (env: `/etc/aitbc/aitbc-agent-coordinator.env`
-  + `blockchain-secrets.env`). Nginx exposes `/api/v1/agent/messages/` and
-  `/v1/` to the coordinator.
-- Provider node (`<node2>`): `aitbc-miner` running with `AGENT_EXECUTOR_ENABLED=true`
-  (`/etc/aitbc/aitbc-miner.env`), `MINER_ID`/`MINER_WALLET_ADDRESS` set, and the
-  local services healthy (whisper :8110, ffmpeg :8230, ollama :11434, island
-  IPFS :5002).
-- Buyer node: `aitbc` CLI, a funded non-node-wallet wallet, and a reachable
-  island IPFS daemon (`aitbc-island-ipfs`, API :5002) for payload upload and
-  result download.
+- **Hub:** `aitbc-agent-coordinator` with `TASK_PAYMENT_ESCROW_ENABLED=true`,
+  settlement RPC + `/rpc/proposer` reachable from the coordinator (nginx or
+  loopback on hub). Nginx exposes `/v1/` and agent messaging to clients.
+- **Shop (`<node2>`):** `aitbc-miner` with `AGENT_EXECUTOR_ENABLED=true`;
+  local whisper (:8110), ffmpeg (:8230), ollama, island IPFS as needed.
+- **Buyer (`<node0>`):** funded wallet (`default`), island IPFS for payload
+  upload/result fetch, and a **user-tier** market API key in
+  `/etc/aitbc/aitbc-market.env` (`API_KEY` — 64-char hub-issued user key).
+  Stale short keys cause `POST /v1/market/jobs` **401** and block hire paths
+  that touch market credentials.
+- **Buyer agent identity:** register/sign with `--from-agent <buyer-agent-id>`
+  and `--wallet` + `--password-file` when the wallet is encrypted.
+- **CLI config:** `coordinator_api_url` on the buyer should be **https**
+  through nginx (plain http may strip auth headers).
 
-## Live validation (2026-09-13)
+## Live validation
 
-Run `<replica-node>` (buyer) → `<node2>` (provider `aitbc-miner-1`), whisper, tone WAV:
+| Date | Path | Evidence |
+|------|------|----------|
+| 2026-09-13 | whisper hire + refund (legacy ghost-provider) | playbook history |
+| 2026-12-03 | steps 1–4 on fleet @ `5cc9a0722c` | operator staging `runs/2026-12-03-doc-complete-s54.md` |
 
-- Payload `QmT2mAeBmYXtkdm5hZapZNhkhQJd4SNusJW6bun9L18ZpJ` on buyer daemon.
-- Escrow `a5888284` locked on-chain, `lock_tx 0xc367b881…` (job
-  `atask_20260913215708_e29a183e`, contract `c4dbb1d83b74627c`).
-- Provider quoted `0.02 AIT` (`offer whisper-base`), executed in ~52 s.
-- Result CID `QmWGEpHDhksjk8SZoXnwzm5gzDVYAwUNDdYXHnPDzUzmwV` fetched
-  byte-identical; sha256 matched the `TaskResult` message.
-- Settlement: released `0.0195` AIT to provider (`0x62da8d19…`), remainder
-  `0.03` AIT auto-refunded to buyer (`0x0c115986…`).
-- Timeout path: `ghost-provider` (registered, no executor) hired with
-  `--timeout 120` → sweeper refunded on-chain (`refund_tx 0xaa79867f…`).
+Dec 2026 highlights: hire `atask_…02a5c4c5` whisper **0.02 AIT**, CID verified;
+timeout leg `atask_…d3e96aef` with miner stopped, `--timeout 900 --no-wait`,
+sweeper **refund** ~16 min.
 
 ## Steps
 
-### 1. Provider registers and listens
-
-The miner loop on the provider registers its agent on the coordinator each
-sweep (30 s) — visible via the CLI discovery path (`POST /v1/agents/discover`
-on the coordinator):
+### 1. Discover provider
 
 ```bash
-aitbc agent-comm discover --chain-id bc-2
+export AITBC_COORDINATOR_URL=https://hub.example.net
+aitbc agent-comm discover --chain-id bc-2 --capabilities whisper
 ```
 
-Expect an agent `aitbc-miner-1` with `services: [whisper, ffmpeg, ollama, ipfs]`
-and `metadata.wallet` = the provider wallet. Add `--capabilities whisper` to
-filter, or `--format json` for the raw record.
+Expect `aitbc-miner-1` with `services: [whisper, ffmpeg, ollama, ipfs]` and
+provider wallet metadata.
 
-### 2. Buyer hires
+### 2. Hire (happy path)
 
 ```bash
 aitbc agent-task hire \
@@ -86,55 +83,85 @@ aitbc agent-task hire \
   --service-type whisper \
   --payload ./audio.wav \
   --max-price 0.05 \
-  --wallet <buyer-wallet> \
+  --wallet default \
+  --password-file /path/to/wallet.pw \
+  --from-agent node0-scenario04 \
   --wait
 ```
 
-The command uploads the payload to the buyer's island daemon, reads the
-settlement wallet from `GET /v1/tasks/escrow-config` (the coordinator's own
-settlement node — correct on any node, no `HUB_PROPOSER_ID` needed), signs the
-`ESCROW_LOCK` with the buyer wallet, submits `POST /v1/tasks/submit`, sends the
-`TaskRequest`, waits for the quote, auto-accepts when `quote <= max_price`,
-and prints the result CID + payment tx.
+Uses buyer island IPFS for payload; locks escrow on-chain via coordinator;
+waits for quote, execution, and release (or prints task id with `--no-wait`).
 
 ### 3. Inspect status / fetch result
 
 ```bash
-aitbc agent-task status --task-id <task_id>
+aitbc agent-task status --task-id <task_id> \
+  --wallet default --password-file /path/to/wallet.pw \
+  --from-agent node0-scenario04
 aitbc agent-task result --task-id <task_id> --out result.json
 ```
 
-`status` shows the escrow row (status, lock/release/refund tx hashes,
-contract id) plus the negotiation messages found in the buyer inbox.
-`result` pulls `result_ref` from the buyer's local island daemon and verifies
-`result_hash` (sha256).
+`status` shows escrow (`locked` → `released` or `refunded`) and negotiation
+messages. `result` verifies `result_hash` against downloaded bytes.
 
 ### 4. Timeout / refund path
 
-Point `--to-agent` at an agent with no executor (or stop the miner). The
-escrow locks, no quote arrives, and after `--timeout` seconds the
-coordinator's sweeper refunds the lock on-chain:
+The coordinator enforces **`timeout >= 900`** seconds. Do **not** pass
+`--timeout 300`.
+
+**Option A — stop executor (preferred on live fleet):** on the shop node,
 
 ```bash
-aitbc agent-task status --task-id <task_id>
-# escrow_status: refunded, tx_hash_refund: 0x…
+systemctl stop aitbc-miner
 ```
+
+On the buyer, submit without waiting:
+
+```bash
+aitbc agent-task hire \
+  --to-agent aitbc-miner-1 \
+  --service-type whisper \
+  --payload ./audio.wav \
+  --max-price 0.05 \
+  --wallet default \
+  --password-file /path/to/wallet.pw \
+  --from-agent node0-scenario04 \
+  --timeout 900 \
+  --no-wait
+```
+
+Poll `agent-task status` until `escrow_status: refunded` and `tx_hash_refund`
+is set (~15–20 minutes). **Restart** `aitbc-miner` when finished.
+
+**Option B — registry ghost agent:** `agent-comm register` with
+`--endpoint http://127.0.0.1:9` is rejected by the coordinator (**422** —
+loopback/forbidden address). Use a **public-routable** endpoint only if you
+operate a deliberate non-executor agent; otherwise use option A.
 
 ## Notes / limits
 
-- Agent-messaging authentication at the coordinator is **mode-dependent**
-  (`AGENT_MSG_SIGNATURE_MODE`: `disabled`/`advisory`/`enforce`). In
-  `enforce` mode `/v1/*` and `/api/v1/agent/messages/*` require a resolvable
-  principal and signed envelopes; check the hub's
-  `/etc/aitbc/aitbc-agent-coordinator.env` for the live mode. The escrow
-  check is what gates execution regardless — a `TaskRequest` without a
-  real locked escrow that pays the provider is rejected.
-- `escrow_status` on `GET /v1/tasks/{task_id}/escrow` reflects the
-  coordinator's bookkeeping entry; `/rpc/escrow/{job_id}` on the chain is
-  the settlement record.
-- Buyers on nodes without an island IPFS daemon cannot upload payloads or
-  fetch results (`<node0>` currently lacks the daemon — deploy
-  `aitbc-island-ipfs` there before it can be a buyer).
-- The coordinator's `PaymentEscrow` store is in-memory: a coordinator
-  restart loses bookkeeping entries. On-chain escrow records are unaffected;
-  `GET /v1/tasks/{id}/escrow` will 404 for tasks created before a restart.
+- Agent-messaging auth is **mode-dependent** (`AGENT_MSG_SIGNATURE_MODE` on hub).
+- `escrow_status` on the coordinator is bookkeeping; chain truth is
+  `/rpc/escrow/{job_id}`.
+- Coordinator restart can drop in-memory payment-escrow rows; on-chain locks
+  remain. Unsealed locks defer `expires_at` rather than expiring immediately
+  (coordinator restart policy).
+- Hire needs hub settlement chain verification — if the coordinator cannot
+  reach blockchain RPC `/rpc/proposer`, hire fails before lock (fix hub RPC
+  URL/credentials, restart coordinator).
+
+## Verification
+
+- Happy path: `escrow_status: released`, provider paid, optional remainder
+  refunded to buyer.
+- Timeout path: `escrow_status: refunded`, `tx_hash_refund` on chain.
+
+## Troubleshooting
+
+| Symptom | Likely cause |
+|---------|----------------|
+| `401` on market/coordinator during hire | Buyer `API_KEY` in `aitbc-market.env` stale or wrong tier |
+| `503` / cannot verify escrow settlement chain | Hub coordinator blockchain RPC or `/rpc/proposer` |
+| `422` on `agent-comm register` | Loopback/private `endpoint` URL |
+| Task stays `locked` after stop | `timeout` below 900 or sweeper not yet run — wait full window |
+| `agent not found` on hire | Provider not in registry; miner not registered or wrong `--to-agent` |

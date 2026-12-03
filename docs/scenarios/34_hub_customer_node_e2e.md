@@ -3,7 +3,7 @@
 **Level**: Intermediate
 **Prerequisites**: [Scenario 33 Exchange Financial Correctness](./33_exchange_financial_correctness.md), [Scenario 07 AI Job Submission](./07_ai_job_submission.md)
 **Estimated Time**: 25 minutes
-**Last Updated**: 2026-11-21
+**Last Updated**: 2026-12-03
 **Version**: 1.6
 
 **Legs**: 12
@@ -241,10 +241,11 @@ aitbc dashboard customer
 Shop view (on `<node2>` as `aitbc`):
 
 ```bash
+aitbc auth login --wallet default --password-file /path/to/wallet.pw
 aitbc dashboard shop
 ```
 
-**Expected output:** customer summary shows the buyer's jobs (e.g. the Step 11 `linear-1` job `COMPLETED`/`released`), payment statuses and node0 wallet balances; shop summary shows market offers, wallet addresses, and network job/miner counts. The dashboard uses the stored client/miner JWT; the customer view needs `role: client` and the shop view needs `role: miner`.
+**Expected output:** customer summary shows the buyer's jobs (e.g. the Step 11 `linear-1` job `COMPLETED`/`released`), payment statuses and node0 wallet balances; shop summary shows market offers, wallet addresses, and network job/miner counts. The dashboard uses the stored client/miner JWT; the customer view needs `role: client` and the shop view needs `role: miner` plus a login tied to the **miner/GPU registry wallet** on node2 (otherwise GPU panels return **401** — store credentials before `dashboard shop`).
 
 ### Step 11: High-value ZK receipt proof
 

@@ -1,10 +1,10 @@
 # Dispute Lifecycle
 
 **Level**: Intermediate
-**Prerequisites**: Scenario 08 Market Bidding (an on-chain agreement to dispute)
+**Prerequisites**: [Scenario 54 — Paid Agent Delegation](./54_agent_paid_delegation.md) or [Scenario 34 — Hub↔Customer E2E](./34_hub_customer_node_e2e.md) (a real agreement id to dispute)
 **Estimated Time**: 25 minutes
-**Last Updated**: 2026-11-21
-**Version**: 1.1
+**Last Updated**: 2026-12-03
+**Version**: 1.2
 
 **Legs**: 10
 
@@ -121,8 +121,17 @@ aitbc dispute evidence list 42
 
 ### 4. Arbitration vote (arbitrators only)
 
+> **Multi-host fleet (Dec 2026):** Each arbitrator address must cast its vote
+> **on the host that holds that wallet's signing key** (`--wallet` +
+> `--password-file`). Use the **public** RPC URL for the filing node when voting
+> from another host (e.g. `--node-url https://node0.example.net` or coordinator
+> nginx RPC) — binding `http://127.0.0.1:8202` on node0 may not reach the
+> shared dispute store from remote shells. Quorum is **one vote per authorized
+> arbitrator**; plurality resolves when all have voted.
+
 ```bash
-aitbc dispute vote --dispute-id 42 --vote plaintiff \
+aitbc dispute vote 42 --vote plaintiff \
+  --wallet default --password-file /path/to/arb.pw \
   --reasoning "no result delivered within the SLA window"
 aitbc dispute votes 42
 ```
@@ -212,3 +221,7 @@ aitbc dispute arbitrator queue 0xArbitrator
   `aitbc dispute arbitrator list`.
 - `vote`/`resolve` rejected — those paths require arbitrator/operator
   credentials; check `aitbc auth status` and the node's operator wallet.
+- Quorum stuck at 1/N — votes cast from the wrong host or with a wallet that
+  is not in `AITBC_DISPUTE_ARBITRATORS`; repeat step 4 on each arbitrator node.
+- RPC `connection refused` on vote from hub — pass `--node-url` to the customer's
+  public blockchain RPC, not the voter's loopback port.
