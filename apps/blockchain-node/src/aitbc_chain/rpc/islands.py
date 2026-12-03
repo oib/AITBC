@@ -201,21 +201,36 @@ def _hub_rpc_base() -> str | None:
     return raw or None
 
 
-async def _probe_hub_reachable(base: str) -> bool:
-    """True when the hub RPC answers at all — any HTTP status counts.
+def _local_node_id() -> str:
+    """This node's lease identity — the exact resolution the node process
+    uses for its subscription registration (main.py): NODE_ID env first,
+    then the configured p2p node id."""
+    return os.getenv("NODE_ID", settings.p2p_node_id or "unknown-node")
 
-    Connectivity is the question, not authorization: a 401/403 response
-    proves the upstream is up exactly like a 200 does. Only a transport
-    failure (connect/timeout) means the peer link is down.
+
+async def _probe_upstream_lease(base: str, node_id: str) -> bool:
+    """True when the hub reports this node's lease as live (#3978).
+
+    Lease-truth, not reachability: the v1 probe counted any HTTP answer,
+    so a dead/expired/revoked lease on a reachable hub still read as
+    connected — a false green in exactly the incident class the metric
+    exists for. ``HUB_RPC_URL`` already carries the ``/rpc`` suffix in the
+    fleet layout, so the lease route hangs off the base directly. Only a
+    200 whose body says ``valid`` counts; 404 (no lease), an expired row,
+    an auth refusal, and transport failure all read as disconnected.
     """
+    key = os.environ.get("BLOCKCHAIN_RPC_API_KEY")
+    headers = {"X-API-Key": key} if key else {}
     try:
         import httpx
 
         async with httpx.AsyncClient(timeout=_UPSTREAM_PROBE_TIMEOUT_SECONDS) as client:
-            await client.get(f"{base}/height")
-        return True
-    except Exception as e:  # noqa: BLE001 - any transport failure means unreachable
-        _logger.debug("upstream hub probe failed for %s: %s", base, type(e).__name__)
+            resp = await client.get(f"{base}/lease/{node_id}", headers=headers)
+        if resp.status_code != 200:
+            return False
+        return bool(resp.json().get("valid"))
+    except Exception as e:  # noqa: BLE001 - any probe failure reads as no live lease
+        _logger.debug("upstream lease probe failed for %s: %s", base, type(e).__name__)
         return False
 
 
@@ -225,9 +240,11 @@ async def _upstream_peer_count() -> int:
     ``peer_count`` otherwise only tracks inbound lease subscribers and P2P
     gossip peers — a follower has neither, so it reported 0 while actively
     following the island (#3975). The follower's real island link is its
-    outbound subscription to the hub; hub reachability is the honest
-    connectivity signal available to the RPC process. Cached briefly so a
-    probe never runs more than once per TTL.
+    outbound subscription to the hub, so the count reads the lease itself
+    on the hub (#3978): +1 only while the upstream lease is live. A dead,
+    expired or revoked lease on a reachable hub reads 0 — the metric fails
+    honestly in the incident class it exists for. Cached briefly so a probe
+    never runs more than once per TTL.
     """
     base = _hub_rpc_base()
     if not base:
@@ -235,7 +252,7 @@ async def _upstream_peer_count() -> int:
     now = time.time()
     if now - float(_upstream_probe_cache["at"]) < _UPSTREAM_PROBE_TTL_SECONDS:
         return int(_upstream_probe_cache["count"])
-    count = 1 if await _probe_hub_reachable(base) else 0
+    count = 1 if await _probe_upstream_lease(base, _local_node_id()) else 0
     _upstream_probe_cache["at"] = now
     _upstream_probe_cache["count"] = count
     return count

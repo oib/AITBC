@@ -1,9 +1,11 @@
-"""#3975: follower islands count the reachable upstream hub as a peer.
+"""#3975/#3978: follower islands count the upstream hub only while the lease lives.
 
 Followers have no inbound lease subscribers and no gossip peers, so
 ``/rpc/islands`` reported peer_count=0 while the node was actively
-following. The follower's island link is its outbound hub subscription —
-hub reachability now counts as one peer on non-hub islands.
+following. v1 (#3975) counted any reachable hub; #3978 makes it
+lease-truth: +1 only when the hub reports this node's lease valid —
+a dead/expired/revoked lease on a reachable hub reads 0, because the
+false green is exactly the incident class the metric exists for.
 """
 
 from __future__ import annotations
@@ -50,7 +52,7 @@ def _reset_probe_cache():
     islands_module._upstream_probe_cache["count"] = 0
 
 
-def _wire(monkeypatch, island, *, hub_reachable: bool, hub_url: str | None = "https://hub.test/rpc"):
+def _wire(monkeypatch, island, *, lease_live: bool, hub_url: str | None = "https://hub.test/rpc"):
     monkeypatch.setattr(islands_module, "get_island_manager", lambda: _Manager([island]))
 
     async def _zero_subscribers():
@@ -58,10 +60,10 @@ def _wire(monkeypatch, island, *, hub_reachable: bool, hub_url: str | None = "ht
 
     monkeypatch.setattr(islands_module, "_subscriber_peer_count", _zero_subscribers)
 
-    async def _probe(base: str) -> bool:
-        return hub_reachable
+    async def _probe(base: str, node_id: str) -> bool:
+        return lease_live
 
-    monkeypatch.setattr(islands_module, "_probe_hub_reachable", _probe)
+    monkeypatch.setattr(islands_module, "_probe_upstream_lease", _probe)
     if hub_url is None:
         monkeypatch.delenv("HUB_RPC_URL", raising=False)
     else:
@@ -69,36 +71,36 @@ def _wire(monkeypatch, island, *, hub_reachable: bool, hub_url: str | None = "ht
 
 
 @pytest.mark.asyncio
-async def test_follower_counts_reachable_hub(monkeypatch):
-    _wire(monkeypatch, _island(is_hub=False), hub_reachable=True)
+async def test_follower_counts_live_lease(monkeypatch):
+    _wire(monkeypatch, _island(is_hub=False), lease_live=True)
     result = await islands_module.list_islands()
     assert result["islands"][0]["peer_count"] == 1
 
 
 @pytest.mark.asyncio
-async def test_follower_zero_when_hub_unreachable(monkeypatch):
-    _wire(monkeypatch, _island(is_hub=False), hub_reachable=False)
+async def test_follower_zero_when_lease_dead(monkeypatch):
+    _wire(monkeypatch, _island(is_hub=False), lease_live=False)
     result = await islands_module.list_islands()
     assert result["islands"][0]["peer_count"] == 0
 
 
 @pytest.mark.asyncio
 async def test_follower_zero_without_hub_url(monkeypatch):
-    _wire(monkeypatch, _island(is_hub=False), hub_reachable=True, hub_url=None)
+    _wire(monkeypatch, _island(is_hub=False), lease_live=True, hub_url=None)
     result = await islands_module.list_islands()
     assert result["islands"][0]["peer_count"] == 0
 
 
 @pytest.mark.asyncio
 async def test_hub_island_never_counts_upstream(monkeypatch):
-    _wire(monkeypatch, _island(is_hub=True, peer_count=4), hub_reachable=True)
+    _wire(monkeypatch, _island(is_hub=True, peer_count=4), lease_live=True)
     result = await islands_module.list_islands()
     assert result["islands"][0]["peer_count"] == 4
 
 
 @pytest.mark.asyncio
 async def test_get_island_counts_upstream(monkeypatch):
-    _wire(monkeypatch, _island(is_hub=False), hub_reachable=True)
+    _wire(monkeypatch, _island(is_hub=False), lease_live=True)
     result = await islands_module.get_island("bc-2-island")
     assert result["peer_count"] == 1
 
@@ -107,11 +109,11 @@ async def test_get_island_counts_upstream(monkeypatch):
 async def test_probe_result_cached(monkeypatch):
     calls: list[str] = []
 
-    async def _probe(base: str) -> bool:
+    async def _probe(base: str, node_id: str) -> bool:
         calls.append(base)
         return True
 
-    monkeypatch.setattr(islands_module, "_probe_hub_reachable", _probe)
+    monkeypatch.setattr(islands_module, "_probe_upstream_lease", _probe)
     monkeypatch.setenv("HUB_RPC_URL", "https://hub.test/rpc")
     first = await islands_module._upstream_peer_count()
     second = await islands_module._upstream_peer_count()
@@ -119,13 +121,17 @@ async def test_probe_result_cached(monkeypatch):
     assert len(calls) == 1
 
 
-@pytest.mark.asyncio
-async def test_probe_any_http_status_counts(monkeypatch):
-    """A 401/403 response still proves reachability — only transport fails count as down."""
-    import httpx
+# --- the probe itself: lease-truth semantics -----------------------------------
+
+
+def _client_returning(status: int, body: dict | None = None):
 
     class _Resp:
-        status_code = 403
+        def __init__(self):
+            self.status_code = status
+
+        def json(self):
+            return body or {}
 
     class _Client:
         def __init__(self, **kwargs):
@@ -137,11 +143,45 @@ async def test_probe_any_http_status_counts(monkeypatch):
         async def __aexit__(self, *args):
             return False
 
-        async def get(self, url):
+        async def get(self, url, headers=None):
             return _Resp()
 
-    monkeypatch.setattr(httpx, "AsyncClient", _Client)
-    assert await islands_module._probe_hub_reachable("https://hub.test/rpc") is True
+    return _Client
+
+
+@pytest.mark.asyncio
+async def test_probe_valid_lease_counts(monkeypatch):
+    import httpx
+
+    monkeypatch.setattr(httpx, "AsyncClient", _client_returning(200, {"valid": True, "remaining_seconds": 240}))
+    assert await islands_module._probe_upstream_lease("https://hub.test/rpc", "node0") is True
+
+
+@pytest.mark.asyncio
+async def test_probe_expired_lease_counts_down(monkeypatch):
+    """200 with valid=false — the row exists but the lease is dead."""
+    import httpx
+
+    monkeypatch.setattr(httpx, "AsyncClient", _client_returning(200, {"valid": False, "remaining_seconds": 0}))
+    assert await islands_module._probe_upstream_lease("https://hub.test/rpc", "node0") is False
+
+
+@pytest.mark.asyncio
+async def test_probe_lease_404_counts_down(monkeypatch):
+    import httpx
+
+    monkeypatch.setattr(httpx, "AsyncClient", _client_returning(404))
+    assert await islands_module._probe_upstream_lease("https://hub.test/rpc", "node0") is False
+
+
+@pytest.mark.asyncio
+async def test_probe_auth_refusal_counts_down(monkeypatch):
+    """#3978 inversion of the v1 pin: a 401/403 no longer proves connectivity —
+    without a valid lease read the metric cannot claim connected."""
+    import httpx
+
+    monkeypatch.setattr(httpx, "AsyncClient", _client_returning(403))
+    assert await islands_module._probe_upstream_lease("https://hub.test/rpc", "node0") is False
 
 
 @pytest.mark.asyncio
@@ -158,8 +198,19 @@ async def test_probe_transport_error_counts_down(monkeypatch):
         async def __aexit__(self, *args):
             return False
 
-        async def get(self, url):
+        async def get(self, url, headers=None):
             raise httpx.ConnectError("refused")
 
     monkeypatch.setattr(httpx, "AsyncClient", _Client)
-    assert await islands_module._probe_hub_reachable("https://hub.test/rpc") is False
+    assert await islands_module._probe_upstream_lease("https://hub.test/rpc", "node0") is False
+
+
+@pytest.mark.asyncio
+async def test_local_node_id_matches_subscription_resolution(monkeypatch):
+    """The lease probe must ask for the same node_id the node process
+    registers with — NODE_ID env first, p2p_node_id fallback (main.py)."""
+    monkeypatch.setenv("NODE_ID", "node0")
+    assert islands_module._local_node_id() == "node0"
+    monkeypatch.delenv("NODE_ID", raising=False)
+    monkeypatch.setattr(islands_module.settings, "p2p_node_id", "node-abc123", raising=False)
+    assert islands_module._local_node_id() == "node-abc123"
