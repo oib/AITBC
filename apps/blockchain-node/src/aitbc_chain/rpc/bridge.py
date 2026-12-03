@@ -60,7 +60,10 @@ def _update_bridge_metrics(bridge: Any) -> None:
         pending_by_chain[bucketed] = pending_by_chain.get(bucketed, 0) + 1
     for chain_id, count in pending_by_chain.items():
         bridge_pending_transfers.labels(chain_id=chain_id).set(count)
-    balances = {metric_chain_label(chain_id): int(amount) for chain_id, amount in bridge.get_bridge_balance().items()}
+    balances: dict[str, int] = {}
+    for chain_id, amount in bridge.get_bridge_balance().items():
+        bucketed = metric_chain_label(chain_id)
+        balances[bucketed] = balances.get(bucketed, 0) + int(amount)
     for chain_id, amount in balances.items():
         bridge_total_locked_amount.labels(chain_id=chain_id, token="default").set(amount)
     # Ensure every observed chain has both gauges set, defaulting to 0.
