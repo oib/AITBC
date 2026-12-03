@@ -962,6 +962,39 @@ async def test_sweeper_does_not_adopt_unlocked_or_mismatched_escrow(sweeper) -> 
 
 
 @pytest.mark.asyncio
+async def test_sweeper_never_adopts_token_only_alias_job(sweeper) -> None:
+    """#3968: agent-task shop-token rows alias a foreign escrow that settles
+    on its own rail (attest / chain expiry). ``payload.token_only`` must keep
+    the payment pending — adoption would arm expiry->refund against an
+    escrow this job does not own."""
+    service, sw, rpc = sweeper
+    buyer = "0x" + "11" * 20
+    provider = "0x" + "22" * 20
+    created = await service.create_market_job(
+        {
+            "service_type": "whisper",
+            "buyer_address": buyer,
+            "provider_address": provider,
+            "payload": {"token_only": True, "escrow_job_id": "atask_foreign_1"},
+            "payment": {"amount": "1.0"},
+        }
+    )
+    job_id = created["job_id"]
+    # The foreign escrow is locked and would satisfy every adoption check —
+    # the flag alone must stop the flip before the RPC probe even runs.
+    rpc.escrow_rows["atask_foreign_1"] = {"state": "locked", "amount": "1.0", "buyer": buyer, "provider": provider}
+
+    counts = await sw.sweep_once()
+    assert counts["adopted"] == 0
+
+    async with get_session_context() as session:
+        job = await session.get(MarketJob, job_id)
+        payment = await session.get(MarketJobPayment, job.payment_id)
+        assert payment.status == "pending"
+        assert job.payment_status == "pending"
+
+
+@pytest.mark.asyncio
 async def test_expired_job_with_rental_token_keeps_escrow(sweeper) -> None:
     """#2348/#2491: an expired ipfs job covered by an active IpfsRentalToken
     does not refund — but only once the provider's signed pin-confirm has

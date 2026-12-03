@@ -195,6 +195,7 @@ def _register_paid_market_job(
     access_secret: str | None = None,
     escrow_job_id: str | None = None,
     signer_key: str | None = None,
+    token_only: bool = False,
 ) -> tuple[str, str] | None:
     """Register the paid job with the market service and mint its access token.
 
@@ -217,6 +218,11 @@ def _register_paid_market_job(
     token_payload: dict[str, Any] = {"access_key": access_key, "access_secret": access_secret}
     if escrow_job_id:
         token_payload["escrow_job_id"] = escrow_job_id
+    if token_only:
+        # #3968: the escrow settles on its own rail (agent-task attest /
+        # chain expiry) — this row only vends the shop-gate token, so the
+        # market sweeper must never adopt or settle its payment.
+        token_payload["token_only"] = True
     job_data = {
         "id": job_id,
         "offer_id": offer.get("offer_id", ""),
