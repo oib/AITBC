@@ -10,6 +10,7 @@ import subprocess
 import sys
 import time
 from datetime import UTC, datetime
+from logging.handlers import RotatingFileHandler
 
 import httpx
 
@@ -43,7 +44,11 @@ class FlushHandler(logging.StreamHandler):
 logging.basicConfig(
     level=logging.INFO,
     format="%(asctime)s - %(levelname)s - %(message)s",
-    handlers=[FlushHandler(sys.stdout), logging.FileHandler(LOG_PATH)],
+    # #3911: the FileHandler grew without bound — rotate at 10MB x 5 backups.
+    handlers=[
+        FlushHandler(sys.stdout),
+        RotatingFileHandler(LOG_PATH, maxBytes=10 * 1024 * 1024, backupCount=5),
+    ],
 )
 logger = logging.getLogger(__name__)
 

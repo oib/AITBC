@@ -6,6 +6,7 @@ integrating the guardian contract to prevent unlimited spending in case
 of agent compromise.
 """
 
+from collections import deque
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from typing import Any
@@ -49,10 +50,16 @@ class AgentWalletSecurity:
     Security manager for autonomous agent wallets
     """
 
+    # #3911: all three containers were plain unbounded structures — the
+    # clearest RAM leak if this dormant module is ever wired. Caps are
+    # generous for a security registry; eviction is oldest-first.
+    MAX_PROTECTED_AGENTS = 1000
+    MAX_SECURITY_EVENTS = 10_000
+
     def __init__(self) -> None:
         self.agent_profiles: dict[str, AgentSecurityProfile] = {}
         self.guardian_contracts: dict[str, GuardianContract] = {}
-        self.security_events: list[dict[str, Any]] = []
+        self.security_events: deque[dict[str, Any]] = deque(maxlen=self.MAX_SECURITY_EVENTS)
 
         # Default configurations
         self.configurations = {
@@ -112,7 +119,15 @@ class AgentWalletSecurity:
 
             guardian_contract = create_guardian_contract(agent_address=agent_address, guardians=guardian_addresses, **config)
 
-            # Store profile and contract
+            # Store profile and contract — evict the oldest registration when
+            # the registry is full so a registration flood cannot grow RAM
+            # without bound (#3911). Both maps evict together: a profile
+            # without its contract (or vice versa) is unusable either way.
+            while len(self.agent_profiles) >= self.MAX_PROTECTED_AGENTS:
+                oldest = next(iter(self.agent_profiles))
+                del self.agent_profiles[oldest]
+                self.guardian_contracts.pop(oldest, None)
+                self._log_security_event(event_type="agent_evicted", agent_address=oldest)
             self.agent_profiles[agent_address] = profile
             self.guardian_contracts[agent_address] = guardian_contract
 
@@ -365,7 +380,7 @@ class AgentWalletSecurity:
         Returns:
             Security events
         """
-        events = self.security_events
+        events: list[dict[str, Any]] = list(self.security_events)
 
         if agent_address:
             agent_address = _to_checksum_address(agent_address)

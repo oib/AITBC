@@ -415,6 +415,24 @@ async def _start_sweepers(task_manager) -> None:
         "Audit log retention sweeper disabled (COORDINATOR_AUDIT_RETENTION_ENABLED=false)",
         stagger_index=11,
     )
+    # AppendOnlyRetentionSweeper (#3911 MEM-DORMANT-UNBOUNDED-1): the
+    # append-only compliance/pricing/rewards/metrics/execution tables had
+    # no deletion path — purge rows past per-table retention windows.
+    # ChainParameterHistory is excluded: it is consensus replay data.
+    from .core.appendonly_retention import (
+        AppendOnlyRetentionSweeper,
+        sweeper_enabled as appendonly_retention_sweeper_enabled,
+    )
+
+    await _maybe_start_sweeper(
+        task_manager,
+        "appendonly_retention",
+        appendonly_retention_sweeper_enabled,
+        AppendOnlyRetentionSweeper,
+        "Append-only retention sweeper started",
+        "Append-only retention sweeper disabled (COORDINATOR_APPENDONLY_RETENTION_ENABLED=false)",
+        stagger_index=12,
+    )
 
 
 def _assert_db_target() -> None:
