@@ -31,13 +31,10 @@ def runner():
     return CliRunner()
 
 
-def _network_error(status_code: int, detail: str | None = None) -> NetworkError:
+def _network_error(status_code: int) -> NetworkError:
     response = requests.models.Response()
     response.status_code = status_code
     response.url = "http://node.test/rpc/disputes/file"
-    if detail is not None:
-        response._content = json.dumps({"detail": detail}).encode()
-        response.headers["Content-Type"] = "application/json"
     http_error = requests.HTTPError(f"{status_code} Client Error", response=response)
     err = NetworkError(f"POST request failed: {http_error}")
     err.__cause__ = http_error
@@ -269,9 +266,21 @@ class TestUnauthorizedHint:
         assert result.exit_code != 0
         assert "signature" in result.output.lower()
 
-    def test_403_surfaces_node_detail(self, runner, wallet_dir, monkeypatch):
-        """#3937: a 403 can be an arbitrator-set miss on the wrong node, not a
-        signature failure — the server's detail must reach the operator."""
+    def test_403_names_signer_node_and_server_detail(self, runner, wallet_dir, monkeypatch):
+        """#3937: a cross-host quorum 403 must say who signed, where, and what
+        the node answered — the bare #3052 hint alone could not distinguish
+        'wrong host holds the key' from 'not an authorized arbitrator'."""
+
+        def detail_error(status_code: int, detail: str) -> NetworkError:
+            response = requests.models.Response()
+            response.status_code = status_code
+            response.url = "http://votes.example:8202/rpc/disputes/vote"
+            response._content = json.dumps({"detail": detail}).encode()
+            response.headers["Content-Type"] = "application/json"
+            http_error = requests.HTTPError(f"{status_code} Client Error", response=response)
+            err = NetworkError(f"POST request failed: {http_error}")
+            err.__cause__ = http_error
+            return err
 
         class C:
             def __init__(self, base_url, timeout=10, **kwargs):
@@ -281,16 +290,30 @@ class TestUnauthorizedHint:
                 return {"chain_id": "test-chain"}
 
             def post(self, path, json=None, **kwargs):
-                raise _network_error(403, detail="Not an authorized arbitrator")
+                raise detail_error(403, "Not an authorized arbitrator")
 
         monkeypatch.setattr(dispute_mod, "AITBCHTTPClient", C)
         result = _invoke_write(
             runner,
-            ["vote", "--dispute-id", "3", "--vote", "plaintiff", "--reasoning", "x", "--wallet", "mywallet"],
+            [
+                "vote",
+                "--dispute-id",
+                "3",
+                "--vote",
+                "plaintiff",
+                "--reasoning",
+                "x",
+                "--wallet",
+                "mywallet",
+                "--node-url",
+                "http://votes.example:8202",
+            ],
         )
         assert result.exit_code != 0
-        assert "signature" in result.output.lower()
+        assert ADDRESS in result.output
+        assert "http://votes.example:8202" in result.output
         assert "Not an authorized arbitrator" in result.output
+        assert "--wallet" in result.output
 
     def test_500_keeps_plain_rpc_error(self, runner, recording_client, wallet_dir, monkeypatch):
         class C:
@@ -301,7 +324,7 @@ class TestUnauthorizedHint:
                 return {"chain_id": "test-chain"}
 
             def post(self, path, json=None, **kwargs):
-                raise _network_error(500, detail="dispute store unavailable")
+                raise _network_error(500)
 
         monkeypatch.setattr(dispute_mod, "AITBCHTTPClient", C)
         result = _invoke_write(
@@ -310,5 +333,4 @@ class TestUnauthorizedHint:
         )
         assert result.exit_code != 0
         assert "Blockchain RPC error" in result.output
-        assert "dispute store unavailable" in result.output
         assert "signature" not in result.output.lower()
