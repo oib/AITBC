@@ -422,6 +422,73 @@ async def test_gossip_websocket_hung_send_still_releases_ip_count(monkeypatch: p
 
 
 @pytest.mark.asyncio
+async def test_gossip_ws_send_json_is_bounded(monkeypatch: pytest.MonkeyPatch) -> None:
+    """#3923: ``_gossip_ws_send_json``'s wait_for is the bound itself — pin it
+    directly. The end-to-end hung-send pin cannot reach this seam (no
+    send_json fires in its flow), which is why the nightly mutation spot
+    reported a false PASS on the unbounded variant."""
+    monkeypatch.setattr(websocket_module, "_GOSSIP_WS_OP_TIMEOUT", 0.05)
+    ws = _gossip_ws("198.51.100.27")
+    ws.send_json = _hang_forever  # type: ignore[method-assign]
+
+    start = time.monotonic()
+    with pytest.raises(TimeoutError):
+        await asyncio.wait_for(
+            websocket_module._gossip_ws_send_json(ws, {"type": "ping"}),
+            timeout=2.0,
+        )
+    # The inner bound fires at ~0.05s; an unbounded send would ride the
+    # 2s outer cap — elapsed time is what distinguishes them.
+    assert time.monotonic() - start < 1.0
+
+
+@pytest.mark.asyncio
+async def test_gossip_websocket_hung_fanout_send_still_releases_ip_count(monkeypatch: pytest.MonkeyPatch) -> None:
+    """#3923: the broker->client fanout send is bounded too.
+
+    ``_gossip_forward_one_message`` sends via ``_gossip_ws_send_text`` —
+    ``send_json`` mocks cannot reach it, which is how the #3874
+    ``_stream_topic`` regression (raw ``send_text``, no ``wait_for``)
+    slipped past ``test_gossip_websocket_hung_send_still_releases_ip_count``.
+    A subscriber that stops reading mid-stream must time out the send,
+    unwind the forwarder and still release the per-IP slot.
+    """
+    monkeypatch.setattr(websocket_module, "_GOSSIP_WS_OP_TIMEOUT", 0.05)
+    ip = "198.51.100.26"
+    websocket_module._gossip_ip_connections.pop(ip, None)
+    closed: list[bool] = []
+
+    class _Subscription:
+        def __aiter__(self):
+            async def _gen():
+                yield {"type": "test"}
+                await asyncio.Event().wait()
+
+            return _gen()
+
+        def close(self) -> None:
+            closed.append(True)
+
+    async def _subscribe(topic: str, max_queue_size: int = 100) -> _Subscription:
+        return _Subscription()
+
+    monkeypatch.setattr(websocket_module.gossip_broker, "subscribe", _subscribe)
+
+    ws = _gossip_ws(ip)
+    ws.accept = _noop  # type: ignore[method-assign]
+    ws.receive_text = _hang_forever  # type: ignore[method-assign]
+    ws.send_text = _hang_forever  # type: ignore[method-assign]
+    ws.close = _noop  # type: ignore[method-assign]
+
+    try:
+        await asyncio.wait_for(websocket_module.gossip_websocket(ws), timeout=5.0)
+        assert websocket_module._gossip_ip_connections.get(ip, 0) == 0
+        assert closed == [True]
+    finally:
+        websocket_module._gossip_ip_connections.pop(ip, None)
+
+
+@pytest.mark.asyncio
 async def test_gossip_websocket_hung_accept_still_releases_ip_count(monkeypatch: pytest.MonkeyPatch) -> None:
     """#1158: a client that never completes the accept handshake must not strand the count."""
     monkeypatch.setattr(websocket_module, "_GOSSIP_WS_OP_TIMEOUT", 0.05)
