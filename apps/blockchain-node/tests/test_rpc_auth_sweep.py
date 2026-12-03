@@ -391,6 +391,7 @@ class TestGpuResourcesAuth:
         assert client.post("/rpc/gpu/register", json={}).status_code == 403
         assert client.post("/rpc/gpu/allocate", json={}).status_code == 403
         assert client.post("/rpc/edge/register", json={}).status_code == 403
+        assert client.post("/rpc/edge/deregister", json={}).status_code == 403
 
 
 class TestVotingPowerFromStake:
@@ -739,6 +740,7 @@ _KEY_GATED_ROUTES = frozenset(
         "POST /rpc/contracts/messaging/messages/{message_id}/moderate",
         "POST /rpc/contracts/messaging/messages/{message_id}/vote",
         "POST /rpc/contracts/messaging/topics/create",
+        "POST /rpc/edge/deregister",
         "POST /rpc/edge/register",
         "POST /rpc/escrow/create",
         "POST /rpc/escrow/{job_id}/refund",
