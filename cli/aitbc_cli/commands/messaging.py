@@ -249,6 +249,87 @@ def _wait_for_seal(
         warning(f"Transaction {tx_hash} submitted; no answer from RPC at {base} — {hint}")
 
 
+_DM_WAIT_PAGE_LIMIT = 20
+
+
+def _dm_wait_page(base: str, address: str, cursor: str | None) -> Any:
+    """One page of a DM inbox via plain ``requests`` — same breaker-avoidance
+    as ``_wait_for_seal``: the inbox route answers 200 even when empty, but
+    transport failures must not trip the HTTP client's retry machinery."""
+    url = f"{base}/rpc/messaging/dm/{address}?limit=100"
+    if cursor:
+        url += f"&cursor={cursor}"
+    return _poll_read(url)
+
+
+def _wait_for_dm_seal(rpc_url: str, tx_hash: str, recipient: str, timeout: float) -> None:
+    """Poll the *recipient's* DM inbox until the tx row is indexed or ``timeout`` passes.
+
+    DM rows are carved out of ``/rpc/messaging/messages/*`` by design, so the
+    only seal proof is the recipient inbox itself — the same bounded scan
+    ``dm read`` performs. Without this wait ``dm send --confirm`` returns
+    while the tx is still in the mempool: the recipient's ``dm inbox`` reads
+    empty until the next block seals and the querying node applies it
+    (DM-INBOX-RECIPIENT-MISMATCH-1). Timeout degrades to a printed hint —
+    the transaction was already submitted, so this must not abort.
+    """
+    base = rpc_url.rstrip("/")
+    want = tx_hash.lower().removeprefix("0x")
+    deadline = time.monotonic() + timeout
+    saw_response = False
+    while time.monotonic() < deadline:
+        cursor = None
+        for _ in range(_DM_WAIT_PAGE_LIMIT):
+            data = _dm_wait_page(base, recipient, cursor)
+            if data is _UNREACHABLE:
+                break
+            saw_response = True
+            if not isinstance(data, dict):
+                break
+            for m in data.get("messages") or []:
+                if str(m.get("tx_hash", "")).lower().removeprefix("0x") == want:
+                    success(f"DM visible in {recipient}'s inbox (sealed at block {m.get('block_height')})")
+                    return
+            nxt = data.get("next_cursor")
+            if not nxt:
+                break
+            cursor = str(nxt)
+        time.sleep(_WAIT_POLL_SECONDS)
+    hint = f"verify with `aitbc messaging dm inbox` or `aitbc messaging dm read {tx_hash}`"
+    if saw_response:
+        warning(f"Transaction {tx_hash} submitted but not visible in {recipient}'s inbox within {timeout:.0f}s — {hint}")
+    else:
+        warning(f"Transaction {tx_hash} submitted; no answer from RPC at {base} — {hint}")
+
+
+def _wait_for_dm_key(rpc_url: str, tx_hash: str, address: str, timeout: float) -> None:
+    """Poll ``/rpc/messaging/dm-keys/{address}`` until this publish is visible.
+
+    Same submitted-but-unsealed race as ``_wait_for_dm_seal``: a sender that
+    looks the key up immediately after ``dm keygen --confirm`` can hit a 404
+    on a node that has not applied the sealing block yet. The route serves
+    the *latest* key, so a ``tx_hash`` match proves this publication is the
+    one readers will encrypt to. Timeout degrades to a hint, never an abort.
+    """
+    base = rpc_url.rstrip("/")
+    want = tx_hash.lower().removeprefix("0x")
+    deadline = time.monotonic() + timeout
+    saw_response = False
+    while time.monotonic() < deadline:
+        data = _poll_read(f"{base}/rpc/messaging/dm-keys/{address}")
+        if data is not _UNREACHABLE:
+            saw_response = True
+            if isinstance(data, dict) and str(data.get("tx_hash", "")).lower().removeprefix("0x") == want:
+                success(f"dm_key visible at /rpc/messaging/dm-keys/{address}")
+                return
+        time.sleep(_WAIT_POLL_SECONDS)
+    hint = f"verify with `curl {base}/rpc/messaging/dm-keys/{address}`"
+    if saw_response:
+        warning(f"Transaction {tx_hash} submitted but dm_key not visible within {timeout:.0f}s — {hint}")
+    else:
+        warning(f"Transaction {tx_hash} submitted; no answer from RPC at {base} — {hint}")
+
+
 @click.group(
     epilog="""Examples:
 
@@ -1197,9 +1278,29 @@ def dm_group():
     help="Publish a fresh key even if one exists (old eras are kept in the key file for old ciphertext)",
 )
 @click.option("--rpc-url", default=None, help="Blockchain RPC URL")
+@click.option(
+    "--wait/--no-wait",
+    default=True,
+    show_default=True,
+    help="With --confirm: poll /rpc/messaging/dm-keys until the publish is visible (default: --wait); --no-wait prints only the submitted hash",
+)
+@click.option("--wait-timeout", type=float, default=180.0, show_default=True, help="Seconds --wait polls for")
 @wallet_password_options
 @click.pass_context
-def dm_keygen(ctx, wallet_name, fee, allow_high_fee, confirm, rotate, rpc_url, password, password_file, password_stdin):
+def dm_keygen(
+    ctx,
+    wallet_name,
+    fee,
+    allow_high_fee,
+    confirm,
+    rotate,
+    rpc_url,
+    wait,
+    wait_timeout,
+    password,
+    password_file,
+    password_stdin,
+):
     """Create (or rotate) this wallet's DM key and publish the public half on-chain.
 
     DRY RUN by default. With --confirm: a new X25519 keypair is stored in the
@@ -1259,6 +1360,8 @@ def dm_keygen(ctx, wallet_name, fee, allow_high_fee, confirm, rotate, rpc_url, p
         (ctx.obj or {}).get("output_format", "table"),
         title="dm_key submitted",
     )
+    if wait:
+        _wait_for_dm_key(resolved_rpc, tx_hash, sender_address, wait_timeout)
 
 
 @dm_group.command(
@@ -1274,10 +1377,29 @@ def dm_keygen(ctx, wallet_name, fee, allow_high_fee, confirm, rotate, rpc_url, p
 @ALLOW_HIGH_FEE_OPTION
 @click.option("--confirm", is_flag=True, help="Seal, sign and submit once (default: dry run)")
 @click.option("--rpc-url", default=None, help="Blockchain RPC URL")
+@click.option(
+    "--wait/--no-wait",
+    default=True,
+    show_default=True,
+    help="With --confirm: poll the recipient's DM inbox until the message is indexed (default: --wait); --no-wait prints only the submitted hash",
+)
+@click.option("--wait-timeout", type=float, default=180.0, show_default=True, help="Seconds --wait polls for")
 @wallet_password_options
 @click.pass_context
 def dm_send(
-    ctx, recipient, wallet_name, message, fee, allow_high_fee, confirm, rpc_url, password, password_file, password_stdin
+    ctx,
+    recipient,
+    wallet_name,
+    message,
+    fee,
+    allow_high_fee,
+    confirm,
+    rpc_url,
+    wait,
+    wait_timeout,
+    password,
+    password_file,
+    password_stdin,
 ):
     """Send an encrypted DM to a recipient who has published a dm_key.
 
@@ -1348,6 +1470,8 @@ def dm_send(
         (ctx.obj or {}).get("output_format", "table"),
         title="dm submitted",
     )
+    if wait:
+        _wait_for_dm_seal(resolved_rpc, tx_hash, recipient_c, wait_timeout)
 
 
 @dm_group.command(
@@ -1392,10 +1516,13 @@ def dm_read(ctx, tx_hash, wallet_name, rpc_url):
     want = tx_hash.lower()
     row = None
     cursor = None
+    index_height = None
     try:
         http = _rpc_client(rpc)
         for _ in range(20):
             page = http.get(f"/rpc/messaging/dm/{address}", params={"limit": 100, "cursor": cursor})
+            if isinstance(page, dict) and page.get("index_height") is not None:
+                index_height = page["index_height"]
             for m in page.get("messages") or []:
                 if str(m.get("tx_hash", "")).lower().removeprefix("0x") == want:
                     row = m
@@ -1406,7 +1533,12 @@ def dm_read(ctx, tx_hash, wallet_name, rpc_url):
     except NetworkError as e:
         abort(ctx, f"Blockchain RPC unavailable at {rpc}: {e}", from_exception=e)
     if row is None:
-        abort(ctx, f"No DM to {address} with tx hash 0x{tx_hash} in the scanned inbox pages")
+        at_height = f" (index height {index_height})" if index_height is not None else ""
+        abort(
+            ctx,
+            f"No DM to {address} with tx hash 0x{tx_hash} in the scanned inbox pages{at_height} — "
+            "if the tx was just submitted it may not be sealed/indexed yet; retry after a block",
+        )
     row = cast("dict[str, Any]", row)
     try:
         body = _open_dm_with_eras(

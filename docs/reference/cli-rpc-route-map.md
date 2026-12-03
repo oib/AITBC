@@ -190,10 +190,14 @@ association is keyword-based best-effort; `—` means unmatched.
 | `aitbc market status` | `/rpc/transactions/market/{order_id}` | — | —
 | `aitbc messaging dm inbox` | `/rpc/messaging/dm/` | — | —
 | `aitbc messaging dm inbox` | `/rpc/messaging/dm/{address}` | `dm_inbox_route` (messaging.py) | —
+| `aitbc messaging dm keygen` | `/rpc/messaging/dm-keys/` | — | —
+| `aitbc messaging dm keygen` | `/rpc/messaging/dm-keys/{address}` | `dm_key_route` (messaging.py) | —
+| `aitbc messaging dm keygen` | `/rpc/messaging/dm-keys` | — | —
 | `aitbc messaging dm read` | `/rpc/messaging/dm/` | — | —
 | `aitbc messaging dm read` | `/rpc/messaging/dm/{address}` | `dm_inbox_route` (messaging.py) | —
 | `aitbc messaging dm send` | `/rpc/messaging/dm-keys/` | — | —
 | `aitbc messaging dm send` | `/rpc/messaging/dm-keys/{recipient_c}` | `dm_key_route` (messaging.py) | —
+| `aitbc messaging dm send` | `/rpc/messaging/dm/` | — | —
 | `aitbc messaging list` | `/rpc/messaging/messages/search` | `search_route` (messaging.py) | —
 | `aitbc messaging list` | `/rpc/messaging/messages` | `messages_route` (messaging.py) | —
 | `aitbc messaging lock` | `/rpc/messaging/messages/0x` | — | —

@@ -20,6 +20,8 @@ aitbc messaging dm keygen [OPTIONS]
 | `--confirm` | flag | `false` | no | Generate the key (if needed) and sign+submit once (default: dry run) |
 | `--rotate` | flag | `false` | no | Publish a fresh key even if one exists (old eras are kept in the key file for old ciphertext) |
 | `--rpc-url` | text | — | no | Blockchain RPC URL |
+| `--wait`, `--no-wait` | flag | `true` | no | With --confirm: poll /rpc/messaging/dm-keys until the publish is visible (default: --wait); --no-wait prints only the submitted hash |
+| `--wait-timeout` | float | `180.0` | no | Seconds --wait polls for |
 | `--password-stdin` | flag | `false` | no | Read the wallet password from one line of standard input |
 | `--password-file` | file | — | no | Path to a file containing only the wallet password (mode 0600, owned by you) |
 | `--password` | text | — | no | Wallet password (deprecated: visible in process lists and shell history; prefer --password-stdin or --password-file) |

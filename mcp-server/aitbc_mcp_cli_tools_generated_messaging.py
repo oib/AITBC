@@ -66,6 +66,13 @@ def aitbc_messaging_dm_keygen(
         Field(description="Publish a fresh key even if one exists (old eras are kept in the key file for old ciphertext)"),
     ] = None,
     rpc_url: Annotated[str | None, Field(description="Blockchain RPC URL")] = None,
+    wait: Annotated[
+        bool | None,
+        Field(
+            description="With --confirm: poll /rpc/messaging/dm-keys until the publish is visible (default: --wait); --no-wait prints only the submitted hash"
+        ),
+    ] = None,
+    wait_timeout: Annotated[float | None, Field(description="Seconds --wait polls for")] = None,
     password_file: Annotated[
         str | None, Field(description="Path to a file containing only the wallet password (mode 0600, owned by you)")
     ] = None,
@@ -79,7 +86,14 @@ def aitbc_messaging_dm_keygen(
     options: dict[str, Any] = _collect_options(
         locals(),
         flags={"allow_high_fee": "allow-high-fee", "confirm_opt": "confirm", "rotate": "rotate"},
-        values={"wallet_name": "wallet", "fee": "fee", "rpc_url": "rpc-url", "password_file": "password-file"},
+        values={
+            "wallet_name": "wallet",
+            "fee": "fee",
+            "rpc_url": "rpc-url",
+            "wait_timeout": "wait-timeout",
+            "password_file": "password-file",
+        },
+        dual_flags={"wait": ("wait", "no-wait")},
     )
     args = None
     target = _host_for_role(role, host)
@@ -150,6 +164,13 @@ def aitbc_messaging_dm_send(
     allow_high_fee: Annotated[bool | None, Field(description="Override the 10.00 AIT sanity ceiling on --fee")] = None,
     confirm_opt: Annotated[bool | None, Field(description="Seal, sign and submit once (default: dry run)")] = None,
     rpc_url: Annotated[str | None, Field(description="Blockchain RPC URL")] = None,
+    wait: Annotated[
+        bool | None,
+        Field(
+            description="With --confirm: poll the recipient's DM inbox until the message is indexed (default: --wait); --no-wait prints only the submitted hash"
+        ),
+    ] = None,
+    wait_timeout: Annotated[float | None, Field(description="Seconds --wait polls for")] = None,
     password_file: Annotated[
         str | None, Field(description="Path to a file containing only the wallet password (mode 0600, owned by you)")
     ] = None,
@@ -168,8 +189,10 @@ def aitbc_messaging_dm_send(
             "message": "message",
             "fee": "fee",
             "rpc_url": "rpc-url",
+            "wait_timeout": "wait-timeout",
             "password_file": "password-file",
         },
+        dual_flags={"wait": ("wait", "no-wait")},
     )
     args = [recipient] if recipient is not None else []
     target = _host_for_role(role, host)
