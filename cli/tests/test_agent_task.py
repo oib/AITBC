@@ -298,6 +298,9 @@ def test_hire_gated_service_carries_shop_access(runner, mock_client):
     assert call.kwargs["access_key"] and call.kwargs["access_secret"]
     # The on-chain ESCROW_LOCK is keyed by task_id — the token binds to it.
     assert call.kwargs["escrow_job_id"].startswith("atask_")
+    # #3968: the atask escrow settles on its own rail — the market job is a
+    # token record only, so its payment must never be adopted/settled.
+    assert call.kwargs["token_only"] is True
     assert call.args[5] == "whisper"  # service_type positional
 
     # The signed lock payload must name the market job — the market service's

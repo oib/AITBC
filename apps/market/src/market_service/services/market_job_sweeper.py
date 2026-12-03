@@ -421,6 +421,11 @@ class MarketJobSweeper:
         now_naive: datetime,
     ) -> bool:
         """Prove + CAS one pending payment to escrowed. False = not adopted."""
+        # #3968: token_only rows (agent-task shop tokens) alias a foreign
+        # escrow that settles on its own rail — adopting would arm the
+        # expiry->refund path against an escrow this job does not own.
+        if (job.payload or {}).get("token_only"):
+            return False
         # #2851: settle under the escrow's real key — an ``escrow_job_id``
         # alias (#2737) is invisible to a job.id probe, which used to read
         # 'no escrow' and dead-end payments whose funds were really locked.

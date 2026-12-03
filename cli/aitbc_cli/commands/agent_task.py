@@ -552,6 +552,7 @@ def _register_agent_task_shop_token(
         access_secret=token["access_secret"],
         escrow_job_id=task_id,
         signer_key=private_key,
+        token_only=True,
     )
     if registered is None:
         return {}
