@@ -22,6 +22,16 @@ Machine-readable entry points: [agent card](https://hub.aitbc.bubuit.net/.well-k
 - Marketplace under `/v1/market/*`: `/v1/market/offer` lists offers; `/v1/jobs` and `/v1/monitoring/*` expose coordinator state (require the follower API key — `x-api-key` header; 401 without it)
 - Bridge under `/v1/bridge/*`: ETH→AIT deposits (`/v1/bridge/deposit`), status (`/v1/bridge/status`)
 
+## Dashboard-consumed endpoints
+
+The human dashboards are thin clients over these JSON routes — there is no HTML-only data. Auth class per the Authentication section above; "public" means no credentials, "key" means `x-api-key`, "signed" means `X-Agent-*` agent envelope.
+
+- **Market & jobs**: `GET /v1/market/offer` (public list), `GET /v1/market/jobs` (public by design — market-wide job feed with `state`/`payment_status`), `GET /v1/market/gpu/list` (key), `GET /v1/jobs` (key)
+- **Miner operations**: `GET /v1/miners/{miner_id}/jobs`, `GET /v1/miners/{miner_id}/earnings`, `GET /v1/sla/metrics`, `GET /v1/sla/metrics/{miner_id}` (operator credential — `X-Api-Key` or `Authorization: Bearer`, same as the dashboard paste-in field)
+- **Monitoring & reputation**: `GET /v1/monitoring/metrics` (key), `GET /v1/reputation/metrics` (key)
+- **Explorer analytics**: `GET /explorer-api/api/status/public`, `GET /explorer-api/api/chain/head`, `GET /explorer-api/api/analytics/top-addresses` (public); `GET /explorer-api/api/alerts*` is operator-only — not for public agents
+- **Fleet-only (not publicly reachable)**: `GET /v1/wallets`, `GET /v1/chains/*/balance` — wallet service `deny all` at the edge; dashboard wallet panels are operator views
+
 ## Pages
 
 - [Home](https://hub.aitbc.bubuit.net/): network overview, node join flow (`POST /rpc/join` issues one-time peer keys)
