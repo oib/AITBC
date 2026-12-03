@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import json
 import sqlite3
+from contextlib import contextmanager
 from datetime import datetime, timedelta
 from decimal import Decimal
 from pathlib import Path
@@ -18,6 +19,7 @@ import pytest
 from alembic import command
 from alembic.config import Config
 from sqlalchemy.exc import IntegrityError
+from sqlalchemy.pool import StaticPool
 from sqlmodel import Session, create_engine
 
 from aitbc_chain.base_models import Escrow, Transaction
@@ -56,6 +58,52 @@ def test_state_follows_the_settlement_timestamps():
     assert row_state_for(None, None) == "funded"
     assert row_state_for(T0, None) == "released"
     assert row_state_for(None, T0) == "refunded"
+    assert row_state_for(T0, T0) == "released"
+
+
+@pytest.mark.asyncio
+async def test_get_escrow_reads_released_when_change_refund_is_marked(monkeypatch):
+    from aitbc_chain.rpc import escrow_routes
+
+    job_id = "job-released-change-refunded"
+    engine = create_engine("sqlite://", connect_args={"check_same_thread": False}, poolclass=StaticPool)
+    chain_metadata.create_all(engine)
+    with Session(engine) as seed:
+        seed.add(
+            Escrow(
+                job_id=job_id,
+                chain_id=CHAIN,
+                buyer=BUYER,
+                provider=PROVIDER,
+                amount=LOCKED,
+                status="released",
+                state="released",
+                created_at=T0,
+                released_at=T0,
+                refunded_at=T0 + timedelta(hours=1),
+                released_amount=10_000,
+                refunded_amount=20_000,
+                release_tx_hash="0xrelease",
+                refund_tx_hash="0xrefund",
+            )
+        )
+        seed.commit()
+
+    @contextmanager
+    def scope(chain_id: str = ""):
+        with Session(engine) as open_session:
+            yield open_session
+
+    monkeypatch.setattr(escrow_routes, "session_scope", scope)
+    monkeypatch.setattr(escrow_routes, "get_escrow_manager", lambda: None)
+    monkeypatch.setattr(escrow_routes, "backfill_settlement_legs", lambda session, record: False)
+    monkeypatch.setattr(escrow_routes, "promote_settled_row_from_chain", lambda session, record: False)
+
+    result = await escrow_routes.get_escrow(job_id)
+
+    assert result["status"] == "released"
+    assert result["refunded_at"] is not None
+    assert result["state"] == "released"
 
 
 def test_columns_for_a_funded_row():
