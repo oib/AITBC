@@ -304,34 +304,59 @@ def recompute_release_proofs(
     billed_total = 0
     sealed_total = 0
     for leg in release_legs:
-        tx_hash = leg.get("tx_hash")
-        value = leg.get("value")
-        billed = by_hash.get(tx_hash) if isinstance(tx_hash, str) else None
-        # #3946: when the row-side entry is missing (the releasing node's write
-        # never landed), the gross signed into the leg's own payload is the same
-        # fact from chain truth. A row entry that disagrees with the chain is
-        # proof of nothing either way — refuse rather than pick one.
-        chain_billed = leg.get("billed")
-        if isinstance(chain_billed, bool) or not isinstance(chain_billed, int):
-            chain_billed = None
-        if billed is None:
-            billed = chain_billed
-        elif chain_billed is not None and chain_billed != billed:
+        matched = _match_release_leg(
+            leg,
+            by_hash,
+            fee_bps=fee_bps,
+            protected=protected,
+            credit_units=credit_units,
+            net_floor_units=net_floor_units,
+            lock_units=lock_units,
+        )
+        if matched is None:
             return None
-        if not isinstance(billed, int) or not isinstance(value, int):
-            return None
-        if billed <= 0 or billed > lock_units:
-            return None
-        if protected and (billed < (credit_units or 0) or billed < (net_floor_units or 0)):
-            return None
-        expected = expected_release_units(billed, fee_bps=fee_bps, protected=protected, credit_units=credit_units)
-        if value != expected:
-            return None
-        billed_total += billed
-        sealed_total += value
+        billed_total += matched[0]
+        sealed_total += matched[1]
     if billed_total - sealed_total < 0:
         return None
     return billed_total, billed_total - sealed_total
+
+
+def _match_release_leg(
+    leg: dict[str, Any],
+    by_hash: dict[Any, Any],
+    *,
+    fee_bps: int,
+    protected: bool,
+    credit_units: int | None,
+    net_floor_units: int | None,
+    lock_units: int,
+) -> tuple[int, int] | None:
+    """Prove one sealed release leg against its billed gross — ``(billed, sealed)`` or ``None``."""
+    tx_hash = leg.get("tx_hash")
+    value = leg.get("value")
+    billed = by_hash.get(tx_hash) if isinstance(tx_hash, str) else None
+    # #3946: when the row-side entry is missing (the releasing node's write
+    # never landed), the gross signed into the leg's own payload is the same
+    # fact from chain truth. A row entry that disagrees with the chain is
+    # proof of nothing either way — refuse rather than pick one.
+    chain_billed = leg.get("billed")
+    if isinstance(chain_billed, bool) or not isinstance(chain_billed, int):
+        chain_billed = None
+    if billed is None:
+        billed = chain_billed
+    elif chain_billed is not None and chain_billed != billed:
+        return None
+    if not isinstance(billed, int) or not isinstance(value, int):
+        return None
+    if billed <= 0 or billed > lock_units:
+        return None
+    if protected and (billed < (credit_units or 0) or billed < (net_floor_units or 0)):
+        return None
+    expected = expected_release_units(billed, fee_bps=fee_bps, protected=protected, credit_units=credit_units)
+    if value != expected:
+        return None
+    return billed, value
 
 
 def _accumulate_settlement_leg(legs: dict[str, Any], tx: Any) -> None:
