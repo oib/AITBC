@@ -115,14 +115,41 @@ _HANDLER_POOL = ThreadPoolExecutor(
 )
 
 
+def _body_too_large() -> Response:
+    return Response(
+        content=json.dumps({"error": f"Request body too large (max {MAX_BODY_BYTES} bytes)"}),
+        status_code=413,
+        media_type="application/json",
+    )
+
+
+async def _read_body_capped(request: Request, limit: int) -> bytes | None:
+    """Read the request body under a hard byte ceiling; None when exceeded.
+
+    #3908: ``request.body()`` buffered the whole body before the size check,
+    # so a chunked upload paid its full size in memory before the 413. Only
+    # ``limit`` bytes are ever retained now — but the stream is still fully
+    # consumed, because answering 413 mid-upload resets the connection and
+    # the client never sees the response (test_oversized_body_is_413)."""
+    chunks: list[bytes] = []
+    total = 0
+    exceeded = False
+    async for chunk in request.stream():
+        total += len(chunk)
+        if exceeded:
+            continue
+        if total > limit:
+            exceeded = True
+            chunks.clear()
+            continue
+        chunks.append(chunk)
+    return None if exceeded else b"".join(chunks)
+
+
 async def _dispatch(request: Request, method: str) -> Response:
-    body = await request.body()
-    if len(body) > MAX_BODY_BYTES:
-        return Response(
-            content=json.dumps({"error": f"Request body too large (max {MAX_BODY_BYTES} bytes)"}),
-            status_code=413,
-            media_type="application/json",
-        )
+    body = await _read_body_capped(request, MAX_BODY_BYTES)
+    if body is None:
+        return _body_too_large()
     adapter = FastAPIRequestAdapter(request, method, body, _raw_path(request))
 
     handler = {

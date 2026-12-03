@@ -960,13 +960,17 @@ def create_app() -> FastAPI:
     app.add_middleware(RequestLoggingMiddleware)
     app.add_middleware(GZipMiddleware, minimum_size=1000)
     # Cap request bodies (#1547): the RPC surface had no app-level limit, so
-    # any POST body was buffered unbounded. /import-chain is exempt — it
-    # legitimately carries a full chain export and is already gated by
-    # verify_rpc_api_key + require_admin_signature.
+    # any POST body was buffered unbounded. /import-chain legitimately
+    # carries a full chain export (admin-gated via verify_rpc_api_key +
+    # require_admin_signature) — it gets its own configurable ceiling via
+    # prefix_size_limits instead of a blanket exemption (#3908).
     app.add_middleware(
         RequestValidationMiddleware,
         max_request_size=10 * 1024 * 1024,
-        exempt_prefixes=("/rpc/import-chain", "/v1/import-chain"),
+        prefix_size_limits={
+            "/rpc/import-chain": settings.import_chain_max_bytes,
+            "/v1/import-chain": settings.import_chain_max_bytes,
+        },
     )
     # app.add_middleware(RateLimitMiddleware, max_requests=100000, window_seconds=60)
     setup_cors(

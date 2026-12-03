@@ -5,7 +5,7 @@ from fastapi import FastAPI
 from sqlalchemy.exc import SQLAlchemyError
 
 from aitbc.aitbc_logging import configure_logging, get_logger
-from aitbc.middleware import register_request_validation_error_handler
+from aitbc.middleware import RequestValidationMiddleware, register_request_validation_error_handler
 from aitbc.rate_limiting import RateLimitMiddleware, client_ip_for_rate_limit
 
 from ..database import close_engine, create_engine, get_engine, get_session_factory
@@ -132,6 +132,10 @@ app.add_middleware(
     include_paths=_ANONYMOUS_WRITE_PATHS,
     error_message="Pool hub anonymous endpoint rate limit exceeded",
 )
+# #3908: internal credential APIs had no app-level body envelope — every
+# POST body was buffered unbounded. Payloads here are small JSON (match,
+# miner register, SLA), so 5MB is generous headroom.
+app.add_middleware(RequestValidationMiddleware, max_request_size=5 * 1024 * 1024)
 
 app.include_router(match_router, prefix="/v1")
 app.include_router(health_router)

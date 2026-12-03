@@ -129,15 +129,69 @@ def test_agent_coordinator_registers_body_cap() -> None:
     assert caps[0].kwargs.get("max_request_size") == 5 * 1024 * 1024
 
 
-def test_blockchain_node_registers_body_cap_with_import_exemption() -> None:
-    """#1547: node RPC had no app-level body cap; /import-chain carries a
-    full chain export and stays exempt."""
+def test_blockchain_node_registers_body_cap_with_import_chain_limit() -> None:
+    """#3908: /import-chain keeps a configurable ceiling via prefix_size_limits
+    instead of a blanket exemption — the export is legitimately multi-GB but
+    no longer unbounded."""
     from aitbc_chain.app import create_app
+    from aitbc_chain.config import settings
 
     app = create_app()
     caps = [m for m in app.user_middleware if m.cls.__name__ == "RequestValidationMiddleware"]
     assert caps, "blockchain-node has no RequestValidationMiddleware"
     kwargs = caps[0].kwargs
     assert kwargs.get("max_request_size") == 10 * 1024 * 1024
-    assert "/rpc/import-chain" in kwargs.get("exempt_prefixes", ())
-    assert "/v1/import-chain" in kwargs.get("exempt_prefixes", ())
+    limits = kwargs.get("prefix_size_limits", {})
+    assert limits.get("/rpc/import-chain") == settings.import_chain_max_bytes
+    assert limits.get("/v1/import-chain") == settings.import_chain_max_bytes
+    assert "/rpc/import-chain" not in kwargs.get("exempt_prefixes", ())
+    assert "/v1/import-chain" not in kwargs.get("exempt_prefixes", ())
+
+
+@pytest.mark.asyncio
+async def test_prefix_size_limit_caps_instead_of_exempting() -> None:
+    """#3908: a per-prefix limit wins over exempt_prefixes — the route gets
+    its own ceiling rather than a pass-through."""
+    app = AsyncMock()
+    mw = RequestValidationMiddleware(
+        app,
+        max_request_size=100,
+        exempt_prefixes=("/rpc/import-chain",),
+        prefix_size_limits={"/rpc/import-chain": 1000},
+    )
+    messages, send = await _collect_send()
+    await mw(_scope("/rpc/import-chain"), _receive([b"x" * 500]), send)
+    app.assert_called_once()  # 500 < 1000 prefix limit — reaches the app
+
+    app2 = AsyncMock()
+    mw2 = RequestValidationMiddleware(
+        app2,
+        max_request_size=100,
+        exempt_prefixes=("/rpc/import-chain",),
+        prefix_size_limits={"/rpc/import-chain": 1000},
+    )
+    messages2, send2 = await _collect_send()
+    await mw2(_scope("/rpc/import-chain"), _receive([b"x" * 1500]), send2)
+    app2.assert_not_called()  # 1500 > 1000 prefix limit — 413, not exempt
+    start = next(m for m in messages2 if m["type"] == "http.response.start")
+    assert start["status"] == 413
+
+
+def test_poolhub_and_wallet_register_body_caps() -> None:
+    """#3908: internal credential APIs had no app-level body envelope."""
+    import os
+    import tempfile
+
+    os.environ.setdefault("SECRET_KEY", "test-secret-key")
+    os.environ.setdefault("COORDINATOR_API_KEY", "test-coordinator-key")
+    tmp = tempfile.mkdtemp(prefix="test-datadir-")
+    os.environ.setdefault("AITBC_DATA_DIR", tmp)
+    os.environ.setdefault("API_KEY_STORAGE_PATH", os.path.join(tmp, "api_keys.json"))
+
+    from poolhub.app.main import app as poolhub_app
+    from wallet_app.main import create_app as wallet_create_app
+
+    for app in (poolhub_app, wallet_create_app()):
+        caps = [m for m in app.user_middleware if m.cls.__name__ == "RequestValidationMiddleware"]
+        assert caps, f"{app.title} has no RequestValidationMiddleware"
+        assert caps[0].kwargs.get("max_request_size") == 5 * 1024 * 1024

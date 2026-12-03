@@ -58,6 +58,11 @@ class SyncConfig(BaseModel):
     # the sync-bulk path registers every source URL ever pulled and has no
     # disconnect signal, so the registry is LRU-capped.
     sync_peer_tracker_max_peers: int = 256
+    # /rpc/import-chain carries a full chain export — legitimately far above
+    # the 10MB RPC body cap, but it was fully exempt (#3908). The body is
+    # buffered for parsing either way, so this ceiling must fit the node's
+    # memory headroom; live exports run ~1-2GB of JSON. Admin-gated.
+    import_chain_max_bytes: int = 4 * 1024**3  # 4 GiB
     state_sync_max_gap: int = 10
     # TEST-ONLY when false — construction refuses env-bound False (see the
     # validator above); the non-block-scoped path mutates committed tables
