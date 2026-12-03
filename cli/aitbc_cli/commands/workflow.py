@@ -67,6 +67,51 @@ def _abort_admin_required(command: str, status_code: int, body: str) -> None:
     abort(None, f"{command} {_ADMIN_REQUIRED_HINT} (HTTP {status_code} — {body[:200]})")
 
 
+def _resolve_workflow_id(coordinator_url: str, headers: dict[str, str], ref: str) -> str:
+    """Return the workflow id for a ``--workflow-name`` value.
+
+    The coordinator keys workflows by ``id`` (``agent_<hex>``) while
+    ``workflow list`` shows the display ``name`` — a name 404s the path
+    lookup (#3936). A direct GET pass-through covers ids; on 404 the
+    list endpoint resolves an exact ``name`` match to its id.
+    """
+    import httpx
+
+    lookup = httpx.get(
+        f"{coordinator_url}/v1/agents/workflows/{ref}",
+        headers=headers,
+        timeout=15,
+    )
+    if lookup.status_code in (401, 403):
+        _abort_admin_required(f"workflow {ref}", lookup.status_code, lookup.text)
+    if lookup.status_code == 200:
+        return ref
+    if lookup.status_code != 404:
+        abort(None, f"Failed to verify workflow: HTTP {lookup.status_code} — {lookup.text[:200]}")
+
+    listing = httpx.get(f"{coordinator_url}/v1/agents/workflows", headers=headers, timeout=15)
+    if listing.status_code in (401, 403):
+        _abort_admin_required(f"workflow {ref}", listing.status_code, listing.text)
+    if listing.status_code != 200:
+        abort(None, f"Failed to list workflows: HTTP {listing.status_code} — {listing.text[:200]}")
+    # ``list`` is shadowed by this module's command function — use builtins.
+    import builtins
+
+    raw = listing.json()
+    items = raw if isinstance(raw, builtins.list) else raw.get("workflows", []) if isinstance(raw, builtins.dict) else []
+    matches = {w.get("id") for w in items if isinstance(w, builtins.dict) and w.get("name") == ref and w.get("id")}
+    if len(matches) == 1:
+        return str(matches.pop())
+    if matches:
+        abort(
+            None,
+            f"Workflow name {ref!r} is ambiguous — matches {len(matches)} workflows; "
+            "pass the id shown by `aitbc workflow list`",
+        )
+    abort(None, f"Unknown workflow: {ref}")
+    raise AssertionError("unreachable: abort always raises")
+
+
 def _workflow_dry_run(
     coordinator_url: str,
     headers: dict[str, str],
@@ -141,11 +186,14 @@ def run(ctx, workflow_name: str, config: str | None, dry_run: bool):
             with open(config) as f:
                 workflow_config = yaml.safe_load(f) or {}
 
-        execution_payload = {"workflow_id": workflow_name, "inputs": workflow_config}
-        execute_url = f"{coordinator_url}/v1/agents/workflows/{workflow_name}/execute"
+        # --workflow-name accepts the display name from `workflow list` as
+        # well as the id (#3936); the coordinator only keys on the id.
+        workflow_id = _resolve_workflow_id(coordinator_url, headers, workflow_name)
+        execution_payload = {"workflow_id": workflow_id, "inputs": workflow_config}
+        execute_url = f"{coordinator_url}/v1/agents/workflows/{workflow_id}/execute"
 
         if dry_run:
-            _workflow_dry_run(coordinator_url, headers, workflow_name, execution_payload, config)
+            _workflow_dry_run(coordinator_url, headers, workflow_id, execution_payload, config)
             return
 
         response = httpx.post(
@@ -235,7 +283,8 @@ def list(ctx, format: str):
             return
         success("Available workflows:")
         for wf in workflows:
-            click.echo(f"  - {wf['name']}: {wf['steps']} steps (v{wf.get('version', '?')})")
+            wf_id = wf.get("id") or "?"
+            click.echo(f"  - {wf['name']} ({wf_id}): {wf['steps']} steps (v{wf.get('version', '?')})")
 
 
 @workflow.command(
@@ -303,9 +352,10 @@ def stop(ctx, workflow_name: str, execution_id: str):
         config_obj = get_config()
         coordinator_url = _coordinator_url(config_obj)
         headers = _coordinator_headers(config_obj, ctx)
+        workflow_id = _resolve_workflow_id(coordinator_url, headers, workflow_name)
 
         response = httpx.post(
-            f"{coordinator_url}/v1/agents/workflows/{workflow_name}/cancel",
+            f"{coordinator_url}/v1/agents/workflows/{workflow_id}/cancel",
             headers=headers,
             params={"execution_id": execution_id},
         )
@@ -315,7 +365,7 @@ def stop(ctx, workflow_name: str, execution_id: str):
         if response.status_code != 200:
             abort(None, f"Failed to cancel workflow: {response.text}")
 
-        success(f"Cancel execution {execution_id} of workflow {workflow_name}")
+        success(f"Cancel execution {execution_id} of workflow {workflow_id}")
         click.echo("Status: Cancelled")
 
     except ExpiredAdminToken as e:

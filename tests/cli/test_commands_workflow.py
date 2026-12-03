@@ -117,13 +117,19 @@ class TestWorkflowCommands:
         assert "Dry run" in result.output
         assert "test-workflow" in result.output
 
+    @patch("httpx.get")
     @patch("httpx.post")
     @patch("aitbc_cli.commands.workflow.get_config")
-    def test_workflow_run_normal(self, mock_get_config, mock_post, runner):
+    def test_workflow_run_normal(self, mock_get_config, mock_post, mock_get, runner):
         """``workflow run`` submits the workflow to the coordinator API."""
         mock_config = mock_get_config.return_value
         mock_config.coordinator_api_url = "http://localhost:8203"
         mock_config.coordinator_api_key = "test-key"
+
+        # #3936: run resolves the name/id with a GET before POSTing.
+        lookup = MagicMock()
+        lookup.status_code = 200
+        mock_get.return_value = lookup
 
         mock_response = MagicMock()
         mock_response.status_code = 200
@@ -138,12 +144,17 @@ class TestWorkflowCommands:
         assert "exec-123" in result.output
         mock_post.assert_called_once()
 
+    @patch("httpx.get")
     @patch("httpx.post")
     @patch("aitbc_cli.commands.workflow.get_config")
-    def test_workflow_run_failure(self, mock_get_config, mock_post, runner):
+    def test_workflow_run_failure(self, mock_get_config, mock_post, mock_get, runner):
         """``workflow run`` reports an error when the coordinator returns non-200."""
         mock_config = mock_get_config.return_value
         mock_config.coordinator_api_url = "http://localhost:8203"
+
+        lookup = MagicMock()
+        lookup.status_code = 200
+        mock_get.return_value = lookup
 
         mock_response = MagicMock()
         mock_response.status_code = 500
@@ -182,12 +193,17 @@ class TestWorkflowCommands:
         assert "running" in result.output
         mock_get.assert_called_once()
 
+    @patch("httpx.get")
     @patch("httpx.post")
     @patch("aitbc_cli.commands.workflow.get_config")
-    def test_workflow_stop_command(self, mock_get_config, mock_post, runner):
+    def test_workflow_stop_command(self, mock_get_config, mock_post, mock_get, runner):
         """``workflow stop`` cancels a running workflow via the coordinator API."""
         mock_config = mock_get_config.return_value
         mock_config.coordinator_api_url = "http://localhost:8203"
+
+        lookup = MagicMock()
+        lookup.status_code = 200
+        mock_get.return_value = lookup
 
         mock_response = MagicMock()
         mock_response.status_code = 200

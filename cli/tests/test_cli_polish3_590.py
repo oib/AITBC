@@ -23,6 +23,7 @@ def test_workflow_failed_start_prints_once(monkeypatch, tmp_path):
     import httpx
 
     monkeypatch.setattr(httpx, "post", lambda *a, **kw: resp)
+    monkeypatch.setattr(httpx, "get", lambda *a, **kw: types.SimpleNamespace(status_code=200, text="", json=lambda: {}))
     result = CliRunner().invoke(wf_mod.run, ["--workflow-name", "x", "--config", str(cfg)], obj={"output_format": "table"})
     assert result.exit_code != 0
     assert result.output.count("Failed to start workflow") == 1, result.output

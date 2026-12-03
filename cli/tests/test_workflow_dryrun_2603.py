@@ -58,7 +58,14 @@ def test_dry_run_missing_config_refuses(runner, tmp_path):
 
 
 def test_dry_run_unknown_workflow_refuses(runner):
-    result, mock = _invoke(runner, [], get_return=_resp(404, {"detail": "not found"}))
+    # #3936: a 404 on /workflows/{ref} falls through to the list endpoint,
+    # which returns no name match — still "Unknown workflow".
+    def get_side_effect(url, **kwargs):
+        if url.endswith("/v1/agents/workflows"):
+            return _resp(200, [])
+        return _resp(404, {"detail": "not found"})
+
+    result, mock = _invoke(runner, [], get_side_effect=get_side_effect)
     assert result.exit_code != 0
     assert "Unknown workflow" in result.output
     assert "Would execute" not in result.output
