@@ -8,6 +8,7 @@ from typing import Any
 
 import httpx
 import websockets
+import websockets.exceptions
 from sqlalchemy.exc import SQLAlchemyError
 
 from .config import settings

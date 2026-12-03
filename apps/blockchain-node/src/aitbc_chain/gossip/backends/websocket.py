@@ -10,6 +10,7 @@ from contextlib import suppress
 from typing import Any
 
 import websockets
+import websockets.exceptions
 
 from aitbc.async_tasks import create_task_with_logging
 from aitbc.crypto.consensus_signing import sign_consensus_message
