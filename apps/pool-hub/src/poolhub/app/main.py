@@ -8,7 +8,7 @@ from aitbc.aitbc_logging import configure_logging, get_logger
 from aitbc.middleware import RequestValidationMiddleware, register_request_validation_error_handler
 from aitbc.rate_limiting import RateLimitMiddleware, client_ip_for_rate_limit
 
-from ..database import close_engine, create_engine, get_engine, get_session_factory
+from ..database import close_engine, create_engine, get_engine, get_lock_engine, get_session_factory
 from ..redis_cache import close_redis, create_redis
 from ..services.reward_gate import reward_enablement_blockers
 from ..services.reward_scheduler import RewardDistributionScheduler, build_reward_client
@@ -82,6 +82,7 @@ async def lifespan(_: FastAPI) -> AsyncIterator[None]:
                 get_engine(),
                 lambda: build_reward_client(settings),
                 settings.reward_poll_interval_seconds,
+                lock_engine=get_lock_engine(),
             )
             await reward_scheduler.start()
     if not schedulers and reward_scheduler is None:

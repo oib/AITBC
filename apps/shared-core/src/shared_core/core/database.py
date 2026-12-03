@@ -2,9 +2,10 @@
 
 from collections.abc import AsyncGenerator
 
-from sqlalchemy import create_engine
-from sqlalchemy.ext.asyncio import AsyncSession, create_async_engine
+from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import declarative_base, sessionmaker
+
+from aitbc.database.pooling import create_async_pooled_engine, create_pooled_engine
 
 from .config import DatabaseConfig
 
@@ -12,25 +13,19 @@ Base = declarative_base()
 
 
 def get_engine(config: DatabaseConfig):
-    """Create SQLAlchemy engine based on configuration."""
-    if config.adapter == "sqlite":
-        # SQLite needs special handling for async
-        engine = create_engine(
-            config.effective_url,
-            pool_size=config.pool_size,
-            max_overflow=config.max_overflow,
-            pool_pre_ping=config.pool_pre_ping,
-            echo=config.db_echo if hasattr(config, "db_echo") else False,
-        )
-        return engine
-    else:
-        return create_engine(
-            config.effective_url,
-            pool_size=config.pool_size,
-            max_overflow=config.max_overflow,
-            pool_pre_ping=config.pool_pre_ping,
-            echo=config.db_echo if hasattr(config, "db_echo") else False,
-        )
+    """Create SQLAlchemy engine based on configuration.
+
+    #3910: delegates to the canonical pooling factories — dialect detection,
+    sqlite pragmas, pool kwargs and the postgres ssl arg live there now
+    instead of being re-implemented (incompletely) per caller.
+    """
+    return create_pooled_engine(
+        config.effective_url,
+        pool_size=config.pool_size,
+        max_overflow=config.max_overflow,
+        pool_pre_ping=config.pool_pre_ping,
+        echo=config.db_echo if hasattr(config, "db_echo") else False,
+    )
 
 
 def get_sessionmaker(engine):
@@ -47,26 +42,14 @@ def get_sessionmaker(engine):
 
 # Async support (for async services)
 def get_async_engine(config: DatabaseConfig):
-    """Create async SQLAlchemy engine."""
-    if config.adapter == "sqlite":
-        # SQLite async uses aiosqlite — skip the rewrite when the URL is
-        # already dialect-qualified ("sqlite:///" is a substring of
-        # "sqlite+aiosqlite:///" and would double-prefix the scheme).
-        async_url = config.effective_url
-        if "sqlite+aiosqlite" not in async_url:
-            async_url = async_url.replace("sqlite:///", "sqlite+aiosqlite:///")
-        return create_async_engine(async_url, echo=config.db_echo if hasattr(config, "db_echo") else False)
-    else:
-        # PostgreSQL async uses asyncpg
-        async_url = config.effective_url
-        if "postgresql+asyncpg" not in async_url:
-            async_url = async_url.replace("postgresql://", "postgresql+asyncpg://")
-        return create_async_engine(
-            async_url,
-            pool_size=config.pool_size,
-            max_overflow=config.max_overflow,
-            echo=config.db_echo if hasattr(config, "db_echo") else False,
-        )
+    """Create async SQLAlchemy engine via the canonical pooled factory."""
+    return create_async_pooled_engine(
+        config.effective_url,
+        pool_size=config.pool_size,
+        max_overflow=config.max_overflow,
+        pool_pre_ping=config.pool_pre_ping,
+        echo=config.db_echo if hasattr(config, "db_echo") else False,
+    )
 
 
 async def get_async_session(engine) -> AsyncGenerator[AsyncSession]:

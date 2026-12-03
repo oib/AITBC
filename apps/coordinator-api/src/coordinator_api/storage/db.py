@@ -10,6 +10,7 @@ from collections.abc import AsyncGenerator, Callable, Generator
 from contextlib import asynccontextmanager, contextmanager
 
 from sqlalchemy import Engine, create_engine
+from sqlalchemy.engine import make_url
 from sqlalchemy.ext.asyncio import AsyncEngine, AsyncSession, async_sessionmaker, create_async_engine
 from sqlmodel import Session
 from sqlalchemy.pool import QueuePool
@@ -30,7 +31,9 @@ def get_engine() -> Engine:
     global _engine
     if _engine is None:
         effective_url = settings.database.effective_url
-        if "sqlite" in effective_url:
+        # #3910: parsed backend name, not a substring — "sqlite" inside a
+        # postgres DSN's database name must not flip the branch.
+        if make_url(effective_url).get_backend_name() == "sqlite":
             _engine = create_engine(
                 effective_url,
                 echo=settings.db_echo,
@@ -61,7 +64,7 @@ def init_db() -> Engine:
     create unmanaged schema objects that drift from the migration graph.
     """
     engine = get_engine()
-    if "sqlite" in str(engine.url):
+    if engine.dialect.name == "sqlite":
         db_path = engine.url.database
         if db_path:
             from pathlib import Path
@@ -105,11 +108,20 @@ async def get_async_engine() -> AsyncEngine:
     if _async_engine is None:
         db_config = settings.database
         effective_url = db_config.effective_url
-        if "sqlite" in effective_url:
-            async_url = effective_url.replace("sqlite:///", "sqlite+aiosqlite:///")
-        else:
-            async_url = effective_url.replace("postgresql://", "postgresql+asyncpg://")
-        if "sqlite" in effective_url:
+        # #3910: parsed backend name + drivername normalization — the old
+        # substring checks both misclassified ("sqlite" inside a postgres
+        # DSN's database name) and could double-prefix an already-async
+        # sqlite URL ("sqlite:///" is a substring of "sqlite+aiosqlite:///").
+        url = make_url(effective_url)
+        backend = url.get_backend_name()
+        is_sqlite = backend == "sqlite"
+        if is_sqlite:
+            if not url.drivername.endswith("+aiosqlite"):
+                url = url.set(drivername="sqlite+aiosqlite")
+        elif backend == "postgresql" and "asyncpg" not in url.drivername:
+            url = url.set(drivername="postgresql+asyncpg")
+        async_url = url.render_as_string(hide_password=False)
+        if is_sqlite:
             # Secondary async pool on sqlite: aiosqlite serializes writers
             # anyway, so the configured 10+20 connection ceiling only holds
             # mostly-idle connections across a respawn.

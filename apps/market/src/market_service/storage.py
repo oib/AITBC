@@ -3,7 +3,6 @@ Database session management for Market service
 """
 
 import json
-import os
 import traceback
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
@@ -13,13 +12,15 @@ from collections.abc import Callable
 from typing import Any, cast
 
 from aitbc_shared import MarketOffer
-from sqlalchemy import event, inspect, text
+from sqlalchemy import inspect, text
 from sqlalchemy.exc import SQLAlchemyError
-from sqlalchemy.ext.asyncio import AsyncSession, create_async_engine
+from sqlalchemy.ext.asyncio import AsyncSession
 from sqlmodel import select
 
 from aitbc.aitbc_logging import get_logger
 from aitbc.constants import DATA_DIR
+from aitbc.database.pooling import create_async_pooled_engine
+from aitbc.database.target import resolve_service_database_url
 from aitbc.env_compat import market_getenv
 
 # Importing the models is what puts them on `market_metadata`; create_all builds nothing
@@ -72,22 +73,19 @@ _OPS_ERRORS = (
     SQLAlchemyError,
 )
 DEFAULT_DB = f"sqlite+aiosqlite:///{DATA_DIR}/data/marketplace_service.db"
-DATABASE_URL = market_getenv("MARKET_DATABASE_URL", os.getenv("DATABASE_URL", DEFAULT_DB))
-engine = create_async_engine(DATABASE_URL, echo=False)
-if engine.dialect.name == "sqlite":
-    # #1761: WAL + busy_timeout on every pooled sqlite connection — the
-    # shared per-process test/prod DB hit 'database is locked' under
-    # intra-process aiosqlite writer contention (~40% flake rate on the
-    # dedup/unbounded_reads pins). Same pragmas as aitbc_shared.orm.
-    @event.listens_for(engine.sync_engine, "connect")
-    def _apply_sqlite_pragmas(dbapi_conn: object, _record: object) -> None:
-        cursor = dbapi_conn.cursor()  # type: ignore[attr-defined]
-        try:
-            cursor.execute("PRAGMA journal_mode=WAL")
-            cursor.execute("PRAGMA synchronous=NORMAL")
-            cursor.execute("PRAGMA busy_timeout=30000")
-        finally:
-            cursor.close()
+# #3910: MARKET_DATABASE_URL (and its deprecated MARKETPLACE_ alias) stays
+# the service-specific override; everything else resolves through the shared
+# PG-TARGET-1 resolver like trading/gpu/governance — DB_TYPE+DB_* win, then
+# DATABASE_URL, then the sqlite default.
+_market_override = market_getenv("MARKET_DATABASE_URL")
+DATABASE_URL = (
+    _market_override
+    if _market_override
+    else resolve_service_database_url(default_url=DEFAULT_DB, default_db_name="aitbc_market")
+)
+# Shared pooled factory — postgres gets pool kwargs + ssl connect_arg,
+# sqlite gets the #3869 WAL/busy_timeout pragmas.
+engine = create_async_pooled_engine(DATABASE_URL, echo=False)
 
 
 def _dsn_log_summary(url: str) -> str:

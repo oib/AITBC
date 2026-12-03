@@ -465,7 +465,11 @@ class DatabaseMempool(_DbAdmissionMixin, _DbReservationMixin):
         self._db_url = db_url
         self._max_size = max_size
         self._min_fee = min_fee
-        self._engine = create_engine(db_url, echo=False, pool_pre_ping=True)
+        # #3910: pool_recycle matches the fleet convention (aitbc.database
+        # pooling default) — a psycopg2 connection held past the server's
+        # idle/lifetime cutoff otherwise surfaces as a mid-transaction
+        # disconnect.
+        self._engine = create_engine(db_url, echo=False, pool_pre_ping=True, pool_recycle=3600)
         self._install_sqlite_pragmas()
         with DatabaseMempool._db_locks_guard:
             self._lock = DatabaseMempool._db_locks.setdefault(db_url, RLock())

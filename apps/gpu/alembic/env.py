@@ -39,16 +39,19 @@ target_metadata = gpu_metadata
 def _sync_database_url() -> str:
     """The service's own database URL, on a synchronous driver.
 
-    Read from the same environment variable ``gpu_service.storage`` reads, so migrations and
-    the running service cannot end up pointed at different files. Importing ``storage``
-    directly would construct an async engine as a side effect, which is not wanted here.
+    Read through the same resolver ``gpu_service.storage`` uses, so migrations
+    and the running service cannot end up pointed at different files
+    (PG-TARGET-1, #3910). Importing ``storage`` directly would construct an
+    async engine as a side effect, which is not wanted here.
     """
-    import os
-
     from aitbc.constants import DATA_DIR
+    from aitbc.database.target import resolve_service_database_url
 
-    url = os.getenv("DATABASE_URL", f"sqlite:///{DATA_DIR}/data/gpu_service.db")
-    return url.replace("+aiosqlite", "").replace("+asyncpg", "")
+    return resolve_service_database_url(
+        default_url=f"sqlite+aiosqlite:///{DATA_DIR}/data/gpu_service.db",
+        default_db_name="aitbc_gpu",
+        async_=False,
+    )
 
 
 def _resolved_target() -> str:

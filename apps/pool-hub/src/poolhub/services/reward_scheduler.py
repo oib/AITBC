@@ -34,9 +34,11 @@ class RewardDistributionScheduler:
         engine: AsyncEngine,
         client_factory: Callable[[], PoolHubBlockchainClient],
         interval_seconds: float,  # seconds, not money — int settings values are fine
+        lock_engine: AsyncEngine | None = None,
     ) -> None:
         self._session_factory = session_factory
         self._engine = engine
+        self._lock_engine = lock_engine
         self._client_factory = client_factory
         self._interval = interval_seconds
         self._task: asyncio.Task[None] | None = None
@@ -64,7 +66,7 @@ class RewardDistributionScheduler:
         except Exception as e:  # noqa: BLE001 - a height-probe failure skips the cycle, never guesses
             logger.warning("Reward cycle skipped: chain height probe failed: %s", e)
             return
-        async with distributor_lock(self._engine) as active:
+        async with distributor_lock(self._engine, self._lock_engine) as active:
             if not active:
                 logger.debug("Reward cycle skipped: another replica holds the distributor lock")
                 return
