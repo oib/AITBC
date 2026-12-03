@@ -29,6 +29,14 @@ os.environ.pop("DATABASE_URL", None)
 # test_service_key_auth.py, which flips the authenticator attrs per-test;
 # the rest of the suite predates the perimeter and runs with it off.
 os.environ.setdefault("GOVERNANCE_AUTH_ENABLED", "false")
+# #3913: the production minimum voting window derives from
+# voting_period_blocks * block_time_seconds (~6.75 days at bc-2 cadence) —
+# fixtures across this suite propose hours/days-scale windows for speed and
+# every one 400s. Pin a test floor that still rejects the bounds suite's
+# seconds-long windows (test_voting_window_bounds_3246) while accepting the
+# shortest legitimate fixture window (4h). `setdefault` keeps a deliberate
+# override winning.
+os.environ.setdefault("GOVERNANCE_MIN_VOTING_WINDOW_SECONDS", "3600")
 # Same escape test_join.py uses: the suite fires far more than the 30/min
 # write budget (#1873) from one testclient IP; the limiter itself is pinned
 # by test_service_key_auth.py's dependency-level checks.
