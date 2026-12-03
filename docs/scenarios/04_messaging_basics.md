@@ -4,7 +4,7 @@
 **Prerequisites**: [Scenario 03 — Genesis Deployment](./03_genesis_deployment.md)
 **Estimated Time**: 20 minutes
 **Last Updated**: 2026-12-03
-**Version**: 1.5
+**Version**: 1.6
 
 **Legs**: 28
 
@@ -223,11 +223,16 @@ Messages:
 
 ### Step 6: Discover Agent Coordinator Peers
 
-List all agents connected to the Agent Coordinator:
+List all agents connected to the Agent Coordinator. On a live fleet the discover endpoint requires an authenticated principal (signed `X-Agent-*` headers or a stored session) — an unauthenticated `peers` call returns **HTTP 401**, not an empty list.
 
 ```bash
-aitbc agent-msg peers
+aitbc agent-msg peers \
+  --wallet my-agent-wallet \
+  --password-file /path/to/wallet.pw \
+  --signing-agent-id my-registered-agent-id
 ```
+
+Use the same **registered** `agent_id` you pass to `agent register` / `agent-msg ping --sender` (not the default `follower` sender).
 
 **Expected output:**
 
@@ -595,8 +600,11 @@ After completing this scenario, you should be able to:
 Verify that messaging is working end-to-end:
 
 ```bash
-# Check Agent Coordinator is reachable
-aitbc agent-msg peers
+# Check Agent Coordinator is reachable (signed discover on live fleets)
+aitbc agent-msg peers \
+  --wallet my-agent-wallet \
+  --password-file /path/to/wallet.pw \
+  --signing-agent-id my-registered-agent-id
 
 # Ping the hub coordinator (supply wallet auth on live fleets — see step 7)
 aitbc agent-msg ping --agent hub-coordinator --timeout 10 \
