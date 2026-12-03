@@ -42,6 +42,61 @@ async def _existing_settlement_tx_hash(job_id: str, tx_type: str) -> str | None:
     return pending
 
 
+async def _recover_ambiguous_submit(job_id: str, label: str, lookup: _er.Any, exc: BaseException) -> str | None:
+    """Chain-truth probe after a transport failure mid-submit (#3981).
+
+    A ReadTimeout/transport error after the request was sent is ambiguous:
+    the server may have admitted the tx to the mempool before the response
+    was lost — the row-3 sweeper incident settled exactly this way. Reporting
+    that as definitive failure ("NOT paid on-chain") lies in the dangerous
+    direction. Probe sealed+mempool truth instead:
+
+    - found → the leg is live; return its hash as a successful submit
+    - not found → outcome genuinely unknown; the caller reports *pending*,
+      never failure, and the settlement passes re-drive it (the deterministic
+      payload makes the re-drive hash-identical, so mempool dedups it)
+    """
+    try:
+        found = await lookup()
+    except Exception as probe_exc:  # noqa: BLE001 — probe failure keeps the outcome unknown
+        _er._logger.warning(
+            "%s submit for job_id=%s hit %s and the truth probe failed too (%s) — outcome unknown, treated as pending",
+            label,
+            job_id,
+            type(exc).__name__,
+            probe_exc,
+        )
+        return None
+    if found:
+        _er._logger.warning(
+            "%s submit for job_id=%s hit %s after the server accepted the leg (%s) — recovered as submitted",
+            label,
+            job_id,
+            type(exc).__name__,
+            found,
+        )
+        return str(found)
+    _er._logger.warning(
+        "%s submit for job_id=%s outcome unknown after %s — treated as pending, not failed; settlement passes re-drive it",
+        label,
+        job_id,
+        type(exc).__name__,
+    )
+    return None
+
+
+async def _recover_refund_or_raise(job_id: str, exc: BaseException) -> str | None:
+    """#3981 refund-side recovery: probe chain truth after a transport
+    failure; return the live leg's hash or re-raise when the chain shows
+    nothing (extracted to keep ``_submit_refund_tx`` under the c901 gate)."""
+    recovered = await _recover_ambiguous_submit(
+        job_id, "ESCROW_REFUND", lambda: _existing_settlement_tx_hash(job_id, "ESCROW_REFUND"), exc
+    )
+    if recovered:
+        return recovered
+    raise exc
+
+
 async def _submit_payment_tx(
     buyer: str, provider: str, amount: _er.Decimal, job_id: str, contract_id: str, billed_units: int | None = None
 ) -> str | None:
@@ -148,11 +203,8 @@ async def _submit_payment_tx(
             resp.text[:200],
         )
     except _er._HTTP_PROBE_ERRORS_WITH_IMPORTS as e:
-        _er._logger.error(
-            "ESCROW_RELEASE TX submission failed for job_id=%s (provider %s was NOT paid on-chain): %s",
-            job_id,
-            provider,
-            e,
+        return await _recover_ambiguous_submit(
+            job_id, "ESCROW_RELEASE", lambda: _existing_settlement_tx_hash(job_id, "ESCROW_RELEASE"), e
         )
     return None
 
@@ -246,14 +298,10 @@ async def _submit_refund_tx(buyer: str, provider: str, amount: _er.Decimal, job_
         # bounded error body (already logged above), not exception internals.
         detail = f"ESCROW_REFUND transaction rejected by the chain for job_id={job_id}: {_upstream_error_detail(resp)}"
         raise _er.HTTPException(status_code=503, detail=detail)
-    except Exception as e:
-        _er._logger.error(
-            "ESCROW_REFUND TX submission failed for job_id=%s (buyer %s was NOT refunded on-chain): %s",
-            job_id,
-            buyer,
-            e,
-        )
-        raise
+    except Exception as e:  # noqa: BLE001 — recovered via chain-truth probe or re-raised in the helper
+        # #3981: a transport failure after the request was sent is ambiguous —
+        # the server may have admitted the tx before the response was lost.
+        return await _recover_refund_or_raise(job_id, e)
 
 
 async def _escrow_custody_balance(job_id: str) -> int | None:
@@ -353,9 +401,17 @@ async def _submit_fee_sweep_tx(job_id: str, contract_id: str, residue_units: int
         )
         _er.escrow_fee_sweep_total.labels(result="rejected").inc()
     except Exception as e:  # noqa: BLE001 - submission failure must not fail the release; sweep retries
-        _er._logger.error(
-            "ESCROW_FEE_SWEEP TX submission failed for job_id=%s residue=%s — release stands, sweep "
-            "retries on the next settlement call: %s",
+        # #3981: probe chain truth before reporting — the response may have
+        # been lost after admission.
+        recovered = await _recover_ambiguous_submit(
+            job_id, "ESCROW_FEE_SWEEP", lambda: _er._find_existing_fee_sweep(job_id), e
+        )
+        if recovered:
+            _er.escrow_fee_sweep_total.labels(result="submitted").inc()
+            return recovered
+        _er._logger.warning(
+            "ESCROW_FEE_SWEEP TX submission outcome unknown for job_id=%s residue=%s — pending, sweep "
+            "re-drives on the next settlement call: %s",
             job_id,
             residue_units,
             e,
@@ -499,13 +555,13 @@ async def _submit_receipt_claim_tx(
             resp.text[:200],
         )
     except Exception as e:  # noqa: BLE001 - submission failure must not fail the release; claim retries
-        _er._logger.error(
-            "RECEIPT_CLAIM TX submission failed for job_id=%s receipt_id=%s — release stands, claim "
-            "retries on the next settlement call: %s",
-            job_id,
-            receipt_id,
-            e,
+        # #3981: probe chain truth before reporting — the response may have
+        # been lost after admission.
+        recovered = await _recover_ambiguous_submit(
+            job_id, "RECEIPT_CLAIM", lambda: _er._find_existing_receipt_claim(job_id), e
         )
+        if recovered:
+            return recovered
     return None
 
 
