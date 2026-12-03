@@ -11531,7 +11531,7 @@
             }
           },
           "400": {
-            "description": "edge node registration via RPC is disabled while edge_node_registration is consensus-committed; it returns when v15 activates (EDGE-REG-CONSENSUS-1, #361)",
+            "description": "edge node registration writes via RPC are disabled while edge_node_registration is consensus-committed; they return when v15 activates (EDGE-REG-CONSENSUS-1, #361)",
             "content": {
               "application/json": {
                 "schema": {
@@ -11542,6 +11542,124 @@
           },
           "403": {
             "description": "Forbidden: missing or invalid API key",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "Internal server error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "Escrow RPC is not configured for authentication",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/rpc/edge/deregister": {
+      "post": {
+        "tags": [
+          "rpc",
+          "gpu_resources"
+        ],
+        "summary": "Deactivate an edge node registration",
+        "description": "Deactivate an edge node registration (EDGE-UNREGISTER-1/#3926).\n\nFlips ``status`` to ``\"deactivated\"`` \u2014 the value the schema modeled\nbut nothing could reach. ``registered_by`` is first-registrant state\nand is deliberately untouched; a later ``/edge/register`` upsert flips\nthe row back to ``\"active\"``.\n\nIdempotent. Unknown ``node_id`` -> 404. The write is node-local like\nregister (``COMMITTED_VOLATILE_TABLES``), so it only changes the\nregistry of the node that served the call \u2014 and the edge service\nre-registers on every boot, so pair deregistration with a stopped or\nmasked unit or ``EDGE_SKIP_REGISTER`` (#3926) or the next restart\nre-activates the row.",
+        "operationId": "deregister_edge_node_rpc_edge_deregister_post",
+        "security": [
+          {
+            "APIKeyHeader": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "chain_id",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Chain Id"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/EdgeNodeDeregisterRequest"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "additionalProperties": true,
+                  "title": "Response Deregister Edge Node Rpc Edge Deregister Post"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "edge node registration writes via RPC are disabled while edge_node_registration is consensus-committed; they return when v15 activates (EDGE-REG-CONSENSUS-1, #361)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Forbidden: missing or invalid API key",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Edge node {request.node_id} not found",
             "content": {
               "application/json": {
                 "schema": {
@@ -24004,7 +24122,7 @@
             }
           },
           "400": {
-            "description": "edge node registration via RPC is disabled while edge_node_registration is consensus-committed; it returns when v15 activates (EDGE-REG-CONSENSUS-1, #361)",
+            "description": "edge node registration writes via RPC are disabled while edge_node_registration is consensus-committed; they return when v15 activates (EDGE-REG-CONSENSUS-1, #361)",
             "content": {
               "application/json": {
                 "schema": {
@@ -24015,6 +24133,124 @@
           },
           "403": {
             "description": "Forbidden: missing or invalid API key",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "Internal server error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "Escrow RPC is not configured for authentication",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/v1/edge/deregister": {
+      "post": {
+        "tags": [
+          "v1",
+          "gpu_resources"
+        ],
+        "summary": "Deactivate an edge node registration",
+        "description": "Deactivate an edge node registration (EDGE-UNREGISTER-1/#3926).\n\nFlips ``status`` to ``\"deactivated\"`` \u2014 the value the schema modeled\nbut nothing could reach. ``registered_by`` is first-registrant state\nand is deliberately untouched; a later ``/edge/register`` upsert flips\nthe row back to ``\"active\"``.\n\nIdempotent. Unknown ``node_id`` -> 404. The write is node-local like\nregister (``COMMITTED_VOLATILE_TABLES``), so it only changes the\nregistry of the node that served the call \u2014 and the edge service\nre-registers on every boot, so pair deregistration with a stopped or\nmasked unit or ``EDGE_SKIP_REGISTER`` (#3926) or the next restart\nre-activates the row.",
+        "operationId": "deregister_edge_node_v1_edge_deregister_post",
+        "security": [
+          {
+            "APIKeyHeader": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "chain_id",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Chain Id"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/EdgeNodeDeregisterRequest"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "additionalProperties": true,
+                  "title": "Response Deregister Edge Node V1 Edge Deregister Post"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "edge node registration writes via RPC are disabled while edge_node_registration is consensus-committed; they return when v15 activates (EDGE-REG-CONSENSUS-1, #361)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Forbidden: missing or invalid API key",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Edge node {request.node_id} not found",
             "content": {
               "application/json": {
                 "schema": {
@@ -26585,6 +26821,21 @@
         ],
         "title": "ChainActionResponse",
         "description": "Response model for chain start/stop actions."
+      },
+      "EdgeNodeDeregisterRequest": {
+        "properties": {
+          "node_id": {
+            "type": "string",
+            "title": "Node Id",
+            "description": "Edge node unique identifier"
+          }
+        },
+        "type": "object",
+        "required": [
+          "node_id"
+        ],
+        "title": "EdgeNodeDeregisterRequest",
+        "description": "Request to deactivate an edge node registration (#3926)."
       },
       "EdgeNodeRegistrationRequest": {
         "properties": {

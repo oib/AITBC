@@ -56,6 +56,13 @@ async def _register_edge_node_on_blockchain() -> None:
     """
     import socket
 
+    # EDGE-UNREGISTER-1/#3926: the startup upsert flips status back to
+    # "active", so a decommissioned edge must not re-announce itself — pair
+    # POST /rpc/edge/deregister with this flag (or a stopped/masked unit).
+    if os.getenv("EDGE_SKIP_REGISTER", "").strip().lower() in {"1", "true", "yes", "on"}:
+        logger.info("EDGE_SKIP_REGISTER set — skipping blockchain edge registration")
+        return
+
     node_id = os.getenv("EDGE_NODE_ID", os.getenv("NODE_ID", f"edge-{socket.gethostname()}"))
     payload = {
         "node_id": node_id,

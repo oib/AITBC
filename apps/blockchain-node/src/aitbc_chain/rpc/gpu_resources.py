@@ -410,24 +410,9 @@ def register_edge_node(request: EdgeNodeRegistrationRequest, chain_id: str | Non
         from ..state.gpu_resources import EdgeNodeRegistration
 
         with session_scope() as session:
-            from sqlalchemy import and_, func, select
-            from sqlmodel import col
+            from sqlalchemy import and_, select
 
-            from ..base_models import Block
-            from ..state.side_root_shadow import committed_tables_for_version
-            from ..state.state_transition import get_block_version_for_height
-
-            head = session.execute(select(func.max(Block.height)).where(col(Block.chain_id) == chain_id)).scalar()
-            next_version = get_block_version_for_height((head or 0) + 1)
-            if "edge_node_registration" in committed_tables_for_version(next_version):
-                raise HTTPException(
-                    status_code=400,
-                    detail=(
-                        "edge node registration via RPC is disabled while "
-                        "edge_node_registration is consensus-committed; it "
-                        "returns when v15 activates (EDGE-REG-CONSENSUS-1, #361)"
-                    ),
-                )
+            _edge_table_committed_guard(session, chain_id)
 
             result = session.execute(
                 select(EdgeNodeRegistration).where(
@@ -475,6 +460,111 @@ def register_edge_node(request: EdgeNodeRegistrationRequest, chain_id: str | Non
         raise
     except Exception as e:
         metrics_registry.increment("rpc_edge_register_errors_total")
+        logging.getLogger(__name__).exception("Unhandled exception")
+
+        raise HTTPException(status_code=500, detail="Internal server error") from e
+
+
+def _edge_table_committed_guard(session, chain_id: str) -> None:
+    """Refuse edge-registration writes while the table is consensus-committed.
+
+    EDGE-REG-CONSENSUS-1/#361: ``edge_node_registration`` sits inside the
+    committed table set below v15, so a served write diverges that node's
+    committed fingerprint at the next block (the 21 Oct stall at 118). The
+    guard reads the version the *next* block will carry and lifts itself
+    when the v15 pin drops the table from the committed set — shared by
+    ``/edge/register`` and ``/edge/deregister`` (#3926).
+    """
+    from sqlalchemy import func, select
+    from sqlmodel import col
+
+    from ..base_models import Block
+    from ..state.side_root_shadow import committed_tables_for_version
+    from ..state.state_transition import get_block_version_for_height
+
+    head = session.execute(select(func.max(Block.height)).where(col(Block.chain_id) == chain_id)).scalar()
+    next_version = get_block_version_for_height((head or 0) + 1)
+    if "edge_node_registration" in committed_tables_for_version(next_version):
+        raise HTTPException(
+            status_code=400,
+            detail=(
+                "edge node registration writes via RPC are disabled while "
+                "edge_node_registration is consensus-committed; they "
+                "return when v15 activates (EDGE-REG-CONSENSUS-1, #361)"
+            ),
+        )
+
+
+class EdgeNodeDeregisterRequest(BaseModel):
+    """Request to deactivate an edge node registration (#3926)."""
+
+    node_id: str = Field(..., description="Edge node unique identifier")
+
+
+@router.post(
+    "/edge/deregister",
+    summary="Deactivate an edge node registration",
+    tags=["gpu_resources"],
+    dependencies=[Depends(verify_rpc_api_key)],
+)
+def deregister_edge_node(request: EdgeNodeDeregisterRequest, chain_id: str | None = None) -> dict[str, Any]:
+    """Deactivate an edge node registration (EDGE-UNREGISTER-1/#3926).
+
+    Flips ``status`` to ``"deactivated"`` — the value the schema modeled
+    but nothing could reach. ``registered_by`` is first-registrant state
+    and is deliberately untouched; a later ``/edge/register`` upsert flips
+    the row back to ``"active"``.
+
+    Idempotent. Unknown ``node_id`` -> 404. The write is node-local like
+    register (``COMMITTED_VOLATILE_TABLES``), so it only changes the
+    registry of the node that served the call — and the edge service
+    re-registers on every boot, so pair deregistration with a stopped or
+    masked unit or ``EDGE_SKIP_REGISTER`` (#3926) or the next restart
+    re-activates the row.
+    """
+    if chain_id is None:
+        chain_id = resolve_chain_id()
+
+    try:
+        metrics_registry.increment("rpc_edge_deregister_total")
+
+        from ..database import session_scope
+        from ..state.gpu_resources import EdgeNodeRegistration
+
+        with session_scope() as session:
+            from sqlalchemy import and_, select
+
+            _edge_table_committed_guard(session, chain_id)
+
+            result = session.execute(
+                select(EdgeNodeRegistration).where(
+                    and_(
+                        EdgeNodeRegistration.chain_id == chain_id,  # type: ignore[arg-type]
+                        EdgeNodeRegistration.node_id == request.node_id,  # type: ignore[arg-type]
+                    )
+                )
+            )
+            node = result.scalar_one_or_none()
+
+            if node is None:
+                raise HTTPException(status_code=404, detail=f"Edge node {request.node_id} not found")
+
+            already = node.status == "deactivated"
+            node.status = "deactivated"
+            node.updated_at = datetime.now(UTC)
+            session.commit()
+
+            return {
+                "node_id": node.node_id,
+                "status": "deactivated",
+                "already_deactivated": already,
+                "message": "Edge node registration deactivated",
+            }
+
+    except HTTPException:
+        raise
+    except Exception as e:
+        metrics_registry.increment("rpc_edge_deregister_errors_total")
         logging.getLogger(__name__).exception("Unhandled exception")
 
         raise HTTPException(status_code=500, detail="Internal server error") from e
