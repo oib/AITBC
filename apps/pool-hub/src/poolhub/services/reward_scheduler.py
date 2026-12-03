@@ -107,4 +107,5 @@ def build_reward_client(settings: Settings) -> PoolHubBlockchainClient:
         max_reconcile_attempts=settings.reward_max_reconcile_attempts,
         max_submissions_per_cycle=settings.reward_max_submissions_per_cycle,
         retention_epochs=settings.reward_retention_epochs,
+        evidence_retention_epochs=settings.reward_evidence_retention_epochs,
     )

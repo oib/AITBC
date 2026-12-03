@@ -82,8 +82,12 @@ async def _resolve_duplicate_evidence(
         IntegrityError: re-raised when the recorded evidence cannot be found
             (the violation was not the dedup constraint).
         ValueError: when the recorded payload differs from this call's.
-        RuntimeError: when the evidence row exists without its share row —
-            the two are written in one transaction, so this is corruption.
+
+    A missing share row is NOT corruption since #3898: the retention purge
+    deletes shares+payouts while keeping evidence as the replay guard, so
+    evidence-without-share is the normal settled state. The replay returns
+    a transient, voided ``RewardShare`` snapshot — a no-op that cannot be
+    persisted as payable.
     """
     recorded = (
         await session.execute(select(RewardShareEvidence).where(RewardShareEvidence.evidence_tx_hash == evidence_hash))
@@ -114,9 +118,28 @@ async def _resolve_duplicate_evidence(
         )
     ).scalar_one_or_none()
     if share is None:
-        raise RuntimeError(
-            f"reward_share_evidence {evidence_hash} exists without its reward_shares row — "
-            "evidence and shares are written in one transaction; this is corruption"
+        # #3898 respin: the reward retention purge deletes shares+payouts
+        # but deliberately KEEPS evidence as the replay guard, so
+        # evidence-without-share is now a legitimate settled state, not
+        # corruption (evidence and shares are still written atomically —
+        # shares can only vanish via the purge). The replay is a no-op:
+        # return a transient snapshot of the recorded evidence, marked
+        # voided so it can never be persisted as payable.
+        logger.info(
+            "record_verified_share: evidence %s recorded but share row absent "
+            "(epoch settled/purged) — treating replay as no-op",
+            evidence_hash,
+        )
+        return RewardShare(
+            miner_id=recorded.miner_id,
+            chain_id=recorded.chain_id,
+            epoch_number=recorded.epoch_number,
+            shares=recorded.shares,
+            jobs_completed=recorded.jobs_completed,
+            source=recorded.source,
+            evidence_tx_hash=recorded.evidence_tx_hash,
+            verified=True,
+            voided=True,
         )
     logger.info("record_verified_share: duplicate evidence %s — no-op", evidence_hash)
     return share
