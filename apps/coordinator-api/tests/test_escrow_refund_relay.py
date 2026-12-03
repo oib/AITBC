@@ -307,14 +307,76 @@ class TestEscrowRefundRelay:
         assert resp.status_code == 409
         mock_client.post.assert_not_called()
 
-    def test_refund_no_job_row_refused(self, client, db_session):
-        """No coordinator job row = market-minted escrow → refused. Mutation
-        check: skipping the row-existence check must fail here."""
+    def test_refund_market_escrow_without_expiry_refused(self, client, db_session):
+        """#3979: a market-minted escrow whose row carries no expires_at
+        cannot prove the anti-clawback window — fail closed onto the
+        settlement-node path. Mutation check: skipping the expiry
+        requirement must fail here."""
         headers = _actor(db_session, "c-minted")
-        mock_client = _chain_client_mock()
+        mock_client = _chain_client_mock(escrow=_escrow_state(job_id="mkt_job_9"))
         with patch(PATCH_TARGET, return_value=mock_client):
             resp = client.post("/v1/escrow/refund", json=_payload("mkt_job_9"), headers=headers)
-        assert resp.status_code == 404
+        assert resp.status_code == 409
+        assert "expiry" in resp.json()["detail"]
+        mock_client.post.assert_not_called()
+
+    def test_refund_market_escrow_expired_passes(self, client, db_session):
+        """#3979: the custody-safe case — buyer-bound, still locked, expiry
+        window passed → the relay forwards the refund with no coordinator
+        job row at all."""
+        headers = _actor(db_session, "c-mktexp")
+        escrow = _escrow_state(job_id="mkt_job_exp", expires_at=PAST.isoformat())
+        mock_client = _chain_client_mock(escrow=escrow)
+        with patch(PATCH_TARGET, return_value=mock_client):
+            resp = client.post("/v1/escrow/refund", json=_payload("mkt_job_exp"), headers=headers)
+        assert resp.status_code == 200, resp.text
+        assert resp.json()["refund_tx_hash"] == "0xref1"
+        assert "/rpc/escrow/mkt_job_exp/refund" in mock_client.post.call_args.args[0]
+
+    def test_refund_market_escrow_within_window_conflict(self, client, db_session):
+        """#3979: a live hire is never clawed back mid-job — expiry in the
+        future refuses before any chain POST."""
+        headers = _actor(db_session, "c-mktlive")
+        escrow = _escrow_state(job_id="mkt_job_live", expires_at=FUTURE.isoformat())
+        mock_client = _chain_client_mock(escrow=escrow)
+        with patch(PATCH_TARGET, return_value=mock_client):
+            resp = client.post("/v1/escrow/refund", json=_payload("mkt_job_live"), headers=headers)
+        assert resp.status_code == 409
+        assert "hire window" in resp.json()["detail"]
+        mock_client.post.assert_not_called()
+
+    def test_refund_market_escrow_buyer_mismatch_forbidden(self, client, db_session):
+        """#3979: the buyer binding still owns the market path — a caller
+        whose wallet is not the escrow buyer is refused before the gate."""
+        headers = _actor(db_session, "c-mktnotbuyer", buyer="0xotherbuyer")
+        escrow = _escrow_state(job_id="mkt_job_x", expires_at=PAST.isoformat())
+        mock_client = _chain_client_mock(escrow=escrow)
+        with patch(PATCH_TARGET, return_value=mock_client):
+            resp = client.post("/v1/escrow/refund", json=_payload("mkt_job_x"), headers=headers)
+        assert resp.status_code == 403
+        mock_client.post.assert_not_called()
+
+    def test_refund_market_escrow_sealed_completion_conflict(self, client, db_session):
+        """#3979: a sealed software_job=completed record refuses the market
+        refund too — provider earned the release."""
+        headers = _actor(db_session, "c-mktdone")
+        escrow = _escrow_state(job_id="mkt_job_done", expires_at=PAST.isoformat())
+        mock_client = _chain_client_mock(escrow=escrow, transactions=[_completed_job_tx("mkt_job_done")])
+        with patch(PATCH_TARGET, return_value=mock_client):
+            resp = client.post("/v1/escrow/refund", json=_payload("mkt_job_done"), headers=headers)
+        assert resp.status_code == 409
+        assert "completed" in resp.json()["detail"]
+        mock_client.post.assert_not_called()
+
+    def test_refund_market_escrow_malformed_expiry_refused(self, client, db_session):
+        """#3979: an unparseable expires_at fails closed exactly like a
+        missing one — the window must be proven, not guessed."""
+        headers = _actor(db_session, "c-mktbadexp")
+        escrow = _escrow_state(job_id="mkt_job_bad", expires_at="not-a-date")
+        mock_client = _chain_client_mock(escrow=escrow)
+        with patch(PATCH_TARGET, return_value=mock_client):
+            resp = client.post("/v1/escrow/refund", json=_payload("mkt_job_bad"), headers=headers)
+        assert resp.status_code == 409
         mock_client.post.assert_not_called()
 
     def test_refund_job_owned_by_other_client_forbidden(self, client, db_session):
