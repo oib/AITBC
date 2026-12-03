@@ -195,6 +195,18 @@ def _gecko(monkeypatch, tmp_path, updated_at, price=3000.0):
     return CoinGeckoOracle()
 
 
+def _age_disk_entry(cache_path, key, age_seconds):
+    """Age a seeded disk entry past the #3943 reuse window so the test
+    exercises the network path it means to pin (fresh entries are now
+    served cross-process without a fetch)."""
+    import json as _json
+    import time as _time
+
+    data = _json.loads(cache_path.read_text())
+    data[key]["cached_at"] = _time.time() - age_seconds
+    cache_path.write_text(_json.dumps(data))
+
+
 def test_coingecko_rejects_stale_last_updated_at_1769(tmp_path, monkeypatch):
     """A SUCCESSFUL response with an old last_updated_at must not be served (#1769)."""
     import time
@@ -262,6 +274,7 @@ def test_coingecko_missing_timestamp_falls_back_to_fresh_disk_cache_3099(tmp_pat
     oracle._store_to_disk(
         "ETH/USD", PriceResult(base="ETH", quote="USD", price=Decimal("2900"), source="coingecko", timestamp=time.time() - 120)
     )
+    _age_disk_entry(tmp_path / "price_cache.json", "ETH/USD", 300)
     served = oracle.get_price("ETH", "USD")
     assert served is not None and served.source == "cached" and served.price == Decimal("2900")
 
@@ -294,6 +307,7 @@ def test_coingecko_stale_answer_falls_back_to_fresh_disk_cache_1769(tmp_path, mo
     oracle._store_to_disk(
         "ETH/USD", PriceResult(base="ETH", quote="USD", price=Decimal("2900"), source="coingecko", timestamp=time.time() - 120)
     )
+    _age_disk_entry(tmp_path / "price_cache.json", "ETH/USD", 300)
     served = oracle.get_price("ETH", "USD")
     assert served is not None and served.source == "cached" and served.price == Decimal("2900")
 
@@ -389,3 +403,167 @@ def test_ait_fixed_nonpositive_price_rejected_3099(monkeypatch):
         with patch.object(oracle._chainlink, "get_price", return_value=None):
             with patch.object(oracle._coingecko, "get_price", return_value=None):
                 assert oracle.get_price("AIT", "EUR") is None
+
+
+# ── #3943: rate-limit backoff + cross-process reuse ──────────────────────────
+
+
+def _reset_backoff(monkeypatch):
+    """Backoff state is class-level (shared) — isolate each test."""
+    monkeypatch.setattr(CoinGeckoOracle, "_backoff_until", 0.0)
+    monkeypatch.setattr(CoinGeckoOracle, "_backoff_failures", 0)
+    monkeypatch.setattr(CoinGeckoOracle, "_cache_warned_at", {})
+
+
+def _gecko_fail(monkeypatch, tmp_path, calls: list):
+    """A CoinGecko oracle whose every fetch 429s; `calls` counts attempts."""
+    import urllib.error
+    import urllib.request
+
+    def _raise(*a, **k):
+        calls.append(1)
+        raise urllib.error.HTTPError("https://x", 429, "Too Many Requests", None, None)
+
+    monkeypatch.setattr(urllib.request, "urlopen", _raise)
+    monkeypatch.setattr(CoinGeckoOracle, "_disk_cache_path", str(tmp_path / "price_cache.json"))
+    monkeypatch.setattr(CoinGeckoOracle, "_cache", {})
+    _reset_backoff(monkeypatch)
+    return CoinGeckoOracle()
+
+
+def test_429_arms_backoff_and_suppresses_network_3943(tmp_path, monkeypatch):
+    """The chronic-flap shape: a 429 must not be retried on the next caller.
+    The second get_price makes NO network attempt and answers None (no disk
+    cache in this test) instead of hammering the free-tier limit."""
+    calls: list = []
+    oracle = _gecko_fail(monkeypatch, tmp_path, calls)
+    assert oracle.get_price("ETH", "USD") is None
+    assert len(calls) == 1
+    assert CoinGeckoOracle._in_backoff()
+    # Expire the memory TTL conceptually — the suppression must come from
+    # backoff, not caching.
+    CoinGeckoOracle._cache.clear()
+    assert oracle.get_price("ETH", "USD") is None
+    assert len(calls) == 1  # no second network attempt while backing off
+
+
+def test_backoff_expiry_retries_once_3943(tmp_path, monkeypatch):
+    calls: list = []
+    oracle = _gecko_fail(monkeypatch, tmp_path, calls)
+    oracle.get_price("ETH", "USD")
+    assert len(calls) == 1
+    # Pretend the backoff window passed: exactly one new attempt is made,
+    # and its failure re-arms the backoff.
+    CoinGeckoOracle._backoff_until = 0.0
+    oracle.get_price("ETH", "USD")
+    assert len(calls) == 2
+    assert CoinGeckoOracle._in_backoff()
+
+
+def test_backoff_escalates_and_success_resets_3943(tmp_path, monkeypatch):
+    import time
+
+    calls: list = []
+    oracle = _gecko_fail(monkeypatch, tmp_path, calls)
+    oracle.get_price("ETH", "USD")
+    first_delay = CoinGeckoOracle._backoff_until - time.time()
+    assert 60 < first_delay < 180  # base ~120s jittered
+    CoinGeckoOracle._backoff_until = 0.0
+    oracle.get_price("ETH", "USD")
+    second_delay = CoinGeckoOracle._backoff_until - time.time()
+    assert second_delay > first_delay  # exponential escalation
+
+    # Recovery: a successful fetch resets the epoch.
+    import time as _t
+
+    oracle2 = _gecko(monkeypatch, tmp_path, _t.time() - 5)
+    CoinGeckoOracle._backoff_until = 0.0
+    result = oracle2.get_price("ETH", "USD")
+    assert result is not None
+    assert CoinGeckoOracle._backoff_failures == 0
+    assert not CoinGeckoOracle._in_backoff()
+
+
+def test_fresh_disk_entry_serves_without_network_3943(tmp_path, monkeypatch):
+    """The cross-process collapse: a disk entry written moments ago by any
+    other consumer answers with zero network calls — this is what keeps N
+    host processes inside one upstream rate budget."""
+    import time
+
+    calls: list = []
+    oracle = _gecko_fail(monkeypatch, tmp_path, calls)
+    cache_file = tmp_path / "price_cache.json"
+    cache_file.write_text(
+        json.dumps(
+            {
+                "ETH/USD": {
+                    "base": "ETH",
+                    "quote": "USD",
+                    "price": "3000",
+                    "timestamp": time.time() - 10,
+                    "cached_at": time.time() - 5,
+                }
+            }
+        )
+    )
+    result = oracle.get_price("ETH", "USD")
+    assert result is not None and result.price == Decimal("3000")
+    assert calls == []  # no network at all
+
+
+def test_stale_disk_entry_does_not_block_fetch_3943(tmp_path, monkeypatch):
+    """A disk entry older than the reuse window is fallback-only — the
+    oracle still fetches fresh data."""
+    import time
+
+    calls: list = []
+    oracle = _gecko_fail(monkeypatch, tmp_path, calls)
+    cache_file = tmp_path / "price_cache.json"
+    cache_file.write_text(
+        json.dumps(
+            {
+                "ETH/USD": {
+                    "base": "ETH",
+                    "quote": "USD",
+                    "price": "2999",
+                    "timestamp": time.time() - 400,
+                    "cached_at": time.time() - 390,
+                }
+            }
+        )
+    )
+    result = oracle.get_price("ETH", "USD")
+    assert len(calls) == 1  # fetch attempted despite the disk entry
+    # …and the disk fallback still answered since the fetch 429'd.
+    assert result is not None and result.price == Decimal("2999")
+
+
+def test_cached_fallback_warning_rate_limited_3943(tmp_path, monkeypatch, caplog):
+    """The journal flap source: 'Serving cached price' fired once per caller.
+    It must fire at most once per pair per 15 min."""
+    import logging
+    import time
+
+    cache_file = tmp_path / "price_cache.json"
+    cache_file.write_text(
+        json.dumps(
+            {
+                "ETH/USD": {
+                    "base": "ETH",
+                    "quote": "USD",
+                    "price": "2999",
+                    "timestamp": time.time() - 400,
+                    "cached_at": time.time() - 390,
+                }
+            }
+        )
+    )
+    monkeypatch.setattr(CoinGeckoOracle, "_disk_cache_path", str(cache_file))
+    _reset_backoff(monkeypatch)
+    oracle = CoinGeckoOracle()
+    with caplog.at_level(logging.WARNING):
+        oracle._get_cached_from_disk("ETH/USD")
+        oracle._get_cached_from_disk("ETH/USD")
+        oracle._get_cached_from_disk("ETH/USD")
+    warnings = [r for r in caplog.records if "Serving cached price" in r.message]
+    assert len(warnings) == 1

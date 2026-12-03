@@ -15,6 +15,7 @@ from __future__ import annotations
 import http.client
 import json
 import math
+import random
 from decimal import Decimal, InvalidOperation
 import os
 import time
@@ -173,6 +174,94 @@ class CoinGeckoOracle:
     _cache_ttl: int = 60  # seconds (in-memory)
     _disk_cache_path: str = os.path.join(str(DATA_DIR), "price_cache.json")
     _disk_cache_max_age: int = int(os.getenv("PRICE_CACHE_MAX_AGE", "3600"))  # 1 hour default
+    # #3943: the free tier limits per source IP, and every consumer process on
+    # a host shares one upstream budget — backoff state is class-level like
+    # the cache, so all instances in a process adapt together. A fetch
+    # failure backs off exponentially (base → cap, jittered); while backing
+    # off the oracle never touches the network and serves the disk fallback.
+    _backoff_until: ClassVar[float] = 0.0
+    _backoff_failures: ClassVar[int] = 0
+    _cache_warned_at: ClassVar[dict[str, float]] = {}
+
+    @staticmethod
+    def _backoff_base_seconds() -> int:
+        try:
+            return int(os.getenv("COINGECKO_BACKOFF_BASE_SECONDS", "120"))
+        except ValueError:
+            return 120
+
+    @staticmethod
+    def _backoff_max_seconds() -> int:
+        try:
+            return int(os.getenv("COINGECKO_BACKOFF_MAX_SECONDS", "1800"))
+        except ValueError:
+            return 1800
+
+    @classmethod
+    def _in_backoff(cls) -> bool:
+        return time.time() < cls._backoff_until
+
+    def _note_fetch_failure(self, cache_key: str, err: Exception) -> None:
+        """Escalate the shared backoff epoch and log once per attempt.
+
+        Attempts are sparse by construction — one per backoff expiry — so a
+        warning per attempt is the right visibility without the journal flap
+        (#3943). Suppressed in-backoff calls never reach here."""
+        cls = type(self)
+        cls._backoff_failures += 1
+        base = self._backoff_base_seconds()
+        cap = self._backoff_max_seconds()
+        delay = min(cap, base * (2 ** min(cls._backoff_failures - 1, 7)))
+        jittered = delay * random.uniform(0.9, 1.1)
+        cls._backoff_until = time.time() + jittered
+        logger.warning(
+            "CoinGecko price fetch failed for %s: %s — backing off %.0fs (failure %d)",
+            cache_key,
+            err,
+            jittered,
+            cls._backoff_failures,
+        )
+
+    def _note_fetch_success(self) -> None:
+        cls = type(self)
+        if cls._backoff_failures:
+            logger.info("CoinGecko price fetch recovered after %d failure(s)", cls._backoff_failures)
+        cls._backoff_failures = 0
+        cls._backoff_until = 0.0
+
+    def _get_fresh_disk(self, cache_key: str) -> PriceResult | None:
+        """A disk-cached price another process fetched within the reuse
+        window, or None. Cross-process reuse (#3943): every consumer on a
+        host shares one upstream rate budget, so a fresh entry written by
+        any of them is served without a network call. Freshness is measured
+        from ``cached_at`` (when the data was fetched), not the upstream
+        price timestamp. Healthy reuse is silent — no fallback warnings."""
+        cache = self._read_disk_cache()
+        entry = cache.get(cache_key)
+        if not entry:
+            return None
+        cached_at = entry.get("cached_at", 0)
+        if isinstance(cached_at, bool) or not isinstance(cached_at, (int, float)):
+            return None
+        if not math.isfinite(cached_at) or time.time() - cached_at >= self._cache_ttl:
+            return None
+        try:
+            price = Decimal(str(entry.get("price", 0)))
+        except (TypeError, ValueError, InvalidOperation):
+            return None
+        if not price.is_finite() or price <= 0:
+            return None
+        ts = entry.get("timestamp", 0)
+        if isinstance(ts, bool) or not isinstance(ts, (int, float)) or not math.isfinite(ts) or ts <= 0:
+            return None
+        return PriceResult(
+            base=entry.get("base", ""),
+            quote=entry.get("quote", ""),
+            price=price,
+            source="coingecko",
+            timestamp=ts,
+            raw={"shared_disk_entry": True},
+        )
 
     def _read_disk_cache(self) -> dict[str, Any]:
         """Read the on-disk last-known-good price cache."""
@@ -222,7 +311,14 @@ class CoinGeckoOracle:
         if age > self._disk_cache_max_age or age < -_MAX_FUTURE_SKEW_SECONDS:
             logger.debug("Disk cache for %s is stale (%.0fs > %ss)", cache_key, age, self._disk_cache_max_age)
             return None
-        logger.warning("Serving cached price for %s (age %.0fs, source: cached)", cache_key, age)
+        # #3943: the fallback answer is the designed degraded mode, not an
+        # incident — warn at most once per 15 min per pair instead of once
+        # per caller, or every consumer process flaps the journal alert.
+        cls = type(self)
+        now = time.time()
+        if now - cls._cache_warned_at.get(cache_key, 0.0) >= 900:
+            cls._cache_warned_at[cache_key] = now
+            logger.warning("Serving cached price for %s (age %.0fs, source: cached)", cache_key, age)
         return PriceResult(
             base=entry.get("base", ""),
             quote=entry.get("quote", ""),
@@ -263,6 +359,28 @@ class CoinGeckoOracle:
             logger.debug("No CoinGecko ID for token: %s", base)
             return None
 
+        # #3943: a fresh disk entry written by ANY consumer process on this
+        # host answers without spending the shared upstream rate budget.
+        # Its existence proves an upstream success within the reuse window,
+        # so it also clears this process's backoff epoch.
+        fresh = self._get_fresh_disk(cache_key)
+        if fresh is not None:
+            self._note_fetch_success()
+            self._cache[cache_key] = fresh
+            return fresh
+
+        # #3943: while backing off, never touch the network — the disk
+        # fallback (itself age-bounded) is the only answer.
+        if self._in_backoff():
+            logger.debug("CoinGecko fetch for %s suppressed by rate-limit backoff", cache_key)
+            return self._get_cached_from_disk(cache_key)
+
+        return self._fetch_upstream(coin_id, base, quote, cache_key)
+
+    def _fetch_upstream(self, coin_id: str, base: str, quote: str, cache_key: str) -> PriceResult | None:
+        """One upstream simple/price fetch with validation, caching and the
+        failure bookkeeping (#3943 backoff) — split from get_price for the
+        complexity ratchet."""
         vs_currency = quote.lower()
         try:
             import urllib.request
@@ -302,6 +420,7 @@ class CoinGeckoOracle:
                     max_age,
                 )
                 return self._get_cached_from_disk(cache_key)
+            self._note_fetch_success()
             self._cache[cache_key] = result
             self._store_to_disk(cache_key, result)
             return result
@@ -316,7 +435,7 @@ class CoinGeckoOracle:
             AttributeError,
             KeyError,
         ) as e:
-            logger.warning("CoinGecko price fetch failed for %s: %s", cache_key, e)
+            self._note_fetch_failure(cache_key, e)
             # Fall back to on-disk last-known-good cache
             disk_cached = self._get_cached_from_disk(cache_key)
             if disk_cached:
