@@ -480,6 +480,110 @@ class TestSend:
         assert "insufficient Sepolia ETH" in result.output
 
 
+class TestBridgeStatusFallback:
+    """#3939: ``/v1/bridge/status`` is a wallet-service route — a direct
+    exchange port (hub ``:8106``) 404s it while ``wallet_daemon_url``
+    (``:8108``) and the nginx mount serve it. The deposit must fall back
+    to the wallet daemon instead of aborting."""
+
+    def _isolate_config(self, monkeypatch):
+        class _Cfg:
+            wallet_daemon_url = "http://wallet.test:8108"
+            wallet_api_key = None
+
+        monkeypatch.setattr("aitbc_cli.config.get_config", lambda: _Cfg())
+
+    def test_wallet_daemon_serves_bridge_status_when_exchange_lacks_it(self, monkeypatch, rpc_fn):
+        self._isolate_config(monkeypatch)
+        monkeypatch.setattr(
+            prepay_mod,
+            "_fund_wallet_address",
+            lambda ctx, wallet: (BUYER.address, "test-wallet", Path("/tmp/test-wallet.json")),
+        )
+
+        class ExchangeNoBridge:
+            """The :8106 shape — exchange routes only, bridge status 404s."""
+
+            def __init__(self, *_a, **_kw):
+                pass
+
+            def get(self, path):
+                if path == "/api/exchange/nodes":
+                    return {
+                        "nodes": [
+                            {
+                                "address": _short(BUYER.address),
+                                "status": "registered",
+                                "eth_address": _short(BUYER.address),
+                            }
+                        ]
+                    }
+                raise RuntimeError("404 Client Error")
+
+        class WalletBridge:
+            def __init__(self, *_a, **_kw):
+                pass
+
+            def get(self, path):
+                assert path == "/v1/bridge/status"
+                return {"deposit_address": BRIDGE_DEPOSIT}
+
+        monkeypatch.setattr("aitbc_cli.commands.exchange.hub_orders.AITBCHTTPClient", ExchangeNoBridge)
+        monkeypatch.setattr(prepay_mod, "AITBCHTTPClient", WalletBridge)
+        rpc_fn(BASE_RPC)
+        result = CliRunner().invoke(
+            deposit,
+            [
+                "--amount-eth",
+                "0.0002",
+                "--wallet",
+                "test",
+                "--exchange-url",
+                "http://exchange.test:8106",
+                "--eth-rpc-url",
+                "http://rpc.test",
+            ],
+            obj={},
+        )
+        assert result.exit_code == 0, result.output
+        assert "EXCHANGE_DEPOSIT:" in result.output
+
+    def test_both_sources_failing_aborts_with_route_name(self, monkeypatch, rpc_fn):
+        self._isolate_config(monkeypatch)
+        monkeypatch.setattr(
+            prepay_mod,
+            "_fund_wallet_address",
+            lambda ctx, wallet: (BUYER.address, "test-wallet", Path("/tmp/test-wallet.json")),
+        )
+
+        class Dead:
+            def __init__(self, *_a, **_kw):
+                pass
+
+            def get(self, path):
+                raise RuntimeError("connection refused")
+
+        monkeypatch.setattr("aitbc_cli.commands.exchange.hub_orders.AITBCHTTPClient", Dead)
+        monkeypatch.setattr(prepay_mod, "AITBCHTTPClient", Dead)
+        rpc_fn(BASE_RPC)
+        result = CliRunner().invoke(
+            deposit,
+            [
+                "--amount-eth",
+                "0.0002",
+                "--wallet",
+                "test",
+                "--exchange-url",
+                "http://exchange.test:8106",
+                "--eth-rpc-url",
+                "http://rpc.test",
+            ],
+            obj={},
+        )
+        assert result.exit_code != 0
+        assert "/v1/bridge/status" in result.output
+
+
 class TestGuards:
     """PREPAY-1b: sub-wei amounts refuse, malformed chain id takes the
     missing-result path, the broadcast loop is closed."""
