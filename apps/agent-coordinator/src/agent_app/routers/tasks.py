@@ -417,6 +417,7 @@ async def _refund_escrow_after_failed_distribution(task_id: str, escrow_id: str 
         if entry is None or entry.status != EscrowStatus.LOCKED:
             return
         refunded = False
+        unsealed_lock = False
         if state.escrow_rpc is not None:
             from ..services.chain_escrow import make_refund_submitter
 
@@ -425,6 +426,19 @@ async def _refund_escrow_after_failed_distribution(task_id: str, escrow_id: str 
                 await run_blocking(state.payment_escrow.refund, escrow_id, submitter=submitter)
                 refunded = True
                 logger.warning("Refunded escrow %s for undistributed task %s", escrow_id, task_id)
+            except EscrowRPCError as e:
+                # #3931: 425 = the lock tx is accepted but not sealed — the
+                # refund cannot succeed until finality, and neither can the
+                # sweeper's. Pulling expires_at to now here only schedules
+                # the refund for the first post-seal sweep (~60s), which is
+                # exactly the "escrow expired" the miner sees on a task that
+                # needed a seal grace, not a refund.
+                unsealed_lock = e.status_code == _LOCK_NOT_CONFIRMED_STATUS
+                logger.exception(
+                    "Immediate refund failed for escrow %s (task %s); expiring for the sweeper",
+                    escrow_id,
+                    task_id,
+                )
             except Exception:  # noqa: BLE001 - refund failure falls through to expire-now
                 logger.exception(
                     "Immediate refund failed for escrow %s (task %s); expiring for the sweeper",
@@ -432,20 +446,45 @@ async def _refund_escrow_after_failed_distribution(task_id: str, escrow_id: str 
                     task_id,
                 )
         if not refunded:
-            # No chain client, or the refund itself failed — expire now so
-            # the next expire_stale sweep retries promptly instead of
-            # waiting out the full timeout_seconds.
-            now = time.time()
-            if entry.expires_at is None or entry.expires_at > now:
-                entry.expires_at = now
-                await run_blocking(state.payment_escrow.persist_entry, entry)
-                logger.warning(
-                    "Escrow %s for undistributed task %s expired early — refund deferred to the sweeper",
-                    escrow_id,
-                    task_id,
-                )
+            await _defer_expiry_after_failed_refund(entry, escrow_id, task_id, unsealed_lock)
     except Exception:  # noqa: BLE001 - refund containment — never mask the distribution error
         logger.exception("Post-distribution refund path failed for escrow %s (task %s)", escrow_id, task_id)
+
+
+async def _defer_expiry_after_failed_refund(entry: Any, escrow_id: str, task_id: str, unsealed_lock: bool) -> None:
+    """Move ``expires_at`` after a failed immediate refund (#2865/#3931).
+
+    Unsealed lock (425): honor ``task_payment_min_timeout_seconds`` as the
+    seal grace — the entry stays LOCKED through seal + a bounded window
+    and the sweeper refunds only if still unsettled then; never extends
+    past the buyer's own ``expires_at``. Any other failure (or no chain
+    client) keeps expire-now promptness so the next ``expire_stale``
+    sweep retries instead of waiting out the full ``timeout_seconds``.
+    """
+    mgr = state.payment_escrow
+    if mgr is None:
+        return
+    now = time.time()
+    if unsealed_lock:
+        grace_expiry = now + settings.task_payment_min_timeout_seconds
+        if entry.expires_at is None or entry.expires_at > grace_expiry:
+            entry.expires_at = grace_expiry
+            await run_blocking(mgr.persist_entry, entry)
+            logger.warning(
+                "Escrow %s for undistributed task %s: lock unsealed (425) — expiry deferred to %.0f for seal grace",
+                escrow_id,
+                task_id,
+                grace_expiry,
+            )
+        return
+    if entry.expires_at is None or entry.expires_at > now:
+        entry.expires_at = now
+        await run_blocking(mgr.persist_entry, entry)
+        logger.warning(
+            "Escrow %s for undistributed task %s expired early — refund deferred to the sweeper",
+            escrow_id,
+            task_id,
+        )
 
 
 def _entry_lock_sealed(entry: Any) -> bool | None:
