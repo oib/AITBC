@@ -125,6 +125,10 @@
 
 .topo-detail-grid dd {
     margin: 0.15rem 0 0;
+    /* #3962: unbreakable long values (a full 42-char hex address) otherwise
+       overflow the grid track and paint over the neighboring cell. */
+    min-width: 0;
+    overflow-wrap: anywhere;
 }
 
 .topo-cap-bars {
