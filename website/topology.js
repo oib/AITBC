@@ -183,11 +183,19 @@
         });
     }
 
-    function nodeGroup(x, y, cls, label, sub, onClick) {
+    function nodeGroup(x, y, cls, label, sub, onClick, opts) {
+        opts = opts || {};
         var g = svgEl('g', { class: 'topo-node ' + cls, tabindex: '0', role: 'button' });
-        g.appendChild(svgEl('circle', { class: 'topo-node-circle', cx: x, cy: y, r: cls === 'validator' ? 9 : 26 }));
-        g.appendChild(svgEl('text', { class: 'topo-node-label', x: x, y: y + 4 }, label));
-        if (sub) g.appendChild(svgEl('text', { class: 'topo-node-sub', x: x, y: y + (cls === 'validator' ? 20 : 42) }, sub));
+        // #3959: an invisible generous hit circle — the visible validator dot
+        // (r9) was too small to click reliably.
+        if (opts.hitR) g.appendChild(svgEl('circle', { class: 'topo-node-hit', cx: x, cy: y, r: opts.hitR, fill: 'transparent' }));
+        g.appendChild(svgEl('circle', { class: 'topo-node-circle', cx: x, cy: y, r: cls === 'validator' ? 13 : 26 }));
+        // #3959: labels may sit above/below the circle — inside an r9 dot the
+        // address text spilled over it unreadably.
+        var labelY = opts.labelY !== undefined ? opts.labelY : y + 4;
+        var subY = opts.subY !== undefined ? opts.subY : y + (cls === 'validator' ? 20 : 42);
+        g.appendChild(svgEl('text', { class: 'topo-node-label', x: x, y: labelY }, label));
+        if (sub) g.appendChild(svgEl('text', { class: 'topo-node-sub', x: x, y: subY }, sub));
         function activate() { onClick(); }
         g.addEventListener('click', activate);
         g.addEventListener('keydown', function (e) { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); activate(); } });
@@ -247,9 +255,9 @@
             var props_count = props.counts[addr.toLowerCase()] || 0;
             var sub = props.total ? props_count + '/' + props.total + ' blocks' : shortAddr(addr);
             var g = nodeGroup(vx, vy, 'validator', shortAddr(addr), sub, function () {
-                state.selectedIsland = local || centerId;
+                state.selectedValidator = addr;
                 renderDetail();
-            });
+            }, { hitR: 26, labelY: vy - 20, subY: vy + 26 });
             svg.appendChild(g);
             var ip = pos[centerId];
             svg.appendChild(edge(ip.x, ip.y, vx, vy, 'validator-link'));
@@ -267,6 +275,7 @@
             var isHub = isl.local && state.net && state.net.is_hub;
             var g = nodeGroup(p.x, p.y, 'island' + (isHub ? ' hub' : '') + (isl.id === state.selectedIsland ? ' selected' : ''), isl.id, sub, function () {
                 state.selectedIsland = isl.id;
+                state.selectedValidator = null;
                 renderCanvas();
                 renderDetail();
             });
@@ -299,10 +308,46 @@
         }).join('');
     }
 
+    function renderValidatorDetail(vaddr) {
+        var card = el('island-detail-card');
+        var box = el('island-detail');
+        var nameEl = el('island-detail-name');
+        card.hidden = false;
+        var props = proposalCounts();
+        var validators = (state.net && state.net.validators) || [];
+        var v = null;
+        validators.forEach(function (cand) {
+            if (cand && String(cand.address).toLowerCase() === vaddr.toLowerCase()) v = cand;
+        });
+        var n = props.counts[vaddr.toLowerCase()] || 0;
+        var share = props.total ? Math.round((n / props.total) * 100) : 0;
+        // Most recent sealed proposal in the window — the block list carries
+        // heights per proposer, so a silent validator is visible at a glance.
+        var lastHeight = 0;
+        ((state.blocks && state.blocks.blocks) || []).forEach(function (b) {
+            if (b && String(b.proposer || '').toLowerCase() === vaddr.toLowerCase() && b.height > lastHeight) lastHeight = b.height;
+        });
+        var head = state.status && state.status.network && state.status.network.head;
+        nameEl.textContent = '— validator ' + shortAddr(vaddr);
+        var rows = '';
+        rows += '<dt>Address</dt><dd><code>' + escapeHtml(vaddr) + '</code></dd>';
+        if (v && v.stake !== undefined) rows += '<dt>Stake</dt><dd>' + escapeHtml(String(v.stake)) + '</dd>';
+        rows += '<dt>Proposals</dt><dd>' + n + ' of last ' + props.total + ' blocks (' + share + '%)</dd>';
+        if (lastHeight) {
+            rows += '<dt>Most recent proposal</dt><dd>block #' + escapeHtml(String(lastHeight)) +
+                (head && head.height ? ' · ' + escapeHtml(String(head.height - lastHeight)) + ' blocks ago' : '') + '</dd>';
+        } else if (props.total) {
+            rows += '<dt>Most recent proposal</dt><dd><strong>none in the last ' + props.total + ' blocks</strong></dd>';
+        }
+        if (!v) rows += '<dt>Registry</dt><dd>not in the active validator set — observed in block history only</dd>';
+        box.innerHTML = '<dl class="topo-detail-grid">' + rows + '</dl>';
+    }
+
     function renderDetail() {
         var card = el('island-detail-card');
         var box = el('island-detail');
         var nameEl = el('island-detail-name');
+        if (state.selectedValidator) { renderValidatorDetail(state.selectedValidator); return; }
         var iid = state.selectedIsland || localIslandId() || (allIslands()[0] && allIslands()[0].id);
         if (!iid) { card.hidden = true; return; }
         card.hidden = false;
