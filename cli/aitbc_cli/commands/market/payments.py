@@ -113,18 +113,19 @@ def payment(ctx, job_id: str | None, payment_id: str | None):
                     title=f"Payment: {job_id}",
                 )
                 return
-            error(
+            msg = (
                 f"HTTP {status} from coordinator ({detail or 'not authorized'}) and no on-chain escrow found for "
                 f"{job_id} — not a job this wallet can read"
             )
         elif status == 403:
-            error(f"HTTP 403: the stored credential does not own this job's payment ({detail or 'not authorized'}).")
+            msg = f"HTTP 403: the stored credential does not own this job's payment ({detail or 'not authorized'})."
         elif status == 404:
             abort(None, "No payment found (404).")
         elif status is not None:
-            error(f"HTTP {status} from coordinator: {detail or exc}")
+            msg = f"HTTP {status} from coordinator: {detail or exc}"
         else:
-            error(f"Payment query failed: {exc}")
+            msg = f"Payment query failed: {exc}"
+        error(msg)
         raise click.Abort() from exc
     finally:
         client.close()
