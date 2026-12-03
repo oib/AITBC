@@ -179,6 +179,47 @@ def test_release_callback_called() -> None:
     assert entry.tx_hash_release == "release-tx-1"
 
 
+def test_release_clears_unpaid_work_review() -> None:
+    """#3955: a landed release resolves the unpaid-work hold however it got
+    here — the status API must not keep reporting unpaid_work_review on a
+    released row. The flag value survives under *_resolved for audit."""
+    escrow = PaymentEscrow()
+    entry = escrow.create_escrow("task-1", CHAIN_ID, REQUESTER, AGENT, amount=100)
+    escrow.lock(entry.escrow_id)
+    entry.metadata["unpaid_work_review"] = "attested_below_agreed_price"
+    entry.metadata["unpaid_work_flagged_at"] = time.time() - 60
+    entry.metadata["attested_units"] = "7500"
+    entry.metadata["attestation_job_tx_hash"] = "0xattest"
+    released = escrow.release(entry.escrow_id)
+    assert released.status == EscrowStatus.RELEASED
+    assert "unpaid_work_review" not in released.metadata
+    assert "unpaid_work_flagged_at" not in released.metadata
+    assert released.metadata["unpaid_work_review_resolved"] == "attested_below_agreed_price"
+    # evidence keys stay — they are the audit trail, not the hold
+    assert released.metadata["attested_units"] == "7500"
+    assert released.metadata["attestation_job_tx_hash"] == "0xattest"
+
+
+def test_release_without_review_flag_adds_no_resolved_marker() -> None:
+    escrow = PaymentEscrow()
+    entry = escrow.create_escrow("task-1", CHAIN_ID, REQUESTER, AGENT, amount=100)
+    escrow.lock(entry.escrow_id)
+    released = escrow.release(entry.escrow_id)
+    assert "unpaid_work_review_resolved" not in released.metadata
+
+
+def test_release_clears_sweep_flag_values_too() -> None:
+    """#3955: any unpaid_work_review value is an unresolved hold — release
+    resolves attested_release_failing / probe flags the same way."""
+    escrow = PaymentEscrow()
+    entry = escrow.create_escrow("task-1", CHAIN_ID, REQUESTER, AGENT, amount=100)
+    escrow.lock(entry.escrow_id)
+    entry.metadata["unpaid_work_review"] = "attested_release_failing"
+    released = escrow.release(entry.escrow_id)
+    assert "unpaid_work_review" not in released.metadata
+    assert released.metadata["unpaid_work_review_resolved"] == "attested_release_failing"
+
+
 # ---------------------------------------------------------------------------
 # refund
 # ---------------------------------------------------------------------------

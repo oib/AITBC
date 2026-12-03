@@ -871,6 +871,9 @@ def get_escrow_status(
             # delivered and the buyer never attested — the never-attest
             # unpaid-work shape, flagged for operator review.
             "unpaid_work_review": entry.metadata.get("unpaid_work_review"),
+            # #3955: a landed release resolves the hold — the cleared flag
+            # value stays visible here as the historic marker.
+            "unpaid_work_review_resolved": entry.metadata.get("unpaid_work_review_resolved"),
             "result_delivered_at": entry.metadata.get("result_delivered_at"),
             # Verified attestation (sweep/admin paths only) vs the buyer's
             # unverified task_attest message claim — kept distinct so a
@@ -1708,6 +1711,7 @@ def get_task_escrow(
             "reinvest_stake_id": entry.metadata.get("reinvest_stake_id"),
             "reinvest_amount": entry.metadata.get("reinvest_amount"),
             "unpaid_work_review": entry.metadata.get("unpaid_work_review"),
+            "unpaid_work_review_resolved": entry.metadata.get("unpaid_work_review_resolved"),
             "result_delivered_at": entry.metadata.get("result_delivered_at"),
             "attestation_job_tx_hash": entry.metadata.get("attestation_job_tx_hash"),
             "attestation_claimed_job_tx_hash": entry.metadata.get("attestation_claimed_job_tx_hash"),

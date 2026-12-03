@@ -391,6 +391,15 @@ class PaymentEscrow:
             current.tx_hash_release = tx_hash
             current.status = EscrowStatus.RELEASED
             current.released_at = time.time()
+            # #3955: unpaid_work_review marks an unresolved hold — a landed
+            # release resolves it however it got here (attestation sweep,
+            # /complete, operator settle). Evidence keys (attested_units,
+            # attestation_job_tx_hash) stay; the flag value is kept under
+            # unpaid_work_review_resolved so the audit trail survives.
+            cleared = current.metadata.pop("unpaid_work_review", None)
+            if cleared is not None:
+                current.metadata.pop("unpaid_work_flagged_at", None)
+                current.metadata["unpaid_work_review_resolved"] = cleared
             self._persist(current)
             logger.info("Released escrow %s (tx=%s)", escrow_id, current.tx_hash_release)
 
