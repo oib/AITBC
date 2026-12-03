@@ -507,7 +507,10 @@ def backfill_settlement_legs(session: Any, record: Escrow) -> bool:
 
 def _apply_backfilled_legs(session: Any, record: Escrow, legs: dict[str, Any]) -> bool:
     record.released_amount = legs["released_amount"]
-    record.refunded_amount = legs["refunded_amount"]
+    # #3980: the legs sums initialise at 0 — a released row with no refund
+    # leg must keep refunded_amount NULL (the "unmarked" shape the change
+    # pass scans for), not adopt the empty sum as a real mark.
+    record.refunded_amount = legs["refunded_amount"] if legs["refund_tx_hash"] else None
     if not record.release_tx_hash and legs["release_tx_hash"]:
         record.release_tx_hash = legs["release_tx_hash"]
     if not record.refund_tx_hash and legs["refund_tx_hash"]:
@@ -877,7 +880,8 @@ class EscrowManager:
                 released_at=legs.get("released_at"),
                 refunded_at=legs.get("refunded_at"),
                 released_amount=legs.get("released_amount"),
-                refunded_amount=legs.get("refunded_amount"),
+                # #3980: no refund leg → NULL, not the zero-initialised sum.
+                refunded_amount=(legs.get("refunded_amount") if legs.get("refund_tx_hash") else None),
                 # ``job_tx_hash`` is the software_job proof of work, not the
                 # settlement; the release hash belongs in its own column.
                 release_tx_hash=legs.get("release_tx_hash"),
