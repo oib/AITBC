@@ -81,11 +81,13 @@ class WalletDaemonClient:
 
     def _get_http_client(self) -> AITBCHTTPClient:
         """Create HTTP client with appropriate settings"""
+        from ..config import _resolve_wallet_api_key
+
         return AITBCHTTPClient(
             base_url=self.base_url,
             timeout=self.timeout,
             headers={"Content-Type": "application/json"},
-            api_key=getattr(self.config, "wallet_api_key", None),
+            api_key=_resolve_wallet_api_key(self.config),
         )
 
     def is_available(self) -> bool:
@@ -162,10 +164,13 @@ class WalletDaemonClient:
                 )
             return wallets
         except NetworkError as e:
-            error(f"Failed to list daemon wallets: {str(e)}")
+            # #3970: the caller (DualModeWalletAdapter) degrades to file
+            # wallets and prints the failure itself — logging here keeps the
+            # signal without the duplicate stderr line.
+            logger.warning("Failed to list daemon wallets: %s", e)
             raise
         except _DAEMON_ERRORS as e:
-            error(f"Error listing wallets: {str(e)}")
+            logger.warning("Error listing wallets: %s", e)
             raise
 
     def get_wallet_info(self, wallet_id: str) -> WalletInfo | None:
