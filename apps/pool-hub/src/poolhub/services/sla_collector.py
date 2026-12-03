@@ -690,6 +690,9 @@ class SLACollector:
             if not ids:
                 break
             await self.db.execute(delete(model).where(model.id.in_(ids)))
+            # #3898: commit per batch — without it the whole retention sweep
+            # ran as one transaction holding locks until the final commit.
+            await self.db.commit()
             total += len(ids)
         return total
 

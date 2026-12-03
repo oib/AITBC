@@ -32,11 +32,32 @@ class _ScalarResult:
     def scalar_one_or_none(self) -> Any:
         return self._rows[0] if self._rows else None
 
+    def scalar_one(self) -> Any:
+        assert len(self._rows) == 1, f"scalar_one() got {len(self._rows)} rows"
+        return self._rows[0]
+
     def scalars(self) -> _ScalarResult:
         return self
 
     def all(self) -> list[Any]:
         return list(self._rows)
+
+
+class _AsyncScalarStream:
+    """Async-iterable stand-in for ``AsyncResult.scalars()`` (#3898)."""
+
+    def __init__(self, rows: list[Any]) -> None:
+        self._rows = rows
+
+    def scalars(self) -> _AsyncScalarStream:
+        return self
+
+    def __aiter__(self):
+        async def _gen():
+            for row in self._rows:
+                yield row
+
+        return _gen()
 
 
 def _entity(stmt: Any) -> Any:
@@ -114,6 +135,12 @@ class FakeSession:
             return self._payout_result(params)
 
         return _ScalarResult([])
+
+    async def stream(self, stmt: Any, *, execution_options: Any = None, **kw: Any) -> _AsyncScalarStream:
+        # #3898: AsyncSession.stream() used by _verified_shares_by_epoch —
+        # the fake buffers the same rows execute() would return.
+        result = await self.execute(stmt)
+        return _AsyncScalarStream(result.all())
 
     @staticmethod
     def _share_matches(share: RewardShare, params: dict[str, Any]) -> bool:

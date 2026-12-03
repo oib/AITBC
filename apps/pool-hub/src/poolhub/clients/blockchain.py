@@ -24,7 +24,7 @@ import os
 from datetime import UTC, datetime, timedelta
 from typing import Any
 
-from sqlalchemy import func, select
+from sqlalchemy import and_, delete, func, or_, select
 from sqlalchemy.exc import IntegrityError, SQLAlchemyError
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -43,7 +43,7 @@ from aitbc.rewards import (
 )
 from aitbc.utils.units import DEFAULT_TX_FEE_UNITS
 
-from ..models import Miner, RewardPayout, RewardShare
+from ..models import Miner, RewardPayout, RewardShare, RewardShareEvidence
 from ..services.reward_shares import VERIFIED_CHAIN_SOURCE
 
 logger = logging.getLogger(__name__)
@@ -65,6 +65,16 @@ DEFAULT_FINALITY_CONFIRMATIONS = 3
 # the account nonce, so a large epoch must be paid over several cycles —
 # the remainder is simply claimed next run (claims dedupe per miner+epoch).
 DEFAULT_MAX_SUBMISSIONS_PER_CYCLE = 12
+# #3898: reward_shares/reward_payouts/reward_share_evidence have no retention
+# — every scheduler cycle used to scan them in full. Epochs this many
+# finalized epochs behind ``latest_payable`` are purged once every
+# shareholder holds a terminal payout row (see
+# ``_purge_settled_reward_epochs``). 1000 epochs ≈ days of chain at the
+# 1000-block epoch length — far past any reconcile horizon.
+DEFAULT_REWARD_RETENTION_EPOCHS = 1000
+# Rows streamed per chunk when scanning reward_shares for a distribution
+# run — bounds the per-cycle result materialization.
+_REWARD_SCAN_CHUNK = 1000
 
 
 class _LookupUnknown:
@@ -137,6 +147,7 @@ class PoolHubBlockchainClient:
         reconcile_min_age_seconds: float = DEFAULT_RECONCILE_MIN_AGE_SECONDS,
         max_reconcile_attempts: int = DEFAULT_MAX_RECONCILE_ATTEMPTS,
         max_submissions_per_cycle: int = DEFAULT_MAX_SUBMISSIONS_PER_CYCLE,
+        retention_epochs: int = DEFAULT_REWARD_RETENTION_EPOCHS,
     ) -> None:
         self._rpc = BlockchainRPCClient(rpc_url=rpc_url, api_key=api_key)
         self._chain_id = chain_id
@@ -148,6 +159,7 @@ class PoolHubBlockchainClient:
         self._reconcile_min_age_seconds = reconcile_min_age_seconds
         self._max_reconcile_attempts = max_reconcile_attempts
         self._max_submissions_per_cycle = max_submissions_per_cycle
+        self._retention_epochs = retention_epochs
 
     @property
     def chain_id(self) -> str:
@@ -333,6 +345,11 @@ class PoolHubBlockchainClient:
         latest_payable = calculate_epoch_number(block_height) - 1
         if latest_payable < 0:
             return []
+
+        # #3898: retention first — settled epochs this far behind are
+        # deleted (shares + payouts + evidence together) so the scans
+        # below stay bounded instead of growing with chain age.
+        await self._purge_settled_reward_epochs(session, latest_payable)
 
         # One read for the whole run: verified shares grouped by epoch, then
         # every finalized epoch with shares is paid in order. Iterating all
@@ -599,34 +616,30 @@ class PoolHubBlockchainClient:
         """Verified share rows for this chain, grouped epoch -> miner -> shares.
 
         Only ``verified=True`` rows count — the in-memory RewardPolicy
-        ledger feeds nothing here. One query per distribution run; epochs
-        that are not yet finalized are filtered by the caller.
+        ledger feeds nothing here. One streamed read per distribution run;
+        epochs that are not yet finalized are filtered by the caller.
+        #3898: rows stream in ``_REWARD_SCAN_CHUNK`` batches instead of one
+        unbounded fetchall — the retention purge bounds how far back the
+        scan reaches.
         """
-        rows = (
-            (
-                await session.execute(
-                    select(RewardShare).where(
-                        RewardShare.chain_id == self._chain_id,
-                        RewardShare.verified.is_(True),
-                        # Payout-side source allowlist (#3058 respin): only
-                        # shares written by the verified-chain feed count.
-                        # record_verified_share accepts a caller-chosen
-                        # ``source`` tag; without this filter a feed bug
-                        # (or a future caller) could mint payout-eligible
-                        # rows under an unvetted source.
-                        RewardShare.source == VERIFIED_CHAIN_SOURCE,
-                        # #3221: shares voided at deregistration belong to
-                        # the deleted registration — a re-registered id
-                        # must not collect them.
-                        RewardShare.voided.is_(False),
-                    )
-                )
-            )
-            .scalars()
-            .all()
+        stmt = select(RewardShare).where(
+            RewardShare.chain_id == self._chain_id,
+            RewardShare.verified.is_(True),
+            # Payout-side source allowlist (#3058 respin): only
+            # shares written by the verified-chain feed count.
+            # record_verified_share accepts a caller-chosen
+            # ``source`` tag; without this filter a feed bug
+            # (or a future caller) could mint payout-eligible
+            # rows under an unvetted source.
+            RewardShare.source == VERIFIED_CHAIN_SOURCE,
+            # #3221: shares voided at deregistration belong to
+            # the deleted registration — a re-registered id
+            # must not collect them.
+            RewardShare.voided.is_(False),
         )
+        result = await session.stream(stmt, execution_options={"yield_per": _REWARD_SCAN_CHUNK})
         by_epoch: dict[int, dict[str, int]] = {}
-        for row in rows:
+        async for row in result.scalars():
             # Belt and braces: the SQL filter is the guarantee, this guards
             # against a driver/dialect quirk ever returning unverified rows.
             if not row.verified:
@@ -634,6 +647,109 @@ class PoolHubBlockchainClient:
             epoch = by_epoch.setdefault(int(row.epoch_number), {})
             epoch[row.miner_id] = epoch.get(row.miner_id, 0) + int(row.shares)
         return by_epoch
+
+    async def _purge_settled_reward_epochs(self, session: AsyncSession, latest_payable: int) -> int:
+        """Delete reward history for epochs settled past the retention floor.
+
+        #3898: ``reward_shares``/``reward_payouts``/``reward_share_evidence``
+        had no retention, so every scheduler cycle scanned them in full.
+        An epoch is purgeable only when ALL of these hold:
+
+        - ``epoch_number <= latest_payable - retention_epochs`` — comfortably
+          finalized, far beyond any reconcile horizon;
+        - it has at least one payout row — epochs skipped by the per-cycle
+          submission cap (or otherwise never processed) have shares but no
+          payouts and must NOT be forgotten, or owed rewards would vanish;
+        - no live payout remains — 'pending'/'failed' (non-voided) and
+          retry-eligible 'retry' rows are still owed chain-side attention;
+        - every qualifying shareholder holds a payout row — a pair with no
+          row is payable-by-absence, so coverage must be complete before
+          the evidence replay guard is dropped with the shares.
+
+        Shares, payouts and evidence are deleted together: keeping the
+        evidence rows would let a replayed ``evidence_tx_hash`` re-register
+        shares for a forgotten epoch and pay it a second time.
+        """
+        floor = latest_payable - self._retention_epochs
+        if floor < 0:
+            return 0
+        live_payout = and_(
+            RewardPayout.voided.is_(False),
+            or_(
+                RewardPayout.status.in_(("pending", "failed")),
+                and_(
+                    RewardPayout.status == "retry",
+                    func.coalesce(RewardPayout.reconcile_attempts, 0) < self._max_reconcile_attempts,
+                ),
+            ),
+        )
+        live_epochs = (
+            select(RewardPayout.epoch_number)
+            .where(
+                RewardPayout.chain_id == self._chain_id,
+                RewardPayout.epoch_number <= floor,
+                live_payout,
+            )
+            .distinct()
+        )
+        settled_epochs = (
+            select(RewardPayout.epoch_number)
+            .where(
+                RewardPayout.chain_id == self._chain_id,
+                RewardPayout.epoch_number <= floor,
+                RewardPayout.epoch_number.not_in(live_epochs),
+            )
+            .group_by(RewardPayout.epoch_number)
+        )
+        candidates = (await session.execute(settled_epochs)).scalars().all()
+        purged = 0
+        for epoch in candidates:
+            share_miners = (
+                await session.execute(
+                    select(func.count(func.distinct(RewardShare.miner_id))).where(
+                        RewardShare.chain_id == self._chain_id,
+                        RewardShare.epoch_number == epoch,
+                        RewardShare.verified.is_(True),
+                        RewardShare.source == VERIFIED_CHAIN_SOURCE,
+                        RewardShare.voided.is_(False),
+                    )
+                )
+            ).scalar_one()
+            payout_miners = (
+                await session.execute(
+                    select(func.count(func.distinct(RewardPayout.miner_id))).where(
+                        RewardPayout.chain_id == self._chain_id,
+                        RewardPayout.epoch_number == epoch,
+                    )
+                )
+            ).scalar_one()
+            if payout_miners < share_miners:
+                # A shareholder never received even a terminal row — the
+                # pair is payable-by-absence; keep the whole epoch.
+                continue
+            await session.execute(
+                delete(RewardShare).where(
+                    RewardShare.chain_id == self._chain_id,
+                    RewardShare.epoch_number == epoch,
+                )
+            )
+            await session.execute(
+                delete(RewardShareEvidence).where(
+                    RewardShareEvidence.chain_id == self._chain_id,
+                    RewardShareEvidence.epoch_number == epoch,
+                )
+            )
+            await session.execute(
+                delete(RewardPayout).where(
+                    RewardPayout.chain_id == self._chain_id,
+                    RewardPayout.epoch_number == epoch,
+                )
+            )
+            purged += 1
+        if purged:
+            await session.commit()
+            logger.info("Reward retention purged %d settled epoch(s) at/below %s", purged, floor)
+        return purged
 
     async def _pay_claim(
         self,

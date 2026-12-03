@@ -67,9 +67,13 @@ def client(monkeypatch):
     app.dependency_overrides[deps.db_session_dep] = _session_dep
     app.dependency_overrides[deps.redis_dep] = _redis_dep
     monkeypatch.setattr(health_router, "MinerRepository", _repo_factory)
+    # #3898: the miners_online TTL cache is module state — each test must
+    # start cold or a warm entry masks the injected failure.
+    health_router._miners_online_cache = None
     try:
         yield TestClient(app, raise_server_exceptions=False), state
     finally:
+        health_router._miners_online_cache = None
         app.dependency_overrides.clear()
 
 

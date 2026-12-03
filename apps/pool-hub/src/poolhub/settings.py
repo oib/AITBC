@@ -123,6 +123,10 @@ class Settings(ServiceSettings):
     # nonces further ahead of the account nonce, so larger epochs are paid
     # over several cycles.
     reward_max_submissions_per_cycle: int = Field(default=12)
+    # #3898: reward_shares/reward_payouts/reward_share_evidence retention —
+    # epochs this many finalized epochs behind latest_payable are purged
+    # once fully settled (every shareholder holds a terminal payout row).
+    reward_retention_epochs: int = Field(default=1000, ge=1)
     # Single-writer pin for multi-replica deployments. hub and hub1 both run
     # pool-hub; the DB advisory lock only excludes replicas sharing the
     # payout database. When pool-hub instances use per-node databases, set

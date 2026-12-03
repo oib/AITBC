@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import time
 from typing import Annotated
 
 from aitbc.aitbc_logging import get_logger
@@ -28,6 +29,13 @@ _OPS_ERRORS = (SQLAlchemyError, RedisError, OSError, TimeoutError)
 # prefix="/v1" while the include added nothing, which is the one combination that
 # leaves /health returning 404.
 router = APIRouter(tags=["health"])
+
+# #3898: /health is rate-limit exempt, so every probe used to pay an
+# O(miners) list_active_miners scan. Cache the last successful count for a
+# short window — failures are never cached (a stale "ok" must not mask an
+# outage, and the gauge keeps its last real value either way).
+_MINERS_ONLINE_TTL_S = 15.0
+_miners_online_cache: tuple[float, int] | None = None
 
 
 @router.get("/health", response_model=HealthResponse, summary="Pool Hub health status")
@@ -67,16 +75,22 @@ async def health_endpoint(
     # no body, in exactly the outage this endpoint exists to describe (V23-96).
     miners_online: int | None = None
     miners_error: str | None = None
-    try:
-        active_miners = await MinerRepository(session, redis).list_active_miners()
-    except _OPS_ERRORS as exc:
-        miners_error = "miners_query_failed"
-        logger.warning("health miners probe failed: %s", exc)
+    global _miners_online_cache
+    now = time.monotonic()
+    if _miners_online_cache is not None and now - _miners_online_cache[0] < _MINERS_ONLINE_TTL_S:
+        miners_online = _miners_online_cache[1]
     else:
-        miners_online = len(active_miners)
-        # Only on success: setting the gauge to 0 on failure is indistinguishable
-        # from every miner having left.
-        miners_online_gauge.set(miners_online)  # noqa: unawaited-async — prometheus Gauge.set() is synchronous
+        try:
+            active_miners = await MinerRepository(session, redis).list_active_miners()
+        except _OPS_ERRORS as exc:
+            miners_error = "miners_query_failed"
+            logger.warning("health miners probe failed: %s", exc)
+        else:
+            miners_online = len(active_miners)
+            _miners_online_cache = (now, miners_online)
+            # Only on success: setting the gauge to 0 on failure is
+            # indistinguishable from every miner having left.
+            miners_online_gauge.set(miners_online)  # noqa: unawaited-async — prometheus Gauge.set() is synchronous
 
     healthy = db_ok and redis_ok and miners_error is None
     if not healthy:

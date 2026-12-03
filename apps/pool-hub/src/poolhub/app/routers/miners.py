@@ -13,10 +13,19 @@ from aitbc.auth import APIKeyAuthenticator
 from fastapi import APIRouter, Depends, HTTPException, status
 from pydantic import BaseModel, Field, field_validator
 from redis.asyncio import Redis
-from sqlalchemy import select, update
+from sqlalchemy import delete, select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from ...models import Miner, RewardPayout, RewardShare
+from ...models import (
+    Feedback,
+    Miner,
+    MinerStatus,
+    RewardPayout,
+    RewardShare,
+    ServiceConfig,
+    SLAMetric,
+    SLAViolation,
+)
 from ...repositories.miner_repository import MinerRepository
 from ...settings import settings
 from ...storage.redis_keys import RedisKeys
@@ -276,6 +285,11 @@ async def deregister_miner(
     region = miner.region
     await session.execute(update(RewardShare).where(RewardShare.miner_id == miner_id).values(voided=True))
     await session.execute(update(RewardPayout).where(RewardPayout.miner_id == miner_id).values(voided=True))
+    # #3898: bulk-delete the cascade children first — session.delete(miner)
+    # would otherwise ORM-load every SLA metric/violation/feedback row
+    # (~26k for a long-lived miner) just to delete them.
+    for child in (MinerStatus, Feedback, ServiceConfig, SLAMetric, SLAViolation):
+        await session.execute(delete(child).where(child.miner_id == miner_id))
     await session.delete(miner)
     await session.commit()
     # Drop the Redis ranking/hash copies immediately instead of waiting out
