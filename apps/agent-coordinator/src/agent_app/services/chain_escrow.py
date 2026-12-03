@@ -127,7 +127,7 @@ class ChainEscrowClient:
         return data
 
     def node_chain_info(self) -> dict[str, Any]:
-        """``GET /proposer`` — the escrow node's primary ``chain_id`` and ``supported_chains``.
+        """``GET /rpc/proposer`` — the escrow node's primary ``chain_id`` and ``supported_chains``.
 
         The create route always settles on the node's primary chain
         (``_chain_id()`` — it takes no ``chain_id``), so this answer is the
@@ -135,18 +135,18 @@ class ChainEscrowClient:
         actually addresses (#3394).
         """
         try:
-            response = self._client.get("/proposer", timeout=10.0)
+            response = self._client.get("/rpc/proposer", timeout=10.0)
         except httpx.HTTPError as e:
-            raise EscrowRPCError(f"escrow RPC /proposer unreachable: {e}") from e
+            raise EscrowRPCError(f"escrow RPC /rpc/proposer unreachable: {e}") from e
         if response.status_code >= 400:
             raise EscrowRPCError(
-                f"escrow RPC /proposer returned {response.status_code}: {response.text[:300]}",
+                f"escrow RPC /rpc/proposer returned {response.status_code}: {response.text[:300]}",
                 status_code=response.status_code,
             )
         try:
             data = response.json()
         except ValueError as e:
-            raise EscrowRPCError("escrow RPC /proposer returned non-JSON response") from e
+            raise EscrowRPCError("escrow RPC /rpc/proposer returned non-JSON response") from e
         return data if isinstance(data, dict) else {}
 
     def create(

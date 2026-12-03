@@ -192,3 +192,20 @@ class TestCreateCarriesChainId:
         submitter = make_lock_submitter(client, "t2", {"nonce": 1}, "0xsig")
         submitter(NODE_CHAIN, "0xB", "0xA", 100)
         assert seen.get("chain_id") == NODE_CHAIN
+
+
+class TestNodeChainInfoPath:
+    """#3929: the escrow node's chain-info route lives under /rpc — a bare
+    ``GET /proposer`` 404s on blockchain-rpc (live S54 failure 2026-12-03)."""
+
+    def test_node_chain_info_hits_rpc_proposer(self):
+        seen: dict = {}
+
+        def handler(request: httpx.Request) -> httpx.Response:
+            seen["path"] = request.url.path
+            return httpx.Response(200, json={"chain_id": NODE_CHAIN, "supported_chains": [NODE_CHAIN]})
+
+        client = ChainEscrowClient("http://escrow.test", transport=httpx.MockTransport(handler))
+        info = client.node_chain_info()
+        assert seen["path"] == "/rpc/proposer"
+        assert info["chain_id"] == NODE_CHAIN
