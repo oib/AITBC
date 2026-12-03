@@ -54,8 +54,14 @@ async def session_factory():
     await engine.dispose()
 
 
-def _client(retention_epochs: int = 1000) -> PoolHubBlockchainClient:
-    return PoolHubBlockchainClient(retention_epochs=retention_epochs)
+def _client(
+    retention_epochs: int = 1000,
+    evidence_retention_epochs: int = 10000,
+) -> PoolHubBlockchainClient:
+    return PoolHubBlockchainClient(
+        retention_epochs=retention_epochs,
+        evidence_retention_epochs=evidence_retention_epochs,
+    )
 
 
 def _share(miner_id: str, epoch: int, *, voided: bool = False, verified: bool = True) -> RewardShare:
@@ -123,9 +129,11 @@ class TestVerifiedSharesStreaming:
 
 class TestSettledEpochPurge:
     @pytest.mark.asyncio
-    async def test_settled_epoch_is_fully_purged(self, session_factory):
-        """Epoch 5: two shareholders, both 'paid' — shares, payouts AND
-        evidence rows all disappear."""
+    async def test_settled_epoch_purges_shares_payouts_but_keeps_evidence(self, session_factory):
+        """Epoch 5: two shareholders, both 'paid' — shares and payouts
+        disappear, but evidence rows STAY: they are the #3216 replay
+        guard, and deleting them would let a replayed evidence_tx_hash
+        re-register shares and pay the epoch a second time."""
         async with session_factory() as s:
             s.add(_share("m1", 5))
             s.add(_share("m2", 5))
@@ -146,7 +154,82 @@ class TestSettledEpochPurge:
                 await s.execute(
                     select(func.count()).select_from(RewardShareEvidence).where(RewardShareEvidence.epoch_number == 5)
                 )
+            ).scalar_one() == 2
+
+    @pytest.mark.asyncio
+    async def test_coverage_is_set_difference_not_count(self, session_factory):
+        """Validator counter-example: shares={m1}, payouts={m2(voided)}.
+        The old count check saw 1 payout miner vs 1 share miner and
+        purged — forgetting m1's owed reward. Set difference sees m1 has
+        no payout row → epoch survives."""
+        async with session_factory() as s:
+            s.add(_share("m1", 5))
+            s.add(_payout("m2", 5, "paid", voided=True))
+            await s.commit()
+
+        async with session_factory() as s:
+            purged = await _client(retention_epochs=2)._purge_settled_reward_epochs(s, latest_payable=10)
+
+        assert purged == 0
+        async with session_factory() as s:
+            assert await _counts(s, RewardShare, epoch=5) == 1
+            assert await _counts(s, RewardPayout, epoch=5) == 1
+
+    @pytest.mark.asyncio
+    async def test_payout_for_non_share_miner_does_not_cover(self, session_factory):
+        """m2's terminal payout must not count toward m1's coverage —
+        only a payout row for m1 itself settles m1's pair."""
+        async with session_factory() as s:
+            s.add(_share("m1", 5))
+            s.add(_share("m2", 5))
+            s.add(_payout("m2", 5, "paid"))
+            await s.commit()
+
+        async with session_factory() as s:
+            purged = await _client(retention_epochs=2)._purge_settled_reward_epochs(s, latest_payable=10)
+
+        assert purged == 0
+        async with session_factory() as s:
+            assert await _counts(s, RewardShare, epoch=5) == 2
+
+    @pytest.mark.asyncio
+    async def test_evidence_purges_only_past_deeper_floor(self, session_factory):
+        """Evidence for a purged epoch survives the share floor but is
+        dropped once it passes the deeper evidence floor — while evidence
+        for an epoch whose shares survive is kept regardless of age."""
+        async with session_factory() as s:
+            # Epoch 5: settled + purged at floor 8 (latest_payable=10,
+            # retention=2) — its evidence stays until evidence_floor.
+            s.add(_share("m1", 5))
+            s.add(_evidence("m1", 5))
+            s.add(_payout("m1", 5, "paid"))
+            # Epoch 6: shares but NO payouts — never purgeable; its
+            # evidence must survive even past the evidence floor.
+            s.add(_share("m2", 6))
+            s.add(_evidence("m2", 6))
+            await s.commit()
+
+        async with session_factory() as s:
+            # evidence_retention=4 → evidence_floor = 10-4 = 6: epoch 5's
+            # evidence (shares gone) drops, epoch 6's stays (shares live).
+            purged = await _client(retention_epochs=2, evidence_retention_epochs=4)._purge_settled_reward_epochs(
+                s, latest_payable=10
+            )
+
+        assert purged == 1
+        async with session_factory() as s:
+            assert await _counts(s, RewardShare, epoch=5) == 0
+            assert (
+                await s.execute(
+                    select(func.count()).select_from(RewardShareEvidence).where(RewardShareEvidence.epoch_number == 5)
+                )
             ).scalar_one() == 0
+            assert (
+                await s.execute(
+                    select(func.count()).select_from(RewardShareEvidence).where(RewardShareEvidence.epoch_number == 6)
+                )
+            ).scalar_one() == 1
+            assert await _counts(s, RewardShare, epoch=6) == 1
 
     @pytest.mark.asyncio
     async def test_epoch_with_live_payout_is_kept(self, session_factory):

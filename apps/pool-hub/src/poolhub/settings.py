@@ -127,6 +127,11 @@ class Settings(ServiceSettings):
     # epochs this many finalized epochs behind latest_payable are purged
     # once fully settled (every shareholder holds a terminal payout row).
     reward_retention_epochs: int = Field(default=1000, ge=1)
+    # #3898 respin: reward_share_evidence is the replay guard for purged
+    # epochs — it must outlive shares+payouts. Effective floor is
+    # max(this, reward_retention_epochs + 1); epochs whose shares survive
+    # keep their evidence regardless of age.
+    reward_evidence_retention_epochs: int = Field(default=10000, ge=1)
     # Single-writer pin for multi-replica deployments. hub and hub1 both run
     # pool-hub; the DB advisory lock only excludes replicas sharing the
     # payout database. When pool-hub instances use per-node databases, set

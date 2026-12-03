@@ -155,6 +155,42 @@ class TestEvidenceIdempotency:
         assert len(replay_session.shares) == 1
 
     @pytest.mark.asyncio
+    async def test_replay_after_share_purge_is_settled_noop(self, payout_session):
+        """#3898 respin: the retention purge deletes shares+payouts but keeps
+        evidence as the replay guard. A replayed feed call for a purged
+        epoch must resolve as a no-op (transient, voided snapshot) — not
+        RuntimeError, and it must NOT recreate the share row (that would
+        make the epoch payable-by-absence = double pay)."""
+        session = payout_session
+        await record_verified_share(session, **_kwargs(EVIDENCE_A, shares=10))
+        assert len(session.shares) == 1
+
+        # Simulate the purge: shares+payouts gone, evidence retained.
+        session.shares.clear()
+
+        row = await record_verified_share(session, **_kwargs(EVIDENCE_A, shares=10))
+
+        assert row.voided is True
+        assert row.evidence_tx_hash == EVIDENCE_A
+        # No share row recreated, no second evidence row.
+        assert len(session.shares) == 0
+        assert len(session.evidence) == 1
+
+    @pytest.mark.asyncio
+    async def test_conflicting_replay_after_purge_still_rejected(self, payout_session):
+        """The guard still fails closed post-purge: same hash + different
+        payload is a ValueError even when the share row is gone."""
+        session = payout_session
+        await record_verified_share(session, **_kwargs(EVIDENCE_A, shares=10))
+        session.shares.clear()
+
+        with pytest.raises(ValueError, match="already recorded"):
+            await record_verified_share(session, **_kwargs(EVIDENCE_A, shares=11))
+
+        assert len(session.shares) == 0
+        assert len(session.evidence) == 1
+
+    @pytest.mark.asyncio
     async def test_payout_view_counts_each_evidence_once(self, payout_session):
         """End-to-end shape: a retried feed call cannot inflate the payout math."""
         client = PoolHubBlockchainClient(signer_address=SIGNER_ADDRESS, signer_private_key=SIGNER_KEY)

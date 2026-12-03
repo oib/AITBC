@@ -25,6 +25,7 @@ from datetime import UTC, datetime, timedelta
 from typing import Any
 
 from sqlalchemy import and_, delete, func, or_, select
+from sqlalchemy.engine import CursorResult
 from sqlalchemy.exc import IntegrityError, SQLAlchemyError
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -72,6 +73,13 @@ DEFAULT_MAX_SUBMISSIONS_PER_CYCLE = 12
 # ``_purge_settled_reward_epochs``). 1000 epochs ≈ days of chain at the
 # 1000-block epoch length — far past any reconcile horizon.
 DEFAULT_REWARD_RETENTION_EPOCHS = 1000
+# #3898 respin: reward_share_evidence is the #3216 replay guard — it must
+# outlive the shares+payouts it guards or a replayed evidence_tx_hash would
+# re-register shares for a forgotten epoch and pay it twice. Evidence rows
+# are tiny (one per attestation), so they get a much deeper floor: 10x the
+# share/payout retention. Effective floor is max(this, retention+1) so
+# evidence can never be deleted while its epoch's shares still exist.
+DEFAULT_REWARD_EVIDENCE_RETENTION_EPOCHS = 10000
 # Rows streamed per chunk when scanning reward_shares for a distribution
 # run — bounds the per-cycle result materialization.
 _REWARD_SCAN_CHUNK = 1000
@@ -148,6 +156,7 @@ class PoolHubBlockchainClient:
         max_reconcile_attempts: int = DEFAULT_MAX_RECONCILE_ATTEMPTS,
         max_submissions_per_cycle: int = DEFAULT_MAX_SUBMISSIONS_PER_CYCLE,
         retention_epochs: int = DEFAULT_REWARD_RETENTION_EPOCHS,
+        evidence_retention_epochs: int = DEFAULT_REWARD_EVIDENCE_RETENTION_EPOCHS,
     ) -> None:
         self._rpc = BlockchainRPCClient(rpc_url=rpc_url, api_key=api_key)
         self._chain_id = chain_id
@@ -160,6 +169,7 @@ class PoolHubBlockchainClient:
         self._max_reconcile_attempts = max_reconcile_attempts
         self._max_submissions_per_cycle = max_submissions_per_cycle
         self._retention_epochs = retention_epochs
+        self._evidence_retention_epochs = evidence_retention_epochs
 
     @property
     def chain_id(self) -> str:
@@ -651,9 +661,9 @@ class PoolHubBlockchainClient:
     async def _purge_settled_reward_epochs(self, session: AsyncSession, latest_payable: int) -> int:
         """Delete reward history for epochs settled past the retention floor.
 
-        #3898: ``reward_shares``/``reward_payouts``/``reward_share_evidence``
-        had no retention, so every scheduler cycle scanned them in full.
-        An epoch is purgeable only when ALL of these hold:
+        #3898: ``reward_shares``/``reward_payouts`` had no retention, so
+        every scheduler cycle scanned them in full. An epoch is purgeable
+        only when ALL of these hold:
 
         - ``epoch_number <= latest_payable - retention_epochs`` — comfortably
           finalized, far beyond any reconcile horizon;
@@ -663,12 +673,20 @@ class PoolHubBlockchainClient:
         - no live payout remains — 'pending'/'failed' (non-voided) and
           retry-eligible 'retry' rows are still owed chain-side attention;
         - every qualifying shareholder holds a payout row — a pair with no
-          row is payable-by-absence, so coverage must be complete before
-          the evidence replay guard is dropped with the shares.
+          row is payable-by-absence, so coverage must be complete. Coverage
+          is a SET difference (share miners EXCEPT payout miners), not a
+          count: payout rows for miners with no share, and voided rows,
+          must neither inflate coverage nor mask an unpaid shareholder.
 
-        Shares, payouts and evidence are deleted together: keeping the
-        evidence rows would let a replayed ``evidence_tx_hash`` re-register
-        shares for a forgotten epoch and pay it a second time.
+        Shares and payouts are deleted; ``reward_share_evidence`` is NOT —
+        it is the #3216 replay guard. Deleting it would let a replayed
+        ``evidence_tx_hash`` re-register shares for a forgotten epoch and
+        pay it a second time. Evidence rows are tiny and get their own,
+        deeper retention floor (``evidence_retention_epochs``, effective
+        ``max(..., retention+1)`` so evidence can never expire while its
+        epoch's shares still exist). Evidence for epochs whose shares
+        survive (never-purgeable share-only epochs) is kept regardless of
+        age — without it a replay would double-count the live accumulator.
         """
         floor = latest_payable - self._retention_epochs
         if floor < 0:
@@ -704,39 +722,34 @@ class PoolHubBlockchainClient:
         candidates = (await session.execute(settled_epochs)).scalars().all()
         purged = 0
         for epoch in candidates:
-            share_miners = (
-                await session.execute(
-                    select(func.count(func.distinct(RewardShare.miner_id))).where(
-                        RewardShare.chain_id == self._chain_id,
-                        RewardShare.epoch_number == epoch,
-                        RewardShare.verified.is_(True),
-                        RewardShare.source == VERIFIED_CHAIN_SOURCE,
-                        RewardShare.voided.is_(False),
-                    )
+            # Set difference, mirroring _payable_share_pairs: a pair is
+            # covered when ANY payout row exists for (miner, epoch) —
+            # 'paid'/'exhausted'/voided are terminal, and live statuses
+            # already excluded the epoch above. Uncovered share miners
+            # (EXCEPT result non-empty) mean payable-by-absence debt.
+            uncovered = (
+                select(RewardShare.miner_id)
+                .where(
+                    RewardShare.chain_id == self._chain_id,
+                    RewardShare.epoch_number == epoch,
+                    RewardShare.verified.is_(True),
+                    RewardShare.source == VERIFIED_CHAIN_SOURCE,
+                    RewardShare.voided.is_(False),
                 )
-            ).scalar_one()
-            payout_miners = (
-                await session.execute(
-                    select(func.count(func.distinct(RewardPayout.miner_id))).where(
+                .except_(
+                    select(RewardPayout.miner_id).where(
                         RewardPayout.chain_id == self._chain_id,
                         RewardPayout.epoch_number == epoch,
                     )
                 )
-            ).scalar_one()
-            if payout_miners < share_miners:
-                # A shareholder never received even a terminal row — the
-                # pair is payable-by-absence; keep the whole epoch.
+                .limit(1)
+            )
+            if (await session.execute(uncovered)).first() is not None:
                 continue
             await session.execute(
                 delete(RewardShare).where(
                     RewardShare.chain_id == self._chain_id,
                     RewardShare.epoch_number == epoch,
-                )
-            )
-            await session.execute(
-                delete(RewardShareEvidence).where(
-                    RewardShareEvidence.chain_id == self._chain_id,
-                    RewardShareEvidence.epoch_number == epoch,
                 )
             )
             await session.execute(
@@ -746,9 +759,33 @@ class PoolHubBlockchainClient:
                 )
             )
             purged += 1
-        if purged:
+        # Evidence tier: delete only for epochs whose shares are already
+        # gone (purged above or never existed) — evidence for a live
+        # share row is the replay guard and must outlive it.
+        evidence_floor = latest_payable - max(self._evidence_retention_epochs, self._retention_epochs + 1)
+        evidence_purged = 0
+        if evidence_floor >= 0:
+            epochs_with_shares = select(RewardShare.epoch_number).where(
+                RewardShare.chain_id == self._chain_id,
+                RewardShare.epoch_number <= evidence_floor,
+            )
+            res = await session.execute(
+                delete(RewardShareEvidence).where(
+                    RewardShareEvidence.chain_id == self._chain_id,
+                    RewardShareEvidence.epoch_number <= evidence_floor,
+                    RewardShareEvidence.epoch_number.not_in(epochs_with_shares),
+                )
+            )
+            evidence_purged = res.rowcount if isinstance(res, CursorResult) and res.rowcount and res.rowcount > 0 else 0
+        if purged or evidence_purged:
             await session.commit()
-            logger.info("Reward retention purged %d settled epoch(s) at/below %s", purged, floor)
+            logger.info(
+                "Reward retention purged %d settled epoch(s) at/below %s; dropped %d evidence row(s) at/below %s",
+                purged,
+                floor,
+                evidence_purged,
+                evidence_floor,
+            )
         return purged
 
     async def _pay_claim(
