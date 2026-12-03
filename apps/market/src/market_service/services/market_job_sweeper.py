@@ -740,6 +740,78 @@ class MarketJobSweeper:
             logger.info("Offer %s expired (expires_at=%s)", offer.id, offer.expires_at)
         return expired
 
+    async def _pre_settlement_chain_verdict(
+        self,
+        session: AsyncSession,
+        job: MarketJob,
+        payment: MarketJobPayment,
+        escrow_key: str,
+        intended: str,
+    ) -> bool:
+        """#3973: adopt an already-terminal chain verdict before settling.
+
+        A settlement attempt is only meaningful while the chain still
+        holds the escrow locked. When the verdict already landed — most
+        often an operator-side manual refund, or a settle this sweeper
+        fired whose success answer never came back — the mirror must
+        converge on the read alone. Gatekeeping the convergence behind a
+        successful settle *attempt* strands rows whenever the attempt
+        itself cannot even reach the node: the stuck fleet shape was a
+        refund_pending row whose every refund_escrow call died on 403
+        settlement auth, classed as a transient 'not yet' and deferred
+        forever while the escrow sat chain-refunded the whole time.
+
+        Read-first is also cheaper: a row the chain already settled never
+        pays for a doomed settle call. The gate is the deferral marker:
+        only rows that already failed to settle once take this path, so
+        the healthy fast path is byte-identical to before. Locked, absent, or unreadable
+        escrows return False and the settle attempt proceeds exactly as
+        before — this pass only ever *adopts* terminal truth, it never
+        writes anything for a live escrow. The tx-hash seal proof matches
+        the past-bound path: a verdict row whose hash never sealed moved
+        no value and is not adopted.
+        """
+        try:
+            escrow = await self._rpc_client.verify_escrow(escrow_key)
+        except Exception:  # noqa: BLE001 - an unreadable chain is not a verdict; settle path decides
+            return False
+        if not escrow:
+            return False
+        state = str(escrow.get("state") or "").lower()
+        if state not in {"released", "refunded"}:
+            return False
+        tx_hash = escrow.get("release_tx_hash") if state == "released" else escrow.get("refund_tx_hash")
+        if not tx_hash:
+            return False
+        try:
+            tx = await self._rpc_client.get_transaction(tx_hash)
+        except Exception:  # noqa: BLE001 - unproven seal: not a verdict, settle path decides
+            return False
+        if tx is None or not tx_sealed_for_money(tx):
+            return False
+        if state != intended:
+            logger.warning(
+                "Escrow for job %s payment %s already terminal on-chain: sweeper intended %s but "
+                "the chain reports %s -- adopting the row's verdict",
+                job.id,
+                payment.id,
+                intended,
+                state,
+            )
+        now = datetime.now(UTC)
+        meta = dict(payment.meta_data or {})
+        if not await self._adopt_escrow_verdict(session, job, payment, meta, escrow, now):
+            logger.info("Concurrent writer won before pre-settlement verdict adoption for job %s", job.id)
+            return False
+        logger.info(
+            "Escrow for job %s payment %s already %s on-chain (tx %s) -- verdict adopted without settling",
+            job.id,
+            payment.id,
+            state,
+            tx_hash,
+        )
+        return True
+
     async def _release_payment(
         self,
         session: AsyncSession,
@@ -754,17 +826,19 @@ class MarketJobSweeper:
         # written after _require_locked_escrow/_alias_adoption_proven
         # verified the alias claim and lock binding.
         escrow_key = resolve_escrow_key(job)
+        # #3973: the pre-read runs only for rows already in settlement deferral —
+        # the stuck class. Fresh rows settle on the fast path exactly as before;
+        # a manually-settled escrow is still adopted by the deterministic-refusal
+        # machinery on the first attempt. What the first attempt cannot survive is
+        # a refusal that never reaches the chain (settlement-auth 403, persistent
+        # transport failure): those rows defer forever without ever learning the
+        # verdict, so once the deferral marker exists the chain read comes first.
+        if META_SETTLE_DEFERRAL_FIRST_AT in (payment.meta_data or {}) and await self._pre_settlement_chain_verdict(
+            session, job, payment, escrow_key, "released"
+        ):
+            return True
         try:
-            # #2365: provider-attested billing releases the priced actual
-            # for metered jobs; the unbilled remainder returns to the buyer
-            # via the node's change pass. No attestation -> full lock.
-            from .market_service.billing import attested_release_amount
-
-            billed = await attested_release_amount(session, job, payment)
-            if billed is not None:
-                result = await self._rpc_client.release_escrow(escrow_key, {"amount": str(billed)})
-            else:
-                result = await self._rpc_client.release_escrow(escrow_key)
+            result = await self._fire_release(session, job, payment, escrow_key)
         except httpx.HTTPStatusError as e:
             # #3030: a deterministic refusal cannot become true by waiting —
             # confirm the escrow's real state now instead of deferring a
@@ -840,6 +914,23 @@ class MarketJobSweeper:
         )
         return await self._settlement_not_yet(session, job, payment, outcome, escrow_key, "released")
 
+    async def _fire_release(
+        self,
+        session: AsyncSession,
+        job: MarketJob,
+        payment: MarketJobPayment,
+        escrow_key: str,
+    ) -> dict[str, Any] | None:
+        """Fire the release call — #2365: provider-attested billing releases
+        the priced actual for metered jobs; the unbilled remainder returns to
+        the buyer via the node's change pass. No attestation -> full lock."""
+        from .market_service.billing import attested_release_amount
+
+        billed = await attested_release_amount(session, job, payment)
+        if billed is not None:
+            return await self._rpc_client.release_escrow(escrow_key, {"amount": str(billed)})
+        return await self._rpc_client.release_escrow(escrow_key)
+
     async def _refund_payment(
         self,
         session: AsyncSession,
@@ -849,6 +940,17 @@ class MarketJobSweeper:
         """Refund escrow to the buyer. Returns True on success."""
         # Same alias-aware key as release (#2851) — escrowed is the proof.
         escrow_key = resolve_escrow_key(job)
+        # #3973: the pre-read runs only for rows already in settlement deferral —
+        # the stuck class. Fresh rows settle on the fast path exactly as before;
+        # a manually-settled escrow is still adopted by the deterministic-refusal
+        # machinery on the first attempt. What the first attempt cannot survive is
+        # a refusal that never reaches the chain (settlement-auth 403, persistent
+        # transport failure): those rows defer forever without ever learning the
+        # verdict, so once the deferral marker exists the chain read comes first.
+        if META_SETTLE_DEFERRAL_FIRST_AT in (payment.meta_data or {}) and await self._pre_settlement_chain_verdict(
+            session, job, payment, escrow_key, "refunded"
+        ):
+            return True
         try:
             result = await self._rpc_client.refund_escrow(escrow_key)
         except httpx.HTTPStatusError as e:
