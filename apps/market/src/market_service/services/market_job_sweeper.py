@@ -862,7 +862,10 @@ class MarketJobSweeper:
         except Exception as e:  # noqa: BLE001 - any raised answer is a not-yet — shares the bounded deferral
             return await self._settlement_not_yet(session, job, payment, f"{type(e).__name__}: {e}", escrow_key, "refunded")
         if result and result.get("success"):
-            tx_hash = result.get("tx_hash") or None
+            # #3976: the chain keys the refund leg ``refund_tx_hash`` (the
+            # release leg uses ``tx_hash``) — reading only ``tx_hash`` here
+            # wrote every sweeper refund with a NULL hash.
+            tx_hash = result.get("refund_tx_hash") or result.get("tx_hash") or None
             now = datetime.now(UTC)
             meta = dict(payment.meta_data or {})
             meta.pop(META_SETTLE_DEFERRAL_FIRST_AT, None)
