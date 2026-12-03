@@ -5,6 +5,7 @@ Island-related RPC endpoints.
 import json
 import os
 import socket
+import time
 from pathlib import Path
 from typing import Any
 
@@ -189,6 +190,57 @@ def _island_members(island_manager: Any, island_id: str) -> list[dict[str, Any]]
     return members
 
 
+_UPSTREAM_PROBE_TTL_SECONDS = 30.0
+_UPSTREAM_PROBE_TIMEOUT_SECONDS = 2.0
+_upstream_probe_cache: dict[str, Any] = {"at": 0.0, "count": 0}
+
+
+def _hub_rpc_base() -> str | None:
+    """The follower's upstream hub RPC base, or None when unconfigured."""
+    raw = (os.getenv("HUB_RPC_URL") or "").strip().rstrip("/")
+    return raw or None
+
+
+async def _probe_hub_reachable(base: str) -> bool:
+    """True when the hub RPC answers at all — any HTTP status counts.
+
+    Connectivity is the question, not authorization: a 401/403 response
+    proves the upstream is up exactly like a 200 does. Only a transport
+    failure (connect/timeout) means the peer link is down.
+    """
+    try:
+        import httpx
+
+        async with httpx.AsyncClient(timeout=_UPSTREAM_PROBE_TIMEOUT_SECONDS) as client:
+            await client.get(f"{base}/height")
+        return True
+    except Exception as e:  # noqa: BLE001 - any transport failure means unreachable
+        _logger.debug("upstream hub probe failed for %s: %s", base, type(e).__name__)
+        return False
+
+
+async def _upstream_peer_count() -> int:
+    """1 when this follower can reach its upstream hub, else 0.
+
+    ``peer_count`` otherwise only tracks inbound lease subscribers and P2P
+    gossip peers — a follower has neither, so it reported 0 while actively
+    following the island (#3975). The follower's real island link is its
+    outbound subscription to the hub; hub reachability is the honest
+    connectivity signal available to the RPC process. Cached briefly so a
+    probe never runs more than once per TTL.
+    """
+    base = _hub_rpc_base()
+    if not base:
+        return 0
+    now = time.time()
+    if now - float(_upstream_probe_cache["at"]) < _UPSTREAM_PROBE_TTL_SECONDS:
+        return int(_upstream_probe_cache["count"])
+    count = 1 if await _probe_hub_reachable(base) else 0
+    _upstream_probe_cache["at"] = now
+    _upstream_probe_cache["count"] = count
+    return count
+
+
 async def _subscriber_peer_count() -> int:
     """Count active lease-tracker subscribers as island peers.
 
@@ -306,6 +358,8 @@ async def list_islands() -> dict[str, Any]:
 
     islands = island_manager.get_all_islands()
     subscriber_count = await _subscriber_peer_count()
+    needs_upstream = any(not island.is_hub for island in islands)
+    upstream_count = await _upstream_peer_count() if needs_upstream else 0
 
     return {
         "islands": [
@@ -316,7 +370,7 @@ async def list_islands() -> dict[str, Any]:
                 "chain_ids": island.chain_ids,
                 "status": island.status.value,
                 "role": getattr(island, "role", "unknown"),
-                "peer_count": island.peer_count + subscriber_count,
+                "peer_count": island.peer_count + subscriber_count + (0 if island.is_hub else upstream_count),
                 "is_hub": island.is_hub,
                 "joined_at": island.joined_at,
             }
@@ -341,6 +395,7 @@ async def get_island(island_id: str) -> dict[str, Any]:
         raise HTTPException(status_code=404, detail=f"Island {island_id} not found")
 
     subscriber_count = await _subscriber_peer_count()
+    upstream_count = 0 if island.is_hub else await _upstream_peer_count()
 
     return {
         "island_id": island.island_id,
@@ -349,7 +404,7 @@ async def get_island(island_id: str) -> dict[str, Any]:
         "chain_ids": island.chain_ids,
         "status": island.status.value,
         "role": getattr(island, "role", "unknown"),
-        "peer_count": island.peer_count + subscriber_count,
+        "peer_count": island.peer_count + subscriber_count + upstream_count,
         "is_hub": island.is_hub,
         "joined_at": island.joined_at,
     }
