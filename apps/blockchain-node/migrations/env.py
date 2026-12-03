@@ -3,6 +3,7 @@ from __future__ import annotations
 import os
 import sys
 from logging.config import fileConfig
+from pathlib import Path
 
 from aitbc_chain import database  # noqa: F401  -- imports every model, registering the tables
 from aitbc_chain.config import settings
@@ -54,6 +55,17 @@ target_metadata = chain_metadata
 # can be acquired:
 # my_important_option = config.get_main_option("my_important_option")
 # ... etc.
+
+
+# #3922: honor the test-suite sqlite durability bypass — the env flag is
+# inherited by `python -m alembic` subprocesses, which do not see the
+# in-process sqlite3.connect patch the root conftest installs. Production
+# alembic runs never set it.
+if os.environ.get("AITBC_TEST_SQLITE_NOSYNC"):
+    sys.path.insert(0, str(Path(__file__).resolve().parents[3]))
+    from aitbc.testing.sqlite_nosync import install_connect_wrapper
+
+    install_connect_wrapper()
 
 
 def run_migrations_offline() -> None:

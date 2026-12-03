@@ -167,6 +167,25 @@ for _sub, _env in (("config", "AITBC_CONFIG_DIR"), ("logs", "AITBC_LOG_DIR")):
     _redirect_env(_env, os.path.join(_TEST_DATA_DIR, _sub))
 
 
+# #3922: with basetemp on real disk (the #3912 TMPDIR redirect), every
+# throwaway sqlite DB a suite creates pays btrfs commits + fsync per write —
+# coordinator-api got the pragma bypass in its own conftest, every other
+# sqlite-heavy suite kept timing out. The flag is setdefault so a deliberate
+# opt-out still wins; alembic subprocesses inherit it and their env.py files
+# honor it. The connect wrapper covers raw sqlite3, SQLAlchemy pysqlite and
+# aiosqlite in this process; per-connect flag checks let a test delenv to
+# opt back into durable semantics.
+try:
+    from aitbc.testing.sqlite_nosync import NOSYNC_ENV, install_connect_wrapper
+except ImportError:  # pragma: no cover - aitbc is always importable under pytest
+    NOSYNC_ENV = "AITBC_TEST_SQLITE_NOSYNC"
+    install_connect_wrapper = None  # type: ignore[assignment]
+
+os.environ.setdefault(NOSYNC_ENV, "1")
+if install_connect_wrapper is not None:
+    install_connect_wrapper()
+
+
 def pytest_report_header(config):  # noqa: ANN001, ANN201, ARG001
     """Surface ambient deployed paths the env rewrite replaced."""
     if not _AMBIENT_REPLACED:

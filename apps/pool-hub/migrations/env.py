@@ -56,6 +56,17 @@ def do_run_migrations(connection) -> None:
         context.run_migrations()
 
 
+# #3922: honor the test-suite sqlite durability bypass — the env flag is
+# inherited by `python -m alembic` subprocesses, which do not see the
+# in-process sqlite3.connect patch the root conftest installs. Production
+# alembic runs never set it.
+if os.environ.get("AITBC_TEST_SQLITE_NOSYNC"):
+    sys.path.insert(0, str(Path(__file__).resolve().parents[3]))
+    from aitbc.testing.sqlite_nosync import install_connect_wrapper
+
+    install_connect_wrapper()
+
+
 def run_migrations_offline() -> None:
     _configure_context(url=_get_postgres_dsn())
     with context.begin_transaction():
