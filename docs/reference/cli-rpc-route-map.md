@@ -182,6 +182,8 @@ association is keyword-based best-effort; `—` means unmatched.
 | `aitbc market offer` | `/rpc/transactions/market/match` | `match_market_route` (core.py) | —
 | `aitbc market offer` | `/rpc/transactions/market` | `submit_market_transaction_route` (core.py) | —
 | `aitbc market offer-cancel` | `/rpc/transactions/market` | `submit_market_transaction_route` (core.py) | —
+| `aitbc market payment` | `/rpc/escrow/` | — | —
+| `aitbc market payment` | `/rpc/escrow/{job_id}` | `get_escrow` (escrow_routes.py) | —
 | `aitbc market process` | `/rpc/transactions/market` | `submit_market_transaction_route` (core.py) | —
 | `aitbc market providers` | `/rpc/transactions/market/match` | `match_market_route` (core.py) | —
 | `aitbc market status` | `/rpc/escrow/` | — | —
