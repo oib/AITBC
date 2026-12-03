@@ -1690,6 +1690,15 @@ a.btn-secondary {
     color: var(--text-muted);
     margin-top: 1rem;
 }
+.value-rows {
+    list-style: none;
+    padding: 0;
+    margin: 0.5rem 0;
+    text-align: left;
+}
+.value-rows li {
+    padding: 0.2rem 0;
+}
 .value-list {
     list-style: none;
     padding: 0;
@@ -1936,6 +1945,14 @@ a.btn-secondary {
     margin-top: 1.5rem;
     padding-top: 1rem;
     border-top: 1px solid var(--border);
+}
+.track-inner {
+    margin-top: 1.5rem;
+    padding-top: 1rem;
+    border-top: 1px solid var(--border);
+}
+.track-inner h3 {
+    margin-top: 0;
 }
 
 /* Join form result states */
@@ -2228,15 +2245,12 @@ a.btn-secondary {
 .exchange-grid {
     display: grid;
     grid-template-columns: minmax(0, 1.5fr) minmax(0, 1fr);
-    grid-template-areas:
-        "buy price"
-        "buy track";
+    grid-template-areas: "buy price";
     gap: 1rem;
     align-items: start;
 }
 .grid-buy { grid-area: buy; }
 .grid-price { grid-area: price; }
-.grid-track { grid-area: track; }
 
 .exchange-steps {
     list-style: none;
@@ -2274,8 +2288,7 @@ a.btn-secondary {
         grid-template-columns: 1fr;
         grid-template-areas:
             "price"
-            "buy"
-            "track";
+            "buy";
     }
 }
 
