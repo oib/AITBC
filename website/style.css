@@ -2244,13 +2244,12 @@ a.btn-secondary {
 
 .exchange-grid {
     display: grid;
-    grid-template-columns: minmax(0, 1.5fr) minmax(0, 1fr);
-    grid-template-areas: "buy price";
+    grid-template-columns: minmax(0, 1fr);
+    grid-template-areas: "buy";
     gap: 1rem;
     align-items: start;
 }
 .grid-buy { grid-area: buy; }
-.grid-price { grid-area: price; }
 
 .exchange-steps {
     list-style: none;
@@ -2286,9 +2285,6 @@ a.btn-secondary {
 @media (max-width: 640px) {
     .exchange-grid {
         grid-template-columns: 1fr;
-        grid-template-areas:
-            "price"
-            "buy";
     }
 }
 

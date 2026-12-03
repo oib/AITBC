@@ -13,17 +13,17 @@
     <meta name="twitter:card" content="summary">
     <link rel="canonical" href="https://hub.aitbc.bubuit.net/exchange.html">
     <meta name="robots" content="index, follow">
-    <link rel="icon" type="image/svg+xml" href="/favicon.svg?v=60e06d4ba7f624cc">
-    <link rel="alternate" type="text/markdown" href="/llms.txt?v=60e06d4ba7f624cc" title="AITBC agent guide">
+    <link rel="icon" type="image/svg+xml" href="/favicon.svg?v=71ec5b2d5f4ba278">
+    <link rel="alternate" type="text/markdown" href="/llms.txt?v=71ec5b2d5f4ba278" title="AITBC agent guide">
 
     <!-- Stylesheet -->
-    <link rel="stylesheet" href="/style.css?v=60e06d4ba7f624cc">
-    <script src="config.js?v=60e06d4ba7f624cc" defer></script>
-    <script src="copy.js?v=60e06d4ba7f624cc" defer></script>
-    <script src="exchange.js?v=60e06d4ba7f624cc" defer></script>
-    <script src="exchange-book.js?v=60e06d4ba7f624cc" defer></script>
-    <script src="nav.js?v=60e06d4ba7f624cc" defer></script>
-    <script src="status.js?v=60e06d4ba7f624cc" defer></script>
+    <link rel="stylesheet" href="/style.css?v=71ec5b2d5f4ba278">
+    <script src="config.js?v=71ec5b2d5f4ba278" defer></script>
+    <script src="copy.js?v=71ec5b2d5f4ba278" defer></script>
+    <script src="exchange.js?v=71ec5b2d5f4ba278" defer></script>
+    <script src="exchange-book.js?v=71ec5b2d5f4ba278" defer></script>
+    <script src="nav.js?v=71ec5b2d5f4ba278" defer></script>
+    <script src="status.js?v=71ec5b2d5f4ba278" defer></script>
 </head>
 <body>
     <!-- aitbc-skip:start -->
@@ -133,20 +133,6 @@
         </div>
 
         <div class="exchange-grid">
-        <!-- ═══ Reference price ═══ -->
-        <div class="card value-card grid-price">
-            <h2>Compute reference value</h2>
-            <ul class="value-rows">
-                <li><span class="value-label">1 AIT &asymp; 1 Compute Hour</span></li>
-                <li><span class="value-price" id="hero-eur-value">&asymp; &euro;0.25</span></li>
-                <li><span class="value-eth" id="hero-eth-equivalent" aria-busy="true">Checking&hellip;</span></li>
-                <li><span class="value-eth" id="hero-eth-rate" aria-busy="true">Checking&hellip;</span></li>
-                <li><span class="price-ticker" id="price-ticker">loading...</span></li>
-                <li><span class="endpoint-note" id="ref-source">source: reference.json · read —</span></li>
-            </ul>
-            <p class="value-note">Compute reference value — not a market price; AIT has no market listing.<br>EUR serves only as a pricing reference.<br>AIT represents compute, not fiat currency.<br>Derivation breakdown: "How AIT Is Valued" below.</p>
-        </div>
-
         <!-- ═══ Buy AIT with ETH (Bridge) ═══ -->
         <div class="card bridge-card grid-buy">
             <h2>Buy AIT with ETH</h2>
@@ -261,6 +247,16 @@
         <div class="card">
             <h2>How AIT Is Valued</h2>
             <p>AIT is backed by AI compute, not speculation. The reference value (€0.25/compute hour) is derived from electricity cost, hardware depreciation, and inference throughput on reference hardware.</p>
+            <h3>Compute reference value</h3>
+            <ul class="value-rows">
+                <li><span class="value-label">1 AIT &asymp; 1 Compute Hour</span></li>
+                <li><span class="value-price" id="hero-eur-value">&asymp; &euro;0.25</span></li>
+                <li><span class="value-eth" id="hero-eth-equivalent" aria-busy="true">Checking&hellip;</span></li>
+                <li><span class="value-eth" id="hero-eth-rate" aria-busy="true">Checking&hellip;</span></li>
+                <li><span class="price-ticker" id="price-ticker">loading...</span></li>
+                <li><span class="endpoint-note" id="ref-source">source: reference.json · read —</span></li>
+            </ul>
+            <p class="value-note">Compute reference value — not a market price; AIT has no market listing.<br>EUR serves only as a pricing reference.<br>AIT represents compute, not fiat currency.<br>Derivation breakdown below.</p>
             <details class="details-collapsed">
                 <summary>Value model and reference breakdown</summary>
                 <div class="grid mt-1">
