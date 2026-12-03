@@ -27,7 +27,8 @@ def test_route_delegates_to_full_sweep_pass():
     # The bare manager call is the bug — it must not come back.
     assert "payment_escrow.expire_stale(" not in src
     # The pass does synchronous httpx: off the event loop, settles on it.
-    assert "asyncio.to_thread" in src
+    # #3905: offload now goes through the dedicated bounded pool.
+    assert "run_blocking" in src or "asyncio.to_thread" in src
 
 
 @pytest.mark.asyncio
