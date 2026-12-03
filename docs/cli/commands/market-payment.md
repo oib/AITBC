@@ -2,7 +2,7 @@
 
 # `aitbc market payment`
 
-Show the coordinator payment record for a job or payment ID. Read-only view of the coordinator's ``job_payments`` ledger. The API scopes the read to the caller's own jobs — a 403 means the stored client credential does not own this job, not that the payment is missing.
+Show the payment record for a job or payment ID. Read-only view of the coordinator's ``job_payments`` ledger. The API scopes the read to the caller's own jobs — a 403 means the stored client credential does not own this job, not that the payment is missing. Market-native jobs (``sw_job_*``) have no coordinator row; for those the command falls back to the on-chain escrow, which is where their payment lives.
 
 ## Usage
 
@@ -14,7 +14,7 @@ aitbc market payment [OPTIONS]
 
 | Option | Type | Default | Required | Description |
 |---|---|---|---|---|
-| `--job-id` | text | — | no | Coordinator job ID |
+| `--job-id` | text | — | no | Coordinator or market-native (sw_job_*) job ID |
 | `--payment-id` | text | — | no | Payment record ID |
 
 ## Examples

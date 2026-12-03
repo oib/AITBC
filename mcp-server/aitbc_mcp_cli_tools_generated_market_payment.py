@@ -26,7 +26,7 @@ from aitbc_mcp_server import (
 
 @mcp.tool(annotations=ToolAnnotations(destructive_hint=True, open_world_hint=False))
 def aitbc_market_payment(
-    job_id: Annotated[str | None, Field(description="Coordinator job ID")] = None,
+    job_id: Annotated[str | None, Field(description="Coordinator or market-native (sw_job_*) job ID")] = None,
     payment_id: Annotated[str | None, Field(description="Payment record ID")] = None,
     market_wallet: Annotated[str | None, Field(description="Wallet name for market payments")] = None,
     market_wallet_path: Annotated[str | None, Field(description="Direct wallet file path (overrides --wallet)")] = None,
@@ -39,7 +39,7 @@ def aitbc_market_payment(
     dry_run: Annotated[bool, Field(description="Show the command without executing it.")] = True,
     confirm: Annotated[bool, Field(description="Confirm the action.")] = False,
 ) -> str:
-    """Show the coordinator payment record for a job or payment ID."""
+    """Show the payment record for a job or payment ID."""
     options: dict[str, Any] = _collect_options(
         locals(),
         flags={},
