@@ -15,6 +15,7 @@ from pathlib import Path
 import pytest
 
 POOL_HUB = Path(__file__).resolve().parents[1]
+REPO_ROOT = POOL_HUB.parents[1]
 ALEMBIC = Path("/opt/aitbc/venv/bin/alembic")
 HEAD = "e5d4f8a9b0c1"
 
@@ -27,6 +28,15 @@ def test_stamp_survives_process_exit(tmp_path: Path) -> None:
     env["DATABASE_URL"] = url
     env.pop("SQLITE_URL", None)
     env.pop("POOLHUB_POSTGRES_DSN", None)
+    # #3914: pytest's pythonpath="." puts the repo root on sys.path, but the
+    # alembic subprocess does not inherit it — `poolhub` -> `aitbc.*` then
+    # fails to import unless the venv happens to have an aitbc editable
+    # install pointing at a *different* checkout. Give the child the same
+    # view pytest has: this worktree's src + repo root.
+    pythonpath = [str(POOL_HUB / "src"), str(REPO_ROOT)]
+    if env.get("PYTHONPATH"):
+        pythonpath.append(env["PYTHONPATH"])
+    env["PYTHONPATH"] = os.pathsep.join(pythonpath)
 
     stamp = subprocess.run(
         [str(ALEMBIC), "stamp", HEAD],
