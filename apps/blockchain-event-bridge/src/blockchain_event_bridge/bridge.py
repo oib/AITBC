@@ -217,6 +217,26 @@ class BlockchainEventBridge:
             logger.info("Skipping duplicate block delivery: height=%s hash=%s", height, block_hash)
         return True
 
+    @staticmethod
+    def _pending_record(height: int, block_hash: Any, block_data: dict[str, Any]) -> dict[str, Any]:
+        """Buffered-block record: only the fields admission/drain/logging read.
+
+        #3899: the pending buffer was count-bounded (512) but each entry
+        held the full gossip payload — transactions included — so its byte
+        footprint was unbounded. ``_act_on_block`` only needs the height,
+        the hash, and the transaction count.
+        """
+        transactions = block_data.get("transactions")
+        tx_count = len(transactions) if isinstance(transactions, (list, tuple)) else 0
+        return {"height": height, "hash": block_hash, "tx_count": tx_count}
+
+    def _mark_processed(self, height: int, block_hash: Any) -> None:
+        """Record an acted-on (or given-up) height for dedup; LRU-bounded."""
+        self._processed_heights[height] = block_hash
+        self._processed_heights.move_to_end(height)
+        while len(self._processed_heights) > _MAX_PROCESSED_HEIGHTS:
+            self._processed_heights.popitem(last=False)
+
     def _admit_pending(self, height: int, block_hash: Any, block_data: dict[str, Any]) -> bool:
         """Buffer a first-seen pending block; True when it was a dup/conflict."""
         pending = self._pending_blocks.get(height)
@@ -229,17 +249,22 @@ class BlockchainEventBridge:
                     pending_hash,
                     block_hash,
                 )
-                self._pending_blocks[height] = block_data
+                self._pending_blocks[height] = self._pending_record(height, block_hash, block_data)
             else:
                 logger.info("Skipping duplicate pending block delivery: height=%s hash=%s", height, block_hash)
             return True
         if len(self._pending_blocks) >= _MAX_PENDING_BLOCKS:
             # Stale backlog: evict the lowest pending heights — they are the
             # furthest from confirming and the most likely to be superseded.
-            for stale in sorted(self._pending_blocks)[: len(self._pending_blocks) - _MAX_PENDING_BLOCKS + 1]:
-                self._pending_blocks.pop(stale, None)
+            # #3899: record evicted heights as seen so a gossip re-delivery
+            # does not re-enter the buffer and churn the dedup window.
+            overflow = len(self._pending_blocks) - _MAX_PENDING_BLOCKS + 1
+            for stale in sorted(self._pending_blocks)[:overflow]:
+                evicted = self._pending_blocks.pop(stale, None)
+                if evicted is not None:
+                    self._mark_processed(stale, evicted.get("hash"))
             logger.warning("Pending block buffer full; evicted stalest heights, kept %s", len(self._pending_blocks))
-        self._pending_blocks[height] = block_data
+        self._pending_blocks[height] = self._pending_record(height, block_hash, block_data)
         return False
 
     def _drain_confirmed(self) -> list[dict[str, Any]]:
@@ -250,10 +275,7 @@ class BlockchainEventBridge:
             if pending_height > confirmed_below:
                 break
             ready_block = self._pending_blocks.pop(pending_height)
-            self._processed_heights[pending_height] = ready_block.get("hash")
-            self._processed_heights.move_to_end(pending_height)
-            while len(self._processed_heights) > _MAX_PROCESSED_HEIGHTS:
-                self._processed_heights.popitem(last=False)
+            self._mark_processed(pending_height, ready_block.get("hash"))
             ready.append(ready_block)
         return ready
 
@@ -268,13 +290,17 @@ class BlockchainEventBridge:
         """
         event_type = "block"
         try:
-            transactions = block_data.get("transactions", [])
+            # #3899: pending-buffer records carry tx_count; the legacy
+            # no-height bypass still delivers the full gossip payload.
+            tx_count = block_data.get("tx_count")
+            if tx_count is None:
+                tx_count = len(block_data.get("transactions", []))
             events_processed_total.labels(event_type=event_type, status="success").inc()
             logger.info(
                 "Processed block event: height=%s hash=%s, txs=%s",
                 block_data.get("height"),
                 block_data.get("hash"),
-                len(transactions),
+                tx_count,
             )
         except Exception as e:
             events_processed_total.labels(event_type=event_type, status="error").inc()

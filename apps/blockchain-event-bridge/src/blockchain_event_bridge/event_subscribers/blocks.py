@@ -96,6 +96,17 @@ class BlockEventSubscriber:
     async def _connect_gossip(self) -> None:
         from aitbc_chain.gossip import GossipBroker, create_backend
 
+        # #3899: a failed resubscribe leaves _subscription None while the
+        # previous broker is still alive — overwriting it here leaked the
+        # broker and its redis/ws client on every retry cycle. Shut it down
+        # before replacing.
+        old_broker = self._broker
+        if old_broker is not None:
+            try:
+                await old_broker.shutdown()
+            except Exception as exc:  # noqa: BLE001 - a dead broker must not block reconnect
+                logger.debug("Error shutting down previous block gossip broker: %s", exc)
+            self._broker = None
         backend = create_backend(self.settings.gossip_backend, broadcast_url=self.settings.gossip_broadcast_url)
         self._broker = GossipBroker(backend)
         self._topic = f"blocks.{self.settings.chain_id}" if self.settings.chain_id else "blocks"
