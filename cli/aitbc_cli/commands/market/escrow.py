@@ -784,6 +784,37 @@ def _coordinator_refund(ctx, job_id: str, reason: str) -> dict[str, Any] | None:
         return None
 
 
+def _coordinator_escrow_refund_relay(ctx, job_id: str, reason: str) -> dict[str, Any] | None:
+    """POST /v1/escrow/refund on the coordinator — the JWT-gated settlement relay.
+
+    The relay is the only refund path a customer node can actually settle:
+    it forwards to the hub's settlement-capable chain RPC from inside the
+    nginx allowlist, so the buyer never needs the fleet settlement key
+    (#3979). Returns None when the relay endpoint is absent (pre-relay
+    coordinator, HTTP 404) or unreachable so the caller can fall back to
+    the direct node routes; a domain refusal (4xx other than 404) is the
+    relay's authoritative answer and propagates.
+    """
+    auth_kwargs = _client_auth_kwargs(ctx)
+    if not auth_kwargs:
+        return None
+    base_url = _coordinator_base_url(ctx)
+    try:
+        client = AITBCHTTPClient(
+            base_url=base_url,
+            timeout=30,
+            **auth_kwargs,
+            enable_circuit_breaker=False,
+        )
+        return client.post("/v1/escrow/refund", json={"job_id": job_id, "reason": reason})
+    except _ESCROW_CLI_ERRORS as exc:
+        status = http_response_status(exc)
+        if status == 404 or status is None:
+            logger.debug("Escrow refund relay unavailable", exc_info=True)
+            return None
+        raise
+
+
 def refund_escrow(ctx: click.Context, job_id: str, reason: str) -> dict[str, Any] | None:
     """Refund escrow back to the buyer (coordinator first, then blockchain fallback)."""
     try:
@@ -793,6 +824,11 @@ def refund_escrow(ctx: click.Context, job_id: str, reason: str) -> dict[str, Any
             success(f"Coordinator refund accepted for job {job_id}")
             output(coordinator_result, ctx.obj.get("output_format", "table"))
             return coordinator_result
+        relay_result = _coordinator_escrow_refund_relay(ctx, job_id, reason)
+        if relay_result:
+            success(f"Escrow refund relayed for job {job_id}")
+            output(relay_result, ctx.obj.get("output_format", "table"))
+            return relay_result
         info(f"Coordinator refund unavailable for job {job_id} (no coordinator payment) — falling back to the chain rpc")
         result, failures = _post_escrow_rpc(config, f"/rpc/escrow/{job_id}/refund", {"reason": reason}, retry_seal=True)
         if result:

@@ -12,13 +12,17 @@ header. The JWT boundary here is what keeps refund
 authority scoped: the escrow's on-chain ``buyer`` must equal the wallet
 bound to the JWT subject (admin exempt).
 
-Phase-1 scope (director ruling on #471): **coordinator-minted job_ids
-only**. The ``job`` row must exist and be terminal-unpaid
-(FAILED/CANCELED/EXPIRED, or past ``expires_at`` for a still-open
-QUEUED/RUNNING job); a missing row means a market-minted escrow, which
-stays a settlement-node refund. COMPLETED is never refundable through
-the relay. A sealed on-chain ``software_job``/``completed`` record that
-contradicts the coordinator row fails closed, as does a failed lookup.
+Phase-2 scope (#3979, director ruling): coordinator-minted jobs are
+gated on the ``job`` row — terminal-unpaid (FAILED/CANCELED/EXPIRED, or
+past ``expires_at`` for a still-open QUEUED/RUNNING job); COMPLETED is
+never refundable. A missing row means a market-minted escrow, which is
+refundable in the custody-safe case only: the buyer binding matched the
+on-chain row (checked before the gate), the escrow is still locked, and
+its ``expires_at`` has passed — a live hire can never be clawed back
+mid-job. Legacy rows without ``expires_at`` fail closed onto the
+settlement-node/operator path. A sealed on-chain
+``software_job``/``completed`` record contradicting either evidence
+fails closed, as does a failed lookup.
 
 The relay sends no ``amount``: the chain refunds locked minus
 already-released legs, clamped to the sealed lock.
@@ -192,7 +196,45 @@ class EscrowRefundRelayService(EscrowRelayService):
                     detail=f"on-chain record shows job_id={job_id} completed; a completed job is not refundable",
                 )
 
-    def _check_job_refundable(self, client_id: str, is_admin: bool, job_id: str) -> None:
+    def _check_market_escrow_refundable(self, job_id: str, escrow: dict[str, Any] | None) -> None:
+        """#3979: the custody-safe gate for market-minted escrows (no coordinator job row).
+
+        The buyer binding against the on-chain row already ran before this
+        gate, and the caller proved the escrow is neither released nor
+        refunded — so the lock is intact. What remains is the anti-clawback
+        window: a market escrow becomes refundable through the relay only
+        once its ``expires_at`` has passed, the same bound the
+        agent-coordinator expire sweep refunds on. A row without
+        ``expires_at`` (legacy, pre-contract-state migration) cannot prove
+        the window — fail closed onto the settlement-node/operator path
+        rather than guessing. The ownership compare is the buyer binding
+        itself; there is no client_id row to check here.
+        """
+        raw_expiry = (escrow or {}).get("expires_at")
+        expiry: datetime | None = None
+        if isinstance(raw_expiry, str) and raw_expiry:
+            try:
+                expiry = _to_utc(datetime.fromisoformat(raw_expiry))
+            except ValueError:
+                expiry = None
+        if expiry is None:
+            logger.warning("Escrow refund refused: market escrow job_id=%s carries no expires_at; cannot prove expiry", job_id)
+            raise HTTPException(
+                status_code=status.HTTP_409_CONFLICT,
+                detail=f"escrow for job_id={job_id} has no recorded expiry; refund it on the settlement node",
+            )
+        if expiry > datetime.now(UTC):
+            logger.warning(
+                "Escrow refund refused: market escrow job_id=%s is locked and not past expires_at (%s)",
+                job_id,
+                raw_expiry,
+            )
+            raise HTTPException(
+                status_code=status.HTTP_409_CONFLICT,
+                detail=f"escrow for job_id={job_id} is still within its hire window (expires {raw_expiry}); a live hire is not refundable",
+            )
+
+    def _check_job_refundable(self, client_id: str, is_admin: bool, job_id: str, escrow: dict[str, Any] | None = None) -> None:
         """The coordinator job-state gate — phase-1 scope enforcement.
 
         A missing ``job`` row means the escrow was minted market-side; the
@@ -207,11 +249,8 @@ class EscrowRefundRelayService(EscrowRelayService):
         """
         job = self.session.get(Job, job_id)
         if job is None:
-            logger.warning("Escrow refund refused: no coordinator job row for job_id=%s", job_id)
-            raise HTTPException(
-                status_code=status.HTTP_404_NOT_FOUND,
-                detail=f"no coordinator job for job_id={job_id}; market-minted escrows are refunded on the settlement node",
-            )
+            self._check_market_escrow_refundable(job_id, escrow)
+            return
         if not is_admin and job.client_id != client_id:
             logger.warning(
                 "Escrow refund refused: job_id=%s belongs to a different client (caller=%s)",
@@ -388,7 +427,7 @@ class EscrowRefundRelayService(EscrowRelayService):
 
         # Phase-1 gate: coordinator job must exist and be terminal-unpaid;
         # secondary payment evidence; then the on-chain conflict check.
-        await run_in_threadpool(self._check_job_refundable, canonical_client_id, is_admin, job_id)
+        await run_in_threadpool(self._check_job_refundable, canonical_client_id, is_admin, job_id, escrow)
         await self._check_no_completed_job_record(client, job_id)
 
         # #3067: share refund_payment's transition discipline — cancel a live
