@@ -60,6 +60,7 @@ def _tx(
     sender: str = AUTHORITY,
     recipient: str = PROVIDER,
     status: str = "confirmed",
+    billed: int | None = None,
 ) -> Transaction:
     action = {
         "ESCROW_LOCK": "escrow_lock",
@@ -67,6 +68,9 @@ def _tx(
         "ESCROW_REFUND": "escrow_refund",
         "ESCROW_FEE_SWEEP": "escrow_fee_sweep",
     }[tx_type]
+    payload: dict = {"action": action, "job_id": job_id}
+    if billed is not None:
+        payload["billed"] = billed
     tx = Transaction(
         chain_id=CHAIN,
         tx_hash=tx_hash,
@@ -77,7 +81,7 @@ def _tx(
         status=status,
         block_height=height,
         created_at=at,
-        payload={"action": action, "job_id": job_id},
+        payload=payload,
     )
     session.add(tx)
     session.commit()
@@ -334,6 +338,28 @@ def test_release_leg_without_billed_entry_defers(session):
     _tx(session, "ESCROW_LOCK", "0xlock", JOB2_LOCK)
     _tx(session, "ESCROW_RELEASE", "0xunknown", JOB2_RELEASE)
     _row(session)  # billed entry keys 0xrel-<job>, leg hashes 0xunknown
+    candidates, stats = _candidates(session)
+    assert candidates == []
+    assert stats["deferred_unproven"] == 1
+
+
+def test_payload_billed_proves_when_row_entry_lost(session):
+    """#3946: the release leg's signed payload carries the billed gross — a
+    row whose billed_legs write never landed still proves from chain truth."""
+    _tx(session, "ESCROW_LOCK", "0xlock", JOB2_LOCK)
+    _tx(session, "ESCROW_RELEASE", "0xrel", JOB2_RELEASE, billed=JOB2_LOCK)
+    _row(session, billed_legs=None)
+    candidates, stats = _candidates(session)
+    assert stats["candidates"] == 1
+    assert candidates[0].expected_units == JOB2_RESIDUE
+
+
+def test_payload_billed_disagreeing_row_refuses(session):
+    """#3946: a row billed entry that disagrees with the leg's signed payload
+    is proof of nothing — the recompute refuses rather than pick a side."""
+    _tx(session, "ESCROW_LOCK", "0xlock", JOB2_LOCK)
+    _tx(session, "ESCROW_RELEASE", "0xrel", JOB2_RELEASE, billed=JOB2_LOCK)
+    _row(session, billed_legs=[{"tx_hash": "0xrel", "billed": 35000}])
     candidates, stats = _candidates(session)
     assert candidates == []
     assert stats["deferred_unproven"] == 1

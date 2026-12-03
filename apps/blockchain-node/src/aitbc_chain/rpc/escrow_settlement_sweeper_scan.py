@@ -430,7 +430,14 @@ def _accumulate_escrow_leg(legs: dict, tx: Transaction) -> None:
     action = (tx.payload or {}).get("action")
     if tx.type == "ESCROW_RELEASE" and action == "escrow_release":
         legs["release_values"].append(tx.value or 0)
-        legs["release_legs"].append({"tx_hash": tx.tx_hash, "value": tx.value or 0})
+        # #3946: parity with _accumulate_settlement_leg — the signed payload's
+        # billed gross is the chain-truth fallback when the row's billed_legs
+        # write never landed; the fee/change proofs read it off the leg.
+        billed = (tx.payload or {}).get("billed")
+        leg: dict = {"tx_hash": tx.tx_hash, "value": tx.value or 0}
+        if isinstance(billed, int) and not isinstance(billed, bool) and billed > 0:
+            leg["billed"] = billed
+        legs["release_legs"].append(leg)
     elif tx.type == "ESCROW_REFUND" and action == "escrow_refund":
         legs["refund_values"].append(tx.value or 0)
         if tx.tx_hash:
