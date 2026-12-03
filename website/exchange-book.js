@@ -80,7 +80,7 @@
     }
 
     function orderMaker(o) {
-        return o.user_address || o.maker || o.owner || '';
+        return o.node || o.user_address || o.maker || o.owner || '';
     }
 
     // ── book aggregation: collapse rows into price levels ───────────
@@ -90,9 +90,10 @@
             const p = String(o.price);
             const rem = Number(o.remaining ?? o.amount ?? 0);
             if (!isFinite(rem) || rem <= 0) continue;
-            const cur = map.get(p) || { price: p, size: 0, makers: [], newest: 0 };
+            const cur = map.get(p) || { price: p, size: 0, makers: [], newest: 0, unfunded: false };
             cur.size += rem;
             cur.makers.push(orderMaker(o));
+            if (o.funded_state !== 'funded') cur.unfunded = true;
             const t = parseTime(o.created_at) || 0;
             if (t > cur.newest) cur.newest = t;
             map.set(p, cur);
@@ -126,7 +127,7 @@
         const seen = [...new Set(level.makers.filter(Boolean))];
         tr.appendChild(el('td', 'ob-maker', seen.length ? seen.join(', ') : '-'));
         const flags = el('td', 'ob-flags');
-        flags.appendChild(el('span', 'ob-unfunded', 'unfunded'));
+        if (level.unfunded) flags.appendChild(el('span', 'ob-unfunded', 'unfunded'));
         tr.appendChild(flags);
         return tr;
     }

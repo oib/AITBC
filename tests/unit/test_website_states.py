@@ -776,6 +776,65 @@ class TestStatesBrowser(unittest.TestCase):
         self.assertEqual([], r["errs"] or _exceptions(r["_events"]), "uncaught error on instantly failing fetch")
         self.assertEqual([], r["csp"], f"CSP violations: {r['csp']}")
 
+    def test_exchange_book_ladder_symmetry_and_funded_flags(self) -> None:
+        # WEB-EXCHANGE-BOOK-1: the bids table must carry the same thead as the
+        # asks table (ladderRow appends 5 tds to both), the 'unfunded' badge may
+        # appear only on levels that actually hold unfunded orders, and the
+        # maker cell must surface the API's node label.
+        def order(oid, side, price, funded, node):
+            return {
+                "id": oid,
+                "order_type": side,
+                "amount": "1",
+                "price": price,
+                "total": price,
+                "filled": "0",
+                "remaining": "1",
+                "status": "open",
+                "created_at": "2026-12-03 12:00:00",
+                "node": node,
+                "expiry_height": 46500,
+                "funded_state": funded,
+                "out_of_band": False,
+            }
+
+        book = {
+            "buys": [order(5, "BUY", "0.00017", "funded", "node0")],
+            "sells": [
+                order(14, "SELL", "0.000182", "funded", "hub"),
+                order(9, "SELL", "0.00019", "unfunded", "node2"),
+            ],
+            "levels": {"bids": [], "asks": []},
+            "price_band": {"low": "0.00016", "high": "0.00019"},
+        }
+        stub = _stub_js(_fixtures(**{"/exchange-api/orderbook": book, "/exchange-api/trades": []}))
+        steps = [
+            ("wait", "!document.getElementById('ob-ladder').hidden"),
+            (
+                "eval",
+                """JSON.stringify({
+  askHeads: document.querySelectorAll('#ob-asks-body')[0]
+      .closest('table').querySelectorAll('thead th').length,
+  bidHeads: document.querySelectorAll('#ob-bids-body')[0]
+      .closest('table').querySelectorAll('thead th').length,
+  unfundedBadges: [...document.querySelectorAll('#ob-ladder .ob-unfunded')]
+      .filter(e => !e.closest('tr').classList.contains('ob-stale')).length,
+  bidMaker: document.querySelector('#ob-bids-body tr td:nth-child(4)').textContent,
+  askMakers: [...document.querySelectorAll('#ob-asks-body tr td:nth-child(4)')]
+      .map(e => e.textContent),
+  csp: window.__csp,
+})""",
+            ),
+        ]
+        r = self._run("exchange.html", stub, steps)
+        row = r["_steps"][-1]
+        self.assertEqual(5, row["askHeads"], "asks table thead column count changed")
+        self.assertEqual(5, row["bidHeads"], "bids table missing/mismatched thead (WEB-EXCHANGE-BOOK-1)")
+        self.assertEqual(1, row["unfundedBadges"], "unfunded badge must appear only on the unfunded level")
+        self.assertEqual("node0", row["bidMaker"], "maker cell must show the node label")
+        self.assertIn("hub", row["askMakers"], "ask maker cell missing node label")
+        self.assertEqual([], row["csp"], f"CSP violations: {row['csp']}")
+
     def test_marketplace_long_endpoint_wraps_in_list_row(self) -> None:
         # WEB-MARKET-ENDPOINT-1: a 120+ char endpoint must render as an
         # .offer-list-item row (label "Endpoint:") inside .offer-details-list
