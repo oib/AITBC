@@ -43,10 +43,9 @@ def test_validate_unit_component_accepts(good: str) -> None:
     assert _validate_unit_component(good, "instance_id") == good
 
 
-def test_deploy_agent_systemd_rejects_poisoned_instance_id() -> None:
+def test_deploy_agent_systemd_rejects_poisoned_instance_id(db_session) -> None:
     """A pre-existing poisoned row must fail before any file write."""
-    # session=None is test-only; not a supported production API.
-    manager = AgentDeploymentManager(session=None)  # type: ignore[arg-type]
+    manager = AgentDeploymentManager(session=db_session)
     instance = SimpleNamespace(instance_id="evil\nExecStart=/bin/touch /tmp/pwned", port=8000)
 
     with (
@@ -75,10 +74,9 @@ async def _fake_create_subprocess(*cmd: str, **_kwargs: object) -> _FakeProc:
     return _FakeProc(cmd)
 
 
-def test_deploy_agent_systemd_unit_runs_unprivileged() -> None:
+def test_deploy_agent_systemd_unit_runs_unprivileged(db_session) -> None:
     """The generated unit must not run the agent as root (CE-003)."""
-    # session=None is test-only; not a supported production API.
-    manager = AgentDeploymentManager(session=None)  # type: ignore[arg-type]
+    manager = AgentDeploymentManager(session=db_session)
     captured: dict[str, str] = {}
 
     class _FakeFile:

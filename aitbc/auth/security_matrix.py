@@ -230,6 +230,12 @@ ROUTE_SECURITY_MATRIX: dict[str, AuthLevel] = {
     # narrower level admits that caller set without a fleet-visible break.
     "/v1/monitoring/dashboard*": AuthLevel.ADMIN,
     "/v1/monitoring*": AuthLevel.ANY,
+    # /v1/analytics/economy/summary (#3136) — platform-wide aggregate
+    # economics (GPU units, compute hours, job/escrow/payment volumes) for
+    # dashboards, no per-user rows. Same caller shape as /v1/monitoring*
+    # aggregates → ANY; exact entry, not a wildcard, so future analytics
+    # routes are reviewed individually.
+    "/v1/analytics/economy/summary": AuthLevel.ANY,
     # /v1/inference* — the direct Ollama passthrough. Handlers carry no auth
     # dep; the paid job path is /v1/jobs → miners and never touches this
     # router, so these endpoints are an opt-in convenience surface, not the

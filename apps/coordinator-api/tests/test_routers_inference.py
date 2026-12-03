@@ -179,10 +179,26 @@ class TestInferenceUpstream:
         assert resp.json() == {"models": [], "count": 0}
 
     def test_pull_model(self, client: TestClient, fake_ollama: type[_FakeClient]) -> None:
-        fake_ollama.post_response = _FakeResponse(200, {"status": "success", "completed": True})
+        # /api/pull is NDJSON: the route must consume the stream, not .json() it.
+        fake_ollama.stream_response = _FakeResponse(
+            lines=[
+                json.dumps({"status": "pulling manifest"}),
+                json.dumps({"status": "downloading", "completed": 512, "total": 1024}),
+                json.dumps({"status": "success"}),
+            ]
+        )
         resp = client.post(f"{BASE}/models/mistral/pull", headers=_headers())
         assert resp.status_code == 200
         assert resp.json()["model_name"] == "mistral"
+        assert resp.json()["status"] == "success"
+        assert resp.json()["completed"] is True
+
+    def test_pull_model_surfaces_ollama_error(self, client: TestClient, fake_ollama: type[_FakeClient]) -> None:
+        fake_ollama.stream_response = _FakeResponse(
+            lines=[json.dumps({"status": "pulling manifest"}), json.dumps({"error": "pull model manifest: 404"})]
+        )
+        resp = client.post(f"{BASE}/models/mistral/pull", headers=_headers())
+        assert resp.status_code == 502
 
     def test_health_reports_ollama_state(self, client: TestClient, fake_ollama: type[_FakeClient]) -> None:
         resp = client.get(f"{BASE}/health", headers=_headers())
