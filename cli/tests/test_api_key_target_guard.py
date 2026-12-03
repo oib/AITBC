@@ -12,7 +12,12 @@ import warnings
 
 import pytest
 
-from aitbc.network.client import AITBCHTTPClient, AsyncAITBCHTTPClient, set_trusted_api_key_hosts
+from aitbc.network.client import (
+    AITBCHTTPClient,
+    AsyncAITBCHTTPClient,
+    add_trusted_api_key_host,
+    set_trusted_api_key_hosts,
+)
 from aitbc_cli.config import CLIConfig, _register_trusted_api_key_hosts, get_config
 
 
@@ -44,6 +49,25 @@ def test_no_key_no_restriction():
 def test_unregistered_process_behaves_as_before():
     client = AITBCHTTPClient(base_url="https://anything.example", api_key="deadbeef")
     assert client.headers["X-API-Key"] == "deadbeef"
+
+
+def test_add_trusted_host_extends_the_set_without_widening():
+    set_trusted_api_key_hosts(frozenset({"localhost"}))
+    add_trusted_api_key_host("Shop.Example.Test")
+    client = AITBCHTTPClient(base_url="https://shop.example.test", headers={"X-Access-Key": "job-key"})
+    assert client.headers["X-Access-Key"] == "job-key"
+    with pytest.raises(ValueError, match="unconfigured host"):
+        AITBCHTTPClient(base_url="https://other.shop.example.test", headers={"X-Access-Key": "job-key"})
+
+
+def test_add_trusted_host_rejects_wildcards_and_keeps_unregistered_processes_unrestricted():
+    import aitbc.network.client as client_mod
+
+    add_trusted_api_key_host("shop.example.test")
+    assert client_mod._trusted_api_key_hosts is None
+    set_trusted_api_key_hosts(frozenset({"localhost"}))
+    with pytest.raises(ValueError, match="exact hostnames"):
+        add_trusted_api_key_host("*.example.test")
 
 
 def test_async_client_is_guarded_too():
@@ -242,3 +266,86 @@ def test_scheme_less_trust_does_not_widen_to_unconfigured_hosts():
     with pytest.raises(ValueError, match="unconfigured host"):
         AITBCHTTPClient(base_url="https://evil.example.test", api_key="k")
     assert AITBCHTTPClient(base_url="https://hub.example.test", api_key="k").headers["X-API-Key"] == "k"
+
+
+def test_hired_hermes_offer_host_is_trusted_for_job_scoped_credentials(monkeypatch):
+    """#3972: hiring the offer consents to its exact service host; no other host widens."""
+    from types import SimpleNamespace
+    from typing import Any, cast
+
+    import click
+
+    import aitbc.network._client_sync as client_sync
+    import aitbc.network.client as client_mod
+    import aitbc_cli.commands.market.jobs as jobs_mod
+
+    set_trusted_api_key_hosts(frozenset({"localhost", "127.0.0.1"}))
+    posts: list[dict[str, Any]] = []
+    response_payload = {
+        "status": "completed",
+        "text": "ok",
+        "duration_minutes": 0.5,
+        "elapsed_seconds": 1.0,
+        "result_hash": "",
+    }
+
+    class _Response:
+        content = b"json"
+
+        def raise_for_status(self) -> None:
+            pass
+
+        def json(self) -> dict[str, Any]:
+            return response_payload
+
+    class _Session:
+        def __init__(self) -> None:
+            self.headers: dict[str, str] = {}
+
+        def mount(self, *_args: Any) -> None:
+            pass
+
+        def post(self, url: str, **kwargs: Any) -> _Response:
+            posts.append({"url": url, **kwargs})
+            return _Response()
+
+    session = _Session()
+    monkeypatch.setattr(client_sync, "_pooled_session", lambda: session)
+    monkeypatch.setattr(
+        jobs_mod,
+        "get_config",
+        lambda: SimpleNamespace(
+            hub_proposer_id="0xPROP",
+            blockchain_rpc_api_key=None,
+            hub_discovery_url="https://hub.example.test",
+            blockchain_rpc_url="http://127.0.0.1:8202",
+            coordinator_api_url=None,
+        ),
+    )
+    monkeypatch.setattr(jobs_mod, "get_chain_id", lambda: "bc-2")
+    monkeypatch.setattr(jobs_mod, "_register_paid_market_job", lambda *a, **kw: ("job-key", "job-secret"))
+    monkeypatch.setattr(jobs_mod, "_escrow_create", lambda *a, **kw: "contract-1")
+    monkeypatch.setattr(jobs_mod, "refund_escrow", lambda *a, **kw: {"refunded": True})
+
+    offer = {
+        "service_type": "hermes",
+        "model": "m",
+        "price": "1",
+        "price_unit": "per_minute",
+        "provider_address": "0xP",
+        "offer_id": "o1",
+        "public_endpoint": "https://shop.example.test:8270/ollama/run",
+    }
+    ctx = cast(click.Context, SimpleNamespace(obj={}))
+    jobs_mod._run_hermes(ctx, offer, "hi", 60, "0xB", "dead", "json")
+
+    assert posts[0]["url"] == "https://shop.example.test:8270/ollama/run"
+    headers = posts[0]["headers"]
+    assert headers["X-Access-Key"] == "job-key"
+    assert headers["X-Access-Secret"] == "job-secret"
+    assert headers["X-Job-Id"].startswith("sw_job_")
+    assert "X-API-Key" not in headers
+    assert "Authorization" not in headers
+    assert "shop.example.test" in client_mod._trusted_api_key_hosts
+    with pytest.raises(ValueError, match="unconfigured host"):
+        AITBCHTTPClient(base_url="https://evil.example.test", headers={"X-Access-Key": "job-key"})

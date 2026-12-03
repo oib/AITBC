@@ -11,12 +11,14 @@ import urllib.request
 from datetime import datetime
 from decimal import Decimal, InvalidOperation
 from typing import Any, cast
+from urllib.parse import urlparse
 
 import click
 
 from aitbc.config.hub import normalize_hub_base
 from aitbc.exceptions import AITBCError
 from aitbc.crypto.crypto import sign_transaction_data
+from aitbc.network.client import add_trusted_api_key_host
 from aitbc.utils.units import DEFAULT_TX_FEE_UNITS
 
 from ...config import _resolve_market_api_key, get_config
@@ -1071,6 +1073,13 @@ def _hermes_estimated_cost(price: Decimal, price_unit: str, max_time: int) -> De
     return price
 
 
+def _trust_hired_offer_host(endpoint: str) -> None:
+    """Treat the hired offer's exact service host as consented credential target."""
+    host = urlparse(endpoint).hostname
+    if host:
+        add_trusted_api_key_host(host)
+
+
 def _post_hermes_run(
     ctx, job_id: str, contract_id: str | None, hermes_base: str, prompt: str, max_time: int, shop_headers: dict[str, str]
 ):
@@ -1169,6 +1178,8 @@ def _run_hermes(
         buyer_agent_id=buyer_agent_id,
         provider_agent_id=provider_agent_id,
     )
+
+    _trust_hired_offer_host(hermes_base)
 
     info("Sending prompt to Hermes Agent service...")
     t_start = datetime.now()

@@ -26,6 +26,7 @@ from ._client_base import (
     _has_credential_headers as _has_credential_headers,
     _response_json as _response_json,
     _strip_credential_headers as _strip_credential_headers,
+    add_trusted_api_key_host,
     set_trusted_api_key_hosts,
 )
 from ._client_sync import AITBCHTTPClient
@@ -37,6 +38,7 @@ __all__ = [
     "NetworkError",
     "RateLimitError",
     "RetryError",
+    "add_trusted_api_key_host",
     "set_trusted_api_key_hosts",
 ]
 
