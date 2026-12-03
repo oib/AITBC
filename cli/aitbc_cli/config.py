@@ -411,6 +411,28 @@ def _resolve_market_api_key(config: "CLIConfig") -> str | None:
     return None
 
 
+def _resolve_wallet_api_key(config: "CLIConfig") -> str | None:
+    """Resolve the wallet daemon's admin key (``X-API-Key`` on :8108).
+
+    The daemon's expected key is ``WALLET_API_KEY``, falling back to its own
+    env's ``COORDINATOR_API_KEY`` outside the fail-closed gate (#1857). The
+    CLI's ``config.wallet_api_key`` already covers ``WALLET_API_KEY`` plus a
+    coordinator-key fallback, but ``/etc/aitbc/aitbc-wallet.env`` is not in
+    ``_cli_env_files()`` and its ``COORDINATOR_API_KEY`` can differ from the
+    coordinator's — so the service's own file outranks the generic config,
+    mirroring ``_resolve_market_api_key`` (#3932: dashboard wallets section
+    401'd on node2).
+    """
+    if os.environ.get("WALLET_API_KEY"):
+        return os.environ["WALLET_API_KEY"]
+    wallet_env = _parse_env_file(Path("/etc/aitbc/aitbc-wallet.env"))
+    if wallet_env.get("WALLET_API_KEY"):
+        return wallet_env["WALLET_API_KEY"]
+    if wallet_env.get("COORDINATOR_API_KEY"):
+        return wallet_env["COORDINATOR_API_KEY"]
+    return getattr(config, "wallet_api_key", None) or getattr(config, "coordinator_api_key", None)
+
+
 def _load_config_file(config_path: Path) -> dict[str, Any]:
     """Load a YAML/JSON config file and normalize legacy aliases."""
     import yaml
