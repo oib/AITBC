@@ -20,7 +20,7 @@ import click
 from aitbc.exceptions import AITBCError
 from aitbc.utils.units import ait_to_units, format_ait
 
-from ..config import get_config
+from ..config import _resolve_wallet_api_key, get_config
 from ..utils import output, success, warning, OUTPUT_FORMAT_OPTION
 from ..utils.error_handling import CLIError, abort
 from ..utils.address import to_canonical
@@ -237,7 +237,11 @@ def _check_http_health(host: str, port: int, path: str, method: str, timeout: in
 def _check_wallet_balance(config) -> dict[str, Any] | None:
     """Return a wallet summary row, or None if the wallet daemon is unreachable."""
     wallet_url = config.wallet_daemon_url or "http://127.0.0.1:8108"
-    client = AITBCHTTPClient(base_url=wallet_url, timeout=3, max_retries=0, api_key=getattr(config, "wallet_api_key", None))
+    # #3966: the raw config attr misses the daemon's own env file, whose
+    # COORDINATOR_API_KEY can differ from the generic config — the probe
+    # 401'd on node2 while the service itself was healthy. Same resolution
+    # as the dashboard wallets section (#3932).
+    client = AITBCHTTPClient(base_url=wallet_url, timeout=3, max_retries=0, api_key=_resolve_wallet_api_key(config))
     try:
         wallets = client.get("/v1/wallets")
         items = wallets.get("items", []) if isinstance(wallets, dict) else wallets
