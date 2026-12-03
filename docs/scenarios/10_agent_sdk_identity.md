@@ -3,8 +3,8 @@
 **Level**: Beginner
 **Prerequisites**: Scenario 01 Wallet Basics, Scenario 09 GPU Listing
 **Estimated Time**: 25 minutes
-**Last Updated**: 2026-11-21
-**Version**: 1.1
+**Last Updated**: 2026-12-03
+**Version**: 1.2
 
 **Legs**: 19
 
@@ -218,7 +218,7 @@ aitbc agent register-identity --agent-id agent_a1b2c3d4 --agent-address 0x1a2b3c
 
 ### Step 6: Get and verify on-chain identity
 
-> **`agent_id` vs `identity_id`**: `register-identity` returns both — `agent_id` is the string id you passed (e.g. `agent_a1b2c3d4`), while `identity_id` is the numeric on-chain row id. `get-identity` and `verify-identity` look up by **`agent_id` string only**; passing the numeric `identity_id` returns RPC 404 `Agent identity not found`.
+> **`agent_id` vs `identity_id`**: `register-identity` returns both — `agent_id` is the string id you passed (e.g. `agent_a1b2c3d4`), while `identity_id` is the numeric on-chain row id. `get-identity` and `verify-identity` look up by **`agent_id` string only**; passing the numeric `identity_id` (e.g. `--agent-id 1`) returns RPC 404 `Agent identity not found` — that is expected, not a missing on-chain row.
 
 ```bash
 # Fetch the on-chain identity record
