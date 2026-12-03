@@ -18,6 +18,7 @@ from aitbc.db import get_db_session, init_db
 from aitbc.models import CoinRequest, CoinRequestStatus
 
 from . import state
+from .blocking import shutdown_io_executor
 
 logger = get_logger(__name__)
 
@@ -1128,6 +1129,9 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
         await state.message_storage.stop()
     if state.peer_storage:
         await state.peer_storage.stop()
+    # #3905: stop accepting new blocking-pool work before the chain client
+    # closes — queued calls cancel, running threads finish in background.
+    shutdown_io_executor()
     # #3456: sweep worker threads survive task cancellation — join them
     # (bounded) before closing the chain client so no in-flight pass can
     # submit a refund against a closed client or record REFUNDED with no tx.

@@ -62,9 +62,18 @@ _ESCROW_HELPERS = {
 
 
 def _is_to_thread_arg(call: ast.Call, ancestors: list[ast.AST]) -> bool:
-    """True when ``call`` sits inside an ``asyncio.to_thread(...)`` argument list."""
+    """True when ``call`` sits inside an offload call's argument list.
+
+    ``asyncio.to_thread`` (default executor) or ``run_blocking``
+    (dedicated bounded pool, #3905) both satisfy the offload invariant.
+    """
     for parent in ancestors:
-        if isinstance(parent, ast.Call) and isinstance(parent.func, ast.Attribute) and parent.func.attr == "to_thread":
+        if not isinstance(parent, ast.Call):
+            continue
+        func = parent.func
+        if isinstance(func, ast.Attribute) and func.attr == "to_thread":
+            return True
+        if isinstance(func, ast.Name) and func.id == "run_blocking":
             return True
     return False
 
