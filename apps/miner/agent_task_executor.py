@@ -565,7 +565,13 @@ def _fetch_registration_nonce(agent_id: str) -> dict[str, str] | None:
         if resp.status_code == 200:
             data = resp.json()
             if isinstance(data, dict) and data.get("nonce"):
-                return {"nonce": str(data["nonce"]), "chain_id": str(data.get("chain_id") or "")}
+                return {
+                    "nonce": str(data["nonce"]),
+                    "chain_id": str(data.get("chain_id") or ""),
+                    # #3965: the coordinator echoes the island it serves so
+                    # agents without chain access can report it explicitly.
+                    "island_id": str(data.get("island_id") or ""),
+                }
     except (requests.RequestException, ValueError):
         pass
     return None
@@ -625,6 +631,8 @@ def _register_agent(agent_id: str, wallet: str, services: list[str]) -> bool:
                     "chain_id": nonce_info["chain_id"],
                 }
             )
+            if nonce_info.get("island_id"):
+                body["island_id"] = nonce_info["island_id"]
         else:
             logger.warning("No registration nonce from coordinator — registering without identity proof")
     try:

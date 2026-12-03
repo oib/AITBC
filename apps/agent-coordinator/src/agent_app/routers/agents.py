@@ -184,7 +184,10 @@ def _build_agent_info(request: AgentRegistrationRequest, identity_address: str |
             services=request.services,
             endpoints=request.endpoints,
             chain_id=request.chain_id or "",
-            island_id=request.island_id or "",
+            # #3965: agents that do not report an island fall back to the
+            # coordinator's own — correct for the per-island coordinator
+            # architecture; explicit agent reports always win.
+            island_id=request.island_id or settings.default_island_id or "",
             identity_address=identity_address,
             registered_proof=registered_proof,
         )
@@ -297,6 +300,9 @@ async def issue_registration_nonce(request: Request, agent_id: str = Query(..., 
             "agent_id": agent_id,
             "nonce": nonce,
             "chain_id": settings.default_chain_id,
+            # #3965: agents may not carry their own chain access — the echo
+            # lets them report the island explicitly at registration.
+            "island_id": settings.default_island_id,
             "expires_in": REGISTRATION_NONCE_TTL_SECONDS,
             "issued_at": datetime.now(UTC).isoformat(),
         }
