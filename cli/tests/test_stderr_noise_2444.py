@@ -169,3 +169,44 @@ def test_distinct_mismatch_still_warns(monkeypatch):
         creds["island_chain_id"] = "other-chain"
         market.get_chain_id()
     assert warn.call_count == 2
+
+
+# --- 4. wallet daemon client: resolved key + single error line (#3970) -----
+
+
+def test_daemon_client_uses_resolved_wallet_api_key():
+    """#3970: the daemon client must authenticate with
+    ``_resolve_wallet_api_key`` (aitbc-wallet.env outranks the generic
+    coordinator-key fallback) — raw ``config.wallet_api_key`` 401'd on
+    customer/shop nodes."""
+    captured = {}
+
+    class FakeHTTP:
+        def __init__(self, **kw):
+            captured.update(kw)
+
+    client = _daemon_client()
+    with (
+        patch("aitbc_cli.config._resolve_wallet_api_key", return_value="resolved-daemon-key"),
+        patch("aitbc_cli.utils.wallet_daemon_client.AITBCHTTPClient", FakeHTTP),
+    ):
+        client._get_http_client()
+    assert captured["api_key"] == "resolved-daemon-key"
+
+
+def test_list_wallets_failure_prints_once(capsys):
+    """#3970: a daemon list failure raises for the adapter, which prints the
+    fallback notice — the client layer must not also print (the duplicate
+    401 lines)."""
+    client = _daemon_client()
+    with patch(
+        "aitbc_cli.utils.wallet_daemon_client.AITBCHTTPClient.get",
+        side_effect=NetworkError("GET request failed: 401 Client Error"),
+    ):
+        try:
+            client.list_wallets()
+            raise AssertionError("expected NetworkError")
+        except NetworkError:
+            pass
+    captured = capsys.readouterr()
+    assert "Failed to list daemon wallets" not in captured.out + captured.err
