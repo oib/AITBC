@@ -106,14 +106,18 @@ class TestGpuConfig:
         assert "8006" not in settings.blockchain_rpc_url
 
     def test_gpu_config_default_chain_id(self):
-        """Config has default_chain_id field, defaults to 'ait-hub' (not empty)."""
+        """Config has default_chain_id with a non-empty declared default.
+
+        #3921: ``settings`` is a live-env singleton — node2's env resolves
+        ``bc-2`` while other hosts resolve ``ait-hub``, so the assertion
+        must target the declared field default, not the env-resolved value.
+        """
         gpu_src = Path(__file__).parent.parent.parent / "gpu" / "src"
         sys.path.insert(0, str(gpu_src))
-        from gpu_service.config import settings
+        from gpu_service.config import Settings, settings
 
         assert hasattr(settings, "default_chain_id")
-        assert settings.default_chain_id == "ait-hub"
-        assert settings.default_chain_id != ""
+        assert Settings.model_fields["default_chain_id"].default == "bc-2"
         assert settings.default_chain_id != ""
 
     def test_gpu_config_bind_host(self):
