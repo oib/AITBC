@@ -135,6 +135,22 @@ def set_trusted_api_key_hosts(hosts: frozenset[str] | None) -> None:
     _trusted_api_key_hosts = hosts
 
 
+def add_trusted_api_key_host(host: str) -> None:
+    """Add one exact host to the configured credential-target set.
+
+    A process still running unrestricted (``None``) stays unrestricted — an
+    additive runtime consent must not accidentally turn the guard on for a
+    service that never registered its configured hosts.
+    """
+    global _trusted_api_key_hosts
+    normalized = host.strip().lower()
+    if not normalized or "*" in normalized:
+        raise ValueError("trusted API-key hosts must be non-empty exact hostnames")
+    if _trusted_api_key_hosts is None:
+        return
+    _trusted_api_key_hosts = _trusted_api_key_hosts | {normalized}
+
+
 def _has_credential_headers(headers: dict[str, str]) -> bool:
     return any(str(name).lower() in _CREDENTIAL_HEADER_NAMES for name in headers)
 
