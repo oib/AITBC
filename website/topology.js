@@ -185,15 +185,17 @@
 
     function nodeGroup(x, y, cls, label, sub, onClick, opts) {
         opts = opts || {};
+        var r = cls === 'validator' ? 13 : 26;
         var g = svgEl('g', { class: 'topo-node ' + cls, tabindex: '0', role: 'button' });
         // #3959: an invisible generous hit circle — the visible validator dot
         // (r9) was too small to click reliably.
         if (opts.hitR) g.appendChild(svgEl('circle', { class: 'topo-node-hit', cx: x, cy: y, r: opts.hitR, fill: 'transparent' }));
-        g.appendChild(svgEl('circle', { class: 'topo-node-circle', cx: x, cy: y, r: cls === 'validator' ? 13 : 26 }));
-        // #3959: labels may sit above/below the circle — inside an r9 dot the
-        // address text spilled over it unreadably.
-        var labelY = opts.labelY !== undefined ? opts.labelY : y + 4;
-        var subY = opts.subY !== undefined ? opts.subY : y + (cls === 'validator' ? 20 : 42);
+        g.appendChild(svgEl('circle', { class: 'topo-node-circle', cx: x, cy: y, r: r }));
+        // #3959/#3963: labels always sit above the circle, the sub below —
+        // inside the dot they spilled over it unreadably, and island labels
+        // collided with the white selection ring.
+        var labelY = opts.labelY !== undefined ? opts.labelY : y - r - 8;
+        var subY = opts.subY !== undefined ? opts.subY : y + r + 16;
         g.appendChild(svgEl('text', { class: 'topo-node-label', x: x, y: labelY }, label));
         if (sub) g.appendChild(svgEl('text', { class: 'topo-node-sub', x: x, y: subY }, sub));
         function activate() { onClick(); }
@@ -257,7 +259,7 @@
             var g = nodeGroup(vx, vy, 'validator', shortAddr(addr), sub, function () {
                 state.selectedValidator = addr;
                 renderDetail();
-            }, { hitR: 26, labelY: vy - 20, subY: vy + 26 });
+            }, { hitR: 26 });
             svg.appendChild(g);
             var ip = pos[centerId];
             svg.appendChild(edge(ip.x, ip.y, vx, vy, 'validator-link'));
@@ -371,7 +373,7 @@
         var capMax = Math.max.apply(null, Object.keys(capCount).map(function (k) { return capCount[k]; }).concat([1]));
         var capRows = Object.keys(capCount).sort(function (a, b) { return capCount[b] - capCount[a]; }).slice(0, 8).map(function (c) {
             var pct = Math.round((capCount[c] / capMax) * 100);
-            return '<div class="topo-cap-row"><span>' + escapeHtml(c) + '</span>' +
+            return '<div class="topo-cap-row"><span title="' + escapeHtml(c) + '">' + escapeHtml(c) + '</span>' +
                 '<span class="topo-cap-bar"><span class="topo-cap-fill" style="width:' + pct + '%"></span></span>' +
                 '<span>' + capCount[c] + '</span></div>';
         }).join('');

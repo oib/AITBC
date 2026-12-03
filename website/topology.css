@@ -146,6 +146,14 @@
     font-size: 0.85rem;
 }
 
+/* #3963: capability names wider than the 110px track overlapped the bar and
+   count columns — ellipsize, the full name rides in the title attribute. */
+.topo-cap-row > span:first-child {
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+}
+
 .topo-cap-bar {
     height: 8px;
     background: #21262d;
