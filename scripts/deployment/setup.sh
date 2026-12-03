@@ -22,6 +22,7 @@ GITEA_REMOTE="${AITBC_GITEA_REMOTE:-}"
 AITBC_ROOT="${AITBC_ROOT:-/opt/aitbc}"
 AITBC_ETC_DIR="${AITBC_ETC_DIR:-/etc/aitbc}"
 AITBC_SYSTEMD_DIR="${AITBC_SYSTEMD_DIR:-/etc/systemd/system}"
+AITBC_TMPFILES_DIR="${AITBC_TMPFILES_DIR:-/etc/tmpfiles.d}"
 AITBC_DATA_DIR="${AITBC_DATA_DIR:-/var/lib/aitbc}"
 AITBC_LOG_DIR="${AITBC_LOG_DIR:-/var/log/aitbc}"
 AITBC_RUN_DIR="${AITBC_RUN_DIR:-/run/aitbc}"
@@ -1827,11 +1828,38 @@ setup_tmp_mount_cap() {
     log "tmp.mount /tmp tmpfs capped at ${cap_gib}G (half of MemTotal, clamped 1-8G)"
 }
 
+# #3956/#3957: systemd-tmpfiles ages /tmp contents by birth time and has no
+# built-in protection for systemd-private-* namespace templates. A unit
+# running longer than the aging window (vendor default 10d) loses its
+# template in the daily cleanup, and every subsequent `systemctl reload`
+# of it fails with ENOENT namespace errors — the reload re-entry needs the
+# template created at unit start. node2 hit this live at 2d under a manual
+# aging override; the vendor rule endangers every node at 10d. Ship the
+# exclusion on every node so a rebuild cannot silently reopen the rot.
+setup_tmpfiles_private_exclusion() {
+    mkdir -p "$AITBC_TMPFILES_DIR"
+    cat > "${AITBC_TMPFILES_DIR}/aitbc-protect-systemd-private.conf" <<'EOF'
+# Protect systemd PrivateTmp template dirs from tmpfiles aging cleanup (#3956).
+#
+# /tmp/systemd-private-<bootid>-<unit>-<suffix>/ is the namespace template
+# systemd needs when re-entering a running unit's mount namespace (systemctl
+# reload re-execution). systemd-tmpfiles ages /tmp contents by birth time and
+# has NO built-in protection for these dirs (verified on systemd 257.13): any
+# service running longer than the aging window (vendor default 10d; node2's
+# aitbc-tmp.conf override 2d) silently loses its template in the daily
+# cleanup, and every reload of it fails with ENOENT namespace errors until
+# the skeleton is recreated or the unit restarts.
+X /tmp/systemd-private-*
+EOF
+    log "tmpfiles exclusion for systemd-private templates installed"
+}
+
 # Install systemd services
 install_services() {
     log "Installing systemd services..."
 
     setup_tmp_mount_cap
+    setup_tmpfiles_private_exclusion
 
     # Use link-systemd.sh script for consistent service linking
     if [ -f "${AITBC_ROOT}/scripts/utils/link-systemd.sh" ]; then
