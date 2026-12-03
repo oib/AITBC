@@ -43,16 +43,23 @@ _process_lock = asyncio.Lock()
 
 
 class RewardDistributorLock:
-    """Holds the single-active-distributor guarantee for one engine."""
+    """Holds the single-active-distributor guarantee for one engine.
 
-    def __init__(self, engine: AsyncEngine) -> None:
+    ``conn_engine`` (#3910) is the engine the advisory-lock connection is
+    checked out from — pass the dedicated NullPool lock engine so the held
+    connection never occupies an application-pool slot. Defaults to
+    ``engine`` for callers/tests that have no separate lock engine.
+    """
+
+    def __init__(self, engine: AsyncEngine, conn_engine: AsyncEngine | None = None) -> None:
         self._engine = engine
+        self._conn_engine = conn_engine if conn_engine is not None else engine
         self._conn: AsyncConnection | None = None  # held connection carrying the advisory lock
         self._locked = False
 
     @property
     def is_postgres(self) -> bool:
-        return self._engine.dialect.name == "postgresql"
+        return self._conn_engine.dialect.name == "postgresql"
 
     async def acquire(self) -> bool:
         """Try to become the active distributor. False = another replica holds it."""
@@ -63,7 +70,7 @@ class RewardDistributorLock:
             await _process_lock.acquire()
             self._locked = True
             return True
-        conn = await self._engine.connect()
+        conn = await self._conn_engine.connect()
         try:
             result = await conn.execute(text("SELECT pg_try_advisory_lock(:key)"), {"key": _LOCK_KEY})
             acquired = bool(result.scalar())
@@ -96,7 +103,7 @@ class RewardDistributorLock:
 
 
 @asynccontextmanager
-async def distributor_lock(engine: AsyncEngine) -> AsyncIterator[bool]:
+async def distributor_lock(engine: AsyncEngine, conn_engine: AsyncEngine | None = None) -> AsyncIterator[bool]:
     """Context manager yielding True when this process is the active distributor.
 
     Usage::
@@ -106,7 +113,7 @@ async def distributor_lock(engine: AsyncEngine) -> AsyncIterator[bool]:
                 return  # another replica owns distribution this cycle
             ...
     """
-    lock = RewardDistributorLock(engine)
+    lock = RewardDistributorLock(engine, conn_engine)
     active = await lock.acquire()
     try:
         yield active

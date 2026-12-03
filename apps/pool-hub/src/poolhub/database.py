@@ -3,6 +3,7 @@ from __future__ import annotations
 from collections.abc import AsyncGenerator
 
 from sqlalchemy.ext.asyncio import AsyncEngine, AsyncSession, async_sessionmaker, create_async_engine
+from sqlalchemy.pool import NullPool
 
 from aitbc.database.ssl_args import build_ssl_arg
 
@@ -10,6 +11,11 @@ from .settings import settings
 
 _engine: AsyncEngine | None = None
 _session_factory: async_sessionmaker[AsyncSession] | None = None
+# #3910: the reward-distributor advisory lock holds ONE connection for a
+# whole distribution cycle. On the app engine (pool_size=N, max_overflow=0)
+# that conn is a pooled slot starved from real work — a dedicated NullPool
+# engine gives the lock its own connection that never consumes pool slots.
+_lock_engine: AsyncEngine | None = None
 
 
 def create_engine() -> AsyncEngine:
@@ -40,6 +46,23 @@ def get_engine() -> AsyncEngine:
     return _engine
 
 
+def get_lock_engine() -> AsyncEngine:
+    """Dedicated engine for the distributor advisory lock (#3910).
+
+    ``NullPool``: ``connect()`` opens a fresh DBAPI connection and
+    ``close()`` really closes it — exactly one connection exists at a time,
+    outside the application pool entirely.
+    """
+    global _lock_engine
+    if _lock_engine is None:
+        _lock_engine = create_async_engine(
+            settings.postgres_dsn,
+            poolclass=NullPool,
+            connect_args={"ssl": build_ssl_arg()},
+        )
+    return _lock_engine
+
+
 def get_session_factory() -> async_sessionmaker[AsyncSession]:
     if _session_factory is None:
         create_engine()
@@ -59,7 +82,10 @@ get_db = get_session
 
 
 async def close_engine() -> None:
-    global _engine
+    global _engine, _lock_engine
     if _engine is not None:
         await _engine.dispose()
         _engine = None
+    if _lock_engine is not None:
+        await _lock_engine.dispose()
+        _lock_engine = None
