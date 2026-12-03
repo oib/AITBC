@@ -69,6 +69,13 @@ class GuardianContract:
     Guardian contract implementation for agent wallet protection
     """
 
+    # #3911: spending_history was loaded wholesale and appended forever —
+    # unbounded RAM per contract. The period-limit checks only ever need the
+    # current hour/day/week, and get_operation_history returns the newest
+    # records, so retaining the newest MAX records preserves every behavior
+    # while bounding memory. ISO-8601 UTC timestamps sort lexically.
+    MAX_SPENDING_HISTORY_RECORDS = 5000
+
     def __init__(self, agent_address: str, config: GuardianConfig, storage_path: str | None = None):
         self.agent_address = _to_checksum_address(agent_address)
         self.config = config
@@ -176,8 +183,8 @@ class GuardianContract:
         """Load spending history from persistent storage"""
         with sqlite3.connect(self.db_path) as conn:
             cursor = conn.execute(
-                "SELECT operation_id, to_address, amount, data, timestamp, executed_at, status, nonce FROM spending_history WHERE agent_address = ? ORDER BY timestamp DESC",
-                (self.agent_address,),
+                "SELECT operation_id, to_address, amount, data, timestamp, executed_at, status, nonce FROM spending_history WHERE agent_address = ? ORDER BY timestamp DESC LIMIT ?",
+                (self.agent_address, self.MAX_SPENDING_HISTORY_RECORDS),
             )
 
             self.spending_history = []
@@ -215,6 +222,19 @@ class GuardianContract:
                 ),
             )
             conn.commit()
+
+    def _enforce_spending_history_cap(self) -> None:
+        """Keep only the newest MAX_SPENDING_HISTORY_RECORDS in memory (#3911).
+
+        Evicts oldest-first by timestamp; the spending-limit windows (hour/
+        day/week) and get_operation_history only ever read recent records,
+        so dropping the tail cannot change any check outcome.
+        """
+        overflow = len(self.spending_history) - self.MAX_SPENDING_HISTORY_RECORDS
+        if overflow <= 0:
+            return
+        self.spending_history.sort(key=lambda r: r["timestamp"])
+        del self.spending_history[:overflow]
 
     def _load_pending_operations(self) -> None:
         """Load pending operations from persistent storage"""
@@ -429,6 +449,7 @@ class GuardianContract:
         # CRITICAL SECURITY FIX: Save to persistent storage
         self._save_spending_record(record)
         self.spending_history.append(record)
+        self._enforce_spending_history_cap()
         self.nonce += 1
         self._save_state()
 
