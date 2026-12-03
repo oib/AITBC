@@ -3,8 +3,8 @@
 **Level**: Intermediate
 **Prerequisites**: Scenario 01 Wallet Basics
 **Estimated Time**: 15 minutes
-**Last Updated**: 2026-09-16
-**Version**: 1.0
+**Last Updated**: 2026-12-03
+**Version**: 1.1
 
 **Legs**: 4
 
@@ -28,8 +28,12 @@ breadcrumb: Home > Scenarios > Economics & OpenClaw DAO
 > **Live vs. simulated:** `propose`, `vote`, and `status` are **live** — they
 > hit the coordinator's `/v1/economic-proposals` API and require stored
 > credentials (`aitbc auth login`) or an API key; unauthenticated calls 401.
-> `market`, `model`, and `distributed` are **simulated** analyses — the CLI
-> labels them `status: simulated` and they change nothing.
+> They fall back to `status: simulated` output **only** when no coordinator
+> client is configured. `market`, `model`, and `distributed` are **live
+> probes** — they query the market service, exchange order book, coordinator
+> API and chain RPC, return `status: live` with a per-source `sources` map
+> (unreachable sources are named, not simulated), and abort when no source
+> answers at all.
 
 This scenario covers reading and steering economic parameters through the
 OpenClaw DAO proposal flow.
@@ -44,8 +48,9 @@ goes through a DAO parameter proposal and a vote.
 - How to submit an economic-parameter proposal (`propose`)
 - How to vote on a proposal (`vote`)
 - How to check proposal status (`status`)
-- Which economics commands are simulated analyses (`market`, `model`,
-  `distributed`)
+- Which economics commands probe live fleet services (`market`, `model`,
+  `distributed`) and which fall back to simulated output only without a
+  coordinator client (`propose`, `vote`, `status`)
 
 ---
 
@@ -84,16 +89,20 @@ aitbc economics vote --proposal-id <id> --vote against --voting-power 2.0
 aitbc economics status --proposal-id <id>
 ```
 
-### 4. Simulated analyses (no state change)
+### 4. Live fleet probes (no state change)
 
 ```bash
-aitbc economics market            # market analysis — status: simulated
-aitbc economics model             # run the configured economic model
-aitbc economics distributed       # distributed cost optimization
+aitbc economics market            # market analysis — status: live
+aitbc economics model             # economic model over live offers/prices
+aitbc economics distributed       # distributed service status aggregation
 ```
 
-These are computation previews, not live queries — they return
-`status: simulated` and are safe to run anywhere.
+These are read-only probes of the running fleet, not simulations: each
+returns `status: live` plus a `sources` map naming every probed service
+(`market_offers`, `exchange_orderbook`, `blockchain`, `coordinator_api`,
+`oracle_prices`) and whether it answered. A partially reachable fleet still
+returns data with `warnings`; a fully unreachable one aborts rather than
+printing a fabricated table.
 
 ---
 
