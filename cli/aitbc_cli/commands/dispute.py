@@ -104,6 +104,12 @@ def _is_not_found(network_error: NetworkError) -> bool:
     return getattr(response, "status_code", None) == 404
 
 
+def _chain_base_url(node_url: str | None) -> str:
+    """Effective chain-RPC base URL: --node-url, config, then loopback."""
+    config = get_config()
+    return (node_url or config.blockchain_rpc_url or "http://127.0.0.1:8202").rstrip("/")
+
+
 def _chain_client(
     ctx,
     node_url: str | None = None,
@@ -119,7 +125,7 @@ def _chain_client(
     them, so they work from any client, not just loopback.
     """
     config = get_config()
-    url = (node_url or config.blockchain_rpc_url or "http://127.0.0.1:8202").rstrip("/")
+    url = _chain_base_url(node_url)
     client_kwargs: dict[str, Any] = {"base_url": url, "timeout": timeout or config.timeout or 30}
     key = config.blockchain_rpc_api_key or ""
     if key:
@@ -256,24 +262,40 @@ def _signed_dispute_body(
     return address, {**payload, "signature": signature, **proof}
 
 
-def _chain_error(ctx, e: NetworkError) -> None:
+def _chain_error(
+    ctx,
+    e: NetworkError,
+    *,
+    signer: str | None = None,
+    node_url: str | None = None,
+) -> None:
     """Abort on a chain-RPC failure, with the signing hint on 401/403.
 
-    The node's ``detail`` body is appended when present — a 403 can mean a
-    bad signature *or* an arbitrator-set miss on a node that does not hold
-    the dispute store (#3937), and the raw status alone misdirects.
+    Names the signer address, the effective node URL and the server's own
+    ``detail`` — a cross-host quorum vote that 403s is usually the wrong
+    host holding the key or a non-arbitrator wallet, and the bare hint
+    alone does not say which (#3937). The node's ``detail`` body is also
+    appended on the generic branch so non-auth 4xx/5xx rejections stay
+    diagnosable.
     """
     detail = http_error_detail(e)
-    node_said = f" Node said: {detail}" if detail else ""
     if is_unauthorized(e) or _is_forbidden(e):
+        context = ""
+        if signer:
+            context += f" (signed as {signer})"
+        context += f" against {_chain_base_url(node_url)}"
+        server = f" Server said: {detail}." if detail else ""
         abort(
             ctx,
-            "Authentication failed. Dispute writes require --wallet <name> whose "
-            "keystore holds the private key — the node verifies a wallet "
-            "signature over the request (#3052); a bare X-Wallet-Address "
-            f"header is no longer accepted.{node_said}",
+            f"Authentication failed{context}.{server} Dispute writes require "
+            "--wallet <name> whose keystore holds the private key — the node "
+            "verifies a wallet signature over the request (#3052); a bare "
+            "X-Wallet-Address header is no longer accepted. On a multi-host "
+            "fleet each arbitrator votes from the host holding its key — see "
+            "docs/scenarios/55_dispute_lifecycle.md.",
             from_exception=e,
         )
+    node_said = f" Node said: {detail}" if detail else ""
     abort(ctx, f"Blockchain RPC error: {e}{node_said}", from_exception=e)
 
 
@@ -352,6 +374,7 @@ def file_dispute(
         "reason": reason,
         "evidence_hash": evidence_hash,
     }
+    address = None
     try:
         address, body = _signed_dispute_body(
             ctx, node_url, wallet_name, ACTION_FILE, payload, password, password_file, password_stdin
@@ -360,7 +383,7 @@ def file_dispute(
         result = client.post("/rpc/disputes/file", json=body)
         output(result, resolve_output_format(ctx, format), title="Dispute Filed")
     except NetworkError as e:
-        _chain_error(ctx, e)
+        _chain_error(ctx, e, signer=address, node_url=node_url)
     except _OPS_ERRORS as e:
         abort(ctx, f"Error filing dispute against agreement {agreement_id}: {e}", from_exception=e)
 
@@ -476,6 +499,7 @@ def votes(ctx, dispute_id, node_url, format):
 def vote(ctx, dispute_id, vote, reasoning, node_url, wallet_name, format, password, password_file, password_stdin):
     """Cast an arbitration vote on a dispute (arbitrators only)."""
     payload = {"dispute_id": dispute_id, "vote": vote, "reasoning": reasoning}
+    address = None
     try:
         address, body = _signed_dispute_body(
             ctx, node_url, wallet_name, ACTION_VOTE, payload, password, password_file, password_stdin
@@ -484,7 +508,7 @@ def vote(ctx, dispute_id, vote, reasoning, node_url, wallet_name, format, passwo
         result = client.post("/rpc/disputes/vote", json=body)
         output(result, resolve_output_format(ctx, format), title="Vote Submitted")
     except NetworkError as e:
-        _chain_error(ctx, e)
+        _chain_error(ctx, e, signer=address, node_url=node_url)
     except _OPS_ERRORS as e:
         abort(ctx, f"Error voting on dispute {dispute_id}: {e}", from_exception=e)
 
@@ -544,6 +568,7 @@ def evidence_add(
         "evidence_type": evidence_type,
         "description": description,
     }
+    address = None
     try:
         address, body = _signed_dispute_body(
             ctx, node_url, wallet_name, ACTION_EVIDENCE, payload, password, password_file, password_stdin
@@ -552,7 +577,7 @@ def evidence_add(
         result = client.post("/rpc/disputes/evidence", json=body)
         output(result, resolve_output_format(ctx, format), title="Evidence Submitted")
     except NetworkError as e:
-        _chain_error(ctx, e)
+        _chain_error(ctx, e, signer=address, node_url=node_url)
     except _OPS_ERRORS as e:
         abort(ctx, f"Error submitting evidence for dispute {dispute_id}: {e}", from_exception=e)
 
@@ -605,6 +630,7 @@ def evidence_verify(
 ):
     """Verify or reject a piece of evidence (arbitrators only)."""
     payload = {"dispute_id": dispute_id, "evidence_id": evidence_id, "verified": not reject}
+    address = None
     try:
         address, body = _signed_dispute_body(
             ctx, node_url, wallet_name, ACTION_VERIFY_EVIDENCE, payload, password, password_file, password_stdin
@@ -613,7 +639,7 @@ def evidence_verify(
         result = client.post("/rpc/disputes/verify-evidence", json=body)
         output(result, resolve_output_format(ctx, format), title="Evidence Verification")
     except NetworkError as e:
-        _chain_error(ctx, e)
+        _chain_error(ctx, e, signer=address, node_url=node_url)
     except _OPS_ERRORS as e:
         abort(ctx, f"Error verifying evidence {evidence_id}: {e}", from_exception=e)
 
@@ -702,8 +728,10 @@ def arbitrator_queue(ctx, arbitrator_address, node_url, format):
 def arbitrator_authorize(ctx, arbitrator_address, revoke, owner_signature, node_url, wallet_name, format):
     """Grant or revoke arbitrator rights for an address (admin only)."""
     action = "Revoked" if revoke else "Authorized"
+    signer = None
     try:
-        client = _chain_client(ctx, node_url, wallet_address=_resolve_wallet_address(wallet_name))
+        signer = _resolve_wallet_address(wallet_name)
+        client = _chain_client(ctx, node_url, wallet_address=signer)
         if revoke:
             # #2524: revocation is its own route — posting authorized=false
             # to /authorize used to be ignored and the node granted anyway.
@@ -718,7 +746,7 @@ def arbitrator_authorize(ctx, arbitrator_address, revoke, owner_signature, node_
             result = client.post("/rpc/disputes/arbitrators/authorize", json=payload)
         output(result, resolve_output_format(ctx, format), title=f"Arbitrator {action}")
     except NetworkError as e:
-        _chain_error(ctx, e)
+        _chain_error(ctx, e, signer=signer, node_url=node_url)
     except _OPS_ERRORS as e:
         abort(ctx, f"Error updating arbitrator {arbitrator_address}: {e}", from_exception=e)
 
