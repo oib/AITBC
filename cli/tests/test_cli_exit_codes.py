@@ -318,7 +318,9 @@ def test_coin_requests_execute_no_credentials_exits_nonzero(runner, monkeypatch)
     for var in ("FOLLOWER_API_KEY", "COORDINATOR_API_KEY", "SECRET_KEY"):
         monkeypatch.delenv(var, raising=False)
     _patch_coin_db(monkeypatch, cr_mod, row=req)
-    result = runner.invoke(cr_mod.coin_requests, obj={"output_format": "table"}, args=["execute", "--request-id", "req-1"])
+    result = runner.invoke(
+        cr_mod.coin_requests, obj={"output_format": "table"}, args=["execute", "--request-id", "req-1", "--yes"]
+    )
     assert result.exit_code != 0
     assert "API key" in result.output
 
@@ -354,7 +356,9 @@ def test_coin_requests_execute_uses_faucet_key(runner, monkeypatch):
     monkeypatch.setenv("FAUCET_ADDRESS", "0x" + "cd" * 20)
     monkeypatch.setattr(cr_mod, "TransactionService", _EnvTxSvc)
     _patch_coin_db(monkeypatch, cr_mod, row=req)
-    result = runner.invoke(cr_mod.coin_requests, obj={"output_format": "table"}, args=["execute", "--request-id", "req-1"])
+    result = runner.invoke(
+        cr_mod.coin_requests, obj={"output_format": "table"}, args=["execute", "--request-id", "req-1", "--yes"]
+    )
     # cleared the key/address gates on FAUCET_* alone and reached the balance check
     assert "no API key" not in result.output
     assert "not configured" not in result.output
@@ -431,7 +435,7 @@ GUARD = {
     "market/gpu.py": [],
     "market/offers.py": [],
     "mining.py": [],
-    "operations.py": ["Job ID is required"],
+    "operations.py": [],
     "system.py": ["Configuration file not found"],
     "update.py": ["not a git repository"],
     "wallet/bridge.py": [],
@@ -456,35 +460,56 @@ GUARD = {
 }
 
 
-def _error_calls_followed_by_return(tree):
+def _error_calls_followed_by_return(tree, allow_funcs=()):
     """Lines where ``error(...)`` is the last statement of a block or is
-    immediately followed by a bare ``return`` — the swallowed-error shape."""
+    immediately followed by a bare ``return`` — the swallowed-error shape.
+    ``allow_funcs`` names functions whose error+return is intentional: the
+    caller converts the sentinel into a non-zero exit, so the error is
+    reported, not swallowed."""
     bad = []
 
-    def visit(stmts):
+    def visit(stmts, func=""):
         for i, st in enumerate(stmts):
+            if isinstance(st, (ast.FunctionDef, ast.AsyncFunctionDef)):
+                visit(st.body, st.name)
+                continue
             if (
                 isinstance(st, ast.Expr)
                 and isinstance(st.value, ast.Call)
                 and getattr(st.value.func, "id", "") == "error"
+                and func not in allow_funcs
                 and (i + 1 == len(stmts) or isinstance(stmts[i + 1], ast.Return))
             ):
                 bad.append(st.lineno)
             for child in ast.iter_child_nodes(st):
+                if isinstance(child, (ast.FunctionDef, ast.AsyncFunctionDef)):
+                    visit(child.body, child.name)
+                    continue
                 for attr in ("body", "orelse", "finalbody"):
                     if isinstance(getattr(child, attr, None), list):
-                        visit(getattr(child, attr))
+                        visit(getattr(child, attr), func)
                 for h in getattr(child, "handlers", []):
-                    visit(h.body)
+                    visit(h.body, func)
 
     visit(tree.body)
     return bad
 
 
+# error()->return inside these helpers is deliberate: the caller turns the
+# None/False sentinel into rc=1 or skips just that batch entry — the failure
+# is reported and counted, not swallowed (#2592 and the sentinel-helper
+# convention used across the converted commands).
+_ALLOW_ERROR_RETURN = {
+    "eth.py": {"_wallet_report"},
+    "genesis.py": {"_verify_genesis_config"},
+    "transactions.py": {"_validate_send_amount", "_resolve_sender_keystore", "_process_batch_entry"},
+}
+
+
 @pytest.mark.parametrize("fname", sorted(GUARD))
 def test_no_swallowed_error_returns(fname):
     tree = ast.parse((COMMANDS_DIR / fname).read_text())
-    assert _error_calls_followed_by_return(tree) == []
+    assert _error_calls_followed_by_return(tree, _ALLOW_ERROR_RETURN.get(fname, ())) == []
 
 
 def test_converted_messages_use_abort():
