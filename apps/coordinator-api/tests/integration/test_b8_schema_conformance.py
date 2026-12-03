@@ -246,10 +246,28 @@ def _build_metadata_db(tmp_path: Path) -> Path:
     script = (
         _MODEL_IMPORTS
         + """
-from sqlalchemy import create_engine
+import os
+import sqlite3
+
+from sqlalchemy import create_engine, event
 from sqlmodel import SQLModel
 import sys
-SQLModel.metadata.create_all(create_engine(sys.argv[1]))
+
+engine = create_engine(sys.argv[1])
+# #3925: the flag is inherited from the pytest process but only alembic
+# env.py files honored it — this plain create_engine paid full fsyncs per
+# statement on btrfs basetemp (~87s for create_all vs ~4s on tmpfs). Apply
+# the same connect-time pragmas; production never sets the flag.
+if os.environ.get("AITBC_TEST_SQLITE_NOSYNC"):
+    @event.listens_for(engine, "connect")
+    def _sqlite_test_pragmas(dbapi_connection, _connection_record):
+        if isinstance(dbapi_connection, sqlite3.Connection):
+            cursor = dbapi_connection.cursor()
+            cursor.execute("PRAGMA synchronous=OFF")
+            cursor.execute("PRAGMA journal_mode=MEMORY")
+            cursor.close()
+
+SQLModel.metadata.create_all(engine)
 """
     )
     env = os.environ.copy()
