@@ -71,6 +71,11 @@ def _rate_limit_hit(key: str, per_minute: int) -> bool:
             for k, bucket in list(_RATE_BUCKETS.items()):
                 if not bucket or now - bucket[-1] > _RATE_WINDOW_S:
                     del _RATE_BUCKETS[k]
+            # #3896: the sweep frees nothing when every bucket is fresh —
+            # hard-evict the oldest-inserted keys so a fresh-key flood
+            # cannot grow the map past the cap.
+            while len(_RATE_BUCKETS) >= _RATE_MAX_KEYS:
+                _RATE_BUCKETS.pop(next(iter(_RATE_BUCKETS)))
         dq = _RATE_BUCKETS.get(key)
         if dq is None:
             dq = deque()

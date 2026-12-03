@@ -107,6 +107,20 @@ _TRADE_STATE_FORWARD: dict[str, frozenset[str]] = {
 # Watchlist is flag-and-log only (decided 14 Oct): it never blocks or
 # throttles an order — auto-blocking would be a separate operator decision.
 _WATCHLIST_LOGGED: set[str] = set()
+# #3896: bound the dedup set — without a cap it grows one entry per
+# ever-flagged address forever.
+_WATCHLIST_LOGGED_MAX = 10_000
+
+
+def _note_watchlist_logged(addr: str) -> None:
+    """Record ``addr`` as watchlist-logged, bounding the dedup set.
+
+    On overflow the set is cleared: the next evaluation re-logs the
+    currently flagged addresses once — a bounded burst, and only after
+    10k distinct flagged addresses have accumulated."""
+    if len(_WATCHLIST_LOGGED) >= _WATCHLIST_LOGGED_MAX:
+        _WATCHLIST_LOGGED.clear()
+    _WATCHLIST_LOGGED.add(addr)
 
 
 def _signed_orders_required() -> bool:
