@@ -292,8 +292,7 @@ class ConnectionManager:
                 logger.warning("Error closing WebSocket for %s: %s", agent_id, e)
             del self.active_connections[key]
             for topic in self.agent_topics.pop(key, set()):
-                if topic in self.topic_subscriptions:
-                    self.topic_subscriptions[topic].discard(key)
+                self._drop_topic_member(topic, key)
             self.connection_auth.pop(key, None)
             self.connection_admin.pop(key, None)
             self.connection_wallets.pop(key, None)
@@ -451,9 +450,17 @@ class ConnectionManager:
         for key in keys:
             if key in self.agent_topics:
                 self.agent_topics[key].discard(topic)
-            if topic in self.topic_subscriptions:
-                self.topic_subscriptions[topic].discard(key)
+            self._drop_topic_member(topic, key)
         logger.info("Agent %s unsubscribed from topic %s", agent_id, topic)
+
+    def _drop_topic_member(self, topic: str, key: ConnKey) -> None:
+        """Remove ``key`` from a topic's subscriber set, evicting the topic
+        key once its last subscriber leaves — the dict otherwise grows per
+        distinct topic ever invented (#3904)."""
+        if topic in self.topic_subscriptions:
+            self.topic_subscriptions[topic].discard(key)
+            if not self.topic_subscriptions[topic]:
+                del self.topic_subscriptions[topic]
 
     def get_connected_agents(self) -> list[str]:
         """Get list of connected agent IDs (one entry per agent)."""
@@ -518,6 +525,9 @@ class AgentStreamHandler:
         await self.connection_manager.deliver_queued_messages(agent_id)
         try:
             while True:
+                # #3904: frame size is bounded by the uvicorn ws_max_size=1MiB
+                # set on this app's entrypoint (#3903) — receive_json cannot
+                # see a larger frame, so no per-message cap is needed here.
                 data = await websocket.receive_json()
                 await self._check_frame_rate(websocket, agent_id, MESSAGES_STREAM)
                 await self._dispatch_stream_message(websocket, agent_id, data)
