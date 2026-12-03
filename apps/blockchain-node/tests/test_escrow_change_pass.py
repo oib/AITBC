@@ -267,6 +267,45 @@ def test_marked_row_not_discovered(session):
     assert not any(stats.values())
 
 
+def test_zero_refunded_amount_is_unmarked_3980(session):
+    """#3980: rows rebuilt from chain legs carried refunded_amount=0 (the
+    legs sum's initial value) instead of NULL. A stored 0 on a released row
+    is the same "no refund yet" state as NULL — the scan must see the row or
+    its provable residue strands: the manual residue route refuses provable
+    rows because the automatic passes own them."""
+    _metered_chain(session)
+    _row(session, refunded_amount=0)
+    candidates, stats = _candidates(session)
+    assert len(candidates) == 1
+    assert candidates[0].owed_units == OWED
+
+
+def test_backfill_leaves_refunded_amount_null_without_refund_leg_3980(session):
+    """#3980 writer side: ``settlement_legs_from_chain`` initialises the
+    refund sum at 0; a released row backfilled from legs with no refund leg
+    must keep refunded_amount NULL (the unmarked shape), not adopt the empty
+    sum as a terminal mark."""
+    from aitbc_chain.contracts.escrow import backfill_settlement_legs
+
+    _metered_chain(session)
+    row = _row(session, released_amount=None, refunded_amount=None)
+    assert backfill_settlement_legs(session, row) is True
+    assert row.released_amount == RELEASE
+    assert row.refunded_amount is None
+
+
+def test_backfill_writes_refund_sum_when_refund_leg_sealed_3980(session):
+    """The guard keys on the refund leg, not on the sum being zero: a row
+    whose change/refund legs already sealed backfills the real total."""
+    from aitbc_chain.contracts.escrow import backfill_settlement_legs
+
+    _metered_chain(session)
+    _tx(session, "ESCROW_REFUND", "0xref", OWED, job_id=JOB)
+    row = _row(session, released_amount=None, refunded_amount=None)
+    assert backfill_settlement_legs(session, row) is True
+    assert row.refunded_amount == OWED
+
+
 def test_protected_bump_release_proves_exactly(session):
     """A7 census shape (f0d0604b): protected release bumped to the signed
     credit — 274154 locked, billed 274154, sealed 267301 = max(net 267300,

@@ -642,7 +642,14 @@ def _released_unmarked_job_ids(session, after_job_id: str, limit: int, through_j
     stmt = (
         select(Escrow.job_id)
         .where(Escrow.released_at.is_not(None))  # type: ignore[union-attr]
-        .where(Escrow.refunded_amount.is_(None))  # type: ignore[union-attr]
+        # #3980: a stored 0 on a released row is the chain-rebuild shape of
+        # "no refund yet" (``settlement_legs_from_chain`` initialises the sum
+        # at 0 and pre-#3980 writers copied it verbatim), semantically the
+        # same as NULL. Excluding it stranded provable residue: the manual
+        # residue route refuses provable rows *because* the automatic passes
+        # own them, yet this scan never saw them. A genuine refund always
+        # moves value, so a real refund mark is never 0.
+        .where((Escrow.refunded_amount.is_(None)) | (Escrow.refunded_amount == 0))  # type: ignore[union-attr]
     )
     if after_job_id:
         stmt = stmt.where(Escrow.job_id > after_job_id)
