@@ -40,7 +40,10 @@ class StubRPC:
 
     async def refund_escrow(self, job_id: str, body: dict | None = None):
         self.refunded.append(job_id)
-        return {"success": True, "tx_hash": None if self.omit_tx_hash else f"0xrefund_{job_id}"}
+        # #3976: the chain keys the refund leg ``refund_tx_hash`` (release
+        # uses ``tx_hash``) — faking it as ``tx_hash`` is exactly how the
+        # sweeper's wrong key read survived the suite.
+        return {"success": True, "refund_tx_hash": None if self.omit_tx_hash else f"0xrefund_{job_id}"}
 
 
 @pytest.fixture
@@ -108,6 +111,10 @@ async def test_sweeper_refunds_canceled_job(sweeper) -> None:
     job = await service.get_market_job(created["job_id"])
     assert job["state"] == "REFUNDED"
     assert job["payment_status"] == "refunded"
+    # #3976: the settled refund hash must persist on both rows — the chain
+    # response keys it ``refund_tx_hash``, not ``tx_hash``.
+    assert job["refund_tx_hash"] == f"0xrefund_{created['job_id']}"
+    assert job["payment"]["refund_transaction_hash"] == f"0xrefund_{created['job_id']}"
 
 
 def _rpc_over_mock_transport(monkeypatch: pytest.MonkeyPatch, handler) -> BlockchainRPCClient:

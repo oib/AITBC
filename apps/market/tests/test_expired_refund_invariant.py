@@ -33,7 +33,7 @@ class StubRPC:
 
     async def refund_escrow(self, job_id: str, body: dict | None = None):
         self.refunded.append(job_id)
-        return {"success": True, "tx_hash": f"0xrefund_{job_id}"}
+        return {"success": True, "refund_tx_hash": f"0xrefund_{job_id}"}
 
 
 async def _make_job(

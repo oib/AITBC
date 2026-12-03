@@ -84,6 +84,25 @@ async def test_full_refund_tx_accepted() -> None:
     assert payment.refunded_amount == LOCK_AIT
 
 
+async def test_chain_keyed_refund_hash_persists_3976() -> None:
+    """#3976: no caller-supplied hash -> the refund goes through the RPC
+    fallback, whose response keys the leg ``refund_tx_hash`` (not
+    ``tx_hash``). Reading the wrong key wrote every refund with a NULL
+    hash while the chain had it."""
+    job_id = await _seed("FAILED", tag="chainkey")
+    async with get_session_context() as session:
+        svc = MarketService(session)
+        svc._rpc_client.refund_escrow = AsyncMock(
+            return_value={"success": True, "refund_tx_hash": "0xchainrefund", "refunded_amount": str(LOCK_AIT)}
+        )
+        result = await svc.refund_market_job_payment(job_id, refund_data={})
+    assert result["state"] == "REFUNDED"
+    job, payment = await _fields(job_id)
+    assert job.refund_tx_hash == "0xchainrefund"
+    assert payment.status == "refunded"
+    assert payment.refund_transaction_hash == "0xchainrefund"
+
+
 async def test_partial_release_tx_refused_without_billing_attestation() -> None:
     """No attested billing -> the release floor is the full lock; a partial
     release tx strands the remainder."""

@@ -52,7 +52,7 @@ class FakeBlockchainRPCClient:
 
     async def refund_escrow(self, job_id: str) -> dict[str, Any] | None:
         self.refunded.append(job_id)
-        return {"success": True, "tx_hash": f"0xrefund_{job_id}"}
+        return {"success": True, "refund_tx_hash": f"0xrefund_{job_id}"}
 
     async def verify_escrow(self, job_id: str) -> dict[str, Any] | None:
         return {"job_id": job_id, "status": "locked"}
@@ -297,7 +297,7 @@ class ScriptedRPC:
         self.refunded.append(job_id)
         if job_id in self.fail_refund:
             return {"success": False, "message": "could not be settled on-chain"}
-        return {"success": True, "tx_hash": f"0xrefund_{job_id}"}
+        return {"success": True, "refund_tx_hash": f"0xrefund_{job_id}"}
 
     async def verify_escrow(self, job_id: str) -> dict[str, Any] | None:
         if job_id in self.missing:

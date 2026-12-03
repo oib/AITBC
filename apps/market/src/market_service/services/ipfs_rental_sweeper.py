@@ -339,7 +339,10 @@ class IpfsRentalSweeper:
         try:
             result = await self._rpc_client.refund_escrow(job_id)
             if result and result.get("success"):
-                tx_hash = result.get("tx_hash")
+                # #3976: the chain keys the refund leg ``refund_tx_hash``;
+                # the extra verdict-adoption GET below only ran because
+                # ``tx_hash`` was never present.
+                tx_hash = result.get("refund_tx_hash") or result.get("tx_hash")
                 if isinstance(tx_hash, str) and tx_hash:
                     return tx_hash, "refunded"
                 return await self._adopt_sealed_verdict(job_id)
