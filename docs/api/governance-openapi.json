@@ -306,7 +306,7 @@
     "/v1/governance/proposals": {
       "get": {
         "summary": "Get Proposals",
-        "description": "Get governance proposals",
+        "description": "Get governance proposals.\n\n#3894: returns summaries \u2014 the three JSON payload columns\n(``proposal_value``/``proposal_metadata``/``execution_payload``) are\ndeferred at the SQL layer and absent from each item; fetch\n``GET /v1/governance/proposals/{id}`` for the full row.",
         "operationId": "get_proposals_v1_governance_proposals_get",
         "parameters": [
           {
@@ -385,6 +385,16 @@
               "application/json": {
                 "schema": {
                   "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          },
+          "429": {
+            "description": "Rate limit exceeded",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
                 }
               }
             }
@@ -1649,6 +1659,30 @@
             "schema": {
               "type": "string",
               "title": "Proposal Id"
+            }
+          },
+          {
+            "name": "limit",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "maximum": 500,
+              "minimum": 1,
+              "default": 200,
+              "title": "Limit"
+            }
+          },
+          {
+            "name": "offset",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "maximum": 100000,
+              "minimum": 0,
+              "default": 0,
+              "title": "Offset"
             }
           }
         ],

@@ -43,6 +43,10 @@ _OPS_ERRORS = (
 # remembered. The cache is class-level: the service is constructed per request,
 # so an instance dict would reset on every call and never save a probe.
 _RECONCILE_PROBE_CONCURRENCY = 4
+# #3894: hard cap on reconcile probes per list call — the route is
+# unauthenticated, so even bounded-concurrency fan-out must be bounded
+# in count (a 500-row list may not fire 500 RPCs).
+_RECONCILE_PROBE_MAX_PER_CALL = 50
 _RECONCILE_NEG_CACHE_SECONDS = 60.0
 # #2877: probe *failures* get a much shorter memory than negative answers —
 # long enough that an unreachable chain node is not hammered by every

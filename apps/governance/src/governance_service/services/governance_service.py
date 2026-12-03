@@ -9,8 +9,9 @@ from decimal import Decimal
 import logging
 from typing import Any, cast
 
-from sqlalchemy import func, or_, text, update
+from sqlalchemy import func, inspect as sa_inspect, or_, text, update
 from sqlalchemy.ext.asyncio import AsyncSession
+from sqlalchemy.orm import defer
 from sqlmodel import col, select
 
 from aitbc.utils.units import units_to_ait
@@ -34,6 +35,7 @@ from .governance_service_common import (
     _RECONCILE_FAIL_CACHE_SECONDS,
     _RECONCILE_NEG_CACHE_SECONDS,
     _RECONCILE_PROBE_CONCURRENCY,
+    _RECONCILE_PROBE_MAX_PER_CALL,
     _VOTE_UNIQUE_INDEX,  # noqa: F401 - re-exported; lives in governance_service_common now
     _parse_datetime,
 )
@@ -180,13 +182,27 @@ class GovernanceService(_VotesMixin, _ExecutionMixin):
         category: str | None = None,
         proposer_id: str | None = None,
         limit: int = 100,
+        include_payload: bool = True,
     ) -> list[Proposal]:
         """List governance proposals.
 
         ``limit`` bounds the SQL read *before* the on-chain reconcile probes —
         one GET used to scan every proposal and fire an RPC probe per row
-        (#1406)."""
+        (#1406). ``include_payload=False`` defers the three JSON payload
+        columns (``proposal_value``/``proposal_metadata``/
+        ``execution_payload``) — the list route serves summaries and must
+        not materialize them (#3894). Callers that need the payloads keep
+        the default.
+        """
         stmt = select(Proposal)
+        if not include_payload:
+            stmt = stmt.options(
+                # cast: mypy sees the Field type (dict), not the mapped
+                # attribute defer() expects.
+                defer(cast(Any, Proposal.proposal_value)),
+                defer(cast(Any, Proposal.proposal_metadata)),
+                defer(cast(Any, Proposal.execution_payload)),
+            )
         if status:
             stmt = stmt.where(Proposal.status == status)
         if category:
@@ -198,14 +214,17 @@ class GovernanceService(_VotesMixin, _ExecutionMixin):
         # Probes are one RPC call per proposal: run them bounded-concurrent
         # (a list over N stale proposals used to serialize N RPCs), then
         # stamp serially — AsyncSession is not safe for concurrent writes.
+        # #3894: also cap the probe count per call — an unauthenticated
+        # list of 500 rows must not fan out 500 RPCs even concurrently.
         semaphore = asyncio.Semaphore(_RECONCILE_PROBE_CONCURRENCY)
+        probe_slice = proposals[:_RECONCILE_PROBE_MAX_PER_CALL]
 
         async def _probe(p: Proposal) -> dict[str, Any] | None:
             async with semaphore:
                 return await self._reconcile_probe_onchain(p)
 
-        sealed_answers = await asyncio.gather(*(_probe(p) for p in proposals))
-        for proposal, sealed in zip(proposals, sealed_answers, strict=True):
+        sealed_answers = await asyncio.gather(*(_probe(p) for p in probe_slice))
+        for proposal, sealed in zip(probe_slice, sealed_answers, strict=True):
             if sealed and sealed.get("executed"):
                 await self._stamp_executed_from_chain(proposal, sealed)
         return proposals
@@ -311,6 +330,11 @@ class GovernanceService(_VotesMixin, _ExecutionMixin):
         # need apply evidence — degenerate rows without one keep the old
         # sealed-tx semantics.
         """
+        # #3894: the slim list path defers proposal_value — load just that
+        # column before reading it (async sessions cannot lazy-load).
+        inspection = sa_inspect(proposal)
+        if inspection is not None and "proposal_value" in inspection.unloaded:
+            await self.session.refresh(proposal, attribute_names=["proposal_value"])
         if proposal.proposal_type != "parameter_change" or not proposal.proposal_value:
             return False
         return not await self._has_successful_parameter_apply(proposal.proposal_id)
@@ -1070,6 +1094,27 @@ class GovernanceService(_VotesMixin, _ExecutionMixin):
         await self.session.commit()
         return cast(Any, result).rowcount or 0
 
+    async def expire_stale_delegations(self) -> int:
+        """Flip ``is_active`` off delegations past ``expires_at`` (#3894).
+
+        ``_active_delegations`` already filters expired rows at read time,
+        but the table is append-only — without a sweep, expired rows stay
+        ``is_active=True`` forever and every power calculation keeps
+        scanning them. ``expires_at`` is currently never set by the API,
+        so this is dormant correctness until delegations gain a TTL.
+        """
+        now = datetime.now(UTC).replace(tzinfo=None)
+        stmt = (
+            update(Delegation)
+            .where(col(Delegation.is_active).is_(True))
+            .where(col(Delegation.expires_at).is_not(None))
+            .where(col(Delegation.expires_at) <= now)
+            .values(is_active=False)
+        )
+        result = await self.session.execute(stmt)
+        await self.session.commit()
+        return cast(Any, result).rowcount or 0
+
     async def get_treasury(self) -> DaoTreasury | None:
         """Get DAO treasury"""
         stmt = select(DaoTreasury).where(DaoTreasury.treasury_id == "main_treasury")
@@ -1324,18 +1369,20 @@ class GovernanceService(_VotesMixin, _ExecutionMixin):
         return power
 
     async def _active_staked_tokens(self, address: str) -> Decimal:
-        """Sum of the address's stake amounts whose lock has not expired."""
+        """Sum of the address's stake amounts whose lock has not expired.
+
+        #3894: the ``unstakes_at`` predicate moved into SQL — the table is
+        append-only, so the Python-side filter used to materialize every
+        stake row the address ever created.
+        """
+        now = datetime.now(UTC).replace(tzinfo=None)
         stmt = select(TokenStake).where(
             TokenStake.staker_address == address,
             TokenStake.is_active == True,  # noqa: E712
+            or_(col(TokenStake.unstakes_at).is_(None), col(TokenStake.unstakes_at) > now),
         )
         result = await self.session.execute(stmt)
-        now = datetime.now(UTC).replace(tzinfo=None)
-        total = Decimal("0")
-        for stake in result.scalars().all():
-            if stake.unstakes_at is None or stake.unstakes_at > now:
-                total += Decimal(stake.amount_staked or 0)
-        return total
+        return sum((Decimal(stake.amount_staked or 0) for stake in result.scalars().all()), Decimal("0"))
 
     async def _get_or_create_token_record(self, address: str) -> GovernanceToken:
         """Get or create governance token record for address"""
