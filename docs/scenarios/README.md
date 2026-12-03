@@ -118,7 +118,7 @@ Several CLI groups are **hub-only services**. When the service is not reachable,
 | `aitbc dispute` | blockchain RPC (`--node-url`) | no | — |
 | `aitbc energy` | `IEnergyPricing` contract over `EVM_RPC_URL` | no — fails closed (`EVM RPC URL not configured`) | no EVM endpoint configured |
 | `aitbc coin-requests` | agent/coordinator service + chain tx on `execute` | no | — |
-| `aitbc economics` | coordinator `/v1/economic-proposals` (`propose`/`vote`/`status`, auth-gated) | `market`/`model`/`distributed` return `status: simulated` | — |
+| `aitbc economics` | coordinator `/v1/economic-proposals` (`propose`/`vote`/`status`, auth-gated); `market`/`model`/`distributed` probe market/exchange/chain live (`status: live` + `sources` map) | `propose`/`vote` → `status: simulated`, `status` → draft stub — only when the coordinator client is unconfigured | coordinator_api_url unset |
 | `aitbc simulate` | — | always simulated | explicit simulation |
 
 Scenario files that touch these groups include a note near the top. Live product-path scenarios (e.g. 34, 07, 48) produce real on-chain/coordinator data when the services are running.
@@ -149,8 +149,8 @@ Live validation of the product path (paid job + `ESCROW_RELEASE` + shop offer) i
 
 ---
 
-*Last updated: 2026-12-03 (fleet doc-complete wave: S54 v2.0, S55 quorum, S34 shop dashboard auth)*
-*Version: 1.8*
+*Last updated: 2026-12-03 (S58 economics live-vs-simulated correction)*
+*Version: 1.9*
 
 ### Advanced Scenarios (Product-Feature End-to-End)
 
