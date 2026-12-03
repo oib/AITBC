@@ -360,7 +360,13 @@ def _resolve_provider_wallet(
         abort(None, f"Could not look up agent {agent_id}: {e}")
         return None
     agent = data.get("agent", {}) if isinstance(data, dict) else {}
-    wallet = (agent.get("metadata") or {}).get("wallet") or (agent.get("endpoints") or {}).get("wallet")
+    # #3424 directory projection omits metadata.wallet for non-owner callers;
+    # identity_address is the bound payout wallet and is safe to use.
+    wallet = (
+        (agent.get("metadata") or {}).get("wallet")
+        or (agent.get("endpoints") or {}).get("wallet")
+        or agent.get("identity_address")
+    )
     if not wallet:
         abort(None, f"Agent {agent_id} has no wallet in its registry metadata — cannot escrow payment")
         return None

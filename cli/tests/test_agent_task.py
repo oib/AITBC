@@ -563,6 +563,40 @@ def test_resolve_provider_wallet_401_is_actionable():
         _resolve_provider_wallet(client, "aitbc-miner-1", signing_agent_id="buyer-x", signing_key=wallet.key.hex())
 
 
+def test_resolve_provider_wallet_public_projection_identity_address():
+    """#3929: the #3424 public projection omits metadata.wallet/endpoints for
+    non-owner callers but carries identity_address — the bound payout wallet.
+    hire must fall back to it instead of aborting 'no wallet in registry'."""
+    from aitbc_cli.commands.agent_task import _resolve_provider_wallet
+
+    client = MagicMock()
+    client.get.return_value = {
+        "status": "success",
+        "agent": {
+            "agent_id": "aitbc-miner-1",
+            "identity_address": "0x4A5b3bf95aa06072c568Cfcb7392b4e86608B5D2",
+            "identity_verified": True,
+        },
+    }
+    assert _resolve_provider_wallet(client, "aitbc-miner-1") == "0x4A5b3bf95aa06072c568Cfcb7392b4e86608B5D2"
+
+
+def test_resolve_provider_wallet_metadata_still_wins():
+    """Full-record callers keep precedence: metadata.wallet beats identity_address."""
+    from aitbc_cli.commands.agent_task import _resolve_provider_wallet
+
+    client = MagicMock()
+    client.get.return_value = {
+        "status": "success",
+        "agent": {
+            "agent_id": "aitbc-miner-1",
+            "metadata": {"wallet": "0xMeta"},
+            "identity_address": "0xIdentity",
+        },
+    }
+    assert _resolve_provider_wallet(client, "aitbc-miner-1") == "0xMeta"
+
+
 # --- #2983/#2979: implicit buyer agent self-registration ------------------
 #
 # Under advisory/enforce agent auth every registry read is principal-gated,
