@@ -443,7 +443,7 @@ class TestKeygenFlow:
         era_unpub = dm_store_load(key_path, strict=True)["keys"][0]["enc_pubkey"]
         # Second run, send now works — must reuse the unpublished era.
         sent = _keygen_patches(monkeypatch, tmp_path, key_path, send_result="cd" * 32)
-        result = runner.invoke(messaging, ["dm", "keygen", "--wallet", "w", "--confirm"])
+        result = runner.invoke(messaging, ["dm", "keygen", "--wallet", "w", "--confirm", "--no-wait"])
         assert result.exit_code == 0, result.output
         env = sent[0][1]["payload"]["aitbc_msg"]
         assert env["enc_pubkey"] == era_unpub
@@ -603,3 +603,155 @@ class TestDmReadEras:
         assert result.exit_code != 0
         assert "unreadable" in (result.output + (result.stderr or ""))
         assert key_path.read_bytes() == before
+
+
+# ------------------------------------------------------------------ #3944
+# `dm send`/`dm keygen` used to return "submitted, not confirmed" while the
+# tx was still in the mempool — the recipient's inbox (and senders' dm_key
+# lookups) read empty until the sealing block applied. The --wait flags poll
+# the same read routes a consumer would use, so a confirmed send is actually
+# visible to the recipient.
+
+
+def _send_patches(monkeypatch, keyinfo_get, send_result="ab" * 32):
+    """Route dm send's wallet/rpc/sign machinery at throwaway fixtures."""
+    import aitbc_cli.commands.messaging as m
+    from unittest.mock import MagicMock
+
+    http = MagicMock()
+    http.get.side_effect = keyinfo_get
+    sent = []
+    monkeypatch.setattr(m, "_wallet_address", lambda ctx, w: ALICE)
+    monkeypatch.setattr(m, "_resolve_transaction_rpc_url", lambda u: "http://rpc")
+    monkeypatch.setattr(m, "_rpc_client", lambda url: http)
+    monkeypatch.setattr(m, "resolve_wallet_password", lambda **k: "pw")
+
+    def fake_send(*a, **k):
+        sent.append((a, k))
+        return send_result
+
+    monkeypatch.setattr(m, "_send_transaction_impl", fake_send)
+    return sent
+
+
+class TestDmSendWait:
+    def test_default_wait_sees_tx_in_recipient_inbox(self, tmp_path, monkeypatch):
+        from click.testing import CliRunner
+
+        from aitbc_cli.commands.messaging import messaging
+
+        tx = "ab" * 32
+
+        def keyinfo(*a, **k):
+            return {"enc_pubkey": BOB_PUB}
+
+        _send_patches(monkeypatch, keyinfo)
+        polls = []
+
+        def fake_poll(route, **k):
+            polls.append(route)
+            return {
+                "index_height": 99,
+                "messages": [_dm_row(f"0x{tx}", "ct", sender=ALICE, height=98)],
+                "next_cursor": None,
+            }
+
+        monkeypatch.setattr("aitbc_cli.commands.messaging._poll_read", fake_poll)
+        monkeypatch.setattr("aitbc_cli.commands.messaging.time.sleep", lambda s: None)
+        result = CliRunner().invoke(messaging, ["dm", "send", BOB, "--message", "hi", "--wallet", "w", "--confirm"])
+        assert result.exit_code == 0, result.output
+        assert "visible in" in result.output and "block 98" in result.output
+        assert polls and f"/rpc/messaging/dm/{BOB}" in polls[0]
+
+    def test_no_wait_skips_inbox_poll(self, tmp_path, monkeypatch):
+        from click.testing import CliRunner
+
+        from aitbc_cli.commands.messaging import messaging
+
+        _send_patches(monkeypatch, lambda *a, **k: {"enc_pubkey": BOB_PUB})
+
+        def boom(route, **k):
+            raise AssertionError("--no-wait must not poll the inbox")
+
+        monkeypatch.setattr("aitbc_cli.commands.messaging._poll_read", boom)
+        result = CliRunner().invoke(
+            messaging, ["dm", "send", BOB, "--message", "hi", "--wallet", "w", "--confirm", "--no-wait"]
+        )
+        assert result.exit_code == 0, result.output
+        assert "dm submitted" in result.output
+
+    def test_wait_timeout_warns_but_does_not_abort(self, tmp_path, monkeypatch):
+        from click.testing import CliRunner
+
+        from aitbc_cli.commands.messaging import messaging
+
+        _send_patches(monkeypatch, lambda *a, **k: {"enc_pubkey": BOB_PUB})
+        monkeypatch.setattr(
+            "aitbc_cli.commands.messaging._poll_read",
+            lambda route, **k: {"index_height": 1, "messages": [], "next_cursor": None},
+        )
+        monkeypatch.setattr("aitbc_cli.commands.messaging.time.sleep", lambda s: None)
+        result = CliRunner().invoke(
+            messaging,
+            ["dm", "send", BOB, "--message", "hi", "--wallet", "w", "--confirm", "--wait-timeout", "0"],
+        )
+        assert result.exit_code == 0, result.output
+        assert "not visible" in result.output or "no answer" in result.output
+
+
+class TestDmKeygenWait:
+    def test_default_wait_sees_publish(self, tmp_path, monkeypatch):
+        from click.testing import CliRunner
+
+        from aitbc_cli.commands.messaging import messaging
+
+        key_path = tmp_path / "w.json"
+        sent = _keygen_patches(monkeypatch, tmp_path, key_path, send_result="cd" * 32)
+        polls = []
+
+        def fake_poll(route, **k):
+            polls.append(route)
+            return {"tx_hash": "0x" + "cd" * 32, "enc_pubkey": "x", "block_height": 7}
+
+        monkeypatch.setattr("aitbc_cli.commands.messaging._poll_read", fake_poll)
+        monkeypatch.setattr("aitbc_cli.commands.messaging.time.sleep", lambda s: None)
+        result = CliRunner().invoke(messaging, ["dm", "keygen", "--wallet", "w", "--confirm"])
+        assert result.exit_code == 0, result.output
+        assert sent != []
+        assert "dm_key visible" in result.output
+        assert polls and "/rpc/messaging/dm-keys/" in polls[0]
+
+    def test_wait_timeout_keeps_era_marked_published(self, tmp_path, monkeypatch):
+        from click.testing import CliRunner
+
+        from aitbc_cli.commands.messaging import messaging
+
+        key_path = tmp_path / "w.json"
+        _keygen_patches(monkeypatch, tmp_path, key_path, send_result="cd" * 32)
+        monkeypatch.setattr("aitbc_cli.commands.messaging._poll_read", lambda route, **k: {"detail": "not yet"})
+        monkeypatch.setattr("aitbc_cli.commands.messaging.time.sleep", lambda s: None)
+        result = CliRunner().invoke(messaging, ["dm", "keygen", "--wallet", "w", "--confirm", "--wait-timeout", "0"])
+        assert result.exit_code == 0, result.output
+        era = dm_store_load(key_path, strict=True)["keys"][0]
+        assert era["published_tx"] == "cd" * 32
+
+
+class TestDmReadDiagnostic:
+    def test_not_found_reports_index_height_and_seal_hint(self, tmp_path, monkeypatch):
+        from click.testing import CliRunner
+
+        from aitbc.dm_client import generate_key_era
+        from aitbc_cli.commands.messaging import messaging
+
+        key_path = tmp_path / "bob.json"
+        dm_store_save(key_path, {"keys": [generate_key_era()]})
+        _read_patches(
+            monkeypatch,
+            key_path,
+            [{"index_height": 45116, "messages": [], "next_cursor": None}],
+        )
+        result = CliRunner().invoke(messaging, ["dm", "read", "ab" * 32, "--wallet", "bob"])
+        assert result.exit_code != 0
+        out = result.output + (result.stderr or "")
+        assert "index height 45116" in out
+        assert "not be sealed/indexed yet" in out
