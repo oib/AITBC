@@ -449,8 +449,19 @@ class PerformanceMonitor:
 
     def record_message_sent(self, message_type: str, status: str, size: int) -> None:
         """Record message sent"""
+        # #3904: message_type arrives as a free-form request string and this
+        # registry is uncapped — coerce through the MessageType enum and
+        # bucket anything else as "other" so one authed caller cannot mint
+        # a permanent series per invented string. Lazy import: the
+        # protocols layer must not become a monitoring dependency.
+        try:
+            from ..protocols.communication import MessageType
+
+            label = MessageType(message_type).value
+        except (ImportError, ValueError):
+            label = "other"
         self.registry.counter("messages_sent_total", "Total messages sent", ["message_type", "status"]).inc(
-            message_type=message_type, status=status
+            message_type=label, status=status
         )
         self.registry.histogram("message_size_bytes", "Message size in bytes", [100, 1000, 10000, 100000]).observe(size)
 
