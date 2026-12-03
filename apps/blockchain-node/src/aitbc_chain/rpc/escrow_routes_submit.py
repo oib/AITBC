@@ -42,8 +42,16 @@ async def _existing_settlement_tx_hash(job_id: str, tx_type: str) -> str | None:
     return pending
 
 
-async def _submit_payment_tx(buyer: str, provider: str, amount: _er.Decimal, job_id: str, contract_id: str) -> str | None:
-    """Submit an ESCROW_RELEASE transaction to the blockchain so payment is on-chain."""
+async def _submit_payment_tx(
+    buyer: str, provider: str, amount: _er.Decimal, job_id: str, contract_id: str, billed_units: int | None = None
+) -> str | None:
+    """Submit an ESCROW_RELEASE transaction to the blockchain so payment is on-chain.
+
+    ``billed_units`` is the gross billing this leg settles (#3946): carried in
+    the signed payload so the fee/change proofs can recompute the route's fee
+    rule from chain truth alone. Without it the billed gross exists only in
+    release-request scope — a row write that never lands (seal-gate early
+    return, DB failure, crash) leaves the sealed leg unprovable forever."""
     if amount <= 0:
         return None
     # The chain denominates value in whole compute-units.  Any positive
@@ -95,6 +103,11 @@ async def _submit_payment_tx(buyer: str, provider: str, amount: _er.Decimal, job
                 "contract_id": contract_id,
                 "buyer_escrow_addr": buyer,
                 "provider_escrow_addr": provider,
+                # #3946: the settlement authority signs value and payload in one
+                # envelope, so the chain-carried gross is exactly as trustworthy
+                # as the leg value itself. Consensus reads only job_id from this
+                # payload — the extra key is inert on every node version.
+                **({"billed": billed_units} if isinstance(billed_units, int) and billed_units > 0 else {}),
             },
         }
         # The payload carries no wall-clock timestamp on purpose: an identical retry
