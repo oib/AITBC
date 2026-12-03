@@ -143,6 +143,19 @@ require_governance_api_key = APIKeyAuthenticator(
 # minute per client IP. Governance writes are low-frequency operator actions;
 # anything near this rate is abuse or a retry storm.
 _governance_write_limiter = get_rate_limiter("governance_service_writes", rate=30, per=60)
+# #3894: reads stay unauthenticated (explorers/monitoring rely on it) but
+# the proposals list fans out chain reconcile probes — give it a per-IP
+# budget so one client cannot turn every GET into an RPC burst.
+_governance_read_limiter = get_rate_limiter("governance_service_reads", rate=60, per=60)
+
+
+async def require_governance_read_budget(request: Request) -> None:
+    """Per-IP read budget for probe-fanning read routes (#3894)."""
+    if rate_limiting_enabled():
+        key = client_ip_for_rate_limit(request)
+        if not _governance_read_limiter.is_allowed(key):
+            logger.warning("Governance read rate limit exceeded for %s", key)
+            raise HTTPException(status_code=429, detail="Rate limit exceeded", headers={"Retry-After": "60"})
 
 
 async def require_governance_write_access(request: Request) -> dict[str, Any]:
@@ -199,7 +212,11 @@ async def _proposal_expiry_loop() -> None:
     while True:
         try:
             async with get_session() as session:
-                await GovernanceService(session=session).expire_stale_proposals()
+                svc = GovernanceService(session=session)
+                await svc.expire_stale_proposals()
+                # #3894: delegations past expires_at flip is_active off so
+                # the append-only table stops accumulating dead rows.
+                await svc.expire_stale_delegations()
         except asyncio.CancelledError:
             raise
         except Exception:
@@ -383,7 +400,7 @@ async def create_profile(profile_data: dict[str, Any], svc: Annotated[Governance
     return await svc.create_profile(profile_data)
 
 
-@app.get("/v1/governance/proposals")
+@app.get("/v1/governance/proposals", dependencies=[Depends(require_governance_read_budget)])
 async def get_proposals(
     svc: Annotated[GovernanceService, Depends(get_governance_service)],
     status: str | None = None,
@@ -391,8 +408,17 @@ async def get_proposals(
     proposer_id: str | None = None,
     limit: int = Query(100, ge=1, le=500),
 ):
-    """Get governance proposals"""
-    return await svc.list_proposals(status=status, category=category, proposer_id=proposer_id, limit=limit)
+    """Get governance proposals.
+
+    #3894: returns summaries — the three JSON payload columns
+    (``proposal_value``/``proposal_metadata``/``execution_payload``) are
+    deferred at the SQL layer and absent from each item; fetch
+    ``GET /v1/governance/proposals/{id}`` for the full row.
+    """
+    proposals = await svc.list_proposals(
+        status=status, category=category, proposer_id=proposer_id, limit=limit, include_payload=False
+    )
+    return [_proposal_list_dict(p) for p in proposals]
 
 
 @app.get("/v1/governance/proposals/{proposal_id}")
@@ -1049,6 +1075,43 @@ def _json_num(d: Any) -> int | float:
     return int(dec) if dec == dec.to_integral_value() else float(dec)
 
 
+def _proposal_list_dict(p: Any) -> dict[str, Any]:
+    """Summary fields for ``GET /v1/governance/proposals`` (#3894).
+
+    The list route defers the JSON payload columns at the SQL layer, so
+    this dict reads only scalar attributes — accessing a deferred column
+    on an async session would raise ``MissingGreenlet``.
+    """
+    return {
+        "proposal_id": p.proposal_id,
+        "proposer_id": p.proposer_id,
+        "title": p.title,
+        "description": p.description,
+        "category": p.category,
+        "proposal_type": p.proposal_type,
+        "quorum_required": p.quorum_required,
+        "yes_votes": p.yes_votes,
+        "no_votes": p.no_votes,
+        "execution_tx_hash": p.execution_tx_hash,
+        "execution_timestamp": p.execution_timestamp,
+        "chain_id": p.chain_id,
+        "block_height": p.block_height,
+        "tx_hash": p.tx_hash,
+        "voting_ends_block": p.voting_ends_block,
+        "votes_for": p.votes_for,
+        "votes_against": p.votes_against,
+        "votes_abstain": p.votes_abstain,
+        "passing_threshold": p.passing_threshold,
+        "snapshot_block": p.snapshot_block,
+        "snapshot_timestamp": p.snapshot_timestamp,
+        "status": str(p.status),
+        "created_at": p.created_at,
+        "voting_starts": p.voting_starts,
+        "voting_ends": p.voting_ends,
+        "executed_at": p.executed_at,
+    }
+
+
 def _vote_public_dict(v: Any) -> dict[str, Any]:
     """Curated public fields for one Vote row (#1649).
 
@@ -1078,6 +1141,8 @@ async def aggregate_votes(
     proposal_id: str,
     svc: Annotated[GovernanceService, Depends(get_governance_service)],
     request: SignedCallRequest | None = None,
+    limit: int = Query(200, ge=1, le=500),
+    offset: int = Query(0, ge=0, le=100000),
 ) -> dict[str, Any]:
     """Aggregate votes for a proposal (v0.7.4 §B2).
 
@@ -1092,17 +1157,15 @@ async def aggregate_votes(
     and ORM internals are not exposed.
     """
     await _require_cross_chain_signature(_signed_call_body(request))
-    votes = await svc.list_votes(proposal_id=proposal_id)
-    # list_votes returns Vote SQLModel rows, not dicts — read the attribute.
-    # VoteType is a StrEnum, so it compares equal to its string value.
-    # #1649: tallies are token-weighted (voting_power_used), matching every
-    # other tally in the service — a 1-token vote no longer counts the same
-    # as a 1M-token vote. Response semantics changed from row counts to
-    # weight sums; the "votes" list is a curated dict, not raw ORM rows.
-    total_for = sum((v.voting_power_used or Decimal("0")) for v in votes if v.vote_type in ("for", "yes"))
-    total_against = sum((v.voting_power_used or Decimal("0")) for v in votes if v.vote_type in ("against", "no"))
-    total_abstain = sum((v.voting_power_used or Decimal("0")) for v in votes if v.vote_type == "abstain")
-    chains_aggregated = [svc._blockchain.rpc_url] if votes else []
+    # #3894: tallies come from a SQL GROUP BY (no row materialization) and
+    # the votes list is paginated — it used to return every Vote row.
+    tally = await svc.vote_tally(proposal_id=proposal_id)
+    total_for = tally.get("for", (0, Decimal("0")))[1] + tally.get("yes", (0, Decimal("0")))[1]
+    total_against = tally.get("against", (0, Decimal("0")))[1] + tally.get("no", (0, Decimal("0")))[1]
+    total_abstain = tally.get("abstain", (0, Decimal("0")))[1]
+    vote_row_count = sum(count for count, _weight in tally.values())
+    votes = await svc.list_votes(proposal_id=proposal_id, limit=limit, offset=offset)
+    chains_aggregated = [svc._blockchain.rpc_url] if vote_row_count else []
 
     return {
         "proposal_id": proposal_id,
@@ -1110,6 +1173,10 @@ async def aggregate_votes(
         "total_against": _json_num(total_against),
         "total_abstain": _json_num(total_abstain),
         "chains_aggregated": chains_aggregated,
+        "vote_row_count": vote_row_count,
+        "votes_offset": offset,
+        "votes_limit": limit,
+        "has_more_votes": offset + len(votes) < vote_row_count,
         "votes": [_vote_public_dict(v) for v in votes],
     }
 

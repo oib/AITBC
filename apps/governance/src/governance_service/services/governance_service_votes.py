@@ -19,7 +19,7 @@ import logging
 from decimal import Decimal
 from typing import TYPE_CHECKING, Any
 
-from sqlalchemy import update
+from sqlalchemy import func, update
 from sqlalchemy.exc import IntegrityError
 from sqlmodel import col, select
 
@@ -157,11 +157,37 @@ class _VotesMixin:
                 raise ValueError(f"voter {voter_id} has already voted on proposal {vote_proposal_id}") from None
             raise
 
+    async def vote_tally(self, proposal_id: str) -> dict[str, tuple[int, Decimal]]:
+        """Per-type ``(row_count, weight_sum)`` for a proposal via SQL GROUP BY.
+
+        #3894: ``aggregate-votes`` used to materialize every Vote row and
+        sum in Python — O(V) rows per call on an unauthenticated-adjacent
+        write route. The tally is two aggregate columns; the bounded vote
+        list is fetched separately by the route.
+        """
+        stmt = (
+            select(Vote.vote_type, func.count(), func.sum(Vote.voting_power_used))
+            .where(Vote.proposal_id == proposal_id)
+            .group_by(Vote.vote_type)
+        )
+        result = await self.session.execute(stmt)
+        return {str(vote_type): (int(count), Decimal(str(weight or 0))) for vote_type, count, weight in result.all()}
+
     async def _assert_not_duplicate_vote(self, vote_proposal_id: str, voter_id: str) -> None:
-        """One vote per voter per proposal — repeats used to stack weight (#1091)."""
-        for prior in await self.list_votes(proposal_id=vote_proposal_id):
-            if str(prior.voter_id or "").lower() == voter_id.lower():
-                raise ValueError(f"voter {voter_id} has already voted on proposal {vote_proposal_id}")
+        """One vote per voter per proposal — repeats used to stack weight (#1091).
+
+        #3894: was a full ``list_votes`` scan per vote (O(V) rows, O(V²)
+        per proposal). The ``uq_votes_proposal_voter_ci`` functional index
+        already keys on ``lower(voter_id)`` — probe it with LIMIT 1.
+        """
+        stmt = (
+            select(Vote.vote_id)
+            .where(Vote.proposal_id == vote_proposal_id)
+            .where(func.lower(Vote.voter_id) == voter_id.lower())
+            .limit(1)
+        )
+        if (await self.session.execute(stmt)).first() is not None:
+            raise ValueError(f"voter {voter_id} has already voted on proposal {vote_proposal_id}")
 
     async def create_vote(self, vote_data: dict[str, Any]) -> Vote:
         """Create a new vote.
