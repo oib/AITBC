@@ -283,7 +283,13 @@ def recompute_release_proofs(
     negative withheld. Returns ``(billed_total, withheld_total)`` — withheld
     being billed minus paid, the fee bound — or ``None``.
     """
-    if not billed_legs or not release_legs or len(release_legs) > 1:
+    if not release_legs or len(release_legs) > 1:
+        return None
+    # #3946: an empty billed_legs column no longer fails closed by itself —
+    # the per-leg fallback below proves from payload-carried gross when the
+    # row write never landed. Legs predating the payload field still carry
+    # neither and stay unproven exactly as before.
+    if not billed_legs and not any(isinstance(leg.get("billed"), int) for leg in release_legs):
         return None
     # fee_bps == 0 is a legal signed quote (energy_pricing allows it): net
     # equals billed and nothing is withheld. Only negative and >= 100% are
@@ -291,7 +297,9 @@ def recompute_release_proofs(
     if not (0 <= fee_bps < 10000):
         return None
     by_hash = {
-        e.get("tx_hash"): e.get("billed") for e in billed_legs if isinstance(e, dict) and isinstance(e.get("tx_hash"), str)
+        e.get("tx_hash"): e.get("billed")
+        for e in billed_legs or []
+        if isinstance(e, dict) and isinstance(e.get("tx_hash"), str)
     }
     billed_total = 0
     sealed_total = 0
@@ -299,6 +307,17 @@ def recompute_release_proofs(
         tx_hash = leg.get("tx_hash")
         value = leg.get("value")
         billed = by_hash.get(tx_hash) if isinstance(tx_hash, str) else None
+        # #3946: when the row-side entry is missing (the releasing node's write
+        # never landed), the gross signed into the leg's own payload is the same
+        # fact from chain truth. A row entry that disagrees with the chain is
+        # proof of nothing either way — refuse rather than pick one.
+        chain_billed = leg.get("billed")
+        if isinstance(chain_billed, bool) or not isinstance(chain_billed, int):
+            chain_billed = None
+        if billed is None:
+            billed = chain_billed
+        elif chain_billed is not None and chain_billed != billed:
+            return None
         if not isinstance(billed, int) or not isinstance(value, int):
             return None
         if billed <= 0 or billed > lock_units:
@@ -337,7 +356,14 @@ def _accumulate_settlement_leg(legs: dict[str, Any], tx: Any) -> None:
     if action == "escrow_release":
         legs["released_amount"] += tx.value or 0
         legs["release_values"].append(tx.value or 0)
-        legs["release_legs"].append({"tx_hash": tx.tx_hash, "value": tx.value or 0})
+        # #3946: the signed payload carries the billed gross this leg settles
+        # (absent on pre-#3946 legs) — the proof can recompute from chain truth
+        # even when the releasing node never wrote its row-side entry.
+        billed = (tx.payload or {}).get("billed")
+        leg: dict[str, Any] = {"tx_hash": tx.tx_hash, "value": tx.value or 0}
+        if isinstance(billed, int) and not isinstance(billed, bool) and billed > 0:
+            leg["billed"] = billed
+        legs["release_legs"].append(leg)
         legs["release_tx_hash"] = tx.tx_hash
         legs["released_at"] = tx.created_at
     elif action == "escrow_refund":

@@ -456,6 +456,7 @@ async def _submit_release_tx_or_inflight(
     released_amount: _er.Decimal,
     job_id: str,
     contract_id: str,
+    billed_units: int | None = None,
 ) -> str | None:
     """Submit the release leg; adopt an in-flight tx on a lost response (#2402).
 
@@ -465,7 +466,7 @@ async def _submit_release_tx_or_inflight(
     path relies on — keeps a live release from being reported unsettled,
     which is what made ``ai accept`` 502 on a payment that was settling.
     """
-    tx_hash = await _er._submit_payment_tx(buyer_addr, provider_addr, released_amount, job_id, contract_id)
+    tx_hash = await _er._submit_payment_tx(buyer_addr, provider_addr, released_amount, job_id, contract_id, billed_units)
     if tx_hash:
         return tx_hash
     return await _er._existing_settlement_tx_hash(job_id, "ESCROW_RELEASE")
@@ -478,6 +479,7 @@ async def _release_leg_tx(
     released_amount: _er.Decimal,
     leg_plan: _ReleaseLegPlan | None,
     contract_id: str,
+    billed_units: int | None = None,
 ) -> tuple[str | None, _er.Decimal]:
     """The tx hash this call may settle plus the leg amount it carries (#3502).
 
@@ -488,7 +490,9 @@ async def _release_leg_tx(
     leg_amount = released_amount if leg_plan is None else leg_plan.leg_amount
     if leg_amount > 0:
         # Settle on-chain first; only a confirmed transaction counts as a release.
-        tx_hash = await _submit_release_tx_or_inflight(buyer_addr, provider_addr, leg_amount, job_id, contract_id)
+        tx_hash = await _submit_release_tx_or_inflight(
+            buyer_addr, provider_addr, leg_amount, job_id, contract_id, billed_units
+        )
         return tx_hash, leg_amount
     if leg_plan is not None and leg_plan.sealed_release_hash:
         # Entitlement already fully settled on-chain: adopt the sealed
@@ -577,7 +581,9 @@ async def _release_settle_locked_impl(
     # covered — the cumulative entitlement would be rejected by the v23
     # obligation bound on any partially-settled escrow.
     leg_plan = _release_leg_plan(job_id, released_amount)
-    tx_hash, leg_amount = await _release_leg_tx(job_id, buyer_addr, provider_addr, released_amount, leg_plan, contract_id)
+    tx_hash, leg_amount = await _release_leg_tx(
+        job_id, buyer_addr, provider_addr, released_amount, leg_plan, contract_id, billed_units=billed_units
+    )
     if not tx_hash:
         return _release_unsettled_result(mgr, contract_id, job_id, provider_addr, leg_amount)
 
