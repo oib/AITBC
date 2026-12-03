@@ -3,8 +3,8 @@
 **Level**: Beginner
 **Prerequisites**: [Scenario 03 — Genesis Deployment](./03_genesis_deployment.md)
 **Estimated Time**: 20 minutes
-**Last Updated**: 2026-08-21
-**Version**: 1.4
+**Last Updated**: 2026-12-03
+**Version**: 1.5
 
 **Legs**: 28
 
@@ -249,9 +249,12 @@ Agent Coordinator Peers:
 
 The `aitbc agent-msg ping` command connects to the Agent Coordinator's WebSocket stream, sends a PING frame to the target agent, and waits for the PONG reply. This verifies end-to-end connectivity.
 
+> **JWT / wallet (live fleet):** The stream rejects the default `--sender follower` unless you authenticate. A stored **client** JWT does **not** replace an agent-bound token — the CLI exits with guidance to pass `--wallet` (with `--password-file` or `--password-stdin` when the wallet is encrypted), `--api-key`, or run `aitbc auth login` for a sender wallet tied to a **registered coordinator agent**. On nodes without valid credentials, ping still proves the **fast-fail path** (exit 5, no silent hang) after fix #2981.
+
 ```bash
-# Ping the hub coordinator (default target)
-aitbc agent-msg ping --agent hub-coordinator --timeout 10
+# Ping the hub coordinator (default target) — authenticate on live fleets
+aitbc agent-msg ping --agent hub-coordinator --timeout 10 \
+  --wallet my-agent-wallet --password-file /path/to/wallet.pw
 ```
 
 **Expected output:**
@@ -595,8 +598,9 @@ Verify that messaging is working end-to-end:
 # Check Agent Coordinator is reachable
 aitbc agent-msg peers
 
-# Ping the hub coordinator
-aitbc agent-msg ping --agent hub-coordinator --timeout 10
+# Ping the hub coordinator (supply wallet auth on live fleets — see step 7)
+aitbc agent-msg ping --agent hub-coordinator --timeout 10 \
+  --wallet my-agent-wallet --password-file /path/to/wallet.pw
 
 # Send a test message and verify it appears in receive
 aitbc agent-msg send "validation test" \

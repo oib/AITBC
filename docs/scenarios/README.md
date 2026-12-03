@@ -3,8 +3,8 @@
 **Levels**: Beginner (01–20), Intermediate (21–36), Advanced/operator (40–89)
 **Prerequisites**: AITBC CLI (`aitbc`) installed and on `$PATH`
 **Estimated Time**: 10–30 minutes per scenario
-**Last Updated**: 2026-11-15
-**Version**: 1.6
+**Last Updated**: 2026-12-03
+**Version**: 1.7
 
 ## Navigation Path
 
@@ -84,6 +84,8 @@ These are operator hardening plays (21–35). The A/B task ids in each play are 
 4. **Run a node** — blockchain RPC `8202`, coordinator `8203`, wallet `8108`. Authoritative ports: [Service Ports Reference](../reference/SERVICE_PORTS.md).
 5. **Work through 01 → 20**, then the two-node product path **34 + 36**. Intermediate 21–33/35 are operator hardening, not a second beginner track.
 6. **Use the template** — [_TEMPLATE.md](./_TEMPLATE.md).
+
+**Fleet replay (operator / player lane):** playbook text lives here; marathon status, spend tables, and evidence paths live in the operator IDE staging tree (`scenarios/`). See [_PLAYER.md](./PLAYER.md) for auth pitfalls and the three-layer map.
 
 ---
 

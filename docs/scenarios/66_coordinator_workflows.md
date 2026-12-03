@@ -3,8 +3,8 @@
 **Level**: Intermediate
 **Prerequisites**: Scenario 10 Agent SDK Identity, Scenario 34 Hub↔Customer Node End-to-End
 **Estimated Time**: 15 minutes
-**Last Updated**: 2026-11-18
-**Version**: 1.0
+**Last Updated**: 2026-12-03
+**Version**: 1.1
 
 **Legs**: 4
 
@@ -62,10 +62,19 @@ needed, stops the execution.
   `COORDINATOR_API_KEY` to an admin JWT. The CLI names this gate
   explicitly on a 403 instead of surfacing the bare server detail.
 - A workflow name known to the coordinator (see `workflow list`)
+- After login, **`aitbc auth status`** must show `admin@default` with **`role=admin`**. If the slot shows `role=client`, workflow `list`/`run` return HTTP 403 even though the credential name is `admin` — re-login with a coordinator-admin wallet or API key (see troubleshooting).
 
 ---
 
 ## Steps
+
+### 0. Verify admin credential (hub)
+
+```bash
+aitbc auth status
+```
+
+Confirm `admin@default` lists **`role=admin`** before continuing.
 
 ### 1. List workflows
 
