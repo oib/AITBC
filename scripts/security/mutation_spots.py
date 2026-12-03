@@ -71,10 +71,18 @@ SPOTS: tuple[MutationSpot, ...] = (
     MutationSpot(
         name="gossip_unbounded_send",
         file="apps/blockchain-node/src/aitbc_chain/rpc/websocket.py",
+        old="    await asyncio.wait_for(\n        websocket.send_text(text),\n        timeout=_GOSSIP_WS_OP_TIMEOUT,\n    )",
+        new="    await websocket.send_text(text)",
+        pin="apps/blockchain-node/tests/test_websocket.py::test_gossip_websocket_hung_fanout_send_still_releases_ip_count",
+        why="#3923/#1165 — unbounded fanout send_text wedges the forwarder + IP slot (was pinned on the dead _gossip_ws_send_json path)",
+    ),
+    MutationSpot(
+        name="gossip_unbounded_send_json",
+        file="apps/blockchain-node/src/aitbc_chain/rpc/websocket.py",
         old="await asyncio.wait_for(websocket.send_json(payload), timeout=_GOSSIP_WS_OP_TIMEOUT)",
         new="await websocket.send_json(payload)",
-        pin="apps/blockchain-node/tests/test_websocket.py::test_gossip_websocket_hung_send_still_releases_ip_count",
-        why="#1165 — unbounded send_json wedges the handler + IP slot",
+        pin="apps/blockchain-node/tests/test_websocket.py::test_gossip_ws_send_json_is_bounded",
+        why="#1165 — unbounded send_json wedges the handler + IP slot (control/ping path; the end-to-end pin cannot reach it)",
     ),
     MutationSpot(
         name="hop_by_hop_te_forwarded",

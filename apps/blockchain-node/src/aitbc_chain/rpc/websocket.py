@@ -259,21 +259,6 @@ def _gossip_rate_key(client_ip: str, chain_id: str, topic: str) -> str:
     return f"{client_ip}:{chain_id}:{_gossip_rate_class(topic)}"
 
 
-async def _stream_topic(topic: str, websocket: WebSocket) -> None:
-    subscription = await gossip_broker.subscribe(topic)
-    try:
-        while True:
-            message = await subscription.get()
-            # #3874: send_json re-serializes per subscriber; the cached text
-            # is byte-identical and shared across all subscribers of this
-            # publish (same message object reaches every queue).
-            await websocket.send_text(_cached_send_json_text(message))
-    except WebSocketDisconnect:
-        pass
-    finally:
-        subscription.close()  # noqa: unawaited-async — TopicSubscription.close() is synchronous
-
-
 def _connectable_chain_ids() -> list[str]:
     """Chains this process can actually serve gossip for.
 
