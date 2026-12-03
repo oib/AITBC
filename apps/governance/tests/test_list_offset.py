@@ -71,15 +71,25 @@ class TestProfilesOffset:
     def test_offset_pages_the_bounded_result_set(self, client, test_database_path):
         prefix = "offpin"
         seeded = _seed_profiles(test_database_path, prefix, 5)
+        seeded_set = set(seeded)
         try:
-            page1 = client.get("/v1/governance/profiles", params={"limit": 100}).json()
-            seeded_in_db = {p["user_id"] for p in page1 if p["user_id"].startswith(prefix)}
-            assert seeded_in_db == set(seeded)
+            # #3918: the suite shares one sqlite DB — earlier files leave
+            # profiles behind, so the seeded rows are NOT at offset 0 and
+            # fixed offsets page whatever rows happen to sit there. Locate
+            # the seeded block in the full bounded list and page relative
+            # to it; the insert block is contiguous (consecutive rowids),
+            # which the positions assert pins explicitly.
+            all_rows = client.get("/v1/governance/profiles", params={"limit": 1000}).json()
+            positions = [i for i, p in enumerate(all_rows) if p["user_id"] in seeded_set]
+            assert len(positions) == 5
+            start = positions[0]
+            assert positions == list(range(start, start + 5))
 
-            # limit=2 pages: offsets 0/2/4 must partition the seeded rows —
-            # offset actually skips rows rather than re-reading the head.
+            # limit=2 pages from the block start: offsets start/start+2/
+            # start+4 must partition the seeded rows — offset actually
+            # skips rows rather than re-reading the head.
             pages = []
-            for offset in (0, 2, 4):
+            for offset in (start, start + 2, start + 4):
                 rows = client.get(
                     "/v1/governance/profiles",
                     params={"limit": 2, "offset": offset},
