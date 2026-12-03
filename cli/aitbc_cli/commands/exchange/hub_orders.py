@@ -39,7 +39,13 @@ from ...utils import DECIMAL, info, output, resolve_output_format, success
 from ...utils.address import to_canonical
 from ...utils.error_handling import abort
 from ...utils.fee_guard import ALLOW_HIGH_FEE_OPTION, validate_tx_fee
-from ...utils.http_client import AITBCHTTPClient, NetworkError, http_error_detail, http_response_status
+from ...utils.http_client import (
+    AITBCHTTPClient,
+    NetworkError,
+    http_error_detail,
+    http_response_status,
+    server_answered_status,
+)
 from ...utils.chain_id import resolve_chain_id
 from ...utils.island_credentials import get_chain_id as get_island_chain_id
 from ...utils.island_credentials import get_rpc_endpoint
@@ -87,6 +93,26 @@ def _exchange_base_url(ctx, override: str | None) -> str:
 
 def _exchange_client(ctx, override: str | None) -> AITBCHTTPClient:
     return AITBCHTTPClient(base_url=_exchange_base_url(ctx, override), timeout=15)
+
+
+def _get_orderbook(client: AITBCHTTPClient) -> dict[str, Any]:
+    """Fetch the order book, falling back to the public nginx alias on 401.
+
+    ``exchange_service_url`` resolves to the bare hub origin on followers
+    (``aitbc/config/hub.py: hub_exchange_url``); there ``GET
+    /api/orders/orderbook`` falls into nginx's generic ``/api/`` mount →
+    api-gateway → 401, while the public read alias ``/exchange-api/orderbook``
+    proxies the exchange service directly (#3967). A direct service base
+    (``:8106``) serves the canonical path and has no alias, so the fallback
+    only fires on the 401.
+    """
+    try:
+        return client.get("/api/orders/orderbook")
+    except NetworkError as e:
+        status = http_response_status(e) or server_answered_status(e)
+        if status != 401:
+            raise
+        return client.get("/exchange-api/orderbook")
 
 
 def _chain_head(ctx) -> int:
@@ -365,7 +391,7 @@ def order_book(ctx, exchange_url):
     """
     client = _exchange_client(ctx, exchange_url)
     try:
-        book = client.get("/api/orders/orderbook")
+        book = _get_orderbook(client)
     except NetworkError as e:
         abort(ctx, f"Cannot reach exchange: {http_error_detail(e) or e}", from_exception=e)
         return

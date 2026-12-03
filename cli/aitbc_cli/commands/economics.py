@@ -22,6 +22,7 @@ from ..utils.http_client import (
     NetworkError,
     auth_client_kwargs,
     http_response_status,
+    server_answered_status,
     service_root_url,
 )
 
@@ -155,6 +156,29 @@ def _fetch_market_offers(config, sources: dict[str, str]) -> tuple[list[dict[str
     return [], None
 
 
+def _orderbook_get(client: AITBCHTTPClient) -> tuple[Any, str | None]:
+    """GET the order book; on a hub-origin 401 retry the public nginx alias.
+
+    ``exchange_service_url`` resolves to the bare hub origin on followers;
+    there ``GET /api/orders/orderbook`` falls into nginx's generic ``/api/``
+    mount → api-gateway → 401, while ``/exchange-api/orderbook`` is the
+    public read alias (#3967). Mirrors ``exchange order book``'s fallback in
+    ``commands/exchange/hub_orders.py``.
+    """
+    try:
+        return client.get("/api/orders/orderbook"), None
+    except NetworkError as e:
+        status = http_response_status(e) or server_answered_status(e)
+        if status != 401:
+            return None, f"{type(e).__name__}: {e}"
+        try:
+            return client.get("/exchange-api/orderbook"), None
+        except _OPS_ERRORS as e2:
+            return None, f"{type(e2).__name__}: {e2}"
+    except _OPS_ERRORS as e:
+        return None, f"{type(e).__name__}: {e}"
+
+
 def _exchange_orderbook(config, sources: dict[str, str]) -> dict[str, Any] | None:
     """Fetch the hub exchange order book (``GET /api/orders/orderbook``)."""
     base = str(getattr(config, "exchange_service_url", "") or "").rstrip("/")
@@ -166,7 +190,7 @@ def _exchange_orderbook(config, sources: dict[str, str]) -> dict[str, Any] | Non
     try:
         client = AITBCHTTPClient(base_url=base, timeout=_probe_timeout(config))
         try:
-            data, err = _try_get(client, "/api/orders/orderbook")
+            data, err = _orderbook_get(client)
         finally:
             client.close()
     except _OPS_ERRORS as e:
