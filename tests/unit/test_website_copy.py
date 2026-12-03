@@ -1158,8 +1158,21 @@ class TestProbePlaceholders(unittest.TestCase):
     def test_alerts_health_items_say_checking(self) -> None:
         s = (WEBSITE / "alerts.html").read_text()
         self.assertNotIn('<div class="health-latency">--</div>', s)
-        self.assertEqual(5, s.count('health-latency">Checking&hellip;'))
-        self.assertEqual(5, s.count('health-item" aria-busy="true"'))
+        # #3130 split the page into chain-grid (island/blocks/validators)
+        # + services-grid (marketplace/bridge/registry/explorer) — 7 items,
+        # every one resolved by network-status.js probes.
+        self.assertEqual(7, s.count('health-latency">Checking&hellip;'))
+        self.assertEqual(7, s.count("health-status loading"))
+
+    def test_alerts_every_health_item_has_a_probe(self) -> None:
+        """An item with no probe sits on 'Checking…' forever — pin the
+        data-service names against the JS that resolves them."""
+        html = (WEBSITE / "alerts.html").read_text()
+        js = (WEBSITE / "network-status.js").read_text()
+        names = re.findall(r'health-item" data-service="([^"]+)"', html)
+        self.assertEqual(len(names), len(set(names)))
+        for name in names:
+            self.assertIn(f"'{name}'", js)
 
     def test_alerts_probes_run_parallel_and_name_failures(self) -> None:
         s = (WEBSITE / "alerts.js").read_text()
