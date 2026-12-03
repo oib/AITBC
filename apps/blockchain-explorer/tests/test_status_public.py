@@ -54,7 +54,7 @@ def _firing(alertname, severity="critical", node="node-internal-7", active_at="2
         "alertname": alertname,
         "severity": severity,
         "active_at": active_at,
-        "labels": {"alertname": alertname, "instance": "198.51.100.136:9100", "node": node},
+        "labels": {"alertname": alertname, "instance": "192.0.2.136:9100", "node": node},
         "summary": f"internal detail for {alertname} on {node}",
     }
 
@@ -74,7 +74,7 @@ class TestPublicIncidents:
         raw = json.dumps(body)
         assert "BlockProposalDown" not in raw
         assert "node-internal-7" not in raw
-        assert "198.51.100.136" not in raw
+        assert "192.0.2.136" not in raw
         assert "alertname" not in raw
         assert "instance" not in raw
         assert "summary" not in raw

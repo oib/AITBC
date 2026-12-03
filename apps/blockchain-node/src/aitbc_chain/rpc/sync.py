@@ -642,8 +642,11 @@ async def _fetch_peer_chain_export(peer_url: str) -> dict[str, Any]:
         raise HTTPException(status_code=400, detail=f"Failed to fetch peer chain: {response.status_code}")
     try:
         return cast(dict[str, Any], response.json())
-    except ValueError as e:
-        raise HTTPException(status_code=502, detail=f"Peer {peer_url} returned invalid JSON") from e
+    except ValueError:
+        # #3920: peer_url is admin-supplied but the 5xx-detail pin bars
+        # inline f-strings — build the message, then raise with a name.
+        invalid_json_detail = f"Peer {peer_url} returned invalid JSON"
+        raise HTTPException(status_code=502, detail=invalid_json_detail) from None
 
 
 @rate_limit(rate=50, per=60)
@@ -665,7 +668,8 @@ async def force_sync(request: Request, peer_data: dict[str, Any]) -> dict[str, A
         peer_chain_data = await _fetch_peer_chain_export(cast(str, peer_url))
         export_data = peer_chain_data.get("export_data") if isinstance(peer_chain_data, dict) else None
         if not isinstance(export_data, dict) or not isinstance(export_data.get("blocks"), list):
-            raise HTTPException(status_code=502, detail=f"Peer {peer_url} returned a malformed chain export")
+            malformed_detail = f"Peer {peer_url} returned a malformed chain export"
+            raise HTTPException(status_code=502, detail=malformed_detail)
         peer_blocks = export_data["blocks"]
         if target_height and len(peer_blocks) < target_height:
             raise HTTPException(

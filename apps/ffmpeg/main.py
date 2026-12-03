@@ -536,11 +536,17 @@ async def _require_hwaccel() -> None:
     try:
         result = await _run_cmd(["ffmpeg", "-hwaccels"], timeout=15)
     except _OPS_ERRORS as exc:
-        raise HTTPException(status_code=503, detail=f"Unable to check FFmpeg accelerator '{_hw_accel}'") from exc
+        # #3920: probe error text can carry ffmpeg stderr — log it,
+        # generic 503 (detail var keeps the 5xx-inline-fstring pin happy).
+        logger.warning("Unable to check FFmpeg accelerator: %s", exc)
+        detail = f"Unable to check FFmpeg accelerator '{_hw_accel}'"
+        raise HTTPException(status_code=503, detail=detail) from exc
     if result.returncode != 0:
-        raise HTTPException(status_code=503, detail=f"Unable to check FFmpeg accelerator '{_hw_accel}'")
+        detail = f"Unable to check FFmpeg accelerator '{_hw_accel}'"
+        raise HTTPException(status_code=503, detail=detail)
     if _hw_accel not in {line.strip() for line in result.stdout.splitlines()}:
-        raise HTTPException(status_code=503, detail=f"FFmpeg accelerator '{_hw_accel}' is not available")
+        detail = f"FFmpeg accelerator '{_hw_accel}' is not available"
+        raise HTTPException(status_code=503, detail=detail)
 
 
 def _validate_process_params(codec: str, bitrate: str, output_format: str) -> tuple[str, str, str]:

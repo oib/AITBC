@@ -868,7 +868,8 @@ def submit_transaction(request: Request, tx_data: TransactionRequest) -> dict[st
         # Anything else is a node-side failure (db, mempool backend, bug): a
         # generic 5xx — echoing str(e) leaked SQL text and bound parameters
         # to unauthenticated callers (#2664).
-        _logger.exception("Failed to submit transaction")
+        _logger.error("Failed to submit transaction: %s", e)
+        _logger.exception("Unhandled exception")
         raise HTTPException(status_code=status.HTTP_500_INTERNAL_SERVER_ERROR, detail="Internal server error") from e
 
 
@@ -1168,7 +1169,8 @@ def submit_market_transaction(request: Request, tx_data: dict[str, Any]) -> dict
         _logger.warning("Market transaction rejected: %s", e)
         raise HTTPException(status_code=400, detail=f"Failed to submit market transaction: {e}") from e
     except Exception as e:
-        _logger.exception("Failed to submit market transaction")
+        _logger.error("Failed to submit market transaction: %s", e)
+        _logger.exception("Unhandled exception")
         raise HTTPException(status_code=status.HTTP_500_INTERNAL_SERVER_ERROR, detail="Internal server error") from e
 
 

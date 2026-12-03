@@ -1024,7 +1024,9 @@ async def _open_payload_cat(client: httpx.AsyncClient, payload_ref: str, cap: in
         )
         upstream = await client.send(request, stream=True)
     except httpx.HTTPError as e:
-        raise HTTPException(status_code=502, detail=f"island IPFS unreachable: {e}") from None
+        # #3920: httpx errors carry the upstream URL — log it, never reflect.
+        logger.warning("Island IPFS cat request failed: %s", e)
+        raise HTTPException(status_code=502, detail="island IPFS unreachable") from None
     if upstream.status_code == 200:
         return upstream
     try:
@@ -1036,7 +1038,11 @@ async def _open_payload_cat(client: httpx.AsyncClient, payload_ref: str, cap: in
     except httpx.HTTPError:
         detail = f"HTTP {upstream.status_code}"
     await upstream.aclose()
-    raise HTTPException(status_code=502, detail=f"island IPFS cat failed: {detail}") from None
+    # #3920: the upstream body is infra-controlled text — log it for
+    # operators, return only the status to the caller.
+    logger.warning("Island IPFS cat failed: HTTP %s %s", upstream.status_code, detail)
+    cat_detail = f"island IPFS cat failed (HTTP {upstream.status_code})"
+    raise HTTPException(status_code=502, detail=cat_detail) from None
 
 
 async def _stream_capped(

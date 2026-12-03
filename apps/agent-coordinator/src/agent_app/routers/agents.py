@@ -441,6 +441,7 @@ async def public_agent_directory(
         raise
     except _PUBLIC_READ_ERRORS as e:
         logger.error("Error listing public agent directory: %s", e)
+        logger.exception("Unhandled exception")
         raise HTTPException(status_code=500, detail="Internal server error") from e
 
 
@@ -463,6 +464,7 @@ def public_agent_profile(request: Request, agent_id: str) -> dict[str, Any]:  # 
         raise
     except _PUBLIC_READ_ERRORS as e:
         logger.error("Error getting public agent profile %s: %s", agent_id, e)
+        logger.exception("Unhandled exception")
         raise HTTPException(status_code=500, detail="Internal server error") from e
 
 

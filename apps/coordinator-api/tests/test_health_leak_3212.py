@@ -71,7 +71,7 @@ class TestProbeSplit:
         def _broken() -> Generator:
             session = MagicMock()
             session.execute.side_effect = OperationalError(
-                "SELECT 1", {}, Exception("could not connect to postgres://admin:s3cret@192.0.2.9:5432/aitbc")
+                "SELECT 1", {}, Exception("could not connect to postgres://admin:s3cret@192.0.2.39:5432/aitbc")
             )
             yield session
 
@@ -80,5 +80,5 @@ class TestProbeSplit:
         assert resp.status_code == 503
         body = resp.json()
         _assert_operational_only(body)
-        for leak in ("postgres", "s3cret", "192.0.2.9", "5432", "dsn", "SELECT 1"):
+        for leak in ("postgres", "s3cret", "192.0.2.39", "5432", "dsn", "SELECT 1"):
             assert leak not in resp.text

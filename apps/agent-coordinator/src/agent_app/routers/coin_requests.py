@@ -542,10 +542,10 @@ def remote_execute_coin_request(
         # An empty faucet is a server-side condition, not a client error —
         # 503 so the follower retries/later rather than treating its request
         # as malformed. Amounts display in AIT, never raw units (#3416).
-        raise HTTPException(
-            status_code=503,
-            detail=f"Insufficient faucet balance: {format_ait(balance)} < {format_ait(total_required)}",
-        )
+        # #3920: 5xx details must not be inline f-strings (security sweep
+        # pin) — the amounts are operational state, not exception text.
+        detail = f"Insufficient faucet balance: {format_ait(balance)} < {format_ait(total_required)}"
+        raise HTTPException(status_code=503, detail=detail)
 
     # Claim the request before signing anything. The WHERE clause is the guard: whichever
     # concurrent call updates a row wins, the other sees rowcount 0 and stops.

@@ -806,7 +806,7 @@ async def _handle_gpu_offer(session: AsyncSession, transaction_data: dict[str, A
         logger.warning("Blockchain submission failed (transport); refusing local mirror: %s", blockchain_error)
         return JSONResponse(
             status_code=503,
-            content={"error": "blockchain submission failed; offer not mirrored locally", "detail": str(blockchain_error)},
+            content={"error": "blockchain submission failed; offer not mirrored locally"},
         )
     gpu_data = {
         "id": gpu_id,

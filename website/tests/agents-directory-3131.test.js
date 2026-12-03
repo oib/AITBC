@@ -44,7 +44,7 @@ const AGENT = {
   registered_at: new Date(Date.now() - 3600 * 1000).toISOString(),
   profile: { name: 'Shop Agent', reputation: 0.9, models: ['qwen2.5'], description: 'GPU shop node' },
   // Sentinel internals — a pass-through render would leak these.
-  endpoints: { http: 'http://10.9.9.9:9999/internal' },
+  endpoints: { http: 'http://192.0.2.9:9999/internal' },
   registered_proof: 'PROOF_SENTINEL',
   load_metrics: { cpu: 99 },
 };
@@ -93,7 +93,7 @@ describe('agents.js directory (#3131)', () => {
     expect(html).toContain('island-1');
     expect(html).toContain('verified identity');
     expect(html).toContain('agent.html?id=agent-1');
-    expect(html).not.toContain('10.9.9.9');
+    expect(html).not.toContain('192.0.2.9');
     expect(html).not.toContain('PROOF_SENTINEL');
     expect(html).not.toContain('load_metrics');
   });
@@ -163,7 +163,7 @@ describe('agents.js profile (#3131)', () => {
     expect(html).toContain('ait-mainnet');
     expect(html).toContain('0x1234567890abcdef1234567890abcdef12345678');
     expect(html).toContain('qwen2.5');
-    expect(html).not.toContain('10.9.9.9');
+    expect(html).not.toContain('192.0.2.9');
     expect(html).not.toContain('PROOF_SENTINEL');
   });
 

@@ -14,10 +14,14 @@ import asyncio
 
 from fastapi import HTTPException
 
+from aitbc.aitbc_logging import get_logger
+
 from .. import state
 from ..config import settings
 from ..models import TaskSubmission
 from .chain_escrow import EscrowRPCError
+
+logger = get_logger(__name__)
 
 
 async def resolve_escrow_chain_id(request: TaskSubmission) -> str:
@@ -35,7 +39,9 @@ async def resolve_escrow_chain_id(request: TaskSubmission) -> str:
     try:
         info = await asyncio.to_thread(rpc.node_chain_info)
     except EscrowRPCError as e:
-        raise HTTPException(status_code=503, detail=f"Cannot verify the escrow settlement chain: {e}") from None
+        # #3920: RPC error text can carry the node URL — log it, generic 503.
+        logger.warning("Escrow chain verification failed: %s", e)
+        raise HTTPException(status_code=503, detail="Cannot verify the escrow settlement chain") from None
     node_chain = info.get("chain_id")
     if not isinstance(node_chain, str) or not node_chain:
         raise HTTPException(status_code=503, detail="Escrow settlement chain could not be resolved")
