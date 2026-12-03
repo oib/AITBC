@@ -189,6 +189,35 @@ def test_market_partial_sources_still_succeed(runner, monkeypatch):
     assert payload["warnings"]
 
 
+def test_market_orderbook_falls_back_to_public_alias_on_401(runner, monkeypatch):
+    """#3967: hub-origin bases 401 on /api/orders/orderbook → /exchange-api/orderbook."""
+    routes = _full_routes()
+    routes[(_EXCHANGE, "/api/orders/orderbook")] = NetworkError(
+        "GET request failed: 401 Client Error for url: https://hub/api/orders/orderbook"
+    )
+    routes[(_EXCHANGE, "/exchange-api/orderbook")] = _ORDERBOOK
+    _patch(monkeypatch, _config(), routes)
+    result = runner.invoke(economics, ["market"], obj={"output_format": "json"})
+    assert result.exit_code == 0, result.output
+    payload = json.loads(result.output)
+    assert payload["sources"]["exchange_orderbook"] == "ok"
+    assert payload["orderbook"]["bids"] == 1
+
+
+def test_market_orderbook_alias_failure_surfaces_error(runner, monkeypatch):
+    routes = _full_routes()
+    routes[(_EXCHANGE, "/api/orders/orderbook")] = NetworkError(
+        "GET request failed: 401 Client Error for url: https://hub/api/orders/orderbook"
+    )
+    routes[(_EXCHANGE, "/exchange-api/orderbook")] = NetworkError("connection refused")
+    _patch(monkeypatch, _config(), routes)
+    result = runner.invoke(economics, ["market"], obj={"output_format": "json"})
+    assert result.exit_code == 0, result.output
+    payload = json.loads(result.output)
+    assert "NetworkError" in payload["sources"]["exchange_orderbook"]
+    assert payload["orderbook"] is None
+
+
 def test_market_all_sources_down_aborts(runner, monkeypatch):
     _patch(monkeypatch, _config(coordinator_api_url=""), {})
     monkeypatch.delenv("COORDINATOR_API_URL", raising=False)

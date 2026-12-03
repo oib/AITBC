@@ -1080,3 +1080,53 @@ class TestNodeList:
         mock_client.get_responses = {"/api/exchange/nodes": {"nodes": []}}
         result = runner.invoke(node, ["list", "--exchange-url", "http://e.invalid"], obj={"output_format": "json"})
         assert result.exit_code == 0, result.output
+
+
+# --- order book (CLI orderbook 401 fallback, #3967) ------------------------
+
+
+class _OrderbookClient:
+    """Per-path GET stub: raises on configured paths, answers the rest."""
+
+    instances: list = []
+
+    def __init__(self, base_url=None, timeout=None, **kw):
+        self.gets = []
+        _OrderbookClient.instances.append(self)
+
+    def get(self, path, params=None, **kw):
+        self.gets.append(path)
+        if path == "/api/orders/orderbook":
+            raise NetworkError("GET request failed: 401 Client Error for url: x")
+        if path == "/exchange-api/orderbook":
+            return {"buys": [{"price": "1.5"}], "sells": []}
+        return {}
+
+    def close(self):
+        pass
+
+
+class TestOrderBook:
+    def test_hub_origin_401_falls_back_to_public_alias(self, runner):
+        _OrderbookClient.instances.clear()
+        with patch("aitbc_cli.commands.exchange.hub_orders.AITBCHTTPClient", _OrderbookClient):
+            result = runner.invoke(order, ["book", "--exchange-url", "http://hub.invalid"], obj={"output_format": "json"})
+        assert result.exit_code == 0, result.output
+        assert _OrderbookClient.instances[0].gets == [
+            "/api/orders/orderbook",
+            "/exchange-api/orderbook",
+        ]
+        payload = json.loads(result.output)
+        assert payload["buys"] == [{"price": "1.5"}]
+
+    def test_non_401_error_does_not_fall_back(self, runner):
+        class RefusedClient(_OrderbookClient):
+            def get(self, path, params=None, **kw):
+                self.gets.append(path)
+                raise NetworkError("GET request failed: connection refused")
+
+        _OrderbookClient.instances.clear()
+        with patch("aitbc_cli.commands.exchange.hub_orders.AITBCHTTPClient", RefusedClient):
+            result = runner.invoke(order, ["book", "--exchange-url", "http://hub.invalid"], obj={"output_format": "json"})
+        assert result.exit_code != 0
+        assert _OrderbookClient.instances[0].gets == ["/api/orders/orderbook"]
