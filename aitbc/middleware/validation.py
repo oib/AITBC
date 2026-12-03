@@ -70,10 +70,27 @@ class RequestValidationMiddleware:
         app: ASGIApp,
         max_request_size: int = 10 * 1024 * 1024,  # 10MB default
         exempt_prefixes: tuple[str, ...] = (),
+        prefix_size_limits: dict[str, int] | None = None,
     ) -> None:
         self.app = app
         self.max_request_size = max_request_size
         self.exempt_prefixes = exempt_prefixes
+        # #3908: per-prefix caps override the blanket exemption — a route can
+        # carry its own (larger) envelope bound instead of none at all.
+        self.prefix_size_limits = dict(prefix_size_limits or {})
+
+    def _size_limit_for(self, path: str) -> int | None:
+        """Effective byte cap for ``path``; ``None`` means fully exempt.
+
+        Per-prefix limits are checked first so they win over
+        ``exempt_prefixes`` (#3908).
+        """
+        for prefix, limit in self.prefix_size_limits.items():
+            if path.startswith(prefix):
+                return limit
+        if path.startswith(self.exempt_prefixes):
+            return None
+        return self.max_request_size
 
     async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
         if scope["type"] != "http":
@@ -83,8 +100,10 @@ class RequestValidationMiddleware:
         # Routes with their own size governance (e.g. streamed uploads) skip
         # the buffer-and-cap path entirely — exempting them here keeps a 100MB
         # upload from being buffered into memory before the route's own
-        # limiter ever sees it (#1234).
-        if scope.get("path", "").startswith(self.exempt_prefixes):
+        # limiter ever sees it (#1234). Per-prefix limits (#3908) take the
+        # capped path with their own ceiling instead.
+        size_limit = self._size_limit_for(scope.get("path", ""))
+        if size_limit is None:
             await self.app(scope, receive, send)
             return
 
@@ -97,7 +116,7 @@ class RequestValidationMiddleware:
         # multi-MB bodies (#1547).
         chunks: list[bytes] = []
         body_len = 0
-        limit = self.max_request_size + 1
+        limit = size_limit + 1
         more_body = True
         while more_body:
             message = await receive()
@@ -113,7 +132,7 @@ class RequestValidationMiddleware:
                 logger.warning("Request too large: client=%s", client_host)
                 await JSONResponse(
                     status_code=413,
-                    content={"detail": f"Request too large. Maximum size is {self.max_request_size} bytes"},
+                    content={"detail": f"Request too large. Maximum size is {size_limit} bytes"},
                 )(scope, receive, send)
                 return
 

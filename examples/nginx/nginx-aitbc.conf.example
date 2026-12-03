@@ -250,6 +250,8 @@ server {
         allow 127.0.0.1;
         allow ::1;
         deny all;
+        # #3908: match the wallet app's new 5MB RequestValidationMiddleware cap.
+        client_max_body_size 5M;
         proxy_pass http://wallet_service;
         proxy_set_header Host $host;
         proxy_set_header X-Real-IP $remote_addr;
@@ -522,6 +524,10 @@ server {
     location /rpc/ {
         limit_req zone=aitbc_rpc burst=30 nodelay;
         limit_req_status 429;
+        # #3908: match the app-level 10MB RPC cap. /rpc/import-chain is
+        # admin-gated and carries multi-GB exports — operators reach it on
+        # the node's direct RPC port, not through this public location.
+        client_max_body_size 10M;
         proxy_pass http://blockchain_rpc/rpc/;
         proxy_set_header Host $host;
         proxy_set_header X-Real-IP $remote_addr;
@@ -1251,6 +1257,8 @@ server {
     location /pool-hub/ {
         limit_req zone=aitbc_edge burst=20 nodelay;
         limit_req_status 429;
+        # #3908: match the pool-hub app's new 5MB RequestValidationMiddleware cap.
+        client_max_body_size 5M;
         proxy_pass http://pool_hub/;
         proxy_set_header Host $host;
         proxy_set_header X-Real-IP $remote_addr;
