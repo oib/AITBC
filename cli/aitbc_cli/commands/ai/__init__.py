@@ -307,6 +307,26 @@ def _escrow_payment_client(coord_http_client: AITBCHTTPClient) -> AITBCHTTPClien
     )
 
 
+def _party_option_value(ctx: click.Context, param: click.Parameter, value: str | None) -> str | None:
+    """Reject empty or flag-like values for escrow party options (#3945).
+
+    Click binds the token after an option as its value even when that token
+    is another flag, so ``--provider-address --wait`` silently makes ``--wait``
+    the address and drops the flag entirely. Catch it at parse time instead
+    of letting a bogus party reach ``create_signed_escrow_lock``.
+    """
+    if value is None:
+        return None
+    text = str(value).strip()
+    if not text:
+        raise click.BadParameter(f"{param.opts[0]} requires a non-empty value")
+    if text.startswith("-"):
+        raise click.BadParameter(
+            f"{param.opts[0]} got {value!r} — that looks like another option; pass the value after the flag or use --opt=value"
+        )
+    return value
+
+
 def _escrow_party_address(ctx, raw: str, party: str, required_hint: str) -> str:
     """Canonicalize + validate an escrow party address (#2531).
 

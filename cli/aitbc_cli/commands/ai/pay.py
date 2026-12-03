@@ -55,10 +55,18 @@ def _resolve_pay_params(
 )
 @click.option("--job-id", required=True, help="Job ID to pay for")
 @click.option("--wallet", required=True, help="Wallet name to sign the escrow lock")
-@click.option("--buyer-address", help="Override buyer/customer address")
-@click.option("--provider-address", help="Override provider address")
-@click.option("--buyer-agent-id", help="Buyer agent id; payment address resolved via coordinator")
-@click.option("--provider-agent-id", help="Provider agent id; payment address resolved via coordinator")
+@click.option("--buyer-address", callback=_ai._party_option_value, help="Override buyer/customer address")
+@click.option("--provider-address", callback=_ai._party_option_value, help="Override provider address")
+@click.option(
+    "--buyer-agent-id",
+    callback=_ai._party_option_value,
+    help="Buyer agent id; payment address resolved via coordinator",
+)
+@click.option(
+    "--provider-agent-id",
+    callback=_ai._party_option_value,
+    help="Provider agent id; payment address resolved via coordinator",
+)
 @click.option("--offer-id", help="Market offer this job is bought against")
 @click.option("--offer-quantity", type=Decimal, default=None, help="How many of the offer's price units to buy")
 @click.option("--currency", default=None, help="Payment currency (default: AITBC)")
