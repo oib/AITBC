@@ -33,7 +33,9 @@ logger = get_logger(__name__)
 
 
 # Logical service name -> local base URL. These are the documented local
-# service ports; they can be overridden with --url.
+# service ports; they can be overridden with --url. For the hub-only
+# services (coordinator-api, agent-coordinator) _service_base() prefers the
+# configured hub URL and only falls back to these localhost entries.
 _SERVICE_BASES: dict[str, str] = {
     "api-gateway": "http://127.0.0.1:8201",
     "blockchain-event-bridge": "http://127.0.0.1:8205",
@@ -55,6 +57,46 @@ _SERVICE_BASES: dict[str, str] = {
     "whisper": "http://127.0.0.1:8110",
     "ollama": "http://127.0.0.1:11434",
 }
+
+
+def _configured_service_url(attr: str) -> str | None:
+    """A service URL from CLI config, or None when unset/unreadable.
+
+    Config load failures must not break ``http call`` — the localhost
+    table remains the fallback, which is correct wherever the service
+    actually runs locally (shop/hub).
+    """
+    try:
+        value = getattr(get_config(), attr, "") or ""
+    except Exception as e:  # noqa: BLE001 - config failure falls back to localhost
+        logger.debug("config resolution failed for %s: %s", attr, type(e).__name__)
+        return None
+    return value.rstrip("/") or None
+
+
+def _service_base(service: str) -> str | None:
+    """Effective base URL for a logical service name.
+
+    ``coordinator-api`` and ``agent-coordinator`` are hub-only services —
+    on customer/follower nodes the localhost defaults are dead ports, so
+    the configured hub URLs win (``coordinator_api_url`` /
+    ``agent_coordinator_url``, resolved via ``HUB_DISCOVERY_URL`` by
+    ``get_config()``). ``coordinator_api_url`` carries the ``/v1`` mount
+    while callers pass ``v1/...`` paths, so it is reduced to the mount
+    root — the same convention ``_coordinator_base_url`` uses. The agent
+    coordinator keeps its ``/agent`` mount because hub nginx serves the
+    whole agent surface under it. Everything else, and either service
+    with an empty config, keeps the localhost table.
+    """
+    if service == "coordinator-api":
+        configured = _configured_service_url("coordinator_api_url")
+        if configured:
+            return configured[:-3] if configured.endswith("/v1") else configured
+    elif service == "agent-coordinator":
+        configured = _configured_service_url("agent_coordinator_url")
+        if configured:
+            return configured
+    return _SERVICE_BASES.get(service)
 
 
 def _normalize_service_name(service: str) -> str:
@@ -323,7 +365,7 @@ def call_http(
     if url:
         base_url = url
     else:
-        base_url = _SERVICE_BASES.get(service)
+        base_url = _service_base(service)
         if not base_url:
             raise click.ClickException(f"Unknown service: {service}. Use --url or one of: {', '.join(sorted(_SERVICE_BASES))}")
 
