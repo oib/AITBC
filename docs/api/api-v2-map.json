@@ -1580,6 +1580,13 @@
           ]
         },
         {
+          "public": "/api/v2/chain/rpc/escrow/{job_id}/residue-settle",
+          "upstream": "/rpc/escrow/{job_id}/residue-settle",
+          "methods": [
+            "POST"
+          ]
+        },
+        {
           "public": "/api/v2/chain/rpc/eth_getLogs",
           "upstream": "/rpc/eth_getLogs",
           "methods": [

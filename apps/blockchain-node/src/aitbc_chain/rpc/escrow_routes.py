@@ -192,6 +192,7 @@ from .escrow_routes_refund import (
     _refund_settle_locked as _refund_settle_locked,
     _refund_settle_locked_impl as _refund_settle_locked_impl,
 )
+from .escrow_routes_residue import residue_settle as residue_settle
 
 router = APIRouter(tags=["escrow"])
 
@@ -982,6 +983,24 @@ async def refund_escrow(job_id: str, body: dict[str, Any] | None = None) -> dict
             return await _refund_settle_locked(mgr, job_id, plan, txn)
     except EscrowBusy:
         raise _escrow_busy(job_id) from None
+
+
+@router.post(
+    "/escrow/{job_id}/residue-settle",
+    summary="Manually disposition unprovable escrow residue (operator path)",
+    dependencies=[Depends(verify_rpc_fleet_peer_key), Depends(verify_rpc_settlement_key)],
+)
+async def residue_settle_escrow(job_id: str, body: dict[str, Any] | None = None) -> dict[str, Any]:
+    """Settlement-authority disposition of residue on a released, unprovable escrow (#3953).
+
+    For rows the automatic change/fee passes can never prove
+    (``recompute_release_proofs`` fails): pays ``buyer_change`` back to the
+    lock sender via an ``ESCROW_REFUND`` leg and ``fee`` to the governed fee
+    recipient via an ``ESCROW_FEE_SWEEP`` leg. ``reason`` is required and is
+    stamped into the signed payload; ``attestation`` carries the operator's
+    evidence reference. See docs/ops/escrow-settlement-ops.md.
+    """
+    return await residue_settle(job_id, body)
 
 
 @router.get("/escrow/{job_id}", summary="Get escrow state", dependencies=[Depends(verify_rpc_api_key)])
