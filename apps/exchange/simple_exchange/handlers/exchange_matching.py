@@ -187,10 +187,11 @@ def _inbound_past_expiry(order: dict, head_height: int | None) -> bool:
 def _match_candidates(
     cursor, new_type, new_price_ticks, self_guard, guard_address, lock_col, funded_pred, expiry_pred="", expiry_head=None
 ):
-    """Opposite-side open orders at compatible tick prices, within the
-    caller's transaction. The flag-off query is byte-for-byte the phase-2
-    statement — lock_col/funded_pred/expiry_pred only exist when their
-    conditions hold."""
+    """Lazily yield opposite-side open orders at compatible tick prices,
+    within the caller's transaction. The flag-off query is byte-for-byte
+    the phase-2 statement — lock_col/funded_pred/expiry_pred only exist
+    when their conditions hold. Rows stream in ``_MATCH_BATCH`` chunks so
+    an early fill does not materialize the whole compatible side (#3896)."""
     # Placeholder order follows the WHERE clause text: price_ticks, then
     # the self-match guard's LOWER(?), then the expiry bound's ?.
     params: list = [new_price_ticks]
@@ -198,31 +199,55 @@ def _match_candidates(
         params.append(guard_address)
     if expiry_pred and expiry_head is not None:
         params.append(expiry_head)
+    columns = (
+        "SELECT id, order_type, amount, price, total, filled, remaining, status, created_at,"  # nosec B608
+        f" user_address, tx_hash{lock_col}\n            FROM orders\n            "
+    )
     if new_type == "BUY":
         # Match against SELL orders with price <= our buy price
         # lock_col/self_guard/funded_pred/expiry_pred are fixed literal fragments, never input
-        cursor.execute(
-            f"""
-            SELECT id, order_type, amount, price, total, filled, remaining, status, created_at, user_address, tx_hash{lock_col}
-            FROM orders
-            WHERE order_type = 'SELL' AND status = 'open' AND price_ticks <= ? {self_guard} {funded_pred} {expiry_pred}
-            ORDER BY price_ticks ASC, id ASC
-            """,  # nosec
-            tuple(params),
+        sql = (
+            columns
+            + "WHERE order_type = 'SELL' AND status = 'open' AND price_ticks <= ?"
+            + f" {self_guard} {funded_pred} {expiry_pred}\n            ORDER BY price_ticks ASC, id ASC"
         )
     else:
         # Match against BUY orders with price >= our sell price
         # same fixed fragments
-        cursor.execute(
-            f"""
-            SELECT id, order_type, amount, price, total, filled, remaining, status, created_at, user_address, tx_hash{lock_col}
-            FROM orders
-            WHERE order_type = 'BUY' AND status = 'open' AND price_ticks >= ? {self_guard} {funded_pred} {expiry_pred}
-            ORDER BY price_ticks DESC, id ASC
-            """,  # nosec
-            tuple(params),
+        sql = (
+            columns
+            + "WHERE order_type = 'BUY' AND status = 'open' AND price_ticks >= ?"
+            + f" {self_guard} {funded_pred} {expiry_pred}\n            ORDER BY price_ticks DESC, id ASC"
         )
-    return cursor.fetchall()
+    yield from _iter_match_rows(cursor, sql, tuple(params))
+
+
+# #3896: candidates stream in batches on a dedicated read cursor instead of
+# one fetchall() — the compatible side can hold thousands of open orders and
+# the caller usually fills long before exhausting it, all inside the
+# caller's BEGIN IMMEDIATE write transaction. WAL gives the read cursor a
+# consistent snapshot; fills on ``cursor`` only touch rows already yielded.
+_MATCH_BATCH = 256
+
+
+def _iter_match_rows(cursor, sql: str, params: tuple):
+    """Yield match-candidate rows in ``_MATCH_BATCH`` chunks.
+
+    Runs on a second cursor of the same connection: sqlite3 allows
+    concurrent read/write statements per connection, and the write
+    cursor's UPDATEs cannot disturb this SELECT's snapshot. The cursor is
+    closed when the generator is exhausted or abandoned (the caller breaks
+    early once the order is filled)."""
+    sel = cursor.connection.cursor()
+    try:
+        sel.execute(sql, params)  # nosec  # sql is fixed fragments + bound params
+        while True:
+            batch = sel.fetchmany(_MATCH_BATCH)
+            if not batch:
+                return
+            yield from batch
+    finally:
+        sel.close()
 
 
 def _match_fee_ait(order: dict, match_filled: Decimal, trade_qty: Decimal, new_type: str, settlement: bool) -> Decimal:

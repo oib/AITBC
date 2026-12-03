@@ -28,6 +28,7 @@ from .exchange_helpers import (
     _WATCHLIST_LOGGED,
     _env_decimal,
     _is_int64,
+    _note_watchlist_logged,
     _payout_address_blocked,
     _settlement_enabled,
     _signed_orders_required,
@@ -311,7 +312,7 @@ class ExchangeNodesMixin:
         }
         for addr in sorted(flagged - _WATCHLIST_LOGGED):
             logger.warning("exchange watchlist: %s flagged (cancel ratio > %s in %ss window)", addr, ratio, window_s)
-            _WATCHLIST_LOGGED.add(addr)
+            _note_watchlist_logged(addr)
         return flagged
 
     # ── ETH-8 phase 3 (dark): internal settlement endpoint ───────────────

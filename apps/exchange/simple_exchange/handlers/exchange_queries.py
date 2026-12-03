@@ -261,7 +261,10 @@ class ExchangeQueriesMixin:
         try:
             import sys
 
-            sys.path.insert(0, _REPO_ROOT)
+            # #3896: insert once — an unconditional insert per request grows
+            # sys.path by one duplicate entry every call.
+            if _REPO_ROOT not in sys.path:
+                sys.path.insert(0, _REPO_ROOT)
             from aitbc.oracles.price_oracle import get_price_oracle
 
             oracle = get_price_oracle()
@@ -316,7 +319,8 @@ class ExchangeQueriesMixin:
         try:
             import sys
 
-            sys.path.insert(0, _REPO_ROOT)
+            if _REPO_ROOT not in sys.path:
+                sys.path.insert(0, _REPO_ROOT)
             from aitbc.oracles.price_oracle import get_price_oracle
 
             oracle = get_price_oracle()
