@@ -35,7 +35,7 @@ from ..auth import ExpiredAdminToken
 from ..config import get_config
 from ..utils import output, resolve_output_format
 from ..utils.error_handling import CLIError, abort, is_unauthorized
-from ..utils.http_client import AITBCHTTPClient, NetworkError, auth_client_kwargs
+from ..utils.http_client import AITBCHTTPClient, NetworkError, auth_client_kwargs, http_error_detail
 from ..utils.wallet_loader import find_wallet_by_address, load_wallet_for_payment
 from ..utils.wallet_paths import find_wallet_file
 from ..utils.wallet_secret import wallet_password_options
@@ -257,17 +257,24 @@ def _signed_dispute_body(
 
 
 def _chain_error(ctx, e: NetworkError) -> None:
-    """Abort on a chain-RPC failure, with the signing hint on 401/403."""
+    """Abort on a chain-RPC failure, with the signing hint on 401/403.
+
+    The node's ``detail`` body is appended when present — a 403 can mean a
+    bad signature *or* an arbitrator-set miss on a node that does not hold
+    the dispute store (#3937), and the raw status alone misdirects.
+    """
+    detail = http_error_detail(e)
+    node_said = f" Node said: {detail}" if detail else ""
     if is_unauthorized(e) or _is_forbidden(e):
         abort(
             ctx,
             "Authentication failed. Dispute writes require --wallet <name> whose "
             "keystore holds the private key — the node verifies a wallet "
             "signature over the request (#3052); a bare X-Wallet-Address "
-            "header is no longer accepted.",
+            f"header is no longer accepted.{node_said}",
             from_exception=e,
         )
-    abort(ctx, f"Blockchain RPC error: {e}", from_exception=e)
+    abort(ctx, f"Blockchain RPC error: {e}{node_said}", from_exception=e)
 
 
 def _is_forbidden(network_error: NetworkError) -> bool:
