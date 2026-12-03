@@ -17,12 +17,28 @@ from uuid import uuid4
 
 import pytest
 
+from sqlalchemy import delete
+
 from market_service.domain.market import MarketJob, MarketJobPayment
 from market_service.services.market_job_sweeper import MarketJobSweeper
 from market_service.services.market_service import MarketService
 from market_service.storage import get_session_context
 
 from .test_market_job_sweeper import StubRPC, _apply_lifecycle
+
+
+@pytest.fixture(autouse=True)
+async def _clean_job_tables():
+    """#3977: the suite shares one throwaway database, so a sweep here also
+    scans residue rows from sibling files (test_market_job_sweeper leaves
+    escrowed payments on terminal jobs, which the refund pass settles —
+    polluting ``rpc.refunded == []``). These pins assert on the whole
+    sweep, so each one starts from empty job tables."""
+    async with get_session_context() as session:
+        await session.execute(delete(MarketJob))
+        await session.execute(delete(MarketJobPayment))
+        await session.commit()
+    yield
 
 
 @pytest.fixture
