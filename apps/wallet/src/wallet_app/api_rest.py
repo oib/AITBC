@@ -127,7 +127,9 @@ def verify_latest_receipt(
     try:
         result = service.verify_latest(job_id)
     except ReceiptTrustNotConfigured as exc:
-        raise HTTPException(status_code=status.HTTP_503_SERVICE_UNAVAILABLE, detail=str(exc)) from exc
+        # #3920: config-error text can carry paths/URLs — log it, generic 503.
+        logger.warning("Receipt trust not configured: %s", exc)
+        raise HTTPException(status_code=status.HTTP_503_SERVICE_UNAVAILABLE, detail="receipt trust not configured") from exc
     except ReceiptUpstreamError as exc:
         raise HTTPException(status_code=status.HTTP_502_BAD_GATEWAY, detail="receipt service unavailable") from exc
     if result is None:
@@ -149,7 +151,8 @@ def verify_receipt_history(
     try:
         results = service.verify_history(job_id)
     except ReceiptTrustNotConfigured as exc:
-        raise HTTPException(status_code=status.HTTP_503_SERVICE_UNAVAILABLE, detail=str(exc)) from exc
+        logger.warning("Receipt trust not configured: %s", exc)
+        raise HTTPException(status_code=status.HTTP_503_SERVICE_UNAVAILABLE, detail="receipt trust not configured") from exc
     except ReceiptUpstreamError as exc:
         raise HTTPException(status_code=status.HTTP_502_BAD_GATEWAY, detail="receipt service unavailable") from exc
     items = [from_validation_result(result) for result in results]
@@ -262,18 +265,21 @@ def _fetch_account_balance(address: str, chain_id: str) -> tuple[int, str]:
     try:
         resp = _httpx.get(f"{_settings.blockchain_rpc_url}/rpc/account/{address}", timeout=5)
     except _OPS_ERRORS as exc:
+        # #3920: transport error text carries the RPC URL — log it, generic.
+        logger.warning("Chain balance RPC unreachable for %s: %s", address, exc)
         raise HTTPException(
             status_code=status.HTTP_502_BAD_GATEWAY,
-            detail={"reason": "chain_rpc_unreachable", "message": str(exc)},
+            detail={"reason": "chain_rpc_unreachable"},
         ) from exc
 
     if resp.status_code == 200:
         try:
             data = resp.json()
         except _OPS_ERRORS as exc:
+            logger.warning("Chain balance RPC returned malformed JSON for %s: %s", address, exc)
             raise HTTPException(
                 status_code=status.HTTP_502_BAD_GATEWAY,
-                detail={"reason": "chain_rpc_malformed", "message": str(exc)},
+                detail={"reason": "chain_rpc_malformed"},
             ) from exc
         balance = parse_account_balance(data)
         if balance is None:

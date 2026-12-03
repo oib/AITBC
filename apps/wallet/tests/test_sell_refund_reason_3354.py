@@ -38,7 +38,7 @@ H = "0x" + "ab" * 32
 TREASURY = "0x" + "33" * 40
 ESCROW = "0x" + "bb" * 40
 SHOP = "0x" + "44" * 40
-SECRET = "rpc dial tcp 10.9.9.9:8333: connection refused — escrow float 4.2 AIT"
+SECRET = "rpc dial tcp 192.0.2.9:8333: connection refused — escrow float 4.2 AIT"
 
 
 class TestSignedReasonVocabulary:
@@ -159,7 +159,7 @@ class TestSignedPayloadEndToEnd:
         assert payload["sell_ref"] == H
         # The exception text — host, port, balance — is nowhere on chain.
         assert SECRET not in json.dumps(payload)
-        assert "10.9.9.9" not in json.dumps(ledger["broadcasts"])
+        assert "192.0.2.9" not in json.dumps(ledger["broadcasts"])
         assert "4.2" not in str(payload["reason"])
 
     @pytest.mark.asyncio
@@ -224,7 +224,7 @@ class TestPublicStatusRoute:
         assert body["kind"] == "lock"
         assert body["error"] == "release_failed"
         assert SECRET not in json.dumps(body)
-        assert "10.9.9.9" not in json.dumps(body)
+        assert "192.0.2.9" not in json.dumps(body)
 
     def test_status_route_quote_embedded_lock_is_coarse(self, client):
         from wallet_app.bridge.bridge_db import insert_sell_quote

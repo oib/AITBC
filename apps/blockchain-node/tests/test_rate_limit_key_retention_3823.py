@@ -83,9 +83,9 @@ class TestKeyRetention:
         # anyone) runs the amortised sweep and the table must shrink to just
         # the live key — before the fix every key stayed forever.
         clock["now"] += 120.0
-        status, _ = _request(mw, "10.9.8.200")
+        status, _ = _request(mw, "192.0.2.200")
         assert status == 200
-        assert _tracked_keys(mw) == {"10.9.8.200"}
+        assert _tracked_keys(mw) == {"192.0.2.200"}
 
     def test_key_table_is_capped(self, monkeypatch: pytest.MonkeyPatch, clock: Any) -> None:
         monkeypatch.setattr(shared_rate_limiter, "_MAX_TRACKED_KEYS", 10)

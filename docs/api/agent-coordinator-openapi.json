@@ -7493,7 +7493,7 @@
             }
           },
           "503": {
-            "description": "FAUCET_PRIVATE_KEY not configured on this node / FAUCET_ADDRESS not configured on this node / faucet balance probe failed / Insufficient faucet balance: {format_ait(balance)} < {format_ait(total_required)}",
+            "description": "FAUCET_PRIVATE_KEY not configured on this node / FAUCET_ADDRESS not configured on this node / faucet balance probe failed",
             "content": {
               "application/json": {
                 "schema": {

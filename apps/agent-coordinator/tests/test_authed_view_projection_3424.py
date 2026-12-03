@@ -51,7 +51,7 @@ def _agent(agent_id: str, **overrides) -> AgentInfo:
         "status": AgentStatus.ACTIVE,
         "capabilities": ["gpu"],
         "services": ["inference"],
-        "endpoints": {"http": "http://10.9.9.9:9999/internal"},
+        "endpoints": {"http": "http://192.0.2.9:9999/internal"},
         "chain_id": "ait-test",
         "island_id": "island-1",
         "identity_address": "0x" + "ab" * 20,
@@ -136,7 +136,7 @@ def _leaks(record: dict) -> bool:
         or "registered_proof" in record
         or "load_metrics" in record
         or "secret_note" in raw
-        or "10.9.9.9" in raw
+        or "192.0.2.9" in raw
     )
 
 
@@ -153,7 +153,7 @@ class TestGetAgentProjection:
         resp = client.get("/v1/agents/agent-2", headers=_admin())
         assert resp.status_code == 200
         agent = resp.json()["agent"]
-        assert agent["endpoints"] == {"http": "http://10.9.9.9:9999/internal"}
+        assert agent["endpoints"] == {"http": "http://192.0.2.9:9999/internal"}
         assert agent["registered_proof"] == "0xproof-agent-2"
         assert agent["load_metrics"] == {"cpu": 0.5}
 
@@ -162,7 +162,7 @@ class TestGetAgentProjection:
         assert resp.status_code == 200
         agent = resp.json()["agent"]
         assert agent["registered_proof"] == "0xproof-agent-1"
-        assert agent["endpoints"]["http"].startswith("http://10.9.9.9")
+        assert agent["endpoints"]["http"].startswith("http://192.0.2.9")
 
     def test_anonymous_still_rejected(self, client):
         assert client.get("/v1/agents/agent-1").status_code == 401
