@@ -624,7 +624,7 @@ class TestStatesBrowser(unittest.TestCase):
 })()""",
             ),
         ]
-        r = self._run("alerts.html", stub, steps)
+        r = self._run("operator-alerts.html", stub, steps)
         self.assertIsNotNone(r["text"])
         self.assertNotIn("No alert events recorded", r["text"], "history 500 rendered as a healthy empty list")
         self.assertRegex(r["text"], r"unavailable|HTTP 500|failed", "history failure not named")
@@ -648,7 +648,7 @@ class TestStatesBrowser(unittest.TestCase):
             ("eval", self._visible_loading("#events-container")),
             ("eval", "JSON.stringify({csp: window.__csp})"),
         ]
-        r = self._run("alerts.html", stub, steps)
+        r = self._run("operator-alerts.html", stub, steps)
         firing = r["_steps"][-3]["stillLoading"]
         events = r["_steps"][-2]["stillLoading"]
         self.assertEqual([], firing, f"firing placeholders never replaced: {firing}")
@@ -668,7 +668,7 @@ class TestStatesBrowser(unittest.TestCase):
 })()""",
             ),
         ]
-        r = self._run("alerts.html", stub, steps)
+        r = self._run("operator-alerts.html", stub, steps)
         self.assertIsNotNone(r["text"])
         self.assertNotIn("deploying", r["text"], "journal 503 presented a made-up deploying reason")
         self.assertRegex(r["text"], r"HTTP 503|unavailable", "journal failure not named")
@@ -705,7 +705,7 @@ class TestStatesBrowser(unittest.TestCase):
 })""",
             ),
         ]
-        r = self._run("alerts.html", stub, steps)
+        r = self._run("operator-alerts.html", stub, steps)
         self.assertRegex(r["note"] or "", r"last good journal", "stale note missing after a journal network throw")
         self.assertGreaterEqual(r["rows"], 1, "last-good journal rows were dropped on a throw")
         self.assertFalse(r["unreachable"], "throw fell back to the clobbering unreachable branch")
