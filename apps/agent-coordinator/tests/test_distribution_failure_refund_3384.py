@@ -234,3 +234,92 @@ class TestRouteWiring:
         import asyncio
 
         asyncio.run(callback())  # escrow_id None → helper returns early
+
+
+class _RefundFailsRPC(FakeEscrowRPC):
+    """Chain refund endpoint that always rejects with a fixed status."""
+
+    def __init__(self, status_code: int) -> None:
+        super().__init__()
+        self._status = status_code
+
+    def refund(self, job_id: str, *, reason: str = "timeout") -> str:
+        from agent_app.services.chain_escrow import EscrowRPCError
+
+        raise EscrowRPCError(f"escrow refund rejected: {self._status}", status_code=self._status)
+
+
+class TestUnsealedLockExpiry_3931:
+    """#3931: a 425-unsealed refund must NOT pull expires_at to now — the
+    sweeper would refund the moment the lock seals (~60s) and the miner
+    sees 'escrow expired' on a task that needed a seal grace."""
+
+    def _locked_entry(self, route_client, task_id: str):
+        test_client, fake_state = route_client
+        resp = test_client.post(
+            "/v1/tasks/submit",
+            json=_submission(task_id, lock_tx={"type": "ESCROW_LOCK"}, lock_signature="0xsig"),
+        )
+        assert resp.status_code in (200, 201)
+        entry = fake_state.payment_escrow.get_escrow_for_task(task_id)
+        assert entry is not None and entry.status == EscrowStatus.LOCKED
+        return test_client, fake_state, entry
+
+    def test_425_refund_defers_expiry_by_min_timeout(self, route_client, monkeypatch) -> None:
+        import asyncio
+        import time
+
+        from agent_app.routers import tasks as tasks_router
+
+        monkeypatch.setattr(settings, "task_payment_min_timeout_seconds", 900.0)
+        _tc, fake_state, entry = self._locked_entry(route_client, "atask_3931a")
+        original_expiry = entry.expires_at
+        assert original_expiry is not None
+        fake_state.escrow_rpc = _RefundFailsRPC(425)
+
+        before = time.time()
+        asyncio.run(tasks_router._refund_escrow_after_failed_distribution("atask_3931a", entry.escrow_id))
+
+        entry = fake_state.payment_escrow.get_escrow(entry.escrow_id)
+        assert entry.status == EscrowStatus.LOCKED
+        # Deferred by the seal grace — NOT pulled to now, NOT extended
+        # past the buyer's own timeout.
+        assert entry.expires_at == pytest.approx(before + 900.0, abs=5.0)
+        assert entry.expires_at < original_expiry or original_expiry is None
+
+    def test_425_never_extends_past_buyer_timeout(self, route_client, monkeypatch) -> None:
+        """If expires_at is already sooner than now+grace, leave it."""
+        import asyncio
+        import time
+
+        from agent_app.routers import tasks as tasks_router
+
+        monkeypatch.setattr(settings, "task_payment_min_timeout_seconds", 900.0)
+        _tc, fake_state, entry = self._locked_entry(route_client, "atask_3931b")
+        soon = time.time() + 60.0
+        entry.expires_at = soon
+        fake_state.payment_escrow.persist_entry(entry)
+        fake_state.escrow_rpc = _RefundFailsRPC(425)
+
+        asyncio.run(tasks_router._refund_escrow_after_failed_distribution("atask_3931b", entry.escrow_id))
+
+        entry = fake_state.payment_escrow.get_escrow(entry.escrow_id)
+        assert entry.expires_at == pytest.approx(soon, abs=1.0)
+
+    def test_non_425_refund_failure_still_expires_now(self, route_client) -> None:
+        """RPC-down/500 refund failures keep the expire-now promptness —
+        only the deterministic unsealed-lock case gets the grace."""
+        import asyncio
+        import time
+
+        from agent_app.routers import tasks as tasks_router
+
+        _tc, fake_state, entry = self._locked_entry(route_client, "atask_3931c")
+        fake_state.escrow_rpc = _RefundFailsRPC(503)
+
+        before = time.time()
+        asyncio.run(tasks_router._refund_escrow_after_failed_distribution("atask_3931c", entry.escrow_id))
+
+        entry = fake_state.payment_escrow.get_escrow(entry.escrow_id)
+        assert entry.expires_at is not None and entry.expires_at <= time.time() + 1.0
+        assert entry.expires_at >= before - 1.0
