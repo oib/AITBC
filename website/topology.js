@@ -213,9 +213,17 @@
         var pos = {};
         pos[local || (islands[0] && islands[0].id)] = { x: cx, y: cy };
         var others = islands.filter(function (i) { return i.id !== (local || (islands[0] && islands[0].id)); });
+        // #3958: both rings start at -pi/2 (straight up) and the pole radii
+        // are close (island ry 170 vs validator 150), so the idx-0 island
+        // bubble landed on top of validator 0 — the hub's own validator
+        // hidden under the 'unassigned' island, three label rows overlapping
+        // unreadably. Rotate the island ring by half the validator angular
+        // step so island positions sit between validator slots instead of on
+        // them; a zero-length validator set leaves the ring unrotated.
+        var vHalfStep = validators.length ? Math.PI / validators.length : 0;
         others.forEach(function (isl, idx) {
             var n = others.length;
-            var angle = (2 * Math.PI * idx) / Math.max(n, 1) - Math.PI / 2;
+            var angle = (2 * Math.PI * idx) / Math.max(n, 1) - Math.PI / 2 + vHalfStep;
             var rx = n > 2 ? 330 : 260;
             var ry = n > 2 ? 210 : 170;
             pos[isl.id] = { x: cx + rx * Math.cos(angle), y: cy + ry * Math.sin(angle) };
