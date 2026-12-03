@@ -7,7 +7,6 @@ from collections.abc import Awaitable
 
 from aitbc.aitbc_logging import get_logger
 from aitbc.exceptions import AITBCError
-from websockets.exceptions import WebSocketException
 
 from ..config import Settings
 from ..metrics import event_queue_size, gossip_subscribers_total
@@ -18,13 +17,20 @@ if TYPE_CHECKING:
 
 logger = get_logger(__name__)
 
+
+class _WebSocketExceptionPlaceholder(Exception):
+    """Stand-in for ``websockets.exceptions.WebSocketException`` when the
+    package is not importable — no websocket errors can arise then anyway."""
+
+
 # Subscriber failure surface: gossip broker subscribe/queue errors (incl.
 # websockets handshake failures when the ws backend is configured), aitbc
 # client errors, and the event-payload data-shape errors the bridge handler
-# can raise.
-_OPS_ERRORS = (
+# can raise. websockets resolves lazily (#3899): the transaction subscriber
+# is disabled by default, so its import cost should not be paid at module
+# load on every service start.
+_OPS_ERRORS_BASE = (
     AITBCError,
-    WebSocketException,
     OSError,
     RuntimeError,
     ValueError,
@@ -34,6 +40,24 @@ _OPS_ERRORS = (
     ArithmeticError,
     TimeoutError,
 )
+
+_OPS_ERRORS: tuple[type[BaseException], ...] | None = None
+
+
+def _ops_errors() -> tuple[type[BaseException], ...]:
+    """The handler's except-tuple, resolved on first handled exception."""
+    global _OPS_ERRORS
+    if _OPS_ERRORS is None:
+        ws_exception: type[BaseException] = _WebSocketExceptionPlaceholder
+        try:
+            from websockets.exceptions import WebSocketException
+
+            ws_exception = WebSocketException
+        except ImportError:
+            pass
+        _OPS_ERRORS = (ws_exception,) + _OPS_ERRORS_BASE
+    return _OPS_ERRORS
+
 
 # Reconnect backoff for gossip connect failures (#3750).
 _RECONNECT_MIN_SECONDS = 1.0
@@ -113,6 +137,17 @@ class TransactionEventSubscriber:
     async def _connect_gossip(self) -> None:
         from aitbc_chain.gossip import GossipBroker, create_backend
 
+        # #3899: a failed resubscribe leaves _subscription None while the
+        # previous broker is still alive — overwriting it here leaked the
+        # broker and its redis/ws client on every retry cycle. Shut it down
+        # before replacing.
+        old_broker = self._broker
+        if old_broker is not None:
+            try:
+                await old_broker.shutdown()
+            except Exception as exc:  # noqa: BLE001 - a dead broker must not block reconnect
+                logger.debug("Error shutting down previous transaction gossip broker: %s", exc)
+            self._broker = None
         backend = create_backend(self.settings.gossip_backend, broadcast_url=self.settings.gossip_broadcast_url)
         self._broker = GossipBroker(backend)
         self._subscription = await cast(
@@ -133,7 +168,7 @@ class TransactionEventSubscriber:
             logger.info("Received transaction event: hash=%s", tx_data.get("hash"))
             if self._bridge:
                 await self._bridge.handle_transaction_event(tx_data)
-        except _OPS_ERRORS as e:
+        except _ops_errors() as e:
             logger.error("Error processing transaction event: %s", e, exc_info=True)
             await asyncio.sleep(1)
 
@@ -149,5 +184,5 @@ class TransactionEventSubscriber:
                 logger.debug("Ignoring error while closing transaction subscription: %s", exc)
         broker, self._broker = self._broker, None
         if broker is not None:
-            await self._broker.shutdown()
+            await broker.shutdown()
         logger.info("Transaction event subscriber stopped")

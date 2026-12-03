@@ -19,7 +19,3 @@ event_queue_size = Gauge("bridge_event_queue_size", "Current size of event queue
 
 # Connection metrics
 gossip_subscribers_total = Gauge("bridge_gossip_subscribers_total", "Number of active gossip broker subscriptions")
-
-coordinator_api_requests_total = Counter(
-    "bridge_coordinator_api_requests_total", "Total number of coordinator API requests", ["endpoint", "method", "status"]
-)
