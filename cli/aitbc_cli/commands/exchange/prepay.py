@@ -27,6 +27,7 @@ import click
 from ...utils import DECIMAL, evm_rpc, info, output, resolve_output_format, success
 from ...utils.address import to_canonical
 from ...utils.error_handling import abort
+from ...utils.http_client import AITBCHTTPClient
 from ...utils.wallet_secret import resolve_wallet_password, wallet_password_options  # noqa: F401  (patch surface for tests)
 from .hub_orders import _exchange_client, _fund_wallet_address
 
@@ -81,15 +82,41 @@ def _is_eth_address(value: str | None) -> bool:
     return True
 
 
+def _wallet_bridge_client(ctx) -> AITBCHTTPClient:
+    """Client for the wallet service's ``/v1/bridge/*`` routes.
+
+    ``/v1/bridge/status`` is served by the wallet daemon (``wallet_daemon_url``),
+    not the exchange service — only the nginx mount carries both route
+    families. On hub the configured ``exchange_service_url`` is the direct
+    ``:8106`` port, which 404s the bridge route (#3939).
+    """
+    from ...config import get_config
+
+    config = get_config()
+    return AITBCHTTPClient(
+        base_url=config.wallet_daemon_url.rstrip("/"),
+        timeout=15,
+        api_key=config.wallet_api_key,
+    )
+
+
 def _bridge_deposit_address(ctx, client) -> str:
     """The hub's ETH deposit destination, advertised by the wallet service's
-    bridge status (mounted on the exchange). Never user input — a mistyped
-    recipient would strand the deposit outside the monitored float."""
+    bridge status. Never user input — a mistyped recipient would strand the
+    deposit outside the monitored float.
+
+    The exchange base serves this route only when it multiplexes (nginx);
+    a direct exchange port does not, so the wallet daemon URL is the
+    fallback (#3939)."""
+    status: Any = None
     try:
         status = client.get("/v1/bridge/status")
-    except Exception as e:
-        abort(ctx, f"Cannot read /v1/bridge/status for the deposit address: {e}", from_exception=e)
-        raise AssertionError("unreachable: abort always raises") from e
+    except Exception:  # noqa: BLE001 - any transport/HTTP failure retries via the wallet daemon
+        try:
+            status = _wallet_bridge_client(ctx).get("/v1/bridge/status")
+        except Exception as e:
+            abort(ctx, f"Cannot read /v1/bridge/status for the deposit address: {e}", from_exception=e)
+            raise AssertionError("unreachable: abort always raises") from e
     address = str(status.get("deposit_address") or "") if isinstance(status, dict) else ""
     if not _is_eth_address(address):
         abort(ctx, "bridge status advertises no usable deposit_address — is the exchange settled up?")
