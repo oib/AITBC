@@ -48,6 +48,8 @@ def test_stop_sends_workflow_path_and_execution_param(runner=None):
     with (
         patch("aitbc_cli.commands.workflow.get_config", return_value=_config()),
         patch("aitbc_cli.commands.workflow.auth_headers", return_value={}),
+        # #3936: stop resolves the name/id with a GET before the cancel POST.
+        patch("httpx.get", return_value=_ok()),
         patch("httpx.post", return_value=_ok({"status": "CANCELLED"})) as post,
     ):
         result = runner.invoke(
