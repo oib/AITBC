@@ -25600,6 +25600,94 @@
         }
       }
     },
+    "/rpc/escrow/{job_id}/residue-settle": {
+      "post": {
+        "tags": [
+          "escrow"
+        ],
+        "summary": "Manually disposition unprovable escrow residue (operator path)",
+        "description": "Settlement-authority disposition of residue on a released, unprovable escrow (#3953).\n\nFor rows the automatic change/fee passes can never prove\n(``recompute_release_proofs`` fails): pays ``buyer_change`` back to the\nlock sender via an ``ESCROW_REFUND`` leg and ``fee`` to the governed fee\nrecipient via an ``ESCROW_FEE_SWEEP`` leg. ``reason`` is required and is\nstamped into the signed payload; ``attestation`` carries the operator's\nevidence reference. See docs/ops/escrow-settlement-ops.md.",
+        "operationId": "residue_settle_escrow_rpc_escrow__job_id__residue_settle_post",
+        "security": [
+          {
+            "APIKeyHeader": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "job_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Job Id"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "anyOf": [
+                  {
+                    "type": "object",
+                    "additionalProperties": true
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "title": "Body"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "additionalProperties": true,
+                  "title": "Response Residue Settle Escrow Rpc Escrow  Job Id  Residue Settle Post"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Forbidden: missing or invalid API key / Forbidden: missing or invalid settlement API key",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "Escrow settlement RPC is not configured for authentication",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/rpc/escrow/{job_id}": {
       "get": {
         "tags": [
