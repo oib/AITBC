@@ -7,6 +7,63 @@
 > which were rewritten for the new paths (git history preserves
 > the old layout).
 
+## v0.30.1
+
+### Market, GPU inventory, and paid compute repairs
+
+- **Market accounting**: deterministic-400 escrow settlements reconcile
+  (#3030), missing account nonce is a no-source condition rather than zero
+  (#3015), the energy floor binds provider credit rather than principal
+  (#3093), malformed energy quotes map to pricing errors (#3094), non-finite
+  or huge issue times are refused (#3095), access-secret migration scans are
+  paged (#3838), volatility aggregates in SQL, and performance reads avoid
+  whole-table materialization. Job submission refuses sub-floor prices
+  symmetrically with payment validation (#3125), and the economy summary
+  separates SQL-backed actuals from explicitly labeled simulated/reference
+  ecosystem metrics (#3136).
+- **Market settlement truth**: agent-task shop tokens stay out of escrow
+  settlement (#3968), sweepers adopt terminal chain verdicts for unscanned
+  rows (#3969), deferred rows adopt terminal verdicts before re-settling
+  (#3973), and refund transaction hashes come from chain responses (#3976).
+- **GPU registry and queue** (#3715-#3730): unknown status transitions are
+  refused; miner deregistration over committed GPUs is rejected; GPU offers
+  mirror only signed registration fields; transaction reads honor filters
+  and bounds; hardware discovery leaves async handlers; hardware UUID/GPU id
+  matches are miner-scoped; fake session tokens and stub routes became honest
+  501s; queue claims use conditional updates and durable priority; fail/cancel
+  transitions plus stale-running sweeps exist; edge GPU metrics reads admit
+  they have no writer; registrations carry configured chain id and UTC-aware
+  timestamps; dead capacity publishing was removed; offline status remains
+  reversible; and committed GPUs cannot be re-offered.
+- **Edge/AI execution surfaces**: paid edge compute binds to escrow parties
+  and minimums, uses miner-scoped GPU inventory, authenticates market
+  advertising, and surfaces GPU-service authentication refusals; the AI job
+  service drops phantom units, keeps one app on its port, retains scheduled
+  tasks, guards terminal writes, requires a receipt secret, and records real
+  payment currency (#3752-#3758).
+- **Miner and paid execution** (#3676-#3685): task rejection binds to the
+  quoting buyer, credentials and job payloads stay out of logs/state, IPFS
+  buyer quota uses measured pin size, executor pins expire with paid duration,
+  reencode output is delivered through island IPFS, fatal loops exit nonzero
+  so systemd restart works, sweeps are single-flight, poison inbox messages
+  drop instead of looping forever, paid inference prompt and `num_predict`
+  are bounded, signing-key resolution is not negative-cached, and agent
+  request claims are signed in `X-Agent` headers.
+- **Shop executors**: hermes isolates one paid run per job in per-run
+  throwaway homes, kills runs on disconnect, contains children through the
+  cgroup, bounds slot queues and bodies, and fails readiness when no paid run
+  can succeed (#3773-#3780); ffmpeg admits paid work before multipart parsing,
+  validates transcode combinations, kills abandoned children, unpins outputs
+  after retention, and caps output size (#3759-#3765, #3842); whisper bounds
+  decoded audio by samples and paid escrow, validates before spooling, binds
+  the paid model to the loaded model, and pins its dependency/model inputs
+  (#3766-#3772).
+- **Contract market surfaces**: KnowledgeGraphMarket/MarketplaceV2 hygiene
+  covered empty decryption keys, sales counts, provider self-trades, and
+  subscriber parameters (#3641-#3644); DynamicPricing corrected its percent
+  scale and gained pausable/disableable energy profiles (#3638-#3640).
+
+
 ## v0.28.0
 
 ### Backup and restore (BACKUP-RUNBOOK-1, BACKUP-PG-OWNER-1, BACKUP-MARKET-NAME-1)

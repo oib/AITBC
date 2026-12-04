@@ -7,6 +7,41 @@
 > which were rewritten for the new paths (git history preserves
 > the old layout).
 
+## v0.30.1
+
+### Memory, I/O, latency, and residual-growth containment
+
+- A broad dormant-unbounded sweep (#3911 and the #3817-#3926 cluster) bounded
+  append-only tables, in-memory registries, websocket queues, metric-label
+  cardinality, request envelopes, dispute caches, rate limiters, mempool/p2p
+  indexes, MCP output, SDK bookkeeping, analytics alerts, and terminal escrow
+  caches.
+- Blockchain-node hot paths were streamed and bounded: chain export/import,
+  `/rpc/state/snapshot`, state-root and side-table digests, sync catch-up
+  batches, state-apply materialization, pre-registered proposal drains, PBFT
+  vote evidence, unavailable-data fetch samplers, island/bridge/chain API-key
+  growth, and dormant TCP mesh registries.
+- Serialization and database work was deduplicated: gossip payloads serialize
+  once per publish, message-id digests are reused, p2p relay/mempool/escrow
+  probes avoid repeated hashing, transaction fan-out gossip backends cache per
+  peer, bounty mempool probes pre-filter by bounty id, chain SQLite engines
+  pool to share page caches, per-connection page cache is bounded, and market
+  reads open chain.db read-only with explicit pragmas.
+- Startup/runtime footprint fell through lazy imports: gossip backends,
+  lease-tracker redis, `eth_utils`/`eth_hash`, RedisCache, web3, cryptography,
+  torch/numpy, optional FastAPI/redis exception paths, and heavy
+  coordinator modules no longer load unconditionally.
+- Coordinator-api hot paths stopped materializing wide rows and blob JSON
+  columns; trading summaries/analytics aggregate in SQL; explorer receipts
+  project fixed field sets; bounty scans and leaderboard/reputation history
+  are bounded; market volatility aggregates in SQL; and HTTP transports are
+  shared process-wide.
+- Service-specific bounds landed in pool-hub, exchange, event-bridge,
+  api-gateway, trading, gpu, agent-coordinator, security auditing, wallet,
+  bridge-monitor, and explorer. These are correctness fixes as well as
+  performance work because unbounded growth is a fleet stability risk.
+
+
 ## v0.27.0
 
 ### SSH session footprint — `5ab6e0753` (23 Oct, SSH-MUX-1)

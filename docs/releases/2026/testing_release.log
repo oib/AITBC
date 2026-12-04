@@ -33,6 +33,38 @@ Production traffic may exceed testnet capacity. Load testing must verify perform
 ---
 
 
+## v0.30.1
+
+### Test, CI, mutation, and fixture hardening
+
+- The contracts wave carried an unusually large pin corpus: Foundry/Hardhat
+  integration suites were adapted to new escrow, staking, governance,
+  dispute, bounty, deployment, and pause semantics; deploy-script mutation
+  pins verify that each repair is actually exercised; conservation
+  invariants were made real; mock contracts moved out of production sources;
+  and composition commits document collisions between overlapping pins.
+- CI gates tightened: coverage ratchets fail on unfloored money/consensus
+  modules and stale floors (#3197), manual gates fail suites that collect
+  zero tests (#3199), cached venv keys hash file contents (#3200), the
+  no-float-money lint sees pricing/stake/bond and float-variable subscripts
+  (#3208), and nightly mutation spots run in throwaway worktrees rather than
+  the live tree (#3191).
+- Migration and schema tests pin alembic chain integrity per service (#3241),
+  derive heads instead of pinning stale revisions, honor sqlite nosync in
+  conformance tests, and cover postgres-dialect convergence.
+- SQLite test infrastructure was made less dependent on host paths and less IO-sensitive: suite-wide
+  nosync pragmas landed (#3922), node2 sqlite pathologies were fixed (#3912),
+  drifted coordinator suites were re-baselined (#3919), and schema
+  conformance honors `AITBC_TEST_SQLITE_NOSYNC` (#3925).
+- Pins became harness-safe and host-independent: exchange readiness pins use
+  file-blocker database paths, CLI exit-code pins were repaired after long
+  staleness, genesis-audit pins de-live chain ids, market/governance fixtures
+  isolate shared-database residue, and root-only chmod cases skip cleanly.
+- State-transition coverage gained the empirical V1/V2/V5 exposure legs for
+  the #1314 harness, and the v32 golden corpus re-recorded only version fields
+  for the new consensus rung.
+
+
 ## v0.28.0
 
 ### COVERAGE-LEFT-1

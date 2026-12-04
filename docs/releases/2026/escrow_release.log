@@ -7,6 +7,55 @@
 > which were rewritten for the new paths (git history preserves
 > the old layout).
 
+## v0.30.1
+
+### Escrow, payment, refund, and settlement reconciliation
+
+- **Dead-hash relay recovery** (#3007-#3010, #3016): refunded payments are
+  audited against chain transaction truth and proven-dead refunds requeue;
+  refund and release relays re-drive when escrow state proves the stored
+  hash dead; agent stake releases re-drive when an admitted transaction
+  died; and lock/refund lookups require a confirmed transaction with a
+  non-null block height rather than any payload-shaped row.
+- **Payment recovery correctness** (#3014, #3031, #3034, #3038): interrupted
+  EVM pending attaches recover, late-lock refund recoveries stay inside retry
+  queues, hash replacement requires usable sealed proof, and release/refund
+  audit writes are scoped to the probed attempt hash rather than a stale row.
+- **Settlement is chain-evidence led**: settle lanes require confirmed plus
+  height proof before counting a transaction as landed (#3156); failed or
+  rejected transactions no longer settle rows; the chain settles escrow
+  release deltas rather than cumulative amounts (#3502); terminal chain
+  verdicts are adopted by market sweeps before re-settling (#3969/#3973);
+  `refund_tx_hash` is read from the chain refund response (#3976); zero
+  refunded amounts are unmarked in change scans (#3980); and post-submit
+  transport failure is treated as ambiguous (#3981).
+- **Job/payment race and scale repairs** (#3067/#3068): job completion is
+  serialized against escrow refunds so delivered work and a refund cannot
+  both be taken by the client, and EVM quote units convert at the token's
+  settlement-unit scale rather than the native AIT unit scale.
+- **Agent-task escrow rails**: orphaned atask escrows reconcile with payment
+  rows (#2998), reused pending escrows write durably (#3005), terminal rows
+  whose settle transaction was mempool-dropped are demoted (#3026), evicted
+  assignments tombstone distributed escrows (#3027), buyer attestation is
+  required for release (#3080/#3085), and the escrow rail is bound to the
+  `atask_` namespace plus local row (#3381).
+- **Settlement-authority repair and proof surfaces**: manual residue
+  settlement dispositions unprovable rows through the settlement-authority
+  route (#3953), escrow release payload carries billed gross so fee/change
+  proofs can be checked from chain truth (#3946), sweeper scan-leg
+  accumulation preserves payload billing, escrow state is derived
+  released-first, and expired market escrows can be served by the refund
+  relay (#3979).
+- **Contract escrow/payment wave** (#3504-#3529, #3795-#3798): refunded
+  escrows cannot be paid again; release conditions are write-once and
+  depositor-controlled; in-flight payouts gate refund/release paths;
+  settlement-unit scale and cancellation refunds are bounded; spoofed or
+  vacuous escrow shapes are rejected; counters and ids are separated;
+  conservation invariants are real; pause gates cover money movement; and
+  the Sepolia EscrowService was redeployed with a resumable verified deploy
+  path (#3516).
+
+
 ## v0.26.0
 
 ### RPC-DISPUTE-EVIDENCE-1

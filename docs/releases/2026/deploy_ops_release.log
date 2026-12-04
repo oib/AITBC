@@ -108,6 +108,40 @@ Production requires monitoring, alerting, and tracing for all services.
 ---
 
 
+## v0.30.1
+
+### Deployment, systemd, fleet operations, and service isolation
+
+- Deployment scripts gained scratch-override paths, rollback stops units,
+  and `--require-backup` (#3115); env files containing secrets are created
+  mode 0600 regardless of role (#3190); services are denied writes to the
+  code tree (#3686); Hermes service identity/home provisioning is explicit;
+  and crown-jewel keys can be supplied through systemd credentials (#3140).
+- tmpfs and systemd containment: `tmp.mount` is capped at half of MemTotal
+  (#3917), setup ships the systemd-private tmpfiles exclusion (#3957), and
+  service-specific sandboxes were tightened across wallet, ops-signer,
+  hermes-agent, api-gateway, explorer, and shop executors.
+- Route/service exposure is more deliberate: `GATEWAY_DISABLED_SERVICES`
+  can trim api-gateway route families (#3690), readiness checks catch
+  placeholder variants and unreadable env files, and the Hermes/ops-signer/
+  wallet service lanes moved secret-bearing state into scoped, hardened
+  unit/state directories.
+- Operations tooling no longer leaks or misreports: allocation checks print
+  true AIT amounts (#3194), `BLOCKCHAIN_RPC_URL` no longer leaks into the
+  api-v2 map (#3204), health-check curls are bounded and compare head with
+  hub (#3198), and prometheus-watch alert transitions log at INFO instead of
+  journal-warning noise (#3124).
+- Monitoring gained a per-validator PBFT vote counter for live-but-silent
+  detection (#3804). bridge-monitor, event bridge, explorer, GPU, edge,
+  whisper, ffmpeg, ai-engine, and ops-signer units/env files were scoped or
+  hardened as part of their service sweeps.
+- CI/dev operations repaired: dev setup installs the real toolchain (#3207),
+  stop scripts drop broad `pkill -f` escalation (#3209), cached venv keys hash
+  file contents (#3200), manual gates fail zero-collection suites (#3199),
+  moved phase-gate defaults point at the correct file (#3206), and BASH_ENV /
+  remote bundle paths are unpredictable (#3205).
+
+
 ## v0.29.0
 
 ### Ops, deploy and test-infrastructure waves

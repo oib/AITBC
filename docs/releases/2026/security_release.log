@@ -58,6 +58,63 @@ Validator keys, bridge keys, and oracle keys need secure storage. Production req
 ---
 
 
+## v0.30.1
+
+### Security and trust-boundary hardening (post-v0.30.0 window)
+
+- **Authorization matrix repair** (#3017-#3021): most-specific route rules
+  win, GPU release/confirm admits the roles the handler is designed to
+  authorize, `/v1/exchange/*` matches its `AdminOrClientDep` handlers, and
+  ANY-level mutation families receive per-surface authorization decisions.
+  RBAC role state is now durable across restart, demotion, and refresh
+  (#3432). URL-borne JWT acceptance was removed from user endpoints
+  (#3024), unbound miner API keys can no longer assert `X-Miner-ID`
+  (#3022), and memory service open mode requires an explicit
+  `MEMORY_OPEN_MODE` opt-in rather than being the unconfigured default
+  (#3029).
+- **Credential and key handling**: crown-jewel keys can resolve from systemd
+  credentials (#3140); API-key store write/read failures surface instead of
+  silently losing keys (#3088); bearer scheme comparison follows RFC 7235
+  case-insensitively (#3090/#3119); RPC URLs and project secret headers are
+  redacted/guarded in network errors (#3107/#3108); public health probes no
+  longer expose environment, Python, or DSN detail (#3212); Hermes buyer
+  prompts travel by mode-0600 file rather than argv (#3779); and plaintext
+  ops-signer wallet keys are refused (#3497).
+- **No fabricated chain truth**: nonce and balance probes fail closed instead
+  of inventing zero across bond slash, bridge-monitor, wallet, coordinator,
+  and crypto paths (#2999, #3041, #3044, #3075, #3092). This removed a class
+  of double-signing and false-balance decisions rather than merely improving
+  error text.
+- **Proof and namespace scoping**: stake/bounty id-namespace claims are
+  scoped to the envelope parties instead of per-node sqlite primary keys
+  (#3000/#3025); unbound ML proof endpoints were retired (#3738); and
+  fetched agent-task content must hash to the signed result hash before
+  attestation, with only an explicit `--allow-unverified` escape hatch
+  (AUDIT-IPFS-1).
+- **Input and output perimeter**: `validate_amount` rejects non-finite and
+  over-cap amounts (#3087); request bodies are bounded end-to-end (#3908);
+  prometheus/rate-limit labels are tied to route templates rather than
+  caller-controlled values; 5xx responses stopped leaking internal detail
+  (#3920); MCP transient subprocess output is bounded (#3889); and the
+  security auditor's own in-memory log is bounded (#3853).
+- **ZK and verification honesty** (#3079, #3739): the circular ZK gate's
+  automatic high-value trigger is disabled by default, explicit proof
+  requirements still gate, gate-failed escrows park for operator review
+  instead of auto-refunding, and bond slashes are limited to
+  provider-attributable failures. Cached compiler artifacts are
+  content-checked and circuit-tree key material is synchronized and
+  parity-tested. On the contract side, unchecked proof/hash verification
+  theatre was removed or made explicit (#3572/#3573).
+- **Smart-contract security wave**: pause semantics now cover value-moving
+  entry points while keeping exits open where required; ownership renounce
+  paths are disabled on money contracts; oracle panels are deduplicated and
+  bounded; spoofed escrow types and vacuous release shapes are rejected;
+  in-flight payouts freeze refund/release races; performance verification
+  evaluates real SLAs; bridge release/not-released quorum attestation closes
+  the completeBridge double-spend (#3565); and deploy scripts verify owner,
+  admin, chain, and authorization state instead of recording vacuum success.
+
+
 ## v0.29.0
 
 ### Smart-contract audit fixes (#1464–#1472)

@@ -3,7 +3,7 @@
 **Level**: All Levels
 **Prerequisites**: None
 **Estimated Time**: 5-15 minutes
-**Last Updated**: August 27, 2026
+**Last Updated**: December 4, 2026
 **Version**: 2.5
 
 ## 🧭 **Navigation Path:**
@@ -38,9 +38,9 @@ matches it:
 
 Bumping a release means setting the new value in `aitbc/_version.py` and
 updating the checked references above; the checker fails on any it finds
-stale, and `cli/tests/test_version.py` holds the same rules. Release
-directories under `docs/releases/` follow the same number — `v0.25/` holds
-the `v0.25.x` logs.
+stale, and `cli/tests/test_version.py` holds the same rules. Release notes
+live under `docs/releases/2026/` as topic-organized running logs indexed by
+version; `docs/releases/2026/README.md` is the per-version entry point.
 
 ## 📦 **Release History**
 
@@ -48,6 +48,7 @@ Read the release notes newest-first:
 
 ### Current Releases (v0.5.x+)
 
+- **[v0.30.1](2026/README.md#v0301)** - In-progress post-v0.30.0 patch window: security perimeter, money-plane reconciliation, smart-contract audit wave, service correctness sweeps, memory/I/O containment, website/discovery, CLI operability 🚧 untagged running notes through `88b9f0b2a8`
 - **[v0.30.0](2026/README.md#v0300)** - Repo split + public GitHub export, AGPLv3 relicensing, money-plane correctness cluster, IPFS hosting propagation, bond slash lifecycle, ZK unsafe-model refusal ✅ tagged 2026-11-26
 - **[v0.29.0](2026/README.md#v0290)** - Post-v0.28 window (staging draft): consensus domain separation (#1298), state transitions v21–v24 (#1314), mempool reservations (#1300), agent-spend policy, contract + app audit-bug waves (#1380–#1512) ✅ retro-tagged 2026-11-26
 - **[v0.28.0](2026/README.md#v0280)** - Post-reset tasks: island gauges, CLI error/exit sweeps, failover + backup runbooks, PG-capable services, fork guards ✅ retro-tagged 2026-11-26

@@ -7,6 +7,35 @@
 > which were rewritten for the new paths (git history preserves
 > the old layout).
 
+## v0.30.1
+
+### CLI usability, authentication, and recovery
+
+- Identity-command docs disambiguate `agent_id` from `identity_id` (#2982),
+  workflow 401s surface admin-credential hints, agent-message websocket
+  streams fail fast without a JWT, and agent-comm registry/inbox errors carry
+  signing-leg guidance.
+- Command ergonomics improved: workflow display names are accepted in
+  run/stop/dry-run, dispute RPC/auth failures name signer, node, and server
+  detail, empty or flag-like AI party values are rejected, DM send/keygen
+  waits for seal before returning (#3944), and `agent-task resume` recovers
+  interrupted `hire --no-wait` negotiations (#3961).
+- Credential and endpoint resolution is more deterministic: wallet address
+  output reads the public field without decrypting, dashboard GPU and wallet
+  sections authenticate, system-check resolves the daemon wallet key (#3966),
+  daemon wallet API keys resolve consistently (#3970), hub service bases come
+  from config (#3971), the prepay bridge status path can fall back to the
+  wallet daemon (#3939), and public orderbook aliases are used when hub-origin
+  reads answer 401 (#3967).
+- Market payment can fall back to chain escrow evidence for `sw_job` ids
+  (#3974), payment error branches were consolidated for the c901 ratchet,
+  and hired Hermes offer hosts are trusted for shop credentials.
+- Dashboards degrade per-section instead of dying on one client-JWT or GPU
+  read failure (#3949, #3984), and the brand command degrades when agent-core
+  is unavailable. Stale CLI exit-code pins were repaired so the command
+  surface is continuously enforced again.
+
+
 ## v0.28.0
 
 ### CLI exit-code and error-path sweeps (CLI-EXIT-1/2/3, CLI-READBACK-1, CLI-EXIT-4)

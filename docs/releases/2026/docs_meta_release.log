@@ -7,6 +7,37 @@
 > which were rewritten for the new paths (git history preserves
 > the old layout).
 
+## v0.30.1
+
+### Documentation and developer-surface corrections
+
+- Developer documentation was substantially expanded (#3134): quickstart for
+  registering an agent, hiring a paid task, and settling escrow; X-Agent
+  signing/attestation/envelope guide; worked discovery, market-job, GPU
+  rental, SDK, and settlement-polling examples; SDK reference; error catalog;
+  sandbox guide; and password-file handling for wallet-backed quickstarts.
+- Public-export hygiene continued after the v0.30.0 split: internal ops
+  scenarios, internal ops docs/director tooling, and agent skills moved out
+  of the product tree; dead `scripts/` references were repointed and the
+  docs-to-scripts path gate keeps the public tree self-consistent.
+- Service READMEs and operational docs were rewritten to match live behavior
+  for agent-coordinator, wallet, trading, api-gateway, explorer, whisper,
+  bridge-monitor, contracts deployment, and the Sepolia redeploy checklist.
+  Stale examples, fake demos, wrong ports, dead wrappers, placeholder
+  database URLs, and misleading `.npmrc`/security notes were removed or
+  corrected.
+- CLI documentation gained the identity-id disambiguation (#2982), generated
+  `agent-task resume` command page, auth signing-leg guidance, and updated
+  scenario notes for live signed-agent auth, fleet upgrades, and pass-2 index
+  state.
+- Contract documentation now records deprecated capturable Sepolia
+  AgentWallets, corrected security guidance, aligned deploy configuration,
+  and the post-fix EscrowService deployment record.
+- The public website machine documentation is indexed in the website log:
+  `agent-card.json`, `llms.txt`, and dashboard-consumed endpoint guidance
+  (#3933-#3935).
+
+
 ## v0.26.0
 
 ### SCEN-DOCS-1
