@@ -1160,8 +1160,12 @@ def _find_replaced_offers(
 
 
 def _market_service_client(hub_url: str) -> AITBCHTTPClient:
-    """Client for the hub market service (https edge when the hub is http)."""
-    market_url = hub_url.replace("http://", "https://") if not hub_url.startswith("https://") else hub_url
+    """Client for the hub market service.
+
+    An explicit configured scheme is authoritative; HTTPS is only the
+    normalization default for scheme-less hostnames (#3996).
+    """
+    market_url = normalize_hub_base(hub_url) or hub_url
     return AITBCHTTPClient(base_url=market_url, timeout=10, api_key=_resolve_market_api_key(get_config()))
 
 
