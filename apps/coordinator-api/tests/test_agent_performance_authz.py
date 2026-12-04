@@ -3,7 +3,8 @@
 Pre-fix every handler ran on AuthLevel.ANY with no ownership checks — any
 JWT could allocate/deallocate resources and mutate performance records for
 arbitrary agent_ids. Post-fix: admin/api_key bypass; other callers need the
-agent's AgentIdentity owner_address among their wallets. Meta-learning
+agent's AgentIdentity owner_address among their wallets or a matching
+agent-session JWT ``agent_id`` claim (#2418). Meta-learning
 models carry no owner dimension and are admin-only.
 """
 
@@ -140,6 +141,18 @@ def _agent_headers(agent_id: str) -> dict[str, str]:
     return {
         "Authorization": f"Bearer {create_access_token(agent_id, 'agent', extra_claims={'agent_id': agent_id, 'wallet': OWNER_ADDR})}"
     }
+
+
+def test_agent_role_passes_matrix_floor():
+    """#4024: agent-session JWTs carry ``role="agent"`` — the route's matrix
+    floor must admit them so the handler ownership check (``agent_id`` claim,
+    #2418) can run. ``ADMIN_OR_CLIENT`` denied them with a generic 403 before
+    the handler ever saw the request."""
+    from aitbc.auth.security_matrix import AuthLevel, check_role_match, get_auth_level
+
+    level = get_auth_level("/v1/agent-performance/resources/allocate", "POST")
+    assert level == AuthLevel.ANY
+    assert check_role_match(level, "agent")
 
 
 def test_agent_jwt_can_allocate_for_own_agent_without_identity(client, seeded):
