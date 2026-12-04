@@ -23,23 +23,23 @@ REPO = Path(__file__).resolve().parents[2]
 BC3_GENESIS = REPO / "docs" / "deployment" / "bc3-genesis"
 BC2_TREASURY = "0x4aF8F36d91ff6b0125D18A76f242184e4F083EE0"
 
-SKIP_DIRS = {".git", "node_modules", "venv", ".venv", "__pycache__", "data", "target", "dist"}
-
 
 def _iter_repo_files():
-    # os.walk with dir pruning: Path.rglob descends into venv/.venv anyway —
-    # filtering parts afterwards still pays the full traversal cost and timed
-    # out on nodes carrying a real virtualenv.
-    import os
+    # git ls-files, not os.walk: the scan only cares about tracked content,
+    # and os.walk paid the full traversal cost of untracked trees (venv,
+    # contracts/out, data/) — it hit the 60s pytest-timeout on fleet
+    # checkouts (#4015).
+    import subprocess
 
     skip_suffixes = {".pyc", ".png", ".jpg", ".bin", ".lock"}
-    for dirpath, dirnames, filenames in os.walk(REPO):
-        dirnames[:] = [d for d in dirnames if d not in SKIP_DIRS]
-        for name in filenames:
-            p = Path(dirpath) / name
-            if p.suffix in skip_suffixes:
-                continue
-            yield p
+    out = subprocess.check_output(["git", "ls-files", "-z"], cwd=REPO)
+    for rel in out.decode().split("\0"):
+        if not rel:
+            continue
+        p = REPO / rel
+        if p.suffix in skip_suffixes:
+            continue
+        yield p
 
 
 def _hits(literal: str):
