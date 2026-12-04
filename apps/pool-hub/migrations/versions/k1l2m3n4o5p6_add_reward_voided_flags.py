@@ -29,9 +29,9 @@ depends_on = None
 
 def upgrade() -> None:
     with op.batch_alter_table("reward_shares") as batch_op:
-        batch_op.add_column(sa.Column("voided", sa.Boolean(), server_default=sa.text("0"), nullable=False))
+        batch_op.add_column(sa.Column("voided", sa.Boolean(), server_default=sa.text("false"), nullable=False))
     with op.batch_alter_table("reward_payouts") as batch_op:
-        batch_op.add_column(sa.Column("voided", sa.Boolean(), server_default=sa.text("0"), nullable=False))
+        batch_op.add_column(sa.Column("voided", sa.Boolean(), server_default=sa.text("false"), nullable=False))
 
 
 def downgrade() -> None:
