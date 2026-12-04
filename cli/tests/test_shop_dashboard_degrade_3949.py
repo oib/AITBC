@@ -67,6 +67,9 @@ def test_market_offers_never_raises_with_expired_client_jwt(monkeypatch):
     market read — rows render, nothing raises."""
     _expired_store(monkeypatch)
     monkeypatch.setattr(dashboard_mod, "_resolve_market_api_key", lambda config: None)
+    # #3998: isolate miner env — a real SHOP_WALLET_ADDRESS would re-key the
+    # provider filter and drop the fixture offer.
+    monkeypatch.setattr(dashboard_mod, "_miner_env", lambda: {})
     _spy_safe_get(
         monkeypatch, {"offers": [{"plugin_id": "p1", "model": "m", "price": 1, "status": "open", "node_id": "miner-1"}]}
     )

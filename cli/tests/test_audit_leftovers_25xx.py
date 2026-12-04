@@ -235,6 +235,9 @@ def test_shop_market_offers_sends_provider_filter(monkeypatch):
     }
     monkeypatch.setattr(dashboard_mod, "AITBCHTTPClient", lambda *a, **kw: _OfferClient(offers))
     monkeypatch.setattr(dashboard_mod, "_auth_headers", lambda ctx, role="client": None)
+    # #3998: isolate miner env — a real SHOP_WALLET_ADDRESS would re-key the
+    # provider filter/param and break the shop-1 pins.
+    monkeypatch.setattr(dashboard_mod, "_miner_env", lambda: {})
     config = SimpleNamespace(hub_discovery_url="http://market.test", node_id="fallback-node")
     ctx = cast(Any, SimpleNamespace(obj={}))
     rows = dashboard_mod._shop_market_offers(ctx, config, "shop-1", 10)
