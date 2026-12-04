@@ -7,6 +7,38 @@
 > which were rewritten for the new paths (git history preserves
 > the old layout).
 
+## v0.30.1
+
+### Website, explorer, and public machine surface
+
+- Public network status split from operator diagnostics (#3130): public pages
+  render measured network facts without exposing operator-only detail, the
+  server-rendered fallback serves non-JavaScript consumers (#3128). The
+  operator-alert/journal diagnostics are intentionally anonymous under the
+  documented operator-policy reversal, while nginx still strips credentials
+  before proxying upstream (#3704).
+- The interactive network topology page landed (#3132) and then gained a
+  readability pass: island rings rotate off validator slots, validator nodes
+  are clickable with detail views, long values wrap, island labels sit above
+  circles, capability names ellipsize, detail grids use strict label/value
+  rows, and guarded tokens stay out of CSS comments (#3958-#3964).
+- A whitelisted public agent directory (#3131) and measured provider
+  subscores on marketplace/agent surfaces make coordinator reputation data
+  visible without exposing private rows.
+- Explorer repairs cover empty journal greps, transaction-hash spellings,
+  provider-reputation attribution, bounded journal/top-address snapshots,
+  real RPC fallbacks, block proposer and transaction-count exports,
+  pagination sentinels, chain.db-backed search/analytics, connection cleanup,
+  and README/unit alignment (#3707-#3713).
+- Machine discovery improved with `agent-card.json`, `llms.txt`, dashboard
+  endpoint documentation, and a signpost-style index rather than a brittle
+  endpoint catalog (#3933-#3935).
+- The exchange page became order-book first, folding track/deposits into the
+  Buy AIT flow (#3941); the ladder is symmetric and honestly marks unfunded
+  depth (#3940); and the How AIT Is Valued page folds in the compute
+  reference value.
+
+
 ## v0.25.12
 
 ### EXPL-STATS-1 — explorer-api network-stats: 503 on failed read + anchored_offers rename

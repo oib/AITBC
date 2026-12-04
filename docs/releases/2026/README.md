@@ -1,7 +1,7 @@
 # Release notes — 2026 topic-organized index
 
 **Level**: All Levels
-**Last Updated**: November 26, 2026
+**Last Updated**: December 4, 2026
 
 This directory is the post-#2974 layout of `docs/releases/`. Release notes
 are organized **by topic** (each subsystem's running history, versions as
@@ -76,6 +76,23 @@ Each version's notes are distributed across the topic files above; every split r
 - [General](general_release.log#v100)
 - [Security](security_release.log#v100)
 - [Testing](testing_release.log#v100)
+
+### v0.30.1
+
+- [Agent](agent_release.log#v0301)
+- [Bridge & Trading](bridge_release.log#v0301)
+- [CLI](cli_release.log#v0301)
+- [Consensus](consensus_release.log#v0301)
+- [Deploy & Ops](deploy_ops_release.log#v0301)
+- [Docs & Meta](docs_meta_release.log#v0301)
+- [Escrow & Payments](escrow_release.log#v0301)
+- [General](general_release.log#v0301)
+- [Market](market_release.log#v0301)
+- [Performance](performance_release.log#v0301)
+- [Security](security_release.log#v0301)
+- [Testing](testing_release.log#v0301)
+- [Wallet](wallet_release.log#v0301)
+- [Website](website_release.log#v0301)
 
 ### v0.30.0
 

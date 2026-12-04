@@ -7,6 +7,60 @@
 > which were rewritten for the new paths (git history preserves
 > the old layout).
 
+## v0.30.1
+
+### Bridge, cross-chain, trading, and exchange hardening
+
+- **Bridge-monitor safety** (#2994, #3039-#3041, #3696-#3703): oracle status
+  aggregates correctly and names transport errors; abandon/re-sign cycles are
+  budgeted; malformed account nonces are rejected; deposit rows are
+  namespaced by owner and cannot re-pend after broadcast; raced foreign
+  deposit rows are left to their owner; admin locks degrade to deferral;
+  ledger paths honor env files; refunds are bounded; late releases are
+  reclassified; payout-account history pages beyond the 500-row cap; unit env
+  is scoped; and balance-delta reconciliation catches internal-transfer
+  deposits.
+- **Bridge correctness**: multisig thresholds below one are refused (#3100),
+  decoded AIT recipients are strictly validated on both parsers (#3700),
+  unconfigured chain ids sum into the other balance bucket (#3915), dead
+  action-handler and log-only contract-event layers were retired (#3745/#3746),
+  and bridge automint caps/nonce/doublepay hardening landed in the wallet lane
+  (#3314).
+- **EVM rental and atomic-settlement correctness** (#3068/#3070, #3582):
+  energy quotes bind to the rental contract, quote-unit scale and provider
+  attestation are corrected, confirmed EVM payments count as live, the
+  settlement dispatcher mirrors on-chain status, consumer-win cancellation
+  maps to refunded, and the settlement SDK's HTLC hashlock now hashes the
+  raw bytes32 preimage compatible with the EVM contract rather than its hex
+  string spelling.
+- **Cross-chain contract hardening**: token/chain pairs can be deactivated,
+  whitelist configuration is enforced, confirmations tally per lock hash,
+  release/not-released quorum attestation closes the completeBridge
+  double-spend (#3565), pause gates cover confirmation/finalization paths,
+  fee recipients are guarded, and dead cross-chain governance interfaces now
+  require explicit opt-in.
+- **Trading service** (#3028, #3060/#3061, #3280-#3291, #3834, #3868, #3903):
+  offer subscriptions bind node id to authenticated identity, notification
+  debounce cannot starve, gossip events scope to their topic chain, node GPU
+  schemas map correctly, dead listeners recover, websocket chain subscriptions
+  and frame sizes are bounded, lease-store reads fail closed, payment creation
+  without a deposit address answers 501, pooled connections are released
+  while monitors sleep, matched inter-chain trades have an exit, legacy P2P
+  foreign-key chains are enforced, Meili search escapes/filters correctly,
+  fabricated transaction routes were removed, dead settings were dropped, and
+  offer caches/tasks share bounded lifecycles.
+- **Exchange service** (#3046-#3051, #3231-#3239, #3366/#3368, #3895/#3896):
+  order amounts constrain to the settle-exact tick grid; expiry fails closed
+  when settlement-mode head is unknown; peg/fee/validation config is
+  single-sourced; non-positive sell-quote arbitration cannot strand locked
+  AIT; settlement events validate internally; health/ready answer outside
+  the handler pool; order-funded responses require matching backing hashes;
+  bridge-withdraw quorum binds chain and nonce; dead bridge/market/treasury
+  surfaces were removed; settlement fills cap at match time; stuck pre-release
+  rows can deadline-refund; write-offs require proof; and hot order/trade
+  queries are indexed while terminal rows purge.
+
+
 ## v0.26.0
 
 ### MCP-MISC-1 — leaf --format forwarded on typed tools, canonical --bridge-id emitted, scratch env/cwd on the generic CLI lane (SM-08, SM-10, SM-11; #421)

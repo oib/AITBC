@@ -7,6 +7,45 @@
 > which were rewritten for the new paths (git history preserves
 > the old layout).
 
+## v0.30.1
+
+### Wallet, custody, deposit, withdrawal, and exchange-lane hardening
+
+- **Send path** (#3293-#3295): `/send` nonce read/sign/submit is serialized
+  per sender, provably local failures classify as definite, and balance reads
+  derive the configured address while failing closed. Send idempotency no
+  longer includes the password in its hash, and ops/ledger databases are
+  mode 0600 (#3292).
+- **Wallet service hygiene** (#3296-#3309): receipt verdicts come from the
+  SDK; create-wallet errors map honestly; JSON-RPC wallet ids are bounded;
+  startup auto-import targets the configured bind and waits for readiness;
+  dead migration, daemon, multi-chain, wrapper, and in-memory keystore
+  surfaces were removed; settings use prefixed envs; unit env overshare was
+  reduced with `UMask=0077`; and `/ready` probes SQLite read-only plus table
+  presence.
+- **Bridge deposit/auto-mint lifecycle** (#3310-#3316): auto-mint transfers
+  carry `deposit_id`, persist hashes before completion, wait for seal,
+  respect payout caps and pending-aware nonces, keep watcher cursors
+  persistent/unclipped, fall back safely for deposit recipients, honor the
+  funding-source allowlist, and gate pricing on feed freshness.
+- **Reserve and release correctness** (#3320-#3353): phantom deposit fee
+  fields were removed; release/refund intents persist before resolution;
+  refund intent hashes are probed on retry; withdraw lanes enforce payout
+  caps and minimum reserves; ETH-release lanes are hub-gated and flock waits
+  are bounded; sell quotes bind to one lock, expire at lock seal time, cap
+  per caller, and exclude expired rows; sell/exchange committed ETH is
+  counted by release-left evidence; payout fractions bind to available float
+  inside the nonce lock; escrow scans use persisted cursors; and stranded
+  rows park atomically with strict refund recipients.
+- **Recovery operations** (#3114, #3360-#3375): exchange settlement gained
+  explicit needs-review/resweep recovery, admin redrive requires dead-intent
+  proof before fresh sweep intents, repeated absence is required before a
+  sell row is treated as reorged, order refunds and lock marks are atomic,
+  per-lock refund dedupe is enforced, buy-order escrow locks are refunded
+  rather than reposted forever, and settlement scans are bounded by monitor
+  marks.
+
+
 ## v0.25.12
 
 ### ETH-20b — `aitbc wallet eth-balance`: typed read-only Sepolia balance/nonce command + generated MCP tool

@@ -7,6 +7,50 @@
 > which were rewritten for the new paths (git history preserves
 > the old layout).
 
+## v0.30.1
+
+### Consensus, governance, and chain-state hardening (post-v0.30.0 window)
+
+- **Dormant state-transition v32** (#3069, `65493e3cf6`): transaction
+  `value` and `fee` must be non-negative at consensus validation at or above
+  `STATE_TRANSITION_V32_HEIGHT`. Validation previously had no sign check
+  while apply raised, so a negative-amount block was unimportable by
+  construction. The rung is unarmed (`None`) and replay below activation is
+  unchanged; the golden corpus re-recorded as `block_version` 31→32 with
+  zero non-version field changes.
+- **Dispute mutation proof** (#3052/#3073): dispute file/evidence/vote
+  mutations require signed proof, and those signatures are bound to the
+  serving chain id. The RPC auth ratchet (#3056) now requires every mutating
+  chain route to declare its authentication decision explicitly.
+- **Governance service correctness** (#3062-#3064, #3101, #3245-#3257):
+  voting power became stake-backed with supply-fraction quorum and close-time
+  backing re-verification; early close requires mathematical irreversibility;
+  tally increments are atomic; proposal types are type-checked; proposer and
+  relay actors are bound to the signing caller; voting windows are bounded
+  and derived from configured block time; schema drift is visible in `/ready`;
+  parameter changes apply before `EXECUTE` relay; stake caps count active
+  stakes; delegation rows participate in backed power; cross-chain routes
+  relay client-signed transactions; and `GOVERNANCE_READ_ONLY` supports
+  replica mode.
+- **Contract governance audit**: AgentDAO/DAOGovernance execution, timelock,
+  challenge-bond, snapshot, quorum, council, pause, and cross-chain paths
+  were repaired across the contracts wave (#3585-#3615, #3603/#3609). Voting
+  power and clocks moved toward `IVotes`/timestamp semantics where the
+  contracts require them, and oversized governance contracts were reduced
+  below EIP-170 with custom errors.
+- **PBFT/consensus hygiene**: stale same-view pins are superseded by locked
+  reproposal (#3788), local PBFT vote markers are pruned with their message
+  buckets (#3814), slashing advisory retention is bounded by the evidence
+  horizon, and a per-validator PBFT vote counter was added for live-but-silent
+  detection (#3804).
+- **Chain operation surfaces**: edge deregistration gained a chain route plus
+  `EDGE_SKIP_REGISTER` (#3926). Manual residue settlement provides a
+  settlement-authority route for deliberately dispositioning residue on
+  unprovable escrow rows (#3953). Recent settlement scans treat zero refunded
+  amounts as unmarked (#3980) and treat post-send transport failure as
+  ambiguous rather than definitive (#3981).
+
+
 ## v0.29.0
 
 ### Consensus domain separation (#1298) — landed inert below activation height

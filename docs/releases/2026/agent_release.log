@@ -7,6 +7,54 @@
 > which were rewritten for the new paths (git history preserves
 > the old layout).
 
+## v0.30.1
+
+### Agent coordinator, agent SDK, and autonomous-task hardening
+
+- **Escrow/payment lifecycle** (#2998, #3003-#3006, #3026/#3027, #3035):
+  orphaned escrows reconcile, workflow routes are admin-gated, agent JWT
+  validity is bound to the current wallet binding, identity rotation is a
+  compare-and-set against the verified old binding (#3011), terminal
+  settle/refund demotions are scoped to the probed attempt, and distributed
+  escrows survive assignment eviction as tombstones rather than disappearing.
+  Concurrent submits cannot create two active task escrows for one task id:
+  lookup-or-create is atomic and a partial unique index is the durable
+  backstop (#3396).
+- **Coordinator service surface** (#3127, #3131, #3133, #3135, #3476-#3488):
+  health split into live/ready/overall probes; a whitelisted public agent
+  directory was added; provider kind distinguishes compute from software or
+  service; measurable provider subscores use ground-truth rows; workflow
+  dependency ids, cancellation, memory-only mode, retry bounds, assignment
+  settlement, learning stores, simulated AI routes, typed discovery, and
+  consistent-hash eligibility were repaired or bounded.
+- **Task delivery and messaging**: assignment is idempotent per task
+  (#3473), dead endpoints are benched and retries can use other agents
+  (#3471), task ids are written back before escrow/distribution (#3472),
+  registry writes persist before memory commits (#3474), hire routing binds
+  the named provider and escrow payee (#3475), inbox unread reads from an
+  index (#3436), message sizes are enforced (#3440), offline websocket
+  queues deliver on reconnect and are bounded (#3446), and broadcast/stream
+  frames are gated and rate-limited (#3422/#3439).
+- **Coin/faucet and identity trust** (#3401-#3423): auto-approval binds to
+  registered agent wallets and budgets at pay time; ambiguous submissions are
+  not prematurely failed; missing faucet keys fail closed; registration and
+  login nonces key by value; operator agent ids are reserved; unbound-record
+  binds are admin-gated; and registry records are bounded end to end.
+- **Agent SDK honesty** (#3259-#3266, #3277/#3279): genesis credential
+  defaults are gone, contract clients refuse rather than fake success,
+  messages verify with the signing scheme, fabricated reputation/earnings/
+  swarm metrics were removed, job execution is a real hook with honest
+  failure, provider offers route to market, cancellation reaches the
+  coordinator, CLI defaults map to real commands, private keys stay out of
+  identity reprs, and IPFS argv matches the click tree.
+- **Agent-contract economy audit**: AgentBounty, BountyIntegration,
+  AgentDAO, AgentStaking, GPUStaking, PerformanceVerifier, and
+  RewardDistributor received dispute ownership, fee routing, challenge-period,
+  slash-round, reward-reserve, lock-tier, pause, exit, accounting, and
+  dead-state repairs across the contracts wave. Agent memory refuses
+  unchecked proof hashes and marks verified anchors (#3572).
+
+
 ## v0.29.0
 
 ### Agent-spend policy + contracts C1 (#1140/#1141/#1143)

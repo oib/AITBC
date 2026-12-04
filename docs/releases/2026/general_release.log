@@ -88,6 +88,71 @@ Before tagging v1.0.0:
 *Version: 1.0.0*
 *Status: Planned — Production Readiness (after v0.9.0)*
 
+## v0.30.1
+
+### v0.30.1 — post-v0.30.0 running window (26 Nov → 4 Dec 2026)
+
+Running notes through `88b9f0b2a8`. This is a themes pass over the 1,054
+post-tag commits in the window, not an exhaustive per-commit changelog.
+`v0.30.1` is still an untagged, in-progress patch window: the canonical
+package version remains `0.30.0` until the release commit and tag are cut.
+
+### Themes
+
+- **Security perimeter hardening.** The authorization matrix was corrected
+  surface by surface, API-key stores and RBAC state were made durable and
+  fail-closed, nonce/balance probes stopped fabricating zero, request bodies
+  and metric labels were bounded, 5xx detail leaks were closed, RPC credential
+  material was redacted, and crown-jewel keys can now be supplied through
+  systemd credentials. The circular ZK gate's automatic value trigger was
+  disabled by default, and gate failure handling no longer auto-refunds or
+  slashes for platform-side incoherence.
+- **Money-plane reconciliation.** Escrow release/refund/settle lanes were
+  tightened around chain evidence: confirmed-height requirements, probed-hash
+  compare-and-set writes, terminal-verdict adoption, exact release-delta
+  accounting, billed-gross payload proofs, expired-market refund relaying,
+  and explicit ambiguity when post-submit transport fails. Wallet, bridge,
+  exchange, market, and agent-coordinator lanes all received matching
+  recovery and idempotency repairs.
+- **Smart-contract audit wave.** More than 200 commits touched `contracts/`:
+  escrow/payment conservation and pause semantics, staking and reward
+  accounting, AgentDAO/DAOGovernance execution and quorum rules, bounty
+  dispute/payout lifecycle, cross-chain bridge whitelist/quorum/double-spend
+  hardening, performance verification honesty, deploy-script verification,
+  EIP-170 size reduction, and the Sepolia EscrowService redeploy.
+- **Service correctness sweeps.** Agent-coordinator, wallet, pool-hub,
+  exchange, trading, bridge-monitor, GPU/miner, explorer, api-gateway,
+  hermes-agent, ffmpeg, whisper, ai-engine, ops-signer, and the event bridge
+  each received bounded-input, readiness, lifecycle, dead-code, and
+  fail-closed repairs. Several fabricated/stub surfaces now answer honestly
+  or are gone.
+- **Fleet memory and I/O containment.** A broad residual-growth pass bounded
+  append-only tables and in-memory registries, streamed large chain reads,
+  serialized/deduplicated gossip work, pooled and tuned SQLite access, moved
+  hot work off async loops, deferred heavy imports, capped tmpfs exposure,
+  and added systemd-private tmpfiles exclusions.
+- **Public surface and developer experience.** The website gained a public
+  network topology/status split, agent directory, measured provider
+  subscores, order-book-first exchange page, machine-discovery documents,
+  and substantial topology readability repairs. Developer quickstarts,
+  signing guides, SDK references, error catalogs, sandbox docs, and service
+  READMEs were brought in line with the live surface.
+- **CLI operability.** Authentication failures now name the missing credential
+  and signer context, daemon wallet keys resolve consistently, workflow names
+  are accepted, market payment can fall back to chain escrow evidence,
+  `agent-task resume` recovers interrupted hires, DM sends wait for sealing,
+  and dashboards degrade section-by-section instead of failing wholesale.
+
+### Consensus-visible changes
+
+State-transition **v32** landed dormant (#3069, `65493e3cf6`): at or above a
+fleet-pinned `STATE_TRANSITION_V32_HEIGHT`, transaction `value` and `fee`
+must be non-negative at consensus validation, closing the validate-pass /
+apply-raise asymmetry for negative amounts. The default remains `None`;
+historical replay is unchanged. The code ships with `None`; any fleet
+activation pin remains a separate all-validators-code-first operator action.
+
+
 ## v0.30.0
 
 ### v0.30.0 — post-v0.29 window (10 Nov → 26 Nov 2026)
