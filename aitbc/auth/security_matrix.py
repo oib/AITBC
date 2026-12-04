@@ -256,9 +256,13 @@ ROUTE_SECURITY_MATRIX: dict[str, AuthLevel] = {
     "/v1/knowledge*": AuthLevel.ADMIN_OR_CLIENT,
     "/v1/agents*": AuthLevel.ANY,
     # PI-API-016: agent-performance handlers enforce per-agent ownership
-    # (AgentIdentity owner wallet or admin); the matrix floor keeps
-    # unauthenticated callers out and restricts to customer roles.
-    "/v1/agent-performance*": AuthLevel.ADMIN_OR_CLIENT,
+    # (AgentIdentity owner wallet, admin, or the caller's own agent-session
+    # JWT agent_id claim — #2418). The floor must be ANY, not
+    # ADMIN_OR_CLIENT: agent-session JWTs carry role="agent" and were
+    # denied here with a generic 403 before the ownership check could run
+    # (#4024). ANY still keeps unauthenticated callers out; the handler's
+    # agent_access_granted remains the real gate.
+    "/v1/agent-performance*": AuthLevel.ANY,
     "/v1/multi-modal-rl*": AuthLevel.ANY,
     # /v1/edge-gpu* — node-local GPU inventory (nvidia-smi) plus miner-scoped
     # discover/metrics writes. No deployed caller; the real edge-gpu API is
