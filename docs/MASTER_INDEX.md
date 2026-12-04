@@ -59,7 +59,7 @@ docs/
 ## Directory stats
 
 - **Top-level directories**: 36
-- **Markdown files under docs/**: 1521
+- **Markdown files under docs/**: 1522
 
 | Directory | Files | Description |
 |---|---|---|
@@ -86,7 +86,7 @@ docs/
 | [getting-started](getting-started/) | 29 | New-user onboarding and setup |
 | [governance](governance/) | 12 | Governance and voting documentation |
 | [infrastructure](infrastructure/) | 9 | Infrastructure and migration docs |
-| [market](market/) | 16 | Market, exchange, and trading docs |
+| [market](market/) | 17 | Market, exchange, and trading docs |
 | [meta](meta/) | 4 | Documentation standards, template, and compliance |
 | [mining](mining/) | 7 | Mining operations and GPU provider docs |
 | [ops](ops/) | 52 | Operational runbooks and key handling |
@@ -169,7 +169,7 @@ Inbound markdown links per document (top referrers).
 | [agent/guides/agent-messaging.md](agent/guides/agent-messaging.md) | [agent/guides/open-island-joining-guide.md](agent/guides/open-island-joining-guide.md), [getting-started/free-ait.md](getting-started/free-ait.md), [getting-started/node/agent-messaging.md](getting-started/node/agent-messaging.md) |
 | [agent/guides/open-island-joining-guide.md](agent/guides/open-island-joining-guide.md) | [getting-started/open-island.md](getting-started/open-island.md) |
 | [agent/repo-split-manifest.md](agent/repo-split-manifest.md) | [agent/README.md](agent/README.md) |
-| [api/README.md](api/README.md) | [api/examples/python-sdk-examples.md](api/examples/python-sdk-examples.md), [reference/faq.md](reference/faq.md) |
+| [api/README.md](api/README.md) | [api/examples/python-sdk-examples.md](api/examples/python-sdk-examples.md), [market/README.md](market/README.md), [reference/faq.md](reference/faq.md) |
 | [api/blockchain/README.md](api/blockchain/README.md) | [api/market-api.md](api/market-api.md) |
 | [api/escrow-api.md](api/escrow-api.md) | [api/blockchain/README.md](api/blockchain/README.md), [api/market-api.md](api/market-api.md) |
 | [api/examples/curl-examples.md](api/examples/curl-examples.md) | [api/examples/python-sdk-examples.md](api/examples/python-sdk-examples.md), [development/4_examples.md](development/4_examples.md) |
@@ -260,22 +260,22 @@ Inbound markdown links per document (top referrers).
 | [archive/testing/staking_test_plan.md](archive/testing/staking_test_plan.md) | [README.md](README.md) |
 | [audit/DOCS_REFRESH_AUDIT.md](audit/DOCS_REFRESH_AUDIT.md) | [README.md](README.md) |
 | [audit/markdown-inventory-schema.md](audit/markdown-inventory-schema.md) | [README.md](README.md), [meta/writing-docs.md](meta/writing-docs.md) |
-| [blockchain/0_readme.md](blockchain/0_readme.md) | [architecture/2_components-overview.md](architecture/2_components-overview.md), [development/5_developer-guide.md](development/5_developer-guide.md), [features/1-blockchain-core.md](features/1-blockchain-core.md), +1 more |
-| [blockchain/10_api-blockchain.md](blockchain/10_api-blockchain.md) | [blockchain/0_readme.md](blockchain/0_readme.md), [features/1-blockchain-core.md](features/1-blockchain-core.md) |
-| [blockchain/2_configuration.md](blockchain/2_configuration.md) | [blockchain/0_readme.md](blockchain/0_readme.md), [blockchain/10_api-blockchain.md](blockchain/10_api-blockchain.md), [blockchain/3_operations.md](blockchain/3_operations.md), +4 more |
-| [blockchain/3_operations.md](blockchain/3_operations.md) | [blockchain/0_readme.md](blockchain/0_readme.md), [blockchain/10_api-blockchain.md](blockchain/10_api-blockchain.md), [blockchain/2_configuration.md](blockchain/2_configuration.md), +4 more |
-| [blockchain/4_consensus.md](blockchain/4_consensus.md) | [blockchain/0_readme.md](blockchain/0_readme.md), [blockchain/2_configuration.md](blockchain/2_configuration.md), [blockchain/3_operations.md](blockchain/3_operations.md), +3 more |
-| [blockchain/5_validator.md](blockchain/5_validator.md) | [blockchain/0_readme.md](blockchain/0_readme.md), [blockchain/4_consensus.md](blockchain/4_consensus.md) |
-| [blockchain/6_networking.md](blockchain/6_networking.md) | [blockchain/0_readme.md](blockchain/0_readme.md), [blockchain/4_consensus.md](blockchain/4_consensus.md), [blockchain/7_multichain.md](blockchain/7_multichain.md), +1 more |
-| [blockchain/7_monitoring.md](blockchain/7_monitoring.md) | [blockchain/0_readme.md](blockchain/0_readme.md), [blockchain/5_validator.md](blockchain/5_validator.md), [blockchain/8_troubleshooting.md](blockchain/8_troubleshooting.md), +1 more |
-| [blockchain/7_multichain.md](blockchain/7_multichain.md) | [blockchain/6_networking.md](blockchain/6_networking.md), [features/1-blockchain-core.md](features/1-blockchain-core.md), [getting-started/overview/introduction.md](getting-started/overview/introduction.md), +1 more |
-| [blockchain/8_troubleshooting.md](blockchain/8_troubleshooting.md) | [blockchain/0_readme.md](blockchain/0_readme.md), [blockchain/3_operations.md](blockchain/3_operations.md) |
-| [blockchain/9_upgrades.md](blockchain/9_upgrades.md) | [blockchain/0_readme.md](blockchain/0_readme.md) |
-| [blockchain/README.md](blockchain/README.md) | [blockchain/governance/README.md](blockchain/governance/README.md), [contracts/README.md](contracts/README.md), [reference/GLOSSARY.md](reference/GLOSSARY.md) |
+| [blockchain/0_readme.md](blockchain/0_readme.md) | [architecture/2_components-overview.md](architecture/2_components-overview.md), [development/5_developer-guide.md](development/5_developer-guide.md), [features/1-blockchain-core.md](features/1-blockchain-core.md) |
+| [blockchain/10_api-blockchain.md](blockchain/10_api-blockchain.md) | [blockchain/README.md](blockchain/README.md), [features/1-blockchain-core.md](features/1-blockchain-core.md) |
+| [blockchain/2_configuration.md](blockchain/2_configuration.md) | [blockchain/10_api-blockchain.md](blockchain/10_api-blockchain.md), [blockchain/3_operations.md](blockchain/3_operations.md), [blockchain/6_networking.md](blockchain/6_networking.md), +4 more |
+| [blockchain/3_operations.md](blockchain/3_operations.md) | [blockchain/10_api-blockchain.md](blockchain/10_api-blockchain.md), [blockchain/2_configuration.md](blockchain/2_configuration.md), [blockchain/6_networking.md](blockchain/6_networking.md), +4 more |
+| [blockchain/4_consensus.md](blockchain/4_consensus.md) | [blockchain/2_configuration.md](blockchain/2_configuration.md), [blockchain/3_operations.md](blockchain/3_operations.md), [blockchain/5_validator.md](blockchain/5_validator.md), +3 more |
+| [blockchain/5_validator.md](blockchain/5_validator.md) | [blockchain/4_consensus.md](blockchain/4_consensus.md), [blockchain/README.md](blockchain/README.md) |
+| [blockchain/6_networking.md](blockchain/6_networking.md) | [blockchain/4_consensus.md](blockchain/4_consensus.md), [blockchain/7_multichain.md](blockchain/7_multichain.md), [blockchain/README.md](blockchain/README.md), +1 more |
+| [blockchain/7_monitoring.md](blockchain/7_monitoring.md) | [blockchain/5_validator.md](blockchain/5_validator.md), [blockchain/8_troubleshooting.md](blockchain/8_troubleshooting.md), [blockchain/9_upgrades.md](blockchain/9_upgrades.md), +1 more |
+| [blockchain/7_multichain.md](blockchain/7_multichain.md) | [blockchain/6_networking.md](blockchain/6_networking.md), [blockchain/README.md](blockchain/README.md), [features/1-blockchain-core.md](features/1-blockchain-core.md), +2 more |
+| [blockchain/8_troubleshooting.md](blockchain/8_troubleshooting.md) | [blockchain/3_operations.md](blockchain/3_operations.md), [blockchain/README.md](blockchain/README.md) |
+| [blockchain/9_upgrades.md](blockchain/9_upgrades.md) | [blockchain/README.md](blockchain/README.md) |
+| [blockchain/README.md](blockchain/README.md) | [blockchain/0_readme.md](blockchain/0_readme.md), [blockchain/governance/README.md](blockchain/governance/README.md), [contracts/README.md](contracts/README.md), +2 more |
 | [blockchain/governance/COMMUNITY_STRATEGY.md](blockchain/governance/COMMUNITY_STRATEGY.md) | [blockchain/governance/README.md](blockchain/governance/README.md) |
-| [blockchain/governance/README.md](blockchain/governance/README.md) | [security/policies/README.md](security/policies/README.md) |
+| [blockchain/governance/README.md](blockchain/governance/README.md) | [blockchain/README.md](blockchain/README.md), [security/policies/README.md](security/policies/README.md) |
 | [blockchain/governance/openclaw-dao-governance.md](blockchain/governance/openclaw-dao-governance.md) | [README.md](README.md) |
-| [blockchain/operational-features.md](blockchain/operational-features.md) | [blockchain/3_operations.md](blockchain/3_operations.md), [blockchain/7_multichain.md](blockchain/7_multichain.md), [features/1-blockchain-core.md](features/1-blockchain-core.md) |
+| [blockchain/operational-features.md](blockchain/operational-features.md) | [blockchain/3_operations.md](blockchain/3_operations.md), [blockchain/7_multichain.md](blockchain/7_multichain.md), [blockchain/README.md](blockchain/README.md), +1 more |
 | [ci-cd/README.md](ci-cd/README.md) | — |
 | [cli-option-uncovered.md](cli-option-uncovered.md) | [README.md](README.md) |
 | [cli/CLICK_CLI.md](cli/CLICK_CLI.md) | [cli/README.md](cli/README.md) |
@@ -886,7 +886,7 @@ Inbound markdown links per document (top referrers).
 | [cli/permission-setup.md](cli/permission-setup.md) | [getting-started/overview/cli-guide.md](getting-started/overview/cli-guide.md) |
 | [cli/testing.md](cli/testing.md) | [cli/README.md](cli/README.md) |
 | [contracts/GPU-REGISTRATION.md](contracts/GPU-REGISTRATION.md) | [README.md](README.md) |
-| [contracts/README.md](contracts/README.md) | [security/economic-analysis.md](security/economic-analysis.md) |
+| [contracts/README.md](contracts/README.md) | [blockchain/README.md](blockchain/README.md), [security/economic-analysis.md](security/economic-analysis.md) |
 | [contracts/ZK-VERIFICATION.md](contracts/ZK-VERIFICATION.md) | [contracts/README.md](contracts/README.md) |
 | [contracts/agent-messaging.md](contracts/agent-messaging.md) | [contracts/README.md](contracts/README.md) |
 | [contracts/agent-wallet-security.md](contracts/agent-wallet-security.md) | [contracts/README.md](contracts/README.md) |
@@ -1087,7 +1087,7 @@ Inbound markdown links per document (top referrers).
 | [getting-started/installation/quick-start.md](getting-started/installation/quick-start.md) | [README.md](README.md), [getting-started/README.md](getting-started/README.md), [getting-started/SETUP.md](getting-started/SETUP.md), +8 more |
 | [getting-started/installation/requirements-management.md](getting-started/installation/requirements-management.md) | [getting-started/installation/prerequisites.md](getting-started/installation/prerequisites.md), [getting-started/installation/quick-start.md](getting-started/installation/quick-start.md), [getting-started/setup-reference.md](getting-started/setup-reference.md) |
 | [getting-started/mining/miner-quick-start.md](getting-started/mining/miner-quick-start.md) | [README.md](README.md), [development/1_overview.md](development/1_overview.md), [getting-started/README.md](getting-started/README.md), +6 more |
-| [getting-started/node-quickstart.md](getting-started/node-quickstart.md) | [README.md](README.md), [archive/apps-clients/README.md](archive/apps-clients/README.md), [blockchain/0_readme.md](blockchain/0_readme.md), +10 more |
+| [getting-started/node-quickstart.md](getting-started/node-quickstart.md) | [README.md](README.md), [archive/apps-clients/README.md](archive/apps-clients/README.md), [blockchain/10_api-blockchain.md](blockchain/10_api-blockchain.md), +10 more |
 | [getting-started/node/agent-messaging.md](getting-started/node/agent-messaging.md) | [getting-started/node/blockchain-setup.md](getting-started/node/blockchain-setup.md), [getting-started/node/coin-requests.md](getting-started/node/coin-requests.md), [getting-started/node/configuration-guide.md](getting-started/node/configuration-guide.md), +2 more |
 | [getting-started/node/blockchain-setup.md](getting-started/node/blockchain-setup.md) | [blockchain/2_configuration.md](blockchain/2_configuration.md), [getting-started/README.md](getting-started/README.md), [getting-started/installation/installation.md](getting-started/installation/installation.md), +7 more |
 | [getting-started/node/coin-requests.md](getting-started/node/coin-requests.md) | [getting-started/README.md](getting-started/README.md), [getting-started/node/agent-messaging.md](getting-started/node/agent-messaging.md), [getting-started/setup-reference.md](getting-started/setup-reference.md) |
@@ -1127,6 +1127,7 @@ Inbound markdown links per document (top referrers).
 | [infrastructure/VIRTUAL_ENVIRONMENT.md](infrastructure/VIRTUAL_ENVIRONMENT.md) | [features/12-infrastructure.md](features/12-infrastructure.md) |
 | [infrastructure/genesis_generation.md](infrastructure/genesis_generation.md) | [features/12-infrastructure.md](features/12-infrastructure.md), [infrastructure/README.md](infrastructure/README.md) |
 | [infrastructure/monitoring-setup.md](infrastructure/monitoring-setup.md) | [README.md](README.md) |
+| [market/README.md](market/README.md) | [mining/README.md](mining/README.md) |
 | [market/advanced-market/01-overview.md](market/advanced-market/01-overview.md) | [README.md](README.md) |
 | [market/advanced-market/02-pricing-strategies.md](market/advanced-market/02-pricing-strategies.md) | [features/3-market.md](features/3-market.md), [market/advanced-market/01-overview.md](market/advanced-market/01-overview.md) |
 | [market/advanced-market/04-ml-search.md](market/advanced-market/04-ml-search.md) | [features/3-market.md](features/3-market.md), [market/advanced-market/01-overview.md](market/advanced-market/01-overview.md) |
@@ -1136,13 +1137,13 @@ Inbound markdown links per document (top referrers).
 | [market/advanced-market/09-api-endpoints.md](market/advanced-market/09-api-endpoints.md) | [market/advanced-market/01-overview.md](market/advanced-market/01-overview.md) |
 | [market/advanced-market/10-architecture.md](market/advanced-market/10-architecture.md) | [market/advanced-market/01-overview.md](market/advanced-market/01-overview.md) |
 | [market/advanced-market/11-troubleshooting.md](market/advanced-market/11-troubleshooting.md) | [market/advanced-market/01-overview.md](market/advanced-market/01-overview.md) |
-| [market/nemotron-discovery.md](market/nemotron-discovery.md) | [market/nemotron-inference.md](market/nemotron-inference.md), [market/nemotron-integration.md](market/nemotron-integration.md), [market/nemotron-monitoring.md](market/nemotron-monitoring.md), +2 more |
-| [market/nemotron-inference.md](market/nemotron-inference.md) | [market/nemotron-discovery.md](market/nemotron-discovery.md), [market/nemotron-integration.md](market/nemotron-integration.md), [market/nemotron-monitoring.md](market/nemotron-monitoring.md), +2 more |
-| [market/nemotron-integration.md](market/nemotron-integration.md) | [market/nemotron-inference.md](market/nemotron-inference.md), [market/nemotron-monitoring.md](market/nemotron-monitoring.md), [market/nemotron-quick-start.md](market/nemotron-quick-start.md), +1 more |
-| [market/nemotron-monitoring.md](market/nemotron-monitoring.md) | [market/nemotron-discovery.md](market/nemotron-discovery.md), [market/nemotron-inference.md](market/nemotron-inference.md), [market/nemotron-integration.md](market/nemotron-integration.md), +2 more |
-| [market/nemotron-quick-start.md](market/nemotron-quick-start.md) | [README.md](README.md), [market/nemotron-discovery.md](market/nemotron-discovery.md), [market/nemotron-inference.md](market/nemotron-inference.md), +3 more |
-| [market/nemotron-reference.md](market/nemotron-reference.md) | [market/nemotron-integration.md](market/nemotron-integration.md), [market/nemotron-quick-start.md](market/nemotron-quick-start.md) |
-| [market/service-reputation-system.md](market/service-reputation-system.md) | [features/3-market.md](features/3-market.md) |
+| [market/nemotron-discovery.md](market/nemotron-discovery.md) | [market/README.md](market/README.md), [market/nemotron-inference.md](market/nemotron-inference.md), [market/nemotron-integration.md](market/nemotron-integration.md), +3 more |
+| [market/nemotron-inference.md](market/nemotron-inference.md) | [market/README.md](market/README.md), [market/nemotron-discovery.md](market/nemotron-discovery.md), [market/nemotron-integration.md](market/nemotron-integration.md), +3 more |
+| [market/nemotron-integration.md](market/nemotron-integration.md) | [market/README.md](market/README.md), [market/nemotron-inference.md](market/nemotron-inference.md), [market/nemotron-monitoring.md](market/nemotron-monitoring.md), +2 more |
+| [market/nemotron-monitoring.md](market/nemotron-monitoring.md) | [market/README.md](market/README.md), [market/nemotron-discovery.md](market/nemotron-discovery.md), [market/nemotron-inference.md](market/nemotron-inference.md), +3 more |
+| [market/nemotron-quick-start.md](market/nemotron-quick-start.md) | [README.md](README.md), [market/README.md](market/README.md), [market/nemotron-discovery.md](market/nemotron-discovery.md), +4 more |
+| [market/nemotron-reference.md](market/nemotron-reference.md) | [market/README.md](market/README.md), [market/nemotron-integration.md](market/nemotron-integration.md), [market/nemotron-quick-start.md](market/nemotron-quick-start.md) |
+| [market/service-reputation-system.md](market/service-reputation-system.md) | [features/3-market.md](features/3-market.md), [market/README.md](market/README.md) |
 | [meta/DOCUMENTATION_TEMPLATE_STANDARD.md](meta/DOCUMENTATION_TEMPLATE_STANDARD.md) | [apps/README.md](apps/README.md), [meta/README.md](meta/README.md) |
 | [meta/README.md](meta/README.md) | [README.md](README.md) |
 | [meta/feature-template.md](meta/feature-template.md) | [meta/README.md](meta/README.md) |
@@ -1153,7 +1154,7 @@ Inbound markdown links per document (top referrers).
 | [mining/5_gpu-setup.md](mining/5_gpu-setup.md) | [getting-started/mining/miner-quick-start.md](getting-started/mining/miner-quick-start.md), [mining/2_registration.md](mining/2_registration.md), [mining/3_job-management.md](mining/3_job-management.md), +2 more |
 | [mining/6_monitoring.md](mining/6_monitoring.md) | [features/5-mining-pool-hub.md](features/5-mining-pool-hub.md), [mining/3_job-management.md](mining/3_job-management.md), [mining/4_earnings.md](mining/4_earnings.md), +3 more |
 | [mining/7_api-miner.md](mining/7_api-miner.md) | [features/5-mining-pool-hub.md](features/5-mining-pool-hub.md), [mining/README.md](mining/README.md) |
-| [mining/README.md](mining/README.md) | — |
+| [mining/README.md](mining/README.md) | [blockchain/README.md](blockchain/README.md), [market/README.md](market/README.md) |
 | [ops/backup-assurance.md](ops/backup-assurance.md) | — |
 | [ops/backup-restore.md](ops/backup-restore.md) | [README.md](README.md), [ops/manual-refund-runbook.md](ops/manual-refund-runbook.md) |
 | [ops/bridge-canary-runbook.md](ops/bridge-canary-runbook.md) | [README.md](README.md) |
@@ -1214,7 +1215,7 @@ Inbound markdown links per document (top referrers).
 | [reference/QUICK_REFERENCE.md](reference/QUICK_REFERENCE.md) | [README.md](README.md), [reference/README.md](reference/README.md) |
 | [reference/README.md](reference/README.md) | [README.md](README.md), [reference/backend.md](reference/backend.md) |
 | [reference/REPOSITORY_STRUCTURE.md](reference/REPOSITORY_STRUCTURE.md) | [README.md](README.md), [reference/README.md](reference/README.md) |
-| [reference/SERVICE_PORTS.md](reference/SERVICE_PORTS.md) | [CONTRIBUTING.md](CONTRIBUTING.md), [README.md](README.md), [agent-coordinator/API.md](agent-coordinator/API.md), +51 more |
+| [reference/SERVICE_PORTS.md](reference/SERVICE_PORTS.md) | [CONTRIBUTING.md](CONTRIBUTING.md), [README.md](README.md), [agent-coordinator/API.md](agent-coordinator/API.md), +54 more |
 | [reference/all-routes.md](reference/all-routes.md) | [README.md](README.md), [reference/README.md](reference/README.md) |
 | [reference/backend.md](reference/backend.md) | [README.md](README.md), [reference/README.md](reference/README.md) |
 | [reference/cli-rpc-route-map.md](reference/cli-rpc-route-map.md) | [reference/README.md](reference/README.md) |

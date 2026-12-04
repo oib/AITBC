@@ -1,38 +1,48 @@
 # Blockchain Documentation
 
-**Last Updated:** 2026-09-16
-**Total Files**: 3
+Canonical docs home for the **blockchain-node** service — running a node,
+validating transactions, producing blocks, and maintaining the AITBC
+ledger. Component README:
+[apps/blockchain-node/README.md](../../apps/blockchain-node/README.md).
 
-## Documentation Files
+## Reading order
 
-- Blockchain Synchronization Issues and Fixes - Documentation of synchronization issues between AITBC nodes and their resolutions.
+| # | File | What you learn |
+|---|------|----------------|
+| 1 | [Node Quick Start](../getting-started/node-quickstart.md) | Get a node running in 10 minutes |
+| 2 | [2_configuration.md](2_configuration.md) | Node, RPC, P2P, mempool settings |
+| 3 | [3_operations.md](3_operations.md) | Start/stop, sync, peers, backups |
+| 4 | [4_consensus.md](4_consensus.md) | PoA consensus mechanism |
+| 5 | [5_validator.md](5_validator.md) | Become a validator, duties, rewards |
+| 6 | [6_networking.md](6_networking.md) | Firewall, NAT, bootstrap nodes |
+| 7 | [7_monitoring.md](7_monitoring.md) | Prometheus, dashboards, alerts |
+| 8 | [8_troubleshooting.md](8_troubleshooting.md) | Common issues and fixes |
+| 9 | [9_upgrades.md](9_upgrades.md) | Version upgrades, rollback |
+| 10 | [10_api-blockchain.md](10_api-blockchain.md) | RPC and WebSocket API reference |
 
-## Multi-Node Blockchain Workflows
+## Topic pages
 
-Comprehensive Windsurf workflows for multi-node blockchain deployment and operations:
+- [operational-features.md](operational-features.md) — operational feature set
+- [7_multichain.md](7_multichain.md) — multi-chain / island operations
+  (shares the `7_` series prefix with `7_monitoring.md` — historical numbering)
+- [governance/README.md](governance/README.md) — on-chain governance topics
+  (community strategy, OpenClaw DAO governance)
 
-- **Core Setup** - Prerequisites, environment configuration, and basic node setup
-- **Operations** - Daily operations, monitoring, and troubleshooting
-- **Advanced Features** - Smart contracts, security testing, and performance optimization
-- **Market Testing** - GPU provider testing, transaction tracking, and verification procedures
-- **Production Deployment** - Security hardening, monitoring, and scaling strategies
-- **Reference** - Configuration overview, verification commands, and best practices
-
-## Transaction Types
+## Transaction types
 
 The AITBC blockchain supports the following transaction types:
 
 - **TRANSFER**: Standard value transfer between accounts
-- **MESSAGE**: On-chain messaging (amount=0, fee-only) - allows sending short text messages without balance transfers
+- **MESSAGE**: On-chain messaging (amount=0, fee-only) — short text
+  messages without balance transfers
 - **RECEIPT_CLAIM**: Claim rewards from job completion receipts
 - **GPU_MARKET**: GPU market transactions (bids, offers, purchases)
 - **EXCHANGE**: Exchange transactions (orders, trades, swaps, liquidity)
 
-### MESSAGE Transaction Type
+### MESSAGE transactions
 
-The MESSAGE transaction type allows users to send short on-chain messages without affecting account balances. The message is stored in the transaction payload and only the fee is deducted from the sender's balance.
-
-**Usage:**
+`amount` must be 0, `fee > 0`, and the message is stored in the
+transaction payload — only the fee is deducted:
 
 ```bash
 curl -X POST http://localhost:8202/rpc/transaction \
@@ -40,17 +50,14 @@ curl -X POST http://localhost:8202/rpc/transaction \
   -d '{"type":"MESSAGE","from":"address","to":"address","amount":0,"fee":360000,"nonce":1,"payload":{"message":"Hello blockchain!"},"signature":"0x..."}'
 ```
 
-**Characteristics:**
+## App-level docs
 
-- amount must be 0
-- fee > 0
-- recipient can be any address (or special "null" address)
-- No balance transfers (only fee deduction)
-- Message stored in transaction payload
+`docs/blockchain/node` is a symlink into `apps/blockchain-node/docs`
+for app-adjacent documentation shipped with the service source.
 
-## Category Overview
+## Related
 
-This section contains documentation related to blockchain node setup, synchronization, and network configuration.
-
----
-*Manual index*
+- [Mining docs](../mining/README.md) — GPU providers earning on the market
+- [Contracts docs](../contracts/README.md) — Python + Solidity contract docs
+- [CLI Guide](../cli/) — `aitbc blockchain` commands
+- [Service Ports Reference](../reference/SERVICE_PORTS.md) — authoritative ports
