@@ -264,4 +264,3 @@ docs/deployment/SMART_CONTRACT_DEPLOYMENT.md: scripts/deploy-testnet.sh
 docs/deployment/SMART_CONTRACT_DEPLOYMENT.md: scripts/deployment/args/
 docs/deployment/script-environment.md: scripts/deployment/deploy/
 docs/getting-started/unit-system.md: scripts/migration/scale_balances_3600x.py
-docs/testing/e2e-test-execution.md: scripts/wait-for-services.sh

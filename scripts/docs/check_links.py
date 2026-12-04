@@ -119,8 +119,7 @@ def _resolve_target(src: Path, target: str, repo: Path) -> Path | None:
     if base.startswith(("http://", "https://", "mailto://", "vscode-remote://")):
         return None
     if not base.endswith(".md"):
-        # Root-relative source links are not checked. docs/architecture/7_wallet.md
-        # and docs/agent-sdk/ use "/Exchange/", "/explorer/" and
+        # Root-relative source links are not checked. docs/agent-sdk/ uses "/Exchange/", "/explorer/" and
         # "/rpc/messaging/topics/support" as *site* routes served by nginx, not as
         # paths in the tree; resolving those against the repo root would report a
         # dozen links that work exactly as intended.

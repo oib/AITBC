@@ -3,7 +3,7 @@
 **Level**: Intermediate
 **Prerequisites**: Familiarity with the AITBC codebase and local dev workflow
 **Estimated Time**: 20-30 minutes
-**Last Updated**: 2026-04-27
+**Last Updated**: 2026-12-04
 **Version**: 1.0
 
 ## 🧭 **Navigation Path:**
@@ -35,8 +35,6 @@
 | 8 | [8_blockchain-node-deployment.md](./8_blockchain-node-deployment.md) | Deploy a node |
 | 9 | [9_block-production-runbook.md](./9_block-production-runbook.md) | Block production ops |
 | 10 | [10_ethereum-wallet-setup.md](./10_ethereum-wallet-setup.md) | ETH on-ramp integration |
-| 11 | [12_market-extensions.md](./12_market-extensions.md) | Build market plugins |
-| 12 | [15_ecosystem-initiatives.md](./15_ecosystem-initiatives.md) | Ecosystem roadmap |
 | 13 | [fhe-service.md](./fhe-service.md) | Fully homomorphic encryption |
 
 ## Related
@@ -46,9 +44,20 @@
 - [Getting Started](../getting-started/) — Installation and onboarding guides
 - [CLI Reference](../cli/README.md) — Full CLI docs
 - [Development logs policy](DEV_LOGS.md) — dev log locations and aliases
+- [API reference — edge/ML features](api_reference.md) — market edge-GPU endpoints
+- [Validation patterns](validation-patterns.md) — request-validation middleware notes
+- [FHE service](fhe-service.md) — homomorphic-encryption service notes
+
+Archived (stale or never-implemented material):
+[12_market-extensions](../archive/development/12_market-extensions.md) (deprecated auction tutorial),
+[15_ecosystem-initiatives](../archive/development/15_ecosystem-initiatives.md) (aspirational, never built),
+[PROJECT_GUIDELINES](../archive/development/PROJECT_GUIDELINES.md),
+[TYPE_CHECKING](./TYPE_CHECKING.md),
+[gpu/](../archive/development/gpu/) (research notes),
+[workspace/](../archive/development/workspace/) (proposal).
 
 ---
 
-*Last updated: 2026-04-27*
+*Last updated: 2026-12-04*
 *Version: 1.0*
 *Status: Development entry point*
