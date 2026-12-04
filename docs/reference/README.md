@@ -1,59 +1,53 @@
 # Reference Documentation
 
-**Level**: All Levels
-**Prerequisites**: None
-**Estimated Time**: 5-10 minutes
-**Last Updated**: 2026-04-27
-**Version**: 1.0
+Lookup material: glossaries, port/service tables, generated documentation
+mesh, and specifications. For task-oriented guides start at
+[getting-started](../getting-started/) or the [docs index](../README.md).
 
-## 🧭 **Navigation Path:**
+## Core references
 
-**🏠 [Documentation Home](../README.md)** → **📖 Reference** → *You are here*
+| File | Contents |
+|------|----------|
+| [GLOSSARY.md](GLOSSARY.md) | Terms and acronyms used across the docs |
+| [QUICK_REFERENCE.md](QUICK_REFERENCE.md) | Fast command/config lookup |
+| [SERVICE_PORTS.md](SERVICE_PORTS.md) | Authoritative service port table |
+| [REPOSITORY_STRUCTURE.md](REPOSITORY_STRUCTURE.md) | Repo layout guide |
+| [packages.md](packages.md) | Shared package inventory |
+| [backend.md](backend.md) | Backend service notes |
+| [faq.md](faq.md) | Frequently asked questions |
 
-**breadcrumb**: Home → Reference → Overview
+## Specifications
 
----
+- [PLUGIN_SPEC.md](PLUGIN_SPEC.md) — plugin interface specification
+- [4_confidential-transactions.md](4_confidential-transactions.md) —
+  confidential transaction architecture and implementation notes
+- [1_cli-reference.md](1_cli-reference.md) — full CLI command reference
 
-## 🎯 **See Also:**
+## Generated documentation mesh
 
-- **🏠 [Documentation Home](../README.md)** - Main docs entry point
-- **🧭 [Master Index](../MASTER_INDEX.md)** - Full documentation catalog
-- **📋 Project Documentation** - Project context and supporting material
-- **🚀 [Deployment Documentation](../deployment/README.md)** - Operational rollout guidance
+These files are machine-generated — do not hand-edit; change the
+generator or its inputs and regenerate (see
+[meta/writing-docs.md](../meta/writing-docs.md)).
 
----
+- [record-types.md](record-types.md) — per-type hub: seal evidence, CLI
+  pages, scenarios, feature docs, RPC routes, waivers
+- [all-routes.md](all-routes.md) — route inventory
+- [cli-rpc-route-map.md](cli-rpc-route-map.md) — `aitbc` command →
+  `/rpc/...` route → owner function → record types
+- [mcp-tool-inventory.md](mcp-tool-inventory.md) — every `@mcp.tool`:
+  name, file, kind, route or command literal
 
-## Reading Order
+## Cross-indexes
 
-| # | File | Topic |
-|---|------|-------|
-| 1 | [1_cli-reference.md](./1_cli-reference.md) | Full CLI command reference (90+ commands) |
-| 2 | [2_payment-architecture.md](../archive/reference/2_payment-architecture.md) *(archived)* | Payment system design |
-| 3 | [3_wallet-coordinator-integration.md](../archive/reference/3_wallet-coordinator-integration.md) *(archived)* | Wallet ↔ coordinator flow |
-| 4 | [4_confidential-transactions.md](./4_confidential-transactions.md) | Confidential tx architecture + implementation |
-| 5 | [5_zk-proofs.md](../archive/reference/5_zk-proofs.md) *(archived)* | ZK receipt attestation design + comparison |
-| 6 | [threat-model-privacy.md](../security/threat-model-privacy.md) | Privacy feature threat model |
-| 7 | [8_blockchain-deployment-summary.md](../archive/reference/8_blockchain-deployment-summary.md) *(archived)* | Node deployment record |
-| 8 | [9_payment-integration-complete.md](../archive/reference/9_payment-integration-complete.md) *(archived)* | Payment integration status |
-| 9 | [10_implementation-complete-summary.md](../releases/2026/versions/v0.4/v0.4.0_10_implementation-complete-summary.md) | Feature completion record |
-| 11–14 | `11_`–`14_` | Integration test fixes, updates, status reports |
-| 15 | [15_skipped-tests-roadmap.md](../releases/2026/versions/v0.4/v0.4.0_15_skipped-tests-roadmap.md) | Skipped tests plan |
-| 16 | [16_security-audit-2026-02-13.md](../releases/2026/versions/v0.4/v0.4.0_16_security-audit-2026-02-13.md) | Security audit results |
-| 17 | [17_docs-gaps.md](../releases/2026/versions/v0.4/v0.4.0_17_docs-gaps.md) | Documentation gap analysis |
+- [feature-scenario-record-mesh.md](feature-scenario-record-mesh.md) —
+  record type → `aitbc` CLI path → scenario(s) → feature doc(s)
+- [record-type test map](../testing/record-type-test-map.md) —
+  record type → `tests/` files index (generated)
 
-## Related
+## Historical numbered documents
 
-- [Feature ↔ Scenario ↔ Record Mesh](./feature-scenario-record-mesh.md) — cross-index: record type → `aitbc` CLI path → scenario(s) → feature doc(s)
-- [Record types](./record-types.md) — generated per-type hub: seal evidence, CLI pages, scenarios, feature docs, RPC routes, waivers
-- [CLI ↔ RPC route map](./cli-rpc-route-map.md) — generated `aitbc` command → `/rpc/...` route → owner function → record types
-- [MCP tool inventory](./mcp-tool-inventory.md) — generated table of every `@mcp.tool`: name, file, kind (rpc/cli/generated/other), route or command literal
-- [Record-type test map](../testing/record-type-test-map.md) — generated record type → `tests/` files index
-- [Architecture](../architecture/) — System design docs
-- [Security](../security/) — Security guides
-- [Release Notes](../releases/README.md) — Current development status
-
----
-
-*Last updated: 2026-04-27*
-*Version: 1.0*
-*Status: Reference index*
+The `N_*` series (payment architecture, wallet↔coordinator integration,
+ZK proofs, deployment summaries, security audit records) is historical:
+current copies live under [archive/reference/](../archive/reference/) and
+per-version records under [releases/](../releases/). Treat them as
+records, not current guidance.
