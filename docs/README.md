@@ -184,16 +184,16 @@ docs [changelog](CHANGELOG.md) (retired docs-only log — history lives in
 ## Development
 
 [Index](development/README.md) —
-[project guidelines](development/PROJECT_GUIDELINES.md),
+[project guidelines](archive/development/PROJECT_GUIDELINES.md),
 [API reference](development/api_reference.md),
 [validation patterns](development/validation-patterns.md),
 [coordinator-api exports](archive/development/coordinator-api-exports.md),
 [CLI packaging plan](archive/development/CLI_PACKAGING_PLAN.md),
-[workspace strategy](development/workspace/WORKSPACE_STRATEGY.md).
-GPU work: [refactoring guide](development/gpu/REFACTORING_GUIDE.md),
-[benchmarks](development/gpu/benchmarks.md),
-[CUDA analysis](development/gpu/cuda_performance_analysis.md),
-[research findings](development/gpu/research_findings.md).
+[workspace strategy](archive/development/workspace/WORKSPACE_STRATEGY.md).
+GPU work: [refactoring guide](archive/development/gpu/REFACTORING_GUIDE.md),
+[benchmarks](archive/development/gpu/benchmarks.md),
+[CUDA analysis](archive/development/gpu/cuda_performance_analysis.md),
+[research findings](archive/development/gpu/research_findings.md).
 Testing: [infrastructure](testing/test-infrastructure.md),
 [coverage requirements](testing/TEST_COVERAGE_REQUIREMENTS.md),
 [usage guide](testing/USAGE_GUIDE.md),
@@ -223,7 +223,7 @@ Docs standards live under [meta](meta/README.md) — start with
   [app-shell classification](archive/infrastructure/app-shell-classification.md).
 - Market: [advanced features](market/advanced-market/01-overview.md),
   [Nemotron cloud inference](market/nemotron-quick-start.md).
-- Design: [design system](design/DESIGN_SYSTEM.md).
+- Design: [design system](archive/design/DESIGN_SYSTEM.md).
 - Governance: [governance service docs](governance/README.md),
   [DAO framework](blockchain/governance/openclaw-dao-governance.md),
   [GPU registration](contracts/GPU-REGISTRATION.md),

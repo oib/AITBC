@@ -175,6 +175,6 @@ venv/bin/python -m pytest apps/blockchain-node/tests/test_v9_signature_rules.py
 
 ## Related
 
-- [escrow-anomaly-remedies.md](escrow-anomaly-remedies.md) — SD-6 options
+- [escrow-anomaly-remedies.md](../archive/design/escrow-anomaly-remedies.md) — SD-6 options
   paper for the two concrete anomalies this audit surfaced (the
   …46025c0e double release and the stranded auto-stake principal).

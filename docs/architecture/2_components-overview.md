@@ -42,7 +42,7 @@ Agent-first Python FastAPI blockchain explorer with complete API and built-in HT
 
 Encrypted keystore with Argon2id + XChaCha20-Poly1305, REST/JSON-RPC APIs, and receipt verification capabilities.
 
-[Learn More →](7_wallet.md)
+[Learn More →](../archive/architecture/7_wallet.md)
 
 ### Trade Exchange
 

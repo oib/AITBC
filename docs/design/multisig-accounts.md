@@ -1,5 +1,7 @@
 # Multisig accounts — design
 
+**Status:** design only — not implemented (`MULTISIG-ACCOUNTS-1`, #356).
+
 `MULTISIG-ACCOUNTS-1` (#356). Design only — no node or CLI code in this
 document. Prior art: `RESET-TREASURY-MULTISIG-1` (progress ledger), which
 proved the current chain cannot spend from a multisig address and ruled

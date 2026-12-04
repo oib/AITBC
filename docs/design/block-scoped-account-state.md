@@ -1,6 +1,9 @@
 # Block-scoped `Account` state (DEV-3)
 
-Status: **prototype on branch `dev/block-scoped-account`** — not merged.
+Status: **implemented as the v26 rung** (#2186) — dormant at
+`state_transition_v26_height` (unset = unarmed). This document designed
+the move from env-flag semantics to a block-version property; the design
+landed. Kept as the premise-check reference for arming.
 Supersedes the section-9 draft in `docs/DESIGN_CYCLE.md` (2026-09) with the
 post-V-2/V-3/V-4/BNT-2 reality: what that draft proposed is already built and
 running, behind an env flag. This document designs the remaining piece —
