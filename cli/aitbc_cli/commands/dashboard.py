@@ -2,16 +2,18 @@
 
 from __future__ import annotations
 
+import ipaddress
 import os
 import socket
 from collections import Counter
 from typing import Any, cast
+from urllib.parse import urlparse
 
 import click
 import httpx
 
 from aitbc.exceptions import AITBCError
-from ..auth import AuthManager, ExpiredClientToken
+from ..auth import AuthManager, ExpiredAdminToken, ExpiredClientToken
 from ..config import _resolve_market_api_key, _resolve_wallet_api_key
 from ..utils import error, info, output, success, warning
 from ..utils.address import to_canonical
@@ -164,15 +166,32 @@ _AUTH_HINT_SHOWN = False
 #: (#2552). Reset by each dashboard command; a section that could not be
 #: fetched must surface as unavailable, not as a silent zero/empty render.
 _SECTION_FAILURES: set[str] = set()
+_SECTION_REFUSED_FAILURES: set[str] = set()
 
 
 def _reset_section_failures() -> None:
     _SECTION_FAILURES.clear()
+    _SECTION_REFUSED_FAILURES.clear()
 
 
-def _note_section_failure(section: str | None) -> None:
+def _note_section_failure(section: str | None, *, refused: bool = False) -> None:
     if section:
         _SECTION_FAILURES.add(section)
+        if refused:
+            _SECTION_REFUSED_FAILURES.add(section)
+
+
+def _connection_refused(exc: BaseException) -> bool:
+    """Whether ``exc`` is a TCP connection-refused failure, including wrapped clients."""
+    cur: BaseException | None = exc
+    for _ in range(8):
+        if cur is None:
+            break
+        if isinstance(cur, ConnectionRefusedError):
+            return True
+        cur = cur.__cause__ or cur.__context__
+    text = str(exc).lower()
+    return "connection refused" in text or "errno 111" in text
 
 
 def _finish_dashboard(
@@ -186,8 +205,10 @@ def _finish_dashboard(
     """Render the dashboard, then report degraded sections honestly (#2552).
 
     Any failed section is named in ``summary.unavailable_sections`` and a
-    stderr banner; when every attempted section failed the command exits
-    non-zero instead of printing "loaded" over an empty dashboard.
+    stderr banner. A connection-refused section fails the command even when
+    other sections rendered (#3984); otherwise the command exits non-zero when
+    every attempted section failed instead of printing "loaded" over an empty
+    dashboard.
     """
     failed = sorted(_SECTION_FAILURES)
     if failed:
@@ -195,6 +216,10 @@ def _finish_dashboard(
     output(dashboard_data, output_format, title=title)
     if failed:
         warning(f"Dashboard sections unavailable: {', '.join(failed)}")
+    refused = sorted(_SECTION_REFUSED_FAILURES)
+    if refused:
+        error(f"Dashboard sections connection-refused: {', '.join(refused)}")
+        raise SystemExit(1)
     if attempted_sections and attempted_sections <= _SECTION_FAILURES:
         error("All dashboard sections failed — nothing could be loaded")
         raise SystemExit(1)
@@ -234,11 +259,11 @@ def _safe_get(
         if is_unauthorized(e):
             _warn_unauthorized_once(client)
         logger.warning("Dashboard GET %s failed: %s", path, e)
-        _note_section_failure(section)
+        _note_section_failure(section, refused=_connection_refused(e))
         return None
     except _OPS_ERRORS as e:
         logger.warning("Dashboard GET %s failed: %s", path, e)
-        _note_section_failure(section)
+        _note_section_failure(section, refused=_connection_refused(e))
         return None
 
 
@@ -284,12 +309,12 @@ def _safe_post_or_get(
             _warn_unauthorized_once(client)
         if _http_status(e) != 405:
             logger.warning("Dashboard POST %s failed: %s", path, e)
-            _note_section_failure(section)
+            _note_section_failure(section, refused=_connection_refused(e))
             return None
         logger.debug("POST %s not allowed; retrying as GET", path)
     except _OPS_ERRORS as e:
         logger.warning("Dashboard POST %s failed: %s", path, e)
-        _note_section_failure(section)
+        _note_section_failure(section, refused=_connection_refused(e))
         return None
     return _safe_get(client, path, params=params, section=section)
 
@@ -517,11 +542,85 @@ def _shop_miner_activity(
     return miner_jobs, miner_earnings
 
 
-def _shop_gpus(config, miner_id: str) -> list[dict[str, Any]]:
-    """GPUs on this node: miner-registered GPUs plus the local nvidia-smi spec."""
+def _url_hostname(url: str) -> str:
+    raw = str(url or "").strip()
+    if not raw:
+        return ""
+    return (urlparse(raw if "://" in raw else f"//{raw}").hostname or "").lower()
+
+
+def _is_loopback_url(url: str) -> bool:
+    host = _url_hostname(url)
+    if host in {"", "localhost"}:
+        return True
+    try:
+        return ipaddress.ip_address(host).is_loopback
+    except ValueError:
+        return False
+
+
+def _config_str(config, name: str) -> str:
+    value = getattr(config, name, "")
+    return value.strip() if isinstance(value, str) else ""
+
+
+def _edge_api_base_url(config) -> str:
+    edge_host = _config_str(config, "edge_api_host")
+    if not edge_host:
+        return ""
+    if edge_host.startswith(("http://", "https://")):
+        return edge_host.rstrip("/")
+    edge_port = getattr(config, "edge_api_port", 8111)
+    if not isinstance(edge_port, int):
+        edge_port = 8111
+    return f"http://{edge_host}:{edge_port}"
+
+
+def _configured_shop_base_url(config) -> str:
+    """Remote shop node base URL for customer-side shop dashboard reads (#3984)."""
+    for candidate in (
+        _config_str(config, "shop_url").rstrip("/"),
+        _edge_api_base_url(config),
+    ):
+        if candidate and "://" not in candidate:
+            candidate = f"http://{candidate}"
+        if candidate.endswith("/v1"):
+            candidate = candidate[:-3].rstrip("/")
+        if candidate and not _is_loopback_url(candidate):
+            return candidate
+    return ""
+
+
+def _shop_edge_auth_headers(ctx: click.Context) -> dict[str, str] | None:
+    token = _ctx_obj(ctx).get("api_key")
+    if not token:
+        try:
+            token = AuthManager().get_admin_token()
+        except ExpiredAdminToken:
+            return None
+    return {"Authorization": f"Bearer {token}"} if token else None
+
+
+def _remote_shop_gpus(ctx: click.Context, shop_url: str) -> list[dict[str, Any]]:
+    edge_client = AITBCHTTPClient(base_url=shop_url, timeout=10, headers=_shop_edge_auth_headers(ctx))
+    inventory = _safe_get(edge_client, "/v1/gpu/", section="gpus")
+    if isinstance(inventory, dict):
+        rows = inventory.get("gpus", [])
+        if isinstance(rows, list):
+            return [g for g in rows if isinstance(g, dict)]
+    return []
+
+
+def _shop_gpus(ctx: click.Context, config, miner_id: str) -> list[dict[str, Any]]:
+    """GPUs for this shop: local service inventory, or the configured shop edge remotely."""
+    gpu_url = _config_str(config, "gpu_service_url") or "http://localhost:8101"
+    shop_url = _configured_shop_base_url(config)
+    if shop_url and _is_loopback_url(gpu_url):
+        return _remote_shop_gpus(ctx, shop_url)
+
     gpus: list[dict[str, Any]] = []
     gpu_client = AITBCHTTPClient(
-        base_url=config.gpu_service_url or "http://localhost:8101",
+        base_url=gpu_url,
         timeout=10,
         api_key=getattr(config, "gpu_api_key", None),
     )
@@ -773,7 +872,7 @@ def shop(ctx: click.Context, miner_id: str | None, limit: int) -> None:
         jobs_metrics, miners_metrics = _monitoring_sections(metrics)
 
         miner_jobs, miner_earnings = _shop_miner_activity(coord_client, miner_headers, miner_id, limit, blockchain_rpc_url)
-        gpus = _shop_gpus(config, miner_id)
+        gpus = _shop_gpus(ctx, config, miner_id)
         offer_rows = _shop_market_offers(ctx, config, miner_id, limit)
         sla_data = _shop_sla_data(miner_id)
         wallet_balances = _wallet_balance_rows(ctx, config, blockchain_rpc_url, 5)

@@ -6,7 +6,7 @@ from decimal import Decimal
 from pathlib import Path
 from typing import Any
 
-from pydantic import Field, SecretStr, field_validator, model_validator
+from pydantic import AliasChoices, Field, SecretStr, field_validator, model_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 from aitbc.config.hub import hub_agent_url, hub_coordinator_url, hub_exchange_url, hub_service_url
@@ -33,6 +33,7 @@ CONFIG_FILE_KEYS: dict[str, str] = {
     "market_service_url": "market_service_url",
     "gpu_service_url": "gpu_service_url",
     "gpu_api_key": "gpu_api_key",
+    "shop_url": "shop_url",
     "trading_service_url": "trading_service_url",
     "governance_service_url": "governance_service_url",
     "explorer_api_url": "explorer_api_url",
@@ -99,6 +100,11 @@ class CLIConfig(BaseAITBCConfig):
     )
     gpu_service_url: str = Field(default="http://localhost:8101", description="GPU Service URL")
     gpu_api_key: str | None = Field(default=None, description="API key for the local GPU service")
+    shop_url: str | None = Field(
+        default=None,
+        validation_alias=AliasChoices("AITBC_SHOP_URL", "SHOP_URL", "shop_url"),
+        description="Base URL of the shop node for customer-side shop dashboard reads",
+    )
     market_service_url: str = Field(default="http://127.0.0.1:8102", description="Market Service URL")
     coordinator_api_url: str = Field(default="", description="Coordinator API URL")
     native_coordinator_url: str | None = Field(
