@@ -314,6 +314,6 @@ sudo -u aitbc /opt/aitbc/venv/bin/python -m <service-module>
 
 ## See Also
 
-- [Systemd Hardening](../deployment/STAGING.md#systemd-hardening)
+- [Systemd Hardening](../archive/deployment/STAGING.md)
 - Secret Management
 - [Service Configuration](configuration.md)

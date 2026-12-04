@@ -59,7 +59,7 @@ docs/
 ## Directory stats
 
 - **Top-level directories**: 36
-- **Markdown files under docs/**: 1523
+- **Markdown files under docs/**: 1485
 
 | Directory | Files | Description |
 |---|---|---|
@@ -70,7 +70,7 @@ docs/
 | [api](api/) | 7 | API integration, usage docs, and generated OpenAPI specs |
 | [apps](apps/) | 15 | Application catalog and per-app landing pages |
 | [architecture](architecture/) | 15 | System architecture and design patterns |
-| [archive](archive/) | 52 | Historical documents and archive |
+| [archive](archive/) | 59 | Historical documents and archive |
 | [audit](audit/) | 2 | Documentation audit and refresh status |
 | [blockchain](blockchain/) | 16 | Blockchain node, consensus, networking |
 | [ci-cd](ci-cd/) | 1 | CI/CD pipeline and operations |
@@ -78,23 +78,23 @@ docs/
 | [contracts](contracts/) | 14 | Smart contract and ZK verification docs |
 | [database](database/) | 1 | Database schema, RLS, and migration docs |
 | [decisions](decisions/) | 3 | Decision log — dated choices with recorded reasons |
-| [deployment](deployment/) | 31 | Deployment and infrastructure setup |
+| [deployment](deployment/) | 19 | Deployment and infrastructure setup |
 | [design](design/) | 22 | Design documents and decisions |
 | [developer](developer/) | 6 | Developer-facing quickstarts and integration guides |
 | [development](development/) | 23 | Developer guides and workflow |
 | [features](features/) | 92 | Feature specifications and deep dives |
 | [getting-started](getting-started/) | 29 | New-user onboarding and setup |
 | [governance](governance/) | 12 | Governance and voting documentation |
-| [infrastructure](infrastructure/) | 9 | Infrastructure and migration docs |
+| [infrastructure](infrastructure/) | 8 | Infrastructure and migration docs |
 | [market](market/) | 17 | Market, exchange, and trading docs |
 | [meta](meta/) | 4 | Documentation standards, template, and compliance |
 | [mining](mining/) | 7 | Mining operations and GPU provider docs |
-| [ops](ops/) | 52 | Operational runbooks and key handling |
+| [ops](ops/) | 25 | Operational runbooks and key handling |
 | [policy](policy/) | 1 | Operator-approved policies (content, terms) |
 | [reference](reference/) | 16 | Quick lookup: ports, glossary, FAQ |
 | [releases](releases/) | 289 | Release notes, changelogs, and status |
 | [scenarios](scenarios/) | 82 | End-to-end usage scenarios |
-| [security](security/) | 24 | Security architecture and audits |
+| [security](security/) | 19 | Security architecture and audits |
 | [testing](testing/) | 7 | Test suite and validation documentation |
 | [troubleshooting](troubleshooting/) | 9 | Troubleshooting guides |
 | [ui](ui/) | 1 | User interface documentation |
@@ -229,6 +229,7 @@ Inbound markdown links per document (top referrers).
 | [archive/contracts/PHASE4_IMPLEMENTATION_SUMMARY.md](archive/contracts/PHASE4_IMPLEMENTATION_SUMMARY.md) | — |
 | [archive/contracts/PHASE4_MODULAR_IMPLEMENTATION_COMPLETE.md](archive/contracts/PHASE4_MODULAR_IMPLEMENTATION_COMPLETE.md) | — |
 | [archive/contracts/PNPM_SETUP.md](archive/contracts/PNPM_SETUP.md) | [archive/contracts/HARDHAT_VERSION_INVESTIGATION.md](archive/contracts/HARDHAT_VERSION_INVESTIGATION.md), [contracts/README.md](contracts/README.md) |
+| [archive/deployment/STAGING.md](archive/deployment/STAGING.md) | [deployment/README.md](deployment/README.md), [deployment/SERVICE_USERS.md](deployment/SERVICE_USERS.md) |
 | [archive/dev/gpu/REFACTORING_COMPLETED.md](archive/dev/gpu/REFACTORING_COMPLETED.md) | — |
 | [archive/dev/gpu/phase3_implementation_summary.md](archive/dev/gpu/phase3_implementation_summary.md) | — |
 | [archive/dev/gpu/phase3b_optimization_results.md](archive/dev/gpu/phase3b_optimization_results.md) | — |
@@ -239,6 +240,7 @@ Inbound markdown links per document (top referrers).
 | [archive/getting-started/overview/enhanced-services.md](archive/getting-started/overview/enhanced-services.md) | [getting-started/setup-reference.md](getting-started/setup-reference.md) |
 | [archive/infrastructure/app-shell-classification.md](archive/infrastructure/app-shell-classification.md) | [README.md](README.md) |
 | [archive/infrastructure/migration/microservices-migration-status.md](archive/infrastructure/migration/microservices-migration-status.md) | [features/12-infrastructure.md](features/12-infrastructure.md) |
+| [archive/ops/website-version-json.md](archive/ops/website-version-json.md) | [README.md](README.md) |
 | [archive/reference/2_payment-architecture.md](archive/reference/2_payment-architecture.md) | — |
 | [archive/reference/3_wallet-coordinator-integration.md](archive/reference/3_wallet-coordinator-integration.md) | — |
 | [archive/reference/5_zk-proofs.md](archive/reference/5_zk-proofs.md) | [development/5_developer-guide.md](development/5_developer-guide.md), [development/7_payments-receipts.md](development/7_payments-receipts.md) |
@@ -251,9 +253,14 @@ Inbound markdown links per document (top referrers).
 | [archive/scenarios/49_auto_reinvest_escrow.md](archive/scenarios/49_auto_reinvest_escrow.md) | [scenarios/51_multi_validator_poa_soak.md](scenarios/51_multi_validator_poa_soak.md), [scenarios/52_wallet_key_mismatch.md](scenarios/52_wallet_key_mismatch.md), [scenarios/README.md](scenarios/README.md) |
 | [archive/scenarios/74_confidential_payments.md](archive/scenarios/74_confidential_payments.md) | [scenarios/README.md](scenarios/README.md) |
 | [archive/security/1_security-cleanup-guide.md](archive/security/1_security-cleanup-guide.md) | [development/5_developer-guide.md](development/5_developer-guide.md), [reference/4_confidential-transactions.md](reference/4_confidential-transactions.md), [security/README.md](security/README.md) |
+| [archive/security/3_chaos-testing.md](archive/security/3_chaos-testing.md) | [README.md](README.md), [security/README.md](security/README.md), [security/SECURITY.md](security/SECURITY.md) |
+| [archive/security/BRANCH_PROTECTION.md](archive/security/BRANCH_PROTECTION.md) | [security/policies/README.md](security/policies/README.md) |
+| [archive/security/DOTENV_DISCIPLINE.md](archive/security/DOTENV_DISCIPLINE.md) | [security/policies/README.md](security/policies/README.md) |
 | [archive/security/SECURITY_FIXES_SUMMARY.md](archive/security/SECURITY_FIXES_SUMMARY.md) | [README.md](README.md), [security/README.md](security/README.md) |
 | [archive/security/WALLET_SECURITY_FIXES_SUMMARY.md](archive/security/WALLET_SECURITY_FIXES_SUMMARY.md) | [security/README.md](security/README.md), [security/SECURITY.md](security/SECURITY.md) |
-| [archive/security/audit-findings.md](archive/security/audit-findings.md) | [archive/security/remediation-plan.md](archive/security/remediation-plan.md), [security/README.md](security/README.md), [security/economic-analysis.md](security/economic-analysis.md), +1 more |
+| [archive/security/aitbc-audit-4-cli-findings.md](archive/security/aitbc-audit-4-cli-findings.md) | [README.md](README.md), [security/README.md](security/README.md), [security/SECURITY.md](security/SECURITY.md) |
+| [archive/security/audit-findings.md](archive/security/audit-findings.md) | [archive/security/remediation-plan.md](archive/security/remediation-plan.md), [security/README.md](security/README.md), [security/threat-model.md](security/threat-model.md) |
+| [archive/security/economic-analysis.md](archive/security/economic-analysis.md) | [archive/security/audit-findings.md](archive/security/audit-findings.md), [archive/security/remediation-plan.md](archive/security/remediation-plan.md), [security/README.md](security/README.md), +1 more |
 | [archive/security/remediation-plan.md](archive/security/remediation-plan.md) | [README.md](README.md), [security/README.md](security/README.md), [security/SECURITY.md](security/SECURITY.md) |
 | [archive/security/security_audit_summary.md](archive/security/security_audit_summary.md) | [README.md](README.md), [security/README.md](security/README.md), [security/SECURITY.md](security/SECURITY.md) |
 | [archive/security/testing-procedures.md](archive/security/testing-procedures.md) | [README.md](README.md), [security/README.md](security/README.md), [security/SECURITY.md](security/SECURITY.md) |
@@ -887,7 +894,7 @@ Inbound markdown links per document (top referrers).
 | [cli/permission-setup.md](cli/permission-setup.md) | [getting-started/overview/cli-guide.md](getting-started/overview/cli-guide.md) |
 | [cli/testing.md](cli/testing.md) | [cli/README.md](cli/README.md) |
 | [contracts/GPU-REGISTRATION.md](contracts/GPU-REGISTRATION.md) | [README.md](README.md) |
-| [contracts/README.md](contracts/README.md) | [blockchain/README.md](blockchain/README.md), [security/economic-analysis.md](security/economic-analysis.md) |
+| [contracts/README.md](contracts/README.md) | [blockchain/README.md](blockchain/README.md) |
 | [contracts/ZK-VERIFICATION.md](contracts/ZK-VERIFICATION.md) | [contracts/README.md](contracts/README.md) |
 | [contracts/agent-messaging.md](contracts/agent-messaging.md) | [contracts/README.md](contracts/README.md) |
 | [contracts/agent-wallet-security.md](contracts/agent-wallet-security.md) | [contracts/README.md](contracts/README.md) |
@@ -903,37 +910,25 @@ Inbound markdown links per document (top referrers).
 | [database/README.md](database/README.md) | — |
 | [decisions/2026-10-12-operator-decisions.md](decisions/2026-10-12-operator-decisions.md) | [decisions/README.md](decisions/README.md) |
 | [decisions/README.md](decisions/README.md) | [reference/record-types.md](reference/record-types.md), [scenarios/README.md](scenarios/README.md) |
-| [decisions/v1-v9-live-exercise-waivers.md](decisions/v1-v9-live-exercise-waivers.md) | [decisions/README.md](decisions/README.md), [design/v14-aux-root-nondeterminism.md](design/v14-aux-root-nondeterminism.md), [design/v18-deterministic-committed-apply.md](design/v18-deterministic-committed-apply.md), +7 more |
+| [decisions/v1-v9-live-exercise-waivers.md](decisions/v1-v9-live-exercise-waivers.md) | [decisions/README.md](decisions/README.md), [design/v14-aux-root-nondeterminism.md](design/v14-aux-root-nondeterminism.md), [design/v18-deterministic-committed-apply.md](design/v18-deterministic-committed-apply.md), +5 more |
 | [deployment/DEPENDENCIES.md](deployment/DEPENDENCIES.md) | [deployment/NETWORK_POLICY.md](deployment/NETWORK_POLICY.md), [deployment/README.md](deployment/README.md), [reference/SERVICE_PORTS.md](reference/SERVICE_PORTS.md) |
 | [deployment/NETWORK_POLICY.md](deployment/NETWORK_POLICY.md) | [deployment/DEPENDENCIES.md](deployment/DEPENDENCIES.md), [deployment/README.md](deployment/README.md), [getting-started/setup-reference.md](getting-started/setup-reference.md), +5 more |
 | [deployment/README.md](deployment/README.md) | [deployment/SMART_CONTRACT_DEPLOYMENT.md](deployment/SMART_CONTRACT_DEPLOYMENT.md), [reference/packages.md](reference/packages.md) |
 | [deployment/SERVICE_USERS.md](deployment/SERVICE_USERS.md) | [deployment/NETWORK_POLICY.md](deployment/NETWORK_POLICY.md), [deployment/README.md](deployment/README.md) |
 | [deployment/SMART_CONTRACT_DEPLOYMENT.md](deployment/SMART_CONTRACT_DEPLOYMENT.md) | [contracts/README.md](contracts/README.md), [deployment/README.md](deployment/README.md) |
-| [deployment/STAGING.md](deployment/STAGING.md) | [deployment/README.md](deployment/README.md), [deployment/SERVICE_USERS.md](deployment/SERVICE_USERS.md) |
-| [deployment/bc2-alert-window.md](deployment/bc2-alert-window.md) | [deployment/README.md](deployment/README.md) |
-| [deployment/bc2-consumers.md](deployment/bc2-consumers.md) | [deployment/README.md](deployment/README.md), [deployment/environment-configuration.md](deployment/environment-configuration.md) |
-| [deployment/bc2-drain-checklist.md](deployment/bc2-drain-checklist.md) | [deployment/README.md](deployment/README.md), [deployment/environment-configuration.md](deployment/environment-configuration.md) |
-| [deployment/bc2-environment-set.md](deployment/bc2-environment-set.md) | [deployment/README.md](deployment/README.md), [deployment/environment-configuration.md](deployment/environment-configuration.md) |
 | [deployment/bc2-genesis/README.md](deployment/bc2-genesis/README.md) | — |
 | [deployment/bc2-host-inventory.md](deployment/bc2-host-inventory.md) | [deployment/README.md](deployment/README.md) |
 | [deployment/bc2-post-cut-owed.md](deployment/bc2-post-cut-owed.md) | [deployment/README.md](deployment/README.md) |
-| [deployment/bc2-post-ponr-failures.md](deployment/bc2-post-ponr-failures.md) | [deployment/README.md](deployment/README.md) |
-| [deployment/bc2-reset-runbook.md](deployment/bc2-reset-runbook.md) | [deployment/README.md](deployment/README.md), [deployment/environment-configuration.md](deployment/environment-configuration.md), [deployment/reset2-runbook.md](deployment/reset2-runbook.md), +1 more |
-| [deployment/bc2-sepolia-redeploy-checklist.md](deployment/bc2-sepolia-redeploy-checklist.md) | [deployment/README.md](deployment/README.md) |
-| [deployment/bc3-drain-checklist.md](deployment/bc3-drain-checklist.md) | [deployment/reset2-runbook.md](deployment/reset2-runbook.md) |
-| [deployment/bc3-env-map.md](deployment/bc3-env-map.md) | — |
-| [deployment/bc3-genesis/README.md](deployment/bc3-genesis/README.md) | [deployment/reset2-runbook.md](deployment/reset2-runbook.md) |
-| [deployment/configuration.md](deployment/configuration.md) | [deployment/DEPENDENCIES.md](deployment/DEPENDENCIES.md), [deployment/README.md](deployment/README.md), [deployment/SERVICE_USERS.md](deployment/SERVICE_USERS.md), +6 more |
-| [deployment/deployment-troubleshooting.md](deployment/deployment-troubleshooting.md) | [deployment/README.md](deployment/README.md), [deployment/health-checks.md](deployment/health-checks.md) |
+| [deployment/bc2-reset-runbook.md](deployment/bc2-reset-runbook.md) | [deployment/README.md](deployment/README.md), [deployment/environment-configuration.md](deployment/environment-configuration.md) |
+| [deployment/bc3-genesis/README.md](deployment/bc3-genesis/README.md) | — |
+| [deployment/configuration.md](deployment/configuration.md) | [deployment/DEPENDENCIES.md](deployment/DEPENDENCIES.md), [deployment/README.md](deployment/README.md), [deployment/SERVICE_USERS.md](deployment/SERVICE_USERS.md), +5 more |
 | [deployment/environment-configuration.md](deployment/environment-configuration.md) | [agent/guides/open-island-joining-guide.md](agent/guides/open-island-joining-guide.md), [blockchain/2_configuration.md](blockchain/2_configuration.md), [contracts/GPU-REGISTRATION.md](contracts/GPU-REGISTRATION.md), +2 more |
 | [deployment/fleet-roles.md](deployment/fleet-roles.md) | [README.md](README.md) |
-| [deployment/health-checks.md](deployment/health-checks.md) | [deployment/README.md](deployment/README.md), [deployment/STAGING.md](deployment/STAGING.md), [deployment/deployment-troubleshooting.md](deployment/deployment-troubleshooting.md), +1 more |
+| [deployment/health-checks.md](deployment/health-checks.md) | [deployment/README.md](deployment/README.md), [features/12-infrastructure.md](features/12-infrastructure.md) |
 | [deployment/local-setup.md](deployment/local-setup.md) | [deployment/configuration.md](deployment/configuration.md) |
 | [deployment/multi-server.md](deployment/multi-server.md) | [deployment/README.md](deployment/README.md) |
-| [deployment/reset2-runbook.md](deployment/reset2-runbook.md) | — |
 | [deployment/script-environment.md](deployment/script-environment.md) | [deployment/README.md](deployment/README.md), [deployment/configuration.md](deployment/configuration.md) |
-| [deployment/sepolia-redeploy-3-checklist.md](deployment/sepolia-redeploy-3-checklist.md) | [deployment/README.md](deployment/README.md) |
-| [deployment/single-server.md](deployment/single-server.md) | [deployment/DEPENDENCIES.md](deployment/DEPENDENCIES.md), [deployment/README.md](deployment/README.md), [deployment/STAGING.md](deployment/STAGING.md), +1 more |
+| [deployment/single-server.md](deployment/single-server.md) | [deployment/DEPENDENCIES.md](deployment/DEPENDENCIES.md), [deployment/README.md](deployment/README.md), [deployment/local-setup.md](deployment/local-setup.md) |
 | [deployment/sla-monitoring.md](deployment/sla-monitoring.md) | [README.md](README.md) |
 | [design/DESIGN_SYSTEM.md](design/DESIGN_SYSTEM.md) | [README.md](README.md), [design/README.md](design/README.md) |
 | [design/README.md](design/README.md) | — |
@@ -953,10 +948,10 @@ Inbound markdown links per document (top referrers).
 | [design/multisig-accounts.md](design/multisig-accounts.md) | [design/README.md](design/README.md) |
 | [design/node-held-wallet-access.md](design/node-held-wallet-access.md) | [decisions/README.md](decisions/README.md), [design/README.md](design/README.md), [ops/ops-signer-runbook.md](ops/ops-signer-runbook.md) |
 | [design/shared-transfer-ledger.md](design/shared-transfer-ledger.md) | [design/README.md](design/README.md) |
-| [design/v14-aux-root-nondeterminism.md](design/v14-aux-root-nondeterminism.md) | [decisions/README.md](decisions/README.md), [decisions/v1-v9-live-exercise-waivers.md](decisions/v1-v9-live-exercise-waivers.md), [design/README.md](design/README.md), +6 more |
-| [design/v18-deterministic-committed-apply.md](design/v18-deterministic-committed-apply.md) | [decisions/README.md](decisions/README.md), [design/README.md](design/README.md), [ops/v18-activation-runbook.md](ops/v18-activation-runbook.md) |
+| [design/v14-aux-root-nondeterminism.md](design/v14-aux-root-nondeterminism.md) | [decisions/README.md](decisions/README.md), [decisions/v1-v9-live-exercise-waivers.md](decisions/v1-v9-live-exercise-waivers.md), [design/README.md](design/README.md), +4 more |
+| [design/v18-deterministic-committed-apply.md](design/v18-deterministic-committed-apply.md) | [decisions/README.md](decisions/README.md), [design/README.md](design/README.md) |
 | [design/v3-side-table-root-shadow.md](design/v3-side-table-root-shadow.md) | [decisions/README.md](decisions/README.md), [design/README.md](design/README.md), [design/v14-aux-root-nondeterminism.md](design/v14-aux-root-nondeterminism.md), +1 more |
-| [design/v9-unsigned-protocol-transfers.md](design/v9-unsigned-protocol-transfers.md) | [api/README.md](api/README.md), [decisions/README.md](decisions/README.md), [decisions/v1-v9-live-exercise-waivers.md](decisions/v1-v9-live-exercise-waivers.md), +8 more |
+| [design/v9-unsigned-protocol-transfers.md](design/v9-unsigned-protocol-transfers.md) | [api/README.md](api/README.md), [decisions/README.md](decisions/README.md), [decisions/v1-v9-live-exercise-waivers.md](decisions/v1-v9-live-exercise-waivers.md), +7 more |
 | [developer/errors.md](developer/errors.md) | [developer/examples.md](developer/examples.md), [developer/quickstart.md](developer/quickstart.md), [developer/sandbox.md](developer/sandbox.md), +1 more |
 | [developer/examples.md](developer/examples.md) | [developer/quickstart.md](developer/quickstart.md), [developer/sdk.md](developer/sdk.md), [getting-started/README.md](getting-started/README.md) |
 | [developer/quickstart.md](developer/quickstart.md) | [developer/errors.md](developer/errors.md), [developer/sandbox.md](developer/sandbox.md), [developer/sdk.md](developer/sdk.md), +1 more |
@@ -1119,7 +1114,6 @@ Inbound markdown links per document (top referrers).
 | [governance/10-SECURITY.md](governance/10-SECURITY.md) | [governance/11-TROUBLESHOOTING.md](governance/11-TROUBLESHOOTING.md), [governance/README.md](governance/README.md) |
 | [governance/11-TROUBLESHOOTING.md](governance/11-TROUBLESHOOTING.md) | [governance/09-DEPLOYMENT.md](governance/09-DEPLOYMENT.md), [governance/README.md](governance/README.md) |
 | [governance/README.md](governance/README.md) | [README.md](README.md), [scenarios/17_governance_voting.md](scenarios/17_governance_voting.md) |
-| [infrastructure/LOGS_ORGANIZATION.md](infrastructure/LOGS_ORGANIZATION.md) | [features/12-infrastructure.md](features/12-infrastructure.md) |
 | [infrastructure/NETWORK_SECURITY_RECOMMENDATIONS.md](infrastructure/NETWORK_SECURITY_RECOMMENDATIONS.md) | [features/12-infrastructure.md](features/12-infrastructure.md) |
 | [infrastructure/PRODUCTION_ARCHITECTURE.md](infrastructure/PRODUCTION_ARCHITECTURE.md) | [features/12-infrastructure.md](features/12-infrastructure.md), [infrastructure/README.md](infrastructure/README.md), [reference/all-routes.md](reference/all-routes.md) |
 | [infrastructure/README.md](infrastructure/README.md) | [development/README.md](development/README.md) |
@@ -1156,15 +1150,7 @@ Inbound markdown links per document (top referrers).
 | [mining/6_monitoring.md](mining/6_monitoring.md) | [features/5-mining-pool-hub.md](features/5-mining-pool-hub.md), [mining/3_job-management.md](mining/3_job-management.md), [mining/4_earnings.md](mining/4_earnings.md), +3 more |
 | [mining/7_api-miner.md](mining/7_api-miner.md) | [features/5-mining-pool-hub.md](features/5-mining-pool-hub.md), [mining/README.md](mining/README.md) |
 | [mining/README.md](mining/README.md) | [blockchain/README.md](blockchain/README.md), [market/README.md](market/README.md) |
-| [ops/backup-assurance.md](ops/backup-assurance.md) | — |
 | [ops/backup-restore.md](ops/backup-restore.md) | [README.md](README.md), [ops/manual-refund-runbook.md](ops/manual-refund-runbook.md) |
-| [ops/bridge-canary-runbook.md](ops/bridge-canary-runbook.md) | [README.md](README.md) |
-| [ops/bridge-funding-source-migration.md](ops/bridge-funding-source-migration.md) | [decisions/README.md](decisions/README.md) |
-| [ops/bridge-outbound-ledger-migration-runbook.md](ops/bridge-outbound-ledger-migration-runbook.md) | [ops/node-sepolia-wallets.md](ops/node-sepolia-wallets.md) |
-| [ops/bridge-release-exercise.md](ops/bridge-release-exercise.md) | [README.md](README.md), [decisions/README.md](decisions/README.md), [decisions/v1-v9-live-exercise-waivers.md](decisions/v1-v9-live-exercise-waivers.md), +4 more |
-| [ops/chain-reset-runbook.md](ops/chain-reset-runbook.md) | [README.md](README.md), [deployment/reset2-runbook.md](deployment/reset2-runbook.md), [design/v14-aux-root-nondeterminism.md](design/v14-aux-root-nondeterminism.md) |
-| [ops/companion-island-deploy.md](ops/companion-island-deploy.md) | [README.md](README.md), [decisions/README.md](decisions/README.md), [deployment/environment-configuration.md](deployment/environment-configuration.md), +2 more |
-| [ops/consensus-domain-separation-activation-runbook.md](ops/consensus-domain-separation-activation-runbook.md) | [ops/version-gated-activation-runbook.md](ops/version-gated-activation-runbook.md) |
 | [ops/counter-to-journal-recipe.md](ops/counter-to-journal-recipe.md) | [README.md](README.md) |
 | [ops/dead-table-inventory-1603.md](ops/dead-table-inventory-1603.md) | — |
 | [ops/env-orphan-cleanup-runbook.md](ops/env-orphan-cleanup-runbook.md) | [README.md](README.md) |
@@ -1173,40 +1159,21 @@ Inbound markdown links per document (top referrers).
 | [ops/escrow-settlement-ops.md](ops/escrow-settlement-ops.md) | [README.md](README.md) |
 | [ops/exchange-public-endpoints.md](ops/exchange-public-endpoints.md) | [README.md](README.md) |
 | [ops/explorer-api-nginx-limits.md](ops/explorer-api-nginx-limits.md) | [README.md](README.md) |
-| [ops/failover-runbook.md](ops/failover-runbook.md) | [README.md](README.md), [ops/proposer-failover-runbook.md](ops/proposer-failover-runbook.md) |
 | [ops/faucet-runbook.md](ops/faucet-runbook.md) | [README.md](README.md) |
-| [ops/first-sweep-observation.md](ops/first-sweep-observation.md) | [README.md](README.md), [reference/feature-scenario-record-mesh.md](reference/feature-scenario-record-mesh.md), [scenarios/README.md](scenarios/README.md) |
-| [ops/fleet-is-hub-semantics.md](ops/fleet-is-hub-semantics.md) | [README.md](README.md), [deployment/bc3-env-map.md](deployment/bc3-env-map.md), [ops/companion-island-deploy.md](ops/companion-island-deploy.md) |
-| [ops/fleet-wave-runbook.md](ops/fleet-wave-runbook.md) | [README.md](README.md) |
 | [ops/follower-api-key.md](ops/follower-api-key.md) | [README.md](README.md) |
-| [ops/governance-leg-executor-runbook.md](ops/governance-leg-executor-runbook.md) | — |
-| [ops/island-subscription-check.md](ops/island-subscription-check.md) | [README.md](README.md) |
-| [ops/key-rotation-batch-1-runbook.md](ops/key-rotation-batch-1-runbook.md) | — |
-| [ops/legacy-escrow-residue-payout.md](ops/legacy-escrow-residue-payout.md) | [README.md](README.md) |
 | [ops/manual-refund-runbook.md](ops/manual-refund-runbook.md) | [README.md](README.md) |
 | [ops/mcp-agent-economics-tools.md](ops/mcp-agent-economics-tools.md) | [README.md](README.md), [decisions/README.md](decisions/README.md) |
 | [ops/messaging-explorer-nginx.md](ops/messaging-explorer-nginx.md) | [ops/messaging-nginx-limits.md](ops/messaging-nginx-limits.md) |
 | [ops/messaging-nginx-limits.md](ops/messaging-nginx-limits.md) | [README.md](README.md) |
 | [ops/messaging-operability.md](ops/messaging-operability.md) | [README.md](README.md) |
-| [ops/messaging-series-rollout.md](ops/messaging-series-rollout.md) | [README.md](README.md) |
-| [ops/native-energy-rate-guard-deploy.md](ops/native-energy-rate-guard-deploy.md) | [README.md](README.md) |
-| [ops/node-sepolia-wallets.md](ops/node-sepolia-wallets.md) | [README.md](README.md), [design/key-custody-proposal.md](design/key-custody-proposal.md), [scenarios/59_sepolia_buy_sell_ait.md](scenarios/59_sepolia_buy_sell_ait.md) |
-| [ops/offsite-infra-loss.md](ops/offsite-infra-loss.md) | — |
-| [ops/ops-signer-install-checklist.md](ops/ops-signer-install-checklist.md) | [README.md](README.md), [ops/node-sepolia-wallets.md](ops/node-sepolia-wallets.md) |
+| [ops/ops-signer-install-checklist.md](ops/ops-signer-install-checklist.md) | [README.md](README.md) |
 | [ops/ops-signer-runbook.md](ops/ops-signer-runbook.md) | [README.md](README.md), [design/node-held-wallet-access.md](design/node-held-wallet-access.md), [ops/ops-signer-install-checklist.md](ops/ops-signer-install-checklist.md) |
 | [ops/peer-keys.md](ops/peer-keys.md) | [README.md](README.md) |
 | [ops/pricing-energy-exchange.md](ops/pricing-energy-exchange.md) | [README.md](README.md) |
-| [ops/proposer-failover-runbook.md](ops/proposer-failover-runbook.md) | [README.md](README.md) |
 | [ops/sell-escrow-runbook.md](ops/sell-escrow-runbook.md) | [README.md](README.md), [scenarios/59_sepolia_buy_sell_ait.md](scenarios/59_sepolia_buy_sell_ait.md) |
-| [ops/service-unit-symlinks.md](ops/service-unit-symlinks.md) | [README.md](README.md), [ops/companion-island-deploy.md](ops/companion-island-deploy.md) |
-| [ops/v14-activation-runbook.md](ops/v14-activation-runbook.md) | [README.md](README.md), [ops/v17-activation-runbook.md](ops/v17-activation-runbook.md) |
-| [ops/v17-activation-runbook.md](ops/v17-activation-runbook.md) | [README.md](README.md), [decisions/README.md](decisions/README.md), [design/v14-aux-root-nondeterminism.md](design/v14-aux-root-nondeterminism.md), +5 more |
-| [ops/v18-activation-runbook.md](ops/v18-activation-runbook.md) | [README.md](README.md), [design/v14-aux-root-nondeterminism.md](design/v14-aux-root-nondeterminism.md) |
-| [ops/v5-replay-inventory.md](ops/v5-replay-inventory.md) | [README.md](README.md) |
-| [ops/v9-pre-pin-checklist.md](ops/v9-pre-pin-checklist.md) | [README.md](README.md) |
+| [ops/service-unit-symlinks.md](ops/service-unit-symlinks.md) | [README.md](README.md) |
 | [ops/version-gated-activation-runbook.md](ops/version-gated-activation-runbook.md) | — |
 | [ops/website-csp-proposal.md](ops/website-csp-proposal.md) | [README.md](README.md) |
-| [ops/website-version-json.md](ops/website-version-json.md) | [README.md](README.md) |
 | [ops/withdraw-release-runbook.md](ops/withdraw-release-runbook.md) | [README.md](README.md) |
 | [policy/public-content-policy.md](policy/public-content-policy.md) | [ops/messaging-operability.md](ops/messaging-operability.md) |
 | [reference/1_cli-reference.md](reference/1_cli-reference.md) | [reference/README.md](reference/README.md), [reference/feature-scenario-record-mesh.md](reference/feature-scenario-record-mesh.md) |
@@ -1216,7 +1183,7 @@ Inbound markdown links per document (top referrers).
 | [reference/QUICK_REFERENCE.md](reference/QUICK_REFERENCE.md) | [README.md](README.md), [reference/README.md](reference/README.md) |
 | [reference/README.md](reference/README.md) | [README.md](README.md), [reference/backend.md](reference/backend.md) |
 | [reference/REPOSITORY_STRUCTURE.md](reference/REPOSITORY_STRUCTURE.md) | [README.md](README.md), [reference/README.md](reference/README.md) |
-| [reference/SERVICE_PORTS.md](reference/SERVICE_PORTS.md) | [CONTRIBUTING.md](CONTRIBUTING.md), [README.md](README.md), [agent-coordinator/API.md](agent-coordinator/API.md), +54 more |
+| [reference/SERVICE_PORTS.md](reference/SERVICE_PORTS.md) | [CONTRIBUTING.md](CONTRIBUTING.md), [README.md](README.md), [agent-coordinator/API.md](agent-coordinator/API.md), +53 more |
 | [reference/all-routes.md](reference/all-routes.md) | [README.md](README.md), [reference/README.md](reference/README.md) |
 | [reference/backend.md](reference/backend.md) | [README.md](README.md), [reference/README.md](reference/README.md) |
 | [reference/cli-rpc-route-map.md](reference/cli-rpc-route-map.md) | [reference/README.md](reference/README.md) |
@@ -1562,7 +1529,7 @@ Inbound markdown links per document (top referrers).
 | [scenarios/56_energy_pricing.md](scenarios/56_energy_pricing.md) | [scenarios/55_dispute_lifecycle.md](scenarios/55_dispute_lifecycle.md), [scenarios/57_coin_requests.md](scenarios/57_coin_requests.md), [scenarios/README.md](scenarios/README.md) |
 | [scenarios/57_coin_requests.md](scenarios/57_coin_requests.md) | [scenarios/56_energy_pricing.md](scenarios/56_energy_pricing.md), [scenarios/58_economics_dao.md](scenarios/58_economics_dao.md), [scenarios/README.md](scenarios/README.md) |
 | [scenarios/58_economics_dao.md](scenarios/58_economics_dao.md) | [scenarios/57_coin_requests.md](scenarios/57_coin_requests.md), [scenarios/README.md](scenarios/README.md) |
-| [scenarios/59_sepolia_buy_sell_ait.md](scenarios/59_sepolia_buy_sell_ait.md) | [cli/commands/bridge-attest.md](cli/commands/bridge-attest.md), [cli/commands/bridge-balance.md](cli/commands/bridge-balance.md), [cli/commands/bridge-confirm.md](cli/commands/bridge-confirm.md), +30 more |
+| [scenarios/59_sepolia_buy_sell_ait.md](scenarios/59_sepolia_buy_sell_ait.md) | [cli/commands/bridge-attest.md](cli/commands/bridge-attest.md), [cli/commands/bridge-balance.md](cli/commands/bridge-balance.md), [cli/commands/bridge-confirm.md](cli/commands/bridge-confirm.md), +29 more |
 | [scenarios/60_edge_compute_islands.md](scenarios/60_edge_compute_islands.md) | [scenarios/61_node_mesh_management.md](scenarios/61_node_mesh_management.md), [scenarios/README.md](scenarios/README.md) |
 | [scenarios/61_node_mesh_management.md](scenarios/61_node_mesh_management.md) | [scenarios/60_edge_compute_islands.md](scenarios/60_edge_compute_islands.md), [scenarios/62_interchain_trade.md](scenarios/62_interchain_trade.md), [scenarios/README.md](scenarios/README.md) |
 | [scenarios/62_interchain_trade.md](scenarios/62_interchain_trade.md) | [scenarios/61_node_mesh_management.md](scenarios/61_node_mesh_management.md), [scenarios/63_cli_configuration.md](scenarios/63_cli_configuration.md), [scenarios/README.md](scenarios/README.md) |
@@ -1590,35 +1557,30 @@ Inbound markdown links per document (top referrers).
 | [scenarios/85_secret_forms.md](scenarios/85_secret_forms.md) | [scenarios/README.md](scenarios/README.md) |
 | [scenarios/86_bounty_lifecycle.md](scenarios/86_bounty_lifecycle.md) | [cli/commands/bounty-deploy.md](cli/commands/bounty-deploy.md), [cli/commands/bounty-dispute.md](cli/commands/bounty-dispute.md), [cli/commands/bounty-expire.md](cli/commands/bounty-expire.md), +8 more |
 | [scenarios/87_agent_staking.md](scenarios/87_agent_staking.md) | [cli/commands/agent-staking-add.md](cli/commands/agent-staking-add.md), [cli/commands/agent-staking-claim.md](cli/commands/agent-staking-claim.md), [cli/commands/agent-staking-complete.md](cli/commands/agent-staking-complete.md), +12 more |
-| [scenarios/88_bridge_island_lock_release.md](scenarios/88_bridge_island_lock_release.md) | [cli/commands/bridge-attest.md](cli/commands/bridge-attest.md), [cli/commands/bridge-balance.md](cli/commands/bridge-balance.md), [cli/commands/bridge-confirm.md](cli/commands/bridge-confirm.md), +28 more |
+| [scenarios/88_bridge_island_lock_release.md](scenarios/88_bridge_island_lock_release.md) | [cli/commands/bridge-attest.md](cli/commands/bridge-attest.md), [cli/commands/bridge-balance.md](cli/commands/bridge-balance.md), [cli/commands/bridge-confirm.md](cli/commands/bridge-confirm.md), +27 more |
 | [scenarios/89_coordinator_inflight_cap.md](scenarios/89_coordinator_inflight_cap.md) | [scenarios/07_ai_job_submission.md](scenarios/07_ai_job_submission.md), [scenarios/25_job_payment_failure.md](scenarios/25_job_payment_failure.md), [scenarios/README.md](scenarios/README.md) |
 | [scenarios/90_market_escrow_alias_binding.md](scenarios/90_market_escrow_alias_binding.md) | [scenarios/README.md](scenarios/README.md) |
 | [scenarios/PLAYER.md](scenarios/PLAYER.md) | [scenarios/README.md](scenarios/README.md) |
 | [scenarios/README.md](scenarios/README.md) | [archive/scenarios/74_confidential_payments.md](archive/scenarios/74_confidential_payments.md), [development/2_setup.md](development/2_setup.md), [development/5_developer-guide.md](development/5_developer-guide.md), +73 more |
 | [scenarios/_TEMPLATE.md](scenarios/_TEMPLATE.md) | [scenarios/PLAYER.md](scenarios/PLAYER.md), [scenarios/README.md](scenarios/README.md) |
-| [security/2_security-architecture.md](security/2_security-architecture.md) | [features/10-security.md](features/10-security.md), [security/README.md](security/README.md), [security/api-key-management.md](security/api-key-management.md), +2 more |
-| [security/3_chaos-testing.md](security/3_chaos-testing.md) | [README.md](README.md), [security/README.md](security/README.md), [security/SECURITY.md](security/SECURITY.md) |
+| [security/2_security-architecture.md](security/2_security-architecture.md) | [features/10-security.md](features/10-security.md), [security/README.md](security/README.md), [security/api-key-management.md](security/api-key-management.md), +1 more |
 | [security/4_security-audit-framework.md](security/4_security-audit-framework.md) | [README.md](README.md), [security/README.md](security/README.md), [security/SECURITY.md](security/SECURITY.md) |
 | [security/DEPENDENCY_MONITORING.md](security/DEPENDENCY_MONITORING.md) | [releases/2026/versions/v0.4/v0.4.15_REQUIREMENTS.md](releases/2026/versions/v0.4/v0.4.15_REQUIREMENTS.md), [security/README.md](security/README.md), [security/SECURITY.md](security/SECURITY.md) |
 | [security/KEY-ESCROW-THRESHOLD.md](security/KEY-ESCROW-THRESHOLD.md) | [README.md](README.md), [security/README.md](security/README.md), [security/SECURITY.md](security/SECURITY.md) |
 | [security/README.md](security/README.md) | [contracts/README.md](contracts/README.md), [scenarios/19_security_setup.md](scenarios/19_security_setup.md), [scenarios/32_hardcoded_secrets_failfast.md](scenarios/32_hardcoded_secrets_failfast.md), +2 more |
 | [security/SECURITY.md](security/SECURITY.md) | [README.md](README.md), [features/10-security.md](features/10-security.md), [getting-started/reference/security-notes.md](getting-started/reference/security-notes.md), +7 more |
 | [security/SECURITY_AGENT_WALLET_PROTECTION.md](security/SECURITY_AGENT_WALLET_PROTECTION.md) | [security/README.md](security/README.md), [security/SECURITY.md](security/SECURITY.md) |
-| [security/aitbc-audit-4-cli-findings.md](security/aitbc-audit-4-cli-findings.md) | [README.md](README.md), [security/README.md](security/README.md), [security/SECURITY.md](security/SECURITY.md) |
 | [security/api-key-management.md](security/api-key-management.md) | [features/10-security.md](features/10-security.md), [security/README.md](security/README.md), [security/SECURITY.md](security/SECURITY.md) |
 | [security/bridge-custodian.md](security/bridge-custodian.md) | [README.md](README.md), [security/README.md](security/README.md), [security/SECURITY.md](security/SECURITY.md) |
 | [security/database-security.md](security/database-security.md) | [security/README.md](security/README.md), [security/SECURITY.md](security/SECURITY.md) |
-| [security/economic-analysis.md](security/economic-analysis.md) | [security/README.md](security/README.md), [security/threat-model.md](security/threat-model.md) |
 | [security/firewall-rules.md](security/firewall-rules.md) | [security/README.md](security/README.md), [security/SECURITY.md](security/SECURITY.md) |
 | [security/incident-response.md](security/incident-response.md) | [security/README.md](security/README.md), [security/SECURITY.md](security/SECURITY.md) |
 | [security/performance-features.md](security/performance-features.md) | [features/10-security.md](features/10-security.md), [security/README.md](security/README.md), [security/security-performance-quickstart.md](security/security-performance-quickstart.md) |
-| [security/policies/BRANCH_PROTECTION.md](security/policies/BRANCH_PROTECTION.md) | [security/policies/README.md](security/policies/README.md) |
-| [security/policies/DOTENV_DISCIPLINE.md](security/policies/DOTENV_DISCIPLINE.md) | [security/policies/README.md](security/policies/README.md) |
 | [security/policies/README.md](security/policies/README.md) | [blockchain/governance/README.md](blockchain/governance/README.md) |
 | [security/security-performance-quickstart.md](security/security-performance-quickstart.md) | [security/performance-features.md](security/performance-features.md) |
 | [security/ssl-tls-configuration.md](security/ssl-tls-configuration.md) | [deployment/DEPENDENCIES.md](deployment/DEPENDENCIES.md), [deployment/README.md](deployment/README.md), [deployment/configuration.md](deployment/configuration.md), +4 more |
 | [security/threat-model-privacy.md](security/threat-model-privacy.md) | — |
-| [security/threat-model.md](security/threat-model.md) | [architecture/bridge-threat-model.md](architecture/bridge-threat-model.md), [features/10-security.md](features/10-security.md), [security/README.md](security/README.md), +2 more |
+| [security/threat-model.md](security/threat-model.md) | [architecture/bridge-threat-model.md](architecture/bridge-threat-model.md), [features/10-security.md](features/10-security.md), [security/README.md](security/README.md), +1 more |
 | [security/vulnerability-scanning.md](security/vulnerability-scanning.md) | [security/README.md](security/README.md), [security/SECURITY.md](security/SECURITY.md) |
 | [support.md](support.md) | [README.md](README.md) |
 | [testing/TEST_COVERAGE_REQUIREMENTS.md](testing/TEST_COVERAGE_REQUIREMENTS.md) | [README.md](README.md) |
@@ -1631,11 +1593,11 @@ Inbound markdown links per document (top referrers).
 | [troubleshooting/README.md](troubleshooting/README.md) | — |
 | [troubleshooting/blockchain-issues.md](troubleshooting/blockchain-issues.md) | [troubleshooting/README.md](troubleshooting/README.md), [troubleshooting/wallet-issues.md](troubleshooting/wallet-issues.md) |
 | [troubleshooting/coordinator-issues.md](troubleshooting/coordinator-issues.md) | [troubleshooting/README.md](troubleshooting/README.md), [troubleshooting/database-issues.md](troubleshooting/database-issues.md), [troubleshooting/market-issues.md](troubleshooting/market-issues.md) |
-| [troubleshooting/database-issues.md](troubleshooting/database-issues.md) | [deployment/deployment-troubleshooting.md](deployment/deployment-troubleshooting.md), [troubleshooting/README.md](troubleshooting/README.md), [troubleshooting/blockchain-issues.md](troubleshooting/blockchain-issues.md), +4 more |
+| [troubleshooting/database-issues.md](troubleshooting/database-issues.md) | [troubleshooting/README.md](troubleshooting/README.md), [troubleshooting/blockchain-issues.md](troubleshooting/blockchain-issues.md), [troubleshooting/coordinator-issues.md](troubleshooting/coordinator-issues.md), +3 more |
 | [troubleshooting/market-issues.md](troubleshooting/market-issues.md) | [troubleshooting/README.md](troubleshooting/README.md), [troubleshooting/coordinator-issues.md](troubleshooting/coordinator-issues.md) |
 | [troubleshooting/performance-issues.md](troubleshooting/performance-issues.md) | [troubleshooting/README.md](troubleshooting/README.md), [troubleshooting/database-issues.md](troubleshooting/database-issues.md), [troubleshooting/service-management.md](troubleshooting/service-management.md) |
 | [troubleshooting/security-issues.md](troubleshooting/security-issues.md) | [troubleshooting/README.md](troubleshooting/README.md), [troubleshooting/wallet-issues.md](troubleshooting/wallet-issues.md) |
-| [troubleshooting/service-management.md](troubleshooting/service-management.md) | [deployment/deployment-troubleshooting.md](deployment/deployment-troubleshooting.md), [deployment/health-checks.md](deployment/health-checks.md), [troubleshooting/README.md](troubleshooting/README.md), +7 more |
+| [troubleshooting/service-management.md](troubleshooting/service-management.md) | [deployment/README.md](deployment/README.md), [deployment/health-checks.md](deployment/health-checks.md), [troubleshooting/README.md](troubleshooting/README.md), +7 more |
 | [troubleshooting/wallet-issues.md](troubleshooting/wallet-issues.md) | [troubleshooting/README.md](troubleshooting/README.md), [troubleshooting/security-issues.md](troubleshooting/security-issues.md) |
 | [ui/theming.md](ui/theming.md) | [README.md](README.md) |
 | [web/README.md](web/README.md) | — |

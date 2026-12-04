@@ -80,7 +80,7 @@ Operator decision 2026-10-13: one dedicated Sepolia ETH wallet per host,
 for ETH↔AIT bridge scenario work only. Keys are created *on* the host
 (encrypted wallet file, `0600` root, `/var/lib/aitbc/wallets/
 sepolia.json`); only the address is ever recorded. Recipe:
-[docs/ops/node-sepolia-wallets.md](../ops/node-sepolia-wallets.md).
+[docs/ops/node-sepolia-wallets.md](https://gitea.bubuit.net/oib/aitbc-ops/src/branch/main/docs/ops/node-sepolia-wallets.md).
 
 | host | address | custody | faucet target |
 |---|---|---|---|

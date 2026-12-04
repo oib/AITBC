@@ -67,4 +67,4 @@ netstat -tulpn
 
 - [Troubleshooting/Service Management](../troubleshooting/service-management.md) - Service troubleshooting
 - [Configuration](configuration.md) - Environment configuration
-- [Deployment Troubleshooting](deployment-troubleshooting.md) - Common deployment issues
+- [Service Troubleshooting](../troubleshooting/service-management.md) - Common service issues

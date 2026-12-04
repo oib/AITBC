@@ -35,7 +35,7 @@ def test_lifecycle_precedence_and_review_groups():
     assert inventory.lifecycle_class("cli/README.md", "generated-curated") == "generated"
     assert inventory.lifecycle_class("apps/coordinator-api/README.md", "manual") == "source-adjacent"
     assert inventory.lifecycle_class("docs/releases/2026/consensus_release.log", "manual") == "release-history"
-    assert inventory.review_group("docs/ops/backup-assurance.md", "active-curated") == "operator-current"
+    assert inventory.review_group("docs/ops/escrow-relays.md", "active-curated") == "operator-current"
     assert inventory.review_group("docs/features/1-blockchain-core.md", "active-curated") == "feature-scenario"
 
 

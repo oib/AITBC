@@ -193,4 +193,4 @@ The AITBC platform consists of:
 
 - [Security Architecture](2_security-architecture.md)
 - [Audit Findings](../archive/security/audit-findings.md)
-- [Economic Analysis](economic-analysis.md)
+- [Economic Analysis](../archive/security/economic-analysis.md)

@@ -11,7 +11,7 @@ This document outlines the standard Linux system directories used by AITBC for r
 **Purpose**: Application data and databases
 
 - `keystore/` - Blockchain private keys and certificates
-- `data/` - Application databases (.db, .sqlite files)
+- `data/` - Application databases (.db, .sqlite files); the chain DB is chain-scoped at `data/<chain_id>/chain.db`
 - `logs/` - Application log files
 
 ### `/etc/aitbc/`
@@ -25,6 +25,15 @@ This document outlines the standard Linux system directories used by AITBC for r
 ### `/var/log/aitbc/`
 
 **Purpose**: System logging
+
+
+## /var/log/aitbc/
+
+**Purpose**: Application/system logs that are not journal entries. Service
+logs themselves live in journald (`journalctl -u aitbc-<unit>`); this
+directory holds run outputs, monitoring reports, and miner/client logs
+(e.g. `host_gpu_miner.log`, `monitoring_report_*.txt`, `qa_cycle.log`).
+Treat directory listings as point-in-time snapshots — contents drift.
 
 ## Security & Permissions
 

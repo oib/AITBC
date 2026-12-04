@@ -87,7 +87,7 @@ block height. Rung N subsumes every lower rung, so:
 
 ## See also
 
-- [Consensus domain-separation activation runbook](consensus-domain-separation-activation-runbook.md)
+- [Consensus domain-separation activation runbook](https://gitea.bubuit.net/oib/aitbc-ops/src/branch/main/docs/ops/consensus-domain-separation-activation-runbook.md)
   — the #1298 `CONSENSUS_DOMAIN_SEPARATION_HEIGHT` /
   `CONSENSUS_LEGACY_ATTESTATION_UNTIL_HEIGHT` two-height gate; same
   pin discipline, plus the dual-accept window and fleet precondition
