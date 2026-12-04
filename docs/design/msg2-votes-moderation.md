@@ -1,5 +1,7 @@
 # MSG-2 — votes, moderation and reputation as signed on-chain actions (design note, Phase 0)
 
+> **Status:** Accepted with amendments (director review)
+
 Status: **accepted with amendments** (director review; answers to §10
 incorporated verbatim in §10 and the referenced sections). Written from a
 read-only audit of `origin/main` `25eba26f5` (MSG-1 + MSG-FIX-1 landed). Builds on

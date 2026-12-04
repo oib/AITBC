@@ -45,7 +45,7 @@ The AITBC platform consists of:
 
 - **Blockchain Node** (Python/FastAPI) - Multi-validator PoA consensus with optional PBFT
 - **Coordinator API** (Python/FastAPI) - Job orchestration
-- **Market Web** (TypeScript/Vite) - User interface
+- **Market Web** — static `website/` pages plus shared TypeScript/React packages under `packages/` (`@aitbc/web`, `@aitbc/theme-provider`)
 - **CLI** (Python/Click) - Operator and developer tooling
 - **MCP Operation Server** (Python) - Secure live-node management
 
@@ -185,7 +185,8 @@ The coordinator-api uses Python with FastAPI. Here's how to add a new endpoint:
 ### 1. Define the Schema
 
 ```python
-# File: coordinator-api/src/coordinator_api/schemas.py
+# File: coordinator-api/src/coordinator_api/schemas/<feature>.py
+# (schemas are a package — add a module there, not a flat schemas.py)
 
 from pydantic import BaseModel
 from typing import Optional
@@ -217,7 +218,7 @@ router = APIRouter(prefix="/v1/features", tags=["features"])
 @router.post("/", response_model=NewFeatureResponse)
 async def create_feature(
     request: NewFeatureRequest,
-    service: NewFeatureService = Depends()
+    service: NewFeatureService = Depends(get_new_feature_service),
 ):
     """Create a new feature."""
     try:
@@ -238,7 +239,7 @@ async def create_feature(
 
 import pytest
 from fastapi.testclient import TestClient
-from src.coordinator_api.main import app
+from coordinator_api.main import app
 
 client = TestClient(app)
 

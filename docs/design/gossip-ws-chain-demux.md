@@ -1,5 +1,7 @@
 # Gossip WS chain demux — `?chain=<id>` on `/rpc/gossip/ws`
 
+> **Status:** Phase 1 implemented (RPC-GOSSIP-CHAIN-DEMUX-1 / #1159); Phase B gated on megaplan sign-off
+
 Status: **phase 1 implemented** (RPC-GOSSIP-CHAIN-DEMUX-1 / #1159) —
 `?chain=<id>` + per-chain broker registry + `(ip,chain)` accounting +
 chain-bound auth scope (rollout flag off) + client `?chain=` dialer.

@@ -42,10 +42,8 @@ Clients → RPC /transaction → Mempool → PoA Proposer → Block (with Transa
 
 - `blocks_proposed_total` — Total blocks proposed
 - `chain_head_height` — Current chain height
-- `last_block_tx_count` — Transactions in last block
-- `last_block_total_fees` — Total fees in last block
-- `block_build_duration_seconds` — Time to build last block
-- `block_interval_seconds` — Time between blocks
+- `poa_last_block_interval_seconds` / `block_interval_seconds` — Observed interval between blocks
+- `poa_proposer_stalled_iterations_total` / `poa_proposer_switches_total` — Proposer loop health
 
 ### Mempool
 
@@ -54,35 +52,35 @@ Clients → RPC /transaction → Mempool → PoA Proposer → Block (with Transa
 - `mempool_tx_drained_total` — Total transactions included in blocks
 - `mempool_evictions_total` — Transactions evicted (low fee)
 
-### Circuit Breaker
-
-- `circuit_breaker_state` — 0=closed, 1=open
-- `circuit_breaker_trips_total` — Times circuit breaker opened
-- `blocks_skipped_circuit_breaker_total` — Blocks skipped due to open circuit
+> The dedicated block-production circuit-breaker metrics
+> (`circuit_breaker_state`, `circuit_breaker_trips_total`,
+> `blocks_skipped_circuit_breaker_total`) no longer exist — the
+> `CIRCUIT_BREAKER_*` settings remain but nothing emits those series. Watch
+> `rpc_server_errors_total` and proposer-loop metrics instead.
 
 ### RPC
 
-- `rpc_send_tx_total` — Total transaction submissions
-- `rpc_send_tx_success_total` — Successful submissions
-- `rpc_send_tx_rejected_total` — Rejected (fee too low, validation)
-- `rpc_send_tx_failed_total` — Failed (mempool unavailable)
+- `rpc_requests_total` — Total RPC requests
+- `rpc_request_duration_seconds` — RPC request latency
+- `rpc_server_errors_total` — Server-side RPC errors
+- `rpc_client_errors_total` — Client-side RPC errors
+- `rpc_rate_limited_total` — Rate-limited requests
 
 ## Troubleshooting
 
 ### Empty blocks (tx_count=0)
 
 1. Check mempool size: `GET /metrics` → `mempool_size`
-2. Verify transactions are being submitted: `rpc_send_tx_total`
-3. Check if fees meet minimum: `rpc_send_tx_rejected_total`
+2. Verify transactions are being submitted: `rpc_requests_total` on `/rpc/transaction`
+3. Check `rpc_server_errors_total` for rejected submissions
 4. Verify block size limits aren't too restrictive
 
-### Circuit breaker open
+### Proposer loop stalled
 
-1. Check `circuit_breaker_state` metric (1 = open)
+1. Check `poa_proposer_stalled_iterations_total` and `poa_proposer_switches_total`
 2. Review logs for repeated failures
 3. Check database connectivity
-4. Wait for timeout (default 30s) for automatic half-open retry
-5. If persistent, restart the node
+4. If persistent, restart the node
 
 ### Mempool full
 
@@ -92,7 +90,7 @@ Clients → RPC /transaction → Mempool → PoA Proposer → Block (with Transa
 
 ### High block build time
 
-1. Check `block_build_duration_seconds`
+1. Check `blockchain_block_processing_duration_seconds` / `rpc_request_duration_seconds`
 2. Reduce `MAX_TXS_PER_BLOCK` if too slow
 3. Consider database mempool for large volumes
 4. Check disk I/O if using SQLite backend

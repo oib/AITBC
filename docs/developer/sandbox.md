@@ -71,7 +71,7 @@ What happens next depends on the hub's faucet policy:
   immediately from the faucet wallet (`FAUCET_*` keys on the
   agent-coordinator).
 - **`pending_approval`** — the request queues for the hub operator, who
-  runs `aitbc coin-requests approve <request-id>` on their side. The CLI
+  runs `aitbc coin-requests approve --request-id <id>` on their side. The CLI
   prints the request id; tell the operator. Subsequent requests beyond the
   auto-grant budget always take this path, and per-IP/global rate limits
   apply — do not script bulk requests.

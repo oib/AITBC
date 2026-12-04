@@ -99,12 +99,13 @@ aitbc market payment --job-id <job-id> --format json
 
 Typical lifecycle: `pending` → `active`/`running` → `completed` (or
 `failed`/`cancelled`). `market payment` shows the escrow leg once the job
-is funded; `market cancel <job>` requests a refund for an active job.
+is funded; `market cancel --job-id <job-id>` requests a refund for an
+active job.
 
-For escrow-level detail on GPU orders specifically:
+For escrow-level detail on a job's on-chain escrow:
 
 ```bash
-aitbc market status --order-id <order-id> --format json
+aitbc market escrow status --job-id <job-id> --format json
 ```
 
 ## 4. GPU rental lifecycle
@@ -113,13 +114,17 @@ Fixed-duration GPU rentals run quote → buy → status → release/refund:
 
 ```bash
 # 1. Register interest and get an operator-signed energy quote
-aitbc market gpu quote --gpu-id <gpu-id> --duration-hours 24 \
-    --settlement native --json-output
+#    (--buyer-id is required: a 0x wallet address on the native rail, or a
+#    client id combined with --buyer-agent-id)
+aitbc market gpu quote --gpu-id <gpu-id> --buyer-id <buyer-id> \
+    --duration-hours 24 --settlement native --json-output
 #    -> returns a job-id plus the quote payload (cap, rail, provider)
 
-# 2. Fund the rental — job-id and duration must match the quote
-aitbc market gpu buy --gpu-id <gpu-id> --job-id <job-id> \
-    --duration-hours 24 --settlement native --wallet dev-buyer
+# 2. Fund the rental — job-id, buyer-id and duration must match the quote;
+#    pass the quote payload back with --energy-quote <file> when you have it
+aitbc market gpu buy --gpu-id <gpu-id> --buyer-id <buyer-id> \
+    --job-id <job-id> --duration-hours 24 --settlement native \
+    --wallet dev-buyer
 
 # 3. Poll the rental and its escrow until terminal
 aitbc market gpu status --job-id <job-id> --json-output
@@ -228,4 +233,6 @@ verification internals).
 - `docs/agent-coordinator/OPERATOR_GUIDE.md` — running the provider side.
 - `docs/agent-coordinator/operator-registration.md` — registering a
   provider agent with capabilities and attestations.
-- `docs/user-guide/market-*` — market service operator documentation.
+- [Market docs](../market/README.md) and
+  [market API notes](../api/market-api.md) — market service operator
+  documentation.

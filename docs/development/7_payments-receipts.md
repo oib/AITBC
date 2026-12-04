@@ -118,7 +118,7 @@ See [Ethereum Wallet Setup](../architecture/6_trade-exchange.md) for detailed in
 
 Earn AITBC by providing GPU compute:
 
-- See [Miner Documentation](../architecture/4_blockchain-node.md)
+- See [Miner Documentation](../mining/README.md)
 
 ## Verifying Receipts
 

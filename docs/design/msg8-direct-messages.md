@@ -1,5 +1,7 @@
 # MSG-8 — encrypted direct messages on the chain (design note, Phase 0)
 
+> **Status:** Draft for director review
+
 Status: **draft for director review**. Written from a read-only audit of
 `origin/main` (MSG-1, MSG-2, MSG-FIX-1/2/3 and MSG-4/4b all landed).
 Builds on `msg1-onchain-messaging.md` and `msg2-votes-moderation.md`.

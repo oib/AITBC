@@ -7,53 +7,46 @@ The AITBC test suite has been refactored to eliminate the shell script smell and
 ### **Basic Usage**
 
 ```bash
-# Run all fast tests (default)
+# Run the full suite (`slow` is a marker, not auto-deselected)
 pytest
 
-# Run with the convenient test runner
-python -m pytest   # no tests/test_runner.py exists — pytest is the runner
-
-# Run all tests including slow ones
-python -m pytest   # no tests/test_runner.py exists — pytest is the runner --all
+# Skip slow tests
+pytest -m "not slow"
 
 # Run with coverage
-python -m pytest   # no tests/test_runner.py exists — pytest is the runner --coverage
+pytest --cov=aitbc_cli --cov-report=term-missing
 ```
+
+> There is no `tests/test_runner.py` wrapper — `pytest` (or `python -m
+> pytest`) is the runner; the old `run_all_tests.sh` flags map to `-m`
+> marker expressions below.
 
 ### **Test Categories**
 
 ```bash
 # Unit tests only
 pytest -m "unit"
-python -m pytest   # no tests/test_runner.py exists — pytest is the runner --unit
 
 # Integration tests only
 pytest -m "integration"
-python -m pytest   # no tests/test_runner.py exists — pytest is the runner --integration
 
 # CLI tests only
 pytest -m "cli"
-python -m pytest   # no tests/test_runner.py exists — pytest is the runner --cli
 
 # API tests only
 pytest -m "api"
-python -m pytest   # no tests/test_runner.py exists — pytest is the runner --api
 
 # Blockchain tests only
 pytest -m "blockchain"
-python -m pytest   # no tests/test_runner.py exists — pytest is the runner --blockchain
 
 # Slow tests only
 pytest -m "slow"
-python -m pytest   # no tests/test_runner.py exists — pytest is the runner --slow
 
 # Performance tests only
 pytest -m "performance"
-python -m pytest   # no tests/test_runner.py exists — pytest is the runner --performance
 
 # Security tests only
 pytest -m "security"
-python -m pytest   # no tests/test_runner.py exists — pytest is the runner --security
 ```
 
 ### **Advanced Usage**
@@ -65,22 +58,19 @@ pytest apps/coordinator-api/tests/test_main.py
 
 # Run with verbose output
 pytest -v
-python -m pytest   # no tests/test_runner.py exists — pytest is the runner --verbose
 
 # Run with coverage
 pytest --cov=aitbc_cli --cov-report=term-missing
-python -m pytest   # no tests/test_runner.py exists — pytest is the runner --coverage
 
 # List available tests
 pytest --collect-only
-python -m pytest   # no tests/test_runner.py exists — pytest is the runner --list
 
 # Show available markers
 pytest --markers
-python -m pytest   # no tests/test_runner.py exists — pytest is the runner --markers
+```
 
-# Run with specific Python path
-pytest   # no --pythonpath flag exists; tests/conftest.py inserts sys.path entries
+> There is no `--pythonpath` flag — `tests/conftest.py` inserts `sys.path`
+> entries, so plain `pytest` discovers everything in `testpaths`.
 
 # Run with custom options
 pytest -v --tb=short --disable-warnings
@@ -109,13 +99,16 @@ The test suite uses the following markers to categorize tests:
 
 The test suite automatically discovers tests in these directories:
 
-- `tests/` - Main test directory
+- `tests/` - Main test directory (incl. `tests/unit`, `tests/integration`, `tests/e2e`, ...)
 - `apps/*/tests/` - Application tests
 - `cli/tests/` - CLI tests
-- `contracts/test/` - Smart contract tests
-- `packages/*/tests/` - Package tests
+- `packages/py/*/tests` - Package tests
 
-> Actual `testpaths` in `pyproject.toml`: `packages/py/*/tests` + the repo test dirs — `contracts/test/` does not exist (Solidity tests are `contracts/governance/test/*.t.sol`).
+> Actual `testpaths` in `pyproject.toml` name `tests` plus specific `tests/*`
+> subdirs and most `apps/*/tests` dirs — `contracts/test/` does not exist
+> (Solidity tests are `contracts/governance/test/*.t.sol`), and not every
+> `apps/*/tests` dir is listed; check `pyproject.toml` for the authoritative
+> set.
 
 ## 🔧 Configuration
 
@@ -205,8 +198,6 @@ python -c "import coverage; print(coverage.Coverage().source)"
 
 ```bash
 pytest
-# or
-python -m pytest   # no tests/test_runner.py exists — pytest is the runner
 ```
 
 ## 🎯 Best Practices
@@ -253,7 +244,7 @@ pytest tests/cli/test_agent_cli.py -v
 pytest --cov=aitbc_cli --cov-report=term-missing
 
 # Run tests before committing
-python -m pytest   # no tests/test_runner.py exists — pytest is the runner --coverage
+pytest --cov=aitbc_cli --cov-report=term-missing
 ```
 
 > **Copied or exported trees need `.git`.** Guards and audit tests enumerate

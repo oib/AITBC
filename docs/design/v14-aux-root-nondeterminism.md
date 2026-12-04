@@ -1,5 +1,7 @@
 # v14 aux-root nondeterminism — apply-time volatile columns fork the committed fingerprint
 
+> **Status:** Confirmed live defect (bc-2, 28 Oct) — remediation pending (candidate v18); LIQUIDITY_*/BOND_* + `/v1/staking/*` STAKE_* unsealable meanwhile
+
 **Status:** Open — confirmed live consensus defect (bc-2, 28 Oct 2026);
 remediation pending operator decision — fix apply-time determinism behind a
 new version height (candidate v18), vs formally waive LIQUIDITY_\*/BOND_\*

@@ -121,23 +121,19 @@ curl http://localhost:8202/health
 
 ### Key Metrics
 
-- `poa_proposer_running` — 1 if proposer is active
+- `blocks_proposed_total` — Total blocks proposed (rate ≈ production liveness; there is no `*_running` gauge)
 - `chain_head_height` — Current block height
 - `mempool_size` — Pending transactions
-- `circuit_breaker_state` — 0=closed, 1=open
 - `rpc_requests_total` — Total RPC requests
+- `rpc_server_errors_total` / `rpc_client_errors_total` — RPC error counts
 - `rpc_rate_limited_total` — Rate-limited requests
 
 ### Alerting Rules (Prometheus)
 
 ```yaml
 - alert: ProposerDown
-  expr: poa_proposer_running == 0
-  for: 1m
-
-- alert: CircuitBreakerOpen
-  expr: circuit_breaker_state == 1
-  for: 30s
+  expr: rate(blocks_proposed_total[5m]) == 0
+  for: 2m
 
 - alert: HighErrorRate
   expr: rate(rpc_server_errors_total[5m]) > 0.1
@@ -146,7 +142,7 @@ curl http://localhost:8202/health
 
 ## Troubleshooting
 
-- **Proposer not producing blocks**: Check `poa_proposer_running` metric, review logs for DB errors
+- **Proposer not producing blocks**: Check `blocks_proposed_total` rate and `poa_last_block_interval_seconds`, review logs for DB errors
 - **Rate limiting**: Increase `max_requests` in middleware or add IP allowlist
 - **DB locked**: Switch to `MEMPOOL_BACKEND=database` for separate mempool DB
 - **Sync failures**: Check `TRUSTED_PROPOSERS` config, verify peer connectivity

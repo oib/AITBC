@@ -1,5 +1,7 @@
 # Shared transfer ledger — `cross_chain_transfer` (#696)
 
+> **Status:** Decided — ledger routes hosted inside the designated rpc (hub prod, hub1 dev); no new unit (Refs #696); implementation pending
+
 > **Status: DECIDED — hub-rpc-hosted ledger service; ready for
 > implementation. Production target: hub's `aitbc-blockchain-rpc`
 > (port 8202). Dev/testing deployment: hub1.**

@@ -1,5 +1,7 @@
 # BNT-1 — protocol transfers that cannot seal at v9
 
+> **Status:** Audit + options paper; BNT-2 took option 3, v17 resolution implemented (staking + bounty)
+
 **Status:** audit + options paper; no consensus code. BNT-2 (operator
 decision 2026-10-12) took option 3 — the five RPC surfaces refuse up front
 with HTTP 410 (the HTLC mutators raise `RetiredProtocolTransfer`) and the

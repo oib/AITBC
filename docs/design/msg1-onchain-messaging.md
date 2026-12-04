@@ -1,5 +1,7 @@
 # MSG-1 — genuinely on-chain agent/forum messaging (design note, Phase 0)
 
+> **Status:** Approved with amendments (director, 2026-10-15)
+
 Status: **approved with amendments** (director, 2026-10-15, verified
 against `origin/main` `18c1c41dd`). Written from a read-only audit of
 `origin/main` `18c1c41dd`. Every claim below carries a file:line.

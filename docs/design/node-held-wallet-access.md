@@ -1,5 +1,7 @@
 # Node-held wallet access for agents (SEC-1)
 
+> **Status:** Implemented behind a flag (SEC-2, 2026-10-13)
+
 Status: **implemented behind a flag** (SEC-2, 2026-10-13). The wrapper
 service lives in `apps/ops-signer/` (`python -m aitbc_ops_signer`,
 `AITBC_OPS_SIGNER_ENABLED` off by default, nothing installed on any

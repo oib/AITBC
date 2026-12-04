@@ -1,5 +1,7 @@
 # Block-scoped `Account` state (DEV-3)
 
+> **Status:** Implemented as the v26 rung (#2186, dormant at `STATE_TRANSITION_V26_HEIGHT`); premise-check reference for arming
+
 Status: **implemented as the v26 rung** (#2186) — dormant at
 `state_transition_v26_height` (unset = unarmed). This document designed
 the move from env-flag semantics to a block-version property; the design

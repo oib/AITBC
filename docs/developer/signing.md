@@ -7,7 +7,9 @@ produce the same signatures by hand.
 
 All signing uses **secp256k1** keys (the same curve as Ethereum). The
 private key is the hex-encoded key of your AITBC wallet — export it with
-`aitbc wallet export --name <wallet>` or read it from the wallet file the
+`aitbc wallet --wallet-name <name> export --destination <path>` (the
+`--wallet-name` group option selects the wallet; `export` writes the active
+wallet's file) or read it from the wallet file the
 CLI created (`~/.aitbc/wallets/<name>.json`). Never commit it.
 
 The primitives live in the `aitbc` package (installed by `pip install -e .`):
