@@ -1,7 +1,9 @@
 # Unexercised CLI options — canonical list
 
-Generated from the OPTION-DOCS-1 census on the current main (regenerate with
-`scripts/dev/gen_option_coverage.py`; this file is the row-citation source).
+Snapshot from the OPTION-DOCS-1 census — a dated record kept as the
+row-citation source for scenario coverage rows. The live coverage tooling
+is `scripts/ops/option-coverage.py` (writes the staging progress report);
+this file is not auto-regenerated.
 
 Legend: 🔒 = secret-value flag, intentionally unexercised.
 **1 non-secret unexercised, 120 secret-excluded.**

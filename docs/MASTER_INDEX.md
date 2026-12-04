@@ -46,7 +46,6 @@ docs/
 ├── troubleshooting/
 ├── ui/
 ├── web/
-├── CHANGELOG.md
 ├── cli-option-uncovered.md
 ├── CONTRIBUTING.md
 ├── DESIGN_CYCLE.md
@@ -59,7 +58,7 @@ docs/
 ## Directory stats
 
 - **Top-level directories**: 36
-- **Markdown files under docs/**: 1485
+- **Markdown files under docs/**: 1486
 
 | Directory | Files | Description |
 |---|---|---|
@@ -70,8 +69,8 @@ docs/
 | [api](api/) | 7 | API integration, usage docs, and generated OpenAPI specs |
 | [apps](apps/) | 15 | Application catalog and per-app landing pages |
 | [architecture](architecture/) | 13 | System architecture and design patterns |
-| [archive](archive/) | 74 | Historical documents and archive |
-| [audit](audit/) | 2 | Documentation audit and refresh status |
+| [archive](archive/) | 77 | Historical documents and archive |
+| [audit](audit/) | 1 | Documentation audit and refresh status |
 | [blockchain](blockchain/) | 16 | Blockchain node, consensus, networking |
 | [ci-cd](ci-cd/) | 1 | CI/CD pipeline and operations |
 | [cli](cli/) | 607 | Command-line interface reference |
@@ -108,7 +107,6 @@ docs/
 - [CLI README](cli/README.md)
 - [Service ports reference](reference/SERVICE_PORTS.md)
 - [Release status](releases/STATUS.md)
-- [Docs refresh audit](audit/DOCS_REFRESH_AUDIT.md)
 
 ## Referenced by
 
@@ -116,7 +114,6 @@ Inbound markdown links per document (top referrers).
 
 | Document | Referenced by |
 |---|---|
-| [CHANGELOG.md](CHANGELOG.md) | [README.md](README.md) |
 | [CONTRIBUTING.md](CONTRIBUTING.md) | [ci-cd/README.md](ci-cd/README.md), [development/1_overview.md](development/1_overview.md), [reference/faq.md](reference/faq.md) |
 | [DESIGN_CYCLE.md](DESIGN_CYCLE.md) | [README.md](README.md), [architecture/1_system-flow.md](architecture/1_system-flow.md), [scenarios/17_governance_voting.md](scenarios/17_governance_voting.md), +7 more |
 | [FEATURES.md](FEATURES.md) | [README.md](README.md), [reference/feature-scenario-record-mesh.md](reference/feature-scenario-record-mesh.md) |
@@ -205,6 +202,8 @@ Inbound markdown links per document (top referrers).
 | [architecture/edge_gpu_setup.md](architecture/edge_gpu_setup.md) | [architecture/2_components-overview.md](architecture/2_components-overview.md), [architecture/README.md](architecture/README.md), [features/8-edge-gpu.md](features/8-edge-gpu.md) |
 | [architecture/money-types-and-the-signature-boundary.md](architecture/money-types-and-the-signature-boundary.md) | [architecture/README.md](architecture/README.md) |
 | [architecture/route_security_matrix.md](architecture/route_security_matrix.md) | [features/10-security.md](features/10-security.md) |
+| [archive/CHANGELOG.md](archive/CHANGELOG.md) | [README.md](README.md) |
+| [archive/README.md](archive/README.md) | [archive/contracts/PNPM_SETUP.md](archive/contracts/PNPM_SETUP.md), [archive/scenarios/08_market_bidding.md](archive/scenarios/08_market_bidding.md), [archive/scenarios/14_staking_basics.md](archive/scenarios/14_staking_basics.md) |
 | [archive/agent/blockchain/staking.md](archive/agent/blockchain/staking.md) | [agent/README.md](agent/README.md), [agent/blockchain/overview.md](agent/blockchain/overview.md), [reference/faq.md](reference/faq.md) |
 | [archive/agents/AGENT_COMMUNICATION.md](archive/agents/AGENT_COMMUNICATION.md) | [releases/2026/versions/v0.4/v0.4.6_changelog.md](releases/2026/versions/v0.4/v0.4.6_changelog.md) |
 | [archive/agents/AGENT_WORKFLOWS.md](archive/agents/AGENT_WORKFLOWS.md) | [releases/2026/versions/v0.4/v0.4.6_changelog.md](releases/2026/versions/v0.4/v0.4.6_changelog.md) |
@@ -223,6 +222,7 @@ Inbound markdown links per document (top referrers).
 | [archive/architecture/7_wallet.md](archive/architecture/7_wallet.md) | [architecture/2_components-overview.md](architecture/2_components-overview.md), [features/9-wallet.md](features/9-wallet.md) |
 | [archive/architecture/9_full-technical-reference.md](archive/architecture/9_full-technical-reference.md) | [architecture/README.md](architecture/README.md) |
 | [archive/architecture/agent-service-di-architecture.md](archive/architecture/agent-service-di-architecture.md) | [README.md](README.md) |
+| [archive/audit/DOCS_REFRESH_AUDIT.md](archive/audit/DOCS_REFRESH_AUDIT.md) | [README.md](README.md) |
 | [archive/cli/CLI_ARCHITECTURE.md](archive/cli/CLI_ARCHITECTURE.md) | — |
 | [archive/cli/DISABLED_COMMANDS_CLEANUP.md](archive/cli/DISABLED_COMMANDS_CLEANUP.md) | — |
 | [archive/contracts/HARDHAT_VERSION_INVESTIGATION.md](archive/contracts/HARDHAT_VERSION_INVESTIGATION.md) | [contracts/README.md](contracts/README.md) |
@@ -279,7 +279,6 @@ Inbound markdown links per document (top referrers).
 | [archive/testing/e2e-test-environment.md](archive/testing/e2e-test-environment.md) | [archive/testing/e2e-test-execution.md](archive/testing/e2e-test-execution.md) |
 | [archive/testing/e2e-test-execution.md](archive/testing/e2e-test-execution.md) | [archive/testing/e2e-test-environment.md](archive/testing/e2e-test-environment.md) |
 | [archive/testing/staking_test_plan.md](archive/testing/staking_test_plan.md) | [README.md](README.md) |
-| [audit/DOCS_REFRESH_AUDIT.md](audit/DOCS_REFRESH_AUDIT.md) | [README.md](README.md) |
 | [audit/markdown-inventory-schema.md](audit/markdown-inventory-schema.md) | [README.md](README.md), [meta/writing-docs.md](meta/writing-docs.md) |
 | [blockchain/0_readme.md](blockchain/0_readme.md) | [architecture/2_components-overview.md](architecture/2_components-overview.md), [development/5_developer-guide.md](development/5_developer-guide.md), [features/1-blockchain-core.md](features/1-blockchain-core.md) |
 | [blockchain/10_api-blockchain.md](blockchain/10_api-blockchain.md) | [blockchain/README.md](blockchain/README.md), [features/1-blockchain-core.md](features/1-blockchain-core.md) |
@@ -1482,7 +1481,7 @@ Inbound markdown links per document (top referrers).
 | [releases/MAINTENANCE.md](releases/MAINTENANCE.md) | — |
 | [releases/README.md](releases/README.md) | [development/TYPE_CHECKING.md](development/TYPE_CHECKING.md), [getting-started/free-ait.md](getting-started/free-ait.md), [governance/README.md](governance/README.md) |
 | [releases/RELEASE_PREP.md](releases/RELEASE_PREP.md) | — |
-| [releases/STATUS.md](releases/STATUS.md) | [README.md](README.md), [apps/README.md](apps/README.md), [architecture/bridge-threat-model.md](architecture/bridge-threat-model.md), +4 more |
+| [releases/STATUS.md](releases/STATUS.md) | [README.md](README.md), [apps/README.md](apps/README.md), [architecture/bridge-threat-model.md](architecture/bridge-threat-model.md), +3 more |
 | [scenarios/01_wallet_basics.md](scenarios/01_wallet_basics.md) | [cli/commands/agent-staking-add.md](cli/commands/agent-staking-add.md), [cli/commands/agent-staking-claim.md](cli/commands/agent-staking-claim.md), [cli/commands/agent-staking-complete.md](cli/commands/agent-staking-complete.md), +23 more |
 | [scenarios/02_transaction_sending.md](scenarios/02_transaction_sending.md) | [cli/commands/transactions-send.md](cli/commands/transactions-send.md), [reference/feature-scenario-record-mesh.md](reference/feature-scenario-record-mesh.md), [reference/record-types.md](reference/record-types.md), +4 more |
 | [scenarios/03_genesis_deployment.md](scenarios/03_genesis_deployment.md) | [scenarios/02_transaction_sending.md](scenarios/02_transaction_sending.md), [scenarios/04_messaging_basics.md](scenarios/04_messaging_basics.md), [scenarios/05_island_creation.md](scenarios/05_island_creation.md), +1 more |
