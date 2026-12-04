@@ -67,9 +67,17 @@ If you are developing with AITBC:
 getting-started/
 ├── README.md (this file)
 ├── SETUP.md (quick reference)
+├── UPDATE.md (upgrading an existing install)
 ├── open-island.md (open island testing)
 ├── ait-value-model.md
 ├── unit-system.md
+├── free-ait.md (welcome/faucet AIT)
+├── node-quickstart.md (follower/customer node)
+├── setup-configuration.md
+├── setup-reference.md
+├── setup-security.md
+├── setup-service-selection.md (BLOCKCHAIN_MODE × MARKET_ROLE matrix)
+├── setup-subscription.md
 ├── installation/ (installation guides)
 │   ├── prerequisites.md
 │   ├── quick-start.md

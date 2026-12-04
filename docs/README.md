@@ -97,14 +97,14 @@ Operator procedures for the live fleet:
   a counter change (`prometheus metric`) with the unit's journal lines
   (`system logs --since/--grep`).
 - [Manual escrow refund](ops/manual-refund-runbook.md) — the operator path
-- [Proposer failover runbook](ops/proposer-failover-runbook.md) — promoting
-  hub1 to hub/proposer: PBFT 3-of-4 rules, promote/revert steps, and the
-  typed-line drill plan
-- [Failover runbook](ops/failover-runbook.md) — the hub→hub1 public
-  read-path flip rehearsed in drill R6: preconditions, staging, flip, hold,
-  readback, revert, and what it deliberately does not move
   for refunding a still-held escrow (no auto-refund sweeper): refundable
   states, the admin refund call, pre-checks, and the double-settlement stop.
+- [Proposer failover runbook](ops/proposer-failover-runbook.md) — promoting
+  hub1 to hub/proposer: PBFT 3-of-4 rules, promote/revert steps, and the
+  typed-line drill plan.
+- [Failover runbook](ops/failover-runbook.md) — the hub→hub1 public
+  read-path flip rehearsed in drill R6: preconditions, staging, flip, hold,
+  readback, revert, and what it deliberately does not move.
 - [Legacy escrow residue payout](ops/legacy-escrow-residue-payout.md) —
   the Option-A batch runbook: one authority-signed ESCROW_RELEASE per
   legacy custody account, paid to the provider in the sealed lock.
@@ -177,7 +177,8 @@ Operator procedures for the live fleet:
 [backend](reference/backend.md).
 Also: [glossary](reference/GLOSSARY.md), [quick reference](reference/QUICK_REFERENCE.md),
 [fleet roles](deployment/fleet-roles.md), [features](FEATURES.md),
-[changelog](CHANGELOG.md), [type checking](development/TYPE_CHECKING.md),
+docs [changelog](CHANGELOG.md) (retired docs-only log — history lives in
+[releases/](releases/)), [type checking](development/TYPE_CHECKING.md),
 [support](support.md).
 
 ## Development
@@ -197,7 +198,8 @@ Testing: [infrastructure](testing/test-infrastructure.md),
 [coverage requirements](testing/TEST_COVERAGE_REQUIREMENTS.md),
 [usage guide](testing/USAGE_GUIDE.md),
 [staking test plan](archive/testing/staking_test_plan.md).
-Docs standards live under [meta](meta/guides.md); UI notes in
+Docs standards live under [meta](meta/README.md) — start with
+[writing-docs](meta/writing-docs.md); UI notes in
 [theming](ui/theming.md).
 
 ## Services and components
@@ -269,6 +271,11 @@ market, and CLI services are implemented and run on the public island at
 ## Navigation
 
 - [Master Index](MASTER_INDEX.md) — directory and key file catalog
+- [Writing docs](meta/writing-docs.md) — placement rules (product repo vs
+  `aitbc-ops` vs IDE workspace), lifecycle classes, and where new docs go
+- [Markdown inventory](audit/markdown-inventory.jsonl) — census of every
+  Markdown-like file with lifecycle class and placement-review flags
+  (schema: [audit/markdown-inventory-schema.md](audit/markdown-inventory-schema.md))
 - [Docs refresh audit](audit/DOCS_REFRESH_AUDIT.md) — closed record of the August 2026 refresh (historical)
 - [Service Ports](reference/SERVICE_PORTS.md) — authoritative port reference
 

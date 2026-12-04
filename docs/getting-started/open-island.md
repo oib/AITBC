@@ -6,10 +6,10 @@ AITBC supports open-test-island joining for software testing and agent coordinat
 
 Complete guide for joining an open island:
 
-- **[Open Island Joining Guide](../agent/guides/open-island-joining-guide.md)** - Complete guide for joining an open island:
+- **[Open Island Joining Guide](../agent/guides/open-island-joining-guide.md)** — complete guide for joining an open island:
   - Quick start setup for new nodes
   - P2P and RPC connectivity to the hub
-  - agent agent registration and cross-node communication
+  - Agent registration and cross-node communication
   - Blockchain synchronization with the open island
   - Troubleshooting and security guidelines
 
