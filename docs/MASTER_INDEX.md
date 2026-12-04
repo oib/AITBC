@@ -59,7 +59,7 @@ docs/
 ## Directory stats
 
 - **Top-level directories**: 36
-- **Markdown files under docs/**: 1520
+- **Markdown files under docs/**: 1521
 
 | Directory | Files | Description |
 |---|---|---|
@@ -71,7 +71,7 @@ docs/
 | [apps](apps/) | 15 | Application catalog and per-app landing pages |
 | [architecture](architecture/) | 15 | System architecture and design patterns |
 | [archive](archive/) | 52 | Historical documents and archive |
-| [audit](audit/) | 1 | Documentation audit and refresh status |
+| [audit](audit/) | 2 | Documentation audit and refresh status |
 | [blockchain](blockchain/) | 16 | Blockchain node, consensus, networking |
 | [ci-cd](ci-cd/) | 1 | CI/CD pipeline and operations |
 | [cli](cli/) | 607 | Command-line interface reference |
@@ -258,6 +258,7 @@ Inbound markdown links per document (top referrers).
 | [archive/testing/MICROSERVICES_TESTING_GUIDE.md](archive/testing/MICROSERVICES_TESTING_GUIDE.md) | — |
 | [archive/testing/staking_test_plan.md](archive/testing/staking_test_plan.md) | [README.md](README.md) |
 | [audit/DOCS_REFRESH_AUDIT.md](audit/DOCS_REFRESH_AUDIT.md) | [README.md](README.md) |
+| [audit/markdown-inventory-schema.md](audit/markdown-inventory-schema.md) | [meta/writing-docs.md](meta/writing-docs.md) |
 | [blockchain/0_readme.md](blockchain/0_readme.md) | [architecture/2_components-overview.md](architecture/2_components-overview.md), [development/5_developer-guide.md](development/5_developer-guide.md), [features/1-blockchain-core.md](features/1-blockchain-core.md), +1 more |
 | [blockchain/10_api-blockchain.md](blockchain/10_api-blockchain.md) | [blockchain/0_readme.md](blockchain/0_readme.md), [features/1-blockchain-core.md](features/1-blockchain-core.md) |
 | [blockchain/2_configuration.md](blockchain/2_configuration.md) | [blockchain/0_readme.md](blockchain/0_readme.md), [blockchain/10_api-blockchain.md](blockchain/10_api-blockchain.md), [blockchain/3_operations.md](blockchain/3_operations.md), +4 more |
