@@ -24,6 +24,11 @@ The closed economic loop these plays sit on (tokens → job → GPU → escrow �
 
 > These scenarios replace the retired hermes-era docs. They target the real `aitbc` binary (`aitbc_cli.core.main:main`) and the real `aitbc_agent` SDK (`packages/py/aitbc-agent-sdk/`).
 
+> **Corpus status: frozen evidence.** The numbered plays are a replay/seal
+> evidence corpus — they document what was actually executed and verified.
+> Update a play only with fresh live replay or seal evidence; do not
+> "freshen" steps against unverified behavior (DOCS-MD-RENEWAL-1, #4009).
+
 ### Beginner Scenarios (Single-Feature Focus)
 
 | # | Scenario | Focus | CLI group |
