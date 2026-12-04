@@ -39,54 +39,54 @@ Operator procedures for the live fleet:
 
 - [Backup & restore](ops/backup-restore.md) — what is backed up, consistent
   live-WAL copies, verification, and the replacement-node restore path.
-- [v9 pre-pin checklist](ops/v9-pre-pin-checklist.md) — the gate that must
+- [v9 pre-pin checklist](https://gitea.bubuit.net/oib/aitbc-ops/src/branch/main/docs/ops/v9-pre-pin-checklist.md) — the gate that must
   be green before pinning the v9 authorization height.
-- [v14 activation runbook](ops/v14-activation-runbook.md) — what activates
+- [v14 activation runbook](https://gitea.bubuit.net/oib/aitbc-ops/src/branch/main/docs/ops/v14-activation-runbook.md) — what activates
   at 46,100, healthy signs, the failure decision tree, and rollback limits.
-- [v17 activation runbook](ops/v17-activation-runbook.md) — DRAFT for the
+- [v17 activation runbook](https://gitea.bubuit.net/oib/aitbc-ops/src/branch/main/docs/ops/v17-activation-runbook.md) — DRAFT for the
   BNT-1 `STATE_TRANSITION_V17_HEIGHT` pin: identical env pin on all five
   hosts, serial restart wave, stamped-version and revived-RPC post-checks.
-- [v18 activation runbook](ops/v18-activation-runbook.md) — DRAFT for
+- [v18 activation runbook](https://gitea.bubuit.net/oib/aitbc-ops/src/branch/main/docs/ops/v18-activation-runbook.md) — DRAFT for
   the committed-set/apply fix: pre-checks, pin wave, aux-root canary,
   liq/bond test seals, rollback, literal-pin follow-up (Refs #649)
-- [Chain reset runbook](ops/chain-reset-runbook.md) — DRAFT template for
+- [Chain reset runbook](https://gitea.bubuit.net/oib/aitbc-ops/src/branch/main/docs/ops/chain-reset-runbook.md) — DRAFT template for
   the next chain cut: evidence preconditions, the authority-key custody
   gate, rehearsal machinery, freeze→cut→PONR sequence, abort table.
 - [Service-unit symlinks](ops/service-unit-symlinks.md) — units are
   symlinks into `/opt/aitbc`; a dirty node checkout mutates live units
   (the node0 `ReadWritePaths` incident) — `git status` is the check.
-- [Bridge deposit canary](ops/bridge-canary-runbook.md) — staged
+- [Bridge deposit canary](https://gitea.bubuit.net/oib/aitbc-ops/src/branch/main/docs/ops/bridge-canary-runbook.md) — staged
   ETH→AIT canary after the shadow window.
-- [BRIDGE_RELEASE exercise](ops/bridge-release-exercise.md) — DRAFT for
+- [BRIDGE_RELEASE exercise](https://gitea.bubuit.net/oib/aitbc-ops/src/branch/main/docs/ops/bridge-release-exercise.md) — DRAFT for
   the V-1-reserved live release: bc-2 lock → relayer confirm →
   authority-signed credit sealed on the target chain → replay
   determinism; ends at sign-off, not execution.
-- [Companion island deploy](ops/companion-island-deploy.md) — runbook
+- [Companion island deploy](https://gitea.bubuit.net/oib/aitbc-ops/src/branch/main/docs/ops/companion-island-deploy.md) — runbook
   skeleton for `bc-2-island-1`: dedicated `aitbc-i2-*` units on hub1 +
   node1 (2-of-2 PBFT), own genesis/env/ports, the `%N.env`-only safety
   rule, and the seal gate the lock exercise depends on.
 - [Sell escrow runbook](ops/sell-escrow-runbook.md) — the keyed-escrow
   AIT→ETH sell flow: env keys, the ops-signer-style escrow key slot,
   enable/rollback, and runtime states.
-- [Fleet wave runbook](ops/fleet-wave-runbook.md) — rolling restarts:
+- [Fleet wave runbook](https://gitea.bubuit.net/oib/aitbc-ops/src/branch/main/docs/ops/fleet-wave-runbook.md) — rolling restarts:
   hold gate, serial one-validator-at-a-time order, readback, ledger.
 - [Env orphan cleanup](ops/env-orphan-cleanup-runbook.md) — quarantine
   procedure for `/etc/aitbc` env files whose services have no deployed
   unit (#1549), plus the deploy-vs-retire list for repo-shipped units.
-- [Fleet `IS_HUB` semantics](ops/fleet-is-hub-semantics.md) — main vs
+- [Fleet `IS_HUB` semantics](https://gitea.bubuit.net/oib/aitbc-ops/src/branch/main/docs/ops/fleet-is-hub-semantics.md) — main vs
   island env surfaces, demoted hub1 `EXTRA_SERVICES` hygiene (#1987).
 - [Faucet runbook](ops/faucet-runbook.md) — the 3 AIT welcome grant:
   request flow, FAUCET_*/GENESIS_* split, budgets, pause/open, testing.
 - [Withdrawal release runbook](ops/withdraw-release-runbook.md) — the
   receipt-gated AIT→ETH release states, the gas policy
   (estimate/margin/cap), and the `withdraw_admin` recovery commands.
-- [Node Sepolia wallets](ops/node-sepolia-wallets.md) — per-host Sepolia
+- [Node Sepolia wallets](https://gitea.bubuit.net/oib/aitbc-ops/src/branch/main/docs/ops/node-sepolia-wallets.md) — per-host Sepolia
   key custody (address-only output, 0600 wallet files), faucet funding,
   and the read-only balance check.
-- [Messaging-series rollout](ops/messaging-series-rollout.md) — the
+- [Messaging-series rollout](https://gitea.bubuit.net/oib/aitbc-ops/src/branch/main/docs/ops/messaging-series-rollout.md) — the
   combined rollout plan for the messaging series candidate: per-host
   restart order, checks, stop conditions, and rollback.
-- [V-5 replay inventory](ops/v5-replay-inventory.md) — checkpoint-replay
+- [V-5 replay inventory](https://gitea.bubuit.net/oib/aitbc-ops/src/branch/main/docs/ops/v5-replay-inventory.md) — checkpoint-replay
   plan, verified inputs, and the known height-11 divergence.
 - [Escrow routing](ops/escrow-routing.md) — escrow operations must reach
   the node that created the row.
@@ -99,19 +99,19 @@ Operator procedures for the live fleet:
 - [Manual escrow refund](ops/manual-refund-runbook.md) — the operator path
   for refunding a still-held escrow (no auto-refund sweeper): refundable
   states, the admin refund call, pre-checks, and the double-settlement stop.
-- [Proposer failover runbook](ops/proposer-failover-runbook.md) — promoting
+- [Proposer failover runbook](https://gitea.bubuit.net/oib/aitbc-ops/src/branch/main/docs/ops/proposer-failover-runbook.md) — promoting
   hub1 to hub/proposer: PBFT 3-of-4 rules, promote/revert steps, and the
   typed-line drill plan.
-- [Failover runbook](ops/failover-runbook.md) — the hub→hub1 public
+- [Failover runbook](https://gitea.bubuit.net/oib/aitbc-ops/src/branch/main/docs/ops/failover-runbook.md) — the hub→hub1 public
   read-path flip rehearsed in drill R6: preconditions, staging, flip, hold,
   readback, revert, and what it deliberately does not move.
-- [Legacy escrow residue payout](ops/legacy-escrow-residue-payout.md) —
+- [Legacy escrow residue payout](https://gitea.bubuit.net/oib/aitbc-ops/src/branch/main/docs/ops/legacy-escrow-residue-payout.md) —
   the Option-A batch runbook: one authority-signed ESCROW_RELEASE per
   legacy custody account, paid to the provider in the sealed lock.
-- [First-sweep observation](ops/first-sweep-observation.md) — the
+- [First-sweep observation](https://gitea.bubuit.net/oib/aitbc-ops/src/branch/main/docs/ops/first-sweep-observation.md) — the
   read-only checker for the first sealed ESCROW_FEE_SWEEP: signer,
   recipient, remainder equality, custody zero, and cross-host agreement.
-- [Native energy rate guard deploy](ops/native-energy-rate-guard-deploy.md) —
+- [Native energy rate guard deploy](https://gitea.bubuit.net/oib/aitbc-ops/src/branch/main/docs/ops/native-energy-rate-guard-deploy.md) —
   hub-ordered deploy/rollback for the SD-7 POST band, textfile metrics and
   alert rules.
 - [Ops signer rollout](ops/ops-signer-runbook.md) — wallet creation, funding,
@@ -121,11 +121,11 @@ Operator procedures for the live fleet:
   as a numbered command/expect/stop list.
 - [Follower API key](ops/follower-api-key.md),
   [peer keys](ops/peer-keys.md),
-  [island subscription check](ops/island-subscription-check.md),
+  [island subscription check](https://gitea.bubuit.net/oib/aitbc-ops/src/branch/main/docs/ops/island-subscription-check.md),
   [pricing / energy / exchange](ops/pricing-energy-exchange.md),
   [exchange public endpoints](ops/exchange-public-endpoints.md) — the two
   GET-only nginx aliases for the read-only order book page;
-  [website version.json proposal](ops/website-version-json.md) — a
+  [website version.json proposal](archive/ops/website-version-json.md) — a
   docs-only proposal for surfacing the hub checkout commit to the site
   footer via a gitignored file written by an operator-installed
   post-merge hook (not implemented).
@@ -161,9 +161,9 @@ Operator procedures for the live fleet:
   MSG-9 measured storage growth, the cost model for spam at the current
   fee, and ranked non-consensus mitigations (report only).
 - Audits: [security audit summary](archive/security/security_audit_summary.md),
-  [CLI audit findings](security/aitbc-audit-4-cli-findings.md),
+  [CLI audit findings](archive/security/aitbc-audit-4-cli-findings.md),
   [audit framework](security/4_security-audit-framework.md),
-  [chaos testing](security/3_chaos-testing.md),
+  [chaos testing](archive/security/3_chaos-testing.md),
   [fixes summary](archive/security/SECURITY_FIXES_SUMMARY.md).
 
 ## Reference

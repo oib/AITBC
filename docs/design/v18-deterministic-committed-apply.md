@@ -174,7 +174,7 @@ branch is unreachable on replay but must exist for safety.
   `account` rows and `compute_state_root_full`, never the committed
   surface, and pinned `block_version=9`).
 - [ ] Activation runbook drafted following
-  [v17-activation-runbook.md](../ops/v17-activation-runbook.md) before the
+  [v17-activation-runbook.md](https://gitea.bubuit.net/oib/aitbc-ops/src/branch/main/docs/ops/v17-activation-runbook.md) before the
   height is scheduled.
 
 ## Related
@@ -189,5 +189,5 @@ branch is unreachable on replay but must exist for safety.
   design whose committed set v18 re-scopes.
 - [v1-v9-live-exercise-waivers.md](../decisions/v1-v9-live-exercise-waivers.md) —
   sweep table recording the bc-2 incident.
-- [v17-activation-runbook.md](../ops/v17-activation-runbook.md) — the
+- [v17-activation-runbook.md](https://gitea.bubuit.net/oib/aitbc-ops/src/branch/main/docs/ops/v17-activation-runbook.md) — the
   rollout procedure the v18 activation will follow.

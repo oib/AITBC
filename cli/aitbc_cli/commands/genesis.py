@@ -77,13 +77,13 @@ def init(
     a bc-2 node would not accept (no canonical state_root or
     bridge-validator digest). It now refuses before reading or writing any
     file. The only builder is apps/blockchain-node/src/aitbc_chain/
-    genesis_builder.py, driven by scripts/ops/build-genesis.py — see
-    docs/deployment/bc2-consumers.md.
+    genesis_builder.py, driven by scripts/ops/build-genesis.py — the
+    bc-2 consumers table lives in the companion aitbc-ops repo.
     """
     error(
         "genesis init is retired: it cannot produce the canonical bc-2 "
         "genesis. The only builder is scripts/ops/build-genesis.py "
-        "(see docs/deployment/bc2-consumers.md)"
+        "(see bc2-consumers.md in the companion aitbc-ops repo)"
     )
     ctx.exit(1)
     # Auto-detect chain_id from config if not provided

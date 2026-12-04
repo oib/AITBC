@@ -51,7 +51,6 @@ docs/features/1-blockchain-core.md:Register Subscription  # no evidence token in
 docs/features/1-blockchain-core.md:Heartbeat  # no evidence token in row
 docs/features/1-blockchain-core.md:Get Lease Status  # no evidence token in row
 docs/features/1-blockchain-core.md:Get Subscribers  # no evidence token in row
-docs/features/10-security.md:Secret Expiration  # no evidence token in row
 docs/features/10-security.md:Secret Rotation  # no evidence token in row
 docs/features/10-security.md:Encryption Key Rotation  # no evidence token in row
 docs/features/10-security.md:Private Key Validation  # no evidence token in row
@@ -107,7 +106,6 @@ docs/features/12-infrastructure.md:Production Architecture  # no evidence token 
 docs/features/12-infrastructure.md:Genesis Generation  # no evidence token in row
 docs/features/12-infrastructure.md:Virtual Environment  # no evidence token in row
 docs/features/12-infrastructure.md:Runtime Directories  # no evidence token in row
-docs/features/12-infrastructure.md:Logs Organization  # no evidence token in row
 docs/features/12-infrastructure.md:Network Security  # no evidence token in row
 docs/features/12-infrastructure.md:Microservices Migration  # no evidence token in row
 docs/features/12-infrastructure.md:Health Checks  # no evidence token in row

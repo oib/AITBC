@@ -1,6 +1,6 @@
 [Unit]
 Description=AITBC nightly backup restore-verification
-Documentation=https://github.com/oib/AITBC/blob/main/docs/ops/backup-assurance.md
+Documentation=https://gitea.bubuit.net/oib/aitbc-ops
 After=aitbc-backup.service
 # No Wants=/Requires= on aitbc-backup.service (#2933): pulling it in made
 # every standalone verify fire a redundant full backup that raced the

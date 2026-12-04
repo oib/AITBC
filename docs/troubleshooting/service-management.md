@@ -164,6 +164,22 @@ engine = create_engine(
 0 2 * * * systemctl restart aitbc-coordinator-api
 ```
 
+
+## Market / RPC POST Returns 405 Behind Reverse Proxy
+
+**Symptoms:**
+
+- `POST /rpc/transactions/market` returns `405 Method Not Allowed`
+- Market offers or coin requests submitted over HTTP silently fail
+
+**Cause:** nginx `return 301` on the HTTP→HTTPS redirect makes HTTP clients
+downgrade POST to GET (RFC 7231); the GET then hits the endpoint and gets 405.
+
+**Solution:** use `return 308` (preserves the method), then
+`sudo nginx -t && sudo systemctl reload nginx`.
+
+Verify: `curl -sv -X POST http://<host>/rpc/transactions/market -H "Content-Type: application/json" -d '{}'` should show `HTTP/1.1 308`.
+
 ## See Also
 
 - [Database Issues](database-issues.md) - Database connection and performance issues

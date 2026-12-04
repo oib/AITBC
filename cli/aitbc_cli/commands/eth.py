@@ -31,7 +31,7 @@ RETRIES = 3
 BACKOFF_S = 0.5
 
 # label -> address. This is the single source of truth for the wallet
-# label table; docs/ops/node-sepolia-wallets.md mirrors it.
+# label table; the aitbc-ops repo's ops/node-sepolia-wallets.md mirrors it.
 DEFAULT_WALLETS: list[tuple[str, str]] = [
     ("bridge", "0x310dcE00270D0aC10CAccfBD636Ff07BD5648781"),
     ("bridge-old", "0x09362894C18f7CbCdb85b124ef4c8F63DEC09B32"),

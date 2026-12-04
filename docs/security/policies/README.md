@@ -31,8 +31,8 @@ and security expectations
 
 ## 📦 **Contents**
 
-- **[BRANCH_PROTECTION.md](BRANCH_PROTECTION.md)** - Branch protection policy
-- **[DOTENV_DISCIPLINE.md](DOTENV_DISCIPLINE.md)**
+- **[BRANCH_PROTECTION.md](../../archive/security/BRANCH_PROTECTION.md)** - Branch protection policy
+- **[DOTENV_DISCIPLINE.md](../../archive/security/DOTENV_DISCIPLINE.md)**
   Environment file handling discipline
 
 ---

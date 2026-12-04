@@ -181,7 +181,7 @@ preimage), so it needs a version gate, same shape as v14–v17:
   ever sealed at v14+, so nothing historical depends on the volatile path;
   the gate exists so a mixed-version fleet never disagrees. Fleet pin and
   `fleet-config-check.sh` watch per the v17 rollout
-  ([v17-activation-runbook.md](../ops/v17-activation-runbook.md)).
+  ([v17-activation-runbook.md](https://gitea.bubuit.net/oib/aitbc-ops/src/branch/main/docs/ops/v17-activation-runbook.md)).
 - **Regression pin** — the cross-DB `committed_fingerprint` assertion above.
 
 ### And the committed-set re-scope (mechanism 3)
@@ -207,7 +207,7 @@ where" pass before v18 freezes the next set.
 
 > **29 Oct:** all entries below lifted — the v18 deterministic-apply
 > bundle activated cleanly at 9600 (zero divergence); see
-> [v18-activation-runbook](../ops/v18-activation-runbook.md). The
+> [v18-activation-runbook](https://gitea.bubuit.net/oib/aitbc-ops/src/branch/main/docs/ops/v18-activation-runbook.md). The
 > history stays for the record; per-type seals are tracked in the
 > waiver table and coverage ledger.
 
@@ -243,7 +243,7 @@ submitter.
   design the aux-root committed.
 - [v9-unsigned-protocol-transfers.md](v9-unsigned-protocol-transfers.md) —
   BNT-1 → v17, the precedent for a version-gated consensus fix.
-- [chain-reset-runbook.md](../ops/chain-reset-runbook.md) — fork/liveness
+- [chain-reset-runbook.md](https://gitea.bubuit.net/oib/aitbc-ops/src/branch/main/docs/ops/chain-reset-runbook.md) — fork/liveness
   recovery mechanics.
-- [v17-activation-runbook.md](../ops/v17-activation-runbook.md) — the
+- [v17-activation-runbook.md](https://gitea.bubuit.net/oib/aitbc-ops/src/branch/main/docs/ops/v17-activation-runbook.md) — the
   version-gate rollout procedure a v18 activation would follow.

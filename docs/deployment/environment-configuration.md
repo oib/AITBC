@@ -24,7 +24,7 @@ AITBC uses three environment configuration files:
 > `BLOCK_PRODUCTION_CHAINS`, `VALIDATOR_SET`, and live bc-2 proposer
 > keys — loading any of them bleeds bc-2's identity and key material
 > into the island process. See
-> [companion-island-deploy.md](../ops/companion-island-deploy.md).
+> [companion-island-deploy.md](https://gitea.bubuit.net/oib/aitbc-ops/src/branch/main/docs/ops/companion-island-deploy.md).
 
 ## When configuration changes take effect (restart required)
 
@@ -895,10 +895,10 @@ Before starting services, verify:
 - Adding Third Node Guide - Real-world setup example
 - Node Deployment Guide - Infrastructure setup
 - [Blockchain Node Schema](../apps/blockchain-node/SCHEMA.md) - Database schema reference
-- [bc-2 Environment Set](bc2-environment-set.md) - the `bc-2` chain environment-variable set
-- [bc-2 Consumers](bc2-consumers.md) - the `bc-2` cut-day consumer table
+- [bc-2 Environment Set](https://gitea.bubuit.net/oib/aitbc-ops/src/branch/main/docs/deployment/bc2-environment-set.md) - the `bc-2` chain environment-variable set
+- [bc-2 Consumers](https://gitea.bubuit.net/oib/aitbc-ops/src/branch/main/docs/deployment/bc2-consumers.md) - the `bc-2` cut-day consumer table
 - [bc-2 Reset Runbook](bc2-reset-runbook.md) - the `bc-2` reset-day plan (planning only; nothing authorized)
-- [bc-2 Drain Checklist](bc2-drain-checklist.md) - old-chain items to settle or clear before the cut
+- [bc-2 Drain Checklist](https://gitea.bubuit.net/oib/aitbc-ops/src/branch/main/docs/deployment/bc2-drain-checklist.md) - old-chain items to settle or clear before the cut
 - Multi-Node Setup Core - Workflow guide
 
 ---

@@ -341,8 +341,8 @@ def init_db() -> None:
         # B13/BR-6: outbound ETH legs (refunds, withdrawals, gas) — additive
         # table written at the ``from == bridge_eth_address`` scan branch so
         # the reconcile can close the books from the ledger alone instead of
-        # an operator-supplied --onchain document. See
-        # docs/ops/bridge-outbound-ledger-migration-runbook.md.
+        # an operator-supplied --onchain document. See the bridge
+        # outbound-ledger migration runbook in the companion aitbc-ops repo.
         cursor.execute("""
             CREATE TABLE IF NOT EXISTS bridge_outbound (
                 tx_hash       TEXT PRIMARY KEY,

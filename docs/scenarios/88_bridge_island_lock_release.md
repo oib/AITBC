@@ -46,7 +46,7 @@ Context:
   `/opt/aitbc-ops/scripts/ops/bridge-admin.sh`). Nothing in this play moves ETH-side
   money.
 - The governing document is
-  [bridge-release-exercise](../ops/bridge-release-exercise.md): this
+  [bridge-release-exercise](https://gitea.bubuit.net/oib/aitbc-ops/src/branch/main/docs/ops/bridge-release-exercise.md): this
   play authorizes nothing on its own — the runbook's operator sign-off
   governs the live exercise.
 
@@ -267,7 +267,7 @@ sqlite3 /var/lib/aitbc/data/bc-2-island-1/chain.db \
 
 ## Related Resources
 
-- [Bridge release exercise runbook](../ops/bridge-release-exercise.md) — the governing runbook; this play defers to its operator sign-off
+- [Bridge release exercise runbook](https://gitea.bubuit.net/oib/aitbc-ops/src/branch/main/docs/ops/bridge-release-exercise.md) — the governing runbook; this play defers to its operator sign-off
 - [v1–v9 live-exercise waivers](../decisions/v1-v9-live-exercise-waivers.md) — V-1 reserves this one live `BRIDGE_RELEASE` exercise pending operator approval
 - [On-chain record coverage](./README.md#on-chain-record-coverage) — the coverage rows this scenario feeds
 - [Bridge CLI options](./76_bridge_options.md) — the same `aitbc bridge` surface exercised as reads/free refusals
