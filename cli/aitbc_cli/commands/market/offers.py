@@ -960,15 +960,31 @@ def _discover_offer_gpu(gpu: dict[str, Any]) -> None:
 
 
 def _ipfs_public_multiaddr(addrs: list[str]) -> str:
-    """First non-loopback, non-private /ip4/ multiaddr; last addr as fallback."""
+    """Best buyer-dialable multiaddr: public IPv4, then private IPv4, then IPv6.
+
+    Private IPv4 still beats IPv6: on an all-private swarm (sandbox/incus
+    meshes, NATed fleets) every /ip4/ candidate used to be skipped, so the
+    fallback returned an IPv6 ULA addr peers may not dial (#4025).
+    """
+    v4_public: list[str] = []
+    v4_private: list[str] = []
+    v6: list[str] = []
     for addr in addrs:
-        m = re.match(r"/ip4/(\d+\.\d+\.\d+\.\d+)", addr)
-        if not m:
+        m4 = re.match(r"/ip4/(\d+)\.(\d+)\.(\d+)\.(\d+)", addr)
+        if m4:
+            first, second = int(m4.group(1)), int(m4.group(2))
+            if first == 127:
+                continue
+            if first == 10 or (first == 172 and 16 <= second <= 31) or (first == 192 and second == 168):
+                v4_private.append(addr)
+            else:
+                v4_public.append(addr)
             continue
-        first, second = (int(o) for o in m.group(1).split(".")[:2])
-        if first == 127 or first == 10 or (first == 172 and 16 <= second <= 31) or (first == 192 and second == 168):
-            continue
-        return addr
+        if re.match(r"/ip6/(?!::1(?:/|$))", addr):
+            v6.append(addr)
+    for group in (v4_public, v4_private, v6):
+        if group:
+            return group[0]
     return addrs[-1] if addrs else ""
 
 
