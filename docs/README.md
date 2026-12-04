@@ -177,7 +177,7 @@ Operator procedures for the live fleet:
 [backend](reference/backend.md).
 Also: [glossary](reference/GLOSSARY.md), [quick reference](reference/QUICK_REFERENCE.md),
 [fleet roles](deployment/fleet-roles.md), [features](FEATURES.md),
-docs [changelog](CHANGELOG.md) (retired docs-only log — history lives in
+docs [changelog](archive/CHANGELOG.md) (retired docs-only log — history lives in
 [releases/](releases/)), [type checking](development/TYPE_CHECKING.md),
 [support](support.md).
 
@@ -280,7 +280,7 @@ market, and CLI services are implemented and run on the public island at
 - [Markdown inventory](audit/markdown-inventory.jsonl) — census of every
   Markdown-like file with lifecycle class and placement-review flags
   (schema: [audit/markdown-inventory-schema.md](audit/markdown-inventory-schema.md))
-- [Docs refresh audit](audit/DOCS_REFRESH_AUDIT.md) — closed record of the August 2026 refresh (historical)
+- [Docs refresh audit](archive/audit/DOCS_REFRESH_AUDIT.md) — closed record of the August 2026 refresh (historical)
 - [Service Ports](reference/SERVICE_PORTS.md) — authoritative port reference
 
 ---
