@@ -469,6 +469,47 @@ class ChainSettings(ConsensusConfig, InfraConfig, BridgeConfig, SyncConfig, Node
             )
         return self
 
+    @model_validator(mode="after")
+    def _warn_masked_state_transition_pins(self) -> ChainSettings:
+        """Warn when an explicitly pinned rung can never take effect (#3994).
+
+        Pins are cumulative: ``get_block_version_for_height`` returns the
+        highest rung whose height is reached, so a lower pin is masked
+        wherever a higher rung's height is already at or below its own —
+        the #3983 wave pinned V28=46125 while V29=34868 was already live,
+        leaving V28 dead. Only explicitly-set fields are checked: the baked
+        historical defaults (v13/v14 vs the v17/v18 literals) are
+        intentionally superseded and would warn on every start. Warn-only —
+        refusing would break restarts on hosts still carrying masked pins.
+        """
+        import logging
+
+        pinned = {v: getattr(self, f"state_transition_v{v}_height") for v in range(3, 34)}
+        pinned = {v: h for v, h in pinned.items() if h}
+        masked = []
+        for v, height in pinned.items():
+            if f"state_transition_v{v}_height" not in self.model_fields_set:
+                continue
+            covering = [(u, pinned[u]) for u in pinned if u > v and pinned[u] <= height]
+            if covering:
+                u, cover_height = max(covering)
+                masked.append((v, height, u, cover_height))
+        if not masked:
+            return self
+        logger = logging.getLogger(__name__)
+        for v, height, u, cover_height in masked:
+            logger.warning(
+                "STATE_TRANSITION_V%d_HEIGHT=%s is masked by "
+                "STATE_TRANSITION_V%d_HEIGHT=%s: pins are cumulative and the "
+                "highest reached rung wins, so this pin can never take "
+                "effect — remove it or re-pin only the intended rung",
+                v,
+                height,
+                u,
+                cover_height,
+            )
+        return self
+
     @classmethod
     def get_genesis_candidates(cls, chain_id: str) -> list[str]:
         """Get genesis file candidates for a specific chain ID"""
