@@ -52,8 +52,9 @@ curl -X POST http://localhost:8202/rpc/transaction \
 
 ## App-level docs
 
-`docs/blockchain/node` is a symlink into `apps/blockchain-node/docs`
-for app-adjacent documentation shipped with the service source.
+App-adjacent documentation for the blockchain node lives at
+[`docs/apps/blockchain-node/`](../apps/blockchain-node/README.md)
+(schema, observability, and service metadata).
 
 ## Related
 

@@ -176,7 +176,7 @@ Inbound markdown links per document (top referrers).
 | [api/websocket.md](api/websocket.md) | [api/README.md](api/README.md), [api/blockchain/README.md](api/blockchain/README.md), [api/examples/curl-examples.md](api/examples/curl-examples.md), +1 more |
 | [apps/README.md](apps/README.md) | [FEATURES.md](FEATURES.md), [apps/blockchain-node/README.md](apps/blockchain-node/README.md), [infrastructure/SYSTEMD_SERVICES.md](infrastructure/SYSTEMD_SERVICES.md) |
 | [apps/blockchain-event-bridge/blockchain-event-bridge.md](apps/blockchain-event-bridge/blockchain-event-bridge.md) | [apps/README.md](apps/README.md) |
-| [apps/blockchain-node/README.md](apps/blockchain-node/README.md) | — |
+| [apps/blockchain-node/README.md](apps/blockchain-node/README.md) | [blockchain/README.md](blockchain/README.md) |
 | [apps/blockchain-node/SCHEMA.md](apps/blockchain-node/SCHEMA.md) | [database/README.md](database/README.md), [deployment/environment-configuration.md](deployment/environment-configuration.md) |
 | [apps/blockchain-node/observability.md](apps/blockchain-node/observability.md) | [README.md](README.md) |
 | [apps/exchange/exchange-integration.md](apps/exchange/exchange-integration.md) | [README.md](README.md) |
