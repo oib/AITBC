@@ -498,6 +498,11 @@ def _register_trusted_api_key_hosts(config: "CLIConfig") -> "CLIConfig":
                 host = urlparse(value if "://" in value else f"//{value}").hostname
                 if host:
                     hosts.add(host)
+    edge_api_host = getattr(config, "edge_api_host", None)
+    if isinstance(edge_api_host, str) and edge_api_host:
+        host = urlparse(edge_api_host if "://" in edge_api_host else f"//{edge_api_host}").hostname
+        if host:
+            hosts.add(host)
     set_trusted_api_key_hosts(frozenset(hosts))
     return config
 
