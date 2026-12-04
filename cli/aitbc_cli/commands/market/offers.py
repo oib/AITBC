@@ -3,6 +3,7 @@ Market offer commands: list, cancel, status, match, providers, offer
 """
 
 import hashlib
+import ipaddress
 import json
 import re
 import subprocess
@@ -11,7 +12,7 @@ import time
 from datetime import datetime
 from decimal import Decimal
 from typing import Any, cast
-from urllib.parse import quote
+from urllib.parse import quote, urlparse
 
 import click
 from tabulate import tabulate
@@ -1080,12 +1081,54 @@ def _probe_ipfs() -> tuple[int, str]:
         raise click.Abort() from e
 
 
+def _url_hostname(value: str | None) -> str:
+    raw = str(value or "").strip()
+    if not raw:
+        return ""
+    return (urlparse(raw if "://" in raw else f"//{raw}").hostname or "").lower()
+
+
+def _is_ip_host(hostname: str) -> bool:
+    try:
+        ipaddress.ip_address(hostname)
+    except ValueError:
+        return False
+    return True
+
+
+def _configured_shop_public_base(config) -> str:
+    raw = getattr(config, "shop_url", None)
+    if not raw:
+        return ""
+    base = str(raw).strip().rstrip("/")
+    if base.endswith("/v1"):
+        base = base[:-3].rstrip("/")
+    if not base:
+        return ""
+    if "://" not in base:
+        base = f"https://{base}"
+    parsed = urlparse(base)
+    host = (parsed.hostname or "").lower()
+    if (
+        parsed.scheme not in {"http", "https"}
+        or not parsed.netloc
+        or parsed.username
+        or parsed.password
+        or parsed.query
+        or parsed.fragment
+        or host in {"localhost", "127.0.0.1", "::1", "0.0.0.0"}
+    ):
+        logger.warning("Ignoring invalid shop_url for market offer public endpoint: %s", raw)
+        return ""
+    return base
+
+
 def _offer_endpoints(config, service_type: str, ipfs_port: int, ipfs_public_multiaddr: str) -> tuple[str, str]:
     """Public nginx-routed endpoint buyers use + the local loopback endpoint."""
     local_ports = {"ollama": 11434, "whisper": 8110, "ffmpeg": 8230, "ipfs": 0, "hermes": 8270}
     local_port = ipfs_port if service_type == "ipfs" and ipfs_port else local_ports.get(service_type, 8110)
-    hub_hostname = config.hub_discovery_url or "hub.aitbc.invalid"
-    base_domain = hub_hostname.removeprefix("hub.")
+    hub_hostname = _url_hostname(getattr(config, "hub_discovery_url", None)) or "hub.aitbc.invalid"
+    base_domain = "" if _is_ip_host(hub_hostname) else hub_hostname.removeprefix("hub.")
     node_hostname = socket.getfqdn()
     # If FQDN doesn't end with the base domain, construct it from short hostname + base domain
     if base_domain and not node_hostname.endswith(base_domain):
@@ -1093,7 +1136,13 @@ def _offer_endpoints(config, service_type: str, ipfs_port: int, ipfs_public_mult
     # nginx routes: /whisper/ → :8110, /ollama/ → :11434 (see deployment/nginx-aitbc.conf)
     nginx_paths = {"ollama": "ollama", "whisper": "whisper", "ffmpeg": "ffmpeg", "ipfs": "ipfs", "hermes": "hermes"}
     nginx_path = nginx_paths.get(service_type, service_type)
-    public = ipfs_public_multiaddr or f"https://{node_hostname}/{nginx_path}"
+    shop_base = _configured_shop_public_base(config)
+    if ipfs_public_multiaddr:
+        public = ipfs_public_multiaddr
+    elif shop_base:
+        public = f"{shop_base}/{nginx_path}"
+    else:
+        public = f"https://{node_hostname}/{nginx_path}"
     return public, f"http://localhost:{local_port}"
 
 
