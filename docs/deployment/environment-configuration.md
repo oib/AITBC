@@ -623,6 +623,16 @@ under the old, lenient rules so sealed history stays valid.
 > 28 Oct activation wave (`docs/ops/v17-activation-runbook.md`,
 > `docs/ops/v18-activation-runbook.md`).
 
+> **Cumulative pins (#3994)**: the effective rule version at a height is the
+> *highest* rung whose pin is set and ≤ that height
+> (`get_block_version_for_height` scans v33→v3). Rung N already includes
+> every lower rung's rules, so a lower pin is masked — it can never take
+> effect — wherever a higher pin's height is at or below its own (the
+> #3983 wave pinned V28=46125 while V29=34868 was already live). Startup
+> logs a warning for explicitly masked pins; treat per-version pins as one
+> cumulative ladder, not independent switches — pin only the rung you
+> intend to activate and expect lower pins to be informational.
+
 | Height knob | What activates |
 |---|---|
 | `STATE_TRANSITION_V2_HEIGHT` | Block-versioned apply rules (unversioned blocks below it replay as v1). |

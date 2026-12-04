@@ -15,6 +15,25 @@ activate **inside the same consensus transition** — every validator must
 agree or `aux_state_root` diverges (v18 lesson: committed-set changes are
 absolute-pin territory).
 
+## Pinning model — cumulative, not independent (#3994)
+
+`get_block_version_for_height` scans rungs v33→v3 and returns the
+*highest* rung whose `STATE_TRANSITION_V<N>_HEIGHT` is set and ≤ the
+block height. Rung N subsumes every lower rung, so:
+
+- Only the highest reached pin determines the active rule set; lower pins
+  are informational once a higher pin exists at or below their height.
+- A lower pin at/above a higher pin's height is **masked** — it can never
+  take effect (observed live: V28=46125 pinned during the #3983 wave while
+  V29=34868 was already active).
+- Startup logs a `STATE_TRANSITION_V<N>_HEIGHT=... is masked by ...`
+  warning for explicitly pinned masked rungs (warn-only; it never refuses
+  startup). Treat the warning as "this pin is dead config — remove it or
+  confirm the higher pin is the intended activation".
+- When scheduling rung N, check the fleet's existing pins first: if a
+  higher rung is already pinned at or below your target height, rung N is
+  already active — there is nothing to schedule.
+
 ## Pre-activation checklist (all five hosts)
 
 1. Code carrying the rule is on `origin/main` and ff'd fleet-wide —
