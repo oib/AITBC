@@ -1,7 +1,7 @@
 # Sepolia Buy/Sell AIT via the ETH Bridge
 
 **Level**: Operator
-**Prerequisites**: [per-node Sepolia wallets](https://gitea.bubuit.net/oib/aitbc-ops/src/branch/main/docs/ops/node-sepolia-wallets.md)
+**Prerequisites**: per-node Sepolia wallets (`aitbc-ops:docs/ops/node-sepolia-wallets.md`)
 (ETH-1) — a funded `sepolia` wallet file on node0 and/or node2
 **Estimated Time**: 15 minutes per direction, mostly waiting for confirmations
 **Last Updated**: 2026-11-21

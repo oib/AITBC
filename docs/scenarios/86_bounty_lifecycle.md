@@ -179,7 +179,7 @@ aitbc bounty status --bounty-id <bounty_id> --rpc-url "$RPC" --json
 ## Related Resources
 
 - [On-chain record coverage](./README.md#on-chain-record-coverage)
-- [v17 activation runbook](https://gitea.bubuit.net/oib/aitbc-ops/src/branch/main/docs/ops/v17-activation-runbook.md) — gate semantics
+- v17 activation runbook (`aitbc-ops:docs/ops/v17-activation-runbook.md`) — gate semantics
 - [v17 resolution](../design/v9-unsigned-protocol-transfers.md#v17-resolution--option-1-implemented-staking--bounty) — why these types revive
 - [Agent staking lifecycle](./87_agent_staking.md) — same operator-signing machinery
 

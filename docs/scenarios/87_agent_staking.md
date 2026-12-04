@@ -166,7 +166,7 @@ curl -s "$RPC/v1/agent-staking/stake/<stake_id>" | python3 -m json.tool
 - [Bounty lifecycle](./86_bounty_lifecycle.md) — same operator-signing machinery
 - [Scenario 01](./01_wallet_basics.md) steps 26–27 — wallet-signed staking
 - [Scenario 83](./83_stake_options.md) — wallet-gate refusal plays
-- [v17 activation runbook](https://gitea.bubuit.net/oib/aitbc-ops/src/branch/main/docs/ops/v17-activation-runbook.md)
+- v17 activation runbook (`aitbc-ops:docs/ops/v17-activation-runbook.md`)
 - [v17 resolution](../design/v9-unsigned-protocol-transfers.md#v17-resolution--option-1-implemented-staking--bounty)
 
 ---
