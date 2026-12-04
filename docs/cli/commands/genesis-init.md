@@ -2,7 +2,7 @@
 
 # `aitbc genesis init`
 
-Retired — cannot produce the canonical bc-2 genesis; use scripts/ops/build-genesis.py. This command drives the legacy unified_genesis.py builder, whose output a bc-2 node would not accept (no canonical state_root or bridge-validator digest). It now refuses before reading or writing any file. The only builder is apps/blockchain-node/src/aitbc_chain/ genesis_builder.py, driven by scripts/ops/build-genesis.py — see docs/deployment/bc2-consumers.md.
+Retired — cannot produce the canonical bc-2 genesis; use scripts/ops/build-genesis.py. This command drives the legacy unified_genesis.py builder, whose output a bc-2 node would not accept (no canonical state_root or bridge-validator digest). It now refuses before reading or writing any file. The only builder is apps/blockchain-node/src/aitbc_chain/ genesis_builder.py, driven by scripts/ops/build-genesis.py — the bc-2 consumers table lives in the companion aitbc-ops repo.
 
 ## Usage
 
