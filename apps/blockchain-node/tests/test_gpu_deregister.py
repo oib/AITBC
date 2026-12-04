@@ -210,18 +210,70 @@ def test_registrant_match_ignores_address_case(registered):
     assert gpu_deregister_error(registered, CHAIN, {"gpu_id": "gpu-1"}, OTHER) is not None
 
 
-def test_allocations_are_neither_a_precondition_nor_touched(registered, st):
+@pytest.mark.parametrize("version", [10, 28, 32])
+def test_allocations_are_neither_a_precondition_nor_touched_below_v33(registered, st, version):
     registered.add(
         GPUAllocation(
             chain_id=CHAIN, allocation_id="alloc-1", gpu_id="gpu-1", client_id="c", status="active", allocated_by=OTHER
         )
     )
     registered.commit()
-    ok, msg = _apply(st, registered, _deregister(OWNER_KEY), "tx_dereg")
+    ok, msg = _apply(st, registered, _deregister(OWNER_KEY), "tx_dereg", version=version)
     assert ok, msg
     registered.commit()
     allocation = registered.exec(select(GPUAllocation).where(GPUAllocation.allocation_id == "alloc-1")).one()
     assert allocation.status == "active"
+
+
+def test_v33_refuses_deregister_while_an_allocation_is_active(registered, st):
+    registered.add(
+        GPUAllocation(
+            chain_id=CHAIN, allocation_id="alloc-1", gpu_id="gpu-1", client_id="c", status="active", allocated_by=OTHER
+        )
+    )
+    registered.commit()
+    ok, msg = _apply(st, registered, _deregister(OWNER_KEY), "tx_dereg_v33", version=33)
+    assert not ok
+    assert "active allocations" in msg
+    assert _row(registered).status == "active"
+    owner = _account(registered, OWNER)
+    assert (owner.balance, owner.nonce) == (START - DEFAULT_TX_FEE_UNITS, 1)  # only GPU_REGISTER applied
+    registered.commit()
+    allocation = registered.exec(select(GPUAllocation).where(GPUAllocation.allocation_id == "alloc-1")).one()
+    assert allocation.status == "active"
+
+
+@pytest.mark.parametrize("status", ["completed", "cancelled"])
+def test_v33_allows_deregister_once_allocations_are_terminal(registered, st, status):
+    registered.add(
+        GPUAllocation(
+            chain_id=CHAIN, allocation_id=f"alloc-{status}", gpu_id="gpu-1", client_id="c", status=status, allocated_by=OTHER
+        )
+    )
+    registered.commit()
+    ok, msg = _apply(st, registered, _deregister(OWNER_KEY), f"tx_dereg_{status}", version=33)
+    assert ok, msg
+    assert _row(registered).status == GPU_STATUS_DEACTIVATED
+
+
+def test_v33_allows_deregister_when_no_allocation_exists(registered, st):
+    ok, msg = _apply(st, registered, _deregister(OWNER_KEY), "tx_dereg_empty_v33", version=33)
+    assert ok, msg
+    assert _row(registered).status == GPU_STATUS_DEACTIVATED
+
+
+def test_v33_active_allocation_check_is_explicit_in_the_shared_helper(registered):
+    registered.add(
+        GPUAllocation(
+            chain_id=CHAIN, allocation_id="alloc-1", gpu_id="gpu-1", client_id="c", status="active", allocated_by=OTHER
+        )
+    )
+    registered.commit()
+    payload = {"gpu_id": "gpu-1"}
+    assert gpu_deregister_error(registered, CHAIN, payload, OWNER) is None
+    assert gpu_deregister_error(registered, CHAIN, payload, OWNER, require_no_active_allocations=True) == (
+        "GPU gpu-1 has active allocations; release them before deregistering"
+    )
 
 
 def test_deactivated_gpu_takes_no_new_allocation_at_v10(registered, st):
@@ -337,6 +389,17 @@ def test_v10_activates_at_its_height(monkeypatch, pin_heights_above):
     assert get_block_version_for_height(40_001) == 10
 
 
+def test_v33_is_dormant_by_default():
+    assert ChainSettings(_env_file=None).state_transition_v33_height is None
+
+
+def test_v33_height_derives_version_33(monkeypatch):
+    monkeypatch.setattr(settings, "state_transition_v33_height", 50_000)
+    assert get_block_version_for_height(49_999) < 33
+    assert get_block_version_for_height(50_000) == 33
+    assert get_block_version_for_height(50_001) == 33
+
+
 def test_the_type_runs_the_sequential_path_and_has_its_own_metric_series():
     assert "GPU_DEREGISTER" in SEQUENTIAL_ONLY_TX_TYPES
     assert "GPU_DEREGISTER" in V9_METRIC_KNOWN_TX_TYPES
@@ -381,6 +444,28 @@ def test_admission_refuses_the_type_before_v10(door, registered, monkeypatch):
 
 
 def test_admission_admits_the_registrant(door, registered):
+    door(OWNER, nonce=1)
+
+
+def test_admission_refuses_an_active_allocation_at_v33(door, registered, monkeypatch):
+    monkeypatch.setattr(settings, "state_transition_v33_height", 1)
+    registered.add(
+        GPUAllocation(
+            chain_id=CHAIN, allocation_id="alloc-1", gpu_id="gpu-1", client_id="c", status="active", allocated_by=OTHER
+        )
+    )
+    registered.commit()
+    with pytest.raises(ValueError, match="active allocations"):
+        door(OWNER, nonce=1)
+
+
+def test_admission_ignores_an_active_allocation_below_v33(door, registered):
+    registered.add(
+        GPUAllocation(
+            chain_id=CHAIN, allocation_id="alloc-1", gpu_id="gpu-1", client_id="c", status="active", allocated_by=OTHER
+        )
+    )
+    registered.commit()
     door(OWNER, nonce=1)
 
 

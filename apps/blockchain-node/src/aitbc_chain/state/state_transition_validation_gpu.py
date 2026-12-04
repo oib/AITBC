@@ -82,7 +82,13 @@ class _ValidationGpuMixin:
         # ``registered_by`` keeps guarding the id and the registrant can reactivate it by re-registering.
         # The rule lives in state/gpu_resources.py::gpu_deregister_error, shared with mempool admission
         # (rpc/transactions.py) so a transaction the proposer would drop is refused at the door too.
-        error = gpu_deregister_error(ctx.session, ctx.chain_id, ctx.tx_data.get("payload"), ctx.sender_addr)
+        error = gpu_deregister_error(
+            ctx.session,
+            ctx.chain_id,
+            ctx.tx_data.get("payload"),
+            ctx.sender_addr,
+            require_no_active_allocations=ctx.block_version >= 33,
+        )
         if error:
             return (False, error)
         return None
