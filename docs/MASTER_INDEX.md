@@ -59,13 +59,13 @@ docs/
 ## Directory stats
 
 - **Top-level directories**: 36
-- **Markdown files under docs/**: 1520
+- **Markdown files under docs/**: 1521
 
 | Directory | Files | Description |
 |---|---|---|
 | [account-abstraction](account-abstraction/) | 5 |  |
 | [agent](agent/) | 10 | Single agent integration and coordination |
-| [agent-coordinator](agent-coordinator/) | 18 | Agent coordinator service and API docs |
+| [agent-coordinator](agent-coordinator/) | 19 | Agent coordinator service and API docs |
 | [agent-sdk](agent-sdk/) | 13 | Agent SDK and communication guide |
 | [api](api/) | 7 | API integration, usage docs, and generated OpenAPI specs |
 | [apps](apps/) | 15 | Application catalog and per-app landing pages |
@@ -127,24 +127,25 @@ Inbound markdown links per document (top referrers).
 | [account-abstraction/database.md](account-abstraction/database.md) | [account-abstraction/api.md](account-abstraction/api.md), [account-abstraction/architecture.md](account-abstraction/architecture.md) |
 | [account-abstraction/implementation-plan.md](account-abstraction/implementation-plan.md) | [account-abstraction/api.md](account-abstraction/api.md), [account-abstraction/architecture.md](account-abstraction/architecture.md), [account-abstraction/database.md](account-abstraction/database.md), +1 more |
 | [account-abstraction/security.md](account-abstraction/security.md) | [account-abstraction/architecture.md](account-abstraction/architecture.md), [contracts/guardian.md](contracts/guardian.md) |
-| [agent-coordinator/API.md](agent-coordinator/API.md) | [README.md](README.md) |
-| [agent-coordinator/ARCHITECTURE.md](agent-coordinator/ARCHITECTURE.md) | [features/6-agent-coordination.md](features/6-agent-coordination.md) |
+| [agent-coordinator/API.md](agent-coordinator/API.md) | [README.md](README.md), [agent-coordinator/README.md](agent-coordinator/README.md) |
+| [agent-coordinator/ARCHITECTURE.md](agent-coordinator/ARCHITECTURE.md) | [agent-coordinator/README.md](agent-coordinator/README.md), [features/6-agent-coordination.md](features/6-agent-coordination.md) |
 | [agent-coordinator/CLI.md](agent-coordinator/CLI.md) | [README.md](README.md) |
-| [agent-coordinator/OPERATOR_GUIDE.md](agent-coordinator/OPERATOR_GUIDE.md) | [README.md](README.md) |
-| [agent-coordinator/ROUTER_ARCHITECTURE.md](agent-coordinator/ROUTER_ARCHITECTURE.md) | [README.md](README.md) |
-| [agent-coordinator/agent-signed-envelopes.md](agent-coordinator/agent-signed-envelopes.md) | [README.md](README.md), [scenarios/45_agent_msg_workflow.md](scenarios/45_agent_msg_workflow.md) |
-| [agent-coordinator/api-agent-management.md](agent-coordinator/api-agent-management.md) | [agent-coordinator/API.md](agent-coordinator/API.md), [agent-coordinator/api-message-management.md](agent-coordinator/api-message-management.md), [agent-coordinator/api-peer-management.md](agent-coordinator/api-peer-management.md), +2 more |
-| [agent-coordinator/api-message-management.md](agent-coordinator/api-message-management.md) | [agent-coordinator/API.md](agent-coordinator/API.md), [agent-coordinator/api-agent-management.md](agent-coordinator/api-agent-management.md), [agent-coordinator/api-peer-management.md](agent-coordinator/api-peer-management.md), +2 more |
-| [agent-coordinator/api-peer-management.md](agent-coordinator/api-peer-management.md) | [agent-coordinator/API.md](agent-coordinator/API.md), [agent-coordinator/api-agent-management.md](agent-coordinator/api-agent-management.md), [agent-coordinator/api-message-management.md](agent-coordinator/api-message-management.md), +2 more |
-| [agent-coordinator/api-reference.md](agent-coordinator/api-reference.md) | [agent-coordinator/API.md](agent-coordinator/API.md), [agent-coordinator/api-agent-management.md](agent-coordinator/api-agent-management.md), [agent-coordinator/api-message-management.md](agent-coordinator/api-message-management.md), +2 more |
-| [agent-coordinator/api-task-management.md](agent-coordinator/api-task-management.md) | [agent-coordinator/API.md](agent-coordinator/API.md), [agent-coordinator/api-agent-management.md](agent-coordinator/api-agent-management.md), [agent-coordinator/api-message-management.md](agent-coordinator/api-message-management.md), +2 more |
-| [agent-coordinator/operator-deployment.md](agent-coordinator/operator-deployment.md) | [agent-coordinator/OPERATOR_GUIDE.md](agent-coordinator/OPERATOR_GUIDE.md), [agent-coordinator/operator-maintenance.md](agent-coordinator/operator-maintenance.md), [agent-coordinator/operator-monitoring.md](agent-coordinator/operator-monitoring.md), +4 more |
-| [agent-coordinator/operator-maintenance.md](agent-coordinator/operator-maintenance.md) | [agent-coordinator/OPERATOR_GUIDE.md](agent-coordinator/OPERATOR_GUIDE.md), [agent-coordinator/operator-deployment.md](agent-coordinator/operator-deployment.md) |
-| [agent-coordinator/operator-monitoring.md](agent-coordinator/operator-monitoring.md) | [agent-coordinator/OPERATOR_GUIDE.md](agent-coordinator/OPERATOR_GUIDE.md), [agent-coordinator/operator-deployment.md](agent-coordinator/operator-deployment.md), [agent-coordinator/operator-maintenance.md](agent-coordinator/operator-maintenance.md), +3 more |
-| [agent-coordinator/operator-performance.md](agent-coordinator/operator-performance.md) | [agent-coordinator/OPERATOR_GUIDE.md](agent-coordinator/OPERATOR_GUIDE.md), [agent-coordinator/operator-deployment.md](agent-coordinator/operator-deployment.md), [agent-coordinator/operator-security.md](agent-coordinator/operator-security.md), +1 more |
-| [agent-coordinator/operator-registration.md](agent-coordinator/operator-registration.md) | [agent-coordinator/OPERATOR_GUIDE.md](agent-coordinator/OPERATOR_GUIDE.md), [agent-coordinator/operator-deployment.md](agent-coordinator/operator-deployment.md), [agent-coordinator/operator-monitoring.md](agent-coordinator/operator-monitoring.md) |
-| [agent-coordinator/operator-security.md](agent-coordinator/operator-security.md) | [agent-coordinator/OPERATOR_GUIDE.md](agent-coordinator/OPERATOR_GUIDE.md), [agent-coordinator/operator-deployment.md](agent-coordinator/operator-deployment.md) |
-| [agent-coordinator/operator-troubleshooting.md](agent-coordinator/operator-troubleshooting.md) | [agent-coordinator/OPERATOR_GUIDE.md](agent-coordinator/OPERATOR_GUIDE.md), [agent-coordinator/operator-deployment.md](agent-coordinator/operator-deployment.md), [agent-coordinator/operator-monitoring.md](agent-coordinator/operator-monitoring.md), +2 more |
+| [agent-coordinator/OPERATOR_GUIDE.md](agent-coordinator/OPERATOR_GUIDE.md) | [README.md](README.md), [agent-coordinator/README.md](agent-coordinator/README.md) |
+| [agent-coordinator/README.md](agent-coordinator/README.md) | [README.md](README.md) |
+| [agent-coordinator/ROUTER_ARCHITECTURE.md](agent-coordinator/ROUTER_ARCHITECTURE.md) | [README.md](README.md), [agent-coordinator/README.md](agent-coordinator/README.md) |
+| [agent-coordinator/agent-signed-envelopes.md](agent-coordinator/agent-signed-envelopes.md) | [README.md](README.md), [agent-coordinator/README.md](agent-coordinator/README.md), [scenarios/45_agent_msg_workflow.md](scenarios/45_agent_msg_workflow.md) |
+| [agent-coordinator/api-agent-management.md](agent-coordinator/api-agent-management.md) | [agent-coordinator/API.md](agent-coordinator/API.md), [agent-coordinator/README.md](agent-coordinator/README.md), [agent-coordinator/api-message-management.md](agent-coordinator/api-message-management.md), +3 more |
+| [agent-coordinator/api-message-management.md](agent-coordinator/api-message-management.md) | [agent-coordinator/API.md](agent-coordinator/API.md), [agent-coordinator/README.md](agent-coordinator/README.md), [agent-coordinator/api-agent-management.md](agent-coordinator/api-agent-management.md), +3 more |
+| [agent-coordinator/api-peer-management.md](agent-coordinator/api-peer-management.md) | [agent-coordinator/API.md](agent-coordinator/API.md), [agent-coordinator/README.md](agent-coordinator/README.md), [agent-coordinator/api-agent-management.md](agent-coordinator/api-agent-management.md), +3 more |
+| [agent-coordinator/api-reference.md](agent-coordinator/api-reference.md) | [agent-coordinator/API.md](agent-coordinator/API.md), [agent-coordinator/README.md](agent-coordinator/README.md), [agent-coordinator/api-agent-management.md](agent-coordinator/api-agent-management.md), +3 more |
+| [agent-coordinator/api-task-management.md](agent-coordinator/api-task-management.md) | [agent-coordinator/API.md](agent-coordinator/API.md), [agent-coordinator/README.md](agent-coordinator/README.md), [agent-coordinator/api-agent-management.md](agent-coordinator/api-agent-management.md), +3 more |
+| [agent-coordinator/operator-deployment.md](agent-coordinator/operator-deployment.md) | [agent-coordinator/OPERATOR_GUIDE.md](agent-coordinator/OPERATOR_GUIDE.md), [agent-coordinator/README.md](agent-coordinator/README.md), [agent-coordinator/operator-maintenance.md](agent-coordinator/operator-maintenance.md), +5 more |
+| [agent-coordinator/operator-maintenance.md](agent-coordinator/operator-maintenance.md) | [agent-coordinator/OPERATOR_GUIDE.md](agent-coordinator/OPERATOR_GUIDE.md), [agent-coordinator/README.md](agent-coordinator/README.md), [agent-coordinator/operator-deployment.md](agent-coordinator/operator-deployment.md) |
+| [agent-coordinator/operator-monitoring.md](agent-coordinator/operator-monitoring.md) | [agent-coordinator/OPERATOR_GUIDE.md](agent-coordinator/OPERATOR_GUIDE.md), [agent-coordinator/README.md](agent-coordinator/README.md), [agent-coordinator/operator-deployment.md](agent-coordinator/operator-deployment.md), +4 more |
+| [agent-coordinator/operator-performance.md](agent-coordinator/operator-performance.md) | [agent-coordinator/OPERATOR_GUIDE.md](agent-coordinator/OPERATOR_GUIDE.md), [agent-coordinator/README.md](agent-coordinator/README.md), [agent-coordinator/operator-deployment.md](agent-coordinator/operator-deployment.md), +2 more |
+| [agent-coordinator/operator-registration.md](agent-coordinator/operator-registration.md) | [agent-coordinator/OPERATOR_GUIDE.md](agent-coordinator/OPERATOR_GUIDE.md), [agent-coordinator/README.md](agent-coordinator/README.md), [agent-coordinator/operator-deployment.md](agent-coordinator/operator-deployment.md), +1 more |
+| [agent-coordinator/operator-security.md](agent-coordinator/operator-security.md) | [agent-coordinator/OPERATOR_GUIDE.md](agent-coordinator/OPERATOR_GUIDE.md), [agent-coordinator/README.md](agent-coordinator/README.md), [agent-coordinator/operator-deployment.md](agent-coordinator/operator-deployment.md) |
+| [agent-coordinator/operator-troubleshooting.md](agent-coordinator/operator-troubleshooting.md) | [agent-coordinator/OPERATOR_GUIDE.md](agent-coordinator/OPERATOR_GUIDE.md), [agent-coordinator/README.md](agent-coordinator/README.md), [agent-coordinator/operator-deployment.md](agent-coordinator/operator-deployment.md), +3 more |
 | [agent-sdk/AGENT_COMMUNICATION_GUIDE.md](agent-sdk/AGENT_COMMUNICATION_GUIDE.md) | [agent-sdk/QUICK_START_GUIDE.md](agent-sdk/QUICK_START_GUIDE.md), [agent-sdk/README.md](agent-sdk/README.md), [archive/agents/AGENT_COMMUNICATION.md](archive/agents/AGENT_COMMUNICATION.md), +3 more |
 | [agent-sdk/AGENT_IDENTITY_SDK_DEPLOYMENT_CHECKLIST.md](agent-sdk/AGENT_IDENTITY_SDK_DEPLOYMENT_CHECKLIST.md) | [features/6-agent-coordination.md](features/6-agent-coordination.md) |
 | [agent-sdk/API_REFERENCE.md](agent-sdk/API_REFERENCE.md) | [agent-sdk/README.md](agent-sdk/README.md), [scenarios/01_wallet_basics.md](scenarios/01_wallet_basics.md), [scenarios/02_transaction_sending.md](scenarios/02_transaction_sending.md), +6 more |
@@ -1213,7 +1214,7 @@ Inbound markdown links per document (top referrers).
 | [reference/QUICK_REFERENCE.md](reference/QUICK_REFERENCE.md) | [README.md](README.md), [reference/README.md](reference/README.md) |
 | [reference/README.md](reference/README.md) | [README.md](README.md), [reference/backend.md](reference/backend.md) |
 | [reference/REPOSITORY_STRUCTURE.md](reference/REPOSITORY_STRUCTURE.md) | [README.md](README.md), [reference/README.md](reference/README.md) |
-| [reference/SERVICE_PORTS.md](reference/SERVICE_PORTS.md) | [CONTRIBUTING.md](CONTRIBUTING.md), [README.md](README.md), [agent-coordinator/API.md](agent-coordinator/API.md), +50 more |
+| [reference/SERVICE_PORTS.md](reference/SERVICE_PORTS.md) | [CONTRIBUTING.md](CONTRIBUTING.md), [README.md](README.md), [agent-coordinator/API.md](agent-coordinator/API.md), +51 more |
 | [reference/all-routes.md](reference/all-routes.md) | [README.md](README.md), [reference/README.md](reference/README.md) |
 | [reference/backend.md](reference/backend.md) | [README.md](README.md), [reference/README.md](reference/README.md) |
 | [reference/cli-rpc-route-map.md](reference/cli-rpc-route-map.md) | [reference/README.md](reference/README.md) |

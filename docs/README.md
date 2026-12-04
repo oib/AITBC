@@ -204,7 +204,8 @@ Docs standards live under [meta](meta/README.md) — start with
 
 ## Services and components
 
-- Agent layer: [coordinator operator guide](agent-coordinator/OPERATOR_GUIDE.md),
+- Agent layer: [agent-coordinator docs](agent-coordinator/README.md) —
+  [coordinator operator guide](agent-coordinator/OPERATOR_GUIDE.md),
   [CLI](agent-coordinator/CLI.md),
   [API](agent-coordinator/API.md),
   [router architecture](agent-coordinator/ROUTER_ARCHITECTURE.md),

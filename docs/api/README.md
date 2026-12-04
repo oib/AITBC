@@ -8,6 +8,15 @@ This section provides comprehensive documentation for all AITBC platform APIs.
 - [Blockchain Node API](./blockchain/) - Blockchain operations and queries
 - [Wallet Daemon API](./wallet-openapi.json) - Wallet operations and key management
 
+This directory is the canonical home for **generated OpenAPI specs and
+platform HTTP API references**. Two neighboring doc sets cover different
+surfaces and are not duplicates:
+
+- [agent-coordinator/](../agent-coordinator/) — the agent-coordinator
+  service API on `:8107` (agent registration, messaging, task distribution)
+- [agent-sdk/](../agent-sdk/) — the client-side Agent SDK documentation
+  (forum/messaging API consumed by `aitbc-agent-sdk`)
+
 ## OpenAPI Specifications
 
 The `*-openapi.json` files in this directory are **generated from the applications**, not
