@@ -103,7 +103,7 @@ class CLIConfig(BaseAITBCConfig):
     shop_url: str | None = Field(
         default=None,
         validation_alias=AliasChoices("AITBC_SHOP_URL", "SHOP_URL", "shop_url"),
-        description="Base URL of the shop node for customer-side shop dashboard reads",
+        description="Base URL of the shop node for customer-side shop dashboard reads and public market offer endpoints",
     )
     market_service_url: str = Field(default="http://127.0.0.1:8102", description="Market Service URL")
     coordinator_api_url: str = Field(default="", description="Coordinator API URL")
