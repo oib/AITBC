@@ -55,21 +55,19 @@ def _parse_env_assignment(line: str) -> tuple[str, str] | None:
         line = line.split("=", 1)[1].strip().strip("'\"")
     key, value = line.split("=", 1)
     key, value = key.strip().strip("'\""), value.strip().strip("'\"")
-    if key in ("MINER_ID", "MINER_API_KEY", "AITBC_API_KEY") and value:
+    if key in ("MINER_ID", "MINER_API_KEY", "AITBC_API_KEY", "MINER_WALLET_ADDRESS", "SHOP_WALLET_ADDRESS") and value:
         return key, value
     return None
 
 
 def _miner_env() -> dict[str, str]:
-    """Return miner id/key from the process environment, miner env file, or unit file."""
+    """Return miner identity, auth key, and payout-wallet fields from miner env sources."""
     values: dict[str, str] = {}
-    for key in ("MINER_ID", "MINER_API_KEY", "AITBC_API_KEY"):
+    for key in ("MINER_ID", "MINER_API_KEY", "AITBC_API_KEY", "MINER_WALLET_ADDRESS", "SHOP_WALLET_ADDRESS"):
         value = os.environ.get(key)
         if value:
             values[key] = value
     for path in (_MINER_ENV_FILE, _MINER_UNIT_FILE):
-        if "MINER_ID" in values and "MINER_API_KEY" in values:
-            break
         try:
             with open(path) as handle:
                 for raw in handle:
@@ -653,20 +651,28 @@ def _shop_market_offers(ctx: click.Context, config, miner_id: str, limit: int) -
             api_key=_resolve_market_api_key(config),
         )
         shop_id = miner_id or config.node_id or ""
+        miner_env = _miner_env()
+        miner_wallet = miner_env.get("SHOP_WALLET_ADDRESS") or miner_env.get("MINER_WALLET_ADDRESS") or ""
+        provider_key = to_canonical(miner_wallet) if miner_wallet else shop_id
         offers_data = (
             _safe_get(
                 market_client,
                 "/v1/market/offer",
-                {"limit": limit, "provider": shop_id} if shop_id else {"limit": limit},
+                {"limit": limit, "provider": provider_key} if provider_key else {"limit": limit},
                 section="market_offers",
             )
             or {}
         )
         offers = offers_data.get("offers", []) if isinstance(offers_data, dict) else []
-        if shop_id:
+        if provider_key:
             # Keep the client-side filter too: coordinators/market builds that
             # predate the provider param ignore it and return the full page.
-            offers = [o for o in offers if o.get("node_id") == shop_id or shop_id in str(o.get("provider_address", ""))]
+            provider_key_l = provider_key.lower()
+            offers = [
+                o
+                for o in offers
+                if str(o.get("node_id", "")) == provider_key or provider_key_l in str(o.get("provider_address", "")).lower()
+            ]
         offers = offers[:limit]
         for offer in offers:
             offer_rows.append(
