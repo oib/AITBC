@@ -36,6 +36,7 @@
 | 9 | [9_block-production-runbook.md](./9_block-production-runbook.md) | Block production ops |
 | 10 | [10_ethereum-wallet-setup.md](./10_ethereum-wallet-setup.md) | ETH on-ramp integration |
 | 13 | [fhe-service.md](./fhe-service.md) | Fully homomorphic encryption |
+| — | [TYPE_CHECKING.md](./TYPE_CHECKING.md) | MyPy/type-checking debt tracker |
 
 ## Related
 
@@ -52,7 +53,6 @@ Archived (stale or never-implemented material):
 [12_market-extensions](../archive/development/12_market-extensions.md) (deprecated auction tutorial),
 [15_ecosystem-initiatives](../archive/development/15_ecosystem-initiatives.md) (aspirational, never built),
 [PROJECT_GUIDELINES](../archive/development/PROJECT_GUIDELINES.md),
-[TYPE_CHECKING](./TYPE_CHECKING.md),
 [gpu/](../archive/development/gpu/) (research notes),
 [workspace/](../archive/development/workspace/) (proposal).
 

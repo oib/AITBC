@@ -1,5 +1,7 @@
 # ETH-8 — Hub trade exchange page (design, Sepolia only)
 
+> **Status:** Phase 1–2 shipped; phase 3 (funded settlement) unimplemented
+
 Date: 2026-10-13 · revised 2026-10-14 (ETH-14/ETH-15 settlement reality,
 phase-1 shipped, open decisions listed; phase 2 built 14 Oct) · Status:
 **design — phase 1 (display) + phase 2 (signed orders, registration,

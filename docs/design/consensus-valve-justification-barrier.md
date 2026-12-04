@@ -1,5 +1,7 @@
 # Verifiable-justification barrier for the vote-journal valve route
 
+> **Status:** Draft for AD review — Phase-2 #1268 QC-barrier spec (verifiable unlock justification); propose-only, no implementation
+
 Status: **draft for AD review** — Phase-2 spec for #1268 residual (c),
 released after the #1274 AD policy ruling (comment 20233). Propose-only;
 no code, no flags, no implementation authorization implied.

@@ -1,5 +1,7 @@
 # Key custody proposal — plaintext keys on the operator workstation (K-4)
 
+> **Status:** Proposal, 2026-10-12 — not executed
+
 Status: proposal, 2026-10-12. Nothing here has been executed; every step
 that needs a passphrase or moves value is marked **operator** and is
 deliberately not automated.

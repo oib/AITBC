@@ -1,5 +1,7 @@
 # ETH-7 — Escrowed AIT→ETH sell flow (design, Sepolia only)
 
+> **Status:** Phase 1 implemented (ETH-10)
+
 Date: 2026-10-13 · revised 2026-10-14 (ETH-10 build landed, ETH-14
 release semantics) · Status: **phase 1 implemented (ETH-10) — dark
 behind `SELL_ESCROW_ENABLED`; phase 2 post-settle** ·

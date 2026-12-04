@@ -13,20 +13,24 @@ This document defines the end-to-end test scenarios for the AITBC platform, cove
 
 ### Existing Test Infrastructure
 
-**Integration Tests Location:** `/opt/aitbc/tests/integration/`
+**Integration Tests Location:** `tests/integration/`
 
 **Existing Test Files:**
 
-- `test_full_workflow.py` - Integration tests for job execution, payment flow, P2P sync, market, security
-- `test_agent_coordinator.py` - Agent coordinator integration tests (141KB)
 - `test_agent_coordinator_api.py` - Agent coordinator API tests
-- `test_blockchain_nodes.py` - Blockchain node integration tests
-- `test_staking_lifecycle.py` - Staking lifecycle tests (the `/rpc/staking/stake` + `/rpc/staking/unstake` writes these exercise are retired since v9 — they answer 410; see ../design/v9-unsigned-protocol-transfers.md)
-- `test_working_integration.py` - Working integration tests
-- `test_basic_integration.py` - Basic integration tests
-- `test_blockchain_simple.py` - Simple blockchain tests
-- `test_blockchain_final.py` - Final blockchain tests
-- `test_integration_simple.py` - Simple integration tests
+- `test_atomic_settlement.py` - Atomic settlement flow tests
+- `test_auth.py` - Authentication tests
+- `test_coordinator_api.py` - Coordinator API tests
+- `test_integration_scenarios.py` - Integration scenario tests
+- `test_monitoring.py` - Monitoring/observability tests
+- `test_reputation_integration.py` - Reputation system integration tests
+- `test_service_recovery.py` - Service recovery tests
+
+(The older `test_full_workflow.py`, `test_agent_coordinator.py`,
+`test_blockchain_nodes.py`, `test_staking_lifecycle.py`,
+`test_working_integration.py`, `test_basic_integration.py`,
+`test_blockchain_simple.py`, `test_blockchain_final.py`, and
+`test_integration_simple.py` no longer exist in the tree.)
 
 **E2E Test Files:**
 
@@ -310,4 +314,4 @@ E2E_NODE_WALLET_ADDRESS=ait1fe2d63fe87db282083b9159e5857cac788af9e03 \
 
 ## See Also
 
-- [Market CLI Commands](../../cli/CLI_USAGE_GUIDE.md) - CLI command reference
+- [CLI documentation](../cli/README.md) - CLI command reference

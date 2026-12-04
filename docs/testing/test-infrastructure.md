@@ -200,6 +200,12 @@ For apps using PostgreSQL:
 
 ## Coverage Summary
 
+> **Historical note:** the phased app lists below are from an early test-rollout
+> plan — several named apps (`simple-explorer`, `plugin-registry`,
+> `trading-engine`, `agent-registry`, ...) never shipped under those names.
+> The current app set is `apps/` and the collected suites are `testpaths` in
+> `pyproject.toml`; treat the phase breakdown as history, not a roster.
+
 ### Phase 1: Simple Apps (7 apps, 201 tests)
 
 - monitor, ai-engine, simple-explorer, zk-circuits
@@ -285,12 +291,12 @@ For apps using Pydantic v2:
 
 ## Continuous Integration
 
-Tests are integrated into CI workflows:
+Tests are integrated into CI workflows (`.gitea/workflows/`):
 
-- `python-tests.yml` - Generic Python test runner
-- `api-endpoint-tests.yml` - API endpoint testing
+- `ci.yml` - CI gate on push/PR: lint, ratchets, bandit, typecheck, and one pytest run over every `fast` suite
+- `nightly.yml` - broad offline sweep over all `fast`+`nightly` suites (suite list lives in `scripts/ci/test_suites.py`)
 - Tests run on every pull request
-- Coverage reports are generated
+- Coverage reports are generated on demand (`pytest --cov`)
 
 ## Future Enhancements
 

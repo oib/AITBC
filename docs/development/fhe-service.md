@@ -66,21 +66,21 @@ encrypted_result = fhe_service.encrypted_inference(
 ```bash
 POST /v1/fhe/inference
 {
-  "scheme": "ckks",
-  "provider": "tenseal",
-  "input_data": [[1.0, 2.0, 3.0, 4.0]],
+  "context_id": "ctx_...",            # from POST /v1/fhe/context/generate
+  "encrypted_input_id": "enc_...",    # from POST /v1/fhe/encrypt
   "model": {
     "weights": [[0.1, 0.2, 0.3, 0.4]],
     "biases": [0.5]
   }
 }
 
-Response:
+Response (same envelope as `/v1/fhe/encrypt`):
 {
-  "fhe_context_id": "ctx_123",
-  "encrypted_result": "encrypted_hex_string",
-  "result_shape": [1, 1],
-  "computation_time_ms": 150
+  "encrypted_id": "...",        # feed to /v1/fhe/decrypt or further ops
+  "context_id": null,
+  "ciphertext_b64": "...",
+  "shape": [1, 1],
+  "dtype": "..."
 }
 ```
 

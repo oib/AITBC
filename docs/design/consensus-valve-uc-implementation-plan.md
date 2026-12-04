@@ -1,5 +1,7 @@
 # UC barrier — implementation plan (PROPOSE-ONLY)
 
+> **Status:** Draft for AD review — UC barrier implementation plan (components, tests, rollout); propose-only, no code
+
 Status: **draft for AD review** — companion to
 [consensus-valve-justification-barrier.md](consensus-valve-justification-barrier.md)
 (spec `c54a68fcd`, fully ruled). This document plans the implementation;

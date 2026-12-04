@@ -1,5 +1,7 @@
 # Multisig accounts — design
 
+> **Status:** Design only (MULTISIG-ACCOUNTS-1); decisions owed — threshold, signers, activation timing
+
 **Status:** design only — not implemented (`MULTISIG-ACCOUNTS-1`, #356).
 
 `MULTISIG-ACCOUNTS-1` (#356). Design only — no node or CLI code in this

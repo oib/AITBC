@@ -1,5 +1,7 @@
 # v18 — deterministic committed apply: version gate, `stake` leaves the committed set
 
+> **Status:** Decided by operator (Card 6 = A — fix) — remediation spec for the implementation lane (Refs #649); activation not yet scheduled
+
 **Status:** Decided by operator (Card 6 = A — fix, not waive). This document
 is the **remediation spec** the implementation lane (Coder A) builds from;
 activation is **not yet scheduled**. Refs #649; the confirmed-defect

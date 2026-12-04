@@ -15,9 +15,10 @@ The coordinator-api uses the following middleware stack (in order of execution):
 5. **ErrorHandlerMiddleware** - Standardized error responses
 6. **AuthMiddleware** - route-level auth (non-test environments)
 
-`RequestValidationMiddleware` exists in `aitbc/middleware/validation.py` but
-is mounted on the api-gateway, governance, gpu, trading, and market
-services — not coordinator-api.
+`RequestValidationMiddleware` exists in `aitbc/middleware/validation.py` and
+is mounted on coordinator-api (with `exempt_prefixes` from
+`MAX_REQUEST_BODY_EXEMPT_PREFIXES`), api-gateway, governance, gpu, trading,
+and market — all with a 10MB `max_request_size`.
 
 ## Request Validation Middleware
 

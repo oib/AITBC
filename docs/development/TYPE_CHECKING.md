@@ -77,10 +77,13 @@ find apps/APP_NAME/src -name "*.py" -path "*/src/*" | xargs ./venv/bin/python -m
 
 ```bash
 cd /opt/aitbc
-for app in pool-hub wallet edge agent agent-management agent-coordinator coordinator-api blockchain-node; do
+# The authoritative clean-app list is the APPS array in
+# scripts/ci/mypy-precommit.sh — keep this loop in sync with it.
+for app in coordinator-api blockchain-node pool-hub edge wallet agent-coordinator market api-gateway blockchain-event-bridge blockchain-explorer miner zk-circuits; do
   echo "=== $app ==="
   find apps/$app/src -name "*.py" -path "*/src/*" 2>/dev/null | xargs ./venv/bin/python -m mypy --show-error-codes 2>&1 | grep "error:" | wc -l
 done
+# cli/ and the top-level aitbc/ package are checked too — see the same APPS list.
 ```
 
 ### Check specific file
@@ -130,7 +133,7 @@ grep -r "# mypy: ignore-errors" --include="*.py" /opt/aitbc/apps /opt/aitbc/aitb
 
 ### Pre-commit Hook
 
-The `.pre-commit-config.yaml` includes MyPy checking for the 12 clean applications.
+The `.pre-commit-config.yaml` `mypy-apps` hook (`scripts/ci/mypy-precommit.sh`) checks the clean-app list in its `APPS` array — coordinator-api, blockchain-node, pool-hub, edge, wallet, agent-coordinator, market, api-gateway, blockchain-event-bridge, blockchain-explorer, miner, zk-circuits, plus `cli/` and `aitbc/` — against `scripts/ci/mypy-baseline.txt` (currently empty, so it is a plain gate).
 
 ### CI Gate
 

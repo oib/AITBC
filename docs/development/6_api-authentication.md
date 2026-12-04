@@ -75,7 +75,7 @@ are no per-plan request tiers.
 from aitbc.exceptions import AuthenticationError
 
 try:
-    developers = client.registry.list_developers()
+    developers = client.registry.list_registry()
 except AuthenticationError:
     print("Invalid API key")
 ```

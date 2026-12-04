@@ -1,5 +1,7 @@
 # V-4 — bridge_state_root activation: legacy-lock grandfathering
 
+> **Status:** Design + audit tooling on main; no consensus code
+
 **Status:** design + audit tooling on main; no consensus code.
 **Operator decision (2026-10-08):** activation boundary height **30000**.
 

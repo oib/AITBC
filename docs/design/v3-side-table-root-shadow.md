@@ -1,5 +1,7 @@
 # V-3 — committed side-table root: versioned table set and per-block shadow compute
 
+> **Status:** Frozen v14 spec — live since shared activation; v15 arm removes `edge_node_registration`
+
 **Status:** the 13-table design below is the frozen v14 spec — live since
 the shared activation height. **v15** (EDGE-REG-CONSENSUS-1, operator
 card answer B, 2026-10-21) removes `edge_node_registration` from the
