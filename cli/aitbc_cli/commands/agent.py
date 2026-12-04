@@ -5,6 +5,7 @@ Agent messaging commands for AITBC CLI
 import asyncio as _asyncio
 import json
 import os
+from decimal import Decimal
 from pathlib import Path
 from typing import Any, cast
 
@@ -16,7 +17,7 @@ from websockets.exceptions import WebSocketException
 from aitbc.exceptions import AITBCError
 from ..config import get_config
 from ..utils.error_handling import CLIError, abort
-from ..utils import error, info, output, success
+from ..utils import DECIMAL, error, info, output, success
 from ..utils.agent_signing import (
     agent_login_token,
     check_registry_binding,
@@ -35,7 +36,7 @@ from ..utils.wallet_paths import (
     wallet_search_dirs,
 )
 from ..utils.wallet_secret import wallet_password_options
-from aitbc.utils.units import format_ait
+from aitbc.utils.units import ait_to_units, format_ait
 
 # Expected failure surface for the command handlers below: filesystem/JSON,
 # data-shape, runtime, optional-dependency imports, HTTP-client errors and
@@ -688,10 +689,10 @@ def ping(
 )
 @click.option(
     "--amount",
-    type=int,
-    default=3,
+    type=DECIMAL,
+    default="3",
     show_default=True,
-    help="Amount of AIT to request (first request auto-grants 3; subsequent require manual approval)",
+    help="Amount of AIT to request, decimal allowed (first request auto-grants 3; subsequent require manual approval)",
 )
 @click.option(
     "--sender",
@@ -710,7 +711,7 @@ def ping(
 def request_coins(
     ctx,
     wallet: str | None,
-    amount: int,
+    amount: Decimal,
     sender: str,
     coordinator_url: str | None,
     timeout: int,
@@ -720,6 +721,16 @@ def request_coins(
 ):
     """Request free AIT tokens from the hub via WebSocket for the configured wallet."""
     wallet_address = _resolve_wallet_address(ctx, wallet)
+
+    # The WS frame carries compute-units, not AIT — the same conversion the
+    # HTTP coin-requests path applies (#4018). Convert once here so --amount
+    # stays a decimal AIT quantity end to end.
+    try:
+        amount_units = ait_to_units(amount)
+    except ValueError as e:
+        abort(ctx, str(e))
+    if amount_units <= 0:
+        abort(ctx, "amount is too small — it rounds to zero compute-units")
 
     config = get_config()
     base_url = (coordinator_url or config.agent_coordinator_url).rstrip("/")
@@ -750,7 +761,7 @@ def request_coins(
                 if not await _consume_connection_frame(ctx, ws, timeout, ws_endpoint):
                     return
 
-                await _send_coins_request(ws, amount, wallet_address)
+                await _send_coins_request(ws, amount_units, wallet_address)
                 await _await_coin_response(ctx, ws, amount, wallet_address, timeout, wallet)
         except WebSocketException as e:
             abort(None, f"WebSocket error: {e}")
@@ -761,20 +772,24 @@ def request_coins(
     _asyncio.run(_request())
 
 
-async def _send_coins_request(ws, amount: int, wallet_address: str | None) -> None:
-    """Send the REQUEST_COINS frame on the open WebSocket."""
-    # Send REQUEST_COINS frame
-    content = f'REQUEST_COINS {{"amount": {amount}, "wallet_address": "{wallet_address}"}}'
+async def _send_coins_request(ws, amount_units: int, wallet_address: str | None) -> None:
+    """Send the REQUEST_COINS frame on the open WebSocket.
+
+    ``amount_units`` is compute-units — the coordinator validates it against
+    the auto-approve ceiling and pays it directly; sending AIT here stored
+    requests at 1/36_000_000 of the intended amount (#4018).
+    """
+    content = f'REQUEST_COINS {{"amount": {amount_units}, "wallet_address": "{wallet_address}"}}'
     request_frame = {
         "type": "message",
         "payload": {"content": content, "recipient_id": "hub-coordinator"},
     }
     await ws.send(json.dumps(request_frame))
-    success(f"REQUEST_COINS sent ({amount} AIT to {wallet_address})")
+    success(f"REQUEST_COINS sent ({format_ait(amount_units)} AIT to {wallet_address})")
 
 
 def _print_coins_received(
-    amount: int,
+    amount: Decimal,
     wallet_address: str | None,
     tx_hash: str,
     wallet: str | None = None,
@@ -785,7 +800,7 @@ def _print_coins_received(
     # The server reports the granted amount in base units; the --amount
     # fallback is already AIT. Never print raw units as AIT (#2364).
     server_amount = fields.get("amount")
-    transferred = format_ait(int(server_amount)) if server_amount is not None else f"{amount} AIT"
+    transferred = format_ait(int(server_amount)) if server_amount is not None else format_ait(ait_to_units(amount))
     success(f"Received {transferred}!")
     click.echo(f"  wallet: {fields.get('wallet_address', wallet_address)}")
     click.echo(f"  transaction: {tx_hash}")
@@ -795,7 +810,7 @@ def _print_coins_received(
     click.echo(f"\nCheck balance: aitbc wallet balance {wallet or ''}".strip())
 
 
-def _handle_coin_reply(ctx, reply_data: dict, amount: int, wallet_address: str | None, wallet: str | None) -> bool:
+def _handle_coin_reply(ctx, reply_data: dict, amount: Decimal, wallet_address: str | None, wallet: str | None) -> bool:
     """Handle one reply frame; True when the exchange reached a terminal state."""
     msg_type = reply_data.get("type", "")
 
@@ -850,7 +865,7 @@ def _handle_coin_reply(ctx, reply_data: dict, amount: int, wallet_address: str |
     return False
 
 
-async def _await_coin_response(ctx, ws, amount: int, wallet_address: str | None, timeout: int, wallet: str | None) -> None:
+async def _await_coin_response(ctx, ws, amount: Decimal, wallet_address: str | None, timeout: int, wallet: str | None) -> None:
     """Read frames until a terminal coin-transfer response arrives."""
     # Read frames until we get COINS_TRANSFERRED or a status response
     # Two response patterns:

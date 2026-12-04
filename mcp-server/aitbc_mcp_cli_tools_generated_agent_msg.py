@@ -208,8 +208,10 @@ def aitbc_agent_msg_request_coins(
         str | None, Field(description="Wallet name to send coins to (default: auto-detect first available wallet)")
     ] = None,
     amount: Annotated[
-        int | None,
-        Field(description="Amount of AIT to request (first request auto-grants 3; subsequent require manual approval)"),
+        str | None,
+        Field(
+            description="Amount of AIT to request, decimal allowed (first request auto-grants 3; subsequent require manual approval)"
+        ),
     ] = None,
     sender: Annotated[str | None, Field(description="Sender agent ID (your agent ID for the WebSocket connection)")] = None,
     coordinator_url: Annotated[

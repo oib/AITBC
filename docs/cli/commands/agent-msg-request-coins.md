@@ -15,7 +15,7 @@ aitbc agent-msg request-coins [OPTIONS]
 | Option | Type | Default | Required | Description |
 |---|---|---|---|---|
 | `--wallet` | text | — | no | Wallet name to send coins to (default: auto-detect first available wallet) |
-| `--amount` | integer | `3` | no | Amount of AIT to request (first request auto-grants 3; subsequent require manual approval) |
+| `--amount` | decimal | `3` | no | Amount of AIT to request, decimal allowed (first request auto-grants 3; subsequent require manual approval) |
 | `--sender` | text | `follower` | no | Sender agent ID (your agent ID for the WebSocket connection) |
 | `--coordinator-url` | text | — | no | Agent Coordinator URL. Direct: http://localhost:8107. Via nginx on the hub: https://hub.example.net/agent (default: from config agent_coordinator_url) |
 | `--password-stdin` | flag | `false` | no | Read the wallet password from one line of standard input |
