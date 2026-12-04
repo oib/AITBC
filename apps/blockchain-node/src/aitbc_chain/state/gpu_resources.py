@@ -100,11 +100,19 @@ def retired_gpu_error(tx_type: str, payload: Any, retired_ids: frozenset[str]) -
     return None
 
 
-def gpu_deregister_error(session: Session, chain_id: str, payload: Any, sender_addr: str) -> str | None:
-    """Why ``sender_addr`` may not deregister the GPU named in ``payload`` (v10 rules), or None when it may.
+def gpu_deregister_error(
+    session: Session,
+    chain_id: str,
+    payload: Any,
+    sender_addr: str,
+    *,
+    require_no_active_allocations: bool = False,
+) -> str | None:
+    """Why ``sender_addr`` may not deregister the GPU named in ``payload`` (v10/v33 rules), or None.
 
     The single definition of the rule: ``StateTransition.validate_transaction`` applies it at block time and
     mempool admission applies it at the door, so a transaction the proposer would drop is refused up front.
+    ``require_no_active_allocations`` is the v33 half (#3983) and stays off for pre-v33 replay/admission.
     """
     if not isinstance(payload, dict):
         return "GPU_DEREGISTER payload must be an object"
@@ -122,6 +130,16 @@ def gpu_deregister_error(session: Session, chain_id: str, payload: Any, sender_a
         return f"GPU_DEREGISTER for {gpu_id} must come from its registrant {row.registered_by}, got {sender_addr}"
     if row.status == GPU_STATUS_DEACTIVATED:
         return f"GPU {gpu_id} is already deactivated"
+    if require_no_active_allocations:
+        active = session.exec(
+            select(GPUAllocation).where(
+                GPUAllocation.chain_id == chain_id,
+                GPUAllocation.gpu_id == gpu_id,
+                GPUAllocation.status == "active",
+            )
+        ).first()
+        if active is not None:
+            return f"GPU {gpu_id} has active allocations; release them before deregistering"
     return None
 
 

@@ -328,9 +328,16 @@ def _admission_gpu_deregister_gate(session: Any, chain_id: str, tx_data: dict[st
     from ..state.state_transition import get_block_version_for_height
 
     next_height = _admission_next_height(session, chain_id)
-    if get_block_version_for_height(next_height) < 10:
+    block_version = get_block_version_for_height(next_height)
+    if block_version < 10:
         raise ValueError("GPU_DEREGISTER is not active on this chain yet (state_transition_v10_height)")
-    deregister_error = gpu_deregister_error(session, chain_id, tx_data.get("payload"), _to_ait_address(tx_data["from"]))
+    deregister_error = gpu_deregister_error(
+        session,
+        chain_id,
+        tx_data.get("payload"),
+        _to_ait_address(tx_data["from"]),
+        require_no_active_allocations=block_version >= 33,
+    )
     if deregister_error:
         raise ValueError(deregister_error)
 

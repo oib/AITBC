@@ -358,6 +358,17 @@ class ChainSettings(ConsensusConfig, InfraConfig, BridgeConfig, SyncConfig, Node
     # validator runs the code, since a mixed set would apply different rules
     # and fork.
     state_transition_v32_height: int | None = None
+    # v33 (#3983 GPU-ONCHAIN-DEACTIVATED-STILL-ALLOCATED-1): at or above
+    # this height ``GPU_DEREGISTER`` is invalid while the target GPU still
+    # has an ``active`` allocation row. The v10 rule intentionally left
+    # allocations untouched because no transaction could close them; v28
+    # added that close path, so once armed the registrant must release the
+    # allocation first instead of leaving a deactivated GPU permanently
+    # spoken-for. Below the height the rules are unchanged so historical
+    # blocks replay identically. ``None`` (the default) keeps the rung
+    # dormant: pin fleet-wide only after every validator runs the code,
+    # since a mixed set would apply different rules and fork.
+    state_transition_v33_height: int | None = None
     # #2257: node-local reconciler for stale ``pending`` bridge transfer rows.
     # Bookkeeping only (no tx, no consensus effect). Off by default; with
     # ``dry_run`` on (default) it only logs what it would change.
