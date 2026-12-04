@@ -224,8 +224,11 @@ Docs standards live under [meta](meta/README.md) — start with
 - Market: [advanced features](market/advanced-market/01-overview.md),
   [Nemotron cloud inference](market/nemotron-quick-start.md).
 - Design: [design system](design/DESIGN_SYSTEM.md).
-- Governance: [DAO framework](blockchain/governance/openclaw-dao-governance.md),
-  [GPU registration](contracts/GPU-REGISTRATION.md).
+- Governance: [governance service docs](governance/README.md),
+  [DAO framework](blockchain/governance/openclaw-dao-governance.md),
+  [GPU registration](contracts/GPU-REGISTRATION.md),
+  [agent spend-policy design docs](account-abstraction/README.md)
+  (design-only, not implemented).
 
 ## Component READMEs
 

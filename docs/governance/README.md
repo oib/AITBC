@@ -6,7 +6,7 @@
 
 ## Overview
 
-AITBC v0.4.12 introduces comprehensive governance capabilities for the the network, enabling decentralized decision-making through token-weighted voting, staking, and delegation mechanisms. Votes are advisory (V-7): the tally informs but does not decide execution — `GOVERNANCE_EXECUTE` is gated only by the `governance_executors` chain parameter.
+AITBC v0.4.12 introduces comprehensive governance capabilities for the network, enabling decentralized decision-making through token-weighted voting, staking, and delegation mechanisms. Votes are advisory (V-7): the tally informs but does not decide execution — `GOVERNANCE_EXECUTE` is gated only by the `governance_executors` chain parameter.
 
 ## Documentation Index
 
@@ -59,7 +59,7 @@ forge test
 
 ## References
 
-- Service README: `/opt/aitbc/apps/governance/README.md`
-- Release Notes: `/opt/aitbc/docs/releases/README.md` - Current release documentation
-- Smart Contracts: `/opt/aitbc/contracts/governance/src/`
-- Tests: `/opt/aitbc/contracts/governance/test/`
+- Service README: [apps/governance/README.md](../../apps/governance/README.md)
+- Release Notes: [docs/releases/README.md](../releases/README.md) - Current release documentation
+- Smart Contracts: `contracts/governance/src/`
+- Tests: `contracts/governance/test/`

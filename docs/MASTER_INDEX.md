@@ -59,11 +59,11 @@ docs/
 ## Directory stats
 
 - **Top-level directories**: 36
-- **Markdown files under docs/**: 1522
+- **Markdown files under docs/**: 1523
 
 | Directory | Files | Description |
 |---|---|---|
-| [account-abstraction](account-abstraction/) | 5 |  |
+| [account-abstraction](account-abstraction/) | 6 |  |
 | [agent](agent/) | 10 | Single agent integration and coordination |
 | [agent-coordinator](agent-coordinator/) | 19 | Agent coordinator service and API docs |
 | [agent-sdk](agent-sdk/) | 13 | Agent SDK and communication guide |
@@ -122,11 +122,12 @@ Inbound markdown links per document (top referrers).
 | [FEATURES.md](FEATURES.md) | [README.md](README.md), [reference/feature-scenario-record-mesh.md](reference/feature-scenario-record-mesh.md) |
 | [MASTER_INDEX.md](MASTER_INDEX.md) | [FEATURES.md](FEATURES.md), [README.md](README.md), [apps/README.md](apps/README.md), +6 more |
 | [README.md](README.md) | [agent-sdk/README.md](agent-sdk/README.md), [apps/README.md](apps/README.md), [architecture/README.md](architecture/README.md), +81 more |
-| [account-abstraction/api.md](account-abstraction/api.md) | [account-abstraction/architecture.md](account-abstraction/architecture.md), [account-abstraction/database.md](account-abstraction/database.md) |
-| [account-abstraction/architecture.md](account-abstraction/architecture.md) | [account-abstraction/security.md](account-abstraction/security.md) |
-| [account-abstraction/database.md](account-abstraction/database.md) | [account-abstraction/api.md](account-abstraction/api.md), [account-abstraction/architecture.md](account-abstraction/architecture.md) |
-| [account-abstraction/implementation-plan.md](account-abstraction/implementation-plan.md) | [account-abstraction/api.md](account-abstraction/api.md), [account-abstraction/architecture.md](account-abstraction/architecture.md), [account-abstraction/database.md](account-abstraction/database.md), +1 more |
-| [account-abstraction/security.md](account-abstraction/security.md) | [account-abstraction/architecture.md](account-abstraction/architecture.md), [contracts/guardian.md](contracts/guardian.md) |
+| [account-abstraction/README.md](account-abstraction/README.md) | [README.md](README.md) |
+| [account-abstraction/api.md](account-abstraction/api.md) | [account-abstraction/README.md](account-abstraction/README.md), [account-abstraction/architecture.md](account-abstraction/architecture.md), [account-abstraction/database.md](account-abstraction/database.md) |
+| [account-abstraction/architecture.md](account-abstraction/architecture.md) | [account-abstraction/README.md](account-abstraction/README.md), [account-abstraction/security.md](account-abstraction/security.md) |
+| [account-abstraction/database.md](account-abstraction/database.md) | [account-abstraction/README.md](account-abstraction/README.md), [account-abstraction/api.md](account-abstraction/api.md), [account-abstraction/architecture.md](account-abstraction/architecture.md) |
+| [account-abstraction/implementation-plan.md](account-abstraction/implementation-plan.md) | [account-abstraction/README.md](account-abstraction/README.md), [account-abstraction/api.md](account-abstraction/api.md), [account-abstraction/architecture.md](account-abstraction/architecture.md), +2 more |
+| [account-abstraction/security.md](account-abstraction/security.md) | [account-abstraction/README.md](account-abstraction/README.md), [account-abstraction/architecture.md](account-abstraction/architecture.md), [contracts/guardian.md](contracts/guardian.md) |
 | [agent-coordinator/API.md](agent-coordinator/API.md) | [README.md](README.md), [agent-coordinator/README.md](agent-coordinator/README.md) |
 | [agent-coordinator/ARCHITECTURE.md](agent-coordinator/ARCHITECTURE.md) | [agent-coordinator/README.md](agent-coordinator/README.md), [features/6-agent-coordination.md](features/6-agent-coordination.md) |
 | [agent-coordinator/CLI.md](agent-coordinator/CLI.md) | [README.md](README.md) |
@@ -271,7 +272,7 @@ Inbound markdown links per document (top referrers).
 | [blockchain/7_multichain.md](blockchain/7_multichain.md) | [blockchain/6_networking.md](blockchain/6_networking.md), [blockchain/README.md](blockchain/README.md), [features/1-blockchain-core.md](features/1-blockchain-core.md), +2 more |
 | [blockchain/8_troubleshooting.md](blockchain/8_troubleshooting.md) | [blockchain/3_operations.md](blockchain/3_operations.md), [blockchain/README.md](blockchain/README.md) |
 | [blockchain/9_upgrades.md](blockchain/9_upgrades.md) | [blockchain/README.md](blockchain/README.md) |
-| [blockchain/README.md](blockchain/README.md) | [blockchain/0_readme.md](blockchain/0_readme.md), [blockchain/governance/README.md](blockchain/governance/README.md), [contracts/README.md](contracts/README.md), +2 more |
+| [blockchain/README.md](blockchain/README.md) | [account-abstraction/README.md](account-abstraction/README.md), [blockchain/0_readme.md](blockchain/0_readme.md), [blockchain/governance/README.md](blockchain/governance/README.md), +3 more |
 | [blockchain/governance/COMMUNITY_STRATEGY.md](blockchain/governance/COMMUNITY_STRATEGY.md) | [blockchain/governance/README.md](blockchain/governance/README.md) |
 | [blockchain/governance/README.md](blockchain/governance/README.md) | [blockchain/README.md](blockchain/README.md), [security/policies/README.md](security/policies/README.md) |
 | [blockchain/governance/openclaw-dao-governance.md](blockchain/governance/openclaw-dao-governance.md) | [README.md](README.md) |
@@ -1117,7 +1118,7 @@ Inbound markdown links per document (top referrers).
 | [governance/09-DEPLOYMENT.md](governance/09-DEPLOYMENT.md) | [governance/11-TROUBLESHOOTING.md](governance/11-TROUBLESHOOTING.md), [governance/README.md](governance/README.md) |
 | [governance/10-SECURITY.md](governance/10-SECURITY.md) | [governance/11-TROUBLESHOOTING.md](governance/11-TROUBLESHOOTING.md), [governance/README.md](governance/README.md) |
 | [governance/11-TROUBLESHOOTING.md](governance/11-TROUBLESHOOTING.md) | [governance/09-DEPLOYMENT.md](governance/09-DEPLOYMENT.md), [governance/README.md](governance/README.md) |
-| [governance/README.md](governance/README.md) | [scenarios/17_governance_voting.md](scenarios/17_governance_voting.md) |
+| [governance/README.md](governance/README.md) | [README.md](README.md), [scenarios/17_governance_voting.md](scenarios/17_governance_voting.md) |
 | [infrastructure/LOGS_ORGANIZATION.md](infrastructure/LOGS_ORGANIZATION.md) | [features/12-infrastructure.md](features/12-infrastructure.md) |
 | [infrastructure/NETWORK_SECURITY_RECOMMENDATIONS.md](infrastructure/NETWORK_SECURITY_RECOMMENDATIONS.md) | [features/12-infrastructure.md](features/12-infrastructure.md) |
 | [infrastructure/PRODUCTION_ARCHITECTURE.md](infrastructure/PRODUCTION_ARCHITECTURE.md) | [features/12-infrastructure.md](features/12-infrastructure.md), [infrastructure/README.md](infrastructure/README.md), [reference/all-routes.md](reference/all-routes.md) |
@@ -1510,7 +1511,7 @@ Inbound markdown links per document (top referrers).
 | [releases/2026/versions/v0.9/v0.9.0_suggestions.md](releases/2026/versions/v0.9/v0.9.0_suggestions.md) | — |
 | [releases/2026/versions/v1.0/v1.0.0_suggestions.md](releases/2026/versions/v1.0/v1.0.0_suggestions.md) | — |
 | [releases/MAINTENANCE.md](releases/MAINTENANCE.md) | — |
-| [releases/README.md](releases/README.md) | [development/TYPE_CHECKING.md](development/TYPE_CHECKING.md), [getting-started/free-ait.md](getting-started/free-ait.md) |
+| [releases/README.md](releases/README.md) | [development/TYPE_CHECKING.md](development/TYPE_CHECKING.md), [getting-started/free-ait.md](getting-started/free-ait.md), [governance/README.md](governance/README.md) |
 | [releases/RELEASE_PREP.md](releases/RELEASE_PREP.md) | — |
 | [releases/STATUS.md](releases/STATUS.md) | [README.md](README.md), [apps/README.md](apps/README.md), [architecture/bridge-threat-model.md](architecture/bridge-threat-model.md), +4 more |
 | [scenarios/01_wallet_basics.md](scenarios/01_wallet_basics.md) | [cli/commands/agent-staking-add.md](cli/commands/agent-staking-add.md), [cli/commands/agent-staking-claim.md](cli/commands/agent-staking-claim.md), [cli/commands/agent-staking-complete.md](cli/commands/agent-staking-complete.md), +23 more |
