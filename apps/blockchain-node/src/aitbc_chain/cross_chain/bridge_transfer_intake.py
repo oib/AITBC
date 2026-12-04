@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import os
 import time
 from datetime import UTC, datetime
 from typing import Any
@@ -23,6 +24,36 @@ from .bridge_base import BridgeBase
 from .bridge_types import BRIDGE_LOCKS_PAUSED_DETAIL, BridgeLocksPausedError, BridgeStatus, BridgeTransfer
 
 logger = get_logger(__name__)
+
+
+def _local_mempool_reaches_producer(source_chain: str) -> bool:
+    """True when a BRIDGE_LOCK queued on this process's mempool can reach a producer.
+
+    The lock bypasses REST peer fan-out — its authority signature lives in
+    ``bridge_signature``, which the gossip admission policy does not accept —
+    so it seals only when the block producer reads this same mempool store:
+    either a shared ``DatabaseMempool`` backend, or this process itself
+    producing blocks for ``source_chain``. Any other combination debits the
+    sender and strands the lock ``pending`` forever (#4034).
+    """
+    from ..mempool import DatabaseMempool, get_mempool
+
+    if isinstance(get_mempool(), DatabaseMempool):
+        return True
+    enabled = bool(getattr(settings, "enable_block_production", True))
+    # Mirror app.py's effective-production override: the rpc unit disables
+    # production via ENABLE_BLOCK_PRODUCTION while still listing the chain in
+    # BLOCK_PRODUCTION_CHAINS, so the raw chain list alone is not proof this
+    # process produces.
+    for name in ("AITBC_FORCE_ENABLE_BLOCK_PRODUCTION", "ENABLE_BLOCK_PRODUCTION"):
+        raw = os.getenv(name)
+        if raw is not None:
+            enabled = raw.strip().lower() in {"1", "true", "yes", "on"}
+            break
+    if not enabled:
+        return False
+    local_chains = [c.strip() for c in (getattr(settings, "block_production_chains", "") or "").split(",") if c.strip()]
+    return not local_chains or source_chain in local_chains
 
 
 class BridgeTransferIntakeMixin(BridgeBase):
@@ -290,6 +321,17 @@ class BridgeTransferIntakeMixin(BridgeBase):
                 raise ValueError(
                     f"Source chain {source_chain} is not produced by this node; initiate the lock on the source chain producer"
                 )
+
+        # #4034: the lock bypasses peer fan-out, so it only seals when this
+        # process's mempool store is reachable by a producer — a shared
+        # database backend, or this process producing the source chain.
+        # Otherwise the sender is debited and the lock strands ``pending``.
+        if not _local_mempool_reaches_producer(source_chain):
+            raise ValueError(
+                f"Bridge lock for {source_chain} cannot reach a block producer from this process "
+                "(per-process mempool and block production disabled); set MEMPOOL_BACKEND=database "
+                "with a MEMPOOL_DB_URL shared with the producer, or submit on the producing node"
+            )
 
         transfer_id = self._generate_transfer_id(source_chain, target_chain, sender, recipient, amount, int(time.time()))
         with self._session_for(source_chain) as session:
