@@ -34,13 +34,15 @@ class _FakeWS:
 
     def __init__(self, frames):
         self._frames = [json.dumps(f) for f in frames]
+        self.sent = []
 
     async def recv(self):
         if not self._frames:
             raise asyncio.TimeoutError()
         return self._frames.pop(0)
 
-    async def send(self, _data):
+    async def send(self, data):
+        self.sent.append(data)
         return None
 
 
@@ -215,6 +217,77 @@ def test_request_coins_transferred_rc0(runner):
     result = _invoke_request_coins(runner, frames)
     assert result.exit_code == 0
     assert "Received 3 AIT" in result.output
+
+
+# --- request-coins amount units (#4018) ---------------------------------------
+
+
+def _invoke_request_coins_capture(runner, frames, argv_extra):
+    """Like _invoke_request_coins but returns the fake ws so tests can
+    inspect the frames the CLI actually sent."""
+    from aitbc_cli.commands.agent import messaging
+
+    ws = _FakeWS(frames)
+    argv = ["request-coins", "--wallet", "w1", "--sender", "follower"] + argv_extra
+    with (
+        patch("aitbc_cli.commands.agent._resolve_wallet_address", return_value="0x" + "ab" * 20),
+        patch("aitbc_cli.commands.agent._ws_auth_token", return_value="stored.jwt.token"),
+        patch(
+            "aitbc_cli.commands.agent.get_config",
+            return_value=MagicMock(agent_coordinator_url="http://coord.local", api_key=None),
+        ),
+        patch("websockets.connect", lambda *a, **k: _FakeConnect(ws)),
+    ):
+        result = runner.invoke(messaging, argv, obj={"output_format": "table"})
+    return result, ws
+
+
+def _sent_coin_amount(ws):
+    """Pull the ``amount`` out of the REQUEST_COINS JSON inside the frame.
+
+    The CLI sends an auth frame before the request, so scan every sent frame
+    for the one carrying the REQUEST_COINS content.
+    """
+    for raw in ws.sent:
+        frame = json.loads(raw)
+        content = (frame.get("payload") or {}).get("content", "")
+        if "REQUEST_COINS" in content:
+            return json.loads(content[content.index("{") :])["amount"]
+    raise AssertionError("no REQUEST_COINS frame was sent")
+
+
+def test_request_coins_amount_is_sent_as_units(runner):
+    """--amount is AIT; the WS frame must carry compute-units (#4018).
+
+    Regression: the raw --amount int used to go on the wire, so ``--amount 3``
+    stored a 3-unit (~0.00000008 AIT) request instead of 3 AIT.
+    """
+    frames = [
+        {"type": "connection_established"},
+        {"type": "COINS_TRANSFERRED", "transaction_hash": "0xtx", "amount": 108000000},
+    ]
+    result, ws = _invoke_request_coins_capture(runner, frames, ["--amount", "3"])
+    assert result.exit_code == 0
+    assert _sent_coin_amount(ws) == 108000000
+
+
+def test_request_coins_decimal_ait_amount(runner):
+    """Decimal AIT is accepted and converted exactly (0.5 AIT -> 18,000,000 units)."""
+    frames = [
+        {"type": "connection_established"},
+        {"type": "COINS_TRANSFERRED", "transaction_hash": "0xtx", "amount": 18000000},
+    ]
+    result, ws = _invoke_request_coins_capture(runner, frames, ["--amount", "0.5"])
+    assert result.exit_code == 0
+    assert _sent_coin_amount(ws) == 18000000
+
+
+def test_request_coins_tiny_amount_aborts(runner):
+    """An amount that rounds to zero compute-units must abort before connecting."""
+    result, ws = _invoke_request_coins_capture(runner, [{"type": "connection_established"}], ["--amount", "0.00000001"])
+    assert result.exit_code != 0
+    assert "too small" in result.output
+    assert ws.sent == []
 
 
 # --- agent-task hire: task_reject --------------------------------------------
