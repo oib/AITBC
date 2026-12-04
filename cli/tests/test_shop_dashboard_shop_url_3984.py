@@ -9,7 +9,8 @@ from typing import Any, cast
 import pytest
 
 import aitbc_cli.commands.dashboard as dashboard_mod
-from aitbc_cli.config import CLIConfig
+from aitbc.network.client import set_trusted_api_key_hosts
+from aitbc_cli.config import CLIConfig, _register_trusted_api_key_hosts
 
 
 def _config(**overrides: Any) -> Any:
@@ -38,9 +39,11 @@ class _Client:
 @pytest.fixture(autouse=True)
 def _reset():
     dashboard_mod._reset_section_failures()
+    set_trusted_api_key_hosts(None)
     _Client.instances = []
     yield
     dashboard_mod._reset_section_failures()
+    set_trusted_api_key_hosts(None)
 
 
 def _spy_safe_get(monkeypatch, payload: Any) -> list[str]:
@@ -100,6 +103,20 @@ def test_bare_edge_host_keeps_configured_edge_port(monkeypatch):
     dashboard_mod._shop_gpus(_ctx(), config, "miner-1")
 
     assert _Client.instances[0]["base_url"] == "http://shop.internal:8111"
+
+
+def test_edge_api_host_fallback_is_a_trusted_credential_target(monkeypatch):
+    """Live node0 shape: edge_api_host configured, shop_url absent — the real
+    client constructor must accept the operator-configured host for the bearer."""
+    _register_trusted_api_key_hosts(CLIConfig(edge_api_host="http://198.51.100.136"))
+    monkeypatch.setattr(dashboard_mod, "_shop_edge_auth_headers", lambda ctx: {"Authorization": "Bearer tok"})
+    paths = _spy_safe_get(monkeypatch, {"gpus": [{"model": "RTX 4060 Ti", "memory_gb": 15}]})
+    config = _config(edge_api_host="http://198.51.100.136", edge_api_port=8111)
+
+    rows = dashboard_mod._shop_gpus(_ctx(), config, "aitbc-miner-1")
+
+    assert rows == [{"model": "RTX 4060 Ti", "memory_gb": 15}]
+    assert paths == ["/v1/gpu/"]
 
 
 def test_remote_gpu_service_url_wins_over_edge_fallback(monkeypatch):
