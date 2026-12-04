@@ -112,7 +112,7 @@ def test_execute_posts_signed_body() -> None:
     assert _verify(
         ADDR,
         str(body["signature"]),
-        {"action": "execute", "proposal_id": "prop_2", "timestamp": body["timestamp"]},
+        {"action": "execute", "proposal_id": "prop_2", "executor_address": ADDR, "timestamp": body["timestamp"]},
     )
 
 

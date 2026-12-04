@@ -32,8 +32,19 @@ def test_env_key_used_when_no_flag(monkeypatch):
     assert _key_of(client) == "env-key"
 
 
-def test_config_key_fallback(monkeypatch):
+def test_process_env_key_beats_service_env_file(monkeypatch, tmp_path):
+    monkeypatch.setenv("GOVERNANCE_API_KEY", "env-key")
+    env_file = tmp_path / "aitbc-governance.env"
+    env_file.write_text("GOVERNANCE_API_KEY=svc-file-key\n")
+    env_file.chmod(0o600)
+    monkeypatch.setattr(governance_mod, "_GOVERNANCE_ENV_FILE", env_file)
+    client = governance_mod._get_client(_ctx(api_key=None))
+    assert _key_of(client) == "env-key"
+
+
+def test_config_key_fallback(monkeypatch, tmp_path):
     monkeypatch.delenv("GOVERNANCE_API_KEY", raising=False)
+    monkeypatch.setattr(governance_mod, "_GOVERNANCE_ENV_FILE", tmp_path / "absent.env")
     cfg = SimpleNamespace(api_key="cfg-key", governance_service_url="")
     client = governance_mod._get_client(_ctx(api_key=None, config=cfg))
     assert _key_of(client) == "cfg-key"
@@ -56,17 +67,31 @@ def test_service_env_file_fallback(monkeypatch, tmp_path):
     monkeypatch.setattr(governance_mod, "get_config", lambda: SimpleNamespace(api_key=None))
     env_file = tmp_path / "aitbc-governance.env"
     env_file.write_text('DB_PASS="x"\nGOVERNANCE_API_KEY="svc-file-key"\n')
+    env_file.chmod(0o600)
     monkeypatch.setattr(governance_mod, "_GOVERNANCE_ENV_FILE", env_file)
     client = governance_mod._get_client(_ctx(api_key=None))
     assert _key_of(client) == "svc-file-key"
 
 
-def test_service_env_file_loses_to_config_key(monkeypatch, tmp_path):
-    """The env file is the last resort — configured api_key still wins."""
+def test_service_env_file_beats_config_key(monkeypatch, tmp_path):
+    """#3995: the tightly-permissioned service key wins over generic config."""
     monkeypatch.delenv("GOVERNANCE_API_KEY", raising=False)
     cfg = SimpleNamespace(api_key="cfg-key", governance_service_url="")
     env_file = tmp_path / "aitbc-governance.env"
     env_file.write_text("GOVERNANCE_API_KEY=svc-file-key\n")
+    env_file.chmod(0o600)
+    monkeypatch.setattr(governance_mod, "_GOVERNANCE_ENV_FILE", env_file)
+    client = governance_mod._get_client(_ctx(api_key=None, config=cfg))
+    assert _key_of(client) == "svc-file-key"
+
+
+def test_permissive_service_env_file_falls_back_to_config_key(monkeypatch, tmp_path):
+    """An insecure service file is refused rather than adopted (#2885)."""
+    monkeypatch.delenv("GOVERNANCE_API_KEY", raising=False)
+    cfg = SimpleNamespace(api_key="cfg-key", governance_service_url="")
+    env_file = tmp_path / "aitbc-governance.env"
+    env_file.write_text("GOVERNANCE_API_KEY=svc-file-key\n")
+    env_file.chmod(0o644)
     monkeypatch.setattr(governance_mod, "_GOVERNANCE_ENV_FILE", env_file)
     client = governance_mod._get_client(_ctx(api_key=None, config=cfg))
     assert _key_of(client) == "cfg-key"
