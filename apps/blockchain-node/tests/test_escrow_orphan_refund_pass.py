@@ -13,9 +13,11 @@ escrow_fee_sweep_pass_min_height) — below v3 a refund debits the settlement
 authority's own float, not the custody account.
 """
 
+import json
 from contextlib import contextmanager
 from datetime import UTC, datetime, timedelta
 from decimal import Decimal
+from pathlib import Path
 from unittest.mock import AsyncMock
 
 import pytest
@@ -32,7 +34,12 @@ JOB = "sw_job_20261120121052_2a4a4675"
 BUYER = "0x08aB801150eF3496344cFA78fe025c3B48Caf435"
 PROVIDER = "0x4A5b3bf95aa06072c568Cfcb7392b4e86608B5D2"
 AUTHORITY = "0x03DF9Ed3788E5BA3991e6788036f9D171f027716"
-CUSTODY = "0x4aF8F36d91ff6b0125D18A76f242184e4F083EE0"
+# The real custody address from the sw_job_* incident — sourced from the
+# bc-2 genesis SOT (docs/deployment/bc2-genesis/classes.json) so the literal
+# is not restated in code (test_treasury_sot.py gate, #4015).
+CUSTODY = json.loads(
+    (Path(__file__).resolve().parents[3] / "docs" / "deployment" / "bc2-genesis" / "classes.json").read_text()
+)["treasury"]
 
 NOW = datetime(2026, 11, 21, 12, 0, 0, tzinfo=UTC)
 OLD = NOW - timedelta(hours=8)
