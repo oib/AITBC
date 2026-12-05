@@ -300,9 +300,9 @@
         var legend = document.createElement('div');
         legend.className = 'topo-legend';
         legend.innerHTML =
-            '<span class="topo-legend-item"><span class="topo-legend-swatch" style="background:#1f6feb"></span> island</span>' +
-            '<span class="topo-legend-item"><span class="topo-legend-swatch" style="background:#8957e5"></span> hub node</span>' +
-            '<span class="topo-legend-item"><span class="topo-legend-swatch" style="background:#238636"></span> validator</span>' +
+            '<span class="topo-legend-item"><span class="topo-legend-swatch topo-legend-swatch--island"></span> island</span>' +
+            '<span class="topo-legend-item"><span class="topo-legend-swatch topo-legend-swatch--hub"></span> hub node</span>' +
+            '<span class="topo-legend-item"><span class="topo-legend-swatch topo-legend-swatch--validator"></span> validator</span>' +
             '<span class="topo-legend-item">— island link · - - validator · · registry-observed island</span>';
         host.appendChild(svg);
         host.appendChild(legend);
@@ -386,7 +386,7 @@
         var capRows = Object.keys(capCount).sort(function (a, b) { return capCount[b] - capCount[a]; }).slice(0, 8).map(function (c) {
             var pct = Math.round((capCount[c] / capMax) * 100);
             return '<div class="topo-cap-row"><span title="' + escapeHtml(c) + '">' + escapeHtml(c) + '</span>' +
-                '<span class="topo-cap-bar"><span class="topo-cap-fill" style="width:' + pct + '%"></span></span>' +
+                '<span class="topo-cap-bar"><span class="topo-cap-fill" data-width="' + pct + '"></span></span>' +
                 '<span>' + capCount[c] + '</span></div>';
         }).join('');
 
@@ -429,6 +429,12 @@
                     return '<dt><code>' + escapeHtml(shortAddr(addr)) + '</code></dt><dd>' + n + ' blocks' +
                         (v && v.stake ? ' · stake ' + escapeHtml(String(v.stake)) : '') + '</dd>';
                 }).join('') + '</dl>' : '');
+        // #4110: the hub CSP (style-src 'self', no unsafe-inline) drops
+        // inline style attributes written into markup — widths go through
+        // the CSSOM after insertion, the explorer.js pattern.
+        box.querySelectorAll('.topo-cap-fill[data-width]').forEach(function (fill) {
+            fill.style.width = fill.getAttribute('data-width') + '%';
+        });
     }
 
     document.addEventListener('DOMContentLoaded', function () {

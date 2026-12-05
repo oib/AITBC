@@ -241,6 +241,10 @@ h1 {
 .card p {
     overflow-wrap: anywhere;
 }
+/* #4110: spacing overrides that used to ride inline style="…" attributes —
+   the hub CSP (style-src 'self') drops them, so they live as classes. */
+.card--compact-b { margin-bottom: 1rem; }
+.card--spaced-t { margin-top: 1rem; }
 h2 {
     font-size: 1.1rem;
     color: var(--secondary);

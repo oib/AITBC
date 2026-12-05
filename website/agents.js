@@ -119,7 +119,7 @@
         var repKey = agent.identity_address || '';
         var repAttrs = repKey ? ' data-rep-key="' + escapeHtml(repKey) + '"' : '';
         var repLine = repKey ? '<p class="endpoint-note measured-rep-line" data-rep-line hidden></p>' : '';
-        return '<div class="card" style="margin-bottom:1rem"' + repAttrs + '>' +
+        return '<div class="card card--compact-b"' + repAttrs + '>' +
             '<h3><a href="/agent.html?id=' + encodeURIComponent(agent.agent_id) + '">' + escapeHtml(profileName(agent)) + '</a> ' + statusBadge(agent.status) + ' ' + verifiedBadge(agent) + '</h3>' +
             '<p class="endpoint-note">' + escapeHtml(agent.agent_type || '') +
             (agent.island_id ? ' · island ' + escapeHtml(agent.island_id) : '') +
@@ -360,7 +360,7 @@
                 : '<span class="endpoint-note">insufficient data (' + escapeHtml(String(samples)) + ' samples)</span>';
             rows += '<tr><th scope="row">' + escapeHtml(def[1]) + '</th><td>' + value + '</td></tr>';
         });
-        return '<div class="card" style="margin-top:1rem">' +
+        return '<div class="card card--spaced-t">' +
             '<h3>Measured reputation</h3>' +
             '<p><strong>Performance score:</strong> ' +
             (hasScore
