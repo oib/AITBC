@@ -221,7 +221,9 @@ async def store_blob(request: Request, body: StoreRequest, identity: str | None 
         raise HTTPException(status_code=413, detail=str(e)) from e
     except StoreFullError as e:
         logging.getLogger(__name__).warning("memory store full: %s", e)
-        raise HTTPException(status_code=507, detail="memory store is full") from e
+        # #4080: the detail names which bound refused — global store or
+        # the caller's own quota — so a 507 is diagnosable per tenant.
+        raise HTTPException(status_code=507, detail=str(e)) from e
     except ValueError as e:
         raise HTTPException(status_code=400, detail=str(e)) from e
     except Exception as e:

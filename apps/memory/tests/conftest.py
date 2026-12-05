@@ -16,3 +16,8 @@ def _open_mode_opt_in(monkeypatch):
     pin that needs the gate closed monkeypatches the flag back to False.
     """
     monkeypatch.setattr(settings, "memory_open_mode", True)
+    # #4080: the per-owner quota defaults to a quarter share of the store
+    # bounds; the suite's byte-budget tests size caps for a single tenant,
+    # so opt out here — quota tests set the share explicitly.
+    monkeypatch.setattr(settings, "memory_owner_max_blob_share", 1.0)
+    monkeypatch.setattr(settings, "memory_owner_max_byte_share", 1.0)
