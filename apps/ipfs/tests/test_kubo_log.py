@@ -28,10 +28,11 @@ def test_parse_line_logfmt() -> None:
 
 def test_parse_line_kubo_native() -> None:
     level, component, message = parse_line("2026-09-24T10:00:00.000+02:00\tERROR\tcore\tapi.go:99\tboom")
-    # Native format: ts level component caller message
-    if level == "ERROR":
-        assert component == "core"
-        assert "boom" in message
+    # Native format: ts level component caller message — assert
+    # unconditionally; a failed parse must fail the test, not pass it.
+    assert level == "ERROR"
+    assert component == "core"
+    assert "boom" in message
 
 
 def test_parse_line_fallback_banner() -> None:
