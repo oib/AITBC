@@ -173,18 +173,52 @@ def _generate_swarm_key() -> str:
     return f"/key/swarm/psk/1.0.0/\n/base16/\n{secrets.token_hex(32)}\n"
 
 
-def _write_swarm_key(repo: Path, key: str | None, allow_generate: bool = False) -> None:
+# AUDIT-IP-ENV-KEY-OVERWRITES-VALID-KEY-1 (#4059): ISLAND_SWARM_KEY used to be
+# written over swarm.key on every start with O_TRUNC and no format check — a
+# key pasted on one line destroyed the valid key, no copy kept, and Kubo then
+# exited "failed to configure private network: EOF". The env value must be
+# the three-line swarm-key document, an existing different key is only
+# replaced with an explicit rotate flag, and the write is temp+rename.
+_SWARM_KEY_RE = re.compile(r"^/key/swarm/psk/1\.0\.0/\n/base16/\n[0-9a-fA-F]{64}$")
+
+
+def _validate_swarm_key(key: str) -> str:
+    """Return the normalized key document or raise on a malformed paste."""
+    normalized = key.strip()
+    if not _SWARM_KEY_RE.match(normalized):
+        raise RuntimeError(
+            "ISLAND_SWARM_KEY is not a valid swarm key: expected the three-line "
+            "'/key/swarm/psk/1.0.0/\\n/base16/\\n<64 hex>' document"
+        )
+    return normalized + "\n"
+
+
+def _write_swarm_key(
+    repo: Path,
+    key: str | None,
+    allow_generate: bool = False,
+    allow_rotate: bool = False,
+) -> None:
     key_file = repo / "swarm.key"
 
     # The swarm key is a secret: create 0o600 — write_text-then-chmod leaves
-    # a umask-permission window.
+    # a umask-permission window. Write-then-rename so a crash mid-write never
+    # leaves a truncated key (#4059).
     def _write_secret(text: str) -> None:
-        fd = os.open(key_file, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+        tmp_file = key_file.with_name(f"{key_file.name}.tmp")
+        fd = os.open(tmp_file, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
         os.fchmod(fd, 0o600)
         with os.fdopen(fd, "w") as f:
             f.write(text)
+        os.replace(tmp_file, key_file)
 
     if key is not None:
+        key = _validate_swarm_key(key)
+        if key_file.exists() and key_file.read_text().strip() != key.strip() and not allow_rotate:
+            raise RuntimeError(
+                f"Refusing to replace existing swarm key for island IPFS repo {repo} "
+                "with a different ISLAND_SWARM_KEY; set ISLAND_SWARM_KEY_ROTATE=1 to rotate deliberately"
+            )
         _write_secret(key)
     elif not key_file.exists():
         if allow_generate:
@@ -215,6 +249,12 @@ def main(argv: list[str] | None = None) -> int:
     )
     parser.add_argument("--swarm-key", default=os.environ.get("ISLAND_SWARM_KEY", ""), help="Swarm key contents")
     parser.add_argument(
+        "--swarm-key-rotate",
+        action="store_true",
+        default=os.environ.get("ISLAND_SWARM_KEY_ROTATE", "").lower() in ("1", "true", "yes"),
+        help="Allow ISLAND_SWARM_KEY to replace a different existing swarm.key (#4059)",
+    )
+    parser.add_argument(
         "--hub", action="store_true", default=os.environ.get("ISLAND_IPFS_HUB", "").lower() in ("1", "true", "yes")
     )
     args = parser.parse_args(argv)
@@ -242,7 +282,12 @@ def main(argv: list[str] | None = None) -> int:
         logger.error("%s", e)
         return 2
     _init_repo(repo)
-    _write_swarm_key(repo, args.swarm_key or None, allow_generate=args.hub)
+    _write_swarm_key(
+        repo,
+        args.swarm_key or None,
+        allow_generate=args.hub,
+        allow_rotate=args.swarm_key_rotate,
+    )
     bootstrap = _valid_bootstrap_addrs(_parse_multiaddrs(args.bootstrap))
     _set_island_config(
         repo,

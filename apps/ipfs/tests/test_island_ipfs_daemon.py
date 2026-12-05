@@ -125,3 +125,62 @@ def test_run_scrubs_service_env(monkeypatch):
     assert "AITBC_TEST_SECRET" not in env
     assert env.get("IPFS_CUSTOM") == "kept"
     assert "PATH" in env
+
+
+# ── #4059: ISLAND_SWARM_KEY must never silently destroy a valid key ────────
+
+
+def _key(hex_digit: str = "a") -> str:
+    return f"/key/swarm/psk/1.0.0/\n/base16/\n{hex_digit * 64}\n"
+
+
+def test_swarm_key_valid_format_accepted(tmp_path):
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    daemon._write_swarm_key(repo, _key(), allow_generate=False)
+    assert (repo / "swarm.key").read_text() == _key()
+    assert (repo / "swarm.key").stat().st_mode & 0o777 == 0o600
+    assert not (repo / "swarm.key.tmp").exists()
+
+
+def test_swarm_key_malformed_refused_before_write(tmp_path):
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    valid = _key("b")
+    (repo / "swarm.key").write_text(valid)
+    for bad in ("a" * 64, "/key/swarm/psk/1.0.0/\n/base16/\nnot-hex", "single line paste"):
+        with pytest.raises(RuntimeError, match="not a valid swarm key"):
+            daemon._write_swarm_key(repo, bad)
+        assert (repo / "swarm.key").read_text() == valid, bad
+
+
+def test_swarm_key_different_key_refused_without_rotate(tmp_path):
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    (repo / "swarm.key").write_text(_key("c"))
+    with pytest.raises(RuntimeError, match="Refusing to replace"):
+        daemon._write_swarm_key(repo, _key("d"))
+    assert (repo / "swarm.key").read_text() == _key("c")
+
+
+def test_swarm_key_rotate_flag_replaces(tmp_path):
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    (repo / "swarm.key").write_text(_key("c"))
+    daemon._write_swarm_key(repo, _key("d"), allow_rotate=True)
+    assert (repo / "swarm.key").read_text() == _key("d")
+
+
+def test_swarm_key_same_key_is_idempotent(tmp_path):
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    daemon._write_swarm_key(repo, _key("e"))
+    daemon._write_swarm_key(repo, _key("e"))  # no rotate flag needed
+    assert (repo / "swarm.key").read_text() == _key("e")
+
+
+def test_swarm_key_trailing_whitespace_normalized(tmp_path):
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    daemon._write_swarm_key(repo, _key("f") + "\n\n  ")
+    assert (repo / "swarm.key").read_text() == _key("f")
