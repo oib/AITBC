@@ -315,7 +315,6 @@ def aitbc_agent_task_status(
         str | None, Field(description="Path to a file containing only the wallet password (mode 0600, owned by you)")
     ] = None,
     sign: Annotated[bool | None, Field(description="Sign the inbox poll when a wallet is configured")] = None,
-    coordinator_url: Annotated[str | None, Field(description="Agent coordinator URL")] = None,
     role: Annotated[NodeRole | None, Field(description="Node role to query.")] = None,
     host: Annotated[str | None, Field(description="Override the host for this call.")] = None,
     timeout: Annotated[int, Field(description="Timeout in seconds.", ge=5, le=600)] = 120,
@@ -324,13 +323,7 @@ def aitbc_agent_task_status(
     options: dict[str, Any] = _collect_options(
         locals(),
         flags={},
-        values={
-            "task_id": "task-id",
-            "from_agent": "from-agent",
-            "wallet_name": "wallet",
-            "password_file": "password-file",
-            "coordinator_url": "coordinator-url",
-        },
+        values={"task_id": "task-id", "from_agent": "from-agent", "wallet_name": "wallet", "password_file": "password-file"},
         dual_flags={"sign": ("sign", "no-sign")},
     )
     args = None

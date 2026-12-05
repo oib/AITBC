@@ -128,7 +128,6 @@ def aitbc_blockchain_backup(
 @mcp.tool(annotations=ToolAnnotations(read_only_hint=True, open_world_hint=False))
 def aitbc_blockchain_block(
     block_height: Annotated[int, Field(description="Block height to fetch")],
-    node_url: Annotated[str | None, Field(description="Blockchain RPC URL")] = None,
     output_format: Annotated[Literal["table", "json", "yaml", "csv"] | None, Field(description="Output format")] = None,
     role: Annotated[NodeRole | None, Field(description="Node role to query.")] = None,
     host: Annotated[str | None, Field(description="Override the host for this call.")] = None,
@@ -138,7 +137,7 @@ def aitbc_blockchain_block(
     options: dict[str, Any] = _collect_options(
         locals(),
         flags={},
-        values={"block_height": "height", "node_url": "node-url", "output_format": "format"},
+        values={"block_height": "height", "output_format": "format"},
     )
     args = None
     return _aitbc_cli_read_tool(
@@ -206,7 +205,6 @@ def aitbc_blockchain_consensus_slashing_history(
 
 @mcp.tool(annotations=ToolAnnotations(read_only_hint=True, open_world_hint=False))
 def aitbc_blockchain_consensus_status(
-    node_url: Annotated[str | None, Field(description="Blockchain node RPC URL")] = None,
     chain_id: Annotated[
         str | None, Field(description="Chain ID to query consensus status for (default: CHAIN_ID or the node's own chain)")
     ] = None,
@@ -219,7 +217,7 @@ def aitbc_blockchain_consensus_status(
     options: dict[str, Any] = _collect_options(
         locals(),
         flags={},
-        values={"node_url": "node-url", "chain_id": "chain-id", "format": "format"},
+        values={"chain_id": "chain-id", "format": "format"},
     )
     args = None
     return _aitbc_cli_read_tool(
@@ -235,7 +233,6 @@ def aitbc_blockchain_consensus_status(
 
 @mcp.tool(annotations=ToolAnnotations(read_only_hint=True, open_world_hint=False))
 def aitbc_blockchain_consensus_validators(
-    node_url: Annotated[str | None, Field(description="Blockchain node RPC URL")] = None,
     chain_id: Annotated[
         str | None, Field(description="Chain ID to query validators for (default: CHAIN_ID or the node's own chain)")
     ] = None,
@@ -248,7 +245,7 @@ def aitbc_blockchain_consensus_validators(
     options: dict[str, Any] = _collect_options(
         locals(),
         flags={},
-        values={"node_url": "node-url", "chain_id": "chain-id", "format": "format"},
+        values={"chain_id": "chain-id", "format": "format"},
     )
     args = None
     return _aitbc_cli_read_tool(
@@ -364,7 +361,6 @@ def aitbc_blockchain_delete(
 
 @mcp.tool(annotations=ToolAnnotations(read_only_hint=True, open_world_hint=False))
 def aitbc_blockchain_height(
-    node_url: Annotated[str | None, Field(description="Blockchain RPC URL")] = None,
     from_db: Annotated[
         bool | None, Field(description="Read the local chain.db directly (read-only); needs no running rpc unit")
     ] = None,
@@ -377,7 +373,7 @@ def aitbc_blockchain_height(
     options: dict[str, Any] = _collect_options(
         locals(),
         flags={"from_db": "db"},
-        values={"node_url": "node-url", "output_format": "format"},
+        values={"output_format": "format"},
     )
     args = None
     return _aitbc_cli_read_tool(
@@ -400,12 +396,6 @@ def aitbc_blockchain_info(
         bool | None,
         Field(description="Query this node's own rpc (127.0.0.1:8202) instead of the configured blockchain_rpc_url"),
     ] = None,
-    node_urls: Annotated[
-        list[str] | None,
-        Field(
-            description="Blockchain RPC URL of a node to query (repeatable); falls back to the configured blockchain_rpc_url when no nodes are known"
-        ),
-    ] = None,
     role: Annotated[NodeRole | None, Field(description="Node role to query.")] = None,
     host: Annotated[str | None, Field(description="Override the host for this call.")] = None,
     timeout: Annotated[int, Field(description="Timeout in seconds.", ge=5, le=600)] = 120,
@@ -414,7 +404,7 @@ def aitbc_blockchain_info(
     options: dict[str, Any] = _collect_options(
         locals(),
         flags={"detailed": "detailed", "metrics": "metrics", "use_local": "local"},
-        values={"chain_id": "chain-id", "node_urls": "node-url"},
+        values={"chain_id": "chain-id"},
     )
     args = None
     return _aitbc_cli_read_tool(
@@ -488,12 +478,6 @@ def aitbc_blockchain_list(
             description="List attached islands when used without a value; with a value, filter chains by island ID (substring match on chain ID)."
         ),
     ] = None,
-    node_url: Annotated[
-        str | None,
-        Field(
-            description="Local node RPC URL (used with --island, and as the chain source when no multichain nodes are configured)"
-        ),
-    ] = None,
     role: Annotated[NodeRole | None, Field(description="Node role to query.")] = None,
     host: Annotated[str | None, Field(description="Override the host for this call.")] = None,
     timeout: Annotated[int, Field(description="Timeout in seconds.", ge=5, le=600)] = 120,
@@ -502,7 +486,7 @@ def aitbc_blockchain_list(
     options: dict[str, Any] = _collect_options(
         locals(),
         flags={"show_private": "show-private"},
-        values={"chain_type": "type", "sort": "sort", "island": "island", "node_url": "node-url"},
+        values={"chain_type": "type", "sort": "sort", "island": "island"},
     )
     args = None
     return _aitbc_cli_read_tool(
@@ -723,12 +707,6 @@ def aitbc_blockchain_status(
     chain_id: Annotated[
         str | None, Field(description="Specific chain ID to check status (shows all if not specified)")
     ] = None,
-    node_urls: Annotated[
-        list[str] | None,
-        Field(
-            description="Blockchain RPC URL of a node to query (repeatable); falls back to the configured blockchain_rpc_url when no nodes are known"
-        ),
-    ] = None,
     detailed: Annotated[bool | None, Field(description="Show detailed status information")] = None,
     use_local: Annotated[
         bool | None,
@@ -742,7 +720,7 @@ def aitbc_blockchain_status(
     options: dict[str, Any] = _collect_options(
         locals(),
         flags={"detailed": "detailed", "use_local": "local"},
-        values={"chain_id": "chain-id", "node_urls": "node-url"},
+        values={"chain_id": "chain-id"},
     )
     args = None
     return _aitbc_cli_read_tool(

@@ -463,8 +463,6 @@ def test_omitted_optional_params_never_reach_command():
 
     # Optional parameters carry a None default, so the call needs no nulls.
     sig = inspect.signature(generated.aitbc_prometheus_alerts)
-    for name in ("prometheus_url",):
-        assert sig.parameters[name].default is None, f"{name} has no None default"
 
     # The watch/notify surface of `prometheus alerts` is stripped on purpose
     # (SKIP_OPTIONS_BY_PATH): it would turn a one-shot read tool into a
@@ -472,6 +470,11 @@ def test_omitted_optional_params_never_reach_command():
     # skip stays in place instead of silently drifting back.
     for name in ("watch", "interval", "emit", "alert_log_path", "notify_urls"):
         assert name not in sig.parameters, f"{name} reappeared — SKIP_OPTIONS_BY_PATH must keep stripping it"
+
+    # ``prometheus_url`` is a url-retarget option: the #2788 read gate refuses
+    # ``*-url`` flags on read tools, so the generator strips it there too
+    # (#4160). Retargeting stays available via the confirm-gated run_aitbc_cli.
+    assert "prometheus_url" not in sig.parameters, "prometheus_url reappeared — read-leaf url options must stay stripped"
 
     _clear()
     result = json.loads(generated.aitbc_prometheus_alerts(role="hub"))

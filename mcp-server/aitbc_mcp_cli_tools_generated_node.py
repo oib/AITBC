@@ -718,7 +718,6 @@ def aitbc_node_island_create(
 
 @mcp.tool(annotations=ToolAnnotations(read_only_hint=True, open_world_hint=False))
 def aitbc_node_island_health(
-    node_url: Annotated[str | None, Field(description="Local node RPC URL")] = None,
     show_all: Annotated[bool | None, Field(description="Show all islands including default")] = None,
     role: Annotated[NodeRole | None, Field(description="Node role to query.")] = None,
     host: Annotated[str | None, Field(description="Override the host for this call.")] = None,
@@ -728,7 +727,7 @@ def aitbc_node_island_health(
     options: dict[str, Any] = _collect_options(
         locals(),
         flags={"show_all": "all"},
-        values={"node_url": "node-url"},
+        values={},
     )
     args = None
     return _aitbc_cli_read_tool(
@@ -745,7 +744,6 @@ def aitbc_node_island_health(
 @mcp.tool(annotations=ToolAnnotations(read_only_hint=True, open_world_hint=False))
 def aitbc_node_island_island_info(
     island_id: Annotated[str, Field(description="The Island id.")],
-    node_url: Annotated[str | None, Field(description="Local node RPC URL")] = None,
     role: Annotated[NodeRole | None, Field(description="Node role to query.")] = None,
     host: Annotated[str | None, Field(description="Override the host for this call.")] = None,
     timeout: Annotated[int, Field(description="Timeout in seconds.", ge=5, le=600)] = 120,
@@ -754,7 +752,7 @@ def aitbc_node_island_island_info(
     options: dict[str, Any] = _collect_options(
         locals(),
         flags={},
-        values={"island_id": "island-id", "node_url": "node-url"},
+        values={"island_id": "island-id"},
     )
     args = None
     return _aitbc_cli_read_tool(
@@ -879,17 +877,12 @@ def aitbc_node_island_leave(
 
 @mcp.tool(annotations=ToolAnnotations(read_only_hint=True, open_world_hint=False))
 def aitbc_node_island_list(
-    node_url: Annotated[str | None, Field(description="Local node RPC URL")] = None,
     role: Annotated[NodeRole | None, Field(description="Node role to query.")] = None,
     host: Annotated[str | None, Field(description="Override the host for this call.")] = None,
     timeout: Annotated[int, Field(description="Timeout in seconds.", ge=5, le=600)] = 120,
 ) -> str:
     """List all known islands (alias for list-islands)."""
-    options: dict[str, Any] = _collect_options(
-        locals(),
-        flags={},
-        values={"node_url": "node-url"},
-    )
+    options: dict[str, Any] = {}
     args = None
     return _aitbc_cli_read_tool(
         role,
@@ -904,17 +897,12 @@ def aitbc_node_island_list(
 
 @mcp.tool(annotations=ToolAnnotations(read_only_hint=True, open_world_hint=False))
 def aitbc_node_island_list_islands(
-    node_url: Annotated[str | None, Field(description="Local node RPC URL")] = None,
     role: Annotated[NodeRole | None, Field(description="Node role to query.")] = None,
     host: Annotated[str | None, Field(description="Override the host for this call.")] = None,
     timeout: Annotated[int, Field(description="Timeout in seconds.", ge=5, le=600)] = 120,
 ) -> str:
     """List all known islands from the node's island manager."""
-    options: dict[str, Any] = _collect_options(
-        locals(),
-        flags={},
-        values={"node_url": "node-url"},
-    )
+    options: dict[str, Any] = {}
     args = None
     return _aitbc_cli_read_tool(
         role,

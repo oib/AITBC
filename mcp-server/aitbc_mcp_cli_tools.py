@@ -368,7 +368,6 @@ def list_node_islands(
 @mcp.tool(annotations=ToolAnnotations(read_only_hint=True))
 def get_node_island_info(
     island_id: Annotated[str, Field(description="Island ID.")],
-    node_url: Annotated[str | None, Field(description="Local node RPC URL override.")] = None,
     role: Annotated[
         NodeRole | None,
         Field(description="Node role to query."),
@@ -379,10 +378,7 @@ def get_node_island_info(
     ] = None,
 ) -> str:
     """Get island information from a node's island manager."""
-    options: dict[str, str | None] = {}
-    if node_url is not None:
-        options["node-url"] = node_url
-    options["island-id"] = island_id
+    options: dict[str, str | None] = {"island-id": island_id}
     return _aitbc_cli_read_tool(role, host, "node", ["island", "island-info"], options=options)
 
 
@@ -1081,15 +1077,12 @@ def aitbc_wallet_staking_info(
 
 @mcp.tool(annotations=ToolAnnotations(read_only_hint=True))
 def aitbc_ai_distribution_stats(
-    coordinator_url: Annotated[str | None, Field(description="Coordinator URL")] = None,
     role: Annotated[NodeRole | None, Field(description="Node role to query.")] = None,
     host: Annotated[str | None, Field(description="Override the host for this call.")] = None,
     timeout: Annotated[int, Field(description="Timeout in seconds.", ge=5, le=600)] = 120,
 ) -> str:
     """Run `aitbc ai distribution-stats`."""
     options: dict[str, Any] = {}
-    if coordinator_url is not None:
-        options["coordinator-url"] = coordinator_url
     return _aitbc_cli_read_tool(
         role,
         host,
@@ -1102,15 +1095,12 @@ def aitbc_ai_distribution_stats(
 
 @mcp.tool(annotations=ToolAnnotations(read_only_hint=True))
 def aitbc_ai_service_list(
-    coordinator_url: Annotated[str | None, Field(description="Coordinator URL")] = None,
     role: Annotated[NodeRole | None, Field(description="Node role to query.")] = None,
     host: Annotated[str | None, Field(description="Override the host for this call.")] = None,
     timeout: Annotated[int, Field(description="Timeout in seconds.", ge=5, le=600)] = 120,
 ) -> str:
     """Run `aitbc ai service list`."""
     options: dict[str, Any] = {}
-    if coordinator_url is not None:
-        options["coordinator-url"] = coordinator_url
     return _aitbc_cli_read_tool(
         role,
         host,
@@ -1123,7 +1113,6 @@ def aitbc_ai_service_list(
 
 @mcp.tool(annotations=ToolAnnotations(read_only_hint=True))
 def aitbc_ai_service_service_status(
-    coordinator_url: Annotated[str | None, Field(description="Coordinator URL")] = None,
     name: Annotated[str | None, Field(description="Service name")] = None,
     role: Annotated[NodeRole | None, Field(description="Node role to query.")] = None,
     host: Annotated[str | None, Field(description="Override the host for this call.")] = None,
@@ -1131,8 +1120,6 @@ def aitbc_ai_service_service_status(
 ) -> str:
     """Run `aitbc ai service service-status`."""
     options: dict[str, Any] = {}
-    if coordinator_url is not None:
-        options["coordinator-url"] = coordinator_url
     if name is not None:
         options["name"] = name
     return _aitbc_cli_read_tool(
@@ -1151,7 +1138,6 @@ def aitbc_blockchain_sync_status(
         bool | None, Field(description="Show status for all supported chains (default: node's configured chains)")
     ] = None,
     chain_id: Annotated[str | None, Field(description="Show status for a specific chain only")] = None,
-    node_url: Annotated[str | None, Field(description="Local node RPC URL")] = None,
     role: Annotated[NodeRole | None, Field(description="Node role to query.")] = None,
     host: Annotated[str | None, Field(description="Override the host for this call.")] = None,
     timeout: Annotated[int, Field(description="Timeout in seconds.", ge=5, le=600)] = 120,
@@ -1162,8 +1148,6 @@ def aitbc_blockchain_sync_status(
         options["all-chains"] = None
     if chain_id is not None:
         options["chain-id"] = chain_id
-    if node_url is not None:
-        options["node-url"] = node_url
     return _aitbc_cli_read_tool(
         role,
         host,

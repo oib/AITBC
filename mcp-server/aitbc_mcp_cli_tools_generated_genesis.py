@@ -31,9 +31,6 @@ def aitbc_genesis_info(
         str | None, Field(description="Chain ID to show info for (auto-detected from blockchain node if not provided)")
     ] = None,
     data_dir: Annotated[str | None, Field(description="Data directory path (default: /var/lib/aitbc/data)")] = None,
-    rpc_url: Annotated[
-        str | None, Field(description="Blockchain RPC URL for chain ID auto-detection (default: http://localhost:8202)")
-    ] = None,
     role: Annotated[NodeRole | None, Field(description="Node role to query.")] = None,
     host: Annotated[str | None, Field(description="Override the host for this call.")] = None,
     timeout: Annotated[int, Field(description="Timeout in seconds.", ge=5, le=600)] = 120,
@@ -42,7 +39,7 @@ def aitbc_genesis_info(
     options: dict[str, Any] = _collect_options(
         locals(),
         flags={},
-        values={"chain_id": "chain-id", "data_dir": "data-dir", "rpc_url": "rpc-url"},
+        values={"chain_id": "chain-id", "data_dir": "data-dir"},
     )
     args = None
     return _aitbc_cli_read_tool(

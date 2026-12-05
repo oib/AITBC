@@ -100,7 +100,6 @@ def aitbc_bridge_attest(
 @mcp.tool(annotations=ToolAnnotations(read_only_hint=True, open_world_hint=False))
 def aitbc_bridge_balance(
     chain_id: Annotated[str, Field(description="Chain ID to query balance for")],
-    rpc_url: Annotated[str | None, Field(description="Blockchain RPC URL")] = None,
     role: Annotated[NodeRole | None, Field(description="Node role to query.")] = None,
     host: Annotated[str | None, Field(description="Override the host for this call.")] = None,
     timeout: Annotated[int, Field(description="Timeout in seconds.", ge=5, le=600)] = 120,
@@ -109,7 +108,7 @@ def aitbc_bridge_balance(
     options: dict[str, Any] = _collect_options(
         locals(),
         flags={},
-        values={"chain_id": "chain-id", "rpc_url": "rpc-url"},
+        values={"chain_id": "chain-id"},
     )
     args = None
     return _aitbc_cli_read_tool(
@@ -243,17 +242,12 @@ def aitbc_bridge_deposits(
 
 @mcp.tool(annotations=ToolAnnotations(read_only_hint=True, open_world_hint=False))
 def aitbc_bridge_health(
-    rpc_url: Annotated[str | None, Field(description="Blockchain RPC URL")] = None,
     role: Annotated[NodeRole | None, Field(description="Node role to query.")] = None,
     host: Annotated[str | None, Field(description="Override the host for this call.")] = None,
     timeout: Annotated[int, Field(description="Timeout in seconds.", ge=5, le=600)] = 120,
 ) -> str:
     """Check the bridge service health and connected node status."""
-    options: dict[str, Any] = _collect_options(
-        locals(),
-        flags={},
-        values={"rpc_url": "rpc-url"},
-    )
+    options: dict[str, Any] = {}
     args = None
     return _aitbc_cli_read_tool(
         role,
@@ -479,7 +473,6 @@ def aitbc_bridge_oracle_status(
 @mcp.tool(annotations=ToolAnnotations(read_only_hint=True, open_world_hint=False))
 def aitbc_bridge_pending(
     chain_id: Annotated[str | None, Field(description="Filter by chain ID")] = None,
-    rpc_url: Annotated[str | None, Field(description="Blockchain RPC URL")] = None,
     role: Annotated[NodeRole | None, Field(description="Node role to query.")] = None,
     host: Annotated[str | None, Field(description="Override the host for this call.")] = None,
     timeout: Annotated[int, Field(description="Timeout in seconds.", ge=5, le=600)] = 120,
@@ -488,7 +481,7 @@ def aitbc_bridge_pending(
     options: dict[str, Any] = _collect_options(
         locals(),
         flags={},
-        values={"chain_id": "chain-id", "rpc_url": "rpc-url"},
+        values={"chain_id": "chain-id"},
     )
     args = None
     return _aitbc_cli_read_tool(
@@ -632,17 +625,12 @@ def aitbc_bridge_register_validator(
 
 @mcp.tool(annotations=ToolAnnotations(read_only_hint=True, open_world_hint=False))
 def aitbc_bridge_security_status(
-    rpc_url: Annotated[str | None, Field(description="Blockchain RPC URL")] = None,
     role: Annotated[NodeRole | None, Field(description="Node role to query.")] = None,
     host: Annotated[str | None, Field(description="Override the host for this call.")] = None,
     timeout: Annotated[int, Field(description="Timeout in seconds.", ge=5, le=600)] = 120,
 ) -> str:
     """Get bridge security status, multi-sig configuration, and threshold."""
-    options: dict[str, Any] = _collect_options(
-        locals(),
-        flags={},
-        values={"rpc_url": "rpc-url"},
-    )
+    options: dict[str, Any] = {}
     args = None
     return _aitbc_cli_read_tool(
         role,
@@ -754,7 +742,6 @@ def aitbc_bridge_start(
 @mcp.tool(annotations=ToolAnnotations(read_only_hint=True, open_world_hint=False))
 def aitbc_bridge_status(
     transfer_id: Annotated[str | None, Field(description="Transfer ID.")] = None,
-    rpc_url: Annotated[str | None, Field(description="Blockchain RPC URL")] = None,
     role: Annotated[NodeRole | None, Field(description="Node role to query.")] = None,
     host: Annotated[str | None, Field(description="Override the host for this call.")] = None,
     timeout: Annotated[int, Field(description="Timeout in seconds.", ge=5, le=600)] = 120,
@@ -763,7 +750,7 @@ def aitbc_bridge_status(
     options: dict[str, Any] = _collect_options(
         locals(),
         flags={},
-        values={"transfer_id": "transfer-id", "rpc_url": "rpc-url"},
+        values={"transfer_id": "transfer-id"},
     )
     args = None
     return _aitbc_cli_read_tool(

@@ -30,7 +30,6 @@ def aitbc_messaging_dm_inbox(
     wallet_name: Annotated[str, Field(description="Wallet whose address is the recipient")],
     limit: Annotated[int | None, Field(description="Max rows (server caps at 100)")] = None,
     cursor: Annotated[str | None, Field(description="Resume from a previous next_cursor")] = None,
-    rpc_url: Annotated[str | None, Field(description="Blockchain RPC URL")] = None,
     role: Annotated[NodeRole | None, Field(description="Node role to query.")] = None,
     host: Annotated[str | None, Field(description="Override the host for this call.")] = None,
     timeout: Annotated[int, Field(description="Timeout in seconds.", ge=5, le=600)] = 120,
@@ -39,7 +38,7 @@ def aitbc_messaging_dm_inbox(
     options: dict[str, Any] = _collect_options(
         locals(),
         flags={},
-        values={"wallet_name": "wallet", "limit": "limit", "cursor": "cursor", "rpc_url": "rpc-url"},
+        values={"wallet_name": "wallet", "limit": "limit", "cursor": "cursor"},
     )
     args = None
     return _aitbc_cli_read_tool(
@@ -132,7 +131,6 @@ def aitbc_messaging_dm_keygen(
 def aitbc_messaging_dm_read(
     tx_hash: Annotated[str, Field(description="Positional argument: tx_hash")],
     wallet_name: Annotated[str, Field(description="Wallet whose DM key decrypts the message")],
-    rpc_url: Annotated[str | None, Field(description="Blockchain RPC URL")] = None,
     role: Annotated[NodeRole | None, Field(description="Node role to query.")] = None,
     host: Annotated[str | None, Field(description="Override the host for this call.")] = None,
     timeout: Annotated[int, Field(description="Timeout in seconds.", ge=5, le=600)] = 120,
@@ -141,7 +139,7 @@ def aitbc_messaging_dm_read(
     options: dict[str, Any] = _collect_options(
         locals(),
         flags={},
-        values={"wallet_name": "wallet", "rpc_url": "rpc-url"},
+        values={"wallet_name": "wallet"},
     )
     args = [tx_hash] if tx_hash is not None else []
     return _aitbc_cli_read_tool(
@@ -310,7 +308,6 @@ def aitbc_messaging_list(
     offset: Annotated[int | None, Field(description="Skip the first N results (bounded)")] = None,
     cursor: Annotated[str | None, Field(description="Resume from a previous next_cursor")] = None,
     include_hidden: Annotated[bool | None, Field(description="Show hidden/after-lock rows flagged, body withheld")] = None,
-    rpc_url: Annotated[str | None, Field(description="Blockchain RPC URL")] = None,
     role: Annotated[NodeRole | None, Field(description="Node role to query.")] = None,
     host: Annotated[str | None, Field(description="Override the host for this call.")] = None,
     timeout: Annotated[int, Field(description="Timeout in seconds.", ge=5, le=600)] = 120,
@@ -326,7 +323,6 @@ def aitbc_messaging_list(
             "limit": "limit",
             "offset": "offset",
             "cursor": "cursor",
-            "rpc_url": "rpc-url",
         },
     )
     args = None
@@ -818,17 +814,12 @@ def aitbc_messaging_send(
 @mcp.tool(annotations=ToolAnnotations(read_only_hint=True, open_world_hint=False))
 def aitbc_messaging_show(
     tx_hash: Annotated[str, Field(description="Positional argument: tx_hash")],
-    rpc_url: Annotated[str | None, Field(description="Blockchain RPC URL")] = None,
     role: Annotated[NodeRole | None, Field(description="Node role to query.")] = None,
     host: Annotated[str | None, Field(description="Override the host for this call.")] = None,
     timeout: Annotated[int, Field(description="Timeout in seconds.", ge=5, le=600)] = 120,
 ) -> str:
     """Show one forum message by its transaction hash (bare or 0x-prefixed)."""
-    options: dict[str, Any] = _collect_options(
-        locals(),
-        flags={},
-        values={"rpc_url": "rpc-url"},
-    )
+    options: dict[str, Any] = {}
     args = [tx_hash] if tx_hash is not None else []
     return _aitbc_cli_read_tool(
         role,
@@ -843,17 +834,12 @@ def aitbc_messaging_show(
 
 @mcp.tool(annotations=ToolAnnotations(read_only_hint=True, open_world_hint=False))
 def aitbc_messaging_state(
-    rpc_url: Annotated[str | None, Field(description="Blockchain RPC URL")] = None,
     role: Annotated[NodeRole | None, Field(description="Node role to query.")] = None,
     host: Annotated[str | None, Field(description="Override the host for this call.")] = None,
     timeout: Annotated[int, Field(description="Timeout in seconds.", ge=5, le=600)] = 120,
 ) -> str:
     """Show forum index totals and the index height."""
-    options: dict[str, Any] = _collect_options(
-        locals(),
-        flags={},
-        values={"rpc_url": "rpc-url"},
-    )
+    options: dict[str, Any] = {}
     args = None
     return _aitbc_cli_read_tool(
         role,
@@ -868,17 +854,12 @@ def aitbc_messaging_state(
 
 @mcp.tool(annotations=ToolAnnotations(read_only_hint=True, open_world_hint=False))
 def aitbc_messaging_stats(
-    rpc_url: Annotated[str | None, Field(description="Blockchain RPC URL")] = None,
     role: Annotated[NodeRole | None, Field(description="Node role to query.")] = None,
     host: Annotated[str | None, Field(description="Override the host for this call.")] = None,
     timeout: Annotated[int, Field(description="Timeout in seconds.", ge=5, le=600)] = 120,
 ) -> str:
     """MSG-6 operability snapshot: index height, lag and checkpoint digest."""
-    options: dict[str, Any] = _collect_options(
-        locals(),
-        flags={},
-        values={"rpc_url": "rpc-url"},
-    )
+    options: dict[str, Any] = {}
     args = None
     return _aitbc_cli_read_tool(
         role,
@@ -899,7 +880,6 @@ def aitbc_messaging_subscribe(
     interval: Annotated[float | None, Field(description="Seconds between polls when --follow")] = None,
     max_polls: Annotated[int | None, Field(description="Bound the poll count even with --follow")] = None,
     limit: Annotated[int | None, Field(description="Rows fetched per poll (server caps at 100)")] = None,
-    rpc_url: Annotated[str | None, Field(description="Blockchain RPC URL")] = None,
     role: Annotated[NodeRole | None, Field(description="Node role to query.")] = None,
     host: Annotated[str | None, Field(description="Override the host for this call.")] = None,
     timeout: Annotated[int, Field(description="Timeout in seconds.", ge=5, le=600)] = 120,
@@ -908,13 +888,7 @@ def aitbc_messaging_subscribe(
     options: dict[str, Any] = _collect_options(
         locals(),
         flags={"follow": "follow"},
-        values={
-            "from_cursor": "from-cursor",
-            "interval": "interval",
-            "max_polls": "max-polls",
-            "limit": "limit",
-            "rpc_url": "rpc-url",
-        },
+        values={"from_cursor": "from-cursor", "interval": "interval", "max_polls": "max-polls", "limit": "limit"},
     )
     args = [topic] if topic is not None else []
     return _aitbc_cli_read_tool(

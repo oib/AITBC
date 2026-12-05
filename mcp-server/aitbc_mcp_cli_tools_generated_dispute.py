@@ -27,7 +27,6 @@ from aitbc_mcp_server import (
 
 @mcp.tool(annotations=ToolAnnotations(read_only_hint=True, open_world_hint=False))
 def aitbc_dispute_active(
-    node_url: Annotated[str | None, Field(description="Blockchain node RPC URL")] = None,
     format: Annotated[Literal["table", "json"] | None, Field(description="Output format")] = None,
     role: Annotated[NodeRole | None, Field(description="Node role to query.")] = None,
     host: Annotated[str | None, Field(description="Override the host for this call.")] = None,
@@ -37,7 +36,7 @@ def aitbc_dispute_active(
     options: dict[str, Any] = _collect_options(
         locals(),
         flags={},
-        values={"node_url": "node-url", "format": "format"},
+        values={"format": "format"},
     )
     args = None
     return _aitbc_cli_read_tool(
@@ -110,7 +109,6 @@ def aitbc_dispute_arbitrator_authorize(
 
 @mcp.tool(annotations=ToolAnnotations(read_only_hint=True, open_world_hint=False))
 def aitbc_dispute_arbitrator_list(
-    node_url: Annotated[str | None, Field(description="Blockchain node RPC URL")] = None,
     format: Annotated[Literal["table", "json"] | None, Field(description="Output format")] = None,
     role: Annotated[NodeRole | None, Field(description="Node role to query.")] = None,
     host: Annotated[str | None, Field(description="Override the host for this call.")] = None,
@@ -120,7 +118,7 @@ def aitbc_dispute_arbitrator_list(
     options: dict[str, Any] = _collect_options(
         locals(),
         flags={},
-        values={"node_url": "node-url", "format": "format"},
+        values={"format": "format"},
     )
     args = None
     return _aitbc_cli_read_tool(
@@ -305,7 +303,6 @@ def aitbc_dispute_evidence_add(
 @mcp.tool(annotations=ToolAnnotations(read_only_hint=True, open_world_hint=False))
 def aitbc_dispute_evidence_list(
     dispute_id: Annotated[str, Field(description="Positional argument: dispute_id")],
-    node_url: Annotated[str | None, Field(description="Blockchain node RPC URL")] = None,
     format: Annotated[Literal["table", "json"] | None, Field(description="Output format")] = None,
     role: Annotated[NodeRole | None, Field(description="Node role to query.")] = None,
     host: Annotated[str | None, Field(description="Override the host for this call.")] = None,
@@ -315,7 +312,7 @@ def aitbc_dispute_evidence_list(
     options: dict[str, Any] = _collect_options(
         locals(),
         flags={},
-        values={"node_url": "node-url", "format": "format"},
+        values={"format": "format"},
     )
     args = [dispute_id] if dispute_id is not None else []
     return _aitbc_cli_read_tool(
@@ -467,7 +464,6 @@ def aitbc_dispute_file(
 @mcp.tool(annotations=ToolAnnotations(read_only_hint=True, open_world_hint=False))
 def aitbc_dispute_get(
     dispute_id: Annotated[str, Field(description="Positional argument: dispute_id")],
-    node_url: Annotated[str | None, Field(description="Blockchain node RPC URL")] = None,
     format: Annotated[Literal["table", "json"] | None, Field(description="Output format")] = None,
     role: Annotated[NodeRole | None, Field(description="Node role to query.")] = None,
     host: Annotated[str | None, Field(description="Override the host for this call.")] = None,
@@ -477,7 +473,7 @@ def aitbc_dispute_get(
     options: dict[str, Any] = _collect_options(
         locals(),
         flags={},
-        values={"node_url": "node-url", "format": "format"},
+        values={"format": "format"},
     )
     args = [dispute_id] if dispute_id is not None else []
     return _aitbc_cli_read_tool(
@@ -666,7 +662,6 @@ def aitbc_dispute_vote(
 @mcp.tool(annotations=ToolAnnotations(read_only_hint=True, open_world_hint=False))
 def aitbc_dispute_votes(
     dispute_id: Annotated[str, Field(description="Positional argument: dispute_id")],
-    node_url: Annotated[str | None, Field(description="Blockchain node RPC URL")] = None,
     format: Annotated[Literal["table", "json"] | None, Field(description="Output format")] = None,
     role: Annotated[NodeRole | None, Field(description="Node role to query.")] = None,
     host: Annotated[str | None, Field(description="Override the host for this call.")] = None,
@@ -676,7 +671,7 @@ def aitbc_dispute_votes(
     options: dict[str, Any] = _collect_options(
         locals(),
         flags={},
-        values={"node_url": "node-url", "format": "format"},
+        values={"format": "format"},
     )
     args = [dispute_id] if dispute_id is not None else []
     return _aitbc_cli_read_tool(

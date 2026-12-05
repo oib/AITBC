@@ -103,10 +103,6 @@ def aitbc_wallet_bridge_deposit(
 
 @mcp.tool(annotations=ToolAnnotations(read_only_hint=True, open_world_hint=False))
 def aitbc_wallet_bridge_float(
-    hub_url: Annotated[
-        str | None,
-        Field(description="Hub wallet-service base URL — bare origin, path is stripped (default: configured wallet daemon)"),
-    ] = None,
     wallet_name: Annotated[str | None, Field(description="Name of the wallet to use")] = None,
     wallet_path: Annotated[str | None, Field(description="Direct path to wallet file (overrides --wallet-name)")] = None,
     use_daemon: Annotated[
@@ -123,11 +119,7 @@ def aitbc_wallet_bridge_float(
     timeout: Annotated[int, Field(description="Timeout in seconds.", ge=5, le=600)] = 120,
 ) -> str:
     """Show the bridge ETH float: wallet balance, pending reserve across."""
-    options: dict[str, Any] = _collect_options(
-        locals(),
-        flags={},
-        values={"hub_url": "hub-url"},
-    )
+    options: dict[str, Any] = {}
     group_options: dict[str, Any] = _collect_options(
         locals(),
         flags={},
@@ -451,10 +443,6 @@ def aitbc_wallet_bridge_status(
     last_24h: Annotated[
         bool | None, Field(description="Aggregate releases over the rolling 24h window (the sell day-cap basis).")
     ] = None,
-    hub_url: Annotated[
-        str | None,
-        Field(description="Hub wallet-service base URL — bare origin, path is stripped (default: configured wallet daemon)"),
-    ] = None,
     wallet_name: Annotated[str | None, Field(description="Name of the wallet to use")] = None,
     wallet_path: Annotated[str | None, Field(description="Direct path to wallet file (overrides --wallet-name)")] = None,
     use_daemon: Annotated[
@@ -474,7 +462,7 @@ def aitbc_wallet_bridge_status(
     options: dict[str, Any] = _collect_options(
         locals(),
         flags={"today": "today", "last_24h": "24h"},
-        values={"ait_tx_hash": "ait-tx-hash", "hub_url": "hub-url"},
+        values={"ait_tx_hash": "ait-tx-hash"},
     )
     group_options: dict[str, Any] = _collect_options(
         locals(),

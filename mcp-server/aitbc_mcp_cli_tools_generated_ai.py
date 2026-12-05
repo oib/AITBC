@@ -141,7 +141,6 @@ def aitbc_ai_jobs(
     inflight: Annotated[
         bool | None, Field(description="Show only the queued+running count and the configured cap — no job rows")
     ] = None,
-    coordinator_url: Annotated[str | None, Field(description="Coordinator URL")] = None,
     format: Annotated[Literal["table", "json"] | None, Field(description="Output format")] = None,
     role: Annotated[NodeRole | None, Field(description="Node role to query.")] = None,
     host: Annotated[str | None, Field(description="Override the host for this call.")] = None,
@@ -151,7 +150,7 @@ def aitbc_ai_jobs(
     options: dict[str, Any] = _collect_options(
         locals(),
         flags={"inflight": "inflight"},
-        values={"limit": "limit", "status": "status", "coordinator_url": "coordinator-url", "format": "format"},
+        values={"limit": "limit", "status": "status", "format": "format"},
     )
     args = None
     return _aitbc_cli_read_tool(
@@ -352,7 +351,6 @@ def aitbc_ai_refund_sweep(
 @mcp.tool(annotations=ToolAnnotations(read_only_hint=True, open_world_hint=False))
 def aitbc_ai_results(
     job_id: Annotated[str | None, Field(description="Job ID")] = None,
-    coordinator_url: Annotated[str | None, Field(description="Coordinator URL")] = None,
     format: Annotated[Literal["table", "json"] | None, Field(description="Output format")] = None,
     role: Annotated[NodeRole | None, Field(description="Node role to query.")] = None,
     host: Annotated[str | None, Field(description="Override the host for this call.")] = None,
@@ -362,7 +360,7 @@ def aitbc_ai_results(
     options: dict[str, Any] = _collect_options(
         locals(),
         flags={},
-        values={"job_id": "job-id", "coordinator_url": "coordinator-url", "format": "format"},
+        values={"job_id": "job-id", "format": "format"},
     )
     args = None
     return _aitbc_cli_read_tool(
@@ -428,7 +426,6 @@ def aitbc_ai_service_test(
 
 @mcp.tool(annotations=ToolAnnotations(read_only_hint=True, open_world_hint=False))
 def aitbc_ai_stats(
-    coordinator_url: Annotated[str | None, Field(description="Coordinator URL")] = None,
     format: Annotated[Literal["table", "json"] | None, Field(description="Output format")] = None,
     role: Annotated[NodeRole | None, Field(description="Node role to query.")] = None,
     host: Annotated[str | None, Field(description="Override the host for this call.")] = None,
@@ -438,7 +435,7 @@ def aitbc_ai_stats(
     options: dict[str, Any] = _collect_options(
         locals(),
         flags={},
-        values={"coordinator_url": "coordinator-url", "format": "format"},
+        values={"format": "format"},
     )
     args = None
     return _aitbc_cli_read_tool(
@@ -455,7 +452,6 @@ def aitbc_ai_stats(
 @mcp.tool(annotations=ToolAnnotations(read_only_hint=True, open_world_hint=False))
 def aitbc_ai_status(
     job_id: Annotated[str | None, Field(description="Job ID")] = None,
-    coordinator_url: Annotated[str | None, Field(description="Coordinator URL")] = None,
     format: Annotated[Literal["table", "json"] | None, Field(description="Output format")] = None,
     role: Annotated[NodeRole | None, Field(description="Node role to query.")] = None,
     host: Annotated[str | None, Field(description="Override the host for this call.")] = None,
@@ -465,7 +461,7 @@ def aitbc_ai_status(
     options: dict[str, Any] = _collect_options(
         locals(),
         flags={},
-        values={"job_id": "job-id", "coordinator_url": "coordinator-url", "format": "format"},
+        values={"job_id": "job-id", "format": "format"},
     )
     args = None
     return _aitbc_cli_read_tool(

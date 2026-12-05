@@ -27,7 +27,6 @@ from aitbc_mcp_server import (
 
 @mcp.tool(annotations=ToolAnnotations(read_only_hint=True, open_world_hint=False))
 def aitbc_agent_msg_peers(
-    coordinator_url: Annotated[str | None, Field(description="Agent Coordinator URL (default: from config)")] = None,
     password_file: Annotated[
         str | None, Field(description="Path to a file containing only the wallet password (mode 0600, owned by you)")
     ] = None,
@@ -46,12 +45,7 @@ def aitbc_agent_msg_peers(
     options: dict[str, Any] = _collect_options(
         locals(),
         flags={},
-        values={
-            "coordinator_url": "coordinator-url",
-            "password_file": "password-file",
-            "wallet_name": "wallet",
-            "signing_agent_id": "signing-agent-id",
-        },
+        values={"password_file": "password-file", "wallet_name": "wallet", "signing_agent_id": "signing-agent-id"},
     )
     args = None
     return _aitbc_cli_read_tool(
