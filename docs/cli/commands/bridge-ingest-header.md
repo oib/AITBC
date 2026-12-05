@@ -23,6 +23,9 @@ aitbc bridge ingest-header [OPTIONS]
 | `--private-key-file` | path | — | no | File containing the private key hex for re-signing (requires --re-sign) |
 | `--proposer` | text | — | no | Proposer address for the new signature (defaults to address of --private-key) |
 | `--output`, `-o` | path | — | no | Write the stored header to a JSON file |
+| `--admin-private-key` | text | — | no | DEPRECATED: private key of a configured bridge admin (exposes the key in the process list; prefer --admin-private-key-file, $AITBC_BRIDGE_ADMIN_PRIVATE_KEY, or the prompt) |
+| `--admin-private-key-file` | path | — | no | File containing the bridge admin private key hex |
+| `--admin-address` | text | — | no | Admin address (defaults to address of admin-private-key) |
 
 ## Examples
 
