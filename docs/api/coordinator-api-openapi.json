@@ -45331,6 +45331,7 @@
           },
           "initial_voting_power": {
             "type": "number",
+            "minimum": 0.0,
             "title": "Initial Voting Power",
             "default": 0.0
           }
