@@ -107,7 +107,7 @@ def aitbc_plugin_list(
 
 @mcp.tool(annotations=ToolAnnotations(destructive_hint=True, open_world_hint=False))
 def aitbc_plugin_load(
-    name: Annotated[str, Field(description="Wallet name.")],
+    name: Annotated[str, Field(description="Plugin name.")],
     plugins_dir: Annotated[str | None, Field(description="Directory containing .py brand plugins")] = None,
     role: Annotated[NodeRole | None, Field(description="Node role to query.")] = None,
     host: Annotated[str | None, Field(description="Override the host for this call.")] = None,
