@@ -496,7 +496,12 @@ async function calculateDeposit() {
 }
 
 // ─── Deposit status tracking ───
+// #4114: tracking polls every 10 s but must not run forever — cap the total
+// window so an abandoned tab stops querying the bridge.
+const TRACK_POLL_INTERVAL_MS = 10000;
+const TRACK_POLL_MAX_MS = 30 * 60 * 1000;
 let trackPollHandle = null;
+let trackPollDeadline = 0;
 
 function statusBadge(status) {
     const cls = status === 'completed' ? 'status-ok'
@@ -553,10 +558,22 @@ async function trackDeposit() {
 
     await lookupDeposit(input);
 
-    // Poll if status is non-terminal
+    // Poll only if THIS lookup returned a non-terminal deposit — the
+    // dataset is cleared at the top of lookupDeposit so a failed or
+    // not-found lookup cannot inherit the previous result's status (#4114).
     const status = resultEl.dataset.status;
     if (status === 'pending' || status === 'processing') {
-        trackPollHandle = setInterval(() => lookupDeposit(input), 10000);
+        trackPollDeadline = Date.now() + TRACK_POLL_MAX_MS;
+        trackPollHandle = setInterval(() => {
+            if (Date.now() >= trackPollDeadline) {
+                clearInterval(trackPollHandle);
+                trackPollHandle = null;
+                errEl.hidden = false;
+                errEl.textContent = 'Deposit is still pending — tracking stopped after 30 minutes. Check back later.';
+                return;
+            }
+            lookupDeposit(input);
+        }, TRACK_POLL_INTERVAL_MS);
     }
 }
 
@@ -594,6 +611,10 @@ function setTrackRetry(visible) {
 async function lookupDeposit(input) {
     const errEl = document.getElementById('track-error');
     const resultEl = document.getElementById('track-result');
+    // #4114: the status dataset belongs to the lookup that just ran — a
+    // failed/not-found lookup must not leave the previous one's status
+    // behind for trackDeposit to read.
+    resultEl.dataset.status = '';
 
     try {
         let deposit = null;
