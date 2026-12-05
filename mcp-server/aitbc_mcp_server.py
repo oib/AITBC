@@ -1480,6 +1480,7 @@ def _run_http(
     auth: str = "none",
     auth_env: str = "/etc/aitbc/aitbc-coordinator-api.env",
     expect_status: list[int] | None = None,
+    body_stdin: bool = False,
 ) -> dict[str, Any]:
     """Call an AITBC HTTP endpoint on a remote node via the ``aitbc http`` CLI.
 
@@ -1498,8 +1499,16 @@ def _run_http(
     options: dict[str, Any] = {"method": method.upper(), "timeout": str(timeout)}
     if params:
         options["params"] = json.dumps(params, default=str)
+    stdin_text: str | None = None
     if body:
-        options["body"] = json.dumps(body, default=str)
+        if body_stdin:
+            # #4168: --body-stdin keeps the request body off the remote
+            # command line (and out of `ps`/transcripts); the CLI reads the
+            # JSON object from stdin instead.
+            options["body-stdin"] = None
+            stdin_text = json.dumps(body, default=str)
+        else:
+            options["body"] = json.dumps(body, default=str)
     if auth in ("miner", "rpc", "trading", "gpu"):
         options["auth"] = auth
     if auth == "miner" and auth_env is not None:
@@ -1520,6 +1529,7 @@ def _run_http(
         options,
         output_format="json",
         timeout=timeout + _REMOTE_CLI_TIMEOUT_MARGIN,
+        stdin_text=stdin_text,
     )
 
 

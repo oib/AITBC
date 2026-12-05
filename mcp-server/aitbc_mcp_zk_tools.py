@@ -2,11 +2,13 @@
 
 from __future__ import annotations
 
+import json
 from typing import Annotated, Any
 
 from mcp.types import ToolAnnotations
 from pydantic import Field
 
+from aitbc_mcp_rpc_tools import _read_secret_file
 from aitbc_mcp_server import (
     NodeRole,
     _host_for_role,
@@ -29,6 +31,7 @@ def _call_zk(
     method: str = "GET",
     body: dict[str, Any] | None = None,
     timeout: int = 60,
+    body_stdin: bool = False,
 ) -> dict[str, Any]:
     """Call a coordinator ZK endpoint using the remote miner API key."""
     target = _host_for_role(role, host)
@@ -42,6 +45,7 @@ def _call_zk(
         timeout,
         auth="miner",
         auth_env="/etc/aitbc/aitbc-coordinator-api.env",
+        body_stdin=body_stdin,
     )
 
 
@@ -85,9 +89,15 @@ def generate_zk_proof(
         dict[str, Any],
         Field(description="Public/known circuit inputs."),
     ],
-    private_inputs: Annotated[
-        dict[str, Any] | None,
-        Field(description="Private circuit inputs, if any."),
+    private_inputs_file: Annotated[
+        str | None,
+        Field(
+            description=(
+                "Path on the MCP host to a JSON file holding the private circuit inputs "
+                "(proof witness). Must live under AITBC_MCP_SECRETS_DIR. The witness "
+                "never appears as a call argument or on the remote command line."
+            )
+        ),
     ] = None,
     timeout: Annotated[
         int,
@@ -115,9 +125,30 @@ def generate_zk_proof(
         "circuit_name": circuit_name,
         "inputs": inputs,
     }
-    if private_inputs:
-        body["private_inputs"] = private_inputs
-    return _json(_call_zk(role, host, "v1/zk/generate", method="POST", body=body, timeout=timeout))
+    if private_inputs_file:
+        content, err = _read_secret_file(private_inputs_file)
+        if err is not None:
+            return _json({"error": err})
+        try:
+            parsed = json.loads(content or "")
+        except json.JSONDecodeError as exc:
+            return _json({"error": f"private_inputs_file is not valid JSON: {exc}"})
+        if not isinstance(parsed, dict):
+            return _json({"error": "private_inputs_file must contain a JSON object"})
+        body["private_inputs"] = parsed
+    # #4168: the request body can carry the proof witness — send it over stdin
+    # so it never lands on the remote command line.
+    return _json(
+        _call_zk(
+            role,
+            host,
+            "v1/zk/generate",
+            method="POST",
+            body=body,
+            timeout=timeout,
+            body_stdin=True,
+        )
+    )
 
 
 @mcp.tool(annotations=ToolAnnotations(read_only_hint=False))  # #2791: POST endpoint — not auto-approvable read-only
