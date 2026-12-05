@@ -430,45 +430,56 @@ def _offer_binding_allows(job: Job, miner: Miner) -> bool:
     return True
 
 
-def _gpu_constraints_met(constraints: Constraints, capabilities: dict[str, Any]) -> bool:
+def _gpu_constraint_reason(constraints: Constraints, capabilities: dict[str, Any]) -> str | None:
+    """First gpu constraint ``capabilities`` fails, or None (#4162)."""
     gpu_specs = capabilities.get("gpus", []) or []
     has_gpu = bool(gpu_specs)
     if constraints.gpu:
         if not has_gpu:
-            return False
+            return f"required gpu '{constraints.gpu}' but miner reports no GPUs"
         names = [gpu.get("name") for gpu in gpu_specs]
         if constraints.gpu not in names:
-            return False
+            return f"required gpu '{constraints.gpu}' not in miner GPUs {names}"
     if constraints.min_vram_gb:
         # Use decimal GB (1000 MB/GB) rather than binary GiB so marketing
         # memory values (e.g. 16 GB) do not reject cards that report a few
         # MiB less than 16 * 1024 (e.g. 16380 MiB for a 16 GB RTX 4060 Ti).
         required_mb = constraints.min_vram_gb * 1000
         if not any((gpu.get("memory_mb") or 0) >= required_mb for gpu in gpu_specs):
-            return False
-    return True
+            return f"min_vram_gb {constraints.min_vram_gb} exceeds every miner GPU's memory"
+    return None
 
 
-def _runtime_constraints_met(constraints: Constraints, capabilities: dict[str, Any]) -> bool:
+def _gpu_constraints_met(constraints: Constraints, capabilities: dict[str, Any]) -> bool:
+    return _gpu_constraint_reason(constraints, capabilities) is None
+
+
+def _runtime_constraint_reason(constraints: Constraints, capabilities: dict[str, Any]) -> str | None:
+    """First runtime constraint ``capabilities`` fails, or None (#4162)."""
     if constraints.cuda:
         cuda_info = capabilities.get("cuda")
         if not cuda_info or constraints.cuda not in str(cuda_info):
-            return False
+            return f"required cuda '{constraints.cuda}' not in miner capabilities"
     if constraints.models:
         available_models = capabilities.get("models", [])
-        if not set(constraints.models).issubset(set(available_models)):
-            return False
+        missing_models = sorted(set(constraints.models) - set(available_models))
+        if missing_models:
+            return f"required models {missing_models} not in miner capabilities"
     if constraints.max_price is not None:
         price = capabilities.get("price")
         if price is None:
-            return False
+            return "job sets max_price but miner reports no price"
         try:
             price_value = Decimal(str(price))
         except (TypeError, ValueError, InvalidOperation):
-            return False
+            return f"miner price {price!r} is not numeric"
         if price_value > Decimal(str(constraints.max_price)):
-            return False
-    return True
+            return f"miner price {price_value} exceeds max_price {constraints.max_price}"
+    return None
+
+
+def _runtime_constraints_met(constraints: Constraints, capabilities: dict[str, Any]) -> bool:
+    return _runtime_constraint_reason(constraints, capabilities) is None
 
 
 # #3864 MEM-JOB-BLOB-MATERIALIZE-1: the list endpoints (/v1/jobs,
@@ -1215,7 +1226,12 @@ class JobService:
                 else:
                     logger.info("Job %s is not dispatchable: %s", job.id, reason)
                 return None
-            if not self._satisfies_constraints(job, miner, payment):
+            constraint_reason = self._constraint_block_reason(job, miner, payment)
+            if constraint_reason is not None:
+                # #4162: every dispatch gate logs its rejection — a silent
+                # False here is how a region/gpu/reputation mismatch queued a
+                # paid job forever with zero log output.
+                logger.info("Job %s does not satisfy miner %s constraints: %s", job.id, miner.id, constraint_reason)
                 return None
             if self._has_higher_reputation_miner(job, online_miners, miner, current_reputation, reputations):
                 # A better-suited, higher-reputation miner is online and
@@ -1279,24 +1295,39 @@ class JobService:
                 self.session.refresh(job)
         return job
 
-    def _satisfies_constraints(self, job: Job, miner: Miner, payment: JobPayment | None = None) -> bool:
+    def _constraint_block_reason(self, job: Job, miner: Miner, payment: JobPayment | None = None) -> str | None:
+        """First constraint ``job`` fails for ``miner``, or None (#4162).
+
+        Mirrors ``_dispatch_block_reason``: the claim path logs the reason at
+        info level so a permanently-undispatchable job is visible in the
+        journal instead of sitting QUEUED silently. ``_satisfies_constraints``
+        stays the boolean view for callers that only need the verdict.
+        """
         if not job.constraints:
-            return True
+            return None
         constraints = Constraints.from_record(job.constraints)
         capabilities = miner.capabilities or {}
 
         if not _offer_binding_allows(job, miner):
-            return False
+            return "offer/provider binding"  # helper already logged the detail
         if constraints.region and constraints.region != miner.region:
-            return False
-        if not _gpu_constraints_met(constraints, capabilities):
-            return False
-        if not _runtime_constraints_met(constraints, capabilities):
-            return False
+            return f"region '{constraints.region}' required but miner region is '{miner.region}'"
+        gpu_reason = _gpu_constraint_reason(constraints, capabilities)
+        if gpu_reason:
+            return gpu_reason
+        runtime_reason = _runtime_constraint_reason(constraints, capabilities)
+        if runtime_reason:
+            return runtime_reason
         if constraints.min_reputation is not None:
-            if self._get_miner_reputation(miner) < constraints.min_reputation:
-                return False
-        return self._bond_check_allows(job, miner, constraints, payment)
+            reputation = self._get_miner_reputation(miner)
+            if reputation < constraints.min_reputation:
+                return f"miner reputation {reputation:.2f} below required {constraints.min_reputation}"
+        if not self._bond_check_allows(job, miner, constraints, payment):
+            return "performance bond requirement"  # helper already logged the detail
+        return None
+
+    def _satisfies_constraints(self, job: Job, miner: Miner, payment: JobPayment | None = None) -> bool:
+        return self._constraint_block_reason(job, miner, payment) is None
 
     def _bond_check_allows(self, job: Job, miner: Miner, constraints: Constraints, payment: JobPayment | None) -> bool:
         if not _bond_required_for(job, payment):
