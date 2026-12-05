@@ -209,17 +209,17 @@ class TestCoordinatorHostEscrow:
     def _escrow_kwargs(self):
         from decimal import Decimal
 
-        return dict(
-            job_id="sw_job_ipfs_test",
-            buyer="0xBuyer",
-            provider="0xProvider",
-            total_cost=Decimal("1.5"),
-            config=object(),
-            private_key="pk",
-            node_wallet="0xNode",
-            offer={"offer_id": "offer-1", "model": "m"},
-            days=3,
-        )
+        return {
+            "job_id": "sw_job_ipfs_test",
+            "buyer": "0xBuyer",
+            "provider": "0xProvider",
+            "total_cost": Decimal("1.5"),
+            "config": object(),
+            "private_key": "pk",
+            "node_wallet": "0xNode",
+            "offer": {"offer_id": "offer-1", "model": "m"},
+            "days": 3,
+        }
 
     def _patches(self, client):
         import aitbc_cli.utils.escrow as utils_escrow

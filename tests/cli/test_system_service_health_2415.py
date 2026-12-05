@@ -13,7 +13,6 @@ from __future__ import annotations
 import json
 from unittest.mock import MagicMock, patch
 
-import pytest
 
 
 def _systemctl_result(stdout: str, rc: int = 0) -> MagicMock:
@@ -87,7 +86,7 @@ class TestSystemLogsMissingUnit:
 
 class TestServiceHardenMissingUnit:
     def test_harden_dry_run_exits_nonzero_on_missing_unit(self, runner, tmp_path):
-        missing = tmp_path / "aitbc-ghost.service"
+        tmp_path / "aitbc-ghost.service"
         present = tmp_path / "aitbc-wallet.service"
         present.write_text("[Service]\nExecStart=/bin/true\n")
 

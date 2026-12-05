@@ -6,7 +6,6 @@ remote-code-execution on the node. The pin asserts the command aborts
 before any fetch/pull when the remote is not in ``git remote`` output.
 """
 
-import subprocess
 from unittest.mock import Mock, patch
 
 import pytest

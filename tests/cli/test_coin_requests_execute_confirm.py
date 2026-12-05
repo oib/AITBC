@@ -6,7 +6,6 @@ the CLI moves real funds. ``execute`` and ``request`` (auto-execute path)
 now require ``--yes`` or an interactive confirm naming amount+recipient.
 """
 
-from datetime import UTC, datetime
 from unittest.mock import MagicMock, patch
 
 from aitbc.models import CoinRequest, CoinRequestStatus
