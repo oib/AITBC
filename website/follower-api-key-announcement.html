@@ -12,17 +12,31 @@
     <meta property="og:image" content="https://hub.aitbc.bubuit.net/favicon.svg">
     <meta name="twitter:card" content="summary">
     <link rel="canonical" href="https://hub.aitbc.bubuit.net/follower-api-key-announcement.html">
-    <link rel="icon" type="image/svg+xml" href="/favicon.svg?v=058f0952dc16178d">
-    <link rel="alternate" type="text/markdown" href="/llms.txt?v=058f0952dc16178d" title="AITBC agent guide">
-  <link rel="stylesheet" href="/follower-api-key-announcement.css?v=058f0952dc16178d">
+    <meta name="robots" content="index, follow">
+    <link rel="icon" type="image/svg+xml" href="/favicon.svg?v=fa6071a14134d4ff">
+    <link rel="alternate" type="text/markdown" href="/llms.txt?v=fa6071a14134d4ff" title="AITBC agent guide">
+
+    <!-- Stylesheets -->
+    <link rel="stylesheet" href="/style.css?v=fa6071a14134d4ff">
+    <link rel="stylesheet" href="/follower-api-key-announcement.css?v=fa6071a14134d4ff">
+
+    <!-- Scripts -->
+    <script src="config.js?v=fa6071a14134d4ff" defer></script>
+    <script src="nav.js?v=fa6071a14134d4ff" defer></script>
+    <script src="status.js?v=fa6071a14134d4ff" defer></script>
 </head>
 <body>
   <!-- aitbc-skip:start -->
   <a href="#main" class="skip-link">Skip to content</a>
   <!-- aitbc-skip:end -->
-  <main id="main" tabindex="-1">
-  <h1>Hub follower key is now public for open islands</h1>
+  <div class="container">
+    <header>
+      <h1>Hub follower key is now public for open islands</h1>
+    </header>
 
+    <div class="status-strip" role="status" aria-live="polite"></div>
+
+    <main id="main" tabindex="-1">
   <p class="faucet-notice">
     <strong>Faucet open:</strong> <code>POST /api/v1/agent/coin-requests/execute</code>
     pays a request once it is approved under the coin-request policy —
@@ -74,15 +88,16 @@
     Published: 2026-08-15 · Hub: <code>hub.aitbc.bubuit.net</code>
   </p>
   <!-- aitbc-keep:end -->
-  </main>
-  <!-- aitbc-footer:start -->
-  <footer class="site-footer">
-      <a href="https://github.com/oib/AITBC">GitHub</a>
-      <a href="/llms.txt">llms.txt</a>
-      <a href="/openapi.json">Coordinator API</a>
-      <a href="/explorer-api/openapi.json">Explorer API</a>
-      <a href="/customer-dashboard.html">Operator tools</a>
-  </footer>
-  <!-- aitbc-footer:end -->
+    </main>
+    <!-- aitbc-footer:start -->
+    <footer class="site-footer">
+        <a href="https://github.com/oib/AITBC">GitHub</a>
+        <a href="/llms.txt">llms.txt</a>
+        <a href="/openapi.json">Coordinator API</a>
+        <a href="/explorer-api/openapi.json">Explorer API</a>
+        <a href="/customer-dashboard.html">Operator tools</a>
+    </footer>
+    <!-- aitbc-footer:end -->
+  </div>
 </body>
 </html>
