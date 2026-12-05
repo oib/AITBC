@@ -9,6 +9,10 @@ set -e
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 # shellcheck disable=SC1091
 source "$SCRIPT_DIR/../utils/deploy_common.sh"
+# #4094 (DEPLOY-FETCH-UNSIGNED-HTTP-1): plaintext-http refusal + commit
+# signature verification for the clone/pull paths below.
+# shellcheck disable=SC1091
+source "$SCRIPT_DIR/git-update-guard.sh"
 
 # Configuration
 REPO_ROOT="${REPO_ROOT:-/opt/aitbc}"
@@ -114,12 +118,28 @@ setup_repository() {
     if [[ -d "$REPO_ROOT/.git" ]]; then
         log "Updating existing repository..."
         cd "$REPO_ROOT"
-        git pull || warning "Git pull failed, continuing with existing code"
+        local_origin_url="$(git remote get-url origin 2>/dev/null || true)"
+        if [ -n "$local_origin_url" ] && ! aitbc_git_check_transport "$local_origin_url" "origin remote"; then
+            error "origin remote uses plaintext http — set AITBC_ALLOW_INSECURE_HTTP=1 to override"
+        fi
+        local_prev_head
+        local_prev_head=$(git rev-parse HEAD)
+        git fetch origin || warning "Git fetch failed, continuing with existing code"
+        local_upstream
+        local_upstream=$(git rev-parse --abbrev-ref '@{u}' 2>/dev/null || echo "origin/main")
+        aitbc_git_verify_range "$REPO_ROOT" "$local_prev_head" "$local_upstream" "deploy.sh update" || \
+            error "incoming commits failed signature verification (AITBC_UPDATE_SIGVERIFY=require)"
+        git merge --ff-only "$local_upstream" || warning "Git merge failed, continuing with existing code"
     else
         log "Cloning repository..."
         # Default to the public mirror; override with REPO_URL for a private source.
         REPO_URL="${REPO_URL:-https://github.com/oib/AITBC.git}"
+        if ! aitbc_git_check_transport "$REPO_URL" "clone remote"; then
+            error "clone remote uses plaintext http — set AITBC_ALLOW_INSECURE_HTTP=1 to override"
+        fi
         git clone "$REPO_URL" "$REPO_ROOT"
+        aitbc_git_verify_head "$REPO_ROOT" HEAD "deploy.sh clone" || \
+            error "cloned HEAD failed signature verification (AITBC_UPDATE_SIGVERIFY=require)"
     fi
 
     success "Repository setup completed"

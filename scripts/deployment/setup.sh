@@ -122,6 +122,23 @@ fi
 # shellcheck disable=SC1090
 source "$DEPLOY_COMMON_PATH"
 
+# #4094 (DEPLOY-FETCH-UNSIGNED-HTTP-1): transport + signature guards for the
+# clone/fetch paths below. Same local-then-curl fallback as deploy_common.
+GIT_UPDATE_GUARD_PATH="$SCRIPT_DIR/git-update-guard.sh"
+GIT_UPDATE_GUARD_TEMP=""
+if [ ! -f "$GIT_UPDATE_GUARD_PATH" ]; then
+    GIT_UPDATE_GUARD_TEMP="$(mktemp)"
+    if ! curl -fsSL "https://raw.githubusercontent.com/oib/AITBC/main/scripts/deployment/git-update-guard.sh" -o "$GIT_UPDATE_GUARD_TEMP"; then
+        rm -f "$GIT_UPDATE_GUARD_TEMP"
+        echo "[ERROR] Failed to load git update guard"
+        exit 1
+    fi
+    GIT_UPDATE_GUARD_PATH="$GIT_UPDATE_GUARD_TEMP"
+    trap 'rm -f "$DEPLOY_COMMON_TEMP" "$AGENT_FOLLOWUP_TEMP" "$GIT_UPDATE_GUARD_TEMP"' EXIT
+fi
+# shellcheck disable=SC1090
+source "$GIT_UPDATE_GUARD_PATH"
+
 # Load the agent follow-up helper, with the same curl fallback.
 AGENT_FOLLOWUP_PATH="$SCRIPT_DIR/../utils/agent_followup.sh"
 AGENT_FOLLOWUP_TEMP=""
@@ -440,6 +457,14 @@ clone_repo() {
                 cd "${AITBC_ROOT}" || exit 1
                 git fetch --all --prune || error "git fetch failed in ${AITBC_ROOT}"
                 if git show-ref --verify --quiet refs/remotes/origin/main; then
+                    # #4094: same provenance check as update.sh before merging.
+                    local _prev _url
+                    _prev=$(git rev-parse HEAD)
+                    _url=$(git remote get-url origin 2>/dev/null || true)
+                    [ -n "$_url" ] && ! aitbc_git_check_transport "$_url" "origin remote" && \
+                        error "origin remote uses plaintext http — set AITBC_ALLOW_INSECURE_HTTP=1 to override" || true
+                    aitbc_git_verify_range "${AITBC_ROOT}" "$_prev" origin/main "setup --force refresh" || \
+                        error "incoming commits failed signature verification (AITBC_UPDATE_SIGVERIFY=require)"
                     git merge --ff-only origin/main || error "non-fast-forward checkout; resolve manually"
                 else
                     warning "origin/main missing after fetch — leaving checkout unchanged"
@@ -466,6 +491,11 @@ clone_repo() {
     case "$git_remote" in
         *.invalid*) error "Refusing to clone from a scrub-placeholder remote: $git_remote" ;;
     esac
+    # #4094: plaintext http clone of code later executed as root is a MITM
+    # → RCE path. Refuse unless deliberately overridden.
+    if ! aitbc_git_check_transport "$git_remote" "clone remote"; then
+        error "Set AITBC_ALLOW_INSECURE_HTTP=1 to override (not recommended)"
+    fi
 
     # Clone repository into the configured root (scratch-tree safe).
     local parent name
@@ -476,6 +506,11 @@ clone_repo() {
     git clone "$git_remote" "${name}" || error "Failed to clone repository"
 
     cd "${AITBC_ROOT}" || error "Cannot cd to ${AITBC_ROOT}"
+    # #4094: warn (default) or fail (AITBC_UPDATE_SIGVERIFY=require) on an
+    # unsigned/untrusted freshly-cloned HEAD before any of it is executed.
+    if ! aitbc_git_verify_head "${AITBC_ROOT}" HEAD "fresh clone"; then
+        error "cloned HEAD failed signature verification (AITBC_UPDATE_SIGVERIFY=require)"
+    fi
     # Ensure both the canonical Gitea and the GitHub public mirror are available
     # as named remotes, whichever one was used as the clone source.
     local origin_url
