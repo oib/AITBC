@@ -187,7 +187,7 @@ def test_all_cli_options_reachable_in_generated_tools():
     failures: list[str] = []
     covered = 0
     for path, cmd in _leaf_commands():
-        if path in gen.FORCE_SKIP_PATHS or gen.path_to_func_name(path) in existing or _dropped_required(path, cmd):
+        if gen._is_force_skipped(path) or gen.path_to_func_name(path) in existing or _dropped_required(path, cmd):
             continue
         tool = tools.get(gen.path_to_func_name(path))
         if tool is None:
@@ -212,7 +212,7 @@ def test_generated_tools_forward_only_real_flags():
     existing = gen.existing_tool_names()
     failures: list[str] = []
     for path, cmd in _leaf_commands():
-        if path in gen.FORCE_SKIP_PATHS or gen.path_to_func_name(path) in existing:
+        if gen._is_force_skipped(path) or gen.path_to_func_name(path) in existing:
             continue
         tool = tools.get(gen.path_to_func_name(path))
         if tool is None:

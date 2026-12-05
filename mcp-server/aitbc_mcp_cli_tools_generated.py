@@ -80,7 +80,6 @@ import aitbc_mcp_cli_tools_generated_mining  # noqa: F401
 import aitbc_mcp_cli_tools_generated_monitor  # noqa: F401
 import aitbc_mcp_cli_tools_generated_network  # noqa: F401
 import aitbc_mcp_cli_tools_generated_node  # noqa: F401
-import aitbc_mcp_cli_tools_generated_operations  # noqa: F401
 import aitbc_mcp_cli_tools_generated_oracle  # noqa: F401
 import aitbc_mcp_cli_tools_generated_performance  # noqa: F401
 import aitbc_mcp_cli_tools_generated_platform  # noqa: F401

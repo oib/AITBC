@@ -85,11 +85,12 @@ def _build_env_prefix(env: dict[str, str] | None) -> str:
 # groups land here — stays a policy decision in this generator's
 # FORCE_SKIP/FORCE_DESTRUCTIVE lists, not in this set.
 #
-# ``_CURATED_ONLY_AITBC_GROUPS`` covers real CLI groups whose tools are all
-# hand-written and therefore have no generated module: ``update`` is a bare
-# top-level command wrapped by the curated ``aitbc_update`` tool in
-# ``aitbc_mcp_cli_tools.py``.
-_CURATED_ONLY_AITBC_GROUPS = frozenset({"update"})
+# ``_CURATED_ONLY_AITBC_GROUPS`` covers real CLI groups with no generated
+# module: ``update`` is a bare top-level command wrapped by the curated
+# ``aitbc_update`` tool in ``aitbc_mcp_cli_tools.py``; ``operations`` is the
+# deprecated alias group — every leaf is FORCE_SKIP_PATHS'd (#4181), so the
+# generic pivots may still target it but no typed tools exist for it.
+_CURATED_ONLY_AITBC_GROUPS = frozenset({"update", "operations"})
 ALL_AITBC_GROUPS = GENERATED_AITBC_GROUPS | _CURATED_ONLY_AITBC_GROUPS
 
 # Subcommands that are known to mutate state.  The generic ``run_aitbc_cli``
