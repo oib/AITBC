@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from decimal import Decimal, InvalidOperation
 from typing import Annotated, Any
 
 from mcp.types import ToolAnnotations
@@ -16,6 +17,37 @@ from aitbc_mcp_server import (
 )
 
 from aitbc.utils.units import ait_to_units
+
+# The chain rejects lock periods past 36,500 days.
+_MAX_LOCK_DAYS = 36500
+
+
+def _ait_units_field(value: Decimal, name: str, *, allow_zero: bool) -> int:
+    """Convert an AIT decimal to compute units, raising ValueError on bad input.
+
+    ``ait_to_units`` raises on non-numeric or out-of-range values; uncaught,
+    the MCP layer surfaces that as a bare UnexpectedToolError. Sign, finiteness
+    and the rounds-to-zero case are checked here so callers get a JSON error
+    instead (#4169).
+    """
+    try:
+        dec = value if isinstance(value, Decimal) else Decimal(str(value))
+    except (InvalidOperation, ValueError) as exc:
+        raise ValueError(f"invalid {name}: not a number") from exc
+    if not dec.is_finite():
+        raise ValueError(f"invalid {name}: not finite")
+    if allow_zero:
+        if dec < 0:
+            raise ValueError(f"{name} must be >= 0")
+    elif dec <= 0:
+        raise ValueError(f"{name} must be > 0")
+    try:
+        units = ait_to_units(dec)
+    except (ArithmeticError, ValueError) as exc:
+        raise ValueError(f"invalid {name}: {exc}") from exc
+    if units <= 0 and not allow_zero:
+        raise ValueError(f"{name} is too small — it rounds to zero compute units")
+    return units
 
 
 def _call_liquidity(
@@ -110,8 +142,8 @@ def build_liquidity_deposit(
         Field(description="Sender wallet address."),
     ],
     amount_ait: Annotated[
-        str,
-        Field(description="Amount to stake in AIT (e.g. '10')."),
+        Decimal,
+        Field(description="Amount to stake in AIT (e.g. '10').", gt=0),
     ],
     pool_id: Annotated[
         str,
@@ -119,12 +151,12 @@ def build_liquidity_deposit(
     ] = "main",
     lock_days: Annotated[
         int,
-        Field(description="Lock period in days (higher APY).", ge=0),
+        Field(description="Lock period in days (higher APY).", ge=0, le=_MAX_LOCK_DAYS),
     ] = 0,
     fee_ait: Annotated[
-        str,
-        Field(description="Transaction fee in AIT (e.g. '0.01')."),
-    ] = "0.01",
+        Decimal,
+        Field(description="Transaction fee in AIT (e.g. '0.01').", ge=0),
+    ] = Decimal("0.01"),
     role: Annotated[
         NodeRole | None,
         Field(description="Node role to query."),
@@ -135,12 +167,19 @@ def build_liquidity_deposit(
     ] = None,
 ) -> str:
     """Build an unsigned on-chain liquidity deposit transaction."""
+    try:
+        amount_units = _ait_units_field(amount_ait, "amount_ait", allow_zero=False)
+        fee_units = _ait_units_field(fee_ait, "fee_ait", allow_zero=True)
+    except ValueError as exc:
+        return _json({"error": str(exc)})
+    if not 0 <= lock_days <= _MAX_LOCK_DAYS:
+        return _json({"error": f"lock_days must be between 0 and {_MAX_LOCK_DAYS}"})
     body = {
         "address": address,
-        "amount": ait_to_units(amount_ait),
+        "amount": amount_units,
         "pool_id": pool_id,
         "lock_days": lock_days,
-        "fee": ait_to_units(fee_ait),
+        "fee": fee_units,
     }
     return _json(_call_liquidity(role, host, "liquidity/build-deposit", method="POST", body=body))
 
@@ -160,9 +199,9 @@ def build_liquidity_withdraw(
         Field(description="Pool the stake belongs to."),
     ] = "main",
     fee_ait: Annotated[
-        str,
-        Field(description="Transaction fee in AIT (e.g. '0.01')."),
-    ] = "0.01",
+        Decimal,
+        Field(description="Transaction fee in AIT (e.g. '0.01').", ge=0),
+    ] = Decimal("0.01"),
     role: Annotated[
         NodeRole | None,
         Field(description="Node role to query."),
@@ -173,11 +212,15 @@ def build_liquidity_withdraw(
     ] = None,
 ) -> str:
     """Build an unsigned on-chain liquidity withdraw transaction."""
+    try:
+        fee_units = _ait_units_field(fee_ait, "fee_ait", allow_zero=True)
+    except ValueError as exc:
+        return _json({"error": str(exc)})
     body = {
         "address": address,
         "stake_id": stake_id,
         "pool_id": pool_id,
-        "fee": ait_to_units(fee_ait),
+        "fee": fee_units,
     }
     return _json(_call_liquidity(role, host, "liquidity/build-withdraw", method="POST", body=body))
 
@@ -197,9 +240,9 @@ def build_liquidity_claim(
         Field(description="Pool the stake belongs to."),
     ] = "main",
     fee_ait: Annotated[
-        str,
-        Field(description="Transaction fee in AIT (e.g. '0.01')."),
-    ] = "0.01",
+        Decimal,
+        Field(description="Transaction fee in AIT (e.g. '0.01').", ge=0),
+    ] = Decimal("0.01"),
     role: Annotated[
         NodeRole | None,
         Field(description="Node role to query."),
@@ -210,10 +253,14 @@ def build_liquidity_claim(
     ] = None,
 ) -> str:
     """Build an unsigned on-chain liquidity claim rewards transaction."""
+    try:
+        fee_units = _ait_units_field(fee_ait, "fee_ait", allow_zero=True)
+    except ValueError as exc:
+        return _json({"error": str(exc)})
     body = {
         "address": address,
         "stake_id": stake_id,
         "pool_id": pool_id,
-        "fee": ait_to_units(fee_ait),
+        "fee": fee_units,
     }
     return _json(_call_liquidity(role, host, "liquidity/build-claim", method="POST", body=body))
