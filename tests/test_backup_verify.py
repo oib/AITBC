@@ -218,7 +218,9 @@ def _gen_dir(base: Path, name: str, marker: bool = False) -> Path:
 
 
 def _stamp(dt) -> str:
-    return dt.strftime("%Y%m%d_%H%M%S")
+    """Generation-dir name for ``dt`` — local time, like aitbc-backup.sh's
+    ``date`` call. Stamping UTC here encoded the very bug #4091 fixed."""
+    return dt.astimezone().strftime("%Y%m%d_%H%M%S")
 
 
 def test_newest_set_skips_unsettled_generation(tmp_path):
@@ -271,3 +273,67 @@ def test_newest_set_min_age_override(tmp_path):
     # 30-minute-old set: in-progress under the 20m default? No — settled.
     assert bv.newest_set(tmp_path, min_age_minutes=45.0) is None
     assert bv.newest_set(tmp_path, min_age_minutes=20.0).name == recent
+
+
+# ---------------------------------------------------------------------------
+# #4091: generation age must not depend on the host timezone
+# ---------------------------------------------------------------------------
+
+import contextlib
+import os
+import time
+
+
+@contextlib.contextmanager
+def _tz(name: str):
+    """Run a block under ``TZ=name`` and restore the previous zone after."""
+    old = os.environ.get("TZ")
+    os.environ["TZ"] = name
+    time.tzset()
+    try:
+        yield
+    finally:
+        if old is None:
+            os.environ.pop("TZ", None)
+        else:
+            os.environ["TZ"] = old
+        time.tzset()
+
+
+def _local_stamp(epoch: float) -> str:
+    """The name aitbc-backup.sh would write at ``epoch`` — local ``date``."""
+    return time.strftime("%Y%m%d_%H%M%S", time.localtime(epoch))
+
+
+def test_age_hours_prefers_marker_mtime(tmp_path):
+    """#4091: with the settle marker present, age comes from its mtime — the
+    directory name (local time) cannot skew it negative or late."""
+    d = _gen_dir(tmp_path, "20200101_000000", marker=True)
+    marker = d / ".backup-complete"
+    two_hours_ago = time.time() - 2 * 3600
+    os.utime(marker, (two_hours_ago, two_hours_ago))
+    age = bv._set_age_hours(d)
+    assert age is not None
+    assert 1.9 < age < 2.1
+
+
+def test_age_hours_marker_under_non_utc_tz(tmp_path):
+    """Same guarantee on a UTC+2 host — the live defect was a *negative*
+    age_hours because the local-time name parsed as UTC lands in the
+    future."""
+    with _tz("Europe/Berlin"):
+        d = _gen_dir(tmp_path, _local_stamp(time.time()), marker=True)
+        age = bv._set_age_hours(d)
+    assert age is not None
+    assert -0.1 < age < 0.1
+
+
+def test_age_hours_name_fallback_reads_local_time(tmp_path):
+    """Pre-marker generations fall back to the name parse — which must read
+    the timestamp in local time, matching how ``date`` wrote it."""
+    with _tz("Europe/Berlin"):
+        two_hours_ago = time.time() - 2 * 3600
+        d = _gen_dir(tmp_path, _local_stamp(two_hours_ago))
+        age = bv._set_age_hours(d)
+    assert age is not None
+    assert 1.9 < age < 2.1
