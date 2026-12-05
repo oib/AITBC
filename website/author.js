@@ -12,13 +12,8 @@
     const API = (window.AITBC_CONFIG && window.AITBC_CONFIG.explorerApiUrl) || '/explorer-api';
     const PAGE_LIMIT = 50;
 
-    // Same pinned ranges as messages.js (parity: aitbc/textsafety.py,
-    // tests/unit/test_textsafety.py).
-    const NEUTRAL_RE = /[\u0080-\u009F\p{Cf}\u061C\u180E\u{E0000}-\u{E007F}\u{E0100}-\u{E01EF}\u3164\u115F\u1160\uFFA0\u2800]/gu;
-
-    function sanitizeChainText(s) {
-        return String(s).replace(NEUTRAL_RE, (ch) => `[U+${ch.codePointAt(0).toString(16).toUpperCase().padStart(4, '0')}]`);
-    }
+    // sanitizeChainText comes from textsafety.js (loaded before this
+    // script) — the single shared copy of the MSG-4b/MSG-FIX-3 rule.
 
     function el(tag, className, text) {
         const e = document.createElement(tag);

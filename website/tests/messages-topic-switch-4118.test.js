@@ -67,6 +67,7 @@ describe('messages.html topic switch during load (#4118)', () => {
       }
       return Promise.reject(new Error(`unexpected fetch: ${url}`));
     });
+    loadWebsiteScript('textsafety.js');
     loadWebsiteScript('messages.js');
     document.dispatchEvent(new window.Event('DOMContentLoaded'));
     await flush();
