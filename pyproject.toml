@@ -439,7 +439,7 @@ pythonpath = [
     "apps/pool-hub/src",
     "apps/trading/src",
     "apps/wallet/src",
-    # apps/memory is a deployed FastAPI app; its tests import `memory_app.main` at module
+    # apps/memory is a dormant FastAPI app (no systemd unit deployed, #4087); its tests import `memory_app.main` at module
     # scope, so the src directory must be on sys.path for collection to work.
     "apps/memory/src",
     # apps/ops-signer is a flag-gated unix-socket service (SEC-2); its tests import
@@ -559,7 +559,7 @@ testpaths = [
     "packages/py/aitbc-agent-sdk/tests",
     "packages/py/aitbc-crypto/tests",
     "packages/py/aitbc-sdk/tests",
-    # apps/memory is a FastAPI service whose tests were not collected because neither
+    # apps/memory is a dormant FastAPI service (no unit deployed, #4087) whose tests were not collected because neither
     # the src nor the tests directory was in pythonpath/testpaths.
     "apps/memory/tests",
     # Smoke coverage for previously zero-test apps (V25 review pass 2). Root-layout

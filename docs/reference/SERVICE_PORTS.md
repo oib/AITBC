@@ -163,7 +163,7 @@ binds below are Debian package defaults, not a cross-node requirement.
 | Service | Port | Status | Notes |
 |---------|------|--------|-------|
 | AI Service | 8109 | Not a live service | Nothing listens on 8109. `apps/ai-engine` does run units, on 8005/8012/8020/8021 -- see Internal support services above. |
-| Inference Service | 8112 | Not implemented | Planned, no service exists. |
+| Inference Service | 8112 | Not implemented | Planned, no service exists. (The dormant `apps/memory` also defaults to 8112 — it has no unit; if ever deployed it needs a distinct port or this row's owner.) |
 | Swarm Service | 8113 | Not implemented | Planned, no service exists. |
 | Admin Service | 8114 | Not implemented | Planned, no service exists. |
 

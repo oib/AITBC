@@ -129,7 +129,7 @@ This document lists AITBC applications and their status. Per-app dates were drop
 ### Memory
 
 **Path**: `apps/memory`
-**Status**: under development
+**Status**: dormant — not deployed (no systemd unit; #4087)
 **Purpose**: Memory / context service for agent tasks
 **Maintainer**: @aitbc-public
 
