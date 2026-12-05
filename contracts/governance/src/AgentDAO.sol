@@ -519,11 +519,13 @@ contract AgentDAO is
     }
 
     /**
-     * @dev #3595 rework: an unresolved challenge blocks every bond-affecting
-     *      exit (claimBond, execute) until the owner rules or the resolution
-     *      timeout lapses — then it is treated as rejected. This keeps the
-     *      proposer bond and challenger bond settling exactly once across
-     *      the execute-before-owner-ruling ordering.
+     * @dev #3595 rework / #4217: an unresolved challenge blocks *bond
+     *      settlement* (claimBond) until the owner rules or the resolution
+     *      timeout lapses — then it is treated as rejected. Queue/execute
+     *      are no longer held here: their freeze ends at challengeEnd via
+     *      _requireChallengeWindowOpen, and execute defers the proposer-bond
+     *      refund while a challenge is unresolved so the bonds still settle
+     *      exactly once through this path.
      */
     function _expireUnresolvedChallenge(Proposal storage proposal) internal {
         if (proposal.challenged && !proposal.challengeResolved) {
@@ -648,10 +650,15 @@ contract AgentDAO is
         // #1117: a proposal still inside its challenge window must not
         // execute through either entrypoint.
         _requireChallengeWindowOpen(proposal);
-        // #3595 rework: an unresolved challenge must not let execution
-        // settle the proposer bond while the challenger bond is still
-        // pending an owner ruling — block until resolved or timed out.
-        _expireUnresolvedChallenge(proposal);
+        // #4217: an unresolved challenge no longer blocks queue/execute
+        // past the challenge window — the freeze ends at challengeEnd,
+        // matching _requireChallengeWindowOpen's documented intent (the
+        // old _expireUnresolvedChallenge held execution for
+        // challengeEnd + 30 days, ~day 33). The 30-day resolution hold
+        // now applies only to bond settlement (claimBond); the
+        // proposer-bond refund below is deferred while the challenge is
+        // unresolved so an upheld ruling can still award
+        // challengerBond + proposalBond exactly once.
 
         // Check multi-sig for critical proposals
         _requireMultiSigIfCritical(proposalId, proposal);
@@ -668,8 +675,16 @@ contract AgentDAO is
         // so a later claimBond cannot pay it twice (#3595). The amount is
         // zeroed as well: resolveChallenge(upheld) pays
         // challengerBond + proposalBond, and a stale non-zero field would
-        // double-allocate the already-refunded proposer bond.
-        if (proposal.proposalBond > 0 && !proposal.bondSettled) {
+        // double-allocate the already-refunded proposer bond. #4217: the
+        // refund is deferred while a challenge is unresolved — the bonds
+        // stay parked for resolveChallenge/claimBond so an upheld ruling
+        // can still award both, and a rejected/timeout ruling settles
+        // exactly once through the bond path.
+        if (
+            proposal.proposalBond > 0 &&
+            !proposal.bondSettled &&
+            !(proposal.challenged && !proposal.challengeResolved)
+        ) {
             proposal.bondSettled = true;
             uint256 refund = proposal.proposalBond;
             proposal.proposalBond = 0;
@@ -780,10 +795,9 @@ contract AgentDAO is
         Proposal storage proposal = proposals[proposalId];
         _requireKnownProposal(proposal);
         _requireChallengeWindowOpen(proposal);
-        // #3595 rework: same unresolved-challenge block as execute() —
-        // otherwise a queued op could run on the timelock while the
-        // challenge bond is still pending an owner ruling.
-        _expireUnresolvedChallenge(proposal);
+        // #4217: no unresolved-challenge hold here — queueing past the
+        // challenge window is allowed; the bond-affecting hold lives in
+        // claimBond/resolveChallenge only.
         _requireMultiSigIfCritical(proposalId, proposal);
         return
             super._queueOperations(

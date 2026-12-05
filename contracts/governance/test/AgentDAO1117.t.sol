@@ -273,9 +273,10 @@ contract AgentDAO1117Test is Test {
         vm.prank(voter);
         dao.castVote(pid, 1);
         vm.warp(block.timestamp + 450_000); // past votingPeriod -> Succeeded
-        // #3595: an unresolved challenge blocks execution until the owner
-        // rules or the resolution timeout (challengeEnd + 2592000s)
-        // lapses — warp past it so the multi-sig gate is reached.
+        // #4217: the unresolved-challenge hold no longer extends queue/
+        // execute past the challenge window — the freeze ended at
+        // challengeEnd (T+259200), so this execute reaches the multi-sig
+        // gate directly; the warp is kept only to stay well past it.
         vm.warp(block.timestamp + 2_200_000);
         vm.expectRevert("Insufficient multi-sig approvals");
         dao.execute(t, v, c, h);
