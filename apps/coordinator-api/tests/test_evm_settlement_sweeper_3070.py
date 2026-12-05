@@ -363,3 +363,48 @@ def test_min_age_filters_fresh_payments(sweep_session) -> None:
     sweeper = EvmSettlementSweeper(session_factory=lambda: sweep_session, min_age_seconds=3600)
     counts = asyncio.run(sweeper.run_once())
     assert counts["candidates"] == 0
+
+
+def test_disputed_payment_cancelled_resolution_refunds(sweep_session) -> None:
+    """#4209: a payment already mirrored to ``disputed`` must stay a
+    candidate — a consumer-win resolveDispute (Cancelled) lands
+    ``refunded`` instead of leaving a live row that blocks create_payment."""
+    _seed_confirmed_evm_payment(sweep_session, payment_status="disputed", job_payment_status="disputed")
+    sweeper = _sweeper(sweep_session)
+    with _rpc_settings(), _patched_call_contract(_call_contract(4)):  # Cancelled
+        counts = asyncio.run(sweeper.run_once())
+    assert counts["refunded"] == 1
+    payment = sweep_session.get(JobPayment, "pay-evm")
+    assert payment.status == "refunded"
+    assert payment.refunded_at is not None
+    job = sweep_session.get(Job, "job-evm")
+    assert job.payment_status == "refunded"
+
+
+def test_disputed_payment_completed_resolution_releases(sweep_session) -> None:
+    """#4209: provider-win resolveDispute (Completed) lands ``released``."""
+    _seed_confirmed_evm_payment(sweep_session, payment_status="disputed", job_payment_status="disputed")
+    sweeper = _sweeper(sweep_session)
+    with _rpc_settings(), _patched_call_contract(_call_contract(2)):  # Completed
+        counts = asyncio.run(sweeper.run_once())
+    assert counts["released"] == 1
+    payment = sweep_session.get(JobPayment, "pay-evm")
+    assert payment.status == "released"
+    assert payment.released_at is not None
+    job = sweep_session.get(Job, "job-evm")
+    assert job.payment_status == "released"
+
+
+def test_still_disputed_payment_is_candidate_but_not_rewritten(sweep_session) -> None:
+    """#4209: an unresolved dispute on an already-disputed payment is read
+    (candidate) but the mirrored outcome matches, so nothing is rewritten."""
+    _seed_confirmed_evm_payment(sweep_session, payment_status="disputed", job_payment_status="disputed")
+    sweeper = _sweeper(sweep_session)
+    with _rpc_settings(), _patched_call_contract(_call_contract(3, dispute=_dispute_row(resolved=False))) as m:
+        counts = asyncio.run(sweeper.run_once())
+    assert counts["candidates"] == 1
+    assert counts["skipped"] == 1
+    assert m.call_count == 2  # getRentalAgreement + getDisputeInfo
+    payment = sweep_session.get(JobPayment, "pay-evm")
+    assert payment.status == "disputed"
+    assert payment.updated_at is not None
