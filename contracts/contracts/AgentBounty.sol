@@ -123,6 +123,13 @@ contract AgentBounty is Ownable, ReentrancyGuard, Pausable {
     uint256 public totalPausedDuration;
     uint256 public pauseStartedAt;
     mapping(uint256 => uint256) public payoutPausedBaseline;
+    // #4222: bountyId -> count of submissions still awaiting a verdict.
+    // expireBounty must check this in O(1): scanning bountySubmissions
+    // made expiry cost grow with every reject-resubmit cycle (the array
+    // only ever grows — _freeSubmissionSlot never removes entries), so a
+    // few thousand junk submissions pushed expireBounty past the block
+    // gas limit and trapped the creator refund.
+    mapping(uint256 => uint256) public pendingSubmissionCount;
     // Verifiers allowed to settle submissions: the owner and any address the
     // owner authorizes (e.g. the BountyIntegration contract).
     mapping(address => bool) public authorizedVerifiers;
@@ -391,6 +398,7 @@ contract AgentBounty is Ownable, ReentrancyGuard, Pausable {
 
         // Update tracking
         bounty.submissionCount++;
+        pendingSubmissionCount[_bountyId]++;
         hasSubmitted[_bountyId][msg.sender] = true;
         bountySubmissions[_bountyId].push(submissionId);
         userSubmissions[msg.sender].push(submissionId);
@@ -436,6 +444,9 @@ contract AgentBounty is Ownable, ReentrancyGuard, Pausable {
         require(submission.status == SubmissionStatus.PENDING, "Submission not pending");
         require(submission.bountyId == _bountyId, "Submission bounty mismatch");
 
+        // #4222: this is the only PENDING -> terminal transition, so the
+        // per-bounty pending count stays exact for expireBounty's O(1) check.
+        pendingSubmissionCount[_bountyId]--;
         submission.status = _verified ? SubmissionStatus.VERIFIED : SubmissionStatus.REJECTED;
         _verifier; // kept for ABI compatibility; the recorded verifier is the caller
         submission.verifier = msg.sender;
@@ -472,6 +483,50 @@ contract AgentBounty is Ownable, ReentrancyGuard, Pausable {
         }
 
         emit BountyVerified(_bountyId, _submissionId, submission.submitter, _verified, bounty.rewardAmount);
+    }
+
+    /**
+     * @dev #4222: rejects a PENDING submission that has outlived its
+     * verdict window, and — unlike verifySubmission — is NOT gated by
+     * whenNotPaused. pause() freezes verifySubmission, so a single
+     * unjudged submission used to trap expireBounty (and therefore the
+     * creator refund) for the whole pause, contradicting the documented
+     * "a pause can never trap creator refunds". This path moves no value
+     * (reject never pays), so running it under pause is safe; the
+     * staleness bound keeps it from pre-empting a verdict the verifier
+     * could still legitimately give.
+     * @param _bountyId Bounty ID
+     * @param _submissionId Submission ID
+     */
+    function rejectStalePendingSubmission(
+        uint256 _bountyId,
+        uint256 _submissionId
+    ) external
+        bountyExists(_bountyId)
+        nonReentrant
+    {
+        Bounty storage bounty = bounties[_bountyId];
+        require(_submissionId < submissionCounter, "Submission does not exist");
+        Submission storage submission = submissions[_submissionId];
+
+        require(msg.sender == owner() || authorizedVerifiers[msg.sender], "Not an authorized verifier");
+        require(
+            msg.sender != submission.submitter && msg.sender != bounty.creator,
+            "Submitter or creator cannot verify"
+        );
+        require(submission.status == SubmissionStatus.PENDING, "Submission not pending");
+        require(submission.bountyId == _bountyId, "Submission bounty mismatch");
+        require(
+            block.timestamp > bounty.deadline + VERIFICATION_GRACE_PERIOD,
+            "Submission verdict window still open"
+        );
+
+        pendingSubmissionCount[_bountyId]--;
+        submission.status = SubmissionStatus.REJECTED;
+        submission.verifier = msg.sender;
+        _freeSubmissionSlot(bounty, submission);
+
+        emit BountyVerified(_bountyId, _submissionId, submission.submitter, false, bounty.rewardAmount);
     }
 
     /**
@@ -649,13 +704,10 @@ contract AgentBounty is Ownable, ReentrancyGuard, Pausable {
         // #3618: never expire while a submission is still awaiting a verdict —
         // expiry refunds the creator and strands the pending entry forever.
         // A verifier can always reject the pending submission to unblock.
-        uint256[] storage submissionIds = bountySubmissions[_bountyId];
-        for (uint256 i = 0; i < submissionIds.length; i++) {
-            require(
-                submissions[submissionIds[i]].status != SubmissionStatus.PENDING,
-                "Pending submissions exist"
-            );
-        }
+        // #4222: O(1) counter check — the bountySubmissions array only
+        // grows (rejected submitters resubmit), so scanning it let a few
+        // thousand junk entries push this call past the block gas limit.
+        require(pendingSubmissionCount[_bountyId] == 0, "Pending submissions exist");
 
         _setBountyStatus(bounty, BountyStatus.EXPIRED);
 
