@@ -94,17 +94,13 @@ def get_liquidity_stakes(
     ] = None,
 ) -> str:
     """List on-chain liquidity stakes for an address."""
-    params: dict[str, str] = {}
-    if pool_id:
-        params["pool_id"] = pool_id
-    # _run_http can take query params, but _call_liquidity currently passes None.
-    # Build the path with query string manually to keep the helper simple.
-    path = f"liquidity/stakes/{address}"
-    if params:
-        from urllib.parse import urlencode
-
-        path += "?" + urlencode(params)
-    return _json(_call_liquidity(role, host, path))
+    # The stakes route has no pool filter and the path validator refuses a
+    # "?pool_id=" query suffix — filter the returned list in-tool instead;
+    # each stake already carries its pool_id (#4164).
+    result = _call_liquidity(role, host, f"liquidity/stakes/{address}")
+    if pool_id and isinstance(result, dict) and isinstance(result.get("stakes"), list):
+        result["stakes"] = [s for s in result["stakes"] if s.get("pool_id") == pool_id]
+    return _json(result)
 
 
 @mcp.tool(annotations=ToolAnnotations(read_only_hint=False))  # #2791: POST endpoint — not auto-approvable read-only
