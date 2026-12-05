@@ -124,6 +124,8 @@ class IdentityRotationRequest(BaseModel):
 
 class AgentStatusUpdate(BaseModel):
     status: str = Field(..., max_length=64, description="Agent status")
+    # #4225: cpu_usage/memory_usage are fractions in [0, 1]; percent
+    # spellings use the explicit cpu_usage_pct/memory_usage_pct keys.
     load_metrics: dict[str, float] = Field(default_factory=dict, description="Load metrics")
 
     @field_validator("load_metrics")
