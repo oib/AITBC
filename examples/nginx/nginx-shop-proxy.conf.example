@@ -12,7 +12,10 @@
 # Placeholders to replace:
 #   CONTAINER_IP  — the container's address on the edge's Incus bridge
 #   YOUR_DOMAIN   — the public hostname this edge serves
-# Enable TLS:   certbot --nginx -d YOUR_DOMAIN
+# TLS ships DISABLED (the 443 block below is commented) so `nginx -t`
+# passes before a certificate exists. Order: install the :80 file ->
+# certbot --nginx -d YOUR_DOMAIN -> uncomment the 443 block and set
+# the ssl_certificate paths -> nginx -t && reload.
 #
 # Architecture:
 #   Internet → this host :443 (TLS, this file) → CONTAINER_IP:80
@@ -27,117 +30,125 @@ upstream aitbc_container {
     keepalive 32;
 }
 
-server {
-    listen 443 ssl;
-    server_name YOUR_DOMAIN;
-    server_tokens off;
-    # ssl_certificate /etc/letsencrypt/live/YOUR_DOMAIN/fullchain.pem;
-    # ssl_certificate_key /etc/letsencrypt/live/YOUR_DOMAIN/privkey.pem;
-    # include /etc/letsencrypt/options-ssl-nginx.conf;
-    # ssl_dhparam /etc/letsencrypt/ssl-dhparams.pem;
+# ── TLS server block — DISABLED until a certificate exists (#4145) ──
+# This file ships with only the :80 block active so `nginx -t` passes
+# before TLS exists. Enable order:
+#   1. Install this file as shipped (port-80 redirect only).
+#   2. certbot --nginx -d YOUR_DOMAIN  (issues the certificate)
+#   3. Uncomment this whole block below and set the ssl_certificate
+#      paths to the issued cert, then `nginx -t` && reload.
+#
+# server {
+#     listen 443 ssl;
+#     server_name YOUR_DOMAIN;
+#     server_tokens off;
+#     ssl_certificate /etc/letsencrypt/live/YOUR_DOMAIN/fullchain.pem;
+#     ssl_certificate_key /etc/letsencrypt/live/YOUR_DOMAIN/privkey.pem;
+#     include /etc/letsencrypt/options-ssl-nginx.conf;
+#     ssl_dhparam /etc/letsencrypt/ssl-dhparams.pem;
 
-    # Audio/model uploads can be large; the container enforces the same
-    # limit on its own upload locations — keep the two in sync.
-    client_max_body_size 500M;
+#     # Audio/model uploads can be large; the container enforces the same
+#     # limit on its own upload locations — keep the two in sync.
+#     client_max_body_size 500M;
 
-    # ── Long-lived blockchain streams ──────────────────────────────
-    # /rpc/subscribe/ws — followers & dashboards subscribe to new blocks
-    location /rpc/subscribe/ws {
-        proxy_pass http://aitbc_container/rpc/subscribe/ws;
-        proxy_http_version 1.1;
-        proxy_set_header Upgrade $http_upgrade;
-        proxy_set_header Connection $connection_upgrade;
-        proxy_set_header Host $host;
-        proxy_set_header X-Real-IP $remote_addr;
-        proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
-        proxy_set_header X-Forwarded-Proto $scheme;
-        proxy_read_timeout 3600s;
-        proxy_send_timeout 3600s;
-    }
+#     # ── Long-lived blockchain streams ──────────────────────────────
+#     # /rpc/subscribe/ws — followers & dashboards subscribe to new blocks
+#     location /rpc/subscribe/ws {
+#         proxy_pass http://aitbc_container/rpc/subscribe/ws;
+#         proxy_http_version 1.1;
+#         proxy_set_header Upgrade $http_upgrade;
+#         proxy_set_header Connection $connection_upgrade;
+#         proxy_set_header Host $host;
+#         proxy_set_header X-Real-IP $remote_addr;
+#         proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
+#         proxy_set_header X-Forwarded-Proto $scheme;
+#         proxy_read_timeout 3600s;
+#         proxy_send_timeout 3600s;
+#     }
 
-    # /rpc/gossip/ws — inter-island gossip mesh (node-to-node via public name)
-    location /rpc/gossip/ws {
-        proxy_pass http://aitbc_container/rpc/gossip/ws;
-        proxy_http_version 1.1;
-        proxy_set_header Upgrade $http_upgrade;
-        proxy_set_header Connection $connection_upgrade;
-        proxy_set_header Host $host;
-        proxy_set_header X-Real-IP $remote_addr;
-        proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
-        proxy_set_header X-Forwarded-Proto $scheme;
-        proxy_read_timeout 3600s;
-        proxy_send_timeout 3600s;
-    }
+#     # /rpc/gossip/ws — inter-island gossip mesh (node-to-node via public name)
+#     location /rpc/gossip/ws {
+#         proxy_pass http://aitbc_container/rpc/gossip/ws;
+#         proxy_http_version 1.1;
+#         proxy_set_header Upgrade $http_upgrade;
+#         proxy_set_header Connection $connection_upgrade;
+#         proxy_set_header Host $host;
+#         proxy_set_header X-Real-IP $remote_addr;
+#         proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
+#         proxy_set_header X-Forwarded-Proto $scheme;
+#         proxy_read_timeout 3600s;
+#         proxy_send_timeout 3600s;
+#     }
 
-    # ── LLM inference: streaming responses, long jobs ────────────────
-    location /ollama/ {
-        proxy_pass http://aitbc_container/ollama/;
-        proxy_http_version 1.1;
-        proxy_set_header Upgrade $http_upgrade;
-        proxy_set_header Connection $connection_upgrade;
-        proxy_set_header Host $host;
-        proxy_set_header X-Real-IP $remote_addr;
-        proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
-        proxy_set_header X-Forwarded-Proto $scheme;
-        proxy_connect_timeout 60s;
-        proxy_send_timeout 600s;
-        proxy_read_timeout 600s;
-        proxy_buffering off;    # token streaming
-        proxy_cache off;
-        proxy_request_buffering off;
-    }
+#     # ── LLM inference: streaming responses, long jobs ────────────────
+#     location /ollama/ {
+#         proxy_pass http://aitbc_container/ollama/;
+#         proxy_http_version 1.1;
+#         proxy_set_header Upgrade $http_upgrade;
+#         proxy_set_header Connection $connection_upgrade;
+#         proxy_set_header Host $host;
+#         proxy_set_header X-Real-IP $remote_addr;
+#         proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
+#         proxy_set_header X-Forwarded-Proto $scheme;
+#         proxy_connect_timeout 60s;
+#         proxy_send_timeout 600s;
+#         proxy_read_timeout 600s;
+#         proxy_buffering off;    # token streaming
+#         proxy_cache off;
+#         proxy_request_buffering off;
+#     }
 
-    # ── Hermes Agent: paid prompt runs — tight body cap (#3780) ─────
-    # Longest valid prompt is 100,000 chars (~600 KiB worst-case JSON);
-    # keep the edge from spooling a 500M body the container will reject.
-    # Rate limiting lives at the container nginx (aitbc_edge zone).
-    location /hermes/ {
-        client_max_body_size 768k;
-        proxy_pass http://aitbc_container;
-        proxy_http_version 1.1;
-        proxy_set_header Host $host;
-        proxy_set_header X-Real-IP $remote_addr;
-        proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
-        proxy_set_header X-Forwarded-Proto $scheme;
-        proxy_connect_timeout 60s;
-        proxy_send_timeout 3600s;
-        proxy_read_timeout 3600s;
-    }
+#     # ── Hermes Agent: paid prompt runs — tight body cap (#3780) ─────
+#     # Longest valid prompt is 100,000 chars (~600 KiB worst-case JSON);
+#     # keep the edge from spooling a 500M body the container will reject.
+#     # Rate limiting lives at the container nginx (aitbc_edge zone).
+#     location /hermes/ {
+#         client_max_body_size 768k;
+#         proxy_pass http://aitbc_container;
+#         proxy_http_version 1.1;
+#         proxy_set_header Host $host;
+#         proxy_set_header X-Real-IP $remote_addr;
+#         proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
+#         proxy_set_header X-Forwarded-Proto $scheme;
+#         proxy_connect_timeout 60s;
+#         proxy_send_timeout 3600s;
+#         proxy_read_timeout 3600s;
+#     }
 
-    # ── Job API: long-running transcode/inference requests ────────────
-    location /api/ {
-        proxy_pass http://aitbc_container/api/;
-        proxy_http_version 1.1;
-        proxy_set_header Upgrade $http_upgrade;
-        proxy_set_header Connection $connection_upgrade;
-        proxy_set_header Host $host;
-        proxy_set_header X-Real-IP $remote_addr;
-        proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
-        proxy_set_header X-Forwarded-Proto $scheme;
-        proxy_connect_timeout 60s;
-        proxy_send_timeout 600s;
-        proxy_read_timeout 600s;
-    }
+#     # ── Job API: long-running transcode/inference requests ────────────
+#     location /api/ {
+#         proxy_pass http://aitbc_container/api/;
+#         proxy_http_version 1.1;
+#         proxy_set_header Upgrade $http_upgrade;
+#         proxy_set_header Connection $connection_upgrade;
+#         proxy_set_header Host $host;
+#         proxy_set_header X-Real-IP $remote_addr;
+#         proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
+#         proxy_set_header X-Forwarded-Proto $scheme;
+#         proxy_connect_timeout 60s;
+#         proxy_send_timeout 600s;
+#         proxy_read_timeout 600s;
+#     }
 
-    # ── Everything else: plain pass-through ──────────────────────────
-    # The container's nginx owns routing; the edge is a dumb pipe.
-    location / {
-        proxy_pass http://aitbc_container;
-        proxy_http_version 1.1;
-        proxy_set_header Upgrade $http_upgrade;
-        proxy_set_header Connection $connection_upgrade;
-        proxy_set_header Host $host;
-        proxy_set_header X-Real-IP $remote_addr;
-        proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
-        proxy_set_header X-Forwarded-Proto $scheme;
-        proxy_connect_timeout 60s;
-        proxy_send_timeout 600s;
-        proxy_read_timeout 600s;
-        proxy_buffering on;
-        proxy_buffer_size 4k;
-        proxy_buffers 8 4k;
-    }
-}
+#     # ── Everything else: plain pass-through ──────────────────────────
+#     # The container's nginx owns routing; the edge is a dumb pipe.
+#     location / {
+#         proxy_pass http://aitbc_container;
+#         proxy_http_version 1.1;
+#         proxy_set_header Upgrade $http_upgrade;
+#         proxy_set_header Connection $connection_upgrade;
+#         proxy_set_header Host $host;
+#         proxy_set_header X-Real-IP $remote_addr;
+#         proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
+#         proxy_set_header X-Forwarded-Proto $scheme;
+#         proxy_connect_timeout 60s;
+#         proxy_send_timeout 600s;
+#         proxy_read_timeout 600s;
+#         proxy_buffering on;
+#         proxy_buffer_size 4k;
+#         proxy_buffers 8 4k;
+#     }
+# }
 
 # HTTP → HTTPS redirect (certbot manages this block if you use --nginx)
 server {
