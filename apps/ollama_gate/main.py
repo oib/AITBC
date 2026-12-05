@@ -329,37 +329,27 @@ async def _proxy_gated(request: Request, path: str, job: dict[str, Any], release
     )
     headers = {k: v for k, v in upstream.headers.items() if k.lower() not in _HOP_BY_HOP}
 
-    # #2365: keep a bounded tail of the NDJSON stream so the final chunk's
-    # eval_count can be attested to the market service as billing input.
-    # 256 KiB is far beyond one ollama result object; the tail is only ever
-    # scanned for the last JSON line, never buffered whole.
-    _BILLING_TAIL_BYTES = 256 * 1024
-    tail = bytearray()
+    # #2365/#4041: every *served* call must end with a billing report — the
+    # market CASes the job to COMPLETED on a final report, which is what
+    # kills the access token. The tracker closes the four audit leak paths:
+    # embed routes bill on ``prompt_eval_count``; usage is tracked per
+    # complete NDJSON line instead of only from a bounded tail, so a final
+    # object larger than the tail still bills; a stream closed early bills
+    # an estimate of what was delivered; and the report result is checked
+    # so an unsigned/failed report logs at error level instead of vanishing.
+    tracker = _StreamBilling()
 
     async def _stream():
         try:
             async for chunk in upstream.aiter_bytes():
-                tail.extend(chunk)
-                if len(tail) > _BILLING_TAIL_BYTES:
-                    del tail[:-_BILLING_TAIL_BYTES]
+                tracker.feed(chunk)
                 yield chunk
         finally:
             await upstream.aclose()
-            eval_count = _eval_count_from_tail(bytes(tail))
-            if eval_count is not None:
-                # Settlement prices the escrow from this attestation; the
-                # provider wallet signs it (provider_address comes from the
-                # verified job record, never request headers). A missed
-                # report degrades to full-lock settlement. Never raises —
-                # billing must not break the stream's teardown.
-                try:
-                    await report_request_billing(
-                        request,
-                        {"eval_count": eval_count},
-                        provider_address=job.get("provider_address"),
-                    )
-                except Exception as e:  # noqa: BLE001 - billing is best-effort
-                    logger.warning("ollama-gate billing report failed for job %s: %s", job.get("job_id"), e)
+            tracker.finish()
+            metrics = tracker.metrics(path=path, payload=payload)
+            if metrics is not None:
+                await _report_billing(request, job, metrics)
             release()
 
     return StreamingResponse(
@@ -368,6 +358,235 @@ async def _proxy_gated(request: Request, path: str, job: dict[str, Any], release
         headers=headers,
         media_type=upstream.headers.get("content-type"),
     )
+
+
+_EMBED_PATHS = ("/api/embed", "/api/embeddings")
+# Bounded tail kept for the regex usage fallback; a single NDJSON line
+# longer than _BILLING_LINE_BYTES is not accumulated for parsing.
+_BILLING_TAIL_BYTES = 256 * 1024
+_BILLING_LINE_BYTES = 1024 * 1024
+# ~4 chars per token is the standard heuristic; used only for abort
+# estimates — completed calls always bill ollama's own counters.
+_CHARS_PER_TOKEN = 4
+_USAGE_COUNT_RE = re.compile(r'"(eval_count|prompt_eval_count)"\s*:\s*(\d+)')
+# Salvage response text from a truncated NDJSON line (client abort leaves
+# the last chunk half-written): the estimate only needs the character count.
+_RESPONSE_TEXT_RE = re.compile(rb'"(?:response|content)"\s*:\s*"((?:[^"\\]|\\.)*)')
+
+
+def _usage_counts(data: Any) -> tuple[int | None, int | None]:
+    """``(eval_count, prompt_eval_count)`` from one parsed ollama object."""
+    if not isinstance(data, dict):
+        return None, None
+
+    def _count(key: str) -> int | None:
+        value = data.get(key)
+        if isinstance(value, bool):
+            return None
+        if isinstance(value, int) and value >= 0:
+            return value
+        if isinstance(value, float) and value >= 0:
+            return int(value)
+        return None
+
+    return _count("eval_count"), _count("prompt_eval_count")
+
+
+def _usage_counts_from_text(text: str) -> tuple[int | None, int | None]:
+    """Last ``eval_count``/``prompt_eval_count`` integers in raw NDJSON text.
+
+    Fallback for a final object too large to parse (single-document
+    ``stream=false`` replies, giant embed vectors): ollama serializes the
+    usage counters at the end of the final object, so the last regex match
+    in the bounded tail is the attested figure even when the JSON itself
+    is truncated away.
+    """
+    eval_count = prompt_count = None
+    for match in _USAGE_COUNT_RE.finditer(text):
+        value = int(match.group(2))
+        if match.group(1) == "eval_count":
+            eval_count = value
+        else:
+            prompt_count = value
+    return eval_count, prompt_count
+
+
+def _embed_prompt_chars(payload: Any) -> int:
+    """Rough prompt size for an embed request — the abort-time billing
+    estimate when ollama never reported ``prompt_eval_count``."""
+    if not isinstance(payload, dict):
+        return 0
+    total = 0
+    inputs = payload.get("input")
+    if isinstance(inputs, str):
+        total += len(inputs)
+    elif isinstance(inputs, list):
+        for item in inputs:
+            if isinstance(item, str):
+                total += len(item)
+    prompt = payload.get("prompt")
+    if isinstance(prompt, str):
+        total += len(prompt)
+    return total
+
+
+def _billing_metrics(
+    *,
+    path: str,
+    payload: Any,
+    eval_count: int | None,
+    prompt_eval_count: int | None,
+    response_chars: int,
+    delivered_bytes: int,
+) -> dict[str, int] | None:
+    """Best-effort billing metrics for a finished upstream stream (#4041).
+
+    Returns None only when the call never served anything — an upstream
+    error with an empty body leaves the job usable for a retry. Every
+    other outcome reports *something* so the market CASes the job to
+    COMPLETED and the access token dies with it:
+
+    - real ``eval_count`` (generate/chat) wins;
+    - embed routes bill ``prompt_eval_count`` under ``eval_count`` — the
+      market's ollama meter reads that key and per_1k_tokens is unit-agnostic;
+    - a stream closed early bills an estimate of the delivered work
+      (response text for generate/chat, request input for embed);
+    - anything else served bills a single token — economically nil but it
+      closes the job instead of leaving an unbilled live token.
+    """
+    if eval_count is not None:
+        return {"eval_count": eval_count}
+    served = delivered_bytes > 0 or response_chars > 0
+    if not served:
+        return None
+    if path in _EMBED_PATHS:
+        if prompt_eval_count is not None:
+            return {"eval_count": prompt_eval_count}
+        estimate = (_embed_prompt_chars(payload) + _CHARS_PER_TOKEN - 1) // _CHARS_PER_TOKEN
+        return {"eval_count": max(1, estimate)}
+    if prompt_eval_count is not None:
+        # Non-embed route that still reported only prompt tokens.
+        return {"eval_count": prompt_eval_count}
+    if response_chars > 0:
+        return {"eval_count": max(1, (response_chars + _CHARS_PER_TOKEN - 1) // _CHARS_PER_TOKEN)}
+    return {"eval_count": 1}
+
+
+class _StreamBilling:
+    """Incremental usage tracker for one proxied ollama stream (#4041).
+
+    Fed every upstream chunk; ``finish()`` flushes the trailing partial
+    line and backfills usage counters from the bounded tail; ``metrics()``
+    reduces the observations to the report the market settlement reads.
+    """
+
+    def __init__(self) -> None:
+        self.tail = bytearray()
+        self.line_buf = bytearray()
+        self.eval_count: int | None = None
+        self.prompt_eval_count: int | None = None
+        self.response_chars = 0
+        self.delivered_bytes = 0
+
+    def feed(self, chunk: bytes) -> None:
+        self.delivered_bytes += len(chunk)
+        self.tail.extend(chunk)
+        if len(self.tail) > _BILLING_TAIL_BYTES:
+            del self.tail[:-_BILLING_TAIL_BYTES]
+        self.line_buf.extend(chunk)
+        while True:
+            nl = self.line_buf.find(b"\n")
+            if nl < 0:
+                break
+            self._feed_line(bytes(self.line_buf[:nl]))
+            del self.line_buf[: nl + 1]
+        if len(self.line_buf) > _BILLING_LINE_BYTES:
+            # One giant line (stream=false document): stop buffering it;
+            # the tail regex still extracts the usage fields.
+            self.line_buf.clear()
+
+    def finish(self) -> None:
+        # The stream's last line may lack a trailing newline.
+        self._feed_line(bytes(self.line_buf))
+        self.line_buf.clear()
+        # Fill any usage figure the line parser missed — an oversized
+        # final object still leaves eval_count/prompt_eval_count inside
+        # the bounded tail (ollama writes them at the object's end).
+        ev, pr = _usage_counts_from_text(bytes(self.tail).decode("utf-8", errors="replace"))
+        if ev is not None and self.eval_count is None:
+            self.eval_count = ev
+        if pr is not None and self.prompt_eval_count is None:
+            self.prompt_eval_count = pr
+
+    def metrics(self, *, path: str, payload: Any) -> dict[str, int] | None:
+        return _billing_metrics(
+            path=path,
+            payload=payload,
+            eval_count=self.eval_count,
+            prompt_eval_count=self.prompt_eval_count,
+            response_chars=self.response_chars,
+            delivered_bytes=self.delivered_bytes,
+        )
+
+    def _feed_line(self, line: bytes) -> None:
+        if not line or len(line) > _BILLING_LINE_BYTES:
+            return
+        try:
+            self._note_object(json.loads(line))
+            return
+        except (json.JSONDecodeError, ValueError, UnicodeDecodeError):
+            pass
+        # Truncated final line (client went away mid-chunk): the JSON will
+        # not parse but the response text it carried was still delivered —
+        # count it toward the abort estimate.
+        for match in _RESPONSE_TEXT_RE.finditer(line):
+            self.response_chars += len(match.group(1))
+
+    def _note_object(self, data: Any) -> None:
+        if not isinstance(data, dict):
+            return
+        ev, pr = _usage_counts(data)
+        if ev is not None:
+            self.eval_count = ev
+        if pr is not None:
+            self.prompt_eval_count = pr
+        # generate answers ``response``; chat answers ``message.content``.
+        value = data.get("response")
+        if isinstance(value, str):
+            self.response_chars += len(value)
+        message = data.get("message")
+        if isinstance(message, dict):
+            content = message.get("content")
+            if isinstance(content, str):
+                self.response_chars += len(content)
+
+
+async def _report_billing(request: Request, job: dict[str, Any], metrics: dict[str, int]) -> None:
+    """Attest ``metrics`` for the job; log loudly when it cannot land.
+
+    Settlement prices the escrow from this attestation; the provider
+    wallet signs it (``provider_address`` comes from the verified job
+    record, never request headers). A missed report degrades to
+    full-lock settlement and leaves the job usable and unbilled, so a
+    False return or a raise is an error, not a warning (#4041). Never
+    raises — billing must not break the stream's teardown.
+    """
+    try:
+        reported = await report_request_billing(
+            request,
+            metrics,
+            provider_address=job.get("provider_address"),
+        )
+    except Exception as e:  # noqa: BLE001 - billing is best-effort
+        reported = False
+        logger.error("ollama-gate billing report raised for job %s: %s", job.get("job_id"), e)
+    if not reported:
+        logger.error(
+            "ollama-gate billing report NOT accepted for job %s (metrics=%s) — "
+            "job stays live and unbilled until the sweeper refunds",
+            job.get("job_id"),
+            metrics,
+        )
 
 
 def _eval_count_from_tail(tail: bytes) -> int | None:

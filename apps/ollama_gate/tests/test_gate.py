@@ -495,8 +495,10 @@ def test_gated_stream_reports_eval_count_billing() -> None:
         gate._inflight_jobs.discard("job-BILL")
 
 
-def test_gated_stream_without_eval_count_reports_nothing() -> None:
-    """An aborted/garbage stream sends no billing report (full-lock fallback)."""
+def test_gated_stream_without_eval_count_reports_minimal_billing() -> None:
+    """#4041: a served stream that yields no usage counters still reports —
+    the job must not stay live and unbilled. An unparseable partial body
+    bills the 1-token floor so the market closes the job."""
 
     class _BadUpstream:
         status_code = 200
@@ -527,9 +529,152 @@ def test_gated_stream_without_eval_count_reports_nothing() -> None:
             resp = await gate._dispatch_gated(req, "/api/generate", {"job_id": "job-NOBILL", "model": "m"})
             assert isinstance(resp, StreamingResponse)
             _ = b"".join([c async for c in resp.body_iterator])
-        report.assert_not_awaited()
+        report.assert_awaited_once()
+        # "partial" = 7 response chars salvaged from the truncated line -> 2
+        assert report.await_args.args[1] == {"eval_count": 2}
 
     try:
         asyncio.run(_run())
     finally:
         gate._inflight_jobs.discard("job-NOBILL")
+
+
+def test_gated_stream_empty_upstream_reports_nothing() -> None:
+    """#4041: an upstream that serves zero bytes never ran — no report, the
+    job stays usable for a retry."""
+
+    class _EmptyUpstream:
+        status_code = 502
+        headers = {"content-type": "text/plain"}
+
+        async def aiter_bytes(self):
+            if False:
+                yield b""
+
+        async def aclose(self):
+            pass
+
+    report = AsyncMock(return_value=True)
+
+    async def _run():
+        gate._inflight_jobs.discard("job-EMPTY")
+
+        async def _body():
+            yield b'{"model":"m","prompt":"p"}'
+
+        req = SimpleNamespace(
+            headers={"X-Access-Key": "k", "X-Access-Secret": "s", "X-Job-Id": "job-EMPTY"},
+            stream=_body,
+        )
+        with (
+            patch.object(gate._client, "send", AsyncMock(return_value=_EmptyUpstream())),
+            patch.object(gate, "report_request_billing", report),
+        ):
+            resp = await gate._dispatch_gated(req, "/api/generate", {"job_id": "job-EMPTY", "model": "m"})
+            assert isinstance(resp, StreamingResponse)
+            _ = b"".join([c async for c in resp.body_iterator])
+        report.assert_not_awaited()
+
+    try:
+        asyncio.run(_run())
+    finally:
+        gate._inflight_jobs.discard("job-EMPTY")
+
+
+def _run_gated_stream(path: str, job: dict, body: bytes, chunks: list[bytes]) -> AsyncMock:
+    """Drive one gated stream to completion; return the billing mock."""
+
+    class _Upstream:
+        status_code = 200
+        headers = {"content-type": "application/x-ndjson"}
+
+        async def aiter_bytes(self):
+            for chunk in chunks:
+                yield chunk
+
+        async def aclose(self):
+            pass
+
+    report = AsyncMock(return_value=True)
+
+    async def _run():
+        gate._inflight_jobs.discard(str(job["job_id"]))
+
+        async def _body():
+            yield body
+
+        req = SimpleNamespace(
+            headers={
+                "X-Access-Key": "k",
+                "X-Access-Secret": "s",
+                "X-Job-Id": str(job["job_id"]),
+            },
+            stream=_body,
+        )
+        with (
+            patch.object(gate._client, "send", AsyncMock(return_value=_Upstream())),
+            patch.object(gate, "report_request_billing", report),
+        ):
+            resp = await gate._dispatch_gated(req, path, job)
+            assert isinstance(resp, StreamingResponse)
+            _ = b"".join([c async for c in resp.body_iterator])
+
+    try:
+        asyncio.run(_run())
+    finally:
+        gate._inflight_jobs.discard(str(job["job_id"]))
+    return report
+
+
+def test_embed_route_bills_prompt_eval_count() -> None:
+    """#4041: embed replies carry no eval_count — bill prompt_eval_count."""
+    report = _run_gated_stream(
+        "/api/embed",
+        {"job_id": "job-EMB", "model": "m"},
+        b'{"model":"m","input":"hello world"}',
+        [b'{"embedding":[0.1,0.2]}\n', b'{"prompt_eval_count":11}\n'],
+    )
+    report.assert_awaited_once()
+    assert report.await_args.args[1] == {"eval_count": 11}
+
+
+def test_embed_route_aborted_bills_input_estimate() -> None:
+    """#4041: an embed stream cut before the count object bills an estimate
+    of the request input — the job still closes."""
+    report = _run_gated_stream(
+        "/api/embed",
+        {"job_id": "job-EMB2", "model": "m"},
+        b'{"model":"m","input":"' + b"x" * 400 + b'"}',
+        [b'{"embedding":[0.1'],
+    )
+    report.assert_awaited_once()
+    # 400 chars / 4 chars-per-token = 100
+    assert report.await_args.args[1] == {"eval_count": 100}
+
+
+def test_aborted_generate_bills_delivered_estimate() -> None:
+    """#4041: a stream closed mid-generation bills what was delivered —
+    response text chars / 4, not silence."""
+    report = _run_gated_stream(
+        "/api/generate",
+        {"job_id": "job-ABRT", "model": "m"},
+        b'{"model":"m","prompt":"p"}',
+        [b'{"response":"aaaaaaaa"}\n', b'{"response":"bbbb"'],
+    )
+    report.assert_awaited_once()
+    # 12 response chars / 4 = 3 tokens
+    assert report.await_args.args[1] == {"eval_count": 3}
+
+
+def test_oversized_final_object_still_bills() -> None:
+    """#4041: a final reply larger than the line buffer leaves only its tail
+    — the regex scan still recovers eval_count (old code lost it whole)."""
+    big = b'{"response":"' + b"x" * (1200 * 1024) + b'","done":true,"eval_count":9}\n'
+    report = _run_gated_stream(
+        "/api/generate",
+        {"job_id": "job-BIG", "model": "m"},
+        b'{"model":"m","prompt":"p"}',
+        [big],
+    )
+    report.assert_awaited_once()
+    assert report.await_args.args[1]["eval_count"] == 9
