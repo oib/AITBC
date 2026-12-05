@@ -203,7 +203,12 @@ async def store_blob(request: Request, body: StoreRequest, identity: str | None 
     if len(json.dumps(body.tags, default=str).encode()) > settings.memory_max_metadata_bytes:
         raise HTTPException(status_code=413, detail=f"tags exceed the {settings.memory_max_metadata_bytes}-byte metadata cap")
     try:
-        data = base64.b64decode(body.data)
+        # #4084: strict decode — non-strict b64decode silently discards every
+        # character outside the standard alphabet, so 'SG*Vs$bG8=' stored the
+        # same bytes as 'SGVsbG8=' and '----' stored 3 garbage bytes. Standard
+        # alphabet only (url-safe '-''_' rejected too); binascii.Error is a
+        # ValueError and lands on the 400 below.
+        data = base64.b64decode(body.data, validate=True)
         blob = store.store_blob(owner, data, body.tags)
         return {
             "content_address": blob.content_address,
