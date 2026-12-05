@@ -915,7 +915,6 @@ def register_agent_identity(
     return _http_write_tool(role, host, "blockchain-rpc", "identity/register", body, dry_run, confirm, auth="rpc")
 
 
-@mcp.tool(annotations=ToolAnnotations(destructive_hint=True, open_world_hint=False))
 def _attach_request_signature(
     body: dict[str, Any],
     signature: str | None,
@@ -937,6 +936,7 @@ def _attach_request_signature(
         body["nonce"] = nonce
 
 
+@mcp.tool(annotations=ToolAnnotations(destructive_hint=True, open_world_hint=False))
 def create_governance_proposal(
     proposal_id: Annotated[
         str,
