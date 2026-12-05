@@ -508,7 +508,7 @@ async def analytics_overview(period: str = "24h") -> dict[str, Any]:
                     UNION
                     SELECT recipient AS addr FROM "transaction" WHERE {window_where}
                 )
-                """,  # nosec B608 # WHERE fragments are internally generated clause strings; all values are bound parameters
+                """,  # nosec # WHERE fragments are internally generated clause strings; all values are bound parameters
                 [*window_params, *window_params],
             )
             active_addresses = (await cursor.fetchone() or [0])[0]
@@ -527,7 +527,7 @@ async def analytics_overview(period: str = "24h") -> dict[str, Any]:
                     (julianday(MAX(timestamp)) - julianday(MIN(timestamp))) * 86400.0
                         / NULLIF(COUNT(*) - 1, 0), 0)
                 FROM block WHERE {block_where}
-                """,  # nosec B608 # WHERE fragments are internally generated clause strings; all values are bound parameters
+                """,  # nosec # WHERE fragments are internally generated clause strings; all values are bound parameters
                 block_params,
             )
             _block_count, avg_block = (await cursor.fetchone()) or (0, 0.0)

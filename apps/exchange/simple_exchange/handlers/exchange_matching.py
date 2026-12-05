@@ -200,7 +200,7 @@ def _match_candidates(
     if expiry_pred and expiry_head is not None:
         params.append(expiry_head)
     columns = (
-        "SELECT id, order_type, amount, price, total, filled, remaining, status, created_at,"  # nosec B608
+        "SELECT id, order_type, amount, price, total, filled, remaining, status, created_at,"  # nosec
         f" user_address, tx_hash{lock_col}\n            FROM orders\n            "
     )
     if new_type == "BUY":

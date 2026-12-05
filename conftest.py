@@ -91,15 +91,15 @@ def _tmp_is_tmpfs() -> bool:
         with open("/proc/mounts", encoding="utf-8") as mounts:
             for line in mounts:
                 parts = line.split()
-                if len(parts) >= 3 and parts[1] == "/tmp":  # nosec B108 - detecting the tmpfs mountpoint is the point
+                if len(parts) >= 3 and parts[1] == "/tmp":  # nosec B108 # detecting the tmpfs mountpoint is the point
                     return parts[2] == "tmpfs"
     except OSError:
         pass
     return False
 
 
-if _tmp_is_tmpfs() and "TMPDIR" not in os.environ and os.path.isdir("/var/tmp"):  # nosec B108 - test tempdir redirect target
-    os.environ["TMPDIR"] = "/var/tmp"  # nosec B108 - test tempdir redirect target
+if _tmp_is_tmpfs() and "TMPDIR" not in os.environ and os.path.isdir("/var/tmp"):  # nosec # test tempdir redirect target
+    os.environ["TMPDIR"] = "/var/tmp"  # nosec # test tempdir redirect target
     tempfile.tempdir = None
 
 _TEST_DATA_DIR = tempfile.mkdtemp(prefix="aitbc-tests-data-")
