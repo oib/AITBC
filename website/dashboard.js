@@ -172,10 +172,23 @@ function tzLabel(d) {
     return 'UTC' + (off >= 0 ? '+' : '') + off;
 }
 
+// #4111: zone-less API timestamps are UTC. status.js owns the shared
+// parser (aitbcFmt.parse); this fallback applies the same rule inline
+// for callbacks that can land before the last deferred script.
+function apiTs(v) {
+    const p = window.aitbcFmt && window.aitbcFmt.parse;
+    if (p) { const d = p(v); return d ? d.getTime() : NaN; }
+    const s = String(v == null ? '' : v).trim();
+    if (!s) return NaN;
+    if (!/([zZ]|[+-]\d{2}:?\d{2})$/.test(s) && !/^\d{4}-\d{2}-\d{2}$/.test(s)) s = s.replace(' ', 'T') + 'Z';
+    return Date.parse(s);
+}
+
 function formatDate(ts) {
     if (!ts) return 'N/A';
-    const d = new Date(ts);
-    if (isNaN(d.getTime())) return 'N/A';
+    const ms = apiTs(ts);
+    if (isNaN(ms)) return 'N/A';
+    const d = new Date(ms);
     // Site convention (status.js): "YYYY-MM-DD HH:mm" in the viewer's local
     // clock — labelled with the zone so the clock's origin stays unambiguous.
     // status.js loads after this file but is defined by the time rows render;

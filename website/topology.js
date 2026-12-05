@@ -56,9 +56,21 @@
         );
     }
 
+    // #4111: zone-less API timestamps are UTC. status.js owns the shared
+    // parser (aitbcFmt.parse); this fallback applies the same rule inline
+    // for callbacks that can land before the last deferred script.
+    function apiTs(v) {
+        var p = window.aitbcFmt && window.aitbcFmt.parse;
+        if (p) { var d = p(v); return d ? d.getTime() : NaN; }
+        var s = String(v == null ? '' : v).trim();
+        if (!s) return NaN;
+        if (!/([zZ]|[+-]\d{2}:?\d{2})$/.test(s) && !/^\d{4}-\d{2}-\d{2}$/.test(s)) s = s.replace(' ', 'T') + 'Z';
+        return Date.parse(s);
+    }
+
     function fmtAge(iso) {
         if (!iso) return 'unknown';
-        var then = Date.parse(String(iso).replace(' ', 'T') + (String(iso).indexOf('Z') < 0 && String(iso).indexOf('+') < 0 ? 'Z' : ''));
+        var then = apiTs(iso);
         if (!isFinite(then)) return 'unknown';
         var secs = Math.max(0, Math.round((Date.now() - then) / 1000));
         if (secs < 60) return secs + 's ago';

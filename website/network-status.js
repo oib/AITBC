@@ -14,6 +14,18 @@ function escapeHtml(s) {
     return String(s).replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
 }
 
+// #4111: zone-less API timestamps are UTC. status.js owns the shared
+// parser (aitbcFmt.parse); this fallback applies the same rule inline
+// for callbacks that can land before the last deferred script.
+function apiTs(v) {
+    const p = window.aitbcFmt && window.aitbcFmt.parse;
+    if (p) { const d = p(v); return d ? d.getTime() : NaN; }
+    const s = String(v == null ? '' : v).trim();
+    if (!s) return NaN;
+    if (!/([zZ]|[+-]\d{2}:?\d{2})$/.test(s) && !/^\d{4}-\d{2}-\d{2}$/.test(s)) s = s.replace(' ', 'T') + 'Z';
+    return Date.parse(s);
+}
+
 function ageText(ms) {
     const s = Math.max(0, Math.round(ms / 1000));
     if (s < 60) return `${s}s`;
@@ -28,8 +40,8 @@ function fmtTime(iso) {
         const t = aitbcFmt.time(iso);
         if (t) return t;
     }
-    const d = new Date(iso);
-    return isNaN(d.getTime()) ? '' : d.toISOString();
+    const ms = apiTs(iso);
+    return isNaN(ms) ? '' : new Date(ms).toISOString();
 }
 
 // fetch + AbortController timeout. Resolves {ok, status, data} or
@@ -127,7 +139,7 @@ function renderChain(data) {
         if (note) note.textContent = 'The network status feed did not report a chain head.';
     } else {
         updateHealthItem('island', true, 'reachable');
-        const ts = head.timestamp ? Date.parse(String(head.timestamp).endsWith('Z') ? head.timestamp : head.timestamp + 'Z') : NaN;
+        const ts = head.timestamp ? apiTs(head.timestamp) : NaN;
         const ageMs = isNaN(ts) ? null : Date.now() - ts;
         const stale = ageMs === null || ageMs > STALE_HEAD_MS;
         updateHealthItem('blocks', !stale, `height ${head.height != null ? head.height : '?'}${ageMs !== null ? ' · ' + ageText(ageMs) + ' ago' : ''}`);
