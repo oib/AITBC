@@ -189,3 +189,52 @@ class TestSigningKeyAdmissionGate:
         transfer = bridge.initiate_transfer("chain-a", "chain-b", "0xsender", "0xrecipient", 1000)
 
         assert transfer.amount == 1000
+
+    def test_development_no_key_v9_chain_refuses_lock(self, bridge, engine, development, no_signing_key, monkeypatch):
+        """#4037: when the next block enforces ``bridge_signature`` (v9+),
+        an unsigned lock is rejected at apply every time — refuse at intake
+        even outside production instead of stranding the transfer
+        ``pending`` forever."""
+        monkeypatch.setattr(settings, "bridge_max_lock_amount", 36_000_000_000)
+        monkeypatch.setattr(settings, "state_transition_v9_height", 1)
+        _seed(engine, "chain-a", "0xsender", 10_000)
+
+        with pytest.raises(ValueError, match="no release signing key configured"):
+            bridge.initiate_transfer("chain-a", "chain-b", "0xsender", "0xrecipient", 1000)
+
+        # Refused before any debit or transfer row.
+        assert _balance(engine, "chain-a", "0xsender") == 10_000
+        with Session(engine) as session:
+            assert session.exec(select(CrossChainTransfer)).all() == []
+
+    def test_development_wrong_key_v9_chain_refuses_lock(self, bridge, engine, development, signing_key, monkeypatch):
+        """#4037: a key that derives to the wrong authority produces a lock
+        whose signature fails validation at v9+ apply — same dead lock, so
+        the same refusal applies outside production."""
+        monkeypatch.setattr(settings, "bridge_max_lock_amount", 36_000_000_000)
+        monkeypatch.setattr(settings, "state_transition_v9_height", 1)
+        monkeypatch.setattr(settings, "bridge_release_authority", "0x00000000000000000000000000000000000000aa")
+        _seed(engine, "chain-a", "0xsender", 10_000)
+
+        with pytest.raises(ValueError, match="not the bridge release authority"):
+            bridge.initiate_transfer("chain-a", "chain-b", "0xsender", "0xrecipient", 1000)
+
+        assert _balance(engine, "chain-a", "0xsender") == 10_000
+        with Session(engine) as session:
+            assert session.exec(select(CrossChainTransfer)).all() == []
+
+    def test_development_no_key_v9_pin_above_head_warns(
+        self, bridge, engine, development, no_signing_key, monkeypatch, caplog
+    ):
+        """The gate follows the *next* block's version: a v9 pin above the
+        upcoming height still runs pre-signature rules, so the key-less dev
+        carve-out stays valid there."""
+        monkeypatch.setattr(settings, "bridge_max_lock_amount", 36_000_000_000)
+        monkeypatch.setattr(settings, "state_transition_v9_height", 100)
+        _seed(engine, "chain-a", "0xsender", 10_000)
+
+        with caplog.at_level("WARNING"):
+            transfer = bridge.initiate_transfer("chain-a", "chain-b", "0xsender", "0xrecipient", 1000)
+
+        assert transfer.amount == 1000
+        assert any("no bridge release signing key" in r.message for r in caplog.records)

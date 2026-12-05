@@ -737,7 +737,20 @@ class TestV26RungCallSites2186:
 
     @pytest.mark.parametrize(("armed", "debited"), [(True, False), (False, True)])
     def test_initiate_site(self, engine, bridge: CrossChainBridge, monkeypatch, armed, debited) -> None:
+        from aitbc_chain.config import settings
+
         self._arm(monkeypatch, armed)
+        # #4037: an armed v26 chain resolves to a block version >= 9, so the
+        # intake signing-key gate refuses key-less locks — arm a throwaway
+        # release key (authority checks skipped) to keep exercising the
+        # debit-timing behaviour under test.
+        monkeypatch.setenv("BRIDGE_RELEASE_PRIVATE_KEY", "0x" + "11" * 32)
+        monkeypatch.delenv("ESCROW_RELEASE_PRIVATE_KEY", raising=False)
+        monkeypatch.delenv("BRIDGE_RELEASE_AUTHORITY", raising=False)
+        monkeypatch.delenv("ESCROW_RELEASE_ADDRESS", raising=False)
+        monkeypatch.setattr(settings, "bridge_release_private_key", "")
+        monkeypatch.setattr(settings, "bridge_release_authority", "")
+        monkeypatch.setattr(settings, "escrow_settlement_authority", "")
         sender = "0x" + "22" * 20
         _fund(engine, "chain-a", sender, 10_000)
         bridge.initiate_transfer(
