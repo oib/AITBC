@@ -30,7 +30,17 @@ from ..accounts import (
     reconcile_balance,
 )
 from ..blocks import get_block, get_blocks_range, get_genesis_allocations, get_head, import_block
-from ..chains import ChainActionRequest, ChainActionResponse, list_chains, start_chain, stop_chain
+from ..chains import (
+    ChainActionRequest,
+    ChainActionResponse,
+    ChainBackupRequest,
+    ChainRestoreRequest,
+    backup_chain_db,
+    list_chains,
+    restore_chain_db,
+    start_chain,
+    stop_chain,
+)
 from ..gossip import GetLogsRequest, GetLogsResponse, get_logs
 from ..sync import export_chain, force_sync, get_sync_config, import_chain
 from ..escrow_routes import verify_rpc_api_key, verify_rpc_export_key
@@ -600,3 +610,25 @@ async def stop_chain_route(request: Request, body: ChainActionRequest) -> ChainA
 def list_chains_route(request: Request) -> dict[str, Any]:  # noqa: ARG001
     """List all chain instances managed by the MultiChainManager"""
     return list_chains()
+
+
+@router.post(
+    "/chains/{chain_id}/backup",
+    summary="Back up a chain database to a node-local directory (#4126)",
+    dependencies=[Depends(verify_rpc_api_key)],
+)
+@rate_limit(rate=10, per=60)
+def backup_chain_route(chain_id: str, body: ChainBackupRequest) -> dict[str, Any]:
+    """Snapshot ``chain.db`` via the sqlite3 backup API into ``backup_path``."""
+    return backup_chain_db(chain_id, body)
+
+
+@router.post(
+    "/chains/restore",
+    summary="Restore a chain database from a backup artifact (#4126)",
+    dependencies=[Depends(verify_rpc_api_key)],
+)
+@rate_limit(rate=10, per=60)
+def restore_chain_route(body: ChainRestoreRequest) -> dict[str, Any]:
+    """Restore ``chain.db`` from a .db/.db.gz artifact; refuses while running."""
+    return restore_chain_db(body)

@@ -1251,6 +1251,13 @@
           ]
         },
         {
+          "public": "/api/v2/chain/rpc/chains/restore",
+          "upstream": "/rpc/chains/restore",
+          "methods": [
+            "POST"
+          ]
+        },
+        {
           "public": "/api/v2/chain/rpc/chains/start",
           "upstream": "/rpc/chains/start",
           "methods": [
@@ -1260,6 +1267,13 @@
         {
           "public": "/api/v2/chain/rpc/chains/stop",
           "upstream": "/rpc/chains/stop",
+          "methods": [
+            "POST"
+          ]
+        },
+        {
+          "public": "/api/v2/chain/rpc/chains/{chain_id}/backup",
+          "upstream": "/rpc/chains/{chain_id}/backup",
           "methods": [
             "POST"
           ]
@@ -2597,6 +2611,13 @@
           ]
         },
         {
+          "public": "/api/v2/chain/v1/chains/restore",
+          "upstream": "/v1/chains/restore",
+          "methods": [
+            "POST"
+          ]
+        },
+        {
           "public": "/api/v2/chain/v1/chains/start",
           "upstream": "/v1/chains/start",
           "methods": [
@@ -2606,6 +2627,13 @@
         {
           "public": "/api/v2/chain/v1/chains/stop",
           "upstream": "/v1/chains/stop",
+          "methods": [
+            "POST"
+          ]
+        },
+        {
+          "public": "/api/v2/chain/v1/chains/{chain_id}/backup",
+          "upstream": "/v1/chains/{chain_id}/backup",
           "methods": [
             "POST"
           ]

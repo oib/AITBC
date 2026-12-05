@@ -321,13 +321,9 @@ class ChainManager:
 
         node_id = hosting_nodes[0]  # Use first available node
 
-        # Set backup path
-        if not backup_path:
-            backup_path_str = str(
-                self.config.chains.backup_path / f"{chain_id}_{datetime.now().strftime('%Y%m%d_%H%M%S')}.tar.gz"
-            )
-        else:
-            backup_path_str = backup_path
+        # backup_path is a directory on the node — the server names the
+        # artifact (<chain_id>_<UTCts>.db[.gz]) inside it (#4126).
+        backup_path_str = backup_path or str(self.config.chains.backup_path)
 
         # Execute backup
         return await self._execute_backup(chain_id, node_id, backup_path_str, compress, verify)
@@ -532,7 +528,7 @@ class ChainManager:
 
         try:
             async with NodeClient(node_config) as client:
-                backup_info = await client.backup_chain(chain_id, backup_path)
+                backup_info = await client.backup_chain(chain_id, backup_path, compress=compress, verify=verify)
 
                 return ChainBackupResult(
                     chain_id=chain_id,
@@ -556,7 +552,7 @@ class ChainManager:
 
         try:
             async with NodeClient(node_config) as client:
-                restore_info = await client.restore_chain(backup_path)
+                restore_info = await client.restore_chain(backup_path, verify=verify)
 
                 return ChainRestoreResult(
                     chain_id=restore_info["chain_id"],

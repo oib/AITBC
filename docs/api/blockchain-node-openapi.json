@@ -5652,6 +5652,157 @@
         ]
       }
     },
+    "/rpc/chains/{chain_id}/backup": {
+      "post": {
+        "tags": [
+          "rpc",
+          "core"
+        ],
+        "summary": "Back up a chain database to a node-local directory (#4126)",
+        "description": "Snapshot ``chain.db`` via the sqlite3 backup API into ``backup_path``.",
+        "operationId": "backup_chain_route_rpc_chains__chain_id__backup_post",
+        "security": [
+          {
+            "APIKeyHeader": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "chain_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Chain Id"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ChainBackupRequest"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "additionalProperties": true,
+                  "title": "Response Backup Chain Route Rpc Chains  Chain Id  Backup Post"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Forbidden: missing or invalid API key",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "Escrow RPC is not configured for authentication",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/rpc/chains/restore": {
+      "post": {
+        "tags": [
+          "rpc",
+          "core"
+        ],
+        "summary": "Restore a chain database from a backup artifact (#4126)",
+        "description": "Restore ``chain.db`` from a .db/.db.gz artifact; refuses while running.",
+        "operationId": "restore_chain_route_rpc_chains_restore_post",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ChainRestoreRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "additionalProperties": true,
+                  "type": "object",
+                  "title": "Response Restore Chain Route Rpc Chains Restore Post"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Forbidden: missing or invalid API key",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "Escrow RPC is not configured for authentication",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "APIKeyHeader": []
+          }
+        ]
+      }
+    },
     "/rpc/staking/stake": {
       "post": {
         "tags": [
@@ -18243,6 +18394,157 @@
         ]
       }
     },
+    "/v1/chains/{chain_id}/backup": {
+      "post": {
+        "tags": [
+          "v1",
+          "core"
+        ],
+        "summary": "Back up a chain database to a node-local directory (#4126)",
+        "description": "Snapshot ``chain.db`` via the sqlite3 backup API into ``backup_path``.",
+        "operationId": "backup_chain_route_v1_chains__chain_id__backup_post",
+        "security": [
+          {
+            "APIKeyHeader": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "chain_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Chain Id"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ChainBackupRequest"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "additionalProperties": true,
+                  "title": "Response Backup Chain Route V1 Chains  Chain Id  Backup Post"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Forbidden: missing or invalid API key",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "Escrow RPC is not configured for authentication",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/v1/chains/restore": {
+      "post": {
+        "tags": [
+          "v1",
+          "core"
+        ],
+        "summary": "Restore a chain database from a backup artifact (#4126)",
+        "description": "Restore ``chain.db`` from a .db/.db.gz artifact; refuses while running.",
+        "operationId": "restore_chain_route_v1_chains_restore_post",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ChainRestoreRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "additionalProperties": true,
+                  "type": "object",
+                  "title": "Response Restore Chain Route V1 Chains Restore Post"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Forbidden: missing or invalid API key",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "Escrow RPC is not configured for authentication",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "APIKeyHeader": []
+          }
+        ]
+      }
+    },
     "/v1/staking/stake": {
       "post": {
         "tags": [
@@ -26909,6 +27211,65 @@
         ],
         "title": "ChainActionResponse",
         "description": "Response model for chain start/stop actions."
+      },
+      "ChainBackupRequest": {
+        "properties": {
+          "backup_path": {
+            "type": "string",
+            "title": "Backup Path"
+          },
+          "compress": {
+            "type": "boolean",
+            "title": "Compress",
+            "default": false
+          },
+          "verify": {
+            "type": "boolean",
+            "title": "Verify",
+            "default": false
+          }
+        },
+        "type": "object",
+        "required": [
+          "backup_path"
+        ],
+        "title": "ChainBackupRequest",
+        "description": "Request model for chain DB backup."
+      },
+      "ChainRestoreRequest": {
+        "properties": {
+          "backup_file": {
+            "type": "string",
+            "title": "Backup File"
+          },
+          "chain_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Chain Id"
+          },
+          "verify": {
+            "type": "boolean",
+            "title": "Verify",
+            "default": false
+          },
+          "force": {
+            "type": "boolean",
+            "title": "Force",
+            "default": false
+          }
+        },
+        "type": "object",
+        "required": [
+          "backup_file"
+        ],
+        "title": "ChainRestoreRequest",
+        "description": "Request model for chain DB restore."
       },
       "EdgeNodeDeregisterRequest": {
         "properties": {
