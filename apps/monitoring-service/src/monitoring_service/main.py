@@ -151,47 +151,56 @@ async def services_summary() -> dict[str, Any]:
         return {"error": "Failed to generate summary", "timestamp": datetime.now(UTC).isoformat()}
 
 
+def _collect_system_metrics() -> dict[str, Any]:
+    """Blocking psutil collection — callers must not run this on the event loop.
+
+    AUDIT-MO-METRICS-BLOCKS-EVENT-LOOP-1 (#4102): ``cpu_percent(interval=1)``
+    sleeps a full second; called directly from the async handler it froze the
+    whole event loop — ``/health`` answered late and N concurrent requests
+    stacked N seconds of stall. Run via ``asyncio.to_thread``.
+    """
+    import psutil
+
+    # System metrics
+    cpu_percent = psutil.cpu_percent(interval=1)
+    memory = psutil.virtual_memory()
+    disk = psutil.disk_usage("/")
+
+    # Network metrics
+    network = psutil.net_io_counters()
+
+    return {
+        "timestamp": datetime.now(UTC).isoformat(),
+        "system": {
+            "cpu_percent": cpu_percent,
+            "cpu_count": psutil.cpu_count(),
+            "memory_percent": memory.percent,
+            "memory_total_gb": round(memory.total / (1024**3), 2),
+            "memory_available_gb": round(memory.available / (1024**3), 2),
+            "disk_percent": disk.percent,
+            "disk_total_gb": round(disk.total / (1024**3), 2),
+            "disk_free_gb": round(disk.free / (1024**3), 2),
+        },
+        "network": {
+            "bytes_sent": network.bytes_sent,
+            "bytes_recv": network.bytes_recv,
+            "packets_sent": network.packets_sent,
+            "packets_recv": network.packets_recv,
+        },
+        "services": {
+            "total_services": len(SERVICES),
+            "service_names": list(SERVICES.keys()),
+        },
+    }
+
+
 @app.get("/dashboard/metrics")
 async def system_metrics() -> dict[str, Any]:
     """
     System-wide performance metrics
     """
     try:
-        import psutil
-
-        # System metrics
-        cpu_percent = psutil.cpu_percent(interval=1)
-        memory = psutil.virtual_memory()
-        disk = psutil.disk_usage("/")
-
-        # Network metrics
-        network = psutil.net_io_counters()
-
-        metrics = {
-            "timestamp": datetime.now(UTC).isoformat(),
-            "system": {
-                "cpu_percent": cpu_percent,
-                "cpu_count": psutil.cpu_count(),
-                "memory_percent": memory.percent,
-                "memory_total_gb": round(memory.total / (1024**3), 2),
-                "memory_available_gb": round(memory.available / (1024**3), 2),
-                "disk_percent": disk.percent,
-                "disk_total_gb": round(disk.total / (1024**3), 2),
-                "disk_free_gb": round(disk.free / (1024**3), 2),
-            },
-            "network": {
-                "bytes_sent": network.bytes_sent,
-                "bytes_recv": network.bytes_recv,
-                "packets_sent": network.packets_sent,
-                "packets_recv": network.packets_recv,
-            },
-            "services": {
-                "total_services": len(SERVICES),
-                "service_names": list(SERVICES.keys()),
-            },
-        }
-
-        return metrics
+        return await asyncio.to_thread(_collect_system_metrics)
 
     except _OPS_ERRORS as e:
         logger.error("Failed to collect system metrics: %s", e)
