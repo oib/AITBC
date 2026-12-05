@@ -59,72 +59,73 @@ class TestExceptionChaining:
 
     def test_import_error_chaining(self):
         """Test that import errors are properly raised with from None"""
-        # Test missing eth-hash import for keccak
+        import importlib.util
+
         from aitbc.crypto.crypto import keccak256_hash
 
-        # This should raise ImportError with from None if eth-hash is missing
-        # or ValueError with proper chaining if eth-hash is available but input is invalid
-        try:
-            with pytest.raises((ImportError, ValueError)) as exc_info:
+        # The outcome is environment-dependent but deterministic: without
+        # eth-hash the import guard raises ImportError 'from None'; with it,
+        # keccak(None) raises TypeError wrapped as a chained ValueError.
+        # Assert the chain directly for whichever branch this env takes —
+        # a lost chain must fail, never skip (#4133).
+        if importlib.util.find_spec("eth_hash") is None:
+            with pytest.raises(ImportError) as exc_info:
                 keccak256_hash(None)
+            assert exc_info.value.__cause__ is None
+        else:
+            with pytest.raises(ValueError) as exc_info:
+                keccak256_hash(None)
+            assert exc_info.value.__cause__ is not None
 
-            # If it's ImportError, should use 'from None'
-            if isinstance(exc_info.value, ImportError):
-                assert exc_info.value.__cause__ is None
-            # If it's ValueError, should have proper chaining
-            else:
-                assert exc_info.value.__cause__ is not None
-        except Exception:  # noqa: BLE001 - environment-dependent probe: any unexpected outcome means skip, not fail
-            # If eth-hash is available and handles None gracefully, skip this test
-            pytest.skip("eth-hash is available and handles None gracefully")
+    @staticmethod
+    def _failing_client(monkeypatch, max_retries: int):
+        """AITBCHTTPClient whose session transport always raises a
+        ConnectionError — deterministic, no dependence on a routable
+        network (#4133)."""
+        import requests
 
-    def test_network_error_chaining(self):
-        """Test network error chaining in HTTP client"""
-        from aitbc.exceptions import NetworkError
         from aitbc.network import AITBCHTTPClient
 
-        # Test with invalid URL that will cause connection errors
-        # Use a non-routable IP address to avoid DNS delays
         client = AITBCHTTPClient(
-            base_url="http://10.255.255.1",  # Non-routable IP
+            base_url="http://unit.test",  # never dialed — session.get is replaced
             timeout=0.1,
-            max_retries=0,
+            max_retries=max_retries,
             enable_logging=False,
         )
 
-        try:
-            with pytest.raises(NetworkError) as exc_info:
-                client.get("/test")
+        def _boom(*args, **kwargs):
+            raise requests.ConnectionError("simulated connect failure")
 
-            # Should have proper exception chaining from requests.RequestException
-            assert exc_info.value.__cause__ is not None
-        except Exception:  # noqa: BLE001 - environment-dependent probe: any unexpected outcome means skip, not fail
-            # If network tests fail in this environment, skip gracefully
-            pytest.skip("Network test failed - possibly different network configuration")
+        monkeypatch.setattr(client.session, "get", _boom)
+        return client
 
-    def test_retry_error_chaining(self):
+    def test_network_error_chaining(self, monkeypatch):
+        """Test network error chaining in HTTP client"""
+        from aitbc.exceptions import NetworkError, RetryError
+
+        client = self._failing_client(monkeypatch, max_retries=0)
+
+        with pytest.raises(NetworkError) as exc_info:
+            client.get("/test")
+
+        # NetworkError chains the RetryError, which chains the transport
+        # ConnectionError — both links must exist.
+        cause = exc_info.value.__cause__
+        assert isinstance(cause, RetryError), f"expected RetryError cause, got {cause!r}"
+        assert isinstance(cause.__cause__, Exception), "RetryError must chain the transport error"
+
+    def test_retry_error_chaining(self, monkeypatch):
         """Test retry error chaining"""
         from aitbc.exceptions import NetworkError, RetryError
-        from aitbc.network import AITBCHTTPClient
 
-        # Test with invalid URL that will cause retry exhaustion
-        client = AITBCHTTPClient(
-            base_url="http://10.255.255.1",  # Non-routable IP
-            timeout=0.1,
-            max_retries=1,
-            enable_logging=False,
-        )
+        client = self._failing_client(monkeypatch, max_retries=1)
 
-        try:
-            with pytest.raises((RetryError, NetworkError, Exception)) as exc_info:
-                client.get("/test")
+        with pytest.raises(NetworkError) as exc_info:
+            client.get("/test")
 
-            # Should have proper exception chaining
-            if exc_info.value.__cause__ is not None:
-                assert True  # Proper chaining exists
-        except Exception:  # noqa: BLE001 - environment-dependent probe: any unexpected outcome means skip, not fail
-            # If network tests fail in this environment, skip gracefully
-            pytest.skip("Network test failed - possibly different network configuration")
+        cause = exc_info.value.__cause__
+        assert isinstance(cause, RetryError), f"expected RetryError cause, got {cause!r}"
+        assert cause.__cause__ is not None, "exhausted retries must chain the last transport error"
 
 
 class TestErrorMessageQuality:
