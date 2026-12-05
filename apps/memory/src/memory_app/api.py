@@ -11,7 +11,7 @@ from typing import Any
 from fastapi import APIRouter, Depends, HTTPException, Query, Request
 from pydantic import BaseModel, Field
 
-from aitbc.rate_limiting import rate_limit
+from aitbc.rate_limiting import get_rate_limiter, rate_limit, rate_limiting_enabled
 
 from .config import settings
 from .service import BlobPermissionError, BlobTooLargeError, MemoryStore, StoreFullError
@@ -48,10 +48,41 @@ def _parse_key_owner_map(raw: str | None) -> dict[str, str]:
     for key, owner in parsed.items():
         if not isinstance(key, str) or not key.strip():
             raise ValueError("MEMORY_API_KEY_OWNERS keys must be non-empty strings")
+        # #4083: keys are compared against the X-API-Key header — a
+        # non-ASCII key can never match (header bytes decode latin-1 and
+        # re-encode differently), so it is a config bug, not a credential.
+        if not key.isascii():
+            raise ValueError(f"MEMORY_API_KEY_OWNERS key {key!r} must be ASCII")
         if not isinstance(owner, str) or not owner.strip():
             raise ValueError(f"MEMORY_API_KEY_OWNERS owner for key {key!r} must be a non-empty string")
         owners[key] = owner
     return owners
+
+
+def validate_auth_settings() -> None:
+    """Startup validation for all key material (#4082, #4083).
+
+    Raises ValueError on any unusable shape: a malformed owner map, or a
+    shared key that is empty or non-ASCII (it could never match a header).
+    """
+    _key_owner_map()
+    key = settings.memory_api_key
+    if key is not None and (not key.strip() or not key.isascii()):
+        raise ValueError("MEMORY_API_KEY must be a non-empty ASCII string")
+
+
+# #4083: failed authentications used to bypass every limiter — the
+# rate_limit decorator wraps the handler, which a dependency exception
+# never reaches, so 401 floods (and the 500s non-ASCII keys caused) were
+# unthrottled. Failures are counted per client here, ahead of the handler
+# limiter; past the bucket the answer is 429.
+_AUTH_FAIL_RATE = 20
+_AUTH_FAIL_PER = 60
+_AUTH_FAIL_LIMITER = get_rate_limiter("memory_auth_failures", rate=_AUTH_FAIL_RATE, per=_AUTH_FAIL_PER)
+
+
+def _auth_client_key(request: Request) -> str:
+    return request.client.host if request.client else "unknown"
 
 
 def _key_owner_map() -> dict[str, str]:
@@ -101,11 +132,22 @@ async def require_api_key(request: Request) -> str | None:
         return None
 
     token = request.headers.get("x-api-key", "")
-    if settings.memory_api_key and hmac.compare_digest(token, settings.memory_api_key):
+    # #4083: compare encoded bytes — hmac.compare_digest on str raises
+    # TypeError for non-ASCII input, turning every bad key into a 500.
+    # UTF-8 bytes can never equal an ASCII-validated configured key, so a
+    # non-ASCII token simply fails to 401.
+    token_bytes = token.encode("utf-8", "surrogateescape")
+    if settings.memory_api_key and hmac.compare_digest(token_bytes, settings.memory_api_key.encode("utf-8")):
         return "shared"
     for key, owner in owners.items():
-        if hmac.compare_digest(token, key):
+        if hmac.compare_digest(token_bytes, key.encode("utf-8")):
             return owner
+    if rate_limiting_enabled() and not _AUTH_FAIL_LIMITER.is_allowed(f"authfail:{_auth_client_key(request)}"):
+        raise HTTPException(
+            status_code=429,
+            detail="too many failed authentication attempts",
+            headers={"Retry-After": str(_AUTH_FAIL_PER)},
+        )
     raise HTTPException(status_code=401, detail="invalid or missing api key")
 
 
