@@ -55,6 +55,7 @@ import json
 import os
 import re
 import threading
+import time
 from typing import Annotated, Any
 
 from contextlib import asynccontextmanager
@@ -114,6 +115,11 @@ _QUEUE_TIMEOUT = max(0.0, _env_float("OLLAMA_GATE_QUEUE_TIMEOUT", 30.0))
 # Bound on tracked per-job locks — a caller cannot mint unbounded lock entries
 # by rotating job ids (each entry is tiny, but the map must not grow forever).
 _MAX_TRACKED_JOBS = max(1, _env_int("OLLAMA_GATE_MAX_TRACKED_JOBS", 4096))
+# #4040: a slot+marker pair older than this is treated as leaked and reaped
+# on the next dispatch. Must comfortably outlive the longest legitimate
+# stream — the backend read timeout is 600s per gap, so 1200s leaves
+# headroom for slow-drip generations while still bounding the leak.
+_STALE_SLOT_SECONDS = max(60.0, _env_float("OLLAMA_GATE_SLOT_TIMEOUT", 1200.0))
 
 # Resource ceilings for options that size VRAM/RAM/context. (env, default, min)
 _MAX_NUM_CTX = max(1, _env_int("OLLAMA_GATE_MAX_NUM_CTX", 32768))
@@ -151,6 +157,10 @@ _client: httpx.AsyncClient | None = None
 # check-and-add below is already atomic under the GIL.
 _inflight = threading.BoundedSemaphore(_MAX_CONCURRENT)
 _inflight_jobs: set[str] = set()
+# job_id -> monotonic acquire time, for entries that hold a semaphore slot.
+# Waiting (not yet acquired) markers are absent — they self-clean via the
+# queue timeout and can never be stale inside _STALE_SLOT_SECONDS anyway.
+_job_acquired: dict[str, float] = {}
 _jobs_mu = threading.Lock()
 
 
@@ -340,16 +350,24 @@ async def _proxy_gated(request: Request, path: str, job: dict[str, Any], release
     tracker = _StreamBilling()
 
     async def _stream():
+        # #4040: release() sits in an outer finally that does nothing else.
+        # A client disconnect cancels this generator inside the inner
+        # finally's awaits — before this fix release() was the last
+        # statement of that same finally, so a cancel during aclose() or
+        # the billing POST leaked the semaphore slot and the per-job
+        # marker until restart (four leaks = universal 429).
         try:
-            async for chunk in upstream.aiter_bytes():
-                tracker.feed(chunk)
-                yield chunk
+            try:
+                async for chunk in upstream.aiter_bytes():
+                    tracker.feed(chunk)
+                    yield chunk
+            finally:
+                await upstream.aclose()
+                tracker.finish()
+                metrics = tracker.metrics(path=path, payload=payload)
+                if metrics is not None:
+                    await _report_billing_shielded(request, job, metrics)
         finally:
-            await upstream.aclose()
-            tracker.finish()
-            metrics = tracker.metrics(path=path, payload=payload)
-            if metrics is not None:
-                await _report_billing(request, job, metrics)
             release()
 
     return StreamingResponse(
@@ -561,6 +579,29 @@ class _StreamBilling:
                 self.response_chars += len(content)
 
 
+# Strong refs for billing reports detached by cancellation (#4040) —
+# asyncio only weakly references tasks, so an untracked create_task can be
+# garbage-collected mid-flight.
+_BILLING_TASKS: set[asyncio.Task[None]] = set()
+
+
+async def _report_billing_shielded(request: Request, job: dict[str, Any], metrics: dict[str, int]) -> None:
+    """Await the billing report unless the stream is being cancelled.
+
+    On cancellation the report continues as a tracked detached task — the
+    provider still attests the served work, and teardown never waits on
+    the market round-trip. The market only needs the POST to land
+    eventually; it does not need to complete before the slot frees.
+    """
+    task = asyncio.ensure_future(_report_billing(request, job, metrics))
+    _BILLING_TASKS.add(task)
+    task.add_done_callback(_BILLING_TASKS.discard)
+    try:
+        await asyncio.shield(task)
+    except asyncio.CancelledError:
+        pass
+
+
 async def _report_billing(request: Request, job: dict[str, Any], metrics: dict[str, int]) -> None:
     """Attest ``metrics`` for the job; log loudly when it cannot land.
 
@@ -621,6 +662,28 @@ def _error(status_code: int, message: str) -> JSONResponse:
     return JSONResponse(status_code=status_code, content={"error": message})
 
 
+def _reap_stale_slots_locked() -> None:
+    """Evict slot+marker pairs older than ``_STALE_SLOT_SECONDS`` (#4040).
+
+    Caller must hold ``_jobs_mu``. A leaked pair — a teardown cancelled
+    before ``release()`` — would otherwise hold a semaphore slot and a job
+    marker until restart; four leaks and every paid call answers 429. The
+    semaphore release is guarded: if the evicted stream's own ``release()``
+    runs later it hits the bound and is refused, which is the correct
+    accounting.
+    """
+    now = time.monotonic()
+    stale = [job_id for job_id, ts in _job_acquired.items() if now - ts > _STALE_SLOT_SECONDS]
+    for job_id in stale:
+        _job_acquired.pop(job_id, None)
+        _inflight_jobs.discard(job_id)
+        try:
+            _inflight.release()
+        except ValueError:
+            pass
+        logger.warning("ollama-gate reaped stale in-flight slot for job %s", job_id)
+
+
 async def _dispatch_gated(request: Request, path: str, job: dict[str, Any]) -> Response:
     """Bound concurrency: one in-flight call per job, capped globally."""
     job_id = str(job.get("job_id") or request.headers.get("X-Job-Id") or "")
@@ -628,6 +691,7 @@ async def _dispatch_gated(request: Request, path: str, job: dict[str, Any]) -> R
     # gets an immediate 429 instead of queueing behind a possibly 10-minute
     # generate. Check-and-add is atomic — no await between them.
     with _jobs_mu:
+        _reap_stale_slots_locked()
         if job_id in _inflight_jobs:
             return _error(429, "job already has a call in flight")
         if len(_inflight_jobs) >= _MAX_TRACKED_JOBS:
@@ -649,6 +713,9 @@ async def _dispatch_gated(request: Request, path: str, job: dict[str, Any]) -> R
             _inflight_jobs.discard(job_id)
         return _error(429, "gate queue timeout")
 
+    with _jobs_mu:
+        _job_acquired[job_id] = time.monotonic()
+
     released = False
 
     def _release() -> None:
@@ -657,8 +724,15 @@ async def _dispatch_gated(request: Request, path: str, job: dict[str, Any]) -> R
         if released:
             return
         released = True
-        _inflight.release()  # threading.BoundedSemaphore.release is sync
+        try:
+            _inflight.release()  # threading.BoundedSemaphore.release is sync
+        except ValueError:
+            # The reaper already returned this slot (#4040) — the late
+            # release is the duplicate and the bound refuses it, which is
+            # the correct accounting.
+            pass
         with _jobs_mu:
+            _job_acquired.pop(job_id, None)
             _inflight_jobs.discard(job_id)
 
     try:
