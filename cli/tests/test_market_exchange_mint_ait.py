@@ -99,6 +99,7 @@ class _WalletClient:
     calls: list[tuple[str, str]] = []
     mempool_nonces: list[int] = []
     complete_body: dict | None = None
+    tx_hash_body: dict | None = None
 
     def __init__(self, base_url: str = "", timeout=30, api_key=None, **_):
         self.base_url = base_url
@@ -115,6 +116,9 @@ class _WalletClient:
         type(self).calls.append(("POST", endpoint))
         if endpoint.endswith("/verify"):
             return {"success": True}
+        if endpoint.endswith("/tx-hash"):
+            type(self).tx_hash_body = json
+            return {"success": True}
         if endpoint.endswith("/complete"):
             type(self).complete_body = json
             return {"success": True}
@@ -128,6 +132,7 @@ def harness(monkeypatch):
     _WalletClient.deposit = _deposit()
     _WalletClient.calls = []
     _WalletClient.complete_body = None
+    _WalletClient.tx_hash_body = None
 
     cfg = _Config()
     monkeypatch.setattr(ex, "get_config", lambda: cfg)
@@ -284,9 +289,12 @@ def test_resumed_run_adopts_sealed_prior_transfer(harness):
     _WalletClient.deposit = _deposit(status="verified")
     harness.sealed_txs = [
         {
+            "transaction_id": 7,
             "tx_hash": SEALED_TX,
             "type": "TRANSFER",
             "sender": TREASURY,
+            "status": "confirmed",
+            "block_height": 100,
             "payload": {"deposit_id": DEPOSIT_ID, "amount": 1},
         }
     ]
@@ -314,9 +322,12 @@ def test_resumed_run_waits_out_pending_prior_transfer(harness, monkeypatch):
                 200,
                 json=[
                     {
+                        "transaction_id": 7,
                         "tx_hash": SEALED_TX,
                         "type": "TRANSFER",
                         "sender": TREASURY,
+                        "status": "confirmed",
+                        "block_height": 100,
                         "payload": {"deposit_id": DEPOSIT_ID},
                     }
                 ],
@@ -331,3 +342,122 @@ def test_resumed_run_waits_out_pending_prior_transfer(harness, monkeypatch):
     assert res.exit_code == 0, res.output
     assert scans["n"] >= 2
     assert not _posts(harness)
+
+
+# --- #4214: a rejected prior transfer is not a payment -------------------
+
+
+def test_rejected_prior_transfer_is_not_adopted(harness):
+    _WalletClient.deposit = _deposit(status="verified")
+    harness.sealed_txs = [
+        {
+            "transaction_id": 7,
+            "tx_hash": SEALED_TX,
+            "type": "TRANSFER",
+            "sender": TREASURY,
+            "status": "rejected",
+            "block_height": 100,
+            "payload": {"deposit_id": DEPOSIT_ID, "amount": 1},
+        }
+    ]
+    res = _run()
+    assert res.exit_code == 0, res.output
+    # The rejected row is skipped — a fresh transfer is signed and paid.
+    assert _posts(harness)
+    assert _WalletClient.complete_body == {"tx_hash": SEALED_TX}
+
+
+def test_unconfirmed_sealed_row_is_not_adopted(harness):
+    _WalletClient.deposit = _deposit(status="verified")
+    harness.sealed_txs = [
+        {
+            "transaction_id": 7,
+            "tx_hash": SEALED_TX,
+            "type": "TRANSFER",
+            "sender": TREASURY,
+            "status": "pending",
+            "block_height": None,
+            "payload": {"deposit_id": DEPOSIT_ID, "amount": 1},
+        }
+    ]
+    res = _run()
+    assert res.exit_code == 0, res.output
+    assert _posts(harness)
+
+
+# --- #4215: early hash record + exhaustive sealed scan -------------------
+
+
+def test_mint_tx_hash_recorded_on_row_before_seal_wait(harness):
+    res = _run()
+    assert res.exit_code == 0, res.output
+    assert _WalletClient.tx_hash_body == {"tx_hash": SEALED_TX}
+    order = [c[1] for c in _WalletClient.calls if c[0] == "POST"]
+    assert order.index(f"/v1/exchange/deposits/{DEPOSIT_ID}/tx-hash") < order.index(
+        f"/v1/exchange/deposits/{DEPOSIT_ID}/complete"
+    )
+
+
+def test_tx_hash_record_failure_still_completes(harness, monkeypatch):
+    def refusing_post(self, endpoint, json=None, params=None, headers=None, **_):
+        _WalletClient.calls.append(("POST", endpoint))
+        if endpoint.endswith("/tx-hash"):
+            return {"success": False, "detail": "refused"}
+        if endpoint.endswith("/verify"):
+            return {"success": True}
+        if endpoint.endswith("/complete"):
+            type(self).complete_body = json
+            return {"success": True}
+        raise AssertionError(f"unexpected POST {endpoint}")
+
+    monkeypatch.setattr(_WalletClient, "post", refusing_post)
+    res = _run()
+    assert res.exit_code == 0, res.output
+    assert _WalletClient.complete_body == {"tx_hash": SEALED_TX}
+
+
+def test_sealed_scan_pages_past_newer_transfers(harness, monkeypatch):
+    """100+ later treasury TRANSFERs must not hide the earlier payment."""
+    _WalletClient.deposit = _deposit(status="verified")
+    older = {
+        "transaction_id": 50,
+        "tx_hash": SEALED_TX,
+        "type": "TRANSFER",
+        "sender": TREASURY,
+        "status": "confirmed",
+        "block_height": 40,
+        "payload": {"deposit_id": DEPOSIT_ID, "amount": 1},
+    }
+    filler = [
+        {
+            "transaction_id": i,
+            "tx_hash": f"0x{i:064x}",
+            "type": "TRANSFER",
+            "sender": TREASURY,
+            "status": "confirmed",
+            "block_height": i,
+            "payload": {"deposit_id": f"other-{i}", "amount": 1},
+        }
+        for i in range(200, 100, -1)
+    ]
+    seen_before_ids: list[int | None] = []
+    orig_get = harness.get
+
+    def routed(url, **kw):
+        if "/rpc/transactions" in url:
+            query = url.split("?", 1)[1]
+            params = dict(p.split("=", 1) for p in query.split("&"))
+            before = params.get("before_id")
+            seen_before_ids.append(int(before) if before else None)
+            if before is None:
+                return httpx.Response(200, json=filler)
+            return httpx.Response(200, json=[older])
+        return orig_get(url)
+
+    monkeypatch.setattr(httpx, "get", routed)
+    res = _run()
+    assert res.exit_code == 0, res.output
+    assert seen_before_ids == [None, 101]
+    # The older sealed payment was adopted — no second transfer signed.
+    assert not _posts(harness)
+    assert _WalletClient.complete_body == {"tx_hash": SEALED_TX}

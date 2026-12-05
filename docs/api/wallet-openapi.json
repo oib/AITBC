@@ -902,6 +902,99 @@
         }
       }
     },
+    "/v1/exchange/deposits/{deposit_id}/tx-hash": {
+      "post": {
+        "tags": [
+          "exchange"
+        ],
+        "summary": "Record Deposit Tx Hash",
+        "description": "Record the AIT transfer hash while the mint is still in flight.\n\nThe CLI's manual ``mint-ait`` lane used to write ``ait_tx_hash`` only\nat ``/complete`` \u2014 a crash between submit and complete left a verified\nrow naming no payment, and the resume had to re-derive the hash from\nchain history (#4215). This endpoint records it as soon as the\ntransfer is admitted; ``/complete`` still re-records the same value\nand flips the status.",
+        "operationId": "record_deposit_tx_hash_v1_exchange_deposits__deposit_id__tx_hash_post",
+        "parameters": [
+          {
+            "name": "deposit_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Deposit Id"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "anyOf": [
+                  {
+                    "type": "object",
+                    "additionalProperties": true
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "title": "Body"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "additionalProperties": true,
+                  "title": "Response Record Deposit Tx Hash V1 Exchange Deposits  Deposit Id  Tx Hash Post"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Deposit must be verified before its mint hash is recorded (status: {deposit['status']}) / tx_hash must be a 0x-prefixed 32-byte hex hash",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Deposit not found",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "Deposit status changed concurrently",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/v1/exchange/calculate": {
       "get": {
         "tags": [

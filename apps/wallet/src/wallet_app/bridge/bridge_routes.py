@@ -237,6 +237,45 @@ def complete_deposit(
     return {"success": True, "message": "Deposit completed", "deposit_id": deposit["id"]}
 
 
+@router.post("/deposits/{deposit_id}/tx-hash")
+def record_deposit_tx_hash(
+    deposit_id: str,
+    _admin: Annotated[None, Depends(require_admin_api_key)],
+    body: Annotated[dict[str, Any] | None, Body()] = None,
+) -> dict[str, Any]:
+    """Record the AIT transfer hash while the mint is still in flight.
+
+    The CLI's manual ``mint-ait`` lane used to write ``ait_tx_hash`` only
+    at ``/complete`` — a crash between submit and complete left a verified
+    row naming no payment, and the resume had to re-derive the hash from
+    chain history (#4215). This endpoint records it as soon as the
+    transfer is admitted; ``/complete`` still re-records the same value
+    and flips the status.
+    """
+    deposit = get_deposit_by_id(deposit_id)
+    if not deposit:
+        deposit = get_deposit_by_tx_hash(deposit_id)
+
+    if not deposit:
+        raise HTTPException(status_code=404, detail="Deposit not found")
+
+    if deposit["status"] != "verified":
+        raise HTTPException(
+            status_code=400,
+            detail=f"Deposit must be verified before its mint hash is recorded (status: {deposit['status']})",
+        )
+
+    tx_hash = str((body or {}).get("tx_hash") or "").strip()
+    if not re.fullmatch(r"0x[0-9a-fA-F]{64}", tx_hash):
+        raise HTTPException(status_code=400, detail="tx_hash must be a 0x-prefixed 32-byte hex hash")
+
+    if not update_deposit_tx_hash(deposit["id"], tx_hash, expected_statuses={"verified"}):
+        # CAS lost to a concurrent writer — the row moved on, not a server fault.
+        raise HTTPException(status_code=409, detail="Deposit status changed concurrently")
+
+    return {"success": True, "message": "Mint tx hash recorded", "deposit_id": deposit["id"]}
+
+
 @router.get("/calculate")
 async def calculate_exchange(eth_amount: Decimal) -> dict[str, Any]:
     """
