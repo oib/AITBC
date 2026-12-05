@@ -19,6 +19,10 @@ AITBC_MCP_SSH_USER      Documentary default SSH user for list_nodes; does not
                         in the hosts map file/JSON (Refs #2292).
 AITBC_MCP_DEFAULT_HOST  Fallback host when no role is given.
 AITBC_MCP_LOG_LEVEL     Server log level (default: INFO).
+AITBC_MCP_SECRETS_DIR   Directory the secret-file tools
+                        (get_ipfs_rental_token, register_ipfs_rental_token)
+                        may read secret files from; unset refuses all reads
+                        (#4155).
 
 The server speaks stdio MCP transport, which is what Devin CLI expects for a
 local command-based MCP server.
