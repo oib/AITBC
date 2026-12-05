@@ -96,12 +96,26 @@ def _parse_multiaddrs(raw: str) -> list[str]:
     return [part for part in re.split(r"[,\s]+", raw.strip()) if part]
 
 
+def _valid_bootstrap_addrs(addrs: list[str]) -> list[str]:
+    """Drop entries that cannot be multiaddrs.
+
+    The old ``ipfs bootstrap add`` path rejected malformed peers at the CLI;
+    writing ``Bootstrap`` directly removes that check, so keep a minimal
+    guard — every real multiaddr begins with ``/`` (#4057).
+    """
+    valid = [a for a in addrs if a.startswith("/")]
+    for bad in set(addrs) - set(valid):
+        logger.warning("ignoring malformed bootstrap multiaddr %r", bad)
+    return valid
+
+
 def _set_island_config(
     repo: Path,
     api_port: int,
     gateway_port: int,
     swarm_port: int,
     announce: list[str] | None = None,
+    bootstrap: list[str] | None = None,
 ) -> None:
     """Apply island-specific config directly to the Kubo config file.
 
@@ -126,6 +140,11 @@ def _set_island_config(
     # dial. Set ISLAND_IPFS_ANNOUNCE to the address peers actually reach.
     config["Addresses"]["Announce"] = list(announce or [])
     config["AutoConf"] = {"Enabled": False}
+    # AUDIT-IP-BOOTSTRAP-AUTO-BLOCKS-FRESH-REPO-1 (#4057): `ipfs init` leaves
+    # Bootstrap: ["auto"], a placeholder only AutoConf can resolve. With
+    # AutoConf off Kubo 0.43 exits "no usable bootstrap peers" — the wrapper
+    # owns the list outright: configured peers, or [] on a fresh repo.
+    config["Bootstrap"] = list(bootstrap or [])
     # #1951: with AutoConf off, Kubo's 'auto' placeholders in DNS/Routing/Ipns
     # are invalid and log ERROR on every start; pin concrete private-swarm
     # values instead. AutoTLS and delegated routing are public-network
@@ -176,14 +195,6 @@ def _write_swarm_key(repo: Path, key: str | None, allow_generate: bool = False) 
             )
 
 
-def _add_bootstrap(repo: Path, multiaddrs: list[str]) -> None:
-    ipfs = _ipfs_bin()
-    env = {"IPFS_PATH": str(repo)}
-    _run([ipfs, "bootstrap", "rm", "all"], env=env, check=False)
-    for multiaddr in multiaddrs:
-        _run([ipfs, "bootstrap", "add", multiaddr], env=env, check=False)
-
-
 def main(argv: list[str] | None = None) -> int:
     argv = list(argv or sys.argv[1:])
     parser = argparse.ArgumentParser(description="Run a private island IPFS daemon")
@@ -232,10 +243,15 @@ def main(argv: list[str] | None = None) -> int:
         return 2
     _init_repo(repo)
     _write_swarm_key(repo, args.swarm_key or None, allow_generate=args.hub)
-    _set_island_config(repo, args.api_port, args.gateway_port, args.swarm_port, _parse_multiaddrs(args.announce))
-    bootstrap = _parse_multiaddrs(args.bootstrap)
-    if bootstrap:
-        _add_bootstrap(repo, bootstrap)
+    bootstrap = _valid_bootstrap_addrs(_parse_multiaddrs(args.bootstrap))
+    _set_island_config(
+        repo,
+        args.api_port,
+        args.gateway_port,
+        args.swarm_port,
+        _parse_multiaddrs(args.announce),
+        bootstrap,
+    )
 
     cmd = [_ipfs_bin(), "daemon", "--enable-gc"]
     env = subprocess_env(include_prefixes=("IPFS_",))
