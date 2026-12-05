@@ -305,7 +305,6 @@ def rate_market_service(
     rating: Annotated[int, Field(description="Rating from 1 (poor) to 5 (excellent).", ge=1, le=5)],
     wallet: Annotated[str, Field(description="Wallet name to sign the rating.")] = "genesis",
     comment: Annotated[str | None, Field(description="Optional review comment.")] = None,
-    reviewer_id: Annotated[str | None, Field(description="Optional reviewer identifier.")] = None,
     dry_run: Annotated[bool, Field(description="Show the command without executing it.")] = True,
     confirm: Annotated[bool, Field(description="Confirm the destructive action.")] = False,
     role: Annotated[
@@ -321,8 +320,6 @@ def rate_market_service(
     subcommand_options: dict[str, str | None] = {}
     if comment is not None:
         subcommand_options["comment"] = comment
-    if reviewer_id is not None:
-        subcommand_options["reviewer-id"] = reviewer_id
     subcommand_options["service-id"] = service_id
     subcommand_options["rating"] = str(rating)
     return _run_aitbc_cli_write(
@@ -385,8 +382,8 @@ def disable_market_offer(
         host,
         "market",
         "offer-disable",
-        [offer_id],
         None,
+        {"plugin-id": offer_id},
         dry_run,
         confirm,
         group_options={"wallet": wallet},
@@ -409,14 +406,14 @@ def cancel_market_order(
         Field(description="Override the host for this call."),
     ] = None,
 ) -> str:
-    """Cancel a market order."""
+    """Cancel a market job and request a refund."""
     return _run_aitbc_cli_write(
         role,
         host,
         "market",
         "cancel",
-        [order_id],
         None,
+        {"job-id": order_id},
         dry_run,
         confirm,
         group_options={"wallet": wallet},
@@ -533,11 +530,12 @@ def create_market_escrow(
         host,
         "market",
         ["escrow", "create"],
-        [job_id, buyer, provider, amount],
+        None,
         None,
         dry_run,
         confirm,
         group_options={"wallet": wallet},
+        subcommand_options={"job-id": job_id, "buyer": buyer, "provider": provider, "amount": amount},
         env={"AITBC_WALLET_DIR": DEFAULT_WALLET_DIR},
     )
 
@@ -563,11 +561,12 @@ def release_market_escrow(
         host,
         "market",
         ["escrow", "release"],
-        [job_id],
+        None,
         None,
         dry_run,
         confirm,
         group_options={"wallet": wallet},
+        subcommand_options={"job-id": job_id},
         env={"AITBC_WALLET_DIR": DEFAULT_WALLET_DIR},
     )
 
@@ -589,7 +588,7 @@ def refund_market_escrow(
     ] = None,
 ) -> str:
     """Refund a market escrow back to the buyer."""
-    subcommand_options: dict[str, str | None] = {}
+    subcommand_options: dict[str, str | None] = {"job-id": job_id}
     if reason is not None:
         subcommand_options["reason"] = reason
     return _run_aitbc_cli_write(
@@ -597,7 +596,7 @@ def refund_market_escrow(
         host,
         "market",
         ["escrow", "refund"],
-        [job_id],
+        None,
         None,
         dry_run,
         confirm,
@@ -713,11 +712,12 @@ def mint_ait_from_eth_deposit(
         host,
         "market",
         ["exchange", "mint-ait"],
-        [deposit_id],
+        None,
         None,
         dry_run,
         confirm,
         group_options={"wallet": wallet},
+        subcommand_options={"deposit-id": deposit_id},
         env={"AITBC_WALLET_DIR": DEFAULT_WALLET_DIR},
     )
 
@@ -745,10 +745,11 @@ def withdraw_eth_from_bridge(
         host,
         "market",
         ["exchange", "withdraw-eth"],
-        [str(amount), address],
+        None,
         None,
         dry_run,
         confirm,
         group_options={"wallet": wallet},
+        subcommand_options={"amount": str(amount), "address": address},
         env={"AITBC_WALLET_DIR": DEFAULT_WALLET_DIR},
     )
