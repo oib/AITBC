@@ -5154,6 +5154,13 @@
           ]
         },
         {
+          "public": "/api/v2/coordinator/v1/grants/{grant_id}/milestones/{milestone_id}/approve",
+          "upstream": "/v1/grants/{grant_id}/milestones/{milestone_id}/approve",
+          "methods": [
+            "POST"
+          ]
+        },
+        {
           "public": "/api/v2/coordinator/v1/grants/{grant_id}/process",
           "upstream": "/v1/grants/{grant_id}/process",
           "methods": [
