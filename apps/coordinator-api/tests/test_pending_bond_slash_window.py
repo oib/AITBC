@@ -613,7 +613,11 @@ async def test_stale_executing_not_landed_returns_to_pending(db_session, slash_e
     }
     monkeypatch.setattr(BlockchainService, "get_bond", lambda self, bond_id: chain_record)
 
-    counts = await BondSlashingService(db_session).execute_due_pending()
+    # #4207: the reclaim also probes the mempool for this row's in-flight
+    # submit — empty here, so the row is safe to return to pending.
+    with patch(f"{SLASH_MODULE}.AITBCHTTPClient") as mock_client:
+        mock_client.return_value.get.return_value = {"transactions": []}
+        counts = await BondSlashingService(db_session).execute_due_pending()
     assert counts["retried"] == 1
     pending = _pending_rows(db_session)[0]
     assert pending.status == PendingBondSlashStatus.PENDING.value
@@ -827,3 +831,142 @@ async def test_dedup_blocks_while_executing(db_session, slash_env):
     result = await service.slash(job, SlashingCondition.DOWNTIME, "silent again")
     assert result["reason"] == "slash already pending appeal window"
     assert len(_pending_rows(db_session)) == 1
+
+
+# ---------------------------------------------------------------------------
+# #4207/#4208: ambiguous submit stays executing; the claim is committed
+# ---------------------------------------------------------------------------
+
+
+def _due_pending(db_session, slash_env):
+    """Miner+job+bond, one detected pending row with its window expired."""
+    miner = _miner(db_session)
+    job = _bonded_job(db_session)
+    job.assigned_miner_id = miner.id
+    db_session.add(job)
+    db_session.commit()
+    _provider_bond(db_session, miner.id, amount="10")
+    return miner, job
+
+
+@pytest.mark.asyncio
+async def test_ambiguous_submit_leaves_executing_and_reclaim_settles(db_session, slash_env, monkeypatch):
+    """#4207: AmbiguousRequestError after admission must NOT bounce the row to
+    pending — the reclaim's chain point-read settles it, exactly one
+    BOND_SLASH ever reaches the chain."""
+    from aitbc.exceptions import AmbiguousRequestError
+
+    _, job = _due_pending(db_session, slash_env)
+    await BondSlashingService(db_session).slash(job, SlashingCondition.BAD_RESULT, "bad")
+    pending = _pending_rows(db_session)[0]
+    _expire_window(db_session, pending)
+
+    with patch(f"{SLASH_MODULE}.AITBCHTTPClient") as mock_client:
+        client = mock_client.return_value
+        client.get.side_effect = lambda url: {"transactions": []} if "/mempool" in url else {"nonce": 0}
+        client.post.side_effect = AmbiguousRequestError("post-send timeout")
+        counts = await BondSlashingService(db_session).execute_due_pending()
+        assert counts["ambiguous"] == 1
+        assert client.post.call_count == 1
+        submitted = client.post.call_args.kwargs["json"]
+        # Per-violation identity rides the payload (#4207).
+        assert submitted["payload"]["pending_id"] == pending.id
+
+    pending = _pending_rows(db_session)[0]
+    assert pending.status == PendingBondSlashStatus.EXECUTING.value
+    assert pending.claimed_at is not None
+
+    # Reclaim: chain shows the slash landed -> EXECUTED, never resubmitted.
+    pending.claimed_at = _utcnow() - timedelta(seconds=3600)
+    db_session.add(pending)
+    db_session.commit()
+    chain_record = {
+        "success": True,
+        "bond_id": "bond-test",
+        "provider": PROVIDER_WALLET,
+        "amount": int(Decimal("7") * UNITS_PER_AIT),
+        "status": "active",
+        "slashed_tx_hash": "0xlanded",
+    }
+    monkeypatch.setattr(BlockchainService, "get_bond", lambda self, bond_id: chain_record)
+    with patch(f"{SLASH_MODULE}.AITBCHTTPClient") as mock_client2:
+        counts = await BondSlashingService(db_session).execute_due_pending()
+        mock_client2.assert_not_called()
+    assert counts["reconciled"] == 1
+    pending = _pending_rows(db_session)[0]
+    assert pending.status == PendingBondSlashStatus.EXECUTED.value
+    assert pending.submitted_tx_hash == "0xlanded"
+
+
+@pytest.mark.asyncio
+async def test_ambiguous_submit_still_in_mempool_stays_executing(db_session, slash_env, monkeypatch):
+    """#4207: chain shows nothing landed but the tagged tx is still in the
+    mempool — the row must stay executing, not resubmit a second slash."""
+    from aitbc.exceptions import AmbiguousRequestError
+
+    _, job = _due_pending(db_session, slash_env)
+    await BondSlashingService(db_session).slash(job, SlashingCondition.BAD_RESULT, "bad")
+    pending = _pending_rows(db_session)[0]
+    _expire_window(db_session, pending)
+
+    submitted_body: dict = {}
+    with patch(f"{SLASH_MODULE}.AITBCHTTPClient") as mock_client:
+        client = mock_client.return_value
+
+        def _get(url):
+            if "/mempool" in url:
+                return {"transactions": [submitted_body] if submitted_body else []}
+            return {"nonce": 0}
+
+        client.get.side_effect = _get
+        client.post.side_effect = AmbiguousRequestError("post-send timeout")
+
+        def _post(url, json=None, **kw):
+            submitted_body.update(json or {})
+            raise AmbiguousRequestError("post-send timeout")
+
+        client.post.side_effect = _post
+        counts = await BondSlashingService(db_session).execute_due_pending()
+        assert counts["ambiguous"] == 1
+
+    pending = _pending_rows(db_session)[0]
+    assert pending.status == PendingBondSlashStatus.EXECUTING.value
+    pending.claimed_at = _utcnow() - timedelta(seconds=3600)
+    db_session.add(pending)
+    db_session.commit()
+
+    # Reclaim: no slash on chain, but OUR tagged tx still sits in mempool.
+    chain_record = {
+        "success": True,
+        "bond_id": "bond-test",
+        "provider": PROVIDER_WALLET,
+        "amount": int(Decimal("10") * UNITS_PER_AIT),
+        "status": "active",
+        "slashed_tx_hash": None,
+    }
+    monkeypatch.setattr(BlockchainService, "get_bond", lambda self, bond_id: chain_record)
+    counts = await BondSlashingService(db_session).execute_due_pending()
+    assert counts["skipped"] == 1
+    pending = _pending_rows(db_session)[0]
+    assert pending.status == PendingBondSlashStatus.EXECUTING.value
+
+
+@pytest.mark.asyncio
+async def test_claim_commit_visible_to_other_sessions(db_session, db_engine, slash_env):
+    """#4208: the pending->executing claim must be committed before chain I/O —
+    a second connection sees 'executing', not 'pending'."""
+    from sqlmodel import Session
+
+    _, job = _due_pending(db_session, slash_env)
+    await BondSlashingService(db_session).slash(job, SlashingCondition.BAD_RESULT, "bad")
+    pending = _pending_rows(db_session)[0]
+    _expire_window(db_session, pending)
+
+    svc = BondSlashingService(db_session)
+    assert svc._claim_pending(pending) is True
+    with Session(db_engine) as other:
+        seen = other.get(PendingBondSlash, pending.id)
+        assert seen is not None
+        assert seen.status == PendingBondSlashStatus.EXECUTING.value
+        assert seen.claimed_at is not None
+        assert seen.attempts == 1
