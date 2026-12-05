@@ -28,9 +28,10 @@ breadcrumb: Home > Scenarios > Coordinator Workflows
 
 > **Live vs. simulated:** `aitbc workflow` calls the coordinator's
 > `/v1/agents/workflows/*` endpoints using the configured coordinator URL
-> and stored auth headers. `workflow run --dry-run` is the only local-only
-> path. When the coordinator is unreachable, the commands error out — no
-> simulated fallback.
+> and stored auth headers. `workflow run --dry-run` is the only path that
+> does not execute — it still resolves the workflow name via the
+> coordinator, then prints the request it would send. When the coordinator
+> is unreachable, the commands error out — no simulated fallback.
 
 This scenario covers the `aitbc workflow` group: listing registered
 workflows, dry-running and executing one, polling status, and stopping a
@@ -92,8 +93,9 @@ states.
 aitbc workflow run --workflow-name gpu-market --dry-run
 ```
 
-Local check only — prints what would execute; no coordinator call, no
-spend.
+Prints what would execute — resolves the workflow name against the
+coordinator's registry, then echoes the `POST …/execute` request and
+payload without sending it. No execution, no spend.
 
 ### 3. Execute (write — coordinator-side execution)
 
@@ -112,12 +114,19 @@ on a live island it needs the operator's line.
 
 ### 4. Status and stop
 
+`workflow run` prints an `execution_id` — `status` takes **only** that id
+(no `--workflow-name`):
+
 ```bash
-aitbc workflow status --workflow-name gpu-market
+aitbc workflow status --execution-id <execution_id>
 ```
 
-`aitbc workflow stop --workflow-name gpu-market` halts the execution —
-a write; not played on a workflow the operator did not start.
+`aitbc workflow stop` needs **both** the workflow name and the execution id —
+a write; not played on a workflow the operator did not start:
+
+```bash
+aitbc workflow stop --workflow-name gpu-market --execution-id <execution_id>
+```
 
 ---
 
