@@ -78,8 +78,23 @@ def test_mixed_encodings_count_in_ws_budget_gate(tmp_path):
     now = datetime.now(UTC).replace(tzinfo=None)
     hour_ago = (now - timedelta(minutes=30)).isoformat()  # 'T' encoding, inside the hour
     space_ts = (now - timedelta(minutes=20)).strftime("%Y-%m-%d %H:%M:%S.%f")  # ORM encoding
-    _insert_raw(db, created_at=hour_ago, expires_at=(now + timedelta(hours=20)).isoformat(), amount=100)
-    _insert_raw(db, created_at=space_ts, expires_at=(now + timedelta(hours=20)).strftime("%Y-%m-%d %H:%M:%S.%f"), amount=200)
+    # #4223: the shared budget predicate counts only paid/in-flight rows, so
+    # both fixtures carry a transaction_hash — the pin is about timestamp
+    # encodings, not payment state.
+    _insert_raw(
+        db,
+        created_at=hour_ago,
+        expires_at=(now + timedelta(hours=20)).isoformat(),
+        amount=100,
+        transaction_hash="0x" + "ab" * 32,
+    )
+    _insert_raw(
+        db,
+        created_at=space_ts,
+        expires_at=(now + timedelta(hours=20)).strftime("%Y-%m-%d %H:%M:%S.%f"),
+        amount=200,
+        transaction_hash="0x" + "cd" * 32,
+    )
 
     conn = sqlite3.connect(db)
     try:

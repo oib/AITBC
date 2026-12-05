@@ -134,6 +134,24 @@ def _unexpired() -> ColumnElement[bool]:
     )
 
 
+# #4223: ONE predicate for "automatic grants that count against the rolling
+# budget" — approved, automatic, paid or in-flight (``transaction_hash``
+# set: a settled hash or the WS ``claiming:`` marker both mean money
+# committed or committing) and unexpired. The HTTP policy session and the
+# WebSocket first-grant claim gate execute this exact SQL through the
+# sqlite driver so the two paths can never drift apart again — #3401's
+# ``transaction_hash`` rule now binds the WS budget too, and unpaid
+# ``/register`` approvals stop squatting it.
+# Params: (since_iso, now_iso) — both julianday-parseable timestamps.
+AUTO_GRANTED_SPEND_SQL = (
+    "SELECT COALESCE(SUM(amount), 0) FROM coin_requests WHERE "
+    "status = 'APPROVED' AND approval_mode = 'automatic' "
+    "AND julianday(created_at) >= julianday(?) "
+    "AND transaction_hash IS NOT NULL "
+    "AND (expires_at IS NULL OR julianday(expires_at) > julianday(?))"
+)
+
+
 def _auto_granted_since(session: Session, since: datetime) -> int:
     """Total amount auto-approved *and paid* since `since` (naive-UTC created_at).
 
@@ -143,14 +161,12 @@ def _auto_granted_since(session: Session, since: datetime) -> int:
     # budget; they no longer consume it. The pay-time gate in
     # ``auto_execute_budget_allows`` keeps the drain bounded.
     """
+    now = datetime.now(UTC).replace(tzinfo=None)
     total = (
-        session.query(func.coalesce(func.sum(CoinRequest.amount), 0))
-        .filter(
-            CoinRequest.status == CoinRequestStatus.APPROVED,
-            CoinRequest.approval_mode == "automatic",
-            func.julianday(CoinRequest.created_at) >= func.julianday(since),
-            CoinRequest.transaction_hash.isnot(None),
-            _unexpired(),
+        session.connection()
+        .exec_driver_sql(
+            AUTO_GRANTED_SPEND_SQL,
+            (since.replace(tzinfo=None).isoformat(), now.isoformat()),
         )
         .scalar()
     )

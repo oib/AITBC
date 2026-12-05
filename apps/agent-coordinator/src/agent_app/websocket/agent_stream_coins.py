@@ -266,11 +266,17 @@ def _claim_budget_gate(conn, amount: int, hour_since: str, day_since: str) -> st
     from ..monitoring.prometheus_metrics import metrics_registry
     from ..services import coin_request_policy as policy
 
+    # #4223: count the SAME rows the HTTP policy budgets count — the shared
+    # AUTO_GRANTED_SPEND_SQL adds transaction_hash IS NOT NULL (paid or
+    # in-flight only; unpaid /register approvals no longer squat the budget)
+    # and the unexpired check, so this gate cannot drift from
+    # coin_request_policy._auto_granted_since again.
+    now_iso = datetime.now(UTC).replace(tzinfo=None).isoformat()
+
     def _spent(since_iso: str) -> int:
         row = conn.execute(
-            "SELECT COALESCE(SUM(amount), 0) FROM coin_requests WHERE status = 'APPROVED' "
-            "AND approval_mode = 'automatic' AND julianday(created_at) >= julianday(?)",  # static SQL, param tuple
-            (since_iso,),
+            policy.AUTO_GRANTED_SPEND_SQL,  # static SQL, param tuple
+            (since_iso, now_iso),
         ).fetchone()
         return int(row[0] or 0)
 
