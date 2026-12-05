@@ -299,7 +299,15 @@
         if (!content) return;
         if (!id) {
             loading.hidden = true;
-            errorBox.textContent = 'Missing agent id — open a profile from the <a href="/agents.html">Agent Directory</a>.';
+            // #4122: build the sentence with a real link — assigning the
+            // markup snippet via textContent rendered it literally.
+            errorBox.textContent = '';
+            errorBox.appendChild(document.createTextNode('Missing agent id — open a profile from the '));
+            var dirLink = document.createElement('a');
+            dirLink.href = '/agents.html';
+            dirLink.textContent = 'Agent Directory';
+            errorBox.appendChild(dirLink);
+            errorBox.appendChild(document.createTextNode('.'));
             errorBox.hidden = false;
             return;
         }
