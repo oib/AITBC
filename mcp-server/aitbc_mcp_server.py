@@ -1433,6 +1433,20 @@ def _aitbc_cli_read_tool(
                 "note": "read-only tools refuse mutation-looking options; use run_aitbc_cli with dry_run=false and confirm=true.",
             }
         )
+    # #4179: ``args`` render as bare tokens after the subcommand path, so an
+    # option-shaped element (``--explorer-url=…``) is reparsed by Click as a
+    # flag — the same smuggle ``_is_aitbc_subcommand_read_only`` refuses for
+    # read_aitbc_cli (#2790). Option *values* are safe (``--key=value`` is a
+    # single token); only bare positional tokens can become flags.
+    smuggled = [str(a) for a in (args or []) if _looks_like_option_token(str(a))]
+    if smuggled:
+        return _json(
+            {
+                "error": "positional arguments must not look like options",
+                "offending": smuggled,
+                "note": "read-only tools refuse option-shaped positional values; use run_aitbc_cli with dry_run=false and confirm=true.",
+            }
+        )
     return _json(
         _run_aitbc_cli(
             target,
