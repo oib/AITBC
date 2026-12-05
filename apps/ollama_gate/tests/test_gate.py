@@ -52,7 +52,7 @@ def test_wrong_job_token_is_403(client):
 
 
 def test_valid_token_reaches_backend(client):
-    gate.app.dependency_overrides[gate.require_job_access] = lambda: {"job_id": "job-A"}
+    gate.app.dependency_overrides[gate.require_job_access] = lambda: {"job_id": "job-A", "model": "m"}
     try:
         mock_send = AsyncMock(return_value=_backend_response())
         with patch.object(gate._client, "send", mock_send):
@@ -114,7 +114,7 @@ def test_model_management_routes_are_not_proxied(client):
 
 def _authed(client, job=None):
     """Install a job-access override; returns a cleanup callable."""
-    gate.app.dependency_overrides[gate.require_job_access] = lambda: job or {"job_id": "job-A"}
+    gate.app.dependency_overrides[gate.require_job_access] = lambda: job or {"job_id": "job-A", "model": "m"}
     return lambda: gate.app.dependency_overrides.pop(gate.require_job_access, None)
 
 
@@ -164,6 +164,24 @@ def test_model_must_match_paid_job(client):
             )
         assert resp.status_code == 200
         mock_send.assert_called_once()
+    finally:
+        cleanup()
+
+
+def test_job_without_model_fails_closed(client):
+    """#4042: a verified job that names no model gives the gate nothing to
+    bind against — refuse rather than let it run any model ollama holds."""
+    cleanup = _authed(client, {"job_id": "job-A"})
+    try:
+        with patch.object(gate._client, "send", AsyncMock()) as mock_send:
+            resp = client.post(
+                "/api/generate",
+                json={"model": "llama3.2:70b", "prompt": "hi"},
+                headers=_headers(),
+            )
+        assert resp.status_code == 403
+        assert "does not name a model" in resp.json()["error"]
+        mock_send.assert_not_called()
     finally:
         cleanup()
 
@@ -278,7 +296,7 @@ def test_global_concurrency_bound_yields_429(client, monkeypatch):
 def test_model_allowlist_env(monkeypatch):
     # The allowlist is read at import; exercise the predicate directly.
     monkeypatch.setattr(gate, "_ALLOWED_MODELS", frozenset({"llama3.2:3b"}))
-    assert gate._validate_paid_body({"model": "llama3.2:3b"}, {"job_id": "j"}) is None
+    assert gate._validate_paid_body({"model": "llama3.2:3b"}, {"job_id": "j", "model": "llama3.2:3b"}) is None
     assert gate._validate_paid_body({"model": "other"}, {"job_id": "j"}) == (403, "model is not available on this shop")
 
 
@@ -369,11 +387,11 @@ def test_bounds_held_until_stream_end():
     async def _run():
         gate._inflight_jobs.discard("job-S")
         with patch.object(gate._client, "send", AsyncMock(side_effect=fake_send)):
-            resp = await gate._dispatch_gated(req, "/api/generate", {"job_id": "job-S"})
+            resp = await gate._dispatch_gated(req, "/api/generate", {"job_id": "job-S", "model": "m"})
             assert isinstance(resp, StreamingResponse)
             # Handler returned, stream not yet consumed: bounds must still hold.
             assert "job-S" in gate._inflight_jobs
-            resp2 = await gate._dispatch_gated(req, "/api/generate", {"job_id": "job-S"})
+            resp2 = await gate._dispatch_gated(req, "/api/generate", {"job_id": "job-S", "model": "m"})
             assert resp2.status_code == 429
             body = b"".join([c async for c in resp.body_iterator])
             assert body == b'{"a":1}'
@@ -460,7 +478,9 @@ def test_gated_stream_reports_eval_count_billing() -> None:
             patch.object(gate._client, "send", AsyncMock(return_value=_NdjsonUpstream())),
             patch.object(gate, "report_request_billing", report),
         ):
-            resp = await gate._dispatch_gated(req, "/api/generate", {"job_id": "job-BILL", "provider_address": "0xProvider1"})
+            resp = await gate._dispatch_gated(
+                req, "/api/generate", {"job_id": "job-BILL", "model": "m", "provider_address": "0xProvider1"}
+            )
             assert isinstance(resp, StreamingResponse)
             _ = b"".join([c async for c in resp.body_iterator])
         report.assert_awaited_once()
@@ -504,7 +524,7 @@ def test_gated_stream_without_eval_count_reports_nothing() -> None:
             patch.object(gate._client, "send", AsyncMock(return_value=_BadUpstream())),
             patch.object(gate, "report_request_billing", report),
         ):
-            resp = await gate._dispatch_gated(req, "/api/generate", {"job_id": "job-NOBILL"})
+            resp = await gate._dispatch_gated(req, "/api/generate", {"job_id": "job-NOBILL", "model": "m"})
             assert isinstance(resp, StreamingResponse)
             _ = b"".join([c async for c in resp.body_iterator])
         report.assert_not_awaited()

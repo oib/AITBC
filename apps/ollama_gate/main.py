@@ -256,10 +256,16 @@ def _validate_paid_body(payload: Any, job: dict[str, Any]) -> tuple[int, str] | 
     if _ALLOWED_MODELS and model not in _ALLOWED_MODELS:
         return 403, "model is not available on this shop"
     # Job<->model binding: the access token was issued for one paid model;
-    # body.model must be exactly that model. Jobs minted before the market
-    # verify response carried `model` have nothing to bind against.
+    # body.model must be exactly that model. #4042: fail closed when the
+    # verified job names no model — the market resolves it from the offer's
+    # SoftwareService row, so a missing value means the offer could not be
+    # resolved and there is nothing honest to bind against. Previously such
+    # jobs skipped the check entirely and ran ANY model ollama holds at the
+    # offer's price.
     job_model = job.get("model")
-    if isinstance(job_model, str) and job_model and model != job_model:
+    if not isinstance(job_model, str) or not job_model:
+        return 403, "paid job does not name a model"
+    if model != job_model:
         return 403, "model does not match the paid job"
     options = payload.get("options")
     if options is not None:
