@@ -91,7 +91,6 @@ def aitbc_transactions_estimate_fee(
     from_wallet: Annotated[str, Field(description="From wallet name")],
     to_address: Annotated[str, Field(description="To address")],
     amount: Annotated[str, Field(description="Amount to send")],
-    rpc_url: Annotated[str | None, Field(description="Blockchain RPC URL")] = None,
     role: Annotated[NodeRole | None, Field(description="Node role to query.")] = None,
     host: Annotated[str | None, Field(description="Override the host for this call.")] = None,
     timeout: Annotated[int, Field(description="Timeout in seconds.", ge=5, le=600)] = 120,
@@ -100,7 +99,7 @@ def aitbc_transactions_estimate_fee(
     options: dict[str, Any] = _collect_options(
         locals(),
         flags={},
-        values={"from_wallet": "from", "to_address": "to", "amount": "amount", "rpc_url": "rpc-url"},
+        values={"from_wallet": "from", "to_address": "to", "amount": "amount"},
     )
     args = None
     return _aitbc_cli_read_tool(
@@ -116,17 +115,12 @@ def aitbc_transactions_estimate_fee(
 
 @mcp.tool(annotations=ToolAnnotations(read_only_hint=True, open_world_hint=False))
 def aitbc_transactions_pending(
-    rpc_url: Annotated[str | None, Field(description="Blockchain RPC URL")] = None,
     role: Annotated[NodeRole | None, Field(description="Node role to query.")] = None,
     host: Annotated[str | None, Field(description="Override the host for this call.")] = None,
     timeout: Annotated[int, Field(description="Timeout in seconds.", ge=5, le=600)] = 120,
 ) -> str:
     """Get the list of pending transactions from the node."""
-    options: dict[str, Any] = _collect_options(
-        locals(),
-        flags={},
-        values={"rpc_url": "rpc-url"},
-    )
+    options: dict[str, Any] = {}
     args = None
     return _aitbc_cli_read_tool(
         role,
@@ -146,7 +140,6 @@ def aitbc_transactions_search(
     recipient: Annotated[str | None, Field(description="Return only transactions received by this address.")] = None,
     limit: Annotated[int | None, Field(description="Number of transactions to return")] = None,
     use_explorer: Annotated[bool | None, Field(description="Use Explorer API instead of RPC")] = None,
-    rpc_url: Annotated[str | None, Field(description="Blockchain RPC base URL (overrides config)")] = None,
     role: Annotated[NodeRole | None, Field(description="Node role to query.")] = None,
     host: Annotated[str | None, Field(description="Override the host for this call.")] = None,
     timeout: Annotated[int, Field(description="Timeout in seconds.", ge=5, le=600)] = 120,
@@ -155,7 +148,7 @@ def aitbc_transactions_search(
     options: dict[str, Any] = _collect_options(
         locals(),
         flags={"use_explorer": "use-explorer"},
-        values={"address": "address", "sender": "sender", "recipient": "recipient", "limit": "limit", "rpc_url": "rpc-url"},
+        values={"address": "address", "sender": "sender", "recipient": "recipient", "limit": "limit"},
     )
     args = None
     return _aitbc_cli_read_tool(
@@ -257,7 +250,6 @@ def aitbc_transactions_send(
 @mcp.tool(annotations=ToolAnnotations(read_only_hint=True, open_world_hint=False))
 def aitbc_transactions_status(
     tx_hash: Annotated[str, Field(description="The Tx hash.")],
-    rpc_url: Annotated[str | None, Field(description="Blockchain RPC URL")] = None,
     use_explorer: Annotated[bool | None, Field(description="Use Explorer API instead of RPC")] = None,
     role: Annotated[NodeRole | None, Field(description="Node role to query.")] = None,
     host: Annotated[str | None, Field(description="Override the host for this call.")] = None,
@@ -267,7 +259,7 @@ def aitbc_transactions_status(
     options: dict[str, Any] = _collect_options(
         locals(),
         flags={"use_explorer": "use-explorer"},
-        values={"tx_hash": "tx-hash", "rpc_url": "rpc-url"},
+        values={"tx_hash": "tx-hash"},
     )
     args = None
     return _aitbc_cli_read_tool(

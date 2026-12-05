@@ -29,7 +29,6 @@ from aitbc_mcp_server import (
 def aitbc_mining_list(
     wallet_name: Annotated[str | None, Field(description="Wallet to use for X-Wallet-Address auth")] = None,
     show_all: Annotated[bool | None, Field(description="Show all registry rows, including disabled miners")] = None,
-    rpc_url: Annotated[str | None, Field(description="Blockchain RPC URL")] = None,
     role: Annotated[NodeRole | None, Field(description="Node role to query.")] = None,
     host: Annotated[str | None, Field(description="Override the host for this call.")] = None,
     timeout: Annotated[int, Field(description="Timeout in seconds.", ge=5, le=600)] = 120,
@@ -38,7 +37,7 @@ def aitbc_mining_list(
     options: dict[str, Any] = _collect_options(
         locals(),
         flags={"show_all": "all"},
-        values={"wallet_name": "wallet", "rpc_url": "rpc-url"},
+        values={"wallet_name": "wallet"},
     )
     args = None
     return _aitbc_cli_read_tool(
@@ -105,7 +104,6 @@ def aitbc_mining_start(
 @mcp.tool(annotations=ToolAnnotations(read_only_hint=True, open_world_hint=False))
 def aitbc_mining_status(
     wallet_name: Annotated[str | None, Field(description="Wallet to use for X-Wallet-Address auth")] = None,
-    rpc_url: Annotated[str | None, Field(description="Blockchain RPC URL")] = None,
     role: Annotated[NodeRole | None, Field(description="Node role to query.")] = None,
     host: Annotated[str | None, Field(description="Override the host for this call.")] = None,
     timeout: Annotated[int, Field(description="Timeout in seconds.", ge=5, le=600)] = 120,
@@ -114,7 +112,7 @@ def aitbc_mining_status(
     options: dict[str, Any] = _collect_options(
         locals(),
         flags={},
-        values={"wallet_name": "wallet", "rpc_url": "rpc-url"},
+        values={"wallet_name": "wallet"},
     )
     args = None
     return _aitbc_cli_read_tool(

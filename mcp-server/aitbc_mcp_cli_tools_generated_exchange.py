@@ -193,17 +193,12 @@ def aitbc_exchange_monitor(
 
 @mcp.tool(annotations=ToolAnnotations(read_only_hint=True, open_world_hint=False))
 def aitbc_exchange_node_list(
-    exchange_url: Annotated[str | None, Field(description="Override exchange service base URL")] = None,
     role: Annotated[NodeRole | None, Field(description="Node role to query.")] = None,
     host: Annotated[str | None, Field(description="Override the host for this call.")] = None,
     timeout: Annotated[int, Field(description="Timeout in seconds.", ge=5, le=600)] = 120,
 ) -> str:
     """List exchange nodes — the participants board (read-only, no wallet)."""
-    options: dict[str, Any] = _collect_options(
-        locals(),
-        flags={},
-        values={"exchange_url": "exchange-url"},
-    )
+    options: dict[str, Any] = {}
     args = None
     return _aitbc_cli_read_tool(
         role,
@@ -758,20 +753,12 @@ def aitbc_exchange_register(
 
 @mcp.tool(annotations=ToolAnnotations(read_only_hint=True, open_world_hint=False))
 def aitbc_exchange_sell_admin_status(
-    hub_url: Annotated[
-        str | None,
-        Field(description="Hub wallet-service base URL — bare origin, path is stripped (default: configured wallet daemon)"),
-    ] = None,
     role: Annotated[NodeRole | None, Field(description="Node role to query.")] = None,
     host: Annotated[str | None, Field(description="Override the host for this call.")] = None,
     timeout: Annotated[int, Field(description="Timeout in seconds.", ge=5, le=600)] = 120,
 ) -> str:
     """Show the sell lane's enabled/disabled state and non-secret config."""
-    options: dict[str, Any] = _collect_options(
-        locals(),
-        flags={},
-        values={"hub_url": "hub-url"},
-    )
+    options: dict[str, Any] = {}
     args = None
     return _aitbc_cli_read_tool(
         role,
@@ -881,9 +868,6 @@ def aitbc_exchange_verify(
             description="bridge_deposits.db path under /var/lib/aitbc/ — enables the prepay cross-check (default: BRIDGE_DEPOSITS_DB env var)"
         ),
     ] = None,
-    rpc_url: Annotated[
-        str | dict[str, Any] | None, Field(description="Sepolia JSON-RPC endpoint — enables eth-chain checks")
-    ] = None,
     ait_rpc: Annotated[
         str | None, Field(description="AITBC chain RPC base URL — enables AIT checks with --escrow-address")
     ] = None,
@@ -907,7 +891,6 @@ def aitbc_exchange_verify(
         values={
             "db": "db",
             "bridge_db": "bridge-db",
-            "rpc_url": "rpc-url",
             "ait_rpc": "ait-rpc",
             "escrow_address": "escrow-address",
             "bridge_address": "bridge-address",

@@ -67,17 +67,12 @@ def aitbc_prometheus_alert_history(
 
 @mcp.tool(annotations=ToolAnnotations(read_only_hint=True, open_world_hint=False))
 def aitbc_prometheus_alerts(
-    prometheus_url: Annotated[str | None, Field(description="Prometheus base URL (default: http://127.0.0.1:9090)")] = None,
     role: Annotated[NodeRole | None, Field(description="Node role to query.")] = None,
     host: Annotated[str | None, Field(description="Override the host for this call.")] = None,
     timeout: Annotated[int, Field(description="Timeout in seconds.", ge=5, le=600)] = 120,
 ) -> str:
     """Show current Prometheus alerts."""
-    options: dict[str, Any] = _collect_options(
-        locals(),
-        flags={},
-        values={"prometheus_url": "prometheus-url"},
-    )
+    options: dict[str, Any] = {}
     args = None
     return _aitbc_cli_read_tool(
         role,
@@ -119,12 +114,6 @@ def aitbc_prometheus_check(
 @mcp.tool(annotations=ToolAnnotations(read_only_hint=True, open_world_hint=False))
 def aitbc_prometheus_metric(
     metric_name: Annotated[str, Field(description="Exact metric name — ONE metric per call, no prefix match")],
-    metrics_url: Annotated[
-        str | None,
-        Field(
-            description="Metrics exposition URL (default: http://127.0.0.1:9009/metrics; loopback only unless --allow-remote)"
-        ),
-    ] = None,
     label_filters: Annotated[
         list[str] | None, Field(description="Keep only samples carrying this label pair (repeatable)")
     ] = None,
@@ -137,7 +126,7 @@ def aitbc_prometheus_metric(
     options: dict[str, Any] = _collect_options(
         locals(),
         flags={},
-        values={"metric_name": "name", "metrics_url": "url", "label_filters": "label", "timeout_opt": "timeout"},
+        values={"metric_name": "name", "label_filters": "label", "timeout_opt": "timeout"},
     )
     args = None
     return _aitbc_cli_read_tool(
@@ -154,7 +143,6 @@ def aitbc_prometheus_metric(
 @mcp.tool(annotations=ToolAnnotations(read_only_hint=True, open_world_hint=False))
 def aitbc_prometheus_query(
     expr: Annotated[str, Field(description="The Expr.")],
-    prometheus_url: Annotated[str | None, Field(description="Prometheus base URL (default: http://127.0.0.1:9090)")] = None,
     time: Annotated[str | None, Field(description="Evaluation timestamp (RFC3339 or Unix)")] = None,
     timeout_opt: Annotated[int | None, Field(description="Query timeout in seconds")] = None,
     role: Annotated[NodeRole | None, Field(description="Node role to query.")] = None,
@@ -165,7 +153,7 @@ def aitbc_prometheus_query(
     options: dict[str, Any] = _collect_options(
         locals(),
         flags={},
-        values={"expr": "expr", "prometheus_url": "prometheus-url", "time": "time", "timeout_opt": "timeout"},
+        values={"expr": "expr", "time": "time", "timeout_opt": "timeout"},
     )
     args = None
     return _aitbc_cli_read_tool(
@@ -181,17 +169,12 @@ def aitbc_prometheus_query(
 
 @mcp.tool(annotations=ToolAnnotations(read_only_hint=True, open_world_hint=False))
 def aitbc_prometheus_rules(
-    prometheus_url: Annotated[str | None, Field(description="Prometheus base URL (default: http://127.0.0.1:9090)")] = None,
     role: Annotated[NodeRole | None, Field(description="Node role to query.")] = None,
     host: Annotated[str | None, Field(description="Override the host for this call.")] = None,
     timeout: Annotated[int, Field(description="Timeout in seconds.", ge=5, le=600)] = 120,
 ) -> str:
     """List loaded Prometheus recording and alerting rules."""
-    options: dict[str, Any] = _collect_options(
-        locals(),
-        flags={},
-        values={"prometheus_url": "prometheus-url"},
-    )
+    options: dict[str, Any] = {}
     args = None
     return _aitbc_cli_read_tool(
         role,
@@ -206,17 +189,12 @@ def aitbc_prometheus_rules(
 
 @mcp.tool(annotations=ToolAnnotations(read_only_hint=True, open_world_hint=False))
 def aitbc_prometheus_series(
-    prometheus_url: Annotated[str | None, Field(description="Prometheus base URL (default: http://127.0.0.1:9090)")] = None,
     role: Annotated[NodeRole | None, Field(description="Node role to query.")] = None,
     host: Annotated[str | None, Field(description="Override the host for this call.")] = None,
     timeout: Annotated[int, Field(description="Timeout in seconds.", ge=5, le=600)] = 120,
 ) -> str:
     """Show the count of currently loaded metric series for cardinality."""
-    options: dict[str, Any] = _collect_options(
-        locals(),
-        flags={},
-        values={"prometheus_url": "prometheus-url"},
-    )
+    options: dict[str, Any] = {}
     args = None
     return _aitbc_cli_read_tool(
         role,
@@ -231,17 +209,12 @@ def aitbc_prometheus_series(
 
 @mcp.tool(annotations=ToolAnnotations(read_only_hint=True, open_world_hint=False))
 def aitbc_prometheus_targets(
-    prometheus_url: Annotated[str | None, Field(description="Prometheus base URL (default: http://127.0.0.1:9090)")] = None,
     role: Annotated[NodeRole | None, Field(description="Node role to query.")] = None,
     host: Annotated[str | None, Field(description="Override the host for this call.")] = None,
     timeout: Annotated[int, Field(description="Timeout in seconds.", ge=5, le=600)] = 120,
 ) -> str:
     """Show the health of every Prometheus scrape target."""
-    options: dict[str, Any] = _collect_options(
-        locals(),
-        flags={},
-        values={"prometheus_url": "prometheus-url"},
-    )
+    options: dict[str, Any] = {}
     args = None
     return _aitbc_cli_read_tool(
         role,

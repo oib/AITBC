@@ -27,7 +27,6 @@ from aitbc_mcp_server import (
 
 @mcp.tool(annotations=ToolAnnotations(read_only_hint=True, open_world_hint=False))
 def aitbc_zk_circuits(
-    coordinator_url: Annotated[str | None, Field(description="Coordinator URL")] = None,
     format: Annotated[Literal["table", "json"] | None, Field(description="Output format")] = None,
     role: Annotated[NodeRole | None, Field(description="Node role to query.")] = None,
     host: Annotated[str | None, Field(description="Override the host for this call.")] = None,
@@ -37,7 +36,7 @@ def aitbc_zk_circuits(
     options: dict[str, Any] = _collect_options(
         locals(),
         flags={},
-        values={"coordinator_url": "coordinator-url", "format": "format"},
+        values={"format": "format"},
     )
     args = None
     return _aitbc_cli_read_tool(
@@ -53,7 +52,6 @@ def aitbc_zk_circuits(
 
 @mcp.tool(annotations=ToolAnnotations(read_only_hint=True, open_world_hint=False))
 def aitbc_zk_health(
-    coordinator_url: Annotated[str | None, Field(description="Coordinator URL")] = None,
     format: Annotated[Literal["table", "json"] | None, Field(description="Output format")] = None,
     role: Annotated[NodeRole | None, Field(description="Node role to query.")] = None,
     host: Annotated[str | None, Field(description="Override the host for this call.")] = None,
@@ -63,7 +61,7 @@ def aitbc_zk_health(
     options: dict[str, Any] = _collect_options(
         locals(),
         flags={},
-        values={"coordinator_url": "coordinator-url", "format": "format"},
+        values={"format": "format"},
     )
     args = None
     return _aitbc_cli_read_tool(

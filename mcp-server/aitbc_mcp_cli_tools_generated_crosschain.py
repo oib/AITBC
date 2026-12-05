@@ -99,7 +99,6 @@ def aitbc_crosschain_bridge(
 @mcp.tool(annotations=ToolAnnotations(read_only_hint=True, open_world_hint=False))
 def aitbc_crosschain_bridge_status(
     bridge_id: Annotated[str, Field(description="The bridge/transfer ID.")],
-    rpc_url: Annotated[str | None, Field(description="Blockchain RPC URL")] = None,
     wait: Annotated[bool | None, Field(description="Poll status until a terminal state")] = None,
     timeout_opt: Annotated[int | None, Field(description="Seconds to wait with --wait")] = None,
     role: Annotated[NodeRole | None, Field(description="Node role to query.")] = None,
@@ -110,7 +109,7 @@ def aitbc_crosschain_bridge_status(
     options: dict[str, Any] = _collect_options(
         locals(),
         flags={"wait": "wait"},
-        values={"bridge_id": "bridge-id", "rpc_url": "rpc-url", "timeout_opt": "timeout"},
+        values={"bridge_id": "bridge-id", "timeout_opt": "timeout"},
     )
     args = None
     return _aitbc_cli_read_tool(
@@ -186,17 +185,12 @@ def aitbc_crosschain_confirm(
 
 @mcp.tool(annotations=ToolAnnotations(read_only_hint=True, open_world_hint=False))
 def aitbc_crosschain_stats(
-    rpc_url: Annotated[str | None, Field(description="Blockchain RPC URL")] = None,
     role: Annotated[NodeRole | None, Field(description="Node role to query.")] = None,
     host: Annotated[str | None, Field(description="Override the host for this call.")] = None,
     timeout: Annotated[int, Field(description="Timeout in seconds.", ge=5, le=600)] = 120,
 ) -> str:
     """Show cross-chain trading statistics from real persisted records."""
-    options: dict[str, Any] = _collect_options(
-        locals(),
-        flags={},
-        values={"rpc_url": "rpc-url"},
-    )
+    options: dict[str, Any] = {}
     args = None
     return _aitbc_cli_read_tool(
         role,

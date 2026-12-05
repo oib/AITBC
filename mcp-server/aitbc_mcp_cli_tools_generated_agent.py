@@ -396,9 +396,6 @@ def aitbc_agent_discover_agents(
     agent_type: Annotated[str | None, Field(description="Filter by agent type")] = None,
     min_health: Annotated[float | None, Field(description="Minimum health score")] = None,
     limit: Annotated[int | None, Field(description="Maximum results")] = None,
-    coordinator_url: Annotated[
-        str | None, Field(description="Agent coordinator URL (default: config agent_coordinator_url)")
-    ] = None,
     format: Annotated[Literal["table", "json"] | None, Field(description="Output format")] = None,
     password_file: Annotated[
         str | None, Field(description="Path to a file containing only the wallet password (mode 0600, owned by you)")
@@ -423,7 +420,6 @@ def aitbc_agent_discover_agents(
             "agent_type": "agent-type",
             "min_health": "min-health",
             "limit": "limit",
-            "coordinator_url": "coordinator-url",
             "format": "format",
             "password_file": "password-file",
             "wallet_name": "wallet",
@@ -502,9 +498,6 @@ def aitbc_agent_inbox(
     password_file: Annotated[
         str | None, Field(description="Path to a file containing only the wallet password (mode 0600, owned by you)")
     ] = None,
-    coordinator_url: Annotated[
-        str | None, Field(description="Agent coordinator URL (default: config agent_coordinator_url)")
-    ] = None,
     format: Annotated[Literal["table", "json"] | None, Field(description="Output format")] = None,
     role: Annotated[NodeRole | None, Field(description="Node role to query.")] = None,
     host: Annotated[str | None, Field(description="Override the host for this call.")] = None,
@@ -519,7 +512,6 @@ def aitbc_agent_inbox(
             "limit": "limit",
             "wallet_name": "wallet",
             "password_file": "password-file",
-            "coordinator_url": "coordinator-url",
             "format": "format",
         },
     )
@@ -690,9 +682,6 @@ def aitbc_agent_status(
         str | None,
         Field(description="Agent id, name, or config file name (resolved like `agent register`; see `aitbc agent list`)"),
     ] = None,
-    coordinator_url: Annotated[
-        str | None, Field(description="Coordinator URL (default: config agent_coordinator_url)")
-    ] = None,
     format: Annotated[Literal["table", "json"] | None, Field(description="Output format")] = None,
     password_file: Annotated[
         str | None, Field(description="Path to a file containing only the wallet password (mode 0600, owned by you)")
@@ -714,7 +703,6 @@ def aitbc_agent_status(
         flags={},
         values={
             "agent_id": "agent-id",
-            "coordinator_url": "coordinator-url",
             "format": "format",
             "password_file": "password-file",
             "wallet_name": "wallet",

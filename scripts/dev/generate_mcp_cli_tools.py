@@ -399,6 +399,11 @@ FORCE_DESTRUCTIVE_PATHS: set[tuple[str, ...]] = {
     # coordinator, and can write swarm.key via --output.  The safe-leaf token
     # "swarm-key" must not promote it — keep it behind dry_run/confirm.
     ("ipfs", "island", "swarm-key"),
+    # ``aitbc health`` requires ``--host`` — an arbitrary remote probe target.
+    # The option-key gate reads "host" as a destructive verb and refuses every
+    # read-tool call, so the tool was 100% dead; probing a caller-named host
+    # from the node's network position is confirm-worthy anyway (#4160).
+    ("health",),
 }
 
 # Commands we never generate a dedicated tool for, even in safeguarded/all mode.
@@ -534,6 +539,11 @@ SKIP_OPTIONS_BY_PATH: dict[tuple[str, ...], frozenset[str]] = {
             "metrics_file",
         }
     ),
+    # ``env-names --process`` reads /proc/<pid>/environ — the "process" flag
+    # trips the read gate's destructive-verb match, so the params were dead on
+    # the read tool.  File-declared env names stay readable; the /proc mode
+    # remains on the CLI (#4160).
+    ("system", "env-names"): frozenset({"process_env", "value_name"}),
 }
 
 # Extra ``Field`` kwargs for leaf options whose Click type cannot express the
@@ -656,6 +666,18 @@ def classify_command(path: tuple[str, ...]) -> str:
 def is_excluded_option(param: click.Option) -> bool:
     name = (param.name or "").replace("-", "_")
     return name in SKIP_OPTION_NAMES or is_secret_value_option(name) or (param.hidden is True)
+
+
+def is_url_retarget_flag(flag: str) -> bool:
+    """``*-url`` spellings the #2788 read gate refuses as mutation-class.
+
+    Read tools cannot confirm, so a URL-retarget option would silently
+    repoint credential-bearing CLI clients — the params are dead on read
+    leaves (every call is refused) and are excluded at generation time
+    (#4160).  Mutating leaves keep them behind the confirm gate.
+    """
+    normalized = flag.strip().lower().lstrip("-")
+    return normalized == "url" or normalized.endswith(("-url", "_url", "-urls", "_urls"))
 
 
 def _unique_py_name(base: str, reserved_suffix: str, seen: set[str]) -> str:
@@ -844,35 +866,60 @@ def _apply_field_constraints(path: tuple[str, ...], params: list[dict[str, Any]]
             opt["field_extras"] = extra
 
 
+def _parse_leaf_option(
+    param: click.Option,
+    i: int,
+    seen_names: set[str],
+    *,
+    chosen: dict[str, click.Option],
+    path_skips: frozenset[str],
+    group_flags: set[str],
+    is_read_only: bool,
+) -> dict[str, Any] | None:
+    """Parse one leaf option, or None when generation must skip it."""
+    if chosen.get(param.name or "") is not param:
+        return None
+    if (param.name or "").replace("-", "_") in path_skips:
+        return None
+    # A leaf option explicitly named ``*_override`` is a documented
+    # alias of the group-level value — the command body rebinds
+    # through the group callback (ctx.invoke / _rebind_*), so the
+    # group spelling is equivalent AND is the only placement Click
+    # accepts ahead of the subcommand. Emit it hoisted as a group
+    # option with the group's parameter names (#2938). Leaf params
+    # that merely share a flag spelling but are read independently
+    # (e.g. market escrow's --wallet) must stay leaf options — the
+    # group value never reaches them.
+    leaf_flag = get_flag_name(param)
+    if leaf_flag and leaf_flag in group_flags and (param.name or "").endswith("_override"):
+        return None
+    if is_read_only and leaf_flag and is_url_retarget_flag(leaf_flag):
+        return None
+    return _parse_option(param, i, seen_names)
+
+
 def parse_command(cmd: click.Command, path: tuple[str, ...]) -> dict[str, Any]:
     """Extract parameters for one command."""
     options: list[dict[str, Any]] = []
     positional: list[dict[str, Any]] = []
     seen_names: set[str] = set()
     path_skips = SKIP_OPTIONS_BY_PATH.get(path, frozenset())
+    is_read_only = classify_command(path) == "read_only"
 
     chosen = _choose_format_options(cmd)
     group_flags = _top_group_option_flags(path)
 
     for i, param in enumerate(cmd.params):
         if isinstance(param, click.Option):
-            if chosen.get(param.name or "") is not param:
-                continue
-            if (param.name or "").replace("-", "_") in path_skips:
-                continue
-            # A leaf option explicitly named ``*_override`` is a documented
-            # alias of the group-level value — the command body rebinds
-            # through the group callback (ctx.invoke / _rebind_*), so the
-            # group spelling is equivalent AND is the only placement Click
-            # accepts ahead of the subcommand. Emit it hoisted as a group
-            # option with the group's parameter names (#2938). Leaf params
-            # that merely share a flag spelling but are read independently
-            # (e.g. market escrow's --wallet) must stay leaf options — the
-            # group value never reaches them.
-            leaf_flag = get_flag_name(param)
-            if leaf_flag and leaf_flag in group_flags and (param.name or "").endswith("_override"):
-                continue
-            option = _parse_option(param, i, seen_names)
+            option = _parse_leaf_option(
+                param,
+                i,
+                seen_names,
+                chosen=chosen,
+                path_skips=path_skips,
+                group_flags=group_flags,
+                is_read_only=is_read_only,
+            )
             if option is not None:
                 options.append(option)
         elif isinstance(param, click.Argument):
@@ -881,6 +928,8 @@ def parse_command(cmd: click.Command, path: tuple[str, ...]) -> dict[str, Any]:
                 positional.append(argument)
 
     group_options = _group_options(path, options, seen_names)
+    if is_read_only:
+        group_options = [o for o in group_options if not is_url_retarget_flag(str(o["flag"]))]
     _apply_field_constraints(path, options + group_options)
 
     return {

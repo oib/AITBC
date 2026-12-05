@@ -27,8 +27,6 @@ def aitbc_eth_transfers(
     as_json: Annotated[bool | None, Field(description="Emit the new rows as JSON")] = None,
     log_path: Annotated[str | dict[str, Any] | None, Field(description="JSONL transfer log")] = None,
     no_log: Annotated[bool | None, Field(description="Print only; do not read or write the log")] = None,
-    rpc_url: Annotated[str | dict[str, Any] | None, Field(description="Sepolia JSON-RPC endpoint")] = None,
-    explorer_url: Annotated[str | None, Field(description="Blockscout-compatible explorer base URL")] = None,
     role: Annotated[NodeRole | None, Field(description="Node role to query.")] = None,
     host: Annotated[str | None, Field(description="Override the host for this call.")] = None,
     timeout: Annotated[int, Field(description="Timeout in seconds.", ge=5, le=600)] = 120,
@@ -37,13 +35,7 @@ def aitbc_eth_transfers(
     options: dict[str, Any] = _collect_options(
         locals(),
         flags={"as_json": "json", "no_log": "no-log"},
-        values={
-            "address": "address",
-            "since": "since",
-            "log_path": "log",
-            "rpc_url": "rpc-url",
-            "explorer_url": "explorer-url",
-        },
+        values={"address": "address", "since": "since", "log_path": "log"},
     )
     args = addresses or []
     return _aitbc_cli_read_tool(

@@ -254,7 +254,6 @@ def aitbc_bounty_expire(
 def aitbc_bounty_status(
     bounty_id: Annotated[str, Field(description="Bounty identifier to look up on-chain")],
     chain_id: Annotated[str | None, Field(description="Chain ID to query (defaults to the node's)")] = None,
-    rpc_url: Annotated[str | None, Field(description="Blockchain RPC URL (overrides config)")] = None,
     limit: Annotated[int | None, Field(description="Max transactions scanned per type")] = None,
     as_json: Annotated[bool | None, Field(description="Emit the result as JSON")] = None,
     role: Annotated[NodeRole | None, Field(description="Node role to query.")] = None,
@@ -265,7 +264,7 @@ def aitbc_bounty_status(
     options: dict[str, Any] = _collect_options(
         locals(),
         flags={"as_json": "json"},
-        values={"bounty_id": "bounty-id", "chain_id": "chain-id", "rpc_url": "rpc-url", "limit": "limit"},
+        values={"bounty_id": "bounty-id", "chain_id": "chain-id", "limit": "limit"},
     )
     args = None
     return _aitbc_cli_read_tool(

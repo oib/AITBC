@@ -107,6 +107,7 @@ def _leaf_expected(gen, path, cmd, path_skips, chosen):
     expected: dict[str, str | None] = {}
     leaf_flags: set[str] = set()
     real: set[str] = set()
+    is_read_only = gen.classify_command(path) == "read_only"
     for param in cmd.params:
         if not isinstance(param, click.Option):
             continue
@@ -119,6 +120,10 @@ def _leaf_expected(gen, path, cmd, path_skips, chosen):
             continue
         flag = gen.get_flag_name(param)
         if flag:
+            # #4160: url-retarget options are dead on read leaves — the #2788
+            # gate refuses them, so the generator excludes them there.
+            if is_read_only and gen.is_url_retarget_flag(flag):
+                continue
             leaf_flags.add(flag)
             expected[flag] = _secondary_name(param)
     return expected, leaf_flags, real
@@ -128,6 +133,7 @@ def _group_expected(gen, path, leaf_flags):
     """Walk the top group's hoisted params; return (expected, real)."""
     expected: dict[str, str | None] = {}
     real: set[str] = set()
+    is_read_only = gen.classify_command(path) == "read_only"
     top_group = gen.cli.commands.get(path[0]) if len(path) >= 2 else None
     if not isinstance(top_group, click.Group):
         return expected, real
@@ -137,6 +143,8 @@ def _group_expected(gen, path, leaf_flags):
         real.update(_real_flag_names(param))
         flag = gen.get_flag_name(param)
         if not flag or flag in leaf_flags or gen.is_excluded_option(param):
+            continue
+        if is_read_only and gen.is_url_retarget_flag(flag):
             continue
         expected[flag] = _secondary_name(param)
     return expected, real

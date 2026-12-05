@@ -22,7 +22,6 @@ from aitbc_mcp_server import (
 @mcp.tool(annotations=ToolAnnotations(read_only_hint=True, open_world_hint=False))
 def aitbc_account_get(
     address: Annotated[str, Field(description="Account address (0x, 42 hex chars)")],
-    rpc_url: Annotated[str | None, Field(description="Blockchain RPC URL")] = None,
     chain_id: Annotated[str | None, Field(description="Chain ID for multichain operations")] = None,
     role: Annotated[NodeRole | None, Field(description="Node role to query.")] = None,
     host: Annotated[str | None, Field(description="Override the host for this call.")] = None,
@@ -32,7 +31,7 @@ def aitbc_account_get(
     options: dict[str, Any] = _collect_options(
         locals(),
         flags={},
-        values={"address": "address", "rpc_url": "rpc-url", "chain_id": "chain-id"},
+        values={"address": "address", "chain_id": "chain-id"},
     )
     args = None
     return _aitbc_cli_read_tool(
@@ -48,7 +47,6 @@ def aitbc_account_get(
 
 @mcp.tool(annotations=ToolAnnotations(read_only_hint=True, open_world_hint=False))
 def aitbc_account_list(
-    rpc_url: Annotated[str | None, Field(description="Blockchain RPC URL")] = None,
     chain_id: Annotated[str | None, Field(description="Chain ID for multichain operations")] = None,
     limit: Annotated[int | None, Field(description="Accounts per page (server caps at 500)")] = None,
     offset: Annotated[int | None, Field(description="Row offset on top of the cursor position")] = None,
@@ -64,7 +62,7 @@ def aitbc_account_list(
     options: dict[str, Any] = _collect_options(
         locals(),
         flags={"fetch_all": "all"},
-        values={"rpc_url": "rpc-url", "chain_id": "chain-id", "limit": "limit", "offset": "offset", "cursor": "cursor"},
+        values={"chain_id": "chain-id", "limit": "limit", "offset": "offset", "cursor": "cursor"},
     )
     args = None
     return _aitbc_cli_read_tool(

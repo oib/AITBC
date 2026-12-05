@@ -24,7 +24,6 @@ def aitbc_market_ratings(
     service_id: Annotated[str, Field(description="The Service id.")],
     limit: Annotated[int | None, Field(description="Number of ratings to return")] = None,
     offset: Annotated[int | None, Field(description="Offset for pagination")] = None,
-    market_url: Annotated[str | None, Field(description="Override the market service URL")] = None,
     market_wallet: Annotated[str | None, Field(description="Wallet name for market payments")] = None,
     market_wallet_path: Annotated[str | None, Field(description="Direct wallet file path (overrides --wallet)")] = None,
     password_file: Annotated[
@@ -38,7 +37,7 @@ def aitbc_market_ratings(
     options: dict[str, Any] = _collect_options(
         locals(),
         flags={},
-        values={"service_id": "service-id", "limit": "limit", "offset": "offset", "market_url": "market-url"},
+        values={"service_id": "service-id", "limit": "limit", "offset": "offset"},
     )
     group_options: dict[str, Any] = _collect_options(
         locals(),

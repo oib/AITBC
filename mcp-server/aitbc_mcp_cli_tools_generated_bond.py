@@ -86,7 +86,6 @@ def aitbc_bond_appeal(
 @mcp.tool(annotations=ToolAnnotations(read_only_hint=True, open_world_hint=False))
 def aitbc_bond_challenge(
     provider_id: Annotated[str, Field(description="Provider ID.")],
-    coordinator_url: Annotated[str | None, Field(description="Coordinator URL")] = None,
     format: Annotated[Literal["table", "json"] | None, Field(description="Output format")] = None,
     role: Annotated[NodeRole | None, Field(description="Node role to query.")] = None,
     host: Annotated[str | None, Field(description="Override the host for this call.")] = None,
@@ -96,7 +95,7 @@ def aitbc_bond_challenge(
     options: dict[str, Any] = _collect_options(
         locals(),
         flags={},
-        values={"provider_id": "provider-id", "coordinator_url": "coordinator-url", "format": "format"},
+        values={"provider_id": "provider-id", "format": "format"},
     )
     args = None
     return _aitbc_cli_read_tool(
@@ -458,7 +457,6 @@ def aitbc_bond_slash(
 @mcp.tool(annotations=ToolAnnotations(read_only_hint=True, open_world_hint=False))
 def aitbc_bond_status(
     provider_id: Annotated[str, Field(description="Provider ID.")],
-    coordinator_url: Annotated[str | None, Field(description="Coordinator URL")] = None,
     format: Annotated[Literal["table", "json"] | None, Field(description="Output format")] = None,
     role: Annotated[NodeRole | None, Field(description="Node role to query.")] = None,
     host: Annotated[str | None, Field(description="Override the host for this call.")] = None,
@@ -468,7 +466,7 @@ def aitbc_bond_status(
     options: dict[str, Any] = _collect_options(
         locals(),
         flags={},
-        values={"provider_id": "provider-id", "coordinator_url": "coordinator-url", "format": "format"},
+        values={"provider_id": "provider-id", "format": "format"},
     )
     args = None
     return _aitbc_cli_read_tool(
