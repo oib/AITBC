@@ -43,6 +43,12 @@ def _merge_cli_flag_options(options: dict[str, str | None], flags: dict[str, boo
             options[cli_key] = None
 
 
+# ``aitbc ai submit --timeout`` default — keep in sync with
+# cli/aitbc_cli/commands/ai/submit.py; the MCP budget derives from it when
+# the caller leaves timeout unset (#4151).
+_AI_SUBMIT_WAIT_DEFAULT_S = 300
+
+
 def _submit_ai_job_cli_options(
     *,
     prompt: str,
@@ -249,8 +255,12 @@ def submit_ai_job(
         return _json(guard)
     # The remote subprocess budget must cover the --wait window plus submit
     # overhead, or a large --timeout silently truncates to timed_out at the
-    # _run_aitbc_cli default of 120s (#1715).
-    subprocess_timeout = timeout + 30 if (wait and timeout is not None) else 120
+    # _run_aitbc_cli default of 120s (#1715). When --wait is used without an
+    # explicit --timeout the CLI waits its own default (300s in
+    # cli/aitbc_cli/commands/ai/submit.py), so the budget must be derived
+    # from that same window — 120s cut the poll off mid-wait (#4151).
+    wait_window = timeout if timeout is not None else _AI_SUBMIT_WAIT_DEFAULT_S
+    subprocess_timeout = wait_window + 30 if wait else 120
     return _json(_run_aitbc_cli(target, "ai", "submit", None, options, "json", timeout=subprocess_timeout))
 
 
