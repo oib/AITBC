@@ -17,8 +17,9 @@ path for rows the automatic change/fee passes can never prove. Pins:
 
 from __future__ import annotations
 
+import asyncio
 import os
-from contextlib import contextmanager
+from contextlib import asynccontextmanager, contextmanager
 from datetime import UTC, datetime, timedelta
 from unittest.mock import AsyncMock
 
@@ -32,6 +33,7 @@ os.environ.setdefault("SECRET_KEY", "test-secret-key")
 pytest.importorskip("fastapi", reason="blockchain-node app dependencies not installed")
 
 from aitbc_chain.base_models import Escrow, Transaction  # noqa: E402
+from aitbc_chain.contracts.escrow_txn import EscrowBusy  # noqa: E402
 from aitbc_chain.metadata import chain_metadata  # noqa: E402
 from aitbc_chain.rpc import escrow_routes  # noqa: E402
 from aitbc_chain.rpc import escrow_routes_residue as residue  # noqa: E402
@@ -437,3 +439,69 @@ class TestResidueSettleFlow:
         assert out["success"] is False
         assert out["refund_tx_hash"] == "0xref-new"
         assert out["fee_sweep_tx_hash"] is None
+
+
+class TestResidueSettlePerJobLock:
+    """#4204 — residue-settle runs inside ``escrow_mutation``: concurrent
+    identical requests serialise on the per-job lock; the queued requests
+    re-plan under it and are refused by the pending-mempool guard (their
+    legs sit pending, not sealed) instead of each submitting a duplicate
+    set of legs."""
+
+    def _wire(self, monkeypatch, session, pending_box):
+        TestResidueSettleFlow()._wire(monkeypatch, session, custody=REMAINING)
+        import aitbc_chain.rpc.escrow_settlement_sweeper_scan as scan
+
+        # Dynamic pending view: legs the first request submits appear here,
+        # exactly as they would in the proposer mempool until they seal.
+        monkeypatch.setattr(scan, "_proposer_pending_txs", AsyncMock(side_effect=lambda: list(pending_box)))
+
+    @pytest.mark.asyncio
+    async def test_concurrent_identical_requests_submit_one_leg_set(self, session, monkeypatch):
+        _unprovable_chain(session)
+        _row(session)
+        pending_box: list[dict] = []
+        self._wire(monkeypatch, session, pending_box)
+
+        async def _submit(plan, tx_type, amount_units, recipient):
+            pending_box.append({"from": AUTHORITY, "type": tx_type})
+            return f"0x{tx_type.lower()}-new"
+
+        submit = AsyncMock(side_effect=_submit)
+        monkeypatch.setattr(residue, "_submit_residue_leg_tx", submit)
+
+        body = {"reason": "operator reviewed #3942", "buyer_change": "0.01", "fee": "0.0001"}
+        results = await asyncio.gather(
+            *[residue.residue_settle(JOB, dict(body)) for _ in range(5)],
+            return_exceptions=True,
+        )
+
+        successes = [r for r in results if isinstance(r, dict) and r.get("success")]
+        refused = [r for r in results if isinstance(r, HTTPException)]
+        assert len(successes) == 1
+        assert len(refused) == 4
+        assert all(r.status_code == 409 for r in refused)
+        # Exactly one refund + one sweep leg across all five requests.
+        assert submit.call_count == 2
+        kinds = [c.args[1] for c in submit.call_args_list]
+        assert kinds == ["ESCROW_REFUND", "ESCROW_FEE_SWEEP"]
+
+    @pytest.mark.asyncio
+    async def test_escrow_busy_maps_to_425(self, session, monkeypatch):
+        _unprovable_chain(session)
+        _row(session)
+        TestResidueSettleFlow()._wire(monkeypatch, session, custody=REMAINING)
+
+        @asynccontextmanager
+        async def _busy(*_a, **_k):
+            raise EscrowBusy(JOB)
+            yield  # pragma: no cover
+
+        monkeypatch.setattr(escrow_routes, "escrow_mutation", _busy)
+        submit = AsyncMock()
+        monkeypatch.setattr(residue, "_submit_residue_leg_tx", submit)
+
+        with pytest.raises(HTTPException) as ei:
+            await residue.residue_settle(JOB, {"reason": "r", "buyer_change": "0.01"})
+        assert ei.value.status_code == 425
+        submit.assert_not_called()
