@@ -116,3 +116,24 @@ def test_run_once_skips_unavailable_models(monkeypatch):
 def test_chain_parameter_history_not_in_specs():
     """Consensus replay data must never be purged by the API sweeper."""
     assert all("chain_parameter" not in s.module.lower() for s in ar._TABLE_SPECS)
+
+
+def test_retention_defaults_are_a_per_table_decision():
+    """#4211: live-path tables default OFF; only the HIPAA pair carries a
+    window, with consent aligned to the PHI log's 6-year retention."""
+    defaults = {spec.key: spec.default_retention_days for spec in ar._TABLE_SPECS}
+    assert defaults["PHI_ACCESS_LOG"] == 2190
+    assert defaults["CONSENT_RECORD"] == defaults["PHI_ACCESS_LOG"]
+    live_path_off = {
+        "PRICING_HISTORY",
+        "PRICING_AUDIT_LOG",
+        "REPUTATION_EVENTS",
+        "REWARD_EVENTS",
+        "MARKET_METRICS",
+        "EDGE_GPU_METRICS",
+        "AGENT_EXECUTIONS",
+        "AGENT_STEP_EXECUTIONS",
+        "JOB_RECEIPTS",
+    }
+    assert live_path_off <= set(defaults)
+    assert all(defaults[key] == 0 for key in live_path_off)

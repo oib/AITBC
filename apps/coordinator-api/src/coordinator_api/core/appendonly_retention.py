@@ -1,21 +1,33 @@
-"""Bounded retention for coordinator append-only tables (#3911 MEM-DORMANT-UNBOUNDED-1).
+"""Bounded retention for coordinator append-only tables (#3911 MEM-DORMANT-UNBOUNDED-1, #4211).
 
 A set of coordinator tables are append-only by design but had no deletion
 path: PHIAccessLog/ConsentRecord, PricingHistory/PricingAuditLog,
 ReputationEvent, RewardEvent, MarketMetric, EdgeGPUMetrics,
-AgentExecution/AgentStepExecution and JobReceipt. Dormant today, they are
-unbounded-growth landmines if wired. This sweeper deletes rows older than a
-per-table retention window in bounded batches, following the
+AgentExecution/AgentStepExecution and JobReceipt. This sweeper deletes rows
+older than a per-table retention window in bounded batches, following the
 ``AuditLogRetentionSweeper`` (#3839) pattern.
+
+Retention defaults are a deliberate per-table decision (#4211), not a
+blanket "dormant today" premise — most of these tables have live write
+paths today, so their purge defaults are OFF (``0``) until an owner sets a
+window per table via ``COORDINATOR_RETENTION_<KEY>_DAYS``:
+
+* ``JOB_RECEIPTS`` — written on every job completion; live.
+* ``REPUTATION_EVENTS`` — the durable audit trail per #3863; kept
+  indefinitely until a window is decided.
+* ``REWARD_EVENTS``, ``MARKET_METRICS``, ``EDGE_GPU_METRICS``,
+  ``AGENT_EXECUTIONS``, ``AGENT_STEP_EXECUTIONS``,
+  ``PRICING_HISTORY``, ``PRICING_AUDIT_LOG`` — live write paths (mounted
+  routers / collectors); off pending an owner decision.
+* ``PHI_ACCESS_LOG`` / ``CONSENT_RECORD`` — the only tables with an
+  active window: HIPAA-style 6-year access-log retention, and consent kept
+  the same 6 years after expiry so the consent record never expires before
+  the access log it governs. Set the env var to 0 to disable a purge —
+  that is a compliance decision, not a code default.
 
 ``ChainParameterHistory`` is deliberately NOT covered: it is consensus
 replay data — a node replaying history must see the parameter value in
 force at each height, so it is archived with the chain, not purged here.
-
-Compliance note: PHIAccessLog defaults to a 6-year window (HIPAA-style
-access-log retention); set ``COORDINATOR_RETENTION_PHI_ACCESS_LOG_DAYS=0``
-to disable its purge entirely — that is a compliance decision, not a
-code default.
 """
 
 from __future__ import annotations
@@ -78,7 +90,10 @@ class _TableSpec:
     require_timestamp_nonnull: bool = False
 
 
-# (key, module, model, timestamp column, default retention days)
+# Retention defaults are per-table decisions (#4211): 0 disables the purge
+# until an owner sets COORDINATOR_RETENTION_<KEY>_DAYS. Only the HIPAA
+# tables carry an active window — every other table has a live write path
+# today, so deleting on a guessed window was the bug.
 _TABLE_SPECS: tuple[_TableSpec, ...] = (
     _TableSpec(
         "PHI_ACCESS_LOG",
@@ -92,7 +107,7 @@ _TABLE_SPECS: tuple[_TableSpec, ...] = (
         "coordinator_api.contexts.compliance.hipaa",
         "ConsentRecord",
         "expires_at",
-        365,
+        2190,  # aligned with the PHI log window — consent outlives its access log
         require_timestamp_nonnull=True,  # only consent that actually expired
     ),
     _TableSpec(
@@ -100,63 +115,63 @@ _TABLE_SPECS: tuple[_TableSpec, ...] = (
         "coordinator_api.contexts.trading.domain.pricing_models",
         "PricingHistory",
         "timestamp",
-        365,
+        0,  # live via the trading router — off until an owner sets a window
     ),
     _TableSpec(
         "PRICING_AUDIT_LOG",
         "coordinator_api.contexts.trading.domain.pricing_models",
         "PricingAuditLog",
         "timestamp",
-        730,  # audit trail — keep longer than the data it describes
+        0,  # audit trail on a live path — off until an owner sets a window
     ),
     _TableSpec(
         "REPUTATION_EVENTS",
         "coordinator_api.contexts.reputation.domain.reputation",
         "ReputationEvent",
         "occurred_at",
-        365,
+        0,  # durable audit trail (#3863) — kept until an owner sets a window
     ),
     _TableSpec(
         "REWARD_EVENTS",
         "coordinator_api.contexts.rewards.domain.rewards",
         "RewardEvent",
         "occurred_at",
-        730,
+        0,  # live via the rewards router — off until an owner sets a window
     ),
     _TableSpec(
         "MARKET_METRICS",
         "coordinator_api.contexts.analytics.domain.analytics",
         "MarketMetric",
         "recorded_at",
-        90,
+        0,  # live via the analytics collectors — off until an owner sets a window
     ),
     _TableSpec(
         "EDGE_GPU_METRICS",
         "coordinator_api.contexts.edge_gpu.domain.gpu_models",
         "EdgeGPUMetrics",
         "timestamp",
-        30,  # high-frequency telemetry
+        0,  # POST /metrics is live — off until an owner sets a window
     ),
     _TableSpec(
         "AGENT_EXECUTIONS",
         "coordinator_api.contexts.agent_coordination.domain.agent",
         "AgentExecution",
         "created_at",
-        180,
+        0,  # live via the agent orchestrator — off until an owner sets a window
     ),
     _TableSpec(
         "AGENT_STEP_EXECUTIONS",
         "coordinator_api.contexts.agent_coordination.domain.agent",
         "AgentStepExecution",
         "created_at",
-        180,
+        0,  # live via the agent orchestrator — off until an owner sets a window
     ),
     _TableSpec(
         "JOB_RECEIPTS",
         "coordinator_api.contexts.infrastructure.domain.job_receipt",
         "JobReceipt",
         "created_at",
-        365,
+        0,  # written on every job completion — off until an owner sets a window
     ),
 )
 
