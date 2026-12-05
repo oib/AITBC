@@ -235,6 +235,8 @@ class ChainManager:
         try:
             await self._add_chain_to_node(node_id, chain_info)
             return True
+        except NotImplementedError:
+            raise
         except _NODE_CALL_ERRORS as e:
             logger.error("Error adding chain to node: %s", e)
             return False
@@ -258,6 +260,8 @@ class ChainManager:
         try:
             await self._remove_chain_from_node(node_id, chain_id)
             return True
+        except NotImplementedError:
+            raise
         except _NODE_CALL_ERRORS as e:
             logger.error("Error removing chain from node: %s", e)
             return False
@@ -425,7 +429,10 @@ class ChainManager:
 
         try:
             async with NodeClient(node_config) as client:
-                chain_id = await client.create_chain(genesis_block.dict())
+                # mode="json" serializes datetime fields (e.g. timestamp) to
+                # ISO strings — plain .dict() leaves datetime objects that
+                # crash httpx's json encoder client-side (#4128).
+                chain_id = await client.create_chain(genesis_block.model_dump(mode="json"))
                 logger.info("Successfully created chain %s on node %s", chain_id, node_id)
         except _NODE_CALL_ERRORS as e:
             logger.error("Error creating chain on node %s: %s", node_id, e)
@@ -463,14 +470,25 @@ class ChainManager:
             raise
 
     async def _add_chain_to_node(self, node_id: str, chain_info: ChainInfo) -> None:
-        """Add a chain to a specific node"""
-        # This would actually add the chain to the node
-        logger.info("Adding chain %s to node %s", chain_info.id, node_id)
+        """Attach an existing chain to a node.
+
+        #4128: no node endpoint exists to attach a hosted chain — the
+        previous stub only logged and the caller reported success. Fail
+        clearly, same convention as #2534.
+        """
+        raise NotImplementedError(
+            f"blockchain add is not implemented: no node endpoint exists to attach chain {chain_info.id!r} to node {node_id!r}"
+        )
 
     async def _remove_chain_from_node(self, node_id: str, chain_id: str) -> None:
-        """Remove a chain from a specific node"""
-        # This would actually remove the chain from the node
-        logger.info("Removing chain %s from node %s", chain_id, node_id)
+        """Detach a chain from a node.
+
+        #4128: same stub class as _add_chain_to_node — no node endpoint
+        exists; fail clearly.
+        """
+        raise NotImplementedError(
+            f"blockchain remove is not implemented: no node endpoint exists to detach chain {chain_id!r} from node {node_id!r}"
+        )
 
     async def _find_alternative_node(self, chain_id: str, exclude_node: str) -> str | None:
         """Find an alternative node for a chain"""
