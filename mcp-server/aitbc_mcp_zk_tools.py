@@ -16,6 +16,12 @@ from aitbc_mcp_server import (
 )
 
 
+# Mirrors RECEIPT_ONLY_CIRCUITS in the coordinator's zk_proofs router (#4166):
+# receipt proofs are refused on /zk/verify because a bare `verified: true`
+# there binds nothing to stored job state.
+_RECEIPT_ONLY_CIRCUITS = frozenset({"receipt_model", "receipt_public"})
+
+
 def _call_zk(
     role: str | None,
     host: str | None,
@@ -125,9 +131,15 @@ def verify_zk_proof(
         Field(description="Public signals used when generating the proof."),
     ],
     circuit_name: Annotated[
-        str | None,
-        Field(description="Circuit to verify against (uses proof metadata if omitted)."),
-    ] = None,
+        str,
+        Field(
+            description=(
+                "Non-receipt circuit to verify against (the coordinator picks the "
+                "verification key from this name). Receipt circuits are refused — "
+                "use verify_zk_job_receipt for those."
+            )
+        ),
+    ],
     role: Annotated[
         NodeRole | None,
         Field(description="Node role to query."),
@@ -137,13 +149,29 @@ def verify_zk_proof(
         Field(description="Override the host for this call."),
     ] = None,
 ) -> str:
-    """Verify a ZK proof against the coordinator's verification key."""
+    """Verify a ZK proof against the coordinator's verification key.
+
+    ``verified: true`` means the proof is cryptographically valid for the
+    caller-supplied public signals — it is not evidence that a real job was
+    computed correctly. Receipt proofs must go through
+    ``verify_zk_job_receipt``, which binds the signals to stored job state;
+    the coordinator refuses the receipt circuit names on this route.
+    """
+    if circuit_name in _RECEIPT_ONLY_CIRCUITS:
+        return _json(
+            {
+                "error": (
+                    f"circuit '{circuit_name}' is a receipt circuit — the coordinator "
+                    "refuses it on /zk/verify. Use verify_zk_job_receipt, which binds "
+                    "the proof to server-derived signals from stored job state."
+                )
+            }
+        )
     body: dict[str, Any] = {
         "proof": proof,
         "public_signals": public_signals,
+        "circuit_name": circuit_name,
     }
-    if circuit_name:
-        body["circuit_name"] = circuit_name
     return _json(_call_zk(role, host, "v1/zk/verify", method="POST", body=body, timeout=120))
 
 
