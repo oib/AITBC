@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import logging
 from datetime import UTC, datetime, timedelta
 from decimal import Decimal
 
@@ -10,6 +11,8 @@ from sqlalchemy import case, select, update
 from sqlmodel import Session, col
 
 from ..domain.grant import GrantMilestone, GrantProposal, GrantStatus, MilestoneStatus
+
+logger = logging.getLogger(__name__)
 
 
 def _to_decimal(value: Decimal | str | float | int | None) -> Decimal:
@@ -340,3 +343,189 @@ class GrantService:
             if fresh_grant is not None and fresh_grant.status not in {GrantStatus.APPROVED, GrantStatus.ACTIVE}:
                 raise ValueError("Grant is not approved")
             raise ValueError("disbursement exceeds the approved balance")
+
+    # ------------------------------------------------------------------
+    # #4171: on-chain payout path. The HTTP route reserves the milestone
+    # (APPROVED -> DISBURSING) plus grant headroom, submits the treasury
+    # TRANSFER, and only then marks PAID — see grant_payout.py.
+    # ------------------------------------------------------------------
+
+    def claim_milestone_for_payout(self, grant_id: str, milestone_id: str) -> tuple[GrantProposal, GrantMilestone]:
+        """Atomically reserve a milestone for on-chain disbursement.
+
+        One transaction flips the milestone APPROVED -> DISBURSING and
+        reserves ``milestone.amount`` of the grant's approved headroom in
+        ``payout_reserved_amount`` — committed *before* the chain submit so
+        a crash cannot leave an unpayable reservation or allow a second
+        disburse to spend the same headroom. Returns (grant, milestone)."""
+        grant, milestone, amount = self._validate_milestone_for_payout(grant_id, milestone_id)
+        now = _utc_now()
+        milestone_claim = self.session.execute(
+            update(GrantMilestone)
+            .where(
+                col(GrantMilestone.id) == milestone_id,
+                col(GrantMilestone.status) == MilestoneStatus.APPROVED,
+            )
+            .values(status=MilestoneStatus.DISBURSING, updated_at=now)
+            .execution_options(synchronize_session=False)
+        )
+        if getattr(milestone_claim, "rowcount", 0) != 1:
+            self.session.rollback()
+            raise ValueError("Milestone is not approved for disbursement")
+        reserve = self.session.execute(
+            update(GrantProposal)
+            .where(
+                col(GrantProposal.id) == grant_id,
+                col(GrantProposal.status).in_([GrantStatus.APPROVED, GrantStatus.ACTIVE]),
+                col(GrantProposal.approved_amount)
+                - col(GrantProposal.disbursed_amount)
+                - col(GrantProposal.payout_reserved_amount)
+                >= amount,
+            )
+            .values(payout_reserved_amount=col(GrantProposal.payout_reserved_amount) + amount, updated_at=now)
+            .execution_options(synchronize_session=False)
+        )
+        if getattr(reserve, "rowcount", 0) != 1:
+            self.session.rollback()
+            raise ValueError("disbursement exceeds the approved balance")
+        self.session.commit()
+        self.session.refresh(grant)
+        self.session.refresh(milestone)
+        return grant, milestone
+
+    def _validate_milestone_for_payout(
+        self, grant_id: str, milestone_id: str
+    ) -> tuple[GrantProposal, GrantMilestone, Decimal]:
+        """Read-side checks for the payout reservation; the CAS UPDATEs in
+        ``claim_milestone_for_payout`` remain the atomic guard."""
+        grant = self.get_grant(grant_id)
+        if not grant:
+            raise ValueError("Grant not found")
+        if grant.status not in {GrantStatus.APPROVED, GrantStatus.ACTIVE}:
+            raise ValueError("Grant is not approved")
+        milestone = self.session.get(GrantMilestone, milestone_id)
+        if not milestone or milestone.grant_id != grant.id:
+            raise ValueError("Milestone not found")
+        if milestone.status == MilestoneStatus.PAID:
+            raise ValueError("Milestone already paid")
+        if milestone.status == MilestoneStatus.DISBURSING:
+            raise ValueError("Milestone disbursement already in flight")
+        if milestone.status != MilestoneStatus.APPROVED:
+            raise ValueError("Milestone is not approved for disbursement")
+        amount = milestone.amount
+        if amount <= 0:
+            raise ValueError("disbursement amount must be positive")
+        headroom = grant.approved_amount - grant.disbursed_amount - grant.payout_reserved_amount
+        if headroom < amount:
+            raise ValueError("disbursement exceeds the approved balance")
+        return grant, milestone, amount
+
+    def complete_milestone_disburse(
+        self,
+        grant_id: str,
+        milestone_id: str,
+        *,
+        tx_hash: str,
+        payout: dict,
+    ) -> GrantProposal:
+        """Mark a sealed payout PAID and move the grant counters.
+
+        Runs only after ``wait_for_seal`` confirmed the transfer. The
+        milestone's ``evidence.disbursement`` records the tx hash, treasury,
+        recipient and unit amount; the grant CAS converts the reservation
+        into ``disbursed_amount``. If the grant row can no longer take the
+        CAS (e.g. cancelled mid-flight) the milestone still flips PAID —
+        the money moved — and the reserved headroom is released with a
+        loud log for operator reconciliation."""
+        milestone = self.session.get(GrantMilestone, milestone_id)
+        if milestone is None or milestone.status != MilestoneStatus.DISBURSING:
+            raise ValueError("Milestone is not awaiting disbursement")
+        now = _utc_now()
+        evidence = dict(milestone.evidence) if isinstance(milestone.evidence, dict) else {}
+        evidence["disbursement"] = {**payout, "tx_hash": tx_hash, "sealed_at": now.isoformat()}
+        milestone.status = MilestoneStatus.PAID
+        milestone.completed_at = now
+        milestone.evidence = evidence
+        milestone.updated_at = now
+        amount = milestone.amount
+        self.session.add(milestone)
+        claim = self.session.execute(
+            update(GrantProposal)
+            .where(
+                col(GrantProposal.id) == grant_id,
+                col(GrantProposal.status).in_([GrantStatus.APPROVED, GrantStatus.ACTIVE]),
+                col(GrantProposal.approved_amount) - col(GrantProposal.disbursed_amount) >= amount,
+            )
+            .values(
+                disbursed_amount=col(GrantProposal.disbursed_amount) + amount,
+                payout_reserved_amount=col(GrantProposal.payout_reserved_amount) - amount,
+                status=case(
+                    (
+                        col(GrantProposal.disbursed_amount) + amount >= col(GrantProposal.approved_amount),
+                        GrantStatus.COMPLETED.name,
+                    ),
+                    else_=GrantStatus.ACTIVE.name,
+                ),
+                executed_at=now,
+                updated_at=now,
+            )
+            .execution_options(synchronize_session=False)
+        )
+        if getattr(claim, "rowcount", 0) != 1:
+            # Money moved on-chain; the milestone PAID flip is the truthful
+            # record. Release the reservation headroom unconditionally and
+            # leave disbursed_amount untouched for operator reconciliation.
+            logger.error(
+                "Grant %s payout %s sealed but grant CAS failed; releasing reservation for reconciliation",
+                grant_id,
+                tx_hash,
+            )
+            self.session.execute(
+                update(GrantProposal)
+                .where(col(GrantProposal.id) == grant_id)
+                .values(
+                    payout_reserved_amount=col(GrantProposal.payout_reserved_amount) - amount,
+                    updated_at=now,
+                )
+                .execution_options(synchronize_session=False)
+            )
+        self.session.commit()
+        grant = self.session.get(GrantProposal, grant_id)
+        if grant is None:
+            raise ValueError("Grant not found")
+        return grant
+
+    def record_milestone_payout_pending(self, milestone_id: str, *, tx_hash: str, payout: dict) -> None:
+        """Record a submitted-but-unsealed transfer on a DISBURSING milestone.
+
+        The reservation (milestone state + grant headroom) stays — the tx may
+        still seal, and releasing it would let a retry double-pay. The hash
+        in ``evidence.disbursement`` is what reconciliation checks on-chain."""
+        milestone = self.session.get(GrantMilestone, milestone_id)
+        if milestone is None or milestone.status != MilestoneStatus.DISBURSING:
+            raise ValueError("Milestone is not awaiting disbursement")
+        evidence = dict(milestone.evidence) if isinstance(milestone.evidence, dict) else {}
+        evidence["disbursement"] = {**payout, "tx_hash": tx_hash, "state": "submitted"}
+        milestone.evidence = evidence
+        milestone.updated_at = _utc_now()
+        self.session.add(milestone)
+        self.session.commit()
+
+    def release_milestone_payout(self, grant_id: str, milestone_id: str) -> None:
+        """Release a DISBURSING reservation back to APPROVED — only called
+        when the submit leg provably never reached the chain (no tx hash)."""
+        milestone = self.session.get(GrantMilestone, milestone_id)
+        if milestone is not None and milestone.status == MilestoneStatus.DISBURSING:
+            milestone.status = MilestoneStatus.APPROVED
+            milestone.updated_at = _utc_now()
+            self.session.add(milestone)
+            self.session.execute(
+                update(GrantProposal)
+                .where(col(GrantProposal.id) == grant_id)
+                .values(
+                    payout_reserved_amount=col(GrantProposal.payout_reserved_amount) - milestone.amount,
+                    updated_at=_utc_now(),
+                )
+                .execution_options(synchronize_session=False)
+            )
+            self.session.commit()

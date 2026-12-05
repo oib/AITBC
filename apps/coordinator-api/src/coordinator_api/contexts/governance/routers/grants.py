@@ -24,7 +24,9 @@ from ..schemas.grant import (
 from ....auth import AdminDep, AuthDep
 from ..domain.governance import effective_voting_power
 from ..services.governance_service import GovernanceService
+from ..services.grant_payout import GrantPayoutError, GrantPayoutService
 from ..services.grant_service import GrantService
+from ...developer.domain.developer import Developer
 
 router = APIRouter(prefix="/grants", tags=["grants"])
 
@@ -32,6 +34,11 @@ router = APIRouter(prefix="/grants", tags=["grants"])
 def get_grant_service(session: Annotated[Session, Depends(get_session)]) -> GrantService:
     """Inject the grant service."""
     return GrantService(session)
+
+
+def get_grant_payout_service() -> GrantPayoutService:
+    """Inject the treasury payout service (#4171)."""
+    return GrantPayoutService()
 
 
 @router.post("", response_model=GrantProposalResponse, status_code=201)
@@ -203,24 +210,94 @@ async def vote_grant(
 @router.post(
     "/{grant_id}/disburse",
     response_model=GrantProposalResponse,
-    responses={501: {"description": "Disbursement is not wired to a payout yet (#2677)"}},
+    responses={
+        501: {"description": "Grant treasury payout is not configured"},
+        502: {"description": "The on-chain payout submit failed"},
+        504: {"description": "Payout submitted but not sealed within the wait window"},
+    },
 )
 @rate_limit(rate=20, per=60)
-def disburse_grant(
+async def disburse_grant(
     request: Request,
     grant_id: str,
     body: GrantDisburseRequest,
     service: Annotated[GrantService, Depends(get_grant_service)],
+    payout: Annotated[GrantPayoutService, Depends(get_grant_payout_service)],
     user: AdminDep,
 ) -> GrantProposal:
-    """Disburse funds for a grant or milestone."""
-    # #2677: GrantService.disburse only moves DB counters — no AIT leaves a
-    # treasury account, yet the route used to answer 200 with status
-    # COMPLETED/executed_at, claiming a payout that never happened. Refuse
-    # honestly until a real transfer path (treasury source + recipient
-    # resolution + tx hash recording) is wired; the service's accounting
-    # primitives stay for that work.
-    raise HTTPException(
-        status_code=501,
-        detail="grant disbursement is not yet wired to a payout — refusing rather than record a disbursement that moves no funds",
-    )
+    """Disburse funds for a grant milestone via a treasury-signed TRANSFER.
+
+    #4171: the milestone is reserved (APPROVED -> DISBURSING) and the grant
+    headroom claimed *before* the chain submit; the milestone only flips
+    PAID after the transfer seals. A submitted-but-unsealed transfer keeps
+    the DISBURSING reservation with its tx hash in ``evidence.disbursement``
+    — reconcile on-chain before any retry."""
+    if not body.milestone_id:
+        raise HTTPException(
+            status_code=400,
+            detail="milestone_id is required for on-chain disbursement — grant-level payouts have no reservation row",
+        )
+    grant = await run_in_threadpool(service.get_grant, grant_id)
+    if not grant:
+        raise HTTPException(status_code=404, detail="Grant not found")
+    developer = await run_in_threadpool(service.session.get, Developer, grant.developer_id)
+    if developer is None or not developer.wallet_address:
+        raise HTTPException(status_code=400, detail="Grantee has no registered wallet address")
+    if not payout.configured:
+        raise HTTPException(
+            status_code=501,
+            detail="grant treasury payout is not configured (GRANT_TREASURY_ADDRESS/GRANT_TREASURY_PRIVATE_KEY)",
+        )
+    try:
+        grant, milestone = await run_in_threadpool(service.claim_milestone_for_payout, grant_id, body.milestone_id)
+    except ValueError as e:
+        raise HTTPException(status_code=400, detail=str(e)) from e
+
+    payout_meta = {
+        "treasury": payout.treasury_address,
+        "recipient": developer.wallet_address,
+        "amount_ait": str(milestone.amount),
+    }
+    try:
+        tx_hash = await payout.submit_transfer(
+            to_address=developer.wallet_address,
+            amount_ait=milestone.amount,
+            grant_id=grant_id,
+            milestone_id=milestone.id,
+        )
+    except GrantPayoutError as exc:
+        # The submit response may have been lost after the tx reached the
+        # mempool — reconcile against the chain before releasing the
+        # reservation, or a retry could double-pay.
+        found = await payout.find_submitted_transfer(
+            to_address=developer.wallet_address,
+            amount_ait=milestone.amount,
+            milestone_id=milestone.id,
+        )
+        if found is None:
+            await run_in_threadpool(service.release_milestone_payout, grant_id, milestone.id)
+            raise HTTPException(status_code=502, detail=f"grant payout submit failed: {exc}") from exc
+        logger = logging.getLogger(__name__)
+        logger.warning("Grant payout submit response lost for milestone %s; recovered tx %s from chain", milestone.id, found)
+        tx_hash = found
+
+    if not await payout.wait_for_seal(tx_hash):
+        await run_in_threadpool(service.record_milestone_payout_pending, milestone.id, tx_hash=tx_hash, payout=payout_meta)
+        raise HTTPException(
+            status_code=504,
+            detail=(
+                f"grant payout {tx_hash} submitted but not sealed within the wait window; "
+                "milestone stays DISBURSING — reconcile the tx on-chain before retrying"
+            ),
+        )
+
+    try:
+        return await run_in_threadpool(
+            service.complete_milestone_disburse,
+            grant_id,
+            milestone.id,
+            tx_hash=tx_hash,
+            payout=payout_meta,
+        )
+    except ValueError as e:
+        raise HTTPException(status_code=409, detail=str(e)) from e

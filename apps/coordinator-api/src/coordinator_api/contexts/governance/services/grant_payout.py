@@ -1,0 +1,331 @@
+"""Treasury-signed on-chain payout for DAO grant disbursements (#4171).
+
+``GrantService.disburse`` only moves DB counters; this service is the leg
+that makes ``POST /v1/grants/{id}/disburse`` move real AIT: it signs a
+``TRANSFER`` from the configured treasury account to the grantee's registered
+wallet and waits for the transaction to seal before the caller is allowed to
+mark the milestone PAID.
+
+Configuration (all fail-closed — unset means disburse refuses, never a
+silent accounting-only payout):
+
+- ``GRANT_TREASURY_ADDRESS`` — EVM-style address of the funded treasury
+  account. Validated strictly; a malformed value raises at service init.
+- ``GRANT_TREASURY_PRIVATE_KEY`` — key for that account, resolved via
+  ``aitbc.utils.resolve_secret`` (env or secret file). At init the derived
+  address must match ``GRANT_TREASURY_ADDRESS`` or the key is dropped and
+  every payout fails safe (same pattern as ``BOND_SLASH_PRIVATE_KEY``).
+- ``GRANT_DISBURSE_TX_FEE`` — fee in compute-units (default 36).
+- ``GRANT_DISBURSE_SEAL_WAIT_SECONDS`` / ``GRANT_DISBURSE_SEAL_POLL_SECONDS``
+  — bounded seal probe (defaults 45s / 2s).
+"""
+
+from __future__ import annotations
+
+import asyncio
+import json
+import os
+from decimal import Decimal
+from typing import Any
+
+from aitbc.aitbc_logging import get_logger
+from aitbc.crypto.signature_recovery import canonical_address
+from aitbc.exceptions import AITBCError, NetworkError
+from aitbc.network import AITBCHTTPClient
+from aitbc.utils.chain_id import resolve_chain_id
+from aitbc.utils.units import ait_to_units
+
+from ....config import settings
+from ....utils.rpc_parse import parse_account_nonce
+
+logger = get_logger(__name__)
+
+_MEMPOOL_PROBE_LIMIT = 100
+DEFAULT_TX_FEE = 36
+DEFAULT_SEAL_WAIT_SECONDS = 45.0
+DEFAULT_SEAL_POLL_SECONDS = 2.0
+
+# Process-wide nonce cache, same scheme as bond_slashing: the chain nonce is
+# the floor, the cached counter only ever moves forward, and a nonce refusal
+# resets it so the retry re-reads chain + mempool.
+_payout_nonce: int | None = None
+_payout_nonce_lock = asyncio.Lock()
+
+
+class GrantPayoutError(RuntimeError):
+    """The on-chain payout leg failed; the milestone reservation is released."""
+
+
+class GrantPayoutNotConfigured(GrantPayoutError):
+    """Treasury key/address is not configured — disburse must refuse."""
+
+
+class GrantPayoutSubmittedUnsealed(GrantPayoutError):
+    """The transfer was accepted into the mempool but did not confirm inside
+    the bounded seal window. The tx hash is recorded on the milestone; the
+    reservation stays DISBURSING — never release it to APPROVED, the tx may
+    still land and a retry would double-pay."""
+
+    def __init__(self, tx_hash: str) -> None:
+        super().__init__(f"grant payout {tx_hash} submitted but not sealed within the wait window")
+        self.tx_hash = tx_hash
+
+
+def _env_evm_address(name: str) -> str:
+    """Read an EVM address from the environment, strictly validated (mirrors
+    bond_slashing._env_evm_address — a malformed value must fail loudly at
+    the config boundary, not compare-fail silently downstream)."""
+    raw = os.getenv(name, "").strip()
+    if not raw:
+        return ""
+    return canonical_address(raw, strict=True)
+
+
+def _is_nonce_refusal(exc: Exception) -> bool:
+    s = str(exc).lower()
+    return "nonce slot" in s or "invalid nonce" in s
+
+
+class GrantPayoutService:
+    """Submit treasury-signed TRANSFER payouts for grant milestones."""
+
+    def __init__(self) -> None:
+        self.treasury_address = _env_evm_address("GRANT_TREASURY_ADDRESS")
+        from aitbc.utils import resolve_secret
+
+        self.treasury_private_key = self._validated_key(resolve_secret("GRANT_TREASURY_PRIVATE_KEY"), self.treasury_address)
+        self.blockchain_rpc_url = settings.blockchain_rpc_url
+        self.chain_id = resolve_chain_id()
+        self.tx_fee = int(os.getenv("GRANT_DISBURSE_TX_FEE", str(DEFAULT_TX_FEE)))
+        self.seal_wait_seconds = float(os.getenv("GRANT_DISBURSE_SEAL_WAIT_SECONDS", str(DEFAULT_SEAL_WAIT_SECONDS)))
+        self.seal_poll_seconds = float(os.getenv("GRANT_DISBURSE_SEAL_POLL_SECONDS", str(DEFAULT_SEAL_POLL_SECONDS)))
+
+    @property
+    def configured(self) -> bool:
+        return bool(self.treasury_address and self.treasury_private_key)
+
+    @staticmethod
+    def _validated_key(private_key: str, authority: str) -> str:
+        """Return the key only if it controls the configured treasury address;
+        a mismatched key makes every payout fail-safe and logs the mismatch."""
+        if not private_key or not authority:
+            return private_key
+        from eth_account import Account  # function-local: keeps the coincurve/eth-keys chain out of the import graph
+
+        try:
+            derived = Account.from_key(private_key).address
+        except (TypeError, ValueError) as exc:
+            logger.error("GRANT_TREASURY_PRIVATE_KEY is not a valid private key: %s", exc)
+            return ""
+        if derived.lower() != authority.lower():
+            logger.error(
+                "GRANT_TREASURY_PRIVATE_KEY does not match GRANT_TREASURY_ADDRESS: derived %s, expected %s",
+                derived,
+                authority,
+            )
+            return ""
+        return private_key
+
+    # ------------------------------------------------------------------
+    # Payout
+    # ------------------------------------------------------------------
+
+    async def submit_transfer(
+        self,
+        *,
+        to_address: str,
+        amount_ait: Decimal,
+        grant_id: str,
+        milestone_id: str,
+    ) -> str:
+        """Sign and submit a treasury TRANSFER; returns the tx hash.
+
+        Raises GrantPayoutNotConfigured when the treasury is unset and
+        GrantPayoutError on transport/admission failures. The tx payload
+        carries grant_id/milestone_id so a lost submit response can be
+        reconciled against the chain (``find_submitted_transfer``).
+        """
+        if not self.configured:
+            raise GrantPayoutNotConfigured("grant treasury payout is not configured")
+        try:
+            recipient = canonical_address(to_address, strict=True)
+        except (TypeError, ValueError) as exc:
+            raise GrantPayoutError(f"grantee wallet address is invalid: {exc}") from exc
+        units = ait_to_units(amount_ait)
+        tx = self._build_transfer_tx(recipient, units, grant_id, milestone_id)
+        return await self._submit_with_nonce_retry(tx)
+
+    async def find_submitted_transfer(
+        self,
+        *,
+        to_address: str,
+        amount_ait: Decimal,
+        milestone_id: str,
+    ) -> str | None:
+        """Best-effort reconcile after a lost submit response: look for a
+        recent treasury TRANSFER to this recipient whose payload names this
+        milestone. Returns the tx hash or None — never raises."""
+        try:
+            recipient = canonical_address(to_address, strict=True)
+        except (TypeError, ValueError):
+            return None
+        units = ait_to_units(amount_ait)
+        client = AITBCHTTPClient(timeout=5.0)
+        try:
+            # /rpc/transactions returns a bare list — get_json's union return
+            # is the honest type (client.get is annotated dict-only).
+            rows = client.get_json(
+                f"{self.blockchain_rpc_url}/rpc/transactions",
+                params={
+                    "transaction_type": "TRANSFER",
+                    "sender": self.treasury_address,
+                    "recipient": recipient,
+                    "limit": "20",
+                    "chain_id": self.chain_id,
+                },
+            )
+        except (AITBCError, TypeError, ValueError) as exc:
+            logger.warning("Grant payout reconcile probe failed: %s", exc)
+            return None
+        if not isinstance(rows, list):
+            return None
+        for row in rows:
+            if not isinstance(row, dict):
+                continue
+            payload = row.get("payload") or {}
+            if (
+                isinstance(payload, dict)
+                and payload.get("milestone_id") == milestone_id
+                and payload.get("amount") == units
+                and (row.get("tx_hash") or row.get("transaction_hash"))
+            ):
+                return str(row.get("tx_hash") or row.get("transaction_hash"))
+        return None
+
+    async def wait_for_seal(self, tx_hash: str) -> bool:
+        """Poll ``GET /rpc/transaction/{hash}`` until the tx is confirmed in a
+        block (same bar as the payments escrow seal probe: status confirmed +
+        non-null block_height). Probe failures count as unsealed — bounded by
+        ``seal_wait_seconds``."""
+        client = AITBCHTTPClient(timeout=5.0)
+        loop = asyncio.get_running_loop()
+        deadline = loop.time() + self.seal_wait_seconds
+        while True:
+            try:
+                row = client.get(f"{self.blockchain_rpc_url}/rpc/transaction/{tx_hash}?chain_id={self.chain_id}")
+            except (AITBCError, TypeError, ValueError) as exc:
+                logger.warning("Grant payout seal probe failed for %s: %s", tx_hash, exc)
+                row = None
+            if isinstance(row, dict) and row.get("status") == "confirmed" and row.get("block_height") is not None:
+                return True
+            if loop.time() >= deadline:
+                logger.warning("Grant payout %s did not seal within %.0fs", tx_hash, self.seal_wait_seconds)
+                return False
+            await asyncio.sleep(self.seal_poll_seconds)
+
+    # ------------------------------------------------------------------
+    # Signing / nonce / submit — mirrors bond_slashing.py
+    # ------------------------------------------------------------------
+
+    def _build_transfer_tx(self, recipient: str, units: int, grant_id: str, milestone_id: str) -> dict[str, Any]:
+        return {
+            "from": self.treasury_address,
+            "to": recipient,
+            "amount": units,
+            "fee": self.tx_fee,
+            "nonce": 0,
+            "type": "TRANSFER",
+            "chain_id": self.chain_id,
+            "payload": {
+                "to": recipient,
+                "amount": units,
+                "grant_id": grant_id,
+                "milestone_id": milestone_id,
+            },
+        }
+
+    async def _submit_with_nonce_retry(self, tx: dict[str, Any]) -> str:
+        global _payout_nonce
+        last_exc: Exception | None = None
+        for attempt in (0, 1):
+            tx["nonce"] = await self._get_nonce(self.treasury_address)
+            signed = self._sign_tx(tx)
+            try:
+                return await self._submit_tx(tx, signed)
+            except NetworkError as exc:
+                last_exc = exc
+                if not _is_nonce_refusal(exc):
+                    raise GrantPayoutError(f"grant payout submit failed: {exc}") from exc
+                if attempt == 1:
+                    raise GrantPayoutError(f"grant payout refused on nonce twice: {exc}") from exc
+                logger.warning("Grant payout nonce %s refused; re-reading chain+mempool and retrying once", tx["nonce"])
+                async with _payout_nonce_lock:
+                    _payout_nonce = None
+        raise GrantPayoutError(f"grant payout submit failed: {last_exc}")
+
+    def _sign_tx(self, tx: dict[str, Any]) -> str:
+        from aitbc.crypto.crypto import sign_transaction_hash
+        from eth_utils import keccak
+
+        tx_for_sign = {k: v for k, v in tx.items() if k != "signature"}
+        canonical = json.dumps(tx_for_sign, sort_keys=True, separators=(",", ":")).encode()
+        signing_hash = "0x" + keccak(canonical).hex()
+        return sign_transaction_hash(signing_hash, self.treasury_private_key)
+
+    async def _submit_tx(self, tx: dict[str, Any], signature: str) -> str:
+        client = AITBCHTTPClient(timeout=10.0)
+        body = {**tx, "signature": signature}
+        result = await asyncio.to_thread(client.post, f"{self.blockchain_rpc_url}/rpc/transaction", json=body)
+        if not isinstance(result, dict) or result.get("success") is False:
+            raise GrantPayoutError(f"grant payout submit rejected: {result}")
+        tx_hash = result.get("transaction_hash") or result.get("tx_hash")
+        if not tx_hash:
+            raise GrantPayoutError(f"grant payout submit returned no transaction hash: {result}")
+        return str(tx_hash)
+
+    async def _get_nonce(self, address: str) -> int:
+        global _payout_nonce
+        chain_nonce: int | None = None
+        try:
+            client = AITBCHTTPClient(timeout=5.0)
+            row = await asyncio.to_thread(client.get, f"{self.blockchain_rpc_url}/rpc/account/{address}")
+            chain_nonce = parse_account_nonce(row)
+        except (AITBCError, TypeError, ValueError) as exc:
+            logger.warning("Failed to fetch grant treasury nonce for %s: %s", address, exc)
+
+        pending = await asyncio.to_thread(self._pending_mempool_nonce, address)
+        if pending is not None:
+            chain_nonce = pending if chain_nonce is None else max(chain_nonce, pending)
+
+        if chain_nonce is None:
+            raise GrantPayoutError(
+                f"could not establish grant treasury nonce for {address}: "
+                "account nonce read and mempool probe both unavailable"
+            )
+
+        async with _payout_nonce_lock:
+            if _payout_nonce is None or chain_nonce > _payout_nonce:
+                _payout_nonce = chain_nonce
+            else:
+                _payout_nonce += 1
+            return _payout_nonce
+
+    def _pending_mempool_nonce(self, sender: str) -> int | None:
+        """Highest pending-mempool nonce + 1 for the treasury; None when the
+        probe fails (caller degrades to the sealed nonce)."""
+        try:
+            client = AITBCHTTPClient(timeout=5.0)
+            row = client.get(f"{self.blockchain_rpc_url}/mempool?chain_id={self.chain_id}&limit={_MEMPOOL_PROBE_LIMIT}")
+        except (AITBCError, AttributeError, TypeError, ValueError) as exc:
+            logger.warning("Grant payout mempool nonce probe failed for %s: %s", sender, exc)
+            return None
+        transactions = row.get("transactions") if isinstance(row, dict) else None
+        pending = [
+            tx["nonce"]
+            for tx in transactions or []
+            if isinstance(tx, dict)
+            and str(tx.get("from") or tx.get("sender") or "").lower() == sender.lower()
+            and isinstance(tx.get("nonce"), int)
+            and not isinstance(tx.get("nonce"), bool)
+        ]
+        return max(pending) + 1 if pending else None
