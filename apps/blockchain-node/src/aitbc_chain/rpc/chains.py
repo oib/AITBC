@@ -56,11 +56,24 @@ async def start_chain(request: ChainActionRequest) -> ChainActionResponse:
         chain_type = ChainType(request.chain_type)
     except ValueError:
         raise HTTPException(status_code=400, detail=f"Invalid chain_type: {request.chain_type}") from None
+    # #4076: the manager's refusals ("already exists", "default chain") used
+    # to fall through to ChainActionResponse(success=False, message=None) —
+    # error_message stays None on a refusal, so pydantic raised
+    # ValidationError and the caller got a 503 that looked like an outage.
+    # Deterministic refusals are 4xx here, before the response model runs.
+    if request.chain_id == mgr.default_chain_id:
+        raise HTTPException(status_code=409, detail="Cannot start the default chain (already running)")
+    existing = mgr.get_chain_status(request.chain_id)
+    if existing is not None and existing.status != ChainStatus.ERROR:
+        raise HTTPException(
+            status_code=409,
+            detail=f"Chain {request.chain_id} already exists (status: {existing.status.value})",
+        )
     success = await mgr.start_chain(request.chain_id, chain_type=chain_type)
     if success:
         return ChainActionResponse(success=True, chain_id=request.chain_id, message="Chain started successfully")
     chain = mgr.get_chain_status(request.chain_id)
-    msg = chain.error_message if chain else "Unknown error"
+    msg = chain.error_message if chain and chain.error_message else "Chain start failed"
     return ChainActionResponse(success=False, chain_id=request.chain_id, message=msg)
 
 
@@ -71,11 +84,22 @@ async def stop_chain(request: ChainActionRequest) -> ChainActionResponse:
         raise HTTPException(status_code=503, detail="Multi-chain manager not available")
     if not is_valid_chain_id(request.chain_id):
         raise HTTPException(status_code=400, detail=f"Invalid chain_id: {request.chain_id!r}")
+    # #4076: same refusal-crash as start_chain — see the comment there.
+    if request.chain_id == mgr.default_chain_id:
+        raise HTTPException(status_code=409, detail="Cannot stop the default chain")
+    existing = mgr.get_chain_status(request.chain_id)
+    if existing is None:
+        raise HTTPException(status_code=404, detail=f"Unknown chain: {request.chain_id}")
     success = await mgr.stop_chain(request.chain_id)
     if success:
         return ChainActionResponse(success=True, chain_id=request.chain_id, message="Chain stopped successfully")
     chain = mgr.get_chain_status(request.chain_id)
-    msg = chain.error_message if chain else "Unknown error"
+    if chain is not None and chain.error_message:
+        msg = chain.error_message
+    elif chain is not None:
+        msg = f"Chain stop refused (status: {chain.status.value})"
+    else:
+        msg = f"Unknown chain: {request.chain_id}"
     return ChainActionResponse(success=False, chain_id=request.chain_id, message=msg)
 
 
