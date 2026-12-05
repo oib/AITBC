@@ -13,8 +13,16 @@ from aitbc.exceptions import AITBCError
 
 from ..config import get_config
 from ..utils import DECIMAL, info, output, resolve_output_format, success, warning
+from ..utils.agent_signing import (
+    agent_login_token,
+    check_registry_binding,
+    find_agent_by_identity,
+    load_signing_wallet,
+)
 from ..utils.error_handling import CLIError, abort
-from ..utils.http_client import NetworkError, get_logger
+from ..utils.http_client import AITBCHTTPClient, NetworkError, auth_client_kwargs, get_logger
+from ..utils.wallet_secret import wallet_password_options
+from .agent_sdk import resolve_coordinator_url
 
 # Initialize logger
 logger = get_logger(__name__)
@@ -190,18 +198,64 @@ def _edge_auth_headers() -> dict[str, str]:
     return {"Authorization": f"Bearer {token}"} if token else {}
 
 
-def get_edge_client():
+def get_edge_client(agent_token: str | None = None):
     """Get Edge API HTTP client.
 
     ``edge_api_host`` may be a plain host or a full URL (``https://node2...``)
     so the CLI can target a remote edge API as well as the local one.
+
+    ``agent_token`` (#4101) substitutes a wallet-bound agent-session JWT for
+    the stored admin credential — paid compute rejects admin tokens with 403.
     """
     config = get_config()
     if config.edge_api_host.startswith(("http://", "https://")):
         base_url = config.edge_api_host.rstrip("/")
     else:
         base_url = f"http://{config.edge_api_host}:{config.edge_api_port}"
-    return httpx.Client(base_url=base_url, timeout=30.0, headers=_edge_auth_headers())
+    headers = {"Authorization": f"Bearer {agent_token}"} if agent_token else _edge_auth_headers()
+    return httpx.Client(base_url=base_url, timeout=30.0, headers=headers)
+
+
+def _paid_compute_agent_token(
+    ctx,
+    agent_id: str | None,
+    wallet_name: str | None,
+    password: str | None,
+    password_file: str | None,
+    password_stdin: bool,
+) -> str | None:
+    """Mint a wallet-bound agent JWT for paid compute (#4101).
+
+    ``EDGE_REQUIRE_PAYMENT_VERIFICATION`` demands ``user["wallet"]`` — only
+    the agent-coordinator login JWT carries it; the stored admin/client token
+    gets a bare 403. Returns ``None`` when no signing wallet is configured
+    (the caller then sends the normal credential and the server fails closed
+    on its own policy). An explicitly configured wallet that cannot mint a
+    token aborts loudly instead of degrading to the 403.
+    """
+    signing = load_signing_wallet(
+        ctx, wallet_name=wallet_name, password=password, password_file=password_file, password_stdin=password_stdin
+    )
+    if signing is None:
+        return None
+    address, private_key = signing
+    config = get_config()
+    agent_client = AITBCHTTPClient(
+        base_url=resolve_coordinator_url(),
+        timeout=10,
+        **auth_client_kwargs(config_key=config.api_key),
+    )
+    resolved_agent = agent_id or find_agent_by_identity(agent_client, address, strict=True)
+    if not resolved_agent:
+        abort(None, f"No agent is registered to wallet {address} — pass --agent-id explicitly.")
+        raise AssertionError("unreachable")  # abort always raises
+    binding_error = check_registry_binding(agent_client, resolved_agent, address, private_key)
+    if binding_error:
+        abort(None, f"Agent auth unavailable: {binding_error}")
+    token = agent_login_token(agent_client, resolved_agent, address, private_key)
+    if token is None:
+        abort(None, "Agent login did not issue a token — the agent must be registered and identity-bound to the wallet")
+    return token
 
 
 @edge.group(
@@ -663,7 +717,9 @@ def serve():
 
   aitbc edge serve submit-request --gpu-id gpu-1 --model-name model-1 --input-data '{"x":1}'
 
-  aitbc edge serve submit-request --gpu-id gpu-1 --model-name model-1 --input-data '{"x":1}' --priority high --job-id job-123"""
+  aitbc edge serve submit-request --gpu-id gpu-1 --model-name model-1 --input-data '{"x":1}' --priority high --job-id job-123
+
+  aitbc edge serve submit-request --gpu-id gpu-1 --model-name model-1 --input-data '{"x":1}' --job-id job-123 --wallet mywallet --password-stdin"""
 )
 @click.option("--gpu-id", "gpu_id", required=True, help="The Gpu id.")
 @click.option("--model-name", "model_name", required=True, help="The Model name.")
@@ -671,9 +727,32 @@ def serve():
 @click.option("--priority", default="normal", help="Request priority")
 @click.option("--job-id", "job_id", default=None, help="Job ID for edge servers that verify escrow")
 @click.option("--escrow-id", "escrow_id", default=None, help="Legacy escrow ID for payment verification")
+@click.option(
+    "--wallet",
+    "wallet_name",
+    default=None,
+    envvar="AITBC_DEFAULT_WALLET",
+    help="Signing wallet bound to the paying agent — mints a wallet-bound agent JWT "
+    "that paid compute accepts (#4101); omit for the stored admin credential",
+)
+@click.option(
+    "--agent-id", "agent_id", default=None, help="Agent ID for the wallet-bound login (resolved from the wallet when omitted)"
+)
+@wallet_password_options
 @click.pass_context
 def submit_request(
-    ctx, gpu_id: str, model_name: str, input_data: str, priority: str, job_id: str | None, escrow_id: str | None
+    ctx,
+    gpu_id: str,
+    model_name: str,
+    input_data: str,
+    priority: str,
+    job_id: str | None,
+    escrow_id: str | None,
+    wallet_name: str | None,
+    agent_id: str | None,
+    password: str | None,
+    password_file: str | None,
+    password_stdin: bool,
 ):
     """Submit a compute request to a GPU with model name and input data."""
     try:
@@ -690,7 +769,8 @@ def submit_request(
         if escrow_id:
             body["escrow_id"] = escrow_id
 
-        client = get_edge_client()
+        agent_token = _paid_compute_agent_token(ctx, agent_id, wallet_name, password, password_file, password_stdin)
+        client = get_edge_client(agent_token=agent_token)
         response = client.post("/v1/serve/requests", json=body)
         response.raise_for_status()
         result = response.json()

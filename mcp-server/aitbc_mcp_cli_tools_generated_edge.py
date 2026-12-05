@@ -1096,6 +1096,18 @@ def aitbc_edge_serve_submit_request(
     priority: Annotated[str | None, Field(description="Request priority")] = None,
     job_id: Annotated[str | None, Field(description="Job ID for edge servers that verify escrow")] = None,
     escrow_id: Annotated[str | None, Field(description="Legacy escrow ID for payment verification")] = None,
+    wallet_name: Annotated[
+        str | None,
+        Field(
+            description="Signing wallet bound to the paying agent — mints a wallet-bound agent JWT that paid compute accepts (#4101); omit for the stored admin credential"
+        ),
+    ] = None,
+    agent_id: Annotated[
+        str | None, Field(description="Agent ID for the wallet-bound login (resolved from the wallet when omitted)")
+    ] = None,
+    password_file: Annotated[
+        str | None, Field(description="Path to a file containing only the wallet password (mode 0600, owned by you)")
+    ] = None,
     role: Annotated[NodeRole | None, Field(description="Node role to query.")] = None,
     host: Annotated[str | None, Field(description="Override the host for this call.")] = None,
     timeout: Annotated[int, Field(description="Timeout in seconds.", ge=5, le=600)] = 120,
@@ -1113,6 +1125,9 @@ def aitbc_edge_serve_submit_request(
             "priority": "priority",
             "job_id": "job-id",
             "escrow_id": "escrow-id",
+            "wallet_name": "wallet",
+            "agent_id": "agent-id",
+            "password_file": "password-file",
         },
     )
     args = None
