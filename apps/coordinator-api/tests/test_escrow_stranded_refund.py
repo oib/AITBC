@@ -367,6 +367,162 @@ class TestStrandedEscrowRefundSweeper:
 
         assert counts["refunded"] == 1
 
+    def test_failed_payment_with_live_retry_payment_is_skipped(self, sweep_session):
+        """#4210 headline: an older failed payment must not refund the escrow
+        a funded retry on the same job_id actually owns."""
+        _make_failed_payment(sweep_session, "job-retry", "pay-retry-old")
+        retry = JobPayment(
+            id="pay-retry-new",
+            job_id="job-retry",
+            client_id="client-1",
+            amount=Decimal("0.1"),
+            currency="AITBC",
+            status="escrowed",
+            payment_method="aitbc_token",
+            escrowed_at=datetime.now(UTC) - timedelta(hours=2),
+            updated_at=datetime.now(UTC) - timedelta(hours=2),
+        )
+        sweep_session.add(retry)
+        sweep_session.commit()
+
+        client = _chain_client(record=_locked_record("job-retry"))
+        sweeper = StrandedEscrowRefundSweeper(session_factory=lambda: sweep_session, grace_seconds=900)
+
+        counts = _run(sweeper, client)
+
+        assert counts["skipped"] == 1
+        assert counts["refunded"] == 0
+        assert counts["stranded"] == 0
+        client.post.assert_not_awaited()
+        sweep_session.expire_all()
+        assert sweep_session.get(JobPayment, "pay-retry-old").status == "failed"
+        assert sweep_session.get(JobPayment, "pay-retry-new").status == "escrowed"
+
+    @pytest.mark.parametrize(
+        "live_status", ["pending", "escrowed", "pending_acceptance", "disputed", "settlement_failed", "confirmed"]
+    )
+    def test_any_live_sibling_status_blocks_the_refund(self, sweep_session, live_status):
+        """#4210: the live-payment guard is not limited to escrowed rows —
+        any non-terminal sibling may still come to own the lock."""
+        _make_failed_payment(sweep_session, "job-live-status", "pay-live-status-old")
+        sibling = JobPayment(
+            id="pay-live-status-new",
+            job_id="job-live-status",
+            client_id="client-1",
+            amount=Decimal("0.1"),
+            currency="AITBC",
+            status=live_status,
+            payment_method="aitbc_token",
+            updated_at=datetime.now(UTC) - timedelta(hours=2),
+        )
+        sweep_session.add(sibling)
+        sweep_session.commit()
+
+        client = _chain_client(record=_locked_record("job-live-status"))
+        sweeper = StrandedEscrowRefundSweeper(session_factory=lambda: sweep_session, grace_seconds=0)
+
+        counts = _run(sweeper, client)
+
+        assert counts["skipped"] == 1
+        assert counts["refunded"] == 0
+        client.post.assert_not_awaited()
+
+    @pytest.mark.parametrize("terminal_status", ["refunded", "released", "completed", "skipped"])
+    def test_terminal_sibling_does_not_block_the_refund(self, sweep_session, terminal_status):
+        """#4210: only LIVE siblings block — a job whose other attempts are
+        all terminal still gets its stranded lock refunded. (``failed`` is
+        excluded: a failed sibling is itself a stranded candidate.)"""
+        _make_failed_payment(sweep_session, "job-terminal", "pay-terminal-old")
+        sibling = JobPayment(
+            id="pay-terminal-new",
+            job_id="job-terminal",
+            client_id="client-1",
+            amount=Decimal("0.1"),
+            currency="AITBC",
+            status=terminal_status,
+            payment_method="aitbc_token",
+            updated_at=datetime.now(UTC) - timedelta(hours=2),
+        )
+        sweep_session.add(sibling)
+        sweep_session.commit()
+
+        client = _chain_client(record=_locked_record("job-terminal"))
+        sweeper = StrandedEscrowRefundSweeper(session_factory=lambda: sweep_session, grace_seconds=0)
+
+        counts = _run(sweeper, client)
+
+        assert counts["refunded"] == 1
+        client.post.assert_awaited_once()
+
+    def test_record_lock_hash_mismatch_is_skipped(self, sweep_session):
+        """#4210: the payment recorded a different lock hash than the live
+        record shows — the escrow belongs to another attempt."""
+        _make_failed_payment(
+            sweep_session,
+            "job-hash",
+            "pay-hash",
+            meta_data={"escrow_lock_tx_hash": "0xour-lock"},
+        )
+        client = _chain_client(record=_locked_record("job-hash", lock_tx_hash="0xother-lock"))
+        sweeper = StrandedEscrowRefundSweeper(session_factory=lambda: sweep_session, grace_seconds=0)
+
+        counts = _run(sweeper, client)
+
+        assert counts["skipped"] == 1
+        assert counts["refunded"] == 0
+        client.post.assert_not_awaited()
+
+    def test_record_buyer_mismatch_is_skipped(self, sweep_session):
+        """#4210: the escrow record names a different buyer than this
+        payment's recorded buyer_address."""
+        _make_failed_payment(
+            sweep_session,
+            "job-buyer",
+            "pay-buyer",
+            meta_data={"buyer_address": "0xBuyerA"},
+        )
+        client = _chain_client(record=_locked_record("job-buyer", buyer="0xbuyerB"))
+        sweeper = StrandedEscrowRefundSweeper(session_factory=lambda: sweep_session, grace_seconds=0)
+
+        counts = _run(sweeper, client)
+
+        assert counts["skipped"] == 1
+        assert counts["refunded"] == 0
+        client.post.assert_not_awaited()
+
+    def test_record_amount_mismatch_is_skipped(self, sweep_session):
+        """#4210: the escrow record locked a different amount than this
+        payment's charge."""
+        _make_failed_payment(sweep_session, "job-amount", "pay-amount", meta_data={})
+        client = _chain_client(record=_locked_record("job-amount", amount="0.2"))
+        sweeper = StrandedEscrowRefundSweeper(session_factory=lambda: sweep_session, grace_seconds=0)
+
+        counts = _run(sweeper, client)
+
+        assert counts["skipped"] == 1
+        assert counts["refunded"] == 0
+        client.post.assert_not_awaited()
+
+    def test_record_matching_payment_fields_still_refunds(self, sweep_session):
+        """#4210: recorded lock hash, buyer and amount all match the attempt —
+        the lock is provably this payment's own stranded escrow."""
+        _make_failed_payment(
+            sweep_session,
+            "job-own",
+            "pay-own",
+            meta_data={
+                "escrow_lock_tx_hash": "0xlockhash",
+                "buyer_address": "0xBuyer",
+            },
+        )
+        client = _chain_client(record=_locked_record("job-own", buyer="0xbuyer"))
+        sweeper = StrandedEscrowRefundSweeper(session_factory=lambda: sweep_session, grace_seconds=0)
+
+        counts = _run(sweeper, client)
+
+        assert counts["refunded"] == 1
+        client.post.assert_awaited_once()
+
     def test_enabled_by_default(self):
         old = os.environ.pop("COORDINATOR_STRANDED_ESCROW_SWEEP_ENABLED", None)
         try:
@@ -573,8 +729,10 @@ class TestStrandedRefundRequeueLifecycle:
         assert job.payment_status == "refunded"
 
     def test_requeued_refund_with_displaced_job_attachment_still_recovers(self, db_engine, sweep_session):
-        """job.payment_id points at a newer live payment: the stranded sweep
-        must refund by job_id without touching the other payment."""
+        """job.payment_id points at a newer terminal payment: the stranded
+        sweep must refund by job_id without touching the other payment.
+        (``completed`` — not ``failed`` — so the sibling is not itself a
+        stranded candidate.)"""
         _settlement_failed_stranded_payment(sweep_session, "job-disp", "pay-disp", job_payment_id="pay-newer")
         newer = JobPayment(
             id="pay-newer",
@@ -582,14 +740,14 @@ class TestStrandedRefundRequeueLifecycle:
             client_id="client-1",
             amount=Decimal("0.1"),
             currency="AITBC",
-            status="escrowed",
+            status="completed",
             payment_method="aitbc_token",
             escrowed_at=datetime.now(UTC) - timedelta(hours=2),
             updated_at=datetime.now(UTC) - timedelta(hours=2),
         )
         sweep_session.add(newer)
         job = sweep_session.get(Job, "job-disp")
-        job.payment_status = "escrowed"
+        job.payment_status = "completed"
         sweep_session.add(job)
         sweep_session.commit()
 
@@ -601,10 +759,39 @@ class TestStrandedRefundRequeueLifecycle:
         sweep_session.expire_all()
         assert sweep_session.get(JobPayment, "pay-disp").status == "refunded"
         # The newer payment and the job attachment are untouched.
-        assert sweep_session.get(JobPayment, "pay-newer").status == "escrowed"
+        assert sweep_session.get(JobPayment, "pay-newer").status == "completed"
         job = sweep_session.get(Job, "job-disp")
         assert job.payment_id == "pay-newer"
-        assert job.payment_status == "escrowed"
+        assert job.payment_status == "completed"
+
+    def test_requeued_refund_with_live_sibling_payment_is_skipped(self, db_engine, sweep_session):
+        """#4210: a live sibling payment may own the job's escrow — the
+        stranded sweep must not refund underneath it."""
+        _settlement_failed_stranded_payment(sweep_session, "job-live", "pay-live-old", job_payment_id="pay-live-new")
+        newer = JobPayment(
+            id="pay-live-new",
+            job_id="job-live",
+            client_id="client-1",
+            amount=Decimal("0.1"),
+            currency="AITBC",
+            status="escrowed",
+            payment_method="aitbc_token",
+            escrowed_at=datetime.now(UTC) - timedelta(hours=2),
+            updated_at=datetime.now(UTC) - timedelta(hours=2),
+        )
+        sweep_session.add(newer)
+        sweep_session.commit()
+
+        client = _chain_client(record=_locked_record("job-live"))
+        sweeper = StrandedEscrowRefundSweeper(session_factory=lambda: sweep_session, grace_seconds=0)
+        counts = _run(sweeper, client)
+
+        assert counts["skipped"] == 1
+        assert counts["refunded"] == 0
+        client.post.assert_not_awaited()
+        sweep_session.expire_all()
+        assert sweep_session.get(JobPayment, "pay-live-old").status == "settlement_failed"
+        assert sweep_session.get(JobPayment, "pay-live-new").status == "escrowed"
 
     def test_requeued_refund_already_on_chain_is_adopted_not_resubmitted(self, sweep_session):
         """The 'dead' refund sealed after the audit's miss: adopt the chain
