@@ -31,6 +31,30 @@ def client():
         yield c
 
 
+@pytest.fixture(autouse=True)
+def _isolated_gate_client():
+    """Give every test its own ``gate._client`` (#4046).
+
+    Tests that drive handlers directly patch ``gate._client.send`` but never
+    enter the app lifespan, so they only passed when an earlier ``client``
+    fixture had left a client behind — standalone they died on
+    ``AttributeError: None has no attribute 'send'``. Install a real
+    ``AsyncClient`` per test (``build_request``/``send`` are what the
+    handlers touch; ``send`` is always mocked) and restore the previous
+    value afterwards.
+    """
+    import asyncio
+
+    prev = gate._client
+    installed = httpx.AsyncClient()
+    gate._client = installed
+    try:
+        yield
+    finally:
+        gate._client = prev
+        asyncio.run(installed.aclose())
+
+
 def _backend_response(status: int = 200, body: bytes = b'{"response":"ok"}') -> httpx.Response:
     return httpx.Response(status, content=body, headers={"content-type": "application/json"})
 
