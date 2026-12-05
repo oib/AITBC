@@ -38,6 +38,12 @@ def aitbc_http_call(
             description="Use configured API key for auth ('miner' = coordinator/miner key, 'rpc' = blockchain RPC key, 'trading' = trading service key)"
         ),
     ] = None,
+    auth_env: Annotated[
+        str | None,
+        Field(
+            description="Env file to source MINER_API_KEYS from when --auth miner (default: /etc/aitbc/aitbc-coordinator-api.env)"
+        ),
+    ] = None,
     timeout_opt: Annotated[int | None, Field(description="Request timeout in seconds")] = None,
     idempotency_key: Annotated[
         str | None, Field(description="Idempotency-Key header for write requests; enables safe retry of ambiguous outcomes")
@@ -65,6 +71,7 @@ def aitbc_http_call(
             "body": "body",
             "url": "url",
             "auth_kind": "auth",
+            "auth_env": "auth-env",
             "timeout_opt": "timeout",
             "idempotency_key": "idempotency-key",
             "expect_status": "expect-status",

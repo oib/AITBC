@@ -108,12 +108,12 @@ def _normalize_service_name(service: str) -> str:
     return service
 
 
-def _resolve_miner_api_key(env_path: str = "/etc/aitbc/aitbc-coordinator-api.env") -> str | None:
+def _resolve_miner_api_key(env_path: str | None = None) -> str | None:
     """Resolve the first miner API key from the on-node env file."""
     try:
         from pathlib import Path
 
-        p = Path(env_path)
+        p = Path(env_path or "/etc/aitbc/aitbc-coordinator-api.env")
         if not p.exists():
             return None
         for line in p.read_text(encoding="utf-8").splitlines():
@@ -161,14 +161,14 @@ def _json_option(raw: str | None, name: str) -> dict[str, Any] | None:
         raise click.ClickException(f"Invalid --{name} JSON: {e}") from e
 
 
-def _resolve_auth_key(api_key: str | None, auth_kind: str) -> str | None:
+def _resolve_auth_key(api_key: str | None, auth_kind: str, auth_env: str | None = None) -> str | None:
     """Resolve the configured API key for --auth kinds; --api-key wins."""
     if api_key or auth_kind == "none":
         return None
     try:
         config = get_config()
         if auth_kind == "miner":
-            return config.api_key or _resolve_miner_api_key()
+            return config.api_key or _resolve_miner_api_key(auth_env)
         if auth_kind == "rpc":
             return config.blockchain_rpc_api_key
         if auth_kind == "trading":
@@ -178,7 +178,7 @@ def _resolve_auth_key(api_key: str | None, auth_kind: str) -> str | None:
     except Exception as e:  # noqa: BLE001
         logger.debug("auth key config resolution failed for %s: %s", auth_kind, type(e).__name__)
         if auth_kind == "miner":
-            return _resolve_miner_api_key()
+            return _resolve_miner_api_key(auth_env)
     return None
 
 
@@ -321,6 +321,12 @@ def _auth_client(
     default="none",
     help="Use configured API key for auth ('miner' = coordinator/miner key, 'rpc' = blockchain RPC key, 'trading' = trading service key)",
 )
+@click.option(
+    "--auth-env",
+    "auth_env",
+    default=None,
+    help="Env file to source MINER_API_KEYS from when --auth miner (default: /etc/aitbc/aitbc-coordinator-api.env)",
+)
 @click.option("--timeout", type=int, default=30, help="Request timeout in seconds")
 @click.option(
     "--idempotency-key",
@@ -346,6 +352,7 @@ def call_http(
     url: str | None,
     api_key: str | None,
     auth_kind: str,
+    auth_env: str | None,
     timeout: int,
     idempotency_key: str | None,
     expect_status: tuple[int, ...],
@@ -381,7 +388,7 @@ def call_http(
 
     query_params = _json_option(params, "params")
     request_body = _json_option(body, "body")
-    resolved_key = _resolve_auth_key(api_key, auth_kind)
+    resolved_key = _resolve_auth_key(api_key, auth_kind, auth_env)
 
     output_format = resolve_output_format(ctx, output_format)
     method = method.upper()
