@@ -22,8 +22,12 @@ configured in `aitbc-frontend.env` (`FRONTEND_NGINX_MODE`).
 
 ## Edge (host) proxy rules
 
-1. **TLS terminates here** — the container receives plain HTTP. Deploy certs
-   with `certbot --nginx -d YOUR_DOMAIN`.
+1. **TLS terminates here** — the container receives plain HTTP. The proxy
+   examples ship with the `443 ssl` server block **commented out** so
+   `nginx -t` passes before a certificate exists. Order: install the file
+   as shipped (port-80 redirect only) → `certbot --nginx -d YOUR_DOMAIN`
+   → uncomment the 443 block and set the `ssl_certificate` paths →
+   `nginx -t` && reload.
 2. **Extended timeouts on long-lived paths** — the default
    `proxy_read_timeout` (~60 s) tears down idle WebSocket/SSE connections.
    `3600s` on `/rpc/subscribe/ws`, `/rpc/gossip/ws`, `/agent/` (hub) and the
