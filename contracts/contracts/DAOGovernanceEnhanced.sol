@@ -128,6 +128,7 @@ contract DAOGovernanceEnhanced is IModularContract, Ownable, ReentrancyGuard, Pa
     event VoteCast(address indexed voter, uint256 indexed proposalId, uint8 voteType, uint256 weight);
     event ProposalExecuted(uint256 indexed id);
     event ProposalExecutionFailed(uint256 indexed id);
+    event ProposalDefeated(uint256 indexed id);
     event ProposalExpired(uint256 indexed id);
     event CrossChainProposalSubmitted(uint256 indexed localId, uint256 sourceChainId, bytes32 proposalHash);
     event ReputationUpdated(address indexed staker, uint256 newReputation);
@@ -435,6 +436,7 @@ contract DAOGovernanceEnhanced is IModularContract, Ownable, ReentrancyGuard, Pa
 
         if (!passed) {
             p.state = ProposalState.Defeated;
+            emit ProposalDefeated(_proposalId);
         } else {
             // #3606: re-check the target allowlist at execution — the owner
             // may have revoked it after the proposal was created. A failing
@@ -444,13 +446,15 @@ contract DAOGovernanceEnhanced is IModularContract, Ownable, ReentrancyGuard, Pa
                 (p.targetContract != address(governanceToken) && allowedTargets[p.targetContract]);
             bool actionSucceeded = targetAllowed && _executeProposalAction(_proposalId);
             p.state = actionSucceeded ? ProposalState.Executed : ProposalState.ExecutionFailed;
-            if (!actionSucceeded) emit ProposalExecutionFailed(_proposalId);
+            // #4219: ProposalExecuted fires only on success — it used to be
+            // unconditional, so a Defeated or ExecutionFailed proposal also
+            // logged "executed" (the latter alongside ProposalExecutionFailed).
+            if (actionSucceeded) emit ProposalExecuted(_proposalId);
+            else emit ProposalExecutionFailed(_proposalId);
         }
 
         // Remove from active proposals
         _removeFromActiveProposals(_proposalId);
-
-        emit ProposalExecuted(_proposalId);
     }
 
     /**
