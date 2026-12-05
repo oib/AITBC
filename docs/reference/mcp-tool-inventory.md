@@ -2,12 +2,12 @@
 
 # MCP tool inventory
 
-**826 tools** across 142 modules.
+**815 tools** across 141 modules.
 
 | Kind | Tools |
 |---|---|
 | cli | 136 |
-| generated | 566 |
+| generated | 555 |
 | other | 8 |
 | rpc | 116 |
 
@@ -91,7 +91,6 @@
 | mcp-server/aitbc_mcp_cli_tools_generated_monitor.py | 6 |
 | mcp-server/aitbc_mcp_cli_tools_generated_network.py | 9 |
 | mcp-server/aitbc_mcp_cli_tools_generated_node.py | 24 |
-| mcp-server/aitbc_mcp_cli_tools_generated_operations.py | 11 |
 | mcp-server/aitbc_mcp_cli_tools_generated_oracle.py | 2 |
 | mcp-server/aitbc_mcp_cli_tools_generated_performance.py | 3 |
 | mcp-server/aitbc_mcp_cli_tools_generated_platform.py | 1 |
@@ -696,17 +695,6 @@
 | `aitbc_node_node_info` | mcp-server/aitbc_mcp_cli_tools_generated_node.py | generated | `aitbc node node-info` |
 | `aitbc_node_remove` | mcp-server/aitbc_mcp_cli_tools_generated_node.py | generated | `aitbc node remove` |
 | `aitbc_node_test` | mcp-server/aitbc_mcp_cli_tools_generated_node.py | generated | `aitbc node test` |
-| `aitbc_operations_agent_deregister` | mcp-server/aitbc_mcp_cli_tools_generated_operations.py | generated | `aitbc operations agent deregister` |
-| `aitbc_operations_agent_list` | mcp-server/aitbc_mcp_cli_tools_generated_operations.py | generated | `aitbc operations agent list` |
-| `aitbc_operations_agent_message` | mcp-server/aitbc_mcp_cli_tools_generated_operations.py | generated | `aitbc operations agent message` |
-| `aitbc_operations_agent_register` | mcp-server/aitbc_mcp_cli_tools_generated_operations.py | generated | `aitbc operations agent register` |
-| `aitbc_operations_governance_delegate` | mcp-server/aitbc_mcp_cli_tools_generated_operations.py | generated | `aitbc operations governance delegate` |
-| `aitbc_operations_governance_execute` | mcp-server/aitbc_mcp_cli_tools_generated_operations.py | generated | `aitbc operations governance execute` |
-| `aitbc_operations_governance_get_proposal` | mcp-server/aitbc_mcp_cli_tools_generated_operations.py | generated | `aitbc operations governance get-proposal` |
-| `aitbc_operations_governance_proposal` | mcp-server/aitbc_mcp_cli_tools_generated_operations.py | generated | `aitbc operations governance proposal` |
-| `aitbc_operations_governance_stake` | mcp-server/aitbc_mcp_cli_tools_generated_operations.py | generated | `aitbc operations governance stake` |
-| `aitbc_operations_governance_vote` | mcp-server/aitbc_mcp_cli_tools_generated_operations.py | generated | `aitbc operations governance vote` |
-| `aitbc_operations_governance_voting_power` | mcp-server/aitbc_mcp_cli_tools_generated_operations.py | generated | `aitbc operations governance voting-power` |
 | `aitbc_oracle_listings` | mcp-server/aitbc_mcp_cli_tools_generated_oracle.py | generated | `aitbc oracle listings` |
 | `aitbc_oracle_store` | mcp-server/aitbc_mcp_cli_tools_generated_oracle.py | generated | `aitbc oracle store` |
 | `aitbc_performance_benchmark` | mcp-server/aitbc_mcp_cli_tools_generated_performance.py | generated | `aitbc performance benchmark` |

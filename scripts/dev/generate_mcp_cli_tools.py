@@ -418,13 +418,24 @@ FORCE_SKIP_PATHS: set[tuple[str, ...]] = {
     ("wallet", "delete"),
     ("wallet", "import-wallet"),
     ("config", "reset"),
-    ("blockchain", "destroy"),
-    ("node", "reboot"),
-    ("node", "shutdown"),
-    ("system", "reboot"),
-    ("system", "shutdown"),
-    ("operations",),
+    # ("blockchain", "destroy") removed #4181 — the command is `blockchain
+    # delete` now; the stale entry matched nothing.
+    # ("node"/"system", "reboot"|"shutdown") entries removed #4181 — those
+    # commands no longer exist; dead skips are now pinned against.
+    ("operations",),  # deprecated alias group — prefix-skips all 11 leaves (#4181)
 }
+
+
+def _is_force_skipped(path: tuple[str, ...]) -> bool:
+    """True when ``path`` matches a FORCE_SKIP_PATHS entry exactly or by prefix.
+
+    Entries may name a whole group (``("operations",)``) to skip its entire
+    subtree — exact-match-only silently emitted all 11 deprecated
+    ``aitbc operations`` leaves (#4181). Click leaves have no children, so a
+    leaf entry can only prefix-match itself.
+    """
+    return any(path[: len(entry)] == entry for entry in FORCE_SKIP_PATHS)
+
 
 # Tokens that identify a quantity of money.  Options whose name contains one
 # of these tokens and whose CLI type is float are emitted as `Decimal` so the
@@ -648,7 +659,7 @@ def quote(s: str | None) -> str:
 
 def classify_command(path: tuple[str, ...]) -> str:
     """Return 'read_only', 'safeguarded', or 'skip' for a command path."""
-    if path in FORCE_SKIP_PATHS:
+    if _is_force_skipped(path):
         return "skip"
     if path in FORCE_READ_ONLY_PATHS:
         return "read_only"
@@ -1292,7 +1303,7 @@ def _collect_specs(mode: str, existing: set[str]) -> list[dict[str, Any]]:
         path = tuple(result["path"])
         if not path:
             continue
-        if path in FORCE_SKIP_PATHS:
+        if _is_force_skipped(path):
             continue
         if isinstance(result["command"], click.Group):
             continue
