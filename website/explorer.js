@@ -213,10 +213,11 @@ document.addEventListener('DOMContentLoaded', function() {
         return `${label}: ${r.err || `HTTP ${r.status}`}`;
     }
 
-    // Refresh data
+    // Refresh data — the live feed has its own 60 s cadence below;
+    // calling it here too made the page read the feed ~3x a minute
+    // instead of the documented once-a-minute (#4119).
     async function refreshData() {
         await loadActivityChart();
-        await updateLiveFeed();
         await loadTopAddresses();
     }
 
@@ -457,7 +458,20 @@ document.addEventListener('DOMContentLoaded', function() {
             : 'no block height received yet';
     }
 
+    // Overlap guard: a slow feed read must not stack with the next poll
+    // or a manual retry (#4119).
+    let feedReading = false;
     async function updateLiveFeed() {
+        if (feedReading) return;
+        feedReading = true;
+        try {
+            await fetchLiveFeed();
+        } finally {
+            feedReading = false;
+        }
+    }
+
+    async function fetchLiveFeed() {
         const container = document.getElementById('live-feed-list');
         const r = await readJson(`${EXPLORER_API_URL}/api/blocks/latest?chain_id=${currentChain}&limit=10`);
         const blocksData = r.data;
@@ -781,8 +795,10 @@ document.addEventListener('DOMContentLoaded', function() {
     wire('legend-toggle', toggleLegend);
     wire('ta-retry-btn', loadTopAddresses);
 
-    // Initial load
+    // Initial load — the feed starts on its own 60 s cadence, not via
+    // refreshData (#4119).
     refreshData();
+    updateLiveFeed();
 
     // Redirect old ?search= param to dedicated search page
     const urlSearch = new URL(window.location.href).searchParams.get('search');
