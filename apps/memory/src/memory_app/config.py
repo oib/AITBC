@@ -41,6 +41,16 @@ class Settings(ServiceSettings):
     # of refusing the write.
     memory_blob_ttl_seconds: int = 7 * 24 * 3600
 
+    # AUDIT-MM-TTL-ABSOLUTE-INVISIBLE-AND-EXPIRY-LAZY-1 (#4085): TTL used
+    # to be absolute from first store, invisible to callers, and expiry
+    # lazy — expired blobs kept their heap and inflated /health until a
+    # write needed room. The contract is now extend-on-write (every
+    # successful store/admission renews expires_at), expires_at is
+    # returned in store/retrieve responses, and a periodic sweep frees
+    # expired records without waiting for a write. Interval in seconds;
+    # 0 disables the sweep (lazy expiry still applies on access/write).
+    memory_sweep_interval_seconds: int = 300
+
     # MEMORYSTORE-EVICTION-OWNER-1 (#2177): the count cap bounds entries but
     # not bytes — 10k blobs at the 16 MiB per-blob cap is ~160 GiB of heap.
     # This bounds the sum of logical blob sizes (plaintext length, not the

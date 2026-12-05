@@ -191,6 +191,9 @@ class StoreResponse(BaseModel):
     size: int
     tags: dict[str, Any]
     created_at: str
+    # #4085: the record's expiry under the service TTL (None when TTL is
+    # disabled) — callers see the lifetime they were admitted under.
+    expires_at: str | None = None
 
 
 class RetrieveResponse(BaseModel):
@@ -202,6 +205,7 @@ class RetrieveResponse(BaseModel):
     data: str  # base64-encoded bytes
     tags: dict[str, Any]
     created_at: str
+    expires_at: str | None = None
 
 
 @router.get("/health")
@@ -244,6 +248,7 @@ async def store_blob(request: Request, body: StoreRequest, identity: str | None 
             "size": blob.size,
             "tags": blob.tags,
             "created_at": blob.created_at.isoformat(),
+            "expires_at": blob.expires_at.isoformat() if blob.expires_at else None,
         }
     except BlobTooLargeError as e:
         raise HTTPException(status_code=413, detail=str(e)) from e
@@ -286,6 +291,7 @@ async def retrieve_blob(
             "data": base64.b64encode(data).decode("ascii"),
             "tags": blob.tags,
             "created_at": blob.created_at.isoformat(),
+            "expires_at": blob.expires_at.isoformat() if blob.expires_at else None,
         }
     except KeyError as e:
         raise HTTPException(status_code=404, detail=str(e)) from e
