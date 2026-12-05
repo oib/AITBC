@@ -167,6 +167,14 @@ def _set_island_config(
     os.replace(tmp_file, config_file)
 
 
+def _swarm_key_fingerprint(key: str) -> str:
+    """Short sha256 fingerprint of a swarm key — identifies it in logs
+    without exposing the secret (#4058)."""
+    import hashlib
+
+    return hashlib.sha256(key.strip().encode()).hexdigest()[:16]
+
+
 def _generate_swarm_key() -> str:
     import secrets
 
@@ -222,11 +230,88 @@ def _write_swarm_key(
         _write_secret(key)
     elif not key_file.exists():
         if allow_generate:
-            _write_secret(_generate_swarm_key())
+            generated = _generate_swarm_key()
+            _write_secret(generated)
+            # AUDIT-IP-HUB-DEFAULT-MINTS-SWARM-KEY-SILENTLY-1 (#4058): minting
+            # a swarm key is a one-shot identity decision — the coordinator
+            # serves whatever is on disk, so say loudly what was minted.
+            # The fingerprint identifies the key without printing it.
+            logger.warning(
+                "generated a new island swarm key for repo %s (fingerprint sha256:%s…); "
+                "peers need this exact key via the coordinator",
+                repo,
+                _swarm_key_fingerprint(generated),
+            )
         else:
             raise RuntimeError(
                 f"Missing swarm key for island IPFS repo {repo}. Set ISLAND_SWARM_KEY or place swarm.key in the repo."
             )
+
+
+def _preflight_swarm_key(repo: Path, args: argparse.Namespace) -> tuple[str | None, int | None]:
+    """Resolve + validate the swarm key and check presence BEFORE ``ipfs init``.
+
+    AUDIT-IP-HUB-DEFAULT-MINTS-SWARM-KEY-SILENTLY-1 (#4058): a missing key on
+    a non-hub node is a provisioning error — exit loudly here, not mint
+    silently (hub) or traceback after the repo exists. Returns
+    ``(normalized_key, None)`` on success or ``(None, exit_code)``.
+    """
+    swarm_key = args.swarm_key or None
+    if swarm_key is not None:
+        try:
+            return _validate_swarm_key(swarm_key), None
+        except RuntimeError as e:
+            logger.error("%s", e)
+            return None, 2
+    if not args.hub and not (repo / "swarm.key").exists():
+        logger.error(
+            "missing swarm key for island repo %s — set ISLAND_SWARM_KEY, place swarm.key in the repo, "
+            "or set ISLAND_IPFS_HUB=true on the hub to mint one explicitly",
+            repo,
+        )
+        return None, 1
+    return swarm_key, None
+
+
+def _prepare_repo(args: argparse.Namespace) -> tuple[Path | None, int | None]:
+    """Resolve the repo path and bring it to daemon-ready state.
+
+    AUDIT-IP-HUB-DEFAULT-MINTS-SWARM-KEY-SILENTLY-1 (#4058): the swarm-key
+    story is resolved BEFORE ``ipfs init`` creates a repo — a missing key on
+    a non-hub node is a provisioning error and exits loudly here, not minted
+    silently (hub) or traceback later. Returns ``(repo, None)`` on success.
+    """
+    try:
+        repo = _resolve_repo_arg(args.repo, args.island_id) if args.repo else _repo_path(args.island_id)
+    except ValueError as e:
+        logger.error("%s", e)
+        return None, 2
+
+    swarm_key, early_rc = _preflight_swarm_key(repo, args)
+    if early_rc is not None:
+        return None, early_rc
+
+    _init_repo(repo)
+    try:
+        _write_swarm_key(
+            repo,
+            swarm_key,
+            allow_generate=args.hub,
+            allow_rotate=args.swarm_key_rotate,
+        )
+    except RuntimeError as e:
+        logger.error("%s", e)
+        return None, 1
+    bootstrap = _valid_bootstrap_addrs(_parse_multiaddrs(args.bootstrap))
+    _set_island_config(
+        repo,
+        args.api_port,
+        args.gateway_port,
+        args.swarm_port,
+        _parse_multiaddrs(args.announce),
+        bootstrap,
+    )
+    return repo, None
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -276,27 +361,9 @@ def main(argv: list[str] | None = None) -> int:
             logger.error("%s must be in 1-65535, got %s", name, port)
             return 2
 
-    try:
-        repo = _resolve_repo_arg(args.repo, args.island_id) if args.repo else _repo_path(args.island_id)
-    except ValueError as e:
-        logger.error("%s", e)
-        return 2
-    _init_repo(repo)
-    _write_swarm_key(
-        repo,
-        args.swarm_key or None,
-        allow_generate=args.hub,
-        allow_rotate=args.swarm_key_rotate,
-    )
-    bootstrap = _valid_bootstrap_addrs(_parse_multiaddrs(args.bootstrap))
-    _set_island_config(
-        repo,
-        args.api_port,
-        args.gateway_port,
-        args.swarm_port,
-        _parse_multiaddrs(args.announce),
-        bootstrap,
-    )
+    repo, early_rc = _prepare_repo(args)
+    if early_rc is not None or repo is None:
+        return early_rc or 1
 
     cmd = [_ipfs_bin(), "daemon", "--enable-gc"]
     env = subprocess_env(include_prefixes=("IPFS_",))
