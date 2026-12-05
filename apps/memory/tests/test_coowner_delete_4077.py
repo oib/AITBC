@@ -25,15 +25,6 @@ from memory_app.config import settings  # noqa: E402
 from memory_app.main import app  # noqa: E402
 from memory_app.service import _tags_accounted_bytes  # noqa: E402
 
-_CO_OWNERS = {"co-owner-a-4077", "co-owner-b-4077", "co-owner-i-4077"}
-
-
-@pytest.fixture(autouse=True)
-def _cleanup_co_records():
-    yield
-    for cid in [c for c, r in api_module.store._store.items() if (r.get("owners") or set()) & _CO_OWNERS]:
-        api_module.store._drop(cid)
-
 
 @pytest.fixture
 def keyed(monkeypatch):

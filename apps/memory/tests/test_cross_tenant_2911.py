@@ -22,25 +22,6 @@ from memory_app.main import app
 from memory_app.service import _tags_accounted_bytes
 
 
-_XT_OWNERS = {"xt-owner-a", "xt-owner-b", "xt-victim", "xt-intruder", "xt-other", "xt-self"}
-
-
-@pytest.fixture(autouse=True)
-def _cleanup_xt_records():
-    """The store is shared across the suite — leave no xt-* records behind
-    or later byte-cap tests inherit our heap."""
-    yield
-    for cid in [c for c, r in api_module.store._store.items() if (r.get("owners") or set()) & _XT_OWNERS]:
-        api_module.store._drop(cid)
-
-
-def _reset_store(owners: set[str]) -> None:
-    """Drop records outside the test's owner set — the store is shared
-    across the suite, so byte-cap assertions need a deterministic heap."""
-    for cid in [c for c, r in api_module.store._store.items() if not (r.get("owners") or set()) & owners]:
-        api_module.store._drop(cid)
-
-
 def _store(client, owner, payload, tags=None):
     resp = client.post(
         "/v1/store",
@@ -71,7 +52,6 @@ def test_caller_cannot_evict_victim_tenant(monkeypatch: pytest.MonkeyPatch) -> N
     """A store full of tenant A's blobs refuses tenant B's write (507)
     instead of LRU-evicting A's data."""
     client = TestClient(app)
-    _reset_store({"xt-victim", "xt-intruder"})
     # #4079: tags are accounted at parsed-structure size, not "{}" text.
     tags_cost = _tags_accounted_bytes({})
     victim_cost = 150 + len("xt-victim") + tags_cost
@@ -95,7 +75,6 @@ def test_caller_evicts_own_namespace_not_others(monkeypatch: pytest.MonkeyPatch)
     """Under pressure the caller's own LRU records go first; other tenants'
     blobs survive even when the caller still has evictable records."""
     client = TestClient(app)
-    _reset_store({"xt-other", "xt-self"})
     monkeypatch.setattr(settings, "memory_max_total_bytes", 500)
     other = _store(client, "xt-other", b"o" * 200)
     mine_old = _store(client, "xt-self", b"m" * 100)

@@ -141,16 +141,11 @@ def test_byte_cap_overflow_evicts_lru_instead_of_507(monkeypatch: pytest.MonkeyP
     """MEMORY_MAX_TOTAL_BYTES overflow evicts LRU, not StoreFullError (#2177).
 
     The count cap alone left the heap unbounded (10k x 16 MiB blobs); the
-    byte cap applies the same expired-then-LRU policy. Runs last in this
-    file: with a tiny cap it legitimately evicts blobs earlier tests left
-    in the shared store.
+    byte cap applies the same expired-then-LRU policy. The conftest
+    fixture hands each test a fresh store, so the heap is deterministic.
     """
     client = TestClient(app)
     monkeypatch.setattr(settings, "memory_max_total_bytes", 200)
-    # Deterministic heap: two ~115-byte-accounted blobs must overflow the
-    # cap regardless of what earlier tests left in the shared store.
-    for cid in list(api_module.store._store):
-        api_module.store._drop(cid)
     # Same owner on both writes: #2911 caller-namespace eviction reclaims
     # only the caller's own records — cross-tenant eviction is pinned by
     # test_cross_tenant_* in test_cross_tenant_2911.py.

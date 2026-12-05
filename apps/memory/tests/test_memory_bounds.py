@@ -41,15 +41,15 @@ def test_store_rejects_oversize_encoded_body_before_decode(monkeypatch: pytest.M
 def test_store_full_evicts_lru_instead_of_507(monkeypatch: pytest.MonkeyPatch) -> None:
     """At the blob count cap the store evicts the LRU entry, not StoreFullError (#1682)."""
     client = TestClient(app)
-    monkeypatch.setattr(settings, "memory_max_blobs", len(api_module.store._store) + 1)
+    # Fresh store per test (conftest): cap at exactly one blob.
+    monkeypatch.setattr(settings, "memory_max_blobs", 1)
     first = client.post(
         "/v1/store",
         json={"owner": "cap-user", "data": base64.b64encode(b"cap-one").decode("ascii"), "tags": {}},
     )
     assert first.status_code == 201
     cid_first = first.json()["content_address"]
-    # Make cap-one deterministically the LRU victim regardless of what
-    # earlier tests left in the shared store.
+    # Make cap-one deterministically the LRU victim.
     from datetime import UTC, datetime
 
     api_module.store._store[cid_first]["last_accessed"] = datetime(2000, 1, 1, tzinfo=UTC)

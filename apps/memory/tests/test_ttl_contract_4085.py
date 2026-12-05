@@ -27,17 +27,6 @@ from memory_app.config import settings  # noqa: E402
 from memory_app.main import _expiry_sweep_loop  # noqa: E402
 from memory_app.main import app  # noqa: E402
 
-_TTL_OWNERS = {"ttl-owner-4085"}
-
-
-@pytest.fixture(autouse=True)
-def _clean_store():
-    for cid in list(api_module.store._store):
-        api_module.store._drop(cid)
-    yield
-    for cid in list(api_module.store._store):
-        api_module.store._drop(cid)
-
 
 def _store(client, payload: bytes = b"ttl blob", tags: dict | None = None):
     return client.post(
