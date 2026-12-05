@@ -1350,9 +1350,15 @@ def cancel(
         raise click.Abort() from None
 
     # Attempt an immediate on-chain refund through the customer blockchain and sync state.
+    # #4096: alias escrows (coordinator-rail host payments) live under
+    # payload.escrow_job_id, not the market job id — keying the direct
+    # chain refund on job_id 404s "No escrow contract found" while the
+    # sweeper (alias-aware via resolve_escrow_key) would have resolved it.
     config = get_config()
+    cancel_payload = result.get("payload") if isinstance(result, dict) else None
+    escrow_key = str((cancel_payload or {}).get("escrow_job_id") or job_id)
     refund_result, refund_failures = _post_escrow_rpc(
-        config, f"/rpc/escrow/{job_id}/refund", {"reason": reason}, timeout=20, retry_seal=True
+        config, f"/rpc/escrow/{escrow_key}/refund", {"reason": reason}, timeout=20, retry_seal=True
     )
     if refund_result is None:
         warning(f"Escrow refund failed locally and on the hub (sweeper will retry): {'; '.join(refund_failures)}")

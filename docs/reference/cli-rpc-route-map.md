@@ -154,7 +154,7 @@ association is keyword-based best-effort; `—` means unmatched.
 | `aitbc liquidity build-withdraw` | `/rpc/liquidity/build-withdraw` | `build_withdraw` (liquidity.py) | `LIQUIDITY_WITHDRAW`
 | `aitbc liquidity stakes` | `/rpc/liquidity/stakes/` | — | —
 | `aitbc market cancel` | `/rpc/escrow/` | — | —
-| `aitbc market cancel` | `/rpc/escrow/{job_id}/refund` | `refund_escrow` (escrow_routes.py) | `ESCROW_REFUND`
+| `aitbc market cancel` | `/rpc/escrow/{escrow_key}/refund` | `refund_escrow` (escrow_routes.py) | `ESCROW_REFUND`
 | `aitbc market escrow create` | `/rpc/escrow/create` | `create_escrow` (escrow_routes.py) | —
 | `aitbc market escrow refund` | `/rpc/escrow/` | — | —
 | `aitbc market escrow refund` | `/rpc/escrow/{job_id}/refund` | `refund_escrow` (escrow_routes.py) | `ESCROW_REFUND`
