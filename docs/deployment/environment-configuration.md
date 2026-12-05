@@ -722,7 +722,7 @@ The paid-job gate services (`aitbc-whisper`, `aitbc-ffmpeg`, `aitbc-ollama-gate`
 |---|---|
 | `aitbc-whisper.service` | `-/etc/aitbc/whisper.env` |
 | `aitbc-ffmpeg.service` | `-/etc/aitbc/ffmpeg.env` (plus `blockchain.env`, `node.env`, `blockchain-secrets.env`) |
-| `aitbc-ollama-gate.service` | `-/etc/aitbc/ollama-gate.env` (plus `blockchain.env`, `node.env`) |
+| `aitbc-ollama-gate.service` | `/etc/aitbc/ollama-gate.env` (required — the only file loaded; see `apps/ollama_gate/ollama-gate.env.example`, #4047) |
 | `aitbc-hermes-agent.service` | `-/etc/aitbc/hermes.env` (optional) |
 
 | Variable | Purpose |
