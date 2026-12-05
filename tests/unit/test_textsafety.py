@@ -1,7 +1,8 @@
 """MSG-4b — one display rule for chain-sourced text, both implementations.
 
-``aitbc.textsafety.sanitize_chain_text`` (CLI, MCP) and
-``website/messages.js`` ``sanitizeChainText`` (browser) must agree: every
+``aitbc.textsafety.sanitize_chain_text`` (CLI, MCP) and the shared
+``website/textsafety.js`` ``sanitizeChainText`` (browser, loaded by every
+page that renders chain text) must agree: every
 Unicode format character (Cf) plus U+061C, U+180E and the tag block becomes a
 visible ``[U+XXXX]`` placeholder. The parity test extracts the real regex and
 replacement function from the shipped JS file and runs them in ``node`` on the
@@ -20,7 +21,7 @@ from pathlib import Path
 from aitbc.textsafety import sanitize_chain_obj, sanitize_chain_text
 
 REPO = Path(__file__).resolve().parents[2]
-MSG_JS = REPO / "website" / "messages.js"
+MSG_JS = REPO / "website" / "textsafety.js"
 
 
 # Hostile vectors, one per class from the MSG-4b finding. Each entry is
@@ -76,14 +77,14 @@ VECTORS: list[tuple[str, str, str]] = [
 
 
 def _extract_js_sanitizer() -> str:
-    """Slice NEUTRAL_RE + sanitizeChainText verbatim out of messages.js."""
+    """Slice NEUTRAL_RE + sanitizeChainText verbatim out of textsafety.js."""
     src = MSG_JS.read_text(encoding="utf-8")
     m = re.search(
         r"const NEUTRAL_RE = [^;]+;[\s\S]*?function sanitizeChainText[\s\S]*?\n    \}",
         src,
     )
     if not m:
-        raise AssertionError("could not extract sanitizer from messages.js")
+        raise AssertionError("could not extract sanitizer from textsafety.js")
     return m.group(0)
 
 

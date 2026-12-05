@@ -9,6 +9,7 @@ describe('tx.js unit formatting (EXPLORER-UNITS-1)', () => {
     document.body.innerHTML = '<div id="loading"></div><div id="content"></div>';
     loadWebsiteScript('status.js');
     loadWebsiteScript('copy.js');
+    loadWebsiteScript('textsafety.js');
     loadWebsiteScript('tx.js');
   });
 

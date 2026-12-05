@@ -124,14 +124,16 @@ async function loadTransaction() {
             && (msg.kind === 'post' || msg.kind === 'reply')
             && typeof msg.topic === 'string';
         if (data.type === 'MESSAGE' && forumLike) {
-            // MSG-4b: the topic is chain text — make format/C1/tag
-            // chars visible before it reaches the DOM (same rule as
-            // messages.js).
-            const NEUTRAL_RE = /[\u0080-\u009F\p{Cf}\u061C\u180E\u{E0000}-\u{E007F}]/gu;
-            const cleanTopic = String(msg.topic).replace(NEUTRAL_RE, (ch) => `[U+${ch.codePointAt(0).toString(16).toUpperCase().padStart(4, '0')}]`);
+            // MSG-4b: the topic is chain text — sanitizeChainText (the
+            // shared textsafety.js copy, MSG-FIX-3 set) makes format/C1/
+            // tag chars visible before it reaches the DOM (same rule as
+            // messages.js). The link carries the RAW topic — the
+            // placeholder-substituted text would query a topic that does
+            // not exist (#4121).
+            const cleanTopic = sanitizeChainText(msg.topic);
             details.push({
                 label: 'Forum',
-                value: `<a class="badge badge-primary" href="/topic.html?t=${encodeURIComponent(cleanTopic)}" title="Open topic">${escapeHtml('forum ' + msg.kind + ': ' + cleanTopic)}</a>`,
+                value: `<a class="badge badge-primary" href="/topic.html?t=${encodeURIComponent(msg.topic)}" title="Open topic">${escapeHtml('forum ' + msg.kind + ': ' + cleanTopic)}</a>`,
             });
         }
 
@@ -150,7 +152,10 @@ async function loadTransaction() {
             } catch (e) {
                 payloadText = String(data.payload);
             }
-            document.getElementById('payload-content').textContent = payloadText;
+            // The dump is chain text too — bidi overrides and zero-width
+            // chars must show as [U+XXXX] placeholders, not reach the
+            // <pre> raw (#4121).
+            document.getElementById('payload-content').textContent = sanitizeChainText(payloadText);
             document.getElementById('payload-card').hidden = false;
         }
 

@@ -173,9 +173,9 @@ async function loadSearch() {
 
         if (msgList.length > 0) {
             // MSG-17: chain-sourced text renders through DOM APIs only
-            // (textContent/attributes) — the same rule as messages.js.
-            const NEUTRAL_RE = /[\u0080-\u009F\p{Cf}\u061C\u180E\u{E0000}-\u{E007F}\u{E0100}-\u{E01EF}\u3164\u115F\u1160\uFFA0\u2800]/gu;
-            const clean = (s) => String(s).replace(NEUTRAL_RE, (ch) => `[U+${ch.codePointAt(0).toString(16).toUpperCase().padStart(4, '0')}]`);
+            // (textContent/attributes) — sanitizeChainText from
+            // textsafety.js, the shared MSG-4b/MSG-FIX-3 copy.
+            const clean = sanitizeChainText;
             const make = (tag, cls, text) => { const e = document.createElement(tag); if (cls) e.className = cls; if (text !== undefined) e.textContent = text; return e; };
             const list = document.getElementById('messages-list');
             list.textContent = '';
