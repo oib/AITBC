@@ -108,6 +108,9 @@ class TestGuardianContract:
                 "nonce": 1,
             }
         ]
+        # #4206: limit checks read period_spend totals, not the history list.
+        for rec in guardian_contract.spending_history:
+            guardian_contract._record_period_spend(rec["amount"], datetime.fromisoformat(rec["timestamp"]))
 
         # Should fail when exceeding hourly limit (4500 + 600 = 5100 > 5000)
         allowed, message = guardian_contract._check_spending_limits(600, base_time)
@@ -137,6 +140,9 @@ class TestGuardianContract:
             }
             for h in range(4)
         ]
+        # #4206: limit checks read period_spend totals, not the history list.
+        for rec in guardian_contract.spending_history:
+            guardian_contract._record_period_spend(rec["amount"], datetime.fromisoformat(rec["timestamp"]))
         base_time = datetime(2023, 6, 15, 5, 0, 0, tzinfo=UTC)
 
         # Should fail when exceeding daily limit (19600 + 600 = 20200 > 20000)
@@ -169,6 +175,9 @@ class TestGuardianContract:
             for d in range(5)
             for h in range(4)
         ]
+        # #4206: limit checks read period_spend totals, not the history list.
+        for rec in guardian_contract.spending_history:
+            guardian_contract._record_period_spend(rec["amount"], datetime.fromisoformat(rec["timestamp"]))
         base_time = datetime(2023, 6, 10, 5, 0, 0, tzinfo=UTC)
 
         # Should fail when exceeding weekly limit (99800 + 600 = 100400 > 100000)
@@ -449,3 +458,34 @@ class TestGuardianContract:
         rejected = second.initiate_transaction(to_address=RECIPIENT_ADDRESS, amount=500, data="post-reload")
         assert rejected["status"] == "rejected"
         assert "paused" in rejected["reason"].lower() or "emergency" in rejected["reason"].lower()
+    def test_weekly_limit_counts_spend_beyond_history_cap(
+        self, temp_storage_dir: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """#4206: with the history list capped below the number of in-week
+        records, the weekly check must still count every completed spend —
+        period_spend totals, not the evicted history rows."""
+        monkeypatch.setattr(GuardianContract, "MAX_SPENDING_HISTORY_RECORDS", 10)
+        config = GuardianConfig(
+            limits=SpendingLimit(per_transaction=100, per_hour=10**9, per_day=10**9, per_week=1000),
+            time_lock=TimeLockConfig(threshold=5000, delay_hours=24, max_delay_hours=168),
+            guardians=["0xguardian1"],
+        )
+        contract = GuardianContract(
+            agent_address="0x1234567890123456789012345678901234567890",
+            config=config,
+            storage_path=str(temp_storage_dir),
+        )
+
+        executed = 0
+        for _ in range(40):
+            result = contract.initiate_transaction(to_address=RECIPIENT_ADDRESS, amount=60, data="cap test")
+            if result["status"] == "rejected":
+                break
+            contract.execute_transaction(result["operation_id"], "0xsignature")
+            executed += 1
+
+        # 16 x 60 = 960; the 17th (960 + 60 = 1020 > 1000) must reject even
+        # though only the newest 10 history records survive the cap.
+        # The old history scan counted 600 and allowed all 40.
+        assert executed == 16
+        assert len(contract.spending_history) <= 10
