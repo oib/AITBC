@@ -26,21 +26,27 @@ depends_on: str | Sequence[str] | None = None
 
 
 def upgrade() -> None:
+    bind = op.get_bind()
     # sa.Enum labels are the member names (PENDING/PAID/...), so the new
     # label is the member name DISBURSING, not the lowercase value.
-    if op.get_bind().dialect.name == "postgresql":
+    if bind.dialect.name == "postgresql":
         op.execute("ALTER TYPE milestonestatus ADD VALUE IF NOT EXISTS 'DISBURSING'")
     # sqlite renders sa.Enum as VARCHAR — the new value needs no DDL.
-    op.add_column(
-        "grant_proposal",
-        sa.Column(
-            "payout_reserved_amount",
-            sa.Numeric(precision=28, scale=18),
-            nullable=False,
-            server_default="0",
-        ),
-        if_not_exists=True,
-    )
+    # add_column(if_not_exists=True) renders ADD COLUMN IF NOT EXISTS, which
+    # sqlite rejects; an inspector check keeps the same idempotency on both
+    # dialects (a hand-patched DB that already carries the column must not
+    # fail the upgrade).
+    existing = {c["name"] for c in sa.inspect(bind).get_columns("grant_proposal")}
+    if "payout_reserved_amount" not in existing:
+        op.add_column(
+            "grant_proposal",
+            sa.Column(
+                "payout_reserved_amount",
+                sa.Numeric(precision=28, scale=18),
+                nullable=False,
+                server_default="0",
+            ),
+        )
 
 
 def downgrade() -> None:
