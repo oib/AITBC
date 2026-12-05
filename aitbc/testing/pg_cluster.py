@@ -1,7 +1,8 @@
 """Disposable local PostgreSQL cluster for tests (PG-TARGET-1 stream 3).
 
-Docker/podman are absent on the dev nodes, so the testcontainers fixture in
-``tests/conftest_testcontainers.py`` can never run there. The PostgreSQL
+Docker/podman are absent on the dev nodes, so a testcontainers fixture can
+never run there (the old ``tests/conftest_testcontainers.py`` draft was
+never loaded and has been removed, #4137). The PostgreSQL
 server package *is* installed (``/usr/lib/postgresql/<ver>/bin``), so this
 module spawns a throwaway cluster directly: ``initdb`` into a temp dir, a
 ``postgres`` backend bound to a unix socket in that dir with TCP listening
