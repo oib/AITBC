@@ -61,7 +61,7 @@ def _mint_patches(agent_id="agent-1", token="agent-jwt"):
     """Stub the whole wallet→agent→JWT chain at the edge.py seams."""
     return (
         patch.object(edge_mod, "load_signing_wallet", return_value=(WALLET_ADDR, "pk")),
-        patch.object(edge_mod, "find_agent_by_identity", return_value=agent_id),
+        patch.object(edge_mod, "find_agents_by_identity", return_value=[agent_id] if agent_id else []),
         patch.object(edge_mod, "check_registry_binding", return_value=None),
         patch.object(edge_mod, "agent_login_token", return_value=token),
         patch.object(edge_mod, "AITBCHTTPClient"),

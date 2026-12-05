@@ -9,14 +9,16 @@ from typing import Any
 import click
 import httpx
 
+from aitbc.crypto.signature_recovery import canonical_address
 from aitbc.exceptions import AITBCError
 
+from ..auth import jwt_claims
 from ..config import get_config
 from ..utils import DECIMAL, info, output, resolve_output_format, success, warning
 from ..utils.agent_signing import (
     agent_login_token,
     check_registry_binding,
-    find_agent_by_identity,
+    find_agents_by_identity,
     load_signing_wallet,
 )
 from ..utils.error_handling import CLIError, abort
@@ -216,6 +218,43 @@ def get_edge_client(agent_token: str | None = None):
     return httpx.Client(base_url=base_url, timeout=30.0, headers=headers)
 
 
+def _agent_token_wallet_claim(token: str) -> str | None:
+    """The ``wallet`` claim on a minted agent JWT, or None when absent/unparseable.
+
+    Only used to *compare* against the signing wallet after minting — the
+    token itself is still the server's word; an absent claim keeps the
+    legacy accept (edge enforces its own policy downstream).
+    """
+    payload = jwt_claims(token)
+    if not isinstance(payload, dict):
+        return None
+    wallet = payload.get("wallet")
+    return str(wallet) if wallet else None
+
+
+def _agent_login_candidate(agent_client, candidate: str, address: str, private_key: str) -> tuple[str | None, str]:
+    """Try one wallet-bound agent: registry binding + login + JWT wallet-claim match.
+
+    Returns ``(token, "")`` on success or ``(None, reason)`` naming why this
+    candidate was skipped (#4163).
+    """
+    binding_error = check_registry_binding(agent_client, candidate, address, private_key)
+    if binding_error:
+        return None, f"{candidate}: {binding_error}"
+    token = agent_login_token(agent_client, candidate, address, private_key)
+    if token is None:
+        return None, f"{candidate}: agent login did not issue a token"
+    claim_wallet = _agent_token_wallet_claim(token)
+    if claim_wallet is not None:
+        try:
+            claim_mismatch = canonical_address(claim_wallet) != canonical_address(address)
+        except (AttributeError, TypeError, ValueError, ImportError):
+            claim_mismatch = True
+        if claim_mismatch:
+            return None, f"{candidate}: minted JWT wallet {claim_wallet} != signing wallet {address}"
+    return token, ""
+
+
 def _paid_compute_agent_token(
     ctx,
     agent_id: str | None,
@@ -232,6 +271,13 @@ def _paid_compute_agent_token(
     (the caller then sends the normal credential and the server fails closed
     on its own policy). An explicitly configured wallet that cannot mint a
     token aborts loudly instead of degrading to the 403.
+
+    #4163: several agents can be bound to one wallet across the mixed
+    coordinator/agent-coordinator registries, and only the first scan hit
+    used to be tried — when it minted a JWT whose ``wallet`` claim differed
+    from the signing wallet the edge answered a bare 402. Every candidate is
+    now tried in order and the minted token's ``wallet`` claim must match
+    the signing wallet before it is accepted.
     """
     signing = load_signing_wallet(
         ctx, wallet_name=wallet_name, password=password, password_file=password_file, password_stdin=password_stdin
@@ -245,16 +291,30 @@ def _paid_compute_agent_token(
         timeout=10,
         **auth_client_kwargs(config_key=config.api_key),
     )
-    resolved_agent = agent_id or find_agent_by_identity(agent_client, address, strict=True)
-    if not resolved_agent:
+    candidates = [agent_id] if agent_id else find_agents_by_identity(agent_client, address, strict=True)
+    if not candidates:
         abort(None, f"No agent is registered to wallet {address} — pass --agent-id explicitly.")
         raise AssertionError("unreachable")  # abort always raises
-    binding_error = check_registry_binding(agent_client, resolved_agent, address, private_key)
-    if binding_error:
-        abort(None, f"Agent auth unavailable: {binding_error}")
-    token = agent_login_token(agent_client, resolved_agent, address, private_key)
+    skips: list[str] = []
+    token: str | None = None
+    used_agent: str | None = None
+    for candidate in candidates:
+        candidate_token, skip_reason = _agent_login_candidate(agent_client, candidate, address, private_key)
+        if candidate_token is None:
+            skips.append(skip_reason)
+            continue
+        token = candidate_token
+        used_agent = candidate
+        break
     if token is None:
-        abort(None, "Agent login did not issue a token — the agent must be registered and identity-bound to the wallet")
+        abort(
+            None,
+            f"Agent auth unavailable: no agent bound to {address} minted a token for that wallet — " + "; ".join(skips),
+        )
+    if skips:
+        warning("Skipped wallet-bound agent candidate(s): " + "; ".join(skips))
+    if agent_id is None and len(candidates) > 1:
+        info(f"Wallet {address} is bound to {len(candidates)} agents; using {used_agent}")
     return token
 
 

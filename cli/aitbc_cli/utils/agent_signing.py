@@ -390,6 +390,37 @@ def _discover_registry_agents(client) -> list[dict[str, Any]]:
     return agents
 
 
+def _agents_bound_to(agents: list[dict[str, Any]], wanted: str) -> list[str]:
+    """agent_ids whose registry ``identity_address`` canonical-matches ``wanted``."""
+    matches: list[str] = []
+    for agent in agents:
+        bound = agent.get("identity_address") if isinstance(agent, dict) else None
+        if not bound:
+            continue
+        try:
+            if canonical_address(bound) == wanted:
+                agent_id = str(agent.get("agent_id") or "")
+                if agent_id:
+                    matches.append(agent_id)
+        except (AttributeError, TypeError, ValueError, ImportError):
+            continue
+    return matches
+
+
+def _strict_scan_abort(exc: Exception, address: str) -> None:
+    auth_hint = (
+        " — /v1/agents/discover requires an authenticated principal; run `aitbc auth login` or pass --api-key"
+        if http_response_status(exc) in (401, 403) or "authentication required" in str(exc)
+        else ""
+    )
+    abort(
+        None,
+        f"Could not resolve the agent bound to wallet {address}: the registry "
+        f"lookup failed ({exc}).{auth_hint} Pass --from-agent explicitly.",
+        from_exception=exc,
+    )
+
+
 def scan_agents_for_identity(client, address: str) -> tuple[str | None, Exception | None]:
     """Wallet→agent registry scan.
 
@@ -408,15 +439,8 @@ def scan_agents_for_identity(client, address: str) -> tuple[str | None, Exceptio
     except Exception as e:  # noqa: BLE001
         logger.debug("agent discover failed: %s", type(e).__name__)
         return None, e
-    for agent in agents:
-        bound = agent.get("identity_address") if isinstance(agent, dict) else None
-        if bound:
-            try:
-                if canonical_address(bound) == wanted:
-                    return str(agent.get("agent_id")), None
-            except (AttributeError, TypeError, ValueError, ImportError):
-                continue
-    return None, None
+    matches = _agents_bound_to(agents, wanted)
+    return (matches[0] if matches else None), None
 
 
 def find_agent_by_identity(client, address: str, *, strict: bool = False) -> str | None:
@@ -432,19 +456,33 @@ def find_agent_by_identity(client, address: str, *, strict: bool = False) -> str
     agent_id, exc = scan_agents_for_identity(client, address)
     if exc is not None:
         if strict:
-            auth_hint = (
-                " — /v1/agents/discover requires an authenticated principal; run `aitbc auth login` or pass --api-key"
-                if http_response_status(exc) in (401, 403) or "authentication required" in str(exc)
-                else ""
-            )
-            abort(
-                None,
-                f"Could not resolve the agent bound to wallet {address}: the registry "
-                f"lookup failed ({exc}).{auth_hint} Pass --from-agent explicitly.",
-                from_exception=exc,
-            )
+            _strict_scan_abort(exc, address)
         return None
     return agent_id
+
+
+def find_agents_by_identity(client, address: str, *, strict: bool = False) -> list[str]:
+    """Every agent_id the registry binds to ``address``, in discover order.
+
+    The wallet→agent scan can match several agents — coordinator-registry
+    and agent-coordinator records overlap (#4163) — and only some of them
+    mint a JWT whose ``wallet`` claim equals the signing wallet, so callers
+    that need a wallet-bound token must try each candidate. ``strict``
+    mirrors :func:`find_agent_by_identity`.
+    """
+    try:
+        wanted = canonical_address(address)
+    except (AttributeError, TypeError, ValueError, ImportError):
+        return []
+    try:
+        agents = _discover_registry_agents(client)
+    # caller decides whether the miss is fatal
+    except Exception as e:  # noqa: BLE001
+        logger.debug("agent discover failed: %s", type(e).__name__)
+        if strict:
+            _strict_scan_abort(e, address)
+        return []
+    return _agents_bound_to(agents, wanted)
 
 
 def agent_login_token(
