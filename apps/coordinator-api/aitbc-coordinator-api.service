@@ -66,6 +66,7 @@ LockPersonality=yes
 # MemoryDenyWriteExecute breaks V8 and causes `Check failed: 12 == (*__errno_location())`.
 MemoryDenyWriteExecute=no
 SystemCallArchitectures=native
+RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6
 SystemCallFilter=@system-service
 # Security hardening (v0.5.0)
 ProtectSystem=strict
