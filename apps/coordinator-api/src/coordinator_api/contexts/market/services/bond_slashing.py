@@ -20,7 +20,7 @@ from typing import Any
 
 from aitbc.aitbc_logging import get_logger
 from aitbc.crypto.signature_recovery import canonical_address
-from aitbc.exceptions import AITBCError, NetworkError
+from aitbc.exceptions import AITBCError, AmbiguousRequestError, NetworkError
 from aitbc.network import AITBCHTTPClient
 from aitbc.utils.chain_id import resolve_chain_id
 from aitbc.utils.units import ait_to_units
@@ -625,7 +625,19 @@ class BondSlashingService:
             "bond_record_applied": True,
         }
 
-    def _build_slash_tx(self, bond_id: str, provider: str, slash_amount: int) -> dict[str, Any]:
+    def _build_slash_tx(self, bond_id: str, provider: str, slash_amount: int, *, pending_id: str = "") -> dict[str, Any]:
+        payload: dict[str, Any] = {
+            "bond_id": bond_id,
+            "provider": provider,
+            "amount": ait_to_units(slash_amount),
+            "to": self.bond_burn_address,
+        }
+        if pending_id:
+            # Per-violation identity (#4207): the pending row's id rides the
+            # payload so the reclaim's mempool probe can tell THIS row's
+            # in-flight submit apart from a compound sibling's on the same
+            # bond — the chain tx otherwise carries no violation key.
+            payload["pending_id"] = pending_id
         return {
             "from": self.slash_authority,
             "to": self.bond_burn_address,
@@ -634,12 +646,7 @@ class BondSlashingService:
             "nonce": 0,
             "type": "BOND_SLASH",
             "chain_id": self.chain_id,
-            "payload": {
-                "bond_id": bond_id,
-                "provider": provider,
-                "amount": ait_to_units(slash_amount),
-                "to": self.bond_burn_address,
-            },
+            "payload": payload,
         }
 
     async def _get_nonce(self, address: str) -> int:
@@ -714,6 +721,11 @@ class BondSlashingService:
             try:
                 result = await self._submit_tx(tx, signed)
                 break
+            except AmbiguousRequestError:
+                # Post-send failure (timeout/5xx): the tx may have been
+                # admitted — never retry it here; the caller leaves the row
+                # executing and the reclaim decides from chain truth (#4207).
+                raise
             except NetworkError as e:
                 if not _is_nonce_refusal(e):
                     raise
@@ -755,7 +767,15 @@ class BondSlashingService:
         Returns outcome counts for logging/tests. Detection never submits a
         chain transaction, so every windowed slash reaches the chain here.
         """
-        counts = {"reconciled": 0, "executed": 0, "retried": 0, "failed": 0, "moot": 0, "skipped": 0}
+        counts = {
+            "reconciled": 0,
+            "executed": 0,
+            "retried": 0,
+            "failed": 0,
+            "moot": 0,
+            "skipped": 0,
+            "ambiguous": 0,
+        }
         if not (self.slash_authority and self.slash_private_key and self.bond_burn_address):
             return counts
         now = utcnow()
@@ -784,7 +804,15 @@ class BondSlashingService:
         return counts
 
     def _claim_pending(self, row: PendingBondSlash) -> bool:
-        """CAS-claim pending->executing; only the winner submits."""
+        """CAS-claim pending->executing; only the winner submits.
+
+        The claim is committed before any chain I/O (#4208): ``executing``
+        must be durable and visible to other workers and to
+        ``_reclaim_stale_executing`` — an uncommitted claim used to leave a
+        crash between submit and record looking like ``pending`` (the next
+        pass slashed again) and held the sqlite write lock across the
+        submit.
+        """
         now = utcnow()
         result = self.session.execute(
             sa_update(PendingBondSlash)
@@ -799,7 +827,10 @@ class BondSlashingService:
             .execution_options(synchronize_session=False)
         )
         if getattr(result, "rowcount", 0) != 1:
+            self.session.rollback()
             return False
+        # sync Session (sqlmodel)
+        self.session.commit()  # noqa: unawaited-async
         self.session.refresh(row)
         return True
 
@@ -826,6 +857,20 @@ class BondSlashingService:
             return "skipped"
         try:
             return await self._run_claimed_pending(row)
+        except AmbiguousRequestError as e:
+            # Post-send submit failure (timeout/5xx): the tx may have been
+            # admitted, so the row stays EXECUTING — putting it back to
+            # pending would resubmit and burn the slash twice (#4207).
+            # _reclaim_stale_executing decides from the chain point-read and
+            # the payload's pending_id mempool probe.
+            logger.error(
+                "Ambiguous BOND_SLASH submit for pending slash %s (bond %s, job %s): %s — left executing for reclaim",
+                row.id,
+                row.bond_id,
+                row.job_id,
+                e,
+            )
+            return "ambiguous"
         except NetworkError as e:
             logger.error("Network error executing pending bond slash %s: %s", row.id, e)
             return self._record_attempt_failure(row, e)
@@ -863,7 +908,7 @@ class BondSlashingService:
         bond_id = bond.bond_id or row.bond_id
         condition = SlashingCondition(row.condition)
 
-        tx = self._build_slash_tx(bond_id, provider, slash_amount)
+        tx = self._build_slash_tx(bond_id, provider, slash_amount, pending_id=row.id)
         result = await self._submit_slash_tx(tx, row.job_id or row.id)
         if result is None:
             return self._record_attempt_failure(row, RuntimeError("nonce refused twice"))
@@ -1028,6 +1073,16 @@ class BondSlashingService:
             self._post_execute_pending(row)
             logger.info("Pending slash %s reconciled as executed from chain state (tx %s)", row.id, observed)
             return "reconciled"
+        # The chain shows no slash — but an ambiguous submit's tx may still
+        # sit in the mempool and land later. The payload's pending_id is the
+        # per-violation identity: only THIS row's in-flight tx keeps the row
+        # executing (#4207); anything else is safe to resubmit.
+        if await run_in_threadpool(self._mempool_shows_pending_slash, row):
+            logger.info(
+                "Pending slash %s still in mempool unsealed; staying executing for the next reclaim",
+                row.id,
+            )
+            return "skipped"
         # The submit never landed — safe to resubmit.
         now = utcnow()
         result = self.session.execute(
@@ -1042,6 +1097,45 @@ class BondSlashingService:
             self.session.commit()  # noqa: unawaited-async
             return "retried"
         return "skipped"
+
+    def _mempool_shows_pending_slash(self, row: PendingBondSlash) -> bool:
+        """True when the signer's mempool still holds THIS row's BOND_SLASH.
+
+        ``pending_id`` in the tx payload is the per-violation identity
+        (#4207) — compound rows on one bond cannot be confused. Rows whose
+        tx predates the tag fall back to bond_id+amount matching (the
+        documented compound-row approximation). A probe failure returns
+        True: 'cannot tell' must not resubmit — the row stays executing
+        for the next reclaim.
+        """
+        try:
+            client = AITBCHTTPClient(timeout=5.0)
+            r = client.get(f"{self.blockchain_rpc_url}/mempool?chain_id={self.chain_id}&limit={_MEMPOOL_PROBE_LIMIT}")
+        except (AITBCError, AttributeError, TypeError, ValueError) as e:
+            logger.warning("Mempool probe failed reconciling pending slash %s: %s", row.id, e)
+            return True
+        txs = r.get("transactions") if isinstance(r, dict) else None
+        expected_amount = ait_to_units(row.slash_amount_units) if row.slash_amount_units else None
+        for tx in txs or []:
+            if not isinstance(tx, dict) or tx.get("type") != "BOND_SLASH":
+                continue
+            sender = str(tx.get("from") or tx.get("sender") or "").lower()
+            if sender != str(self.slash_authority).lower():
+                continue
+            payload = tx.get("payload") or {}
+            tag = str(payload.get("pending_id") or "")
+            if tag:
+                if tag == row.id:
+                    return True
+                continue
+            # Untagged legacy tx: bond + slash amount is the best identity.
+            if (
+                str(payload.get("bond_id") or "") == row.bond_id
+                and expected_amount is not None
+                and payload.get("amount") == expected_amount
+            ):
+                return True
+        return False
 
     @staticmethod
     def _chain_shows_slash(chain: Any, row: PendingBondSlash) -> bool:
