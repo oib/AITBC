@@ -368,6 +368,7 @@ _MINT_SEALED_PAGE_SIZE = 100
 # prove there is no earlier payment, so it refuses rather than risk a second
 # mint for the same deposit.
 _MINT_SEALED_MAX_PAGES = 50
+_MINT_MEMPOOL_LIMIT = 500
 
 
 def _mint_sealed_tx_hash(deposit_id: str, sender: str, chain_id, blockchain_rpc_url: str) -> str | None:
@@ -413,22 +414,31 @@ def _mint_sealed_tx_hash(deposit_id: str, sender: str, chain_id, blockchain_rpc_
     raise click.Abort()
 
 
-def _mint_tx_queries(deposit_id: str, sender: str, chain_id, blockchain_rpc_url: str) -> tuple[str | None, bool]:
-    """``(sealed mint tx_hash | None, pending mint tx seen)`` for ``deposit_id``.
+def _mint_tx_queries(deposit_id: str, sender: str, chain_id, blockchain_rpc_url: str) -> tuple[str | None, bool, bool]:
+    """``(sealed mint tx_hash | None, pending mint tx seen, listing complete)``.
 
     Scans the sealed transaction table first (paged, confirmed-only), then
         the proposer mempool, both filtered client-side on
         ``payload.deposit_id`` — the binding the transfer itself carries
-        (#2545/#2546).
+        (#2545/#2546). The mempool read is sender-scoped
+        (``sender=``) so the fee-desc top-N cannot push this sender's low-fee
+        pending entry past the window (#4216); on nodes that ignore the param
+        the listing is the global top-N, and ``listing complete`` is False
+        when it came back exactly at the limit — a match may exist beyond it,
+        so the caller must treat that as "cannot tell", never as absent.
     """
     sealed_hash = _mint_sealed_tx_hash(deposit_id, sender, chain_id, blockchain_rpc_url)
     if sealed_hash:
-        return sealed_hash, True
+        return sealed_hash, True, True
 
-    mempool_query = f"?limit=500{('&chain_id=' + str(chain_id)) if chain_id else ''}"
+
+    mempool_query = f"?limit={_MINT_MEMPOOL_LIMIT}&sender={sender}"
+    if chain_id:
+        mempool_query += f"&chain_id={chain_id}"
     mempool = _mint_chain_get(f"/rpc/mempool{mempool_query}", blockchain_rpc_url)
+    txs = (mempool.get("transactions") if isinstance(mempool, dict) else None) or []
     pending = False
-    for tx in (mempool.get("transactions") if isinstance(mempool, dict) else None) or []:
+    for tx in txs:
         if not isinstance(tx, dict):
             continue
         payload = tx.get("payload") or {}
@@ -436,7 +446,10 @@ def _mint_tx_queries(deposit_id: str, sender: str, chain_id, blockchain_rpc_url:
         if payload.get("deposit_id") == deposit_id and tx_sender.lower() == sender.lower():
             pending = True
             break
-    return None, pending
+    # A listing that came back exactly at the requested limit may be
+    # truncated — absence beyond the window cannot be proven.
+    complete = len(txs) < _MINT_MEMPOOL_LIMIT
+    return None, pending, complete
 
 
 def _prior_mint_tx_hash(deposit: dict, sender: str, chain_id, blockchain_rpc_url: str) -> str | None:
@@ -454,10 +467,21 @@ def _prior_mint_tx_hash(deposit: dict, sender: str, chain_id, blockchain_rpc_url
     deposit_id = str(deposit.get("id") or "")
     if not deposit_id:
         return None
-    sealed_hash, pending_seen = _mint_tx_queries(deposit_id, sender, chain_id, blockchain_rpc_url)
+
+    def _cannot_tell() -> None:
+        error(
+            f"The mempool listing for {sender} came back at its {_MINT_MEMPOOL_LIMIT}-entry "
+            "limit without a match — an earlier mint transfer may be pending beyond the "
+            "window; retry mint-ait rather than risk a second payment"
+        )
+        raise click.Abort()
+
+    sealed_hash, pending_seen, complete = _mint_tx_queries(deposit_id, sender, chain_id, blockchain_rpc_url)
     if sealed_hash:
         return sealed_hash
     if not pending_seen:
+        if not complete:
+            _cannot_tell()
         return None
 
     deadline = time.monotonic() + _MINT_SEAL_TIMEOUT_SECONDS
@@ -469,10 +493,14 @@ def _prior_mint_tx_hash(deposit: dict, sender: str, chain_id, blockchain_rpc_url
             )
             raise click.Abort()
         time.sleep(_MINT_SEAL_POLL_SECONDS)
-        sealed_hash, pending_seen = _mint_tx_queries(deposit_id, sender, chain_id, blockchain_rpc_url)
+        sealed_hash, pending_seen, complete = _mint_tx_queries(deposit_id, sender, chain_id, blockchain_rpc_url)
         if sealed_hash:
             return sealed_hash
         if not pending_seen:
+            if not complete:
+                # Cannot distinguish "dropped" from "slid past the window" —
+                # never sign a second payment on an unproven absence.
+                _cannot_tell()
             # Dropped from the mempool without sealing — safe to submit fresh.
             return None
 
