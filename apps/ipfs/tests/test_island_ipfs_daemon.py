@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import sys
 from pathlib import Path
+from unittest.mock import patch
 
 import pytest
 
@@ -184,3 +185,60 @@ def test_swarm_key_trailing_whitespace_normalized(tmp_path):
     repo.mkdir()
     daemon._write_swarm_key(repo, _key("f") + "\n\n  ")
     assert (repo / "swarm.key").read_text() == _key("f")
+
+
+# ── #4058: hub default must not mint silently; missing key fails loudly ────
+
+
+def test_swarm_key_generate_logs_fingerprint(tmp_path):
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    with patch.object(daemon.logger, "warning") as warn:
+        daemon._write_swarm_key(repo, None, allow_generate=True)
+    assert (repo / "swarm.key").exists()
+    assert warn.call_count == 1
+    msg = warn.call_args.args[0] % warn.call_args.args[1:]
+    assert "fingerprint" in msg
+    # fingerprint is a sha256 prefix of the minted key — not the key itself
+    assert daemon._swarm_key_fingerprint((repo / "swarm.key").read_text()) in msg
+    assert (repo / "swarm.key").read_text() not in msg
+
+
+def test_main_missing_key_non_hub_fails_before_init(tmp_path, monkeypatch):
+    monkeypatch.setenv("AITBC_DATA_DIR", str(tmp_path))
+    monkeypatch.delenv("ISLAND_SWARM_KEY", raising=False)
+    monkeypatch.delenv("ISLAND_IPFS_HUB", raising=False)
+    repo = tmp_path / "ipfs-island" / "ok-island"
+    assert daemon.main(["--island-id", "ok-island"]) == 1
+    assert not repo.exists(), "ipfs init must not run without a swarm key"
+
+
+def test_main_malformed_env_key_fails_before_init(tmp_path, monkeypatch):
+    monkeypatch.setenv("AITBC_DATA_DIR", str(tmp_path))
+    monkeypatch.setenv("ISLAND_SWARM_KEY", "one-line-paste")
+    repo = tmp_path / "ipfs-island" / "ok-island"
+    assert daemon.main(["--island-id", "ok-island"]) == 2
+    assert not repo.exists()
+
+
+def test_main_hub_still_generates(tmp_path, monkeypatch):
+    """Hub opt-in keeps working: ISLAND_IPFS_HUB=true mints + logs."""
+    monkeypatch.setenv("AITBC_DATA_DIR", str(tmp_path))
+    monkeypatch.delenv("ISLAND_SWARM_KEY", raising=False)
+    monkeypatch.setenv("ISLAND_IPFS_HUB", "true")
+    repo = tmp_path / "ipfs-island" / "ok-island"
+    # _init_repo would call the real ipfs binary — stub it; the daemon
+    # launch gets a fake proc so main() returns cleanly.
+    monkeypatch.setattr(daemon, "_init_repo", lambda r: r.mkdir(parents=True, exist_ok=True))
+    monkeypatch.setattr(daemon, "_set_island_config", lambda *a, **k: None)
+
+    class _Proc:
+        returncode = 0
+        stdout = []
+
+        def wait(self):
+            return 0
+
+    monkeypatch.setattr(daemon.subprocess, "Popen", lambda *a, **k: _Proc())
+    assert daemon.main(["--island-id", "ok-island"]) == 0
+    assert (repo / "swarm.key").exists()

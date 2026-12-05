@@ -9,7 +9,10 @@ User=aitbc
 Group=aitbc
 Environment="IPFS_BIN=/usr/local/bin/ipfs"
 Environment="ISLAND_ID=ait-localnet-island"
-Environment="ISLAND_IPFS_HUB=true"
+# #4058: hub mode only mints a swarm key when swarm.key is missing — keep it
+# OFF by default so a missing key fails loudly; the hub sets
+# ISLAND_IPFS_HUB=true explicitly in /etc/aitbc/aitbc-island-ipfs.env.
+Environment="ISLAND_IPFS_HUB=false"
 Environment="ISLAND_IPFS_API_PORT=5002"
 Environment="ISLAND_IPFS_GATEWAY_PORT=8081"
 Environment="ISLAND_IPFS_SWARM_PORT=4002"
