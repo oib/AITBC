@@ -45,7 +45,15 @@ def _run(cmd: list[str], env: dict[str, str] | None = None, check: bool = True) 
     proc_env = subprocess_env(include_prefixes=("IPFS_",))
     if env:
         proc_env.update(env)
-    return subprocess.run(cmd, env=proc_env, check=check, capture_output=True, text=True)
+    try:
+        return subprocess.run(cmd, env=proc_env, check=check, capture_output=True, text=True)
+    except subprocess.CalledProcessError as e:
+        # #4064: capture_output swallowed Kubo's stderr — a failed `ipfs
+        # init` (disk full, permissions) used to surface as a bare
+        # CalledProcessError traceback with the actual cause invisible.
+        detail = (e.stderr or e.stdout or "").strip()
+        logger.error("`%s` failed with rc=%s: %s", cmd[0], e.returncode, detail or "(no output)")
+        raise
 
 
 # Island identifiers become a path component under AITBC_DATA_DIR. Anything
@@ -84,11 +92,22 @@ def _resolve_repo_arg(repo_arg: str, island_id: str) -> Path:
     return given
 
 
-def _init_repo(repo: Path) -> None:
+def _init_repo(repo: Path) -> int | None:
+    """Init the Kubo repo if needed; returns an exit code on failure.
+
+    #4064: a failed ``ipfs init`` is a provisioning error like the other
+    # configuration failures — log Kubo's stderr (``_run`` does) and return
+    # non-zero so ``main`` exits cleanly instead of dying on a bare
+    # CalledProcessError traceback.
+    """
     if (repo / "config").exists():
-        return
+        return None
     repo.mkdir(parents=True, exist_ok=True)
-    _run([_ipfs_bin(), "init"], env={"IPFS_PATH": str(repo)})
+    try:
+        _run([_ipfs_bin(), "init"], env={"IPFS_PATH": str(repo)})
+    except subprocess.CalledProcessError:
+        return 1
+    return None
 
 
 def _parse_multiaddrs(raw: str) -> list[str]:
@@ -291,7 +310,9 @@ def _prepare_repo(args: argparse.Namespace) -> tuple[Path | None, int | None]:
     if early_rc is not None:
         return None, early_rc
 
-    _init_repo(repo)
+    init_rc = _init_repo(repo)
+    if init_rc is not None:
+        return None, init_rc
     try:
         _write_swarm_key(
             repo,
