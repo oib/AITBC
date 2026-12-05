@@ -242,3 +242,42 @@ def test_main_hub_still_generates(tmp_path, monkeypatch):
     monkeypatch.setattr(daemon.subprocess, "Popen", lambda *a, **k: _Proc())
     assert daemon.main(["--island-id", "ok-island"]) == 0
     assert (repo / "swarm.key").exists()
+
+
+def test_run_logs_kubo_stderr_on_failure(monkeypatch, caplog):
+    """#4064: a failed check=True run surfaces Kubo's stderr through the
+    logger instead of letting capture_output swallow it."""
+    import logging
+
+    def _fail(cmd, env=None, check=True, capture_output=True, text=True):
+        raise daemon.subprocess.CalledProcessError(3, cmd, stderr="ipfs init: no space left on device")
+
+    monkeypatch.setattr(daemon.subprocess, "run", _fail)
+    with caplog.at_level(logging.ERROR):
+        with pytest.raises(daemon.subprocess.CalledProcessError):
+            daemon._run(["ipfs", "init"])
+    assert "no space left on device" in caplog.text
+
+
+def test_init_repo_failure_returns_nonzero(tmp_path, monkeypatch):
+    """#4064: `ipfs init` failure is a provisioning error — non-zero exit,
+    not a bare CalledProcessError traceback out of main()."""
+
+    def _fail(cmd, env=None, check=True, capture_output=True, text=True):
+        raise daemon.subprocess.CalledProcessError(1, cmd, stderr="permission denied")
+
+    monkeypatch.setattr(daemon.subprocess, "run", _fail)
+    assert daemon._init_repo(tmp_path / "repo") == 1
+
+
+def test_main_init_failure_exits_nonzero(tmp_path, monkeypatch):
+    """End-to-end: hub-mode island whose `ipfs init` fails exits 1."""
+    monkeypatch.setenv("AITBC_DATA_DIR", str(tmp_path))
+    monkeypatch.delenv("ISLAND_SWARM_KEY", raising=False)
+    monkeypatch.setenv("ISLAND_IPFS_HUB", "true")
+
+    def _fail(cmd, env=None, check=True, capture_output=True, text=True):
+        raise daemon.subprocess.CalledProcessError(1, cmd, stderr="disk full")
+
+    monkeypatch.setattr(daemon.subprocess, "run", _fail)
+    assert daemon.main(["--island-id", "ok-island"]) == 1
