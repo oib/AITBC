@@ -307,7 +307,8 @@ def daemon_keystore_has(wallet_name: str) -> bool | None:
             if wallet_name in (item.get("wallet_id"), item.get("wallet_name")):
                 return True
         return False
-    except Exception:  # noqa: BLE001 - list probe — unreadable wallet index means no match
+    # list probe — unreadable wallet index means no match
+    except Exception:  # noqa: BLE001
         return None
 
 

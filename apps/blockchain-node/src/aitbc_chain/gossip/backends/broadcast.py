@@ -69,7 +69,8 @@ async def _run_broadcast_subscription(
         )
         pubsub = sub_redis.pubsub()
         await pubsub.subscribe(topic)
-        ready_event.set()  # noqa: unawaited-async — asyncio.Event.set() is synchronous
+        # asyncio.Event.set() is synchronous
+        ready_event.set()  # noqa: unawaited-async
         stats["ready"] = True
         logger.info("[BROKER SUB] Successfully subscribed to redis topic: %s", topic)
         while not stop_event.is_set():
@@ -113,7 +114,8 @@ async def _finish_broadcast_subscription(
 ) -> None:
     """Mark the subscription ended and close its redis handles (best-effort)."""
     stats["ended"] = True
-    ready_event.set()  # noqa: unawaited-async — asyncio.Event.set() is synchronous
+    # asyncio.Event.set() is synchronous
+    ready_event.set()  # noqa: unawaited-async
     with suppress(Exception):  # best-effort teardown; each handle guarded independently
         if pubsub is not None:
             await pubsub.aclose()
@@ -143,7 +145,8 @@ async def _stop_broadcast_subscription(
     lock: asyncio.Lock,
     tasks: set[asyncio.Task[None]],
 ) -> None:
-    stop_event.set()  # noqa: unawaited-async — StreamWriter.close/Event.set are synchronous
+    # StreamWriter.close/Event.set are synchronous
+    stop_event.set()  # noqa: unawaited-async
     task.cancel()
     with suppress(asyncio.CancelledError):
         await task
@@ -280,7 +283,8 @@ class BroadcastGossipBackend(GossipBackend):
             return {"ok": False, "detail": "backend not running"}
         try:
             await asyncio.wait_for(self._redis.ping(), timeout=2.0)
-        except Exception as exc:  # noqa: BLE001 - health probe must not raise
+        # health probe must not raise
+        except Exception as exc:  # noqa: BLE001
             return {"ok": False, "detail": f"redis ping failed: {exc}"}
         return {"ok": True}
 

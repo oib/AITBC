@@ -166,7 +166,8 @@ def _row_error(row: Any) -> str | None:
     sealed row must not be able to break a read for everyone."""
     try:
         return envelope_error(_env_from_row(row), sender=row.sender or "")
-    except Exception as e:  # noqa: BLE001 - a malformed sealed row must not break reads for everyone
+    # a malformed sealed row must not break reads for everyone
+    except Exception as e:  # noqa: BLE001
         return f"invalid aitbc_msg envelope ({type(e).__name__})"
 
 
@@ -184,7 +185,8 @@ def admission_error(payload: Any, sender: str) -> str | None:
         return None
     try:
         return envelope_error(extract_envelope(payload), sender=sender or "")
-    except Exception as e:  # noqa: BLE001 - malformed payload reports invalid, never raises into admission
+    # malformed payload reports invalid, never raises into admission
+    except Exception as e:  # noqa: BLE001
         return f"invalid aitbc_msg envelope ({type(e).__name__})"
 
 

@@ -4,8 +4,9 @@ import os
 import sys
 from logging.config import fileConfig
 from pathlib import Path
+# imports every model, registering the tables
 
-from aitbc_chain import database  # noqa: F401  -- imports every model, registering the tables
+from aitbc_chain import database  # noqa: F401
 from aitbc_chain.config import settings
 from aitbc_chain.metadata import chain_metadata
 from alembic import context

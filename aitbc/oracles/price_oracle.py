@@ -162,7 +162,8 @@ class ChainlinkOracle:
                 timestamp=updated_at,
                 raw={"feed": feed_addr, "round_id": round_data[0], "answer": answer},
             )
-        except Exception as e:  # noqa: BLE001 - oracle probe: any feed/web3 failure means unavailable, fall through to next source
+        # oracle probe: any feed/web3 failure means unavailable, fall through to next source
+        except Exception as e:  # noqa: BLE001
             logger.debug("Chainlink price fetch failed for %s: %s", pair, e)
             return None
 

@@ -63,7 +63,8 @@ class ImportMempoolMixin(SyncBase):
                         )
             if evicted:
                 logger.info("Evicted %s included transaction(s) from mempool", evicted)
-        except Exception as exc:  # noqa: BLE001 - mempool backend is pluggable; eviction is best-effort
+        # mempool backend is pluggable; eviction is best-effort
+        except Exception as exc:  # noqa: BLE001
             logger.warning("Mempool eviction after block import failed: %s", exc)
 
     @staticmethod
@@ -177,5 +178,6 @@ class ImportMempoolMixin(SyncBase):
                     evicted,
                     block_data.get("height"),
                 )
-        except Exception as exc:  # noqa: BLE001 - mempool backend is pluggable; eviction is best-effort
+        # mempool backend is pluggable; eviction is best-effort
+        except Exception as exc:  # noqa: BLE001
             logger.warning("Rejected-tx mempool eviction failed: %s", exc)

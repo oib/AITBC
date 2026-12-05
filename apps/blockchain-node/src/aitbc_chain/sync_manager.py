@@ -146,7 +146,8 @@ class SyncManager:
                 proposer_is_hub=(block_data.get("proposer") or "").lower() == self._hub_id_lower
             )
             self._island_monitor.tick(int(block_data.get("height") or 0))
-        except Exception as e:  # noqa: BLE001 - island monitor must not break sync
+        # island monitor must not break sync
+        except Exception as e:  # noqa: BLE001
             logger.debug("island monitor gossip-block hook failed: %s", type(e).__name__)
 
     @staticmethod
@@ -213,11 +214,13 @@ class SyncManager:
 
     async def stop(self) -> None:
         logger.info("Stopping SyncManager")
-        self._stop_event.set()  # noqa: unawaited-async — asyncio.Event.set() is synchronous
+        # asyncio.Event.set() is synchronous
+        self._stop_event.set()  # noqa: unawaited-async
         for client in self._subscription_clients:
             try:
                 await client.stop()
-            except Exception as e:  # noqa: BLE001 - shutdown step must not abort remaining clients
+            # shutdown step must not abort remaining clients
+            except Exception as e:  # noqa: BLE001
                 logger.warning("Error stopping subscription client: %s", e)
         for state in self._chain_states.values():
             if state.bulk_task and not state.bulk_task.done():
@@ -668,7 +671,8 @@ class SyncManager:
                 state.error_count = 0
             except asyncio.CancelledError:
                 break
-            except Exception as e:  # noqa: BLE001 - per-chain sync loop must survive any tick failure
+            # per-chain sync loop must survive any tick failure
+            except Exception as e:  # noqa: BLE001
                 logger.error("Sync loop error for %s: %s", chain_id, e)
                 state.error_count += 1
                 state.mode = SyncMode.ERROR
@@ -693,13 +697,15 @@ class SyncManager:
                     await self._process_gossip_message(chain_id, block_data)
                 except asyncio.CancelledError:
                     raise
-                except Exception as e:  # noqa: BLE001 - per-message isolation: one bad gossip block must be dropped, not kill the consumer
+                # per-message isolation: one bad gossip block must be dropped, not kill the consumer
+                except Exception as e:  # noqa: BLE001
                     logger.warning("Dropping malformed gossip block message on %s: %s", chain_id, e)
         except asyncio.CancelledError:
             pass
         finally:
             if state.gossip_sub:
-                state.gossip_sub.close()  # noqa: unawaited-async — TopicSubscription.close() is synchronous
+                # TopicSubscription.close() is synchronous
+                state.gossip_sub.close()  # noqa: unawaited-async
 
     async def _process_gossip_message(self, chain_id: str, block_data: Any) -> None:
         if isinstance(block_data, str):
@@ -738,7 +744,8 @@ class SyncManager:
             state.bulk_error_count = 0
             logger.info("Bulk pull completed", extra={"chain_id": chain_id, "imported": imported})
             state.error_count = 0
-        except Exception as e:  # noqa: BLE001 - bulk task may fail with any sync/import error; backoff handles it
+        # bulk task may fail with any sync/import error; backoff handles it
+        except Exception as e:  # noqa: BLE001
             logger.error("Bulk pull failed for %s: %s", chain_id, e)
             state.bulk_task = None
             state.bulk_error_count += 1
@@ -766,7 +773,8 @@ class SyncManager:
             logger.warning("Failed to get remote head for %s: %s", chain_id, e)
             state.mode = SyncMode.DISCONNECTED
             state.last_remote_height = -1
-            sync_peer_reachable.labels(chain_id=chain_id).set(0.0)  # noqa: unawaited-async — prometheus Gauge.set() is synchronous
+            # prometheus Gauge.set() is synchronous
+            sync_peer_reachable.labels(chain_id=chain_id).set(0.0)  # noqa: unawaited-async
             _drop_sync_lag(chain_id)
             return None
 
@@ -778,7 +786,8 @@ class SyncManager:
             # would be called with to_height=-1.
             logger.warning("Remote head unknown for %s via %s; peer unreachable", chain_id, source_url)
             state.mode = SyncMode.DISCONNECTED
-            sync_peer_reachable.labels(chain_id=chain_id).set(0.0)  # noqa: unawaited-async — prometheus Gauge.set() is synchronous
+            # prometheus Gauge.set() is synchronous
+            sync_peer_reachable.labels(chain_id=chain_id).set(0.0)  # noqa: unawaited-async
             _drop_sync_lag(chain_id)
             return None
 
@@ -820,7 +829,8 @@ class SyncManager:
                 delta_from = state.last_local_height
                 delta_to = state.last_remote_height
             await chain_sync.delta_sync_from(source_url, delta_from, delta_to)
-        except Exception as e:  # noqa: BLE001 - state sync spans deep consensus/DB surface; failure must not kill the chain loop
+        # state sync spans deep consensus/DB surface; failure must not kill the chain loop
+        except Exception as e:  # noqa: BLE001
             logger.warning("State sync failed for %s: %s", chain_id, e)
         state.mode = SyncMode.SYNCED
 
@@ -852,12 +862,14 @@ class SyncManager:
         if head is None:
             return poll
         head_divergence, remote_height = head
+        # prometheus Gauge.set() is synchronous
 
-        sync_peer_reachable.labels(chain_id=chain_id).set(1.0)  # noqa: unawaited-async — prometheus Gauge.set() is synchronous
+        sync_peer_reachable.labels(chain_id=chain_id).set(1.0)  # noqa: unawaited-async
 
         state.last_local_height = chain_sync.get_local_height()
         gap = max(0, state.last_remote_height - state.last_local_height)
-        sync_lag_blocks.labels(chain_id=chain_id).set(float(gap))  # noqa: unawaited-async — prometheus Gauge.set() is synchronous
+        # prometheus Gauge.set() is synchronous
+        sync_lag_blocks.labels(chain_id=chain_id).set(float(gap))  # noqa: unawaited-async
 
         # Equal heights with different head hashes: a symmetric fork (e.g. the
         # isolated proposer rejoining). The bulk path's fork resolver records
@@ -898,7 +910,8 @@ class SyncManager:
         if self._island_monitor is not None:
             try:
                 self._island_monitor.on_hub_observation()
-            except Exception as e:  # noqa: BLE001 - island monitor must not break sync
+            # island monitor must not break sync
+            except Exception as e:  # noqa: BLE001
                 logger.debug("island monitor observation hook failed: %s", type(e).__name__)
         return imported
 

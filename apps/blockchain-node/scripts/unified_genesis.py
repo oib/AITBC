@@ -372,7 +372,8 @@ def main():
     if init_db is not None:
         try:
             init_db(args.chain_id)
-        except Exception as exc:  # noqa: BLE001 - pluggable node-lib init_db may raise anything
+        # pluggable node-lib init_db may raise anything
+        except Exception as exc:  # noqa: BLE001
             print(f"⚠️  Could not initialize database schema via node: {exc}")
     if initialize_genesis_database(genesis_block, allocations, db_path):
         print(f"Database initialized: {db_path}")

@@ -68,7 +68,8 @@ def _configured_service_url(attr: str) -> str | None:
     """
     try:
         value = getattr(get_config(), attr, "") or ""
-    except Exception as e:  # noqa: BLE001 - config failure falls back to localhost
+    # config failure falls back to localhost
+    except Exception as e:  # noqa: BLE001
         logger.debug("config resolution failed for %s: %s", attr, type(e).__name__)
         return None
     return value.rstrip("/") or None
@@ -173,7 +174,8 @@ def _resolve_auth_key(api_key: str | None, auth_kind: str) -> str | None:
         if auth_kind == "trading":
             trading_key = config.trading_api_key
             return trading_key.get_secret_value() if trading_key else None
-    except Exception as e:  # noqa: BLE001 - config load failure falls back per auth kind
+    # config load failure falls back per auth kind
+    except Exception as e:  # noqa: BLE001
         logger.debug("auth key config resolution failed for %s: %s", auth_kind, type(e).__name__)
         if auth_kind == "miner":
             return _resolve_miner_api_key()

@@ -455,7 +455,8 @@ class TestReadErrorSemantics:
         ):
             try:
                 asyncio.run(fn())
-            except Exception:  # noqa: BLE001,S110 -- the invariant is the counter, not the return path
+            # the invariant is the counter, not the return path
+            except Exception:  # noqa: BLE001,S110
                 pass
         assert self._sample("aitbc_messaging_read_errors_total", route) == before_err + 2
         assert self._sample("aitbc_messaging_read_client_errors_total", route) == before_cli + 2

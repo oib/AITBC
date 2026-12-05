@@ -272,7 +272,8 @@ class AlertManager:
                 if rule.should_fire():
                     alert = rule.fire()
                     await self.send_alert(alert)
-            except Exception as e:  # noqa: BLE001 - rule.condition is a user-supplied callable; one bad rule must not stop the others
+            # rule.condition is a user-supplied callable; one bad rule must not stop the others
+            except Exception as e:  # noqa: BLE001
                 logger.error("Error checking rule %s: %s", rule.name, e)
 
     async def send_alert(self, alert: Alert) -> None:
@@ -291,7 +292,8 @@ class AlertManager:
         for channel in channels:
             try:
                 await channel.send(alert)
-            except Exception as e:  # noqa: BLE001 - AlertChannel.send is a public extension point; one bad channel must not block the rest
+            # AlertChannel.send is a public extension point; one bad channel must not block the rest
+            except Exception as e:  # noqa: BLE001
                 logger.error("Failed to send alert through channel: %s", e)
 
     async def acknowledge_alert(self, alert_id: str, acknowledged_by: str) -> bool:

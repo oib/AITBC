@@ -63,7 +63,8 @@ class _AsyncScalarStream:
 def _entity(stmt: Any) -> Any:
     try:
         return stmt.column_descriptions[0].get("entity")
-    except Exception:  # noqa: BLE001 - non-SELECT statements have no column descriptions; treat as unknown entity
+    # non-SELECT statements have no column descriptions; treat as unknown entity
+    except Exception:  # noqa: BLE001
         return None
 
 

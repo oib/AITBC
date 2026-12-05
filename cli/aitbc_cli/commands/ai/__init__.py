@@ -159,7 +159,8 @@ def _login_hint(ctx) -> str:
 
         if AuthManager().get_credential("client", quiet=True):
             return LOGIN_REJECTED_HINT
-    except Exception:  # noqa: BLE001,S110 - credential probe must never mask the 401 hint
+    # credential probe must never mask the 401 hint
+    except Exception:  # noqa: BLE001,S110
         pass
     return LOGIN_HINT
 

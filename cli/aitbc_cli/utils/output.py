@@ -124,7 +124,8 @@ def _status_stderr() -> bool:
             if isinstance(params, dict) and (params.get("format") == "json" or params.get("output_format") == "json"):
                 return True
             ctx = ctx.parent
-    except Exception as e:  # noqa: BLE001 - output routing must never break the command
+    # output routing must never break the command
+    except Exception as e:  # noqa: BLE001
         logger.debug("output format detection failed: %s", type(e).__name__)
     return False
 

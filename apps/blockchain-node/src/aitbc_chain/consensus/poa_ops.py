@@ -69,7 +69,8 @@ class _OpsMixin(_PoaBaseMixin):
         try:
             subscribers = await lease_tracker.get_valid_subscribers(self._config.chain_id)
             subscriber_count = len(subscribers)
-            poa_valid_subscribers.labels(chain_id=self._config.chain_id).set(  # noqa: unawaited-async - prometheus Gauge.set is synchronous
+            # prometheus Gauge.set is synchronous
+            poa_valid_subscribers.labels(chain_id=self._config.chain_id).set(  # noqa: unawaited-async
                 subscriber_count
             )
             self._logger.info(
@@ -85,7 +86,8 @@ class _OpsMixin(_PoaBaseMixin):
             self._logger.info(
                 "[BROADCAST SUCCESS] block=%s, topic=%s, subscribers=%s", block.height, gossip_topic, subscriber_count
             )
-        except Exception as e:  # noqa: BLE001 - gossip publish fan-out is a pluggable backend (in-memory/redis/websocket); driver error families differ per backend
+        # gossip publish fan-out is a pluggable backend (in-memory/redis/websocket); driver error families differ per backend
+        except Exception as e:  # noqa: BLE001
             poa_broadcast_skipped_total.labels(chain_id=self._config.chain_id).inc()
             self._logger.error("Failed to broadcast block %s: %s", block.height, e)
         if getattr(settings, "seal_republish_enabled", False):  # #1268: flag off never touches the new path
@@ -142,7 +144,8 @@ class _OpsMixin(_PoaBaseMixin):
                 await _poa.gossip_broker.publish(topic, payload)
                 metrics_registry.increment("seal_republished_total")
                 self._logger.info("[BROADCAST] re-published unconfirmed seal %s at height %s", block_hash[:18], height)
-            except Exception as exc:  # noqa: BLE001 - a failed re-publish is retried on the next tick
+            # a failed re-publish is retried on the next tick
+            except Exception as exc:  # noqa: BLE001
                 self._logger.warning("seal re-publish for height %s failed: %s", height, exc)
         metrics_registry.increment("seal_republish_gave_up_total")
 
@@ -181,7 +184,8 @@ class _OpsMixin(_PoaBaseMixin):
                 if genesis.bridge_state_root is None:
                     genesis.bridge_state_root = self._empty_bridge_root()
                     session.add(genesis)
-                    session.commit()  # noqa: unawaited-async - sync sqlmodel.Session.commit is synchronous
+                    # sync sqlmodel.Session.commit is synchronous
+                    session.commit()  # noqa: unawaited-async
                 self._logger.info(
                     "Genesis block already exists: height=%s, hash=%s, proposer=%s",
                     genesis.height,
@@ -252,7 +256,8 @@ class _OpsMixin(_PoaBaseMixin):
                     timestamp=timestamp,
                 )
                 self._verify_bridge_validators_claim(local_genesis_data)
-                session.commit()  # noqa: unawaited-async - sync sqlmodel.Session.commit is synchronous
+                # sync sqlmodel.Session.commit is synchronous
+                session.commit()  # noqa: unawaited-async
                 self._logger.info(
                     "Successfully created genesis block from genesis.json: hash=%s, state_root=%s, timestamp=%s",
                     genesis_hash,
@@ -264,9 +269,11 @@ class _OpsMixin(_PoaBaseMixin):
                     self._logger.info("Initialized %s accounts from genesis.json", len(genesis_allocations))
                 self._seed_chain_parameters(session, local_genesis_data.get("parameters"))
                 self._seed_bridge_validators(session, local_genesis_data)
-            except Exception as e:  # noqa: BLE001 - genesis apply spans DB + claim verification; any failure must roll back before re-raise
+            # genesis apply spans DB + claim verification; any failure must roll back before re-raise
+            except Exception as e:  # noqa: BLE001
                 self._logger.error("Failed to create genesis block from genesis.json: %s", e)
-                session.rollback()  # noqa: unawaited-async - sync sqlmodel.Session.rollback is synchronous
+                # sync sqlmodel.Session.rollback is synchronous
+                session.rollback()  # noqa: unawaited-async
                 raise
             await _poa.gossip_broker.publish(
                 f"blocks.{self._config.chain_id}",

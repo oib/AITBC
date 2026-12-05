@@ -31,7 +31,9 @@ from aitbc.bridge import (
     validate_proof_fields,
     verify_proposer_signature,
 )
-from aitbc.bridge.client import BridgeClient as _BridgeClient  # noqa: F401  (re-export sanity)
+
+# (re-export sanity)
+from aitbc.bridge.client import BridgeClient as _BridgeClient  # noqa: F401
 
 
 @pytest.fixture(autouse=True)

@@ -462,11 +462,13 @@ async def _spool_upload(file: UploadFile, suffix: str) -> str:
                 )
             # tmpfs writes are synchronous; off the event loop (#2909).
             await asyncio.to_thread(tmp.write, chunk)
-        tmp.close()  # noqa: unawaited-async  # tempfile.NamedTemporaryFile.close is sync
+        # tempfile.NamedTemporaryFile.close is sync
+        tmp.close()  # noqa: unawaited-async
     except BaseException:
+        # tempfile.NamedTemporaryFile.close is sync
         # delete=False means the file outlives its handle, and its name has not
         # been returned to anyone yet -- this is the only chance to remove it.
-        tmp.close()  # noqa: unawaited-async  # tempfile.NamedTemporaryFile.close is sync
+        tmp.close()  # noqa: unawaited-async
         os.unlink(tmp.name)
         raise
     return tmp.name

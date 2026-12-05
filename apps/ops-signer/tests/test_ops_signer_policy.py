@@ -522,7 +522,9 @@ class _FakeHttp:
                 return value
         raise AssertionError(f"unexpected GET {path}")
 
-    def post(self, path: str, *, json: dict[str, Any]) -> Any:  # noqa: A002 - mirrors client kwarg
+    # mirrors client kwarg
+
+    def post(self, path: str, *, json: dict[str, Any]) -> Any:  # noqa: A002
         assert path == "/rpc/transaction"
         self.posts.append(json)
         return self._post_result

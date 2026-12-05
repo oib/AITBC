@@ -192,7 +192,8 @@ def _withdrawal_release_intent_recorded(ait_tx_hash: str) -> bool:
     """
     try:
         row = get_withdrawal_by_ait_tx_hash(ait_tx_hash)
-    except Exception:  # noqa: BLE001 - unreadable row: do not resolve blind
+    # unreadable row: do not resolve blind
+    except Exception:  # noqa: BLE001
         return False
     if not row:
         return False

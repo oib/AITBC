@@ -25,7 +25,9 @@ from click.testing import CliRunner
 import aitbc_cli.commands.dashboard as dashboard_mod
 from aitbc_cli import auth as auth_pkg
 from aitbc_cli.auth import AuthManager, ExpiredClientToken, _NEAR_EXPIRY_WARNED
-from aitbc_cli.commands import dashboard, monitor  # noqa: F401 — register commands
+
+# register commands
+from aitbc_cli.commands import dashboard, monitor  # noqa: F401
 from aitbc_cli.core.main import cli
 from aitbc_cli.utils.http_client import auth_client_kwargs
 

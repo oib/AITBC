@@ -13,9 +13,11 @@ from decimal import Decimal
 from aitbc.aitbc_logging import get_logger
 
 from ..db import connect_db
+
+# tests clear rate buckets via __globals__
 from .base import (
-    _RATE_BUCKETS,  # noqa: F401 - tests clear rate buckets via __globals__
-    _RATE_LOCK,  # noqa: F401 - tests clear rate buckets via __globals__
+    _RATE_BUCKETS,  # noqa: F401
+    _RATE_LOCK,  # noqa: F401
     _env_int,
     _rate_limit_hit,
 )

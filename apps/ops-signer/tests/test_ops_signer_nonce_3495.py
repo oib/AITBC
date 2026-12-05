@@ -91,7 +91,8 @@ def test_concurrent_sends_get_distinct_serialized_nonces(cfg, monkeypatch):
     def go() -> None:
         try:
             signer.sign_and_send(to=PAYEE, amount_units=100)
-        except BaseException as e:  # noqa: BLE001 - collect for assertion
+        # collect for assertion
+        except BaseException as e:  # noqa: BLE001
             errors.append(e)
 
     threads = [threading.Thread(target=go) for _ in range(3)]

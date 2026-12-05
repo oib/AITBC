@@ -106,13 +106,15 @@ class OracleAgentExample:
                     try:
                         data = await data_func()
                         await self.submit_oracle_data(data_type, data)
-                    except Exception as e:  # noqa: BLE001 - oracle resilience boundary: one bad source must not stop the others
+                    # oracle resilience boundary: one bad source must not stop the others
+                    except Exception as e:  # noqa: BLE001
                         logger.error("Error collecting %s data: %s", data_type, e)
 
                 # Sleep before next collection
                 await asyncio.sleep(60)
+            # collection loop must survive any per-source failure and keep running
 
-            except Exception as e:  # noqa: BLE001 - collection loop must survive any per-source failure and keep running
+            except Exception as e:  # noqa: BLE001
                 logger.error("Error in data collection loop: %s", e)
                 await asyncio.sleep(30)
 
@@ -131,8 +133,9 @@ class OracleAgentExample:
             # Submit to blockchain
             tx_hash = await self.blockchain_client.submit_oracle_data(oracle_data)
             logger.info("Submitted %s data: %s", data_type, tx_hash)
+        # aitbc_agent_sdk is an external package; a failed submission must not kill the collector
 
-        except Exception as e:  # noqa: BLE001 - aitbc_agent_sdk is an external package; a failed submission must not kill the collector
+        except Exception as e:  # noqa: BLE001
             logger.error("Error submitting %s data: %s", data_type, e)
 
     async def get_price_data(self) -> dict[str, Any]:
@@ -278,7 +281,8 @@ async def main():
     except KeyboardInterrupt:
         logger.info("Shutting down oracle agent...")
         await agent.stop()
-    except Exception as e:  # noqa: BLE001 - top-level example boundary: any agent failure must still run agent.stop()
+    # top-level example boundary: any agent failure must still run agent.stop()
+    except Exception as e:  # noqa: BLE001
         logger.error("Oracle agent error: %s", e)
         await agent.stop()
 

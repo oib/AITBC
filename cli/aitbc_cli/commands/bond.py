@@ -130,7 +130,8 @@ def _bond_proof_fields(
         from eth_account.messages import encode_defunct
 
         account = Account.from_key(raw_key)
-    except Exception as e:  # noqa: BLE001 — eth-account raises several key-error types
+    # eth-account raises several key-error types
+    except Exception as e:  # noqa: BLE001
         abort(ctx, f"Invalid private key: {e}", from_exception=e)
 
     challenge = client.post(f"/v1/market/providers/{provider_id}/bonds/challenge")
@@ -254,7 +255,8 @@ def challenge(ctx, provider_id, coordinator_url, format):
         output(result, resolve_output_format(ctx, format), title="Bond Wallet Challenge")
     except NetworkError as e:
         abort(ctx, f"Coordinator API error: {e}", from_exception=e)
-    except Exception as e:  # noqa: BLE001 — mirrors sibling bond commands
+    # mirrors sibling bond commands
+    except Exception as e:  # noqa: BLE001
         abort(ctx, f"Error fetching bond challenge for {provider_id}: {e}", from_exception=e)
 
 

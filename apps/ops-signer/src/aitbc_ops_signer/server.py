@@ -72,7 +72,10 @@ def _prepare_socket_path(path: str | Path) -> None:
     raise RuntimeError(f"socket path {p} has a live listener; refusing to start a second instance")
 
 
-def _sigterm_exit(signum, frame):  # noqa: ARG001 - signal handler signature
+# signal handler signature
+
+
+def _sigterm_exit(signum, frame):  # noqa: ARG001
     raise SystemExit(0)
 
 
@@ -94,7 +97,8 @@ def _peer_allowed(
         return True
     try:
         gids = (groups_fn or os.getgrouplist)(uid, gid)
-    except Exception:  # noqa: BLE001 - fail closed: nobody is admitted on an unresolvable group set
+    # fail closed: nobody is admitted on an unresolvable group set
+    except Exception:  # noqa: BLE001
         return False
     return group_gid in gids
 
@@ -121,7 +125,8 @@ def _audit_conn_event(config: Config, peer: PeerCred, *, result: str, reason: st
             tx_hash="-",
             peer_uid=peer[1],
         )
-    except Exception:  # noqa: BLE001 - audit must never break the wire reply
+    # audit must never break the wire reply
+    except Exception:  # noqa: BLE001
         log.debug("audit emit failed", exc_info=True)
 
 
@@ -199,10 +204,12 @@ def _sign_and_record(
     # in_flight until an operator fills it in (#2827).
     try:
         ledger.record_tx_hash(row_id, tx_hash)
-    except Exception as e:  # noqa: BLE001 - the tx is real either way
+    # the tx is real either way
+    except Exception as e:  # noqa: BLE001
         try:
             ledger.record_tx_hash(row_id, tx_hash)
-        except Exception as e2:  # noqa: BLE001 - last resort: audit + client still carry the hash
+        # last resort: audit + client still carry the hash
+        except Exception as e2:  # noqa: BLE001
             log.critical(
                 "send succeeded but ledger record failed twice for row %s: %s / %s",
                 row_id,
@@ -319,7 +326,8 @@ def handle_request(
         log.warning("sign request refused by node: %s", e)
         result, reason = "refused", "node_rejected"
         return {"ok": False, "result": result, "reason": reason}
-    except Exception as e:  # noqa: BLE001 - fail closed: the wire answer never leaks internals
+    # fail closed: the wire answer never leaks internals
+    except Exception as e:  # noqa: BLE001
         # refuse with a generic reason, never leak internals --
         # but the journal needs the failure cause (class + message only;
         # our exception types carry controlled, secret-free text).
@@ -424,7 +432,8 @@ class OpsSignerServer:
                     peer_gid=gid,
                 )
                 conn.sendall(json.dumps(reply).encode() + b"\n")
-            except Exception:  # noqa: BLE001 - per-connection fail closed: a bad request must not kill the listener
+            # per-connection fail closed: a bad request must not kill the listener
+            except Exception:  # noqa: BLE001
                 try:
                     conn.sendall(b'{"ok":false,"result":"error","reason":"internal"}\n')
                 except OSError:

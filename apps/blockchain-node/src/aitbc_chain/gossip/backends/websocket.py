@@ -281,7 +281,8 @@ class WebsocketGossipBackend(GossipBackend):
                 # This echo satisfies the CURRENT attempt's wait — it is that
                 # attempt's own ack, not a late ack for the timed-out one.
                 await self._supersede_timed_out(msg_id, timed_out_attempt)
-            ack_event.set()  # noqa: unawaited-async — asyncio.Event.set() is synchronous
+            # asyncio.Event.set() is synchronous
+            ack_event.set()  # noqa: unawaited-async
             return True
         suppressed = await self._suppressed_sent(msg_id)
         if suppressed and timed_out_attempt is not None:
@@ -324,7 +325,8 @@ class WebsocketGossipBackend(GossipBackend):
                 return
             if not ok:
                 self._ack_errors[event_id] = RuntimeError("Peer gossip broker rejected publish")
-            entry[0].set()  # noqa: unawaited-async — asyncio.Event.set() is synchronous
+            # asyncio.Event.set() is synchronous
+            entry[0].set()  # noqa: unawaited-async
 
     async def _ensure_connection(self, topic: str) -> None:
         """Acquire the per-topic lock and open/reopen the websocket."""

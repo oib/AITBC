@@ -109,15 +109,18 @@ class _CollectMixin(_RoundLockMixin):
         # Subscribe first to avoid missing a fast response.
         try:
             sub = await _ra.gossip_broker.subscribe(self._response_topic, max_queue_size=1000)
-        except Exception as e:  # noqa: BLE001 - gossip subscribe is a pluggable backend (in-memory/redis/websocket); driver error families differ per backend
+        # gossip subscribe is a pluggable backend (in-memory/redis/websocket); driver error families differ per backend
+        except Exception as e:  # noqa: BLE001
             logger.warning("Failed to subscribe to attestation responses: %s", e)
             return []
 
         try:
             await _ra.gossip_broker.publish(self._request_topic, request)
-        except Exception as e:  # noqa: BLE001 - gossip publish is a pluggable backend (in-memory/redis/websocket); driver error families differ per backend
+        # gossip publish is a pluggable backend (in-memory/redis/websocket); driver error families differ per backend
+        except Exception as e:  # noqa: BLE001
             logger.warning("Failed to publish attestation request: %s", e)
-            sub.close()  # noqa: unawaited-async — TopicSubscription.close() is synchronous
+            # TopicSubscription.close() is synchronous
+            sub.close()  # noqa: unawaited-async
             return []
 
         # Post-quorum linger (V-9 follow-up): once min_count valid attestations
@@ -148,7 +151,8 @@ class _CollectMixin(_RoundLockMixin):
                 # Before close(): the subscription's counters must read as they
                 # were when the collect gave up (#1998 H4).
                 self._log_zero_seen_diagnostic(block.height, sub)
-            sub.close()  # noqa: unawaited-async — TopicSubscription.close() is synchronous
+            # TopicSubscription.close() is synchronous
+            sub.close()  # noqa: unawaited-async
             # #1306: one line per collect round so a quorum miss can be read
             # as "responses never reached us" vs "reached us and were refused".
             metrics_registry.observe("attest_collect_responses_seen", float(len(run.seen_validators)))

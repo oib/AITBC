@@ -219,7 +219,8 @@ class _IntakeMixin(_PbftBaseMixin):
         pbft_trace.accepted(message)
         self._note_accepted_vote(message)
         self.state.pre_prepare_messages[key] = message
-        self._message_event.set()  # noqa: unawaited-async - asyncio.Event.set is synchronous
+        # asyncio.Event.set is synchronous
+        self._message_event.set()  # noqa: unawaited-async
         # As a validator, respond with a prepare for this pre-prepare
         if self._local_validator and message.sender != self._local_validator and key not in self._local_prepared:
             await self.prepare_phase(self._local_validator, message)
@@ -238,7 +239,8 @@ class _IntakeMixin(_PbftBaseMixin):
         pbft_trace.accepted(message)
         self._note_accepted_vote(message)
         self.state.prepared_messages[key].append(message)
-        self._message_event.set()  # noqa: unawaited-async - asyncio.Event.set is synchronous
+        # asyncio.Event.set is synchronous
+        self._message_event.set()  # noqa: unawaited-async
         if self._local_validator:
             await self._maybe_send_commit(key)
 
@@ -256,7 +258,8 @@ class _IntakeMixin(_PbftBaseMixin):
         pbft_trace.accepted(message)
         self._note_accepted_vote(message)
         self.state.committed_messages[key].append(message)
-        self._message_event.set()  # noqa: unawaited-async - asyncio.Event.set is synchronous
+        # asyncio.Event.set is synchronous
+        self._message_event.set()  # noqa: unawaited-async
         pp_digest = self._pre_prepare_digest(key)
         if (
             pp_digest is not None

@@ -139,7 +139,8 @@ async def collect_unavailability_cert(
     resp_topic = response_topic(chain_id)
     try:
         sub = await broker.subscribe(resp_topic, max_queue_size=256)
-    except Exception as exc:  # noqa: BLE001 - no subscription means no cert
+    # no subscription means no cert
+    except Exception as exc:  # noqa: BLE001
         logger.warning("unavail: subscribe failed for %s: %s", resp_topic, exc)
         return None
     vset = validator_addresses()
@@ -163,7 +164,8 @@ async def collect_unavailability_cert(
             if len(seen) >= max(1, len(vset) - 1):
                 break
     finally:
-        sub.close()  # noqa: unawaited-async — TopicSubscription.close() is synchronous
+        # TopicSubscription.close() is synchronous
+        sub.close()  # noqa: unawaited-async
     if len(responses) < min_responses():
         metrics_registry.increment("unavail_collect_insufficient_total")
         return None
@@ -270,7 +272,8 @@ class _FetchSampler:
                 await asyncio.sleep(interval)
         except asyncio.CancelledError:
             raise
-        except Exception as exc:  # noqa: BLE001 - sampler failure must not wedge the gate
+        # sampler failure must not wedge the gate
+        except Exception as exc:  # noqa: BLE001
             logger.warning("unavail fetch sampler failed for %s h%s: %s", self.chain_id, self.height, exc)
 
     def state(self) -> bool:
@@ -437,7 +440,8 @@ async def _run_probe(
     observes the same outcome."""
     try:
         cert = await collect_unavailability_cert(chain_id, height, block_hash, broker=broker)
-    except Exception as exc:  # noqa: BLE001 - a probe failure is a hold, never a crash
+    # a probe failure is a hold, never a crash
+    except Exception as exc:  # noqa: BLE001
         logger.warning("unavail probe for %s h%s %s failed: %s", chain_id, height, block_hash[:18], exc)
         cert = None
     key = _probe_key(chain_id, height, block_hash)

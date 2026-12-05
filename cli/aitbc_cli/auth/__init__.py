@@ -133,7 +133,8 @@ def _resolve_keyring():
 
     try:
         backend = keyring.get_keyring()
-    except Exception:  # noqa: BLE001,S110 - optional keyring backend; pragma: no cover - platform-specific
+    # optional keyring backend; pragma: no cover - platform-specific
+    except Exception:  # noqa: BLE001,S110
         return None
 
     if isinstance(backend, fail_backend.Keyring):
@@ -197,7 +198,8 @@ class AuthManager:
                 data = self._read_file_store()
                 data[key] = api_key
                 self._write_file_store(data)
-        except Exception as exc:  # noqa: BLE001 - pluggable keyring/file backend: any store failure must surface as a clean CLI error
+        # pluggable keyring/file backend: any store failure must surface as a clean CLI error
+        except Exception as exc:  # noqa: BLE001
             # Report it. The previous implementation always claimed success.
             error(f"Failed to store credential '{name}' for environment '{environment}': {exc}")
             return False
@@ -220,7 +222,8 @@ class AuthManager:
                 value = self._keyring.get_password(self.SERVICE_NAME, key)
             else:
                 value = self._read_file_store().get(key)
-        except Exception as exc:  # noqa: BLE001 - pluggable keyring/file backend: any store failure must surface as a clean CLI error
+        # pluggable keyring/file backend: any store failure must surface as a clean CLI error
+        except Exception as exc:  # noqa: BLE001
             error(f"Failed to read credential '{name}' for environment '{environment}': {exc}")
             return None
 
@@ -276,7 +279,8 @@ class AuthManager:
                     return False
                 del data[key]
                 self._write_file_store(data)
-        except Exception:  # noqa: BLE001 - pluggable keyring/file backend: delete failure (incl. absent entry) reads as not-found
+        # pluggable keyring/file backend: delete failure (incl. absent entry) reads as not-found
+        except Exception:  # noqa: BLE001
             # keyring raises PasswordDeleteError when the entry is absent; treating that
             # as "nothing to delete" keeps the command idempotent.
             warning(f"Credential '{name}' not found for environment '{environment}'")
@@ -298,7 +302,8 @@ class AuthManager:
                     present = (
                         self._keyring.get_password(self.SERVICE_NAME, key) if self._keyring is not None else file_data.get(key)
                     )
-                except Exception:  # pragma: no cover - backend-specific  # noqa: BLE001,S110 - optional keyring backend
+                # optional keyring backend
+                except Exception:  # pragma: no cover - backend-specific  # noqa: BLE001,S110
                     continue
                 if present:
                     credentials[f"{name}@{env}"] = "******"

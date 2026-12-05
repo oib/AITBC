@@ -723,7 +723,8 @@ class BridgeTransferProofMixin(BridgeBase):
                 continue
             try:
                 recovered = recover_all_signers(message, [signature], attester_domains)
-            except Exception as e:  # noqa: BLE001 - unrecoverable signer set just yields no signatures
+            # unrecoverable signer set just yields no signatures
+            except Exception as e:  # noqa: BLE001
                 logger.debug("attestation signer recovery failed: %s", type(e).__name__)
                 recovered = []
             if not recovered:
@@ -767,7 +768,8 @@ class BridgeTransferProofMixin(BridgeBase):
             return []
         try:
             from ..consensus.remote_attestation import RemoteAttestationService
-        except Exception as e:  # noqa: BLE001 - optional consensus helper import; module-level side effects are unbounded
+        # optional consensus helper import; module-level side effects are unbounded
+        except Exception as e:  # noqa: BLE001
             logger.debug("Remote attestation service unavailable for proof build: %s", e)
             return []
 
@@ -788,7 +790,8 @@ class BridgeTransferProofMixin(BridgeBase):
                 result["atts"] = asyncio.run(
                     service.collect_attestations(block, needed, timeout=timeout, transactions=envelopes)
                 )
-            except Exception as e:  # noqa: BLE001 - best-effort path, any failure degrades to sealed set
+            # best-effort path, any failure degrades to sealed set
+            except Exception as e:  # noqa: BLE001
                 result["err"] = e
 
         worker = threading.Thread(target=_run, name="bridge-proof-attestations", daemon=True)

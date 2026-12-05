@@ -39,7 +39,8 @@ def island_degraded(port: int = _DEFAULT_PORT, timeout: float = _TIMEOUT) -> boo
             if resp.status != 200:
                 return False
             payload: dict[str, object] = json.loads(resp.read())
-    except Exception as e:  # noqa: BLE001 - fail-open by design (#393)
+    # fail-open by design (#393)
+    except Exception as e:  # noqa: BLE001
         logger.debug("island health probe failed: %s", type(e).__name__)
         return False
     return payload.get("degraded") == "island-degraded"

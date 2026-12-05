@@ -792,7 +792,8 @@ class TestCopyControlBrowser(unittest.TestCase):
                 if tabs:
                     cls.ws_url = tabs[0]["webSocketDebuggerUrl"]
                     break
-            except Exception:  # noqa: BLE001,S110 -- CDP endpoint poll: retry until the timeout decides
+            # CDP endpoint poll: retry until the timeout decides
+            except Exception:  # noqa: BLE001,S110
                 pass
             time.sleep(0.25)
         if not cls.ws_url:

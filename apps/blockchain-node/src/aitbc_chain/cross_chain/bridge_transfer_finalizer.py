@@ -208,7 +208,8 @@ class BridgeTransferFinalizerMixin(BridgeBase):
                     head = session.exec(
                         select(Block).where(Block.chain_id == chain_id).order_by(Block.height.desc()).limit(1)  # type: ignore[attr-defined]
                     ).first()
-                except Exception as e:  # noqa: BLE001 - head probe failure reports height 0
+                # head probe failure reports height 0
+                except Exception as e:  # noqa: BLE001
                     logger.debug("bridge head probe failed for %s: %s", chain_id, type(e).__name__)
                     return 0
                 if head is None:
@@ -412,7 +413,8 @@ class BridgeTransferFinalizerMixin(BridgeBase):
 
             if ledger_enabled():
                 register_transfer(record)
-        except Exception:  # noqa: BLE001 - shared-ledger client is httpx + lazy import; best-effort by design
+        # shared-ledger client is httpx + lazy import; best-effort by design
+        except Exception:  # noqa: BLE001
             logger.exception("Bridge ledger register failed for %s", record.transfer_id)
 
     def _ledger_writeback(
@@ -440,7 +442,8 @@ class BridgeTransferFinalizerMixin(BridgeBase):
                     proof_hash=proof_hash,
                     confirm_time=confirm_time,
                 )
-        except Exception:  # noqa: BLE001 - shared-ledger client is httpx + lazy import; best-effort by design
+        # shared-ledger client is httpx + lazy import; best-effort by design
+        except Exception:  # noqa: BLE001
             logger.exception("Bridge ledger status writeback failed for %s", transfer_id)
 
     def _ledger_local_record(self, row: dict[str, Any]) -> CrossChainTransfer | None:

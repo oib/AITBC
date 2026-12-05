@@ -44,7 +44,8 @@ def test_gpu_unit_runs_alembic_before_start() -> None:
 
 def test_alembic_head_creates_every_model_table(tmp_path: Path) -> None:
     """Every gpu_metadata table must come from a migration, not create_all."""
-    from gpu_service.domain import gpu_market  # noqa: F401  (registers tables)
+    # (registers tables)
+    from gpu_service.domain import gpu_market  # noqa: F401
     from gpu_service.domain.base import gpu_metadata
 
     env = os.environ.copy()

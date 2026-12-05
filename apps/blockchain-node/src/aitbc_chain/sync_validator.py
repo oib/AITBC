@@ -405,7 +405,8 @@ class ProposerSignatureValidator:
             if window <= 0:
                 return None
             return proposer_round(parent_ts, block_ts, window)
-        except Exception as e:  # noqa: BLE001 - round derivation failure reports unknown round
+        # round derivation failure reports unknown round
+        except Exception as e:  # noqa: BLE001
             logger.debug("proposer round derivation failed: %s", type(e).__name__)
             return None
 

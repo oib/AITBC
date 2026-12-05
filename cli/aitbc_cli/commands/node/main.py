@@ -71,7 +71,8 @@ def _live_local_node() -> dict[str, Any] | None:
             "island_id": info.get("island_id"),
             "endpoint": f"{base}/rpc",
         }
-    except Exception:  # noqa: BLE001 - live probe is best-effort; registry view still prints
+    # live probe is best-effort; registry view still prints
+    except Exception:  # noqa: BLE001
         return None
 
 

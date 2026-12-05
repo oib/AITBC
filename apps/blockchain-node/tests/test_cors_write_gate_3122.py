@@ -21,8 +21,9 @@ ORIGIN = {"Origin": "https://evil.example"}
 
 def _app_with_acao() -> object:
     """Minimal ASGI app that answers every request with ACAO:*."""
+    # ASGI triple
 
-    async def app(scope, receive, send):  # noqa: ANN001, ANN202 - ASGI triple
+    async def app(scope, receive, send):  # noqa: ANN001, ANN202
         await send(
             {
                 "type": "http.response.start",

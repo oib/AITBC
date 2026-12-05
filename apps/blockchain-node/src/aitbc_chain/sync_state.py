@@ -322,7 +322,8 @@ class StateSyncMixin(SyncBase):
         except PeerResponseTooLarge as e:
             self._logger.error("Failed to fetch state snapshot: %s", e)
             return None, {"synced": 0, "error": str(e)}
-        except Exception as e:  # noqa: BLE001 - peer fetch boundary: any transport failure becomes an error response
+        # peer fetch boundary: any transport failure becomes an error response
+        except Exception as e:  # noqa: BLE001
             self._logger.error("Failed to fetch state snapshot: %s", e)
             return None, {"synced": 0, "error": str(e)}
         return data, None
@@ -391,15 +392,17 @@ class StateSyncMixin(SyncBase):
             )
             if any(aux_counts.values()):
                 self._logger.info("Aux state upserted from snapshot: %s", aux_counts)
+            # sync sqlmodel Session
             # Verify against the LOCAL head's recorded root before committing —
             # a snapshot that applied cleanly but produces a different root must
             # never reach the account table.
-            session.flush()  # noqa: unawaited-async — sync sqlmodel Session
+            session.flush()  # noqa: unawaited-async
             computed_hex = compute_state_root_full_rows(session, self._chain_id)
             if computed_hex is None:
                 computed_hex = "0x" + "\x00" * 32
             if local_root and computed_hex != local_root:
-                session.rollback()  # noqa: unawaited-async — sync sqlmodel Session
+                # sync sqlmodel Session
+                session.rollback()  # noqa: unawaited-async
                 return self._refuse_sync(
                     "root_mismatch_local_head",
                     f"state sync rolled back: resulting root {computed_hex} != local head {local_height} "
@@ -407,7 +410,8 @@ class StateSyncMixin(SyncBase):
                     local_head=local_height,
                     remote_root=remote_root,
                 )
-            session.commit()  # noqa: unawaited-async — sync sqlmodel Session
+            # sync sqlmodel Session
+            session.commit()  # noqa: unawaited-async
         return created, updated, computed_hex
 
     async def delta_sync_from(self, source_url: str, from_height: int, to_height: int) -> dict[str, Any]:
@@ -546,7 +550,8 @@ class StateSyncMixin(SyncBase):
                 {"from_height": from_height, "to_height": to_height, "chain_id": self._chain_id},
                 settings.sync_state_response_max_bytes,
             )
-        except Exception as e:  # noqa: BLE001 - peer fetch boundary: any transport failure falls back to full sync
+        # peer fetch boundary: any transport failure falls back to full sync
+        except Exception as e:  # noqa: BLE001
             self._logger.warning("Delta sync endpoint failed (%s), falling back to full sync", e)
             return None
 
@@ -569,7 +574,8 @@ class StateSyncMixin(SyncBase):
             # here — the root check below runs only after decode, so an
             # unbounded decompress_json is a pre-verification OOM (#1627).
             diff = decode_state_diff(diff_bytes, max_bytes=settings.sync_state_diff_max_bytes)
-        except Exception as e:  # noqa: BLE001 - peer-controlled decode boundary: any decode failure falls back to full sync
+        # peer-controlled decode boundary: any decode failure falls back to full sync
+        except Exception as e:  # noqa: BLE001
             self._logger.error("Failed to decode state diff: %s", e)
             return None
         return diff, remote_parameters, remote_parameter_history, remote_aux
@@ -631,7 +637,8 @@ class StateSyncMixin(SyncBase):
                         select(Account).where(Account.chain_id == self._chain_id, Account.address == addr)
                     ).first()
                     if db_acc:
-                        session.delete(db_acc)  # noqa: unawaited-async — sync sqlmodel Session
+                        # sync sqlmodel Session
+                        session.delete(db_acc)  # noqa: unawaited-async
                 # Existing accounts were mutated in place (SQLModel tracks changes)
             _upsert_chain_parameters(
                 session,
@@ -649,16 +656,18 @@ class StateSyncMixin(SyncBase):
             )
             if any(aux_counts.values()):
                 self._logger.info("Aux state upserted from delta: %s", aux_counts)
+            # sync sqlmodel Session
             # Verify against the LOCAL head's recorded root in the same
             # transaction, before commit — the diff's claimed root was already
             # checked above; this catches a diff whose contents do not
             # reproduce our head state.
-            session.flush()  # noqa: unawaited-async — sync sqlmodel Session
+            session.flush()  # noqa: unawaited-async
             computed_hex = compute_state_root_full_rows(session, self._chain_id)
             if computed_hex is None:
                 computed_hex = "0x" + "\x00" * 32
             if computed_hex != local_root:
-                session.rollback()  # noqa: unawaited-async — sync sqlmodel Session
+                # sync sqlmodel Session
+                session.rollback()  # noqa: unawaited-async
                 return (
                     changed,
                     computed_hex,
@@ -670,5 +679,6 @@ class StateSyncMixin(SyncBase):
                         to_height=to_height,
                     ),
                 )
-            session.commit()  # noqa: unawaited-async — sync sqlmodel Session
+            # sync sqlmodel Session
+            session.commit()  # noqa: unawaited-async
         return changed, computed_hex, None

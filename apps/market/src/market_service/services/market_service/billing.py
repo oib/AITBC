@@ -209,7 +209,8 @@ async def attested_release_amount(
         return None
     try:
         service = await _find_software_service(session, job)
-    except Exception as e:  # noqa: BLE001 - pricing lookup failure must not break settlement
+    # pricing lookup failure must not break settlement
+    except Exception as e:  # noqa: BLE001
         logger.warning("Billing price lookup failed for job %s: %s", job.id, e)
         service = None
     if service is None:

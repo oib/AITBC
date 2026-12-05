@@ -290,6 +290,7 @@ class FaucetTransactionService(TransactionService):
                 and not isinstance(tx.get("nonce"), bool)
             ]
             return int(max([sealed] + [n + 1 for n in pending]))
-        except Exception as e:  # noqa: BLE001 - probe containment: a mempool miss must not block signing
+        # probe containment: a mempool miss must not block signing
+        except Exception as e:  # noqa: BLE001
             self.logger.warning("mempool nonce probe failed for %s: %s — signing at sealed nonce", address, e)
             return sealed

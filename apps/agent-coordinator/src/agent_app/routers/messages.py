@@ -441,7 +441,8 @@ def _note_task_escrow_evidence(req: SendMessageRequest, message_id: str, signatu
                 if attested_result_hash:
                     entry.metadata["attestation_claimed_result_hash"] = str(attested_result_hash)
         escrow.persist_entry(entry)
-    except Exception:  # noqa: BLE001 - evidence stamping is best-effort, never fails the send
+    # evidence stamping is best-effort, never fails the send
+    except Exception:  # noqa: BLE001
         logger.debug("Could not stamp escrow evidence for message %s", message_id, exc_info=True)
 
 
@@ -471,7 +472,8 @@ def _bound_escrow_entry(req: SendMessageRequest) -> Any:
         if canonical_address(req.signer or "") != canonical_address(bound_party):
             return None
         return entry
-    except Exception:  # noqa: BLE001 - evidence stamping is best-effort, never fails the send
+    # evidence stamping is best-effort, never fails the send
+    except Exception:  # noqa: BLE001
         logger.debug("Could not resolve escrow evidence target for task %s", task_id, exc_info=True)
         return None
 
@@ -776,9 +778,10 @@ async def subscribe_to_topic(request: Request, req: SubscribeRequest, principal:
         try:
             connection_manager = get_connection_manager()
             if connection_manager.is_agent_connected(req.agent_id):
+                # sync method
                 # Agent-level subscription, but frames belong on the message
                 # stream — the presence socket must not receive topic mail.
-                connection_manager.subscribe(req.agent_id, req.topic, stream=MESSAGES_STREAM)  # noqa: unawaited-async — sync method
+                connection_manager.subscribe(req.agent_id, req.topic, stream=MESSAGES_STREAM)  # noqa: unawaited-async
         except _OPS_ERRORS as e:
             logger.warning("Could not activate online subscription for %s: %s", req.agent_id, e)
 
@@ -820,7 +823,8 @@ async def unsubscribe_from_topic(request: Request, req: SubscribeRequest, princi
         try:
             connection_manager = get_connection_manager()
             if connection_manager.is_agent_connected(req.agent_id):
-                connection_manager.unsubscribe(req.agent_id, req.topic, stream=MESSAGES_STREAM)  # noqa: unawaited-async — sync method
+                # sync method
+                connection_manager.unsubscribe(req.agent_id, req.topic, stream=MESSAGES_STREAM)  # noqa: unawaited-async
         except _OPS_ERRORS as e:
             logger.warning("Could not deactivate online subscription for %s: %s", req.agent_id, e)
 

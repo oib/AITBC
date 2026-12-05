@@ -228,7 +228,8 @@ class BridgeTransferIntakeMixin(BridgeBase):
             from ..mempool import _tx_nonce, _tx_sender, get_mempool
 
             pending = get_mempool().get_pending_transactions(source_chain, limit=10000)
-        except Exception:  # noqa: BLE001 - the floor is best-effort; the sealed nonce remains the baseline
+        # the floor is best-effort; the sealed nonce remains the baseline
+        except Exception:  # noqa: BLE001
             return sealed_nonce
         claimed = {
             nonce

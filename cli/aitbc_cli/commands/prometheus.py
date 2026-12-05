@@ -395,7 +395,8 @@ def _notify(
             try:
                 httpx.post(notify_url, json=body, headers=headers, timeout=_NOTIFY_TIMEOUT).raise_for_status()
                 break
-            except Exception as exc:  # noqa: BLE001 -- transport and HTTP failures are alike here
+            # transport and HTTP failures are alike here
+            except Exception as exc:  # noqa: BLE001
                 if attempt == 1:
                     stats["notify_errors"] = stats.get("notify_errors", 0) + 1
                     # The logged URL drops any query/fragment and the exception

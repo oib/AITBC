@@ -58,7 +58,8 @@ class BridgeMonitorRuntime:
             failed = fail_stale_manual_pending(cutoff)
             if failed:
                 logger.warning("Failed %s orphaned manual payout row(s) stuck in PENDING", failed)
-        except Exception as e:  # noqa: BLE001 - orphan sweep containment — a sweep failure must not kill the poll cycle
+        # orphan sweep containment — a sweep failure must not kill the poll cycle
+        except Exception as e:  # noqa: BLE001
             logger.warning("orphaned manual payout sweep failed: %s", e)
 
     def _check_queue_health(self) -> None:
@@ -108,7 +109,8 @@ class BridgeMonitorRuntime:
                 )
             else:
                 self._float_alert_last.pop("retry_queue_depth", None)
-        except Exception as e:  # noqa: BLE001 - queue health-check containment
+        # queue health-check containment
+        except Exception as e:  # noqa: BLE001
             logger.warning("queue health check failed: %s", e)
 
     def _check_stranded_deposits(self) -> None:
@@ -143,7 +145,8 @@ class BridgeMonitorRuntime:
             for key in [k for k in self._float_alert_last if k.startswith("stranded:")]:
                 if key.removeprefix("stranded:") not in seen:
                     self._float_alert_last.pop(key, None)
-        except Exception as e:  # noqa: BLE001 - stranded-check containment
+        # stranded-check containment
+        except Exception as e:  # noqa: BLE001
             logger.warning("stranded deposit check failed: %s", e)
 
     def _payout_wallet_balance(self) -> int | None:
@@ -251,7 +254,8 @@ class BridgeMonitorRuntime:
                 )
             else:
                 self._float_alert_last.pop("eth_float", None)
-        except Exception as e:  # noqa: BLE001 - float-check containment
+        # float-check containment
+        except Exception as e:  # noqa: BLE001
             logger.warning("ETH float check failed: %s", e)
 
     def _record_outbound(self, w3, tx, block_num: int) -> None:
@@ -280,7 +284,8 @@ class BridgeMonitorRuntime:
                 if int(receipt.get("status", 1)) == 0:
                     note = f"tx failed — gas burned, intended {value_wei} wei not moved"
                     value_wei = 0  # a reverted send moves no value; only gas is outbound
-        except Exception as e:  # noqa: BLE001 - receipt probe: an unreadable receipt must not blank the row
+        # receipt probe: an unreadable receipt must not blank the row
+        except Exception as e:  # noqa: BLE001
             note = f"receipt unavailable: {e}"
 
         matched: str | None = None
@@ -331,7 +336,8 @@ class BridgeMonitorRuntime:
 
             addr = Web3.to_checksum_address(self.bridge_eth_address)
             return int(w3.eth.get_balance(addr, block_num))
-        except Exception as e:  # noqa: BLE001 - reconcile probe boundary — skip, never guess
+        # reconcile probe boundary — skip, never guess
+        except Exception as e:  # noqa: BLE001
             logger.warning("ETH balance-at-block %s read failed: %s", block_num, e)
             return None
 
@@ -370,7 +376,8 @@ class BridgeMonitorRuntime:
             return
         try:
             receipt = w3.eth.get_transaction_receipt(tx.hash)
-        except Exception:  # noqa: BLE001 - uncertain, not zero
+        # uncertain, not zero
+        except Exception:  # noqa: BLE001
             self._recon_uncertain = True
             return
         if receipt is None:
@@ -421,7 +428,8 @@ class BridgeMonitorRuntime:
                     self._recon_outflow_wei,
                     self._recon_gas_wei,
                 )
-        except Exception as e:  # noqa: BLE001 - reconcile containment — never break the poll
+        # reconcile containment — never break the poll
+        except Exception as e:  # noqa: BLE001
             logger.warning("ETH range reconcile failed: %s", e)
         finally:
             self._recon_active = False
@@ -477,7 +485,8 @@ class BridgeMonitorRuntime:
                 return
 
             self._scan_block_range(w3, start_block, latest_block)
-        except Exception as e:  # noqa: BLE001 - poll containment — failures streak-count toward the alert
+        # poll containment — failures streak-count toward the alert
+        except Exception as e:  # noqa: BLE001
             self._poll_fail_streak += 1
             if self._poll_fail_streak >= 3:
                 # #1706: throttled — while the RPC stays down this fired on
@@ -665,7 +674,8 @@ class BridgeMonitorRuntime:
                     reclassified = reclassify_outbound_releases()
                     if reclassified:
                         logger.info("Reclassified %s outbound release(s)", reclassified)
-                except Exception as e:  # noqa: BLE001 - monitor service-loop containment
+                # monitor service-loop containment
+                except Exception as e:  # noqa: BLE001
                     logger.error("Error in polling loop: %s", e)
                 elapsed = time.monotonic() - started
                 interval = self.burst_interval if now < self._burst_until else self.poll_interval

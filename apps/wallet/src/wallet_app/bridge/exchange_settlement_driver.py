@@ -237,7 +237,8 @@ async def _update_with_retry(row_id: str, status: str, **fields: Any) -> bool:
     for attempt in range(wdm._STATUS_PERSIST_ATTEMPTS):
         try:
             return update_exchange_settlement(row_id, status, **fields)
-        except Exception as e:  # noqa: BLE001 - persist retry: any store failure alike
+        # persist retry: any store failure alike
+        except Exception as e:  # noqa: BLE001
             last_exc = e
             logger.error(
                 "Failed to persist settlement %s status %s (attempt %d/%d): %s",
@@ -381,7 +382,8 @@ async def _mirror_trade_state(cfg: ExchangeCfg, ref_id: str, target: str, row: d
     trade_id = int(ref_id)
     try:
         mirror = _ro_one(cfg, "SELECT settlement_state FROM trades WHERE id = ?", (trade_id,))
-    except Exception as e:  # noqa: BLE001 - mirror read failure is logged, never raised
+    # mirror read failure is logged, never raised
+    except Exception as e:  # noqa: BLE001
         logger.error(
             "Settlement mirror read for trade %s failed: %s — mirror stays behind; next poll retries",
             trade_id,
@@ -440,7 +442,8 @@ async def _replay_mirror_path(cfg: ExchangeCfg, trade_id: int, path: list[str], 
                 cfg,
                 {"event": "trade_state", "trade_id": trade_id, "state": state, **hashes},
             )
-        except Exception as e:  # noqa: BLE001 - mirror post failure stops this replay only
+        # mirror post failure stops this replay only
+        except Exception as e:  # noqa: BLE001
             logger.error("Mirror post for trade %s -> %s failed: %s", trade_id, state, e)
             return False
         if status_code != 200:
@@ -1102,7 +1105,8 @@ async def _inbound_lock_state(tx_hash: str) -> tuple[str, dict[str, Any] | None]
     arrived, so nothing may be paid out against it."""
     try:
         tx = await sellmon._fetch_tx_by_hash(tx_hash)
-    except Exception as e:  # noqa: BLE001 - RPC containment: fail closed, retry next poll
+    # RPC containment: fail closed, retry next poll
+    except Exception as e:  # noqa: BLE001
         logger.error("Canonical recheck of exchange lock %s failed: %s", tx_hash, e)
         return "wait", None
     if tx is None:
@@ -1156,7 +1160,8 @@ async def _release_admission_gate(cfg: ExchangeCfg, row: dict[str, Any]) -> bool
         return False
     try:
         head = await sellmon._chain_height()
-    except Exception as e:  # noqa: BLE001 - height probe containment — release skipped
+    # height probe containment — release skipped
+    except Exception as e:  # noqa: BLE001
         logger.error("Could not read chain height for seal-depth check on settlement %s: %s", row["id"], e)
         return False
     block_height = (tx or {}).get("block_height")
@@ -1176,7 +1181,8 @@ def _settlement_release_intent_recorded(row: dict[str, Any]) -> bool:
     """
     try:
         fresh = get_exchange_settlement(str(row["kind"]), int(row["ref_id"]))
-    except Exception:  # noqa: BLE001 - unreadable row: do not resolve blind
+    # unreadable row: do not resolve blind
+    except Exception:  # noqa: BLE001
         return False
     if not fresh:
         return False
@@ -1226,7 +1232,8 @@ async def _handle_locked(cfg: ExchangeCfg, row: dict[str, Any]) -> None:
         # out a refund for what is really a temporary store fault; let
         # the row stay open so the next poll retries the release.
         raise
-    except Exception as e:  # noqa: BLE001 - release failure resolved in-place, never raised into the poll
+    # release failure resolved in-place, never raised into the poll
+    except Exception as e:  # noqa: BLE001
         logger.error("ETH release failed for settlement %s: %s", row["id"], e)
         # #3328: only a persisted release intent ('releasing' + nonce +
         # hash, written before broadcast) may reach the not-sent resolver.
@@ -1363,7 +1370,8 @@ async def _start_refund(cfg: ExchangeCfg, row: dict[str, Any], reason: str, *, f
             expected_status=from_status or str(row["status"]),
         )
         return
-    except Exception as e:  # noqa: BLE001 - refund sweep failure resolved by the resolver
+    # refund sweep failure resolved by the resolver
+    except Exception as e:  # noqa: BLE001
         logger.error("Refund sweep errored for settlement %s: %s", row["id"], e)
     fresh = get_exchange_settlement(str(row["kind"]), int(row["ref_id"])) or {}
     if fresh.get("status") == "refunding":

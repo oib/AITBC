@@ -46,8 +46,9 @@ def _run_alembic(db_path: Path) -> subprocess.CompletedProcess[str]:
 def _create_all_db(db_path: Path) -> None:
     """Build the schema the way a live node does — create_all, no alembic."""
     from sqlalchemy import create_engine
+    # (imports every model)
 
-    from aitbc_chain import database  # noqa: F401  (imports every model)
+    from aitbc_chain import database  # noqa: F401
     from aitbc_chain.metadata import chain_metadata
 
     engine = create_engine(f"sqlite:///{db_path}")

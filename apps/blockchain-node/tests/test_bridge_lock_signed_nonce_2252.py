@@ -20,6 +20,7 @@ from sqlmodel import Session
 _tests_dir = str(Path(__file__).resolve().parent)
 if _tests_dir not in sys.path:
     sys.path.insert(0, _tests_dir)
+# pytest fixture
 
 from test_tx_nonce_per_block_invariants import (  # noqa: E402
     ADDR_R,
@@ -31,7 +32,7 @@ from test_tx_nonce_per_block_invariants import (  # noqa: E402
     _account_scalars,
     _apply_data,
     _bridge_lock_tx,
-    fixture_db,  # noqa: F401 - pytest fixture
+    fixture_db,  # noqa: F401
 )
 
 from aitbc_chain.base_models import ChainParameter  # noqa: E402

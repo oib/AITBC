@@ -356,7 +356,8 @@ def _resolve_offer_from_market(http_client: AITBCHTTPClient, offer_id_or_plugin_
     try:
         result = http_client.get("/v1/market/offer")
         offers = result.get("offers", []) if result else []
-    except Exception as e:  # noqa: BLE001 - market probe failure means the offer is unresolved
+    # market probe failure means the offer is unresolved
+    except Exception as e:  # noqa: BLE001
         logger.debug("market offer lookup failed: %s", type(e).__name__)
         return None
 
@@ -387,7 +388,8 @@ def _resolve_offer_from_blockchain(http_client: AITBCHTTPClient, offer_id_or_plu
         # old-but-active offers once the chain outgrows it (#2310 — same
         # defect class as the market list fallback, #2307).
         result = http_client.get_json("/rpc/transactions", params={"transaction_type": "GPU_MARKET", "limit": 500})
-    except Exception as e:  # noqa: BLE001 - chain probe failure means the offer is unresolved
+    # chain probe failure means the offer is unresolved
+    except Exception as e:  # noqa: BLE001
         logger.debug("blockchain offer lookup failed: %s", type(e).__name__)
         return None
 
@@ -1415,7 +1417,8 @@ def run_job(
         # click.Abort and inner abort()s carry their own refusal — don't wrap
         # them in a second "Error running job" document (#2438).
         raise
-    except Exception as e:  # noqa: BLE001 - run_job boundary: any failure becomes a CLI refusal
+    # run_job boundary: any failure becomes a CLI refusal
+    except Exception as e:  # noqa: BLE001
         abort(ctx, f"Error running job: {e or type(e).__name__}", from_exception=e)
 
 
@@ -1631,7 +1634,8 @@ def job_probe(
             private_key = wallet_key
         except (click.Abort, click.ClickException):
             raise
-        except Exception as e:  # noqa: BLE001 - probe degrades to --buyer-address / unsigned
+        # probe degrades to --buyer-address / unsigned
+        except Exception as e:  # noqa: BLE001
             warning(f"Could not resolve market wallet ({e}); pass --buyer-address")
     if not buyer:
         abort(ctx, "No buyer address: pass --buyer-address or configure a market wallet")

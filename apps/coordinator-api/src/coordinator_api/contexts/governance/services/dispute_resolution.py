@@ -298,7 +298,8 @@ class DisputeResolutionService:
                     else []
                 )
                 arb_rows = session.exec(select(DisputeArbitratorRow)).all()
-        except Exception as e:  # noqa: BLE001 - boot must survive a missing migration
+        # boot must survive a missing migration
+        except Exception as e:  # noqa: BLE001
             logger.warning("Dispute service hydration failed; starting with empty cache: %s", e)
             return
 
@@ -349,7 +350,8 @@ class DisputeResolutionService:
                 vote_rows = session.exec(
                     select(DisputeVoteRow).where(col(DisputeVoteRow.dispute_id) == dispute_id).order_by(col(DisputeVoteRow.id))
                 ).all()
-        except Exception as e:  # noqa: BLE001 - a failed fallback must not break reads
+        # a failed fallback must not break reads
+        except Exception as e:  # noqa: BLE001
             logger.warning("Dispute %s cache-miss DB load failed: %s", dispute_id, e)
             return None
         dispute = self._case_from_row(
@@ -426,7 +428,8 @@ class DisputeResolutionService:
                         )
                     )
                 session.commit()
-        except Exception as e:  # noqa: BLE001 - persistence must not break arbitration
+        # persistence must not break arbitration
+        except Exception as e:  # noqa: BLE001
             logger.error("Failed to persist dispute %s: %s", dispute.dispute_id, e)
 
     def _save_arbitrator(self, address: str) -> None:
@@ -445,7 +448,8 @@ class DisputeResolutionService:
                         )
                     )
                     session.commit()
-        except Exception as e:  # noqa: BLE001 - persistence must not break arbitration
+        # persistence must not break arbitration
+        except Exception as e:  # noqa: BLE001
             logger.error("Failed to persist arbitrator %s: %s", address, e)
 
     def file_dispute(

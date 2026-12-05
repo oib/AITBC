@@ -307,7 +307,8 @@ def _vc_validator_set(session: Session, chain_id: str, sequence: int) -> frozens
                 ValidatorDeactivation.chain_id == chain_id
             )
         ).all()
-    except Exception:  # noqa: BLE001 - an unreadable marker set must not excuse anything
+    # an unreadable marker set must not excuse anything
+    except Exception:  # noqa: BLE001
         return None
     active = vc_active_set(vset, rows, sequence)
     if not active:
@@ -785,7 +786,15 @@ def _verify_equivocations(
             PBFT_CROSS_VIEW_VOTE_EQUIVOCATION,
         ):
             counts, reason = _verify_equivocation_claim(
-                ep, event, validator_addr, uc_ctx, uc_contexts, cross_view_height, apply_height, chain_id=chain_id, vc_contexts=vc_contexts
+                ep,
+                event,
+                validator_addr,
+                uc_ctx,
+                uc_contexts,
+                cross_view_height,
+                apply_height,
+                chain_id=chain_id,
+                vc_contexts=vc_contexts,
             )
             if reason is not None:
                 return reason

@@ -10,8 +10,9 @@ import click
 from rich.console import Console
 
 from aitbc.exceptions import AITBCError
+# AuthManager stays re-exported; tests patch it here
 
-from ..auth import AuthManager, ExpiredAdminToken, ExpiredClientToken  # noqa: F401 — AuthManager stays re-exported; tests patch it here
+from ..auth import AuthManager, ExpiredAdminToken, ExpiredClientToken  # noqa: F401
 from ..utils import output, success, warning
 from ..utils.error_handling import CLIError, LOGIN_HINT, LOGIN_REJECTED_HINT, abort, is_unauthorized
 from ..utils.http_client import (
@@ -53,7 +54,8 @@ def _login_hint(ctx) -> str:
     obj = getattr(ctx, "obj", None) or {}
     try:
         config_key = obj["config"].api_key
-    except Exception:  # noqa: BLE001,S110 - hint fallback must not mask the 401
+    # hint fallback must not mask the 401
+    except Exception:  # noqa: BLE001,S110
         config_key = None
     if auth_client_kwargs(explicit_key=obj.get("api_key"), config_key=config_key):
         return LOGIN_REJECTED_HINT

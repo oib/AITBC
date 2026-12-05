@@ -198,8 +198,9 @@ class ContractUpgradeManager:
 
             log_info(f"Upgrade proposal created: {proposal_id} - {contract_type} {current_version} -> {new_version}")
             return True, "Upgrade proposal created successfully", proposal_id
+        # proposal boundary reports failure to caller
 
-        except Exception as e:  # noqa: BLE001 - proposal boundary reports failure to caller
+        except Exception as e:  # noqa: BLE001
             return False, f"Failed to create proposal: {str(e)}", None
 
     def _validate_version_format(self, version: str) -> bool:

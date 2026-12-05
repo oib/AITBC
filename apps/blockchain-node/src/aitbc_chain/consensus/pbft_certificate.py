@@ -151,7 +151,8 @@ def _signature_valid(sender: str, signature: str, seq: int, view_number: int, di
             sender,
             chain_id,
         )
-    except Exception:  # noqa: BLE001 - a malformed signature must never raise here
+    # a malformed signature must never raise here
+    except Exception:  # noqa: BLE001
         return False
 
 

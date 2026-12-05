@@ -491,7 +491,8 @@ def _validate_escrow_key(cfg: SellConfig) -> str | None:
     """Confirm the key slot loads and derives to AIT_SELL_ESCROW."""
     try:
         _load_escrow_key(cfg)
-    except Exception as e:  # noqa: BLE001 - probe containment — unusable key reported, never raised
+    # probe containment — unusable key reported, never raised
+    except Exception as e:  # noqa: BLE001
         return f"escrow key slot unusable: {e}"
     return None
 
@@ -841,7 +842,8 @@ async def _scan_escrow_locks(cfg: SellConfig) -> dict[str, int]:
     for tx in txs:
         try:
             candidate, did_record = _handle_escrow_lock_tx(cfg, tx, funding)
-        except Exception as e:  # noqa: BLE001 - row containment — one bad tx must not strand the scan tail behind the cursor
+        # row containment — one bad tx must not strand the scan tail behind the cursor
+        except Exception as e:  # noqa: BLE001
             logger.error("Sell lock scan failed on tx %s: %s", tx.get("tx_hash") or tx.get("hash"), e)
             continue
         scanned += int(candidate)
@@ -949,12 +951,14 @@ def _expire_stale_quotes(cfg: SellConfig) -> int:
             if utc_now() > parse_stored(quote.get("expires_at")):
                 update_sell_quote_status(str(quote["id"]), "expired")
                 expired += 1
-        except Exception:  # noqa: BLE001 - bad quote row skipped — expired count stays accurate
+        # bad quote row skipped — expired count stays accurate
+        except Exception:  # noqa: BLE001
             continue
     cutoff = (utc_now() - timedelta(seconds=cfg.quote_retention_seconds)).isoformat()
     try:
         purge_old_sell_quotes(cutoff)
-    except Exception as e:  # noqa: BLE001 - purge failure must not kill the poll
+    # purge failure must not kill the poll
+    except Exception as e:  # noqa: BLE001
         logger.warning("Sell quote purge failed — skipping this cycle: %s", e)
     return expired
 
@@ -990,7 +994,8 @@ async def poll_sells_once() -> dict[str, Any]:
 
     try:
         scanned = await _scan_escrow_locks(cfg)
-    except Exception as e:  # noqa: BLE001 - failed scan skips the poll — RPC outage never drives a refund
+    # failed scan skips the poll — RPC outage never drives a refund
+    except Exception as e:  # noqa: BLE001
         # A failed scan means the chain view is unverifiable this poll —
         # process nothing. Deadline/orphan/refund decisions only ever run
         # on successful polls; an RPC outage can never drive a refund.
@@ -1008,7 +1013,8 @@ async def poll_sells_once() -> dict[str, Any]:
         try:
             await _process_sell_lock(cfg, row)
             processed += 1
-        except Exception as e:  # noqa: BLE001 - row containment — one bad lock must not kill the drain
+        # row containment — one bad lock must not kill the drain
+        except Exception as e:  # noqa: BLE001
             logger.error("Error processing sell lock %s: %s", row.get("ait_tx_hash"), e)
 
     return {"scanned": scanned["scanned"], "recorded": scanned["recorded"], "processed": processed, "skipped": False}
@@ -1047,7 +1053,8 @@ async def sell_monitor_loop() -> None:
                     did_work = summary.get("recorded", 0) > 0 or summary.get("processed", 0) > 0
                     log = logger.info if did_work else logger.debug
                     log("Sell poll completed: %s", summary)
-            except Exception as e:  # noqa: BLE001 - poll containment — a failed pass must not end the monitor loop
+            # poll containment — a failed pass must not end the monitor loop
+            except Exception as e:  # noqa: BLE001
                 logger.error("Error in sell monitor loop: %s", e)
             for _ in range(cfg.poll_interval):
                 if not _sell_polling_enabled:

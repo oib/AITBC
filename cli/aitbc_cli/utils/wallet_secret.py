@@ -198,7 +198,8 @@ def _keyring_password(wallet_name: str | None) -> str | None:
         import keyring
 
         return keyring.get_password("aitbc-wallet", wallet_name) or None
-    except Exception:  # noqa: BLE001 - keyring is best-effort: any backend failure means no stored password
+    # keyring is best-effort: any backend failure means no stored password
+    except Exception:  # noqa: BLE001
         return None
 
 
@@ -246,7 +247,8 @@ def _tty_new_password(wallet_name: str | None, ctx) -> str:
                 import keyring
 
                 keyring.set_password("aitbc-wallet", wallet_name, first)
-            except Exception:  # noqa: BLE001,S110 - keyring store is best-effort; a backend failure must not fail wallet creation
+            # keyring store is best-effort; a backend failure must not fail wallet creation
+            except Exception:  # noqa: BLE001,S110
                 pass
         return first
 

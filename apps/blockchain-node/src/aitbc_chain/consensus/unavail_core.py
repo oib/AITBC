@@ -126,7 +126,8 @@ def validator_addresses() -> set[str]:
         data = json.loads(raw)
         entries = data if isinstance(data, list) else data.get("validators", [])
         return {canonical_address(str(v.get("address", ""))) for v in entries if isinstance(v, dict) and v.get("address")}
-    except Exception:  # noqa: BLE001 - a malformed set means no UC can verify anyway
+    # a malformed set means no UC can verify anyway
+    except Exception:  # noqa: BLE001
         return set()
 
 
@@ -189,7 +190,8 @@ def verify_unavail_response(resp: dict[str, Any], validator_set: set[str]) -> st
     try:
         if not verify_consensus_message(message, str(signature), canon):
             return None
-    except Exception:  # noqa: BLE001 - malformed signature is just an invalid response
+    # malformed signature is just an invalid response
+    except Exception:  # noqa: BLE001
         return None
     return canon
 
@@ -273,7 +275,8 @@ def _verify_cert_response(resp: dict[str, str], message: dict[str, Any], vset: s
         return "signer_not_validator"
     try:
         ok = verify_consensus_message(message, signature, canon)
-    except Exception:  # noqa: BLE001 - a bad signature invalidates the cert
+    # a bad signature invalidates the cert
+    except Exception:  # noqa: BLE001
         return "bad_signature"
     if not ok:
         return "bad_signature"

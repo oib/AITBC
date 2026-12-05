@@ -220,7 +220,8 @@ def _race(tmp_path, rnd: int, workers: list[str]):
             outcome[key] = f"seal-refused:{exc}"
         except (OperationalError, IntegrityError) as exc:
             outcome[key] = f"db-refused:{type(exc).__name__}"
-        except BaseException as exc:  # noqa: BLE001 - surfaced by the assertion below
+        # surfaced by the assertion below
+        except BaseException as exc:  # noqa: BLE001
             outcome[key] = f"CRASH:{type(exc).__name__}:{exc}"
 
     threads = [threading.Thread(target=run, args=(i, kind)) for i, kind in enumerate(workers)]

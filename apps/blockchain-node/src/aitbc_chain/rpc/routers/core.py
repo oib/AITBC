@@ -60,7 +60,8 @@ def _node_version() -> str:
         return env_version
     try:
         from aitbc._version import __version__ as package_version
-    except Exception:  # noqa: BLE001 - version introspection must never break the route
+    # version introspection must never break the route
+    except Exception:  # noqa: BLE001
         return "unknown"
     return package_version or "unknown"
 

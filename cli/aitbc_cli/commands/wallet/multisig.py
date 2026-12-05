@@ -31,7 +31,8 @@ def _multisig_chain_balance(address: str) -> Decimal | None:
         if account.get("balance") is None:
             return None
         return units_to_ait(int(account["balance"]))
-    except Exception as e:  # noqa: BLE001 - any transport/parse failure means "unknown"
+    # any transport/parse failure means "unknown"
+    except Exception as e:  # noqa: BLE001
         # #2362: a 404 means the account does not exist on-chain — that is a
         # zero balance, not an RPC outage. Reporting it as "check node
         # reachability" sent operators chasing connectivity for an unfunded

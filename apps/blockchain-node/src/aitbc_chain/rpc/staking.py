@@ -364,7 +364,8 @@ def stake_tokens(request: Request, stake_data: dict[str, Any]) -> dict[str, Any]
             # lock's authorization is provable on-chain, not just on this node.
             auth={"signer": address, "message": sign_data, "signature": signature},
         )
-    except Exception:  # noqa: BLE001 - any queue refusal must not strand the row
+    # any queue refusal must not strand the row
+    except Exception:  # noqa: BLE001
         # #2630: the Stake row is already committed — remove it so a refused
         # queue cannot leave an active stake (voting power) backed by no
         # STAKE_LOCK. The retry stakes cleanly instead of hitting an

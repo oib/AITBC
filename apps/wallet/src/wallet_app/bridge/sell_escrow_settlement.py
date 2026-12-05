@@ -261,7 +261,8 @@ def _exchange_inflight_sweep() -> bool:
         from .bridge_db import get_exchange_inflight_sweep
 
         return get_exchange_inflight_sweep() is not None
-    except Exception:  # noqa: BLE001 - probe failure fails CLOSED (#3043): defer, never void nonce-collision protection
+    # probe failure fails CLOSED (#3043): defer, never void nonce-collision protection
+    except Exception:  # noqa: BLE001
         logger.warning("exchange inflight-sweep probe failed — deferring sell sweep")
         return True
 
@@ -324,7 +325,8 @@ async def _update_lock_status_with_retry(ait_tx_hash: str, status: str, **fields
     for attempt in range(wdm._STATUS_PERSIST_ATTEMPTS):
         try:
             return update_sell_lock_status(ait_tx_hash, status, **fields)
-        except Exception as e:  # noqa: BLE001 - persist retry — any store failure alike
+        # persist retry — any store failure alike
+        except Exception as e:  # noqa: BLE001
             last_exc = e
             logger.error(
                 "Failed to persist sell lock %s status %s (attempt %d/%d): %s",
@@ -440,7 +442,8 @@ async def _check_inbound_lock(row: dict[str, Any]) -> tuple[str, dict[str, Any] 
     """
     try:
         tx = await _fetch_tx_by_hash(str(row["ait_tx_hash"]))
-    except Exception as e:  # noqa: BLE001 - RPC containment: fail closed, retry next poll
+    # RPC containment: fail closed, retry next poll
+    except Exception as e:  # noqa: BLE001
         logger.error("Canonical recheck of sell lock %s failed: %s", row["ait_tx_hash"], e)
         return "wait", None
     if tx is None:
@@ -601,7 +604,8 @@ async def _outflow_terminal_gate(seal_depth: int, outflow: dict[str, Any]) -> st
         return "wait"
     try:
         canonical = await _fetch_tx_by_hash(str(tx_hash))
-    except Exception as e:  # noqa: BLE001 - RPC containment: fail closed, retry next poll
+    # RPC containment: fail closed, retry next poll
+    except Exception as e:  # noqa: BLE001
         logger.error("Canonical recheck of escrow outflow %s failed: %s", tx_hash, e)
         return "wait"
     if canonical is None or not wdm.tx_sealed_confirmed(canonical):
@@ -615,7 +619,8 @@ async def _outflow_terminal_gate(seal_depth: int, outflow: dict[str, Any]) -> st
         return "wait"  # unreachable: tx_sealed_confirmed requires a height; fail closed
     try:
         head = await _chain_height()
-    except Exception as e:  # noqa: BLE001 - height probe containment — terminal write skipped
+    # height probe containment — terminal write skipped
+    except Exception as e:  # noqa: BLE001
         logger.error("Could not read chain height for outflow seal-depth check on %s: %s", tx_hash, e)
         return "wait"
     if head - int(height) < seal_depth:
@@ -794,7 +799,8 @@ async def _refund_lock(cfg: SellConfig, row: dict[str, Any], reason: str) -> Non
     try:
         await _escrow_sweep(cfg, row, row["shop_ait_address"], reason, "refunding", "queued_fee_refund")
         return
-    except Exception as e:  # noqa: BLE001 - refund sweep failure resolved by the resolver
+    # refund sweep failure resolved by the resolver
+    except Exception as e:  # noqa: BLE001
         logger.error("Refund sweep errored for sell lock %s: %s", row["ait_tx_hash"], e)
     fresh = get_sell_lock_by_ait_tx_hash(row["ait_tx_hash"]) or {}
     if fresh.get("status") == "refunding":
@@ -962,7 +968,8 @@ async def _resolve_lock_release_failure(cfg: SellConfig, row: dict[str, Any], ex
         logger.warning("Sell lock %s: ETH release confirmed despite error (%s)", row["ait_tx_hash"], exc)
         try:
             await _update_lock_status_with_retry(row["ait_tx_hash"], "released", expected_statuses=expected)
-        except Exception as persist_err:  # noqa: BLE001 - persist best-effort inside the confirmed-error path
+        # persist best-effort inside the confirmed-error path
+        except Exception as persist_err:  # noqa: BLE001
             logger.error("Could not persist released for %s: %s", row["ait_tx_hash"], persist_err)
     elif outcome == "not_sent":
         # Release provably never landed — the row owes a refund but stays
@@ -1031,7 +1038,8 @@ async def _lock_seal_time(row: dict[str, Any]) -> Any | None:
         return None
     try:
         block = await _fetch_block_by_height(int(height))
-    except Exception:  # noqa: BLE001 - unproven seal time -> processing-time fallback
+    # unproven seal time -> processing-time fallback
+    except Exception:  # noqa: BLE001
         return None
     if not block:
         return None
@@ -1153,7 +1161,8 @@ async def _admission_precheck(cfg: SellConfig, row: dict[str, Any]) -> bool:
     locked_height = row.get("locked_height")
     try:
         head = await _chain_height()
-    except Exception as e:  # noqa: BLE001 - height probe containment — release skipped
+    # height probe containment — release skipped
+    except Exception as e:  # noqa: BLE001
         logger.error("Could not read chain height for seal-depth check on %s: %s", row["ait_tx_hash"], e)
         return False
     if locked_height is None or head - int(locked_height) < cfg.sell_seal_depth:
@@ -1172,7 +1181,8 @@ def _sell_release_intent_recorded(ait_tx_hash: str) -> bool:
     """
     try:
         fresh = get_sell_lock_by_ait_tx_hash(ait_tx_hash)
-    except Exception:  # noqa: BLE001 - unreadable row: do not resolve blind
+    # unreadable row: do not resolve blind
+    except Exception:  # noqa: BLE001
         return False
     if not fresh:
         return False
@@ -1243,7 +1253,8 @@ async def _handle_locked(cfg: SellConfig, row: dict[str, Any]) -> None:
         # out an AIT refund for what is really a temporary store fault;
         # let the row stay open so the next poll retries the release.
         raise
-    except Exception as e:  # noqa: BLE001 - release failure resolved in-place, never raised into the poll
+    # release failure resolved in-place, never raised into the poll
+    except Exception as e:  # noqa: BLE001
         logger.error("ETH release failed for sell lock %s: %s", row["ait_tx_hash"], e)
         await _resolve_release_failure_guarded(cfg, row, e)
 
@@ -1256,7 +1267,8 @@ async def _handle_orphaned(cfg: SellConfig, row: dict[str, Any]) -> None:
         return
     try:
         height = await _chain_height()
-    except Exception as e:  # noqa: BLE001 - height probe containment — orphan check skipped
+    # height probe containment — orphan check skipped
+    except Exception as e:  # noqa: BLE001
         logger.error("Could not read chain height for orphan check on %s: %s", row["ait_tx_hash"], e)
         return
     if height - int(locked_height) >= cfg.orphan_blocks:

@@ -83,8 +83,9 @@ def test_the_same_account_cannot_be_stored_twice_under_two_spellings(session) ->
     session.add(Account(chain_id="ait-test", address=f"0x{BODY}", balance=100, nonce=0))
     session.commit()
     session.add(Account(chain_id="ait-test", address=CANONICAL, balance=999, nonce=0))
+    # the dialect chooses the integrity error type
 
-    with pytest.raises(Exception):  # noqa: B017 - the dialect chooses the integrity error type
+    with pytest.raises(Exception):  # noqa: B017
         session.commit()
 
 

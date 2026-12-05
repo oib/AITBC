@@ -358,7 +358,8 @@ class GuardianContract:
         # Validate address
         try:
             to_address = _to_checksum_address(to_address)
-        except Exception:  # noqa: BLE001 - any decode failure means invalid address
+        # any decode failure means invalid address
+        except Exception:  # noqa: BLE001
             return {"status": "rejected", "reason": "Invalid recipient address", "operation_id": None}
 
         # Check spending limits
@@ -431,7 +432,8 @@ class GuardianContract:
             # In production, verify the signature matches the agent address
             # For now, we'll assume signature is valid
             pass
-        except Exception as e:  # noqa: BLE001 - signature boundary reports failure to caller
+        # signature boundary reports failure to caller
+        except Exception as e:  # noqa: BLE001
             return {"status": "error", "reason": f"Invalid signature: {str(e)}"}
 
         # Record the transaction

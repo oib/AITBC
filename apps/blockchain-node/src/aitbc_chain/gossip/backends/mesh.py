@@ -94,7 +94,8 @@ class MeshGossipBackend(GossipBackend):
         for name, peer in self._peers.items():
             try:
                 await peer.start()
-            except Exception as e:  # noqa: BLE001 - pluggable gossip backend start surface is untyped
+            # pluggable gossip backend start surface is untyped
+            except Exception as e:  # noqa: BLE001
                 logger.warning("Mesh gossip peer %s failed to start: %s", name, e)
         self._running = True
         metrics_registry.set_gauge("gossip_mesh_peers_configured", float(len(self._peers)))
@@ -185,7 +186,8 @@ class MeshGossipBackend(GossipBackend):
                     **batch_field,
                     _level="info",
                 )
-            except Exception as e:  # noqa: BLE001 - pluggable gossip backend publish surface is untyped
+            # pluggable gossip backend publish surface is untyped
+            except Exception as e:  # noqa: BLE001
                 _increment_publication("gossip_mesh_peer_publish_failed", topic)
                 logger.info("Mesh gossip publish to peer %s on %s failed: %s", name, topic, e)
                 gossip_event(
@@ -276,7 +278,8 @@ class MeshGossipBackend(GossipBackend):
         for name, peer in self._peers.items():
             try:
                 await asyncio.wait_for(peer.shutdown(), timeout=5.0)
-            except Exception as e:  # noqa: BLE001 - pluggable gossip backend shutdown surface is untyped
+            # pluggable gossip backend shutdown surface is untyped
+            except Exception as e:  # noqa: BLE001
                 from aitbc.aitbc_logging import get_logger
 
                 get_logger(__name__).warning("Mesh gossip peer %s shutdown raised: %s", name, e)
@@ -317,7 +320,8 @@ class MeshGossipBackend(GossipBackend):
         for name, peer in self._peers.items():
             try:
                 status = await peer.peer_status()
-            except Exception:  # noqa: BLE001 - a peer probe failure must not sink the whole report
+            # a peer probe failure must not sink the whole report
+            except Exception:  # noqa: BLE001
                 status = {"peers": []}
             for entry in status.get("peers") or []:
                 row = dict(entry)
@@ -433,7 +437,8 @@ class _MeshSubscription:
                 return  # type: ignore[unreachable]
             try:
                 source = await backend.subscribe(self._topic, max_queue_size=self._max_queue_size)
-            except Exception as e:  # noqa: BLE001 - pluggable gossip backend subscribe surface is untyped
+            # pluggable gossip backend subscribe surface is untyped
+            except Exception as e:  # noqa: BLE001
                 delay = min(delay * 2, self._mesh._retry_max_delay)
                 logger.info("Mesh gossip peer %s still unavailable for %s (retry in %ss): %s", name, self._topic, delay, e)
                 gossip_event(
@@ -483,7 +488,8 @@ class _MeshSubscription:
 
     async def close(self) -> None:
         self._closed = True
-        self._peers_ready.set()  # noqa: unawaited-async — asyncio.Event.set() is synchronous
+        # asyncio.Event.set() is synchronous
+        self._peers_ready.set()  # noqa: unawaited-async
         # Snapshot once: tasks completing between the cancel loop and the
         # await loop mutate self._tasks ("dictionary changed size during
         # iteration" — #1739, exposed by real SIGTERM shutdown #1705).
@@ -496,5 +502,6 @@ class _MeshSubscription:
         self._tasks.clear()
         for source in self._sources.values():
             with suppress(Exception):
-                source.close()  # noqa: unawaited-async — TopicSubscription.close() is synchronous
+                # TopicSubscription.close() is synchronous
+                source.close()  # noqa: unawaited-async
         self._sources.clear()

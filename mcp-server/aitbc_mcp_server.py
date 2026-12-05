@@ -40,8 +40,9 @@ from typing import Any, Literal
 
 from mcp.server import MCPServer
 from mcp.server.mcpserver.exceptions import ToolError
+# re-exported for aitbc_mcp_*_tools and tests
 
-from aitbc_mcp_cli_tools_generated_groups import (  # noqa: F401  # re-exported for aitbc_mcp_*_tools and tests
+from aitbc_mcp_cli_tools_generated_groups import (  # noqa: F401
     GENERATED_AITBC_GROUPS,
     GENERATED_DESTRUCTIVE_AITBC_PATHS,
     GENERATED_READ_ONLY_AITBC_PATHS,
@@ -1487,8 +1488,9 @@ def _require_confirm(
 # tools are registered on the server that is actually started.
 if __name__ == "__main__":
     sys.modules["aitbc_mcp_server"] = sys.modules["__main__"]
+# re-exports moved helpers as mcp_server.<name>
 
-from aitbc_mcp_cli_helpers import (  # noqa: F401  # re-exports moved helpers as mcp_server.<name>
+from aitbc_mcp_cli_helpers import (  # noqa: F401
     AITBC_CLI,
     ALL_AITBC_GROUPS,
     DESTRUCTIVE_AITBC_PATHS,
@@ -1511,8 +1513,9 @@ from aitbc_mcp_cli_helpers import (  # noqa: F401  # re-exports moved helpers as
     _split_path_tokens,
     _subcommand_tokens,
 )
+# re-exports moved tools as mcp_server.<name>
 
-from aitbc_mcp_node_tools import (  # noqa: F401  # re-exports moved tools as mcp_server.<name>
+from aitbc_mcp_node_tools import (  # noqa: F401
     list_nodes,
     node_status,
     get_service_health,
@@ -1522,16 +1525,18 @@ from aitbc_mcp_node_tools import (  # noqa: F401  # re-exports moved tools as mc
     list_rebalance_triggers,
     list_cron_jobs,
 )
+# re-exports moved tools as mcp_server.<name>
 
-from aitbc_mcp_control_tools import (  # noqa: F401  # re-exports moved tools as mcp_server.<name>
+from aitbc_mcp_control_tools import (  # noqa: F401
     start_node,
     stop_node,
     restart_node,
     run_cron_job,
     run_aitbc_command,
 )
+# re-exports moved tools as mcp_server.<name>
 
-from aitbc_mcp_cli_pivot_tools import (  # noqa: F401  # re-exports moved tools as mcp_server.<name>
+from aitbc_mcp_cli_pivot_tools import (  # noqa: F401
     run_aitbc_cli,
     read_aitbc_cli,
     list_aitbc_cli_group,
@@ -1560,8 +1565,9 @@ from aitbc_mcp_cli_pivot_tools import (  # noqa: F401  # re-exports moved tools 
     get_remote_file,
     restart_service,
 )
+# re-exports moved tools as mcp_server.<name>
 
-from aitbc_mcp_ops_tools import (  # noqa: F401  # re-exports moved tools as mcp_server.<name>
+from aitbc_mcp_ops_tools import (  # noqa: F401
     check_aitbc_system_health,
     list_aitbc_ipfs_pins,
     get_aitbc_agent_status,
@@ -1569,8 +1575,9 @@ from aitbc_mcp_ops_tools import (  # noqa: F401  # re-exports moved tools as mcp
     get_aitbc_dashboard_customer,
     get_aitbc_dashboard_shop,
 )
+# re-exports moved tools as mcp_server.<name>
 
-from aitbc_mcp_http_tools import (  # noqa: F401  # re-exports moved tools as mcp_server.<name>
+from aitbc_mcp_http_tools import (  # noqa: F401
     call_aitbc_http,
     get_blockchain_info,
     get_blockchain_head,
@@ -1582,8 +1589,9 @@ from aitbc_mcp_http_tools import (  # noqa: F401  # re-exports moved tools as mc
     get_network_info,
     get_blockchain_status,
 )
+# re-exports moved tools as mcp_server.<name>
 
-from aitbc_mcp_mutating_tools import (  # noqa: F401  # re-exports moved tools as mcp_server.<name>
+from aitbc_mcp_mutating_tools import (  # noqa: F401
     submit_ai_job,
     pay_for_ai_job,
     manage_ai_job,
@@ -1595,8 +1603,9 @@ from aitbc_mcp_mutating_tools import (  # noqa: F401  # re-exports moved tools a
     stake_aitbc,
     unstake_aitbc,
 )
+# re-exports moved tools as mcp_server.<name>
 
-from aitbc_mcp_chain_tools import (  # noqa: F401  # re-exports moved tools as mcp_server.<name>
+from aitbc_mcp_chain_tools import (  # noqa: F401
     query_blockchain_transactions,
     get_account_balance,
     reconcile_account_balance,
@@ -1622,29 +1631,39 @@ from aitbc_mcp_chain_tools import (  # noqa: F401  # re-exports moved tools as m
     list_islands,
     get_island,
 )
+# registers more CLI tools
 
-import aitbc_mcp_cli_tools  # noqa: F401  # registers more CLI tools
-import aitbc_mcp_cli_tools_generated  # noqa: F401  # registers auto-generated CLI tools
-import aitbc_mcp_cli_tools_market  # noqa: F401  # registers market CLI tools
-from aitbc_mcp_scratch_tools import aitbc_scratch_file  # noqa: F401  # re-exported; registers /var/tmp scratch-file tool (#2441)
+import aitbc_mcp_cli_tools  # noqa: F401
+
+# registers auto-generated CLI tools
+import aitbc_mcp_cli_tools_generated  # noqa: F401
+
+# registers market CLI tools
+import aitbc_mcp_cli_tools_market  # noqa: F401
+
+# re-exported; registers /var/tmp scratch-file tool (#2441)
+from aitbc_mcp_scratch_tools import aitbc_scratch_file  # noqa: F401
+# registers more RPC tools
 
 # ---------------------------------------------------------------------------
 # Additional typed RPC tools from the companion module
 # ---------------------------------------------------------------------------
 
-import aitbc_mcp_rpc_tools  # noqa: F401  # registers more RPC tools
+import aitbc_mcp_rpc_tools  # noqa: F401
+# registers ZK tools
 
 # ---------------------------------------------------------------------------
 # Additional typed ZK tools from the companion module
 # ---------------------------------------------------------------------------
 
-import aitbc_mcp_zk_tools  # noqa: F401  # registers ZK tools
+import aitbc_mcp_zk_tools  # noqa: F401
+# registers liquidity tools
 
 # ---------------------------------------------------------------------------
 # Additional typed liquidity-pool tools from the companion module
 # ---------------------------------------------------------------------------
 
-import aitbc_mcp_liquidity_tools  # noqa: F401  # registers liquidity tools
+import aitbc_mcp_liquidity_tools  # noqa: F401
 
 
 # ---------------------------------------------------------------------------

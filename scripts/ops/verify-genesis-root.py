@@ -113,7 +113,8 @@ def _check_roots(f: dict[str, Any], allocs: list[Any], report: dict[str, Any]) -
     }
     try:
         verify_bridge_validators_claim(doc_for_check, chain_id=f["chain_id"])
-    except Exception as exc:  # noqa: BLE001 - a failed claim is a reported problem
+    # a failed claim is a reported problem
+    except Exception as exc:  # noqa: BLE001
         report["problems"].append(str(exc))
 
     # --- root: same code path as the node's compute_state_root_full ---
@@ -142,7 +143,8 @@ def _check_roots(f: dict[str, Any], allocs: list[Any], report: dict[str, Any]) -
                 state_root=f["claimed_root"],
                 bridge_state_root=empty_bridge_root,
             )
-        except Exception as exc:  # noqa: BLE001 - recompute failure is a reported problem
+        # recompute failure is a reported problem
+        except Exception as exc:  # noqa: BLE001
             report["problems"].append(f"hash recompute failed: {exc}")
     if not f["claimed_hash"]:
         report["problems"].append("no claimed block hash in file")

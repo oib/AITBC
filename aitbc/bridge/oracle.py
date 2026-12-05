@@ -530,7 +530,8 @@ class OracleFallbackPolicy:
         while not stop_event.is_set():
             try:
                 self.check_oracle_health()
-            except Exception as e:  # noqa: BLE001 - health loop must survive any probe error and keep running
+            # health loop must survive any probe error and keep running
+            except Exception as e:  # noqa: BLE001
                 logger.error("Oracle health check loop error: %s", e)
             stop_event.wait(self._health_check_interval)
 

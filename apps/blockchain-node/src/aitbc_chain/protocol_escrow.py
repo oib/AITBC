@@ -178,7 +178,8 @@ def _sender_account_nonce(chain_id: str, address: str) -> int:
         with session_scope(chain_id) as session:
             account = session.exec(select(Account).where(Account.chain_id == chain_id, Account.address == address)).first()
             return int(account.nonce or 0) if account is not None else 0
-    except Exception:  # noqa: BLE001 - display-only stamp; apply rewrites regardless
+    # display-only stamp; apply rewrites regardless
+    except Exception:  # noqa: BLE001
         return 0
 
 
@@ -535,7 +536,8 @@ def protocol_auth_identity_pending(session: Any, chain_id: str, identity: str) -
         from .mempool_common import MempoolEntry
 
         rows = session.exec(select(MempoolEntry.content).where(MempoolEntry.chain_id == chain_id)).all()
-    except Exception:  # noqa: BLE001 - mempool table absent (tests/minimal schemas): no pending copies exist
+    # mempool table absent (tests/minimal schemas): no pending copies exist
+    except Exception:  # noqa: BLE001
         return False
     for content in rows:
         try:
@@ -584,7 +586,8 @@ def protocol_transfer_pending(
         from .mempool_common import MempoolEntry
 
         rows = session.exec(select(MempoolEntry.content).where(MempoolEntry.chain_id == chain_id)).all()
-    except Exception:  # noqa: BLE001 - mempool table absent (tests/minimal schemas): no pending copies exist
+    # mempool table absent (tests/minimal schemas): no pending copies exist
+    except Exception:  # noqa: BLE001
         return False
     for content in rows:
         try:

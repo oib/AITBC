@@ -332,7 +332,8 @@ class _JobsSettlementMixin(_JobsMixin):
             return True
         try:
             escrow = await self._rpc_client.verify_escrow(escrow_key)
-        except Exception as e:  # noqa: BLE001 - unverifiable escrow must deny, not 500
+        # unverifiable escrow must deny, not 500
+        except Exception as e:  # noqa: BLE001
             logger.warning("Access-token escrow check failed for job %s: %s", job.id, e)
             return False
         if not escrow:

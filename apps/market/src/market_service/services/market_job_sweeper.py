@@ -443,7 +443,8 @@ class MarketJobSweeper:
         escrow_key = resolve_escrow_key(job)
         try:
             escrow = await self._rpc_client.verify_escrow(escrow_key)
-        except Exception as e:  # noqa: BLE001 - an unverifiable escrow must not rewrite the mirror
+        # an unverifiable escrow must not rewrite the mirror
+        except Exception as e:  # noqa: BLE001
             logger.debug("Verdict-adoption escrow check failed for job %s: %s", job.id, e)
             return False
         if not escrow:
@@ -544,7 +545,8 @@ class MarketJobSweeper:
         escrow_key = resolve_escrow_key(job)
         try:
             escrow = await self._rpc_client.verify_escrow(escrow_key)
-        except Exception as e:  # noqa: BLE001 - an unverifiable escrow must not be adopted
+        # an unverifiable escrow must not be adopted
+        except Exception as e:  # noqa: BLE001
             logger.debug("Pending-payment escrow check failed for job %s: %s", job.id, e)
             return False
         if not escrow or not locked_escrow_matches(
@@ -773,7 +775,8 @@ class MarketJobSweeper:
         """
         try:
             escrow = await self._rpc_client.verify_escrow(escrow_key)
-        except Exception:  # noqa: BLE001 - an unreadable chain is not a verdict; settle path decides
+        # an unreadable chain is not a verdict; settle path decides
+        except Exception:  # noqa: BLE001
             return False
         if not escrow:
             return False
@@ -785,7 +788,8 @@ class MarketJobSweeper:
             return False
         try:
             tx = await self._rpc_client.get_transaction(tx_hash)
-        except Exception:  # noqa: BLE001 - unproven seal: not a verdict, settle path decides
+        # unproven seal: not a verdict, settle path decides
+        except Exception:  # noqa: BLE001
             return False
         if tx is None or not tx_sealed_for_money(tx):
             return False
@@ -850,7 +854,8 @@ class MarketJobSweeper:
                     session, job, payment, escrow_key, "released", self._settle_refusal_detail(e)
                 )
             return await self._settlement_not_yet(session, job, payment, f"{type(e).__name__}: {e}", escrow_key, "released")
-        except Exception as e:  # noqa: BLE001 - any raised answer is a not-yet — shares the bounded deferral
+        # any raised answer is a not-yet — shares the bounded deferral
+        except Exception as e:  # noqa: BLE001
             return await self._settlement_not_yet(session, job, payment, f"{type(e).__name__}: {e}", escrow_key, "released")
         if result and result.get("success"):
             # #2442: a hashless success stores NULL, never "" — empty
@@ -961,7 +966,8 @@ class MarketJobSweeper:
                     session, job, payment, escrow_key, "refunded", self._settle_refusal_detail(e)
                 )
             return await self._settlement_not_yet(session, job, payment, f"{type(e).__name__}: {e}", escrow_key, "refunded")
-        except Exception as e:  # noqa: BLE001 - any raised answer is a not-yet — shares the bounded deferral
+        # any raised answer is a not-yet — shares the bounded deferral
+        except Exception as e:  # noqa: BLE001
             return await self._settlement_not_yet(session, job, payment, f"{type(e).__name__}: {e}", escrow_key, "refunded")
         if result and result.get("success"):
             # #3976: the chain keys the refund leg ``refund_tx_hash`` (the
@@ -1134,7 +1140,8 @@ class MarketJobSweeper:
         read_error: Exception | None = None
         try:
             escrow = await self._rpc_client.verify_escrow(contract_id)
-        except Exception as e:  # noqa: BLE001 - read error captured, deferral bookkeeping continues
+        # read error captured, deferral bookkeeping continues
+        except Exception as e:  # noqa: BLE001
             read_error = e
         detail = f"settlement refused deterministically ({outcome})"
         if read_error is None and escrow is None:
@@ -1214,7 +1221,8 @@ class MarketJobSweeper:
         read_error: Exception | None = None
         try:
             escrow = await self._rpc_client.verify_escrow(contract_id)
-        except Exception as e:  # noqa: BLE001 - read error captured, deferral bookkeeping continues
+        # read error captured, deferral bookkeeping continues
+        except Exception as e:  # noqa: BLE001
             read_error = e
         if read_error is None and escrow is None:
             return await self._mark_settlement_failed(
@@ -1285,7 +1293,8 @@ class MarketJobSweeper:
         """
         try:
             lock_tx = await self._rpc_client.find_escrow_lock(escrow_key)
-        except Exception as e:  # noqa: BLE001 - probe failure is "unknown", never "absent"
+        # probe failure is "unknown", never "absent"
+        except Exception as e:  # noqa: BLE001
             logger.warning(
                 "Escrow lock lookup for job %s failed (%s); cannot confirm phantom state",
                 job.id,
@@ -1377,7 +1386,8 @@ class MarketJobSweeper:
         seal_error: Exception | None = None
         try:
             tx = await self._rpc_client.get_transaction(tx_hash)
-        except Exception as e:  # noqa: BLE001 - seal error captured — unsealed reads skip, never raise
+        # seal error captured — unsealed reads skip, never raise
+        except Exception as e:  # noqa: BLE001
             seal_error = e
         if tx is None or not tx_sealed_for_money(tx):
             logger.error(

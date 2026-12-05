@@ -78,7 +78,8 @@ class SQLiteDatabaseService(DatabaseService):
         try:
             yield conn
             conn.commit()
-        except Exception as e:  # noqa: BLE001 - cleanup boundary: rollback must run on any failure, then re-raise
+        # cleanup boundary: rollback must run on any failure, then re-raise
+        except Exception as e:  # noqa: BLE001
             conn.rollback()
             logger.error("Database error: %s", e)
             raise

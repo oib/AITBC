@@ -125,7 +125,8 @@ def _validate_hire_target(request: TaskSubmission) -> None:
 
         try:
             bound = canonical_address(identity) == canonical_address(payee)
-        except Exception:  # noqa: BLE001 - unparseable payee cannot match a binding
+        # unparseable payee cannot match a binding
+        except Exception:  # noqa: BLE001
             bound = False
         if not bound:
             raise HTTPException(
@@ -439,7 +440,8 @@ async def _refund_escrow_after_failed_distribution(task_id: str, escrow_id: str 
                     escrow_id,
                     task_id,
                 )
-            except Exception:  # noqa: BLE001 - refund failure falls through to expire-now
+            # refund failure falls through to expire-now
+            except Exception:  # noqa: BLE001
                 logger.exception(
                     "Immediate refund failed for escrow %s (task %s); expiring for the sweeper",
                     escrow_id,
@@ -447,7 +449,8 @@ async def _refund_escrow_after_failed_distribution(task_id: str, escrow_id: str 
                 )
         if not refunded:
             await _defer_expiry_after_failed_refund(entry, escrow_id, task_id, unsealed_lock)
-    except Exception:  # noqa: BLE001 - refund containment — never mask the distribution error
+    # refund containment — never mask the distribution error
+    except Exception:  # noqa: BLE001
         logger.exception("Post-distribution refund path failed for escrow %s (task %s)", escrow_id, task_id)
 
 
@@ -508,7 +511,8 @@ def _escrow_state_for_task(task_id: str) -> str | None:
         return None
     try:
         entry = state.payment_escrow.get_escrow_for_task(task_id)
-    except Exception:  # noqa: BLE001 - log detail only, never masks the 502
+    # log detail only, never masks the 502
+    except Exception:  # noqa: BLE001
         return None
     if entry is None:
         return None
@@ -1010,7 +1014,8 @@ async def _entry_lock_tx_info(entry: Any) -> dict[str, Any] | None:
             info = await probe_async(str(tx_hash), chain_id=chain_id)
         else:
             info = await run_blocking(client.transaction_status, str(tx_hash), chain_id=chain_id)
-    except Exception:  # noqa: BLE001 - probe failure means unproven, never sealed
+    # probe failure means unproven, never sealed
+    except Exception:  # noqa: BLE001
         logger.debug("proxy lock probe failed for %s", tx_hash, exc_info=True)
         return None
     return info if isinstance(info, dict) else None
@@ -1578,7 +1583,8 @@ async def complete_task(request: Request, task_id: str, principal: OptionalAgent
             await run_blocking(escrow_mgr.persist_entry, entry)
         # #1749: release the load-balancer assignment's pending_tasks slot.
         _settle_load_balancer_assignment(task_id, success=True)
-    except Exception:  # noqa: BLE001 - bookkeeping is best-effort post-release
+    # bookkeeping is best-effort post-release
+    except Exception:  # noqa: BLE001
         logger.exception("Post-release bookkeeping failed for task %s (release committed)", task_id)
     return {
         "status": "success",
@@ -1878,7 +1884,8 @@ async def admin_release_escrow(
             entry.metadata["attestation_job_tx_hash"] = job_tx_hash
         await run_blocking(escrow_mgr.persist_entry, entry)
         _settle_load_balancer_assignment(entry.task_id, success=True)
-    except Exception:  # noqa: BLE001 - bookkeeping is best-effort post-release
+    # bookkeeping is best-effort post-release
+    except Exception:  # noqa: BLE001
         logger.exception("Post-release bookkeeping failed for escrow %s (release committed)", escrow_id)
     logger.warning(
         "Operator released escrow %s (task %s) without provider /complete: %s",

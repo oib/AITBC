@@ -37,8 +37,11 @@ from coordinator_api.config import settings as app_settings
 # hand-written migrations and do not require it. We import it lazily so that a
 # missing/renamed model module never blocks running migrations.
 try:
-    import coordinator_api.main  # noqa: F401 - imports routers to populate metadata
-    import coordinator_api.models.multitenant  # noqa: F401 - tenant tables are not reached via routers
+    # imports routers to populate metadata
+    import coordinator_api.main  # noqa: F401
+
+    # tenant tables are not reached via routers
+    import coordinator_api.models.multitenant  # noqa: F401
 
     # The analytics/certification/community/ecosystem routers were retired in
     # #701, so main no longer imports their domains — but the migration graph

@@ -18,8 +18,9 @@ from typing import Any
 
 import pytest
 from eth_keys import keys
+# ensures env parity with suite
 
-from governance_service.config import settings  # noqa: F401 — ensures env parity with suite
+from governance_service.config import settings  # noqa: F401
 from governance_service.services.governance_service import GovernanceService
 from governance_service.storage import get_session
 

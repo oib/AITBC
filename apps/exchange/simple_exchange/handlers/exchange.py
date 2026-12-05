@@ -15,7 +15,9 @@ import time as time
 import http.client
 import urllib.error
 import urllib.parse
-import urllib.request  # noqa: F401 - import parity with the pre-split module
+
+# import parity with the pre-split module
+import urllib.request  # noqa: F401
 from datetime import UTC, datetime
 from decimal import Decimal as Decimal, InvalidOperation
 from pathlib import Path
@@ -27,7 +29,9 @@ _REPO_ROOT = str(Path(__file__).resolve().parents[4])
 
 from aitbc.aitbc_logging import get_logger
 from aitbc.operations import BeginStatus as BeginStatus, request_hash as request_hash
-from aitbc.utils.decimal import to_decimal as _to_decimal  # noqa: F401 - tests import it from this module
+
+# tests import it from this module
+from aitbc.utils.decimal import to_decimal as _to_decimal  # noqa: F401
 from aitbc_errors import AITBCError
 
 from ..db import (

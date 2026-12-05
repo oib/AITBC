@@ -266,7 +266,8 @@ class BridgeMonitor(BridgeMonitorRuntime):
         # a payout-account rotation propagates without a wallet restart.
         try:
             set_monitor_state("payout_account", self.genesis_wallet_address.lower())
-        except Exception as e:  # noqa: BLE001 - state publish is advisory; never block startup
+        # state publish is advisory; never block startup
+        except Exception as e:  # noqa: BLE001
             logger.warning("payout_account state publish failed: %s", e)
         logger.info("BridgeMonitor initialized - watching %s", self.bridge_eth_address)
 
@@ -352,7 +353,8 @@ class BridgeMonitor(BridgeMonitorRuntime):
                 return None
             logger.info("Price calculation: %s ETH * $%s / $%s = %s AIT", eth_amount, eth_usd, ait_usd, ait_amount)
             return ait_amount
-        except Exception as e:  # noqa: BLE001 - price calc containment — a failure defers the payout to retry
+        # price calc containment — a failure defers the payout to retry
+        except Exception as e:  # noqa: BLE001
             logger.error("Error calculating AIT amount: %s", e)
             return None
 
@@ -419,7 +421,8 @@ class BridgeMonitor(BridgeMonitorRuntime):
             transaction["signature"] = signature.to_bytes().hex()
             logger.info("Built signed payout: %s units (%s AIT) to %s (nonce=%s)", tx_amount, amount, to_address, nonce)
             return transaction
-        except Exception as e:  # noqa: BLE001 - payout build boundary — any failure means no tx to post
+        # payout build boundary — any failure means no tx to post
+        except Exception as e:  # noqa: BLE001
             logger.error("Error building signed payout: %s", e)
             return None
 
@@ -442,7 +445,8 @@ class BridgeMonitor(BridgeMonitorRuntime):
             self._last_post_rejection = submit_response.text[:300]
             logger.error("Failed to submit AIT transfer: %s", submit_response.text)
             return None
-        except Exception as e:  # noqa: BLE001 - submit transport boundary — failure keeps the row SUBMITTED
+        # submit transport boundary — failure keeps the row SUBMITTED
+        except Exception as e:  # noqa: BLE001
             self._last_post_rejection = str(e)
             logger.error("Error submitting AIT transfer: %s", e)
             return None
@@ -1055,7 +1059,8 @@ class BridgeMonitor(BridgeMonitorRuntime):
             eth_usd = eth_usd_result.price if eth_usd_result else None
             ait_usd = ait_usd_result.price if ait_usd_result else None
             ait_amount = self.calculate_ait_amount(Decimal(d["eth_amount"]), eth_usd=eth_usd, ait_usd=ait_usd)
-        except Exception as e:  # noqa: BLE001 - per-retry containment — failure marks the row for another retry
+        # per-retry containment — failure marks the row for another retry
+        except Exception as e:  # noqa: BLE001
             logger.error("Retry %s price recalculation error: %s", tx_hash, e)
             self._mark_for_retry(tx_hash, f"Price recalculation error: {e}")
             return None
@@ -1173,7 +1178,8 @@ class BridgeMonitor(BridgeMonitorRuntime):
                 st = (body.get("status") or "").lower()
                 failed = bool(st and st not in ("pending", "confirmed", "success", ""))
                 return sealed_height, failed
-        except Exception as e:  # noqa: BLE001 - status probe — a fetch failure leaves the payout SUBMITTED
+        # status probe — a fetch failure leaves the payout SUBMITTED
+        except Exception as e:  # noqa: BLE001
             logger.warning("payout status fetch failed for %s: %s", payout_hash, e)
         return None, False
 
@@ -1406,7 +1412,8 @@ class BridgeMonitor(BridgeMonitorRuntime):
                 return None
             rows = resp.json()
             return rows if isinstance(rows, list) else None
-        except Exception as e:  # noqa: BLE001 - probe boundary — None fails closed
+        # probe boundary — None fails closed
+        except Exception as e:  # noqa: BLE001
             logger.warning("payout account tx query failed: %s", e)
             return None
 

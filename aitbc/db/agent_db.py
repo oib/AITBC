@@ -161,7 +161,8 @@ def init_db() -> None:
         conn.exec_driver_sql(NORMALIZE_COIN_REQUEST_TIMESTAMPS_SQL)
         try:
             conn.exec_driver_sql(TASK_ESCROWS_ACTIVE_TASK_UNIQUE_SQL)
-        except Exception as e:  # noqa: BLE001 - dirty pre-existing rows must not brick startup
+        # dirty pre-existing rows must not brick startup
+        except Exception as e:  # noqa: BLE001
             logger.error(
                 "Could not create uq_task_escrows_active_task_id (duplicate active task_id rows exist?): %s",
                 e,

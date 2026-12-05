@@ -15,10 +15,14 @@ from click.testing import CliRunner
 import aitbc_cli.commands.trade as trade_mod
 from aitbc.exceptions import NetworkError
 from aitbc_cli.commands.bridge._group import bridge
-from aitbc_cli.commands.bridge import _ledger  # noqa: F401 - registers deposits
+
+# registers deposits
+from aitbc_cli.commands.bridge import _ledger  # noqa: F401
 from aitbc_cli.commands.exchange_island import exchange_island
 from aitbc_cli.commands.market._group import market
-from aitbc_cli.commands.market import jobs as market_jobs  # noqa: F401 - registers run
+
+# registers run
+from aitbc_cli.commands.market import jobs as market_jobs  # noqa: F401
 from aitbc_cli.commands.trade import trade
 from aitbc_cli.commands.transactions import transactions
 

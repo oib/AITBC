@@ -11,8 +11,9 @@ on the shared router so `/v1` is covered too.
 import pytest
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
+# registers gated deps
 
-from aitbc_chain.rpc import escrow_routes  # noqa: F401 — registers gated deps
+from aitbc_chain.rpc import escrow_routes  # noqa: F401
 from aitbc_chain.rpc.routers import core, islands  # noqa: F401
 from aitbc_chain.rpc.router import router
 

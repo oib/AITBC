@@ -127,7 +127,8 @@ def _bounty_flow_tx_pending(
                 col(MempoolEntry.content).like('%"bounty_id"%'),
             )
         ).all()
-    except Exception:  # noqa: BLE001 - mempool table absent (tests/minimal schemas): no pending copies exist
+    # mempool table absent (tests/minimal schemas): no pending copies exist
+    except Exception:  # noqa: BLE001
         return False
     for content in rows:
         try:
@@ -406,7 +407,8 @@ def deploy_bounty(request: Request, body: dict[str, Any]) -> dict[str, Any]:
             payload=lock_payload,
             auth={"signer": operator_address(), "message": payload, "signature": body.get("signature")},
         )
-    except Exception:  # noqa: BLE001 - any queue refusal must not strand the row
+    # any queue refusal must not strand the row
+    except Exception:  # noqa: BLE001
         # #2637: the BountyContract row is already committed — remove it so
         # the retry deploys cleanly instead of hitting the idempotent
         # branch over a bounty that has no lock behind it.

@@ -104,7 +104,8 @@ def _same_address(a: str, b: str) -> bool:
 
     try:
         return canonical_address(a) == canonical_address(b)
-    except Exception:  # noqa: BLE001 - a non-address payee must not match any binding
+    # a non-address payee must not match any binding
+    except Exception:  # noqa: BLE001
         return False
 
 
@@ -1006,7 +1007,8 @@ class TaskDistributor:
                 self._queue_max_depth,
             )
             return False
-        self._work_event.set()  # noqa: unawaited-async — asyncio.Event.set() is synchronous
+        # asyncio.Event.set() is synchronous
+        self._work_event.set()  # noqa: unawaited-async
         logger.info("Task submitted with priority %s", priority.value)
         return True
 
@@ -1054,13 +1056,15 @@ class TaskDistributor:
         """Run one distribution on a delivery slot; always release it (#3470)."""
         try:
             await self._distribute_task(task_info)
-        except Exception:  # noqa: BLE001 - worker isolation: one bad task must not kill the pool
+        # worker isolation: one bad task must not kill the pool
+        except Exception:  # noqa: BLE001
             logger.exception(
                 "Distribution worker failed for task %s",
                 task_info.get("task_data", {}).get("task_id"),
             )
         finally:
-            self._delivery_slots.release()  # noqa: unawaited-async — asyncio.Semaphore.release() is synchronous
+            # asyncio.Semaphore.release() is synchronous
+            self._delivery_slots.release()  # noqa: unawaited-async
 
     async def _distribute_task(self, task_info: dict[str, Any]) -> None:
         """Distribute a single task.
@@ -1166,7 +1170,8 @@ class TaskDistributor:
             return
         try:
             await callback()
-        except Exception:  # noqa: BLE001 - containment: the worker survives a bad callback
+        # containment: the worker survives a bad callback
+        except Exception:  # noqa: BLE001
             logger.exception(
                 "distribution-failed callback raised for task %s",
                 task_info.get("task_data", {}).get("task_id"),
@@ -1183,7 +1188,8 @@ class TaskDistributor:
             return
         try:
             mgr.mark_distributed(task_id)
-        except Exception:  # noqa: BLE001 - tombstone is best-effort bookkeeping
+        # tombstone is best-effort bookkeeping
+        except Exception:  # noqa: BLE001
             logger.debug("Could not tombstone distributed escrows for task %s", task_id)
 
     async def _send_task_to_agent(self, agent_id: str, task_message: AgentMessage) -> bool:
@@ -1308,6 +1314,7 @@ async def refund_cleared_tasks(cleared: list[dict[str, Any]], *, priority: str) 
             continue
         try:
             await callback()
-        except Exception:  # noqa: BLE001 - one bad refund must not strand the rest
+        # one bad refund must not strand the rest
+        except Exception:  # noqa: BLE001
             logger.exception("Queue-clear refund callback failed for %s task", priority)
     return len(cleared)

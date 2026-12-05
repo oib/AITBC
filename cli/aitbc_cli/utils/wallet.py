@@ -52,7 +52,8 @@ def decrypt_private_key(keystore_path: Path, password: str) -> str:
             nonce = bytes.fromhex(crypto["cipherparams"]["nonce"])
             try:
                 priv = aesgcm.decrypt(nonce, bytes.fromhex(crypto["ciphertext"]), None)
-            except Exception as e:  # noqa: BLE001 - decrypt boundary: any failure is a bad password or corrupt file
+            # decrypt boundary: any failure is a bad password or corrupt file
+            except Exception as e:  # noqa: BLE001
                 raise ValueError("Invalid password or corrupted encrypted data") from e
             return priv.hex()
 
@@ -78,7 +79,8 @@ def decrypt_private_key(keystore_path: Path, password: str) -> str:
             try:
                 ciphertext = base64.b64decode(crypto["ciphertext"])
                 priv = fernet.decrypt(ciphertext)
-            except Exception as e:  # noqa: BLE001 - decrypt boundary: any failure is a bad password or corrupt file
+            # decrypt boundary: any failure is a bad password or corrupt file
+            except Exception as e:  # noqa: BLE001
                 raise ValueError("Invalid password or corrupted encrypted data") from e
             return priv.decode()
 

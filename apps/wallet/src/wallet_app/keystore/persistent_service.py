@@ -846,7 +846,8 @@ class PersistentKeystoreService:
                 "ambiguous": not definite,
                 "error": f"HTTP {e.response.status_code}: {e.response.text}",
             }
-        except Exception as e:  # noqa: BLE001 - #1859: any post-send failure is ambiguous, never a clean rejection
+        # 1859: any post-send failure is ambiguous, never a clean rejection
+        except Exception as e:  # noqa: BLE001
             # Timeout, connection reset, unreadable body — the request may
             # have been accepted before the failure. Ambiguous: the caller
             # must treat the outcome as unknown, never a clean rejection.

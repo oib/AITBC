@@ -229,7 +229,8 @@ async def _probe_upstream_lease(base: str, node_id: str) -> bool:
         if resp.status_code != 200:
             return False
         return bool(resp.json().get("valid"))
-    except Exception as e:  # noqa: BLE001 - any probe failure reads as no live lease
+    # any probe failure reads as no live lease
+    except Exception as e:  # noqa: BLE001
         _logger.debug("upstream lease probe failed for %s: %s", base, type(e).__name__)
         return False
 
@@ -271,7 +272,8 @@ async def _subscriber_peer_count() -> int:
 
         subscribers = await lease_tracker.get_valid_subscribers()
         return len(subscribers)
-    except Exception as e:  # noqa: BLE001 - count probe failure reports 0 subscribers
+    # count probe failure reports 0 subscribers
+    except Exception as e:  # noqa: BLE001
         _logger.debug("subscriber count probe failed: %s", type(e).__name__)
         return 0
 

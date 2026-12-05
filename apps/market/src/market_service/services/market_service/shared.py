@@ -834,7 +834,8 @@ async def alias_lock_binds_market_job(rpc_client: Any, escrow: dict, job: Market
 
         chain_id = settings.default_chain_id or resolve_chain_id()
         tx = await rpc_client.get_transaction(str(lock_tx_hash), chain_id=chain_id)
-    except Exception as e:  # noqa: BLE001 - unverifiable binding must deny, not 500
+    # unverifiable binding must deny, not 500
+    except Exception as e:  # noqa: BLE001
         logger.warning("Alias escrow lock lookup failed for job %s: %s", job.id, e)
         return False
     payload = (tx or {}).get("payload") or {}

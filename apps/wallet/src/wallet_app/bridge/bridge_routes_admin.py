@@ -111,7 +111,8 @@ async def bridge_float(
     if address:
         try:
             balance = await _eth_balance(address)
-        except Exception as e:  # noqa: BLE001 - provider hiccup must not blank the float view — ledger stays authoritative
+        # provider hiccup must not blank the float view — ledger stays authoritative
+        except Exception as e:  # noqa: BLE001
             # A provider hiccup must not blank the whole float view — the
             # ledger-side numbers below stay authoritative either way.
             balance_error = redact_text(str(e))

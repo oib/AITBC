@@ -621,7 +621,9 @@ def test_ensure_buyer_agent_binding_auto_registers_implicit():
     """#2983: an implicit buyer agent that cannot authenticate self-registers
     bound to the signing wallet (identity attestation over a nonce)."""
     import os
-    from types import SimpleNamespace  # noqa: F401 - kept for parity with _http_exc
+
+    # kept for parity with _http_exc
+    from types import SimpleNamespace  # noqa: F401
 
     from aitbc_cli.commands import agent_task as mod
 

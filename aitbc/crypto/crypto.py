@@ -170,7 +170,8 @@ def recover_signer(message_data: dict[str, Any], signature: str) -> str | None:
             return recover_address(keccak(message), signature)
         except SignatureMalformed:
             return None
-    except Exception as e:  # noqa: BLE001 - recovery boundary: any failure means no signer
+    # recovery boundary: any failure means no signer
+    except Exception as e:  # noqa: BLE001
         logger.debug("signature recovery failed: %s", type(e).__name__)
         return None
 

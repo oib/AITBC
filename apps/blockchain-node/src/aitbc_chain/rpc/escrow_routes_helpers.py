@@ -246,8 +246,9 @@ def _resolve_chain_account(address: str) -> str | None:
     """
     try:
         return _er._to_canonical(address)
+    # uncanonicalizable address pays no one
     # intentional silent failure
-    except Exception as e:  # noqa: BLE001,S110 - uncanonicalizable address pays no one
+    except Exception as e:  # noqa: BLE001,S110
         _er._logger.debug("escrow address canonicalization failed: %s", type(e).__name__)
         pass
     return None
@@ -286,7 +287,8 @@ async def _get_account_nonce(address: str) -> int | None:
             if nonce is None:
                 _er._logger.warning("escrow account nonce response for %s carried no valid nonce", address)
             return nonce
-    except Exception as e:  # noqa: BLE001 - probe containment: nonce read failure reports unknown
+    # probe containment: nonce read failure reports unknown
+    except Exception as e:  # noqa: BLE001
         _er._logger.debug("escrow account nonce probe failed: %s", type(e).__name__)
     return None
 
@@ -721,7 +723,8 @@ async def _find_existing_fee_sweep(job_id: str) -> str | None:
             if tx_sealed_for_money(tx) and (tx.get("payload") or {}).get("job_id") == job_id:
                 settled_hash = tx.get("tx_hash")
                 return str(settled_hash) if settled_hash else None
-    except Exception as e:  # noqa: BLE001 - probe containment: lookup failure must not fail the release
+    # probe containment: lookup failure must not fail the release
+    except Exception as e:  # noqa: BLE001
         _er._logger.warning("ESCROW_FEE_SWEEP: settled-sweep lookup failed for job_id=%s: %s", job_id, e)
     return None
 
@@ -742,7 +745,8 @@ async def _find_existing_receipt_claim(job_id: str) -> str | None:
             if tx_sealed_for_money(tx) and (tx.get("payload") or {}).get("job_id") == job_id:
                 settled_hash = tx.get("tx_hash")
                 return str(settled_hash) if settled_hash else None
-    except Exception as e:  # noqa: BLE001 - probe containment: lookup failure must not fail the release
+    # probe containment: lookup failure must not fail the release
+    except Exception as e:  # noqa: BLE001
         _er._logger.warning("RECEIPT_CLAIM: settled-claim lookup failed for job_id=%s: %s", job_id, e)
     return None
 
@@ -768,7 +772,8 @@ async def _mempool_nonce_floor(sender: str, sealed: int) -> int:
         ]
         if pending_nonces:
             return int(max(sealed, max(pending_nonces) + 1))
-    except Exception as e:  # noqa: BLE001 - probe containment: a mempool miss degrades to the sealed nonce
+    # probe containment: a mempool miss degrades to the sealed nonce
+    except Exception as e:  # noqa: BLE001
         _er._logger.warning("mempool nonce probe failed for %s: %s", sender, e)
     return sealed
 
@@ -797,7 +802,8 @@ async def _get_account_nonce_strict(address: str) -> int | None:
             if nonce is None:
                 _er._logger.warning("escrow settlement nonce response for %s carried no valid nonce", address)
             return nonce
-    except Exception as e:  # noqa: BLE001 - nonce probe failure reports unknown
+    # nonce probe failure reports unknown
+    except Exception as e:  # noqa: BLE001
         _er._logger.debug("escrow settlement nonce probe failed: %s", type(e).__name__)
     return None
 
@@ -847,6 +853,7 @@ async def _find_contract_id(mgr: _er.Any, job_id: str) -> str | None:
         contract = await mgr.get_or_load_contract(job_id)
         if contract:
             return str(contract.contract_id)
-    except Exception as e:  # noqa: BLE001 - best-effort contract-id probe: any manager/DB failure degrades to None
+    # best-effort contract-id probe: any manager/DB failure degrades to None
+    except Exception as e:  # noqa: BLE001
         _er._logger.warning("Failed to load contract for job %s: %s", job_id, e)
     return None

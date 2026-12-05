@@ -49,7 +49,8 @@ class RewardDistributionScheduler:
         logger.info("Reward distribution scheduler started (interval=%ss)", self._interval)
 
     async def stop(self) -> None:
-        self._stop.set()  # noqa: unawaited-async - asyncio.Event.set() is synchronous
+        # asyncio.Event.set() is synchronous
+        self._stop.set()  # noqa: unawaited-async
         if self._task is not None:
             self._task.cancel()
             try:
@@ -63,7 +64,8 @@ class RewardDistributionScheduler:
         client = self._client_factory()
         try:
             height = await client.rpc_client.get_chain_height(chain_id=client.chain_id)
-        except Exception as e:  # noqa: BLE001 - a height-probe failure skips the cycle, never guesses
+        # a height-probe failure skips the cycle, never guesses
+        except Exception as e:  # noqa: BLE001
             logger.warning("Reward cycle skipped: chain height probe failed: %s", e)
             return
         async with distributor_lock(self._engine, self._lock_engine) as active:

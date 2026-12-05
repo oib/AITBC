@@ -59,7 +59,8 @@ def _reserve_term(term: str, reader: Any, *args: Any, missing_table_zero: bool =
         if missing_table_zero and "no such table" in str(e).lower():
             return Decimal("0")
         _reserve_unknown(term, e)
-    except Exception as e:  # noqa: BLE001 - any read fault is unknown, never zero
+    # any read fault is unknown, never zero
+    except Exception as e:  # noqa: BLE001
         _reserve_unknown(term, e)
     raise AssertionError("unreachable")  # pragma: no cover
 

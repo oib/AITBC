@@ -244,6 +244,7 @@ run_ratchet except-ratchet scripts/ci/check-except-ratchet.sh
 run_check module-size     "" python3 scripts/ci/check-module-size.py
 run_ratchet critical-path-tests scripts/ci/check-critical-path-tests.sh
 run_check unawaited-async  "" python3 scripts/ci/check-unawaited-async.py --all
+run_check noqa-comments    "" python3 scripts/ci/check-noqa-comments.py --all
 run_check no-float-money   "" ./venv/bin/python scripts/lint/no_float_money.py
 run_check typecheck        "" bash scripts/ci/mypy-precommit.sh
 run_check version-check    "" ./venv/bin/python scripts/ci/check-version-consistency.py

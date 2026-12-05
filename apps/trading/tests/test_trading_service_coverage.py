@@ -16,7 +16,9 @@ from sqlalchemy.ext.asyncio import AsyncSession, create_async_engine
 @pytest.fixture
 async def db_session():
     from trading_service.domain.base import trading_metadata
-    from trading_service.domain.trading import (  # noqa: F401 — register tables
+
+    # register tables
+    from trading_service.domain.trading import (  # noqa: F401
         TradeAgreement,
         TradeMatch,
         TradeNegotiation,

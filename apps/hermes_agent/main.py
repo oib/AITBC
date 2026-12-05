@@ -496,7 +496,8 @@ async def _watch_client_disconnect(request: Any, proc: asyncio.subprocess.Proces
     while True:
         try:
             gone = await request.is_disconnected()
-        except Exception:  # noqa: BLE001 — request doubles without the method just never disconnect
+        # request doubles without the method just never disconnect
+        except Exception:  # noqa: BLE001
             return
         if gone:
             state["disconnected"] = True
@@ -527,7 +528,8 @@ async def _reap_after_kill(proc: asyncio.subprocess.Process) -> None:
     """
     try:
         await asyncio.wait_for(proc.wait(), timeout=_POST_KILL_DRAIN_SECONDS)
-    except BaseException:  # noqa: BLE001 — TimeoutError and re-delivered CancelledError both fine here
+    # TimeoutError and re-delivered CancelledError both fine here
+    except BaseException:  # noqa: BLE001
         logger.warning("post-kill reap timed out or was cancelled for pid %s", proc.pid)
 
 
@@ -784,7 +786,8 @@ async def run_hermes(
             logger.exception("hermes run failed")
             raise
         finally:
-            _run_semaphore.release()  # noqa: unawaited-async — Semaphore.release() is synchronous
+            # Semaphore.release() is synchronous
+            _run_semaphore.release()  # noqa: unawaited-async
     finally:
         if job_id:
             _inflight_jobs.discard(job_id)
@@ -948,7 +951,8 @@ async def _run_hermes_inner(
     # service source tree.  Hermes still reads HERMES_HOME for config and env.
     with tempfile.TemporaryDirectory(prefix="hermes_run_") as tmpdir:
         usage_fd, usage_path = tempfile.mkstemp(prefix="hermes_usage_", suffix=".json", dir=tmpdir)
-        os.close(usage_fd)  # noqa: unawaited-async — os.close() is synchronous
+        # os.close() is synchronous
+        os.close(usage_fd)  # noqa: unawaited-async
         prompt_path = _write_prompt_file(tmpdir, request.prompt)
         command = _build_command(request, usage_path, prompt_path)
         # #3778: contain the run's whole process tree in a per-run cgroup so

@@ -37,7 +37,8 @@ def _detail_suffix(exc: BaseException) -> str:
     """
     try:
         return _detail_suffix_inner(exc)
-    except Exception as e:  # noqa: BLE001 - best-effort enrichment, never mask the wrapped error
+    # best-effort enrichment, never mask the wrapped error
+    except Exception as e:  # noqa: BLE001
         logger.debug("error-detail extraction failed: %s", type(e).__name__)
         return ""
 

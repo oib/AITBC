@@ -150,7 +150,8 @@ async def _gossip_ws_close(websocket: WebSocket, code: int | None = None) -> Non
             await asyncio.wait_for(websocket.close(), timeout=_GOSSIP_WS_OP_TIMEOUT)
         else:
             await asyncio.wait_for(websocket.close(code=code), timeout=_GOSSIP_WS_OP_TIMEOUT)
-    except Exception as e:  # noqa: BLE001,S110 - close is best-effort during teardown
+    # close is best-effort during teardown
+    except Exception as e:  # noqa: BLE001,S110
         logger.debug("gossip websocket close failed: %s", type(e).__name__)
 
 
@@ -218,7 +219,8 @@ def _subscription_queue_depth(subscription: object) -> int | None:
         return None
     try:
         return int(qsize())
-    except Exception as e:  # noqa: BLE001 - queue probe failure reports unknown depth
+    # queue probe failure reports unknown depth
+    except Exception as e:  # noqa: BLE001
         logger.debug("subscription queue size probe failed: %s", type(e).__name__)
         return None
 
@@ -480,7 +482,8 @@ async def shutdown_chain_brokers(timeout: float = 5.0) -> None:
             await asyncio.wait_for(broker.shutdown(), timeout=timeout)
         except asyncio.TimeoutError:
             logger.warning("Gossip broker shutdown timed out for chain %s", chain_id)
-        except Exception as exc:  # noqa: BLE001 - pluggable gossip broker shutdown surface is untyped
+        # pluggable gossip broker shutdown surface is untyped
+        except Exception as exc:  # noqa: BLE001
             logger.warning("Failed to shut down gossip broker for chain %s: %s", chain_id, exc)
 
     await asyncio.gather(*(_one(c, b) for c, b in brokers))
@@ -593,7 +596,8 @@ async def _gossip_accept_and_challenge(state: _GossipConnState) -> bool:
 async def _gossip_ensure_subscription(state: _GossipConnState) -> None:
     if state.subscription is None:
         state.subscription = await state.broker.subscribe(state.topic, max_queue_size=100)
-        state.subscription_ready.set()  # noqa: unawaited-async — asyncio.Event.set is synchronous
+        # asyncio.Event.set is synchronous
+        state.subscription_ready.set()  # noqa: unawaited-async
 
 
 async def _gossip_forward_one_message(state: _GossipConnState, sub: TopicSubscription, message: Any) -> bool:
@@ -623,7 +627,8 @@ async def _gossip_forward_one_message(state: _GossipConnState, sub: TopicSubscri
     gossip_ws_echo_forward_total.labels(topic_class=bounded_topic_label(state.topic)).inc()
     queue_depth = _subscription_queue_depth(sub)
     if queue_depth is not None:
-        gossip_ws_subscriber_queue_depth.labels(topic_class=bounded_topic_label(state.topic)).set(  # noqa: unawaited-async — prometheus Gauge.set is synchronous
+        # prometheus Gauge.set is synchronous
+        gossip_ws_subscriber_queue_depth.labels(topic_class=bounded_topic_label(state.topic)).set(  # noqa: unawaited-async
             float(queue_depth)
         )
     gossip_event(
@@ -653,7 +658,8 @@ async def _gossip_send_ping(state: _GossipConnState) -> bool:
     """Idle-timeout ping; False when the socket is already dead."""
     try:
         await _gossip_ws_send_json(state.websocket, {"type": "ping", "timestamp": time.time()})
-    except Exception as e:  # noqa: BLE001 - dead socket ends the receive loop
+    # dead socket ends the receive loop
+    except Exception as e:  # noqa: BLE001
         logger.debug("gossip ping send failed: %s", type(e).__name__)
         return False
     return True
@@ -812,7 +818,8 @@ async def _gossip_handle_publish(state: _GossipConnState, data: dict[str, Any]) 
     gossip_ws_rx_publish_total.labels(topic_class=bounded_topic_label(topic)).inc()
     queue_depth = _subscription_queue_depth(state.subscription)
     if queue_depth is not None:
-        gossip_ws_subscriber_queue_depth.labels(topic_class=bounded_topic_label(topic)).set(  # noqa: unawaited-async — prometheus Gauge.set is synchronous
+        # prometheus Gauge.set is synchronous
+        gossip_ws_subscriber_queue_depth.labels(topic_class=bounded_topic_label(topic)).set(  # noqa: unawaited-async
             float(queue_depth)
         )
     gossip_event(
@@ -828,7 +835,8 @@ async def _gossip_handle_publish(state: _GossipConnState, data: dict[str, Any]) 
         await state.broker.publish(topic, data)
         accepted = True
         gossip_messages_published_total.labels(topic=bounded_topic_label(topic)).inc()
-    except Exception as e:  # noqa: BLE001 - one bad publish must not close the socket
+    # one bad publish must not close the socket
+    except Exception as e:  # noqa: BLE001
         # A broker-side failure (e.g. an ACL-denied topic) loses
         # this message — but must not close the connection: the
         # same socket carries other topics and the receive path,
@@ -925,7 +933,8 @@ async def _gossip_run_forwarders(state: _GossipConnState) -> None:
                 task.cancel()
         await asyncio.gather(broker_task, client_task, return_exceptions=True)
         if state.subscription is not None:
-            state.subscription.close()  # noqa: unawaited-async — TopicSubscription.close() is synchronous (pre-existing bare call preserved)
+            # TopicSubscription.close() is synchronous (pre-existing bare call preserved)
+            state.subscription.close()  # noqa: unawaited-async
         await _gossip_ws_close(state.websocket)
 
 
@@ -960,7 +969,8 @@ async def gossip_peers_route(request: Request, chain_id: str | None = None) -> d
         return {**empty, "error": f"no gossip backend configured for chain '{resolved}'"}
     try:
         status = await broker.peer_status()
-    except Exception as e:  # noqa: BLE001 - a probe failure must not 500 a read-only status route
+    # a probe failure must not 500 a read-only status route
+    except Exception as e:  # noqa: BLE001
         logger.warning("gossip peer_status failed for chain %s: %s", resolved, e)
         return {**empty, "error": f"peer status unavailable: {type(e).__name__}"}
     peers = [p for p in (status.get("peers") or []) if isinstance(p, dict)]
@@ -1192,8 +1202,9 @@ async def _subscribe_heartbeat(websocket: WebSocket, node_id: str, chain_id: str
             await _gossip_ws_send_json(websocket, {"type": "ping", "timestamp": time.time()})
     except WebSocketDisconnect:  # expected disconnect
         pass
+    # receive-loop teardown
     # intentional silent cleanup
-    except Exception as e:  # noqa: BLE001,S110 - receive-loop teardown
+    except Exception as e:  # noqa: BLE001,S110
         logger.debug("gossip receive loop cleanup failed: %s", type(e).__name__)
 
 
@@ -1259,7 +1270,8 @@ async def subscription_websocket(websocket: WebSocket) -> None:
         await _subscribe_run_forwarders(websocket, node_id, chain_id, block_subscription)
     except WebSocketDisconnect:
         logger.info("WebSocket subscriber disconnected: %s", node_id)
-    except Exception as e:  # noqa: BLE001 - subscribe endpoint wraps the pluggable gossip broker surface
+    # subscribe endpoint wraps the pluggable gossip broker surface
+    except Exception as e:  # noqa: BLE001
         logger.error("WebSocket error for %s: %s", node_id, e)
     finally:
         _release_subscribe_ip_slot(client_ip)
@@ -1267,6 +1279,7 @@ async def subscription_websocket(websocket: WebSocket) -> None:
             del _active_subscribers[node_id, chain_id]
         try:
             await _gossip_ws_close(websocket)
-        except Exception as e:  # noqa: BLE001,S110 - subscriber cleanup close is best-effort
+        # subscriber cleanup close is best-effort
+        except Exception as e:  # noqa: BLE001,S110
             logger.debug("gossip websocket cleanup close failed: %s", type(e).__name__)
         logger.info("WebSocket subscriber cleanup complete: %s", node_id)

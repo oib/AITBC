@@ -115,7 +115,8 @@ def _submit_transaction(transaction: dict[str, Any]) -> dict[str, Any]:
       and the next REQUEST_COINS pays again.
     """
     rpc_url = os.getenv("BLOCKCHAIN_RPC_URL", BLOCKCHAIN_RPC_URL)
-    import httpx  # noqa: F811 — lazy rebind keeps sys.modules stubs working in tests
+    # lazy rebind keeps sys.modules stubs working in tests
+    import httpx  # noqa: F811
 
     # Ensure chain_id is present in the transaction body
     if "chain_id" not in transaction or not transaction.get("chain_id"):
@@ -391,7 +392,8 @@ def _budgeted_claim_coin_request(
             conn.execute("COMMIT")
             conn.close()
             return request_id, "claimed", None
-        except Exception:  # noqa: BLE001 — rollback must be attempted for any failure inside the write tx
+        # rollback must be attempted for any failure inside the write tx
+        except Exception:  # noqa: BLE001
             try:
                 conn.execute("ROLLBACK")
             except _OPS_ERRORS as rb_err:

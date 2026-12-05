@@ -12,6 +12,7 @@ import json
 
 import pytest
 from aitbc_chain.config import settings
+# (fixture)
 
 from .test_pbft_view_change_2005 import (
     HA,
@@ -27,8 +28,8 @@ from .test_pbft_view_change_2005 import (
     _proposer,
     _vc_set,
     KEYS,
-    vc_armed,  # noqa: F401  (fixture)
-    _fresh_chain,  # noqa: F401  (fixture)
+    vc_armed,  # noqa: F401
+    _fresh_chain,  # noqa: F401
 )
 
 ACCUSED = MEMBERS[1]

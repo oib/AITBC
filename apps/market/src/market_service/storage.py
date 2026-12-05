@@ -102,7 +102,8 @@ def _dsn_log_summary(url: str) -> str:
         if parsed.port:
             host = f"{host}:{parsed.port}"
         return f"{parsed.drivername or parsed.get_backend_name()}://{host}/{parsed.database or ''}"
-    except Exception:  # noqa: BLE001 - a malformed DSN must not break import logging
+    # a malformed DSN must not break import logging
+    except Exception:  # noqa: BLE001
         return "unparseable"
 
 

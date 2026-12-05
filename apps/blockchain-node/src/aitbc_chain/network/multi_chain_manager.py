@@ -242,7 +242,8 @@ class MultiChainManager:
                 # Clean up partial state before retry
                 try:
                     shutdown_db(chain_id)
-                except Exception as e:  # noqa: BLE001 - cleanup failure must not mask the start error
+                # cleanup failure must not mask the start error
+                except Exception as e:  # noqa: BLE001
                     logger.debug("shutdown_db during chain retry cleanup failed: %s", type(e).__name__)
 
         chain.status = ChainStatus.ERROR
@@ -261,7 +262,8 @@ class MultiChainManager:
             return
         try:
             shutdown_db(chain_id)
-        except Exception as e:  # noqa: BLE001 - eviction must not mask the caller
+        # eviction must not mask the caller
+        except Exception as e:  # noqa: BLE001
             logger.debug("shutdown_db during chain eviction failed: %s", type(e).__name__)
         logger.info("Evicted chain entry %s (status was %s)", chain_id, chain.status.value)
 

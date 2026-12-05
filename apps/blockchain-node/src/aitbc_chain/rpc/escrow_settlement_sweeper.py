@@ -256,7 +256,8 @@ async def _fee_sweep_pass_once(now: datetime | None = None) -> dict[str, int]:
             _count_fee_pass(stats)
             return stats
         await _submit_fee_sweep_candidates(candidates, stats, _fee_sweep_pass_dry_run(), now.timestamp())
-    except Exception as e:  # noqa: BLE001 - pass containment: one bad pass must not kill the sweeper
+    # pass containment: one bad pass must not kill the sweeper
+    except Exception as e:  # noqa: BLE001
         _logger.warning("ESCROW_FEE_SWEEP pass failed: %s", e)
         stats["error"] += 1
     _count_fee_pass(stats)
@@ -421,7 +422,8 @@ async def _change_pass_once(now: datetime | None = None) -> dict[str, int]:
             _count_change_pass(stats)
             return stats
         await _submit_change_candidates(candidates, stats, authority, _change_pass_dry_run(), now.timestamp())
-    except Exception as e:  # noqa: BLE001 - pass containment: one bad pass must not kill the sweeper
+    # pass containment: one bad pass must not kill the sweeper
+    except Exception as e:  # noqa: BLE001
         _logger.warning("ESCROW change pass failed: %s", e)
         stats["error"] += 1
     _count_change_pass(stats)
@@ -589,7 +591,8 @@ async def _orphan_refund_pass_once(now: datetime | None = None) -> dict[str, int
         await _submit_orphan_candidates(
             candidates, stats, settlement_address.lower(), _orphan_refund_pass_dry_run(), now.timestamp()
         )
-    except Exception as e:  # noqa: BLE001 - pass containment: one bad pass must not kill the sweeper
+    # pass containment: one bad pass must not kill the sweeper
+    except Exception as e:  # noqa: BLE001
         _logger.warning("ESCROW orphan-refund pass failed: %s", e)
         stats["error"] += 1
     _count_orphan_refund_pass(stats)
@@ -729,7 +732,8 @@ async def _phantom_void_pass_once(now: datetime | None = None) -> dict[str, int]
             stats["voided"] = len(voided_ids)
             _evict_voided_contracts(voided_ids)
         _count_phantom_void_pass(stats)
-    except Exception as e:  # noqa: BLE001 - a pass failure must never end the loop
+    # a pass failure must never end the loop
+    except Exception as e:  # noqa: BLE001
         _logger.warning("ESCROW phantom-void pass failed: %s", e)
         stats["error"] = 1
     return stats
@@ -806,7 +810,8 @@ def _evict_voided_contracts(voided_job_ids: list[str]) -> None:
             continue
         try:
             mgr.evict_contract(cid)
-        except Exception as e:  # noqa: BLE001 - eviction is best-effort; the row is already void
+        # eviction is best-effort; the row is already void
+        except Exception as e:  # noqa: BLE001
             _logger.debug("phantom-void contract evict failed for %s: %s", cid, e)
 
 
@@ -850,7 +855,8 @@ async def _sweep_settlement_marks_forever() -> None:
             await _sweep_once()
         except asyncio.CancelledError:
             raise
-        except Exception as e:  # noqa: BLE001 - a sweep failure must never end the loop
+        # a sweep failure must never end the loop
+        except Exception as e:  # noqa: BLE001
             _logger.warning("Settlement-mark sweep failed: %s", e)
 
 

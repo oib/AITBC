@@ -215,7 +215,8 @@ async def _cdp_steps(ws_url: str, url: str, stub_js: str, steps: list, width: in
         finally:
             try:
                 await send("Target.closeTarget", {"targetId": target_id})
-            except Exception:  # noqa: BLE001,S110 - best-effort target cleanup
+            # best-effort target cleanup
+            except Exception:  # noqa: BLE001,S110
                 pass
     last["_steps"] = results
     last["_events"] = events

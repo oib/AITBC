@@ -30,7 +30,9 @@ from .lease_tracker import lease_tracker
 from .logger import get_logger
 from .mempool import init_mempool
 from .metrics import metrics_registry
-from . import chain_isolation_metrics as _chain_isolation_metrics  # noqa: F401 — registers counters on the default registry
+
+# registers counters on the default registry
+from . import chain_isolation_metrics as _chain_isolation_metrics  # noqa: F401
 from .network.island_manager import create_island_manager
 from .rpc.escrow_routes import get_node_wallet_address
 from .rpc.escrow_routes import router as escrow_router
@@ -340,7 +342,8 @@ class RequestLoggingMiddleware:
             await self.app(scope, receive, send_wrapper)
         except HTTPException:
             raise
-        except Exception as exc:  # noqa: BLE001 - ASGI boundary must log+metric any unhandled downstream error
+        # ASGI boundary must log+metric any unhandled downstream error
+        except Exception as exc:  # noqa: BLE001
             duration = time.perf_counter() - start
             metrics_registry.increment("rpc_unhandled_errors_total")
             _app_logger.exception(
@@ -434,7 +437,8 @@ def _evict_rejected_mempool_entries() -> int:
             for tx_hash in dead:
                 if mempool.remove(tx_hash, chain_id):
                     removed += 1
-        except Exception as exc:  # noqa: BLE001 - per-chain isolation: one bad chain must not stall the sweep
+        # per-chain isolation: one bad chain must not stall the sweep
+        except Exception as exc:  # noqa: BLE001
             # One unreachable/foreign chain must not stall the others.
             _app_logger.debug("Rejected-entry sweep skipped chain %s: %s", chain_id, exc)
     return removed
@@ -464,7 +468,8 @@ def _refresh_block_height_gauge(supported_chains: str) -> None:
                 row = session.exec(select(func.max(col(Block.height))).where(Block.chain_id == chain_id)).first()
             if row:
                 head = max(head, int(row))
-        except Exception as exc:  # noqa: BLE001 - per-chain isolation, same as the sweep above
+        # per-chain isolation, same as the sweep above
+        except Exception as exc:  # noqa: BLE001
             _app_logger.debug("block_height gauge refresh skipped chain %s: %s", chain_id, exc)
     if head:
         block_height.set(head)
@@ -598,7 +603,8 @@ def _reconcile_sealed_mempool_entries() -> int:
                     sealed.update(_sealed_twin_hashes(session, chain_id, twin_keys))
             if sealed:
                 removed += mempool.reconcile_sealed(chain_id, sealed)
-        except Exception as exc:  # noqa: BLE001 - per-chain isolation: one bad chain must not stall the sweep
+        # per-chain isolation: one bad chain must not stall the sweep
+        except Exception as exc:  # noqa: BLE001
             # One unreachable/foreign chain must not stall the others.
             _app_logger.debug("Sealed-reconcile sweep skipped chain %s: %s", chain_id, exc)
     return removed
@@ -634,7 +640,8 @@ async def _sweep_mempool_forever() -> None:
                 ensure_chain_db_healthy(cid)
         except asyncio.CancelledError:
             raise
-        except Exception as e:  # noqa: BLE001 - a sweep failure must never end the loop; next tick retries
+        # a sweep failure must never end the loop; next tick retries
+        except Exception as e:  # noqa: BLE001
             # A sweep failure must never end the loop; the next tick retries.
             _app_logger.warning("Mempool sweep failed: %s", e)
 
@@ -677,7 +684,8 @@ async def _init_escrow_mempool() -> None:
         sealed_removed = _reconcile_sealed_mempool_entries()
         if sealed_removed:
             _app_logger.info("Startup sealed-reconcile evicted %d already-sealed mempool entries", sealed_removed)
-    except Exception as exc:  # noqa: BLE001 - startup reconcile is non-fatal; mempool backend is pluggable
+    # startup reconcile is non-fatal; mempool backend is pluggable
+    except Exception as exc:  # noqa: BLE001
         _app_logger.warning("Startup sealed-reconcile failed (non-fatal): %s", exc)
 
 
@@ -704,7 +712,8 @@ def _init_island_and_chain_manager(default_chain_id: str) -> None:
             f"{settings.supported_chains.split(',')[0].strip() or settings.chain_id}-island",
         )
         create_island_manager(node_id, default_island_id, default_chain_id)
-    except Exception as e:  # noqa: BLE001 - island manager init is non-fatal at startup
+    # island manager init is non-fatal at startup
+    except Exception as e:  # noqa: BLE001
         _app_logger.error("Failed to initialize island manager: %s", e)
 
     # v0.6.4: Initialize MultiChainManager in the RPC service so that
@@ -723,7 +732,8 @@ def _init_island_and_chain_manager(default_chain_id: str) -> None:
             base_p2p_port=base_p2p_port,
         )
         _app_logger.info("Multi-chain manager initialized in RPC service")
-    except Exception as e:  # noqa: BLE001 - multi-chain manager init is non-fatal at startup
+    # multi-chain manager init is non-fatal at startup
+    except Exception as e:  # noqa: BLE001
         _app_logger.warning("Failed to initialize multi-chain manager: %s", e)
 
 
@@ -756,7 +766,8 @@ def _init_proposers(block_production_enabled: bool) -> list[Any]:
             set_poa_proposer(proposer)
             create_task_with_logging(proposer.start(), name="poa_proposer_start")
             proposers.append(proposer)
-    except Exception as e:  # noqa: BLE001 - proposer init is non-fatal at startup
+    # proposer init is non-fatal at startup
+    except Exception as e:  # noqa: BLE001
         _app_logger.warning("Failed to initialize PoA proposer for mining: %s", e)
     return proposers
 
@@ -766,7 +777,8 @@ def _init_balance_tracker() -> None:
         from .services.balance_tracker import init_balance_tracker
 
         init_balance_tracker(session_scope)
-    except Exception as e:  # noqa: BLE001 - balance tracker init is non-fatal at startup
+    # balance tracker init is non-fatal at startup
+    except Exception as e:  # noqa: BLE001
         _app_logger.warning("Failed to initialize balance tracker: %s", e)
 
 
@@ -791,7 +803,8 @@ def _init_cross_chain_bridge() -> None:
         # Production safety misconfiguration is fatal: refuse to start a node that
         # could move value with security controls disabled.
         raise
-    except Exception as e:  # noqa: BLE001 - bridge init is non-fatal at startup; safety errors re-raise above
+    # bridge init is non-fatal at startup; safety errors re-raise above
+    except Exception as e:  # noqa: BLE001
         _app_logger.warning("Failed to initialize cross-chain bridge: %s", e)
 
 
@@ -800,7 +813,8 @@ async def _start_lease_tracker() -> None:
         await lease_tracker.start()
         node_type = "hub" if settings.blockchain_mode == "hub" else "follower"
         _app_logger.info("Lease tracker started on %s node (RPC service)", node_type)
-    except Exception as e:  # noqa: BLE001 - lease tracker start is non-fatal in the RPC service
+    # lease tracker start is non-fatal in the RPC service
+    except Exception as e:  # noqa: BLE001
         _app_logger.error("Failed to start lease tracker in RPC service: %s", e)
 
 
@@ -825,7 +839,8 @@ async def _await_bounded(coro: Any, timeout: float, timeout_text: str, error_tex
         await asyncio.wait_for(coro, timeout=timeout)
     except asyncio.TimeoutError:
         _app_logger.warning(timeout_text)
-    except Exception as exc:  # noqa: BLE001 - shutdown step must not abort remaining cleanup
+    # shutdown step must not abort remaining cleanup
+    except Exception as exc:  # noqa: BLE001
         _app_logger.warning(error_text, exc)
 
 

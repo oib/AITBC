@@ -101,7 +101,8 @@ class ChainSyncService:
     async def stop(self) -> None:
         """Stop chain synchronization service"""
         logger.info("Stopping chain sync service")
-        self._stop_event.set()  # noqa: unawaited-async — asyncio.Event.set() is synchronous
+        # asyncio.Event.set() is synchronous
+        self._stop_event.set()  # noqa: unawaited-async
 
     async def _get_import_head_height(self) -> int:
         """Get the current height on the local import target."""
@@ -183,7 +184,8 @@ class ChainSyncService:
         pubsub = self._redis.pubsub()
         channel = f"blocks.{self.chain_id}" if self.chain_id else "blocks"
         await pubsub.subscribe(channel)
-        self._receiver_ready.set()  # noqa: unawaited-async — asyncio.Event.set() is synchronous
+        # asyncio.Event.set() is synchronous
+        self._receiver_ready.set()  # noqa: unawaited-async
         logger.info("Subscribed to block broadcasts on channel: %s", channel)
         # Poll with get_message(timeout=...) instead of listen(): listen()
         # blocks on the socket until a message arrives, so a silently-dead
@@ -199,12 +201,14 @@ class ChainSyncService:
 
                     block_data = decode_payload(message["data"])
                     await self._import_block(block_data)
-                except Exception as e:  # noqa: BLE001 - per-message isolation: one bad payload must not kill the subscription
+                # per-message isolation: one bad payload must not kill the subscription
+                except Exception as e:  # noqa: BLE001
                     logger.error("Error processing received block: %s", e)
         finally:
             try:
                 await pubsub.aclose()
-            except Exception as e:  # noqa: BLE001 - close failure during teardown is harmless
+            # close failure during teardown is harmless
+            except Exception as e:  # noqa: BLE001
                 logger.debug("pubsub close failed: %s", type(e).__name__)
 
     async def _get_block_by_height(self, height: int) -> dict[str, Any] | None:
@@ -274,7 +278,8 @@ class ChainSyncService:
                             "Failed to import block %s after %s attempts: %s", block_data.get("height"), max_retries, e
                         )
                         return
-        except Exception as e:  # noqa: BLE001 - import boundary must log any per-block failure (payload may be non-dict)
+        # import boundary must log any per-block failure (payload may be non-dict)
+        except Exception as e:  # noqa: BLE001
             logger.error("Error importing block: %s", e)
 
 

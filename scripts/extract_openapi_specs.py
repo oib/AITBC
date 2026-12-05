@@ -13,8 +13,9 @@ import tempfile
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).parent))
+# (after the sys.path setup above)
 
-from openapi_error_responses import enrich  # noqa: E402  (after the sys.path setup above)
+from openapi_error_responses import enrich  # noqa: E402
 
 # Add AITBC to path
 sys.path.insert(0, str(Path(__file__).parent.parent))
@@ -247,7 +248,8 @@ def extract_openapi_spec(app_config: dict) -> dict | None:
         # return one. `enrich` reads the handlers and adds what they actually answer with
         # (V23-80).
         return enrich(spec, app)
-    except Exception as e:  # noqa: BLE001 - imports arbitrary service app modules; any import-time or spec-build failure must not stop the other apps
+    # imports arbitrary service app modules; any import-time or spec-build failure must not stop the other apps
+    except Exception as e:  # noqa: BLE001
         print(f"Error extracting spec from {app_config['name']}: {e}")
         import traceback
 

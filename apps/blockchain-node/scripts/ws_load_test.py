@@ -162,7 +162,8 @@ async def run_load(args: argparse.Namespace) -> None:
     except TimeoutError:
         pass
     finally:
-        stop_event.set()  # noqa: unawaited-async  # asyncio.Event.set is sync
+        # asyncio.Event.set is sync
+        stop_event.set()  # noqa: unawaited-async
         await asyncio.gather(*all_tasks, return_exceptions=True)
 
     _print_summary(publish_stats, subscription_stats)

@@ -19,7 +19,9 @@ from typing import Any
 from urllib.parse import parse_qs, urlsplit
 
 import pytest
-import websockets.exceptions  # noqa: F401 - backend except-clauses evaluate websockets.exceptions.*; production loads it via websockets.connect, these fakes bypass that
+
+# backend except-clauses evaluate websockets.exceptions.*; production loads it via websockets.connect, these fakes bypass that
+import websockets.exceptions  # noqa: F401
 from aitbc_chain.config import settings
 from aitbc_chain.gossip import GossipBroker, InMemoryGossipBackend
 from aitbc_chain.gossip._internal import _message_id

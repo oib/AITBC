@@ -163,7 +163,8 @@ def consensus_validators_route(request: Request, chain_id: str | None = None) ->
                     .group_by(Block.proposer)
                 ).all()
             last_proposed = {addr: int(h) for addr, h in rows if addr}
-        except Exception as e:  # noqa: BLE001 - degrade to the stored field, never 500 the list
+        # degrade to the stored field, never 500 the list
+        except Exception as e:  # noqa: BLE001
             _logger.warning("last_proposed derivation failed for %s: %s", chain_id, e)
         validators = [
             {

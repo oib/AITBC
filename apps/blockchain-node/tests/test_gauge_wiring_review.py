@@ -54,7 +54,8 @@ def _adder_worker(pool, chain: str, stop, errors: list[BaseException], sender: s
                 chain_id=chain,
                 tx_hash=f"0x{prefix:02x}{i:06x}",
             )
-    except BaseException as e:  # noqa: BLE001 -- record, assert later
+    # record, assert later
+    except BaseException as e:  # noqa: BLE001
         errors.append(e)
 
 
@@ -65,7 +66,8 @@ def _remover_worker(pool, chain: str, stop, errors: list[BaseException]) -> None
                 if stop.is_set():
                     break
                 pool.remove(f"0x00{i:06x}", chain_id=chain)
-    except BaseException as e:  # noqa: BLE001 -- record, assert later
+    # record, assert later
+    except BaseException as e:  # noqa: BLE001
         errors.append(e)
 
 
@@ -73,7 +75,8 @@ def _drainer_worker(pool, chain: str, stop, errors: list[BaseException]) -> None
     try:
         while not stop.is_set():
             pool.drain(5, 10**9, chain_id=chain)
-    except BaseException as e:  # noqa: BLE001 -- record, assert later
+    # record, assert later
+    except BaseException as e:  # noqa: BLE001
         errors.append(e)
 
 
@@ -81,7 +84,8 @@ def _evictor_worker(pool, stop, errors: list[BaseException]) -> None:
     try:
         while not stop.is_set():
             pool.evict_expired(0.001)
-    except BaseException as e:  # noqa: BLE001 -- record, assert later
+    # record, assert later
+    except BaseException as e:  # noqa: BLE001
         errors.append(e)
 
 
@@ -215,7 +219,8 @@ class TestSyncLagOnRemoteFailure:
         ):
             try:
                 _run(sm._tick(chain))
-            except Exception:  # noqa: BLE001,S110 -- the gauge writes happen before any downstream failure
+            # the gauge writes happen before any downstream failure
+            except Exception:  # noqa: BLE001,S110
                 pass
 
     def test_dead_peer_drops_lag_and_marks_unreachable(self, monkeypatch):
@@ -299,7 +304,8 @@ class TestMempoolChainLabelCardinality:
             # __wrapped__ bypasses the rate_limit decorator so the probe
             # exercises the route body directly regardless of env.
             _run(tx_routes.submit_market_transaction.__wrapped__(request, tx))
-        except Exception:  # noqa: BLE001,S110 -- the invariant is the pool/label, not the return path
+        # the invariant is the pool/label, not the return path
+        except Exception:  # noqa: BLE001,S110
             pass
 
         assert pool.size(chain_id=chain) == 0

@@ -103,7 +103,8 @@ class TransactionEventSubscriber:
                     try:
                         await self._connect_gossip()
                         reconnect_delay = _RECONNECT_MIN_SECONDS
-                    except Exception as exc:  # noqa: BLE001 - any connect failure retries; the subscriber must not die (#3750)
+                    # any connect failure retries; the subscriber must not die (#3750)
+                    except Exception as exc:  # noqa: BLE001
                         logger.error(
                             "Transaction gossip connect failed: %s; retrying in %.0fs",
                             exc,
@@ -145,7 +146,8 @@ class TransactionEventSubscriber:
         if old_broker is not None:
             try:
                 await old_broker.shutdown()
-            except Exception as exc:  # noqa: BLE001 - a dead broker must not block reconnect
+            # a dead broker must not block reconnect
+            except Exception as exc:  # noqa: BLE001
                 logger.debug("Error shutting down previous transaction gossip broker: %s", exc)
             self._broker = None
         backend = create_backend(self.settings.gossip_backend, broadcast_url=self.settings.gossip_broadcast_url)
@@ -179,8 +181,10 @@ class TransactionEventSubscriber:
         subscription, self._subscription = self._subscription, None
         if subscription is not None:
             try:
-                subscription.close()  # noqa: unawaited-async — SubscriptionProtocol.close() is synchronous
-            except Exception as exc:  # noqa: BLE001 - close containment: shutdown must not fail on a dead handle
+                # SubscriptionProtocol.close() is synchronous
+                subscription.close()  # noqa: unawaited-async
+            # close containment: shutdown must not fail on a dead handle
+            except Exception as exc:  # noqa: BLE001
                 logger.debug("Ignoring error while closing transaction subscription: %s", exc)
         broker, self._broker = self._broker, None
         if broker is not None:

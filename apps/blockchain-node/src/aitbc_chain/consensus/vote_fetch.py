@@ -79,7 +79,8 @@ def _rival_sealed(block: dict[str, Any]) -> bool:
     if isinstance(meta, str):
         try:
             meta = json.loads(meta)
-        except Exception:  # noqa: BLE001 - malformed metadata reads as unsealed, the safe side for pulling
+        # malformed metadata reads as unsealed, the safe side for pulling
+        except Exception:  # noqa: BLE001
             return False
     if not isinstance(meta, dict):
         return False
@@ -161,7 +162,8 @@ async def _scan_peers(
             if resp.status_code != 200:
                 continue
             block = resp.json()
-        except Exception:  # noqa: BLE001 - per-peer fetch containment: one bad peer must not break the scan
+        # per-peer fetch containment: one bad peer must not break the scan
+        except Exception:  # noqa: BLE001
             continue
         if not isinstance(block, dict):
             continue
@@ -233,7 +235,8 @@ def kick_pull(pull: Callable[[str, str], Any] | None, chain_id: str, base: str) 
     try:
         pull(chain_id, base)
         return True
-    except Exception as exc:  # noqa: BLE001 - a failed kick leaves the vote held, which is the safe side
+    # a failed kick leaves the vote held, which is the safe side
+    except Exception as exc:  # noqa: BLE001
         logger.warning("vote-journal pull from %s failed: %s", base, exc)
         return False
 

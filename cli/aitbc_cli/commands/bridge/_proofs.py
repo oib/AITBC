@@ -219,7 +219,8 @@ def store_header(ctx, proof_file, admin_private_key, admin_private_key_file, adm
             header_data["target_node_id"] = info["node_id"]
         if info.get("chain_id"):
             header_data["target_chain_id"] = info["chain_id"]
-    except _OPS_ERRORS:  # noqa: BLE001,S110 - optional metadata probe: the unsigned payload still works
+    # optional metadata probe: the unsigned payload still works
+    except _OPS_ERRORS:  # noqa: BLE001,S110
         pass
     # Admin signature over the request payload, excluding admin_signature itself
     admin_signature = _sign_dict(admin_private_key, header_data)

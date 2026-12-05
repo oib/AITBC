@@ -250,7 +250,8 @@ def list(ctx, format: str):
         import httpx
 
         response = httpx.get(f"{coordinator_url}/v1/agents/workflows", headers=headers, timeout=15)
-    except Exception as e:  # noqa: BLE001 - surface any transport/config failure to the caller
+    # surface any transport/config failure to the caller
+    except Exception as e:  # noqa: BLE001
         abort(None, f"Error listing workflows: {e}")
 
     if response.status_code in (401, 403):

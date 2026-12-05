@@ -111,7 +111,8 @@ class _ListenerMixin(_RaBaseMixin):
             )
 
     async def stop(self) -> None:
-        self._stop_event.set()  # noqa: unawaited-async — asyncio.Event.set() is synchronous
+        # asyncio.Event.set() is synchronous
+        self._stop_event.set()  # noqa: unawaited-async
         for task in (
             self._listener_task,
             self._unavail_task,
@@ -134,7 +135,8 @@ class _ListenerMixin(_RaBaseMixin):
     async def _listen(self) -> None:
         try:
             sub = await _ra.gossip_broker.subscribe(self._request_topic, max_queue_size=1000)
-        except Exception as e:  # noqa: BLE001 - gossip subscribe is a pluggable backend (in-memory/redis/websocket); driver error families differ per backend
+        # gossip subscribe is a pluggable backend (in-memory/redis/websocket); driver error families differ per backend
+        except Exception as e:  # noqa: BLE001
             logger.warning("Failed to subscribe to attestation requests: %s", e)
             return
 
@@ -158,14 +160,16 @@ class _ListenerMixin(_RaBaseMixin):
                 ) as e:
                     logger.warning("Error handling attestation request: %s", e)
         finally:
-            sub.close()  # noqa: unawaited-async — TopicSubscription.close() is synchronous
+            # TopicSubscription.close() is synchronous
+            sub.close()  # noqa: unawaited-async
 
     async def _listen_abandon(self) -> None:
         """#1301 L2: release journal votes for hashes their proposer abandoned."""
         topic = abandon.abandon_topic(self._chain_id)
         try:
             sub = await _ra.gossip_broker.subscribe(topic, max_queue_size=256)
-        except Exception as e:  # noqa: BLE001 - gossip subscribe is a pluggable backend (in-memory/redis/websocket); driver error families differ per backend
+        # gossip subscribe is a pluggable backend (in-memory/redis/websocket); driver error families differ per backend
+        except Exception as e:  # noqa: BLE001
             logger.warning("Failed to subscribe to abandon statements: %s", e)
             return
         try:
@@ -186,14 +190,16 @@ class _ListenerMixin(_RaBaseMixin):
                 ) as e:
                     logger.warning("Error handling abandon statement: %s", e)
         finally:
-            sub.close()  # noqa: unawaited-async — TopicSubscription.close() is synchronous
+            # TopicSubscription.close() is synchronous
+            sub.close()  # noqa: unawaited-async
 
     async def _listen_evidence(self) -> None:
         """#1311: ingest replicated attestation-equivocation evidence."""
         topic = evidence_replication.equivocation_topic(self._chain_id)
         try:
             sub = await _ra.gossip_broker.subscribe(topic, max_queue_size=256)
-        except Exception as e:  # noqa: BLE001 - evidence replication is advisory; a dead listener must not break startup
+        # evidence replication is advisory; a dead listener must not break startup
+        except Exception as e:  # noqa: BLE001
             logger.warning("Failed to subscribe to equivocation evidence: %s", e)
             return
         try:
@@ -202,17 +208,20 @@ class _ListenerMixin(_RaBaseMixin):
                     break
                 try:
                     self.handle_evidence(payload)
-                except Exception as e:  # noqa: BLE001 - one malformed record is a drop, never a listener crash
+                # one malformed record is a drop, never a listener crash
+                except Exception as e:  # noqa: BLE001
                     logger.warning("Error handling equivocation evidence: %s", e)
         finally:
-            sub.close()  # noqa: unawaited-async — TopicSubscription.close() is synchronous
+            # TopicSubscription.close() is synchronous
+            sub.close()  # noqa: unawaited-async
 
     async def _listen_unavail(self) -> None:
         """#1281: answer ``UNAVAIL_QUERY`` for hashes we do not possess."""
         topic = unavail.query_topic(self._chain_id)
         try:
             sub = await _ra.gossip_broker.subscribe(topic, max_queue_size=256)
-        except Exception as e:  # noqa: BLE001 - gossip subscribe is a pluggable backend (in-memory/redis/websocket); driver error families differ per backend
+        # gossip subscribe is a pluggable backend (in-memory/redis/websocket); driver error families differ per backend
+        except Exception as e:  # noqa: BLE001
             logger.warning("Failed to subscribe to unavailability queries: %s", e)
             return
         logger.info("Subscribed to unavailability queries on %s", topic)
@@ -235,7 +244,8 @@ class _ListenerMixin(_RaBaseMixin):
                 ) as e:
                     logger.warning("Error handling unavailability query: %s", e)
         finally:
-            sub.close()  # noqa: unawaited-async — TopicSubscription.close() is synchronous
+            # TopicSubscription.close() is synchronous
+            sub.close()  # noqa: unawaited-async
 
     async def _listen_responses_for_index(self) -> None:
         """#1281/#1279: persistent ``attest_response`` observer.
@@ -247,7 +257,8 @@ class _ListenerMixin(_RaBaseMixin):
         """
         try:
             sub = await _ra.gossip_broker.subscribe(self._response_topic, max_queue_size=2000)
-        except Exception as e:  # noqa: BLE001 - gossip subscribe is a pluggable backend (in-memory/redis/websocket); driver error families differ per backend
+        # gossip subscribe is a pluggable backend (in-memory/redis/websocket); driver error families differ per backend
+        except Exception as e:  # noqa: BLE001
             logger.warning("Failed to subscribe to attestation responses for index: %s", e)
             return
         logger.info("Subscribed to attestation responses for observation index on %s", self._response_topic)
@@ -266,7 +277,8 @@ class _ListenerMixin(_RaBaseMixin):
                     continue
                 index.note_response(height, block_hash, canon, ignore=self._own_addresses(), tip_hint=self._tip_height_hint)
         finally:
-            sub.close()  # noqa: unawaited-async — TopicSubscription.close() is synchronous
+            # TopicSubscription.close() is synchronous
+            sub.close()  # noqa: unawaited-async
 
     def _parse_index_response(self, response: Any, vset: set[str]) -> tuple[int, str, str, str] | None:
         """Shape/chain/vset filter for the index feed: ``(height, hash, validator, canon)``
@@ -319,7 +331,8 @@ class _ListenerMixin(_RaBaseMixin):
             return False
         try:
             ok = _verify_attestation(message, signature, validator, height)
-        except Exception:  # noqa: BLE001 - a malformed signature is a rejection, never a crash of the observer
+        # a malformed signature is a rejection, never a crash of the observer
+        except Exception:  # noqa: BLE001
             ok = False
         if not ok:
             metrics_registry.increment("unavail_obs_response_unverified_total")
@@ -335,7 +348,8 @@ class _ListenerMixin(_RaBaseMixin):
                 row = session.exec(
                     select(Block.hash).where(Block.chain_id == self._chain_id).where(Block.height == height)
                 ).first()
-        except Exception as exc:  # noqa: BLE001 - unreadable state means no statement
+        # unreadable state means no statement
+        except Exception as exc:  # noqa: BLE001
             logger.warning("unavail: possession check failed at height %s: %s", height, exc)
             return None
         if row is None:
@@ -379,7 +393,8 @@ class _ListenerMixin(_RaBaseMixin):
             try:
                 response = unavail.build_unavail_response(self._chain_id, height, block_hash, epoch, canon, private_key)
                 await _ra.gossip_broker.publish(unavail.response_topic(self._chain_id), response)
-            except Exception as e:  # noqa: BLE001 - gossip publish is a pluggable backend (in-memory/redis/websocket); driver error families differ per backend
+            # gossip publish is a pluggable backend (in-memory/redis/websocket); driver error families differ per backend
+            except Exception as e:  # noqa: BLE001
                 logger.warning("Failed to publish unavailability response: %s", e)
             # One statement per node keeps the certificate compact; a node
             # holding several validator keys still answers once — the
@@ -596,7 +611,8 @@ class _ListenerMixin(_RaBaseMixin):
                     )
                 else:
                     sig_ok = verify_block_signature(header, proposer_signature, proposer)
-            except Exception as e:  # noqa: BLE001 - any verify failure means unsigned
+            # any verify failure means unsigned
+            except Exception as e:  # noqa: BLE001
                 logger.debug("proposer signature verify raised: %s", type(e).__name__)
                 sig_ok = False
             if not sig_ok:
@@ -855,7 +871,8 @@ class _ListenerMixin(_RaBaseMixin):
             response["request_age_ms"] = int((_ra.time.time() - float(request_ts)) * 1000)
         try:
             await _ra.gossip_broker.publish(self._response_topic, response)
-        except Exception as e:  # noqa: BLE001 - gossip publish is a pluggable backend (in-memory/redis/websocket); driver error families differ per backend
+        # gossip publish is a pluggable backend (in-memory/redis/websocket); driver error families differ per backend
+        except Exception as e:  # noqa: BLE001
             logger.warning("Failed to publish attestation response: %s", e)
             return False
         request_age_ms = response.get("request_age_ms", "unknown")

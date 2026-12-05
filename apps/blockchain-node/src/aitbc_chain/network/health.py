@@ -174,8 +174,9 @@ class PeerHealthMonitor:
             reader, writer = await asyncio.wait_for(asyncio.open_connection(peer.address, peer.port), timeout=5.0)
 
             (time.time() - start_time) * 1000
+            # asyncio.StreamWriter.close() is synchronous
 
-            writer.close()  # noqa: unawaited-async — asyncio.StreamWriter.close() is synchronous
+            writer.close()  # noqa: unawaited-async
             await writer.wait_closed()
 
             # Calculate availability based on recent history
@@ -212,8 +213,9 @@ class PeerHealthMonitor:
             response = await asyncio.wait_for(reader.read(1024), timeout=2.0)
 
             transfer_time = time.time() - start_time
+            # asyncio.StreamWriter.close() is synchronous
 
-            writer.close()  # noqa: unawaited-async — asyncio.StreamWriter.close() is synchronous
+            writer.close()  # noqa: unawaited-async
             await writer.wait_closed()
 
             # Calculate throughput in Mbps

@@ -667,9 +667,11 @@ async def probe_node(node_config: NodeConfig, timeout: float = 3.0) -> bool:
                 try:
                     await client.get(url)
                     return True
-                except Exception:  # noqa: BLE001 - a malformed endpoint must read as unreachable, not crash `node list`
+                # a malformed endpoint must read as unreachable, not crash `node list`
+                except Exception:  # noqa: BLE001
                     continue
-    except Exception:  # noqa: BLE001 - probe is best-effort liveness, never fatal
+    # probe is best-effort liveness, never fatal
+    except Exception:  # noqa: BLE001
         return False
     return False
 
@@ -701,7 +703,8 @@ async def collect_hosted_chains(
             async with NodeClient(nconfig) as client:
                 hosted = await client.get_hosted_chains()
             return nid, hosted, None
-        except Exception as e:  # noqa: BLE001 - NodeClient raises bare Exception; collect per-node
+        # NodeClient raises bare Exception; collect per-node
+        except Exception as e:  # noqa: BLE001
             return nid, [], str(e)
 
     results = await asyncio.gather(

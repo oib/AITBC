@@ -380,7 +380,8 @@ class _OffersSoftwareMixin(_CoreMixin):
             changed = self._apply_chain_anchors(live, gpu_anchors, offer_anchors, now, stored, local_rows)
             if changed:
                 await self.session.commit()
-        except Exception as e:  # noqa: BLE001 - anchor resolution is best-effort enrichment
+        # anchor resolution is best-effort enrichment
+        except Exception as e:  # noqa: BLE001
             logger.warning("Failed to resolve on-chain offer anchors: %s", e)
 
     @classmethod
@@ -484,7 +485,8 @@ class _OffersSoftwareMixin(_CoreMixin):
                 # table); fall back so /v1/market/offer/{gpu_id} resolves too.
                 try:
                     gpu = await self._rpc_client.get_offer(plugin_id)
-                except Exception:  # noqa: BLE001 - chain probe: unreachable RPC means no on-chain offer
+                # chain probe: unreachable RPC means no on-chain offer
+                except Exception:  # noqa: BLE001
                     gpu = None
                 if gpu is not None:
                     # Same visibility rule as the list path (#1566): a GPU its

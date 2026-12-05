@@ -856,7 +856,8 @@ def _load_agreement_for_action(ctx, agreement_id: int, *, wallet, wallet_path, p
     )
     try:
         agreement = evm.get_rental_agreement(agreement_id)
-    except Exception as e:  # noqa: BLE001 — surface RPC failure as a CLI error, not a traceback
+    # surface RPC failure as a CLI error, not a traceback
+    except Exception as e:  # noqa: BLE001
         error(f"Could not read agreement {agreement_id} from {config.energy_rental_contract_address}: {e}")
         sys.exit(1)
     provider = to_canonical(agreement[1])

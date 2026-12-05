@@ -949,7 +949,8 @@ def _optional_market_wallet(ctx: click.Context) -> tuple[str, str | None, str] |
     """Best-effort signable market wallet; access credentials may still auth."""
     try:
         return get_market_wallet(ctx, require_private_key=False)
-    except Exception:  # noqa: BLE001 - wallet resolution may abort(); the access-credential path remains usable
+    # wallet resolution may abort(); the access-credential path remains usable
+    except Exception:  # noqa: BLE001
         return None
 
 
@@ -1260,7 +1261,8 @@ def download(
             wallet_address, private_key, _wallet_name = get_market_wallet(ctx)
             if wallet_address and private_key:
                 signing = (wallet_address, private_key)
-        except Exception:  # noqa: BLE001 - wallet resolution may abort(); signing is best-effort, the credential path still works
+        # wallet resolution may abort(); signing is best-effort, the credential path still works
+        except Exception:  # noqa: BLE001
             signing = None
 
     cid = _resolve_download_cid(ipfs_api, rental_id, access_key, access_secret, cid, signing=signing)
@@ -1333,7 +1335,8 @@ def cancel(
                     "signature": sign_transaction_data(message, private_key),
                 }
             )
-    except Exception as e:  # noqa: BLE001 - unsigned cancel is rejected server-side (#1893)
+    # unsigned cancel is rejected server-side (#1893)
+    except Exception as e:  # noqa: BLE001
         warning(f"Could not sign market cancel request: {e}")
     try:
         result = _market_client().post(f"/v1/market/jobs/{job_id}/cancel", json=payload)

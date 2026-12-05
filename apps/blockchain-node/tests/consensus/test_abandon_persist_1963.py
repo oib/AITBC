@@ -16,7 +16,9 @@ from aitbc_chain.config import settings
 from aitbc_chain.consensus import abandon
 
 from . import test_round_lock as rl
-from .test_abandon_release_evidence_1724 import _env  # noqa: F401  (autouse fixture)
+
+# (autouse fixture)
+from .test_abandon_release_evidence_1724 import _env  # noqa: F401
 
 _round_lock_on = rl._round_lock_on  # reuse the round-lock fixture (autouse)
 CHAIN = "test-chain"

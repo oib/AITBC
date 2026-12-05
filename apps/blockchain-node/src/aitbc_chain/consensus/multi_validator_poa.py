@@ -254,7 +254,8 @@ class MultiValidatorPoA(_EquivocationMixin, _StateMixin):
 
             with session_scope(self.chain_id) as session:
                 return _cross_view_evidence_height(session, self.chain_id, head)
-        except Exception as e:  # noqa: BLE001 - draft-side lookup is advisory; the gate re-verifies
+        # draft-side lookup is advisory; the gate re-verifies
+        except Exception as e:  # noqa: BLE001
             logger.warning("Cross-view evidence height lookup failed drafting deactivations for %s: %s", self.chain_id, e)
             return None
 
@@ -602,7 +603,8 @@ class MultiValidatorPoA(_EquivocationMixin, _StateMixin):
             self.network_partitioned = state.get("network_partitioned", False)
             self.consensus_attempts = state.get("consensus_attempts", 0)
             return True
-        except Exception as e:  # noqa: BLE001 - restore failure means start from defaults
+        # restore failure means start from defaults
+        except Exception as e:  # noqa: BLE001
             logger.debug("consensus state restore failed: %s", type(e).__name__)
             return False
 

@@ -334,7 +334,8 @@ def check_registry_binding(client, agent_id: str, address: str, private_key: str
     )
     try:
         data = client.get(f"/v1/agents/{agent_id}", headers=headers)
-    except Exception as e:  # noqa: BLE001 - lookup failure must not block advisory-mode traffic
+    # lookup failure must not block advisory-mode traffic
+    except Exception as e:  # noqa: BLE001
         logger.debug("agent registry lookup failed for %s: %s", agent_id, type(e).__name__)
         if http_response_status(e) == 404:
             return (
@@ -403,7 +404,8 @@ def scan_agents_for_identity(client, address: str) -> tuple[str | None, Exceptio
         return None, None
     try:
         agents = _discover_registry_agents(client)
-    except Exception as e:  # noqa: BLE001 - caller decides whether the miss is fatal
+    # caller decides whether the miss is fatal
+    except Exception as e:  # noqa: BLE001
         logger.debug("agent discover failed: %s", type(e).__name__)
         return None, e
     for agent in agents:
@@ -468,7 +470,8 @@ def agent_login_token(
     """
     try:
         nonce_resp = client.post(f"/api/v1/agent/auth/nonce?agent_id={agent_id}")
-    except Exception as e:  # noqa: BLE001 - login endpoint probe falls back to the API-key token
+    # login endpoint probe falls back to the API-key token
+    except Exception as e:  # noqa: BLE001
         logger.debug("agent auth nonce request failed: %s", type(e).__name__)
         return None
     nonce = nonce_resp.get("nonce") if isinstance(nonce_resp, dict) else None
@@ -492,7 +495,8 @@ def agent_login_token(
                 "chain_id": effective_chain or None,
             },
         )
-    except Exception as e:  # noqa: BLE001 - login failure falls back to the API-key token
+    # login failure falls back to the API-key token
+    except Exception as e:  # noqa: BLE001
         logger.debug("agent auth login failed: %s", type(e).__name__)
         return None
     token = login_resp.get("access_token") if isinstance(login_resp, dict) else None

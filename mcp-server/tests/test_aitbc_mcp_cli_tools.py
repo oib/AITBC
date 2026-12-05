@@ -866,7 +866,8 @@ def test_rental_token_tools_use_file_forms():
 
 def test_secret_file_forms_scrub_the_value_from_output(tmp_path):
     """The echoed command in _run_remote results must not leak the secret."""
-    secret = "fake-secret-value-for-tests"  # noqa: S105 - obviously fake fixture
+    # obviously fake fixture
+    secret = "fake-secret-value-for-tests"  # noqa: S105
     secret_file = tmp_path / "access_secret"
     secret_file.write_text(secret + "\n")
 

@@ -180,7 +180,8 @@ class _RoundLockMixin(_EvidenceMixin):
             from .multi_validator_poa import proposer_round
 
             return proposer_round(parent_ts, block_ts, self._round_seconds())
-        except Exception as e:  # noqa: BLE001 - optional consensus helper, None means unavailable
+        # optional consensus helper, None means unavailable
+        except Exception as e:  # noqa: BLE001
             logger.debug("consensus helper failed: %s", type(e).__name__)
             return None
 
@@ -203,7 +204,8 @@ class _RoundLockMixin(_EvidenceMixin):
             from .multi_validator_poa import proposer_round
 
             return proposer_round(parent_ts, ts, self._round_seconds())
-        except Exception as e:  # noqa: BLE001 - optional consensus helper, None means unavailable
+        # optional consensus helper, None means unavailable
+        except Exception as e:  # noqa: BLE001
             logger.debug("consensus helper failed: %s", type(e).__name__)
             return None
 

@@ -88,7 +88,8 @@ def decode_payload(message: Any) -> Any:
                 # Over-cap expansion: refuse outright, no fallback parse —
                 # the caller must drop the connection or message.
                 raise
-            except Exception:  # noqa: BLE001,S110 - documented fallback to plain JSON parse
+            # documented fallback to plain JSON parse
+            except Exception:  # noqa: BLE001,S110
                 # Decompression failed — fall through to JSON parse as fallback
                 pass
         try:

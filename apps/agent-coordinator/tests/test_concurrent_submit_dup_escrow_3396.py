@@ -91,7 +91,8 @@ class TestConcurrentSubmitSingleEscrow:
         def submit():
             try:
                 results.append(tasks_router._create_task_escrow(_submission(TASK_ID), TASK_ID, CHAIN_ID))
-            except Exception as e:  # noqa: BLE001 - captured for assertion
+            # captured for assertion
+            except Exception as e:  # noqa: BLE001
                 errors.append(e)
 
         threads = [threading.Thread(target=submit) for _ in range(2)]

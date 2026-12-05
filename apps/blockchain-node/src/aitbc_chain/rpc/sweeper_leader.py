@@ -51,7 +51,8 @@ def _sqlite_path() -> str | None:
     """The chain.db file the sweepers sweep, or None for an in-memory db."""
     try:
         database = get_engine().url.database
-    except Exception:  # noqa: BLE001 - engine resolution failure must not decide leadership
+    # engine resolution failure must not decide leadership
+    except Exception:  # noqa: BLE001
         return None
     return database if database and database != ":memory:" else None
 

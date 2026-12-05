@@ -90,7 +90,8 @@ def _resolve_miner_id(explicit: str | None) -> str:
         from .dashboard import _miner_env
 
         return _miner_env().get("MINER_ID") or ""
-    except Exception:  # noqa: BLE001 - env-file parsing is best-effort identity resolution
+    # env-file parsing is best-effort identity resolution
+    except Exception:  # noqa: BLE001
         return ""
 
 

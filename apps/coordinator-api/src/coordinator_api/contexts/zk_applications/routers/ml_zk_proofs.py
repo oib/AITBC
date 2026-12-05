@@ -14,13 +14,15 @@ router = APIRouter(prefix="/ml-zk", tags=["ml-zk"])
 @router.post("/verify/training", status_code=410, deprecated=True, summary="ML proof endpoint retired")
 @router.post("/verify/inference", status_code=410, deprecated=True, summary="ML proof endpoint retired")
 @rate_limit(rate=20, per=60)
-async def retired_ml_proof(request: Request) -> None:  # noqa: fake-async  (always raises; the rate_limit wrapper awaits a coroutine)
+# (always raises; the rate_limit wrapper awaits a coroutine)
+async def retired_ml_proof(request: Request) -> None:  # noqa: fake-async
     """The legacy circuits do not bind proofs to a specific training or inference run."""
     raise HTTPException(status_code=410, detail="ML proof endpoints are retired because proofs do not bind a specific run")
 
 
 @router.get("/circuits")
 @rate_limit(rate=200, per=60)
-async def list_ml_circuits(request: Request) -> dict[str, Any]:  # noqa: fake-async  (static data; the rate_limit wrapper awaits a coroutine)
+# (static data; the rate_limit wrapper awaits a coroutine)
+async def list_ml_circuits(request: Request) -> dict[str, Any]:  # noqa: fake-async
     """List available ML ZK circuits. No circuits are offered."""
     return {"circuits": [], "count": 0}

@@ -167,13 +167,16 @@ async def db_session():
     """Create an in-memory SQLite async session for testing."""
     from sqlalchemy.ext.asyncio import AsyncSession, create_async_engine
     from sqlmodel import SQLModel
+    # ensure registered
 
     # Import all models to ensure they're registered with SQLModel.metadata
-    from trading_service.domain.inter_chain import (  # noqa: F401 — ensure registered
+    from trading_service.domain.inter_chain import (  # noqa: F401
         InterChainTrade,
         IslandRegistryEntry,
     )
-    from trading_service.domain.trading import (  # noqa: F401 — ensure registered
+
+    # ensure registered
+    from trading_service.domain.trading import (  # noqa: F401
         TradeAgreement,
         TradeMatch,
         TradeNegotiation,

@@ -288,7 +288,8 @@ def _operator_protocol_auth_ok(tx_type: str, auth: dict[str, Any], message: dict
 
         if _to_ait_address(str(auth.get("signer"))) != operator_address():
             return False
-    except Exception:  # noqa: BLE001 - unconfigured operator env or bad address: no operator path
+    # unconfigured operator env or bad address: no operator path
+    except Exception:  # noqa: BLE001
         return False
     return _operator_protocol_legs_ok(tx_type, tx_data)
 
@@ -670,7 +671,8 @@ def import_advisory_acquire(chain_id: str):
     try:
         ctx = session_scope(chain_id)
         sess = ctx.__enter__()
-    except Exception as e:  # noqa: BLE001 - best-effort lock; see comment below
+    # best-effort lock; see comment below
+    except Exception as e:  # noqa: BLE001
         # Best-effort lock: a missing/unreadable chain db falls back to
         # the same unguarded path sqlite uses — the import itself will
         # surface the real error downstream.

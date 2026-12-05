@@ -258,7 +258,8 @@ def _prune_digest_labels(wanted: set[tuple[str, str, str]], chains: set[str]) ->
     ``digest_gauge._metrics`` is the only inventory the client library
     exposes; a missing label set on remove is tolerated.
     """
-    for labels in set(digest_gauge._metrics.keys()):  # noqa: SLF001 — no public API
+    # no public API
+    for labels in set(digest_gauge._metrics.keys()):  # noqa: SLF001
         if labels[0] in chains and labels not in wanted:
             try:
                 digest_gauge.remove(*labels)
@@ -327,6 +328,7 @@ def collect_all(supported_chains: list[str]) -> None:
                 _note_absent(chain_id, e)
             else:
                 _logger.warning("messaging metrics: collect failed for %s: %s", chain_id, e)
-        except Exception as e:  # noqa: BLE001 - collect containment — one chain's failure must not prune the rest
+        # collect containment — one chain's failure must not prune the rest
+        except Exception as e:  # noqa: BLE001
             _logger.warning("messaging metrics: collect failed for %s: %s", chain_id, e)
     _prune_digest_labels(wanted, collected)

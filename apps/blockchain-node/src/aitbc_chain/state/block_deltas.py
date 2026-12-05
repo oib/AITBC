@@ -1356,7 +1356,8 @@ def _tx_on_chain(session_factory: Any, chain_id: str, tx_hash: str) -> bool:
                 .limit(1)
             ).first()
             return row is not None
-    except Exception:  # noqa: BLE001 - on-chain probe — an unreadable table counts as not-sealed
+    # on-chain probe — an unreadable table counts as not-sealed
+    except Exception:  # noqa: BLE001
         return False
 
 
@@ -1417,7 +1418,8 @@ def requeue_orphaned_transactions(
     if release is not None and hashes:
         try:
             release(chain_id, hashes, "fork_reverted")
-        except Exception as exc:  # noqa: BLE001 - release failure must not block requeue
+        # release failure must not block requeue
+        except Exception as exc:  # noqa: BLE001
             logger.warning(
                 "fork-revert reservation release failed for %d txs on %s: %s",
                 len(hashes),
@@ -1428,7 +1430,8 @@ def requeue_orphaned_transactions(
     for tx in payloads:
         try:
             _admit_orphan(tx, mempool, chain_id)
-        except Exception as exc:  # noqa: BLE001 - per-orphan admission containment — failure is recorded, not raised
+        # per-orphan admission containment — failure is recorded, not raised
+        except Exception as exc:  # noqa: BLE001
             tx["_requeue_error"] = str(exc)
             failed.append(tx)
             logger.info(
@@ -1547,7 +1550,8 @@ def _account_cache() -> Any:
         from aitbc.caching import RedisCache
 
         _ACCOUNT_CACHE = RedisCache(redis_url=os.getenv("REDIS_URL", "redis://localhost:6379/0"), default_ttl=30)
-    except Exception:  # noqa: BLE001 - cache is optional — a Redis failure disables it
+    # cache is optional — a Redis failure disables it
+    except Exception:  # noqa: BLE001
         _ACCOUNT_CACHE = False
     return _ACCOUNT_CACHE or None
 
@@ -1572,6 +1576,7 @@ def invalidate_account_caches(chain_id: str, addresses: set[str]) -> int:
             try:
                 if cache.delete(f"{prefix}:{chain_id}:{addr.lower()}"):
                     deleted += 1
-            except Exception:  # noqa: BLE001 - per-address invalidation containment
+            # per-address invalidation containment
+            except Exception:  # noqa: BLE001
                 logger.warning("Failed to invalidate %s cache for %s", prefix, addr)
     return deleted

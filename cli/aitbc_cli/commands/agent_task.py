@@ -420,14 +420,16 @@ def _settlement_wallet(client: AITBCHTTPClient, config, ctx, rpc_url: str) -> st
         esc_conf = client.get("/v1/tasks/escrow-config")
         if isinstance(esc_conf, dict) and esc_conf.get("settlement_wallet"):
             settlement_wallet = str(esc_conf["settlement_wallet"])
-    except Exception as e:  # noqa: BLE001 - coordinator probe is best-effort; local fallbacks follow
+    # coordinator probe is best-effort; local fallbacks follow
+    except Exception as e:  # noqa: BLE001
         logger.debug("escrow-config probe failed: %s", type(e).__name__)
     if not settlement_wallet:
         from ..utils.escrow import get_node_wallet
 
         try:
             settlement_wallet = get_node_wallet(ctx, rpc_url)
-        except Exception as e:  # noqa: BLE001 - get_node_wallet may abort(); fail-open to proposer fallback
+        # get_node_wallet may abort(); fail-open to proposer fallback
+        except Exception as e:  # noqa: BLE001
             logger.debug("node wallet lookup failed, using fallback: %s", type(e).__name__)
             settlement_wallet = None
     if not settlement_wallet:

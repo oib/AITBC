@@ -387,14 +387,16 @@ async def _pin_size_quota_mb(svc: MarketService, job: dict[str, Any]) -> int | N
             service = await svc.get_service_by_offer_id(str(job["offer_id"]))
         except AmbiguousOfferIdError:
             service = None
-        except Exception:  # noqa: BLE001 - quota lookup is advisory; the global cap still binds
+        # quota lookup is advisory; the global cap still binds
+        except Exception:  # noqa: BLE001
             service = None
     if service is None and job.get("plugin_id"):
         try:
             service = await svc.get_software_service(str(job["plugin_id"]))
         except AmbiguousOfferIdError:
             service = None
-        except Exception:  # noqa: BLE001 - same advisory rule
+        # same advisory rule
+        except Exception:  # noqa: BLE001
             service = None
     if not service:
         return None

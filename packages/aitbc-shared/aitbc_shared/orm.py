@@ -8,8 +8,9 @@ from contextlib import contextmanager
 
 from sqlmodel import Session, SQLModel, create_engine
 from sqlalchemy import event
+# (registers tables)
 
-from .models import JobPayment, MarketOffer, PaymentEscrow  # noqa: F401  (registers tables)
+from .models import JobPayment, MarketOffer, PaymentEscrow  # noqa: F401
 
 # Engines are cached per URL. A single module-level `_engine` meant the first caller won:
 # every later call returned that engine regardless of the database_url passed, so a

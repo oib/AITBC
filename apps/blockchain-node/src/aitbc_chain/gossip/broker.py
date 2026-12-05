@@ -159,7 +159,8 @@ class GossipBroker:
                         await self._backend.publish(msg.topic, msg.message)
                 except asyncio.CancelledError:
                     break
-                except Exception as e:  # noqa: BLE001 - transient backend errors must not kill the drain loop
+                # transient backend errors must not kill the drain loop
+                except Exception as e:  # noqa: BLE001
                     logger.debug("gossip drain iteration failed: %s", type(e).__name__)
                     await asyncio.sleep(0.001)
 
@@ -177,7 +178,8 @@ class GossipBroker:
             return
         if self._priority_enabled and self._priority_queue is not None:
             priority = self._priority_for_topic(topic)
-            queued = self._priority_queue.put(topic, message, priority)  # noqa: unawaited-async — PriorityMessageQueue.put() is synchronous
+            # PriorityMessageQueue.put() is synchronous
+            queued = self._priority_queue.put(topic, message, priority)  # noqa: unawaited-async
             if queued:
                 return
             # Queue refused (degenerate max_size) — the dedup id is already

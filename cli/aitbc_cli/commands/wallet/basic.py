@@ -224,7 +224,8 @@ def list(ctx):
                 wallet_name = wallet.get("wallet_name", wallet.get("name", "unknown"))
                 wallet_address = wallet.get("address", "")
                 output(f"{wallet_name}: {wallet_address}")
-    except Exception as e:  # noqa: BLE001 - wallet adapter raises untyped Exception across daemon/file backends
+    # wallet adapter raises untyped Exception across daemon/file backends
+    except Exception as e:  # noqa: BLE001
         abort(ctx, f"Failed to list wallets: {str(e)}")
 
 
@@ -688,7 +689,8 @@ def _fetch_chain_balance(address: str) -> str | None:
             return format_ait(0)
         logger.debug("chain balance lookup failed for %s: %s", canonical, e)
         return None
-    except Exception as e:  # noqa: BLE001 - any transport failure means "no live balance"
+    # any transport failure means "no live balance"
+    except Exception as e:  # noqa: BLE001
         logger.debug("chain balance lookup failed for %s: %s", canonical, e)
         return None
     return format_ait(account_data.get("balance", 0))

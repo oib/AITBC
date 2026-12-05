@@ -112,7 +112,8 @@ async def _proposer_pending_hashes() -> set[str] | None:
         # An unhashable body must not silently empty the answer to "is my
         # leg still pending": fail closed like any other unreadable probe.
         return {mempool_response_tx_hash(tx) for tx in txs}
-    except Exception as e:  # noqa: BLE001 - any RPC/parse failure alike: probe reports unreadable
+    # any RPC/parse failure alike: probe reports unreadable
+    except Exception as e:  # noqa: BLE001
         _logger.warning("settlement sweeper: proposer mempool probe failed: %s", e)
         return None
 
@@ -365,7 +366,8 @@ async def _proposer_pending_txs() -> list[dict] | None:
         # Missing or mistyped "transactions" on a well-formed count is not an
         # empty mempool — it is an answer we cannot read; defer (C19).
         return txs if isinstance(txs, list) else None
-    except Exception as e:  # noqa: BLE001 - any RPC/parse failure alike: probe reports unreadable
+    # any RPC/parse failure alike: probe reports unreadable
+    except Exception as e:  # noqa: BLE001
         _logger.warning("fee-sweep pass: proposer mempool probe failed: %s", e)
         return None
 
@@ -613,7 +615,8 @@ def _count_fee_pass(stats: dict[str, int]) -> None:
         for result, n in stats.items():
             if n:
                 escrow_fee_sweep_pass_total.labels(result=result).inc(n)
-    except Exception as e:  # noqa: BLE001 - metrics must never break the pass
+    # metrics must never break the pass
+    except Exception as e:  # noqa: BLE001
         _logger.debug("fee-sweep metrics emit failed: %s", e)
 
 
@@ -789,7 +792,8 @@ def _count_change_pass(stats: dict[str, int]) -> None:
         for result, n in stats.items():
             if n:
                 escrow_change_pass_total.labels(result=result).inc(n)
-    except Exception as e:  # noqa: BLE001 - metrics must never break the pass
+    # metrics must never break the pass
+    except Exception as e:  # noqa: BLE001
         _logger.debug("change-pass metrics emit failed: %s", e)
 
 
@@ -984,7 +988,8 @@ def _count_orphan_refund_pass(stats: dict[str, int]) -> None:
         for result, n in stats.items():
             if n:
                 escrow_orphan_refund_pass_total.labels(result=result).inc(n)
-    except Exception as e:  # noqa: BLE001 - metrics must never break the pass
+    # metrics must never break the pass
+    except Exception as e:  # noqa: BLE001
         _logger.debug("orphan-refund-pass metrics emit failed: %s", e)
 
 
@@ -1070,5 +1075,6 @@ def _count_phantom_void_pass(stats: dict[str, int]) -> None:
         for result, n in stats.items():
             if n:
                 escrow_phantom_void_pass_total.labels(result=result).inc(n)
-    except Exception as e:  # noqa: BLE001 - metrics must never break the pass
+    # metrics must never break the pass
+    except Exception as e:  # noqa: BLE001
         _logger.debug("phantom-void-pass metrics emit failed: %s", e)

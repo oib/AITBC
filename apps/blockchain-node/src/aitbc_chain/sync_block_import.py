@@ -405,7 +405,8 @@ class BlockImportMixin(
             metrics_registry.observe("sync_import_duration_seconds", duration)
             block_processing_duration.observe(duration)
             return result
-        except Exception as append_exc:  # noqa: BLE001 - must-run rollback + quarantine classification boundary
+        # must-run rollback + quarantine classification boundary
+        except Exception as append_exc:  # noqa: BLE001
             session.rollback()
             # #1740: SQLITE_FULL / IOERR / corrupt-store errors
             # leave quick_check green while every write fails —
@@ -524,7 +525,8 @@ class BlockImportMixin(
                         block_hash=block_hash,
                         reason=f"Gap detected (our height: {our_height}, received: {height})",
                     )
-            except Exception as retry_exc:  # noqa: BLE001 - classify lock vs terminal before deciding
+            # classify lock vs terminal before deciding
+            except Exception as retry_exc:  # noqa: BLE001
                 last_exc = retry_exc
                 if not _is_sqlite_lock_error(retry_exc) or attempt == _BUSY_APPEND_RETRIES - 1:
                     break
@@ -573,7 +575,8 @@ class BlockImportMixin(
                 metrics_registry.observe("sync_import_duration_seconds", duration)
                 block_processing_duration.observe(duration)
                 return result
-            except Exception as retry_exc:  # noqa: BLE001 - must-run rollback boundary on append retry
+            # must-run rollback boundary on append retry
+            except Exception as retry_exc:  # noqa: BLE001
                 session.rollback()
                 logger.warning(
                     "Retry after phantom height marker failed for height %s: %s",
@@ -645,7 +648,8 @@ class BlockImportMixin(
                 st.reset_processed_cache()
                 try:
                     result = self._append_block(session, bd, bd.get("transactions"), _probe=True)
-                except Exception:  # noqa: BLE001 - fork probe must classify ANY append failure as inconclusive
+                # fork probe must classify ANY append failure as inconclusive
+                except Exception:  # noqa: BLE001
                     logger.exception("Fork probe errored at height %s", bd.get("height"))
                     return "inconclusive"
                 if not result.accepted:

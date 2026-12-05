@@ -234,7 +234,8 @@ class _ProposalGatesMixin(_PoaBaseMixin):
                 # peer must not take the blame for it.
                 if self._sync_manager.pull_from_peer(self._config.chain_id, result.peer_url):
                     self._freshness_pulls[result.peer_url] = local_height
-            except Exception as exc:  # noqa: BLE001 - peer pull probe: a failed kick must not abort proposing
+            # peer pull probe: a failed kick must not abort proposing
+            except Exception as exc:  # noqa: BLE001
                 self._logger.warning("[PROPOSE] freshness pull from %s failed to start: %s", result.peer_url, exc)
 
     def _reconcile_freshness_pulls(self, local_height: int, now: float) -> None:
@@ -253,7 +254,8 @@ class _ProposalGatesMixin(_PoaBaseMixin):
         if self._sync_manager is not None:
             try:
                 in_flight = bool(self._sync_manager.pull_in_flight(self._config.chain_id))
-            except Exception:  # noqa: BLE001 - status probe: cannot tell -> assume in-flight, blame nobody
+            # status probe: cannot tell -> assume in-flight, blame nobody
+            except Exception:  # noqa: BLE001
                 in_flight = True  # cannot tell — do not blame anyone yet
         if in_flight:
             return
@@ -388,7 +390,8 @@ class _ProposalGatesMixin(_PoaBaseMixin):
             if resp.status_code != 200:
                 return False
             block = resp.json()
-        except Exception:  # noqa: BLE001 - per-peer fetch containment: one bad peer must not break the scan
+        # per-peer fetch containment: one bad peer must not break the scan
+        except Exception:  # noqa: BLE001
             return False
         if not isinstance(block, dict) or block.get("hash") != locked_hash:
             return False
@@ -403,7 +406,8 @@ class _ProposalGatesMixin(_PoaBaseMixin):
         try:
             # _attestation_lock_entry already gated on _sync_manager being set.
             self._sync_manager.pull_from_peer(self._config.chain_id, base)  # type: ignore[union-attr]
-        except Exception as exc:  # noqa: BLE001 - peer pull probe: a failed kick still leaves the lock held
+        # peer pull probe: a failed kick still leaves the lock held
+        except Exception as exc:  # noqa: BLE001
             self._logger.warning("[PROPOSE] attestation-lock pull from %s failed: %s", base, exc)
         return True
 
@@ -1044,7 +1048,8 @@ class _ProposalGatesMixin(_PoaBaseMixin):
         # writing the block. The block hash is the digest of the proposed
         # block and the certificate is stored in block_metadata.
         if self._stop_event.is_set():
-            session.rollback()  # noqa: unawaited-async  # sqlmodel.Session.rollback is sync
+            # sqlmodel.Session.rollback is sync
+            session.rollback()  # noqa: unawaited-async
             return False
         if self._pbft_consensus:
             # #2005 F3-C ruling 2A (Option R): while the view-change gate is
@@ -1087,20 +1092,23 @@ class _ProposalGatesMixin(_PoaBaseMixin):
                     next_height,
                     self._config.chain_id,
                 )
-                session.rollback()  # noqa: unawaited-async  # sqlmodel.Session.rollback is sync
+                # sqlmodel.Session.rollback is sync
+                session.rollback()  # noqa: unawaited-async
                 return False
 
         # v0.7.5: collect attestations from other local validators and store
         # them in block_metadata as JSON. The proposer signature remains the
         # canonical block signature.
         if self._stop_event.is_set():
-            session.rollback()  # noqa: unawaited-async  # sqlmodel.Session.rollback is sync
+            # sqlmodel.Session.rollback is sync
+            session.rollback()  # noqa: unawaited-async
             return False
 
         if not await self._collect_and_gate_attestations(
             block, block_hash, metadata_dict, transactions, round_number=round_number
         ):
-            session.rollback()  # noqa: unawaited-async  # sqlmodel.Session.rollback is sync
+            # sqlmodel.Session.rollback is sync
+            session.rollback()  # noqa: unawaited-async
             return False
         return True
 
