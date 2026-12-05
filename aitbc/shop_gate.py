@@ -188,7 +188,10 @@ def _billing_signature(provider_address: str, job_id: str, metrics: dict[str, An
     key = _provider_signing_key(provider_address)
     chain_id = _chain_id()
     if not key or not chain_id:
-        logger.warning(
+        # Error, not warning (#4041): an unsigned report means served work
+        # goes unbilled and the job's escrow falls back to full-lock —
+        # that is an operator-actionable misconfiguration, not noise.
+        logger.error(
             "Cannot sign billing report for job %s as %s: provider wallet key or chain id unavailable",
             job_id,
             provider_address,
