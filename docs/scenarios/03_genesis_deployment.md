@@ -3,7 +3,7 @@
 **Level**: Beginner
 **Prerequisites**: [Scenario 02 — Transaction Sending](./02_transaction_sending.md)
 **Estimated Time**: 20 minutes
-**Last Updated**: 2026-08-19
+**Last Updated**: 2026-12-05
 **Version**: 1.1
 
 **Legs**: 6
@@ -135,9 +135,9 @@ height   0
 hash     0x0000000000000000000000000000000000000000000000000000000000000000
 proposer  0x0000000000000000000000000000000000000000
 ✓ Found 3 accounts in database
-✓ Genesis wallet found: /var/lib/aitbc/keystore/genesis.json
+✓ Treasury (genesis) wallet found: /var/lib/aitbc/keystore/genesis.json
 address     0x0000000000000000000000000000000000000000
-public_key  -----BEGIN PUBLIC-----
+public_key  -----BEGIN PUBLI...
 ```
 
 ### Step 4: Inspect Genesis Information
@@ -186,7 +186,7 @@ aitbc genesis sync-from-hub \
 **Expected output:**
 
 ```
-Fetching genesis from hub: http://localhost:8202
+Fetching genesis document from hub: http://localhost:8202
 Chain ID: bc-2
 ✓ Genesis synced successfully: /var/lib/aitbc/data/bc-2/genesis.json
 chain_id      bc-2
