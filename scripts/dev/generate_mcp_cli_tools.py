@@ -509,6 +509,10 @@ SKIP_OPTION_NAMES = {
 SECRET_VALUE_RE = re.compile(
     r"private_key|password|passwd|secret|api_key|api_secret|apikey"
     r"|auth_token|access_token|refresh_token|bearer_token|mnemonic|seed_phrase"
+    # #4168: ZK proof witnesses are secret material too — a ``private_inputs``
+    # or ``witness`` argument carries the same transcript/argv exposure as a
+    # private key. ``*_file`` path forms stay exempt via SECRET_PATH_SUFFIXES.
+    r"|private_input|witness"
 )
 
 # Names that match SECRET_VALUE_RE but denote a *path* to a secret rather than
@@ -538,6 +542,11 @@ def is_secret_value_option(name: str) -> bool:
 # without them the generated tool is a pure one-shot read of /api/v1/alerts.
 # The CLI flags themselves stay for the systemd watcher unit.
 SKIP_OPTIONS_BY_PATH: dict[tuple[str, ...], frozenset[str]] = {
+    # #4168: --body-stdin needs the caller to feed the remote command's stdin,
+    # which a generated tool cannot do — emitting it would produce a
+    # guaranteed-failing call. The stdin transport is exposed deliberately
+    # through ``_run_http(body_stdin=True)`` for curated tools (zk proofs).
+    ("http", "call"): frozenset({"body_stdin"}),
     ("prometheus", "alerts"): frozenset(
         {
             "watch",

@@ -24,6 +24,7 @@ aitbc http call [OPTIONS] SERVICE PATH
 | `--method`, `-X` | text | `GET` | no | HTTP method (GET, POST, PUT, PATCH, DELETE) |
 | `--params` | text | — | no | JSON object of query parameters |
 | `--body` | text | — | no | JSON object request body |
+| `--body-stdin` | flag | `false` | no | Read the JSON request body from stdin instead of --body (keeps secrets off the command line) |
 | `--url` | text | — | no | Override the service base URL |
 | `--api-key` | text | — | no | API key header (X-API-Key; X-Trading-Api-Key with --auth trading) |
 | `--auth` | choice | `none` | no | Use configured API key for auth ('miner' = coordinator/miner key, 'rpc' = blockchain RPC key, 'trading' = trading service key, 'gpu' = GPU service key) |

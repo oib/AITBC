@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import json
 import re
+import sys
 from typing import Any, cast
 
 import click
@@ -150,6 +151,18 @@ def _resolve_miner_api_key(env_path: str | None = None) -> str | None:
 def http():
     """Generic HTTP client for local AITBC services."""
     pass
+
+
+def _request_body_option(body: str | None, body_stdin: bool) -> dict[str, Any] | None:
+    """Resolve the ``--body``/``--body-stdin`` request body (#4168)."""
+    if body_stdin and body is not None:
+        raise click.ClickException("--body and --body-stdin are mutually exclusive")
+    if not body_stdin:
+        return _json_option(body, "body")
+    request_body = _json_option(sys.stdin.read(), "body-stdin")
+    if request_body is None:
+        raise click.ClickException("--body-stdin requires a JSON object on stdin")
+    return request_body
 
 
 def _json_option(raw: str | None, name: str) -> dict[str, Any] | None:
@@ -314,6 +327,13 @@ def _auth_client(
 @click.option("--method", "-X", default="GET", help="HTTP method (GET, POST, PUT, PATCH, DELETE)")
 @click.option("--params", default=None, help="JSON object of query parameters")
 @click.option("--body", default=None, help="JSON object request body")
+@click.option(
+    "--body-stdin",
+    "body_stdin",
+    is_flag=True,
+    default=False,
+    help="Read the JSON request body from stdin instead of --body (keeps secrets off the command line)",
+)
 @click.option("--url", default=None, help="Override the service base URL")
 @click.option("--api-key", default=None, help="API key header (X-API-Key; X-Trading-Api-Key with --auth trading)")
 @click.option(
@@ -351,6 +371,7 @@ def call_http(
     method: str,
     params: str | None,
     body: str | None,
+    body_stdin: bool,
     url: str | None,
     api_key: str | None,
     auth_kind: str,
@@ -389,7 +410,7 @@ def call_http(
         base_url = origin_base_url(base_url)
 
     query_params = _json_option(params, "params")
-    request_body = _json_option(body, "body")
+    request_body = _request_body_option(body, body_stdin)
     resolved_key = _resolve_auth_key(api_key, auth_kind, auth_env)
 
     output_format = resolve_output_format(ctx, output_format)
