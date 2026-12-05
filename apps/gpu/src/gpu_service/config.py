@@ -6,11 +6,14 @@ enable_metrics, enable_health_check) while adding blockchain integration fields.
 """
 
 from __future__ import annotations
+
+import os
+
 from aitbc.constants import BLOCKCHAIN_RPC_URL
 
 from aitbc_shared.core.config import ServiceSettings
 
-from pydantic import Field
+from pydantic import Field, model_validator
 from pydantic_settings import SettingsConfigDict
 
 
@@ -37,6 +40,24 @@ class Settings(ServiceSettings):
     # #3726: a RUNNING queue job older than this is presumed dead-worker and
     # failed by the next dequeue sweep.
     gpu_job_timeout_seconds: int = 3600
+
+    @model_validator(mode="after")
+    def _guard_auth_disabled(self) -> Settings:
+        """#4060: ``auth_enabled=false`` drops the API-key barrier — it must be
+        a deliberate two-line decision (plus ``GPU_ALLOW_AUTH_DISABLED``),
+        never a single stray env var. Same guard as ``WALLET_ALLOW_AUTH_DISABLED``
+        (#3305)."""
+        if not self.auth_enabled and os.getenv("GPU_ALLOW_AUTH_DISABLED", "").strip().lower() not in (
+            "1",
+            "true",
+            "yes",
+            "on",
+        ):
+            raise ValueError(
+                "auth_enabled=false requires GPU_ALLOW_AUTH_DISABLED=1 — "
+                "auth-off is refused by default so one env line cannot open the API-key barrier (#4060)"
+            )
+        return self
 
 
 settings = Settings()

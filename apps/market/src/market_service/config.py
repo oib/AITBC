@@ -96,5 +96,23 @@ class Settings(ServiceSettings):
             )
         return self
 
+    @model_validator(mode="after")
+    def _guard_auth_disabled(self) -> Settings:
+        """#4060: ``auth_enabled=false`` drops the API-key barrier — it must be
+        a deliberate two-line decision (plus ``MARKET_ALLOW_AUTH_DISABLED``),
+        never a single stray env var. Same guard as ``WALLET_ALLOW_AUTH_DISABLED``
+        (#3305)."""
+        if not self.auth_enabled and os.getenv("MARKET_ALLOW_AUTH_DISABLED", "").strip().lower() not in (
+            "1",
+            "true",
+            "yes",
+            "on",
+        ):
+            raise ValueError(
+                "auth_enabled=false requires MARKET_ALLOW_AUTH_DISABLED=1 — "
+                "auth-off is refused by default so one env line cannot open the API-key barrier (#4060)"
+            )
+        return self
+
 
 settings = Settings()

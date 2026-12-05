@@ -29,6 +29,8 @@ os.environ.pop("DATABASE_URL", None)
 # test_service_key_auth.py, which flips the authenticator attrs per-test;
 # the rest of the suite predates the perimeter and runs with it off.
 os.environ.setdefault("GOVERNANCE_AUTH_ENABLED", "false")
+# #4060: auth-off now requires the explicit second flag — the suite opts in.
+os.environ.setdefault("GOVERNANCE_ALLOW_AUTH_DISABLED", "1")
 # #3913: the production minimum voting window derives from
 # voting_period_blocks * block_time_seconds (~6.75 days at bc-2 cadence) —
 # fixtures across this suite propose hours/days-scale windows for speed and
