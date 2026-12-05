@@ -85,8 +85,16 @@ def generate_zk_proof(
     ] = None,
     timeout: Annotated[
         int,
-        Field(description="Timeout in seconds; proof generation can take 60-180s.", ge=30, le=300),
-    ] = 180,
+        Field(
+            description=(
+                "Timeout in seconds; the coordinator aborts proving at "
+                "COORDINATOR_ZK_PROVE_TIMEOUT_SECONDS (default 120s) and answers 504 — "
+                "keep this at or under that limit."
+            ),
+            ge=30,
+            le=120,
+        ),
+    ] = 120,
     role: Annotated[
         NodeRole | None,
         Field(description="Node role to query."),

@@ -1450,6 +1450,11 @@ def _aitbc_cli_read_tool(
     )
 
 
+# Seconds of headroom the SSH subprocess budget gets over the remote CLI's
+# own --timeout, so the CLI can print its timeout error before being killed.
+_REMOTE_CLI_TIMEOUT_MARGIN = 10
+
+
 def _run_http(
     host: str,
     service: str,
@@ -1490,6 +1495,9 @@ def _run_http(
     if expect_status:
         options["expect-status"] = [str(s) for s in expect_status]
 
+    # The CLI's --timeout and the SSH subprocess budget are not the same
+    # clock: give the subprocess a few seconds of margin so the remote CLI's
+    # own timeout message reaches the caller instead of a bare kill (#4167).
     return _run_aitbc_cli(
         host,
         "http",
@@ -1497,7 +1505,7 @@ def _run_http(
         [service, path],
         options,
         output_format="json",
-        timeout=timeout,
+        timeout=timeout + _REMOTE_CLI_TIMEOUT_MARGIN,
     )
 
 
