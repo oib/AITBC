@@ -468,22 +468,30 @@ def _prior_mint_tx_hash(deposit: dict, sender: str, chain_id, blockchain_rpc_url
     if not deposit_id:
         return None
 
-    def _cannot_tell() -> None:
-        error(
-            f"The mempool listing for {sender} came back at its {_MINT_MEMPOOL_LIMIT}-entry "
-            "limit without a match — an earlier mint transfer may be pending beyond the "
-            "window; retry mint-ait rather than risk a second payment"
-        )
-        raise click.Abort()
-
     sealed_hash, pending_seen, complete = _mint_tx_queries(deposit_id, sender, chain_id, blockchain_rpc_url)
     if sealed_hash:
         return sealed_hash
     if not pending_seen:
         if not complete:
-            _cannot_tell()
+            _abort_mint_cannot_tell(sender)
         return None
+    return _await_mint_seal(deposit_id, sender, chain_id, blockchain_rpc_url)
 
+
+def _abort_mint_cannot_tell(sender: str) -> None:
+    """A mempool listing at its limit without a match cannot prove absence."""
+    error(
+        f"The mempool listing for {sender} came back at its {_MINT_MEMPOOL_LIMIT}-entry "
+        "limit without a match — an earlier mint transfer may be pending beyond the "
+        "window; retry mint-ait rather than risk a second payment"
+    )
+    raise click.Abort()
+
+
+def _await_mint_seal(deposit_id: str, sender: str, chain_id, blockchain_rpc_url: str) -> str | None:
+    """Poll the dedup scan until the pending prior transfer seals, drops, or
+    the deadline passes. A truncated no-match inside the loop aborts — it
+    cannot be told apart from "slid past the window" (#4216)."""
     deadline = time.monotonic() + _MINT_SEAL_TIMEOUT_SECONDS
     while True:
         if time.monotonic() >= deadline:
@@ -498,9 +506,7 @@ def _prior_mint_tx_hash(deposit: dict, sender: str, chain_id, blockchain_rpc_url
             return sealed_hash
         if not pending_seen:
             if not complete:
-                # Cannot distinguish "dropped" from "slid past the window" —
-                # never sign a second payment on an unproven absence.
-                _cannot_tell()
+                _abort_mint_cannot_tell(sender)
             # Dropped from the mempool without sealing — safe to submit fresh.
             return None
 
