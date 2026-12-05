@@ -185,6 +185,28 @@ def address_spellings(address: str) -> list[str]:
     return [canonical_address(address).lower()]
 
 
+# #4224: ONE probe for "an approved grant that still counts as prior" —
+# ``/register``'s ``has_prior_grant`` and both WebSocket prior-grant probes
+# must agree: a row counts when it is unexpired OR paid
+# (``transaction_hash`` set — settled hash or in-flight ``claiming:``
+# marker). An approved row that expired unpaid can never be spent, so it
+# stops blocking (#1579); a paid row counts forever (#3404). Before this,
+# the WS probes counted expired-unpaid rows and parked lapsed wallets on
+# the repeat strategy while ``/register`` let them through.
+# Params: (now_iso, sender, *wallet_spellings).
+def prior_grant_probe_sql(n_wallet_spellings: int) -> str:
+    """Shared prior-grant EXISTS probe; ``n_wallet_spellings`` ``?`` slots."""
+    placeholders = ",".join("?" * n_wallet_spellings)
+    # The f-string interpolates a run of `?` placeholders, never a value —
+    # every address still arrives through the parameter tuple.
+    return (
+        "SELECT 1 FROM coin_requests WHERE status = 'APPROVED' "  # nosec B608
+        "AND ((expires_at IS NULL OR julianday(expires_at) > julianday(?)) "
+        "OR transaction_hash IS NOT NULL) "
+        f"AND (sender = ? OR lower(wallet_address) IN ({placeholders})) LIMIT 1"
+    )
+
+
 def has_prior_grant(session: Session, sender: str, wallet_address: str) -> bool:
     """Has this destination — or this agent — already been granted coins?
 
@@ -214,15 +236,13 @@ def has_prior_grant(session: Session, sender: str, wallet_address: str) -> bool:
     is auto-granted again every day the row ages past ``expires_at``
     (#3404).
     """
+    now = datetime.now(UTC).replace(tzinfo=None)
+    spellings = address_spellings(wallet_address)
     return (
-        session.query(CoinRequest)
-        .filter(
-            CoinRequest.status == CoinRequestStatus.APPROVED,
-            or_(_unexpired(), CoinRequest.transaction_hash.isnot(None)),
-            or_(
-                CoinRequest.sender == sender,
-                func.lower(CoinRequest.wallet_address).in_(address_spellings(wallet_address)),
-            ),
+        session.connection()
+        .exec_driver_sql(
+            prior_grant_probe_sql(len(spellings)),
+            (now.isoformat(), sender, *spellings),
         )
         .first()
         is not None
