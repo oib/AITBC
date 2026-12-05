@@ -117,11 +117,17 @@ class MemoryStore:
                 from cryptography.fernet import Fernet
 
                 self._fernet = Fernet(_derive_fernet_key(self._master_key, self._salt))
-                logger.info("Memory service: encryption-at-rest enabled")
             except (ImportError, ValueError, TypeError, AttributeError) as e:
-                logger.warning("Memory service: failed to initialize Fernet: %s", e)
-                self._master_key = None
-        if not self._master_key:
+                # AUDIT-MM-ENCRYPTION-AT-REST-FAILS-OPEN-1 (#4086): a
+                # configured-but-unusable master key used to degrade to
+                # plaintext with one warning — blobs then sat unencrypted
+                # while /store kept answering 201. Fail closed instead:
+                # the store refuses to construct, so the service cannot
+                # start serving plaintext under a key the operator
+                # believes is protecting data.
+                raise RuntimeError(f"MEMORY_MASTER_KEY is set but Fernet initialization failed: {e}") from e
+            logger.info("Memory service: encryption-at-rest enabled")
+        else:
             logger.warning("Memory service: MEMORY_MASTER_KEY is not set; blobs are stored as plaintext")
 
     def _expires_at(self, base: datetime) -> datetime | None:
