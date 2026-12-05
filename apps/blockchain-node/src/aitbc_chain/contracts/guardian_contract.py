@@ -113,6 +113,9 @@ class GuardianContract:
 
         # Load data from persistent storage
         self._load_spending_history()
+        # #4228: period_spend only accumulated spends executed after #4206 —
+        # completed history rows recorded before then never contributed.
+        self._backfill_period_spend()
         self._load_pending_operations()
 
     def _init_storage(self) -> None:
@@ -336,6 +339,46 @@ class GuardianContract:
                 (period, period_key),
             ).fetchone()
         return int(row[0]) if row else 0
+
+    def _backfill_period_spend(self) -> None:
+        """#4228: reconcile ``period_spend`` upward from retained history.
+
+        ``_record_period_spend`` only writes totals for transactions executed
+        after #4206 — completed ``spending_history`` rows recorded before the
+        upgrade never populated the running totals, so the hour/day/week
+        checks undercounted in-window spend until those rows aged out.
+
+        For every period, the sum of retained completed-history rows is a
+        lower bound on true spend: post-#4206 rows live in BOTH totals, so
+        ``MAX(existing, history_sum)`` lifts only the missing pre-upgrade
+        amount and can never double-count. The upsert is idempotent — a
+        second load computes the same bound and changes nothing — and a
+        period whose post-upgrade rows were evicted from history keeps its
+        larger ``period_spend`` total untouched. Rows evicted before this
+        ran are unrecoverable, but eviction is oldest-first so they are
+        necessarily outside the limit windows.
+        """
+        sums: dict[tuple[str, str], int] = {}
+        for record in self.spending_history:
+            if record.get("status") != "completed":
+                continue
+            try:
+                timestamp = datetime.fromisoformat(record["timestamp"])
+            except (TypeError, ValueError):
+                continue
+            for period in ("hour", "day", "week"):
+                key = (period, self._get_period_key(timestamp, period))
+                sums[key] = sums.get(key, 0) + int(record["amount"])
+        if not sums:
+            return
+        with sqlite3.connect(self.db_path) as conn:
+            for (period, period_key), total in sums.items():
+                conn.execute(
+                    "INSERT INTO period_spend (period_type, period_key, total) VALUES (?, ?, ?) "
+                    "ON CONFLICT(period_type, period_key) DO UPDATE SET total = MAX(period_spend.total, excluded.total)",
+                    (period, period_key, total),
+                )
+            conn.commit()
 
     def _check_spending_limits(self, amount: int, timestamp: datetime | None = None) -> tuple[bool, str]:
         """Check if amount exceeds spending limits"""
