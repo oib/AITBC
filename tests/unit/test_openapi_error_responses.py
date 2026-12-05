@@ -468,6 +468,16 @@ def test_the_market_offer_routes_document_their_404():
         ("post", "/v1/market/jobs/{job_id}/dispute/resolve"),
         ("post", "/v1/market/jobs/{job_id}/refund"),
         ("post", "/v1/market/jobs/{job_id}/release"),
+        # Verified against the handlers 2026-12-05 (#4095): content-car and
+        # pin-error 404 via _provider_delivery_gate/get_market_job, billing
+        # via _billing_access_gate, and both knowledge-graph writes via
+        # _graph_write_gate's "Knowledge graph not found". The regenerated
+        # spec documented them ahead of this pin.
+        ("get", "/v1/market/jobs/{job_id}/content-car"),
+        ("post", "/v1/market/jobs/{job_id}/billing"),
+        ("post", "/v1/market/jobs/{job_id}/pin-error"),
+        ("post", "/v1/knowledge-graph/{graph_id}/nodes"),
+        ("post", "/v1/knowledge-graph/{graph_id}/edges"),
     }
     found = {(m.lower(), p) for p, m, op in _operations(spec) if "404" in op.get("responses", {})}
     assert not sorted(expected - found), f"still undocumented: {sorted(expected - found)}"
