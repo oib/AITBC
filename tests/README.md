@@ -8,7 +8,7 @@ code under `apps/<app>/tests/` and are collected by the same pytest run.
 
 ```
 tests/
-├── conftest.py / conftest_sqlite.py / conftest_testcontainers.py
+├── conftest.py
 ├── unit/            # fast isolated unit tests
 ├── integration/     # cross-component tests (services may be required)
 ├── e2e/             # end-to-end flows
