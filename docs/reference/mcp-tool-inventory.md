@@ -2,12 +2,12 @@
 
 # MCP tool inventory
 
-**828 tools** across 142 modules.
+**826 tools** across 142 modules.
 
 | Kind | Tools |
 |---|---|
 | cli | 136 |
-| generated | 568 |
+| generated | 566 |
 | other | 8 |
 | rpc | 116 |
 
@@ -89,7 +89,7 @@
 | mcp-server/aitbc_mcp_cli_tools_generated_messaging.py | 23 |
 | mcp-server/aitbc_mcp_cli_tools_generated_mining.py | 4 |
 | mcp-server/aitbc_mcp_cli_tools_generated_monitor.py | 6 |
-| mcp-server/aitbc_mcp_cli_tools_generated_network.py | 10 |
+| mcp-server/aitbc_mcp_cli_tools_generated_network.py | 9 |
 | mcp-server/aitbc_mcp_cli_tools_generated_node.py | 24 |
 | mcp-server/aitbc_mcp_cli_tools_generated_operations.py | 11 |
 | mcp-server/aitbc_mcp_cli_tools_generated_oracle.py | 2 |
@@ -111,7 +111,7 @@
 | mcp-server/aitbc_mcp_cli_tools_generated_stop.py | 1 |
 | mcp-server/aitbc_mcp_cli_tools_generated_sync.py | 2 |
 | mcp-server/aitbc_mcp_cli_tools_generated_system.py | 12 |
-| mcp-server/aitbc_mcp_cli_tools_generated_trade.py | 20 |
+| mcp-server/aitbc_mcp_cli_tools_generated_trade.py | 19 |
 | mcp-server/aitbc_mcp_cli_tools_generated_transactions.py | 6 |
 | mcp-server/aitbc_mcp_cli_tools_generated_unstake.py | 1 |
 | mcp-server/aitbc_mcp_cli_tools_generated_version.py | 1 |
@@ -663,7 +663,6 @@
 | `aitbc_monitor_history` | mcp-server/aitbc_mcp_cli_tools_generated_monitor.py | generated | `aitbc monitor history` |
 | `aitbc_monitor_sweepers` | mcp-server/aitbc_mcp_cli_tools_generated_monitor.py | generated | `aitbc monitor sweepers` |
 | `aitbc_monitor_webhooks` | mcp-server/aitbc_mcp_cli_tools_generated_monitor.py | generated | `aitbc monitor webhooks` |
-| `aitbc_network_force_sync` | mcp-server/aitbc_mcp_cli_tools_generated_network.py | generated | `aitbc network force-sync` |
 | `aitbc_network_gossip` | mcp-server/aitbc_mcp_cli_tools_generated_network.py | generated | `aitbc network gossip` |
 | `aitbc_network_heartbeat` | mcp-server/aitbc_mcp_cli_tools_generated_network.py | generated | `aitbc network heartbeat` |
 | `aitbc_network_lease_status` | mcp-server/aitbc_mcp_cli_tools_generated_network.py | generated | `aitbc network lease-status` |
@@ -783,7 +782,6 @@
 | `aitbc_trade_refund` | mcp-server/aitbc_mcp_cli_tools_generated_trade.py | generated | `aitbc trade refund` |
 | `aitbc_trade_register_chain` | mcp-server/aitbc_mcp_cli_tools_generated_trade.py | generated | `aitbc trade register-chain` |
 | `aitbc_trade_search` | mcp-server/aitbc_mcp_cli_tools_generated_trade.py | generated | `aitbc trade search` |
-| `aitbc_trade_settle` | mcp-server/aitbc_mcp_cli_tools_generated_trade.py | generated | `aitbc trade settle` |
 | `aitbc_trade_settlement_status` | mcp-server/aitbc_mcp_cli_tools_generated_trade.py | generated | `aitbc trade settlement-status` |
 | `aitbc_trade_status` | mcp-server/aitbc_mcp_cli_tools_generated_trade.py | generated | `aitbc trade status` |
 | `aitbc_trade_subscription_status` | mcp-server/aitbc_mcp_cli_tools_generated_trade.py | generated | `aitbc trade subscription-status` |

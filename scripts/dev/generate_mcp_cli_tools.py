@@ -787,6 +787,41 @@ def _parse_argument(param: click.Argument, order: int, seen_names: set[str]) -> 
     }
 
 
+def _option_would_be_skipped(param: click.Option) -> bool:
+    """Mirror ``_parse_option``'s early-None conditions without emitting.
+
+    Used to detect required options the generator drops (secret values,
+    hidden flags, skip-names) — a tool missing a required CLI option can
+    never succeed (#4177).
+    """
+    if is_excluded_option(param):
+        return True
+    flag = get_flag_name(param)
+    if not flag:
+        return True
+    base = param.name.replace("-", "_") if param.name else flag.replace("-", "_")
+    return base in SKIP_OPTION_NAMES or is_secret_value_option(base) or is_secret_value_option(flag)
+
+
+def _dropped_required_names(param: click.Parameter) -> list[str]:
+    """Flag/name of a required param that yields no emitted tool parameter.
+
+    Only call for params already known to be dropped (``_parse_option`` /
+    ``_parse_argument`` returned None, or a path-scoped skip) — the
+    ``--format``/``--output`` dedup and ``*_override`` group hoisting (#2938)
+    never reach here because they leave an equivalent spelling emitted.
+    """
+    if not getattr(param, "required", False):
+        return []
+    if isinstance(param, click.Option):
+        if _option_would_be_skipped(param):
+            return [get_flag_name(param) or (param.name or "?")]
+    elif isinstance(param, click.Argument):
+        if is_secret_value_option((param.name or "").replace("-", "_")):
+            return [param.name or "?"]
+    return []
+
+
 def _choose_format_options(cmd: click.Command) -> dict[str, click.Option]:
     """Deduplicate twin --format/--output options sharing one param name.
 
@@ -905,6 +940,7 @@ def parse_command(cmd: click.Command, path: tuple[str, ...]) -> dict[str, Any]:
     seen_names: set[str] = set()
     path_skips = SKIP_OPTIONS_BY_PATH.get(path, frozenset())
     is_read_only = classify_command(path) == "read_only"
+    dropped_required: list[str] = []
 
     chosen = _choose_format_options(cmd)
     group_flags = _top_group_option_flags(path)
@@ -922,10 +958,14 @@ def parse_command(cmd: click.Command, path: tuple[str, ...]) -> dict[str, Any]:
             )
             if option is not None:
                 options.append(option)
+            else:
+                dropped_required.extend(_dropped_required_names(param))
         elif isinstance(param, click.Argument):
             argument = _parse_argument(param, i, seen_names)
             if argument is not None:
                 positional.append(argument)
+            else:
+                dropped_required.extend(_dropped_required_names(param))
 
     group_options = _group_options(path, options, seen_names)
     if is_read_only:
@@ -938,6 +978,7 @@ def parse_command(cmd: click.Command, path: tuple[str, ...]) -> dict[str, Any]:
         "options": options,
         "group_options": group_options,
         "positional": positional,
+        "dropped_required": sorted(set(dropped_required)),
         "help": (cmd.help or "").strip(),
         "callback": cmd.callback,
     }
@@ -1245,6 +1286,17 @@ def _collect_specs(mode: str, existing: set[str]) -> list[dict[str, Any]]:
 
         spec = parse_command(result["command"], path)
         spec["mode"] = classify_command(path)
+
+        # #4177: a tool that omits a required CLI option can never succeed —
+        # the dry run shows a command Click rejects and a confirmed call
+        # ends in "Missing option". Refuse to emit it; the command remains
+        # reachable through run_aitbc_cli.
+        if spec["dropped_required"]:
+            print(
+                f"skip {' '.join(path)}: required option(s) dropped by generator: " + ", ".join(spec["dropped_required"]),
+                file=sys.stderr,
+            )
+            continue
 
         if mode == "safe" and spec["mode"] != "read_only":
             continue
