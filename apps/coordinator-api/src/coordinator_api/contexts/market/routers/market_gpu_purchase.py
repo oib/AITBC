@@ -427,6 +427,16 @@ async def _buy_gpu_job_payment(
             duration_hours=duration_hours,
             end_time=end_time,
         )
+        # #4070: the prepared-job branch leaves the booking row dirty on this
+        # session (job binding, quote terms). The next request-session read —
+        # the agent-binding resolves inside _create_purchase_payment —
+        # autoflushes it, opening a write txn this session then holds until
+        # the post-payment commit. create_payment runs on a SECOND session and
+        # sqlite allows a single writer, so its pending-row commit hit
+        # "database is locked" and every agent-bound prepared-job purchase
+        # 402'd (the #2401 write-lock starvation sibling). Commit the binding
+        # now so the payment leg never sees a request-session write txn.
+        await run_in_threadpool(session.commit)
         payment, payment_id, payment_status = await _create_purchase_payment(
             session, request, booking, job, total_cost=total_cost, duration_hours=duration_hours
         )
