@@ -109,6 +109,12 @@
     display: inline-block;
 }
 
+/* #4110: swatch colours as classes — the hub CSP (style-src 'self') drops
+   inline style attributes written into markup. */
+.topo-legend-swatch--island { background: #1f6feb; }
+.topo-legend-swatch--hub { background: #8957e5; }
+.topo-legend-swatch--validator { background: #238636; }
+
 .topo-detail-grid {
     display: grid;
     /* #3964: strict label|value pairs — dt/dd are emitted alternately, so a
