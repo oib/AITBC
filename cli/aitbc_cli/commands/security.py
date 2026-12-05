@@ -199,7 +199,8 @@ def _audit_integrity() -> tuple[bool, list[str], str, bool]:
         logger = SecureAuditLogger()
         ok, issues = logger.verify_integrity()
         return ok, list(issues), target, bool(logger.log_file.exists())
-    except Exception as e:  # noqa: BLE001 - audit must report, never crash
+    # audit must report, never crash
+    except Exception as e:  # noqa: BLE001
         return False, [f"integrity check failed: {e}"], target, True
 
 

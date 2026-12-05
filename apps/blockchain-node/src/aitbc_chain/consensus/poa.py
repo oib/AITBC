@@ -52,7 +52,9 @@ from ..state.pure_state_transition import (
     compute_state_delta as compute_state_delta,
     extract_read_write_sets,
 )
-from ..state.state_root_utils import compute_state_root_full as _compute_state_root  # noqa: F401 - re-exported for sibling mixins
+
+# re-exported for sibling mixins
+from ..state.state_root_utils import compute_state_root_full as _compute_state_root  # noqa: F401
 from ..cross_chain.bridge_leaf import lock_leaf_value as lock_leaf_value, unknown_lock_leaf as unknown_lock_leaf
 from ..state.block_deltas import BlockDeltaJournal
 from ..state import side_root_shadow as side_root_shadow
@@ -171,7 +173,8 @@ def _sdk_governance_errors(tx_type: str, payload: dict[str, Any]) -> list[str] |
     try:
         from aitbc.governance.onchain import validate_governance_payload as sdk_validate
         from aitbc.governance.types import GovernanceTxType
-    except Exception:  # noqa: BLE001,S110 - SDK optional; inline validation is the fallback
+    # SDK optional; inline validation is the fallback
+    except Exception:  # noqa: BLE001,S110
         return None  # SDK not importable — use inline validation
     try:
         gov_type = GovernanceTxType(tx_type)
@@ -179,7 +182,8 @@ def _sdk_governance_errors(tx_type: str, payload: dict[str, Any]) -> list[str] |
         return None  # not a governance tx type — the inline path reports it
     try:
         return list(sdk_validate(gov_type, payload))
-    except Exception as exc:  # noqa: BLE001 - a crash inside the SDK validator
+    # a crash inside the SDK validator
+    except Exception as exc:  # noqa: BLE001
         # on this payload is a rejection, NOT a reason to fall back to the
         # weaker inline checks (#3101).
         return [f"governance payload rejected by SDK validator ({type(exc).__name__}): {exc}"]
@@ -407,7 +411,8 @@ async def _send_abandon(
         await gossip_broker.publish(abandon.abandon_topic(chain_id), stmt)
         metrics_registry.increment("vote_journal_abandon_published_total")
         logger.warning("[PROPOSE] Published abandon for %s at height %s", block_hash[:18], height)
-    except Exception as exc:  # noqa: BLE001 - best effort; the valve remains the backstop
+    # best effort; the valve remains the backstop
+    except Exception as exc:  # noqa: BLE001
         logger.warning("Abandon publish failed at height %s: %s", height, exc)
         return False
     return True
@@ -558,7 +563,8 @@ class _PoaBaseMixin:
                 self._pbft_consensus.sync_to_head(head.height)
                 # #2157: keep the view window on the clock-derived round, not on a counter that restarts at 0.
                 self._pbft_consensus.sync_view(self._proposer_round(head.timestamp, datetime.now(UTC)))
-        except Exception as exc:  # noqa: BLE001 - a head read must never stop the proposer
+        # a head read must never stop the proposer
+        except Exception as exc:  # noqa: BLE001
             self._logger.warning("PBFT head sync failed: %s", exc)
 
     def _fetch_chain_head(self) -> Block | None:

@@ -106,7 +106,8 @@ def _brand_token_symbol() -> str:
         from aitbc_agent_core import get_active_brand
 
         return get_active_brand().token_symbol
-    except Exception as e:  # noqa: BLE001 - brand package optional; default symbol fallback
+    # brand package optional; default symbol fallback
+    except Exception as e:  # noqa: BLE001
         logger.debug("brand lookup failed, using default symbol: %s", type(e).__name__)
         return "AITBC"
 
@@ -165,7 +166,8 @@ def _liquidity_stake(ctx: click.Context, address: str, stake_id: str) -> tuple[d
             if stake.get("stake_id") == stake_id:
                 return stake, True
         return None, True
-    except Exception as e:  # noqa: BLE001 - lookup failure must not block the write path
+    # lookup failure must not block the write path
+    except Exception as e:  # noqa: BLE001
         logger.debug("liquidity stake lookup failed for %s: %s", stake_id, e)
     return None, False
 
@@ -295,7 +297,8 @@ def _submit_liquidity_transaction(
     # is dead; fail loudly instead of letting the caller echo it as submitted.
     try:
         record = http_client.get(f"/rpc/transaction/{tx_hash}?chain_id={chain_id}")
-    except Exception as e:  # noqa: BLE001 - status probe is advisory; admission already succeeded
+    # status probe is advisory; admission already succeeded
+    except Exception as e:  # noqa: BLE001
         logger.debug("post-submit tx status probe failed for %s: %s", tx_hash, e)
         record = None
     if isinstance(record, dict) and record.get("status") == "rejected":
@@ -343,7 +346,8 @@ def _stake_release_preflight(
     """
     try:
         info = http_client.get(f"/rpc/staking/{address}?chain_id={chain_id}")
-    except Exception as e:  # noqa: BLE001 - lookup failure leaves the write path authoritative
+    # lookup failure leaves the write path authoritative
+    except Exception as e:  # noqa: BLE001
         logger.debug("staking info lookup failed: %s", type(e).__name__)
         return None, None
     active: dict[int, dict[str, Any]] = {}
@@ -744,7 +748,8 @@ def liquidity_stake(
         account = AITBCHTTPClient(base_url=_get_rpc_url(ctx), timeout=10).get(f"/rpc/account/{hex_address}")
         if account.get("balance") is not None:
             balance = units_to_ait(int(account["balance"]))
-    except Exception as e:  # noqa: BLE001 - balance probe failure falls back to the wallet cache
+    # balance probe failure falls back to the wallet cache
+    except Exception as e:  # noqa: BLE001
         logger.debug("chain balance probe failed: %s", type(e).__name__)
     if balance is None:
         balance = _wallet_ledger_balance(wallet_data.get("balance", 0), balance_unit=wallet_data.get("balance_unit"))

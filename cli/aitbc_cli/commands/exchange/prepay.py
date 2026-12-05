@@ -28,7 +28,9 @@ from ...utils import DECIMAL, evm_rpc, info, output, resolve_output_format, succ
 from ...utils.address import to_canonical
 from ...utils.error_handling import abort
 from ...utils.http_client import AITBCHTTPClient
-from ...utils.wallet_secret import resolve_wallet_password, wallet_password_options  # noqa: F401  (patch surface for tests)
+
+# (patch surface for tests)
+from ...utils.wallet_secret import resolve_wallet_password, wallet_password_options  # noqa: F401
 from .hub_orders import _exchange_client, _fund_wallet_address
 
 SEPOLIA_CHAIN_ID = 11155111
@@ -111,7 +113,8 @@ def _bridge_deposit_address(ctx, client) -> str:
     status: Any = None
     try:
         status = client.get("/v1/bridge/status")
-    except Exception:  # noqa: BLE001 - any transport/HTTP failure retries via the wallet daemon
+    # any transport/HTTP failure retries via the wallet daemon
+    except Exception:  # noqa: BLE001
         try:
             status = _wallet_bridge_client(ctx).get("/v1/bridge/status")
         except Exception as e:
@@ -132,7 +135,8 @@ def _addr_matches(row_value: Any, address: str) -> bool:
         return True
     try:
         return to_canonical(row_value) == to_canonical(address)
-    except Exception:  # noqa: BLE001 - non-address text simply does not match
+    # non-address text simply does not match
+    except Exception:  # noqa: BLE001
         return False
 
 

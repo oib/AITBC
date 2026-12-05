@@ -15,7 +15,9 @@ from datetime import timedelta
 import os
 from collections.abc import AsyncIterator, Collection
 from contextlib import asynccontextmanager
-from wallet_app.rpc_parse import require_account_nonce  # noqa: F401 — re-export: bridge_refund/tests resolve via this module
+
+# re-export: bridge_refund/tests resolve via this module
+from wallet_app.rpc_parse import require_account_nonce  # noqa: F401
 from wallet_app.utc_time import utc_now
 from decimal import Decimal
 from typing import Any, cast
@@ -25,8 +27,12 @@ import httpx
 from aitbc.aitbc_logging import get_logger
 from aitbc.async_tasks import create_task_with_logging
 from aitbc.network import SharedHttpClient
-from aitbc.utils import ait_to_units, resolve_secret, units_to_ait  # noqa: F401 — ait_to_units re-exported for bridge_refund/withdraw_admin via this module
-from aitbc.utils.chain_id import resolve_chain_id  # noqa: F401 — re-export: bridge_refund/tests patch monitor_env.resolve_chain_id
+
+# ait_to_units re-exported for bridge_refund/withdraw_admin via this module
+from aitbc.utils import ait_to_units, resolve_secret, units_to_ait  # noqa: F401
+
+# re-export: bridge_refund/tests patch monitor_env.resolve_chain_id
+from aitbc.utils.chain_id import resolve_chain_id  # noqa: F401
 from aitbc.crypto.signature_recovery import canonical_address
 
 from . import bridge_refund as _refund_lane
@@ -58,11 +64,13 @@ from .bridge_float_reserve import (
     ReserveUnknownError,
     _pending_eth_reserve,
 )
+
+# re-export for wdm.* readers
 from .bridge_withdraw_shared import (
-    BLOCKCHAIN_RPC_URL,  # noqa: F401 — re-export for wdm.* readers
-    ETH_NETWORK,  # noqa: F401 — re-export for wdm.* readers
+    BLOCKCHAIN_RPC_URL,  # noqa: F401
+    ETH_NETWORK,  # noqa: F401
     _MAX_PAGES_PER_POLL,
-    _NETWORK_CHAIN_IDS,  # noqa: F401 — re-export for wdm.* readers
+    _NETWORK_CHAIN_IDS,  # noqa: F401
     _OPS_ERRORS,
     _WITHDRAW_PAGE_SIZE,
     _fetch_chain_head_height,
@@ -71,7 +79,7 @@ from .bridge_withdraw_shared import (
     _receipt_status,
     _release_intent_age_seconds,
     _withdrawal_release_intent_recorded,
-    PollSkipWarner,  # noqa: F401 — re-export for wdm.* readers
+    PollSkipWarner,  # noqa: F401
     canonical_recheck_verdict,
     get_bridge_withdraw_transactions,
     is_transient_rpc_error,
@@ -463,7 +471,8 @@ async def _update_status_with_retry(
                 release_nonce=release_nonce,
                 expected_statuses=expected_statuses,
             )
-        except Exception as e:  # noqa: BLE001 - persist retry — any store failure alike
+        # persist retry — any store failure alike
+        except Exception as e:  # noqa: BLE001
             last_exc = e
             logger.error(
                 "Failed to persist withdrawal %s status %s (attempt %d/%d): %s",
@@ -1095,7 +1104,8 @@ async def _confirm_release_absence(row: dict[str, Any]) -> bool:
             if latest > int(nonce) or pending > int(nonce):
                 return False
         return True
-    except Exception as e:  # noqa: BLE001 - an unreadable second endpoint confirms nothing
+    # an unreadable second endpoint confirms nothing
+    except Exception as e:  # noqa: BLE001
         logger.warning("Second-endpoint absence check failed for %s: %s", row.get("ait_tx_hash"), redact_text(str(e)))
         return False
 
@@ -1134,7 +1144,8 @@ async def _compose_release_outcome_detail(row: dict[str, Any]) -> tuple[str, str
         if (row.get("eth_tx_hash") or row.get("release_nonce") is not None) and not await _confirm_release_absence(row):
             return "unknown", "absent_expired"
         return "not_sent", "absent_expired"
-    except Exception as e:  # noqa: BLE001 - verify containment — an unverifiable outcome is unknown, never guessed
+    # verify containment — an unverifiable outcome is unknown, never guessed
+    except Exception as e:  # noqa: BLE001
         logger.error("Release outcome verification failed for %s: %s", row.get("ait_tx_hash"), e)
         return "unknown", "verify_error"
 
@@ -1155,7 +1166,8 @@ async def _verify_release_outcome_detail(ait_tx_hash: str) -> tuple[str, str]:
     _compose_release_outcome_detail for the reason vocabulary."""
     try:
         row = get_withdrawal_by_ait_tx_hash(ait_tx_hash)
-    except Exception as e:  # noqa: BLE001 - verify containment — row unreadable means outcome unknown
+    # verify containment — row unreadable means outcome unknown
+    except Exception as e:  # noqa: BLE001
         logger.error("Could not read withdrawal %s for release verification: %s", ait_tx_hash, e)
         return "unknown", "verify_error"
     if not row:
@@ -1204,7 +1216,8 @@ async def _resolve_release_failure(ait_tx_hash: str, sender: str, gross_ait: Dec
         )
         try:
             await _update_status_with_retry(ait_tx_hash, "completed", expected_statuses=expected)
-        except Exception as persist_err:  # noqa: BLE001 - persist best-effort inside the confirmed-error path
+        # persist best-effort inside the confirmed-error path
+        except Exception as persist_err:  # noqa: BLE001
             logger.error("Could not persist completion for %s: %s", ait_tx_hash, persist_err)
     elif outcome == "not_sent":
         failed = update_withdrawal_status(ait_tx_hash, "failed", error=str(exc), expected_statuses=expected)
@@ -1325,7 +1338,8 @@ async def _resume_unfinished_releases() -> dict[str, int]:
                         reason,
                         age_txt,
                     )
-        except Exception as e:  # noqa: BLE001 - row containment — a failed resume check must not kill the pass
+        # row containment — a failed resume check must not kill the pass
+        except Exception as e:  # noqa: BLE001
             resolved["still_open"] += 1
             logger.error("Resume check failed for withdrawal %s: %s", row.get("ait_tx_hash"), e)
     return resolved
@@ -1452,7 +1466,8 @@ async def _drain_awaiting_depth(head_height: int) -> dict[str, int]:
                 continue
             try:
                 await _resolve_release_failure(ait_tx_hash, row["from_address"], Decimal(str(row["amount_ait"])), e)
-            except Exception as e2:  # noqa: BLE001 - containment: a failed drain row must not kill the pass
+            # containment: a failed drain row must not kill the pass
+            except Exception as e2:  # noqa: BLE001
                 logger.error("Post-drain release-failure resolution also failed for %s: %s", ait_tx_hash, e2)
     return drained
 
@@ -1506,7 +1521,8 @@ async def _drain_pending_releases() -> dict[str, int]:
                 continue
             try:
                 await _resolve_release_failure(row["ait_tx_hash"], row["from_address"], Decimal(str(row["amount_ait"])), e)
-            except Exception as e2:  # noqa: BLE001 - containment: a failed drain row must not kill the pass
+            # containment: a failed drain row must not kill the pass
+            except Exception as e2:  # noqa: BLE001
                 logger.error("Post-drain release-failure resolution also failed for %s: %s", row["ait_tx_hash"], e2)
     return drained
 
@@ -1539,14 +1555,16 @@ async def poll_withdrawals_once() -> dict[str, Any]:
         resume = await _resume_unfinished_releases()
         if any(resume.values()):
             logger.info("Release resume pass: %s", resume)
-    except Exception as e:  # noqa: BLE001 - resume pass containment — logged, retried next poll
+    # resume pass containment — logged, retried next poll
+    except Exception as e:  # noqa: BLE001
         logger.error("Release resume pass failed: %s", e)
 
     # F3: seal depth — never release on a tip-block withdraw. An unreadable
     # head fails closed: nothing new is processed this poll.
     try:
         head_height = await _fetch_chain_head_height()
-    except Exception as e:  # noqa: BLE001 - head fetch containment — no head, no release
+    # head fetch containment — no head, no release
+    except Exception as e:  # noqa: BLE001
         poll_log = logger.warning if is_transient_rpc_error(e) else logger.error
         poll_log("Could not fetch chain head — skipping withdraw scan this poll: %s", e)
         return {"scanned": 0, "recorded": 0, "skipped": True, "reason": f"chain head unavailable: {e}"}
@@ -1569,14 +1587,16 @@ async def _run_release_drains(head_height: int) -> None:
         drained = await _drain_awaiting_depth(head_height)
         if any(drained.values()):
             logger.info("Awaiting-depth drain: %s", drained)
-    except Exception as e:  # noqa: BLE001 - drain containment — logged, retried next poll
+    # drain containment — logged, retried next poll
+    except Exception as e:  # noqa: BLE001
         logger.error("Awaiting-depth drain failed: %s", e)
 
     try:
         pending_drained = await _drain_pending_releases()
         if any(pending_drained.values()):
             logger.info("Pending-release drain: %s", pending_drained)
-    except Exception as e:  # noqa: BLE001 - drain containment — logged, retried next poll
+    # drain containment — logged, retried next poll
+    except Exception as e:  # noqa: BLE001
         logger.error("Pending-release drain failed: %s", e)
 
 
@@ -1712,7 +1732,8 @@ async def _ledger_error_withdrawal(tx: dict[str, Any]) -> None:
         block_height = tx.get("block_height")
         try:
             priced = await _awaiting_depth_pricing(gross_ait)
-        except Exception as price_error:  # noqa: BLE001 - best-effort estimate; zero retries at promotion
+        # best-effort estimate; zero retries at promotion
+        except Exception as price_error:  # noqa: BLE001
             logger.warning("Could not price errored withdrawal %s reserve estimate: %s", ait_tx_hash, price_error)
             priced = None
         fee_ait, net_ait, amount_eth = priced or (Decimal("0"), gross_ait, Decimal("0"))
@@ -1730,7 +1751,8 @@ async def _ledger_error_withdrawal(tx: dict[str, Any]) -> None:
             ait_block_hash=tx.get("block_hash"),
         )
         logger.warning("Ledgered errored withdrawal %s as awaiting_depth for drain retry", ait_tx_hash)
-    except Exception as e:  # noqa: BLE001 - best-effort: the scan outcome is already 'error'
+    # best-effort: the scan outcome is already 'error'
+    except Exception as e:  # noqa: BLE001
         logger.warning("Could not ledger errored withdrawal %s: %s", ait_tx_hash, e)
 
 

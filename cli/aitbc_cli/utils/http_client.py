@@ -12,11 +12,18 @@ use, so the ``coordinator_api_url`` conventions stay in one place (GAP-22).
 import re
 from typing import Any
 from urllib.parse import urlparse
+# re-export
 
-from aitbc.aitbc_logging import get_logger  # noqa: F401 — re-export
-from aitbc.exceptions import NetworkError  # noqa: F401 — re-export
-from aitbc.network.client import AITBCHTTPClient  # noqa: F401 — re-export
-from aitbc.network.json_types import JSONResponse  # noqa: F401 — re-export
+from aitbc.aitbc_logging import get_logger  # noqa: F401
+
+# re-export
+from aitbc.exceptions import NetworkError  # noqa: F401
+
+# re-export
+from aitbc.network.client import AITBCHTTPClient  # noqa: F401
+
+# re-export
+from aitbc.network.json_types import JSONResponse  # noqa: F401
 
 # Constants
 KEYSTORE_DIR = "/var/lib/aitbc/keystore"

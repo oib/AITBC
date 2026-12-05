@@ -53,7 +53,8 @@ def _default_pool_hub_url() -> str:
         origin = hub_edge_origin()
         if origin:
             return f"{origin}/pool-hub"
-    except Exception as e:  # noqa: BLE001 - discovery is best-effort; falls back to default URL
+    # discovery is best-effort; falls back to default URL
+    except Exception as e:  # noqa: BLE001
         logger.debug("hub discovery failed, using default pool-hub URL: %s", type(e).__name__)
 
     return DEFAULT_POOL_HUB_URL

@@ -183,7 +183,8 @@ def get_search_service() -> OfferSearchService:
             indexed = _search_service.reindex_from_cache(get_offer_cache())
             if indexed:
                 logger.info("Search index backfilled %d offers from cache", indexed)
-        except Exception as exc:  # noqa: BLE001 - backfill is best-effort
+        # backfill is best-effort
+        except Exception as exc:  # noqa: BLE001
             logger.debug("Search index backfill skipped: %s", exc)
     return _search_service
 

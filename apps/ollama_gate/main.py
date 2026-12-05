@@ -753,7 +753,8 @@ async def _report_billing(request: Request, job: dict[str, Any], metrics: dict[s
             metrics,
             provider_address=job.get("provider_address"),
         )
-    except Exception as e:  # noqa: BLE001 - billing is best-effort
+    # billing is best-effort
+    except Exception as e:  # noqa: BLE001
         reported = False
         logger.error("ollama-gate billing report raised for job %s: %s", job.get("job_id"), e)
     if not reported:

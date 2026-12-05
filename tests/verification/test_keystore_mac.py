@@ -173,7 +173,8 @@ if __name__ == "__main__":
         try:
             fn()
             results.append((name, True))
-        except Exception:  # noqa: BLE001 - __main__ runner: any test failure is reported FAILED, never crashes the summary
+        # __main__ runner: any test failure is reported FAILED, never crashes the summary
+        except Exception:  # noqa: BLE001
             results.append((name, False))
 
     print("\n" + "=" * 40)

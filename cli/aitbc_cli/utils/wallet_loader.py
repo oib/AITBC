@@ -254,7 +254,8 @@ def _address_for_private_key(private_key: str) -> str | None:
 
         key = private_key if private_key.startswith("0x") else f"0x{private_key}"
         return cast(str, Account.from_key(key).address)
-    except Exception:  # noqa: BLE001 - derivation probe: unusable keys simply yield no address
+    # derivation probe: unusable keys simply yield no address
+    except Exception:  # noqa: BLE001
         return None
 
 

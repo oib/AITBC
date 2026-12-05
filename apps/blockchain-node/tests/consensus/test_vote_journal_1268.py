@@ -196,7 +196,8 @@ class TestJournalUnit:
         assert VoteJournal(CHAIN, path).votes_at(1, "0xv") == []
 
     def test_valve_needs_age_and_a_positive_window(self):
-        rec = VoteJournal(CHAIN, None).record  # noqa: F841 - constructed only to prove no I/O at init
+        # constructed only to prove no I/O at init
+        rec = VoteJournal(CHAIN, None).record  # noqa: F841
         v = SimpleNamespace(at=T0)
         assert valve_open(v, 300.0, now=T0 + 299) is False
         assert valve_open(v, 300.0, now=T0 + 300) is True

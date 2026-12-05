@@ -168,7 +168,8 @@ def _safe_chain_key(chain_id: str = "") -> str:
         return chain_id.strip()
     try:
         return resolve_chain_id(chain_id)
-    except Exception as e:  # noqa: BLE001 - fall back to configured default chain
+    # fall back to configured default chain
+    except Exception as e:  # noqa: BLE001
         logger.debug("chain id resolution failed: %s", type(e).__name__)
         return settings.chain_id.strip() or "default"
 
@@ -225,7 +226,8 @@ def _remove_all_quarantine_markers() -> None:
 def _quarantine_marker_exists(key: str) -> bool:
     try:
         return _quarantine_marker_path(key).is_file()
-    except Exception as e:  # noqa: BLE001 - unreadable marker path means not quarantined
+    # unreadable marker path means not quarantined
+    except Exception as e:  # noqa: BLE001
         logger.debug("quarantine marker probe failed: %s", type(e).__name__)
         return False
 
@@ -237,7 +239,8 @@ def _engine_is_memory(engine: Engine | None) -> bool:
         return False
     try:
         return engine.url.database == ":memory:"
-    except Exception as e:  # noqa: BLE001 - unresolvable engine url means not memory
+    # unresolvable engine url means not memory
+    except Exception as e:  # noqa: BLE001
         logger.debug("engine url probe failed: %s", type(e).__name__)
         return False
 
@@ -248,7 +251,8 @@ def _db_identity(key: str, engine: Engine | None = None, session: Session | None
         try:
             bind = session.get_bind()
             return f"{getattr(bind, 'url', '')}:{id(bind)}"
-        except Exception as e:  # noqa: BLE001 - fall through to registry lookup
+        # fall through to registry lookup
+        except Exception as e:  # noqa: BLE001
             logger.debug("session bind probe failed: %s", type(e).__name__)
             target = None
     if target is None:
@@ -419,7 +423,8 @@ def _probe_engine_for(key: str, engine: Engine | None, session: Session | None) 
     if isinstance(session, Session):
         try:
             bind = session.get_bind()
-        except Exception as e:  # noqa: BLE001 - unbound session has no engine to probe
+        # unbound session has no engine to probe
+        except Exception as e:  # noqa: BLE001
             logger.debug("session bind probe failed: %s", type(e).__name__)
             bind = None
         candidate = bind if isinstance(bind, Engine) else getattr(bind, "engine", None)
@@ -550,7 +555,8 @@ def verify_chain_db_integrity(
     identity = _db_identity(key, engine=target_engine, session=session)
     try:
         rows = _run_quick_check_rows(target_engine, session)
-    except Exception as exc:  # noqa: BLE001 - probe failure is recorded as a failed verdict
+    # probe failure is recorded as a failed verdict
+    except Exception as exc:  # noqa: BLE001
         return _record_integrity_verdict(
             key, identity, False, str(exc), raise_on_failure=raise_on_failure, engine=target_engine, session=session
         )
@@ -937,7 +943,8 @@ def _written_table_names(statement: Any) -> set[str]:
         return {name} if name else set()
     try:
         text_form = str(statement)
-    except Exception as e:  # noqa: BLE001 - unstringifiable statement writes nothing we can match
+    # unstringifiable statement writes nothing we can match
+    except Exception as e:  # noqa: BLE001
         logger.debug("statement stringify failed: %s", type(e).__name__)
         return set()
     match = _DML_WRITE_RE.match(text_form)
@@ -1100,7 +1107,8 @@ def _default_clause(column: Column[Any], engine: Engine) -> str:
         # anyway, so it fails here and is reported as one this cannot render.
         value = default.arg(None) if default.is_callable else default.arg  # type: ignore[arg-type]
         rendered = literal(value, column.type).compile(engine, compile_kwargs={"literal_binds": True})
-    except Exception:  # noqa: BLE001 - evaluating or compiling failed: we cannot express this
+    # evaluating or compiling failed: we cannot express this
+    except Exception:  # noqa: BLE001
         logger.warning(
             "Cannot render a DEFAULT for %s.%s; adding the column without one",
             column.table.name,

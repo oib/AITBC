@@ -145,7 +145,9 @@ class _FakeItem:
         self.path = path
         self.markers: list[object] = []
 
-    def add_marker(self, marker) -> None:  # noqa: ANN001 - takes whatever pytest.mark builds
+    # takes whatever pytest.mark builds
+
+    def add_marker(self, marker) -> None:  # noqa: ANN001
         self.markers.append(marker)
 
 

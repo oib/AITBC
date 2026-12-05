@@ -454,7 +454,8 @@ class SubscriptionClient:
                     topic=f"blocks.{self._chain_id}",
                 ).inc()
                 await self._import_block(block_data)
-        except Exception as e:  # noqa: BLE001 - pluggable gossip broker subscribe surface is untyped
+        # pluggable gossip broker subscribe surface is untyped
+        except Exception as e:  # noqa: BLE001
             logger.error(
                 "Redis subscription error: %s",
                 str(e),

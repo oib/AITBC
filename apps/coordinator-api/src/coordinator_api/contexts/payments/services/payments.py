@@ -14,9 +14,12 @@ import os
 
 from decimal import Decimal
 from typing import Any
+# (test patch target)
 
-from aitbc.network import AsyncAITBCHTTPClient  # noqa: F401  (test patch target)
-from ....config import settings  # noqa: F401  (test patch target)
+from aitbc.network import AsyncAITBCHTTPClient  # noqa: F401
+
+# (test patch target)
+from ....config import settings  # noqa: F401
 from ...infrastructure.domain.job import Job
 from .payments_funding import PaymentFundingMixin
 from .payments_helpers import (

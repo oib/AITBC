@@ -136,7 +136,8 @@ def run_shadow_check(
             derived[:14],
         )
         return out
-    except Exception as exc:  # noqa: BLE001 - shadow check never raises into the import path
+    # shadow check never raises into the import path
+    except Exception as exc:  # noqa: BLE001
         metrics_registry.increment("bridge_root_shadow_errors_total")
         try:
             log.warning(
@@ -146,6 +147,7 @@ def run_shadow_check(
                 type(exc).__name__,
                 exc,
             )
-        except Exception:  # noqa: BLE001,S110 - a broken logger must never reach the import path
+        # a broken logger must never reach the import path
+        except Exception:  # noqa: BLE001,S110
             pass
         return None

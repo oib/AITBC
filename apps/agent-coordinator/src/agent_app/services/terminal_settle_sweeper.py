@@ -224,7 +224,8 @@ class TerminalSettleSweeper:
                 expected_status=expected_status,
                 expected_settle_tx_hash=expected_settle_tx_hash,
             )
-        except Exception:  # noqa: BLE001 - the stamp is best-effort bookkeeping
+        # the stamp is best-effort bookkeeping
+        except Exception:  # noqa: BLE001
             logger.debug("Could not stamp settle probe for escrow %s", entry.escrow_id)
 
     def _mark_confirmed(
@@ -254,7 +255,8 @@ class TerminalSettleSweeper:
                 expected_status=expected_status,
                 expected_settle_tx_hash=expected_settle_tx_hash,
             )
-        except Exception:  # noqa: BLE001 - the stamp is best-effort bookkeeping
+        # the stamp is best-effort bookkeeping
+        except Exception:  # noqa: BLE001
             logger.debug("Could not confirm settle for escrow %s", entry.escrow_id)
             return
         if stamped:
@@ -305,7 +307,8 @@ class TerminalSettleSweeper:
                 tx_hash_lock=tx_hash_lock,
                 contract_id=contract_id,
             )
-        except Exception:  # noqa: BLE001 - per-entry containment: a demote failure retries next pass
+        # per-entry containment: a demote failure retries next pass
+        except Exception:  # noqa: BLE001
             counts["failed"] += 1
             logger.error("Terminal settle demote failed for escrow %s: %s", entry.escrow_id, reason)
             return
@@ -335,7 +338,8 @@ class TerminalSettleSweeper:
         """Classify the settle hash on-chain and act on proven outcomes."""
         try:
             info = client.transaction_probe(tx_hash, chain_id=entry.chain_id)
-        except Exception:  # noqa: BLE001 - per-entry containment: a probe failure retries next pass
+        # per-entry containment: a probe failure retries next pass
+        except Exception:  # noqa: BLE001
             counts["failed"] += 1
             self._stamp_probe(entry, expected_status=expected_status, expected_settle_tx_hash=tx_hash)
             return

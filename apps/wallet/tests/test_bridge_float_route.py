@@ -61,8 +61,9 @@ def _backdate(db_path: str, table: str, key_col: str, key: str, hours: float) ->
     """Move a row's released_at into the past (fixture-level — the window
     math is what is under test, not the timestamp writers)."""
     conn = sqlite3.connect(db_path)
+    # test-only fixture with literal table/column names
     conn.execute(
-        f"UPDATE {table} SET released_at = ? WHERE {key_col} = ?",  # noqa: S608 - test-only fixture with literal table/column names
+        f"UPDATE {table} SET released_at = ? WHERE {key_col} = ?",  # noqa: S608
         ((datetime.now(UTC) - timedelta(hours=hours)).isoformat(), key),
     )
     conn.commit()

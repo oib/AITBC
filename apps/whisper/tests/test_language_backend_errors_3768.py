@@ -119,5 +119,6 @@ def test_decode_error_maps_to_400_but_backend_error_stays_500():
 
 
 def test_language_codes_lazy_import():
-    codes = whisper._language_codes()  # noqa: SLF001 — empty when faster-whisper absent (test venv)
+    # empty when faster-whisper absent (test venv)
+    codes = whisper._language_codes()  # noqa: SLF001
     assert isinstance(codes, frozenset)

@@ -80,7 +80,8 @@ class NodeReadinessHeartbeat:
         while True:
             try:
                 await self._write_once()
-            except Exception as exc:  # noqa: BLE001 - heartbeat must never die
+            # heartbeat must never die
+            except Exception as exc:  # noqa: BLE001
                 logger.warning("readiness heartbeat write failed: %s", exc)
             await asyncio.sleep(self._interval)
 
@@ -89,7 +90,8 @@ class NodeReadinessHeartbeat:
         for name, probe in self._probes.items():
             try:
                 components[name] = await asyncio.wait_for(probe(), timeout=5.0)
-            except Exception as exc:  # noqa: BLE001 - probe failure = not ok
+            # probe failure = not ok
+            except Exception as exc:  # noqa: BLE001
                 components[name] = {"ok": False, "detail": f"probe raised: {exc}"}
         ready = all(bool(c.get("ok")) for c in components.values()) if components else True
         payload = {

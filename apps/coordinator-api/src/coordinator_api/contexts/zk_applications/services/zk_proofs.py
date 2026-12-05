@@ -176,7 +176,8 @@ async def _run_node(script_file: str, *, timeout: float, cwd: str | None = None)
             raise
         return int(proc.returncode if proc.returncode is not None else -1), stdout, stderr
     finally:
-        sem.release()  # noqa: unawaited-async  (asyncio.Semaphore.release is synchronous)
+        # (asyncio.Semaphore.release is synchronous)
+        sem.release()  # noqa: unawaited-async
 
 
 def snarkjs_available() -> bool:

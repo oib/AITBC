@@ -162,7 +162,8 @@ class _LazyRedisCache:
                     redis_url=os.getenv("REDIS_URL", "redis://localhost:6379/0"),
                     default_ttl=30,
                 )
-            except Exception:  # noqa: BLE001 - cache is optional; failure means no cache
+            # cache is optional; failure means no cache
+            except Exception:  # noqa: BLE001
                 self._failed = True
                 return None
         return self._inner
@@ -581,7 +582,8 @@ class StateTransition(_ValidationMixin, _ApplyMixin, _HandlerMixin):
                     result = self.apply_transaction(session, chain_id, tx_data, tx_hash, block_version=block_version, **kwargs)
             else:
                 result = self.apply_transaction(session, chain_id, tx_data, tx_hash, block_version=block_version, **kwargs)
-        except Exception:  # noqa: BLE001 - any apply failure must roll back to the savepoint before re-raise
+        # any apply failure must roll back to the savepoint before re-raise
+        except Exception:  # noqa: BLE001
             savepoint.rollback()
             raise
         if not result[0]:

@@ -460,7 +460,8 @@ def _recover_proof_signer(claimed: str, message: str, signature: str, problems: 
     Account, encode_defunct = _proof_modules()
     try:
         recovered = Account.recover_message(encode_defunct(text=message), signature=signature)
-    except Exception as exc:  # noqa: BLE001 - unrecoverable signature reports FAIL
+    # unrecoverable signature reports FAIL
+    except Exception as exc:  # noqa: BLE001
         problems.append(f"treasury-proof.signature: unrecoverable: {exc}")
         return None
     if recovered.lower() != claimed.lower():

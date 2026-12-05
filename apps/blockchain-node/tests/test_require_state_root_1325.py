@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from aitbc_chain.config import settings
 from aitbc_chain.sync import ChainSync
+# pytest fixture re-export
 
 from .test_importer_recipient_precreation import (
     ADDR_A,
@@ -12,7 +13,7 @@ from .test_importer_recipient_precreation import (
     _block,
     _proposer_roots,
     _signed_tx,
-    fixture_db,  # noqa: F401 - pytest fixture re-export
+    fixture_db,  # noqa: F401
 )
 
 

@@ -129,8 +129,9 @@ class SwarmCoordinator(Agent):
 
                 # Update activity timestamp
                 swarm_config["last_activity"] = datetime.now(UTC).isoformat()
+            # background participation loop must survive any single-cycle failure
 
-            except Exception as e:  # noqa: BLE001 - background participation loop must survive any single-cycle failure
+            except Exception as e:  # noqa: BLE001
                 logger.error("Swarm participation error for %s: %s", swarm_id, e)
 
             # Wait before next participation cycle

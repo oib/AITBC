@@ -88,8 +88,9 @@ async def test_connect_gossip_shuts_down_stale_broker(subscriber_cls, monkeypatc
     """Replacing a live broker on reconnect must not leak it."""
     stale_broker = AsyncMock()
     created: list[object] = []
+    # signature parity with GossipBroker
 
-    def _factory(backend):  # noqa: ARG001 - signature parity with GossipBroker
+    def _factory(backend):  # noqa: ARG001
         broker = AsyncMock()
         broker.subscribe = AsyncMock(return_value=object())
         created.append(broker)

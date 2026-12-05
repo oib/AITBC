@@ -96,7 +96,8 @@ async def _token_is_revoked(token: str) -> bool:
         return False
     try:
         return bool(await run_in_threadpool(check, token))
-    except Exception as exc:  # noqa: BLE001 - fail closed on any store failure (see docstring)
+    # fail closed on any store failure (see docstring)
+    except Exception as exc:  # noqa: BLE001
         logger.error("Token revocation store unavailable, rejecting token: %s", exc)
         return True
 
@@ -321,7 +322,8 @@ class RateLimiter:
             self.redis_client = redis.from_url(self.redis_url, decode_responses=True)
             self.redis_client.ping()
             logger.info("RateLimiter connected to Redis")
-        except Exception as e:  # noqa: BLE001 - fail-safe: any redis import/connect failure falls back to in-memory
+        # fail-safe: any redis import/connect failure falls back to in-memory
+        except Exception as e:  # noqa: BLE001
             logger.warning("Redis unavailable, falling back to in-memory rate limiting: %s", e)
             self.redis_client = None
 
@@ -340,8 +342,10 @@ class RateLimiter:
             self.redis_client.zremrangebyscore(key, 0, current_time - window_seconds)
             current_count = self.redis_client.zcard(key)
             if current_count < max_requests:
-                self.redis_client.zadd(key, {str(current_time): current_time})  # noqa: unawaited-async  # sync redis client
-                self.redis_client.expire(key, window_seconds)  # noqa: unawaited-async  # sync redis client
+                # sync redis client
+                self.redis_client.zadd(key, {str(current_time): current_time})  # noqa: unawaited-async
+                # sync redis client
+                self.redis_client.expire(key, window_seconds)  # noqa: unawaited-async
                 return {
                     "allowed": True,
                     "remaining": max_requests - current_count - 1,
@@ -354,7 +358,8 @@ class RateLimiter:
                 else:
                     reset_time = current_time + window_seconds
                 return {"allowed": False, "remaining": 0, "reset_time": reset_time}
-        except Exception as e:  # noqa: BLE001 - fail-safe: any redis op/shape failure falls back to in-memory
+        # fail-safe: any redis op/shape failure falls back to in-memory
+        except Exception as e:  # noqa: BLE001
             logger.error("Redis rate limiting error, falling back to in-memory: %s", e)
             return await self._is_allowed_memory(user_id, user_role, current_time, max_requests, window_seconds)
 

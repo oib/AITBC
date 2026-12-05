@@ -178,7 +178,8 @@ def test_same_named_handlers_get_distinct_limiters_3112() -> None:
     from aitbc import rate_limiting as rl
 
     def make(module: str):
-        async def handler() -> None:  # noqa: ARG001 - decorated stand-in
+        # decorated stand-in
+        async def handler() -> None:  # noqa: ARG001
             return None
 
         handler.__name__ = "discover_agents"

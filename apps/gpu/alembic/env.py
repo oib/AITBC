@@ -19,9 +19,10 @@ from logging.config import fileConfig
 
 from alembic import context
 from sqlalchemy import engine_from_config, pool
+# (registers the tables)
 
 
-from gpu_service.domain import gpu_market  # noqa: E402,F401  (registers the tables)
+from gpu_service.domain import gpu_market  # noqa: E402,F401
 from gpu_service.domain.base import gpu_metadata  # noqa: E402
 
 config = context.config

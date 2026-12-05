@@ -27,5 +27,6 @@ def service_version() -> str:
     try:
         data = tomllib.loads(_PYPROJECT.read_text())
         return str(data["tool"]["poetry"]["version"])
-    except Exception:  # noqa: BLE001 - a missing/unreadable pyproject must not break startup
+    # a missing/unreadable pyproject must not break startup
+    except Exception:  # noqa: BLE001
         return "unknown"

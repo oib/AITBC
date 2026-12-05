@@ -264,7 +264,8 @@ def handle_cli_error(func: Callable) -> Callable:
         except KeyboardInterrupt:
             warning("\nOperation cancelled by user")
             sys.exit(130)
-        except Exception as e:  # noqa: BLE001 - decorator boundary: any failure becomes exit 1
+        # decorator boundary: any failure becomes exit 1
+        except Exception as e:  # noqa: BLE001
             error(f"Unexpected error: {e}")
             sys.exit(1)
 
@@ -292,7 +293,8 @@ def handle_async_cli_error(func: Callable) -> Callable:
         except KeyboardInterrupt:
             warning("\nOperation cancelled by user")
             sys.exit(130)
-        except Exception as e:  # noqa: BLE001 - decorator boundary: any failure becomes exit 1
+        # decorator boundary: any failure becomes exit 1
+        except Exception as e:  # noqa: BLE001
             error(f"Unexpected error: {e}")
             sys.exit(1)
 
@@ -319,7 +321,8 @@ def safe_execute(
     """
     try:
         return operation()
-    except Exception as e:  # noqa: BLE001 - generic helper boundary; raise_on_error re-raises unchanged
+    # generic helper boundary; raise_on_error re-raises unchanged
+    except Exception as e:  # noqa: BLE001
         if raise_on_error:
             raise
         error(f"{error_message}: {e}")

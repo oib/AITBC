@@ -63,7 +63,8 @@ class _EvidenceMixin(_V9Mixin):
                 attestations=rec["attestations"],
                 **extra,
             )
-        except Exception as e:  # noqa: BLE001 - evidence is advisory; never break the listener
+        # evidence is advisory; never break the listener
+        except Exception as e:  # noqa: BLE001
             metrics_registry.increment("equivocation_ingest_record_failed_total")
             logger.warning("Failed to record replicated equivocation evidence: %s", e)
             return outcome
@@ -223,7 +224,8 @@ class _EvidenceMixin(_V9Mixin):
                 del self._abandoned_heights[h]
             for key in [k for k in self._abandoned_rounds if k[0] < max_h - 64]:
                 del self._abandoned_rounds[key]
-        except Exception as e:  # noqa: BLE001 - a read failure degrades to the pre-#1963 memory-only behavior
+        # a read failure degrades to the pre-#1963 memory-only behavior
+        except Exception as e:  # noqa: BLE001
             logger.warning("Failed to load abandoned-release records for %s: %s", self._chain_id, e)
 
     def _persist_abandoned_releases(self) -> None:
@@ -257,7 +259,8 @@ class _EvidenceMixin(_V9Mixin):
             payload = json.dumps({"version": 1, "chain_id": self._chain_id, "records": records})
             # #3137: pid-unique tmp — restart overlap must not share a staging file.
             atomic_write_text(path, payload, fsync=True)
-        except Exception as e:  # noqa: BLE001 - best-effort index; the release stands either way
+        # best-effort index; the release stands either way
+        except Exception as e:  # noqa: BLE001
             metrics_registry.increment("vote_journal_abandon_persist_failed_total")
             logger.warning("Abandoned-release index not persisted for %s: %s", self._chain_id, e)
 
@@ -375,7 +378,8 @@ class _EvidenceMixin(_V9Mixin):
         if drop:
             try:
                 self._persist_round_locks()
-            except Exception as exc:  # noqa: BLE001 - a stale lock on disk is the conservative side
+            # a stale lock on disk is the conservative side
+            except Exception as exc:  # noqa: BLE001
                 logger.warning("Round lock release not persisted at height %s: %s", height, exc)
             released += len(drop)
         return released
@@ -516,7 +520,8 @@ class _EvidenceMixin(_V9Mixin):
             from .multi_validator_poa import get_consensus
 
             stake = get_consensus(self._chain_id)._accused_stake(validator)
-        except Exception as e:  # noqa: BLE001 - no consensus for this chain -> legacy None
+        # no consensus for this chain -> legacy None
+        except Exception as e:  # noqa: BLE001
             logger.debug("accused stake unavailable for %s: %s", validator, type(e).__name__)
             return {}
         return {"accused_stake": stake} if stake is not None else {}
@@ -530,7 +535,8 @@ class _EvidenceMixin(_V9Mixin):
                 from .multi_validator_poa import get_consensus
 
                 return get_consensus(self._chain_id)
-            except Exception as e:  # noqa: BLE001 - multi-validator consensus optional
+            # multi-validator consensus optional
+            except Exception as e:  # noqa: BLE001
                 logger.debug("multi-validator consensus unavailable: %s", type(e).__name__)
         return slashing_manager
 
@@ -680,7 +686,8 @@ class _EvidenceMixin(_V9Mixin):
                 if attestations is not None and justification is None:
                     try:
                         self._emit_evidence(canon, height, request_round, prior_hash, block_hash, attestations)
-                    except Exception as e:  # noqa: BLE001 - replication is best effort
+                    # replication is best effort
+                    except Exception as e:  # noqa: BLE001
                         logger.warning("Failed to emit equivocation evidence for %s: %s", canon, e)
         if defer_save and recorded:
             self._schedule_deferred_state_save(recorder)
@@ -713,7 +720,8 @@ class _EvidenceMixin(_V9Mixin):
         for attempt in range(attempts):
             try:
                 ok = await asyncio.to_thread(save)
-            except Exception as e:  # noqa: BLE001 - never let evidence persistence kill the task silently
+            # never let evidence persistence kill the task silently
+            except Exception as e:  # noqa: BLE001
                 logger.warning("Deferred consensus state save raised: %s", e)
                 ok = False
             if ok is not False:

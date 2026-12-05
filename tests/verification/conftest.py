@@ -108,9 +108,10 @@ DEFAULT_PROPOSER_PRIVATE_KEY = "0x" + "1" * 64
 
 #: DB file for the default local chain.
 DEFAULT_CHAIN_DB = Path("/var/lib/aitbc/data") / DEFAULT_CHAIN_ID / "chain.db"
+# pytest hands us its own path type
 
 
-def _is_in_this_directory(path) -> bool:  # noqa: ANN001 - pytest hands us its own path type
+def _is_in_this_directory(path) -> bool:  # noqa: ANN001
     """Whether the item lives under ``tests/verification/``."""
     try:
         resolved = Path(str(path)).resolve()
@@ -119,7 +120,10 @@ def _is_in_this_directory(path) -> bool:  # noqa: ANN001 - pytest hands us its o
     return resolved == GATED_DIR or GATED_DIR in resolved.parents
 
 
-def _names_production_host(path) -> bool:  # noqa: ANN001 - pytest hands us its own path type
+# pytest hands us its own path type
+
+
+def _names_production_host(path) -> bool:  # noqa: ANN001
     """Whether this file's source mentions a deployment host at all."""
     try:
         return PRODUCTION_HOST_RE.search(path.read_text(encoding="utf-8", errors="ignore")) is not None
@@ -169,7 +173,10 @@ def _inject_rpc_api_key(monkeypatch):
         monkeypatch.setattr(requests, method, _wrapped)
 
 
-def _sends_http_writes(path) -> bool:  # noqa: ANN001 - pytest hands us its own path type
+# pytest hands us its own path type
+
+
+def _sends_http_writes(path) -> bool:  # noqa: ANN001
     """Whether this file's source issues an HTTP write of any kind.
 
     This is the predicate that actually matters: a module that POSTs blocks, jobs or miner

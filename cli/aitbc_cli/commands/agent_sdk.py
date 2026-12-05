@@ -1436,7 +1436,8 @@ try:
         """Search remote agents by capability, type, and minimum health score."""
         coordinator_url = resolve_coordinator_url(coordinator_url)
         try:
-            import requests  # noqa: F401  (bound for the except clause below)
+            # (bound for the except clause below)
+            import requests  # noqa: F401
 
             # Sign per request (#3425): a signed header set authenticates
             # exactly one method/path/body — the probe and the discover POST

@@ -300,7 +300,8 @@ def execute_job_with_vllm(job_id, prompt, model):
             "tokens_processed": len(outputs[0].outputs[0].token_ids),
             "execution_time": execution_time,
         }
-    except Exception as e:  # noqa: BLE001 - vLLM inference surface is untyped; any failure is re-raised as a vLLM error
+    # vLLM inference surface is untyped; any failure is re-raised as a vLLM error
+    except Exception as e:  # noqa: BLE001
         raise Exception(f"vLLM error: {e}") from e
 
 
@@ -368,8 +369,9 @@ def execute_job(job, available_models, backend):
             logger.error("Unsupported job type: %s", payload.get("type"))
             submit_result(job_id, {"result": {"status": "failed", "error": f"Unsupported job type: {payload.get('type')}"}})
             return False
+    # inference helpers signal failure with plain Exception; every job failure must be reported via submit_result
 
-    except Exception as e:  # noqa: BLE001 - inference helpers signal failure with plain Exception; every job failure must be reported via submit_result
+    except Exception as e:  # noqa: BLE001
         logger.error("Job execution error: %s", e)
         submit_result(job_id, {"result": {"status": "failed", "error": str(e)}})
         return False
@@ -493,7 +495,8 @@ def _run_loop(models: list[str], backend: str) -> None:
 
     except KeyboardInterrupt:
         logger.info("Shutting down miner...")
-    except Exception as e:  # noqa: BLE001 - top-level miner loop boundary: log and exit non-zero on any fatal error
+    # top-level miner loop boundary: log and exit non-zero on any fatal error
+    except Exception as e:  # noqa: BLE001
         logger.error("Error in main loop: %s", e)
         sys.exit(1)
 

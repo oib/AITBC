@@ -208,7 +208,8 @@ class ZkRefundSweeper:
         counts = {"candidates": 0, "parked": 0, "failed": 0, "skipped": 0}
         locked = False
         try:
-            self._sweep_lock.acquire(timeout=0.05)  # noqa: unawaited-async — sync filelock.FileLock
+            # sync filelock.FileLock
+            self._sweep_lock.acquire(timeout=0.05)  # noqa: unawaited-async
             locked = True
         except filelock.Timeout:
             logger.debug("ZK escrow sweep skipped: another worker holds the sweep lock")
@@ -223,7 +224,8 @@ class ZkRefundSweeper:
             return await self._run_sweep(counts)
         finally:
             if locked:
-                self._sweep_lock.release()  # noqa: unawaited-async — sync filelock.FileLock
+                # sync filelock.FileLock
+                self._sweep_lock.release()  # noqa: unawaited-async
 
     def _park_for_operator_review(self, session: Any, job: Job, payment: JobPayment) -> bool:
         """Move a gate-failed escrow to ``settlement_failed`` — held, not refunded.
@@ -264,7 +266,8 @@ class ZkRefundSweeper:
             .execution_options(synchronize_session=False)
         )
         if getattr(claim, "rowcount", 0) != 1:
-            session.rollback()  # noqa: unawaited-async — sync Session (sqlmodel)
+            # sync Session (sqlmodel)
+            session.rollback()  # noqa: unawaited-async
             logger.info(
                 "Job %s ZK park skipped: payment %s already moved out of the held set",
                 job.id,
@@ -295,7 +298,8 @@ class ZkRefundSweeper:
                         counts["parked"] += 1
                 except _OPS_ERRORS as e:
                     counts["failed"] += 1
-                    session.rollback()  # noqa: unawaited-async — sync Session (sqlmodel)
+                    # sync Session (sqlmodel)
+                    session.rollback()  # noqa: unawaited-async
                     logger.error("ZK escrow sweep failed to park job %s: %s", job.id, e)
         logger.debug(
             "ZK escrow sweep complete: candidates=%s parked=%s failed=%s",

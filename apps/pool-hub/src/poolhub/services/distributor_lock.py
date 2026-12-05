@@ -74,7 +74,8 @@ class RewardDistributorLock:
         try:
             result = await conn.execute(text("SELECT pg_try_advisory_lock(:key)"), {"key": _LOCK_KEY})
             acquired = bool(result.scalar())
-        except Exception:  # noqa: BLE001 - any probe failure must close the conn and propagate; caller decides
+        # any probe failure must close the conn and propagate; caller decides
+        except Exception:  # noqa: BLE001
             await conn.close()
             raise
         if not acquired:
@@ -95,11 +96,13 @@ class RewardDistributorLock:
             if conn is not None:
                 try:
                     await conn.execute(text("SELECT pg_advisory_unlock(:key)"), {"key": _LOCK_KEY})
-                except Exception:  # noqa: BLE001 - unlock failure still closes the conn, which releases the lock anyway
+                # unlock failure still closes the conn, which releases the lock anyway
+                except Exception:  # noqa: BLE001
                     logger.warning("reward distributor advisory unlock failed; closing connection", exc_info=True)
                 await conn.close()
         else:
-            _process_lock.release()  # noqa: unawaited-async - asyncio.Lock.release() is synchronous
+            # asyncio.Lock.release() is synchronous
+            _process_lock.release()  # noqa: unawaited-async
 
 
 @asynccontextmanager

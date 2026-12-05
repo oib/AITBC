@@ -206,8 +206,9 @@ class P2PDiscovery:
             # Wait for response
             response_data = await reader.read(4096)
             response = json.loads(response_data.decode())
+            # asyncio.StreamWriter.close() is synchronous
 
-            writer.close()  # noqa: unawaited-async — asyncio.StreamWriter.close() is synchronous
+            writer.close()  # noqa: unawaited-async
             await writer.wait_closed()
 
             # Process response
@@ -348,8 +349,9 @@ class P2PDiscovery:
             response_data = json.dumps(response).encode()
             writer.write(response_data)
             await writer.drain()
+            # asyncio.StreamWriter.close() is synchronous
 
-            writer.close()  # noqa: unawaited-async — asyncio.StreamWriter.close() is synchronous
+            writer.close()  # noqa: unawaited-async
             await writer.wait_closed()
 
         except (OSError, ValueError, TypeError, RuntimeError, AttributeError, LookupError) as e:
@@ -358,7 +360,8 @@ class P2PDiscovery:
     async def _process_discovery_message(self, message: dict[str, Any]) -> dict[str, Any]:
         """Process incoming discovery message"""
         message_type = message.get("message_type")
-        message.get("node_id")  # noqa: unawaited-async — dict.get() is synchronous
+        # dict.get() is synchronous
+        message.get("node_id")  # noqa: unawaited-async
 
         public_addr = self.public_endpoint[0] if self.public_endpoint else None
         public_port = self.public_endpoint[1] if self.public_endpoint else None

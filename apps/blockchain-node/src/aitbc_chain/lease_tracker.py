@@ -346,7 +346,8 @@ class LeaseTracker:
                 await self.cleanup_expired_leases()
             except asyncio.CancelledError:
                 break
-            except Exception as e:  # noqa: BLE001 - cleanup loop must survive any per-tick failure
+            # cleanup loop must survive any per-tick failure
+            except Exception as e:  # noqa: BLE001
                 logger.error("Lease cleanup error: %s", e)
 
     async def cleanup_expired_leases(self) -> int:

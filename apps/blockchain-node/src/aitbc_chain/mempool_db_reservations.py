@@ -46,7 +46,8 @@ class _DbReservationMixin:
                 ),
                 {"chain_id": chain_id, "now": now},
             ).all()
-        except Exception as e:  # noqa: BLE001 - pre-migration DB has no reservation table
+        # pre-migration DB has no reservation table
+        except Exception as e:  # noqa: BLE001
             logger.debug("mempool reservation probe failed: %s", type(e).__name__)
             # Pre-migration database without the reservation table — nothing
             # is reserved, so every deleter keeps baseline behavior.

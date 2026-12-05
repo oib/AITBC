@@ -72,7 +72,8 @@ class BridgeFinalityMixin(BridgeBase):
             db_path = settings.get_db_path(chain_id)
             lock_path = Path(f"{db_path}.bridge-writer.lock")
             fd = os.open(lock_path, os.O_RDWR | os.O_CREAT, 0o644)
-        except Exception as e:  # noqa: BLE001 - fail-open by design: mirror is a derived cache
+        # fail-open by design: mirror is a derived cache
+        except Exception as e:  # noqa: BLE001
             logger.debug("bridge writer lock unavailable, running unlocked: %s", type(e).__name__)
             # Unresolvable path or unwritable dir: the mirror is a derived
             # cache — run unlocked rather than skip syncing entirely.
@@ -110,7 +111,8 @@ class BridgeFinalityMixin(BridgeBase):
         while True:
             try:
                 return fn()
-            except Exception as exc:  # noqa: BLE001 - inspect-and-reraise: any lock-shaped error must retry regardless of which driver wrapped it
+            # inspect-and-reraise: any lock-shaped error must retry regardless of which driver wrapped it
+            except Exception as exc:  # noqa: BLE001
                 if not self._is_sqlite_lock_error(exc):
                     raise
                 attempt += 1

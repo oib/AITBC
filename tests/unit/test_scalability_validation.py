@@ -24,7 +24,8 @@ def _load():
 
 
 class _Health(BaseHTTPRequestHandler):
-    def do_GET(self):  # noqa: N802 - stdlib handler name
+    # stdlib handler name
+    def do_GET(self):  # noqa: N802
         self.send_response(200)
         self.end_headers()
         self.wfile.write(b"ok")

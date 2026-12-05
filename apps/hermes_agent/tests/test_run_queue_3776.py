@@ -31,7 +31,8 @@ def test_over_cap_run_gets_503_with_retry_after(monkeypatch):
         try:
             await hermes.run_hermes(hermes.HermesRunRequest(prompt="x"), None)
             return None
-        except Exception as exc:  # noqa: BLE001 — assert on the type below
+        # assert on the type below
+        except Exception as exc:  # noqa: BLE001
             return exc
         finally:
             for _ in range(hermes._HERMES_RUN_MAX_CONCURRENT):  # noqa: SLF001

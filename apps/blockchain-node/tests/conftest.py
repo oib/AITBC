@@ -31,7 +31,9 @@ os.environ.setdefault("AITBC_CHAIN_ENV_FILE", "")
 from aitbc.testing.endpoint_probe import url_reachable
 from aitbc_chain.config import settings
 from aitbc_chain.metadata import chain_metadata
-from aitbc_chain.models import Block, Receipt, Transaction  # noqa: F401 - ensure models imported for metadata
+
+# ensure models imported for metadata
+from aitbc_chain.models import Block, Receipt, Transaction  # noqa: F401
 from sqlalchemy.pool import StaticPool
 from sqlmodel import create_engine
 

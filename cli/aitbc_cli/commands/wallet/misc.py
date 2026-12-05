@@ -186,7 +186,8 @@ def _onchain_liquidity_totals(wallet_data: dict, liquidity) -> tuple[_Decimal, _
                     pending_liquidity += _rewards_decimal(s.get("rewards_pending_ait", 0))
                 if s.get("status") == "withdrawn":
                     liq_rewards += _rewards_decimal(s.get("rewards", 0))
-    except Exception as e:  # noqa: BLE001 - node/endpoint/config failures all fall back to the local cache
+    # node/endpoint/config failures all fall back to the local cache
+    except Exception as e:  # noqa: BLE001
         logger.debug("on-chain liquidity lookup failed, using local cache: %s", type(e).__name__)
         for r in liquidity:
             if r.get("status") == "active":

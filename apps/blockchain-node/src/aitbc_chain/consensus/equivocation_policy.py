@@ -165,14 +165,16 @@ def justified_unlock(payload: dict[str, Any], uc_ctx: UcApplyContext | None = No
     if uc_ctx is not None and kind == "uc":
         try:
             return _uc_justified(payload, justification, uc_ctx)
-        except Exception:  # noqa: BLE001 - fail closed: a broken proof never excuses
+        # fail closed: a broken proof never excuses
+        except Exception:  # noqa: BLE001
             return False
     verifier = UNLOCK_PROOF_VERIFIERS.get(kind) if isinstance(kind, str) else None
     if verifier is None:
         return False
     try:
         return verifier(justification) is True
-    except Exception:  # noqa: BLE001 - a broken proof must never excuse an equivocation
+    # a broken proof must never excuse an equivocation
+    except Exception:  # noqa: BLE001
         return False
 
 

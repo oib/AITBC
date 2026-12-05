@@ -125,7 +125,8 @@ class EthereumRPCClient:
                     if expected is not None:
                         try:
                             actual = int(w3.eth.chain_id)
-                        except Exception:  # noqa: BLE001 - unreadable chain id cannot be proven a mismatch
+                        # unreadable chain id cannot be proven a mismatch
+                        except Exception:  # noqa: BLE001
                             actual = None
                         if actual is not None and actual != expected:
                             logger.debug(
@@ -139,7 +140,8 @@ class EthereumRPCClient:
                     self._connected_url = url
                     logger.info("Connected to Ethereum RPC: url=%s network=%s", redact_url(url), self.config.network)
                     return w3
-            except Exception as e:  # noqa: BLE001 - provider error types vary across web3 HTTP backends (httpx/requests); every endpoint must be tried
+            # provider error types vary across web3 HTTP backends (httpx/requests); every endpoint must be tried
+            except Exception as e:  # noqa: BLE001
                 # Provider errors (httpx/requests) can re-embed the request URL —
                 # the key — in their text, so redact inside the message too.
                 logger.debug("RPC endpoint failed: url=%s error=%s", redact_url(url), redact_text(str(e)))
@@ -155,7 +157,8 @@ class EthereumRPCClient:
         """Check if connected to Ethereum node."""
         try:
             return bool(self._get_web3().is_connected())
-        except Exception as e:  # noqa: BLE001 - connectivity probe reports False on any failure
+        # connectivity probe reports False on any failure
+        except Exception as e:  # noqa: BLE001
             logger.debug("ethereum is_connected probe failed: %s", type(e).__name__)
             return False
 
@@ -215,7 +218,8 @@ class EthereumRPCClient:
                 "gas": tx.gas,
                 "gas_price": tx.gasPrice,
             }
-        except Exception as e:  # noqa: BLE001 - absent/failed lookup reports None
+        # absent/failed lookup reports None
+        except Exception as e:  # noqa: BLE001
             logger.debug("get_transaction(%s) failed: %s", tx_hash, type(e).__name__)
             return None
 
@@ -259,7 +263,8 @@ class EthereumRPCClient:
                 "log_entries": log_entries,
                 "logs": len(receipt.logs),
             }
-        except Exception as e:  # noqa: BLE001 - absent/failed lookup reports None
+        # absent/failed lookup reports None
+        except Exception as e:  # noqa: BLE001
             logger.debug("get_transaction_receipt(%s) failed: %s", tx_hash, type(e).__name__)
             return None
 
@@ -404,7 +409,8 @@ class EthereumRPCClient:
                 "latest_block": block,
                 "gas_price_gwei": gas["gwei"],
             }
-        except Exception as e:  # noqa: BLE001 - health endpoint reports disconnected on any failure
+        # health endpoint reports disconnected on any failure
+        except Exception as e:  # noqa: BLE001
             # Provider errors can re-embed the request URL — the key — in
             # their text, so the message goes through the same redaction the
             # connect loop uses.

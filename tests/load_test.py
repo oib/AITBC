@@ -49,6 +49,7 @@ class AITBCUser(HttpUser):  # type: ignore[misc,valid-type]
                     "chain_id": "ait-mainnet",
                 },
             )
-        except Exception:  # noqa: BLE001,S110 - documented probe: endpoint availability is the assertion
+        # documented probe: endpoint availability is the assertion
+        except Exception:  # noqa: BLE001,S110
             # Expected to fail due to invalid signature, but tests endpoint availability
             pass

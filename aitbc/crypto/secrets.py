@@ -95,7 +95,8 @@ class SecretManager:
             encrypted = secret_data["encrypted_value"]
             decrypted = self.fernet.decrypt(encrypted.encode("utf-8"))
             return decrypted.decode("utf-8")
-        except Exception as e:  # noqa: BLE001 - undecryptable/expired secret reads as absent
+        # undecryptable/expired secret reads as absent
+        except Exception as e:  # noqa: BLE001
             logger.debug("secret %r decrypt failed: %s", key, type(e).__name__)
             return None
 
@@ -225,7 +226,8 @@ class SecretManager:
                 self.fernet = new_fernet
                 self.secrets = reencrypted_secrets
             return True
-        except Exception as e:  # noqa: BLE001 - rotation boundary: report failure, keep old key
+        # rotation boundary: report failure, keep old key
+        except Exception as e:  # noqa: BLE001
             logger.warning("encryption key rotation failed: %s", type(e).__name__)
             return False
 

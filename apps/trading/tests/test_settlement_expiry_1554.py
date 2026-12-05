@@ -16,11 +16,15 @@ from sqlalchemy.ext.asyncio import AsyncSession, create_async_engine
 async def db_session():
     """In-memory SQLite async session with all trading tables."""
     from trading_service.domain.base import trading_metadata
-    from trading_service.domain.inter_chain import (  # noqa: F401 — register tables
+
+    # register tables
+    from trading_service.domain.inter_chain import (  # noqa: F401
         InterChainTrade,
         IslandRegistryEntry,
     )
-    from trading_service.domain.trading import (  # noqa: F401 — register tables
+
+    # register tables
+    from trading_service.domain.trading import (  # noqa: F401
         TradeAgreement,
         TradeMatch,
         TradeNegotiation,

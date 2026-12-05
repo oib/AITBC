@@ -230,7 +230,8 @@ class ForkResolutionMixin(SyncBase):
         session.flush()
         try:
             result = self._append_block(session, block_data, transactions)
-        except Exception as exc:  # noqa: BLE001 - must-run rollback + rival-fork metrics boundary
+        # must-run rollback + rival-fork metrics boundary
+        except Exception as exc:  # noqa: BLE001
             session.rollback()
             logger.exception("Rival fork block failed to append at height %s", fork_height)
             metrics_registry.increment("sync_fork_invalid_rival_total")

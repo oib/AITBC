@@ -13,8 +13,9 @@ import json
 from unittest.mock import AsyncMock
 
 import pytest
+# (helpers/fixtures reused)
 
-from tests import test_phase_c_auth as _tpc  # noqa: F401  (helpers/fixtures reused)
+from tests import test_phase_c_auth as _tpc  # noqa: F401
 from tests.test_phase_c_auth import (  # noqa: F401
     ACCOUNT,
     _register_bound,

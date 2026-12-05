@@ -326,7 +326,8 @@ async def _cmd_inspect(db: Any, sellmon: Any, ait_tx_hash: str) -> int:
     try:
         nonce, balance = await sellmon._account_view(cfg.escrow_address)
         click.echo(f"escrow chain view: address={cfg.escrow_address} nonce={nonce} balance={balance} AIT")
-    except Exception as e:  # noqa: BLE001 - admin display probe — unavailable prints, never raises
+    # admin display probe — unavailable prints, never raises
+    except Exception as e:  # noqa: BLE001
         click.echo(f"escrow chain view unavailable: {redact_text(str(e))}")
     return 0
 
@@ -722,7 +723,8 @@ async def _cmd_sweep_now(db: Any, sellmon: Any, args: argparse.Namespace) -> int
     try:
         _nonce, balance = await sellmon._account_view(cfg.escrow_address)
         click.echo(f"escrow balance: {balance} AIT ({'sufficient' if balance >= required else 'SHORT — would re-park'})")
-    except Exception as e:  # noqa: BLE001 - admin display probe — unreadable balance prints, never raises
+    # admin display probe — unreadable balance prints, never raises
+    except Exception as e:  # noqa: BLE001
         click.echo(f"escrow balance unreadable: {redact_text(str(e))}")
     if not args.confirm:
         click.echo("dry-run: no write, no send. Re-run with --confirm --note '…' to sweep now.")

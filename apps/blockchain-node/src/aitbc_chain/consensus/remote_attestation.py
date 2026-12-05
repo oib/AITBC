@@ -350,7 +350,8 @@ class _RaBaseMixin:
             window = int(float(getattr(settings, "consensus_proposer_round_seconds", 60)))
             rnd = proposer_round(parent_ts, block_ts, window)
             return get_consensus(self._chain_id).select_proposer(height, rnd)
-        except Exception as e:  # noqa: BLE001 - optional consensus helper, None means unavailable
+        # optional consensus helper, None means unavailable
+        except Exception as e:  # noqa: BLE001
             logger.debug("consensus helper failed: %s", type(e).__name__)
             return None
 
@@ -380,7 +381,8 @@ class _RaBaseMixin:
                     tip_hash = tip[1] if not isinstance(tip, datetime) else None
                     if tip_hash == parent_hash:
                         return tip_ts
-        except Exception as e:  # noqa: BLE001 - optional consensus helper, None means unavailable
+        # optional consensus helper, None means unavailable
+        except Exception as e:  # noqa: BLE001
             logger.debug("consensus helper failed: %s", type(e).__name__)
             return None
         return None
@@ -410,7 +412,8 @@ class _RaBaseMixin:
                 if row is None:
                     return None
                 return int(row[0]), str(row[1])
-        except Exception as e:  # noqa: BLE001 - optional consensus helper, None means unavailable
+        # optional consensus helper, None means unavailable
+        except Exception as e:  # noqa: BLE001
             logger.debug("consensus helper failed: %s", type(e).__name__)
             return None
 
@@ -426,7 +429,8 @@ class _RaBaseMixin:
                     select(Block.hash).where(Block.chain_id == self._chain_id).where(Block.height == height)
                 ).first()
                 return str(found) if found is not None else None
-        except Exception as e:  # noqa: BLE001 - optional consensus helper, None means unavailable
+        # optional consensus helper, None means unavailable
+        except Exception as e:  # noqa: BLE001
             logger.debug("consensus helper failed: %s", type(e).__name__)
             return None
 

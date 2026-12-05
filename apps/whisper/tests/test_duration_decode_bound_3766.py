@@ -91,7 +91,8 @@ def test_decode_aborts_past_sample_cap(monkeypatch) -> None:
     _install_fake_av(monkeypatch, n_frames=5, chunk=30)  # 150 > 100
     try:
         result = whisper_main._decode_audio_guarded("lying.webm")
-    except Exception as exc:  # noqa: BLE001 - pin observes any refusal shape unfixed
+    # pin observes any refusal shape unfixed
+    except Exception as exc:  # noqa: BLE001
         assert type(exc).__name__ == "_AudioTooLongError", f"unexpected refusal: {exc!r}"
     else:
         pytest.fail(f"decode returned {result.shape} samples past the cap")
@@ -121,7 +122,8 @@ def test_transcribe_sync_refuses_audio_beyond_paid_allowance(monkeypatch, tmp_pa
     f.write_bytes(b"RIFF")
     try:
         whisper_main._transcribe_sync(str(f), None, "transcribe", 5, paid_seconds=60.0)
-    except Exception as exc:  # noqa: BLE001 - pin observes any refusal shape unfixed
+    # pin observes any refusal shape unfixed
+    except Exception as exc:  # noqa: BLE001
         assert type(exc).__name__ == "_PaidAllowanceExceeded", f"unexpected refusal: {exc!r}"
     else:
         pytest.fail("transcribe ran on audio the escrow does not cover")

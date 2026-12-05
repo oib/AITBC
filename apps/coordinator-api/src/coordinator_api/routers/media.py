@@ -207,7 +207,8 @@ async def upload_media(
             chunk_bytes = chunk if isinstance(chunk, bytes) else chunk.encode("utf-8")
             written += len(chunk_bytes)
             if written > effective_max:
-                f.close()  # noqa: unawaited-async — sync file handle
+                # sync file handle
+                f.close()  # noqa: unawaited-async
                 storage_path.unlink(missing_ok=True)
                 if written > max_bytes:
                     raise HTTPException(

@@ -356,7 +356,8 @@ class TestEffectiveActivePredicate:
 class TestAdvisoryAndMigration:
     def test_record_attestation_equivocation_and_hash(self):
         mgr = SlashingManager()
-        mgr.record_double_sign = mgr.detect_double_sign  # noqa: SLF001 - clarity
+        # clarity
+        mgr.record_double_sign = mgr.detect_double_sign  # noqa: SLF001
         e1 = mgr.detect_double_sign("0xVAL", "0xaaa", "0xbbb", 10)
         assert e1 is not None
         mgr.slashing_events.append(e1)

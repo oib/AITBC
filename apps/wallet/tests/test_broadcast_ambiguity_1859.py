@@ -51,7 +51,8 @@ class _Resp:
 
 
 def _svc_with_post(monkeypatch, post):
-    from wallet_app import keystore as _  # noqa: F401  (ensure package import order)
+    # (ensure package import order)
+    from wallet_app import keystore as _  # noqa: F401
     import wallet_app.keystore.persistent_service as svc
 
     monkeypatch.setattr(svc.httpx, "post", post)

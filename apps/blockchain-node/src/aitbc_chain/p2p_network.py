@@ -155,7 +155,8 @@ class P2PNetworkService:
                     logger.info("Discovered public endpoint: %s:%s", self.public_endpoint[0], self.public_endpoint[1])
                 else:
                     logger.warning("STUN discovery failed, will use local address")
-            except Exception as e:  # noqa: BLE001 - STUN discovery is non-fatal at startup
+            # STUN discovery is non-fatal at startup
+            except Exception as e:  # noqa: BLE001
                 logger.error("STUN discovery error: %s", e)
         self._server = await asyncio.start_server(self._handle_inbound_connection, self.host, self.port)
         logger.info("P2P service listening on %s:%s", self.host, self.port)
@@ -176,17 +177,20 @@ class P2PNetworkService:
         for task in self._background_tasks:
             task.cancel()
         for writer in self.active_connections.values():
-            writer.close()  # noqa: unawaited-async — StreamWriter.close/Event.set are synchronous
+            # StreamWriter.close/Event.set are synchronous
+            writer.close()  # noqa: unawaited-async
             try:
                 await writer.wait_closed()
+            # connection teardown
             # intentional silent cleanup
-            except Exception as e:  # noqa: BLE001,S110 - connection teardown
+            except Exception as e:  # noqa: BLE001,S110
                 logger.debug("p2p writer close failed: %s", type(e).__name__)
         self.active_connections.clear()
         self.connected_endpoints.clear()
         self._peer_islands.clear()
         if self._server:
-            self._server.close()  # noqa: unawaited-async — asyncio.Server.close() is synchronous
+            # asyncio.Server.close() is synchronous
+            self._server.close()  # noqa: unawaited-async
             await self._server.wait_closed()
 
     @staticmethod
@@ -233,7 +237,8 @@ class P2PNetworkService:
                         await self._send_encoded(writer, payload)
                     except (OSError, RuntimeError, ValueError, TypeError, KeyError, AttributeError) as e:
                         logger.debug("Failed to ping %s: %s", peer_id, e)
-            except Exception as e:  # noqa: BLE001 - ping loop must survive any per-tick failure
+            # ping loop must survive any per-tick failure
+            except Exception as e:  # noqa: BLE001
                 logger.error("Error in ping loop: %s", e)
             await asyncio.sleep(10)
 
@@ -290,7 +295,8 @@ class P2PNetworkService:
                 txs_to_broadcast = self._collect_unseen_mempool_txs(mempool)
                 logger.debug("Mempool sync loop iteration. txs_to_broadcast: %s", len(txs_to_broadcast))
                 await self._broadcast_mempool_txs(txs_to_broadcast)
-            except Exception as e:  # noqa: BLE001 - mempool backend is pluggable; loop must survive per-tick failures
+            # mempool backend is pluggable; loop must survive per-tick failures
+            except Exception as e:  # noqa: BLE001
                 logger.error("Error in mempool sync loop: %s", e)
             await asyncio.sleep(1)
 
@@ -360,11 +366,13 @@ class P2PNetworkService:
             # writer FD. Discard + close on any post-connect failure.
             self.connected_endpoints.discard(endpoint)
             if writer is not None:
-                writer.close()  # noqa: unawaited-async — StreamWriter.close/Event.set are synchronous
+                # StreamWriter.close/Event.set are synchronous
+                writer.close()  # noqa: unawaited-async
                 try:
                     await writer.wait_closed()
+                # connection teardown
                 # intentional silent cleanup
-                except Exception as close_err:  # noqa: BLE001,S110 - connection teardown
+                except Exception as close_err:  # noqa: BLE001,S110
                     logger.debug("dial peer writer close failed: %s", type(close_err).__name__)
             logger.debug("Failed to dial peer %s:%s: %s", host, port, e)
 
@@ -391,7 +399,8 @@ class P2PNetworkService:
             for writer in self.active_connections.values():
                 try:
                     peer = writer.get_extra_info("peername")
-                except Exception as e:  # noqa: BLE001 - peername probe failure treats peer as unknown
+                # peername probe failure treats peer as unknown
+                except Exception as e:  # noqa: BLE001
                     logger.debug("peername probe failed: %s", type(e).__name__)
                     peer = None
                 if peer and peer[0] == ip:
@@ -406,7 +415,8 @@ class P2PNetworkService:
         ip = addr[0] if addr else ""
         if not self._inbound_capacity_ok(ip):
             logger.warning("Refusing inbound P2P connection from %s: connection cap reached", addr)
-            writer.close()  # noqa: unawaited-async — StreamWriter.close/Event.set are synchronous
+            # StreamWriter.close/Event.set are synchronous
+            writer.close()  # noqa: unawaited-async
             return
         self._pending_inbound_by_ip[ip] = self._pending_inbound_by_ip.get(ip, 0) + 1
         try:
@@ -425,12 +435,14 @@ class P2PNetworkService:
         or None when the connection was already closed."""
         data = await asyncio.wait_for(reader.readline(), timeout=5.0)
         if not data:
-            writer.close()  # noqa: unawaited-async — StreamWriter.close/Event.set are synchronous
+            # StreamWriter.close/Event.set are synchronous
+            writer.close()  # noqa: unawaited-async
             return None
         raw_data = data.decode()
         if not raw_data.strip():
             logger.warning("Received empty data from %s. Closing connection.", addr)
-            writer.close()  # noqa: unawaited-async — StreamWriter.close/Event.set are synchronous
+            # StreamWriter.close/Event.set are synchronous
+            writer.close()  # noqa: unawaited-async
             return None
         try:
             from .network.compression import decode_payload
@@ -438,15 +450,18 @@ class P2PNetworkService:
             message = decode_payload(raw_data)
         except json.JSONDecodeError as e:
             logger.warning("Received invalid JSON from %s: %s. Error: %s", addr, repr(raw_data[:100]), e)
-            writer.close()  # noqa: unawaited-async — StreamWriter.close/Event.set are synchronous
+            # StreamWriter.close/Event.set are synchronous
+            writer.close()  # noqa: unawaited-async
             return None
         except ValueError as e:
             logger.warning("Refused payload from %s: %s. Closing connection.", addr, e)
-            writer.close()  # noqa: unawaited-async — StreamWriter.close/Event.set are synchronous
+            # StreamWriter.close/Event.set are synchronous
+            writer.close()  # noqa: unawaited-async
             return None
         if message.get("type") != "handshake":
             logger.warning("Peer %s did not handshake first. Dropping.", addr)
-            writer.close()  # noqa: unawaited-async — StreamWriter.close/Event.set are synchronous
+            # StreamWriter.close/Event.set are synchronous
+            writer.close()  # noqa: unawaited-async
             return None
         return cast(dict[str, Any], message)
 
@@ -467,11 +482,13 @@ class P2PNetworkService:
         peer_block_range = message.get("block_range", [0, peer_block_height])
         if not peer_node_id or peer_node_id == self.node_id:
             logger.warning("Peer %s provided invalid or self node_id: %s", addr, peer_node_id)
-            writer.close()  # noqa: unawaited-async — StreamWriter.close/Event.set are synchronous
+            # StreamWriter.close/Event.set are synchronous
+            writer.close()  # noqa: unawaited-async
             return None
         if peer_chain_id and self.chain_id and (peer_chain_id != self.chain_id):
             logger.warning("Peer %s chain_id mismatch: %s != %s. Rejecting connection.", addr, peer_chain_id, self.chain_id)
-            writer.close()  # noqa: unawaited-async — StreamWriter.close/Event.set are synchronous
+            # StreamWriter.close/Event.set are synchronous
+            writer.close()  # noqa: unawaited-async
             return None
         if (
             peer_island_id
@@ -486,7 +503,8 @@ class P2PNetworkService:
                 peer_island_id,
                 self.island_id,
             )
-            writer.close()  # noqa: unawaited-async — StreamWriter.close/Event.set are synchronous
+            # StreamWriter.close/Event.set are synchronous
+            writer.close()  # noqa: unawaited-async
             return None
         logger.info("Peer %s from island %s (hub: %s)", peer_node_id, peer_island_id, peer_is_hub)
         if peer_public_address and peer_public_port:
@@ -527,7 +545,8 @@ class P2PNetworkService:
             logger.debug("Peer %s block_height=%s", peer_node_id, peer_block_height)
         if peer_node_id in self.active_connections:
             logger.info("Already connected to node %s. Dropping duplicate inbound.", peer_node_id)
-            writer.close()  # noqa: unawaited-async — StreamWriter.close/Event.set are synchronous
+            # StreamWriter.close/Event.set are synchronous
+            writer.close()  # noqa: unawaited-async
             return
         # v0.6.2: Track legacy peers (protocol_version < 2). Added only
         # after the duplicate check so rejected peers cannot mint
@@ -625,10 +644,12 @@ class P2PNetworkService:
             await self._register_inbound_peer(reader, writer, addr, peer)
         except TimeoutError:
             logger.warning("Timeout waiting for handshake from %s", addr)
-            writer.close()  # noqa: unawaited-async — StreamWriter.close/Event.set are synchronous
+            # StreamWriter.close/Event.set are synchronous
+            writer.close()  # noqa: unawaited-async
         except (OSError, RuntimeError, ValueError, TypeError, KeyError, AttributeError) as e:
             logger.error("Error handling inbound connection from %s: %s", addr, e)
-            writer.close()  # noqa: unawaited-async — StreamWriter.close/Event.set are synchronous
+            # StreamWriter.close/Event.set are synchronous
+            writer.close()  # noqa: unawaited-async
 
     async def _complete_outbound_handshake(
         self,
@@ -817,7 +838,8 @@ class P2PNetworkService:
             await self._relay_p2p_transaction(tx_data, writer, peer_id)
         except ValueError as e:
             logger.debug("P2P tx rejected: %s", e)
-        except Exception as e:  # noqa: BLE001 - mempool.add backend is pluggable; isolate per-tx failures
+        # mempool.add backend is pluggable; isolate per-tx failures
+        except Exception as e:  # noqa: BLE001
             logger.error("P2P tx handling error: %s", e)
 
     @staticmethod
@@ -906,15 +928,18 @@ class P2PNetworkService:
         if self._peer_disconnect_callback and peer_id:
             try:
                 self._peer_disconnect_callback(peer_id, chain_id=self.chain_id or None)
-            except Exception as e:  # noqa: BLE001 - teardown hook must not break stream close
+            # teardown hook must not break stream close
+            except Exception as e:  # noqa: BLE001
                 logger.debug("peer disconnect callback failed: %s", type(e).__name__)
         if endpoint in self.connected_endpoints:
             self.connected_endpoints.remove(endpoint)
-        writer.close()  # noqa: unawaited-async — StreamWriter.close/Event.set are synchronous
+        # StreamWriter.close/Event.set are synchronous
+        writer.close()  # noqa: unawaited-async
         try:
             await writer.wait_closed()
+        # connection teardown
         # intentional silent cleanup
-        except Exception as e:  # noqa: BLE001,S110 - connection teardown
+        except Exception as e:  # noqa: BLE001,S110
             logger.debug("p2p writer close failed: %s", type(e).__name__)
 
     async def _handle_stream_message(
@@ -980,7 +1005,8 @@ class P2PNetworkService:
                     break
         except asyncio.CancelledError:
             pass
-        except Exception as e:  # noqa: BLE001 - stream boundary must isolate any per-connection failure
+        # stream boundary must isolate any per-connection failure
+        except Exception as e:  # noqa: BLE001
             logger.error("Stream error with %s: %s", addr, e)
         finally:
             await self._close_stream(writer, peer_id, addr, endpoint)
@@ -1031,7 +1057,8 @@ class P2PNetworkService:
                 stmt = select(Block).order_by(Block.height.desc()).limit(1)  # type: ignore[attr-defined]
                 block = session.exec(stmt).first()  # type: ignore[call-overload]
                 return block.height if block else 0
-        except Exception as e:  # noqa: BLE001 - height probe failure reports 0
+        # height probe failure reports 0
+        except Exception as e:  # noqa: BLE001
             logger.debug("p2p block height probe failed: %s", type(e).__name__)
             return 0
 

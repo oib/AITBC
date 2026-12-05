@@ -247,7 +247,8 @@ class OrphanedTaskEscrowSweeper:
             return False
         try:
             assignment = lb.get_assignment(task_id)
-        except Exception:  # noqa: BLE001 - an unreadable balancer must not refund; treat as distributed
+        # an unreadable balancer must not refund; treat as distributed
+        except Exception:  # noqa: BLE001
             logger.warning("Orphan sweep could not read assignment for task %s", task_id)
             return True
         if assignment is None:
@@ -269,7 +270,8 @@ class OrphanedTaskEscrowSweeper:
         try:
             entry.metadata[META_WAS_DISTRIBUTED_AT] = time.time()
             mgr.persist_entry(entry)
-        except Exception:  # noqa: BLE001 - the stamp is best-effort bookkeeping
+        # the stamp is best-effort bookkeeping
+        except Exception:  # noqa: BLE001
             logger.debug("Could not stamp distributed tombstone for escrow %s", entry.escrow_id)
 
     def _stamp_probe(self, entry: EscrowEntry, *, lockless: bool = False) -> None:
@@ -304,7 +306,8 @@ class OrphanedTaskEscrowSweeper:
                     misses = 1
                 entry.metadata[META_ORPHAN_PROBE_MISSES] = misses
             mgr.persist_entry(entry)
-        except Exception:  # noqa: BLE001 - the stamp is best-effort bookkeeping
+        # the stamp is best-effort bookkeeping
+        except Exception:  # noqa: BLE001
             logger.debug("Could not stamp orphan probe for escrow %s", entry.escrow_id)
 
     def _probe_due(self, entry: EscrowEntry, cutoff: float) -> bool:
@@ -366,7 +369,8 @@ class OrphanedTaskEscrowSweeper:
             }
             try:
                 self._payment_escrow.persist_entry(entry)
-            except Exception:  # noqa: BLE001 - the flag is best-effort; the skip already held
+            # the flag is best-effort; the skip already held
+            except Exception:  # noqa: BLE001
                 logger.debug("Could not flag foreign-escrow suspect on %s", entry.escrow_id)
             logger.error(
                 "Orphan sweep refused to act on FOREIGN escrow record for task %s (escrow %s): "
@@ -394,7 +398,8 @@ class OrphanedTaskEscrowSweeper:
             entry.metadata["chain_lock_owned_by_sibling"] = True
             try:
                 self._payment_escrow.persist_entry(entry)
-            except Exception:  # noqa: BLE001 - the flag is best-effort; the skip already held
+            # the flag is best-effort; the skip already held
+            except Exception:  # noqa: BLE001
                 logger.debug("Could not flag sibling-owned chain lock on %s", entry.escrow_id)
             logger.error(
                 "Orphan sweep refused to act on chain lock for task %s (escrow %s): "

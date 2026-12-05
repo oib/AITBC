@@ -21,7 +21,9 @@ import pytest
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
 import aitbc_mcp_server as mcp_server  # noqa: E402
-import aitbc_mcp_scratch_tools  # noqa: E402,F401  (registers aitbc_scratch_file)
+
+# (registers aitbc_scratch_file)
+import aitbc_mcp_scratch_tools  # noqa: E402,F401
 
 
 def _run_snippet(snippet: str, *args: str, stdin_text: str | None = None) -> subprocess.CompletedProcess:

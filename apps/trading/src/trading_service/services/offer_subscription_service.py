@@ -556,7 +556,8 @@ class OfferSubscriptionService:
             from ..state import get_search_service
 
             return get_search_service()
-        except Exception:  # noqa: BLE001 - indexing must never break event handling
+        # indexing must never break event handling
+        except Exception:  # noqa: BLE001
             return None
 
     def _index_offer_for_search(self, offer: Any) -> None:
@@ -564,7 +565,8 @@ class OfferSubscriptionService:
         if index is not None:
             try:
                 index.index_offer(offer)
-            except Exception:  # noqa: BLE001 - search indexing is best-effort
+            # search indexing is best-effort
+            except Exception:  # noqa: BLE001
                 logger.debug("Search indexing skipped for offer %s", getattr(offer, "offer_id", "?"))
 
     def _unindex_offer_for_search(self, offer_id: str, chain_id: str) -> None:
@@ -572,7 +574,8 @@ class OfferSubscriptionService:
         if index is not None:
             try:
                 index.delete_offer(offer_id, chain_id)
-            except Exception:  # noqa: BLE001 - search indexing is best-effort
+            # search indexing is best-effort
+            except Exception:  # noqa: BLE001
                 logger.debug("Search unindex skipped for offer %s", offer_id)
 
     async def _handle_event(self, event: OfferEvent) -> None:

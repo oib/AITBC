@@ -51,7 +51,9 @@ def script(tmp_path, monkeypatch):
             return _Resp(200, {"status": "ok"})
         return _Resp(200, {"items": []})
 
-    def fake_post(url, json=None, **kwargs):  # noqa: A002 - httpx kwarg name
+    # httpx kwarg name
+
+    def fake_post(url, json=None, **kwargs):  # noqa: A002
         posts.append({"url": url, "json": json})
         return _Resp(201, {"wallet": {"wallet_id": (json or {}).get("wallet_id")}})
 

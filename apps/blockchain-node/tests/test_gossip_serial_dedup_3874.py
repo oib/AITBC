@@ -71,7 +71,8 @@ class _RecordingWS:
         async with self._backend._ack_lock:
             for msg_id, (ack_event, _attempt) in list(self._backend._ack_events.items()):
                 if msg_id.startswith(f"{self._topic}:"):
-                    ack_event.set()  # noqa: unawaited-async — asyncio.Event.set() is synchronous
+                    # asyncio.Event.set() is synchronous
+                    ack_event.set()  # noqa: unawaited-async
 
     async def close(self, close_timeout: float | None = None) -> None:
         return None

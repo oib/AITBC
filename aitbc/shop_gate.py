@@ -272,7 +272,8 @@ async def report_job_billing(
             json={"metrics": metrics, "final": final, **signed},
             timeout=BILLING_TIMEOUT,
         )
-    except Exception as e:  # noqa: BLE001 - billing is best-effort; paid work already happened
+    # billing is best-effort; paid work already happened
+    except Exception as e:  # noqa: BLE001
         logger.warning("billing report for job %s failed: %s", job_id, e)
         return False
     if resp.status_code >= 400:
@@ -306,7 +307,8 @@ async def report_request_billing(
             metrics=metrics,
             final=final,
         )
-    except Exception as e:  # noqa: BLE001 - billing is best-effort; paid work already happened
+    # billing is best-effort; paid work already happened
+    except Exception as e:  # noqa: BLE001
         logger.warning("billing report request failed: %s", e)
         return False
 

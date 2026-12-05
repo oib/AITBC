@@ -345,8 +345,9 @@ async def main():
             print("\n⚠️  SCALABILITY VALIDATION NEEDS REVIEW")
             print("🔧 Performance optimization recommended")
             return 1
+    # top-level validation boundary: report any failure and exit non-zero
 
-    except Exception as e:  # noqa: BLE001 - top-level validation boundary: report any failure and exit non-zero
+    except Exception as e:  # noqa: BLE001
         print(f"❌ Scalability validation failed: {e}")
         return 1
 

@@ -59,6 +59,7 @@ def signed_job_request_fields(
             "issued_at": issued_at,
             "signature": sign_transaction_data(message, private_key),
         }
-    except Exception as e:  # noqa: BLE001 - unsigned request is rejected server-side (#1893)
+    # unsigned request is rejected server-side (#1893)
+    except Exception as e:  # noqa: BLE001
         warning(f"Could not sign market request for {route}: {e}")
         return {}

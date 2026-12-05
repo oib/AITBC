@@ -46,12 +46,14 @@ def _dead_rpc_endpoints(monkeypatch):
     # get_chain_id and expect it to win over an unset env.
     monkeypatch.delenv("CHAIN_ID", raising=False)
 
+
 # Make the shared fixtures importable.
 _FIXTURES_DIR = str(Path(__file__).resolve().parent.parent / "fixtures")
 if _FIXTURES_DIR not in sys.path:
     sys.path.insert(0, _FIXTURES_DIR)
+# type: ignore[import-not-found]
 
-from cli_mocks import (  # noqa: E402  # type: ignore[import-not-found]
+from cli_mocks import (  # noqa: E402
     cli_obj,
     make_cli_obj,
     mock_blockchain_rpc,

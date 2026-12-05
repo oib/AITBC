@@ -148,7 +148,8 @@ class VoteJournal:
                     metrics_registry.increment("vote_journal_rows_skipped_total")
                     continue
                 self._votes.setdefault(rec.height, {}).setdefault(rec.voter, []).append(rec)
-        except Exception as exc:  # noqa: BLE001 - a bad file must degrade to an empty journal, loudly
+        # a bad file must degrade to an empty journal, loudly
+        except Exception as exc:  # noqa: BLE001
             metrics_registry.increment("vote_journal_load_failed_total")
             self._votes = {}
             self._load_failed = True
@@ -238,7 +239,8 @@ class VoteJournal:
             existing.append(rec)
             try:
                 self._persist()
-            except Exception as exc:  # noqa: BLE001 - any write failure must refuse the vote
+            # any write failure must refuse the vote
+            except Exception as exc:  # noqa: BLE001
                 existing.remove(rec)
                 if not existing:
                     del self._votes[height][canon]
@@ -273,7 +275,8 @@ class VoteJournal:
                     del self._votes[height]
             try:
                 self._persist()
-            except Exception as exc:  # noqa: BLE001 - retraction is best-effort, the stale entry is the safe side
+            # retraction is best-effort, the stale entry is the safe side
+            except Exception as exc:  # noqa: BLE001
                 logger.warning("Vote journal retract not persisted for %s height %s: %s", self._chain_id, height, exc)
             metrics_registry.increment("vote_journal_retracted_total")
             return True
@@ -319,7 +322,8 @@ class VoteJournal:
                 self._votes.pop(h, None)
             try:
                 self._persist()
-            except Exception as exc:  # noqa: BLE001 - a missed prune only keeps extra (safe) entries
+            # a missed prune only keeps extra (safe) entries
+            except Exception as exc:  # noqa: BLE001
                 logger.warning("Vote journal prune not persisted for %s: %s", self._chain_id, exc)
             return len(set(drop))
 

@@ -143,7 +143,8 @@ class AcceptanceSweeper:
                 if released:
                     job.payment_status = "released"
                     session.add(job)
-                    session.commit()  # noqa: unawaited-async — sync Session (sqlmodel)
+                    # sync Session (sqlmodel)
+                    session.commit()  # noqa: unawaited-async
                     counts["released"] += 1
                     logger.info("Acceptance window expired for job %s; released payment %s", job.id, job.payment_id)
                 else:

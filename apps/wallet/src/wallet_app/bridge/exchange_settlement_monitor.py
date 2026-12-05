@@ -485,7 +485,8 @@ async def _scan_order_lock_tx(cfg: ExchangeCfg, tx: dict[str, Any], head: int | 
         )
         try:
             outcome = await _order_lock_outcome(cfg, order, tx, order_id, sender, tx_hash, head, stats)
-        except Exception as e:  # noqa: BLE001 - unmarked item retried next poll — a failed lock must not kill the lane
+        # unmarked item retried next poll — a failed lock must not kill the lane
+        except Exception as e:  # noqa: BLE001
             logger.error("order-lock handling failed for %s on order %s: %s", tx_hash, order_id, e)
             return  # unmarked — retried next poll
         if outcome is None:
@@ -495,7 +496,8 @@ async def _scan_order_lock_tx(cfg: ExchangeCfg, tx: dict[str, Any], head: int | 
             # for operator review instead of silently stranding it.
             return
         insert_monitor_mark(f"lock:{tx_hash}", detail=sender, outcome=outcome)
-    except Exception as e:  # noqa: BLE001 - row containment — one bad tx must not strand the scan tail behind the cursor
+    # row containment — one bad tx must not strand the scan tail behind the cursor
+    except Exception as e:  # noqa: BLE001
         logger.error("Order-lock scan failed on tx %s: %s", tx.get("tx_hash") or tx.get("hash"), e)
 
 
@@ -798,7 +800,8 @@ async def _scan_prepay_credits(cfg: ExchangeCfg, head: int | None) -> dict[str, 
             event["head"] = head
         try:
             status_code, body = await _post_event(cfg, event)
-        except Exception as e:  # noqa: BLE001 - post failure retried next poll
+        # post failure retried next poll
+        except Exception as e:  # noqa: BLE001
             logger.error("prepaid_credit post failed for %s: %s", tx_hash, e)
             continue
         if status_code == 200:
@@ -859,7 +862,8 @@ def _node_registry_status(cfg: ExchangeCfg, node_address: str) -> str | None:
         return None
     try:
         row = _ro_one(cfg, "SELECT status FROM node_registry WHERE address = ?", (node,))
-    except Exception as e:  # noqa: BLE001 - an unreadable registry must not terminal-mark a deposit
+    # an unreadable registry must not terminal-mark a deposit
+    except Exception as e:  # noqa: BLE001
         logger.error("node_registry read failed for %s: %s", node_address, e)
         return "unreadable"
     return None if row is None else str(row["status"])
@@ -925,7 +929,8 @@ async def _expire_order_backings(cfg: ExchangeCfg, head: int | None, stats: dict
             )
             if status_code == 200:
                 stats["expired"] += 1
-        except Exception as e:  # noqa: BLE001 - event post failure logged, poll continues
+        # event post failure logged, poll continues
+        except Exception as e:  # noqa: BLE001
             logger.error("order_backing_expired post failed for order %s: %s", row["id"], e)
 
 
@@ -940,7 +945,8 @@ async def _refund_stranded_debits(cfg: ExchangeCfg, stats: dict[str, int]) -> No
             status_code, _body = await _post_event(cfg, {"event": "debit_refund", "order_id": row["order_id"]})
             if status_code == 200:
                 stats["debits"] += 1
-        except Exception as e:  # noqa: BLE001 - event post failure logged, poll continues
+        # event post failure logged, poll continues
+        except Exception as e:  # noqa: BLE001
             logger.error("debit_refund post failed for order %s: %s", row["order_id"], e)
 
 
@@ -1048,7 +1054,8 @@ async def _lock_sender(cfg: ExchangeCfg, backing_tx_hash: str) -> str | None:
     want = _norm_tx_hash(backing_tx_hash)
     try:
         txs = await sellmon._fetch_transfers_scan(cfg.escrow.escrow_address)
-    except Exception:  # noqa: BLE001 - probe containment — unreadable means unproven
+    # probe containment — unreadable means unproven
+    except Exception:  # noqa: BLE001
         return None
     for tx in txs:
         if _norm_tx_hash(tx.get("tx_hash") or tx.get("hash")) == want:
@@ -1058,7 +1065,8 @@ async def _lock_sender(cfg: ExchangeCfg, backing_tx_hash: str) -> str | None:
         return None
     try:
         deep = await sellmon._fetch_escrow_below(cfg.escrow.escrow_address, floor)
-    except Exception:  # noqa: BLE001 - probe containment — unreadable means unproven
+    # probe containment — unreadable means unproven
+    except Exception:  # noqa: BLE001
         return None
     for tx in deep:
         if _norm_tx_hash(tx.get("tx_hash") or tx.get("hash")) == want:
@@ -1103,7 +1111,8 @@ async def _run_lane(summary: dict[str, Any], key: str, label: str, awaitable: An
     logged — the other lanes still run."""
     try:
         summary[key] = await awaitable
-    except Exception as e:  # noqa: BLE001 - lane containment — other lanes still run
+    # lane containment — other lanes still run
+    except Exception as e:  # noqa: BLE001
         poll_log = logger.warning if wdm.is_transient_rpc_error(e) else logger.error
         poll_log("%s failed this poll: %s", label, e)
         summary[key] = f"failed: {e}"
@@ -1120,7 +1129,8 @@ async def _drain_open_settlements(cfg: ExchangeCfg, summary: dict[str, Any]) -> 
         try:
             await _process_settlement(cfg, row)
             processed += 1
-        except Exception as e:  # noqa: BLE001 - row containment — one bad settlement must not kill the drain
+        # row containment — one bad settlement must not kill the drain
+        except Exception as e:  # noqa: BLE001
             logger.error("Error processing settlement %s: %s", row.get("id"), e)
     summary["processed"] = processed
 
@@ -1136,7 +1146,8 @@ async def poll_exchange_settlements_once() -> dict[str, Any]:
 
     try:
         head: int | None = await sellmon._chain_height()
-    except Exception as e:  # noqa: BLE001 - height probe containment — lane skipped this poll
+    # height probe containment — lane skipped this poll
+    except Exception as e:  # noqa: BLE001
         poll_log = logger.warning if wdm.is_transient_rpc_error(e) else logger.error
         poll_log("Chain height unavailable — expiry lane skipped this poll: %s", e)
         head = None
@@ -1149,7 +1160,8 @@ async def poll_exchange_settlements_once() -> dict[str, Any]:
         new_rows = _ensure_trade_rows(cfg)
         summary["new_rows"] = {"created": new_rows["created"]}
         summary["no_payout_skipped"] = new_rows["no_payout_skipped"]
-    except Exception as e:  # noqa: BLE001 - lane containment
+    # lane containment
+    except Exception as e:  # noqa: BLE001
         logger.error("Trade-row ensure failed this poll: %s", e)
         summary["new_rows"] = f"failed: {e}"
 
@@ -1200,7 +1212,8 @@ async def exchange_settlement_loop() -> None:
                 )
                 log = logger.info if did_work else logger.debug
                 log("Exchange settlement poll completed: %s", summary)
-        except Exception as e:  # noqa: BLE001 - poll containment — a failed pass must not end the monitor loop
+        # poll containment — a failed pass must not end the monitor loop
+        except Exception as e:  # noqa: BLE001
             logger.error("Error in exchange settlement loop: %s", e)
         for _ in range(cfg.poll_interval):
             if not _exchange_polling_enabled:

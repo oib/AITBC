@@ -98,7 +98,8 @@ def _monitor_layout_or_error(node_id, node_config):
     try:
         node_info = _fetch_node_info(node_config)
         return _build_monitor_layout(node_id, node_info)
-    except Exception as e:  # noqa: BLE001 - NodeClient raises plain Exception for HTTP failures; layout degrades to an error string
+    # NodeClient raises plain Exception for HTTP failures; layout degrades to an error string
+    except Exception as e:  # noqa: BLE001
         logger.warning("Error getting node stats: %s", e, exc_info=True)
         return f"Error getting node stats: {e}"
 

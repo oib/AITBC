@@ -88,7 +88,8 @@ class SettlementHook:
             result = await self.bridge_manager.settle_cross_chain(message, bridge_name=bridge_name)
             job.cross_chain_settlement_id = result.message_id
             job.cross_chain_bridge = bridge_name or self.bridge_manager.default_adapter
-            session.commit()  # noqa: unawaited-async — sync Session (sqlmodel)
+            # sync Session (sqlmodel)
+            session.commit()  # noqa: unawaited-async
             return result
 
     async def get_settlement_status(self, settlement_id: str) -> SettlementResult:
@@ -138,7 +139,8 @@ class SettlementHook:
         """Persist job changes via a fresh session (the job may have been loaded elsewhere)."""
         with session_scope() as session:
             session.merge(job)
-            session.commit()  # noqa: unawaited-async — sync Session (sqlmodel)
+            # sync Session (sqlmodel)
+            session.commit()  # noqa: unawaited-async
 
     async def _requires_cross_chain_settlement(self, job: Job) -> bool:
         """Check if job requires cross-chain settlement"""

@@ -88,9 +88,10 @@ async def health_endpoint(
         else:
             miners_online = len(active_miners)
             _miners_online_cache = (now, miners_online)
+            # prometheus Gauge.set() is synchronous
             # Only on success: setting the gauge to 0 on failure is
             # indistinguishable from every miner having left.
-            miners_online_gauge.set(miners_online)  # noqa: unawaited-async — prometheus Gauge.set() is synchronous
+            miners_online_gauge.set(miners_online)  # noqa: unawaited-async
 
     healthy = db_ok and redis_ok and miners_error is None
     if not healthy:

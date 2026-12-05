@@ -32,7 +32,9 @@ from aitbc.crypto.developer_registry import (
     verify_developer_register,
 )
 from aitbc_cli.commands.account import account
-from aitbc_cli.commands.dashboard import dashboard  # noqa: F401 — register commands
+
+# register commands
+from aitbc_cli.commands.dashboard import dashboard  # noqa: F401
 from aitbc_cli.commands.developer import developer
 from aitbc_cli.core.config import NodeConfig, load_multichain_config, save_multichain_config
 

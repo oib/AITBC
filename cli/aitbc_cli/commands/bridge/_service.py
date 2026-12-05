@@ -224,7 +224,8 @@ def register_validator(
                 payload["target_node_id"] = info["node_id"]
             if info.get("chain_id"):
                 payload["target_chain_id"] = info["chain_id"]
-        except _OPS_ERRORS:  # noqa: BLE001,S110 - optional metadata probe: the unsigned payload still works
+        # optional metadata probe: the unsigned payload still works
+        except _OPS_ERRORS:  # noqa: BLE001,S110
             pass
         # Admin signature covers the payload excluding admin_signature itself
         sign_payload = {k: v for k, v in payload.items() if k != "admin_signature"}

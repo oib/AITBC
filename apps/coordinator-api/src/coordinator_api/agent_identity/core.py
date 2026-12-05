@@ -54,8 +54,10 @@ class AgentIdentityCore:
             tags=request.tags,
         )
         self.session.add(identity)
-        self.session.commit()  # noqa: unawaited-async — sync Session (sqlmodel)
-        self.session.refresh(identity)  # noqa: unawaited-async — sync Session (sqlmodel)
+        # sync Session (sqlmodel)
+        self.session.commit()  # noqa: unawaited-async
+        # sync Session (sqlmodel)
+        self.session.refresh(identity)  # noqa: unawaited-async
         logger.info("Created agent identity: %s for agent: %s", identity.id, request.agent_id)
         return identity
 
@@ -90,8 +92,10 @@ class AgentIdentityCore:
             if hasattr(identity, target):
                 setattr(identity, target, value)
         identity.updated_at = datetime.now(UTC)
-        self.session.commit()  # noqa: unawaited-async — sync Session (sqlmodel)
-        self.session.refresh(identity)  # noqa: unawaited-async — sync Session (sqlmodel)
+        # sync Session (sqlmodel)
+        self.session.commit()  # noqa: unawaited-async
+        # sync Session (sqlmodel)
+        self.session.refresh(identity)  # noqa: unawaited-async
         logger.info("Updated agent identity: %s", identity_id)
         return identity
 
@@ -118,14 +122,17 @@ class AgentIdentityCore:
             wallet_address=wallet_address.lower() if wallet_address else None,
         )
         self.session.add(mapping)
-        self.session.commit()  # noqa: unawaited-async — sync Session (sqlmodel)
-        self.session.refresh(mapping)  # noqa: unawaited-async — sync Session (sqlmodel)
+        # sync Session (sqlmodel)
+        self.session.commit()  # noqa: unawaited-async
+        # sync Session (sqlmodel)
+        self.session.refresh(mapping)  # noqa: unawaited-async
         if str(chain_id) not in identity.supported_chains:
             # Rebind a fresh list: in-place .append() on a plain JSON column
             # is not change-tracked and the UPDATE would drop it (#3053).
             identity.supported_chains = [*identity.supported_chains, str(chain_id)]
             identity.updated_at = datetime.now(UTC)
-            self.session.commit()  # noqa: unawaited-async — sync Session (sqlmodel)
+            # sync Session (sqlmodel)
+            self.session.commit()  # noqa: unawaited-async
         logger.info("Registered cross-chain identity: %s -> %s:%s", identity_id, chain_id, chain_address)
         return mapping
 
@@ -171,18 +178,22 @@ class AgentIdentityCore:
             proof_data=proof_data,
         )
         self.session.add(verification)
-        self.session.commit()  # noqa: unawaited-async — sync Session (sqlmodel)
-        self.session.refresh(verification)  # noqa: unawaited-async — sync Session (sqlmodel)
+        # sync Session (sqlmodel)
+        self.session.commit()  # noqa: unawaited-async
+        # sync Session (sqlmodel)
+        self.session.refresh(verification)  # noqa: unawaited-async
         mapping.is_verified = True
         mapping.verified_at = datetime.now(UTC)
         mapping.verification_proof = proof_data
-        self.session.commit()  # noqa: unawaited-async — sync Session (sqlmodel)
+        # sync Session (sqlmodel)
+        self.session.commit()  # noqa: unawaited-async
         identity = await self.get_identity(identity_id)
         if identity and chain_id == identity.primary_chain:
             identity.is_verified = True
             identity.verified_at = datetime.now(UTC)
             identity.verification_level = verification_type
-            self.session.commit()  # noqa: unawaited-async — sync Session (sqlmodel)
+            # sync Session (sqlmodel)
+            self.session.commit()  # noqa: unawaited-async
         logger.info("Verified cross-chain identity: %s on chain %s", identity_id, chain_id)
         return verification
 
@@ -219,8 +230,10 @@ class AgentIdentityCore:
                 else:
                     setattr(mapping, field, value)
         mapping.updated_at = datetime.now(UTC)
-        self.session.commit()  # noqa: unawaited-async — sync Session (sqlmodel)
-        self.session.refresh(mapping)  # noqa: unawaited-async — sync Session (sqlmodel)
+        # sync Session (sqlmodel)
+        self.session.commit()  # noqa: unawaited-async
+        # sync Session (sqlmodel)
+        self.session.refresh(mapping)  # noqa: unawaited-async
         logger.info("Updated cross-chain mapping: %s -> %s", identity_id, chain_id)
         return mapping
 
@@ -238,7 +251,8 @@ class AgentIdentityCore:
         meta["revocation_reason"] = reason
         meta["revoked_at"] = datetime.now(UTC).isoformat()
         identity.identity_data = meta
-        self.session.commit()  # noqa: unawaited-async — sync Session (sqlmodel)
+        # sync Session (sqlmodel)
+        self.session.commit()  # noqa: unawaited-async
         logger.warning("Revoked agent identity: %s, reason: %s", identity_id, reason)
         return True
 
@@ -255,7 +269,8 @@ class AgentIdentityCore:
         meta["suspension_reason"] = reason
         meta["suspended_at"] = datetime.now(UTC).isoformat()
         identity.identity_data = meta
-        self.session.commit()  # noqa: unawaited-async — sync Session (sqlmodel)
+        # sync Session (sqlmodel)
+        self.session.commit()  # noqa: unawaited-async
         logger.warning("Suspended agent identity: %s, reason: %s", identity_id, reason)
         return True
 
@@ -274,7 +289,8 @@ class AgentIdentityCore:
         meta.pop("suspension_reason", None)
         meta.pop("suspended_at", None)
         identity.identity_data = meta
-        self.session.commit()  # noqa: unawaited-async — sync Session (sqlmodel)
+        # sync Session (sqlmodel)
+        self.session.commit()  # noqa: unawaited-async
         logger.info("Activated agent identity: %s", identity_id)
         return True
 
@@ -296,8 +312,10 @@ class AgentIdentityCore:
         identity.reputation_score = base_score * (0.7 + 0.3 * volume_factor)
         identity.last_activity = datetime.now(UTC)
         identity.updated_at = datetime.now(UTC)
-        self.session.commit()  # noqa: unawaited-async — sync Session (sqlmodel)
-        self.session.refresh(identity)  # noqa: unawaited-async — sync Session (sqlmodel)
+        # sync Session (sqlmodel)
+        self.session.commit()  # noqa: unawaited-async
+        # sync Session (sqlmodel)
+        self.session.refresh(identity)  # noqa: unawaited-async
         logger.info("Updated reputation for identity %s: %s", identity_id, identity.reputation_score)
         return identity
 

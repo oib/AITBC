@@ -548,7 +548,8 @@ async def _gather_proofs(
     for url in dict.fromkeys(urls):
         try:
             verdicts.append(await fn(wdm, url, row))
-        except Exception as e:  # noqa: BLE001 - verdict probe — an unreadable endpoint reports rpc error, never raises
+        # verdict probe — an unreadable endpoint reports rpc error, never raises
+        except Exception as e:  # noqa: BLE001
             detail = f"rpc error: {redact_text(str(e))}"
             if "historical state" in detail or "-32000" in detail:
                 # The receiver-balance proof reads state at the failed
@@ -663,7 +664,8 @@ async def _release_retry_preflight(wdm: Any, row: dict[str, Any], verify_rpc: st
     try:
         gas_limit = await wdm._release_gas_limit(to_address, amount_eth)
         gas_price = await wdm._eth_gas_price()
-    except Exception as e:  # noqa: BLE001 - fail closed — unbounded gas refuses the release
+    # fail closed — unbounded gas refuses the release
+    except Exception as e:  # noqa: BLE001
         click.echo(f"refusing: cannot bound release gas safely: {redact_text(str(e))}")
         return None
     click.echo("planned retry:")
@@ -696,7 +698,8 @@ def _envelope_field_mismatches(tx: dict[str, Any], row: dict[str, Any], nonce: i
     for field, expected in (("to", str(row["eth_address"])), ("from", str(wdm.ETH_WALLET_ADDRESS))):
         try:
             _check(field, wdm.canonical_address(str(tx.get(field) or "")), wdm.canonical_address(expected))
-        except Exception:  # noqa: BLE001 - probe — an unparseable address is a mismatch
+        # probe — an unparseable address is a mismatch
+        except Exception:  # noqa: BLE001
             mismatches.append(f"unparseable {field} {tx.get(field)!r}")
     try:
         expected_value = int(Decimal(str(row["amount_eth"])) * Decimal(10**18))
@@ -713,7 +716,8 @@ async def _fetch_broadcast_tx(wdm: Any, tx_hash: str) -> tuple[Any, Exception | 
     for _ in range(_ENVELOPE_VERIFY_ATTEMPTS):
         try:
             tx = await _rpc_call(wdm.ETH_RPC_URL, "eth_getTransactionByHash", [tx_hash])
-        except Exception as e:  # noqa: BLE001 - probe — report and retry, never raise
+        # probe — report and retry, never raise
+        except Exception as e:  # noqa: BLE001
             rpc_error = e
         if tx is not None:
             break
@@ -806,7 +810,8 @@ async def _release_retry_locked(wdm: Any, db: Any, args: argparse.Namespace) -> 
             gas_price=gas_price,
             expected_statuses={row["status"]},
         )
-    except Exception as e:  # noqa: BLE001 - attempt containment — a failed broadcast is recorded, never raised
+    # attempt containment — a failed broadcast is recorded, never raised
+    except Exception as e:  # noqa: BLE001
         db.update_release_attempt(attempt_id, outcome=f"failed: {redact_text(str(e))}")
         _emit(f"release attempt failed before/at broadcast: {redact_text(str(e))}")
         _emit("row stays eligible for another proven retry or mark-review")

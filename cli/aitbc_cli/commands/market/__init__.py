@@ -332,7 +332,8 @@ def get_next_nonce(wallet_address: str | None = None) -> int:
         try:
             client = AITBCHTTPClient(base_url=base_url, timeout=5)
             floor = pending_nonce_floor(client, wallet_address, sealed, chain_id)
-        except Exception:  # noqa: BLE001 - probe containment: any failure tries the next base, then the sealed nonce
+        # probe containment: any failure tries the next base, then the sealed nonce
+        except Exception:  # noqa: BLE001
             continue
         if floor is not None and floor > sealed:
             return floor

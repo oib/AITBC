@@ -10,7 +10,7 @@ PYTHON ?= $(shell \
 	elif [ -x ./venv/bin/python ]; then echo ./venv/bin/python; \
 	else command -v python3; fi)
 
-.PHONY: help lint lint-strict lint-report c901-ratchet except-ratchet coverage-ratchet critical-path-tests module-size-ratchet no-float-money bandit typecheck test test-smoke test-shell test-integration test-e2e test-apps test-cli test-governance test-migrations-slow test-required test-nightly test-suite-parity live-dry-run readiness openapi openapi-check version-check ci
+.PHONY: help lint lint-strict lint-report c901-ratchet except-ratchet coverage-ratchet critical-path-tests module-size-ratchet no-float-money noqa-comments bandit typecheck test test-smoke test-shell test-integration test-e2e test-apps test-cli test-governance test-migrations-slow test-required test-nightly test-suite-parity live-dry-run readiness openapi openapi-check version-check ci
 
 help:
 	@echo "make lint            ruff over the repo, fail on any finding (the CI lint gate)"
@@ -29,6 +29,7 @@ help:
 	@echo "make test-apps       coordinator and blockchain-node app tests"
 	@echo "make test-cli        CLI tests"
 	@echo "make no-float-money  check for float money violations"
+	@echo "make noqa-comments   fail on noqa directives carrying rationale text (#4054)"
 	@echo "make live-dry-run    live scenario dry-run"
 	@echo "make test-governance just the governance suite (a bare pytest also covers it)"
 	@echo "make test-required   the required PR gate: every fast-classified suite, one pytest run"
@@ -67,6 +68,9 @@ bandit:
 
 no-float-money:
 	$(PYTHON) scripts/lint/no_float_money.py
+
+noqa-comments:
+	$(PYTHON) scripts/ci/check-noqa-comments.py --all
 
 typecheck:
 	PYTHON=$(PYTHON) bash scripts/ci/mypy-precommit.sh
@@ -176,5 +180,5 @@ openapi-check:
 version-check:
 	$(PYTHON) scripts/ci/check-version-consistency.py
 
-ci: lint-strict c901-ratchet except-ratchet coverage-ratchet critical-path-tests module-size-ratchet no-float-money bandit typecheck test-required test-suite-parity live-dry-run openapi-check version-check
-ci: lint-strict c901-ratchet except-ratchet critical-path-tests no-float-money bandit typecheck test-required test-suite-parity live-dry-run openapi-check version-check
+ci: lint-strict c901-ratchet except-ratchet coverage-ratchet critical-path-tests module-size-ratchet no-float-money noqa-comments bandit typecheck test-required test-suite-parity live-dry-run openapi-check version-check
+ci: lint-strict c901-ratchet except-ratchet critical-path-tests no-float-money noqa-comments bandit typecheck test-required test-suite-parity live-dry-run openapi-check version-check

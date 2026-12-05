@@ -27,7 +27,9 @@ from __future__ import annotations
 
 from alembic import op
 import sqlalchemy as sa
-import sqlmodel.sql.sqltypes  # noqa: F401  (AutoString resolution parity with 001)
+
+# (AutoString resolution parity with 001)
+import sqlmodel.sql.sqltypes  # noqa: F401
 
 # revision identifiers, used by Alembic.
 revision = "f6a7b8c9d0e1"

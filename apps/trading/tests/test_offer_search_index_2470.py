@@ -104,7 +104,8 @@ def _sync_service_with_index(index: _RecordingIndex) -> OfferSyncService:
         ]
     )
     svc = OfferSyncService(session=AsyncMock(), cache=MagicMock(), blockchain_client=blockchain)
-    svc._search_index = lambda: index  # noqa: SLF001 - inject the recorder
+    # inject the recorder
+    svc._search_index = lambda: index  # noqa: SLF001
     # cache is a MagicMock — give it the methods sync_chain calls
     svc._cache.set_offer = MagicMock()  # noqa: SLF001
     svc._cache.set_sync_metadata = MagicMock()  # noqa: SLF001

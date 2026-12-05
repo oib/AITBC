@@ -30,13 +30,15 @@ from ..domain.governance import (
     Vote,
     VoteType,
 )
+
+# re-exported; lives in governance_service_common now
 from .governance_service_common import (
     _OPS_ERRORS,
     _RECONCILE_FAIL_CACHE_SECONDS,
     _RECONCILE_NEG_CACHE_SECONDS,
     _RECONCILE_PROBE_CONCURRENCY,
     _RECONCILE_PROBE_MAX_PER_CALL,
-    _VOTE_UNIQUE_INDEX,  # noqa: F401 - re-exported; lives in governance_service_common now
+    _VOTE_UNIQUE_INDEX,  # noqa: F401
     _parse_datetime,
 )
 from .governance_service_execution import _ExecutionMixin

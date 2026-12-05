@@ -15,6 +15,7 @@ import pytest
 from aitbc_chain.config import ChainSettings, settings
 from aitbc_chain.metrics import metrics_registry
 from aitbc_chain.sync import ChainSync
+# pytest fixture re-export
 
 from .test_importer_recipient_precreation import (
     ADDR_A,
@@ -23,7 +24,7 @@ from .test_importer_recipient_precreation import (
     _block,
     _proposer_roots,
     _signed_tx,
-    fixture_db,  # noqa: F401 - pytest fixture re-export
+    fixture_db,  # noqa: F401
 )
 
 MISSING_COUNTER = "sync_state_root_missing_rejected_total"

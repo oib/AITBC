@@ -215,7 +215,8 @@ def main(argv: list[str] | None = None) -> int:
 
     try:
         signer = Account.recover_message(encode_defunct(body), signature=sig)
-    except Exception as e:  # noqa: BLE001 - unrecoverable signature reports FAIL
+    # unrecoverable signature reports FAIL
+    except Exception as e:  # noqa: BLE001
         print(f"signature-check FAIL (unrecoverable: {e})")
         print("FAIL")
         return 1
@@ -241,7 +242,8 @@ def main(argv: list[str] | None = None) -> int:
                 print("content-check OK")
             else:
                 ok = False
-        except Exception as e:  # noqa: BLE001 - content-check failure reports FAIL
+        # content-check failure reports FAIL
+        except Exception as e:  # noqa: BLE001
             print(f"content-check FAIL ({e})")
             ok = False
 

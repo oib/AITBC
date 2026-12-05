@@ -189,7 +189,8 @@ def _load_polling_pref() -> None:
         if raw is not None:
             _bridge_polling_enabled = raw == "true"
             logger.info("Bridge auto-poll restored from ledger state: %s", _bridge_polling_enabled)
-    except Exception as e:  # noqa: BLE001 - the pref is best-effort; the default stands
+    # the pref is best-effort; the default stands
+    except Exception as e:  # noqa: BLE001
         logger.debug("bridge auto-poll state read failed: %s", e)
 
 
@@ -224,7 +225,8 @@ def set_bridge_polling_enabled(enabled: bool) -> bool:
     try:
         _ensure_db()
         set_monitor_state(_POLLING_STATE_KEY, "true" if enabled else "false")
-    except Exception as e:  # noqa: BLE001 - the toggle must not fail on a ledger write
+    # the toggle must not fail on a ledger write
+    except Exception as e:  # noqa: BLE001
         logger.warning("Could not persist bridge auto-poll state: %s", e)
     return _bridge_polling_enabled
 
@@ -694,7 +696,8 @@ def _record_exchange_prepay(tx_hash: str, from_address: str, amount_eth: Decimal
     except ValueError:
         logger.warning("Deposit already exists for tx %s", tx_hash)
         return "duplicate"
-    except Exception as e:  # noqa: BLE001 - record containment — a bad deposit row logs and holds the cursor
+    # record containment — a bad deposit row logs and holds the cursor
+    except Exception as e:  # noqa: BLE001
         logger.error("Error recording exchange-prepay deposit %s: %s", tx_hash, e)
         return "error"
 

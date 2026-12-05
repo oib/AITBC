@@ -195,7 +195,8 @@ class BlockchainCache:
         for callback in self.invalidation_subscribers:
             try:
                 callback(cache_type, data)
-            except Exception as e:  # noqa: BLE001 - subscriber callbacks are user-supplied; one bad subscriber must not break invalidation fan-out
+            # subscriber callbacks are user-supplied; one bad subscriber must not break invalidation fan-out
+            except Exception as e:  # noqa: BLE001
                 logger.error("Error in cache invalidation callback: %s", e)
 
     def get_cache_stats(self) -> dict[str, Any]:

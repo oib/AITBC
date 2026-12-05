@@ -168,8 +168,9 @@ class _PhasesMixin(_PbftBaseMixin):
         for stale in [k for k in self._emitted_preprepare if k[0] < sequence]:
             self._emitted_preprepare.pop(stale, None)
         self._emitted_preprepare[(sequence, view)] = (block_hash, block_payload)
+        # asyncio.Event.set is synchronous
 
-        self._message_event.set()  # noqa: unawaited-async - asyncio.Event.set is synchronous
+        self._message_event.set()  # noqa: unawaited-async
         return True
 
     async def _ensure_synced(self) -> bool:
@@ -536,8 +537,9 @@ class _PhasesMixin(_PbftBaseMixin):
 
         # Broadcast prepare message
         await self._broadcast_message(prepare_msg)
+        # asyncio.Event.set is synchronous
 
-        self._message_event.set()  # noqa: unawaited-async - asyncio.Event.set is synchronous
+        self._message_event.set()  # noqa: unawaited-async
 
         # Check if we have enough prepare messages and trigger commit
         if len(self.state.prepared_messages[key]) >= self.required_messages:
@@ -704,8 +706,9 @@ class _PhasesMixin(_PbftBaseMixin):
 
         # Broadcast commit message
         await self._broadcast_message(commit_msg)
+        # asyncio.Event.set is synchronous
 
-        self._message_event.set()  # noqa: unawaited-async - asyncio.Event.set is synchronous
+        self._message_event.set()  # noqa: unawaited-async
 
         # Check if we have enough commit messages
         if len(self.state.committed_messages[key]) >= self.required_messages:

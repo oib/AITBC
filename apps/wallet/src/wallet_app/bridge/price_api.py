@@ -174,7 +174,8 @@ async def get_eth_prices_meta() -> dict[str, Any] | None:
                 "feed_age_seconds": max(0.0, time.time() - oldest),
                 "feed_source": "oracle",
             }
-    except Exception as e:  # noqa: BLE001 - feed failure falls back to the env override
+    # feed failure falls back to the env override
+    except Exception as e:  # noqa: BLE001
         logger.error("Failed to fetch ETH prices: %s", e)
 
     fixed_usd = price_pin_env("ETH_USD_FIXED_PRICE")

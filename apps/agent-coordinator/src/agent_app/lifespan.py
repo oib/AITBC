@@ -325,7 +325,8 @@ def _note_attestation_probe_failure(mgr: Any, entry: Any) -> None:
             "escrow_attestation_probe_failures_total",
             "Attestation probe failures deferring escrow refunds",
         ).inc()
-    except Exception:  # noqa: BLE001 - metrics must never break the sweep
+    # metrics must never break the sweep
+    except Exception:  # noqa: BLE001
         logger.debug("Attestation probe-failure metric increment failed", exc_info=True)
     mgr.persist_entry(entry)
 
@@ -382,7 +383,8 @@ def _lock_seal_position(client: Any, entry: Any) -> tuple[tuple[int, int] | None
 
     try:
         probe = client.transaction_probe(entry.tx_hash_lock, entry.chain_id)
-    except Exception:  # noqa: BLE001 - probe failure is unknown, never "before"
+    # probe failure is unknown, never "before"
+    except Exception:  # noqa: BLE001
         probe = None
     pos = chain_position(probe)
     if pos is not None:
@@ -490,7 +492,8 @@ def _attestation_release_entry(
             provider=entry.agent,
             not_before=lock_pos,
         )
-    except Exception:  # noqa: BLE001 - per-entry containment: a probe failure defers the refund one pass and retries next
+    # per-entry containment: a probe failure defers the refund one pass and retries next
+    except Exception:  # noqa: BLE001
         probe_failed.add(entry.task_id)
         _note_attestation_probe_failure(mgr, entry)
         return
@@ -543,7 +546,8 @@ def _attestation_release_entry(
             entry=entry,
         )
         released = mgr.release(entry.escrow_id, submitter=submitter)
-    except Exception as e:  # noqa: BLE001 - per-entry containment: a failed release retries next pass, never refunds
+    # per-entry containment: a failed release retries next pass, never refunds
+    except Exception as e:  # noqa: BLE001
         entry.metadata["attestation_job_tx_hash"] = attestation.tx_hash
         entry.metadata["attestation_release_error"] = str(e)[:300]
         try:
@@ -1137,7 +1141,8 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
     # submit a refund against a closed client or record REFUNDED with no tx.
     _join_sweep_threads()
     if state.escrow_rpc:
-        state.escrow_rpc.close()  # noqa: unawaited-async — ChainEscrowClient.close() is synchronous
+        # ChainEscrowClient.close() is synchronous
+        state.escrow_rpc.close()  # noqa: unawaited-async
         state.escrow_rpc = None
     if state.workflow_orchestrator:
         await state.workflow_orchestrator.stop()

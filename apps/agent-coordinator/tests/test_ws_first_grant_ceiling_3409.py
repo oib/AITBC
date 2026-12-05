@@ -16,8 +16,9 @@ from unittest.mock import AsyncMock, MagicMock
 import pytest
 
 from aitbc.utils.units import ait_to_units
+# (import order like test_ws_coin_grant_budget)
 
-from agent_app import config as _config_mod  # noqa: F401  (import order like test_ws_coin_grant_budget)
+from agent_app import config as _config_mod  # noqa: F401
 from agent_app.config import settings
 from agent_app.websocket import agent_stream
 from agent_app.services import coin_request_policy

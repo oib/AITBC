@@ -58,7 +58,8 @@ async def _recover_ambiguous_submit(job_id: str, label: str, lookup: _er.Any, ex
     """
     try:
         found = await lookup()
-    except Exception as probe_exc:  # noqa: BLE001 — probe failure keeps the outcome unknown
+    # probe failure keeps the outcome unknown
+    except Exception as probe_exc:  # noqa: BLE001
         _er._logger.warning(
             "%s submit for job_id=%s hit %s and the truth probe failed too (%s) — outcome unknown, treated as pending",
             label,
@@ -298,7 +299,8 @@ async def _submit_refund_tx(buyer: str, provider: str, amount: _er.Decimal, job_
         # bounded error body (already logged above), not exception internals.
         detail = f"ESCROW_REFUND transaction rejected by the chain for job_id={job_id}: {_upstream_error_detail(resp)}"
         raise _er.HTTPException(status_code=503, detail=detail)
-    except Exception as e:  # noqa: BLE001 — recovered via chain-truth probe or re-raised in the helper
+    # recovered via chain-truth probe or re-raised in the helper
+    except Exception as e:  # noqa: BLE001
         # #3981: a transport failure after the request was sent is ambiguous —
         # the server may have admitted the tx before the response was lost.
         return await _recover_refund_or_raise(job_id, e)
@@ -314,7 +316,8 @@ async def _escrow_custody_balance(job_id: str) -> int | None:
         r = await _er.SharedHttpClient.get(f"{_er._HUB_RPC_URL}/accounts/{_escrow_address(job_id)}")
         if r.status_code == 200:
             return int(r.json().get("balance", 0))
-    except Exception as e:  # noqa: BLE001 - probe containment: unproven balance means skip, never guess
+    # probe containment: unproven balance means skip, never guess
+    except Exception as e:  # noqa: BLE001
         _er._logger.warning("ESCROW_FEE_SWEEP: custody balance lookup failed for job_id=%s: %s", job_id, e)
     return None
 
@@ -400,7 +403,8 @@ async def _submit_fee_sweep_tx(job_id: str, contract_id: str, residue_units: int
             resp.text[:200],
         )
         _er.escrow_fee_sweep_total.labels(result="rejected").inc()
-    except Exception as e:  # noqa: BLE001 - submission failure must not fail the release; sweep retries
+    # submission failure must not fail the release; sweep retries
+    except Exception as e:  # noqa: BLE001
         # #3981: probe chain truth before reporting — the response may have
         # been lost after admission.
         recovered = await _recover_ambiguous_submit(
@@ -554,7 +558,8 @@ async def _submit_receipt_claim_tx(
             receipt_id,
             resp.text[:200],
         )
-    except Exception as e:  # noqa: BLE001 - submission failure must not fail the release; claim retries
+    # submission failure must not fail the release; claim retries
+    except Exception as e:  # noqa: BLE001
         # #3981: probe chain truth before reporting — the response may have
         # been lost after admission.
         recovered = await _recover_ambiguous_submit(
@@ -585,7 +590,8 @@ async def _retry_sweep_released_escrow(job_id: str, record: _er.Escrow, session)
 
     try:
         legs = settlement_legs_from_chain(session, job_id)
-    except Exception as e:  # noqa: BLE001 - lookup failure defers the retry, never raises into release
+    # lookup failure defers the retry, never raises into release
+    except Exception as e:  # noqa: BLE001
         _er._logger.warning("ESCROW_FEE_SWEEP retry: sealed-leg lookup failed for job_id=%s: %s", job_id, e)
         legs = None
     if not legs:

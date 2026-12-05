@@ -62,7 +62,8 @@ def test_build_withdraw_unknown_stake_still_404(session, monkeypatch):
     body = liquidity_router.BuildWithdrawRequest(address=stored_address, stake_id="liq_nope")
     try:
         liquidity_router.build_withdraw(MagicMock(), body, chain_id="test-chain")
-    except Exception as e:  # noqa: BLE001 - HTTPException expected
+    # HTTPException expected
+    except Exception as e:  # noqa: BLE001
         assert "404" in str(e) or getattr(e, "status_code", None) == 404
     else:  # pragma: no cover
         raise AssertionError("expected 404 for unknown stake")

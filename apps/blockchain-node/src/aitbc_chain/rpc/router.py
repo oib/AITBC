@@ -16,7 +16,9 @@ from ..chain_id import resolve_chain_id
 from ..database import session_scope
 from ..logger import get_logger
 from .auth import get_authenticated_address, security
-from .transactions import TransactionRequest, get_mempool as get_mempool_route  # noqa: F401  # TransactionRequest re-exported for backward compatibility
+
+# TransactionRequest re-exported for backward compatibility
+from .transactions import TransactionRequest, get_mempool as get_mempool_route  # noqa: F401
 
 _logger = get_logger(__name__)
 

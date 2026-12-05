@@ -721,7 +721,8 @@ class EscrowManager:
             self._track_terminal_cache_entry(contract_id, contract)
             log_info(f"Escrow contract created: {contract_id} for job {job_id}")
             return (True, "Contract created successfully", contract_id)
-        except Exception as e:  # noqa: BLE001 - contract boundary reports failure to caller
+        # contract boundary reports failure to caller
+        except Exception as e:  # noqa: BLE001
             return (False, f"Contract creation failed: {str(e)}", None)
 
     def _validate_contract_inputs(self, job_id: str, client_address: str, agent_address: str, amount: Decimal) -> bool:
@@ -897,7 +898,8 @@ class EscrowManager:
                 ),
             )
             session.add(record)
-            session.commit()  # noqa: unawaited-async — sync Session, runs in a worker thread
+            # sync Session, runs in a worker thread
+            session.commit()  # noqa: unawaited-async
             logger.info("Reconstructed escrow record for job %s from lock tx %s", job_id, lock_tx.tx_hash)
             return record
         except _ESCROW_DB_ERRORS as e:

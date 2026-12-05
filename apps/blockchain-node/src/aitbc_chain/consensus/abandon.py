@@ -109,7 +109,8 @@ class AbandonLedger:
                     ]
                 except (KeyError, TypeError, ValueError, AttributeError):
                     metrics_registry.increment("vote_journal_abandon_ledger_rows_skipped_total")
-        except Exception as exc:  # noqa: BLE001 - the ledger is a re-announce aid; a bad file degrades to empty, loudly
+        # the ledger is a re-announce aid; a bad file degrades to empty, loudly
+        except Exception as exc:  # noqa: BLE001
             metrics_registry.increment("vote_journal_abandon_ledger_load_failed_total")
             self._entries = {}
             logger.error("Abandon ledger %s unreadable (%s); starting empty", self._path, exc)
@@ -121,7 +122,8 @@ class AbandonLedger:
         try:
             # #3137: pid-unique tmp — restart overlap must not share a staging file.
             atomic_write_text(self._path, json.dumps({"version": 1, "entries": rows}), fsync=True)
-        except Exception as exc:  # noqa: BLE001 - never block the proposer; the obligation stays in memory
+        # never block the proposer; the obligation stays in memory
+        except Exception as exc:  # noqa: BLE001
             metrics_registry.increment("vote_journal_abandon_ledger_persist_failed_total")
             logger.warning("Abandon ledger not persisted (%s): %s", self._path, exc)
             return False

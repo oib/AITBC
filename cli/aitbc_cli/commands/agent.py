@@ -113,7 +113,8 @@ def _jwt_usable_for_stream(token: str, agent_id: str) -> bool:
         from aitbc.auth import get_jwt_handler
 
         payload = get_jwt_handler().validate_token(token).get("payload") or {}
-    except Exception:  # noqa: BLE001 - introspection failure defers to the endpoint
+    # introspection failure defers to the endpoint
+    except Exception:  # noqa: BLE001
         logger.debug("WS token introspection failed", exc_info=True)
         return True
     jwt_agent = payload.get("agent_id")
@@ -141,7 +142,8 @@ def _ws_session_token(agent_id: str | None = None) -> str | None:
         from ..auth import AuthManager
 
         token = AuthManager().get_admin_token()
-    except Exception as e:  # noqa: BLE001 - auth lookup failure is reported to the user, not silent
+    # auth lookup failure is reported to the user, not silent
+    except Exception as e:  # noqa: BLE001
         info(f"Stored session credential unusable ({e}) — WS auth needs an agent or admin JWT")
         return None
     if token is not None and agent_id is not None and not _jwt_usable_for_stream(token, agent_id):
@@ -225,7 +227,8 @@ def _default_wallet_name() -> str | None:
         with open(config_file) as f:
             config = yaml.safe_load(f)
         return config.get("active_wallet") if isinstance(config, dict) else None
-    except Exception:  # noqa: BLE001 - best-effort probe: optional in-try `import yaml` plus parse failures must degrade to None
+    # best-effort probe: optional in-try `import yaml` plus parse failures must degrade to None
+    except Exception:  # noqa: BLE001
         logger.debug("Failed to read active_wallet from config.yaml", exc_info=True)
         return None
 

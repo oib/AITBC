@@ -23,7 +23,9 @@ if TYPE_CHECKING:
     from ..services.agent_auth import AgentPrincipal
 
 from aitbc.aitbc_logging import get_logger
-from aitbc.crypto import FaucetTransactionService as TransactionService  # noqa: F401 - re-exported; coin-grant tests patch agent_stream.TransactionService (#3406: FAUCET_*-only)
+
+# re-exported; coin-grant tests patch agent_stream.TransactionService (#3406: FAUCET_*-only)
+from aitbc.crypto import FaucetTransactionService as TransactionService  # noqa: F401
 
 from ..config import settings
 
@@ -252,7 +254,8 @@ class ConnectionManager:
             for sub in subscriptions:
                 topic = sub.get("topic")
                 if topic:
-                    self.subscribe(agent_id, topic, stream=key[1])  # noqa: unawaited-async — sync method
+                    # sync method
+                    self.subscribe(agent_id, topic, stream=key[1])  # noqa: unawaited-async
                     logger.info("Restored subscription %s for %s", topic, agent_id)
         except _OPS_ERRORS as e:
             logger.warning("Could not load subscriptions for %s: %s", agent_id, e)
@@ -576,14 +579,16 @@ class AgentStreamHandler:
         if message_type == "subscribe":
             topic = payload.get("topic")
             if topic:
-                self.connection_manager.subscribe(agent_id, topic, stream=MESSAGES_STREAM)  # noqa: unawaited-async — sync method
+                # sync method
+                self.connection_manager.subscribe(agent_id, topic, stream=MESSAGES_STREAM)  # noqa: unawaited-async
                 await websocket.send_json(
                     {"type": "subscription_confirmed", "topic": topic, "timestamp": datetime.now(UTC).isoformat()}
                 )
         elif message_type == "unsubscribe":
             topic = payload.get("topic")
             if topic:
-                self.connection_manager.unsubscribe(agent_id, topic, stream=MESSAGES_STREAM)  # noqa: unawaited-async — sync method
+                # sync method
+                self.connection_manager.unsubscribe(agent_id, topic, stream=MESSAGES_STREAM)  # noqa: unawaited-async
                 await websocket.send_json(
                     {"type": "unsubscription_confirmed", "topic": topic, "timestamp": datetime.now(UTC).isoformat()}
                 )
@@ -657,9 +662,10 @@ class AgentStreamHandler:
     ) -> None:
         """Handle WebSocket presence stream for an agent"""
         await self.connection_manager.connect(websocket, agent_id, principal, stream=PRESENCE_STREAM)
+        # sync method
         # #3422: presence updates fan out only to presence subscribers —
         # this stream opts its own connection in implicitly.
-        self.connection_manager.subscribe(agent_id, PRESENCE_TOPIC, stream=PRESENCE_STREAM)  # noqa: unawaited-async — sync method
+        self.connection_manager.subscribe(agent_id, PRESENCE_TOPIC, stream=PRESENCE_STREAM)  # noqa: unawaited-async
         # #3424: the connected-agent list is operator surface — admins see
         # everyone, other principals get a self-only projection.
         admin_viewer = principal is not None and principal.is_admin
@@ -756,7 +762,10 @@ async def hello_handler(
     return {"action": "hello_acknowledged", "sender": sender}
 
 
-from .agent_stream_coins import (  # noqa: F401 - re-exported; coin-grant tests drive agent_stream.<name>
+# re-exported; coin-grant tests drive agent_stream.<name>
+
+
+from .agent_stream_coins import (  # noqa: F401
     INITIAL_COIN_AMOUNT,
     _AGENT_DB_SCHEMA,
     _AGENT_DB_COMPAT_COLUMNS,

@@ -92,7 +92,8 @@ class _JournalMixin(_PoaBaseMixin):
                 ).first()
                 tip = head.height if head is not None else -1
             await self._abandon_liveness_tick(tip)
-        except Exception as exc:  # noqa: BLE001 - best effort; the valve remains the backstop
+        # best effort; the valve remains the backstop
+        except Exception as exc:  # noqa: BLE001
             self._logger.warning("Abandon re-announce tick failed: %s", exc)
 
     def _recover_orphaned_proposals(self, tip_height: int) -> None:

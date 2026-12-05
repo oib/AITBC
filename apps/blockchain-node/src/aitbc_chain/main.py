@@ -360,7 +360,8 @@ class BlockchainNode:
                         except TimeoutError:
                             continue
                         await self._gossip_tx_message(tx_sub, tx_data, mempool)
-                except Exception as exc:  # noqa: BLE001 - gossip tx handling spans pluggable mempool backends; loop must survive
+                # gossip tx handling spans pluggable mempool backends; loop must survive
+                except Exception as exc:  # noqa: BLE001
                     logger.error("Error processing transaction from gossip: %s", exc)
 
         self._task_registry.create_task(process_txs, name="gossip_process_txs")
@@ -389,12 +390,14 @@ class BlockchainNode:
                     chain_sub = await gossip_broker.subscribe(chain_topic)
                     tx_subs.append(chain_sub)
                     logger.info("Subscribed to %s topic", chain_topic)
-                except Exception as e:  # noqa: BLE001 - gossip backend is pluggable; isolate per-chain subscribe failures
+                # gossip backend is pluggable; isolate per-chain subscribe failures
+                except Exception as e:  # noqa: BLE001
                     logger.warning("Failed to subscribe to %s: %s", chain_topic, e)
             if not tx_subs:
                 logger.error("Failed to subscribe to any transaction topic")
                 return None
-        except Exception as e:  # noqa: BLE001 - gossip backend is pluggable; subscribe failure aborts setup cleanly
+        # gossip backend is pluggable; subscribe failure aborts setup cleanly
+        except Exception as e:  # noqa: BLE001
             logger.error("Failed to subscribe to transactions: %s", e)
             return None
         return tx_subs
@@ -432,14 +435,16 @@ class BlockchainNode:
 
                                         msg = json.loads(msg)
                                     await pbft.handle_incoming_message(msg)
-                                except Exception as exc:  # noqa: BLE001 - PBFT handler surface is broad; loop must survive
+                                # PBFT handler surface is broad; loop must survive
+                                except Exception as exc:  # noqa: BLE001
                                     logger.error("Error processing PBFT message from %s: %s", topic_param, exc)
 
                         self._task_registry.create_task(
                             functools.partial(process_pbft, pbft_topic, pbft_sub, proposer.pbft_consensus),
                             name=f"gossip_pbft_{phase}_{chain_id}",
                         )
-                    except Exception as e:  # noqa: BLE001 - gossip backend is pluggable; isolate per-topic subscribe failures
+                    # gossip backend is pluggable; isolate per-topic subscribe failures
+                    except Exception as e:  # noqa: BLE001
                         logger.error("Failed to subscribe to %s: %s", pbft_topic, e)
 
     async def _gossip_tx_message(self, tx_sub: Any, tx_data: Any, mempool) -> None:
@@ -664,7 +669,8 @@ class BlockchainNode:
                     "Island manager initialized (background tasks disabled)",
                     extra={"node_id": node_id, "default_island": default_island_id},
                 )
-        except Exception as e:  # noqa: BLE001 - island manager init is non-fatal at startup
+        # island manager init is non-fatal at startup
+        except Exception as e:  # noqa: BLE001
             logger.error("Failed to initialize island manager: %s", e)
 
     def _wire_p2p_peer_capability(self) -> None:
@@ -724,7 +730,8 @@ class BlockchainNode:
             # Start health check background task
             self._task_registry.create_task(self._multi_chain_manager.start, name="multi_chain_manager")
             logger.info("Multi-chain manager initialized and secondary chains started")
-        except Exception as e:  # noqa: BLE001 - multi-chain manager init is non-fatal at startup
+        # multi-chain manager init is non-fatal at startup
+        except Exception as e:  # noqa: BLE001
             logger.error("Failed to initialize multi-chain manager: %s", e)
 
     async def _start_chain_role(self) -> None:
@@ -772,7 +779,8 @@ class BlockchainNode:
 
     async def stop(self) -> None:
         logger.info("Stopping blockchain node")
-        self._stop_event.set()  # noqa: unawaited-async — asyncio.Event.set() is synchronous
+        # asyncio.Event.set() is synchronous
+        self._stop_event.set()  # noqa: unawaited-async
         await self._shutdown()
 
     def _start_proposers(self) -> None:
@@ -853,39 +861,45 @@ class BlockchainNode:
         for chain_id in self._supported_chains():
             try:
                 shutdown_db(chain_id)
-            except Exception as e:  # noqa: BLE001 - shutdown step must not abort remaining chains
+            # shutdown step must not abort remaining chains
+            except Exception as e:  # noqa: BLE001
                 logger.error("Error shutting down db for chain %s: %s", chain_id, e)
 
     async def _stop_sync_http(self) -> None:
         if self._sync_http_server is not None:
             try:
                 await self._sync_http_server.stop()
-            except Exception as e:  # noqa: BLE001 - shutdown step must not abort remaining cleanup
+            # shutdown step must not abort remaining cleanup
+            except Exception as e:  # noqa: BLE001
                 logger.error("Error stopping sync manager HTTP server: %s", e)
         if self._sync_http_task is not None:
             try:
                 await self._sync_http_task
-            except Exception as e:  # noqa: BLE001 - shutdown step must not abort remaining cleanup
+            # shutdown step must not abort remaining cleanup
+            except Exception as e:  # noqa: BLE001
                 logger.error("Error waiting for sync manager HTTP task: %s", e)
 
     async def _stop_managers(self) -> None:
         if self._sync_manager is not None:
             try:
                 await self._sync_manager.stop()
-            except Exception as e:  # noqa: BLE001 - shutdown step must not abort remaining cleanup
+            # shutdown step must not abort remaining cleanup
+            except Exception as e:  # noqa: BLE001
                 logger.error("Error stopping sync manager: %s", e)
         # Stop multi-chain manager (stops all secondary chains gracefully)
         if self._multi_chain_manager is not None:
             try:
                 await self._multi_chain_manager.stop()
-            except Exception as e:  # noqa: BLE001 - shutdown step must not abort remaining cleanup
+            # shutdown step must not abort remaining cleanup
+            except Exception as e:  # noqa: BLE001
                 logger.error("Error stopping multi-chain manager: %s", e)
 
     async def _stop_settlement_monitors(self) -> None:
         for coordinator in self._settlement_coordinators:
             try:
                 await coordinator.stop_monitor()
-            except Exception as e:  # noqa: BLE001 - shutdown step must not abort remaining monitors
+            # shutdown step must not abort remaining monitors
+            except Exception as e:  # noqa: BLE001
                 logger.error("Error stopping settlement monitor: %s", e)
         self._settlement_coordinators.clear()
 

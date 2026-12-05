@@ -377,7 +377,8 @@ class BridgeTransferReconcileMixin(BridgeBase):
             if resp.status_code != 200:
                 return None
             data = resp.json()
-        except Exception:  # noqa: BLE001 - remote evidence is strictly best-effort
+        # remote evidence is strictly best-effort
+        except Exception:  # noqa: BLE001
             return None
         if not isinstance(data, dict):
             return None

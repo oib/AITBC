@@ -601,7 +601,8 @@ async def close_peer_fanout_backends() -> None:
     for _loop, backend in entries:
         try:
             await backend.shutdown()
-        except Exception as e:  # noqa: BLE001 - shutdown failure during fan-out teardown
+        # shutdown failure during fan-out teardown
+        except Exception as e:  # noqa: BLE001
             _logger.debug("tx fan-out backend shutdown failed: %s", type(e).__name__)
 
 
@@ -658,7 +659,8 @@ async def _fanout_transaction_to_peers(chain_id: str, tx_data: dict[str, Any]) -
             candidate = WebsocketGossipBackend(url, chain_id=dial_chain)
             try:
                 await candidate.start()
-            except Exception as e:  # noqa: BLE001 - pluggable gossip backend start surface is untyped
+            # pluggable gossip backend start surface is untyped
+            except Exception as e:  # noqa: BLE001
                 _logger.warning("tx fan-out to %s failed: %s", url, e)
                 continue
             if len(_FANOUT_BACKENDS) >= _FANOUT_BACKENDS_MAX:
@@ -668,7 +670,8 @@ async def _fanout_transaction_to_peers(chain_id: str, tx_data: dict[str, Any]) -
         try:
             await backend.publish(f"transactions.{chain_id}", {"type": "new_transaction", "tx": tx_data})
             accepted += 1
-        except Exception as e:  # noqa: BLE001 - pluggable gossip backend publish surface is untyped
+        # pluggable gossip backend publish surface is untyped
+        except Exception as e:  # noqa: BLE001
             # A failed publish leaves the backend cached: its own reconnect
             # path re-dials on the next submit, which is exactly the
             # resilience the per-tx construction used to buy expensively.
@@ -705,7 +708,8 @@ def set_peer_fanout_loop(loop: "asyncio.AbstractEventLoop | None") -> None:
 def _fanout_done(task: "asyncio.Task[dict[str, Any]]") -> None:
     try:
         task.result()
-    except Exception as e:  # noqa: BLE001 — observability only
+    # observability only
+    except Exception as e:  # noqa: BLE001
         _logger.warning("tx fan-out task raised: %s", e)
 
 
@@ -734,7 +738,8 @@ def _queue_peer_fanout(
             return None
         try:
             return asyncio.run_coroutine_threadsafe(coro, fallback)
-        except Exception as e:  # noqa: BLE001 — observability only
+        # observability only
+        except Exception as e:  # noqa: BLE001
             _logger.warning("tx fan-out scheduling failed for chain %s: %s", chain_id, e)
             coro.close()
             return None
@@ -772,7 +777,8 @@ def _await_peer_fanout(
         return future.result(timeout=wait_seconds)
     except TimeoutError:
         return {"status": "pending", "attempted": None, "accepted": None}
-    except Exception as e:  # noqa: BLE001 — observability only
+    # observability only
+    except Exception as e:  # noqa: BLE001
         _logger.warning("tx fan-out result unavailable for chain %s: %s", chain_id, e)
         return {"status": "unknown", "attempted": None, "accepted": None}
 
@@ -974,7 +980,8 @@ def _nonce_mempool_view(chain_id: str | None, entries: "list[PendingTransaction]
         eligible = [
             {**tx, "state": "pending", "tx_hash": tx_hash} for tx_hash, tx in by_hash.items() if tx_hash not in excluded
         ]
-    except Exception as exc:  # noqa: BLE001 - inability to classify must not advertise a free slot
+    # inability to classify must not advertise a free slot
+    except Exception as exc:  # noqa: BLE001
         _logger.debug("Nonce mempool classification failed: %s", type(exc).__name__)
         return _incomplete_nonce_view()
     return {"success": True, "nonce_view_complete": True, "transactions": eligible, "count": len(eligible)}
@@ -1031,7 +1038,8 @@ def _drop_sealed_pending(
         if sealed:
             mempool.reconcile_sealed(resolved_chain, sealed)
         return [{**content, "state": "pending", "tx_hash": tx_hash} for content, tx_hash in pairs if tx_hash not in sealed]
-    except Exception as exc:  # noqa: BLE001 - read-path filter is best-effort
+    # read-path filter is best-effort
+    except Exception as exc:  # noqa: BLE001
         _logger.debug("Sealed-pending filter skipped: %s", exc)
         return [{**content, "state": "pending", **({"tx_hash": stored} if stored else {})} for content, stored in rows]
 
@@ -1578,7 +1586,8 @@ def _mempool_pending_lookup(chain_id: str, tx_hash: str) -> dict[str, Any] | Non
                 view = dict(content) if isinstance(content, dict) else {"envelope": content}
                 view.update({"tx_hash": tx_hash, "chain_id": chain_id, "state": "pending"})
                 return view
-    except Exception as exc:  # noqa: BLE001 - lookup fallback is best-effort
+    # lookup fallback is best-effort
+    except Exception as exc:  # noqa: BLE001
         _logger.debug("Mempool pending lookup failed for %s: %s", tx_hash, exc)
     return None
 

@@ -89,7 +89,8 @@ class DataMigration:
         sqlite_conn = sqlite3.connect(sqlite_path)
         sqlite_conn.row_factory = sqlite3.Row
         cursor = sqlite_conn.cursor()
-        cursor.execute("SELECT * FROM jobs")  # noqa: unawaited-async — sync sqlite3
+        # sync sqlite3
+        cursor.execute("SELECT * FROM jobs")  # noqa: unawaited-async
         jobs = cursor.fetchall()
         async with self.pool.acquire() as conn:
             inserted = 0
@@ -113,7 +114,8 @@ class DataMigration:
                 except _OPS_ERRORS as e:
                     logger.warning("Skipped job %s: %s", job.get("job_id"), e)
             logger.info("Migrated %s jobs", inserted)
-        sqlite_conn.close()  # noqa: unawaited-async — sync sqlite3
+        # sync sqlite3
+        sqlite_conn.close()  # noqa: unawaited-async
 
     async def migrate_miners_from_json(self, json_path: str):
         """Migrate miners from JSON file to database."""

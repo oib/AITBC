@@ -323,5 +323,6 @@ def _verify(payload: dict[str, Any], validator: str, height: int) -> bool:
     )
     try:
         return bool(_verify_attestation_equivocation(payload, event, validator))
-    except Exception:  # noqa: BLE001 - a malformed record is a drop, never a crash
+    # a malformed record is a drop, never a crash
+    except Exception:  # noqa: BLE001
         return False

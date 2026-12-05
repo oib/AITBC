@@ -280,7 +280,8 @@ def list_offers(
         if mine:
             try:
                 my_address, _, _ = get_market_wallet(ctx, require_private_key=False)
-            except Exception as e:  # noqa: BLE001 - wallet lookup may abort(); --mine degrades to unfiltered
+            # wallet lookup may abort(); --mine degrades to unfiltered
+            except Exception as e:  # noqa: BLE001
                 logger.debug("market wallet lookup failed: %s", type(e).__name__)
                 my_address = None
             my_node_id = hashlib.sha256(socket.gethostname().encode()).hexdigest()

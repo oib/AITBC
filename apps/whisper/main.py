@@ -268,11 +268,13 @@ async def _spool_upload(file: UploadFile, suffix: str) -> str:
                 )
             # tmpfs writes are synchronous; off the event loop (#2909).
             await asyncio.to_thread(tmp.write, chunk)
-        tmp.close()  # noqa: unawaited-async — tempfile close is synchronous
+        # tempfile close is synchronous
+        tmp.close()  # noqa: unawaited-async
     except BaseException:
+        # tempfile close is synchronous
         # delete=False means the file outlives its handle, and its name has not
         # been returned to anyone yet -- this is the only chance to remove it.
-        tmp.close()  # noqa: unawaited-async — tempfile close is synchronous
+        tmp.close()  # noqa: unawaited-async
         os.unlink(tmp.name)
         raise
     return tmp.name
@@ -659,7 +661,8 @@ async def _billing_gate(request: Request, metrics: dict[str, Any], provider_addr
     the caller is still connected and the normal final report should run."""
     try:
         gone = await request.is_disconnected()
-    except Exception:  # noqa: BLE001 — request doubles without the method just never disconnect
+    # request doubles without the method just never disconnect
+    except Exception:  # noqa: BLE001
         gone = False
     if not gone:
         return None

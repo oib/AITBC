@@ -1836,8 +1836,9 @@ def test_release_reinvest_reports_zero_while_auto_stake_retired():
     _release_reinvest still reported the computed reinvest_amount — callers
     recorded the reinvestment as 'scheduled' for a stake that never happens."""
     from decimal import Decimal as _D
+    # wires the release facade first
 
-    from aitbc_chain.rpc import escrow_routes  # noqa: F401 - wires the release facade first
+    from aitbc_chain.rpc import escrow_routes  # noqa: F401
     from aitbc_chain.rpc import escrow_routes_release
 
     stake_id, amount = escrow_routes_release._release_reinvest({"auto_reinvest_pct": "10"}, "0xprovider", _D("5"), "job-2663")

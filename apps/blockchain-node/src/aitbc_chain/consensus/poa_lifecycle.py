@@ -86,7 +86,8 @@ class _LifecycleMixin(_PoaBaseMixin):
         if self._task is None:
             return
         self._logger.info("Stopping PoA proposer loop")
-        self._stop_event.set()  # noqa: unawaited-async — asyncio.Event.set() is synchronous
+        # asyncio.Event.set() is synchronous
+        self._stop_event.set()  # noqa: unawaited-async
         self._task.cancel()
         try:
             await asyncio.wait_for(self._task, timeout=5.0)
@@ -121,7 +122,8 @@ class _LifecycleMixin(_PoaBaseMixin):
                         await asyncio.wait_for(self._stop_event.wait(), timeout=self._config.interval_seconds)
                     except TimeoutError:
                         pass
-            except Exception as exc:  # noqa: BLE001 - the proposer loop must never die; the proposal pipeline's failure surface is unbounded
+            # the proposer loop must never die; the proposal pipeline's failure surface is unbounded
+            except Exception as exc:  # noqa: BLE001
                 self._logger.error("Failed to propose block: %s\n%s", exc, traceback.format_exc())
                 await asyncio.sleep(1.0)
 

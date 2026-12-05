@@ -202,7 +202,8 @@ class ChainAnalytics:
 
             config = get_config()
             rpc_url = getattr(config, "blockchain_rpc_url", "http://127.0.0.1:8202").rstrip("/")
-        except Exception as e:  # noqa: BLE001 - analytics is best-effort; default RPC fallback
+        # analytics is best-effort; default RPC fallback
+        except Exception as e:  # noqa: BLE001
             logger.debug("config load failed, using default rpc url: %s", type(e).__name__)
             rpc_url = "http://127.0.0.1:8202"
 

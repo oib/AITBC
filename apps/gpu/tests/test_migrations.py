@@ -52,7 +52,8 @@ def _run_alembic(tmp_path: Path, *args: str, db_name: str = "gpu_migrations.db")
 def _model_tables() -> set[str]:
     sys.path.insert(0, str(GPU_ROOT / "src"))
     try:
-        from gpu_service.domain import gpu_market  # noqa: F401  (registers tables)
+        # (registers tables)
+        from gpu_service.domain import gpu_market  # noqa: F401
         from gpu_service.domain.base import gpu_metadata
 
         return set(gpu_metadata.tables)

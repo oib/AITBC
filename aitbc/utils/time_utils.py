@@ -310,7 +310,8 @@ def retry_until_deadline(func: Callable[[], bool], deadline: datetime, interval:
             result = func()
             if result:
                 return True
-        except Exception as e:  # noqa: BLE001 - func is a caller-supplied callable; the retry loop must retry on any failure
+        # func is a caller-supplied callable; the retry loop must retry on any failure
+        except Exception as e:  # noqa: BLE001
             logger.warning("retry_until_deadline: function failed, retrying: %s", e)
         time.sleep(interval)
     return False

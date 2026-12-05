@@ -381,7 +381,8 @@ async def _cmd_inspect(db: Any, mon: Any, ref: str) -> int:
     try:
         nonce, balance = await mon.sellmon._account_view(cfg.escrow.escrow_address)
         click.echo(f"escrow chain view: address={cfg.escrow.escrow_address} nonce={nonce} balance={balance} AIT")
-    except Exception as e:  # noqa: BLE001 - admin display probe — unavailable prints, never raises
+    # admin display probe — unavailable prints, never raises
+    except Exception as e:  # noqa: BLE001
         click.echo(f"escrow chain view unavailable: {redact_text(str(e))}")
     return 0
 

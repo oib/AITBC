@@ -14,8 +14,9 @@ from datetime import UTC, datetime, timedelta
 from unittest.mock import AsyncMock, MagicMock
 
 import pytest
+# (import order like test_phase_c_auth)
 
-from agent_app import config as _config_mod  # noqa: F401  (import order like test_phase_c_auth)
+from agent_app import config as _config_mod  # noqa: F401
 from agent_app.websocket import agent_stream
 from agent_app.config import settings
 from agent_app.services import coin_request_policy

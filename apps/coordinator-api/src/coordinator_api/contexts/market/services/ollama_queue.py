@@ -137,7 +137,8 @@ async def _generate(task: dict[str, Any]) -> dict[str, Any]:
         }
     except ollama.ResponseError as e:
         return {"error": f"Ollama error: {e.status_code} {e.error}"}
-    except Exception as e:  # noqa: BLE001 - worker must keep running on bad tasks
+    # worker must keep running on bad tasks
+    except Exception as e:  # noqa: BLE001
         return {"error": f"worker error: {e}"}
 
 

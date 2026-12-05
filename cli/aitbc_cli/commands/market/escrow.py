@@ -412,7 +412,8 @@ def _release_via_relay(
             result = client.post("/v1/escrow/release", json=body)
             last_exc = None
             break
-        except Exception as exc:  # noqa: BLE001 - relay retry loop classifies every failure by status
+        # relay retry loop classifies every failure by status
+        except Exception as exc:  # noqa: BLE001
             last_exc = exc
             status = http_response_status(exc)
             if status == 425:
@@ -564,7 +565,8 @@ def _resolve_escrow_node_wallet(ctx, config, node_wallet: str | None) -> str:
 
         try:
             node_wallet = get_node_wallet(ctx, _get_blockchain_rpc_url(config))
-        except Exception as e:  # noqa: BLE001 - get_node_wallet may abort(); fail-open to proposer fallback
+        # get_node_wallet may abort(); fail-open to proposer fallback
+        except Exception as e:  # noqa: BLE001
             logger.debug("node wallet lookup failed, using fallback: %s", type(e).__name__)
     if not node_wallet:
         node_wallet = getattr(config, "hub_proposer_id", None) or None
@@ -621,7 +623,8 @@ def _escrow_create_remote(ctx, config, rpc_url: str, payload: dict) -> str | Non
     try:
         result = _post_escrow_create(config, rpc_url, payload)
         return _report_escrow_created(result)
-    except Exception as e:  # noqa: BLE001 - any create failure routes to the relay/settlement fallback chain
+    # any create failure routes to the relay/settlement fallback chain
+    except Exception as e:  # noqa: BLE001
         return _escrow_create_fallback(ctx, config, rpc_url, payload, e)
 
 

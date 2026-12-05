@@ -72,7 +72,8 @@ class _V9Mixin(_ListenerMixin):
                 tip_row = session.exec(
                     select(Block.height).where(Block.chain_id == self._chain_id).order_by(text("height DESC")).limit(1)
                 ).first()
-        except Exception:  # noqa: BLE001 - a probe failure must not mask the real verdict
+        # a probe failure must not mask the real verdict
+        except Exception:  # noqa: BLE001
             return None
         if tip_row is None:
             return None
@@ -159,7 +160,8 @@ class _V9Mixin(_ListenerMixin):
             )
         except TimeoutError:
             return "post_state_timeout"
-        except Exception as e:  # noqa: BLE001 - worker failure refuses; cancellation still propagates
+        # worker failure refuses; cancellation still propagates
+        except Exception as e:  # noqa: BLE001
             logger.warning("ATTEST-PROBE worker errored: %s", type(e).__name__)
             return "post_state_error"
 
@@ -305,7 +307,8 @@ class _V9Mixin(_ListenerMixin):
                         deadline=_probe_deadline,
                         proposer_signature=proposer_signature,
                     )
-        except Exception as e:  # noqa: BLE001 - any check failure verdicts check_error: refuse, never attest unverified
+        # any check failure verdicts check_error: refuse, never attest unverified
+        except Exception as e:  # noqa: BLE001
             if _attempt < V9_CHECK_ATTEMPTS and _is_transient_db_lock(e):
                 logger.info(
                     "v9 attestation tx check hit a locked database for height %s (attempt %s of %s), retrying: %s",

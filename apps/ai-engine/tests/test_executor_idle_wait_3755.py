@@ -109,8 +109,9 @@ async def test_schedule_job_keeps_task_referenced(monkeypatch) -> None:
     """#3755: schedule_job must retain the task until it completes — a
     discarded create_task can be GC'd mid-run and lose its exception."""
     release = asyncio.Event()
+    # stand-in for process_job
 
-    async def _slow_process(session, job):  # noqa: ARG001 - stand-in for process_job
+    async def _slow_process(session, job):  # noqa: ARG001
         await release.wait()
 
     monkeypatch.setattr(executor, "process_job", _slow_process)

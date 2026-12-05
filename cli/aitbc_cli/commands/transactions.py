@@ -1240,7 +1240,8 @@ def _search_via_explorer(address: str, limit: int) -> None:
         click.echo(json.dumps(transactions, indent=2))
     except NetworkError as e:
         abort(None, f"Explorer API unavailable: {e}")
-    except Exception as e:  # noqa: BLE001 - CLI boundary — unexpected failure reports cleanly
+    # CLI boundary — unexpected failure reports cleanly
+    except Exception as e:  # noqa: BLE001
         abort(None, f"Error searching transactions: {e}")
 
 
@@ -1268,7 +1269,8 @@ def _normalize_search_row(row: object) -> object:
             continue
         try:
             out[key] = format_ait(raw)
-        except Exception:  # noqa: BLE001 - non-numeric payload field stays as-is
+        # non-numeric payload field stays as-is
+        except Exception:  # noqa: BLE001
             continue
         out[f"{key}_units"] = raw
     # "amount" is the explorer's alias for "value" — mirror the formatted
@@ -1320,5 +1322,6 @@ def _search_via_rpc(filters: dict, sender: str | None, recipient: str | None, li
         raise
     except NetworkError as e:
         abort(None, f"RPC unavailable: {e}")
-    except Exception as e:  # noqa: BLE001 - CLI boundary — unexpected failure reports cleanly
+    # CLI boundary — unexpected failure reports cleanly
+    except Exception as e:  # noqa: BLE001
         abort(None, f"Error searching transactions: {e}")

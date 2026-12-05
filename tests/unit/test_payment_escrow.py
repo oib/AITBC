@@ -382,7 +382,8 @@ def test_concurrent_transitions_from_threads() -> None:
     def worker(entry: EscrowEntry) -> None:
         try:
             escrow.lock(entry.escrow_id)
-        except Exception as e:  # noqa: BLE001 - collect for assertion
+        # collect for assertion
+        except Exception as e:  # noqa: BLE001
             errors.append(e)
 
     threads = [threading.Thread(target=worker, args=(e,)) for e in entries]

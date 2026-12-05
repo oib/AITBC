@@ -669,7 +669,8 @@ def _cancel_failed_quote_job(session: Session, job_service: JobService, job: Job
     try:
         session.rollback()
         job_service.cancel_job(job)
-    except Exception:  # noqa: BLE001 - cleanup must not mask the original failure
+    # cleanup must not mask the original failure
+    except Exception:  # noqa: BLE001
         logger.exception("Could not cancel quote job %s after a failed quote", job_id)
 
 

@@ -47,11 +47,15 @@ def _fresh_sync_status():
 async def db_session():
     """In-memory SQLite session on ``trading_metadata`` (see domain/base.py)."""
     from trading_service.domain.base import trading_metadata
-    from trading_service.domain.inter_chain import (  # noqa: F401 — register tables
+
+    # register tables
+    from trading_service.domain.inter_chain import (  # noqa: F401
         InterChainTrade,
         IslandRegistryEntry,
     )
-    from trading_service.domain.trading import (  # noqa: F401 — register tables
+
+    # register tables
+    from trading_service.domain.trading import (  # noqa: F401
         TradeAgreement,
         TradeMatch,
         TradeNegotiation,

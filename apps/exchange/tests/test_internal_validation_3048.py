@@ -28,10 +28,13 @@ _spec = importlib.util.spec_from_file_location(
 )
 _harness = importlib.util.module_from_spec(_spec)
 _spec.loader.exec_module(_harness)
+# autouse fixture
 
-_env = _harness._env  # noqa: F401 - autouse fixture
-exchange_db = _harness.exchange_db  # noqa: F401 - fixture
-settlement_on = _harness.settlement_on  # noqa: F401 - fixture
+_env = _harness._env  # noqa: F401
+# fixture
+exchange_db = _harness.exchange_db  # noqa: F401
+# fixture
+settlement_on = _harness.settlement_on  # noqa: F401
 _handler = _harness._handler
 _last_json = _harness._last_json
 _make_filled_buy = _harness._make_filled_buy

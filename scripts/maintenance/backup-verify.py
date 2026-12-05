@@ -140,7 +140,8 @@ def check_svc_dump(gz: Path, scratch: Path) -> list[str]:
     try:
         with gzip.open(gz, "rb") as src, open(dest, "wb") as out:
             out.write(src.read())
-    except Exception as e:  # noqa: BLE001 - report, don't crash
+    # report, don't crash
+    except Exception as e:  # noqa: BLE001
         return [f"{gz.name}: gunzip failed: {e}"]
     if _sqlite(dest, "PRAGMA integrity_check;") != "ok":
         return [f"{gz.name}: integrity_check not ok"]

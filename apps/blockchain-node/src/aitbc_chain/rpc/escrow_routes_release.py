@@ -144,7 +144,8 @@ async def _release_settle_locked(
     """
     try:
         return await _er._release_settle_locked_impl(mgr, job_id, request, requested_amount, plan, txn)
-    except Exception:  # noqa: BLE001 - settle must evict the cached contract on ANY failure before re-raising
+    # settle must evict the cached contract on ANY failure before re-raising
+    except Exception:  # noqa: BLE001
         if plan.contract_id in mgr.escrow_contracts:
             mgr.evict_contract(plan.contract_id)
         raise
@@ -311,7 +312,8 @@ def _release_leg_plan(job_id: str, released_amount: _er.Decimal) -> _ReleaseLegP
     try:
         with _er.session_scope() as session:
             legs = settlement_legs_from_chain(session, job_id)
-    except Exception as e:  # noqa: BLE001 - lookup failure defers to the chain bound, never raises into release
+    # lookup failure defers to the chain bound, never raises into release
+    except Exception as e:  # noqa: BLE001
         _er._logger.warning("release leg plan: sealed-leg lookup failed for job_id=%s: %s", job_id, e)
         return None
     if not legs:

@@ -113,7 +113,8 @@ def chain_db_path_for(chain_id: str | None) -> Path | None:
             return None
         try:
             local = resolve_chain_id()
-        except Exception:  # noqa: BLE001 - unconfigured local id: try the per-chain path anyway
+        # unconfigured local id: try the per-chain path anyway
+        except Exception:  # noqa: BLE001
             local = None
         if chain_id != local:
             root = _DATA_ROOT.resolve()
@@ -156,7 +157,8 @@ async def _open_chain_db(db_path: Path) -> aiosqlite.Connection:
         # is touched, not on connect.
         await conn.execute("SELECT name FROM sqlite_master LIMIT 1")
         return conn
-    except Exception:  # noqa: BLE001 - any ro-open failure takes the rw fallback
+    # any ro-open failure takes the rw fallback
+    except Exception:  # noqa: BLE001
         if conn is not None:
             with suppress(Exception):
                 await conn.close()

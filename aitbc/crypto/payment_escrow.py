@@ -206,7 +206,8 @@ class PaymentEscrow:
             try:
                 for persisted in store.load_all():
                     self._escrows[persisted.escrow_id] = persisted
-            except Exception as e:  # noqa: BLE001 - fail-safe: any store.load_all failure degrades to empty view
+            # fail-safe: any store.load_all failure degrades to empty view
+            except Exception as e:  # noqa: BLE001
                 # Degrade to an empty view rather than refuse to start; the
                 # error is loud in the logs and on-chain state is unaffected.
                 logger.error("Failed to load persisted escrows: %s", e)
@@ -483,7 +484,8 @@ class PaymentEscrow:
             try:
                 submitter = refund_submitter_for(entry) if refund_submitter_for else None
                 expired.append(self.refund(entry.escrow_id, submitter=submitter))
-            except Exception as e:  # noqa: BLE001 - per-entry containment: any refund failure keeps entry LOCKED for the next sweep
+            # per-entry containment: any refund failure keeps entry LOCKED for the next sweep
+            except Exception as e:  # noqa: BLE001
                 # Keep the entry LOCKED so the next sweep retries the
                 # refund; a transient RPC failure must not strand funds.
                 logger.error("Failed to refund expired escrow %s: %s", entry.escrow_id, e)
@@ -503,7 +505,8 @@ class PaymentEscrow:
                 if load is not None:
                     try:
                         entry = load(escrow_id)
-                    except Exception as e:  # noqa: BLE001 - fail-safe: store point-lookup failure reads as absent
+                    # fail-safe: store point-lookup failure reads as absent
+                    except Exception as e:  # noqa: BLE001
                         logger.error("Failed to load escrow %s from store: %s", escrow_id, e)
                         entry = None
                     if entry is not None:
@@ -531,7 +534,8 @@ class PaymentEscrow:
                     persisted: EscrowEntry | None
                     try:
                         persisted = load_by_task(task_id)
-                    except Exception as e:  # noqa: BLE001 - fail-safe: store point-lookup failure reads as absent
+                    # fail-safe: store point-lookup failure reads as absent
+                    except Exception as e:  # noqa: BLE001
                         logger.error("Failed to load escrow for task %s from store: %s", task_id, e)
                         persisted = None
                     if persisted is not None:
@@ -713,7 +717,8 @@ class PaymentEscrow:
                 try:
                     for entry in load_terminal(tuple(s.name for s in statuses)):
                         merged.setdefault(entry.escrow_id, entry)
-                except Exception as e:  # noqa: BLE001 - fail-safe: store read failure degrades to the hot view
+                # fail-safe: store read failure degrades to the hot view
+                except Exception as e:  # noqa: BLE001
                     logger.error("Failed to load terminal escrows: %s", e)
             return list(merged.values())
 
@@ -743,7 +748,8 @@ class PaymentEscrow:
             if load is not None:
                 try:
                     current = load(escrow_id)
-                except Exception as e:  # noqa: BLE001 - fail-safe: unreadable store row reads as absent
+                # fail-safe: unreadable store row reads as absent
+                except Exception as e:  # noqa: BLE001
                     logger.error("Failed to load escrow %s: %s", escrow_id, e)
                     current = None
         return current
@@ -921,7 +927,8 @@ class PaymentEscrow:
             return
         try:
             self._store.save(entry)
-        except Exception as e:  # noqa: BLE001 - fail-safe: store write-through failure is logged, never raised
+        # fail-safe: store write-through failure is logged, never raised
+        except Exception as e:  # noqa: BLE001
             if strict:
                 raise
             logger.error("Failed to persist escrow %s: %s", entry.escrow_id, e)

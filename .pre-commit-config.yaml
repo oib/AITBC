@@ -385,6 +385,13 @@ repos:
         entry: python3 scripts/ci/check-unawaited-async.py
         language: system
         files: \.py$
+      # #4054: noqa directives carry codes only — rationale lives on a
+      # preceding comment line. Changed-file mode like the ratchet above.
+      - id: noqa-comments-ratchet
+        name: noqa-comments-ratchet
+        entry: python3 scripts/ci/check-noqa-comments.py
+        language: system
+        files: \.py$
   # Self-referential-symlink ratchet (#3812) — a tracked symlink whose target
   # mirrors its own repo path under an absolute prefix resolves to itself on
   # the canonical /opt/aitbc checkout (ELOOP); merge ca8035e672 carried one

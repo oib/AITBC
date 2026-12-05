@@ -60,7 +60,8 @@ def _request(method: str, path: str, **kwargs: Any) -> httpx.Response | None:
             response = client.request(method, f"{url}{path}", **kwargs)
         response.raise_for_status()
         return response
-    except Exception as e:  # noqa: BLE001 - fire-and-log: a ledger outage never fails the caller
+    # fire-and-log: a ledger outage never fails the caller
+    except Exception as e:  # noqa: BLE001
         logger.warning("Bridge ledger %s %s failed: %s", method, path, e)
         return None
 

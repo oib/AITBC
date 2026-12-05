@@ -356,7 +356,8 @@ def _current_user() -> str:
         import getpass
 
         return getpass.getuser()
-    except Exception:  # noqa: BLE001 - getuser raises when no env identity exists
+    # getuser raises when no env identity exists
+    except Exception:  # noqa: BLE001
         return "unknown"
 
 

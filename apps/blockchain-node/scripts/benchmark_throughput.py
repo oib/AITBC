@@ -68,7 +68,8 @@ class BlockchainBenchmark:
                     return {"success": True, "latency": latency, "tx_id": result.get("tx_id")}
                 else:
                     return {"success": False, "error": f"HTTP {response.status}"}
-        except Exception as e:  # noqa: BLE001 - benchmark reports per-request failure
+        # benchmark reports per-request failure
+        except Exception as e:  # noqa: BLE001
             return {"success": False, "error": str(e)}
 
     async def get_block_height(self) -> int:
@@ -78,7 +79,8 @@ class BlockchainBenchmark:
                 if response.status == 200:
                     data = await response.json()
                     return data.get("height", 0)
-        except Exception as e:  # noqa: BLE001,S110 - height probe failure reports 0
+        # height probe failure reports 0
+        except Exception as e:  # noqa: BLE001,S110
             logger.debug("block height probe failed: %s", type(e).__name__)
             pass
         return 0

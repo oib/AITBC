@@ -725,7 +725,8 @@ def lock_tx_sealed(escrow_rpc: ChainEscrowClient | None, tx_hash: Any, chain_id:
         return None
     try:
         info = escrow_rpc.transaction_status(str(tx_hash), chain_id=chain_id)
-    except Exception:  # noqa: BLE001 - a probe failure is "unknown", never "sealed"
+    # a probe failure is "unknown", never "sealed"
+    except Exception:  # noqa: BLE001
         logger.debug("lock_tx_sealed probe failed for %s", tx_hash, exc_info=True)
         return None
     if not isinstance(info, dict):

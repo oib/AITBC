@@ -24,7 +24,9 @@ import aitbc_cli.commands.dashboard as dashboard_mod
 import aitbc_cli.commands.monitor as monitor_mod
 from aitbc_cli import auth as auth_pkg
 from aitbc_cli.auth import AuthManager, ExpiredClientToken
-from aitbc_cli.commands import dashboard, monitor  # noqa: F401 — register commands
+
+# register commands
+from aitbc_cli.commands import dashboard, monitor  # noqa: F401
 from aitbc_cli.core.main import cli
 from aitbc_cli.utils.error_handling import LOGIN_HINT, LOGIN_REJECTED_HINT
 from aitbc_cli.utils.http_client import AITBCHTTPClient, NetworkError

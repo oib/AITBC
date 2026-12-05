@@ -233,7 +233,8 @@ async def _acquire_file_lock(sqlite_path: str, job_id: str, timeout: float) -> i
                     raise EscrowBusy(job_id) from None
             await asyncio.sleep(_FLOCK_POLL_SECONDS)
     except BaseException:
-        os.close(fd)  # noqa: unawaited-async — os.close is a synchronous syscall
+        # os.close is a synchronous syscall
+        os.close(fd)  # noqa: unawaited-async
         raise
 
 
@@ -327,7 +328,8 @@ async def _process_lock(job_id: str, sqlite_path: str | None, timeout: float) ->
     finally:
         if fd is not None:
             _release_file_lock(fd)
-        lock.release()  # noqa: unawaited-async — asyncio.Lock.release() is synchronous
+        # asyncio.Lock.release() is synchronous
+        lock.release()  # noqa: unawaited-async
 
 
 @asynccontextmanager
@@ -362,7 +364,8 @@ async def escrow_mutation(job_id: str, scope: SessionScope | None = None) -> Asy
         raise
     try:
         await run_in_threadpool(_close, held_scope, session, commit=True)
-    except Exception as exc:  # noqa: BLE001 - settlement already happened; see below
+    # settlement already happened; see below
+    except Exception as exc:  # noqa: BLE001
         # By the time the block returns, the settlement transaction is submitted and
         # cannot be taken back, so a commit that fails here must not turn the caller's
         # success into an error (a retry would only re-find the settled release). The

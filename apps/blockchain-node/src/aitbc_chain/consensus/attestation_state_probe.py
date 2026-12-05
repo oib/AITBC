@@ -98,7 +98,8 @@ def _read_source_pragmas(source: sqlite3.Connection) -> tuple[int, int] | None:
             int(source.execute("PRAGMA foreign_keys").fetchone()[0]),
             int(source.execute("PRAGMA busy_timeout").fetchone()[0]),
         )
-    except Exception:  # noqa: BLE001 - an unreadable pragma refuses the snapshot
+    # an unreadable pragma refuses the snapshot
+    except Exception:  # noqa: BLE001
         return None
 
 
@@ -115,7 +116,8 @@ def _mirror_foreign_keys(dest: sqlite3.Connection, fk_enabled: int) -> bool:
     try:
         dest.execute("PRAGMA foreign_keys=ON" if fk_enabled else "PRAGMA foreign_keys=OFF")
         return True
-    except Exception:  # noqa: BLE001 - pragma failure must refuse, never attest
+    # pragma failure must refuse, never attest
+    except Exception:  # noqa: BLE001
         return False
 
 
@@ -123,10 +125,12 @@ def _discard_pooled_source(conn: Any, source: sqlite3.Connection) -> None:
     """Prevent a busy_timeout=0 source connection from re-entering a pool."""
     try:
         conn.invalidate()
-    except Exception:  # noqa: BLE001 - SQLAlchemy invalidate may fail on any driver edge
+    # SQLAlchemy invalidate may fail on any driver edge
+    except Exception:  # noqa: BLE001
         try:
             conn.detach()
-        except Exception:  # noqa: BLE001 - detach failure must close the raw dbapi handle
+        # detach failure must close the raw dbapi handle
+        except Exception:  # noqa: BLE001
             source.close()
             raise
         else:
@@ -159,7 +163,8 @@ def _backup_snapshot(
 
     try:
         source.execute("PRAGMA busy_timeout=0")
-    except Exception:  # noqa: BLE001 - lease failure must refuse, never attest
+    # lease failure must refuse, never attest
+    except Exception:  # noqa: BLE001
         dest.close()
         return "post_state_snapshot_failed"
     restored = False
@@ -168,18 +173,21 @@ def _backup_snapshot(
     except TimeoutError:
         dest.close()
         return "post_state_timeout"
-    except Exception:  # noqa: BLE001 - copy failure must refuse, never attest
+    # copy failure must refuse, never attest
+    except Exception:  # noqa: BLE001
         dest.close()
         return "post_state_snapshot_failed"
     finally:
         try:
             source.execute(f"PRAGMA busy_timeout={original_busy}")
             restored = True
-        except Exception:  # noqa: BLE001 - a failed restore must not attest
+        # a failed restore must not attest
+        except Exception:  # noqa: BLE001
             logger.warning("ATTEST-PROBE failed to restore source busy_timeout")
             try:
                 discard_source()
-            except Exception as exc:  # noqa: BLE001 - discard is best-effort at refuse boundary
+            # discard is best-effort at refuse boundary
+            except Exception as exc:  # noqa: BLE001
                 logger.warning(
                     "ATTEST-PROBE failed to discard poisoned source connection: %s",
                     type(exc).__name__,
@@ -236,7 +244,8 @@ def _snapshot_source(session: Session, deadline: float | None) -> sqlite3.Connec
             return "post_state_unsupported_backend"
         fairy = conn.connection
         source = getattr(fairy, "dbapi_connection", fairy)
-    except Exception:  # noqa: BLE001 - any bind/dialect surprise refuses
+    # any bind/dialect surprise refuses
+    except Exception:  # noqa: BLE001
         return "post_state_unsupported_backend"
     if not isinstance(source, sqlite3.Connection):
         return "post_state_unsupported_backend"
@@ -563,7 +572,8 @@ def _probe_post_state(
             engine.dispose()
             try:
                 dest.close()
-            except Exception:  # noqa: BLE001 - best-effort cleanup
+            # best-effort cleanup
+            except Exception:  # noqa: BLE001
                 logger.debug("ATTEST-PROBE scratch connection close failed")
 
 
@@ -617,7 +627,8 @@ def probe_post_state(
         verdict = _probe_post_state(
             session, chain_id, header, transactions, deadline=deadline, proposer_signature=proposer_signature
         )
-    except Exception as e:  # noqa: BLE001 - a probe failure must refuse, never attest unverified
+    # a probe failure must refuse, never attest unverified
+    except Exception as e:  # noqa: BLE001
         # A deadline that expired mid-apply (e.g. SQLAlchemy-wrapped
         # SQLITE_INTERRUPT) reports timeout, not internal error.
         if time.monotonic() > deadline:

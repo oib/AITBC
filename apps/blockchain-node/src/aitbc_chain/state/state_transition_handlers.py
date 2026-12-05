@@ -722,7 +722,8 @@ class _HandlerMixin:
                 session.add(registration)
             logger.info("GPU registration handled: %s", gpu_id)
             return (True, "GPU registration successful")
-        except Exception as e:  # noqa: BLE001 - handler boundary: any failure becomes a (False, reason) verdict
+        # handler boundary: any failure becomes a (False, reason) verdict
+        except Exception as e:  # noqa: BLE001
             logger.error("GPU registration error: %s", e)
             return (False, str(e))
 
@@ -745,7 +746,8 @@ class _HandlerMixin:
             existing.updated_at = datetime.now(UTC)
             logger.info("GPU deregistration handled: %s", gpu_id)
             return (True, "GPU deregistration successful")
-        except Exception as e:  # noqa: BLE001 - handler boundary: any failure becomes a (False, reason) verdict
+        # handler boundary: any failure becomes a (False, reason) verdict
+        except Exception as e:  # noqa: BLE001
             logger.error("GPU deregistration error: %s", e)
             return (False, str(e))
 
@@ -796,7 +798,8 @@ class _HandlerMixin:
             session.add(allocation)
             logger.info("GPU allocation handled: %s for GPU %s", allocation_id, gpu_id)
             return (True, "GPU allocation successful")
-        except Exception as e:  # noqa: BLE001 - handler boundary: any failure becomes a (False, reason) verdict
+        # handler boundary: any failure becomes a (False, reason) verdict
+        except Exception as e:  # noqa: BLE001
             logger.error("GPU allocation error: %s", e)
             return (False, str(e))
 
@@ -827,6 +830,7 @@ class _HandlerMixin:
             row.updated_at = datetime.now(UTC)
             logger.info("GPU deallocation handled: %s", allocation_id)
             return (True, "GPU deallocation successful")
-        except Exception as e:  # noqa: BLE001 - handler boundary: any failure becomes a (False, reason) verdict
+        # handler boundary: any failure becomes a (False, reason) verdict
+        except Exception as e:  # noqa: BLE001
             logger.error("GPU deallocation error: %s", e)
             return (False, str(e))

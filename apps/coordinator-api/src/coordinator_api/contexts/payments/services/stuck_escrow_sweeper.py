@@ -372,7 +372,8 @@ class StuckEscrowSweeper:
             meta[META_UNSEALED_SINCE] = now.isoformat()
             payment.meta_data = meta
             session.add(payment)
-            session.commit()  # noqa: unawaited-async — sync Session (sqlmodel)
+            # sync Session (sqlmodel)
+            session.commit()  # noqa: unawaited-async
             logger.warning(
                 "Refund for job %s payment %s deferred: the escrow lock is not sealed; "
                 "retrying each sweep and checking the lock after %ss",
@@ -443,7 +444,8 @@ class StuckEscrowSweeper:
             meta[META_SETTLEMENT_UNDERFUNDED_AT] = now.isoformat()
             payment.meta_data = meta
             session.add(payment)
-            session.commit()  # noqa: unawaited-async — sync Session (sqlmodel)
+            # sync Session (sqlmodel)
+            session.commit()  # noqa: unawaited-async
         logger.warning(
             "%s: refund for job %s payment %s refused -- the escrow settlement wallet "
             "cannot cover the payout; top it up, the sweep retries every %ss",

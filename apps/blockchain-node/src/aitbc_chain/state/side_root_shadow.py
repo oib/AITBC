@@ -378,6 +378,7 @@ def on_block_sealed(session: Session, chain_id: str, height: int, block_version:
                 info["fingerprint"],
                 " (changed from previous height)" if info["changed_from_previous"] else "",
             )
-    except Exception as e:  # noqa: BLE001 — shadow must never raise into the seal path
+    # shadow must never raise into the seal path
+    except Exception as e:  # noqa: BLE001
         metrics_registry.increment("side_root_shadow_errors_total")
         logger.warning("[SIDE-ROOT-SHADOW] height %s: shadow computation failed (ignored, shadow-only): %s", height, e)

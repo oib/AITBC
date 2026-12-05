@@ -23,7 +23,8 @@ def close_subscription(subscription: Any) -> None:
         return
     try:
         subscription.close()
-    except Exception as exc:  # noqa: BLE001 — subscription close containment
+    # subscription close containment
+    except Exception as exc:  # noqa: BLE001
         logger.debug("Ignoring error while closing gossip subscription: %s", exc)
 
 

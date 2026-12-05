@@ -24,7 +24,9 @@ class _TxHash:
     def __init__(self, value: str):
         self._value = value
 
-    def hex(self):  # noqa: A003 - mirror HexBytes.hex()
+    # mirror HexBytes.hex()
+
+    def hex(self):  # noqa: A003
         return self._value
 
 
