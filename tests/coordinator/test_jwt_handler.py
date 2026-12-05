@@ -411,16 +411,16 @@ class TestJWTRotationOverlap:
 class TestAPIKeyManager:
     """Test APIKeyManager class"""
 
-    def test_api_key_manager_initialization(self):
+    def test_api_key_manager_initialization(self, tmp_path):
         """Test API key manager initialization"""
-        manager = APIKeyManager(storage_path="/tmp/test_api_keys.json")
+        manager = APIKeyManager(storage_path=str(tmp_path / "api_keys.json"))
 
-        assert manager.storage_path == "/tmp/test_api_keys.json"
+        assert manager.storage_path == str(tmp_path / "api_keys.json")
         assert isinstance(manager.api_keys, dict)
 
-    def test_generate_api_key_success(self):
+    def test_generate_api_key_success(self, tmp_path):
         """Test successful API key generation"""
-        manager = APIKeyManager(storage_path="/tmp/test_api_keys.json")
+        manager = APIKeyManager(storage_path=str(tmp_path / "api_keys.json"))
 
         result = manager.generate_api_key("user123", ["read", "write"])
 
@@ -429,27 +429,27 @@ class TestAPIKeyManager:
         assert len(result["api_key"]) > 20
         assert result["permissions"] == ["read", "write"]
 
-    def test_generate_api_key_no_permissions(self):
+    def test_generate_api_key_no_permissions(self, tmp_path):
         """Test API key generation without permissions"""
-        manager = APIKeyManager(storage_path="/tmp/test_api_keys.json")
+        manager = APIKeyManager(storage_path=str(tmp_path / "api_keys.json"))
 
         result = manager.generate_api_key("user123")
 
         assert result["status"] == "success"
         assert result["permissions"] == []
 
-    def test_api_keys_are_not_stored_plaintext(self):
+    def test_api_keys_are_not_stored_plaintext(self, tmp_path):
         """Test that generated API keys are stored as one-way digests"""
-        manager = APIKeyManager(storage_path="/tmp/test_api_keys.json")
+        manager = APIKeyManager(storage_path=str(tmp_path / "api_keys.json"))
         gen_result = manager.generate_api_key("user123", ["read"])
 
         plaintext_key = gen_result["api_key"]
         assert plaintext_key not in manager.api_keys
         assert manager._hash_key(plaintext_key) in manager.api_keys
 
-    def test_validate_api_key_valid(self):
+    def test_validate_api_key_valid(self, tmp_path):
         """Test validation of valid API key"""
-        manager = APIKeyManager(storage_path="/tmp/test_api_keys.json")
+        manager = APIKeyManager(storage_path=str(tmp_path / "api_keys.json"))
         gen_result = manager.generate_api_key("user123", ["read"])
 
         validate_result = manager.validate_api_key(gen_result["api_key"])
@@ -459,18 +459,18 @@ class TestAPIKeyManager:
         assert validate_result["user_id"] == "user123"
         assert validate_result["permissions"] == ["read"]
 
-    def test_validate_api_key_invalid(self):
+    def test_validate_api_key_invalid(self, tmp_path):
         """Test validation of invalid API key"""
-        manager = APIKeyManager(storage_path="/tmp/test_api_keys.json")
+        manager = APIKeyManager(storage_path=str(tmp_path / "api_keys.json"))
 
         validate_result = manager.validate_api_key("invalid_key")
 
         assert validate_result["status"] == "error"
         assert validate_result["valid"] is False
 
-    def test_revoke_api_key_success(self):
+    def test_revoke_api_key_success(self, tmp_path):
         """Test successful API key revocation"""
-        manager = APIKeyManager(storage_path="/tmp/test_api_keys.json")
+        manager = APIKeyManager(storage_path=str(tmp_path / "api_keys.json"))
         gen_result = manager.generate_api_key("user123", ["read"])
 
         revoke_result = manager.revoke_api_key(gen_result["api_key"])
@@ -478,18 +478,18 @@ class TestAPIKeyManager:
         assert revoke_result["status"] == "success"
         assert "revoked" in revoke_result["message"].lower()
 
-    def test_revoke_api_key_not_found(self):
+    def test_revoke_api_key_not_found(self, tmp_path):
         """Test revocation of non-existent API key"""
-        manager = APIKeyManager(storage_path="/tmp/test_api_keys.json")
+        manager = APIKeyManager(storage_path=str(tmp_path / "api_keys.json"))
 
         revoke_result = manager.revoke_api_key("nonexistent_key")
 
         assert revoke_result["status"] == "error"
         assert "not found" in revoke_result["message"].lower()
 
-    def test_api_key_usage_tracking(self):
+    def test_api_key_usage_tracking(self, tmp_path):
         """Test that API key usage is tracked"""
-        manager = APIKeyManager(storage_path="/tmp/test_api_keys.json")
+        manager = APIKeyManager(storage_path=str(tmp_path / "api_keys.json"))
         gen_result = manager.generate_api_key("user123", ["read"])
 
         # First validation

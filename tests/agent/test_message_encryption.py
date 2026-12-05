@@ -16,10 +16,10 @@ from agent_app.encryption.message_encryption import (
 class TestAgentKeyPair:
     """Test agent key pair creation and management"""
 
-    def test_key_pair_creation(self):
+    def test_key_pair_creation(self, tmp_path):
         """Test creating an agent key pair"""
         agent_id = "test_agent_001"
-        encryptor = MessageEncryptor(keys_dir="/tmp/test_agent_keys")
+        encryptor = MessageEncryptor(keys_dir=str(tmp_path / "agent_keys"))
         key_pair = encryptor.generate_key_pair(agent_id)
 
         assert key_pair.agent_id == agent_id
@@ -28,10 +28,10 @@ class TestAgentKeyPair:
         assert key_pair.key_id is not None
         assert key_pair.created_at is not None
 
-    def test_key_pair_serialization(self):
+    def test_key_pair_serialization(self, tmp_path):
         """Test key pair to_dict and from_dict"""
         agent_id = "test_agent_002"
-        encryptor = MessageEncryptor(keys_dir="/tmp/test_agent_keys")
+        encryptor = MessageEncryptor(keys_dir=str(tmp_path / "agent_keys"))
         key_pair = encryptor.generate_key_pair(agent_id)
 
         # Convert to dict
@@ -46,20 +46,20 @@ class TestAgentKeyPair:
         assert restored_key_pair.agent_id == key_pair.agent_id
         assert restored_key_pair.key_id == key_pair.key_id
 
-    def test_public_key_retrieval(self):
+    def test_public_key_retrieval(self, tmp_path):
         """Test retrieving public key for an agent"""
         agent_id = "test_agent_003"
-        encryptor = MessageEncryptor(keys_dir="/tmp/test_agent_keys")
+        encryptor = MessageEncryptor(keys_dir=str(tmp_path / "agent_keys"))
         encryptor.generate_key_pair(agent_id)
 
         public_key = encryptor.get_public_key(agent_id)
         assert public_key is not None
         assert len(public_key) > 0
 
-    def test_public_key_registration(self):
+    def test_public_key_registration(self, tmp_path):
         """Test registering a public key from another agent"""
         agent_id = "test_agent_004"
-        encryptor = MessageEncryptor(keys_dir="/tmp/test_agent_keys")
+        encryptor = MessageEncryptor(keys_dir=str(tmp_path / "agent_keys"))
 
         # Generate key pair for agent
         key_pair = encryptor.generate_key_pair(agent_id)
@@ -124,12 +124,12 @@ class TestEncryptedMessage:
 class TestMessageEncryption:
     """Test message encryption and decryption"""
 
-    def test_message_encryption(self):
+    def test_message_encryption(self, tmp_path):
         """Test encrypting a message for a recipient"""
         sender_id = "agent_001"
         recipient_id = "agent_002"
 
-        encryptor = MessageEncryptor(keys_dir="/tmp/test_agent_keys")
+        encryptor = MessageEncryptor(keys_dir=str(tmp_path / "agent_keys"))
         encryptor.generate_key_pair(sender_id)
         encryptor.generate_key_pair(recipient_id)
 
@@ -147,12 +147,12 @@ class TestMessageEncryption:
         assert encrypted_msg.session_key is not None
         assert encrypted_msg.signature is not None
 
-    def test_message_decryption(self):
+    def test_message_decryption(self, tmp_path):
         """Test decrypting a message"""
         sender_id = "agent_003"
         recipient_id = "agent_004"
 
-        encryptor = MessageEncryptor(keys_dir="/tmp/test_agent_keys")
+        encryptor = MessageEncryptor(keys_dir=str(tmp_path / "agent_keys"))
         encryptor.generate_key_pair(sender_id)
         encryptor.generate_key_pair(recipient_id)
 
@@ -168,12 +168,12 @@ class TestMessageEncryption:
         assert decrypted_message["content"] == message_content["content"]
         assert decrypted_message["message_type"] == message_content["message_type"]
 
-    def test_signature_verification(self):
+    def test_signature_verification(self, tmp_path):
         """Test verifying message signature"""
         sender_id = "agent_005"
         recipient_id = "agent_006"
 
-        encryptor = MessageEncryptor(keys_dir="/tmp/test_agent_keys")
+        encryptor = MessageEncryptor(keys_dir=str(tmp_path / "agent_keys"))
         encryptor.generate_key_pair(sender_id)
         encryptor.generate_key_pair(recipient_id)
 
@@ -186,11 +186,11 @@ class TestMessageEncryption:
 
         assert is_valid is True
 
-    def test_key_pair_rotation(self):
+    def test_key_pair_rotation(self, tmp_path):
         """Test rotating key pairs"""
         agent_id = "agent_007"
 
-        encryptor = MessageEncryptor(keys_dir="/tmp/test_agent_keys")
+        encryptor = MessageEncryptor(keys_dir=str(tmp_path / "agent_keys"))
         old_key = encryptor.generate_key_pair(agent_id)
         old_public_key = old_key.public_key
 
@@ -202,12 +202,12 @@ class TestMessageEncryption:
         assert new_key.public_key != old_public_key  # Keys should be different
         assert new_key.public_key is not None
 
-    def test_encryption_without_recipient_key(self):
+    def test_encryption_without_recipient_key(self, tmp_path):
         """Test encryption fails when recipient has no key"""
         sender_id = "agent_008"
         recipient_id = "agent_009"
 
-        encryptor = MessageEncryptor(keys_dir="/tmp/test_agent_keys")
+        encryptor = MessageEncryptor(keys_dir=str(tmp_path / "agent_keys"))
         encryptor.generate_key_pair(sender_id)
         # Don't generate recipient key
 
@@ -217,12 +217,12 @@ class TestMessageEncryption:
 
         assert encrypted_msg is None
 
-    def test_decryption_without_sender_key(self):
+    def test_decryption_without_sender_key(self, tmp_path):
         """Test decryption fails when sender has no key"""
         sender_id = "agent_010"
         recipient_id = "agent_011"
 
-        encryptor = MessageEncryptor(keys_dir="/tmp/test_agent_keys")
+        encryptor = MessageEncryptor(keys_dir=str(tmp_path / "agent_keys"))
         encryptor.generate_key_pair(recipient_id)
         # Don't generate sender key
 
@@ -237,12 +237,12 @@ class TestMessageEncryption:
 
         assert decrypted is None
 
-    def test_encryption_with_large_message(self):
+    def test_encryption_with_large_message(self, tmp_path):
         """Test encryption of large message"""
         sender_id = "agent_large_1"
         recipient_id = "agent_large_2"
 
-        encryptor = MessageEncryptor(keys_dir="/tmp/test_agent_keys")
+        encryptor = MessageEncryptor(keys_dir=str(tmp_path / "agent_keys"))
         encryptor.generate_key_pair(sender_id)
         encryptor.generate_key_pair(recipient_id)
 
@@ -255,12 +255,12 @@ class TestMessageEncryption:
 
         assert decrypted == large_message
 
-    def test_encryption_with_special_characters(self):
+    def test_encryption_with_special_characters(self, tmp_path):
         """Test encryption of message with special characters"""
         sender_id = "agent_special_1"
         recipient_id = "agent_special_2"
 
-        encryptor = MessageEncryptor(keys_dir="/tmp/test_agent_keys")
+        encryptor = MessageEncryptor(keys_dir=str(tmp_path / "agent_keys"))
         encryptor.generate_key_pair(sender_id)
         encryptor.generate_key_pair(recipient_id)
 
@@ -273,12 +273,12 @@ class TestMessageEncryption:
 
         assert decrypted == special_message
 
-    def test_encryption_with_multiple_recipients(self):
+    def test_encryption_with_multiple_recipients(self, tmp_path):
         """Test encryption with multiple recipients"""
         sender_id = "sender_multi"
         recipients = ["recipient_1", "recipient_2", "recipient_3"]
 
-        encryptor = MessageEncryptor(keys_dir="/tmp/test_agent_keys")
+        encryptor = MessageEncryptor(keys_dir=str(tmp_path / "agent_keys"))
         encryptor.generate_key_pair(sender_id)
         for recipient in recipients:
             encryptor.generate_key_pair(recipient)
