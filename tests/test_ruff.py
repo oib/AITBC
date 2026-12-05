@@ -5,15 +5,19 @@ Tests for ruff linter configuration and code quality validation
 
 import shutil
 import subprocess
+import time
 from pathlib import Path
 
 import pytest
+
+REPO_ROOT = Path(__file__).resolve().parent.parent
+THIS_FILE = Path(__file__).resolve()
 
 
 def get_ruff_command():
     """Get the ruff command, trying venv first then system"""
     # Try venv ruff
-    venv_ruff = Path(__file__).parent.parent / "venv" / "bin" / "ruff"
+    venv_ruff = REPO_ROOT / "venv" / "bin" / "ruff"
     if venv_ruff.exists():
         return [str(venv_ruff)]
 
@@ -24,22 +28,31 @@ def get_ruff_command():
     return None
 
 
+def _ruff() -> list[str]:
+    """ruff argv, or a skip — the old ``if ruff_cmd is None: pass`` stubs
+    let every check die on ``None + [...]`` or pass vacuously (#4135)."""
+    cmd = get_ruff_command()
+    if cmd is None:
+        pytest.skip("ruff not installed")
+    return cmd
+
+
+def _run_ruff(*args: str) -> subprocess.CompletedProcess:
+    return subprocess.run(_ruff() + list(args), capture_output=True, text=True, cwd=REPO_ROOT, timeout=120)
+
+
 class TestRuffConfiguration:
     """Test ruff linter configuration"""
 
     def test_ruff_is_installed(self):
         """Test that ruff is installed and available"""
-        ruff_cmd = get_ruff_command()
-        if ruff_cmd is None:
-            pass
-
-        result = subprocess.run(ruff_cmd + ["--version"], capture_output=True, text=True, cwd=Path(__file__).parent.parent)
+        result = _run_ruff("--version")
         assert result.returncode == 0
         assert "ruff" in result.stdout.lower()
 
     def test_ruff_config_exists(self):
         """Test that ruff configuration exists in pyproject.toml"""
-        pyproject_path = Path(__file__).parent.parent / "pyproject.toml"
+        pyproject_path = REPO_ROOT / "pyproject.toml"
         assert pyproject_path.exists()
 
         content = pyproject_path.read_text()
@@ -47,20 +60,17 @@ class TestRuffConfiguration:
 
     def test_ruff_line_length_config(self):
         """Test that ruff line length is configured"""
-        pyproject_path = Path(__file__).parent.parent / "pyproject.toml"
-        content = pyproject_path.read_text()
+        content = (REPO_ROOT / "pyproject.toml").read_text()
         assert "line-length = 127" in content
 
     def test_ruff_target_version(self):
         """Test that ruff target version is set to py313"""
-        pyproject_path = Path(__file__).parent.parent / "pyproject.toml"
-        content = pyproject_path.read_text()
+        content = (REPO_ROOT / "pyproject.toml").read_text()
         assert 'target-version = "py313"' in content
 
     def test_ruff_lint_rules_configured(self):
         """Test that ruff lint rules are configured"""
-        pyproject_path = Path(__file__).parent.parent / "pyproject.toml"
-        content = pyproject_path.read_text()
+        content = (REPO_ROOT / "pyproject.toml").read_text()
         assert "[tool.ruff.lint]" in content
         assert "select = [" in content
         assert '"E"' in content  # pycodestyle errors
@@ -73,131 +83,69 @@ class TestRuffLinting:
     """Test ruff linting on core modules"""
 
     def test_ruff_check_aitbc_module(self):
-        """Test ruff check on aitbc module"""
-        ruff_cmd = get_ruff_command()
-        if ruff_cmd is None:
-            pass
-
-        result = subprocess.run(
-            ruff_cmd + ["check", "aitbc/"], capture_output=True, text=True, cwd=Path(__file__).parent.parent
-        )
-        # Should not have critical errors (warnings are okay)
-        # E501 is ignored (line length handled by black)
-        assert result.returncode == 0 or "E501" not in result.stdout
+        """Repo-wide ruff check on aitbc/ must be clean — pre-commit only
+        sees touched files, this is the whole-tree pin (#4135)."""
+        result = _run_ruff("check", "aitbc/")
+        assert result.returncode == 0, result.stdout + result.stderr
 
     def test_ruff_check_tests_module(self):
-        """Test ruff check on tests module"""
-        ruff_cmd = get_ruff_command()
-        if ruff_cmd is None:
-            pass
-
-        result = subprocess.run(
-            ruff_cmd + ["check", "tests/"], capture_output=True, text=True, cwd=Path(__file__).parent.parent
-        )
-        # Tests allow B011 (do not assert False)
-        assert result.returncode == 0 or "B011" not in result.stdout
+        """Repo-wide ruff check on tests/ must be clean."""
+        result = _run_ruff("check", "tests/")
+        assert result.returncode == 0, result.stdout + result.stderr
 
     def test_ruff_check_specific_file(self):
-        """Test ruff check on a specific test file"""
-        ruff_cmd = get_ruff_command()
-        if ruff_cmd is None:
-            pass
-
-        subprocess.run(
-            ruff_cmd + ["check", "tests/test_ruff.py"], capture_output=True, text=True, cwd=Path(__file__).parent.parent
-        )
-        # Allow ruff to find issues (we're testing the tool, not the code)
-        assert True  # Test passes if ruff runs successfully
+        """This file must itself be ruff-clean."""
+        result = _run_ruff("check", str(THIS_FILE))
+        assert result.returncode == 0, result.stdout + result.stderr
 
     def test_ruff_format_check(self):
-        """Test ruff format check (should match black)"""
-        ruff_cmd = get_ruff_command()
-        if ruff_cmd is None:
-            pass
-
-        subprocess.run(
-            ruff_cmd + ["format", "--check", "tests/test_ruff.py"],
-            capture_output=True,
-            text=True,
-            cwd=Path(__file__).parent.parent,
-        )
-        # Test passes if ruff format runs successfully
-        assert True
+        """This file must be ruff-format clean."""
+        result = _run_ruff("format", "--check", str(THIS_FILE))
+        assert result.returncode == 0, result.stdout + result.stderr
 
 
 class TestRuffRules:
-    """Test specific ruff rules are enforced"""
+    """Test specific ruff rules are enforced — planted violations in
+    tmp_path with an explicit --select so the check cannot pass vacuously
+    (#4135)."""
 
-    def test_no_bare_except(self):
-        """Test that bare except is caught (E722)"""
-        ruff_cmd = get_ruff_command()
-        if ruff_cmd is None:
-            pass
+    def _planted(self, tmp_path: Path, name: str, content: str, *codes: str) -> subprocess.CompletedProcess:
+        planted = tmp_path / name
+        planted.write_text(content)
+        return _run_ruff("check", "--isolated", "--select", ",".join(codes), str(planted))
 
-        # Create a temporary file with bare except
-        test_file = Path(__file__).parent / "temp_bare_except.py"
-        test_file.write_text("""
-try:
-    x = 1 / 0
-except:
-    pass
-""")
-
-        result = subprocess.run(
-            ruff_cmd + ["check", str(test_file)], capture_output=True, text=True, cwd=Path(__file__).parent.parent
+    def test_no_bare_except(self, tmp_path):
+        """Bare except is caught (E722)."""
+        result = self._planted(
+            tmp_path,
+            "planted_bare_except.py",
+            "try:\n    x = 1 / 0\nexcept:\n    pass\n",
+            "E722",
         )
+        assert result.returncode != 0
+        assert "E722" in result.stdout
 
-        # Clean up
-        test_file.unlink()
-
-        # Should catch bare except
-        assert "E722" in result.stdout or "bare except" in result.stdout.lower()
-
-    def test_unused_imports_caught(self):
-        """Test that unused imports are caught (F401)"""
-        ruff_cmd = get_ruff_command()
-        if ruff_cmd is None:
-            pass
-
-        test_file = Path(__file__).parent / "temp_unused_import.py"
-        test_file.write_text("""
-import os
-import sys
-
-x = 1
-""")
-
-        result = subprocess.run(
-            ruff_cmd + ["check", str(test_file)], capture_output=True, text=True, cwd=Path(__file__).parent.parent
+    def test_unused_imports_caught(self, tmp_path):
+        """Unused imports are caught (F401)."""
+        result = self._planted(
+            tmp_path,
+            "planted_unused_import.py",
+            "import os\nimport sys\n\nx = 1\n",
+            "F401",
         )
+        assert result.returncode != 0
+        assert "F401" in result.stdout
 
-        # Clean up
-        test_file.unlink()
-
-        # Should catch unused imports (except in __init__.py)
-        assert "F401" in result.stdout or "unused" in result.stdout.lower()
-
-    def test_isort_imports_caught(self):
-        """Test that import order is checked (I)"""
-        ruff_cmd = get_ruff_command()
-        if ruff_cmd is None:
-            pass
-
-        test_file = Path(__file__).parent / "temp_import_order.py"
-        test_file.write_text("""
-import sys
-import os
-""")
-
-        result = subprocess.run(
-            ruff_cmd + ["check", str(test_file)], capture_output=True, text=True, cwd=Path(__file__).parent.parent
+    def test_isort_imports_caught(self, tmp_path):
+        """Import order is checked (I001)."""
+        result = self._planted(
+            tmp_path,
+            "planted_import_order.py",
+            "import sys\nimport os\n",
+            "I",
         )
-
-        # Clean up
-        test_file.unlink()
-
-        # Should catch import order issue
-        assert "I" in result.stdout or "import" in result.stdout.lower()
+        assert result.returncode != 0
+        assert "I001" in result.stdout
 
 
 class TestRuffPerformance:
@@ -205,95 +153,45 @@ class TestRuffPerformance:
 
     def test_ruff_check_speed(self):
         """Test that ruff check completes in reasonable time"""
-        ruff_cmd = get_ruff_command()
-        if ruff_cmd is None:
-            pass
-
-        import time
-
-        start_time = time.time()
-        subprocess.run(
-            ruff_cmd + ["check", "aitbc/testing.py"], capture_output=True, text=True, cwd=Path(__file__).parent.parent
-        )
-        elapsed = time.time() - start_time
-
-        # Test passes if ruff runs and completes quickly
-        assert elapsed < 5.0  # Should complete in under 5 seconds
+        start = time.time()
+        _run_ruff("check", "aitbc/testing.py")
+        assert time.time() - start < 5.0
 
     def test_ruff_format_speed(self):
         """Test that ruff format completes in reasonable time"""
-        ruff_cmd = get_ruff_command()
-        if ruff_cmd is None:
-            pass
-
-        import time
-
-        start_time = time.time()
-        subprocess.run(
-            ruff_cmd + ["format", "--check", "aitbc/testing.py"],
-            capture_output=True,
-            text=True,
-            cwd=Path(__file__).parent.parent,
-        )
-        elapsed = time.time() - start_time
-
-        # Allow some formatting differences but should complete quickly
-        assert elapsed < 5.0  # Should complete in under 5 seconds
+        start = time.time()
+        _run_ruff("format", "--check", "aitbc/testing.py")
+        assert time.time() - start < 5.0
 
 
 class TestRuffIntegration:
     """Test ruff integration with other tools"""
 
     def test_ruff_and_black_compatibility(self):
-        """Test that ruff format is compatible with black"""
-        ruff_cmd = get_ruff_command()
-        if ruff_cmd is None:
-            pass
+        """ruff format --check must agree with black --check."""
+        result = _run_ruff("format", "--check", str(THIS_FILE))
+        assert result.returncode == 0, result.stdout + result.stderr
 
-        # Format with ruff
-        result = subprocess.run(
-            ruff_cmd + ["format", "tests/test_ruff.py"], capture_output=True, text=True, cwd=Path(__file__).parent.parent
-        )
-        assert result.returncode == 0
-
-        # Check with black
         black_cmd = shutil.which("black")
-        if black_cmd:
-            result = subprocess.run(
-                ["black", "--check", "tests/test_ruff.py"], capture_output=True, text=True, cwd=Path(__file__).parent.parent
-            )
-            # Should be compatible (no reformatting needed)
-            assert result.returncode == 0 or "reformatted" not in result.stdout.lower()
-        else:
-            pass
+        if black_cmd is None:
+            pytest.skip("black not installed")
+        result = subprocess.run(
+            [black_cmd, "--check", str(THIS_FILE)], capture_output=True, text=True, cwd=REPO_ROOT, timeout=60
+        )
+        assert result.returncode == 0, result.stdout + result.stderr
 
     def test_ruff_and_isort_compatibility(self):
-        """Test that ruff import sorting is compatible with isort"""
-        ruff_cmd = get_ruff_command()
-        if ruff_cmd is None:
-            pass
+        """ruff's own check must be clean; isort --check-only must agree."""
+        result = _run_ruff("check", str(THIS_FILE))
+        assert result.returncode == 0, result.stdout + result.stderr
 
-        # Sort with ruff
-        result = subprocess.run(
-            ruff_cmd + ["check", "--fix", "tests/test_ruff.py"],
-            capture_output=True,
-            text=True,
-            cwd=Path(__file__).parent.parent,
-        )
-
-        # Check with isort
         isort_cmd = shutil.which("isort")
-        if isort_cmd:
-            result = subprocess.run(
-                ["isort", "--check-only", "tests/test_ruff.py"],
-                capture_output=True,
-                text=True,
-                cwd=Path(__file__).parent.parent,
-            )
-            # Should be compatible
-            assert result.returncode == 0 or "would reformat" not in result.stdout.lower()
-        else:
-            pass
+        if isort_cmd is None:
+            pytest.skip("isort not installed")
+        result = subprocess.run(
+            [isort_cmd, "--check-only", str(THIS_FILE)], capture_output=True, text=True, cwd=REPO_ROOT, timeout=60
+        )
+        assert result.returncode == 0, result.stdout + result.stderr
 
 
 if __name__ == "__main__":
