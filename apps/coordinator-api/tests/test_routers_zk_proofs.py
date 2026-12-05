@@ -11,6 +11,7 @@ from __future__ import annotations
 from fastapi.testclient import TestClient
 
 from aitbc.auth import create_access_token
+from coordinator_api.contexts.zk_applications.routers import zk_proofs as zk_router
 
 BASE = "/v1/zk"
 
@@ -64,6 +65,36 @@ class TestZkEndpoints:
         )
         assert resp.status_code == 400
         assert "receipt/verify" in resp.json()["detail"]
+
+    def test_verify_omitted_circuit_name_hits_receipt_guard(self, client: TestClient, monkeypatch) -> None:
+        # #4173: omitting circuit_name resolves to the service default
+        # (RECEIPT_CIRCUIT = receipt_public) *inside* verify_proof — the route
+        # must apply the receipt-circuit guard to that resolved name, not to
+        # the raw request field, or a missing name verifies against the
+        # receipt_public key and returns the generic `verified` verdict the
+        # 30 Sep guard was added to withhold.
+        monkeypatch.setattr(zk_router, "RECEIPT_CIRCUIT", "receipt_public")
+        resp = client.post(
+            f"{BASE}/verify",
+            json={"proof": {"a": 1}, "public_signals": ["0x1"]},
+            headers=_headers(),
+        )
+        assert resp.status_code == 400
+        assert "receipt/verify" in resp.json()["detail"]
+
+    def test_verify_omitted_circuit_name_nonreceipt_default_reaches_service(self, client: TestClient, monkeypatch) -> None:
+        # The guard follows the circuit the service will actually use: when
+        # the resolved default is a non-receipt circuit, omitting the name is
+        # legitimate and the request must reach verify_proof (disabled
+        # service -> verified:false, never the receipt-guard 400).
+        monkeypatch.setattr(zk_router, "RECEIPT_CIRCUIT", "computation_correct")
+        resp = client.post(
+            f"{BASE}/verify",
+            json={"proof": {"a": 1}, "public_signals": ["0x1"]},
+            headers=_headers(),
+        )
+        assert resp.status_code == 200
+        assert resp.json()["verified"] is False
 
     def test_verify_generic_circuit(self, client: TestClient) -> None:
         resp = client.post(
