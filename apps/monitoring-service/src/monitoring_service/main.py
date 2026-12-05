@@ -9,6 +9,7 @@ from typing import Any
 
 import httpx
 from fastapi import FastAPI
+from fastapi.responses import JSONResponse
 
 from aitbc.aitbc_logging import configure_logging, get_logger
 
@@ -109,19 +110,22 @@ async def monitoring_dashboard() -> dict[str, Any]:
 
     except _OPS_ERRORS as e:
         logger.error("Failed to generate monitoring dashboard: %s", e)
-        return {
-            "error": "Failed to generate dashboard",
-            "timestamp": datetime.now(UTC).isoformat(),
-            "services": SERVICES,
-            "overall_status": "error",
-            "summary": {
-                "total_services": len(SERVICES),
-                "healthy_services": 0,
-                "degraded_services": 0,
-                "unhealthy_services": len(SERVICES),
-                "last_updated": datetime.now(UTC).strftime("%Y-%m-%d %H:%M:%S UTC"),
+        return JSONResponse(
+            status_code=503,
+            content={
+                "error": "Failed to generate dashboard",
+                "timestamp": datetime.now(UTC).isoformat(),
+                "services": SERVICES,
+                "overall_status": "error",
+                "summary": {
+                    "total_services": len(SERVICES),
+                    "healthy_services": 0,
+                    "degraded_services": 0,
+                    "unhealthy_services": len(SERVICES),
+                    "last_updated": datetime.now(UTC).strftime("%Y-%m-%d %H:%M:%S UTC"),
+                },
             },
-        }
+        )
 
 
 @app.get("/dashboard/summary")
@@ -141,14 +145,17 @@ async def services_summary() -> dict[str, Any]:
                 "port": service_info["port"],
                 "status": health.get("status", "unknown"),
                 "description": service_info["description"],
-                "last_check": health.get("timestamp"),
+                "last_check": health.get("last_check"),
             }
 
         return summary
 
     except _OPS_ERRORS as e:
         logger.error("Failed to generate services summary: %s", e)
-        return {"error": "Failed to generate summary", "timestamp": datetime.now(UTC).isoformat()}
+        return JSONResponse(
+            status_code=503,
+            content={"error": "Failed to generate summary", "timestamp": datetime.now(UTC).isoformat()},
+        )
 
 
 def _collect_system_metrics() -> dict[str, Any]:
@@ -204,7 +211,10 @@ async def system_metrics() -> dict[str, Any]:
 
     except _OPS_ERRORS as e:
         logger.error("Failed to collect system metrics: %s", e)
-        return {"error": "Failed to collect metrics", "timestamp": datetime.now(UTC).isoformat()}
+        return JSONResponse(
+            status_code=503,
+            content={"error": "Failed to collect metrics", "timestamp": datetime.now(UTC).isoformat()},
+        )
 
 
 async def collect_all_health_data() -> dict[str, Any]:
@@ -224,7 +234,7 @@ async def collect_all_health_data() -> dict[str, Any]:
             health_data[service_id] = {
                 "status": "unhealthy",
                 "error": str(result),
-                "timestamp": datetime.now(UTC).isoformat(),
+                "last_check": datetime.now(UTC).isoformat(),
             }
         else:
             health_data[service_id] = result
