@@ -10,6 +10,38 @@
 (function () {
     'use strict';
 
+    // #4111: API timestamps are naive UTC — "2026-12-05 10:13:10.305816"
+    // or "2026-12-05T10:13:10" with no zone designator. `new Date()` and
+    // `Date.parse()` read a zone-less date-time as the VIEWER's local
+    // time, so every page showed UTC digits shifted by the viewer's
+    // offset. This is the one shared parser: a zone-less string is UTC
+    // (space normalised to 'T', 'Z' appended); strings that already carry
+    // Z or a ±hh:mm offset, numbers, Dates and date-only strings parse
+    // as before. Returns a Date, or null when unparseable.
+    function parseApiTs(v) {
+        if (v == null) return null;
+        if (v instanceof Date) return isNaN(v.getTime()) ? null : v;
+        if (typeof v === 'number') {
+            var n = new Date(v);
+            return isNaN(n.getTime()) ? null : n;
+        }
+        var s = String(v).trim();
+        if (!s) return null;
+        // Normalise the ISO date-time separator to 'T' first so
+        // "YYYY-MM-DD HH:mm:ssZ" still lands on the zoned branch below.
+        var iso = /^\d{4}-\d{2}-\d{2} /.test(s) ? s.replace(' ', 'T') : s;
+        if (/([zZ]|[+-]\d{2}:?\d{2})$/.test(iso) || /^\d{4}-\d{2}-\d{2}$/.test(iso)) {
+            var d0 = new Date(iso);
+            return isNaN(d0.getTime()) ? null : d0;
+        }
+        var d = new Date(iso + 'Z');
+        if (!isNaN(d.getTime())) return d;
+        // Non-ISO zone-less strings ("March 5, 2026") keep the engine's
+        // own parse rather than inventing a zone for them.
+        var d2 = new Date(iso);
+        return isNaN(d2.getTime()) ? null : d2;
+    }
+
     // Shared number/date format (WEB-PAGES-1, operator choice): one fixed
     // convention on every page — numbers in en-US, dates ISO-style
     // "YYYY-MM-DD HH:mm", clock times 24-hour HH:MM:SS. Defined here because
@@ -23,16 +55,22 @@
                 ? n.toLocaleString('en-US')
                 : n.toLocaleString('en-US', { maximumFractionDigits: maxDigits });
         },
+        // The #4111 shared parser — pages with their own timestamp math
+        // (age helpers, sort keys) route through this instead of bare
+        // `new Date(ts)`/`Date.parse(ts)`.
+        parse: function (v) {
+            return parseApiTs(v);
+        },
         date: function (v) {
             // No argument means "now" (the common clock-stamp call).
-            var t = (v == null) ? new Date() : (v instanceof Date) ? v : new Date(v);
-            if (isNaN(t.getTime())) return '-';
+            var t = (v == null) ? new Date() : parseApiTs(v);
+            if (!t || isNaN(t.getTime())) return '-';
             var p = function (n) { return String(n).padStart(2, '0'); };
             return t.getFullYear() + '-' + p(t.getMonth() + 1) + '-' + p(t.getDate()) + ' ' + p(t.getHours()) + ':' + p(t.getMinutes());
         },
         time: function (v) {
-            var t = (v == null) ? new Date() : (v instanceof Date) ? v : new Date(v);
-            if (isNaN(t.getTime())) return '';
+            var t = (v == null) ? new Date() : parseApiTs(v);
+            if (!t || isNaN(t.getTime())) return '';
             return t.toLocaleTimeString('en-GB');
         },
         // Transaction-type labels for display: API types arrive as
@@ -50,8 +88,8 @@
         // date()/time() so a local-clock stamp is never labelled "UTC"
         // (WEB-TZ-1). '' when unparseable — matches date()'s '-'.
         zone: function (v) {
-            var t = (v == null) ? new Date() : (v instanceof Date) ? v : new Date(v);
-            if (isNaN(t.getTime())) return '';
+            var t = (v == null) ? new Date() : parseApiTs(v);
+            if (!t || isNaN(t.getTime())) return '';
             try {
                 var part = new Intl.DateTimeFormat('en', { timeZoneName: 'short' })
                     .formatToParts(t).find(function (p) { return p.type === 'timeZoneName'; });

@@ -9,12 +9,24 @@ function escapeHtml(s) {
     return String(s).replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
 }
 
+// #4111: zone-less API timestamps are UTC. status.js owns the shared
+// parser (aitbcFmt.parse); this fallback applies the same rule inline
+// for callbacks that can land before the last deferred script.
+function apiTs(v) {
+    const p = window.aitbcFmt && window.aitbcFmt.parse;
+    if (p) { const d = p(v); return d ? d.getTime() : NaN; }
+    const s = String(v == null ? '' : v).trim();
+    if (!s) return NaN;
+    if (!/([zZ]|[+-]\d{2}:?\d{2})$/.test(s) && !/^\d{4}-\d{2}-\d{2}$/.test(s)) s = s.replace(' ', 'T') + 'Z';
+    return Date.parse(s);
+}
+
 function relTime(isoOrUnix) {
     let then;
     if (typeof isoOrUnix === 'number') {
         then = isoOrUnix * 1000;
     } else {
-        then = new Date(isoOrUnix).getTime();
+        then = apiTs(isoOrUnix);
     }
     if (isNaN(then)) return 'unknown';
     const s = Math.max(0, Math.round((Date.now() - then) / 1000));

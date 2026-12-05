@@ -2,6 +2,18 @@ function escapeHtml(s) {
     return String(s).replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
 }
 
+// #4111: zone-less API timestamps are UTC. status.js owns the shared
+// parser (aitbcFmt.parse); this fallback applies the same rule inline
+// for callbacks that can land before the last deferred script.
+function apiTs(v) {
+    const p = window.aitbcFmt && window.aitbcFmt.parse;
+    if (p) { const d = p(v); return d ? d.getTime() : NaN; }
+    const s = String(v == null ? '' : v).trim();
+    if (!s) return NaN;
+    if (!/([zZ]|[+-]\d{2}:?\d{2})$/.test(s) && !/^\d{4}-\d{2}-\d{2}$/.test(s)) s = s.replace(' ', 'T') + 'Z';
+    return Date.parse(s);
+}
+
 function formatHash(hash) {
     if (!hash) return 'N/A';
     return escapeHtml(hash);
@@ -496,8 +508,8 @@ document.addEventListener('DOMContentLoaded', function() {
 
         // Sort by time descending
         newItems.sort((a, b) => {
-            const ta = a.time ? new Date(a.time).getTime() : 0;
-            const tb = b.time ? new Date(b.time).getTime() : 0;
+            const ta = a.time ? apiTs(a.time) : 0;
+            const tb = b.time ? apiTs(b.time) : 0;
             return tb - ta;
         });
 

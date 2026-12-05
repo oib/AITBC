@@ -340,8 +340,8 @@ function formatGPU(gpuName, gpuDevice) {
 function formatTimestamp(timestamp) {
     if (!timestamp) return 'N/A';
     try {
-        const date = new Date(timestamp);
-        return escapeHtml(aitbcFmt.date(date));
+        // aitbcFmt.date parses zone-less API timestamps as UTC (#4111).
+        return escapeHtml(aitbcFmt.date(timestamp));
     } catch (e) {
         return escapeHtml(timestamp);
     }
