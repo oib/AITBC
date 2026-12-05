@@ -8,6 +8,8 @@ authors = ["AITBC Team"]
 python = "^3.13"
 fastapi = ">=0.115.6"
 httpx = ">=0.28.1"
+# /dashboard/metrics collects cpu/memory/disk/network via psutil
+psutil = "^7.2.2"
 # uvicorn is used as the ASGI server at runtime but is not imported directly
 uvicorn = {extras = ["standard"], version = "^0.32.0"}
 # Security floor for a transitive dep: anyio <4.14.2 is flagged for a TLS

@@ -24,6 +24,7 @@ logger = get_logger(__name__)
 _OPS_ERRORS = (
     httpx.HTTPError,
     OSError,
+    ImportError,
     ValueError,
     TypeError,
     KeyError,
