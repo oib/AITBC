@@ -577,9 +577,11 @@ class ZKProofService:
         Args:
             proof: The ZK proof to verify
             public_signals: Public signals for the proof
-            circuit_name: Which circuit's verification key to check against. Defaults to
-                the first available circuit, preserving prior behaviour for callers that
-                did not name one.
+            circuit_name: Which circuit's verification key to check against. ``None``
+                resolves to ``RECEIPT_CIRCUIT`` (``receipt_public`` unless overridden via
+                ``COORDINATOR_RECEIPT_CIRCUIT``) — callers that omit the name verify
+                against the receipt key, which is why the ``/zk/verify`` route resolves
+                the default *before* applying its receipt-circuit guard (#4173).
         """
         try:
             if not ENABLE_ZK_VERIFICATION:

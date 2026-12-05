@@ -22,6 +22,7 @@ from aitbc.rate_limiting import rate_limit
 from ..services import model_registry
 from ..services.zk_health import run_computation_correct_health_check
 from ..services.zk_proofs import (
+    RECEIPT_CIRCUIT,
     ZK_BUSY_DETAIL,
     ZK_RETRY_AFTER_SECONDS,
     ZK_TIMEOUT_DETAIL,
@@ -158,7 +159,13 @@ async def verify_proof(request: Request, req: VerifyProofRequest) -> Verificatio
     - Pairing equation satisfaction
     - Timestamp freshness
     """
-    if req.circuit_name in RECEIPT_ONLY_CIRCUITS:
+    # Resolve the circuit the service will actually verify against *before*
+    # the receipt-circuit guard: an omitted ``circuit_name`` defaults to
+    # ``RECEIPT_CIRCUIT`` inside ``verify_proof``, so checking
+    # ``req.circuit_name`` alone let a missing name slip past the guard and
+    # still verify against the receipt_public key (#4173).
+    circuit_name = req.circuit_name if req.circuit_name is not None else RECEIPT_CIRCUIT
+    if circuit_name in RECEIPT_ONLY_CIRCUITS:
         raise HTTPException(
             status_code=status.HTTP_400_BAD_REQUEST,
             detail="receipt circuits must be verified via /receipt/verify, "
@@ -170,7 +177,7 @@ async def verify_proof(request: Request, req: VerifyProofRequest) -> Verificatio
         result = await zk_service.verify_proof(
             proof=req.proof,
             public_signals=req.public_signals,
-            circuit_name=req.circuit_name,
+            circuit_name=circuit_name,
         )
 
         return VerificationResponse(
