@@ -8,6 +8,7 @@ without making the main file unmanageable.
 from __future__ import annotations
 
 import json
+import os
 import re
 from decimal import Decimal
 from pathlib import Path
@@ -1698,12 +1699,18 @@ def force_sync_chain(
     return _http_write_tool(role, host, "blockchain-rpc", "force-sync", peer_data, dry_run, confirm)
 
 
-# #2793: the file forms read ANY path on the MCP host — a confused-deputy
-# read of ~/.ssh/id_rsa or ~/.git-credentials forwards the content to the
-# node's market service. Credential-shaped locations are refused outright;
-# the size cap keeps the read from pulling a multi-GB file through the
-# envelope.
+# #2793/#4155: the file forms read a caller-named path on the MCP host — a
+# confused-deputy read of a wallet file, ~/.aitbc keystore or service env
+# forwards the content to the node's market service. The guard is an
+# allowlist, not a denylist: the resolved path must sit under the directory
+# named by AITBC_MCP_SECRETS_DIR (unset/empty refuses everything — fail
+# closed). resolve() collapses symlinks, so a link escaping the secrets
+# directory is refused by the same check. The credential-store denylist
+# stays as a second layer so a misconfigured secrets dir that itself points
+# into ~/.ssh or a wallet directory still cannot expose key material; the
+# size cap keeps the read from pulling a multi-GB file through the envelope.
 _SECRET_FILE_MAX_BYTES = 64 * 1024
+_SECRET_FILE_SECRETS_DIR_ENV = "AITBC_MCP_SECRETS_DIR"
 _SECRET_FILE_DENIED_HOME_PARTS = frozenset({".ssh", ".aws", ".azure", ".gnupg", ".kube", ".docker", ".password-store"})
 _SECRET_FILE_DENIED_HOME_NESTED = frozenset({(".config", "gh"), (".config", "gcloud")})
 _SECRET_FILE_DENIED_NAMES = frozenset(
@@ -1725,11 +1732,22 @@ _SECRET_FILE_DENIED_NAMES = frozenset(
 
 
 def _secret_file_allowed(path: Path) -> str | None:
-    """Return an error string when ``path`` looks like a credential store."""
+    """Return an error string unless ``path`` is an allowed secret file.
+
+    Allowed means: resolves (symlinks collapsed) under the directory named by
+    ``AITBC_MCP_SECRETS_DIR`` AND does not match the credential-store denylist
+    kept from #2793.
+    """
+    secrets_dir_raw = os.getenv(_SECRET_FILE_SECRETS_DIR_ENV, "").strip()
+    if not secrets_dir_raw:
+        return f"refusing to read secret file: {_SECRET_FILE_SECRETS_DIR_ENV} is not configured"
     try:
+        secrets_dir = Path(secrets_dir_raw).expanduser().resolve()
         resolved = path.resolve()
     except OSError as exc:
         return f"cannot resolve secret file path {path}: {exc}"
+    if not resolved.is_relative_to(secrets_dir):
+        return f"refusing to read secret file outside the configured secrets directory: {resolved}"
     home = Path.home().resolve()
     try:
         rel_home = resolved.relative_to(home)
@@ -1752,8 +1770,9 @@ def _read_secret_file(path_str: str) -> tuple[str | None, str | None]:
     MCP-SECRETS-1: secret values must never appear as MCP call arguments —
     they would land in the agent transcript and the client log. The path
     forms below read the file locally on the MCP host and forward only the
-    content to the remote service. #2793: credential-store paths are
-    refused and reads are size-capped.
+    content to the remote service. #2793/#4155: only paths under the
+    configured secrets directory are read, credential-store shapes are
+    refused, and reads are size-capped.
     """
     try:
         path = Path(path_str).expanduser()
@@ -1788,7 +1807,10 @@ def _scrub_secrets(serialized: str, values: list[str | None]) -> str:
     return serialized
 
 
-@mcp.tool(annotations=ToolAnnotations(read_only_hint=True))
+# Not read-only: the tool reads a local secret file and forwards its content
+# to a remote host — exactly the confused-deputy shape clients auto-approve
+# under read_only_hint (#4155).
+@mcp.tool(annotations=ToolAnnotations(read_only_hint=False))
 def get_ipfs_rental_token(
     access_key: Annotated[
         str,

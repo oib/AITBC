@@ -864,8 +864,11 @@ def test_rental_token_tools_use_file_forms():
     assert "access_secret" not in dl_params
 
 
-def test_secret_file_forms_scrub_the_value_from_output(tmp_path):
+def test_secret_file_forms_scrub_the_value_from_output(tmp_path, monkeypatch):
     """The echoed command in _run_remote results must not leak the secret."""
+    # #4155: secret files must live under AITBC_MCP_SECRETS_DIR — point it at
+    # the scratch dir so the fixture files are inside the allowlist.
+    monkeypatch.setenv("AITBC_MCP_SECRETS_DIR", str(tmp_path))
     # obviously fake fixture
     secret = "fake-secret-value-for-tests"  # noqa: S105
     secret_file = tmp_path / "access_secret"
