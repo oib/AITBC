@@ -17,6 +17,7 @@ from __future__ import annotations
 import hashlib as hashlib
 import json
 import logging
+import os
 import time
 from collections.abc import Iterable
 from dataclasses import dataclass as dataclass
@@ -38,6 +39,7 @@ from sqlalchemy import (
     func as func,
 )
 from sqlalchemy import select as sa_select  # noqa: F401
+from sqlalchemy.engine import make_url
 from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.dialects.postgresql import DOUBLE_PRECISION as DOUBLE_PRECISION
 from sqlmodel import Field as Field, Session, create_engine, select, text
@@ -664,12 +666,93 @@ class DatabaseMempool(_DbAdmissionMixin, _DbReservationMixin):
 _MEMPOOL: InMemoryMempool | DatabaseMempool | None = None
 
 
+def _store_descriptor(db_url: str) -> str:
+    """Sanitized store identity for a mempool DB URL — scheme, host, port,
+    database name or resolved path; never credentials (#4053)."""
+    try:
+        url = make_url(db_url)
+    # unparseable URL still gets an identity marker
+    except Exception:  # noqa: BLE001
+        return "unparseable"
+    backend = url.get_backend_name() or "unknown"
+    if backend == "sqlite":
+        db = url.database or ""
+        if db == ":memory:":
+            return "sqlite:///:memory:"
+        return f"sqlite:///{os.path.abspath(db) if db and not os.path.isabs(db) else db or '?'}"
+    host = url.host or ""
+    port = f":{url.port}" if url.port else ""
+    return f"{backend}://{host}{port}/{url.database or ''}"
+
+
+def mempool_store_is_process_local(pool: object) -> bool:
+    """True when a ``DatabaseMempool``'s store provably cannot be shared with
+    another process (#4053).
+
+    Only ``sqlite:///:memory:`` qualifies: every connection gets a fresh
+    database, so no second service can ever read a lock queued here. File and
+    server stores *may* still be misconfigured — that case is what the
+    startup warning and the ``/health`` identity are for.
+    """
+    if not isinstance(pool, DatabaseMempool):
+        return False
+    try:
+        url = make_url(getattr(pool, "_db_url", "") or "")
+    # unresolvable URL cannot be proven local
+    except Exception:  # noqa: BLE001
+        return False
+    return url.get_backend_name() == "sqlite" and url.database == ":memory:"
+
+
+def mempool_store_identity() -> dict[str, str]:
+    """Backend + sanitized store identity of the active mempool (#4053) —
+    exposed on ``/health`` so ops can diff producer vs rpc/p2p stores."""
+    pool = _MEMPOOL
+    if isinstance(pool, DatabaseMempool):
+        return {"backend": "database", "store": _store_descriptor(getattr(pool, "_db_url", "") or "")}
+    if isinstance(pool, InMemoryMempool):
+        identity = {"backend": "memory"}
+        if getattr(pool, "_implicit", False):
+            identity["note"] = "implicit-uninitialized"
+        return identity
+    return {"backend": "uninitialized"}
+
+
+def _warn_if_store_not_shared(db_url: str) -> None:
+    """Startup warning when ``MEMPOOL_DB_URL`` resolves to a store that cannot
+    be the shared producer store (#4053)."""
+    try:
+        url = make_url(db_url)
+    # the descriptor covers the detail
+    except Exception:  # noqa: BLE001
+        logger.warning(
+            "MEMPOOL_DB_URL could not be parsed — cannot verify the mempool store is shared with the block producer"
+        )
+        return
+    if url.get_backend_name() == "sqlite":
+        db = url.database or ""
+        if db == ":memory:":
+            logger.warning(
+                "MEMPOOL_DB_URL is sqlite:///:memory: — a per-process store no other service can read; "
+                "bridge locks queued on this mempool can never reach a block producer (#4053)"
+            )
+        elif not os.path.isabs(db):
+            logger.warning(
+                "MEMPOOL_DB_URL sqlite path %r is relative — it resolves against each service's working "
+                "directory; verify node/rpc/p2p resolve it to the same file or locks strand (#4053)",
+                db,
+            )
+
+
 def init_mempool(backend: str = "memory", db_url: str = "", max_size: int = 10_000, min_fee: int = 0) -> None:
     global _MEMPOOL
     if backend == "database" and db_url:
         _MEMPOOL = DatabaseMempool(db_url, max_size=max_size, min_fee=min_fee)
+        logger.info("Mempool initialized: backend=database store=%s", mempool_store_identity().get("store"))
+        _warn_if_store_not_shared(db_url)
     else:
         _MEMPOOL = InMemoryMempool(max_size=max_size, min_fee=min_fee)
+        logger.info("Mempool initialized: backend=memory")
 
 
 def get_mempool() -> InMemoryMempool | DatabaseMempool:
