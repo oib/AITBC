@@ -101,7 +101,40 @@ async def _receive_ws_token(websocket: WebSocket) -> str | None:
     return token if isinstance(token, str) and token else None
 
 
-async def _ws_credential_watchdog(websocket: WebSocket, principal: AgentPrincipal, expires_at: float | None) -> None:
+async def _sync_ws_admin(token: str, conn_key: tuple[str, str]) -> None:
+    """Re-resolve admin for a live stream's connection key (#4226).
+
+    ``resolve_ws_principal`` is the same entry point the accept path ran,
+    so the RBAC store (#3432) stays the single source for ``is_admin`` on
+    both transports — a demoted operator loses admin-gated scopes on the
+    next tick instead of holding the connect-time snapshot until expiry,
+    and a promotion takes effect without a reconnect. Only the stored
+    flag moves; the socket stays open and non-admin scopes keep working.
+    """
+    resolved = await resolve_ws_principal(token)
+    if resolved is None:
+        return
+    manager = get_connection_manager()
+    stored = manager.connection_admin.get(conn_key)
+    if stored is None or stored == resolved.is_admin:
+        return
+    manager.connection_admin[conn_key] = resolved.is_admin
+    logger.info(
+        "WebSocket %s admin %s for %s",
+        conn_key[1],
+        "granted" if resolved.is_admin else "revoked",
+        conn_key[0],
+    )
+
+
+async def _ws_credential_watchdog(
+    websocket: WebSocket,
+    principal: AgentPrincipal,
+    expires_at: float | None,
+    *,
+    token: str | None = None,
+    conn_key: tuple[str, str] | None = None,
+) -> None:
     """Close the stream when its credential dies (#3427).
 
     Two death conditions, checked every ``WS_REVALIDATE_SECONDS``:
@@ -109,6 +142,10 @@ async def _ws_credential_watchdog(websocket: WebSocket, principal: AgentPrincipa
     is gone (agent reaped / wallet rotated). Operator/admin JWTs only
     expire — they carry no agent binding. Closing the socket surfaces as a
     disconnect inside the stream handler, which runs its normal cleanup.
+
+    #4226: a live credential also re-resolves ``is_admin`` each tick —
+    ``connection_admin`` was a connect-time snapshot, so an RBAC demotion
+    survived on the stream while HTTP re-checked the store per request.
     """
     while True:
         await asyncio.sleep(WS_REVALIDATE_SECONDS)
@@ -124,6 +161,8 @@ async def _ws_credential_watchdog(websocket: WebSocket, principal: AgentPrincipa
                 pass
             logger.info("WebSocket closed for %s: %s", principal.agent_id, reason)
             return
+        if token is not None and conn_key is not None:
+            await _sync_ws_admin(token, conn_key)
 
 
 async def _bind_ws_principal(websocket: WebSocket, agent_id: str, principal: AgentPrincipal) -> bool:
@@ -167,7 +206,15 @@ async def _open_ws_stream(
     if not await _bind_ws_principal(websocket, agent_id, principal):
         return None
     expires_at = jwt_expiry(token)
-    watchdog = asyncio.create_task(_ws_credential_watchdog(websocket, principal, expires_at))
+    watchdog = asyncio.create_task(
+        _ws_credential_watchdog(
+            websocket,
+            principal,
+            expires_at,
+            token=token,
+            conn_key=(agent_id, stream_name),
+        )
+    )
     logger.info("WebSocket %s authenticated for %s (auth_type=%s)", stream_name, agent_id, principal.auth_type)
     return AgentStreamHandler(get_connection_manager()), principal, watchdog
 
