@@ -172,12 +172,27 @@ def row_counts(db: Path, tables: list[str]) -> dict[str, int]:
 
 
 def _set_age_hours(set_dir: Path) -> float | None:
-    """Age of a generation dir from its YYYYMMDD_HHMMSS name; None if unnamed."""
+    """Age of a generation in hours; None if it cannot be determined.
+
+    Primary source is the ``.backup-complete`` marker's mtime — the settle
+    signal aitbc-backup.sh writes last — because the directory name's
+    timestamp is *local* time while reading it as UTC produced negative
+    ages and a late freshness alarm on non-UTC hosts (#4091). Generations
+    written before the marker existed fall back to the name parse, which
+    now resolves the naive timestamp in this host's local zone to match
+    how ``date`` wrote it.
+    """
+    marker = set_dir / COMPLETE_MARKER
+    try:
+        if marker.exists():
+            return (datetime.now(UTC).timestamp() - marker.stat().st_mtime) / 3600
+    except OSError:
+        pass
     m = _SET_TS.search(set_dir.name)
     if not m:
         return None
-    ts = datetime.strptime(m.group(1) + m.group(2), "%Y%m%d%H%M%S").replace(tzinfo=UTC)
-    return (datetime.now(UTC) - ts).total_seconds() / 3600
+    ts = datetime.strptime(m.group(1) + m.group(2), "%Y%m%d%H%M%S")
+    return (datetime.now(UTC).timestamp() - ts.timestamp()) / 3600
 
 
 def verify_set(
