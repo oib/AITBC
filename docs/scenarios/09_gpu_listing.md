@@ -132,7 +132,7 @@ gpu-1       RTX 4090     24            0.0500 AIT       available   us-east
 
 ### Step 4: Register a GPU on-chain (immutable specs)
 
-Record the GPU's specifications on the blockchain so buyers can verify them. This uses the `gpu-onchain` group and requires a signing wallet.
+Record the GPU's specifications on the blockchain so buyers can verify them. This uses the `gpu-onchain` group and requires a signing wallet. `--capabilities` is a repeatable single-value option — repeat the flag once per capability (`inference training` as two bare values is a usage error).
 
 ```bash
 aitbc gpu-onchain register \
@@ -142,7 +142,8 @@ aitbc gpu-onchain register \
   --memory-gb 24 \
   --cuda-version "12.4" \
   --region "us-east" \
-  --capabilities inference training \
+  --capabilities inference \
+  --capabilities training \
   --price-per-hour 0.075 \
   --wallet agent-wallet \
   --format json
