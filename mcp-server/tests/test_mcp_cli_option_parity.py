@@ -220,6 +220,12 @@ def test_generated_tools_forward_only_real_flags():
 # ---------------------------------------------------------------------------
 
 HAND_PATH = MCP_SERVER_DIR / "aitbc_mcp_cli_tools.py"
+# Every hand-maintained wrapper module the audit sweeps must cover — the
+# market module wraps the same helpers but lives outside HAND_PATH (#4157).
+HAND_PATHS = (
+    HAND_PATH,
+    MCP_SERVER_DIR / "aitbc_mcp_cli_tools_market.py",
+)
 HAND_WRAPPERS = {"_aitbc_cli_read_tool", "_run_aitbc_cli_write"}
 _OPTION_DICT_NAMES = {"options", "group_options", "subcommand_options"}
 
@@ -301,44 +307,60 @@ def _func_option_literals(node: ast.FunctionDef) -> dict[str, set[str]]:
     return keys
 
 
+def _literal_arg_count(node: ast.AST | None) -> int | None:
+    """Element count of a literal ``args`` list, else None when dynamic."""
+    if node is None or (isinstance(node, ast.Constant) and node.value is None):
+        return 0
+    if isinstance(node, (ast.List, ast.Tuple)):
+        return len(node.elts)
+    return None
+
+
 def _hand_emissions() -> list[dict[str, Any]]:
-    """Parse the hand file; one record per literal ``aitbc`` wrapper call."""
+    """Parse the hand files; one record per literal ``aitbc`` wrapper call."""
     out: list[dict[str, Any]] = []
-    tree = ast.parse(HAND_PATH.read_text())
-    for node in tree.body:
-        if not isinstance(node, ast.FunctionDef):
-            continue
-        var_keys = _func_option_literals(node)
-        for stmt in ast.walk(node):
-            if not (isinstance(stmt, ast.Call) and getattr(stmt.func, "id", "") in HAND_WRAPPERS):
+    for hand_path in HAND_PATHS:
+        tree = ast.parse(hand_path.read_text())
+        for node in tree.body:
+            if not isinstance(node, ast.FunctionDef):
                 continue
-            group = _str_constant(_call_arg(stmt, 2, "group"))
-            if group is None:
-                continue  # non-literal group (helper internals) — nothing to check
-            sub_tokens = _token_list(_call_arg(stmt, 3, "subcommand"))
-            arg_tokens = _token_list(_call_arg(stmt, 4, "args"))
+            var_keys = _func_option_literals(node)
+            for stmt in ast.walk(node):
+                if not (isinstance(stmt, ast.Call) and getattr(stmt.func, "id", "") in HAND_WRAPPERS):
+                    continue
+                group = _str_constant(_call_arg(stmt, 2, "group"))
+                if group is None:
+                    continue  # non-literal group (helper internals) — nothing to check
+                sub_tokens = _token_list(_call_arg(stmt, 3, "subcommand"))
+                arg_tokens = _token_list(_call_arg(stmt, 4, "args"))
+                arg_count = _literal_arg_count(_call_arg(stmt, 4, "args"))
 
-            def keys_for(node_value: ast.AST | None, var_keys: dict[str, set[str]] = var_keys) -> set[str]:
-                if isinstance(node_value, ast.Dict):
-                    return _dict_keys(node_value)
-                if isinstance(node_value, ast.Name) and node_value.id in var_keys:
-                    return var_keys[node_value.id]
-                return set()
+                def keys_for(
+                    node_value: ast.AST | None,
+                    var_keys: dict[str, set[str]] = var_keys,
+                ) -> set[str]:
+                    if isinstance(node_value, ast.Dict):
+                        return _dict_keys(node_value)
+                    if isinstance(node_value, ast.Name) and node_value.id in var_keys:
+                        return var_keys[node_value.id]
+                    return set()
 
-            # ``options`` is the only positional dict (index 5); group_options /
-            # subcommand_options are keyword-only in both helpers.
-            leaf_flags = keys_for(_call_arg(stmt, 5, "options")) | keys_for(_call_arg(stmt, 99, "subcommand_options"))
-            group_flags = keys_for(_call_arg(stmt, 99, "group_options"))
-            out.append(
-                {
-                    "tool": node.name,
-                    "group": group,
-                    "sub_tokens": sub_tokens,
-                    "arg_tokens": arg_tokens,
-                    "leaf_flags": leaf_flags,
-                    "group_flags": group_flags,
-                }
-            )
+                # ``options`` is the only positional dict (index 5); group_options /
+                # subcommand_options are keyword-only in both helpers.
+                leaf_flags = keys_for(_call_arg(stmt, 5, "options")) | keys_for(_call_arg(stmt, 99, "subcommand_options"))
+                group_flags = keys_for(_call_arg(stmt, 99, "group_options"))
+                out.append(
+                    {
+                        "tool": node.name,
+                        "file": hand_path.name,
+                        "group": group,
+                        "sub_tokens": sub_tokens,
+                        "arg_tokens": arg_tokens,
+                        "arg_count": arg_count,
+                        "leaf_flags": leaf_flags,
+                        "group_flags": group_flags,
+                    }
+                )
     return out
 
 
@@ -379,9 +401,9 @@ def test_hand_written_tools_resolve_to_click_commands():
         cmd, err = _resolve_leaf(e["group"], tokens)
         path = f"aitbc {e['group']} {' '.join(tokens)}".rstrip()
         if err:
-            failures.append(f"{e['tool']}: {err} ({path})")
+            failures.append(f"{e['file']}:{e['tool']}: {err} ({path})")
         elif cmd is None or isinstance(cmd, click.Group):
-            failures.append(f"{e['tool']}: `{path}` does not resolve to a leaf command")
+            failures.append(f"{e['file']}:{e['tool']}: `{path}` does not resolve to a leaf command")
     assert not failures, "Stale command paths in aitbc_mcp_cli_tools.py:\n" + "\n".join(failures)
 
 
@@ -399,11 +421,61 @@ def test_hand_written_tools_forward_only_real_flags():
         group_real = _real_flags(top) if isinstance(top, click.Group) else leaf_real
         for flag in sorted(e["leaf_flags"]):
             if flag not in leaf_real:
-                failures.append(f"{e['tool']}: emits --{flag} but `{path}` has no such option")
+                failures.append(f"{e['file']}:{e['tool']}: emits --{flag} but `{path}` has no such option")
         for flag in sorted(e["group_flags"]):
             if flag not in group_real:
-                failures.append(f"{e['tool']}: emits group option --{flag} but `aitbc {e['group']}` has no such option")
-    assert not failures, "aitbc_mcp_cli_tools.py emits flags the CLI does not declare:\n" + "\n".join(failures)
+                failures.append(
+                    f"{e['file']}:{e['tool']}: emits group option --{flag} but `aitbc {e['group']}` has no such option"
+                )
+    assert not failures, "aitbc_mcp_cli_tools*.py emits flags the CLI does not declare:\n" + "\n".join(failures)
+
+
+def _argument_slots(cmd: click.Command) -> tuple[int, int]:
+    """(required_slots, capacity_slots) across the leaf's click.Argument params."""
+    required = 0
+    capacity = 0
+    for param in cmd.params:
+        if not isinstance(param, click.Argument):
+            continue
+        nargs = param.nargs if isinstance(param.nargs, int) else 1
+        slots = nargs if nargs > 0 else 1  # nargs=-1 variadic: at least one slot
+        capacity += slots if nargs > 0 else 10**6
+        if param.required:
+            required += slots
+    return required, capacity
+
+
+def test_hand_written_positional_args_match_leaf_arguments():
+    """Literal ``args`` lists must fit the leaf's click.Argument slots (#4157).
+
+    The eight audited wrappers forwarded positional args to option-only
+    leaves — Click rejects ``Got unexpected extra argument`` on every call.
+    A literal args list is checked against the resolved leaf's declared
+    arguments: enough required slots must be covered and capacity not
+    exceeded.  Dynamic ``args`` expressions are skipped (unverifiable).
+    """
+    failures: list[str] = []
+    for e in _hand_emissions():
+        arg_count = e.get("arg_count")
+        if not arg_count:
+            continue
+        tokens = list(e["sub_tokens"] or [])
+        # Literal leading arg tokens can continue the subcommand path.
+        if e["arg_tokens"]:
+            tokens += e["arg_tokens"]
+        cmd, err = _resolve_leaf(e["group"], tokens)
+        if err or cmd is None or isinstance(cmd, click.Group):
+            continue  # path failures are reported by the resolver test
+        required, capacity = _argument_slots(cmd)
+        path = f"aitbc {e['group']} {' '.join(tokens)}".rstrip()
+        if arg_count < required or arg_count > capacity:
+            failures.append(
+                f"{e['file']}:{e['tool']}: passes {arg_count} positional arg(s) to `{path}` "
+                f"which declares {required} required / {capacity} total argument slot(s)"
+            )
+    # Every audited wrapper now forwards options, not positionals — a future
+    # wrapper that reintroduces literal args is still checked above.
+    assert not failures, "Positional args do not fit the leaf's Click arguments:\n" + "\n".join(failures)
 
 
 def _dual_flag_failures(func_name: str, tool: dict, params: list, eligible) -> list[str]:

@@ -1022,7 +1022,7 @@ def set_aitbc_config(
     ] = None,
 ) -> str:
     """Set an AITBC configuration value."""
-    subcommand_options: dict[str, str | None] = {}
+    subcommand_options: dict[str, str | None] = {"key": key, "value": value}
     if global_config:
         subcommand_options["global"] = None
     return _run_aitbc_cli_write(
@@ -1030,7 +1030,7 @@ def set_aitbc_config(
         host,
         "config",
         "set",
-        [key, value],
+        None,
         None,
         dry_run,
         confirm,
