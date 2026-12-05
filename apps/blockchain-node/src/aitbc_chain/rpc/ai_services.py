@@ -93,6 +93,7 @@ class AIJobRequest(BaseModel):
     # value into the 422 detail, and starlette's JSONResponse (allow_nan=False)
     # cannot serialize NaN/±Infinity — the "client error" would itself die as
     # a 500. The handler validates payment below and answers a clean 400.
+    # not-money: wire-format float — the signed-payload boundary is documented above.
     payment: float = Field(..., description="Payment in AIT (finite, non-negative)")
     parameters: dict[str, Any] | None = Field(default=None, description="Additional job parameters")
     nonce: int = Field(default=0, ge=0, description="Sender account nonce")

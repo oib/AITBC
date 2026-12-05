@@ -115,28 +115,38 @@ class TestEscrowSettlementAuth:
             headers["X-Settlement-Key"] = settle_key
         return client.post(path, json={}, headers=headers)
 
-    @pytest.mark.parametrize("path", ["/rpc/escrow/job-1/release", "/rpc/escrow/job-1/refund"])
+    @pytest.mark.parametrize(
+        "path", ["/rpc/escrow/job-1/release", "/rpc/escrow/job-1/refund", "/rpc/escrow/job-1/residue-settle"]
+    )
     def test_rejects_missing_settlement_key(self, client, path):
         """Valid base RPC key alone is no longer sufficient to settle."""
         assert self._post(client, path).status_code == 403, path
 
-    @pytest.mark.parametrize("path", ["/rpc/escrow/job-1/release", "/rpc/escrow/job-1/refund"])
+    @pytest.mark.parametrize(
+        "path", ["/rpc/escrow/job-1/release", "/rpc/escrow/job-1/refund", "/rpc/escrow/job-1/residue-settle"]
+    )
     def test_rejects_wrong_settlement_key(self, client, path):
         assert self._post(client, path, settle_key="nope").status_code == 403, path
 
-    @pytest.mark.parametrize("path", ["/rpc/escrow/job-1/release", "/rpc/escrow/job-1/refund"])
+    @pytest.mark.parametrize(
+        "path", ["/rpc/escrow/job-1/release", "/rpc/escrow/job-1/refund", "/rpc/escrow/job-1/residue-settle"]
+    )
     def test_rejects_missing_base_key_even_with_settlement_key(self, client, path):
         """The settlement credential does not replace X-API-Key."""
         assert self._post(client, path, api_key=None, settle_key=self.SETTLE_KEY).status_code == 403, path
 
-    @pytest.mark.parametrize("path", ["/rpc/escrow/job-1/release", "/rpc/escrow/job-1/refund"])
+    @pytest.mark.parametrize(
+        "path", ["/rpc/escrow/job-1/release", "/rpc/escrow/job-1/refund", "/rpc/escrow/job-1/residue-settle"]
+    )
     def test_valid_both_keys_reaches_handler(self, client, path):
         """Both credentials pass auth; the handler then runs (and fails on
         test scaffolding — no escrow manager / signing key — never 403)."""
         resp = self._post(client, path, settle_key=self.SETTLE_KEY)
         assert resp.status_code != 403, path
 
-    @pytest.mark.parametrize("path", ["/rpc/escrow/job-1/release", "/rpc/escrow/job-1/refund"])
+    @pytest.mark.parametrize(
+        "path", ["/rpc/escrow/job-1/release", "/rpc/escrow/job-1/refund", "/rpc/escrow/job-1/residue-settle"]
+    )
     def test_unset_settlement_key_fails_closed_503(self, client, monkeypatch, path):
         """An unconfigured node refuses settlement outright — never open."""
         monkeypatch.setattr(escrow_routes, "_RPC_SETTLEMENT_API_KEY", "")
@@ -151,7 +161,9 @@ class TestEscrowSettlementAuth:
         read = client.get("/rpc/escrow/job-1", headers={"X-API-Key": KEY})
         assert read.status_code != 403
 
-    @pytest.mark.parametrize("path", ["/rpc/escrow/job-1/release", "/rpc/escrow/job-1/refund"])
+    @pytest.mark.parametrize(
+        "path", ["/rpc/escrow/job-1/release", "/rpc/escrow/job-1/refund", "/rpc/escrow/job-1/residue-settle"]
+    )
     def test_peer_key_with_settlement_key_reaches_handler(self, client, monkeypatch, path):
         """#2742: a fleet peer node's own RPC key + the fleet-shared settlement
         credential is a legitimate settlement caller — customer nodes hold
@@ -161,7 +173,9 @@ class TestEscrowSettlementAuth:
         resp = self._post(client, path, api_key="peer-key-a", settle_key=self.SETTLE_KEY)
         assert resp.status_code != 403, path
 
-    @pytest.mark.parametrize("path", ["/rpc/escrow/job-1/release", "/rpc/escrow/job-1/refund"])
+    @pytest.mark.parametrize(
+        "path", ["/rpc/escrow/job-1/release", "/rpc/escrow/job-1/refund", "/rpc/escrow/job-1/residue-settle"]
+    )
     def test_peer_key_without_settlement_key_still_403(self, client, monkeypatch, path):
         """The peer-key base gate does not weaken the settlement credential:
         X-Settlement-Key is still mandatory."""
@@ -745,6 +759,7 @@ _KEY_GATED_ROUTES = frozenset(
         "POST /rpc/escrow/create",
         "POST /rpc/escrow/{job_id}/refund",
         "POST /rpc/escrow/{job_id}/release",
+        "POST /rpc/escrow/{job_id}/residue-settle",
         "POST /rpc/force-sync",
         "POST /rpc/governance/proposal",
         "POST /rpc/governance/proposal/{proposal_id}/execute",
