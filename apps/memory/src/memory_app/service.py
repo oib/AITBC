@@ -124,11 +124,13 @@ class MemoryStore:
         if not self._master_key:
             logger.warning("Memory service: MEMORY_MASTER_KEY is not set; blobs are stored as plaintext")
 
-    def _expires_at(self, created_at: datetime) -> datetime | None:
+    def _expires_at(self, base: datetime) -> datetime | None:
+        """TTL expiry measured from ``base`` (#4085: extend-on-write —
+        first store and every re-store/admission pass their own ``now``)."""
         ttl = settings.memory_blob_ttl_seconds
         if ttl <= 0:
             return None
-        return created_at + timedelta(seconds=ttl)
+        return base + timedelta(seconds=ttl)
 
     def _is_expired(self, record: dict[str, Any], now: datetime) -> bool:
         expires_at = record.get("expires_at")
@@ -331,6 +333,12 @@ class MemoryStore:
                 # TTL-expired records behave as absent: re-store fresh.
                 self._drop(content_address)
             else:
+                # #4085: TTL contract is extend-on-write — every successful
+                # store (first write or re-store/co-owner admission) renews
+                # expires_at from that write, so a tenant admitted late in
+                # the window is not surprised by the first storer's clock.
+                # created_at still marks the first commit.
+                existing["expires_at"] = self._expires_at(now)
                 self._add_owner(existing, owner, now)
                 return ContentAddressedBlob(
                     content_address=existing["content_address"],
@@ -344,6 +352,7 @@ class MemoryStore:
                     # admission time, never the committed record's.
                     tags=tags or {},
                     created_at=now,
+                    expires_at=existing["expires_at"],
                 )
         # #2910: owner + serialized tags are heap-resident too — count them
         # toward the store's byte bound or ~40MB of metadata hangs off a
@@ -357,6 +366,7 @@ class MemoryStore:
         if self._fernet:
             stored_data = self._fernet.encrypt(data)
         created_at = now
+        expires_at = self._expires_at(created_at)
         self._store[content_address] = {
             "content_address": content_address,
             "owner": owner,
@@ -368,7 +378,7 @@ class MemoryStore:
             "tags": tags or {},
             "created_at": created_at,
             "last_accessed": now,
-            "expires_at": self._expires_at(created_at),
+            "expires_at": expires_at,
         }
         self._total_bytes += accounted_bytes
         return ContentAddressedBlob(
@@ -377,6 +387,7 @@ class MemoryStore:
             size=len(data),
             tags=tags or {},
             created_at=created_at,
+            expires_at=expires_at,
         )
 
     def _get_record(self, content_address: str, owner: str | None) -> dict[str, Any]:
@@ -418,6 +429,7 @@ class MemoryStore:
             size=record["size"],
             tags=record["tags"],
             created_at=record["created_at"],
+            expires_at=record.get("expires_at"),
         )
         return data, blob
 

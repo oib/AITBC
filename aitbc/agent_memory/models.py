@@ -55,6 +55,10 @@ class ContentAddressedBlob:
     size: int = 0
     tags: dict[str, Any] = field(default_factory=dict)
     created_at: datetime = field(default_factory=lambda: datetime.now(UTC))
+    # #4085: when the record expires under the service TTL, or None when
+    # TTL is disabled — exposed so callers see the lifetime they were
+    # admitted under instead of discovering it as a surprise 404.
+    expires_at: datetime | None = None
 
     def __post_init__(self) -> None:
         if not self.content_address:

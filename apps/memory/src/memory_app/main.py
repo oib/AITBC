@@ -1,5 +1,8 @@
 """Entry point for the memory service."""
 
+import asyncio
+from datetime import UTC, datetime
+
 from fastapi import FastAPI
 
 from aitbc.middleware import RequestValidationMiddleware
@@ -23,6 +26,26 @@ app.include_router(router, prefix=settings.api_prefix)
 # (base64 inflates ~4/3) plus slack for the owner/tags envelope.
 _MAX_REQUEST_BYTES = (settings.memory_max_blob_bytes * 4) // 3 + 1024 * 1024
 app.add_middleware(RequestValidationMiddleware, max_request_size=_MAX_REQUEST_BYTES)
+
+_sweep_task: asyncio.Task[None] | None = None
+
+
+async def _expiry_sweep_loop() -> None:
+    """Periodically drop TTL-expired records (#4085).
+
+    Expiry used to be lazy only — an expired blob kept its heap and
+    inflated /health until a write needed room or someone asked for the
+    cid. The sweep frees them on a timer; a failed pass logs and the
+    loop continues (the next write/access still expires lazily).
+    """
+    from .api import store
+
+    while True:
+        await asyncio.sleep(settings.memory_sweep_interval_seconds)
+        try:
+            store._evict_expired(datetime.now(UTC))
+        except (KeyError, RuntimeError, ValueError) as e:
+            logger.warning("memory expiry sweep failed: %s", e)
 
 
 @app.on_event("startup")
@@ -49,11 +72,19 @@ async def startup() -> None:
             logger.error(
                 "memory auth NOT CONFIGURED and MEMORY_OPEN_MODE unset — /store, /retrieve and DELETE will refuse with 503"
             )
+    # #4085: periodic TTL sweep — expired blobs no longer wait for a
+    # write or a retrieve to free their heap.
+    global _sweep_task
+    if settings.memory_sweep_interval_seconds > 0:
+        _sweep_task = asyncio.create_task(_expiry_sweep_loop())
+        logger.info("memory expiry sweep every %ss", settings.memory_sweep_interval_seconds)
 
 
 @app.on_event("shutdown")
 async def shutdown() -> None:
     """Log service shutdown."""
+    if _sweep_task is not None:
+        _sweep_task.cancel()
     logger.info("%s shutting down", settings.service_name)
 
 
