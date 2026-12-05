@@ -459,6 +459,10 @@ minversion = "8.0"
 addopts = "-ra -q --strict-markers --strict-config --import-mode=importlib"
 timeout = 60
 filterwarnings = [
+    # A test function that returns a value did not assert it — pytest only
+    # warns by default, which let print-and-return-False "tests" report
+    # PASSED on failure (#4131). Make the return itself an error.
+    "error::pytest.PytestReturnNotNoneWarning",
     "ignore::sqlalchemy.exc.SAWarning",
     "ignore:.*The default datetime adapter is deprecated.*:DeprecationWarning",
     "ignore:Using `httpx` with `starlette.testclient` is deprecated.*:starlette.exceptions.StarletteDeprecationWarning",
