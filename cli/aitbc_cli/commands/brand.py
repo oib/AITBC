@@ -54,7 +54,7 @@ def _get_brand() -> Any:
             return PluginManager(plugins_dir).load(active).brand
         except FileNotFoundError as exc:
             raise click.ClickException(
-                f"Plugin '{active}' not found in {plugins_dir}. Create it with: aitbc plugin create {active}"
+                f"Plugin '{active}' not found in {plugins_dir}. Create it with: aitbc plugin create --name {active}"
             ) from exc
     if BrandSettings is not None:
         return BrandSettings.from_env()
