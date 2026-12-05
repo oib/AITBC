@@ -63,7 +63,10 @@ def main(argv: list[str] | None = None) -> int:
         # unread pipe until it blocked. Replacement chars cost one line,
         # never the log stream or the daemon.
         errors="replace",
-        env=subprocess_env(include=("IPFS_PATH",)),
+        # #4066: GOLOG_* tunes Kubo's own logging (the plain unit sets
+        # GOLOG_LOG_LEVEL/GOLOG_LOG_FMT) — subprocess_env's allowlist drops
+        # it unless the prefix is passed through.
+        env=subprocess_env(include=("IPFS_PATH",), include_prefixes=("GOLOG_",)),
     )
 
     def _forward(signum: int, _frame: object) -> None:

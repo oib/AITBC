@@ -42,7 +42,8 @@ def _ipfs_bin() -> str:
 
 
 def _run(cmd: list[str], env: dict[str, str] | None = None, check: bool = True) -> subprocess.CompletedProcess[str]:
-    proc_env = subprocess_env(include_prefixes=("IPFS_",))
+    # #4066: GOLOG_* tunes Kubo's own logging — pass it through like IPFS_*.
+    proc_env = subprocess_env(include_prefixes=("IPFS_", "GOLOG_"))
     if env:
         proc_env.update(env)
     try:
@@ -387,7 +388,9 @@ def main(argv: list[str] | None = None) -> int:
         return early_rc or 1
 
     cmd = [_ipfs_bin(), "daemon", "--enable-gc"]
-    env = subprocess_env(include_prefixes=("IPFS_",))
+    # #4066: GOLOG_* tunes Kubo's own logging — an operator raising the
+    # island daemon's level from its env file must actually reach Kubo.
+    env = subprocess_env(include_prefixes=("IPFS_", "GOLOG_"))
     env["IPFS_PATH"] = str(repo)
     env["IPFS_FORCE_PNET"] = "1"
     # #1951: ShareTCPListener is unsupported under pnet; TCP mux off removes
