@@ -331,7 +331,10 @@ def aitbc_governance_profile_delegate(
 def aitbc_governance_profile_init(
     user_id: Annotated[str, Field(description="User ID (JWT sub or wallet address) the profile belongs to")],
     voting_power: Annotated[
-        float | None, Field(description="Initial voting power (admin only; ignored when the profile already exists)")
+        float | None,
+        Field(
+            description="Initial voting power (admin only; ignored when the profile already exists)", ge=0, allow_inf_nan=False
+        ),
     ] = None,
     format: Annotated[Literal["table", "json"] | None, Field(description="Output format")] = None,
     role: Annotated[NodeRole | None, Field(description="Node role to query.")] = None,
@@ -382,7 +385,7 @@ def aitbc_governance_profile_init(
 @mcp.tool(annotations=ToolAnnotations(destructive_hint=True, open_world_hint=False))
 def aitbc_governance_profile_power(
     profile_id: Annotated[str, Field(description="Profile ID to update")],
-    voting_power: Annotated[float, Field(description="New own voting power (>= 0; admin only)")],
+    voting_power: Annotated[float, Field(description="New own voting power (>= 0; admin only)", ge=0, allow_inf_nan=False)],
     format: Annotated[Literal["table", "json"] | None, Field(description="Output format")] = None,
     role: Annotated[NodeRole | None, Field(description="Node role to query.")] = None,
     host: Annotated[str | None, Field(description="Override the host for this call.")] = None,

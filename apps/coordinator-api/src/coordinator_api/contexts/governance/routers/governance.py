@@ -30,7 +30,7 @@ router = APIRouter(prefix="/governance", tags=["governance"])
 
 class ProfileInitRequest(BaseModel):
     user_id: str
-    initial_voting_power: float = 0.0
+    initial_voting_power: float = Field(default=0.0, ge=0.0, allow_inf_nan=False)
 
 
 class DelegationRequest(BaseModel):

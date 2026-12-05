@@ -536,6 +536,17 @@ SKIP_OPTIONS_BY_PATH: dict[tuple[str, ...], frozenset[str]] = {
     ),
 }
 
+# Extra ``Field`` kwargs for leaf options whose Click type cannot express the
+# bound the coordinator enforces (#4153).  Keyed by ``(command path, flag)``
+# where ``flag`` is the dashless spelling ``get_flag_name`` returns; the value
+# is appended verbatim after ``description=`` in the
+# emitted ``Field(...)``.  Only add an entry when the same bound exists
+# server-side — the schema must not promise a constraint nothing enforces.
+FIELD_EXTRA_CONSTRAINTS: dict[tuple[tuple[str, ...], str], str] = {
+    (("governance", "profile", "init"), "voting-power"): ", ge=0, allow_inf_nan=False",
+    (("governance", "profile", "power"), "voting-power"): ", ge=0, allow_inf_nan=False",
+}
+
 # Names we already use for MCP routing/safety parameters in every generated tool.
 RESERVED_PY_NAMES = {"role", "host", "timeout", "dry_run", "confirm"}
 
@@ -825,6 +836,14 @@ def _group_options(path: tuple[str, ...], options: list[dict[str, Any]], seen_na
     return group_options
 
 
+def _apply_field_constraints(path: tuple[str, ...], params: list[dict[str, Any]]) -> None:
+    """Stamp ``field_extras`` on options named by FIELD_EXTRA_CONSTRAINTS."""
+    for opt in params:
+        extra = FIELD_EXTRA_CONSTRAINTS.get((path, opt["flag"]))
+        if extra:
+            opt["field_extras"] = extra
+
+
 def parse_command(cmd: click.Command, path: tuple[str, ...]) -> dict[str, Any]:
     """Extract parameters for one command."""
     options: list[dict[str, Any]] = []
@@ -862,6 +881,7 @@ def parse_command(cmd: click.Command, path: tuple[str, ...]) -> dict[str, Any]:
                 positional.append(argument)
 
     group_options = _group_options(path, options, seen_names)
+    _apply_field_constraints(path, options + group_options)
 
     return {
         "path": path,
@@ -880,9 +900,9 @@ def build_param_schema(params: list[dict[str, Any]]) -> list[dict[str, Any]]:
 
 
 def render_field(param: dict[str, Any], *, is_timeout: bool = False) -> str:
-    extras = ""
+    extras = param.get("field_extras", "")
     if is_timeout:
-        extras = ", ge=5, le=600"
+        extras += ", ge=5, le=600"
     return f"Field(description={quote(param['help'])}{extras})"
 
 

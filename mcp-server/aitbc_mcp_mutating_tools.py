@@ -770,7 +770,11 @@ def init_governance_profile(
     ],
     voting_power: Annotated[
         float,
-        Field(description="Initial voting power (admin only; ignored when the profile already exists)."),
+        Field(
+            description="Initial voting power (admin only; ignored when the profile already exists).",
+            ge=0,
+            allow_inf_nan=False,
+        ),
     ] = 0.0,
     dry_run: Annotated[
         bool,
@@ -857,7 +861,7 @@ def set_governance_voting_power(
     ],
     voting_power: Annotated[
         float,
-        Field(description="New own voting power (>= 0; admin only)."),
+        Field(description="New own voting power (>= 0; admin only).", ge=0, allow_inf_nan=False),
     ],
     dry_run: Annotated[
         bool,
