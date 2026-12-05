@@ -231,15 +231,29 @@ configure_environment() {
     # Create /etc/aitbc directory
     mkdir -p "$AITBC_ETC_DIR"
 
-    # Setup node.env if it doesn't exist
-    if [[ ! -f "$AITBC_ETC_DIR/node.env" ]] && [[ -f "$REPO_ROOT/examples/node.env.example" ]]; then
-        cp "$REPO_ROOT/examples/node.env.example" "$AITBC_ETC_DIR/node.env"
-        # #3190: env files can carry secrets — owner-only, never 0644.
-        chmod 600 "$AITBC_ETC_DIR/node.env"
-        warning "Created $AITBC_ETC_DIR/node.env from template. Please edit with node-specific values"
+    # Setup node.env if it doesn't exist. node.env.example is the legacy
+    # name; the shipped template is node.env.open-island (#4147 — the old
+    # file was removed, so this branch never fired and node.env was never
+    # created).
+    if [[ ! -f "$AITBC_ETC_DIR/node.env" ]]; then
+        if [[ -f "$REPO_ROOT/examples/node.env.example" ]]; then
+            cp "$REPO_ROOT/examples/node.env.example" "$AITBC_ETC_DIR/node.env"
+        elif [[ -f "$REPO_ROOT/examples/node.env.open-island" ]]; then
+            cp "$REPO_ROOT/examples/node.env.open-island" "$AITBC_ETC_DIR/node.env"
+        fi
+        if [[ -f "$AITBC_ETC_DIR/node.env" ]]; then
+            # #3190: env files can carry secrets — owner-only, never 0644.
+            chmod 600 "$AITBC_ETC_DIR/node.env"
+            warning "Created $AITBC_ETC_DIR/node.env from template. Please edit with node-specific values"
+        fi
     fi
 
-    # Generate unique node IDs if not set
+    # Generate unique node IDs if the template placeholders are still
+    # present. #4147: NODE_ID is the hub lease identity and the shipped
+    # placeholders (aitbc-follower, <unique-uuid-here>) are shared by every
+    # node that copies them — generate one node-<uuid> per missing or
+    # placeholder key, the same convention setup.sh uses (#4143). Existing
+    # real values are never clobbered.
     if [[ -f "$AITBC_ETC_DIR/node.env" ]]; then
         if grep -q "node-<unique-uuid-here>" "$AITBC_ETC_DIR/node.env"; then
             log "Generating unique node IDs..."
@@ -248,6 +262,26 @@ configure_environment() {
             sed -i "s/ait1<unique-uuid-here>/ait1$UUID/g" "$AITBC_ETC_DIR/node.env"
             log "Generated node IDs with UUID: $UUID"
         fi
+
+        NODE_ENV_FILE_DEPLOY="$AITBC_ETC_DIR/node.env"
+        NODE_ID_GEN="node-$(cat /proc/sys/kernel/random/uuid 2>/dev/null | tr -d '-' || python3 -c 'import uuid; print(uuid.uuid4().hex)')"
+        for _key in NODE_ID P2P_NODE_ID; do
+            _lower=$(echo "$_key" | tr 'A-Z' 'a-z')
+            _cur=$(sed -n "s/^${_key}=//p" "$NODE_ENV_FILE_DEPLOY" | tail -n1)
+            [ -n "$_cur" ] || _cur=$(sed -n "s/^${_lower}=//p" "$NODE_ENV_FILE_DEPLOY" | tail -n1)
+            case "$_cur" in
+                ""|aitbc|aitbc-follower|*"<unique-uuid-here>"*)
+                    if grep -q "^${_key}=" "$NODE_ENV_FILE_DEPLOY"; then
+                        sed -i "s|^${_key}=.*|${_key}=${NODE_ID_GEN}|" "$NODE_ENV_FILE_DEPLOY"
+                    elif grep -q "^${_lower}=" "$NODE_ENV_FILE_DEPLOY"; then
+                        sed -i "s|^${_lower}=.*|${_key}=${NODE_ID_GEN}|" "$NODE_ENV_FILE_DEPLOY"
+                    else
+                        echo "${_key}=${NODE_ID_GEN}" >> "$NODE_ENV_FILE_DEPLOY"
+                    fi
+                    ;;
+            esac
+        done
+        unset _key _lower _cur NODE_ENV_FILE_DEPLOY NODE_ID_GEN
     fi
 
     # Setup blockchain.env if it doesn't exist
@@ -272,6 +306,17 @@ PROPOSER_ID=ait1<unique-proposer-id>
 SUBSCRIPTION_ENABLED=true
 EOF
         fi
+
+        # #4147: shipped templates carry the literal
+        # PROPOSER_ID=ait1<unique-proposer-id> placeholder which
+        # validate-env.sh refuses — generate a real proposer id for files
+        # this step just created.
+        if grep -q "^PROPOSER_ID=ait1<unique-proposer-id>" "$AITBC_ETC_DIR/blockchain.env"; then
+            DEPLOY_PROPOSER_ID="0x$(python3 -c 'import secrets; print(secrets.token_hex(20))')"
+            sed -i "s|^PROPOSER_ID=ait1<unique-proposer-id>|PROPOSER_ID=$DEPLOY_PROPOSER_ID|" "$AITBC_ETC_DIR/blockchain.env"
+            unset DEPLOY_PROPOSER_ID
+        fi
+
         # #3190: env files can carry secrets — owner-only, never 0644.
         chmod 600 "$AITBC_ETC_DIR/blockchain.env"
     fi
@@ -280,6 +325,17 @@ EOF
     mkdir -p "$AITBC_SECRETS_DIR"
     touch "$AITBC_SECRETS_DIR/.env"
     chmod 600 "$AITBC_SECRETS_DIR/.env"
+
+    # #4147: validate-env.sh was written for exactly this moment but called
+    # by nothing — run it so a bad env file fails the deploy here instead
+    # of at first service start.
+    if [[ -f "$REPO_ROOT/scripts/deployment/validate-env.sh" ]]; then
+        BLOCKCHAIN_ENV_FILE="$AITBC_ETC_DIR/blockchain.env" \
+        NODE_ENV_FILE="$AITBC_ETC_DIR/node.env" \
+        REPO_ROOT="$REPO_ROOT" \
+        bash "$REPO_ROOT/scripts/deployment/validate-env.sh" || \
+            error "Environment validation failed — fix $AITBC_ETC_DIR/*.env and re-run deploy.sh"
+    fi
 
     success "Environment configuration completed"
 }
