@@ -71,6 +71,9 @@ def test_set_island_config_writes_atomically(tmp_path):
     assert config["Existing"]["Key"] == 1
     assert config["Addresses"]["API"] == "/ip4/127.0.0.1/tcp/5002"
     assert config["AutoConf"] == {"Enabled": False}
+    # #4057: the wrapper owns Bootstrap — 'auto' can never survive with
+    # AutoConf off (Kubo exits "no usable bootstrap peers" on a fresh repo).
+    assert config["Bootstrap"] == []
     # #1951: no 'auto' placeholders may survive — they ERROR under pnet.
     assert config["AutoTLS"] == {"Enabled": False}
     assert config["DNS"] == {"Resolvers": {}}
@@ -78,6 +81,27 @@ def test_set_island_config_writes_atomically(tmp_path):
     assert config["Routing"]["DelegatedRouters"] == []
     assert config["Ipns"]["DelegatedPublishers"] == []
     assert not (repo / "config.tmp").exists()
+
+
+def test_set_island_config_replaces_auto_and_writes_bootstrap(tmp_path):
+    """#4057: a fresh `ipfs init` repo carries Bootstrap: ["auto"]; the
+    wrapper must replace it with the configured peers — or [] — never
+    leave the AutoConf-only placeholder behind."""
+    import json as _json
+
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    (repo / "config").write_text(_json.dumps({"Bootstrap": ["auto"], "Addresses": {}}))
+    peers = ["/ip4/10.0.0.1/tcp/4002/p2p/12D3KooW"]
+    daemon._set_island_config(repo, 5002, 8081, 4002, bootstrap=peers)
+    config = _json.loads((repo / "config").read_text())
+    assert config["Bootstrap"] == peers
+    assert "auto" not in config["Bootstrap"]
+
+
+def test_valid_bootstrap_addrs_drops_malformed():
+    good = "/ip4/10.0.0.1/tcp/4002/p2p/12D3KooW"
+    assert daemon._valid_bootstrap_addrs([good, "not-a-multiaddr", "/ip4/bad"]) == [good, "/ip4/bad"]
 
 
 def test_run_scrubs_service_env(monkeypatch):
