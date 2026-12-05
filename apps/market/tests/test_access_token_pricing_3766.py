@@ -93,3 +93,61 @@ async def test_verify_response_pricing_fields_none_without_service_row() -> None
     assert tok["escrow_amount"] is not None  # the lock is always known
     assert tok["unit_price"] is None
     assert tok["price_unit"] is None
+
+
+async def test_verify_model_comes_from_offer_not_job_row() -> None:
+    """#4042: ``model`` in the verify response is the offer's listed model.
+
+    ``MarketJob.model`` is caller-writable — a job minted for a cheap offer
+    could name an expensive model and the old response echoed it back, so
+    the gate bound the request to the caller's claim instead of what was
+    paid for. The response must carry the SoftwareService row's model."""
+    async with get_session_context() as session:
+        svc = MarketService(session)
+        session.add(
+            SoftwareService(
+                service_type="ollama",
+                model="llama3.2:3b",
+                price=Decimal("0.01"),
+                price_unit="per_1k_tokens",
+                offer_id="offer_cheap",
+                plugin_id="plug_cheap",
+                provider_address=PROVIDER,
+            )
+        )
+        created = await svc.create_market_job(
+            {
+                "service_type": "ollama",
+                "model": "llama3.2:70b",  # caller-writable claim
+                "offer_id": "offer_cheap",
+                "plugin_id": "plug_cheap",
+                "buyer_address": BUYER,
+                "provider_address": PROVIDER,
+                "expires_at": (datetime.now(UTC) + timedelta(days=7)).isoformat(),
+                "payload": {
+                    "cid": "QmTest",
+                    "access_key": "ak_modelbind",
+                    "access_secret": "sec_modelbind",
+                },
+                "payment": {"amount": "2.5"},
+            }
+        )
+        job_id = created["job_id"]
+    async with get_session_context() as session:
+        svc = MarketService(session)
+        svc._rpc_client = _EscrowStub({job_id: _locked_escrow(amount="2.5")})  # type: ignore[assignment]
+        tok = await svc.get_market_job_access_token("ak_modelbind", "sec_modelbind")
+    assert tok is not None
+    assert tok["model"] == "llama3.2:3b"
+
+
+async def test_verify_model_none_without_service_row() -> None:
+    """#4042: no resolvable offer service -> model is None (gate fails closed),
+    never the caller-writable job column."""
+    job_id, ak, secret = await _seed_priced_job(tag="nomodelsvc", with_service=False, model="unlisted-x")
+    async with get_session_context() as session:
+        svc = MarketService(session)
+        svc._rpc_client = _EscrowStub({job_id: _locked_escrow(amount="2.5")})  # type: ignore[assignment]
+        tok = await svc.get_market_job_access_token(ak, secret)
+    assert tok is not None
+    assert tok["model"] is None

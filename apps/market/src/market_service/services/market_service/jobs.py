@@ -1369,9 +1369,14 @@ class _JobsMixin(_CoreMixin):
                 "size": job.payload.get("size"),
                 "provider_address": await self._offer_provider_address(job.offer_id),
                 # The paid model — shop gates bind the request body's model
-                # to it (APIGW-OLLAMA-DEPTH2-1, #1613). Column first, payload
-                # fallback for rows that only recorded it in the payload.
-                "model": job.model or (job.payload or {}).get("model"),
+                # to it (APIGW-OLLAMA-DEPTH2-1, #1613). Resolved from the
+                # offer's SoftwareService row — the same row that priced the
+                # job — NOT the job row: ``job.model`` is caller-writable, so
+                # reading it let a job minted for a cheap offer run any model
+                # ollama holds at that offer's price (#4042). A job whose
+                # offer resolves no service row gets None; the gate fails
+                # closed rather than binding nothing.
+                "model": (service.model or None) if service is not None else None,
                 "escrow_amount": str(payment.amount) if payment is not None else None,
                 "unit_price": str(service.price) if service is not None else None,
                 "price_unit": service.price_unit if service is not None else None,
