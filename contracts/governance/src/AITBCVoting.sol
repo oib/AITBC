@@ -2,8 +2,9 @@
 pragma solidity ^0.8.19;
 
 import "./AITBCGovernanceToken.sol";
+import "@openzeppelin/contracts/utils/ReentrancyGuard.sol";
 
-contract AITBCVoting {
+contract AITBCVoting is ReentrancyGuard {
     enum ProposalStatus { Draft, Active, Passed, Rejected, Executed }
 
     struct Proposal {
@@ -135,7 +136,11 @@ contract AITBCVoting {
         emit ProposalFinalized(proposalId, proposal.status);
     }
 
-    function executeProposal(bytes32 proposalId) external {
+    // nonReentrant: the proposal's external call runs while status is
+    // still Passed — a target that calls back into executeProposal would
+    // re-run the same approved call (#4218). Same guard DAOGovernance and
+    // DAOGovernanceEnhanced put on their execute paths.
+    function executeProposal(bytes32 proposalId) external nonReentrant {
         Proposal storage proposal = proposals[proposalId];
         // Only a finalized Passed proposal can execute — an unfinalized
         // (still Active) or Rejected one cannot (#3609). The Passed status

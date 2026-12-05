@@ -17,6 +17,34 @@ contract ExecTarget3609 {
     }
 }
 
+/// #4218: a payout-style target that calls back into executeProposal while
+/// the proposal's external call is still in flight. pid is set after
+/// proposal creation (the execution delay leaves ample time).
+contract ReentrantTarget4218 {
+    AITBCVoting public voting;
+    bytes32 public pid;
+    uint256 public calls;
+    bool public attempted;
+    bool public reentrySucceeded;
+
+    constructor(AITBCVoting _voting) {
+        voting = _voting;
+    }
+
+    function setPid(bytes32 _pid) external {
+        pid = _pid;
+    }
+
+    function bump() external {
+        calls++;
+        if (!attempted) {
+            attempted = true;
+            (bool ok, ) = address(voting).call(abi.encodeCall(AITBCVoting.executeProposal, (pid)));
+            reentrySucceeded = ok;
+        }
+    }
+}
+
 contract AITBCVoting3609Test is Test {
     AITBCGovernanceToken token;
     AITBCVoting voting;
@@ -210,6 +238,38 @@ contract AITBCVoting3609Test is Test {
         voting.executeProposal(pid);
         assertEq(uint256(voting.getProposal(pid).status), uint256(AITBCVoting.ProposalStatus.Executed));
         assertEq(target.calls(), 1, "the encoded call actually ran");
+    }
+
+    // ── executeProposal reentrancy (#4218) ────────────────────────────
+
+    function test_ExecuteProposalRejectsReentrantCall() public {
+        ReentrantTarget4218 evil = new ReentrantTarget4218(voting);
+
+        vm.prank(whale);
+        bytes32 pid = voting.createProposal(
+            "t",
+            "payout",
+            "d",
+            abi.encode(address(evil), abi.encodeCall(ReentrantTarget4218.bump, ())),
+            PERIOD
+        );
+        evil.setPid(pid);
+
+        vm.prank(whale);
+        voting.vote(pid, true);
+
+        uint256 vend = _votingEnd(pid);
+        vm.warp(vend + 1);
+        voting.finalizeProposal(pid);
+        vm.warp(vend + voting.EXECUTION_DELAY());
+
+        voting.executeProposal(pid);
+
+        // The re-entered executeProposal must revert (nonReentrant), so the
+        // approved call ran exactly once and the reentry attempt failed.
+        assertEq(evil.calls(), 1, "proposal call executed more than once");
+        assertFalse(evil.reentrySucceeded(), "reentrant executeProposal succeeded");
+        assertEq(uint256(voting.getProposal(pid).status), uint256(AITBCVoting.ProposalStatus.Executed));
     }
 
     // ── proposer threshold reads past power ───────────────────────────
