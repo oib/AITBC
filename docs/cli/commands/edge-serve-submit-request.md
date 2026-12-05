@@ -20,6 +20,11 @@ aitbc edge serve submit-request [OPTIONS]
 | `--priority` | text | `normal` | no | Request priority |
 | `--job-id` | text | — | no | Job ID for edge servers that verify escrow |
 | `--escrow-id` | text | — | no | Legacy escrow ID for payment verification |
+| `--wallet` | text | — | no | Signing wallet bound to the paying agent — mints a wallet-bound agent JWT that paid compute accepts (#4101); omit for the stored admin credential |
+| `--agent-id` | text | — | no | Agent ID for the wallet-bound login (resolved from the wallet when omitted) |
+| `--password-stdin` | flag | `false` | no | Read the wallet password from one line of standard input |
+| `--password-file` | file | — | no | Path to a file containing only the wallet password (mode 0600, owned by you) |
+| `--password` | text | — | no | Wallet password (deprecated: visible in process lists and shell history; prefer --password-stdin or --password-file) |
 
 ## Examples
 
