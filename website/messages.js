@@ -48,6 +48,12 @@
     let activeTopic = getParam('topic') || '';
     let nextCursor = null;
     let busy = false;
+    // #4118: selectTopic bumps msgGen; a messages response stamped with an
+    // older generation is dropped before it can paint another topic's
+    // rows or cursor under the new heading. reloadPending re-issues a
+    // reset that was refused by the busy gate once the flight lands.
+    let msgGen = 0;
+    let reloadPending = false;
 
     // ── Shared read/state helpers ────────────────────────────────────
     // Topics and messages are separate reads and fail separately. Each
@@ -143,6 +149,7 @@
     function selectTopic(topic) {
         activeTopic = topic || '';
         nextCursor = null;
+        msgGen += 1;
         msgsStale = false;
         const heading = document.getElementById('messages-heading');
         heading.textContent = activeTopic ? `Topic: ${sanitizeChainText(activeTopic)}` : 'Latest messages';
@@ -265,8 +272,14 @@
     }
 
     async function loadMessages(reset) {
-        if (busy) return;
+        if (busy) {
+            // A topic switch during a flight must not be swallowed: queue
+            // the reset so the NEW topic is always read (#4118).
+            if (reset) reloadPending = true;
+            return;
+        }
         busy = true;
+        const gen = msgGen;
         const more = document.getElementById('load-more');
         more.hidden = true;
         const container = document.getElementById('messages-container');
@@ -275,6 +288,7 @@
             if (activeTopic) qs.set('topic', activeTopic);
             if (!reset && nextCursor) qs.set('cursor', nextCursor);
             const r = await readJson(`${API}/api/messages?${qs}`);
+            if (gen !== msgGen) return; // superseded by a topic switch — drop the reply
             const data = r.data;
             if (!r.ok || !data || !Array.isArray(data.messages)) {
                 const reason = r.ok ? 'reply was not the expected shape' : (r.err || `HTTP ${r.status}`);
@@ -299,6 +313,10 @@
             announce(`${data.count || 0} messages loaded`);
         } finally {
             busy = false;
+            if (reloadPending) {
+                reloadPending = false;
+                loadMessages(true);
+            }
         }
     }
 
