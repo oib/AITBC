@@ -183,3 +183,20 @@ def test_the_wrapper_forwards_instead_of_printing(wrapper: str) -> None:
     called = {node.func.id for node in ast.walk(tree) if isinstance(node, ast.Call) and isinstance(node.func, ast.Name)}
     assert "print" not in called, f"{wrapper} prints Kubo output again; it would reach no log file"
     assert "forward_child_output" in called, f"{wrapper} no longer forwards through kubo_log"
+
+
+@pytest.mark.parametrize(
+    "ts", ["2026-09-14T19:00:00.123456789Z", "2026-09-14T19:00:00.123456789+02:00", "2026-09-14T19:00:00-0500"]
+)
+def test_native_line_renders_identically_across_zone_forms(kubo, journal, ts: str) -> None:
+    """#4067: Kubo prints `Z` on UTC hosts — every offset form must reach the
+    same level/component/message, not decay to INFO/ipfs raw text."""
+    kubo.forward_line(f'{ts}\tERROR\tbitswap/client\tclient/client.go:123\tfailed to fetch block\t{{"cid": "Qm1"}}')
+    assert journal == [KUBO_RENDERED]
+
+
+def test_kubo_cli_error_line_reaches_error_level(kubo, journal) -> None:
+    """#4067: the plain `Error:` line that names a failed start is ERROR,
+    not the INFO fallback every unparseable line used to get."""
+    kubo.forward_line("Error: no usable bootstrap peers: AutoConf is disabled")
+    assert journal == ["[ERROR] [ipfs] Error: no usable bootstrap peers: AutoConf is disabled"]
