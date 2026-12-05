@@ -1,6 +1,13 @@
 """
 Contract tests for AITBC blockchain RPC interactions.
 Tests verify that the blockchain RPC API maintains expected contracts and behaviors.
+
+These are *live-node* contract tests: they require a blockchain RPC actually
+listening on ``localhost:8202`` and skip explicitly when nothing answers —
+they must never pass vacuously against an absent or broken server (#4132).
+When a node is up the assertions are strict: routes the node serves must
+answer 200, entity lookups that cannot exist must answer a well-formed 404,
+and server errors fail the contract.
 """
 
 import httpx
@@ -25,6 +32,55 @@ class BlockchainRPCContract:
     STATUS_RESPONSE_SCHEMA = {"syncing": bool, "current_block": int, "highest_block": int, "peers": int}
 
 
+def _probe_node() -> None:
+    """Skip the whole module unless a blockchain RPC answers on :8202.
+
+    Only transport-level failures skip — any HTTP response (even an error
+    status) means something is listening and the strict assertions below
+    decide whether it honours the contract.
+    """
+    try:
+        httpx.get(f"{BlockchainRPCContract.BASE_URL}/rpc/head", timeout=5.0)
+    except httpx.HTTPError as exc:
+        pytest.skip(
+            f"no blockchain RPC node listening on {BlockchainRPCContract.BASE_URL} "
+            f"({exc.__class__.__name__}) — contract suite requires a live node"
+        )
+
+
+@pytest.fixture(scope="module", autouse=True)
+def _live_node_required():
+    _probe_node()
+
+
+def _require_ok(response: httpx.Response, what: str) -> dict:
+    """Routes the node serves must answer 200 — a 404 here means the route
+    or the chain data is missing, which is a contract violation, not an
+    acceptable outcome (#4132)."""
+    assert response.status_code == 200, f"{what}: expected 200, got {response.status_code}: {response.text[:200]}"
+    return response.json()
+
+
+def _head_height(client: httpx.Client, rpc_url: str) -> int:
+    head = _require_ok(client.get(f"{rpc_url}/rpc/head"), "GET /rpc/head")
+    height = head.get("height")
+    assert isinstance(height, int) and height >= 0, f"head height malformed: {head!r}"
+    return height
+
+
+def _first_sealed_tx_hash(client: httpx.Client, rpc_url: str) -> str | None:
+    """Best-effort discovery of a transaction the chain actually holds, via
+    the head block's transaction list. None when the head block is empty."""
+    height = _head_height(client, rpc_url)
+    block = _require_ok(client.get(f"{rpc_url}/rpc/blocks/{height}"), f"GET /rpc/blocks/{height}")
+    txs = block.get("transactions") or []
+    for tx in txs:
+        h = tx.get("tx_hash") or tx.get("hash")
+        if isinstance(h, str) and h:
+            return h
+    return None
+
+
 @pytest.mark.contract
 class TestBlockchainRPCContracts:
     """Contract tests for blockchain RPC endpoints"""
@@ -44,272 +100,181 @@ class TestBlockchainRPCContracts:
         Test contract for getting a block by height.
 
         Contract:
-        - GET /rpc/blocks/{height} should return block data
-        - Response should contain required fields: height, hash, parent_hash, timestamp, transactions
-        - Height should be a non-negative integer
-        - Hash should be a valid hex string
+        - GET /rpc/blocks/{height} returns the head block (a height the
+          chain provably holds — no 404 allowance for a served route)
+        - Response contains height, hash, timestamp, transactions
+        - Height is a non-negative integer matching the request
         """
-        try:
-            response = client.get(f"{rpc_url}/rpc/blocks/0")
+        height = _head_height(client, rpc_url)
+        data = _require_ok(client.get(f"{rpc_url}/rpc/blocks/{height}"), f"GET /rpc/blocks/{height}")
 
-            # Contract: Should return 200 for valid block height
-            assert response.status_code in (200, 404), f"Expected 200 or 404, got {response.status_code}"
-
-            if response.status_code == 200:
-                data = response.json()
-
-                # Contract: Response should be a dictionary
-                assert isinstance(data, dict), "Response should be a dictionary"
-
-                # Contract: Should contain required fields
-                required_fields = ["height", "hash", "timestamp"]
-                for field in required_fields:
-                    assert field in data, f"Missing required field: {field}"
-
-                # Contract: Height should be integer
-                assert isinstance(data["height"], int), "Height should be an integer"
-                assert data["height"] >= 0, "Height should be non-negative"
-
-                # Contract: Hash should be hex string
-                assert isinstance(data["hash"], str), "Hash should be a string"
-                # Hash may or may not start with 0x depending on implementation
-
-        except httpx.ConnectError:
-            pass
+        assert isinstance(data, dict), "Response should be a dictionary"
+        for field in ("height", "hash", "timestamp", "transactions"):
+            assert field in data, f"Missing required field: {field}"
+        assert data["height"] == height, "Returned block height must match the request"
+        assert isinstance(data["height"], int) and data["height"] >= 0
+        assert isinstance(data["hash"], str) and data["hash"], "Hash should be a non-empty string"
+        assert isinstance(data["transactions"], list), "transactions should be a list"
 
     def test_get_head_block_contract(self, client, rpc_url):
         """
         Test contract for getting the head block.
 
         Contract:
-        - GET /rpc/head should return current head block
-        - Response should contain height and hash
-        - Head block should be the highest known block
+        - GET /rpc/head returns 200 with height and hash — the route is
+          served, so a 404 (e.g. from a server that 404s everything) fails
         """
-        try:
-            response = client.get(f"{rpc_url}/rpc/head")
+        data = _require_ok(client.get(f"{rpc_url}/rpc/head"), "GET /rpc/head")
 
-            # Contract: Should return 200
-            assert response.status_code in (200, 404), f"Expected 200 or 404, got {response.status_code}"
-
-            if response.status_code == 200:
-                data = response.json()
-
-                # Contract: Should contain height and hash
-                assert "height" in data, "Missing height field"
-                assert "hash" in data, "Missing hash field"
-
-                # Contract: Height should be non-negative
-                assert data["height"] >= 0, "Height should be non-negative"
-
-        except httpx.ConnectError:
-            pass
+        assert "height" in data, "Missing height field"
+        assert "hash" in data, "Missing hash field"
+        assert isinstance(data["height"], int) and data["height"] >= 0, "Height should be a non-negative integer"
+        assert isinstance(data["hash"], str) and data["hash"], "Hash should be a non-empty string"
 
     def test_get_transaction_contract(self, client, rpc_url):
         """
         Test contract for getting a transaction by hash.
 
         Contract:
-        - GET /rpc/transaction/{hash} should return transaction data
-        - Response should contain: hash, from, to, value, nonce
-        - Transaction hash should match request
+        - A hash the chain holds returns 200 with a matching tx_hash
+        - A hash it cannot hold returns a well-formed 404 — never a 200
+          for the wrong entity and never a 5xx
         """
-        try:
-            # Use a sample transaction hash (this may not exist)
-            sample_hash = "0x" + "a" * 64
-            response = client.get(f"{rpc_url}/rpc/transaction/{sample_hash}")
+        known_hash = _first_sealed_tx_hash(client, rpc_url)
+        if known_hash is not None:
+            data = _require_ok(client.get(f"{rpc_url}/rpc/transaction/{known_hash}"), f"GET /rpc/transaction/{known_hash}")
+            assert data.get("tx_hash") == known_hash, "Transaction hash should match request"
 
-            # Contract: Should return 200 if found, 404 if not found
-            assert response.status_code in (200, 404), f"Expected 200 or 404, got {response.status_code}"
-
-            if response.status_code == 200:
-                data = response.json()
-
-                # Contract: Should contain transaction fields
-                assert "tx_hash" in data, "Missing tx_hash field"
-                assert data["tx_hash"] == sample_hash, "Transaction hash should match request"
-
-        except httpx.ConnectError:
-            pass
+        # Entity-level 404 is the contract for a hash the chain does not
+        # have — asserted strictly (a fake server 404ing every route still
+        # passes this leg, which is why the served-route tests above exist).
+        unknown_hash = "0x" + "0" * 64
+        response = client.get(f"{rpc_url}/rpc/transaction/{unknown_hash}")
+        assert response.status_code == 404, (
+            f"unknown transaction should 404, got {response.status_code}: {response.text[:200]}"
+        )
+        body = response.json()
+        assert isinstance(body, dict) and body.get("detail"), "404 should carry an error detail"
 
     def test_get_account_balance_contract(self, client, rpc_url):
         """
-        Test contract for getting account balance.
+        Test contract for getting account information.
 
         Contract:
-        - GET /rpc/account/{address} should return account data
-        - Response should contain: address, balance, nonce
-        - Address should match request
-        - Balance should be non-negative integer
+        - /rpc/accounts lists real accounts; /rpc/account/{address} on one
+          of them returns 200 with the matching address — no 404 allowance
+          for a served route with a known-existing entity
         """
-        try:
-            # Use a sample address in the canonical ``0x`` spelling returned by the node.
-            sample_address = "0x41aACd5F4009c0910A3419eeb82484Bf1bC63f3d"
-            response = client.get(f"{rpc_url}/rpc/account/{sample_address}")
+        listing = _require_ok(client.get(f"{rpc_url}/rpc/accounts?limit=1"), "GET /rpc/accounts")
+        accounts = listing.get("accounts") or []
+        if not accounts:
+            pytest.skip("chain reports zero accounts — no entity to look up")
 
-            # Contract: Should return 200 or 404
-            assert response.status_code in (200, 404), f"Expected 200 or 404, got {response.status_code}"
+        address = accounts[0].get("address")
+        assert isinstance(address, str) and address, "account listing must carry an address"
 
-            if response.status_code == 200:
-                data = response.json()
-
-                # Contract: Should contain account fields
-                # The node normalises chain account addresses to the canonical ``0x`` spelling.
-                assert "address" in data, "Missing address field"
-                assert data["address"] == sample_address, "Address should match request"
-
-                # Contract: Balance should be non-negative
-                if "balance" in data:
-                    assert isinstance(data["balance"], int | str), "Balance should be integer or string"
-
-        except httpx.ConnectError:
-            pass
+        data = _require_ok(client.get(f"{rpc_url}/rpc/account/{address}"), f"GET /rpc/account/{address}")
+        assert isinstance(data, dict), "Response should be a dictionary"
+        assert data.get("address") == address, "Address should match request"
+        if "balance" in data:
+            assert isinstance(data["balance"], int | str), "Balance should be integer or string"
+        if "nonce" in data:
+            assert isinstance(data["nonce"], int), "Nonce should be an integer"
 
     def test_send_transaction_contract(self, client, rpc_url):
         """
         Test contract for sending a transaction.
 
         Contract:
-        - POST /rpc/transaction should accept transaction payload
-        - Response should contain transaction hash if successful
-        - Should return error if transaction is invalid
+        - POST /rpc/transaction validates the payload: 200 on accept,
+          4xx on rejection — a 500 is a server error and fails the contract
         """
-        try:
-            # Create a sample transaction payload
-            tx_payload = {
-                "from": "0x" + "a" * 40,
-                "to": "0x" + "b" * 40,
-                "value": "1000000000000000000",  # 1 ETH in wei
-                "nonce": 0,
-                "gas": 21000,
-            }
+        tx_payload = {
+            "from": "0x" + "a" * 40,
+            "to": "0x" + "b" * 40,
+            "value": "1000000000000000000",  # 1 ETH in wei
+            "nonce": 0,
+            "gas": 21000,
+        }
 
-            response = client.post(f"{rpc_url}/rpc/transaction", json=tx_payload)
+        response = client.post(f"{rpc_url}/rpc/transaction", json=tx_payload)
 
-            # Contract: Should return 200, 400, 422, or 500
-            assert response.status_code in (200, 400, 422, 500), f"Unexpected status code: {response.status_code}"
+        assert response.status_code in (200, 400, 404, 422), (
+            f"transaction submit should answer 2xx/4xx, got {response.status_code}: {response.text[:200]}"
+        )
 
-            if response.status_code == 200:
-                data = response.json()
-                # Contract: Should contain transaction hash on success
-                assert "hash" in data or "tx_hash" in data, "Missing transaction hash in response"
-
-        except httpx.ConnectError:
-            pass
+        if response.status_code == 200:
+            data = response.json()
+            assert "hash" in data or "tx_hash" in data, "Missing transaction hash in response"
 
     def test_get_peers_contract(self, client, rpc_url):
         """
-        Test contract for getting network peers.
+        Test contract for listing gossip peers.
 
         Contract:
-        - GET /rpc/peers should return peer information
-        - Response should be a list of peers
-        - Each peer should have at least an ID or address
+        - GET /rpc/gossip/peers is the route the node actually serves
+          (/rpc/peers does not exist — #4132)
+        - Response is a dict with a peers list and a count
         """
-        try:
-            response = client.get(f"{rpc_url}/rpc/peers")
+        data = _require_ok(client.get(f"{rpc_url}/rpc/gossip/peers"), "GET /rpc/gossip/peers")
 
-            # Contract: Should return 200
-            assert response.status_code in (200, 404), f"Expected 200 or 404, got {response.status_code}"
-
-            if response.status_code == 200:
-                data = response.json()
-
-                # Contract: Response should be a list
-                assert isinstance(data, list | dict), "Response should be a list or dict"
-
-                if isinstance(data, list) and data:
-                    # Contract: Each peer should have identifier
-                    peer = data[0]
-                    assert isinstance(peer, dict), "Peer should be a dictionary"
-                    assert len(peer) > 0, "Peer should have at least one field"
-
-        except httpx.ConnectError:
-            pass
+        assert isinstance(data, dict), "Response should be a dictionary"
+        assert isinstance(data.get("peers"), list), "peers should be a list"
+        assert isinstance(data.get("count"), int), "count should be an integer"
+        assert data["count"] == len(data["peers"]), "count should match the peers list length"
+        for peer in data["peers"]:
+            assert isinstance(peer, dict), "Each peer should be a dictionary"
 
     def test_get_status_contract(self, client, rpc_url):
         """
         Test contract for getting node status.
 
         Contract:
-        - GET /rpc/status should return node status
-        - Response should contain: syncing status, current block, highest block
-        - Current block should not exceed highest block
+        - GET /rpc/status is served and returns a JSON object; when it
+          carries syncing/block fields they must be self-consistent
         """
-        try:
-            response = client.get(f"{rpc_url}/rpc/status")
+        data = _require_ok(client.get(f"{rpc_url}/rpc/status"), "GET /rpc/status")
 
-            # Contract: Should return 200
-            assert response.status_code in (200, 404), f"Expected 200 or 404, got {response.status_code}"
-
-            if response.status_code == 200:
-                data = response.json()
-
-                # Contract: Should contain status fields
-                assert isinstance(data, dict), "Response should be a dictionary"
-
-                # Contract: If syncing info present, validate it
-                if "syncing" in data:
-                    assert isinstance(data["syncing"], bool), "Syncing should be boolean"
-
-                if "current_block" in data and "highest_block" in data:
-                    assert data["current_block"] <= data["highest_block"], "Current block should not exceed highest block"
-
-        except httpx.ConnectError:
-            pass
+        assert isinstance(data, dict), "Response should be a dictionary"
+        if "syncing" in data:
+            assert isinstance(data["syncing"], bool), "Syncing should be boolean"
+        if "current_block" in data and "highest_block" in data:
+            assert data["current_block"] <= data["highest_block"], "Current block should not exceed highest block"
 
     def test_rpc_response_format_contract(self, client, rpc_url):
         """
         Test contract for RPC response format.
 
         Contract:
-        - All RPC responses should be JSON
-        - Content-Type should be application/json
-        - Response should be parseable as JSON
+        - Served endpoints answer 200 with an application/json body that
+          parses — checked on routes guaranteed to have content, so a
+          server that 404s everything fails here
         """
-        try:
-            # Test multiple endpoints
-            endpoints = ["/rpc/head", "/rpc/status", "/rpc/peers"]
-
-            for endpoint in endpoints:
-                response = client.get(f"{rpc_url}{endpoint}")
-
-                if response.status_code == 200:
-                    # Contract: Should have JSON content type
-                    assert "application/json" in response.headers.get("content-type", ""), (
-                        f"{endpoint} should return JSON content type"
-                    )
-
-                    # Contract: Should be parseable as JSON
-                    try:
-                        response.json()
-                    except (ValueError, TypeError) as e:
-                        pytest.fail(f"{endpoint} response should be valid JSON: {e}")
-
-        except httpx.ConnectError:
-            pass
+        for endpoint in ("/rpc/head", "/rpc/status", "/rpc/gossip/peers"):
+            response = client.get(f"{rpc_url}{endpoint}")
+            _require_ok(response, f"GET {endpoint}")
+            assert "application/json" in response.headers.get("content-type", ""), (
+                f"{endpoint} should return JSON content type"
+            )
+            try:
+                response.json()
+            except (ValueError, TypeError) as e:
+                pytest.fail(f"{endpoint} response should be valid JSON: {e}")
 
     def test_rpc_error_handling_contract(self, client, rpc_url):
         """
         Test contract for RPC error handling.
 
         Contract:
-        - Invalid endpoints should return 404
-        - Invalid requests should return 400
-        - Server errors should return 500
-        - Error responses should contain error message
+        - Unknown routes return 404
+        - A wrong method on a served route returns 405 (FastAPI's
+          method-not-allowed), not a silent 404
         """
-        try:
-            # Test invalid endpoint
-            response = client.get(f"{rpc_url}/rpc/invalid_endpoint")
-            assert response.status_code == 404, "Invalid endpoint should return 404"
+        response = client.get(f"{rpc_url}/rpc/invalid_endpoint")
+        assert response.status_code == 404, "Invalid endpoint should return 404"
 
-            # Test invalid method
-            response = client.post(f"{rpc_url}/rpc/head")
-            assert response.status_code in (405, 404), "Invalid method should return 405 or 404"
-
-        except httpx.ConnectError:
-            pass
+        response = client.post(f"{rpc_url}/rpc/head")
+        assert response.status_code == 405, f"POST on a GET-only route should return 405, got {response.status_code}"
 
 
 @pytest.mark.contract
