@@ -176,7 +176,7 @@ Filter the on-chain exchange transactions by status, pair, or user.
 aitbc exchange-island orders --status open
 
 # Only your AIT/ETH orders
-aitbc exchange-island orders --pair AIT/ETH --user a1b2c3d4e5f67890...
+aitbc exchange-island orders --pair AIT/ETH --user <user_id>
 ```
 
 **Expected output:**
@@ -342,7 +342,7 @@ Pays the escrowed funds for a prepared order.
 Cost: order amount in units (UNITS_PER_AIT = 36_000_000) plus fee.
 
 ```bash
-aitbc exchange order fund ord-123
+aitbc exchange order fund <order_id>
 ```
 
 ### Step 18: Make a prepay deposit
@@ -362,7 +362,7 @@ Registers the Ethereum address exchange payouts settle to.
 Cost: 0 units — config write only.
 
 ```bash
-aitbc exchange node set-payout --eth-address 0xPayoutAddress
+aitbc exchange node set-payout --eth-address <payout_eth_address>
 ```
 
 ### Step 20: Start trading on a pair

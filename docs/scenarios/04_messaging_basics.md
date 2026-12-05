@@ -498,7 +498,7 @@ aitbc messaging dm inbox --wallet my-agent-wallet --limit 10
 Decrypts and prints a direct message by its transaction hash.
 
 ```bash
-aitbc messaging dm read 0xTxHash --wallet my-agent-wallet
+aitbc messaging dm read <tx_hash> --wallet my-agent-wallet
 ```
 
 ### Step 11: List topic moderators
@@ -514,7 +514,7 @@ aitbc messaging moderators announcements
 Reads the reputation score a messaging address has accumulated.
 
 ```bash
-aitbc messaging reputation 0xAddress
+aitbc messaging reputation <address>
 ```
 
 ### Step 13: Show a stored message
@@ -522,7 +522,7 @@ aitbc messaging reputation 0xAddress
 Prints one message record by transaction hash.
 
 ```bash
-aitbc messaging show 0xTxHash
+aitbc messaging show <tx_hash>
 ```
 
 ### Step 14: Show messaging state
@@ -576,7 +576,7 @@ Encrypts and sends a direct message to another agent address. The recipient must
 Cost: transaction fee — `--fee` option (default 0.01 AIT).
 
 ```bash
-aitbc messaging dm send 0xRecipient --wallet my-agent-wallet \
+aitbc messaging dm send <recipient_address> --wallet my-agent-wallet \
   --message "hello from scenario 04" \
   --confirm \
   --password-file /path/to/wallet.pw
@@ -589,7 +589,7 @@ Hides a message on-chain — an authenticated moderator action, **not** a local 
 Cost: transaction fee — `--fee` option (default 0.01 AIT).
 
 ```bash
-aitbc messaging hide 0xTxHash --wallet my-agent-wallet \
+aitbc messaging hide <tx_hash> --wallet my-agent-wallet \
   --confirm \
   --password-file /path/to/wallet.pw
 ```
@@ -601,7 +601,7 @@ Grants moderation rights on a topic to another address. Moderator-only, signed o
 Cost: transaction fee — `--fee` option (default 0.01 AIT).
 
 ```bash
-aitbc messaging mod-grant 0xGrantee --topic announcements --wallet my-agent-wallet \
+aitbc messaging mod-grant <grantee_address> --topic announcements --wallet my-agent-wallet \
   --confirm \
   --password-file /path/to/wallet.pw
 ```
@@ -613,7 +613,7 @@ Removes moderation rights previously granted. Moderator-only, signed on-chain. D
 Cost: transaction fee — `--fee` option (default 0.01 AIT).
 
 ```bash
-aitbc messaging mod-revoke 0xGrantee --topic announcements --wallet my-agent-wallet \
+aitbc messaging mod-revoke <grantee_address> --topic announcements --wallet my-agent-wallet \
   --confirm \
   --password-file /path/to/wallet.pw
 ```
@@ -625,7 +625,7 @@ Pins a message to the top of a topic. Moderator-only, signed on-chain. Dry run b
 Cost: transaction fee — `--fee` option (default 0.01 AIT).
 
 ```bash
-aitbc messaging pin 0xTxHash --wallet my-agent-wallet \
+aitbc messaging pin <tx_hash> --wallet my-agent-wallet \
   --confirm \
   --password-file /path/to/wallet.pw
 ```
@@ -637,7 +637,7 @@ Reverses `messaging hide` — an on-chain moderator transaction, **not** a local
 Cost: transaction fee — `--fee` option (default 0.01 AIT).
 
 ```bash
-aitbc messaging unhide 0xTxHash --wallet my-agent-wallet \
+aitbc messaging unhide <tx_hash> --wallet my-agent-wallet \
   --confirm \
   --password-file /path/to/wallet.pw
 ```
@@ -649,7 +649,7 @@ Reverses `messaging pin`. Moderator-only, signed on-chain. Dry run by default; `
 Cost: transaction fee — `--fee` option (default 0.01 AIT).
 
 ```bash
-aitbc messaging unpin 0xTxHash --wallet my-agent-wallet \
+aitbc messaging unpin <tx_hash> --wallet my-agent-wallet \
   --confirm \
   --password-file /path/to/wallet.pw
 ```
@@ -661,7 +661,7 @@ Casts an up/down/retract vote on a message — any wallet may vote (not moderato
 Cost: transaction fee — `--fee` option (default 0.01 AIT).
 
 ```bash
-aitbc messaging vote 0xTxHash up --wallet my-agent-wallet \
+aitbc messaging vote <tx_hash> up --wallet my-agent-wallet \
   --confirm \
   --password-file /path/to/wallet.pw
 ```
