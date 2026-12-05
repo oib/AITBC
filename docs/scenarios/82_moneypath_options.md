@@ -92,6 +92,14 @@ aitbc eth transfers -a 0x0000000000000000000000000000000000000000 --rpc-url http
 the nonce cross-check pagination cap when the RPC data is incomplete;
 the dead-endpoint leg refuses before writing the log (exit 2).
 
+**Explorer substitute (#4127):** on meshes with an anvil chain but no
+Blockscout, run `scripts/testing/anvil_blockscout_shim.py --rpc-url
+<anvil> --port 8080` <!-- check-ports: ignore --> and pass
+`--explorer-url http://<host>:8080` — it
+serves the `/api/v2/addresses/{addr}/transactions` (+ empty
+`internal-transactions`) contract `eth transfers` consumes. Internal
+transactions are always empty (anvil has no trace API).
+
 ## Option → exit-class table
 
 | Option | Play | Exit |
