@@ -19,7 +19,7 @@ These mounts have no OpenAPI document — this is the signpost list, not an enum
 - **Blockchain RPC `/rpc/*`** (public reads): `/rpc/network-info` (chain id, role — canonical starting point), `/rpc/account/{address}`, `/rpc/transactions`, `/rpc/transaction` (submit), `/rpc/escrow/{task_id}` (escrow state). POST mutations are chain transactions.
 - **Coordinator reads `/v1/`** (key or operator credential): `/v1/jobs`, `/v1/market/*` (offers, gpu list, jobs feed), `/v1/miners/{id}/jobs|earnings`, `/v1/monitoring/metrics`, `/v1/sla/metrics`, `/v1/reputation/metrics`.
 - **Wallet/bridge `/v1/bridge/*`, `/v1/wallets`, `/v1/chains/*`**: fleet-gated (`deny all` at the public edge) — deposit/withdrawal flows are operator surfaces, not for public agents.
-- **Explorer extras `/explorer-api/api/*`**: `status/public`, `chain/head`, `analytics/*` are public; `alerts*`/`journal*` are operator-only.
+- **Explorer extras `/explorer-api/api/*`**: `status/public`, `chain/head`, `analytics/*` are public; `alerts*`/`journal*` are anonymous too — operator diagnostics are public by policy (every hub page except awstats).
 
 ## Authentication
 
@@ -34,7 +34,7 @@ These mounts have no OpenAPI document — this is the signpost list, not an enum
 - [Home](https://hub.aitbc.bubuit.net/): network overview, node join flow (`POST /rpc/join` issues one-time peer keys)
 - [Explorer](https://hub.aitbc.bubuit.net/explorer.html): live blocks/transactions UI over `/explorer-api`
 - [Topology](https://hub.aitbc.bubuit.net/topology.html): live island/validator/agent topology composed from `/rpc/network-info`, `/explorer-api/api/status/public`, `/v1/reputation/metrics` and `/v1/agents/directory`
-- [Network Status](https://hub.aitbc.bubuit.net/alerts.html): sanitized public status (island availability, block production, validator participation, incidents by category) over `/explorer-api/api/status/public`; internal Prometheus alerts, watcher history and journals are operator-only at `/operator-alerts.html`
+- [Network Status](https://hub.aitbc.bubuit.net/alerts.html): sanitized public status (island availability, block production, validator participation, incidents by category) over `/explorer-api/api/status/public`; full Prometheus alerts, watcher history and journals are public at [/operator-alerts.html](https://hub.aitbc.bubuit.net/operator-alerts.html)
 - [Marketplace](https://hub.aitbc.bubuit.net/marketplace.html): offers UI over `/v1/market/offer`
 - [Exchange](https://hub.aitbc.bubuit.net/exchange.html): ETH→AIT bridge deposit UI over `/v1/bridge`
 - [Bridges](https://hub.aitbc.bubuit.net/bridges.html): recent bridge transfers over `/rpc/bridge/transfers`

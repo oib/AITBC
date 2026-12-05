@@ -129,7 +129,11 @@ describe('page split pins (#3130)', () => {
     expect(publicHtml).not.toContain('/api/alerts');
     expect(publicHtml).not.toContain('/api/journal');
     expect(publicHtml).not.toContain('prometheus');
-    expect(publicHtml).not.toContain('journal');
+    // #4124: the bare word "journal" is allowed in prose now that the
+    // diagnostics are public by policy — what must stay off the public
+    // page are the internal journal references themselves.
+    expect(publicHtml).not.toContain('journal-unit');
+    expect(publicHtml).not.toContain('Service Journal');
   });
 
   test('operator page keeps the internal diagnostics', () => {

@@ -203,13 +203,13 @@ function renderIncidents(data) {
     if (!box) return;
     if (!data) {
         box.innerHTML = '<p class="alerts-unknown">Incident status unavailable — the public status API did not answer.</p>';
-        if (note) note.textContent = 'Public incident categories only — internal alert details are operator-only.';
+        if (note) note.textContent = 'Public incident categories only — sanitized summary; full alert details and journals are public at /operator-alerts.html.';
         return;
     }
     const incidents = data.incidents || [];
     const stateLabel = data.incidents_state;
     if (stateLabel === 'last_known' && note) {
-        note.textContent = 'Showing last-known incident state — live monitoring is degraded. Internal alert details are operator-only.';
+        note.textContent = 'Showing last-known incident state — live monitoring is degraded. Full alert details are public at /operator-alerts.html.';
     }
     if (stateLabel === 'unavailable') {
         box.innerHTML = '<p class="alerts-unknown">Incident feed unavailable.</p>';
