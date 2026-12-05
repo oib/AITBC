@@ -54,6 +54,7 @@ RestrictNamespaces=yes
 LockPersonality=yes
 MemoryDenyWriteExecute=no
 SystemCallArchitectures=native
+RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6
 SystemCallFilter=@system-service
 ProtectSystem=strict
 # /opt/aitbc stays read-only: a compromised wallet process must not be able
