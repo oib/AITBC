@@ -576,6 +576,13 @@ def _run_ollama(
     if not isinstance(response_text, str):
         response_text = str(response_text)
     tokens_used = resp_data.get("eval_count", len(response_text.split()) * 2)
+    # #4045: per_1k_tokens prices prompt + completion tokens — mirror the
+    # server-side meter, which sums eval_count + prompt_eval_count. Only a
+    # real integer eval_count gets the prompt addend; a malformed value
+    # keeps propagating so the caller's error path still fires.
+    prompt_count = resp_data.get("prompt_eval_count")
+    if isinstance(tokens_used, int) and isinstance(prompt_count, int):
+        tokens_used += prompt_count
     actual_cost = (_provider_billing_decimal(ctx, job_id, contract_id, tokens_used, "eval_count") / 1000) * price
 
     info(f"Done in {elapsed:.2f}s — {tokens_used} tokens — actual cost: {actual_cost:.8f} AIT")

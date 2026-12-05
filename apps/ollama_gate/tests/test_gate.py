@@ -495,6 +495,20 @@ def test_gated_stream_reports_eval_count_billing() -> None:
         gate._inflight_jobs.discard("job-BILL")
 
 
+def test_gated_stream_reports_prompt_eval_count_alongside() -> None:
+    """#4045: a completed generate/chat stream attests prompt_eval_count
+    alongside eval_count — the market prices prompt + completion tokens
+    under per_1k_tokens."""
+    report = _run_gated_stream(
+        "/api/generate",
+        {"job_id": "job-PBILL", "model": "m"},
+        b'{"model":"m","prompt":"p"}',
+        [b'{"response":"tok"}\n', b'{"done":true,"eval_count":17,"prompt_eval_count":1200}\n'],
+    )
+    report.assert_awaited_once()
+    assert report.await_args.args[1] == {"eval_count": 17, "prompt_eval_count": 1200}
+
+
 def test_gated_stream_without_eval_count_reports_minimal_billing() -> None:
     """#4041: a served stream that yields no usage counters still reports —
     the job must not stay live and unbilled. An unparseable partial body

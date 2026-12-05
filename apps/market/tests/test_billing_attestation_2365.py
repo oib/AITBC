@@ -247,6 +247,21 @@ def test_metered_actual_cost_formulas() -> None:
     assert metered_actual_cost("ollama", "per_1k_tokens", price, {"other": 1}) is None
 
 
+def test_metered_actual_cost_ollama_bills_prompt_and_completion() -> None:
+    """#4045: per_1k_tokens sums eval_count + prompt_eval_count — the audit's
+    30k-token prompt + 1-token reply bills ~0.03 AIT at 0.001/1k, not 0.000001.
+    Reports carrying only one counter bill that counter alone (embed folds
+    prompt tokens into eval_count; early-closed streams estimate output)."""
+    price = Decimal("0.001")
+    assert metered_actual_cost("ollama", "per_1k_tokens", price, {"eval_count": 1, "prompt_eval_count": 30000}) == Decimal(
+        "0.030001"
+    )
+    assert metered_actual_cost("cloud_ollama", "per_1k_tokens", price, {"eval_count": 10, "prompt_eval_count": 90}) == Decimal(
+        "0.0001"
+    )
+    assert metered_actual_cost("ollama", "per_1k_tokens", price, {"eval_count": 30000}) == Decimal("0.03")
+
+
 # ---------------------------------------------------------------------------
 # record_job_billing — storage + state rules
 # ---------------------------------------------------------------------------

@@ -48,6 +48,14 @@ The service is `aitbc-market` (port 8102), implemented in
 | GET | `/v1/market/performance` | Performance metrics; `?period=` (default `daily`) |
 | POST | `/v1/market/dynamic-pricing` | Suggested price from supply/demand. Query params: `offer_id`, `current_demand`, `current_supply` (all required) |
 
+**Metered billing rule (#4045):** an offer priced `per_1k_tokens` charges
+for *every* token the backend processed — prompt tokens
+(`prompt_eval_count`) **and** completion tokens (`eval_count`). The serving
+gate attests both counters in the billing report and the market sums them
+before applying the unit price; embed routes fold their input count into
+`eval_count` so nothing double-bills. Offers priced per audio minute or
+per processing hour meter their own units instead.
+
 ## Market jobs
 
 First-class market jobs (IPFS rentals and software services):

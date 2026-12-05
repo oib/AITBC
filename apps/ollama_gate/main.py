@@ -594,16 +594,21 @@ def _billing_metrics(
     other outcome reports *something* so the market CASes the job to
     COMPLETED and the access token dies with it:
 
-    - real ``eval_count`` (generate/chat) wins;
-    - embed routes bill ``prompt_eval_count`` under ``eval_count`` — the
-      market's ollama meter reads that key and per_1k_tokens is unit-agnostic;
+    - real ``eval_count`` (generate/chat) wins — and #4045: the raw
+      ``prompt_eval_count`` rides along so the market can price prompt
+      tokens too (per_1k_tokens covers every token ollama processed);
+    - embed routes bill ``prompt_eval_count`` under ``eval_count`` only —
+      no ``prompt_eval_count`` key, so the market's sum cannot double-bill;
     - a stream closed early bills an estimate of the delivered work
       (response text for generate/chat, request input for embed);
     - anything else served bills a single token — economically nil but it
       closes the job instead of leaving an unbilled live token.
     """
     if eval_count is not None:
-        return {"eval_count": eval_count}
+        metrics = {"eval_count": eval_count}
+        if prompt_eval_count is not None:
+            metrics["prompt_eval_count"] = prompt_eval_count
+        return metrics
     served = delivered_bytes > 0 or response_chars > 0
     if not served:
         return None

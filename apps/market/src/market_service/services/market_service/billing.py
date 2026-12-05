@@ -136,6 +136,15 @@ def metered_actual_cost(
     if usage is None:
         return None
     if service_type in ("ollama", "cloud_ollama"):
+        # #4045: per_1k_tokens prices every token ollama processed — the
+        # gate attests prompt_eval_count alongside eval_count so a large
+        # prompt can no longer bill as a one-token reply. Reports that
+        # carry only one counter (embed routes fold prompt tokens into
+        # eval_count; early-closed streams estimate output only) bill that
+        # counter alone, so the sum never double-bills.
+        prompt = _metric(metrics, "prompt_eval_count")
+        if prompt is not None:
+            usage += prompt
         return (usage / Decimal("1000")) * price
     if service_type == "hermes":
         if price_unit == "per_minute":
