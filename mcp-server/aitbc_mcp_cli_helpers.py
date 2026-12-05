@@ -357,8 +357,17 @@ def _collect_options(
         options[pair[0] if value else pair[1]] = None
     for name, flag in values.items():
         value = scope.get(name)
-        if value is None:
+        # #4180: an empty string is not a bare flag — ``--key`` makes Click
+        # consume the *next* token as the value, silently rebinding or
+        # dropping parameters. Skip it like ``None`` (the option's default
+        # applies). ``flags``/``dual_flags`` never see "" — they only emit
+        # on truthy/explicit-bool values, which is the bare-flag contract.
+        if value is None or value == "":
             continue
+        if isinstance(value, list):
+            value = [v for v in value if v is not None and v != ""]
+            if not value:
+                continue
         # JSON-string CLI options accept a dict from MCP clients; re-encode it
         # so the CLI receives valid JSON rather than a Python repr (#2404).
         options[flag] = json.dumps(value, default=str) if isinstance(value, dict) else value
