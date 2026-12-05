@@ -71,3 +71,45 @@ def test_tree_and_history_find_the_dead_classes(tmp_path):
     hclasses = {r[4] for r in hist_rows}
     assert "gitea-token" in hclasses
     assert "mnemonic-line" in hclasses
+
+
+def test_tree_scan_ignores_untracked_and_gitignored_venvs(tmp_path):
+    """#4073: --tree scopes to tracked files (git grep HEAD), so ignored
+    virtualenvs — venv/, venv-poetry/, .venv/ — can never produce rows even
+    when third-party packages ship test keys inside them."""
+    import subprocess
+
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    for cmd in (
+        ["git", "init", "-q"],
+        ["git", "config", "user.email", "t@t"],
+        ["git", "config", "user.name", "t"],
+    ):
+        subprocess.run(cmd, cwd=repo, check=True)
+    (repo / ".gitignore").write_text("venv/\nvenv-poetry/\n.venv/\n")
+    (repo / "app.py").write_text("x = 1\n")
+    subprocess.run(["git", "add", "."], cwd=repo, check=True)
+    subprocess.run(["git", "commit", "-qm", "x"], cwd=repo, check=True)
+
+    # Third-party-style secrets inside ignored virtualenvs — must NOT scan.
+    secret_line = 'api_key="0x' + "cd" * 32 + '"\n'
+    for venv in ("venv", "venv-poetry", ".venv"):
+        pkg = repo / venv / "lib" / "python3.13" / "site-packages" / "pkg"
+        pkg.mkdir(parents=True)
+        (pkg / "test_keys.py").write_text(secret_line)
+    # And an untracked (not even ignored) copy for good measure.
+    stray = repo / "scratch-venv" / "pkg"
+    stray.mkdir(parents=True)
+    (stray / "keys.py").write_text(secret_line)
+
+    paths = {r[2] for r in secret_scan.scan_tree(str(repo))}
+    assert not any("venv" in p or "site-packages" in p for p in paths), paths
+
+    # Sanity: a tracked file with the same secret DOES produce a row —
+    # the scope is 'tracked', not 'curated'.
+    (repo / "leak.py").write_text(secret_line)
+    subprocess.run(["git", "add", "leak.py"], cwd=repo, check=True)
+    subprocess.run(["git", "commit", "-qm", "leak"], cwd=repo, check=True)
+    paths = {r[2] for r in secret_scan.scan_tree(str(repo))}
+    assert "leak.py" in paths
