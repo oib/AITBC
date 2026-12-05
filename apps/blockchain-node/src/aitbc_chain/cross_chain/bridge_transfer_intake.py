@@ -44,9 +44,13 @@ def _local_mempool_reaches_producer(source_chain: str) -> bool:
     producing blocks for ``source_chain``. Any other combination debits the
     sender and strands the lock ``pending`` forever (#4034).
     """
-    from ..mempool import DatabaseMempool, get_mempool
+    from ..mempool import DatabaseMempool, get_mempool, mempool_store_is_process_local
 
-    if isinstance(get_mempool(), DatabaseMempool):
+    pool = get_mempool()
+    # #4053: a DatabaseMempool only counts as producer-reachable when its
+    # store can actually be shared — sqlite :memory: is per-process, so the
+    # lock would strand exactly like the in-memory case.
+    if isinstance(pool, DatabaseMempool) and not mempool_store_is_process_local(pool):
         return True
     enabled = bool(getattr(settings, "enable_block_production", True))
     # Mirror app.py's effective-production override: the rpc unit disables

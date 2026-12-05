@@ -28,7 +28,7 @@ from .database import init_db, session_scope
 from .gossip import create_backend, gossip_broker
 from .lease_tracker import lease_tracker
 from .logger import get_logger
-from .mempool import init_mempool
+from .mempool import init_mempool, mempool_store_identity
 from .metrics import metrics_registry
 
 # registers counters on the default registry
@@ -1055,6 +1055,9 @@ def create_app() -> FastAPI:
             # #1723: comparable digest of effective consensus pins/flags —
             # a serial arm diffs this across validators before arming.
             "consensus_config_digest": consensus_config_digest(),
+            # #4053: sanitized mempool backend+store identity — ops diffs
+            # producer vs rpc/p2p to confirm the shared-store assumption.
+            "mempool": mempool_store_identity(),
         }
 
     @metrics_router.get("/ready", tags=["health"], summary="Readiness probe")
