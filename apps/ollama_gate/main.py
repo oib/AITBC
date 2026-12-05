@@ -56,6 +56,7 @@ import os
 import re
 import threading
 import time
+from decimal import Decimal, InvalidOperation
 from typing import Annotated, Any
 
 from contextlib import asynccontextmanager
@@ -332,6 +333,79 @@ def _validate_paid_body(payload: Any, job: dict[str, Any]) -> tuple[int, str] | 
     return None
 
 
+# Routes whose output length num_predict bounds. Embed calls have no
+# generation budget to derive — their usage is prompt-side.
+_OUTPUT_BOUND_PATHS = ("/api/generate", "/api/chat")
+
+
+def _gate_paid_request(payload: Any, job: dict[str, Any], path: str) -> tuple[tuple[int, str] | None, bytes | None]:
+    """Paid-call policy gate: body validation + output bound (#4043).
+
+    Returns ``(error, None)`` on refusal or ``(None, body)`` where ``body``
+    is the re-serialized request when the output bound rewrote it, else
+    None (forward the original bytes).
+    """
+    error = _validate_paid_body(payload, job)
+    if error is not None:
+        return error, None
+    bound_error, mutated = _apply_paid_output_bound(payload, job, path)
+    if bound_error is not None:
+        return bound_error, None
+    return None, json.dumps(payload).encode() if mutated else None
+
+
+def _paid_token_budget(job: dict[str, Any]) -> int | None:
+    """Output tokens the locked escrow buys at the offer's unit price.
+
+    The verify response carries ``escrow_amount`` and ``unit_price`` from
+    the offer's SoftwareService row — the same numbers settlement clamps
+    the charge to. ``None`` when either is missing/unparseable (unpriced
+    job): the call then keeps the static ``_MAX_NUM_PREDICT`` ceiling.
+    """
+    try:
+        escrow = Decimal(str(job.get("escrow_amount")))
+        price = Decimal(str(job.get("unit_price")))
+    except (InvalidOperation, ValueError, TypeError):
+        return None
+    if not escrow.is_finite() or not price.is_finite() or escrow <= 0 or price <= 0:
+        return None
+    return int(escrow / price * 1000)
+
+
+def _apply_paid_output_bound(payload: Any, job: dict[str, Any], path: str) -> tuple[tuple[int, str] | None, bool]:
+    """Tie ``options.num_predict`` to what the paid lock buys (#4043).
+
+    Returns ``((status, error), False)`` on refusal, ``(None, mutated)``
+    otherwise. The budget is ``escrow_amount / unit_price`` thousand-token
+    units — exactly what settlement can charge — so output beyond it was
+    always free. Injects the cap when the caller sent none and clamps a
+    larger request down to it; embed routes are untouched.
+    """
+    if path not in _OUTPUT_BOUND_PATHS or not isinstance(payload, dict):
+        return None, False
+    budget = _paid_token_budget(job)
+    if budget is None:
+        return None, False
+    if budget < 1:
+        return (402, "paid escrow does not cover token generation"), False
+    cap = min(budget, _MAX_NUM_PREDICT)
+    options = payload.get("options")
+    if options is None:
+        options = {}
+        payload["options"] = options
+    elif not isinstance(options, dict):
+        # _validate_options already rejected non-dict options upstream.
+        return None, False
+    requested = options.get("num_predict")
+    if requested is None:
+        options["num_predict"] = cap
+        return None, True
+    if isinstance(requested, int) and not isinstance(requested, bool) and requested > cap:
+        options["num_predict"] = cap
+        return None, True
+    return None, False
+
+
 async def _read_bounded_body(request: Request) -> bytes:
     """Request body under MAX_BODY_BYTES, or 413 — header check plus stream cap."""
     length = request.headers.get("content-length")
@@ -372,12 +446,14 @@ async def _proxy_gated(request: Request, path: str, job: dict[str, Any], release
     except (json.JSONDecodeError, UnicodeDecodeError):
         release()
         return JSONResponse(status_code=400, content={"error": "request body must be valid JSON"})
-    policy_error = _validate_paid_body(payload, job)
+    policy_error, forwarded = _gate_paid_request(payload, job, path)
     if policy_error is not None:
         status_code, message = policy_error
         logger.info("ollama-gate policy reject on %s: %s", path, message)
         release()
         return JSONResponse(status_code=status_code, content={"error": message})
+    if forwarded is not None:
+        body = forwarded
     try:
         upstream = await _client.send(
             _client.build_request("POST", path, content=body, headers={"content-type": "application/json"}),

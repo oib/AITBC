@@ -899,3 +899,201 @@ def test_paid_call_backend_timeout_maps_504() -> None:
     finally:
         gate._inflight_jobs.discard("job-SLOW")
         gate._job_acquired.pop("job-SLOW", None)
+
+
+# ── #4043: num_predict bounded by the paid escrow ─────────────────────────
+
+
+class _NdjsonDone:
+    """Minimal NDJSON upstream ending in a done object."""
+
+    status_code = 200
+    headers = {"content-type": "application/x-ndjson"}
+
+    async def aiter_bytes(self):
+        yield b'{"response":"tok"}\n'
+        yield b'{"done":true,"eval_count":5}\n'
+
+    async def aclose(self):
+        pass
+
+
+def _sent_body(send_mock: AsyncMock) -> dict:
+    import json as _json
+
+    req = send_mock.await_args.args[0]
+    return _json.loads(req.content)
+
+
+def test_num_predict_injected_from_escrow_budget() -> None:
+    """#4043: no caller num_predict -> inject escrow/unit_price budget,
+    capped at the static ceiling."""
+    job = {
+        "job_id": "job-BUD1",
+        "model": "m",
+        "escrow_amount": "0.002",
+        "unit_price": "0.001",
+        # 0.002 / 0.001 * 1000 = 2000 tokens
+    }
+    send = AsyncMock(return_value=_NdjsonDone())
+
+    async def _run():
+        gate._inflight_jobs.discard("job-BUD1")
+
+        async def _body():
+            yield b'{"model":"m","prompt":"p"}'
+
+        req = SimpleNamespace(
+            headers={"X-Access-Key": "k", "X-Access-Secret": "s", "X-Job-Id": "job-BUD1"},
+            stream=_body,
+        )
+        with (
+            patch.object(gate._client, "send", send),
+            patch.object(gate, "report_request_billing", AsyncMock(return_value=True)),
+        ):
+            resp = await gate._dispatch_gated(req, "/api/generate", job)
+            assert isinstance(resp, StreamingResponse)
+            _ = b"".join([c async for c in resp.body_iterator])
+
+    try:
+        asyncio.run(_run())
+    finally:
+        gate._inflight_jobs.discard("job-BUD1")
+    assert _sent_body(send)["options"]["num_predict"] == 2000
+
+
+def test_num_predict_clamped_to_budget() -> None:
+    """#4043: a caller asking for more than the escrow buys is clamped,
+    not rejected — they still get everything they paid for."""
+    job = {
+        "job_id": "job-BUD2",
+        "model": "m",
+        "escrow_amount": "0.001",
+        "unit_price": "0.001",
+        # 1000 tokens
+    }
+    send = AsyncMock(return_value=_NdjsonDone())
+
+    async def _run():
+        gate._inflight_jobs.discard("job-BUD2")
+
+        async def _body():
+            yield b'{"model":"m","prompt":"p","options":{"num_predict":8192}}'
+
+        req = SimpleNamespace(
+            headers={"X-Access-Key": "k", "X-Access-Secret": "s", "X-Job-Id": "job-BUD2"},
+            stream=_body,
+        )
+        with (
+            patch.object(gate._client, "send", send),
+            patch.object(gate, "report_request_billing", AsyncMock(return_value=True)),
+        ):
+            resp = await gate._dispatch_gated(req, "/api/generate", job)
+            assert isinstance(resp, StreamingResponse)
+            _ = b"".join([c async for c in resp.body_iterator])
+
+    try:
+        asyncio.run(_run())
+    finally:
+        gate._inflight_jobs.discard("job-BUD2")
+    assert _sent_body(send)["options"]["num_predict"] == 1000
+
+
+def test_num_predict_within_budget_untouched() -> None:
+    """#4043: a smaller caller request passes through unchanged."""
+    job = {
+        "job_id": "job-BUD3",
+        "model": "m",
+        "escrow_amount": "1.0",
+        "unit_price": "0.001",
+    }
+    send = AsyncMock(return_value=_NdjsonDone())
+
+    async def _run():
+        gate._inflight_jobs.discard("job-BUD3")
+
+        async def _body():
+            yield b'{"model":"m","prompt":"p","options":{"num_predict":50}}'
+
+        req = SimpleNamespace(
+            headers={"X-Access-Key": "k", "X-Access-Secret": "s", "X-Job-Id": "job-BUD3"},
+            stream=_body,
+        )
+        with (
+            patch.object(gate._client, "send", send),
+            patch.object(gate, "report_request_billing", AsyncMock(return_value=True)),
+        ):
+            resp = await gate._dispatch_gated(req, "/api/generate", job)
+            assert isinstance(resp, StreamingResponse)
+            _ = b"".join([c async for c in resp.body_iterator])
+
+    try:
+        asyncio.run(_run())
+    finally:
+        gate._inflight_jobs.discard("job-BUD3")
+    assert _sent_body(send)["options"]["num_predict"] == 50
+
+
+def test_escrow_below_one_token_refused() -> None:
+    """#4043: an escrow that buys <1 output token cannot generate — refuse."""
+    job = {
+        "job_id": "job-BUD4",
+        "model": "m",
+        "escrow_amount": "0.0000005",
+        "unit_price": "0.001",
+    }
+    send = AsyncMock(return_value=_NdjsonDone())
+
+    async def _run():
+        gate._inflight_jobs.discard("job-BUD4")
+
+        async def _body():
+            yield b'{"model":"m","prompt":"p"}'
+
+        req = SimpleNamespace(
+            headers={"X-Access-Key": "k", "X-Access-Secret": "s", "X-Job-Id": "job-BUD4"},
+            stream=_body,
+        )
+        with (
+            patch.object(gate._client, "send", send),
+            patch.object(gate, "report_request_billing", AsyncMock(return_value=True)),
+        ):
+            resp = await gate._dispatch_gated(req, "/api/generate", job)
+        assert resp.status_code == 402
+        send.assert_not_awaited()
+
+    try:
+        asyncio.run(_run())
+    finally:
+        gate._inflight_jobs.discard("job-BUD4")
+
+
+def test_unpriced_job_keeps_static_ceiling() -> None:
+    """#4043: no escrow/unit_price in the verify response -> no budget can
+    be derived; the static _MAX_NUM_PREDICT ceiling still applies."""
+    job = {"job_id": "job-BUD5", "model": "m"}
+    send = AsyncMock(return_value=_NdjsonDone())
+
+    async def _run():
+        gate._inflight_jobs.discard("job-BUD5")
+
+        async def _body():
+            yield b'{"model":"m","prompt":"p"}'
+
+        req = SimpleNamespace(
+            headers={"X-Access-Key": "k", "X-Access-Secret": "s", "X-Job-Id": "job-BUD5"},
+            stream=_body,
+        )
+        with (
+            patch.object(gate._client, "send", send),
+            patch.object(gate, "report_request_billing", AsyncMock(return_value=True)),
+        ):
+            resp = await gate._dispatch_gated(req, "/api/generate", job)
+            assert isinstance(resp, StreamingResponse)
+            _ = b"".join([c async for c in resp.body_iterator])
+
+    try:
+        asyncio.run(_run())
+    finally:
+        gate._inflight_jobs.discard("job-BUD5")
+    assert "num_predict" not in _sent_body(send).get("options", {})
