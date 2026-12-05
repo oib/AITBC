@@ -30,16 +30,8 @@ def test_signature_generation_and_verification():
     signature = private_key.sign(message_bytes)
     print(f"Signature length: {len(signature)}")
 
-    # Verify signature
-    try:
-        public_key.verify(signature, message_bytes)
-        print("✅ Signature verified successfully")
-    except (InvalidSignature, ValueError, TypeError) as e:
-        print(f"❌ Signature verification failed: {e}")
-        return False
-
-    print("\n✅ Signature generation and verification test passed!")
-    return True
+    # Verify signature — any verification error fails the test outright
+    public_key.verify(signature, message_bytes)
 
 
 def test_signature_verification_with_wrong_key():
@@ -59,16 +51,9 @@ def test_signature_verification_with_wrong_key():
     message_bytes = json.dumps(message, sort_keys=True).encode("utf-8")
     signature = private_key1.sign(message_bytes)
 
-    # Try to verify with key2
-    try:
+    # Try to verify with key2 — it must fail
+    with pytest.raises((InvalidSignature, ValueError, TypeError)):
         public_key2.verify(signature, message_bytes)
-        print("❌ Signature verified with wrong key (should fail)")
-        return False
-    except (InvalidSignature, ValueError, TypeError):
-        print("✅ Signature verification correctly failed with wrong key")
-
-    print("\n✅ Wrong key verification test passed!")
-    return True
 
 
 def test_signature_verification_with_tampered_message():
@@ -89,16 +74,9 @@ def test_signature_verification_with_tampered_message():
     tampered_message = {"type": "test", "data": "goodbye"}
     tampered_bytes = json.dumps(tampered_message, sort_keys=True).encode("utf-8")
 
-    # Try to verify tampered message
-    try:
+    # Try to verify tampered message — it must fail
+    with pytest.raises((InvalidSignature, ValueError, TypeError)):
         public_key.verify(signature, tampered_bytes)
-        print("❌ Signature verified with tampered message (should fail)")
-        return False
-    except (InvalidSignature, ValueError, TypeError):
-        print("✅ Signature verification correctly failed with tampered message")
-
-    print("\n✅ Tampered message verification test passed!")
-    return True
 
 
 @pytest.mark.asyncio
@@ -118,25 +96,14 @@ async def test_fetch_public_key_from_coordinator():
 
     # Test successful fetch
     public_key = await mock_fetch_public_key("test_agent", "http://localhost:8203")
-    if public_key:
-        print(f"✅ Public key fetched: {public_key}")
-    else:
-        print("❌ Failed to fetch public key")
-        return False
+    assert public_key, "Failed to fetch public key"
 
     # Test failed fetch (non-existent agent)
     async def mock_fetch_public_key_not_found(sender_id: str, coordinator_url: str):
         return None
 
     public_key = await mock_fetch_public_key_not_found("nonexistent", "http://localhost:8203")
-    if public_key is None:
-        print("✅ Correctly returned None for non-existent agent")
-    else:
-        print("❌ Should return None for non-existent agent")
-        return False
-
-    print("\n✅ Fetch public key test passed!")
-    return True
+    assert public_key is None, "Should return None for non-existent agent"
 
 
 @pytest.mark.asyncio
@@ -173,33 +140,21 @@ async def test_receive_message_with_signature():
     sender_id = message_with_sig.get("from")
     signature_bytes = message_with_sig.get("signature")
 
-    if not signature_bytes:
-        print("❌ Message missing signature")
-        return False
+    assert signature_bytes, "Message missing signature"
 
     # Fetch public key
     public_key_hex = await mock_fetch_public_key(sender_id, "http://localhost:8203")
-    if not public_key_hex:
-        print("❌ Failed to fetch public key")
-        return False
+    assert public_key_hex, "Failed to fetch public key"
 
-    # Verify signature
-    try:
-        public_key_bytes = bytes.fromhex(public_key_hex)
-        public_key = ed25519.Ed25519PublicKey.from_public_bytes(public_key_bytes)
+    # Verify signature — any failure raises and fails the test
+    public_key_bytes = bytes.fromhex(public_key_hex)
+    public_key = ed25519.Ed25519PublicKey.from_public_bytes(public_key_bytes)
 
-        message_to_verify = message_with_sig.copy()
-        message_to_verify.pop("signature", None)
-        message_bytes = json.dumps(message_to_verify, sort_keys=True).encode("utf-8")
+    message_to_verify = message_with_sig.copy()
+    message_to_verify.pop("signature", None)
+    message_bytes = json.dumps(message_to_verify, sort_keys=True).encode("utf-8")
 
-        public_key.verify(signature_bytes, message_bytes)
-        print("✅ Signature verified successfully")
-    except (InvalidSignature, ValueError, TypeError, KeyError, AttributeError) as e:
-        print(f"❌ Signature verification failed: {e}")
-        return False
-
-    print("\n✅ Receive message with signature test passed!")
-    return True
+    public_key.verify(signature_bytes, message_bytes)
 
 
 async def run_async_tests():
@@ -208,12 +163,24 @@ async def run_async_tests():
     print("=" * 40)
     print()
 
+    async def _run(name, fn):
+        try:
+            res = fn()
+            if asyncio.iscoroutine(res):
+                await res
+            results.append((name, True))
+        except Exception:  # noqa: BLE001 - __main__ runner: any test failure is reported FAILED, never crashes the summary
+            results.append((name, False))
+
     results = []
-    results.append(("Signature Generation and Verification", test_signature_generation_and_verification()))
-    results.append(("Signature Verification with Wrong Key", test_signature_verification_with_wrong_key()))
-    results.append(("Signature Verification with Tampered Message", test_signature_verification_with_tampered_message()))
-    results.append(("Fetch Public Key from Coordinator", await test_fetch_public_key_from_coordinator()))
-    results.append(("Receive Message with Signature", await test_receive_message_with_signature()))
+    for name, fn in (
+        ("Signature Generation and Verification", test_signature_generation_and_verification),
+        ("Signature Verification with Wrong Key", test_signature_verification_with_wrong_key),
+        ("Signature Verification with Tampered Message", test_signature_verification_with_tampered_message),
+        ("Fetch Public Key from Coordinator", test_fetch_public_key_from_coordinator),
+        ("Receive Message with Signature", test_receive_message_with_signature),
+    ):
+        await _run(name, fn)
 
     print("\n" + "=" * 40)
     print("Test Summary")

@@ -55,20 +55,11 @@ def test_mac_computation():
     # Verify MAC is a valid hex string
     try:
         int(mac, 16)
-        print("✅ MAC is valid hex string")
-    except ValueError:
-        print("❌ MAC is not valid hex string")
-        return False
+    except ValueError as e:
+        raise AssertionError("MAC is not a valid hex string") from e
 
     # Verify MAC length (64 hex chars = 32 bytes)
-    if len(mac) == 64:
-        print("✅ MAC has correct length (64 hex chars)")
-    else:
-        print(f"❌ MAC has incorrect length: {len(mac)} (expected 64)")
-        return False
-
-    print("\n✅ MAC computation test passed!")
-    return True
+    assert len(mac) == 64, f"MAC has incorrect length: {len(mac)} (expected 64)"
 
 
 def test_keystore_with_mac():
@@ -127,14 +118,7 @@ def test_keystore_with_mac():
             loaded = json.load(f)
 
         loaded_mac = loaded["crypto"]["mac"]
-        if loaded_mac == mac:
-            print("✅ MAC matches in loaded keystore")
-        else:
-            print(f"❌ MAC mismatch: {loaded_mac} != {mac}")
-            return False
-
-        print("\n✅ Keystore with MAC test passed!")
-        return True
+        assert loaded_mac == mac, f"MAC mismatch: {loaded_mac} != {mac}"
 
 
 def test_mac_validation():
@@ -172,14 +156,7 @@ def test_mac_validation():
     print(f"Correct MAC: {correct_mac}")
     print(f"Wrong MAC: {wrong_mac}")
 
-    if correct_mac != wrong_mac:
-        print("✅ MAC validation detects password errors")
-    else:
-        print("❌ MAC validation failed to detect password errors")
-        return False
-
-    print("\n✅ MAC validation test passed!")
-    return True
+    assert correct_mac != wrong_mac, "MAC validation failed to detect password errors"
 
 
 if __name__ == "__main__":
@@ -188,9 +165,16 @@ if __name__ == "__main__":
     print()
 
     results = []
-    results.append(("MAC Computation", test_mac_computation()))
-    results.append(("Keystore with MAC", test_keystore_with_mac()))
-    results.append(("MAC Validation", test_mac_validation()))
+    for name, fn in (
+        ("MAC Computation", test_mac_computation),
+        ("Keystore with MAC", test_keystore_with_mac),
+        ("MAC Validation", test_mac_validation),
+    ):
+        try:
+            fn()
+            results.append((name, True))
+        except Exception:  # noqa: BLE001 - __main__ runner: any test failure is reported FAILED, never crashes the summary
+            results.append((name, False))
 
     print("\n" + "=" * 40)
     print("Test Summary")

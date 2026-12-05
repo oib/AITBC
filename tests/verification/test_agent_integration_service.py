@@ -54,27 +54,11 @@ WantedBy=multi-user.target
     # Verify service file contains required sections
     required_sections = ["[Unit]", "[Service]", "[Install]"]
     for section in required_sections:
-        if section in service_content:
-            print(f"✅ Service file contains {section}")
-        else:
-            print(f"❌ Service file missing {section}")
-            return False
+        assert section in service_content, f"Service file missing {section}"
 
     # Verify environment variables
-    if f"AGENT_ID={instance_id}" in service_content:
-        print("✅ Service file contains AGENT_ID")
-    else:
-        print("❌ Service file missing AGENT_ID")
-        return False
-
-    if f"AGENT_PORT={port}" in service_content:
-        print("✅ Service file contains AGENT_PORT")
-    else:
-        print("❌ Service file missing AGENT_PORT")
-        return False
-
-    print("\n✅ Systemd service file generation test passed!")
-    return True
+    assert f"AGENT_ID={instance_id}" in service_content, "Service file missing AGENT_ID"
+    assert f"AGENT_PORT={port}" in service_content, "Service file missing AGENT_PORT"
 
 
 def test_health_check_response_format():
@@ -94,22 +78,11 @@ def test_health_check_response_format():
     # Verify required fields
     required_fields = ["instance_id", "status", "timestamp"]
     for field in required_fields:
-        if field in health_response:
-            print(f"✅ Health response contains {field}")
-        else:
-            print(f"❌ Health response missing {field}")
-            return False
+        assert field in health_response, f"Health response missing {field}"
 
     # Verify status is valid
     valid_statuses = ["healthy", "degraded", "unhealthy"]
-    if health_response["status"] in valid_statuses:
-        print(f"✅ Health status is valid: {health_response['status']}")
-    else:
-        print(f"❌ Invalid health status: {health_response['status']}")
-        return False
-
-    print("\n✅ Health check response format test passed!")
-    return True
+    assert health_response["status"] in valid_statuses, f"Invalid health status: {health_response['status']}"
 
 
 def test_metrics_collection_format():
@@ -134,23 +107,12 @@ def test_metrics_collection_format():
     # Verify required fields
     required_fields = ["instance_id", "status", "cpu_usage", "memory_usage"]
     for field in required_fields:
-        if field in metrics_response:
-            print(f"✅ Metrics response contains {field}")
-        else:
-            print(f"❌ Metrics response missing {field}")
-            return False
+        assert field in metrics_response, f"Metrics response missing {field}"
 
     # Verify metric values are numeric
     numeric_fields = ["cpu_usage", "memory_usage", "request_count", "error_count"]
     for field in numeric_fields:
-        if isinstance(metrics_response.get(field), int | float):
-            print(f"✅ {field} is numeric")
-        else:
-            print(f"❌ {field} is not numeric")
-            return False
-
-    print("\n✅ Metrics collection format test passed!")
-    return True
+        assert isinstance(metrics_response.get(field), int | float), f"{field} is not numeric"
 
 
 def test_alerting_rules_configuration():
@@ -176,35 +138,16 @@ def test_alerting_rules_configuration():
     }
 
     # Verify alerting rules structure
-    if "rules" in alerting_rules and len(alerting_rules["rules"]) > 0:
-        print(f"✅ Alerting rules contains {len(alerting_rules['rules'])} rules")
-    else:
-        print("❌ Alerting rules missing rules")
-        return False
+    assert "rules" in alerting_rules and len(alerting_rules["rules"]) > 0, "Alerting rules missing rules"
 
     # Verify thresholds
-    if "thresholds" in alerting_rules:
-        print("✅ Alerting rules contains thresholds")
-        required_thresholds = ["cpu_usage_warning", "cpu_usage_critical", "memory_usage_warning"]
-        for threshold in required_thresholds:
-            if threshold in alerting_rules["thresholds"]:
-                print(f"✅ Threshold {threshold} defined")
-            else:
-                print(f"❌ Threshold {threshold} missing")
-                return False
-    else:
-        print("❌ Alerting rules missing thresholds")
-        return False
+    assert "thresholds" in alerting_rules, "Alerting rules missing thresholds"
+    required_thresholds = ["cpu_usage_warning", "cpu_usage_critical", "memory_usage_warning"]
+    for threshold in required_thresholds:
+        assert threshold in alerting_rules["thresholds"], f"Threshold {threshold} missing"
 
     # Verify channels
-    if "channels" in alerting_rules and len(alerting_rules["channels"]) > 0:
-        print(f"✅ Alerting channels defined: {alerting_rules['channels']}")
-    else:
-        print("❌ Alerting channels missing")
-        return False
-
-    print("\n✅ Alerting rules configuration test passed!")
-    return True
+    assert "channels" in alerting_rules and len(alerting_rules["channels"]) > 0, "Alerting channels missing"
 
 
 @pytest.mark.asyncio
@@ -222,21 +165,8 @@ async def test_deployment_rollback_logic():
     }
 
     # Test rollback scenario
-    if deployment_config["rollback_enabled"]:
-        print("✅ Rollback is enabled")
-
-        if deployment_config["previous_version"]:
-            print(f"✅ Previous version available: {deployment_config['previous_version']}")
-
-            # Simulate rollback
-            new_version = deployment_config["previous_version"]
-            print(f"✅ Rolling back to version: {new_version}")
-        else:
-            print("❌ No previous version available for rollback")
-            return False
-    else:
-        print("❌ Rollback is not enabled")
-        return False
+    assert deployment_config["rollback_enabled"], "Rollback is not enabled"
+    assert deployment_config["previous_version"], "No previous version available for rollback"
 
     # Test rollback without previous version
     no_rollback_config = {
@@ -246,14 +176,7 @@ async def test_deployment_rollback_logic():
         "rollback_enabled": True,
     }
 
-    if not no_rollback_config["previous_version"]:
-        print("✅ Correctly detected missing previous version")
-    else:
-        print("❌ Should detect missing previous version")
-        return False
-
-    print("\n✅ Deployment rollback logic test passed!")
-    return True
+    assert not no_rollback_config["previous_version"], "Should detect missing previous version"
 
 
 @pytest.mark.asyncio
@@ -283,14 +206,7 @@ async def test_instance_removal_logic():
         print(f"  - {step}")
 
     # Verify all steps are present
-    if len(removal_steps) == 4:
-        print("✅ All 4 removal steps defined")
-    else:
-        print(f"❌ Expected 4 steps, got {len(removal_steps)}")
-        return False
-
-    print("\n✅ Instance removal logic test passed!")
-    return True
+    assert len(removal_steps) == 4, f"Expected 4 steps, got {len(removal_steps)}"
 
 
 async def run_tests():
@@ -299,13 +215,25 @@ async def run_tests():
     print("=" * 40)
     print()
 
+    async def _run(name, fn):
+        try:
+            res = fn()
+            if asyncio.iscoroutine(res):
+                await res
+            results.append((name, True))
+        except Exception:  # noqa: BLE001 - __main__ runner: any test failure is reported FAILED, never crashes the summary
+            results.append((name, False))
+
     results = []
-    results.append(("Systemd Service File Generation", test_systemd_service_file_generation()))
-    results.append(("Health Check Response Format", test_health_check_response_format()))
-    results.append(("Metrics Collection Format", test_metrics_collection_format()))
-    results.append(("Alerting Rules Configuration", test_alerting_rules_configuration()))
-    results.append(("Deployment Rollback Logic", await test_deployment_rollback_logic()))
-    results.append(("Instance Removal Logic", await test_instance_removal_logic()))
+    for name, fn in (
+        ("Systemd Service File Generation", test_systemd_service_file_generation),
+        ("Health Check Response Format", test_health_check_response_format),
+        ("Metrics Collection Format", test_metrics_collection_format),
+        ("Alerting Rules Configuration", test_alerting_rules_configuration),
+        ("Deployment Rollback Logic", test_deployment_rollback_logic),
+        ("Instance Removal Logic", test_instance_removal_logic),
+    ):
+        await _run(name, fn)
 
     print("\n" + "=" * 40)
     print("Test Summary")
