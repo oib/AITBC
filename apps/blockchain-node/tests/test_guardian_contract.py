@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import shutil
+import sqlite3
 import tempfile
 from collections.abc import Generator
 from datetime import UTC, datetime
@@ -458,6 +459,7 @@ class TestGuardianContract:
         rejected = second.initiate_transaction(to_address=RECIPIENT_ADDRESS, amount=500, data="post-reload")
         assert rejected["status"] == "rejected"
         assert "paused" in rejected["reason"].lower() or "emergency" in rejected["reason"].lower()
+
     def test_weekly_limit_counts_spend_beyond_history_cap(
         self, temp_storage_dir: Path, monkeypatch: pytest.MonkeyPatch
     ) -> None:
@@ -489,3 +491,114 @@ class TestGuardianContract:
         # The old history scan counted 600 and allowed all 40.
         assert executed == 16
         assert len(contract.spending_history) <= 10
+
+
+def _insert_history_row(
+    contract: GuardianContract,
+    *,
+    amount: int,
+    timestamp: str,
+    status: str = "completed",
+    operation_id: str = "op-pre-upgrade",
+) -> None:
+    """Write a spending_history row directly — simulates a record persisted
+    before #4206 introduced the period_spend totals."""
+    with sqlite3.connect(contract.db_path) as conn:
+        conn.execute(
+            "INSERT OR REPLACE INTO spending_history "
+            "(operation_id, agent_address, to_address, amount, data, timestamp, executed_at, status, nonce) "
+            "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
+            (
+                operation_id,
+                contract.agent_address,
+                RECIPIENT_ADDRESS,
+                amount,
+                "",
+                timestamp,
+                timestamp,
+                status,
+                1,
+            ),
+        )
+        conn.commit()
+
+
+class TestPeriodSpendBackfill:
+    """#4228: period_spend must be reconciled from retained history on load —
+    pre-#4206 completed rows never wrote running totals."""
+
+    def test_backfill_counts_pre_upgrade_completed_rows(
+        self, agent_address: str, guardian_config: GuardianConfig, temp_storage_dir: Path
+    ) -> None:
+        contract = GuardianContract(agent_address=agent_address, config=guardian_config, storage_path=str(temp_storage_dir))
+        now = datetime.now(UTC).isoformat()
+        _insert_history_row(contract, amount=800, timestamp=now, operation_id="op-old-1")
+        _insert_history_row(contract, amount=200, timestamp=now, operation_id="op-old-2")
+
+        reloaded = GuardianContract(agent_address=agent_address, config=guardian_config, storage_path=str(temp_storage_dir))
+
+        assert reloaded._get_spent_in_period("hour") == 1000
+        assert reloaded._get_spent_in_period("day") == 1000
+        assert reloaded._get_spent_in_period("week") == 1000
+
+    def test_backfill_is_idempotent_across_reloads(
+        self, agent_address: str, guardian_config: GuardianConfig, temp_storage_dir: Path
+    ) -> None:
+        contract = GuardianContract(agent_address=agent_address, config=guardian_config, storage_path=str(temp_storage_dir))
+        _insert_history_row(contract, amount=700, timestamp=datetime.now(UTC).isoformat())
+
+        first = GuardianContract(agent_address=agent_address, config=guardian_config, storage_path=str(temp_storage_dir))
+        second = GuardianContract(agent_address=agent_address, config=guardian_config, storage_path=str(temp_storage_dir))
+        third = GuardianContract(agent_address=agent_address, config=guardian_config, storage_path=str(temp_storage_dir))
+
+        assert first._get_spent_in_period("day") == 700
+        assert second._get_spent_in_period("day") == 700
+        assert third._get_spent_in_period("day") == 700
+
+    def test_backfill_does_not_double_count_post_upgrade_spend(
+        self, agent_address: str, guardian_config: GuardianConfig, temp_storage_dir: Path
+    ) -> None:
+        """A spend executed through the normal path lives in BOTH the history
+        row and the period_spend total — reconcile must not count it twice."""
+        contract = GuardianContract(agent_address=agent_address, config=guardian_config, storage_path=str(temp_storage_dir))
+        init = contract.initiate_transaction(to_address=RECIPIENT_ADDRESS, amount=500, data="post-upgrade")
+        contract.execute_transaction(init["operation_id"], "0xsignature")
+
+        reloaded = GuardianContract(agent_address=agent_address, config=guardian_config, storage_path=str(temp_storage_dir))
+        reloaded_again = GuardianContract(
+            agent_address=agent_address, config=guardian_config, storage_path=str(temp_storage_dir)
+        )
+
+        assert reloaded._get_spent_in_period("day") == 500
+        assert reloaded_again._get_spent_in_period("day") == 500
+
+    def test_backfill_ignores_non_completed_rows(
+        self, agent_address: str, guardian_config: GuardianConfig, temp_storage_dir: Path
+    ) -> None:
+        contract = GuardianContract(agent_address=agent_address, config=guardian_config, storage_path=str(temp_storage_dir))
+        now = datetime.now(UTC).isoformat()
+        _insert_history_row(contract, amount=900, timestamp=now, status="pending", operation_id="op-pending")
+        _insert_history_row(contract, amount=900, timestamp=now, status="failed", operation_id="op-failed")
+
+        reloaded = GuardianContract(agent_address=agent_address, config=guardian_config, storage_path=str(temp_storage_dir))
+
+        assert reloaded._get_spent_in_period("day") == 0
+
+    def test_backfill_lifts_weekly_limit_check(self, agent_address: str, temp_storage_dir: Path) -> None:
+        """End-to-end: pre-upgrade spend consumes the weekly budget — the
+        next check must see it, not start from zero."""
+        config = GuardianConfig(
+            limits=SpendingLimit(per_transaction=1000, per_hour=10**9, per_day=10**9, per_week=100000),
+            time_lock=TimeLockConfig(threshold=5000, delay_hours=24, max_delay_hours=168),
+            guardians=["0xguardian1"],
+        )
+        contract = GuardianContract(agent_address=agent_address, config=config, storage_path=str(temp_storage_dir))
+        _insert_history_row(contract, amount=99900, timestamp=datetime.now(UTC).isoformat(), operation_id="op-big-old")
+
+        reloaded = GuardianContract(agent_address=agent_address, config=config, storage_path=str(temp_storage_dir))
+
+        # 99900 already spent → 99900 + 500 > 100000 weekly; the hourly and
+        # daily ceilings are lifted so the weekly check is the one that binds.
+        allowed, message = reloaded._check_spending_limits(500)
+        assert allowed is False
+        assert "week" in message.lower()
