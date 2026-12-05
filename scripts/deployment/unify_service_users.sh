@@ -38,7 +38,6 @@ AITBC_UNITS=(
     aitbc-ffmpeg.service
     aitbc-governance.service
     aitbc-gpu.service
-    aitbc-ipfs.service
     aitbc-island-ipfs.service
     aitbc-market.service
     aitbc-miner.service

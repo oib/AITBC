@@ -1,12 +1,11 @@
 """Kubo output parsing shared by the two IPFS wrapper scripts in this directory.
 
-`ipfs-daemon.py` and `island_ipfs_daemon.py` both run `ipfs daemon` as a child and
-re-emit its output in AITBC's journal style. They each carried their own copy of the
-parsing, which was tolerable while both merely `print()`ed the result. It stopped
-being tolerable once the result had to reach the rotating log file too, because
-three details below are each a silent bug when got wrong -- a dropped line or a
-doubled prefix, never a crash -- and a second copy is a second place to get them
-wrong.
+`island_ipfs_daemon.py` runs `ipfs daemon` as a child and re-emits its
+output in AITBC's journal style through `forward_child_output`. (The retired
+plain `ipfs-daemon.py` shared this module before its removal in #4068.)
+
+Kubo output parsing is subtle: three details below are each a silent bug
+when got wrong -- a dropped line or a doubled prefix, never a crash.
 
 Kubo's two line formats, for reference:
 

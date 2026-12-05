@@ -34,7 +34,7 @@ from aitbc.aitbc_logging import JournalFormatter
 
 APPS_IPFS = Path(__file__).resolve().parents[2] / "apps/ipfs"
 MODULE = APPS_IPFS / "kubo_log.py"
-WRAPPERS = ("ipfs-daemon.py", "island_ipfs_daemon.py")
+WRAPPERS = ("island_ipfs_daemon.py",)  # plain ipfs-daemon.py retired (#4068)
 
 # A real Kubo line, tab-separated, with a JSON attribute blob on the end.
 KUBO_LINE = (

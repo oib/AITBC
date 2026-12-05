@@ -124,7 +124,7 @@ This document lists AITBC applications and their status. Per-app dates were drop
 **Status**: active
 **Purpose**: Local content-addressed storage and rental gateway
 **Maintainer**: @aitbc-public
-**Service Files**: `aitbc-ipfs.service`, `aitbc-island-ipfs.service`
+**Service Files**: `aitbc-island-ipfs.service` (the plain `aitbc-ipfs` unit was retired — #4068)
 
 ### Memory
 

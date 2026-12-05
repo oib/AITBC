@@ -93,7 +93,7 @@ them is an ops change. Director decision per row:
 | `aitbc-ffmpeg`, `aitbc-whisper` | `apps/ffmpeg/`, `apps/whisper/` | media pipeline never deployed |
 | `aitbc-gpu` | `apps/gpu/` | gpu service never deployed |
 | `aitbc-hermes-agent` | `apps/hermes_agent/` | agent runtime never deployed |
-| `aitbc-ipfs` (non-island) | `apps/ipfs/` | only `aitbc-island-ipfs` runs (node1/node2) |
+| ~~`aitbc-ipfs` (non-island)~~ | `apps/ipfs/` | **retired #4068** — unit + wrapper deleted; only `aitbc-island-ipfs` runs |
 | `aitbc-miner` | `apps/miner/` | miner never deployed |
 
 Until a retire decision lands, the units stay in the repo — they are
