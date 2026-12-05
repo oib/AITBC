@@ -37,6 +37,10 @@ def aitbc_bridge_attest(
     proposer: Annotated[str | None, Field(description="Proposer/validator address (defaults to derived address)")] = None,
     target_rpc: Annotated[str | None, Field(description="RPC URL to store the attested header on")] = None,
     output_path: Annotated[str | dict[str, Any] | None, Field(description="Write the attested header to a JSON file")] = None,
+    admin_private_key_file: Annotated[
+        str | None, Field(description="File containing the bridge admin private key hex")
+    ] = None,
+    admin_address: Annotated[str | None, Field(description="Admin address (defaults to address of admin-private-key)")] = None,
     role: Annotated[NodeRole | None, Field(description="Node role to query.")] = None,
     host: Annotated[str | None, Field(description="Override the host for this call.")] = None,
     timeout: Annotated[int, Field(description="Timeout in seconds.", ge=5, le=600)] = 120,
@@ -56,6 +60,8 @@ def aitbc_bridge_attest(
             "proposer": "proposer",
             "target_rpc": "target-rpc",
             "output_path": "output",
+            "admin_private_key_file": "admin-private-key-file",
+            "admin_address": "admin-address",
         },
     )
     args = None
@@ -274,6 +280,10 @@ def aitbc_bridge_ingest_header(
         str | None, Field(description="Proposer address for the new signature (defaults to address of --private-key)")
     ] = None,
     output_path: Annotated[str | dict[str, Any] | None, Field(description="Write the stored header to a JSON file")] = None,
+    admin_private_key_file: Annotated[
+        str | None, Field(description="File containing the bridge admin private key hex")
+    ] = None,
+    admin_address: Annotated[str | None, Field(description="Admin address (defaults to address of admin-private-key)")] = None,
     role: Annotated[NodeRole | None, Field(description="Node role to query.")] = None,
     host: Annotated[str | None, Field(description="Override the host for this call.")] = None,
     timeout: Annotated[int, Field(description="Timeout in seconds.", ge=5, le=600)] = 120,
@@ -292,6 +302,8 @@ def aitbc_bridge_ingest_header(
             "private_key_file": "private-key-file",
             "proposer": "proposer",
             "output_path": "output",
+            "admin_private_key_file": "admin-private-key-file",
+            "admin_address": "admin-address",
         },
         dual_flags={"re_sign": ("re-sign", "no-re-sign")},
     )

@@ -2,12 +2,9 @@
 
 import asyncio
 import json
-import secrets
-from datetime import UTC, datetime
 from pathlib import Path
 
 import click
-import httpx
 
 from ._group import _get_bridge_client, bridge
 from ._helpers import (
@@ -16,6 +13,7 @@ from ._helpers import (
     BRIDGE_PRIVATE_KEY_ENV,
     _OPS_ERRORS,
     _abort_ops,
+    _admin_signed_header_payload,
     _derive_address,
     _fetch_block_header,
     _resolve_bridge_key,
@@ -202,29 +200,17 @@ def store_header(ctx, proof_file, admin_private_key, admin_private_key_file, adm
     # The block header signature signs the block fields (same message as verify_block_header)
     header_signature = _sign_dict(admin_private_key, header_fields)
 
-    header_data = {
-        **header_fields,
-        "signature": header_signature,
-        "confirmation_count": 0,
-        "finality_confirmed": False,
-        "admin_address": proposer,
-        "issued_at": datetime.now(UTC).isoformat(),
-        "nonce": secrets.token_hex(16),
-    }
-    # Bind to the receiving node's identity (the stored chain is the SOURCE
-    # chain, which may differ from this node's own chain_id).
-    try:
-        info = httpx.get(f"{rpc_url.rstrip('/')}/network-info", timeout=5).json()
-        if info.get("node_id") not in (None, "unknown"):
-            header_data["target_node_id"] = info["node_id"]
-        if info.get("chain_id"):
-            header_data["target_chain_id"] = info["chain_id"]
-    # optional metadata probe: the unsigned payload still works
-    except _OPS_ERRORS:  # noqa: BLE001,S110
-        pass
-    # Admin signature over the request payload, excluding admin_signature itself
-    admin_signature = _sign_dict(admin_private_key, header_data)
-    header_data["admin_signature"] = admin_signature
+    header_data = _admin_signed_header_payload(
+        {
+            **header_fields,
+            "signature": header_signature,
+            "confirmation_count": 0,
+            "finality_confirmed": False,
+        },
+        rpc_url,
+        admin_private_key,
+        proposer,
+    )
 
     async def _store():
         client = _get_bridge_client(rpc_url)
@@ -267,9 +253,34 @@ def store_header(ctx, proof_file, admin_private_key, admin_private_key_file, adm
 )
 @click.option("--proposer", default=None, help="Proposer address for the new signature (defaults to address of --private-key)")
 @click.option("--output", "-o", "output_path", default=None, type=click.Path(), help="Write the stored header to a JSON file")
+@click.option(
+    "--admin-private-key",
+    default=None,
+    help="DEPRECATED: private key of a configured bridge admin (exposes the key in the process list; "
+    "prefer --admin-private-key-file, $AITBC_BRIDGE_ADMIN_PRIVATE_KEY, or the prompt)",
+)
+@click.option(
+    "--admin-private-key-file",
+    "admin_private_key_file",
+    type=click.Path(exists=True),
+    help="File containing the bridge admin private key hex",
+)
+@click.option("--admin-address", default=None, help="Admin address (defaults to address of admin-private-key)")
 @click.pass_context
 def ingest_header(
-    ctx, source_rpc, target_rpc, height, chain_id, re_sign, private_key, private_key_file, proposer, output_path
+    ctx,
+    source_rpc,
+    target_rpc,
+    height,
+    chain_id,
+    re_sign,
+    private_key,
+    private_key_file,
+    proposer,
+    output_path,
+    admin_private_key,
+    admin_private_key_file,
+    admin_address,
 ):
     """Fetch a block header from a source node and store it as a bridge header."""
 
@@ -285,6 +296,17 @@ def ingest_header(
             abort(ctx, "a private key is required when --re-sign is set")
         proposer = proposer or _derive_address(private_key)
 
+    # #836/#4039: the store endpoint requires an admin signature unconditionally.
+    admin_private_key = _resolve_bridge_key(
+        argv_value=admin_private_key,
+        key_file=admin_private_key_file,
+        env_name=BRIDGE_ADMIN_KEY_ENV,
+        required=True,
+        option="admin-private-key",
+    )
+    if admin_private_key is None:
+        abort(ctx, "a bridge admin private key is required")
+
     async def _ingest():
         header = await _fetch_block_header(source_rpc, height, chain_id)
 
@@ -295,9 +317,11 @@ def ingest_header(
         if output_path:
             Path(output_path).write_text(json.dumps(header, indent=2, sort_keys=True))
 
+        payload = _admin_signed_header_payload(header, target_rpc, admin_private_key, admin_address)
+
         client = _get_bridge_client(target_rpc)
         async with client:
-            return await client.store_block_header(header)
+            return await client.store_block_header(payload)
 
     try:
         result = asyncio.run(_ingest())
@@ -335,8 +359,35 @@ def ingest_header(
 @click.option(
     "--output", "-o", "output_path", default=None, type=click.Path(), help="Write the attested header to a JSON file"
 )
+@click.option(
+    "--admin-private-key",
+    default=None,
+    help="DEPRECATED: private key of a configured bridge admin (exposes the key in the process list; "
+    "prefer --admin-private-key-file, $AITBC_BRIDGE_ADMIN_PRIVATE_KEY, or the prompt)",
+)
+@click.option(
+    "--admin-private-key-file",
+    "admin_private_key_file",
+    type=click.Path(exists=True),
+    help="File containing the bridge admin private key hex",
+)
+@click.option("--admin-address", default=None, help="Admin address (defaults to address of admin-private-key)")
 @click.pass_context
-def attest(ctx, header_file, source_rpc, height, chain_id, private_key, private_key_file, proposer, target_rpc, output_path):
+def attest(
+    ctx,
+    header_file,
+    source_rpc,
+    height,
+    chain_id,
+    private_key,
+    private_key_file,
+    proposer,
+    target_rpc,
+    output_path,
+    admin_private_key,
+    admin_private_key_file,
+    admin_address,
+):
     """Sign a block header as a bridge validator and store it as a bridge header."""
     private_key = _resolve_bridge_key(
         argv_value=private_key,
@@ -348,6 +399,17 @@ def attest(ctx, header_file, source_rpc, height, chain_id, private_key, private_
     if private_key is None:
         abort(ctx, "a validator private key is required")
     proposer = proposer or _derive_address(private_key)
+
+    # #836/#4039: the store endpoint requires an admin signature unconditionally.
+    admin_private_key = _resolve_bridge_key(
+        argv_value=admin_private_key,
+        key_file=admin_private_key_file,
+        env_name=BRIDGE_ADMIN_KEY_ENV,
+        required=True,
+        option="admin-private-key",
+    )
+    if admin_private_key is None:
+        abort(ctx, "a bridge admin private key is required")
 
     async def _attest():
         if header_file:
@@ -376,9 +438,11 @@ def attest(ctx, header_file, source_rpc, height, chain_id, private_key, private_
         if output_path:
             Path(output_path).write_text(json.dumps(header_fields, indent=2, sort_keys=True))
 
+        payload = _admin_signed_header_payload(header_fields, target_rpc, admin_private_key, admin_address)
+
         client = _get_bridge_client(target_rpc)
         async with client:
-            return await client.store_block_header(header_fields)
+            return await client.store_block_header(payload)
 
     try:
         result = asyncio.run(_attest())

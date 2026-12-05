@@ -23,6 +23,9 @@ aitbc bridge attest [OPTIONS]
 | `--proposer` | text | — | no | Proposer/validator address (defaults to derived address) |
 | `--target-rpc` | text | `http://localhost:8202/rpc` | no | RPC URL to store the attested header on <!-- check-ports: ignore --> |
 | `--output`, `-o` | path | — | no | Write the attested header to a JSON file |
+| `--admin-private-key` | text | — | no | DEPRECATED: private key of a configured bridge admin (exposes the key in the process list; prefer --admin-private-key-file, $AITBC_BRIDGE_ADMIN_PRIVATE_KEY, or the prompt) |
+| `--admin-private-key-file` | path | — | no | File containing the bridge admin private key hex |
+| `--admin-address` | text | — | no | Admin address (defaults to address of admin-private-key) |
 
 ## Examples
 

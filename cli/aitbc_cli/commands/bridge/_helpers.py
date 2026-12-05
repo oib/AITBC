@@ -8,8 +8,10 @@ directly (``_get_bridge_client``, ``_resolve_node_chain_id``,
 
 import json
 import os
+import secrets
 import subprocess
 import sys
+from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
@@ -287,6 +289,39 @@ def _resolve_bridge_key(
     if required:
         return str(click.prompt(f"{option} private key", hide_input=True))
     return None
+
+
+def _admin_signed_header_payload(
+    header_fields: dict[str, Any], rpc_url: str, admin_private_key: str, admin_address: str | None
+) -> dict[str, Any]:
+    """Wrap a bridge header payload with the admin signature #836 requires.
+
+    ``POST /bridge/block-headers`` unconditionally requires ``admin_address``
+    + ``admin_signature`` over the full payload, plus the replay-guard fields
+    (``issued_at`` ±5 min, single-use ``nonce``, ``target_chain_id`` matching
+    the serving node's own chain, optional ``target_node_id``). Shared by
+    store-header/attest/ingest-header so all three send the identical
+    contract (#4039). Stale admin/freshness fields on a fetched header are
+    dropped before re-wrapping.
+    """
+    payload = dict(header_fields)
+    payload.pop("admin_signature", None)
+    for stale in ("target_node_id", "target_chain_id"):
+        payload.pop(stale, None)
+    payload["admin_address"] = admin_address or _derive_address(admin_private_key)
+    payload["issued_at"] = datetime.now(UTC).isoformat()
+    payload["nonce"] = secrets.token_hex(16)
+    try:
+        info = httpx.get(f"{rpc_url.rstrip('/')}/network-info", timeout=5).json()
+        if info.get("node_id") not in (None, "unknown"):
+            payload["target_node_id"] = info["node_id"]
+        if info.get("chain_id"):
+            payload["target_chain_id"] = info["chain_id"]
+    # optional metadata probe: the unsigned payload still works
+    except _OPS_ERRORS:  # noqa: BLE001,S110
+        pass
+    payload["admin_signature"] = _sign_dict(admin_private_key, {k: v for k, v in payload.items() if k != "admin_signature"})
+    return payload
 
 
 def _resolve_bridge_keys(

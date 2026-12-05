@@ -174,6 +174,9 @@ class TestConfirmKeyFile:
 class TestAttestKeySources:
     def test_attest_env_key_signs_without_argv(self, runner, tmp_path, monkeypatch):
         monkeypatch.setenv("AITBC_BRIDGE_PRIVATE_KEY", _KEY)
+        # #4039: the store endpoint requires an admin signature — the admin
+        # key resolves from its own env var like every other bridge command.
+        monkeypatch.setenv("AITBC_BRIDGE_ADMIN_PRIVATE_KEY", _KEY2)
         header = {
             "chain_id": "ait-mainnet",
             "height": 5,
