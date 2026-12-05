@@ -186,6 +186,30 @@ class DisputeResolutionContract:
             # The effective set always reflects the freshest env + granted
             # state — this is what makes env removal a real revoke (#2460).
             self._recompute_arbitrators()
+        self._bootstrap_owner_from_env()
+
+    def _bootstrap_owner_from_env(self) -> None:
+        """Seed the contract owner from ``AITBC_DISPUTE_OWNER`` when unset.
+
+        ``set_owner`` had no production caller, so owner-granted arbitrator
+        authorization was unreachable outside tests (#4078). The env var is
+        the operator bootstrap: it applies only while no owner is persisted,
+        and the next state transaction writes it into ``disputes.json`` —
+        removing the env afterwards does not revoke it.
+        """
+        if self._owner is not None:
+            return
+        raw = os.getenv("AITBC_DISPUTE_OWNER", "").strip()
+        if not raw:
+            return
+        owner = raw.lower()
+        if not owner.startswith("0x"):
+            owner = "0x" + owner
+        if len(owner) != 42 or any(c not in "0123456789abcdef" for c in owner[2:]):
+            logger.warning("Ignoring malformed AITBC_DISPUTE_OWNER: %r", raw)
+            return
+        self._owner = owner
+        logger.info("Dispute contract owner bootstrapped from AITBC_DISPUTE_OWNER: %s", owner)
 
     def _load_state_inner(self) -> None:
         path = self._resolve_state_path()

@@ -72,7 +72,9 @@ customer opens a dispute instead of accepting the escrow release.
   (`0xaddr:score` list) seeded at node start — the fleet runs three real
   arbitrator addresses; the historical `0x1111…` placeholders only appear
   when the env is unset. `aitbc dispute arbitrator authorize` (owner +
-  signature) still works for runtime additions.
+  signature) still works for runtime additions — the owner is bootstrapped
+  from `AITBC_DISPUTE_OWNER` on first load and persisted to `disputes.json`,
+  so the env var is needed only until the first owner-signed mutation.
 - `vote`/`evidence verify` require an authorized arbitrator identity;
   filing and reading need none. `resolve`/`auto-adjudicate` are
   coordinator admin calls — operator credentials, a different object.
