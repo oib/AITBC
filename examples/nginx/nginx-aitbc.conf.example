@@ -1394,50 +1394,18 @@ server {
 
 }
 
-# ── http context: exchange read-only API cache + rate zone (ETH-11) ──
-# On the deployed hub these ship as /etc/nginx/conf.d/aitbc-exchange-api.conf
-# (nginx.conf already includes conf.d/*.conf). The two exact-match
-# /exchange-api/* locations above reference both names.
+# ── http context dependencies ──
+# This file is an http-context fragment: the limit_req zones and the
+# exchange_api_cache proxy_cache_path referenced by the locations above
+# are NOT defined here — an http fragment cannot define them for itself.
+# They ship as real snippet files in examples/nginx/conf.d/:
 #
-# limit_req_zone $binary_remote_addr zone=exchange_api:10m rate=60r/m;
-# limit_req_status 429;
+#   aitbc-public-limits.conf   — aitbc_api, aitbc_rpc, aitbc_agent, aitbc_edge
+#   aitbc-messaging-limits.conf— messaging_rpc (MSG-4 / MSG-FIX-1 F4)
+#   aitbc-explorer-limits.conf — explorer_api (PI-EX-001 / #1176)
+#   aitbc-exchange-api.conf    — exchange_api zone + exchange_api_cache
+#                                proxy_cache_path + limit_req_status (ETH-11)
 #
-# ── http context: messaging read-surface rate zone (MSG-4 / MSG-FIX-1 F4) ──
-# Deployed on the hub as /etc/nginx/conf.d/aitbc-messaging-limits.conf
-# (applied 16 Oct 2026). The /rpc/messaging/, /rpc/contracts/messaging/ and
-# /explorer-api/api/messages* locations above all draw from this one bucket.
-#
-# limit_req_zone $binary_remote_addr zone=messaging_rpc:10m rate=5r/s;
-#
-# ── http context: explorer read-API rate zone (PI-EX-001 / #1176) ──
-# Deployed on the hub as /etc/nginx/conf.d/aitbc-explorer-limits.conf
-# (applied 6 Nov 2026). Covers the generic /explorer-api/ location; the
-# three /api/messages* exact locations keep their own messaging_rpc zone.
-#
-# limit_req_zone $binary_remote_addr zone=explorer_api:10m rate=10r/s;
-# proxy_cache_path /var/cache/nginx/exchange-api levels=1:2
-#                  keys_zone=exchange_api_cache:10m max_size=50m inactive=60s;
-#
-# ── http context: public mutating-surface rate zones (#1875 F5) ──
-# The zones above only covered messaging/explorer/exchange/csp. Every other
-# public proxy location was unlimited at the edge, and the in-app limiters
-# are per-worker (aitbc-blockchain-rpc runs --workers 2), so the effective
-# budget was N x configured. Deployed on the hub as
-# /etc/nginx/conf.d/aitbc-public-limits.conf. Keys are $binary_remote_addr
-# AFTER realip resolution — the real client, not a spoofable header.
-#
-#   aitbc_api   — REST mutating surfaces: /api/, /c/, coordinator /v1/*
-#                 (jobs, payments, miners, monitoring, reputation), the
-#                 agent-coordinator /v1/ family regex, /v1/exchange/*,
-#                 /v1/market/*, public /v1/bridge/*, /exchange/v1/*.
-#   aitbc_rpc   — /rpc/ catch-all + /rpc/escrow/ (the WS endpoints and the
-#                 messaging locations keep their own zones/are long-lived).
-#   aitbc_agent — agent-coordinator namespaces (/agent/api/v1/*, /agent/v1/*,
-#                 /agent/(messages|auth|keys|workflows|coin-requests|ws),
-#                 /api/v1/agent/*): chatty by design, so the loosest zone.
-#   aitbc_edge  — expensive/auxiliary proxies: /pool-hub/, /ollama/, /hermes/.
-#
-# limit_req_zone $binary_remote_addr zone=aitbc_api:10m rate=10r/s;
-# limit_req_zone $binary_remote_addr zone=aitbc_rpc:10m rate=10r/s;
-# limit_req_zone $binary_remote_addr zone=aitbc_agent:10m rate=20r/s;
-# limit_req_zone $binary_remote_addr zone=aitbc_edge:1m rate=5r/s;
+# install-nginx-node.sh installs them into /etc/nginx/conf.d before the
+# site — that is what makes `nginx -t` pass on this example (#4144).
+# On the deployed hub they already live at those conf.d paths.

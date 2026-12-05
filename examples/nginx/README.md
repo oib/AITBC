@@ -41,6 +41,20 @@ configured in `aitbc-frontend.env` (`FRONTEND_NGINX_MODE`).
    `/etc/nginx/conf.d/websocket-upgrade.conf` (snippet is in each example's
    header comment).
 
+## Container vhost install
+
+`nginx-aitbc.conf.example` is an http-context fragment — it references
+`limit_req` zones and a `proxy_cache_path` it cannot define itself, so it
+fails `nginx -t` standalone. The required http-context snippets ship as
+real files in `conf.d/` (`aitbc-public-limits`, `aitbc-messaging-limits`,
+`aitbc-explorer-limits`, `aitbc-exchange-api`).
+
+`scripts/setup/install-nginx-node.sh` installs those snippets into
+`/etc/nginx/conf.d` **before** the site and runs `nginx -t` on the
+combined config — use it rather than copying the example by hand. If you
+do install manually, put the `conf.d/*.conf` files in place first or
+`nginx -t` fails on the unknown zones.
+
 ## Sanitization
 
 These examples are scrubbed for the public repo: replace `YOUR_DOMAIN` and

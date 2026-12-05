@@ -13,13 +13,19 @@ NGINX_CONF_SRC="$AITBC_DIR/examples/nginx/nginx-aitbc.conf.example"
 NGINX_SITES_AVAILABLE="${NGINX_SITES_AVAILABLE:-/etc/nginx/sites-available/aitbc}"
 NGINX_SITES_ENABLED="${NGINX_SITES_ENABLED:-/etc/nginx/sites-enabled/aitbc}"
 NGINX_OVERRIDE="${NGINX_OVERRIDE:-/etc/nginx/conf.d/aitbc-hostname.conf}"
+# #4144: the vhost references http-context names (limit_req zones,
+# proxy_cache_path) that an http fragment cannot define — they ship as
+# real snippets in examples/nginx/conf.d/ and must be installed BEFORE
+# the site is tested, or `nginx -t` fails on unknown zones.
+NGINX_CONF_D="${NGINX_CONF_D:-/etc/nginx/conf.d}"
+NGINX_SNIPPETS_SRC="${NGINX_SNIPPETS_SRC:-$AITBC_DIR/examples/nginx/conf.d}"
 NGINX_BIN="${NGINX_BIN:-nginx}"
 NGINX_RELOAD="${NGINX_RELOAD:-1}"
 # writes to real /etc paths go through sudo so the script works run
 # unprivileged too; scratch paths in rehearsals skip it.
 SUDO=""
-case "$NGINX_SITES_AVAILABLE" in
-    /etc/*) SUDO="sudo -n" ;;
+case "${NGINX_SITES_AVAILABLE}:${NGINX_CONF_D}" in
+    */etc/*) SUDO="sudo -n" ;;
 esac
 
 # Detect node identity
@@ -52,13 +58,21 @@ TMP_WRAPPER="$(mktemp)"
 trap 'rm -f "$TMP_CONF" "$TMP_WRAPPER"' EXIT
 sed "s/server_name _;/server_name ${SERVER_NAME};/" "$NGINX_CONF_SRC" > "$TMP_CONF"
 
-# A site fragment needs an http{} context to be testable — wrap it.
+# A site fragment needs an http{} context to be testable — wrap it, with
+# the conf.d snippets first so the zones they define exist before the
+# server blocks that reference them (mirrors nginx.conf's include order).
 cat > "$TMP_WRAPPER" <<OVREND
 events {}
 http {
+    include ${NGINX_CONF_D}/aitbc-*.conf;
     include ${TMP_CONF};
 }
 OVREND
+
+# Install the http-context snippets first — the wrapper test below (and
+# the live config afterwards) fails on unknown zones without them.
+$SUDO mkdir -p "$NGINX_CONF_D"
+$SUDO install -m 0644 "$NGINX_SNIPPETS_SRC"/*.conf "$NGINX_CONF_D/"
 
 "$NGINX_BIN" -t -q -c "$TMP_WRAPPER"
 
