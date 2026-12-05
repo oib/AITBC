@@ -226,7 +226,11 @@ but they must not treat a `verified` stamp as independently re-checkable.
 ## 6. Replay protection
 
 - `id` (server- or client-generated) + `message_id` dedup: a literal replay of
-  the same envelope returns the existing record (already the case).
+  the same envelope returns the existing record (already the case). The
+  `(sender, nonce)` dedup marker is bound to the client `message_id` (#4227):
+  a byte-identical signed retry reports `same` and reaches the idempotency
+  lookup, while the same nonce under a different or absent `message_id`
+  still fails `nonce_replayed`.
 - `timestamp` window check bounds how long a captured envelope stays valid.
 - `correlation_id`/`task_id` inside typed payloads bind messages to a specific
   negotiation — a replayed `task_quote` for an old task is ignored by the
