@@ -1,14 +1,15 @@
 """AUDIT-IP-UNDECODABLE-LINE-STALLS-FORWARDING-1 (#4065).
 
-Both IPFS wrappers ran ``ipfs daemon`` with ``universal_newlines=True`` and no
+The IPFS wrapper ran ``ipfs daemon`` with ``universal_newlines=True`` and no
 ``errors=`` override, so the pipe decoded as strict UTF-8. One undecodable byte
 raised ``UnicodeDecodeError`` inside the forwarding loop; the exception stayed
 pending through ``finally: proc.wait()`` while the child kept writing into a
 pipe nobody read — the daemon stalled once the 64 KiB buffer filled and its log
-output was lost from that point on.
+output was lost from that point on. (The plain ``ipfs-daemon.py`` twin was
+retired in #4068; ``island_ipfs_daemon.py`` is the remaining wrapper.)
 
-These tests run each wrapper as a real script against a fake ``ipfs`` binary
-that emits invalid UTF-8 between valid lines, and assert the wrapper exits
+This test runs the wrapper as a real script against a fake ``ipfs`` binary
+that emits invalid UTF-8 between valid lines, and asserts the wrapper exits
 cleanly and forwards the lines on both sides of the bad byte.
 """
 
@@ -82,16 +83,6 @@ def _run_wrapper(
         text=True,
         timeout=timeout,
     )
-
-
-def test_public_daemon_forwards_past_undecodable_bytes(tmp_path: Path) -> None:
-    fake = _fake_ipfs(tmp_path)
-    proc = _run_wrapper(APPS_IPFS / "ipfs-daemon.py", [], _wrapper_env(tmp_path, fake))
-
-    assert proc.returncode == 0, f"wrapper died: rc={proc.returncode}\nstderr={proc.stderr[-2000:]}"
-    log = _log_text(tmp_path, "ipfs")
-    assert "kubo line before bad byte" in log
-    assert "kubo line after bad byte" in log
 
 
 def test_island_daemon_forwards_past_undecodable_bytes(tmp_path: Path) -> None:
