@@ -430,20 +430,41 @@ class NodeClient:
 
         return stats
 
-    async def backup_chain(self, chain_id: str, backup_path: str) -> dict[str, Any]:
+    def _rpc_surface_url(self, path: str) -> str:
+        """URL for a chain-rpc route on this node's endpoint.
+
+        ``endpoint`` is the node base (``http://host:8202`` or already
+        ``…/rpc``/``…/v1``); the rpc router is always mounted at ``/rpc``.
+        """
+        base = self.config.endpoint.rstrip("/")
+        for suffix in ("/rpc", "/v1"):
+            if base.endswith(suffix):
+                base = base[: -len(suffix)]
+                break
+        return f"{base}/rpc{path}"
+
+    async def backup_chain(
+        self, chain_id: str, backup_path: str, compress: bool = False, verify: bool = False
+    ) -> dict[str, Any]:
         """Backup a chain"""
         if self._client is None:
             raise RuntimeError("Client not initialized")
+        # /api/* is the (unbuilt) admin surface; the chain rpc serves the
+        # same operation at /rpc/chains/<id>/backup (#4126).
+        if _endpoint_has_api_surface(self.config.endpoint):
+            url = f"{self.config.endpoint}/api/chains/{chain_id}/backup"
+            payload: dict[str, Any] = {"backup_path": backup_path}
+        else:
+            url = self._rpc_surface_url(f"/chains/{chain_id}/backup")
+            payload = {"backup_path": backup_path, "compress": compress, "verify": verify}
         try:
-            response = await self._client.post(
-                f"{self.config.endpoint}/api/chains/{chain_id}/backup", json={"backup_path": backup_path}
-            )
+            response = await self._client.post(url, json=payload)
             if response.status_code == 200:
                 return response.json()  # type: ignore[no-any-return]
             if response.status_code == 404:
                 raise RuntimeError(
                     f"node {self.config.id} does not implement chain backup "
-                    f"(POST {self.config.endpoint}/api/chains/{chain_id}/backup -> 404); "
+                    f"(POST {url} -> 404); "
                     "use scripts/maintenance/aitbc-backup.sh on the node instead"
                 )
             raise RuntimeError(f"Chain backup failed: {response.status_code}")
@@ -462,21 +483,23 @@ class NodeClient:
             logger.info("Mock backed up chain %s to %s", chain_id, backup_info["backup_file"])
             return backup_info
 
-    async def restore_chain(self, backup_file: str, chain_id: str | None = None) -> dict[str, Any]:
+    async def restore_chain(self, backup_file: str, chain_id: str | None = None, verify: bool = False) -> dict[str, Any]:
         """Restore a chain from backup"""
         if self._client is None:
             raise RuntimeError("Client not initialized")
+        if _endpoint_has_api_surface(self.config.endpoint):
+            url = f"{self.config.endpoint}/api/chains/restore"
+        else:
+            url = self._rpc_surface_url("/chains/restore")
         try:
             response = await self._client.post(
-                f"{self.config.endpoint}/api/chains/restore", json={"backup_file": backup_file, "chain_id": chain_id}
+                url,
+                json={"backup_file": backup_file, "chain_id": chain_id, "verify": verify},
             )
             if response.status_code == 200:
                 return response.json()  # type: ignore[no-any-return]
             if response.status_code == 404:
-                raise RuntimeError(
-                    f"node {self.config.id} does not implement chain restore "
-                    f"(POST {self.config.endpoint}/api/chains/restore -> 404)"
-                )
+                raise RuntimeError(f"node {self.config.id} does not implement chain restore (POST {url} -> 404)")
             raise RuntimeError(f"Chain restore failed: {response.status_code}")
         except _NODE_ERRORS as e:
             if not self._dev_mocks_enabled:
