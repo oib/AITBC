@@ -67,32 +67,26 @@ def _has_received_initial_coins(sender: str, wallet_address: str) -> bool | None
     Returns ``None`` when the ledger cannot be read at all (#1082) — an
     unanswerable lookup must park the request, not wave it through.
 
-    Approved rows count whether or not they carry a transaction hash. The old query required
-    one, which was defensible while this handler was the only way to create a request — it
-    pays microseconds after approving, so there was no window. `/register` is now a second
-    way in and it writes approved rows that stay unexecuted until an operator runs `execute`,
-    and those rows have to count here too or the same wallet collects from both paths.
+    Approved rows count whether or not they carry a transaction hash — but
+    only while unexpired or paid (#4224): the probe now runs the shared
+    ``prior_grant_probe_sql`` so an approved row that expired unpaid stops
+    counting here exactly as it does in ``/register``'s ``has_prior_grant``.
     """
     conn = _agent_db_conn()
     if conn is None:
         return None
     try:
-        from ..services.coin_request_policy import address_spellings
+        from ..services.coin_request_policy import address_spellings, prior_grant_probe_sql
 
         spellings = address_spellings(wallet_address)
-        # The f-string interpolates a run of `?` placeholders, one per spelling -- never a
-        # value. Every address still arrives through the parameter tuple below. sqlite3 has
-        # no way to bind a variable-length IN list, so building the placeholders is the
-        # supported idiom; bandit cannot tell it from string-concatenated SQL.
-        placeholders = ",".join("?" * len(spellings))
+        now_iso = datetime.now(UTC).replace(tzinfo=None).isoformat()
         cursor = conn.execute(
-            "SELECT COUNT(*) FROM coin_requests WHERE status IN ('APPROVED') "  # nosec
-            f"AND (sender = ? OR lower(wallet_address) IN ({placeholders}))",
-            (sender, *spellings),
+            prior_grant_probe_sql(len(spellings)),  # static SQL shape, param tuple
+            (now_iso, sender, *spellings),
         )
-        count = cursor.fetchone()[0]
+        found = cursor.fetchone() is not None
         conn.close()
-        return bool(count > 0)
+        return found
     except _OPS_ERRORS as e:
         logger.warning("Could not query coin_requests DB: %s", e)
         return None
@@ -383,11 +377,13 @@ def _budgeted_claim_coin_request(
                 # as the budget reads, so a loser of the race cannot slip a
                 # grant between check and insert.
                 spellings = policy.address_spellings(wallet_address)
-                placeholders = ",".join("?" * len(spellings))
+                # #4224: the same shared prior-grant probe /register uses —
+                # approved AND (unexpired OR paid); expired-unpaid rows no
+                # longer read as "already granted".
+                now_iso = datetime.now(UTC).replace(tzinfo=None).isoformat()
                 exists = conn.execute(
-                    "SELECT 1 FROM coin_requests WHERE status = 'APPROVED' "  # nosec
-                    f"AND (sender = ? OR lower(wallet_address) IN ({placeholders})) LIMIT 1",
-                    (sender, *spellings),
+                    policy.prior_grant_probe_sql(len(spellings)),  # nosec
+                    (now_iso, sender, *spellings),
                 ).fetchone()
                 if exists is not None:
                     conn.execute("ROLLBACK")
