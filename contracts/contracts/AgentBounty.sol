@@ -114,16 +114,15 @@ contract AgentBounty is Ownable, ReentrancyGuard, Pausable {
     // submission and the bounty sits in VERIFIED until claimBountyPayout
     // or a dispute resolves it.
     mapping(uint256 => uint256) public payoutChallengeDeadline;
-    // #4220: challenge deadlines are measured in UNPAUSED time — pause()
-    // blocks disputeSubmission but used to let the deadline keep running,
-    // so a long pause could end the 24 h dispute window and leave the
-    // winner claimable the moment the contract unpaused. Each armed
-    // deadline records totalPausedSeconds at arming time; the effective
-    // deadline is deadline + (totalPausedSeconds - base), i.e. extended by
-    // exactly the pause time accrued while the window was open.
-    mapping(uint256 => uint256) private payoutChallengePausedBase;
-    uint256 public totalPausedSeconds;
-    uint256 private _pausedAt;
+    // #4220: wall-clock deadlines keep running while the contract is
+    // paused, but disputeSubmission/claimBountyPayout are whenNotPaused —
+    // a pause longer than the remaining challenge window ended
+    // disputability silently and the winner became claimable the moment
+    // the contract unpaused. Track cumulative paused time plus a per-
+    // payout baseline so the challenge window measures unpaused time.
+    uint256 public totalPausedDuration;
+    uint256 public pauseStartedAt;
+    mapping(uint256 => uint256) public payoutPausedBaseline;
     // Verifiers allowed to settle submissions: the owner and any address the
     // owner authorizes (e.g. the BountyIntegration contract).
     mapping(address => bool) public authorizedVerifiers;
@@ -466,7 +465,7 @@ contract AgentBounty is Ownable, ReentrancyGuard, Pausable {
                     "Bounty not completable"
                 );
                 payoutChallengeDeadline[_submissionId] = block.timestamp + challengePeriod;
-                payoutChallengePausedBase[_submissionId] = totalPausedSeconds;
+                payoutPausedBaseline[_submissionId] = _pausedSeconds();
                 _setBountyStatus(bounty, BountyStatus.VERIFIED);
                 emit BountyPayoutPending(_bountyId, _submissionId, payoutChallengeDeadline[_submissionId]);
             }
@@ -514,10 +513,10 @@ contract AgentBounty is Ownable, ReentrancyGuard, Pausable {
         // payout (bounty VERIFIED) is disputable until its challenge
         // deadline; a verified sub-threshold submission on an still-open
         // bounty keeps the legacy 24 h window from submission time.
-        uint256 challengeDeadline = _effectiveChallengeDeadline(_submissionId);
+        uint256 challengeDeadline = payoutChallengeDeadline[_submissionId];
         if (challengeDeadline != 0) {
             require(bounty.status == BountyStatus.VERIFIED, "Bounty not disputable");
-            require(block.timestamp <= challengeDeadline, "Challenge period over");
+            require(block.timestamp <= _effectiveChallengeDeadline(_submissionId), "Challenge period over");
         } else {
             require(bounty.status == BountyStatus.ACTIVE, "Bounty not disputable");
             require(block.timestamp - submission.submissionTime <= 86400, "Dispute window expired"); // 24 hours
@@ -564,7 +563,7 @@ contract AgentBounty is Ownable, ReentrancyGuard, Pausable {
             submission.status = SubmissionStatus.REJECTED;
             _freeSubmissionSlot(bounty, submission);
             delete payoutChallengeDeadline[_submissionId];
-            delete payoutChallengePausedBase[_submissionId];
+            delete payoutPausedBaseline[_submissionId];
             _setBountyStatus(bounty, BountyStatus.ACTIVE);
 
             // Return dispute fee to the recorded disputer — the owner who
@@ -596,7 +595,7 @@ contract AgentBounty is Ownable, ReentrancyGuard, Pausable {
                 _setBountyStatus(bounty, BountyStatus.VERIFIED);
             } else if (submission.accuracy >= bounty.minAccuracy) {
                 payoutChallengeDeadline[_submissionId] = block.timestamp + challengePeriod;
-                payoutChallengePausedBase[_submissionId] = totalPausedSeconds;
+                payoutPausedBaseline[_submissionId] = _pausedSeconds();
                 _setBountyStatus(bounty, BountyStatus.VERIFIED);
                 emit BountyPayoutPending(_bountyId, _submissionId, payoutChallengeDeadline[_submissionId]);
             } else {
@@ -630,7 +629,7 @@ contract AgentBounty is Ownable, ReentrancyGuard, Pausable {
         require(block.timestamp >= claimableAt, "Challenge period not over");
 
         delete payoutChallengeDeadline[_submissionId];
-        delete payoutChallengePausedBase[_submissionId];
+        delete payoutPausedBaseline[_submissionId];
         _completeBounty(_bountyId, _submissionId);
     }
 
@@ -1023,33 +1022,44 @@ contract AgentBounty is Ownable, ReentrancyGuard, Pausable {
      * so a pause can never trap creator refunds or in-flight dispute escrow.
      */
     function pause() external onlyOwner {
-        _pausedAt = block.timestamp;
         _pause();
+    }
+
+    /// @dev Wall-clock seconds the contract has spent paused, including a
+    ///      pause in progress right now (#4220).
+    function _pausedSeconds() internal view returns (uint256) {
+        return totalPausedDuration + (paused() ? block.timestamp - pauseStartedAt : 0);
+    }
+
+    /// @dev The stored deadline is wall-clock (arm time + challengePeriod);
+    ///      this adds the paused time accrued AFTER the payout was armed —
+    ///      the baseline pins _pausedSeconds() at arm time so pauses that
+    ///      predate the payout (or overlap its arming inside a pause, via
+    ///      the unpaused resolveDispute path) do not extend it.
+    function _effectiveChallengeDeadline(uint256 _submissionId) internal view returns (uint256) {
+        uint256 deadline = payoutChallengeDeadline[_submissionId];
+        if (deadline == 0) return 0;
+        return deadline + (_pausedSeconds() - payoutPausedBaseline[_submissionId]);
+    }
+
+    function _pause() internal override {
+        pauseStartedAt = block.timestamp;
+        super._pause();
+    }
+
+    function _unpause() internal override {
+        if (pauseStartedAt != 0) {
+            totalPausedDuration += block.timestamp - pauseStartedAt;
+            pauseStartedAt = 0;
+        }
+        super._unpause();
     }
 
     /**
      * @dev Unpause function
      */
     function unpause() external onlyOwner {
-        // #4220: accrue the paused span so live challenge deadlines can be
-        // extended by exactly the time disputes were frozen.
-        totalPausedSeconds += block.timestamp - _pausedAt;
         _unpause();
-    }
-
-    /**
-     * @dev #4220: the challenge deadline extended by pause time accrued
-     * since the payout was armed. Deadlines armed before any pause carry
-     * base 0 == totalPausedSeconds, so they are unaffected by earlier
-     * pauses; a deadline armed mid-history extends only by pauses that
-     * happened while its window was open.
-     */
-    function _effectiveChallengeDeadline(uint256 _submissionId) internal view returns (uint256) {
-        uint256 deadline = payoutChallengeDeadline[_submissionId];
-        if (deadline == 0) {
-            return 0;
-        }
-        return deadline + (totalPausedSeconds - payoutChallengePausedBase[_submissionId]);
     }
 
     /**
