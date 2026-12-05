@@ -177,14 +177,19 @@ signing; nothing sent).
 
 ### Step 5: Ratings (expected-refusal)
 
-`rate` on an unknown service id is refused by the market with a 404 —
-`--rating`, `--comment`, `--reviewer-id` and `--market-url` ride along:
+`rate` signs the review with the resolved market wallet — since #2508 the
+reviewer is always the signing wallet's address and `--reviewer-id` no
+longer exists. The wallet-gate refusal is free; the market-side 404 needs
+a real signature, so it is gated, not played:
 
 ```bash
-aitbc market rate --service-id nosuch-mo1 --rating 3 --comment 'mo1 probe' --reviewer-id mo1 --market-url https://hub.example.net
+aitbc market --wallet nosuch-mo1 rate --service-id nosuch-mo1 --rating 3 --comment 'mo1 probe' --market-url https://hub.example.net
 ```
 
-**Expected output:** `No such service: nosuch-mo1` (exit 1).
+**Expected output:** `Wallet 'nosuch-mo1' not found as a file wallet.`
+(exit 4 — nothing signed or sent). With a signable wallet the market
+still answers `No such service: nosuch-mo1` for an unknown service id —
+that leg requires a funded wallet and is out of scope for this sweep.
 
 ```bash
 aitbc market ratings --service-id nosuch-mo1 --limit 5 --offset 0 --market-url https://hub.example.net
@@ -451,7 +456,7 @@ have committed, so check job/payment state before retrying:
 | exit class | options |
 |---|---|
 | ok (exit 0) | `list` `--provider`/`--status`/`--sort`/`--mine`/`--output`/`--format`, `match`/`providers` `--output`/`--format`, `offer-list` `--service-type`/`--status`/`--output`/`--format` (bare-array shape accepted since #543), `exchange list-deposits` `--status`/`--limit`, `exchange withdraw-eth` `--address` (cancelled at prompt) |
-| expected-refusal exit 1 | `payment` `--job-id`/`--payment-id` (403/404), `rate`/`ratings` `--market-url` + `--comment`/`--reviewer-id`/`--rating`/`--limit`/`--offset` (404), `sync-ratings` `--limit` (conn refused), `download` `--access-key`/`--cid`/`--output-path`/`--wait`/`--output`/`--format`, `cancel` `--reason`/`--output`/`--format` (404), `exchange deposit-eth` `--ait-address`/`--bridge-address`/`--gas` (invalid address), `offer`/`offer-disable` flags (SHOP_WALLET_ADDRESS abort), `hermes`/`run`/`process`/`transcribe`/`host` flag families (offer not found), `escrow refund` `--reason` (coordinator miss + rpc 503/403), `gpu quote`/`buy`/`release`/`status`/`refund --wallet-path` |
+| expected-refusal exit 1 | `payment` `--job-id`/`--payment-id` (403/404), `ratings` `--market-url` + `--limit`/`--offset` (404), `sync-ratings` `--limit` (conn refused), `download` `--access-key`/`--cid`/`--output-path`/`--wait`/`--output`/`--format`, `cancel` `--reason`/`--output`/`--format` (404), `exchange deposit-eth` `--ait-address`/`--bridge-address`/`--gas` (invalid address), `offer`/`offer-disable` flags (SHOP_WALLET_ADDRESS abort), `rate` `--wallet nosuch-mo1` wallet-gate (exit 4, #2508 wallet-signed reviewer), `hermes`/`run`/`process`/`transcribe`/`host` flag families (offer not found), `escrow refund` `--reason` (coordinator miss + rpc 503/403), `gpu quote`/`buy`/`release`/`status`/`refund --wallet-path` |
 | expected-refusal exit 4 (wallet not found) | `gpu refund` `--wallet`/`--reason`/`--yes`/`--json-output`, group `--wallet` on `offer`/`offer-disable`/`deposit-eth` |
 | 🔒 by design | `market`/`gpu buy`/`gpu refund` `--password`, `--password-file`, `--password-stdin`, exchange `--password-*` — never placed in docs |
 
