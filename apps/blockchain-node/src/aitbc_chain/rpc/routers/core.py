@@ -42,7 +42,7 @@ from ..chains import (
     stop_chain,
 )
 from ..gossip import GetLogsRequest, GetLogsResponse, get_logs
-from ..sync import export_chain, force_sync, get_sync_config, import_chain
+from ..sync import export_chain, export_chain_ndjson, force_sync, get_sync_config, import_chain
 from ..escrow_routes import verify_rpc_api_key, verify_rpc_export_key
 from ..transactions import (
     TransactionRequest,
@@ -559,6 +559,19 @@ def reconcile_balance_route(request: Request, address: str, chain_id: str | None
 def export_chain_route(request: Request, chain_id: str | None = None) -> Any:
     """Export full chain state as JSON for manual synchronization"""
     return export_chain(request, chain_id)
+
+
+# NDJSON sibling of /export-chain: force_sync prefers it so large chains
+# never materialize as one parsed object graph inside the worker (#4075).
+@router.get(
+    "/export-chain-stream",
+    summary="Export full chain state as NDJSON",
+    dependencies=[Depends(verify_rpc_export_key)],
+)
+@rate_limit(rate=200, per=60)
+def export_chain_stream_route(request: Request, chain_id: str | None = None) -> Any:
+    """Stream chain state as newline-delimited JSON rows"""
+    return export_chain_ndjson(request, chain_id)
 
 
 @router.post("/import-chain", summary="Import chain state", dependencies=[Depends(verify_rpc_api_key)])

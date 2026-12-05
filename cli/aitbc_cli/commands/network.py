@@ -715,18 +715,52 @@ def set_sync_source(ctx: click.Context, sync_url: str, env_file: str, restart: b
     }
 
     if restart:
-        services = ["aitbc-blockchain-node", "aitbc-blockchain-p2p", "aitbc-blockchain-rpc"]
+        result.update(_restart_blockchain_services())
+
+    output(result, ctx.obj.get("output_format", "table"), title="Sync Source Updated")
+
+
+def _restart_blockchain_services() -> dict[str, Any]:
+    """Restart each blockchain unit independently (#4075).
+
+    A single ``systemctl restart a b c`` fails wholesale when any unit is
+    absent (e.g. aitbc-blockchain-p2p is not installed on every deployment),
+    reporting an error even though the units that do exist restarted fine.
+    Units are probed via LoadState first; absent ones are skipped, and
+    per-unit restart failures are reported by name.
+    """
+    services = ["aitbc-blockchain-node", "aitbc-blockchain-p2p", "aitbc-blockchain-rpc"]
+    restarted: list[str] = []
+    skipped: list[str] = []
+    failures: dict[str, str] = {}
+    for service in services:
+        probe = subprocess.run(
+            ["systemctl", "show", "-p", "LoadState", "--value", service],
+            capture_output=True,
+            text=True,
+        )
+        if probe.returncode != 0 or (probe.stdout or "").strip() != "loaded":
+            skipped.append(service)
+            continue
         try:
             subprocess.run(
-                ["systemctl", "restart", *services],
+                ["systemctl", "restart", service],
                 check=True,
                 capture_output=True,
                 text=True,
             )
-            result["services_restarted"] = services
-            result["status"] = "ok"
+            restarted.append(service)
         except subprocess.CalledProcessError as exc:
-            result["status"] = "error"
-            result["error"] = f"systemctl restart failed: {exc.stderr}"
-
-    output(result, ctx.obj.get("output_format", "table"), title="Sync Source Updated")
+            failures[service] = (exc.stderr or "").strip() or f"exit {exc.returncode}"
+    result: dict[str, Any] = {"services_restarted": restarted}
+    if skipped:
+        result["services_skipped"] = skipped
+    if failures:
+        result["status"] = "error"
+        result["error"] = failures
+    elif restarted:
+        result["status"] = "ok"
+    else:
+        result["status"] = "error"
+        result["error"] = "no blockchain services are installed on this host"
+    return result

@@ -1615,6 +1615,13 @@
           ]
         },
         {
+          "public": "/api/v2/chain/rpc/export-chain-stream",
+          "upstream": "/rpc/export-chain-stream",
+          "methods": [
+            "GET"
+          ]
+        },
+        {
           "public": "/api/v2/chain/rpc/force-sync",
           "upstream": "/rpc/force-sync",
           "methods": [
@@ -2935,6 +2942,13 @@
         {
           "public": "/api/v2/chain/v1/export-chain",
           "upstream": "/v1/export-chain",
+          "methods": [
+            "GET"
+          ]
+        },
+        {
+          "public": "/api/v2/chain/v1/export-chain-stream",
+          "upstream": "/v1/export-chain-stream",
           "methods": [
             "GET"
           ]
