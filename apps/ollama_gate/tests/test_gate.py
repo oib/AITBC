@@ -678,3 +678,130 @@ def test_oversized_final_object_still_bills() -> None:
     )
     report.assert_awaited_once()
     assert report.await_args.args[1]["eval_count"] == 9
+
+
+# ── #4040: slot release must survive client cancellation ──────────────────
+
+
+def _cancel_req(job_id: str) -> SimpleNamespace:
+    async def _body():
+        yield b'{"model":"m","prompt":"p"}'
+
+    return SimpleNamespace(
+        headers={"X-Access-Key": "k", "X-Access-Secret": "s", "X-Job-Id": job_id},
+        stream=_body,
+    )
+
+
+class _TwoChunkUpstream:
+    status_code = 200
+    headers = {"content-type": "application/x-ndjson"}
+
+    async def aiter_bytes(self):
+        yield b'{"response":"one"}\n'
+        yield b'{"response":"two"}\n'
+
+    async def aclose(self):
+        pass
+
+
+def test_stream_aclose_releases_slot_and_marker() -> None:
+    """#4040: closing the body mid-stream (client went away) must still run
+    release() — before the fix a cancel inside the finally leaked the
+    semaphore slot and the per-job marker until restart."""
+    report = AsyncMock(return_value=True)
+
+    async def _run():
+        gate._inflight_jobs.discard("job-CXL")
+        with (
+            patch.object(gate._client, "send", AsyncMock(return_value=_TwoChunkUpstream())),
+            patch.object(gate, "report_request_billing", report),
+        ):
+            resp = await gate._dispatch_gated(_cancel_req("job-CXL"), "/api/generate", {"job_id": "job-CXL", "model": "m"})
+            assert isinstance(resp, StreamingResponse)
+            gen = resp.body_iterator
+            await gen.__anext__()  # first chunk delivered, stream still open
+            assert "job-CXL" in gate._inflight_jobs
+            await gen.aclose()  # client disconnect
+        assert "job-CXL" not in gate._inflight_jobs
+        assert "job-CXL" not in gate._job_acquired
+        assert gate._inflight._value == gate._inflight._initial_value
+        # Billing still landed for the partially delivered stream.
+        report.assert_awaited_once()
+
+    try:
+        asyncio.run(_run())
+    finally:
+        gate._inflight_jobs.discard("job-CXL")
+        gate._job_acquired.pop("job-CXL", None)
+
+
+def test_cancelled_consumer_still_releases_slot() -> None:
+    """#4040: a hard task cancellation (not a clean aclose) mid-stream must
+    not leak the slot either — release() is in an unconditional outer
+    finally and the billing report is shielded."""
+    report = AsyncMock(return_value=True)
+
+    async def _run():
+        gate._inflight_jobs.discard("job-HARD")
+        with (
+            patch.object(gate._client, "send", AsyncMock(return_value=_TwoChunkUpstream())),
+            patch.object(gate, "report_request_billing", report),
+        ):
+            resp = await gate._dispatch_gated(_cancel_req("job-HARD"), "/api/generate", {"job_id": "job-HARD", "model": "m"})
+            assert isinstance(resp, StreamingResponse)
+
+            async def _consume():
+                async for _ in resp.body_iterator:
+                    pass
+
+            consumer = asyncio.ensure_future(_consume())
+            await asyncio.sleep(0)
+            consumer.cancel()
+            try:
+                await consumer
+            except asyncio.CancelledError:
+                pass
+            # Let any detached billing task finish.
+            await asyncio.sleep(0)
+            await asyncio.sleep(0)
+        assert "job-HARD" not in gate._inflight_jobs
+        assert gate._inflight._value == gate._inflight._initial_value
+
+    try:
+        asyncio.run(_run())
+    finally:
+        gate._inflight_jobs.discard("job-HARD")
+        gate._job_acquired.pop("job-HARD", None)
+
+
+def test_reaper_evicts_stale_slot_and_marker() -> None:
+    """#4040: a slot+marker pair older than OLLAMA_GATE_SLOT_TIMEOUT is
+    reaped on the next dispatch — the leak cannot persist until restart."""
+    import time as _time
+
+    async def _run():
+        # Simulate a leaked pair: marker + acquired timestamp + held slot.
+        gate._inflight_jobs.add("job-OLD")
+        gate._job_acquired["job-OLD"] = _time.monotonic() - (gate._STALE_SLOT_SECONDS + 1)
+        gate._inflight.acquire()
+        assert gate._inflight._value == gate._inflight._initial_value - 1
+
+        with (
+            patch.object(gate._client, "send", AsyncMock(return_value=_TwoChunkUpstream())),
+            patch.object(gate, "report_request_billing", AsyncMock(return_value=True)),
+        ):
+            resp = await gate._dispatch_gated(_cancel_req("job-NEW"), "/api/generate", {"job_id": "job-NEW", "model": "m"})
+            assert isinstance(resp, StreamingResponse)
+            _ = b"".join([c async for c in resp.body_iterator])
+        assert "job-OLD" not in gate._inflight_jobs
+        assert "job-OLD" not in gate._job_acquired
+        assert gate._inflight._value == gate._inflight._initial_value
+
+    try:
+        asyncio.run(_run())
+    finally:
+        gate._inflight_jobs.discard("job-OLD")
+        gate._inflight_jobs.discard("job-NEW")
+        gate._job_acquired.pop("job-OLD", None)
+        gate._job_acquired.pop("job-NEW", None)
