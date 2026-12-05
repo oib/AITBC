@@ -34,8 +34,11 @@ def _make_chain_db(data_dir: Path, chain_id: str, blocks: int = 3) -> Path:
     db.parent.mkdir(parents=True, exist_ok=True)
     conn = sqlite3.connect(db)
     try:
-        conn.execute('CREATE TABLE "block" (height INTEGER PRIMARY KEY, hash TEXT)')
-        conn.executemany('INSERT INTO "block" (height, hash) VALUES (?, ?)', [(i, f"h{i}") for i in range(blocks)])
+        conn.execute('CREATE TABLE "block" (height INTEGER PRIMARY KEY, chain_id TEXT, hash TEXT)')
+        conn.executemany(
+            'INSERT INTO "block" (height, chain_id, hash) VALUES (?, ?, ?)',
+            [(i, chain_id, f"h{i}") for i in range(blocks)],
+        )
         conn.commit()
     finally:
         conn.close()
@@ -94,11 +97,14 @@ class TestRestore:
     def test_restore_roundtrip(self, data_dir: Path, tmp_path: Path):
         src_db = _make_chain_db(data_dir, "cb-src-4126", blocks=7)
         backup = backup_chain_db("cb-src-4126", ChainBackupRequest(backup_path=str(tmp_path)))
-        result = restore_chain_db(ChainRestoreRequest(backup_file=backup["backup_file"], chain_id="cb-dst-4126", verify=True))
-        assert result["chain_id"] == "cb-dst-4126"
+        # #4200: the artifact's rows carry the source chain_id, so the
+        # restore target must be that same chain — cross-chain restores are
+        # refused unless allow_foreign is set.
+        result = restore_chain_db(ChainRestoreRequest(backup_file=backup["backup_file"], chain_id="cb-src-4126", verify=True))
+        assert result["chain_id"] == "cb-src-4126"
         assert result["blocks_restored"] == 7
         assert result["verification_passed"] is True
-        assert _block_count(data_dir / "data" / "cb-dst-4126" / "chain.db") == 7
+        assert _block_count(data_dir / "data" / "cb-src-4126" / "chain.db") == 7
         # Source untouched.
         assert _block_count(src_db) == 7
 
@@ -110,7 +116,8 @@ class TestRestore:
         assert _block_count(data_dir / "data" / "cb-infer-4126" / "chain.db") == 2
 
     def test_restore_infers_from_operator_snapshot_name(self, data_dir: Path, tmp_path: Path):
-        src = _make_chain_db(data_dir, "cb-ops-4126", blocks=4)
+        # #4200: the snapshot's chain must match the chain_id its rows carry.
+        src = _make_chain_db(data_dir, "cb-ops2-4126", blocks=4)
         snap = tmp_path / "chain_cb-ops2-4126_chain.db.gz"
         with src.open("rb") as fin, gzip.open(snap, "wb") as fout:
             fout.write(fin.read())
@@ -185,9 +192,59 @@ class TestRestore:
         gz = tmp_path / "cb-gzr-4201_20261205T000000Z.db.gz"
         with src.open("rb") as fin, gzip.open(gz, "wb") as fout:
             fout.write(fin.read())
-        result = restore_chain_db(ChainRestoreRequest(backup_file=str(gz), chain_id="cb-gzr-dst-4201", verify=True))
+        result = restore_chain_db(ChainRestoreRequest(backup_file=str(gz), chain_id="cb-gzr-4201", verify=True))
         assert result["blocks_restored"] == 3
         assert result["verification_passed"] is True
+
+    # #4200: the artifact must be a backup of THIS chain.
+    def test_restore_refuses_foreign_chain_artifact(self, data_dir: Path, tmp_path: Path):
+        _make_chain_db(data_dir, "cb-other-4200", blocks=5)
+        backup = backup_chain_db("cb-other-4200", ChainBackupRequest(backup_path=str(tmp_path)))
+        with pytest.raises(HTTPException) as exc:
+            restore_chain_db(ChainRestoreRequest(backup_file=backup["backup_file"], chain_id="cb-live-4200"))
+        assert exc.value.status_code == 400
+        assert "different chain_id" in exc.value.detail
+        # The target was never created.
+        assert not (data_dir / "data" / "cb-live-4200" / "chain.db").exists()
+
+    def test_restore_allow_foreign_overrides_and_counts_honestly(self, data_dir: Path, tmp_path: Path):
+        _make_chain_db(data_dir, "cb-other2-4200", blocks=4)
+        backup = backup_chain_db("cb-other2-4200", ChainBackupRequest(backup_path=str(tmp_path)))
+        result = restore_chain_db(
+            ChainRestoreRequest(backup_file=backup["backup_file"], chain_id="cb-live2-4200", allow_foreign=True)
+        )
+        assert result["chain_id"] == "cb-live2-4200"
+        # blocks_restored counts only rows carrying the target chain_id —
+        # the foreign artifact contributes zero.
+        assert result["blocks_restored"] == 0
+
+    def test_restore_refuses_non_chain_sqlite(self, data_dir: Path, tmp_path: Path):
+        stray = tmp_path / "cb-stray-4200_20261205T000000Z.db"
+        conn = sqlite3.connect(stray)
+        try:
+            conn.execute("CREATE TABLE something_else (id INTEGER)")
+            conn.execute("INSERT INTO something_else VALUES (1)")
+            conn.commit()
+        finally:
+            conn.close()
+        with pytest.raises(HTTPException) as exc:
+            restore_chain_db(ChainRestoreRequest(backup_file=str(stray), chain_id="cb-stray-dst-4200"))
+        assert exc.value.status_code == 400
+        assert "not a chain database" in exc.value.detail
+
+    def test_restore_refuses_block_table_without_chain_id(self, data_dir: Path, tmp_path: Path):
+        legacy = tmp_path / "cb-legacy-4200_20261205T000000Z.db"
+        conn = sqlite3.connect(legacy)
+        try:
+            conn.execute('CREATE TABLE "block" (height INTEGER PRIMARY KEY, hash TEXT)')
+            conn.execute('INSERT INTO "block" (height, hash) VALUES (0, "h0")')
+            conn.commit()
+        finally:
+            conn.close()
+        with pytest.raises(HTTPException) as exc:
+            restore_chain_db(ChainRestoreRequest(backup_file=str(legacy), chain_id="cb-legacy-dst-4200"))
+        assert exc.value.status_code == 400
+        assert "no chain_id column" in exc.value.detail
 
 
 class TestArtifactNameParsing:

@@ -27394,6 +27394,11 @@
             "type": "boolean",
             "title": "Force",
             "default": false
+          },
+          "allow_foreign": {
+            "type": "boolean",
+            "title": "Allow Foreign",
+            "default": false
           }
         },
         "type": "object",

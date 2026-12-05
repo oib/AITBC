@@ -151,6 +151,7 @@ class ChainRestoreRequest(BaseModel):
     chain_id: str | None = None  # inferred from the artifact name when omitted
     verify: bool = False  # quick_check the artifact before applying it
     force: bool = False  # override the running-chain refusal (operator escape hatch)
+    allow_foreign: bool = False  # accept an artifact whose blocks carry another chain_id (#4200)
 
 
 def _sha256_file(path: Path) -> str:
@@ -282,16 +283,54 @@ def _materialize_backup(backup_file: str, stage_dir: Path) -> tuple[Path, bool]:
     return src, False
 
 
-def _count_blocks(db_path: Path) -> int | None:
+def _count_blocks(db_path: Path, chain_id: str | None = None) -> int | None:
     try:
         conn = sqlite3.connect(f"file:{db_path}?mode=ro", uri=True)
         try:
-            row = conn.execute('SELECT COUNT(*) FROM "block"').fetchone()
+            if chain_id is None:
+                row = conn.execute('SELECT COUNT(*) FROM "block"').fetchone()
+            else:
+                row = conn.execute('SELECT COUNT(*) FROM "block" WHERE chain_id = ?', (chain_id,)).fetchone()
             return int(row[0]) if row else 0
         finally:
             conn.close()
     except sqlite3.Error:
         return None
+
+
+def _artifact_chain_mismatch(db_path: Path, chain_id: str) -> str | None:
+    """Why *db_path* is not a backup of *chain_id*, or None when it is.
+
+    #4200: restore used to accept any sqlite file — a backup of another
+    chain (or any sqlite DB at all) replaced the target with a 200. The
+    artifact must have a ``block`` table with a ``chain_id`` column and no
+    rows carrying a different chain id. An empty ``block`` table is
+    unverifiable and also refused — ``allow_foreign`` is the override.
+    """
+    try:
+        conn = sqlite3.connect(f"file:{db_path}?mode=ro", uri=True)
+        try:
+            table = conn.execute("SELECT name FROM sqlite_master WHERE type='table' AND name='block'").fetchone()
+            if table is None:
+                return "artifact has no block table — not a chain database"
+            columns = {row[1] for row in conn.execute('PRAGMA table_info("block")')}
+            if "chain_id" not in columns:
+                return "artifact block table has no chain_id column — not a chain database"
+            foreign = conn.execute(
+                'SELECT COUNT(*) FROM "block" WHERE chain_id IS NULL OR chain_id <> ?',
+                (chain_id,),
+            ).fetchone()
+            foreign_count = int(foreign[0]) if foreign else 0
+            if foreign_count:
+                return f"{foreign_count} block rows carry a different chain_id (artifact is not {chain_id!r})"
+            total = conn.execute('SELECT COUNT(*) FROM "block"').fetchone()
+            if not total or int(total[0]) == 0:
+                return "artifact block table is empty — cannot verify it belongs to this chain"
+            return None
+        finally:
+            conn.close()
+    except sqlite3.Error as exc:
+        return f"artifact is not a readable chain database: {exc}"
 
 
 def _assert_restore_allowed(chain_id: str, force: bool) -> None:
@@ -348,6 +387,12 @@ def restore_chain_db(request: ChainRestoreRequest) -> dict[str, Any]:
         raise HTTPException(status_code=400, detail=f"Cannot read backup artifact: {e}") from e
     artifact_ok: bool | None = None
     try:
+        # #4200: the artifact must be a backup of THIS chain — refuse any
+        # sqlite file whose block rows carry a different chain_id (or no
+        # chain schema at all) unless the operator overrides explicitly.
+        mismatch = _artifact_chain_mismatch(plain_src, chain_id)
+        if mismatch and not request.allow_foreign:
+            raise HTTPException(status_code=400, detail=f"Refusing to restore {chain_id!r}: {mismatch}")
         if request.verify:
             artifact_ok = _quick_check(plain_src)
             if not artifact_ok:
@@ -361,7 +406,7 @@ def restore_chain_db(request: ChainRestoreRequest) -> dict[str, Any]:
     finally:
         if is_temp:
             plain_src.unlink(missing_ok=True)
-    blocks = _count_blocks(target)
+    blocks = _count_blocks(target, chain_id)
     _logger.info("Restored chain %s from %s", chain_id, src_path)
     return {
         "chain_id": chain_id,
