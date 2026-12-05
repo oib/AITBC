@@ -1696,7 +1696,9 @@ def force_sync_chain(
     ] = None,
 ) -> str:
     """Force blockchain reorganization to sync with a specified peer."""
-    return _http_write_tool(role, host, "blockchain-rpc", "force-sync", peer_data, dry_run, confirm)
+    # /rpc/force-sync is gated by verify_rpc_api_key — without auth="rpc"
+    # every call 403s (#4156).
+    return _http_write_tool(role, host, "blockchain-rpc", "force-sync", peer_data, dry_run, confirm, auth="rpc")
 
 
 # #2793/#4155: the file forms read a caller-named path on the MCP host — a
