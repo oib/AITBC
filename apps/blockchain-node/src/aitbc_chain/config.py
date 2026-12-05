@@ -666,6 +666,12 @@ class ChainSettings(ConsensusConfig, InfraConfig, BridgeConfig, SyncConfig, Node
         skip-until more than 48h out is almost certainly an operator mistake
         or a leftover from a long-forgotten incident, so the node refuses to
         start rather than run with signature validation off indefinitely.
+
+        #4071: honoring the skip also requires the explicit second flag
+        ``SYNC_VALIDATE_SIGNATURES_ALLOW_SKIP`` — the same two-flag guard as
+        the wallet's ``WALLET_ALLOW_AUTH_DISABLED`` (#3305). A stray env line
+        can no longer drop proposer-signature validation on its own; the
+        node refuses to start and names the missing flag.
         """
         if not self.sync_validate_signatures or not self.sync_validate_signatures_skip_until:
             return self
@@ -693,6 +699,13 @@ class ChainSettings(ConsensusConfig, InfraConfig, BridgeConfig, SyncConfig, Node
             return self
         if datetime.now(UTC) >= skip_until:
             return self
+        if os.getenv("SYNC_VALIDATE_SIGNATURES_ALLOW_SKIP", "").strip().lower() not in ("1", "true", "yes", "on"):
+            raise ValueError(
+                "SYNC_VALIDATE_SIGNATURES_SKIP_UNTIL="
+                f"{self.sync_validate_signatures_skip_until} would disable block proposer signature "
+                "validation; set SYNC_VALIDATE_SIGNATURES_ALLOW_SKIP=1 to confirm — one env line "
+                "must not silently drop signature checks (#4071)"
+            )
         horizon = skip_until - datetime.now(UTC)
         if is_production() and horizon > timedelta(hours=48):
             raise ValueError(
