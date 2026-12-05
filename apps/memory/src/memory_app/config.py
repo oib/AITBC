@@ -66,6 +66,18 @@ class Settings(ServiceSettings):
     # still applies.
     memory_max_blob_owners: int = 256
 
+    # AUDIT-MM-NO-PER-OWNER-QUOTA-STARVES-OTHER-TENANTS-1 (#4080): every
+    # bound above was global — one tenant could fill MEMORY_MAX_TOTAL_BYTES
+    # (64 max-size blobs, under a minute at the rate limit) and, since
+    # #2911 made eviction caller-namespace only, every other tenant's
+    # store answered 507 until the filler's blobs expired (up to the
+    # 7-day TTL). Each owner may now hold at most this share of the blob
+    # count and byte bounds; a co-owned record counts its full
+    # accounted_bytes against every owner's share. 1.0 disables the
+    # per-owner bound (it then equals the global bound).
+    memory_owner_max_blob_share: float = 0.25
+    memory_owner_max_byte_share: float = 0.25
+
     # Optional shared-secret gate (#1682): when set, /store, /retrieve and
     # DELETE require the X-API-Key header (constant-time compare). Unset
     # keeps the previous open behavior — deployments that expose the port

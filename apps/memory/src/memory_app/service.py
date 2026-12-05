@@ -192,6 +192,58 @@ class MemoryStore:
         record["accounted_bytes"] -= share
         self._total_bytes -= share
 
+    @staticmethod
+    def _owner_cap(bound: int, share: float) -> int:
+        """Per-owner bound for #4080: ``bound`` scaled by ``share``.
+
+        Shares outside (0, 1] are treated as 1.0 — a misconfigured env
+        disables the per-owner bound rather than bricking the service.
+        """
+        if not 0.0 < share <= 1.0:
+            share = 1.0
+        return max(1, int(bound * share))
+
+    def _owner_usage(self, owner: str) -> tuple[int, int]:
+        """(accounted bytes, blob count) charged to *owner* (#4080).
+
+        A record counts its full ``accounted_bytes`` against every owner
+        in its owner set — co-ownership never hides usage from the quota.
+        """
+        nbytes = 0
+        blobs = 0
+        for record in self._store.values():
+            if owner in record.get("owners", ()):
+                blobs += 1
+                nbytes += record.get("accounted_bytes", record["size"])
+        return nbytes, blobs
+
+    def _check_owner_quota(self, incoming_bytes: int, owner: str, max_blobs: int, max_bytes: int) -> None:
+        """Refuse *owner*'s write when it would take the tenant past quota (#4080).
+
+        Hard bound, checked before the global bound in ``_make_room``:
+        the incoming write adds one blob to the owner's set, so the blob
+        bound is checked as ``used + 1``. Unlike the global bound there
+        is no self-eviction — a tenant at quota must delete explicitly;
+        its data is never silently LRU-dropped to admit a write it cannot
+        afford. StoreFullError names the quota so the 507 is diagnosable.
+
+        A share of 1.0 (or anything outside (0, 1]) disables that
+        dimension — the per-owner bound then equals the global bound,
+        which the global eviction path already handles.
+        """
+        used_bytes, used_blobs = self._owner_usage(owner)
+        blob_share = settings.memory_owner_max_blob_share
+        if 0.0 < blob_share < 1.0 and used_blobs + 1 > self._owner_cap(max_blobs, blob_share):
+            raise StoreFullError(
+                f"owner quota exceeded for {owner!r} ({used_blobs + 1}/{self._owner_cap(max_blobs, blob_share)} blobs)"
+            )
+        byte_share = settings.memory_owner_max_byte_share
+        if 0.0 < byte_share < 1.0 and used_bytes + incoming_bytes > self._owner_cap(max_bytes, byte_share):
+            raise StoreFullError(
+                f"owner quota exceeded for {owner!r} "
+                f"({used_bytes + incoming_bytes}/{self._owner_cap(max_bytes, byte_share)} bytes)"
+            )
+
     def _make_room(self, incoming_bytes: int, owner: str | None = None) -> None:
         """Ensure capacity for one more blob: TTL sweep, then LRU eviction.
 
@@ -209,6 +261,11 @@ class MemoryStore:
         max_bytes = settings.memory_max_total_bytes
         if incoming_bytes > max_bytes:
             raise StoreFullError(f"blob of {incoming_bytes} bytes exceeds the {max_bytes}-byte store cap")
+        # #4080: the per-owner quota binds before the global bound — one
+        # tenant's fill refuses that tenant (507 naming the quota), never
+        # the others.
+        if owner is not None:
+            self._check_owner_quota(incoming_bytes, owner, max_blobs, max_bytes)
         while self._store and (len(self._store) >= max_blobs or self._total_bytes + incoming_bytes > max_bytes):
             # #2911: evict only the caller's own namespace; when it has
             # nothing evictable the write fails rather than destroying a
@@ -247,6 +304,9 @@ class MemoryStore:
                 f"admitting owner for {record['content_address']} would exceed the "
                 f"{settings.memory_max_total_bytes}-byte store cap"
             )
+        # #4080: the claim charges the record's full accounted_bytes
+        # against the new owner's quota — refuse that tenant alone.
+        self._check_owner_quota(record["accounted_bytes"], owner, settings.memory_max_blobs, settings.memory_max_total_bytes)
         owners.add(owner)
         record["accounted_bytes"] += owner_bytes
         record["last_accessed"] = now
