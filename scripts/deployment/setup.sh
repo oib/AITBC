@@ -1158,7 +1158,10 @@ EOF
     # downloaded by followers without leaking the local fallback URL.
     # Re-run safety: only (re)write these when the operator passed
     # --open-island/--node-id or the key is absent — a bare re-run must not
-    # reset a joined node's hub URL or NODE_ID to localhost/aitbc defaults.
+    # reset a joined node's hub URL or NODE_ID to localhost/shared defaults.
+    # NODE_ID is the hub lease identity (it outranks P2P_NODE_ID), so the
+    # generated per-node P2P_NODE_ID is reused when --node-id is not given —
+    # the old literal "aitbc" made every follower share one hub lease (#4143).
     if [ -n "$OPEN_ISLAND_HUB" ] && [ "$BLOCKCHAIN_MODE" != "hub" ]; then
         set_env_node "DEFAULT_PEER_RPC_URL" "$OPEN_ISLAND_HUB"
     elif ! grep -q "^DEFAULT_PEER_RPC_URL=" ${AITBC_ETC_DIR}/node.env 2>/dev/null; then
@@ -1167,7 +1170,7 @@ EOF
     if [ -n "$NODE_ID" ]; then
         set_env_node "NODE_ID" "$NODE_ID"
     elif ! grep -q "^NODE_ID=" ${AITBC_ETC_DIR}/node.env 2>/dev/null; then
-        set_env_node "NODE_ID" "aitbc"
+        set_env_node "NODE_ID" "$P2P_NODE_ID"
     fi
     if [ -n "$OPEN_ISLAND_HUB" ] && [ "${BLOCKCHAIN_MODE:-follower}" != "hub" ]; then
         set_env_node "ENABLE_BLOCK_PRODUCTION" "false"
@@ -1224,8 +1227,9 @@ EOF
     elif [ -f "${AITBC_ROOT}/examples/node.env.open-island" ]; then
         log "Using pre-configured open-island node.env example as base..."
         cp ${AITBC_ROOT}/examples/node.env.open-island ${AITBC_ETC_DIR}/node.env
-        # Override with unique NODE_ID and p2p_node_id
-        sed -i "s|^NODE_ID=.*|NODE_ID=aitbc|" ${AITBC_ETC_DIR}/node.env
+        # Override with unique NODE_ID and p2p_node_id — NODE_ID is the hub
+        # lease identity and must differ per node, so reuse P2P_NODE_ID.
+        sed -i "s|^NODE_ID=.*|NODE_ID=$P2P_NODE_ID|" ${AITBC_ETC_DIR}/node.env
         sed -i "s|^P2P_NODE_ID=.*|P2P_NODE_ID=$P2P_NODE_ID|" ${AITBC_ETC_DIR}/node.env
         log "Configured node.env from open-island example with unique IDs"
     else
@@ -1235,7 +1239,7 @@ EOF
 # This file contains variables unique to each node - DO NOT share across nodes
 
 # Node Identity
-NODE_ID=aitbc
+NODE_ID=$P2P_NODE_ID
 
 # P2P Configuration
 # P2P node identity (must be unique for each node)
