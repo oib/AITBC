@@ -281,3 +281,53 @@ def test_main_init_failure_exits_nonzero(tmp_path, monkeypatch):
 
     monkeypatch.setattr(daemon.subprocess, "run", _fail)
     assert daemon.main(["--island-id", "ok-island"]) == 1
+def test_run_passes_golog_env(monkeypatch):
+    """#4066: GOLOG_* reaches ipfs CLI children; unrelated vars stay scrubbed."""
+    monkeypatch.setenv("GOLOG_LOG_LEVEL", "debug")
+    monkeypatch.setenv("AITBC_TEST_SECRET", "hunter2")
+    captured = {}
+
+    class _Proc:
+        returncode = 0
+        stdout = ""
+        stderr = ""
+
+    def fake_run(cmd, env=None, check=True, capture_output=True, text=True):
+        captured["env"] = env
+        return _Proc()
+
+    monkeypatch.setattr(daemon.subprocess, "run", fake_run)
+    daemon._run(["ipfs", "version"])
+    env = captured["env"]
+    assert env.get("GOLOG_LOG_LEVEL") == "debug"
+    assert "AITBC_TEST_SECRET" not in env
+
+
+def test_daemon_env_passes_golog(tmp_path, monkeypatch):
+    """#4066: the `ipfs daemon` child gets GOLOG_* from the unit env file —
+    the island daemon's log level is operator-tunable after all."""
+    monkeypatch.setenv("AITBC_DATA_DIR", str(tmp_path))
+    monkeypatch.delenv("ISLAND_SWARM_KEY", raising=False)
+    monkeypatch.setenv("ISLAND_IPFS_HUB", "true")
+    monkeypatch.setenv("GOLOG_LOG_LEVEL", "info")
+    monkeypatch.setattr(daemon, "_init_repo", lambda r: r.mkdir(parents=True, exist_ok=True))
+    monkeypatch.setattr(daemon, "_set_island_config", lambda *a, **k: None)
+    captured = {}
+
+    class _Proc:
+        returncode = 0
+        stdout = []
+
+        def wait(self):
+            return 0
+
+    def fake_popen(cmd, **kwargs):
+        captured["env"] = kwargs.get("env", {})
+        return _Proc()
+
+    monkeypatch.setattr(daemon.subprocess, "Popen", fake_popen)
+    assert daemon.main(["--island-id", "ok-island"]) == 0
+    env = captured["env"]
+    assert env.get("GOLOG_LOG_LEVEL") == "info"
+    assert env.get("IPFS_FORCE_PNET") == "1"
+    assert "AITBC_TEST_SECRET" not in env
