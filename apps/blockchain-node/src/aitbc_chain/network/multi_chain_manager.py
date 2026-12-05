@@ -9,6 +9,7 @@ import fcntl
 import json
 import os
 import re
+import tempfile
 import time
 from collections.abc import Callable
 from dataclasses import dataclass, field
@@ -99,6 +100,12 @@ class ChainInstance:
 # ---------------------------------------------------------------------------
 
 _REGISTRY_FILE_NAME = "multi-chain-registry.json"
+# #4198: the flock must live on a file that is NEVER os.replace'd — the
+# data file itself was locked and then atomically swapped, so two
+# processes could each hold "exclusive" locks on different inodes and lose
+# reservations. The lock file is create-only and persists for the life of
+# the data dir.
+_REGISTRY_LOCK_NAME = "multi-chain-registry.lock"
 _REGISTRY_VERSION = 1
 
 # Registry status strings (ChainStatus values) that mean "someone is or
@@ -223,14 +230,29 @@ class MultiChainManager:
     def _store_registry(self, data: dict[str, Any]) -> None:
         path = self._registry_path()
         path.parent.mkdir(parents=True, exist_ok=True)
-        tmp = path.with_name(path.name + ".tmp")
-        tmp.write_text(json.dumps(data))
-        os.replace(tmp, path)
+        # Unique temp name per writer (#4198): every process used to share
+        # one fixed ``.tmp`` path, so concurrent stores interleaved through
+        # the same file. mkstemp + fsync + os.replace keeps the swap atomic.
+        fd, tmp_name = tempfile.mkstemp(prefix=path.name + ".", suffix=".tmp", dir=path.parent)
+        try:
+            with os.fdopen(fd, "w") as fh:
+                fh.write(json.dumps(data))
+                fh.flush()
+                os.fsync(fh.fileno())
+            os.replace(tmp_name, path)
+        except BaseException:
+            try:
+                os.unlink(tmp_name)
+            except OSError:
+                pass
+            raise
         self._registry_mtime = None
 
     @contextlib.contextmanager
     def _registry_lock(self, exclusive: bool) -> Any:
-        path = self._registry_path()
+        # Lock the stable sidecar, never the data file — os.replace would
+        # swap the inode out from under the flock (#4198).
+        path = self._registry_path().with_name(_REGISTRY_LOCK_NAME)
         path.parent.mkdir(parents=True, exist_ok=True)
         fd = os.open(path, os.O_RDWR | os.O_CREAT, 0o600)
         try:
