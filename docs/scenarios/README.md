@@ -3,8 +3,8 @@
 **Levels**: Beginner (01–20), Intermediate (21–36), Advanced/operator (40–89)
 **Prerequisites**: AITBC CLI (`aitbc`) installed and on `$PATH`
 **Estimated Time**: 10–30 minutes per scenario
-**Last Updated**: 2026-12-03
-**Version**: 1.8
+**Last Updated**: 2026-12-05
+**Version**: 1.9
 
 ## Navigation Path
 
@@ -16,7 +16,7 @@ breadcrumb: Home > Scenarios > Overview
 
 ## What's in this directory
 
-82 live numbered plays plus this index and [_TEMPLATE.md](./_TEMPLATE.md) — **84 markdown files** in `docs/scenarios/`. Each documents **the AITBC software as it actually runs** on the public island (`<hub-node>` ↔ shop `<node2>`). Plays are driven by the real `aitbc` CLI. Python SDK examples are optional extras. Curl, `journalctl`, and `pytest` appear only as **validation** after a CLI step.
+79 live numbered plays plus this index, [PLAYER.md](./PLAYER.md) and [_TEMPLATE.md](./_TEMPLATE.md) — **82 markdown files** in `docs/scenarios/`. Each documents **the AITBC software as it actually runs** on the public island (`<hub-node>` ↔ shop `<node2>`). Plays are driven by the real `aitbc` CLI. Python SDK examples are optional extras. Curl, `journalctl`, and `pytest` appear only as **validation** after a CLI step.
 
 The closed economic loop these plays sit on (tokens → job → GPU → escrow → reputation) is documented in [DESIGN_CYCLE.md](../DESIGN_CYCLE.md). Features that are CLI shells or roadmap items are **not** given scenarios until they join that loop.
 
