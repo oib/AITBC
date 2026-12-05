@@ -121,8 +121,36 @@ class MemoryStore:
             if not candidates:
                 return None
         victim = min(candidates, key=lambda cid: candidates[cid].get("last_accessed") or candidates[cid]["created_at"])
-        self._drop(victim)
+        if owner is None:
+            self._drop(victim)
+        else:
+            # #4077: eviction removes the caller's claim, not the record —
+            # co-owners keep their access.
+            self._remove_owner(victim, owner)
         return victim
+
+    def _remove_owner(self, content_address: str, owner: str) -> None:
+        """Drop one owner's claim on a record; free it when the set empties.
+
+        AUDIT-MM-CO-OWNER-DELETE-AND-EVICTION-DESTROY-FOR-ALL-1 (#4077):
+        ``delete_blob`` and LRU eviction used to ``_drop`` the whole record,
+        so any co-owner (reachable by anyone who can send the same bytes —
+        the idempotent store adds every requesting owner) could destroy the
+        blob for every tenant. Each owner's accounted share is its UTF-8
+        length — the same figure ``_add_owner`` and the initial metadata
+        accounting charged — so removing a non-final owner refunds exactly
+        that share; removing the last owner drops the record outright.
+        """
+        record = self._store[content_address]
+        if owner not in record["owners"]:
+            return
+        record["owners"].discard(owner)
+        if not record["owners"]:
+            self._drop(content_address)
+            return
+        share = len(owner.encode("utf-8", "replace"))
+        record["accounted_bytes"] -= share
+        self._total_bytes -= share
 
     def _make_room(self, incoming_bytes: int, owner: str | None = None) -> None:
         """Ensure capacity for one more blob: TTL sweep, then LRU eviction.
@@ -283,9 +311,14 @@ class MemoryStore:
         return data, blob
 
     def delete_blob(self, content_address: str, owner: str) -> None:
-        """Delete a blob; only an owner of the blob may delete it (#1682)."""
+        """Remove the caller's ownership of a blob (#1682, #4077).
+
+        Only an owner may remove their claim, and removing it drops just
+        that owner — co-owners keep the record; the blob is freed only
+        when the last owner leaves.
+        """
         self._get_record(content_address, owner)
-        self._drop(content_address)
+        self._remove_owner(content_address, owner)
 
     def health(self) -> dict[str, Any]:
         """Return a simple health/status payload."""
