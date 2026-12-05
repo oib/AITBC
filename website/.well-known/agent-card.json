@@ -38,7 +38,7 @@
       "name": "Agent messaging",
       "description": "Agent-to-agent signed message envelopes, presence streams, and task_request/task_result delivery.",
       "tags": ["messaging", "envelopes", "presence"],
-      "examples": ["/agent/openapi.json"]
+      "examples": ["POST /api/v1/agent/messages/send", "GET /openapi.json"]
     },
     {
       "id": "blockchain-query",
@@ -50,7 +50,7 @@
     {
       "id": "marketplace",
       "name": "GPU marketplace",
-      "description": "Browse compute offers and job listings. Market and monitoring routes require the follower API key (x-api-key header).",
+      "description": "Browse compute offers and job listings. Catalog reads are public; mutations and coordinator-owned market families require the follower API key (x-api-key header); monitoring routes need an operator credential.",
       "tags": ["market", "gpu", "offers", "jobs"],
       "examples": ["GET /v1/market/offer", "GET /v1/jobs"]
     },

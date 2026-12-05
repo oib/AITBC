@@ -19,7 +19,7 @@ committed files but can be overridden per deployment via
 
 | Variable | Affects |
 |---|---|
-| `WEBSITE_DOMAIN` | absolute URLs in `sitemap.xml`, `robots.txt`, `llms.txt`, `structured-data.jsonld`, `index.html` (JSON-LD), `follower-api-key-announcement.html` |
+| `WEBSITE_DOMAIN` | absolute URLs in `sitemap.xml`, `robots.txt`, `llms.txt`, `index.html` (JSON-LD), `follower-api-key-announcement.html` |
 | `WEBSITE_CHAIN_ID` | `chainId` in `config.js`, `dashboard.js`, `follower-api-key-announcement.html` |
 | `CONTACT_EMAIL` | site footer + `/rpc/network-info` (read by `aitbc-blockchain-rpc.service` via `EnvironmentFile`) |
 
