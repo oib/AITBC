@@ -844,7 +844,12 @@ def test_removed_secret_params_stay_removed():
         ("aitbc_mcp_cli_tools_generated_trade", "aitbc_trade_lock_escrow"): {"api_key"},
     }
     for (module_name, func_name), removed in gone.items():
-        params = inspect.signature(getattr(importlib.import_module(module_name), func_name)).parameters
+        fn = getattr(importlib.import_module(module_name), func_name, None)
+        if fn is None:
+            # #4177: the generator refuses tools whose required secret option
+            # it must drop — no signature exists to leak the value through.
+            continue
+        params = inspect.signature(fn).parameters
         leaked = removed & set(params)
         assert not leaked, f"{func_name} re-exposes {leaked}"
 

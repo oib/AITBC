@@ -169,6 +169,17 @@ def _leaf_commands():
         yield path, result["command"]
 
 
+_dropped_required_cache: dict[tuple[str, ...], bool] = {}
+
+
+def _dropped_required(path: tuple[str, ...], cmd: click.Command) -> bool:
+    """#4177: commands whose required CLI params the generator drops are not
+    emitted — the parity sweep must skip them like FORCE_SKIP_PATHS."""
+    if path not in _dropped_required_cache:
+        _dropped_required_cache[path] = bool(gen.parse_command(cmd, path)["dropped_required"])
+    return _dropped_required_cache[path]
+
+
 def test_all_cli_options_reachable_in_generated_tools():
     """Every non-excluded CLI flag must be forwarded by its generated tool."""
     tools = _emitted_tools()
@@ -176,7 +187,7 @@ def test_all_cli_options_reachable_in_generated_tools():
     failures: list[str] = []
     covered = 0
     for path, cmd in _leaf_commands():
-        if path in gen.FORCE_SKIP_PATHS or gen.path_to_func_name(path) in existing:
+        if path in gen.FORCE_SKIP_PATHS or gen.path_to_func_name(path) in existing or _dropped_required(path, cmd):
             continue
         tool = tools.get(gen.path_to_func_name(path))
         if tool is None:
