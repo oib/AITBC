@@ -311,6 +311,13 @@ validate_node_env() {
     if [[ -z "$node_id" ]]; then
         error "NODE_ID is not set (checked node.env and blockchain.env)"
         ERRORS=$((ERRORS + 1))
+    elif [[ "$node_id" == "aitbc" || "$node_id" == "aitbc-follower" ]]; then
+        # #4143: NODE_ID is the hub lease identity — the literal defaults
+        # setup.sh used to write (and the template placeholder) are shared
+        # by every node that copies them, collapsing all followers onto one
+        # hub lease. Refuse them; a unique value is required.
+        error "NODE_ID '$node_id' is a shared default/placeholder — set a unique per-node value"
+        ERRORS=$((ERRORS + 1))
     fi
 
     p2p_node_id=$(_env_val_any P2P_NODE_ID p2p_node_id)
