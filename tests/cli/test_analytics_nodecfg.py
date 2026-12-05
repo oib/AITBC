@@ -49,6 +49,15 @@ def _analytics(nodes=None):
     return ChainAnalytics(config)
 
 
+@pytest.fixture(autouse=True)
+def _isolated_analytics_history(tmp_path, monkeypatch):
+    """Never read the operator's real ``~/.aitbc/analytics_metrics.json`` —
+    persisted live rows would flip ``has_live_metrics()`` and fail the
+    synthetic-fallback assertions on any host that has collected metrics
+    (#4052)."""
+    monkeypatch.setenv("AITBC_ANALYTICS_HISTORY", str(tmp_path / "analytics_metrics.json"))
+
+
 class TestSyntheticFallback:
     """The local-RPC fallback window is synthetic: labelled, alert-free."""
 
