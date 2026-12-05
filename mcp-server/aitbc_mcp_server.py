@@ -1481,7 +1481,7 @@ def _run_http(
         options["params"] = json.dumps(params, default=str)
     if body:
         options["body"] = json.dumps(body, default=str)
-    if auth in ("miner", "rpc", "trading"):
+    if auth in ("miner", "rpc", "trading", "gpu"):
         options["auth"] = auth
     if auth == "miner" and auth_env is not None:
         # --auth-env selects the remote env file MINER_API_KEYS is sourced
@@ -1516,7 +1516,7 @@ def _http_dry_run_command(
         options["params"] = json.dumps(params, default=str)
     if body:
         options["body"] = json.dumps(body, default=str)
-    if auth in ("miner", "rpc", "trading"):
+    if auth in ("miner", "rpc", "trading", "gpu"):
         options["auth"] = auth
     if expect_status:
         options["expect-status"] = [str(s) for s in expect_status]

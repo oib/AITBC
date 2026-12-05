@@ -419,7 +419,7 @@ def get_gpu_info(
     ] = None,
 ) -> str:
     """Get GPU registration and status information from the local gpu-service."""
-    return _http_read_tool(role, host, "gpu", f"v1/gpu/{gpu_id}")
+    return _http_read_tool(role, host, "gpu", f"v1/gpu/{gpu_id}", auth="gpu")
 
 
 @mcp.tool(annotations=ToolAnnotations(read_only_hint=True))

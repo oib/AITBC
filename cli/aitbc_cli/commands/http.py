@@ -174,6 +174,8 @@ def _resolve_auth_key(api_key: str | None, auth_kind: str, auth_env: str | None 
         if auth_kind == "trading":
             trading_key = config.trading_api_key
             return trading_key.get_secret_value() if trading_key else None
+        if auth_kind == "gpu":
+            return config.gpu_api_key
     # config load failure falls back per auth kind
     except Exception as e:  # noqa: BLE001
         logger.debug("auth key config resolution failed for %s: %s", auth_kind, type(e).__name__)
@@ -273,7 +275,7 @@ def _auth_client(
     # a stored `aitbc auth login` token must not shadow BLOCKCHAIN_RPC_API_KEY
     # / the miner key — the key-gated routes only accept X-API-Key, so the
     # Bearer/API-key store value just produced a 403 (#2271 parity sweep).
-    use_store = auth_kind not in {"miner", "rpc"}
+    use_store = auth_kind not in {"miner", "rpc", "gpu"}
     kwargs = {} if suppress_stored else auth_client_kwargs(api_key, resolved_key, use_store=use_store)
     headers = dict(kwargs.pop("headers", {}) or {})
     # The settlement credential is stored config like the RPC key: it only
@@ -317,9 +319,9 @@ def _auth_client(
 @click.option(
     "--auth",
     "auth_kind",
-    type=click.Choice(["none", "miner", "rpc", "trading"]),
+    type=click.Choice(["none", "miner", "rpc", "trading", "gpu"]),
     default="none",
-    help="Use configured API key for auth ('miner' = coordinator/miner key, 'rpc' = blockchain RPC key, 'trading' = trading service key)",
+    help="Use configured API key for auth ('miner' = coordinator/miner key, 'rpc' = blockchain RPC key, 'trading' = trading service key, 'gpu' = GPU service key)",
 )
 @click.option(
     "--auth-env",
