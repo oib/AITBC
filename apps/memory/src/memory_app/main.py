@@ -1,6 +1,7 @@
 """Entry point for the memory service."""
 
 import asyncio
+import importlib.metadata
 from datetime import UTC, datetime
 
 from fastapi import FastAPI
@@ -14,7 +15,14 @@ from .config import settings
 configure_logging(level=settings.log_level, service_name="memory", to_file=True)
 logger = get_logger(__name__)
 
-app = FastAPI(title=settings.service_name, version="0.11.0")
+try:
+    APP_VERSION = importlib.metadata.version("aitbc")
+except importlib.metadata.PackageNotFoundError:
+    # src-layout checkout without an installed dist — pinned to the root
+    # pyproject version by tests/test_leftovers_4088.py.
+    APP_VERSION = "0.30.0"
+
+app = FastAPI(title=settings.service_name, version=APP_VERSION)
 app.include_router(router, prefix=settings.api_prefix)
 
 # MEMORY-BODY-1 (#1652): the per-blob caps in config bound ``data``, but the

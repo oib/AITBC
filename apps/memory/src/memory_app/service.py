@@ -13,11 +13,7 @@ import secrets
 from datetime import UTC, datetime, timedelta
 from typing import TYPE_CHECKING, Any
 
-from aitbc.agent_memory.models import (
-    ContentAddressedBlob,
-    ReplicationProof,
-    ReplicationStatus,
-)
+from aitbc.agent_memory.models import ContentAddressedBlob
 from aitbc.aitbc_logging import get_logger
 
 from .config import settings
@@ -457,14 +453,3 @@ class MemoryStore:
             "stored_bytes": self._total_bytes,
             "encrypted_at_rest": self._fernet is not None,
         }
-
-    def replicate(self, content_address: str, node_id: str) -> ReplicationProof:
-        """Return a replication proof hook for a storage node."""
-        record = self._store.get(content_address)
-        status = ReplicationStatus.VALID if record else ReplicationStatus.INVALID
-        return ReplicationProof(
-            proof_id=f"proof-{hashlib.sha256(f'{content_address}:{node_id}'.encode()).hexdigest()[:12]}",
-            content_address=content_address,
-            node_id=node_id,
-            status=status,
-        )
