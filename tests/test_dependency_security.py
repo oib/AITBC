@@ -15,23 +15,13 @@ import pytest
 class TestDependencySecurity:
     """Test dependency security scanning functionality"""
 
-    def test_safety_check_command(self):
-        """Test that safety command can be executed"""
-        try:
-            result = subprocess.run(["safety", "--version"], capture_output=True, text=True, timeout=10)
-            # If safety is installed, it should return version info
-            assert result.returncode == 0 or "command not found" not in result.stderr
-        except FileNotFoundError:
-            pass
-
     def test_pip_audit_command(self):
-        """Test that pip-audit command can be executed"""
-        try:
-            result = subprocess.run(["pip-audit", "--version"], capture_output=True, text=True, timeout=10)
-            # If pip-audit is installed, it should return version info
-            assert result.returncode == 0 or "command not found" not in result.stderr
-        except FileNotFoundError:
-            pass
+        """pip-audit, when installed, must actually run — a missing or
+        broken tool skips/fails, never silently passes (#4136)."""
+        if shutil.which("pip-audit") is None:
+            pytest.skip("pip-audit not installed")
+        result = subprocess.run(["pip-audit", "--version"], capture_output=True, text=True, timeout=10)
+        assert result.returncode == 0
 
     def test_security_script_exists(self):
         """Test that the security scanning script exists"""
@@ -138,19 +128,6 @@ class TestSecurityReportGeneration:
         parsed = json.loads(json_str)
 
         assert len(parsed) == 0
-
-
-class TestSecurityIntegration:
-    """Test security tool integration"""
-
-    def test_pip_audit_in_venv(self):
-        """Test that pip-audit is available in the virtual environment"""
-        if not os.path.exists("./venv/bin/pip-audit"):
-            pytest.skip("pip-audit not installed in ./venv")
-
-        subprocess.run(["./venv/bin/pip-audit", "--version"], capture_output=True, text=True, timeout=10)
-        # Should either succeed or fail gracefully
-        assert True  # If we get here, pip-audit is at least available to try
 
 
 class TestVulnerabilityScenarios:
