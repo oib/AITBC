@@ -13,9 +13,11 @@ from pydantic import Field
 from aitbc_mcp_server import (
     AITBC_CLI,
     NodeRole,
+    _apply_wallet_dest_guard,
     _build_aitbc_cli_command,
     _host_for_role,
     _json,
+    _prepare_wallet_keyfile_tokens,
     _require_confirm,
     _run_aitbc_cli,
     _run_remote,
@@ -191,11 +193,22 @@ def run_aitbc_command(
         return _json({"error": "invalid command", "details": tokens})
 
     target = _host_for_role(role, host)
+    # #4149: this path bypasses _run_aitbc_cli, so the #3082 wallet
+    # key-file destination bound is applied to the raw argv here —
+    # out-of-root --destination refuses, a missing one gets the same
+    # timestamped in-root default, and the run-time realpath/existence
+    # guard still wraps the executed command.
+    tokens, wallet_dests, refused = _prepare_wallet_keyfile_tokens(target, tokens)
+    if refused is not None:
+        return _json(refused)
     quoted = " ".join(shlex.quote(t) for t in tokens)
     real_command = f"{AITBC_CLI} {quoted}"
     guard = _require_confirm(dry_run, confirm, real_command, host=target)
     if guard is not None:
         return _json(guard)
+    real_command, refused = _apply_wallet_dest_guard(target, wallet_dests, real_command)
+    if refused is not None:
+        return _json(refused)
 
     return _json(_run_remote(target, real_command, timeout=120))
 

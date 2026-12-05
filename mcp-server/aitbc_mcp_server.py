@@ -1212,6 +1212,113 @@ def _prepare_wallet_keyfile_dests(
     return eff, wallet_dests, None
 
 
+# ---------------------------------------------------------------------------
+# Raw-command-string variant of the #3082 bound (#4149)
+#
+# ``run_aitbc_command`` takes a verbatim ``aitbc ...`` argv and runs it through
+# ``_run_remote`` — it never sees the group/subcommand/options structure
+# ``_run_aitbc_cli`` enforces, so ``wallet export --destination=<any path>``
+# slipped the key-file bound entirely. The helpers below recover enough of
+# that structure from the token list to apply the same bound: the wallet
+# group's own option arity is small and fixed, so the leaf can be located
+# without a full Click parse.
+# ---------------------------------------------------------------------------
+
+# Tokens that consume the NEXT token as their value, per position. Anything
+# else dash-prefixed is treated as a flag — an unknown option makes Click
+# fail the command anyway, so over-skipping cannot smuggle a leaf past.
+_GLOBAL_VALUE_OPTIONS = frozenset({"--url", "--api-key", "--chain-id", "--output"})
+_WALLET_GROUP_VALUE_OPTIONS = frozenset({"--wallet-name", "--wallet-path", "--chain-id"})
+_WALLET_NAME_OPTION_KEYS = ("--wallet-name", "--wallet_name", "--name")
+
+
+def _skip_option_tokens(tokens: list[str], start: int, value_options: frozenset[str]) -> int:
+    """Index of the first positional token at/after ``start``.
+
+    ``--opt=value`` is one token; a bare ``--opt`` in ``value_options``
+    consumes the following token. Other dash-prefixed tokens are treated as
+    flags (Click rejects genuinely unknown options before the body runs).
+    """
+    i = start
+    while i < len(tokens):
+        token = tokens[i]
+        if token in value_options:
+            i += 2
+        elif token.startswith("--") and "=" in token:
+            i += 1
+        elif token.startswith("-") and token != "-":
+            i += 1
+        else:
+            break
+    return i
+
+
+def _wallet_keyfile_leaf_in_tokens(tokens: list[str]) -> str | None:
+    """``"export"``/``"backup"`` when a raw aitbc argv selects the wallet
+    key-file leaf, else None. Mirrors ``_wallet_keyfile_leaf`` for the
+    command-string path: first positional must be ``wallet``, then the
+    first positional after the group's own options is the leaf."""
+    i = _skip_option_tokens(tokens, 0, _GLOBAL_VALUE_OPTIONS)
+    if i >= len(tokens) or tokens[i] != "wallet":
+        return None
+    i = _skip_option_tokens(tokens, i + 1, _WALLET_GROUP_VALUE_OPTIONS)
+    if i < len(tokens) and tokens[i].lower() in _WALLET_KEYFILE_SUBCOMMANDS:
+        return tokens[i].lower()
+    return None
+
+
+def _wallet_keyfile_base_name_in_tokens(tokens: list[str]) -> str:
+    """Best-effort wallet name for the injected default filename."""
+    value: str | None = None
+    for i, token in enumerate(tokens):
+        for key in _WALLET_NAME_OPTION_KEYS:
+            if token == key and i + 1 < len(tokens):
+                value = tokens[i + 1]
+            elif token.startswith(key + "="):
+                value = token.split("=", 1)[1]
+    if value:
+        return re.sub(r"[^A-Za-z0-9_.-]", "_", value)[:64] or "wallet"
+    return "wallet"
+
+
+def _prepare_wallet_keyfile_tokens(
+    host: str,
+    tokens: list[str],
+) -> tuple[list[str], list[str] | None, dict[str, Any] | None]:
+    """Apply the #3082 bound to a raw aitbc argv (#4149).
+
+    Returns ``(tokens, destinations, refusal)``: tokens possibly with an
+    injected ``--destination=`` inside the backup root, the destination
+    list the run-time guard must check, and a refusal dict when a
+    caller-supplied destination escapes the root — in which case nothing
+    may run. Non-wallet-keyfile commands pass through untouched.
+    """
+    leaf = _wallet_keyfile_leaf_in_tokens(tokens)
+    if leaf is None:
+        return tokens, None, None
+    dests = _wallet_export_destinations(tokens, {})
+    for dest in dests:
+        if error := _wallet_backup_path_error(dest):
+            return (
+                tokens,
+                None,
+                {
+                    "error": error,
+                    "host": host,
+                    "command": "",
+                    "returncode": -1,
+                    "stdout": "",
+                    "stderr": "",
+                },
+            )
+    if not dests:
+        base = _wallet_keyfile_base_name_in_tokens(tokens)
+        injected = f"{WALLET_BACKUP_ROOT}/{base}-{leaf}-{int(time.time())}.json"
+        tokens = [*tokens, f"--destination={injected}"]
+        dests = [injected]
+    return tokens, dests, None
+
+
 def _apply_wallet_dest_guard(host: str, wallet_dests: list[str] | None, command: str) -> tuple[str, dict[str, Any] | None]:
     """Run-time bound for wallet key-file destinations (#3082).
 
