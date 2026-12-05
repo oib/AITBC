@@ -732,6 +732,14 @@ def _init_island_and_chain_manager(default_chain_id: str) -> None:
             base_p2p_port=base_p2p_port,
         )
         _app_logger.info("Multi-chain manager initialized in RPC service")
+        # #4129: every --workers N worker runs this lifespan, so each gets
+        # its own MCM — mgr.start() drives the shared-registry reconcile
+        # loop that applies peer stop requests and dead-owner detection.
+        from .network.multi_chain_manager import get_multi_chain_manager
+
+        _mcm = get_multi_chain_manager()
+        if _mcm is not None:
+            create_task_with_logging(_mcm.start(), name="multi_chain_manager")
     # multi-chain manager init is non-fatal at startup
     except Exception as e:  # noqa: BLE001
         _app_logger.warning("Failed to initialize multi-chain manager: %s", e)
