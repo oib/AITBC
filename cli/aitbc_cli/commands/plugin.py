@@ -88,15 +88,6 @@ brand = BrandSettings(
     wallet_name={_py_str(name.title() + " Wallet")},
     explorer_name={_py_str(name.title() + " Explorer")},
 )
-
-roles = {{
-    "Provider": "{name}-provider",
-    "Consumer": "{name}-consumer",
-    "Validator": "{name}-validator",
-    "Arbiter": "{name}-arbiter",
-}}
-
-identity_method = "did:{name}"
 ''',
         encoding="utf-8",
     )
@@ -179,8 +170,6 @@ def load_plugin(ctx, name: str, plugins_dir: str | None):
         abort(ctx, f"Failed to load plugin {name!r}: {type(e).__name__}: {e}")
     result = {
         "name": loaded.name,
-        "identity_method": loaded.identity_method,
         "brand": asdict(loaded.brand),
-        "roles": {role.value: address for role, address in loaded.roles.items()},
     }
     output(result, ctx.obj.get("output_format", "table"), title=f"Plugin {name}")

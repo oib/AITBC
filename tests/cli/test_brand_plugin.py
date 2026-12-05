@@ -71,6 +71,8 @@ def test_plugin_load_demo(tmp_path, runner, monkeypatch):
     data = _parse_json_output(result.output)
     assert data["name"] == "demo"
     assert data["brand"]["name"] == "Demo"
+    # #4142: roles/identity_method left the contract — load reports brand only.
+    assert set(data) == {"name", "brand"}
 
 
 def test_plugin_create_writes_loadable_plugin(tmp_path, runner, monkeypatch):
@@ -81,6 +83,10 @@ def test_plugin_create_writes_loadable_plugin(tmp_path, runner, monkeypatch):
     assert result.exit_code == 0, result.output
     data = _parse_json_output(result.output)
     assert (plugins_dir / "newbrand.py").exists()
+    # #4142: the scaffold must not reintroduce the removed contract fields.
+    scaffold = (plugins_dir / "newbrand.py").read_text()
+    assert "roles" not in scaffold
+    assert "identity_method" not in scaffold
 
     monkeypatch.setenv("AITBC_PLUGINS_DIR", str(plugins_dir))
     result = runner.invoke(plugin, ["load", "--name", "newbrand"])

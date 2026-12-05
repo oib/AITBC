@@ -9,7 +9,6 @@ import re
 from dataclasses import dataclass
 from types import ModuleType
 from .branding import BrandSettings
-from .roles import Role
 
 # Plugin names become ``<name>.py`` inside plugins_dir, so they must be plain
 # identifiers — anything else (``../outside``, ``/abs/path``, ``a.b``) is a
@@ -28,8 +27,6 @@ class LoadedPlugin:
 
     name: str
     brand: BrandSettings
-    roles: dict[Role, str]
-    identity_method: str
 
 
 def _load_module(path: pathlib.Path) -> ModuleType:
@@ -46,30 +43,6 @@ def _parse_brand(name: str, module: ModuleType) -> BrandSettings:
     if not isinstance(brand, BrandSettings):
         raise TypeError(f"Plugin {name} must define a 'brand: BrandSettings'")
     return brand
-
-
-def _parse_roles(name: str, module: ModuleType) -> dict[Role, str]:
-    raw_roles = getattr(module, "roles", {})
-    if not isinstance(raw_roles, dict):
-        raise TypeError(f"Plugin {name} 'roles' must be a dict")
-
-    allowed = {role.value for role in Role}
-    parsed: dict[Role, str] = {}
-    for key, value in raw_roles.items():
-        if isinstance(key, Role):
-            parsed[key] = str(value)
-        elif key in allowed:
-            parsed[Role(key)] = str(value)
-        else:
-            raise ValueError(f"Plugin {name} has unknown role {key!r}; expected one of {allowed}")
-    return parsed
-
-
-def _parse_identity_method(name: str, module: ModuleType) -> str:
-    identity_method = getattr(module, "identity_method", "did:aitbc")
-    if not isinstance(identity_method, str):
-        raise TypeError(f"Plugin {name} 'identity_method' must be a string")
-    return identity_method
 
 
 class PluginManager:
@@ -111,11 +84,13 @@ class PluginManager:
             raise FileNotFoundError(f"Plugin {name} not found at {path}")
 
         module = _load_module(path)
+        # #4142: `roles`/`identity_method` were removed from the contract —
+        # nothing consumed them and the shipped plugins disagreed on what a
+        # role value meant. Plugin files that still export them load fine;
+        # the attributes are simply ignored.
         return LoadedPlugin(
             name=name,
             brand=_parse_brand(name, module),
-            roles=_parse_roles(name, module),
-            identity_method=_parse_identity_method(name, module),
         )
 
     def list_plugins(self) -> list[str]:

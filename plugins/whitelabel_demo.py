@@ -11,12 +11,3 @@ brand = BrandSettings(
     wallet_name="Demo Wallet",
     explorer_name="Demo Explorer",
 )
-
-roles = {
-    "Provider": "demo-provider",
-    "Consumer": "demo-customer",
-    "Validator": "demo-validator",
-    "Arbiter": "demo-arbiter",
-}
-
-identity_method = "did:demo"
