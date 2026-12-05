@@ -19,6 +19,7 @@ from __future__ import annotations
 import json
 import logging
 import re
+import subprocess
 
 # 2026-08-23T20:03:22.013+0200  WARN  dht/RtRefreshManager  rtrefresh/rt_refresh_manager.go:233  failed  {"error": "..."}
 KUBO_LOG_RE = re.compile(
@@ -158,3 +159,31 @@ def forward_line(line: str) -> None:
     # process's output, and a literal % in it would otherwise raise inside
     # LogRecord.getMessage() -- at which point the line is lost, not just mangled.
     _component_logger(component).log(KUBO_LEVELS.get(level, logging.INFO), "%s", message)
+
+
+def forward_child_output(proc: subprocess.Popen[str]) -> int:
+    """Forward a Kubo child's combined stdout/stderr until it exits.
+
+    Both wrappers ran this loop inline; it lives here now so the failure
+    handling has exactly one copy (#4065). Returns the child's exit code.
+
+    AUDIT-IP-UNDECODABLE-LINE-STALLS-FORWARDING-1: the pipe is opened with
+    ``errors="replace"`` by the caller, so a stray byte cannot raise here —
+    but if anything else does, leaving the loop with the exception in flight
+    used to fall into ``finally: proc.wait()`` while the child kept writing
+    into a pipe nobody drained, blocking forever once the buffer filled.
+    Terminate the child first so ``wait()`` always returns.
+    """
+    try:
+        for raw in proc.stdout or []:
+            forward_line(raw)
+    except BaseException:
+        if proc.poll() is None:
+            try:
+                proc.terminate()
+            except OSError:
+                pass
+        raise
+    finally:
+        proc.wait()
+    return proc.returncode

@@ -35,7 +35,7 @@ sys.path.insert(0, str(_HERE.parent))
 
 from aitbc.aitbc_logging import configure_logging  # noqa: E402
 from aitbc.utils.env import subprocess_env  # noqa: E402
-from kubo_log import forward_line  # noqa: E402
+from kubo_log import forward_child_output  # noqa: E402
 
 configure_logging(level="INFO", service_name="ipfs", to_file=True)
 
@@ -57,6 +57,12 @@ def main(argv: list[str] | None = None) -> int:
         stderr=subprocess.STDOUT,
         bufsize=1,
         universal_newlines=True,
+        # #4065: strict UTF-8 made one undecodable byte raise inside the
+        # forwarding loop — the exception stayed pending through
+        # `finally: proc.wait()` while the child kept writing into an
+        # unread pipe until it blocked. Replacement chars cost one line,
+        # never the log stream or the daemon.
+        errors="replace",
         env=subprocess_env(include=("IPFS_PATH",)),
     )
 
@@ -69,13 +75,10 @@ def main(argv: list[str] | None = None) -> int:
     signal.signal(signal.SIGTERM, _forward)
     signal.signal(signal.SIGINT, _forward)
 
-    try:
-        for raw in proc.stdout or []:
-            forward_line(raw)
-    finally:
-        proc.wait()
-
-    return proc.returncode
+    # #4065: the forwarding loop and its failure handling live in
+    # kubo_log.forward_child_output — one copy, so the terminate-before-wait
+    # fix cannot drift between the two wrappers again.
+    return forward_child_output(proc)
 
 
 if __name__ == "__main__":

@@ -182,4 +182,4 @@ def test_the_wrapper_forwards_instead_of_printing(wrapper: str) -> None:
     tree = ast.parse(path.read_text(encoding="utf-8"), filename=str(path))
     called = {node.func.id for node in ast.walk(tree) if isinstance(node, ast.Call) and isinstance(node.func, ast.Name)}
     assert "print" not in called, f"{wrapper} prints Kubo output again; it would reach no log file"
-    assert "forward_line" in called, f"{wrapper} no longer forwards through kubo_log"
+    assert "forward_child_output" in called, f"{wrapper} no longer forwards through kubo_log"
