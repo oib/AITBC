@@ -232,7 +232,7 @@ GPU gpu-1 unregistered successfully
 
 ### Step 8: Inspect resource status via coordinator (experimental)
 
-The `resource` group exposes coordinator-mediated resource status and deallocation. The `allocate`, `list`, `release`, `utilization`, and `optimize` subcommands are experimental and require `--mock` for testing.
+The `resource` group exposes coordinator-mediated resource operations. Its leaves are `allocate`, `deallocate`, `optimize`, and `status` — live coordinator-API calls; there is no `--mock` mode.
 
 ```bash
 # Resource status from coordinator-api
