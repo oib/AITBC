@@ -381,14 +381,26 @@ def configure_logging(
     # File handler with rotation (JSON format with timestamps for log aggregation)
     if to_file and service_name:
         log_file = _get_log_file_path(service_name)
-        if log_file:
+        if log_file is None:
+            # Console handler is already attached, so this reaches the
+            # journal — the whole point is that "file logging went nowhere"
+            # must not be silent (#4048).
+            logging.getLogger(__name__).warning(
+                "file logging requested for service %r but no usable log path "
+                "(LOG_DIR unset/unwritable) — continuing console/journal only",
+                service_name,
+            )
+        else:
             try:
                 file_handler = logging.handlers.TimedRotatingFileHandler(
                     log_file, when="midnight", interval=1, backupCount=7, encoding="utf-8"
                 )
-            except OSError:
+            except OSError as e:
                 # Console-only rather than a service that will not start. Every caller
                 # of this runs it at import time; see _get_log_file_path.
+                logging.getLogger(__name__).warning(
+                    "file logging to %s failed (%s) — continuing console/journal only", log_file, e
+                )
                 return
             file_handler.setFormatter(StructuredFormatter(include_timestamp=True))
             root_logger.addHandler(file_handler)

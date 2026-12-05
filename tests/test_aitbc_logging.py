@@ -226,6 +226,48 @@ class TestConfigureLogging:
         assert any(isinstance(f, _HttpxStatusFilter) for f in httpx_logger.filters)
         assert logging.getLogger("httpcore").level == logging.WARNING
 
+    @staticmethod
+    def _capture_module_log():
+        """Handler on the aitbc_logging logger itself — configure_logging
+        clears root handlers, so caplog would lose the record."""
+        records = []
+
+        class _ListHandler(logging.Handler):
+            def emit(self, record: logging.LogRecord) -> None:
+                records.append(record)
+
+        mod_logger = logging.getLogger("aitbc.aitbc_logging")
+        handler = _ListHandler()
+        mod_logger.addHandler(handler)
+        return records, mod_logger, handler
+
+    def test_to_file_without_usable_log_path_warns(self, monkeypatch):
+        """#4048: a relative LOG_DIR makes _get_log_file_path return None —
+        file logging silently became console-only. It must say so."""
+        monkeypatch.setenv("LOG_DIR", "relative/not-absolute")
+        records, mod_logger, handler = self._capture_module_log()
+        try:
+            configure_logging(level="INFO", service_name="svc-no-path", to_file=True)
+        finally:
+            mod_logger.removeHandler(handler)
+        assert any("console/journal only" in r.getMessage() for r in records)
+
+    def test_to_file_handler_failure_warns(self, monkeypatch, tmp_path):
+        """#4048: an OSError constructing the rotating handler (e.g. a unit
+        missing ReadWritePaths) must not be silent either."""
+        monkeypatch.setenv("LOG_DIR", str(tmp_path))
+
+        def _boom(*args, **kwargs):
+            raise OSError("read-only file system")
+
+        monkeypatch.setattr(logging.handlers, "TimedRotatingFileHandler", _boom)
+        records, mod_logger, handler = self._capture_module_log()
+        try:
+            configure_logging(level="INFO", service_name="svc-handler-boom", to_file=True)
+        finally:
+            mod_logger.removeHandler(handler)
+        assert any("console/journal only" in r.getMessage() for r in records)
+
 
 class TestHttpxRequestLineGate:
     """ETH-15: _HttpxStatusFilter drops routine httpx request lines (they

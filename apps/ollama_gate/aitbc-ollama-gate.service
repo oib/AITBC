@@ -38,6 +38,7 @@ MemoryDenyWriteExecute=no
 SystemCallArchitectures=native
 SystemCallFilter=@system-service
 ProtectSystem=strict
+ReadWritePaths=/var/log/aitbc
 
 [Install]
 WantedBy=multi-user.target
