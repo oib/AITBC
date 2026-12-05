@@ -316,6 +316,113 @@ def _literal_arg_count(node: ast.AST | None) -> int | None:
     return None
 
 
+def _option_kind(value: ast.AST) -> str:
+    """How an option-dict value renders: ``bare`` flag, ``valued``, or ``dynamic``."""
+    if isinstance(value, ast.Constant):
+        return "bare" if value.value is None or value.value == "" else "valued"
+    return "dynamic"
+
+
+def _record_option_kinds(
+    kinds: dict[str, dict[str, str]],
+    targets: list[ast.AST],
+    value: ast.AST,
+) -> None:
+    """Record render kinds for one assignment's targets."""
+    if isinstance(value, ast.Dict):
+        for tgt in targets:
+            if isinstance(tgt, ast.Name) and tgt.id in kinds:
+                for k, v in zip(value.keys, value.values, strict=True):
+                    ks = _str_constant(k)
+                    if ks is not None:
+                        kinds[tgt.id][ks] = _option_kind(v)
+    for tgt in targets:
+        if (
+            isinstance(tgt, ast.Subscript)
+            and isinstance(tgt.value, ast.Name)
+            and tgt.value.id in kinds
+            and isinstance(tgt.slice, ast.Constant)
+        ):
+            kinds[tgt.value.id][str(tgt.slice.value)] = _option_kind(value)
+
+
+def _func_option_value_kinds(node: ast.FunctionDef) -> dict[str, dict[str, str]]:
+    """Statically-known render kind per (option-dict var, flag) in one function.
+
+    Parallel to :func:`_func_option_literals` — collects ``"bare"`` (``None``/
+    ``""`` → bare ``--flag``), ``"valued"`` (any other constant →
+    ``--flag=value``) and ``"dynamic"`` (non-constant expression) for dict
+    literals and ``X["flag"] = ...`` subscript writes.
+    """
+    kinds: dict[str, dict[str, str]] = {name: {} for name in _OPTION_DICT_NAMES}
+    for stmt in ast.walk(node):
+        if isinstance(stmt, ast.Assign):
+            targets, value = list(stmt.targets), stmt.value
+        elif isinstance(stmt, ast.AnnAssign) and stmt.value is not None:
+            targets, value = [stmt.target], stmt.value
+        else:
+            continue
+        _record_option_kinds(kinds, targets, value)
+    return kinds
+
+
+def _dict_option_kinds(node_value: ast.AST | None) -> dict[str, str]:
+    """Render kinds for an inline option-dict literal."""
+    if not isinstance(node_value, ast.Dict):
+        return {}
+    return {
+        str(k.value): _option_kind(v)
+        for k, v in zip(node_value.keys, node_value.values, strict=True)
+        if isinstance(k, ast.Constant)
+    }
+
+
+def _emission_record(
+    stmt: ast.Call,
+    func_node: ast.FunctionDef,
+    hand_path: Path,
+    var_keys: dict[str, set[str]],
+    var_kinds: dict[str, dict[str, str]],
+) -> dict[str, Any] | None:
+    """Build one emission record for a literal wrapper call, or None."""
+    group = _str_constant(_call_arg(stmt, 2, "group"))
+    if group is None:
+        return None  # non-literal group (helper internals) — nothing to check
+
+    def keys_for(node_value: ast.AST | None) -> set[str]:
+        if isinstance(node_value, ast.Dict):
+            return _dict_keys(node_value)
+        if isinstance(node_value, ast.Name):
+            return var_keys.get(node_value.id, set())
+        return set()
+
+    def kinds_for(node_value: ast.AST | None) -> dict[str, str]:
+        if isinstance(node_value, ast.Dict):
+            return _dict_option_kinds(node_value)
+        if isinstance(node_value, ast.Name):
+            return dict(var_kinds.get(node_value.id, {}))
+        return {}
+
+    # ``options`` is the only positional dict (index 5); group_options /
+    # subcommand_options are keyword-only in both helpers.
+    leaf_flags = keys_for(_call_arg(stmt, 5, "options")) | keys_for(_call_arg(stmt, 99, "subcommand_options"))
+    group_flags = keys_for(_call_arg(stmt, 99, "group_options"))
+    leaf_kinds = kinds_for(_call_arg(stmt, 5, "options")) | kinds_for(_call_arg(stmt, 99, "subcommand_options"))
+    group_kinds = kinds_for(_call_arg(stmt, 99, "group_options"))
+    return {
+        "tool": func_node.name,
+        "file": hand_path.name,
+        "group": group,
+        "sub_tokens": _token_list(_call_arg(stmt, 3, "subcommand")),
+        "arg_tokens": _token_list(_call_arg(stmt, 4, "args")),
+        "arg_count": _literal_arg_count(_call_arg(stmt, 4, "args")),
+        "leaf_flags": leaf_flags,
+        "group_flags": group_flags,
+        "leaf_kinds": leaf_kinds,
+        "group_kinds": group_kinds,
+    }
+
+
 def _hand_emissions() -> list[dict[str, Any]]:
     """Parse the hand files; one record per literal ``aitbc`` wrapper call."""
     out: list[dict[str, Any]] = []
@@ -325,42 +432,13 @@ def _hand_emissions() -> list[dict[str, Any]]:
             if not isinstance(node, ast.FunctionDef):
                 continue
             var_keys = _func_option_literals(node)
+            var_kinds = _func_option_value_kinds(node)
             for stmt in ast.walk(node):
                 if not (isinstance(stmt, ast.Call) and getattr(stmt.func, "id", "") in HAND_WRAPPERS):
                     continue
-                group = _str_constant(_call_arg(stmt, 2, "group"))
-                if group is None:
-                    continue  # non-literal group (helper internals) — nothing to check
-                sub_tokens = _token_list(_call_arg(stmt, 3, "subcommand"))
-                arg_tokens = _token_list(_call_arg(stmt, 4, "args"))
-                arg_count = _literal_arg_count(_call_arg(stmt, 4, "args"))
-
-                def keys_for(
-                    node_value: ast.AST | None,
-                    var_keys: dict[str, set[str]] = var_keys,
-                ) -> set[str]:
-                    if isinstance(node_value, ast.Dict):
-                        return _dict_keys(node_value)
-                    if isinstance(node_value, ast.Name) and node_value.id in var_keys:
-                        return var_keys[node_value.id]
-                    return set()
-
-                # ``options`` is the only positional dict (index 5); group_options /
-                # subcommand_options are keyword-only in both helpers.
-                leaf_flags = keys_for(_call_arg(stmt, 5, "options")) | keys_for(_call_arg(stmt, 99, "subcommand_options"))
-                group_flags = keys_for(_call_arg(stmt, 99, "group_options"))
-                out.append(
-                    {
-                        "tool": node.name,
-                        "file": hand_path.name,
-                        "group": group,
-                        "sub_tokens": sub_tokens,
-                        "arg_tokens": arg_tokens,
-                        "arg_count": arg_count,
-                        "leaf_flags": leaf_flags,
-                        "group_flags": group_flags,
-                    }
-                )
+                record = _emission_record(stmt, node, hand_path, var_keys, var_kinds)
+                if record is not None:
+                    out.append(record)
     return out
 
 
@@ -514,3 +592,80 @@ def test_dual_flag_parameters_are_tri_state():
 
         failures.extend(_dual_flag_failures(func_name, tool, cmd.params, eligible))
     assert not failures, "\n".join(failures)
+
+
+def _flag_param_map(cmd: click.Command) -> dict[str, click.Option]:
+    """Every real ``--flag`` spelling (primary + secondary) -> its Option."""
+    out: dict[str, click.Option] = {}
+    for p in cmd.params:
+        if isinstance(p, click.Option):
+            for name in _real_flag_names(p):
+                out[name] = p
+    return out
+
+
+def _is_flag_option(param: click.Option) -> bool:
+    """Click options that take no value: bool flags, flag_value, count."""
+    return bool(
+        getattr(param, "is_flag", False)
+        or getattr(param, "is_bool_flag", False)
+        or getattr(param, "flag_value", None) is not None
+        or getattr(param, "count", False)
+    )
+
+
+def _flag_kind_failures(e: dict[str, Any], gen) -> list[str]:
+    """Kind mismatches for one wrapper emission (empty when clean)."""
+    tokens = list(e["sub_tokens"] or []) + list(e["arg_tokens"] or [])
+    cmd, err = _resolve_leaf(e["group"], tokens)
+    if err or cmd is None or isinstance(cmd, click.Group):
+        return []  # path failures are reported by the resolver test
+    path = f"aitbc {e['group']} {' '.join(tokens)}".rstrip()
+    leaf_map = _flag_param_map(cmd)
+    top = gen.cli.commands.get(e["group"])
+    group_map = _flag_param_map(top) if isinstance(top, click.Group) else leaf_map
+    failures: list[str] = []
+    for _scope, kinds, fmap in (
+        ("leaf", e["leaf_kinds"], leaf_map),
+        ("group", e["group_kinds"], group_map),
+    ):
+        failures.extend(_scope_kind_failures(f"{e['file']}:{e['tool']}", path, kinds, fmap))
+    return failures
+
+
+def _scope_kind_failures(
+    label: str,
+    path: str,
+    kinds: dict[str, str],
+    fmap: dict[str, click.Option],
+) -> list[str]:
+    failures: list[str] = []
+    for flag, kind in kinds.items():
+        if kind == "dynamic":
+            continue
+        param = fmap.get(flag)
+        if param is None:
+            continue  # unknown flag — reported by the real-flags test
+        if kind == "valued" and _is_flag_option(param):
+            failures.append(
+                f"{label}: emits --{flag}=<value> but `{path}` declares it a flag (Click rejects 'does not take a value')"
+            )
+        elif kind == "bare" and not _is_flag_option(param):
+            failures.append(
+                f"{label}: emits bare --{flag} but `{path}` declares it a value option (Click rejects 'requires an argument')"
+            )
+    return failures
+
+
+def test_hand_written_flag_value_kinds_match_click():
+    """Statically-known option values must match the Click option's arity (#4158).
+
+    A Click flag given ``=value`` is rejected ("Option '--x' does not take a
+    value") and a value option emitted bare is rejected ("requires an
+    argument") — option-*name* parity cannot see either.  Only constant
+    dict values are checked; dynamic expressions are skipped.
+    """
+    failures: list[str] = []
+    for e in _hand_emissions():
+        failures.extend(_flag_kind_failures(e, gen))
+    assert not failures, "Option value kinds mismatch the Click declarations:\n" + "\n".join(failures)
