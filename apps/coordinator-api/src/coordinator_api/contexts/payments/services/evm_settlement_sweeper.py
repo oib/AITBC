@@ -9,7 +9,10 @@ path lands the payment in ``confirmed`` — a state the dispatch gate now
 accepts — and nothing else moves it.
 
 This sweeper is the read side of that settlement: it polls
-``getRentalAgreement`` for every confirmed EVM payment and reconciles the
+``getRentalAgreement`` for every confirmed *and disputed* EVM payment —
+a ``disputed`` row must stay a candidate or a later ``resolveDispute``
+(Completed/Cancelled) would never be mirrored and the payment would block
+fresh ``create_payment`` calls forever (#4209) — and reconciles the
 local row with the agreement's ``RentalStatus``:
 
 - ``Completed`` → payment ``released``.
@@ -164,14 +167,20 @@ class EvmSettlementSweeper:
         self._session_factory = session_factory or (lambda: Session(get_engine()))
 
     def _find_candidates(self, session: Any) -> list[tuple[Job, JobPayment]]:
-        """Confirmed EVM payments with an agreement id, old enough to re-check.
+        """Confirmed/disputed EVM payments with an agreement id, old enough to re-check.
 
-        Same discovery shape as the verify sweeper (#3014): the payment's own
-        ``job_id`` is the binding and ``job.payment_id`` arbitration applies —
-        a job already linked to a *different* payment is not this row's to
-        reconcile.
+        ``disputed`` rows stay candidates (#4209): the on-chain dispute can
+        still resolve to Completed/Cancelled, and only this sweep mirrors
+        that outcome back. Same discovery shape as the verify sweeper
+        (#3014): the payment's own ``job_id`` is the binding and
+        ``job.payment_id`` arbitration applies — a job already linked to a
+        *different* payment is not this row's to reconcile.
         """
-        stmt = select(JobPayment).where(col(JobPayment.status) == "confirmed").where(col(JobPayment.payment_method) == "evm")
+        stmt = (
+            select(JobPayment)
+            .where(col(JobPayment.status).in_(["confirmed", "disputed"]))
+            .where(col(JobPayment.payment_method) == "evm")
+        )
         cutoff = datetime.now(UTC) - timedelta(seconds=self.min_age_seconds)
         out: list[tuple[Job, JobPayment]] = []
         offset = 0
@@ -226,6 +235,11 @@ class EvmSettlementSweeper:
             return "error"
         if outcome == "active":
             return "active"
+        if outcome == payment.status and job.payment_status == outcome:
+            # Already mirrored (e.g. a still-Disputed agreement on a
+            # disputed payment) — nothing to write; the resolved-transition
+            # sweeps stay cheap instead of rewriting the row every tick.
+            return "skipped"
         if self.dry_run:
             logger.info(
                 "[DRY-RUN] Would mark EVM payment %s as %s (agreement %s status %s)",
