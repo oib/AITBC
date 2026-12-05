@@ -16,7 +16,7 @@ def test_brand_show_missing_plugin_clean_error(monkeypatch, tmp_path):
     result = CliRunner().invoke(brand, args=["show"], obj={"output_format": "table"})
     assert result.exit_code != 0
     assert "mybrand" in result.output
-    assert "aitbc plugin create mybrand" in result.output
+    assert "aitbc plugin create --name mybrand" in result.output
     assert "Traceback" not in result.output
     assert "FileNotFoundError" not in result.output
 

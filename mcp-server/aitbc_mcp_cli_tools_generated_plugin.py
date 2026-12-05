@@ -29,7 +29,12 @@ from aitbc_mcp_server import (
 def aitbc_plugin_create(
     name: Annotated[str, Field(description="Plugin name")],
     plugin_type: Annotated[str | None, Field(description="Plugin type (metadata only)")] = None,
-    output_dir: Annotated[str | None, Field(description="Output directory")] = None,
+    output_dir: Annotated[
+        str | None,
+        Field(
+            description="Output directory (default: the PluginManager plugins dir — AITBC_PLUGINS_DIR or /opt/aitbc/plugins)"
+        ),
+    ] = None,
     role: Annotated[NodeRole | None, Field(description="Node role to query.")] = None,
     host: Annotated[str | None, Field(description="Override the host for this call.")] = None,
     timeout: Annotated[int, Field(description="Timeout in seconds.", ge=5, le=600)] = 120,

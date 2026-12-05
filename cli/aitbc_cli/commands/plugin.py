@@ -23,13 +23,14 @@ def _py_str(value: str) -> str:
     return json.dumps(value)
 
 
-def _default_roles() -> dict[str, str]:
-    return {
-        "Provider": "provider",
-        "Consumer": "consumer",
-        "Validator": "validator",
-        "Arbiter": "arbiter",
-    }
+def _plugins_dir() -> Path:
+    """The directory ``plugin list``/``load``/``brand`` read (#4139).
+
+    ``PluginManager`` is the single source of truth — env override,
+    ``/opt/aitbc/plugins`` default, expanduser+resolve — so ``create``
+    scaffolds where the loader will actually look.
+    """
+    return PluginManager().plugins_dir
 
 
 @click.group(
@@ -54,13 +55,22 @@ def plugin():
 )
 @click.option("--type", "plugin_type", default="brand", help="Plugin type (metadata only)")
 @click.option("--name", required=True, help="Plugin name")
-@click.option("--output", "output_dir", default=".", help="Output directory")
+@click.option(
+    "--output",
+    "output_dir",
+    default=None,
+    help="Output directory (default: the PluginManager plugins dir — AITBC_PLUGINS_DIR or /opt/aitbc/plugins)",
+)
 @click.pass_context
-def create_plugin(ctx, plugin_type: str, name: str, output_dir: str):
+def create_plugin(ctx, plugin_type: str, name: str, output_dir: str | None):
     """Create a brand plugin skeleton that PluginManager can load."""
     if not _PLUGIN_NAME_RE.fullmatch(name):
         abort(ctx, f"Invalid plugin name {name!r}: use only letters, digits, '-' and '_'")
-    out_dir = Path(output_dir)
+    # #4139: the old default "." wrote the skeleton into the caller's CWD
+    # while list/load read the plugins dir — the plugin it just made could
+    # not be found. Default to the directory the loader reads; an explicit
+    # --output is still honoured relative to the CWD.
+    out_dir = Path(output_dir) if output_dir else _plugins_dir()
     out_dir.mkdir(parents=True, exist_ok=True)
 
     plugin_file = out_dir / f"{name}.py"
@@ -103,10 +113,16 @@ identity_method = "did:{name}"
     with open(manifest_path, "w", encoding="utf-8") as f:
         json.dump(manifest, f, indent=2)
 
+    load_command = f"aitbc plugin load --name {name}"
     if ctx.obj.get("output") == "table":
-        success(f"Plugin '{name}' created at {plugin_file}")
+        success(f"Plugin '{name}' created at {plugin_file} — load it with: {load_command}")
     output(
-        {"plugin_path": str(plugin_file), "manifest_path": str(manifest_path), "manifest": manifest},
+        {
+            "plugin_path": str(plugin_file),
+            "manifest_path": str(manifest_path),
+            "manifest": manifest,
+            "load_command": load_command,
+        },
         ctx.obj.get("output", "table"),
     )
 
