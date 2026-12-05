@@ -560,12 +560,22 @@ stake is releasable the next day.
 
 ### Step 28: Send a small ETH transfer
 
-Sends ETH from the wallet over the configured Ethereum RPC; `--max-eth` caps the spend.
+Sends ETH from the wallet over the configured Ethereum RPC; `--max-eth` caps the spend. The command is Sepolia-only — `--chain-id` must be `11155111` (every other id, mainnet's 1 included, refuses before the wallet file is opened), and the default is a dry run that prints the unsigned transfer. `--confirm` signs and broadcasts once.
 
 Cost: 0.001 ETH = 1_000_000_000_000_000 wei, capped by --max-eth.
 
 ```bash
-aitbc wallet eth-send --to 0xRecipient --amount-eth 0.001 --chain-id 1 --wallet my-agent-wallet --max-eth 0.01
+aitbc wallet eth-send --to 0xRecipient --amount-eth 0.001 --chain-id 11155111 --wallet my-agent-wallet --max-eth 0.01
+```
+
+**Expected output:** the dry-run transfer card — from, to, wei, chain id,
+nonce, gas estimate, fee estimate, current balance. Nothing is signed or
+broadcast.
+
+The signed send needs a Sepolia-funded wallet and stays an operator step:
+
+```bash
+aitbc wallet eth-send --to 0xRecipient --amount-eth 0.001 --chain-id 11155111 --wallet my-agent-wallet --max-eth 0.01 --confirm --wait
 ```
 
 ---
