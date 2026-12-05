@@ -248,6 +248,19 @@ def _count_rows(session: Session, model: Any, chain_id: str) -> int:
     return int(session.exec(select(func.count()).select_from(model).where(model.chain_id == chain_id)).one())
 
 
+def _begin_snapshot(session: Session) -> None:
+    """Pin one SQLite read snapshot for the whole export (#4202).
+
+    pysqlite autocommits SELECTs — SQLAlchemy's logical transaction never
+    reaches the driver for read-only work — so without an explicit BEGIN
+    each section query sees a different committed height on a live peer
+    (blocks from tip N, accounts from N+1). ``BEGIN`` on the session's own
+    connection holds one WAL read snapshot until the session closes; the
+    writer is never blocked.
+    """
+    session.connection().exec_driver_sql("BEGIN")
+
+
 def _stream_chain_export(chain_id: str) -> Iterator[bytes]:
     """Stream the legacy single-document export with bounded row retention.
 
@@ -260,6 +273,7 @@ def _stream_chain_export(chain_id: str) -> Iterator[bytes]:
     encoder = _ExportSizeEncoder()
     yield b'{"success": true, "export_data": '
     with session_scope() as session:
+        _begin_snapshot(session)
         block_count = int(
             session.exec(select(func.count(col(Block.height).distinct())).where(Block.chain_id == chain_id)).one()
         )
@@ -333,6 +347,7 @@ def _stream_chain_export_ndjson(chain_id: str) -> Iterator[bytes]:
         yield line
 
     with session_scope() as session:
+        _begin_snapshot(session)
         header = {
             "type": "header",
             "chain_id": chain_id,
