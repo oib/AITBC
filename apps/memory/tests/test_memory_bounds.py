@@ -88,6 +88,10 @@ def test_restore_existing_address_is_idempotent() -> None:
     # #2911: the response names the CALLER's identity — the first storer's
     # owner string is tenant metadata and must not be disclosed.
     assert second.json()["owner"] == "owner-b"
-    assert second.json()["tags"] == {"n": 1}
+    # #4081: tags/created_at are first-storer metadata too — the re-store
+    # response answers the caller's own submission; the committed record
+    # still keeps the first store's tags for retrieve.
+    assert second.json()["tags"] == {"n": 2}
     retrieved = client.get(f"/v1/retrieve/{first.json()['content_address']}", params={"owner": "owner-a"})
     assert retrieved.json()["owner"] == "owner-a"
+    assert retrieved.json()["tags"] == {"n": 1}

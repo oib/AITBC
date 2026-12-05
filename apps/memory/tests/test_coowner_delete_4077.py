@@ -84,8 +84,8 @@ def test_delete_removes_only_the_callers_claim(keyed) -> None:
     # B's accounted share (its owner-name bytes) is refunded.
     assert api_module.store._total_bytes == total_before - len(b"co-owner-b-4077")
     assert _retrieve(client, keyed["a"], cid).status_code == 200
-    # B is no longer an owner — same refusal as a stranger.
-    assert _retrieve(client, keyed["b"], cid).status_code == 403
+    # B is no longer an owner — a plain miss, same as a stranger (#4081).
+    assert _retrieve(client, keyed["b"], cid).status_code == 404
 
     # The last owner's delete frees the record outright.
     assert client.delete(f"/v1/blobs/{cid}", params={"owner": "ignored"}, headers=keyed["a"]).status_code == 204
@@ -128,4 +128,4 @@ def test_eviction_removes_only_the_callers_claim(keyed, monkeypatch: pytest.Monk
     # Co-owners are untouched; the evicted caller lost only its claim.
     assert _retrieve(client, keyed["a"], cid).status_code == 200
     assert _retrieve(client, keyed["b"], cid).status_code == 200
-    assert _retrieve(client, keyed["i"], cid).status_code == 403
+    assert _retrieve(client, keyed["i"], cid).status_code == 404

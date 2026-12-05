@@ -45,9 +45,10 @@ def test_tenant_key_binds_owner_and_blocks_assertion(keyed) -> None:
     cid = body["content_address"]
     # Stored under the key's owner, not the asserted name.
     assert body["owner"] == "tenant-a"
-    # Tenant B cannot read it even by asserting tenant-a's name.
+    # Tenant B cannot read it even by asserting tenant-a's name — and the
+    # answer is a plain miss, not an existence-revealing 403 (#4081).
     resp = client.get(f"/v1/retrieve/{cid}", params={"owner": "tenant-a"}, headers=keyed["b"])
-    assert resp.status_code == 403
+    assert resp.status_code == 404
     # Tenant A reads it regardless of the owner param value.
     resp = client.get(f"/v1/retrieve/{cid}", params={"owner": "whatever"}, headers=keyed["a"])
     assert resp.status_code == 200
