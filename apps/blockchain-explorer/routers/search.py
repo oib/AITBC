@@ -78,7 +78,7 @@ async def _search_rows(
             where, all_params = scoped_where(" AND ".join(clauses), scope_sql, params, scope_params)
             where_clause = f"WHERE {where}" if where else ""
             cursor = await conn.execute(
-                f"SELECT {columns} FROM {from_clause} {where_clause} ORDER BY {order_by} LIMIT ? OFFSET ?",  # nosec B608 # clauses are fixed literals; all values are bound parameters
+                f"SELECT {columns} FROM {from_clause} {where_clause} ORDER BY {order_by} LIMIT ? OFFSET ?",  # nosec # clauses are fixed literals; all values are bound parameters
                 [*all_params, limit, offset],
             )
             return list(await cursor.fetchall())

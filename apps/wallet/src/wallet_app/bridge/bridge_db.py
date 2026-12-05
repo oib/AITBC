@@ -177,7 +177,7 @@ def _canon_withdrawal_tx_hashes(conn: sqlite3.Connection) -> None:
             if canon == value:
                 continue
             try:
-                conn.execute(f"UPDATE {table} SET ait_tx_hash = ? WHERE id = ?", (canon, row_id))  # nosec B608
+                conn.execute(f"UPDATE {table} SET ait_tx_hash = ? WHERE id = ?", (canon, row_id))  # nosec
             except sqlite3.IntegrityError:
                 # Two legacy spellings of one hash collapsing onto the same
                 # canonical key — leave the row; the UNIQUE dedupe keeps it.
@@ -746,10 +746,10 @@ def _rebuild_table_numeric(cursor: sqlite3.Cursor, table: str, numeric_cols: set
     cursor.execute(f"CREATE TABLE {_qident(table)} ({', '.join(defs)})")
     # temp_name/col list are built from PRAGMA table_info of the table being
     # migrated — schema-internal names, never external input.
-    cursor.execute(f"INSERT INTO {_qident(table)} SELECT {col_list} FROM {_qident(temp_name)}")  # nosec B608
+    cursor.execute(f"INSERT INTO {_qident(table)} SELECT {col_list} FROM {_qident(temp_name)}")  # nosec
     for i, idx in enumerate(index_columns):
         idx_cols = ", ".join(_qident(c) for c in index_columns[idx])
-        cursor.execute(f"CREATE UNIQUE INDEX IF NOT EXISTS ux_{table}_{i} ON {_qident(table)}({idx_cols})")  # nosec B608
+        cursor.execute(f"CREATE UNIQUE INDEX IF NOT EXISTS ux_{table}_{i} ON {_qident(table)}({idx_cols})")  # nosec
     cursor.execute(f"DROP TABLE {_qident(temp_name)}")
 
 

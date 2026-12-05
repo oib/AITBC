@@ -104,7 +104,7 @@ def seed_rows(session: Session, table: str, rows: list[dict[str, Any]]) -> None:
                 else:
                     row[col] = ""
         names = sorted(row)
-        sql = f'INSERT INTO "{table}" ({", ".join(names)}) VALUES ({", ".join(":" + n for n in names)})'  # nosec B608 - names are schema-checked
+        sql = f'INSERT INTO "{table}" ({", ".join(names)}) VALUES ({", ".join(":" + n for n in names)})'  # nosec B608 # names are schema-checked
         params = {n: (json.dumps(v) if isinstance(v, (dict, list)) else v) for n, v in row.items()}
         conn.execute(sql, params)
     session.flush()

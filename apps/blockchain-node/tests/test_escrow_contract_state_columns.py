@@ -269,7 +269,7 @@ def _insert_old_row(conn: sqlite3.Connection, job_id: str, buyer: str, **fields)
     }
     row.update(fields)
     conn.execute(
-        f"INSERT INTO escrow ({', '.join(row)}) VALUES ({', '.join('?' for _ in row)})",  # nosec B608 - test fixture, fixed keys
+        f"INSERT INTO escrow ({', '.join(row)}) VALUES ({', '.join('?' for _ in row)})",  # nosec B608 # test fixture, fixed keys
         list(row.values()),
     )
 

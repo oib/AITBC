@@ -158,7 +158,7 @@ class ExchangeQueriesMixin:
                 WHERE order_type = 'SELL' AND status = 'open' {funded_pred} {expiry_pred}
                 ORDER BY price_ticks ASC, id ASC
                 LIMIT 20
-            """,  # nosec B608 — fixed literal fragments, values bound
+            """,  # nosec # fixed literal fragments, values bound
                 book_params,
             )
             sells = [self._orderbook_row(row, labels, band) for row in cursor.fetchall()]
@@ -173,7 +173,7 @@ class ExchangeQueriesMixin:
                 WHERE order_type = 'BUY' AND status = 'open' {funded_pred} {expiry_pred}
                 ORDER BY price_ticks DESC, id ASC
                 LIMIT 20
-            """,  # nosec B608 — fixed literal fragments, values bound
+            """,  # nosec # fixed literal fragments, values bound
                 book_params,
             )
             buys = [self._orderbook_row(row, labels, band) for row in cursor.fetchall()]

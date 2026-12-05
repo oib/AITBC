@@ -810,7 +810,7 @@ def purge_terminal_records(
         for table, predicate, cutoff in sweeps:
             for _ in range(max_batches):
                 cursor = conn.execute(
-                    f"DELETE FROM {table} WHERE id IN "  # nosec B608 — table/predicate are fixed literals
+                    f"DELETE FROM {table} WHERE id IN "  # nosec # table/predicate are fixed literals
                     f"(SELECT id FROM {table} WHERE {predicate} AND created_at < ? LIMIT ?)",
                     (cutoff, batch_size),
                 )

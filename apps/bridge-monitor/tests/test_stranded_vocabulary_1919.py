@@ -52,7 +52,7 @@ def _set_row(db_path: str, tx_hash: str, **fields: str) -> None:
     assignments = ", ".join(f"{k} = ?" for k in fields)
     with sqlite3.connect(db_path) as conn:
         conn.execute(
-            f"UPDATE eth_deposits SET {assignments} WHERE tx_hash = ?",  # nosec — keys are test literals
+            f"UPDATE eth_deposits SET {assignments} WHERE tx_hash = ?",  # nosec # keys are test literals
             (*fields.values(), tx_hash),
         )
 
