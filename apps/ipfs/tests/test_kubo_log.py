@@ -5,6 +5,8 @@ from __future__ import annotations
 import sys
 from pathlib import Path
 
+import pytest
+
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 from kubo_log import _component_from_source, _parse_logfmt, parse_line  # noqa: E402
@@ -46,3 +48,38 @@ def test_parse_logfmt_requires_level_and_msg() -> None:
 def test_component_from_source_strips_go_suffix() -> None:
     assert _component_from_source("swarm/dial.go:42") == "swarm/dial"
     assert _component_from_source("plain") == "plain"
+
+
+@pytest.mark.parametrize(
+    "ts",
+    [
+        "2026-09-24T10:00:00.701Z",  # UTC host: Kubo prints Z (#4067)
+        "2026-09-24T10:00:00Z",  # RFC3339Nano drops an all-zero fraction
+        "2026-09-24T10:00:00.701+02:00",
+        "2026-09-24T10:00:00-0500",
+    ],
+)
+def test_parse_line_native_timestamp_offset_forms(ts: str) -> None:
+    """#4067: every zone form Kubo emits must parse to the real level and
+    component — a `Z` line used to fall through to INFO/ipfs raw text."""
+    level, component, message = parse_line(f"{ts}\tERROR\tcore\tapi.go:99\tboom")
+    assert level == "ERROR"
+    assert component == "core"
+    assert "boom" in message
+
+
+@pytest.mark.parametrize(
+    ("line", "expected_level"),
+    [
+        ("Error: no usable bootstrap peers: AutoConf is disabled", "ERROR"),
+        ("Fatal: failed to construct node", "FATAL"),
+        ("panic: runtime error", "PANIC"),
+    ],
+)
+def test_parse_line_kubo_cli_error_prefixes(line: str, expected_level: str) -> None:
+    """#4067: the plain `Error:`/`Fatal:`/`panic:` lines Kubo prints when a
+    daemon cannot start carry the cause — they must not journal at INFO."""
+    level, component, message = parse_line(line)
+    assert level == expected_level
+    assert component == "ipfs"
+    assert line in message

@@ -22,8 +22,10 @@ import re
 import subprocess
 
 # 2026-08-23T20:03:22.013+0200  WARN  dht/RtRefreshManager  rtrefresh/rt_refresh_manager.go:233  failed  {"error": "..."}
+# #4067: the offset may be `Z` (Kubo prints it when the host zone is UTC)
+# and RFC3339Nano drops an all-zero fraction, so both are optional.
 KUBO_LOG_RE = re.compile(
-    r"^(?P<ts>\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d+[+-]\d{2}:?\d{2})\s+"
+    r"^(?P<ts>\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d+)?(?:Z|[+-]\d{2}:?\d{2}))\s+"
     r"(?P<level>\w+)\s+"
     r"(?P<component>\S+)\s+"
     r"(?P<caller>\S+)\s+"
@@ -32,6 +34,10 @@ KUBO_LOG_RE = re.compile(
 )
 
 LOGFMT_RE = re.compile(r'([\w-]+)=("(?:\\.|[^"\\])*"|[^\s]+)')
+
+# Plain-text CLI failures Kubo prints without a level field (#4067).
+_KUBO_CLI_PREFIX_RE = re.compile(r"^(Error|Fatal|panic):")
+_KUBO_CLI_LEVELS = {"Error": "ERROR", "Fatal": "FATAL", "panic": "PANIC"}
 
 # Kubo's level vocabulary is Go's, not Python's: `warn` rather than `warning`, and
 # three separate panic levels. Translating it is what lets the rotating JSON file
@@ -144,6 +150,14 @@ def parse_line(line: str) -> tuple[str, str, str] | None:
         if source:
             message = f"{source}: {message}"
         return level, component, message
+
+    # Kubo's CLI errors are plain `Error:`/`Fatal:`/`panic:` lines with no
+    # timestamp or level field (#4067) — the line that names why a daemon
+    # exited must not journal at INFO. Level names stay in Kubo's own
+    # vocabulary so KUBO_LEVELS maps them (FATAL/PANIC -> CRITICAL).
+    cli = _KUBO_CLI_PREFIX_RE.match(line)
+    if cli:
+        return _KUBO_CLI_LEVELS[cli.group(1)], "ipfs", line
 
     # Startup banners and anything else Kubo writes in neither format.
     return "INFO", "ipfs", line
