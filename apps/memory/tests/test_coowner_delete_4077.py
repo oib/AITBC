@@ -23,6 +23,7 @@ if _SRC not in sys.path:
 from memory_app import api as api_module  # noqa: E402
 from memory_app.config import settings  # noqa: E402
 from memory_app.main import app  # noqa: E402
+from memory_app.service import _tags_accounted_bytes  # noqa: E402
 
 _CO_OWNERS = {"co-owner-a-4077", "co-owner-b-4077", "co-owner-i-4077"}
 
@@ -111,10 +112,11 @@ def test_eviction_removes_only_the_callers_claim(keyed, monkeypatch: pytest.Monk
 
     # Size the cap so the intruder's next write fits exactly after its claim
     # on the shared record is dropped: post-eviction total is
-    # T - len(i-owner); incoming accounted is D + len(i-owner) + len("{}"),
-    # so cap = T + D + 2 admits it with zero slack.
+    # T - len(i-owner); incoming accounted is D + len(i-owner) + tags cost,
+    # so cap = T + D + tags admits it with zero slack. (#4079: tags are
+    # accounted at parsed-structure size, not the "{}" text length.)
     total = api_module.store._total_bytes
-    incoming = len(b"i" * 64) + len(b"co-owner-i-4077") + len("{}")
+    incoming = len(b"i" * 64) + len(b"co-owner-i-4077") + _tags_accounted_bytes({})
     monkeypatch.setattr(settings, "memory_max_total_bytes", total - len(b"co-owner-i-4077") + incoming)
 
     resp = _store(client, keyed["i"], b"i" * 64)

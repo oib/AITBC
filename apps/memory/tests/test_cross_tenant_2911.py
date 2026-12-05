@@ -19,6 +19,7 @@ from fastapi.testclient import TestClient
 from memory_app import api as api_module
 from memory_app.config import settings
 from memory_app.main import app
+from memory_app.service import _tags_accounted_bytes
 
 
 _XT_OWNERS = {"xt-owner-a", "xt-owner-b", "xt-victim", "xt-intruder", "xt-other", "xt-self"}
@@ -71,7 +72,11 @@ def test_caller_cannot_evict_victim_tenant(monkeypatch: pytest.MonkeyPatch) -> N
     instead of LRU-evicting A's data."""
     client = TestClient(app)
     _reset_store({"xt-victim", "xt-intruder"})
-    monkeypatch.setattr(settings, "memory_max_total_bytes", 400)
+    # #4079: tags are accounted at parsed-structure size, not "{}" text.
+    tags_cost = _tags_accounted_bytes({})
+    victim_cost = 150 + len("xt-victim") + tags_cost
+    # Both victim blobs fit; the intruder's same-size write does not.
+    monkeypatch.setattr(settings, "memory_max_total_bytes", 2 * victim_cost + 50)
     victim = _store(client, "xt-victim", b"v" * 150)
     # Fill remaining headroom with the victim's own second blob.
     _store(client, "xt-victim", b"w" * 150)

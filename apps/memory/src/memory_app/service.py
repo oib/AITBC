@@ -40,6 +40,46 @@ class BlobPermissionError(PermissionError):
     """Raised when the caller is not an owner of the requested blob."""
 
 
+# AUDIT-MM-TAGS-HEAP-AMPLIFICATION-BYPASSES-BYTE-CAP-1 (#4079): the
+# metadata cap measures the *serialized* tags, but the store keeps the
+# parsed objects — ~16k empty lists fit in 64 KiB of JSON yet hold ~10x
+# their accounted size, so the blob-count cap could pin gigabytes while
+# ``_total_bytes`` stayed under MEMORY_MAX_TOTAL_BYTES. The parsed shape
+# is now bounded (depth + node count) and every node is charged a heap
+# overhead on top of the serialized length, so ``accounted_bytes``
+# tracks real memory and the byte cap binds again.
+_TAG_MAX_DEPTH = 16
+_TAG_MAX_NODES = 8192
+_TAG_NODE_OVERHEAD_BYTES = 64
+
+
+def _tags_accounted_bytes(tags: dict[str, Any]) -> int:
+    """Serialized size plus a per-node heap charge for parsed tags (#4079).
+
+    Raises ValueError when the structure exceeds the depth or node-count
+    bound — the API maps that to 400 like every other bad payload.
+    """
+    nodes = 0
+
+    def walk(node: Any, depth: int) -> None:
+        nonlocal nodes
+        nodes += 1
+        if depth > _TAG_MAX_DEPTH:
+            raise ValueError(f"tags nesting exceeds the {_TAG_MAX_DEPTH}-level cap")
+        if nodes > _TAG_MAX_NODES:
+            raise ValueError(f"tags exceed the {_TAG_MAX_NODES}-node cap")
+        if isinstance(node, dict):
+            for key, value in node.items():
+                walk(key, depth)
+                walk(value, depth + 1)
+        elif isinstance(node, (list, tuple)):
+            for item in node:
+                walk(item, depth + 1)
+
+    walk(tags, 0)
+    return len(json.dumps(tags, default=str).encode()) + nodes * _TAG_NODE_OVERHEAD_BYTES
+
+
 def _derive_fernet_key(master_key: str, salt: bytes) -> bytes:
     """Derive a Fernet-compatible key from the configured master key.
 
@@ -244,8 +284,9 @@ class MemoryStore:
                 )
         # #2910: owner + serialized tags are heap-resident too — count them
         # toward the store's byte bound or ~40MB of metadata hangs off a
-        # 1-byte blob.
-        meta_bytes = len(owner.encode("utf-8", "replace")) + len(json.dumps(tags or {}, default=str).encode())
+        # 1-byte blob. #4079: tags are accounted at parsed-structure size
+        # (serialized length + per-node heap charge), not JSON text length.
+        meta_bytes = len(owner.encode("utf-8", "replace")) + _tags_accounted_bytes(tags or {})
         accounted_bytes = len(data) + meta_bytes
         self._make_room(accounted_bytes, owner)
         stored_data = data
