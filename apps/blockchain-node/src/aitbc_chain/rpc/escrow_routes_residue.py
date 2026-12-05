@@ -461,59 +461,69 @@ async def residue_settle(job_id: str, body: dict[str, Any] | None) -> dict[str, 
     only after the refund leg is accepted, so the fee is never taken while
     the buyer change is unpaid. Both legs are advisory to the caller: the
     route returns their hashes; sealing is verified by the caller.
+
+    The whole disposition runs inside ``escrow_mutation`` (#4204): the plan
+    is re-derived under the per-job lock, so a concurrent identical request
+    queues behind this one and then either replays the now-sealed legs or
+    is refused by the pending-mempool guard — it can never submit a second
+    set of legs for the same residue.
     """
     _er._require_settlement_signing(job_id, "ESCROW_RESIDUE_SETTLE")
-    # Same gates as the settlement routes: the lock must be sealed before a
-    # settlement leg can apply, and a v2-era lock is operator-repair only —
-    # a residue leg on it would debit the authority's float, not custody.
-    await _er._ensure_lock_sealed(job_id)
-    await _er._refuse_v2_lock(job_id)
-    buyer_change_units, fee_units, reason, attestation = parse_residue_request(body)
+    try:
+        async with _er.escrow_mutation(job_id, _er.session_scope):
+            # Same gates as the settlement routes: the lock must be sealed before a
+            # settlement leg can apply, and a v2-era lock is operator-repair only —
+            # a residue leg on it would debit the authority's float, not custody.
+            await _er._ensure_lock_sealed(job_id)
+            await _er._refuse_v2_lock(job_id)
+            buyer_change_units, fee_units, reason, attestation = parse_residue_request(body)
 
-    plan = await residue_settle_plan(job_id, buyer_change_units, fee_units, reason, attestation)
-    if plan.buyer_change_units <= 0 and plan.fee_units <= 0:
-        return {
-            "success": True,
-            "job_id": job_id,
-            "message": "Identical residue disposition already settled on-chain",
-            "refund_tx_hash": plan.prior_refund_hash,
-            "fee_sweep_tx_hash": plan.prior_sweep_hash,
-        }
+            plan = await residue_settle_plan(job_id, buyer_change_units, fee_units, reason, attestation)
+            if plan.buyer_change_units <= 0 and plan.fee_units <= 0:
+                return {
+                    "success": True,
+                    "job_id": job_id,
+                    "message": "Identical residue disposition already settled on-chain",
+                    "refund_tx_hash": plan.prior_refund_hash,
+                    "fee_sweep_tx_hash": plan.prior_sweep_hash,
+                }
 
-    # Pending guard, identical contract to the sweeps: fail closed when the
-    # proposer mempool is unprobeable or holds any settlement-authority or
-    # ESCROW_* tx — a manual leg must never share a mempool window with a
-    # route settlement or a pass submission (nonce collision / double window).
-    from .escrow_settlement_sweeper_scan import _pending_blocks_authority, _proposer_pending_txs
+            # Pending guard, identical contract to the sweeps: fail closed when the
+            # proposer mempool is unprobeable or holds any settlement-authority or
+            # ESCROW_* tx — a manual leg must never share a mempool window with a
+            # route settlement or a pass submission (nonce collision / double window).
+            from .escrow_settlement_sweeper_scan import _pending_blocks_authority, _proposer_pending_txs
 
-    pending = await _proposer_pending_txs()
-    if pending is None:
-        raise _er.HTTPException(
-            status_code=503,
-            detail="Proposer mempool probe failed — residue-settle refuses to sign on an unverified empty window",
-        )
-    authority = (_er._get_settlement_address() or "").lower()
-    if authority and _pending_blocks_authority(pending, authority):
-        raise _er.HTTPException(
-            status_code=409,
-            detail="A settlement-authority or escrow transaction is pending in the proposer mempool — retry after it seals",
-        )
+            pending = await _proposer_pending_txs()
+            if pending is None:
+                raise _er.HTTPException(
+                    status_code=503,
+                    detail="Proposer mempool probe failed — residue-settle refuses to sign on an unverified empty window",
+                )
+            authority = (_er._get_settlement_address() or "").lower()
+            if authority and _pending_blocks_authority(pending, authority):
+                raise _er.HTTPException(
+                    status_code=409,
+                    detail="A settlement-authority or escrow transaction is pending in the proposer mempool — retry after it seals",
+                )
 
-    # Custody must equal the sealed-leg residue exactly; a mismatch means a
-    # leg the scan cannot see and the disposition would be a guess.
-    custody = await _er._escrow_custody_balance(job_id)
-    if custody is None:
-        raise _er.HTTPException(status_code=503, detail="Custody balance probe failed — cannot verify the residue")
-    if custody != plan.custody_units:
-        raise _er.HTTPException(
-            status_code=409,
-            detail=(
-                f"Custody balance {custody} does not equal the sealed-leg residue "
-                f"{plan.custody_units} for job_id={job_id} — refusing to disposition on unproven funds"
-            ),
-        )
+            # Custody must equal the sealed-leg residue exactly; a mismatch means a
+            # leg the scan cannot see and the disposition would be a guess.
+            custody = await _er._escrow_custody_balance(job_id)
+            if custody is None:
+                raise _er.HTTPException(status_code=503, detail="Custody balance probe failed — cannot verify the residue")
+            if custody != plan.custody_units:
+                raise _er.HTTPException(
+                    status_code=409,
+                    detail=(
+                        f"Custody balance {custody} does not equal the sealed-leg residue "
+                        f"{plan.custody_units} for job_id={job_id} — refusing to disposition on unproven funds"
+                    ),
+                )
 
-    return await _disposition_legs(job_id, plan, reason, attestation)
+            return await _disposition_legs(job_id, plan, reason, attestation)
+    except _er.EscrowBusy:
+        raise _er._escrow_busy(job_id) from None
 
 
 async def _disposition_legs(job_id: str, plan: _ResiduePlan, reason: str, attestation: str | None) -> dict[str, Any]:
