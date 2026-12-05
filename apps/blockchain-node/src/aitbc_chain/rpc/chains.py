@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import gzip
 import hashlib
+import os
 import re
 import sqlite3
 import tempfile
@@ -240,16 +241,39 @@ def _chain_id_from_backup_name(name: str) -> str | None:
     return match.group(1) if match else None
 
 
-def _materialize_backup(backup_file: str) -> tuple[Path, bool]:
-    """Return (path-to-plain-sqlite, is-temp) for a possibly-gzipped artifact."""
+# #4201: gunzip with a hard decompressed-size cap and stage on the data
+# volume. Fleet nodes keep /tmp on an 8 GiB tmpfs while the RPC unit runs
+# MemoryMax=1G, so an unbounded decompress of a small .gz artifact can
+# fill tmpfs or OOM the worker. Override via env for unusually large chains.
+_RESTORE_MAX_DECOMPRESSED_BYTES = int(os.getenv("CHAIN_RESTORE_MAX_DECOMPRESSED_BYTES", str(8 * 1024**3)))
+
+
+def _materialize_backup(backup_file: str, stage_dir: Path) -> tuple[Path, bool]:
+    """Return (path-to-plain-sqlite, is-temp) for a possibly-gzipped artifact.
+
+    Gzipped artifacts decompress into *stage_dir* (the chain's data dir —
+    real disk, not tmpfs) with a running byte cap; past the cap the partial
+    file is removed and the restore refused.
+    """
     src = Path(backup_file)
     if src.name.endswith(".gz"):
-        tmp = tempfile.NamedTemporaryFile(prefix="aitbc-restore-", suffix=".db", delete=False)
+        tmp = tempfile.NamedTemporaryFile(prefix="aitbc-restore-", suffix=".db", dir=stage_dir, delete=False)
         tmp.close()
         tmp_path = Path(tmp.name)
         try:
+            total = 0
             with gzip.open(src, "rb") as fin, tmp_path.open("wb") as fout:
                 while chunk := fin.read(1024 * 1024):
+                    total += len(chunk)
+                    if total > _RESTORE_MAX_DECOMPRESSED_BYTES:
+                        raise HTTPException(
+                            status_code=400,
+                            detail=(
+                                f"Backup artifact decompresses past the "
+                                f"{_RESTORE_MAX_DECOMPRESSED_BYTES}-byte cap "
+                                f"(CHAIN_RESTORE_MAX_DECOMPRESSED_BYTES)"
+                            ),
+                        )
                     fout.write(chunk)
         except Exception:
             tmp_path.unlink(missing_ok=True)
@@ -314,8 +338,12 @@ def restore_chain_db(request: ChainRestoreRequest) -> dict[str, Any]:
     if not src_path.is_file():
         raise HTTPException(status_code=404, detail=f"Backup file not found: {request.backup_file}")
     _assert_restore_allowed(chain_id, request.force)
+    target = settings.get_db_path(chain_id)
+    target.parent.mkdir(parents=True, exist_ok=True)
     try:
-        plain_src, is_temp = _materialize_backup(str(src_path))
+        # Stage decompression beside the target DB — the data volume, not
+        # the system temp dir (#4201).
+        plain_src, is_temp = _materialize_backup(str(src_path), target.parent)
     except (OSError, EOFError) as e:
         raise HTTPException(status_code=400, detail=f"Cannot read backup artifact: {e}") from e
     artifact_ok: bool | None = None
@@ -324,8 +352,6 @@ def restore_chain_db(request: ChainRestoreRequest) -> dict[str, Any]:
             artifact_ok = _quick_check(plain_src)
             if not artifact_ok:
                 raise HTTPException(status_code=400, detail="Backup artifact failed quick_check")
-        target = settings.get_db_path(chain_id)
-        target.parent.mkdir(parents=True, exist_ok=True)
         _backup_into(plain_src, target)
     except HTTPException:
         raise
