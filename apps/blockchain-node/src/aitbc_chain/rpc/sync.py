@@ -857,7 +857,10 @@ async def import_chain(request: Request, import_data: dict[str, Any]) -> dict[st
         try:
             require_admin_signature(import_data, import_data.get("admin_address"), import_data.get("admin_signature"))
             _import_advisory = import_advisory_acquire(get_chain_id(None))
-            return _import_chain_data(import_data)
+            # Wipe+insert plus the #4174 lock-retry backoff is a long
+            # blocking pass — keep it off the event loop like the streamed
+            # import (#4075) and force_sync's stream branch already do.
+            return await asyncio.to_thread(_import_chain_data, import_data)
         except HTTPException:
             raise
         except Exception as e:
@@ -1013,7 +1016,8 @@ async def force_sync(request: Request, peer_data: dict[str, Any]) -> dict[str, A
                             detail=f"Peer only has {len(peer_blocks)} blocks, cannot sync to height {target_height}",
                         )
                     _import_advisory = import_advisory_acquire(_resolve_import_chain_id(export_data))
-                    import_result = _import_chain_data(export_data)
+                    # Same event-loop rule as the stream branch above.
+                    import_result = await asyncio.to_thread(_import_chain_data, export_data)
             finally:
                 import_advisory_release(_import_advisory)
         return {
