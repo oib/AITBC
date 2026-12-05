@@ -35,6 +35,7 @@ from ....config import settings
 from ....storage.db import get_engine
 from ...infrastructure.domain.job import Job
 from ..acceptance import DISPUTED, HELD_STATES, META_DISPUTED_AT, REFUNDABLE_STATES, SETTLEMENT_FAILED
+from ..provider_binding import same_address
 from .escrow_relay_metrics import (
     STUCK_ESCROW_REASON_REFUND_ERROR,
     STUCK_ESCROW_REASON_UNDERFUNDED,
@@ -674,6 +675,64 @@ def _escrow_record_is_stranded(record: dict[str, Any] | None) -> bool:
     return state in _STRANDED_ESCROW_STATES and status in _STRANDED_ESCROW_STATUSES
 
 
+# JobPayment statuses after which no attempt can still own a live escrow.
+# Anything else — pending, escrowed, held, disputed, settlement states, or a
+# status this build does not know — counts as live, so an unrecognised row
+# can only ever make the sweep skip, never refund underneath it (#4210).
+_TERMINAL_PAYMENT_STATUSES = frozenset({"failed", "refunded", "released", "completed", "skipped"})
+
+
+def _job_has_live_payment(session: Any, payment: JobPayment) -> bool:
+    """True when another payment row on this job is still live.
+
+    The chain escrow is keyed by ``job_id``, not payment id: a retry's live
+    payment can own the lock an older ``failed`` row would otherwise refund
+    (#4210). Only terminal sibling rows may coexist with a stranded
+    candidate.
+    """
+    stmt = (
+        select(JobPayment.id)
+        .where(col(JobPayment.job_id) == payment.job_id)
+        .where(col(JobPayment.id) != payment.id)
+        .where(~col(JobPayment.status).in_(_TERMINAL_PAYMENT_STATUSES))
+        .limit(1)
+    )
+    return session.execute(stmt).first() is not None
+
+
+def _escrow_record_belongs_to_payment(record: dict[str, Any] | None, payment: JobPayment) -> bool:
+    """True when the chain escrow record can be the lock this payment created.
+
+    Positive-mismatch only (#4210): fields the payment never recorded — the
+    stranded case (#2996) is exactly a payment that failed before it saw its
+    lock — or fields the record does not expose cannot disprove ownership.
+    A recorded lock hash that differs, a different buyer, or a different
+    locked amount proves the live escrow belongs to another attempt.
+    """
+    if not isinstance(record, dict):
+        return False
+    meta = payment.meta_data if isinstance(payment.meta_data, dict) else {}
+
+    recorded_lock = meta.get(META_ESCROW_LOCK_TX_HASH)
+    record_lock = record.get("lock_tx_hash")
+    if recorded_lock and record_lock and str(recorded_lock) != str(record_lock):
+        return False
+
+    buyer = meta.get("buyer_address")
+    record_buyer = record.get("buyer")
+    if buyer and record_buyer and not same_address(str(buyer), str(record_buyer)):
+        return False
+
+    record_amount = record.get("amount")
+    if record_amount is not None and payment.amount is not None:
+        try:
+            if Decimal(str(record_amount)) != Decimal(str(payment.amount)):
+                return False
+        except (InvalidOperation, ValueError):
+            pass
+    return True
+
+
 class StrandedEscrowRefundSweeper:
     """Refund ``failed`` token payments whose escrow lock sealed after the failure (#2996).
 
@@ -890,6 +949,17 @@ class StrandedEscrowRefundSweeper:
         counts: dict[str, int],
     ) -> None:
         """One candidate: verify the chain record, then refund, adopt or skip."""
+        # The escrow is keyed by job_id: a live sibling payment (a funded
+        # retry) may own the lock this failed row would otherwise refund
+        # (#4210). Checked before the chain read so the skip costs no RPC.
+        if _job_has_live_payment(session, payment):
+            counts["skipped"] += 1
+            logger.info(
+                "Stranded-escrow sweep skipping payment %s for job %s: a live sibling payment may own the escrow",
+                payment.id,
+                payment.job_id,
+            )
+            return
         try:
             record = await _lookup_escrow_record(rpc_url, client, payment.job_id)
         except _OPS_ERRORS as e:
@@ -902,6 +972,14 @@ class StrandedEscrowRefundSweeper:
             return
         if not _escrow_record_is_stranded(record):
             counts[self._handle_settled_record(session, payment, job, record)] += 1
+            return
+        if not _escrow_record_belongs_to_payment(record, payment):
+            counts["skipped"] += 1
+            logger.info(
+                "Stranded-escrow sweep skipping payment %s for job %s: the escrow record does not match this attempt",
+                payment.id,
+                payment.job_id,
+            )
             return
         counts["stranded"] += 1
         if self.dry_run:
