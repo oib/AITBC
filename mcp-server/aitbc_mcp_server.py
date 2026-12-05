@@ -1479,10 +1479,12 @@ def _run_http(
         options["body"] = json.dumps(body, default=str)
     if auth in ("miner", "rpc", "trading"):
         options["auth"] = auth
+    if auth == "miner" and auth_env is not None:
+        # --auth-env selects the remote env file MINER_API_KEYS is sourced
+        # from; other auth kinds resolve their key from CLI config (#4152).
+        options["auth-env"] = auth_env
     if expect_status:
         options["expect-status"] = [str(s) for s in expect_status]
-    # auth_env is intentionally ignored: the CLI resolves the API key from its
-    # own config / env file lookup, which already checks the default path.
 
     return _run_aitbc_cli(
         host,

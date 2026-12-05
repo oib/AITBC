@@ -27,6 +27,7 @@ aitbc http call [OPTIONS] SERVICE PATH
 | `--url` | text | — | no | Override the service base URL |
 | `--api-key` | text | — | no | API key header (X-API-Key; X-Trading-Api-Key with --auth trading) |
 | `--auth` | choice | `none` | no | Use configured API key for auth ('miner' = coordinator/miner key, 'rpc' = blockchain RPC key, 'trading' = trading service key) |
+| `--auth-env` | text | — | no | Env file to source MINER_API_KEYS from when --auth miner (default: /etc/aitbc/aitbc-coordinator-api.env) |
 | `--timeout` | integer | `30` | no | Request timeout in seconds |
 | `--idempotency-key` | text | — | no | Idempotency-Key header for write requests; enables safe retry of ambiguous outcomes |
 | `--expect-status` | integer (multiple) | — | no | HTTP status codes to treat as an expected answer (repeatable); prints {'status', 'detail'} and exits 0 |
