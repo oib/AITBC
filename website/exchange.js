@@ -233,6 +233,7 @@ async function fetchBridgeStatus() {
         if (data.fee_rate != null) bits.push(`fee ${(Number(data.fee_rate) * 100).toFixed(1)}%`);
         if (data.min_deposit != null) bits.push(`min ${data.min_deposit} ETH`);
         if (data.network != null) bits.push(String(data.network));
+        if (data.network != null) bridgeNetwork = String(data.network);
         renderBridgeBanner('ready', bits.join(' · '));
         if (el) el.textContent = `${data.status} — ${data.message || ''}`;
         setDepositFormEnabled(true, null);
@@ -256,6 +257,64 @@ async function fetchBridgeStatus() {
 // ─── Wallet integration (EIP-1193 / MetaMask) ───
 let connectedAccount = null;
 let lastEstimate = null;  // cached estimate for sendBridgeTransaction
+let bridgeNetwork = null; // last proven /v1/bridge/status `network`
+
+// #4112: the bridge settles on ONE configured network (ETH_NETWORK,
+// surfaced as `network` on /v1/bridge/status and inside
+// /v1/bridge/deposit's instructions). eth_sendTransaction to the deposit
+// address from any other chain pays real funds toward a bridge that will
+// never see them — e.g. mainnet ETH to a sepolia address. The Buy path
+// verifies the wallet chain and asks the wallet to switch first.
+const BRIDGE_NETWORK_CHAIN_IDS = {
+    sepolia: '0xaa36a7',
+    mainnet: '0x1',
+    holesky: '0x4268',
+};
+
+function expectedChainId() {
+    const name = (lastEstimate && lastEstimate.instructions && lastEstimate.instructions.network) || bridgeNetwork;
+    return name ? BRIDGE_NETWORK_CHAIN_IDS[String(name).toLowerCase()] || null : null;
+}
+
+function bridgeNetworkName() {
+    return String((lastEstimate && lastEstimate.instructions && lastEstimate.instructions.network) || bridgeNetwork || 'unknown');
+}
+
+async function walletChainId() {
+    try {
+        const c = await window.ethereum.request({ method: 'eth_chainId' });
+        return typeof c === 'string' ? c.toLowerCase() : null;
+    } catch (e) {
+        return null;
+    }
+}
+
+// Returns an error string when the send must not proceed, null when the
+// wallet is (or was switched) onto the bridge network. An unmapped
+// network name cannot be verified — it does not block the send.
+async function ensureWalletChain() {
+    const expected = expectedChainId();
+    if (!expected || !window.ethereum) return null;
+    const current = await walletChainId();
+    if (current === null) {
+        return 'Could not read the wallet network — check your wallet and try again.';
+    }
+    if (current === expected) return null;
+    try {
+        await window.ethereum.request({
+            method: 'wallet_switchEthereumChain',
+            params: [{ chainId: expected }],
+        });
+    } catch (e) {
+        if (e && (e.code === 4001 || e.code === 'ACTION_REJECTED')) {
+            return `Network switch was rejected — the bridge only accepts deposits on ${bridgeNetworkName()}.`;
+        }
+        return `Your wallet does not know the bridge network (${bridgeNetworkName()}) — add it, then try again.`;
+    }
+    const after = await walletChainId();
+    if (after === expected) return null;
+    return 'The wallet did not switch to the bridge network — deposit not sent.';
+}
 
 async function connectWallet() {
     if (!window.ethereum) return;
@@ -292,6 +351,17 @@ async function sendBridgeTransaction() {
     if (!window.ethereum || !connectedAccount || !lastEstimate) return;
     const errEl = document.getElementById('deposit-error');
     if (errEl) errEl.hidden = true;
+
+    // #4112: never broadcast to the deposit address from the wrong chain.
+    const chainError = await ensureWalletChain();
+    if (chainError) {
+        if (errEl) {
+            errEl.hidden = false;
+            errEl.textContent = chainError;
+        }
+        updateExchangeStep();
+        return;
+    }
 
     const { instructions, estimate } = lastEstimate;
     const ethAmount = estimate.eth_amount;
@@ -591,6 +661,21 @@ document.addEventListener('DOMContentLoaded', function() {
         window.ethereum.on?.('accountsChanged', (accounts) => {
             connectedAccount = accounts[0] || null;
             showConnectedAccount(connectedAccount);
+        });
+        // #4112: re-check the chain whenever the wallet switches. The send
+        // path re-verifies anyway — this keeps the error line honest when
+        // the user switches away after estimating.
+        window.ethereum.on?.('chainChanged', () => {
+            const expected = expectedChainId();
+            if (!expected || !lastEstimate) return;
+            walletChainId().then(current => {
+                if (current === expected) return;
+                const errEl = document.getElementById('deposit-error');
+                if (errEl) {
+                    errEl.hidden = false;
+                    errEl.textContent = `Wallet is on a different network than the bridge (${bridgeNetworkName()}) — Buy will ask to switch before sending.`;
+                }
+            }).catch(() => {});
         });
     }
 
