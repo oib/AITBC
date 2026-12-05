@@ -43181,6 +43181,28 @@
             ],
             "title": "Output Size Bytes"
           },
+          "ipfs_cid": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Ipfs Cid"
+          },
+          "output_file": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Output File"
+          },
           "stdout": {
             "anyOf": [
               {
