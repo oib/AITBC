@@ -9,11 +9,12 @@ from typing import Any
 
 
 from aitbc.utils.env import is_production
+from sqlmodel import col, func, select
 
 from ..config import settings
 from ..logger import get_logger
-from ..models import Account, CrossChainTransfer, Transaction
-from ..state.state_transition import block_scoped_preregistered_for_next_block
+from ..models import Account, Block, CrossChainTransfer, Transaction
+from ..state.state_transition import block_scoped_preregistered_for_next_block, get_block_version_for_height
 from ..state.bridge_credit import (
     BRIDGE_SIGNATURE_FIELD,
     bridge_credit_private_key,
@@ -24,6 +25,13 @@ from .bridge_base import BridgeBase
 from .bridge_types import BRIDGE_LOCKS_PAUSED_DETAIL, BridgeLocksPausedError, BridgeStatus, BridgeTransfer
 
 logger = get_logger(__name__)
+
+# First block version whose apply rejects a BRIDGE_LOCK without a valid
+# ``bridge_signature`` (the v9 authorization policy, state/v9_policy.py).
+# Below it the signature check runs in shadow mode and unsigned locks still
+# seal, so the key-less dev carve-out in ``_enforce_signing_key`` stays valid
+# only while the next block resolves below this version.
+BRIDGE_SIGNATURE_REQUIRED_VERSION = 9
 
 
 def _local_mempool_reaches_producer(source_chain: str) -> bool:
@@ -100,9 +108,13 @@ class BridgeTransferIntakeMixin(BridgeBase):
         *before* any funds move: warn loudly everywhere, refuse the lock
         outright in production (same fail-closed posture as
         ``_enforce_lock_cap`` — a misdirected production intake must fail
-        fast instead of vanishing). Development/test environments keep
-        the warn-and-proceed behaviour so key-less single-node setups
-        still work below the signature heights.
+        fast instead of vanishing) and on any chain whose next block
+        enforces ``bridge_signature`` (v9+ — #4037: an unsigned lock there
+        is rejected at apply every time, so admitting it only strands the
+        transfer ``pending``). Development/test environments keep the
+        warn-and-proceed behaviour only while the next block still runs
+        pre-signature rules, so key-less single-node setups keep working
+        below the signature heights.
 
         When an authority is configured (``bridge_release_authority`` /
         ``BRIDGE_RELEASE_AUTHORITY``, falling back to the escrow
@@ -137,10 +149,10 @@ class BridgeTransferIntakeMixin(BridgeBase):
                         "(BRIDGE_RELEASE_PRIVATE_KEY/ESCROW_RELEASE_PRIVATE_KEY mismatch); "
                         "locks admitted here would fail signature validation downstream"
                     )
-                    if is_production():
+                    if is_production() or self._bridge_signature_mandatory(source_chain):
                         logger.error(msg)
                         raise ValueError(msg)
-                    logger.warning("%s — proceeding anyway (non-production)", msg)
+                    logger.warning("%s — proceeding anyway (non-production, pre-signature rules)", msg)
             return
         msg = (
             f"bridge lock on {source_chain}: this process holds no bridge release signing key "
@@ -148,14 +160,28 @@ class BridgeTransferIntakeMixin(BridgeBase):
             "unsigned and the release credit can never be signed — the transfer will drain-and-skip "
             "at apply and stall at release time"
         )
-        if is_production():
+        if is_production() or self._bridge_signature_mandatory(source_chain):
             logger.error("%s — refusing the lock (fail-closed)", msg)
             raise ValueError(
                 "Bridge locks refused: no release signing key configured "
                 "(BRIDGE_RELEASE_PRIVATE_KEY/ESCROW_RELEASE_PRIVATE_KEY); "
                 "this node cannot sign the release for admitted locks"
             )
-        logger.warning("%s — proceeding anyway (non-production)", msg)
+        logger.warning("%s — proceeding anyway (non-production, pre-signature rules)", msg)
+
+    def _bridge_signature_mandatory(self, source_chain: str) -> bool:
+        """True when the next block on ``source_chain`` enforces ``bridge_signature``.
+
+        Resolves the version of the block at ``head + 1`` — the block that
+        would seal an admitted lock — mirroring
+        ``block_scoped_preregistered_for_next_block``. At v9+ apply rejects
+        an unsigned or wrongly-signed ``BRIDGE_LOCK`` deterministically, so
+        the lock is dead on arrival regardless of environment (#4037). Below
+        v9 the signature check is shadow-mode and the lock still seals.
+        """
+        with self._session_for(source_chain) as session:
+            head = session.exec(select(func.max(Block.height)).where(col(Block.chain_id) == source_chain)).first()
+        return get_block_version_for_height((head or 0) + 1) >= BRIDGE_SIGNATURE_REQUIRED_VERSION
 
     def _sign_bridge_credit(
         self,
