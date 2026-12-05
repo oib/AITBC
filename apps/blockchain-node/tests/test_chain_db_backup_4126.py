@@ -149,6 +149,46 @@ class TestRestore:
             restore_chain_db(ChainRestoreRequest(backup_file=str(bad), verify=True))
         assert exc.value.status_code == 400
 
+    # #4201: gunzip is capped and staged on the data volume, not tmpfs.
+    def test_materialize_stages_gz_in_given_dir(self, tmp_path: Path):
+        payload = tmp_path / "blob.db"
+        payload.write_bytes(b"x" * 4096)
+        gz = tmp_path / "blob.db.gz"
+        with payload.open("rb") as fin, gzip.open(gz, "wb") as fout:
+            fout.write(fin.read())
+        stage = tmp_path / "stage"
+        stage.mkdir()
+        plain, is_temp = chains_rpc._materialize_backup(str(gz), stage)
+        try:
+            assert is_temp is True
+            assert plain.parent == stage
+            assert plain.read_bytes() == b"x" * 4096
+        finally:
+            plain.unlink(missing_ok=True)
+
+    def test_restore_gz_refuses_past_decompressed_cap(self, data_dir: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
+        monkeypatch.setattr(chains_rpc, "_RESTORE_MAX_DECOMPRESSED_BYTES", 128)
+        src = _make_chain_db(data_dir, "cb-cap-4201", blocks=2)
+        gz = tmp_path / "cb-cap-4201_20261205T000000Z.db.gz"
+        with src.open("rb") as fin, gzip.open(gz, "wb") as fout:
+            fout.write(fin.read())
+        with pytest.raises(HTTPException) as exc:
+            restore_chain_db(ChainRestoreRequest(backup_file=str(gz), chain_id="cb-cap-dst-4201"))
+        assert exc.value.status_code == 400
+        assert "cap" in exc.value.detail
+        # Nothing was restored and no staging file leaked into the data dir.
+        assert not (data_dir / "data" / "cb-cap-dst-4201" / "chain.db").exists()
+        assert list((data_dir / "data" / "cb-cap-dst-4201").glob("aitbc-restore-*")) == []
+
+    def test_restore_gz_roundtrip_still_works(self, data_dir: Path, tmp_path: Path):
+        src = _make_chain_db(data_dir, "cb-gzr-4201", blocks=3)
+        gz = tmp_path / "cb-gzr-4201_20261205T000000Z.db.gz"
+        with src.open("rb") as fin, gzip.open(gz, "wb") as fout:
+            fout.write(fin.read())
+        result = restore_chain_db(ChainRestoreRequest(backup_file=str(gz), chain_id="cb-gzr-dst-4201", verify=True))
+        assert result["blocks_restored"] == 3
+        assert result["verification_passed"] is True
+
 
 class TestArtifactNameParsing:
     @pytest.mark.parametrize(
