@@ -5,10 +5,13 @@ Sync-related RPC endpoints.
 import asyncio
 import json
 import os
+import shutil
 import socket
+import tempfile
 from collections.abc import Iterable, Iterator
 from datetime import UTC, datetime
 from ipaddress import ip_address
+from pathlib import Path
 from typing import Any, cast
 from urllib.parse import urlparse
 
@@ -289,7 +292,70 @@ def _stream_chain_export(chain_id: str) -> Iterator[bytes]:
     yield f', "export_size_bytes": {encoder.size}}}'.encode()
 
 
-def _dedupe_import_blocks(blocks: list[dict[str, Any]], chain_id: str) -> list[dict[str, Any]]:
+# Section name -> row iterator, shared by the document and NDJSON exports.
+_EXPORT_SECTIONS = (
+    ("blocks", _iter_export_blocks),
+    ("accounts", _iter_export_accounts),
+    ("transactions", _iter_export_transactions),
+    ("chain_parameters", _iter_export_chain_parameters),
+    ("parameter_history", _iter_export_parameter_history),
+)
+
+
+def _ndjson_line(payload: dict[str, Any]) -> bytes:
+    return (json.dumps(payload) + "\n").encode()
+
+
+def _stream_chain_export_ndjson(chain_id: str) -> Iterator[bytes]:
+    """Stream the same export as newline-delimited JSON (#4075).
+
+    Line shape::
+
+        {"type": "header", "chain_id": ..., "block_count": N, ...}
+        {"type": "blocks", "row": {...}}
+        {"type": "accounts", "row": {...}}
+        ...
+        {"type": "footer", "export_size_bytes": N}
+
+    ``force_sync`` consumes this instead of the single-document export so a
+    multi-hundred-MB chain never has to exist as one parsed Python object
+    graph inside the rpc worker's MemoryMax. Rows are emitted in the same
+    order the document export writes them, from the same iterators.
+    """
+    size = 0
+
+    def emit(payload: dict[str, Any]) -> Iterator[bytes]:
+        nonlocal size
+        line = _ndjson_line(payload)
+        size += len(line)
+        yield line
+
+    with session_scope() as session:
+        header = {
+            "type": "header",
+            "chain_id": chain_id,
+            "export_timestamp": datetime.now(UTC).isoformat(),
+            "block_count": int(
+                session.exec(select(func.count(col(Block.height).distinct())).where(Block.chain_id == chain_id)).one()
+            ),
+            "account_count": _count_rows(session, Account, chain_id),
+            "transaction_count": _count_rows(session, Transaction, chain_id),
+        }
+        yield from emit(header)
+        for section, iterator in _EXPORT_SECTIONS:
+            for row in iterator(session, chain_id):
+                yield from emit({"type": section, "row": row})
+    yield from emit({"type": "footer", "export_size_bytes": size})
+
+
+@rate_limit(rate=200, per=60)
+def export_chain_ndjson(request: Request, chain_id: str | None = None) -> Response:  # noqa: ARG001
+    """NDJSON variant of ``export_chain`` for bounded-memory sync (#4075)."""
+    resolved = get_chain_id(chain_id)
+    return StreamingResponse(_stream_chain_export_ndjson(resolved), media_type="application/x-ndjson")
+
+
+def _dedupe_import_blocks(blocks: Iterable[dict[str, Any]], chain_id: str) -> list[dict[str, Any]]:
     latest_by_height: dict[int, dict[str, Any]] = {}
     duplicate_count = 0
     for block_data in blocks:
@@ -416,9 +482,9 @@ def _transaction_from_import_data(tx_data: dict[str, Any], chain_id: str) -> Tra
 
 
 def _validate_import_records(
-    unique_blocks: list[dict[str, Any]],
-    accounts: list[dict[str, Any]],
-    transactions: list[dict[str, Any]],
+    unique_blocks: Iterable[dict[str, Any]],
+    accounts: Iterable[dict[str, Any]],
+    transactions: Iterable[dict[str, Any]],
     chain_id: str,
 ) -> None:
     """Validate the full payload before any deletion happens.
@@ -436,7 +502,7 @@ def _validate_import_records(
         _transaction_from_import_data(tx_data, chain_id)
 
 
-def _insert_import_rows(session: Session, rows: list[dict[str, Any]], builder: Any, chain_id: str) -> int:
+def _insert_import_rows(session: Session, rows: Iterable[dict[str, Any]], builder: Any, chain_id: str) -> int:
     """Build and insert rows in bounded ORM batches inside the caller's transaction."""
     inserted = 0
     pending: list[Any] = []
@@ -482,6 +548,33 @@ def _import_chain_data(import_data: dict[str, Any]) -> dict[str, Any]:
     # rebuilt in bounded batches after the wipe; validation itself must not
     # retain a parallel object graph for the whole chain.
     _validate_import_records(unique_blocks, accounts, transactions, chain_id)
+    return _apply_chain_import(
+        chain_id,
+        unique_blocks,
+        accounts,
+        transactions,
+        import_data.get("chain_parameters") or [],
+        import_data.get("parameter_history") or [],
+        has_accounts=bool(accounts),
+    )
+
+
+def _apply_chain_import(
+    chain_id: str,
+    unique_blocks: list[dict[str, Any]],
+    accounts: Iterable[dict[str, Any]],
+    transactions: Iterable[dict[str, Any]],
+    shipped_params: list[dict[str, Any]],
+    shipped_history: list[dict[str, Any]],
+    *,
+    has_accounts: bool,
+) -> dict[str, Any]:
+    """Wipe + re-import one chain's tables in a single transaction.
+
+    Shared by the document import (``_import_chain_data``) and the streamed
+    NDJSON import (``_import_streamed_chain``): callers must have already
+    validated every row — the wipe below is destructive.
+    """
     with session_scope() as session:
         # COUNT, not an entity scan: the previous form hydrated every Block
         # row (plus selectin transactions/receipts) only to call len() on it.
@@ -493,12 +586,12 @@ def _import_chain_data(import_data: dict[str, Any]) -> dict[str, Any]:
         _logger.info("Clearing chain parameter state for chain %s", chain_id)
         session.execute(delete(ChainParameterHistory).where(ChainParameterHistory.chain_id == chain_id))  # type: ignore[arg-type]
         session.execute(delete(ChainParameter).where(ChainParameter.chain_id == chain_id))  # type: ignore[arg-type]
-        if accounts:
+        if has_accounts:
             _logger.info("Clearing existing accounts for chain %s", chain_id)
             session.execute(delete(Account).where(Account.chain_id == chain_id))  # type: ignore[arg-type]
         _logger.info("Clearing existing blocks for chain %s", chain_id)
         session.execute(delete(Block).where(Block.chain_id == chain_id))  # type: ignore[arg-type]
-        _logger.info("Importing %s unique blocks (filtered from %s total)", len(unique_blocks), len(blocks))
+        _logger.info("Importing %s unique blocks", len(unique_blocks))
         imported_blocks = _insert_import_rows(session, unique_blocks, _block_from_import_data, chain_id)
         imported_accounts = _insert_import_rows(session, accounts, _account_from_import_data, chain_id)
         imported_transactions = _insert_import_rows(session, transactions, _transaction_from_import_data, chain_id)
@@ -516,8 +609,6 @@ def _import_chain_data(import_data: dict[str, Any]) -> dict[str, Any]:
         # received via peer state sync. History rows the rebuild already wrote
         # are first-write-protected, so execute-derived history stays canonical;
         # current rows update to exactly what the source node carried.
-        shipped_params = import_data.get("chain_parameters") or []
-        shipped_history = import_data.get("parameter_history") or []
         if shipped_params or shipped_history:
             from ..sync_state import _upsert_chain_parameters
 
@@ -546,6 +637,167 @@ def _import_chain_data(import_data: dict[str, Any]) -> dict[str, Any]:
             "chain_id": chain_id,
             "message": f"Successfully imported {imported_blocks} blocks",
         }
+
+
+# ---------------------------------------------------------------------------
+# Streamed (NDJSON) import path — force_sync's bounded-memory variant (#4075)
+#
+# The document export/import holds the whole chain as one parsed Python
+# object graph; on a 20k-block chain that exceeded the rpc worker's
+# MemoryMax and the kernel killed it mid-import. ``export-chain-stream``
+# emits the same rows as NDJSON; ``_fetch_peer_chain_export_ndjson`` spools
+# each section to a temp file and ``_import_streamed_chain`` runs the same
+# validate-then-wipe-then-insert pipeline over file iterators, so peak
+# memory stays proportional to one batch, not the chain.
+# ---------------------------------------------------------------------------
+
+_NDJSON_SECTIONS = ("blocks", "accounts", "transactions", "chain_parameters", "parameter_history")
+
+
+def _iter_jsonl(path: Path) -> Iterator[dict[str, Any]]:
+    with path.open() as fh:
+        for line in fh:
+            if not line.strip():
+                continue
+            row = json.loads(line)
+            if not isinstance(row, dict):
+                raise HTTPException(status_code=502, detail=f"Malformed row in {path.name}")
+            yield cast(dict[str, Any], row)
+
+
+def _jsonl_has_rows(path: Path) -> bool:
+    try:
+        with path.open("rb") as fh:
+            return bool(fh.readline().strip())
+    except OSError:
+        return False
+
+
+async def _fetch_peer_chain_export_ndjson(peer_url: str) -> Path | None:
+    """Spool the peer's NDJSON export into per-section temp files.
+
+    Returns the spool directory, or ``None`` when the peer does not serve
+    ``/rpc/export-chain-stream`` (404) so the caller falls back to the
+    document export. Any other failure raises like the document fetch.
+    """
+    import requests
+
+    export_headers = {}
+    local_rpc_key = os.getenv("BLOCKCHAIN_RPC_API_KEY", "")
+    if local_rpc_key:
+        export_headers["X-API-Key"] = local_rpc_key
+    response = await asyncio.to_thread(
+        requests.get,
+        f"{peer_url}/rpc/export-chain-stream",
+        timeout=30,
+        allow_redirects=False,
+        headers=export_headers or None,
+        stream=True,
+    )
+    if response.status_code == 404:
+        # requests.Response.close() is synchronous.
+        response.close()  # noqa: unawaited-async
+        return None
+    if response.status_code != 200:
+        _logger.warning(
+            "force-sync peer %s export-chain-stream -> HTTP %s: %.200s",
+            peer_url,
+            response.status_code,
+            response.text,
+        )
+        # requests.Response.close() is synchronous.
+        response.close()  # noqa: unawaited-async
+        raise HTTPException(status_code=400, detail=f"Failed to fetch peer chain stream: {response.status_code}")
+    spool = Path(tempfile.mkdtemp(prefix="aitbc-fsync-"))
+    handles = {section: (spool / f"{section}.jsonl").open("w") for section in _NDJSON_SECTIONS}
+    try:
+        # iter_lines is a blocking socket read — keep the parse off the loop.
+        header, saw_footer = await asyncio.to_thread(_spool_peer_ndjson, response, handles, peer_url)
+        # File-handle close() is synchronous.
+        for handle in handles.values():
+            handle.close()  # noqa: unawaited-async
+        if header is None or not saw_footer:
+            malformed_detail = f"Peer {peer_url} returned a truncated chain export stream"
+            raise HTTPException(status_code=502, detail=malformed_detail)
+        (spool / "header.json").write_text(json.dumps(header))
+        return spool
+    except BaseException:
+        # File-handle close() is synchronous.
+        for handle in handles.values():
+            handle.close()  # noqa: unawaited-async
+        shutil.rmtree(spool, ignore_errors=True)
+        raise
+    finally:
+        # requests.Response.close() is synchronous.
+        response.close()  # noqa: unawaited-async
+
+
+def _spool_peer_ndjson(response: Any, handles: dict[str, Any], peer_url: str) -> tuple[dict[str, Any] | None, bool]:
+    """Consume the peer's NDJSON stream into the per-section spool files.
+
+    Returns ``(header, saw_footer)``; malformed lines and unknown message
+    types raise 502 naming the peer.
+    """
+    header: dict[str, Any] | None = None
+    saw_footer = False
+    for raw in response.iter_lines():
+        if not raw:
+            continue
+        try:
+            message = json.loads(raw)
+        except ValueError:
+            raise HTTPException(status_code=502, detail=f"Peer {peer_url} returned invalid NDJSON") from None
+        kind = message.get("type") if isinstance(message, dict) else None
+        if kind == "header":
+            header = message
+        elif kind == "footer":
+            saw_footer = True
+        elif kind in handles:
+            handles[kind].write(json.dumps(message.get("row")) + "\n")
+        else:
+            malformed_detail = f"Peer {peer_url} returned a malformed chain export stream"
+            raise HTTPException(status_code=502, detail=malformed_detail)
+    return header, saw_footer
+
+
+def _import_streamed_chain(spool_dir: Path) -> dict[str, Any]:
+    """Import a spooled NDJSON export with bounded memory (#4075).
+
+    Same validate-everything-then-wipe-then-insert contract as
+    ``_import_chain_data``; row sources are file iterators so the parsed
+    object graph never exceeds one ``_IMPORT_BATCH_SIZE`` batch (plus the
+    deduped block dicts, which the insert pass needs anyway).
+    """
+    header = json.loads((spool_dir / "header.json").read_text())
+    chain_id = get_chain_id(header.get("chain_id"))
+    blocks_path = spool_dir / "blocks.jsonl"
+    accounts_path = spool_dir / "accounts.jsonl"
+    transactions_path = spool_dir / "transactions.jsonl"
+    params_path = spool_dir / "chain_parameters.jsonl"
+    history_path = spool_dir / "parameter_history.jsonl"
+
+    unique_blocks = _dedupe_import_blocks(_iter_jsonl(blocks_path), chain_id)
+    if not unique_blocks:
+        raise HTTPException(status_code=400, detail="No blocks to import")
+    # Pass 1: validate every section before any deletion. File iterators
+    # are single-use, so validation and insert each open fresh ones.
+    _validate_import_records(
+        unique_blocks,
+        _iter_jsonl(accounts_path),
+        _iter_jsonl(transactions_path),
+        chain_id,
+    )
+    shipped_params = list(_iter_jsonl(params_path))
+    shipped_history = list(_iter_jsonl(history_path))
+    return _apply_chain_import(
+        chain_id,
+        unique_blocks,
+        _iter_jsonl(accounts_path),
+        _iter_jsonl(transactions_path),
+        shipped_params,
+        shipped_history,
+        has_accounts=_jsonl_has_rows(accounts_path),
+    )
 
 
 @rate_limit(rate=50, per=60)
@@ -639,6 +891,15 @@ async def _fetch_peer_chain_export(peer_url: str) -> dict[str, Any]:
         headers=export_headers or None,
     )
     if response.status_code != 200:
+        # Log the peer's refusal server-side: the client only sees the
+        # wrapped 400, and "Failed to fetch peer chain: 401" without the
+        # peer's own detail was undebuggable in the field (#4075).
+        _logger.warning(
+            "force-sync peer %s export-chain -> HTTP %s: %.200s",
+            peer_url,
+            response.status_code,
+            response.text,
+        )
         raise HTTPException(status_code=400, detail=f"Failed to fetch peer chain: {response.status_code}")
     try:
         return cast(dict[str, Any], response.json())
@@ -660,21 +921,17 @@ async def force_sync(request: Request, peer_data: dict[str, Any]) -> dict[str, A
     supply arbitrary balances), but it means authority parameters can now be
     set by whoever the operator picks as the sync source.
     """
+    spool_dir: Path | None = None
     try:
         require_admin_signature(peer_data, peer_data.get("admin_address"), peer_data.get("admin_signature"))
         peer_url = peer_data.get("peer_url")
         target_height = peer_data.get("target_height")
         await _validate_force_sync_peer_url(peer_url)
-        peer_chain_data = await _fetch_peer_chain_export(cast(str, peer_url))
-        export_data = peer_chain_data.get("export_data") if isinstance(peer_chain_data, dict) else None
-        if not isinstance(export_data, dict) or not isinstance(export_data.get("blocks"), list):
-            malformed_detail = f"Peer {peer_url} returned a malformed chain export"
-            raise HTTPException(status_code=502, detail=malformed_detail)
-        peer_blocks = export_data["blocks"]
-        if target_height and len(peer_blocks) < target_height:
-            raise HTTPException(
-                status_code=400, detail=f"Peer only has {len(peer_blocks)} blocks, cannot sync to height {target_height}"
-            )
+        # Prefer the NDJSON stream export: the document variant parses the
+        # whole chain into one object graph and OOMed the rpc worker on a
+        # 20k-block chain (#4075). Peers without the stream endpoint (404)
+        # fall back to the legacy document path.
+        spool_dir = await _fetch_peer_chain_export_ndjson(cast(str, peer_url))
         # force_sync already verified admin auth above; call the import
         # directly rather than re-authing the (unsigned) peer payload.
         # The import is destructive, so it takes the same serializer
@@ -683,8 +940,31 @@ async def force_sync(request: Request, peer_data: dict[str, Any]) -> dict[str, A
         async with _import_lock:
             _import_advisory = None
             try:
-                _import_advisory = import_advisory_acquire(_resolve_import_chain_id(export_data))
-                import_result = _import_chain_data(export_data)
+                if spool_dir is not None:
+                    header = json.loads((spool_dir / "header.json").read_text())
+                    peer_block_count = int(header.get("block_count") or 0)
+                    if target_height and peer_block_count < target_height:
+                        raise HTTPException(
+                            status_code=400,
+                            detail=f"Peer only has {peer_block_count} blocks, cannot sync to height {target_height}",
+                        )
+                    _import_advisory = import_advisory_acquire(get_chain_id(header.get("chain_id")))
+                    # Long disk+insert pass — keep it off the event loop.
+                    import_result = await asyncio.to_thread(_import_streamed_chain, spool_dir)
+                else:
+                    peer_chain_data = await _fetch_peer_chain_export(cast(str, peer_url))
+                    export_data = peer_chain_data.get("export_data") if isinstance(peer_chain_data, dict) else None
+                    if not isinstance(export_data, dict) or not isinstance(export_data.get("blocks"), list):
+                        malformed_detail = f"Peer {peer_url} returned a malformed chain export"
+                        raise HTTPException(status_code=502, detail=malformed_detail)
+                    peer_blocks = export_data["blocks"]
+                    if target_height and len(peer_blocks) < target_height:
+                        raise HTTPException(
+                            status_code=400,
+                            detail=f"Peer only has {len(peer_blocks)} blocks, cannot sync to height {target_height}",
+                        )
+                    _import_advisory = import_advisory_acquire(_resolve_import_chain_id(export_data))
+                    import_result = _import_chain_data(export_data)
             finally:
                 import_advisory_release(_import_advisory)
         return {
@@ -694,13 +974,17 @@ async def force_sync(request: Request, peer_data: dict[str, Any]) -> dict[str, A
             "target_height": target_height or import_result["imported_blocks"],
             "message": f"Successfully synced with peer {peer_url}",
         }
-    except HTTPException:
+    except HTTPException as exc:
+        _logger.warning("force-sync refused: peer=%s -> HTTP %s: %s", peer_data.get("peer_url"), exc.status_code, exc.detail)
         raise
     except Exception as e:
         _logger.error("Error forcing sync: %s", e)
         _logger.exception("Unhandled exception")
 
         raise HTTPException(status_code=500, detail="Internal server error") from e
+    finally:
+        if spool_dir is not None:
+            shutil.rmtree(spool_dir, ignore_errors=True)
 
 
 @rate_limit(rate=200, per=60)

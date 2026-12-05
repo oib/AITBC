@@ -4,7 +4,7 @@ import secrets
 import time
 from contextlib import contextmanager
 from datetime import UTC, datetime, timedelta
-from unittest.mock import Mock
+from unittest.mock import AsyncMock, Mock
 
 import pytest
 from aitbc_chain.config import settings
@@ -806,6 +806,8 @@ async def test_force_sync_holds_import_serializer_around_import(isolated_engine,
         return real_import(import_data)
 
     monkeypatch.setattr(rpc_sync, "_validate_force_sync_peer_url", _no_validate)
+    # No NDJSON stream on this peer — exercise the legacy document path.
+    monkeypatch.setattr(rpc_sync, "_fetch_peer_chain_export_ndjson", AsyncMock(return_value=None))
     monkeypatch.setattr(rpc_sync, "_fetch_peer_chain_export", _fake_fetch)
     monkeypatch.setattr(rpc_sync, "_import_chain_data", _spy_import)
     monkeypatch.setattr(rpc_sync, "import_advisory_acquire", lambda cid: acquired.append(cid) or None)
@@ -849,6 +851,7 @@ async def test_force_sync_malformed_peer_export_is_502(mock_request, admin_signe
         return peer_payload
 
     monkeypatch.setattr(rpc_sync, "_validate_force_sync_peer_url", _no_validate)
+    monkeypatch.setattr(rpc_sync, "_fetch_peer_chain_export_ndjson", AsyncMock(return_value=None))
     monkeypatch.setattr(rpc_sync, "_fetch_peer_chain_export", _fake_fetch)
 
     signed = admin_signer({"peer_url": "http://192.168.1.9:8006"})
@@ -872,6 +875,7 @@ async def test_force_sync_peer_invalid_json_is_502(mock_request, admin_signer, m
         return None
 
     monkeypatch.setattr(rpc_sync, "_validate_force_sync_peer_url", _no_validate)
+    monkeypatch.setattr(rpc_sync, "_fetch_peer_chain_export_ndjson", AsyncMock(return_value=None))
 
     signed = admin_signer({"peer_url": "http://192.168.1.9:8006"})
     with pytest.raises(HTTPException) as exc_info:
