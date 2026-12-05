@@ -3,13 +3,12 @@
 from __future__ import annotations
 
 import os
-import sqlite3
 import tempfile
 import time
 from collections.abc import Generator
 
 import pytest
-from sqlalchemy import Engine, create_engine, event
+from sqlalchemy import create_engine
 from sqlmodel import Session, SQLModel
 
 # Point the app at a throwaway DB and disable auth middleware before importing main.
@@ -41,23 +40,13 @@ from coordinator_api.main import app  # noqa: E402
 from coordinator_api.storage import get_session  # noqa: E402
 
 
-# #3912: with basetemp on real disk (btrfs on the fleet's storage nodes)
-# every per-test sqlite DB pays btrfs transaction commits + fsync per write —
-# the suite's sqlite I/O went from tmpfs-fast to minutes-per-test and the
-# alembic integration tests blew the 60s pytest-timeout inside plain
-# CREATE TABLE. These DBs are throwaway and durability is not under test, so
-# every sqlite connection this process opens gets synchronous=OFF +
-# journal_mode=MEMORY (class-level listener: covers db_engine AND the dozens
-# of ad-hoc engines other fixtures/helpers create). Non-sqlite DBAPIs are
-# skipped by the isinstance guard.
-@event.listens_for(Engine, "connect")
-def _sqlite_test_pragmas(dbapi_connection, _connection_record) -> None:
-    if not isinstance(dbapi_connection, sqlite3.Connection):
-        return
-    cursor = dbapi_connection.cursor()
-    cursor.execute("PRAGMA synchronous=OFF")
-    cursor.execute("PRAGMA journal_mode=MEMORY")
-    cursor.close()
+# #3912/#3922: sqlite durability bypass for throwaway test DBs. The
+# repo-root conftest's install_connect_wrapper (#3922) already applies
+# synchronous=OFF + journal_mode=MEMORY to every sqlite connection in the
+# pytest process — raw sqlite3, SQLAlchemy pysqlite and aiosqlite alike —
+# gated per-connect on AITBC_TEST_SQLITE_NOSYNC. This suite's own
+# class-level Engine listener was a redundant duplicate of that mechanism;
+# #4072 removed it so no suite registers process-wide Engine hooks.
 
 
 # The alembic integration tests shell out to ``python -m alembic``
