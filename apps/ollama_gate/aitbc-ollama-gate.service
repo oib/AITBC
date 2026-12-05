@@ -9,12 +9,15 @@ Group=aitbc
 WorkingDirectory=/opt/aitbc
 Environment=PATH=/usr/bin:/usr/local/bin:/usr/bin:/bin
 Environment=PYTHONPATH=/opt/aitbc
-EnvironmentFile=/etc/aitbc/blockchain.env
-EnvironmentFile=/etc/aitbc/node.env
 Environment=OLLAMA_GATE_PORT=8271
 # Bind policy: internal service, loopback only (docs/deployment/NETWORK_POLICY.md).
 Environment=OLLAMA_GATE_BIND_HOST=127.0.0.1
-EnvironmentFile=-/etc/aitbc/ollama-gate.env
+# Dedicated env file only (#4047): the shared blockchain.env/node.env carry
+# ~130 vars this proxy does not need (incl. FOLLOWER_API_KEY) — systemd
+# EnvironmentFile cannot filter keys. Required, like aitbc-wallet.env (#3306):
+# populate MARKET_VERIFY_URL/CHAIN_ID before first start (see
+# apps/ollama_gate/ollama-gate.env.example).
+EnvironmentFile=/etc/aitbc/ollama-gate.env
 ExecStart=/opt/aitbc/venv/bin/python /opt/aitbc/apps/ollama_gate/main.py
 Restart=on-failure
 RestartSec=10
