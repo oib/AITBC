@@ -33,7 +33,14 @@ _OPS_ERRORS = (
     TimeoutError,
 )
 
-app = FastAPI(title="AITBC Monitoring Service", description="System health and metrics monitoring service", version="1.0.0")
+APP_VERSION = "0.1.0"
+# Matches the --port in aitbc-monitoring.service ExecStart; pinned by
+# tests/test_version_port_4104.py.
+DEFAULT_PORT = 8002
+
+app = FastAPI(
+    title="AITBC Monitoring Service", description="System health and metrics monitoring service", version=APP_VERSION
+)
 
 # Service endpoints configuration — ports/health paths mirror
 # docs/reference/SERVICE_PORTS.md. ``units`` lists the systemd units that
@@ -212,7 +219,7 @@ async def health():
 @app.get("/")
 async def root():
     """Root endpoint."""
-    return {"service": "AITBC Monitoring Service", "version": "1.0.0", "status": "operational"}
+    return {"service": "AITBC Monitoring Service", "version": APP_VERSION, "status": "operational"}
 
 
 @app.get("/dashboard")
@@ -453,4 +460,4 @@ def calculate_overall_metrics(health_data: dict[str, Any]) -> dict[str, Any]:
 if __name__ == "__main__":
     import uvicorn
 
-    uvicorn.run(app, host=os.getenv("BIND_HOST", "127.0.0.1"), port=8107)
+    uvicorn.run(app, host=os.getenv("BIND_HOST", "127.0.0.1"), port=DEFAULT_PORT)
