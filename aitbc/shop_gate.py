@@ -173,6 +173,30 @@ def _provider_signing_key(provider_address: str) -> str | None:
     return None
 
 
+def billing_signing_ready() -> bool:
+    """True when this host can sign provider billing reports at all (#4044).
+
+    Coarse gate-health signal: a chain id is configured and the wallet dir
+    holds at least one parseable wallet carrying ``address`` +
+    ``private_key``. Per-job readiness still depends on the offer's
+    ``provider_address`` matching one of those wallets — this only proves
+    the signing path is not dead on arrival.
+    """
+    if not _chain_id():
+        return False
+    try:
+        for path in _wallet_dir().glob("*.json"):
+            try:
+                data = json.loads(path.read_text())
+            except (OSError, json.JSONDecodeError):
+                continue
+            if data.get("address") and data.get("private_key"):
+                return True
+    except OSError:
+        pass
+    return False
+
+
 def _billing_signature(provider_address: str, job_id: str, metrics: dict[str, Any], final: bool) -> dict[str, Any] | None:
     """Provider wallet signature binding this exact billing report (#2365).
 

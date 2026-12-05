@@ -805,3 +805,97 @@ def test_reaper_evicts_stale_slot_and_marker() -> None:
         gate._inflight_jobs.discard("job-NEW")
         gate._job_acquired.pop("job-OLD", None)
         gate._job_acquired.pop("job-NEW", None)
+
+
+# ── #4044: real /health + backend error mapping ───────────────────────────
+
+
+def test_health_degraded_when_backend_unreachable(client):
+    stub = SimpleNamespace(get=AsyncMock(side_effect=httpx.ConnectError("refused")))
+    with (
+        patch.object(gate, "_client", stub),
+        patch.object(gate, "billing_signing_ready", return_value=True),
+    ):
+        resp = client.get("/health")
+    assert resp.status_code == 503
+    body = resp.json()
+    assert body["status"] == "degraded"
+    assert body["backend"] == "down"
+    assert body["service"] == "ollama-gate"
+
+
+def test_health_healthy_reports_slots_and_signing(client):
+    stub = SimpleNamespace(get=AsyncMock(return_value=httpx.Response(200, json={"version": "0.5.0"})))
+    with (
+        patch.object(gate, "_client", stub),
+        patch.object(gate, "billing_signing_ready", return_value=True),
+    ):
+        resp = client.get("/health")
+    assert resp.status_code == 200
+    body = resp.json()
+    assert body["status"] == "healthy"
+    assert body["backend"] == "up"
+    assert body["inflight_free_slots"] == gate._MAX_CONCURRENT
+    assert body["billing_signing"] == "ready"
+
+
+def test_health_degraded_when_signing_unconfigured(client):
+    stub = SimpleNamespace(get=AsyncMock(return_value=httpx.Response(200, json={"version": "0.5.0"})))
+    with (
+        patch.object(gate, "_client", stub),
+        patch.object(gate, "billing_signing_ready", return_value=False),
+    ):
+        resp = client.get("/health")
+    assert resp.status_code == 503
+    assert resp.json()["billing_signing"] == "unconfigured"
+
+
+def test_paid_call_backend_connect_error_maps_502() -> None:
+    """#4044: a dead ollama must surface as 502, not a bare 500."""
+
+    async def _run():
+        gate._inflight_jobs.discard("job-DOWN")
+
+        async def _body():
+            yield b'{"model":"m","prompt":"p"}'
+
+        req = SimpleNamespace(
+            headers={"X-Access-Key": "k", "X-Access-Secret": "s", "X-Job-Id": "job-DOWN"},
+            stream=_body,
+        )
+        send = AsyncMock(side_effect=httpx.ConnectError("refused"))
+        with patch.object(gate._client, "send", send):
+            resp = await gate._dispatch_gated(req, "/api/generate", {"job_id": "job-DOWN", "model": "m"})
+        assert resp.status_code == 502
+        # The slot must be freed on the error path too.
+        assert "job-DOWN" not in gate._inflight_jobs
+        assert gate._inflight._value == gate._inflight._initial_value
+
+    try:
+        asyncio.run(_run())
+    finally:
+        gate._inflight_jobs.discard("job-DOWN")
+        gate._job_acquired.pop("job-DOWN", None)
+
+
+def test_paid_call_backend_timeout_maps_504() -> None:
+    async def _run():
+        gate._inflight_jobs.discard("job-SLOW")
+
+        async def _body():
+            yield b'{"model":"m","prompt":"p"}'
+
+        req = SimpleNamespace(
+            headers={"X-Access-Key": "k", "X-Access-Secret": "s", "X-Job-Id": "job-SLOW"},
+            stream=_body,
+        )
+        send = AsyncMock(side_effect=httpx.ReadTimeout("slow"))
+        with patch.object(gate._client, "send", send):
+            resp = await gate._dispatch_gated(req, "/api/generate", {"job_id": "job-SLOW", "model": "m"})
+        assert resp.status_code == 504
+
+    try:
+        asyncio.run(_run())
+    finally:
+        gate._inflight_jobs.discard("job-SLOW")
+        gate._job_acquired.pop("job-SLOW", None)
