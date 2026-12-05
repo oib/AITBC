@@ -334,10 +334,18 @@ def _artifact_chain_mismatch(db_path: Path, chain_id: str) -> str | None:
 
 
 def _assert_restore_allowed(chain_id: str, force: bool) -> None:
-    """409 while the chain's proposer is live unless *force* is set."""
+    """409 while the chain's proposer is live unless *force* is set.
+
+    #4199: a missing MultiChainManager used to return silently — the same
+    state where the sibling routes (list/start/stop) answer 503 — so a
+    restore could overwrite a live chain.db with no running-chain check
+    at all. Refuse 503 like the siblings unless *force* overrides.
+    """
     mgr = get_multi_chain_manager()
     if mgr is None:
-        return
+        if force:
+            return
+        raise HTTPException(status_code=503, detail="Multi-chain manager not available")
     status = mgr.get_chain_status(chain_id)
     if status is not None and status.status in (ChainStatus.RUNNING, ChainStatus.STARTING, ChainStatus.STOPPING) and not force:
         raise HTTPException(

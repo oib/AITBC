@@ -59,6 +59,14 @@ def data_dir(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
     return tmp_path
 
 
+@pytest.fixture(autouse=True)
+def _manager_present(monkeypatch: pytest.MonkeyPatch):
+    """#4199: restore refuses 503 when the MultiChainManager is missing —
+    tests run manager-present (no chain statuses) unless they override."""
+    fake = SimpleNamespace(get_chain_status=lambda cid: None)
+    monkeypatch.setattr(chains_rpc, "get_multi_chain_manager", lambda: fake)
+
+
 class TestBackup:
     def test_backup_writes_consistent_db(self, data_dir: Path, tmp_path: Path):
         _make_chain_db(data_dir, "cb-src-4126", blocks=5)
@@ -245,6 +253,18 @@ class TestRestore:
             restore_chain_db(ChainRestoreRequest(backup_file=str(legacy), chain_id="cb-legacy-dst-4200"))
         assert exc.value.status_code == 400
         assert "no chain_id column" in exc.value.detail
+    def test_restore_refuses_when_manager_missing(self, data_dir: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
+        """#4199: no MultiChainManager -> 503 like the sibling routes, unless force."""
+        _make_chain_db(data_dir, "cb-nomgr-4199")
+        backup = backup_chain_db("cb-nomgr-4199", ChainBackupRequest(backup_path=str(tmp_path)))
+        monkeypatch.setattr(chains_rpc, "get_multi_chain_manager", lambda: None)
+        with pytest.raises(HTTPException) as exc:
+            restore_chain_db(ChainRestoreRequest(backup_file=backup["backup_file"], chain_id="cb-nomgr-4199"))
+        assert exc.value.status_code == 503
+        assert exc.value.detail == "Multi-chain manager not available"
+        # force is the explicit operator override.
+        result = restore_chain_db(ChainRestoreRequest(backup_file=backup["backup_file"], chain_id="cb-nomgr-4199", force=True))
+        assert result["chain_id"] == "cb-nomgr-4199"
 
 
 class TestArtifactNameParsing:
