@@ -53,7 +53,9 @@ V_RE = re.compile(r"([?&])v=[^&]*")
 def asset_stamp(website: Path) -> str:
     """Content hash of the stampable asset surface under ``website/``."""
     h = hashlib.sha256()
-    files = sorted(p for p in website.rglob("*") if p.is_file() and p.suffix in STAMP_EXTENSIONS)
+    files = sorted(
+        p for p in website.rglob("*") if p.is_file() and p.suffix in STAMP_EXTENSIONS and "node_modules" not in p.parts
+    )
     for p in files:
         h.update(p.name.encode())
         h.update(b"\0")
