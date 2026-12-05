@@ -283,7 +283,16 @@ async def _check_envelope_freshness(req: SendMessageRequest) -> str | None:
         # pass freshness — anchored at sent_at, not receipt, so a
         # skew-tolerated future-dated envelope cannot outlive its dedup.
         nonce_ttl = max(1, int(window - age))
-        if not await get_nonce_store().check_message_nonce(req.sender, req.nonce, nonce_ttl):
+        # #4227: /send promises idempotent retries by message_id, but the
+        # nonce was consumed before the idempotency lookup — a
+        # byte-identical retry (same sender+nonce+client message_id)
+        # reports "same" and falls through to the stored-record lookup,
+        # covering both the lost-200 and the retry-after-503 cases. A
+        # replay with a different or absent message_id still fails.
+        nonce_outcome = await get_nonce_store().check_message_nonce(
+            req.sender, req.nonce, nonce_ttl, message_id=req.message_id
+        )
+        if nonce_outcome == "replay":
             return "nonce_replayed"
     return None
 

@@ -86,6 +86,19 @@ MEMORY_NONCE_MAX_ENTRIES = 50_000
 #: concurrent consumes cannot both observe the nonce (#3430).
 _GETDEL_LUA = "local v = redis.call('GET', KEYS[1]); if v then redis.call('DEL', KEYS[1]) end; return v"
 
+#: #4227: atomic message-nonce dedup bound to the idempotent ``message_id``.
+#: First sight records the marker and returns ``new``; a repeat carrying the
+#: SAME non-empty client message_id returns ``same`` (the byte-identical
+#: signed retry ``/send`` promises is idempotent); anything else returns
+#: ``replay``. An empty marker can never produce ``same`` — sends without a
+#: client message_id stay strict one-time nonces.
+_MESSAGE_DEDUP_LUA = (
+    "local v = redis.call('GET', KEYS[1]) "
+    "if v == false then redis.call('SET', KEYS[1], ARGV[1], 'EX', ARGV[2]); return 'new' "
+    "elseif ARGV[1] ~= '' and v == ARGV[1] then return 'same' "
+    "else return 'replay' end"
+)
+
 # Nonce keys live under agentnonce:* — NOT under agent:*, which the
 # agent-discovery registry scans at startup expecting JSON agent records.
 _REGISTRATION_KEY_PREFIX = "agentnonce:reg:"
@@ -270,13 +283,68 @@ class NonceStore:
         """Atomically consume a login ``nonce``; True iff it was valid and unused."""
         return await self._consume(_LOGIN_KEY_PREFIX + agent_id + ":" + nonce, nonce)
 
+    async def _redis_dedup_message(self, redis: Any, key: str, marker: str, expiry: int) -> str:
+        """Redis-side message dedup: ``"new"`` | ``"same"`` | ``"replay"``."""
+        eval_cmd = getattr(redis, "eval", None)
+        if eval_cmd is not None:
+            result = _as_str(await eval_cmd(_MESSAGE_DEDUP_LUA, 1, key, marker, str(expiry)))
+            return result if result in ("new", "same", "replay") else "replay"
+        # redis without eval: GET → SET NX → re-GET. A marker that vanishes
+        # mid-check stays strict rather than reporting an unrecorded "new".
+        stored = _as_str(await redis.get(key))
+        if stored is None:
+            if await redis.set(key, marker, ex=expiry, nx=True):
+                return "new"
+            stored = _as_str(await redis.get(key))
+            if stored is None:
+                return "replay"
+        return "same" if marker and stored == marker else "replay"
+
+    async def _dedup_message(self, key: str, ttl: int, message_id: str | None) -> str:
+        """Message-nonce dedup bound to the client ``message_id`` (#4227).
+
+        Returns ``"new"`` | ``"same"`` | ``"replay"`` — see
+        :meth:`check_message_nonce`. Mirrors :meth:`_dedup`'s memory-first,
+        Redis-preferred, memory-fallback structure.
+        """
+        expiry = max(int(ttl), 1)
+        marker = message_id or ""
+
+        def _classify(existing: str | None) -> str:
+            if existing is None:
+                return "new"
+            return "same" if marker and existing == marker else "replay"
+
+        existing = self._memory_get(key)
+        if existing is not None:
+            return _classify(existing)
+        redis = _shared_redis()
+        if redis is not None:
+            try:
+                return await self._redis_dedup_message(redis, key, marker, expiry)
+            except _ops_error_types() as e:
+                logger.warning("Redis message-nonce dedup failed, using memory fallback: %s", e)
+        existing = self._memory_get(key)
+        if existing is not None:
+            return _classify(existing)
+        self._memory_set(key, marker, expiry)
+        return "new"
+
     # -- message nonce dedup --------------------------------------------------
 
-    async def check_message_nonce(self, sender_id: str, nonce: str, ttl: int) -> bool:
-        """Record ``(sender_id, nonce)``; True iff it was not seen inside its TTL."""
+    async def check_message_nonce(self, sender_id: str, nonce: str, ttl: int, message_id: str | None = None) -> str:
+        """Record ``(sender_id, nonce)``; ``"new"`` | ``"same"`` | ``"replay"``.
+
+        #4227: ``POST /send`` promises idempotent retries by ``message_id``,
+        but the nonce was consumed before the idempotency lookup ran, so a
+        byte-identical retry died on ``nonce_replayed``. Binding the marker
+        to the client ``message_id`` lets the identical retry report
+        ``"same"`` and reach the stored-record lookup; a replay presenting
+        a different or absent ``message_id`` still reports ``"replay"``.
+        """
         if not nonce:
-            return True
-        return await self._dedup(_MESSAGE_KEY_PREFIX + sender_id + ":" + nonce, ttl)
+            return "new"
+        return await self._dedup_message(_MESSAGE_KEY_PREFIX + sender_id + ":" + nonce, ttl, message_id)
 
     # -- signed-request nonce dedup (Phase B1) ---------------------------------
 
