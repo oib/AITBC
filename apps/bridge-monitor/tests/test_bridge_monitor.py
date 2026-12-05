@@ -2775,3 +2775,85 @@ class TestOraclePriceValidation2825:
         with patch.object(monitor.price_oracle, "get_price", side_effect=[_P("NaN"), _P("0.5")]):
             ait_amount, _, _ = monitor._compute_amount_and_gate("0x" + "f" * 64, "0xfrom", Decimal("0.01"), "0x" + "d" * 40)
         assert ait_amount is None
+
+
+class TestCursorAheadOfHead:
+    """#4050 — a bridge cursor ahead of the confirmed head must alert and
+    rescan, not stall silently.
+
+    After an endpoint restart/reset (the S59 anvil replay),
+    ``last_processed_block`` stayed at 5292 while the new chain's confirmed
+    head was ~485: ``start_block > latest_block`` took the "no new blocks"
+    early return on every poll and deposits stopped being scanned with no
+    signal. The cursor can never legitimately pass ``latest_block`` on a
+    healthy chain — the poll only advances it through fully processed blocks
+    at or below the confirmed tip — so ahead-of-head means a different or
+    reset chain. The fix alerts (throttled) and re-bootstraps the scan tail;
+    tx-hash dedup keeps the rescan idempotent.
+    """
+
+    def test_ahead_of_head_alerts_and_rescans_tail(self, monitor, caplog):
+        """The S59 shape: cursor 500, confirmed head 100 (latest=97)."""
+        import logging
+
+        from bridge_monitor.storage import get_cursor, set_cursor
+
+        set_cursor("last_processed_block", 500)
+        with (
+            patch.object(monitor, "eth_rpc") as mock_rpc,
+            caplog.at_level(logging.CRITICAL),
+        ):
+            mock_rpc._get_web3.return_value.eth.block_number = 100
+            mock_rpc._get_web3.return_value.eth.get_block.return_value = {"transactions": []}
+
+            monitor.poll_ethereum()
+
+        # Scan resumed at latest-10 = 87 and advanced the cursor to the tip.
+        assert get_cursor("last_processed_block") == 100 - monitor.confirmations
+        scanned = [c.args[0] for c in mock_rpc._get_web3.return_value.eth.get_block.call_args_list]
+        assert scanned == list(range(87, 100 - monitor.confirmations + 1))
+        alerts = [r for r in caplog.records if "cursor" in r.message.lower() and "ALERT" in r.message]
+        assert alerts, "ahead-of-head cursor produced no alert"
+        assert "500" in alerts[0].message and "97" in alerts[0].message
+
+    def test_ahead_of_head_does_not_fire_when_merely_caught_up(self, monitor, caplog):
+        """cursor == latest_block is the normal idle state — no alert, no scan."""
+        import logging
+
+        from bridge_monitor.storage import get_cursor, set_cursor
+
+        set_cursor("last_processed_block", 100 - monitor.confirmations)
+        with (
+            patch.object(monitor, "eth_rpc") as mock_rpc,
+            caplog.at_level(logging.CRITICAL),
+        ):
+            mock_rpc._get_web3.return_value.eth.block_number = 100
+            mock_rpc._get_web3.return_value.eth.get_block.return_value = {"transactions": []}
+
+            monitor.poll_ethereum()
+
+        assert get_cursor("last_processed_block") == 100 - monitor.confirmations
+        mock_rpc._get_web3.return_value.eth.get_block.assert_not_called()
+        assert not [r for r in caplog.records if "cursor" in r.message.lower() and "ALERT" in r.message]
+
+    def test_ahead_of_head_alert_is_throttled(self, monitor, caplog):
+        """A persistently reset chain re-alerts on the float interval, not per poll."""
+        import logging
+
+        from bridge_monitor.storage import set_cursor
+
+        set_cursor("last_processed_block", 500)
+        with (
+            patch.object(monitor, "eth_rpc") as mock_rpc,
+            caplog.at_level(logging.CRITICAL),
+        ):
+            mock_rpc._get_web3.return_value.eth.block_number = 100
+            mock_rpc._get_web3.return_value.eth.get_block.return_value = {"transactions": []}
+            monitor.poll_ethereum()
+            # Simulate the chain resetting again before the next poll.
+            set_cursor("last_processed_block", 500)
+            caplog.clear()
+            monitor.poll_ethereum()
+
+        alerts = [r for r in caplog.records if "cursor" in r.message.lower() and "ALERT" in r.message]
+        assert len(alerts) == 0  # inside float_alert_interval — throttled

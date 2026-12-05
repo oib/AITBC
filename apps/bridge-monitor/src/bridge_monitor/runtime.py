@@ -475,7 +475,29 @@ class BridgeMonitorRuntime:
 
             # Use persistent cursor; bootstrap from latest_block - 10 on first run
             cursor = get_cursor("last_processed_block")
-            if cursor is not None:
+            if cursor is not None and cursor > latest_block:
+                # #4050: a cursor ahead of the confirmed head means the
+                # endpoint is serving a different or reset chain (anvil
+                # restart, wrong RPC, deep reorg) — on a healthy chain the
+                # cursor can never pass latest_block. The old code fell into
+                # "no new blocks" and stalled silently forever. Alert and
+                # re-bootstrap the scan tail; tx-hash dedup makes the
+                # rescan idempotent, and the cursor only re-advances after
+                # each block is fully processed.
+                self._float_alert(
+                    "eth_cursor_ahead",
+                    f"ALERT: bridge cursor {cursor} is ahead of confirmed head {latest_block} — "
+                    "endpoint is serving a different or reset chain; rescanning tail",
+                )
+                logger.critical(
+                    "Bridge cursor %s ahead of confirmed head %s — rescanning from %s",
+                    cursor,
+                    latest_block,
+                    max(0, latest_block - 10),
+                )
+                start_block = max(0, latest_block - 10)
+            elif cursor is not None:
+                self._float_alert_last.pop("eth_cursor_ahead", None)
                 start_block = cursor + 1
             else:
                 start_block = max(0, latest_block - 10)
