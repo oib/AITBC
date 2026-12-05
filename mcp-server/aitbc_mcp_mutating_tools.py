@@ -330,10 +330,6 @@ def manage_ai_job(
         str,
         Field(description="Job ID to manage."),
     ],
-    wallet: Annotated[
-        str | None,
-        Field(description="Wallet name (only used for cancel)."),
-    ] = None,
     refund: Annotated[
         bool,
         Field(description="For cancel, also refund the escrowed payment."),
@@ -365,8 +361,6 @@ def manage_ai_job(
 ) -> str:
     """Accept, cancel or refund an AI job through the aitbc CLI."""
     options: dict[str, str | None] = {"job-id": job_id}
-    if action == "cancel" and wallet is not None:
-        options["wallet"] = wallet
     if action == "cancel" and refund:
         options["refund"] = None
     if action in {"cancel", "refund"}:
