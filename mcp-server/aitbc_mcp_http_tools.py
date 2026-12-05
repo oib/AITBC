@@ -51,9 +51,9 @@ def call_aitbc_http(
         Field(description="JSON body for POST/PUT/PATCH requests."),
     ] = None,
     auth: Annotated[
-        Literal["none", "miner", "rpc", "trading"],
+        Literal["none", "miner", "rpc", "trading", "gpu"],
         Field(
-            description="Authentication mode. 'miner' sources the first MINER_API_KEYS from the remote service env file and sends it as X-Api-Key without exposing the value. 'rpc' uses the node's configured blockchain RPC API key (X-API-Key); 'trading' uses the trading API key (X-Trading-Api-Key)."
+            description="Authentication mode. 'miner' sources the first MINER_API_KEYS from the remote service env file and sends it as X-Api-Key without exposing the value. 'rpc' uses the node's configured blockchain RPC API key (X-API-Key); 'trading' uses the trading API key (X-Trading-Api-Key); 'gpu' uses the GPU service API key (X-API-Key)."
         ),
     ] = "none",
     auth_env: Annotated[
@@ -95,7 +95,8 @@ def call_aitbc_http(
     Use ``auth='miner'`` to reach endpoints (such as ``/v1/zk/*``) that require
     an API key without passing the key through the tool arguments. Use
     ``auth='rpc'`` for blockchain-RPC-keyed routes such as ``escrow/{job_id}``,
-    and ``auth='trading'`` for the trading service's X-Trading-Api-Key gate.
+    ``auth='trading'`` for the trading service's X-Trading-Api-Key gate, and
+    ``auth='gpu'`` for the GPU service's X-API-Key gate.
 
     Examples:
       - service="blockchain-rpc", path="info"

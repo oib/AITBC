@@ -33,9 +33,9 @@ def aitbc_http_call(
     body: Annotated[str | dict[str, Any] | None, Field(description="JSON object request body")] = None,
     url: Annotated[str | None, Field(description="Override the service base URL")] = None,
     auth_kind: Annotated[
-        Literal["none", "miner", "rpc", "trading"] | None,
+        Literal["none", "miner", "rpc", "trading", "gpu"] | None,
         Field(
-            description="Use configured API key for auth ('miner' = coordinator/miner key, 'rpc' = blockchain RPC key, 'trading' = trading service key)"
+            description="Use configured API key for auth ('miner' = coordinator/miner key, 'rpc' = blockchain RPC key, 'trading' = trading service key, 'gpu' = GPU service key)"
         ),
     ] = None,
     auth_env: Annotated[
