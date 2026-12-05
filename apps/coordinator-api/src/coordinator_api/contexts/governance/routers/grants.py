@@ -6,7 +6,7 @@ import logging
 from typing import Annotated
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Request
-from sqlmodel import Session
+from sqlmodel import Session, col, func, select
 from starlette.concurrency import run_in_threadpool
 
 from aitbc.rate_limiting import rate_limit
@@ -27,6 +27,7 @@ from ..services.governance_service import GovernanceService
 from ..services.grant_payout import GrantPayoutError, GrantPayoutService
 from ..services.grant_service import GrantService
 from ...developer.domain.developer import Developer
+from ...infrastructure.domain.user import Wallet
 
 router = APIRouter(prefix="/grants", tags=["grants"])
 
@@ -39,6 +40,35 @@ def get_grant_service(session: Annotated[Session, Depends(get_session)]) -> Gran
 def get_grant_payout_service() -> GrantPayoutService:
     """Inject the treasury payout service (#4171)."""
     return GrantPayoutService()
+
+
+def _grantee_wallet_address(session: Session, grant: GrantProposal) -> str | None:
+    """Resolve the payout wallet for a grant's applicant (#4213).
+
+    ``grant.developer_id`` is the applicant's auth subject — either a
+    ``developer.id`` (admin-provisioned grants) or a ``users.id`` from
+    wallet login, which can never equal the independently generated
+    ``developer.id``. For user subjects walk users -> wallets -> developer
+    so a real registered grantee resolves instead of 400ing."""
+    developer = session.get(Developer, grant.developer_id)
+    if developer is not None and developer.wallet_address:
+        return developer.wallet_address
+    addresses = session.execute(select(Wallet.address).where(col(Wallet.user_id) == grant.developer_id)).scalars().all()
+    if not addresses:
+        return None
+    developer = (
+        session.execute(
+            select(Developer)
+            .where(
+                func.lower(col(Developer.wallet_address)).in_([a.lower() for a in addresses]),
+                col(Developer.is_active).is_(True),
+            )
+            .order_by(col(Developer.created_at))
+        )
+        .scalars()
+        .first()
+    )
+    return developer.wallet_address if developer is not None else None
 
 
 @router.post("", response_model=GrantProposalResponse, status_code=201)
@@ -152,6 +182,29 @@ async def list_milestones(
         raise HTTPException(status_code=500, detail="Internal server error") from e
 
 
+@router.post("/{grant_id}/milestones/{milestone_id}/approve", response_model=GrantMilestoneResponse)
+@rate_limit(rate=20, per=60)
+async def approve_milestone(
+    request: Request,
+    grant_id: str,
+    milestone_id: str,
+    service: Annotated[GrantService, Depends(get_grant_service)],
+    user: AdminDep,
+) -> GrantMilestone:
+    """Approve a grant milestone for disbursement (#4213).
+
+    Milestones are created PENDING and ``disburse`` requires APPROVED —
+    without this admin review step the payout path was unreachable."""
+    try:
+        return await run_in_threadpool(service.approve_milestone, grant_id, milestone_id)
+    except ValueError as e:
+        raise HTTPException(status_code=400, detail=str(e)) from e
+    except Exception as e:
+        logging.getLogger(__name__).exception("Unhandled exception")
+
+        raise HTTPException(status_code=500, detail="Internal server error") from e
+
+
 @router.post("/{grant_id}/process", response_model=GrantProposalResponse)
 @rate_limit(rate=20, per=60)
 async def process_grant(
@@ -240,8 +293,8 @@ async def disburse_grant(
     grant = await run_in_threadpool(service.get_grant, grant_id)
     if not grant:
         raise HTTPException(status_code=404, detail="Grant not found")
-    developer = await run_in_threadpool(service.session.get, Developer, grant.developer_id)
-    if developer is None or not developer.wallet_address:
+    recipient = await run_in_threadpool(_grantee_wallet_address, service.session, grant)
+    if recipient is None:
         raise HTTPException(status_code=400, detail="Grantee has no registered wallet address")
     if not payout.configured:
         raise HTTPException(
@@ -255,12 +308,12 @@ async def disburse_grant(
 
     payout_meta = {
         "treasury": payout.treasury_address,
-        "recipient": developer.wallet_address,
+        "recipient": recipient,
         "amount_ait": str(milestone.amount),
     }
     try:
         tx_hash = await payout.submit_transfer(
-            to_address=developer.wallet_address,
+            to_address=recipient,
             amount_ait=milestone.amount,
             grant_id=grant_id,
             milestone_id=milestone.id,
@@ -270,7 +323,7 @@ async def disburse_grant(
         # mempool — reconcile against the chain before releasing the
         # reservation, or a retry could double-pay.
         found = await payout.find_submitted_transfer(
-            to_address=developer.wallet_address,
+            to_address=recipient,
             amount_ait=milestone.amount,
             milestone_id=milestone.id,
         )

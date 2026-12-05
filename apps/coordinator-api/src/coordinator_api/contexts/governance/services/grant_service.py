@@ -45,6 +45,12 @@ _VOTABLE_STATUSES = frozenset({GrantStatus.VOTING, GrantStatus.SUBMITTED, GrantS
 _RESOLVABLE_STATUSES = frozenset({GrantStatus.VOTING, GrantStatus.SUBMITTED, GrantStatus.UNDER_REVIEW})
 _PROCESSABLE_STATUSES = frozenset({GrantStatus.VOTING, GrantStatus.SUBMITTED, GrantStatus.UNDER_REVIEW})
 
+# #4213: milestone states an admin review may approve for disbursement.
+# PENDING covers milestones never touched; IN_PROGRESS/SUBMITTED cover the
+# applicant-workflow states. Terminal/payout states are excluded so approval
+# can never resurrect a paid or in-flight milestone.
+_APPROVABLE_MILESTONE_STATUSES = frozenset({MilestoneStatus.PENDING, MilestoneStatus.IN_PROGRESS, MilestoneStatus.SUBMITTED})
+
 
 def _check_disburse_balance(grant: GrantProposal, disburse_amount: Decimal) -> None:
     """#1071: a disbursement can never exceed what the vote approved."""
@@ -130,6 +136,36 @@ class GrantService:
             due_date=due_date,
         )
         self.session.add(milestone)
+        self.session.commit()
+        self.session.refresh(milestone)
+        return milestone
+
+    def approve_milestone(self, grant_id: str, milestone_id: str) -> GrantMilestone:
+        """Approve a milestone for disbursement (#4213).
+
+        ``claim_milestone_for_payout`` requires APPROVED but nothing could
+        reach it — milestones are created PENDING. The transition is a CAS
+        UPDATE so a concurrent approve/disburse cannot double-claim; the
+        grant's own APPROVED/ACTIVE gate still applies at payout time."""
+        milestone = self.session.get(GrantMilestone, milestone_id)
+        if milestone is None or milestone.grant_id != grant_id:
+            raise ValueError("Milestone not found")
+        now = _utc_now()
+        claim = self.session.execute(
+            update(GrantMilestone)
+            .where(
+                col(GrantMilestone.id) == milestone_id,
+                col(GrantMilestone.status).in_(_APPROVABLE_MILESTONE_STATUSES),
+            )
+            .values(status=MilestoneStatus.APPROVED, updated_at=now)
+            .execution_options(synchronize_session=False)
+        )
+        if getattr(claim, "rowcount", 0) != 1:
+            self.session.rollback()
+            fresh = self.session.get(GrantMilestone, milestone_id)
+            if fresh is not None and fresh.status in {MilestoneStatus.DISBURSING, MilestoneStatus.PAID}:
+                raise ValueError("Milestone is already paid or disbursing")
+            raise ValueError("Milestone is not in an approvable state")
         self.session.commit()
         self.session.refresh(milestone)
         return milestone
