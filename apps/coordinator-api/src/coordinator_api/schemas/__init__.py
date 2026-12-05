@@ -552,6 +552,8 @@ class JobSubmitResultBody(BaseModel):
     output_format: str | None = None
     output_path: str | None = None
     output_size_bytes: int | None = Field(default=None, ge=0)
+    ipfs_cid: str | None = None
+    output_file: str | None = None
     stdout: str | None = None
     stderr: str | None = None
     backend: str | None = None
