@@ -17,7 +17,7 @@ from agent_app.routing.agent_discovery import (
 class TestAgentInfo:
     """Test agent information structure"""
 
-    def test_agent_info_creation(self):  # noqa: F811
+    def test_agent_info_creation(self):
         """Test creating agent information"""
         agent_info = AgentInfo(
             agent_id="agent_001",
@@ -38,7 +38,7 @@ class TestAgentInfo:
         assert len(agent_info.capabilities) == 2
         assert agent_info.health_score == 0.95
 
-    def test_agent_info_serialization(self):  # noqa: F811
+    def test_agent_info_serialization(self):
         """Test agent info to_dict and from_dict"""
         agent_info = AgentInfo(
             agent_id="agent_002",
@@ -65,7 +65,7 @@ class TestAgentInfo:
         assert restored_info.agent_type == agent_info.agent_type
         assert restored_info.status == agent_info.status
 
-    def test_create_agent_info_factory(self):  # noqa: F811
+    def test_create_agent_info_factory(self):
         """Test factory function for creating agent info"""
         agent_info = create_agent_info(
             agent_id="agent_003",
@@ -88,7 +88,7 @@ class TestAgentRegistry:
 class TestAgentDiscoveryService:
     """Test agent discovery service"""
 
-    def test_agent_info_empty_capabilities(self):  # noqa: F811
+    def test_agent_info_empty_capabilities(self):
         """Test agent info with empty capabilities"""
         now = datetime.now(UTC)
         agent = AgentInfo(
@@ -106,7 +106,7 @@ class TestAgentDiscoveryService:
         assert len(agent.capabilities) == 0
         assert len(agent.services) == 0
 
-    def test_agent_info_multiple_endpoints(self):  # noqa: F811
+    def test_agent_info_multiple_endpoints(self):
         """Test agent info with multiple endpoints"""
         now = datetime.now(UTC)
         agent = AgentInfo(
@@ -126,7 +126,7 @@ class TestAgentDiscoveryService:
         assert "grpc" in agent.endpoints
         assert "ws" in agent.endpoints
 
-    def test_agent_info_with_multiple_capabilities(self):  # noqa: F811
+    def test_agent_info_with_multiple_capabilities__dup1(self):
         """Test agent info with multiple capabilities"""
         now = datetime.now(UTC)
         agent = AgentInfo(
@@ -146,7 +146,7 @@ class TestAgentDiscoveryService:
         assert "gpu" in agent.capabilities
         assert "training" in agent.services
 
-    def test_agent_info_metadata_manipulation(self):  # noqa: F811
+    def test_agent_info_metadata_manipulation(self):
         """Test agent info metadata manipulation"""
         now = datetime.now(UTC)
         agent = AgentInfo(
@@ -169,7 +169,7 @@ class TestAgentDiscoveryService:
         assert "gpu_model" in agent.metadata
         assert agent.metadata["region"] == "us-west"
 
-    def test_agent_info_with_specialist_type(self):  # noqa: F811
+    def test_agent_info_with_specialist_type__dup1(self):
         """Test agent info with specialist agent type"""
         now = datetime.now(UTC)
         agent = AgentInfo(
@@ -187,7 +187,7 @@ class TestAgentDiscoveryService:
         assert agent.agent_type == AgentType.SPECIALIST
         assert "whisper" in agent.capabilities
 
-    def test_agent_info_with_coordinator_type(self):  # noqa: F811
+    def test_agent_info_with_coordinator_type(self):
         """Test agent info with coordinator agent type"""
         now = datetime.now(UTC)
         agent = AgentInfo(
@@ -205,7 +205,7 @@ class TestAgentDiscoveryService:
         assert agent.agent_type == AgentType.COORDINATOR
         assert "orchestration" in agent.capabilities
 
-    def test_agent_info_with_multiple_capabilities(self):  # noqa: F811
+    def test_agent_info_with_multiple_capabilities(self):
         """Test agent info with multiple capabilities"""
         now = datetime.now(UTC)
         agent = AgentInfo(
@@ -224,7 +224,7 @@ class TestAgentDiscoveryService:
         assert "gpu" in agent.capabilities
         assert "storage" in agent.capabilities
 
-    def test_agent_info_with_single_service(self):  # noqa: F811
+    def test_agent_info_with_single_service__dup1(self):
         """Test agent info with single service"""
         now = datetime.now(UTC)
         agent = AgentInfo(
@@ -242,7 +242,7 @@ class TestAgentDiscoveryService:
         assert len(agent.services) == 1
         assert agent.services[0] == "audio"
 
-    def test_agent_info_with_empty_endpoints(self):  # noqa: F811
+    def test_agent_info_with_empty_endpoints__dup1(self):
         """Test agent info with empty endpoints"""
         now = datetime.now(UTC)
         agent = AgentInfo(
@@ -259,7 +259,7 @@ class TestAgentDiscoveryService:
 
         assert len(agent.endpoints) == 0
 
-    def test_agent_info_with_multiple_endpoints(self):  # noqa: F811
+    def test_agent_info_with_multiple_endpoints__dup1(self):
         """Test agent info with multiple endpoints"""
         now = datetime.now(UTC)
         agent = AgentInfo(
@@ -278,7 +278,7 @@ class TestAgentDiscoveryService:
         assert "http" in agent.endpoints
         assert "grpc" in agent.endpoints
 
-    def test_agent_info_with_no_services(self):  # noqa: F811
+    def test_agent_info_with_no_services(self):
         """Test agent info with no services"""
         now = datetime.now(UTC)
         agent = AgentInfo(
@@ -295,7 +295,7 @@ class TestAgentDiscoveryService:
 
         assert len(agent.services) == 0
 
-    def test_agent_info_with_single_capability(self):  # noqa: F811
+    def test_agent_info_with_single_capability__dup1(self):
         """Test agent info with single capability"""
         now = datetime.now(UTC)
         agent = AgentInfo(
@@ -313,7 +313,7 @@ class TestAgentDiscoveryService:
         assert len(agent.capabilities) == 1
         assert agent.capabilities[0] == "transcription"
 
-    def test_agent_info_with_specialist_type(self):  # noqa: F811
+    def test_agent_info_with_specialist_type(self):
         """Test agent info with specialist agent type"""
         now = datetime.now(UTC)
         agent = AgentInfo(
@@ -330,7 +330,7 @@ class TestAgentDiscoveryService:
 
         assert agent.agent_type == AgentType.SPECIALIST
 
-    def test_agent_info_with_maintenance_status(self):  # noqa: F811
+    def test_agent_info_with_maintenance_status(self):
         """Test agent info with maintenance status"""
         now = datetime.now(UTC)
         agent = AgentInfo(
@@ -347,7 +347,7 @@ class TestAgentDiscoveryService:
 
         assert agent.status == AgentStatus.MAINTENANCE
 
-    def test_agent_info_with_numeric_agent_id(self):  # noqa: F811
+    def test_agent_info_with_numeric_agent_id__dup1(self):
         """Test agent info with numeric characters in agent_id"""
         now = datetime.now(UTC)
         agent = AgentInfo(
@@ -364,7 +364,7 @@ class TestAgentDiscoveryService:
 
         assert "12345" in agent.agent_id
 
-    def test_agent_info_with_long_name_in_metadata(self):  # noqa: F811
+    def test_agent_info_with_long_name_in_metadata(self):
         """Test agent info with long name in metadata"""
         now = datetime.now(UTC)
         agent = AgentInfo(
@@ -381,7 +381,7 @@ class TestAgentDiscoveryService:
 
         assert len(agent.metadata["name"]) > 20
 
-    def test_agent_info_with_empty_metadata(self):  # noqa: F811
+    def test_agent_info_with_empty_metadata__dup1(self):
         """Test agent info with empty metadata"""
         now = datetime.now(UTC)
         agent = AgentInfo(
@@ -398,7 +398,7 @@ class TestAgentDiscoveryService:
 
         assert len(agent.metadata) == 0
 
-    def test_agent_info_with_multiple_metadata_fields(self):  # noqa: F811
+    def test_agent_info_with_multiple_metadata_fields(self):
         """Test agent info with multiple metadata fields"""
         now = datetime.now(UTC)
         agent = AgentInfo(
@@ -415,7 +415,7 @@ class TestAgentDiscoveryService:
 
         assert len(agent.metadata) == 3
 
-    def test_agent_info_with_single_capability(self):  # noqa: F811
+    def test_agent_info_with_single_capability__dup2(self):
         """Test agent info with single capability"""
         now = datetime.now(UTC)
         agent = AgentInfo(
@@ -432,7 +432,7 @@ class TestAgentDiscoveryService:
 
         assert len(agent.capabilities) == 1
 
-    def test_agent_info_with_multiple_services(self):  # noqa: F811
+    def test_agent_info_with_multiple_services(self):
         """Test agent info with multiple services"""
         now = datetime.now(UTC)
         agent = AgentInfo(
@@ -449,7 +449,7 @@ class TestAgentDiscoveryService:
 
         assert len(agent.services) == 3
 
-    def test_agent_info_with_empty_endpoints(self):  # noqa: F811
+    def test_agent_info_with_empty_endpoints(self):
         """Test agent info with empty endpoints"""
         now = datetime.now(UTC)
         agent = AgentInfo(
@@ -466,7 +466,7 @@ class TestAgentDiscoveryService:
 
         assert len(agent.endpoints) == 0
 
-    def test_agent_info_with_single_endpoint(self):  # noqa: F811
+    def test_agent_info_with_single_endpoint(self):
         """Test agent info with single endpoint"""
         now = datetime.now(UTC)
         agent = AgentInfo(
@@ -483,7 +483,7 @@ class TestAgentDiscoveryService:
 
         assert len(agent.endpoints) == 1
 
-    def test_agent_info_with_special_characters_in_agent_id(self):  # noqa: F811
+    def test_agent_info_with_special_characters_in_agent_id__dup1(self):
         """Test agent info with special characters in agent_id"""
         now = datetime.now(UTC)
         agent = AgentInfo(
@@ -501,7 +501,7 @@ class TestAgentDiscoveryService:
         assert "-" in agent.agent_id
         assert "@" in agent.agent_id
 
-    def test_agent_info_with_underscore_in_agent_id(self):  # noqa: F811
+    def test_agent_info_with_underscore_in_agent_id__dup1(self):
         """Test agent info with underscore in agent_id"""
         now = datetime.now(UTC)
         agent = AgentInfo(
@@ -518,7 +518,7 @@ class TestAgentDiscoveryService:
 
         assert "_" in agent.agent_id
 
-    def test_agent_info_with_mixed_case_agent_id(self):  # noqa: F811
+    def test_agent_info_with_mixed_case_agent_id__dup1(self):
         """Test agent info with mixed case agent_id"""
         now = datetime.now(UTC)
         agent = AgentInfo(
@@ -535,7 +535,7 @@ class TestAgentDiscoveryService:
 
         assert agent.agent_id[0].isupper()
 
-    def test_agent_info_with_single_service(self):  # noqa: F811
+    def test_agent_info_with_single_service__dup2(self):
         """Test agent info with single service"""
         now = datetime.now(UTC)
         agent = AgentInfo(
@@ -552,7 +552,7 @@ class TestAgentDiscoveryService:
 
         assert len(agent.services) == 1
 
-    def test_agent_info_with_empty_capabilities(self):  # noqa: F811
+    def test_agent_info_with_empty_capabilities(self):
         """Test agent info with empty capabilities"""
         now = datetime.now(UTC)
         agent = AgentInfo(
@@ -569,7 +569,7 @@ class TestAgentDiscoveryService:
 
         assert len(agent.capabilities) == 0
 
-    def test_agent_info_with_multiple_metadata_keys(self):  # noqa: F811
+    def test_agent_info_with_multiple_metadata_keys(self):
         """Test agent info with multiple metadata keys"""
         now = datetime.now(UTC)
         agent = AgentInfo(
@@ -586,7 +586,7 @@ class TestAgentDiscoveryService:
 
         assert len(agent.metadata) == 3
 
-    def test_agent_info_with_empty_metadata(self):  # noqa: F811
+    def test_agent_info_with_empty_metadata(self):
         """Test agent info with empty metadata"""
         now = datetime.now(UTC)
         agent = AgentInfo(
@@ -603,7 +603,7 @@ class TestAgentDiscoveryService:
 
         assert len(agent.metadata) == 0
 
-    def test_agent_info_with_multiple_endpoints(self):  # noqa: F811
+    def test_agent_info_with_multiple_endpoints(self):
         """Test agent info with multiple endpoints"""
         now = datetime.now(UTC)
         agent = AgentInfo(
@@ -620,7 +620,7 @@ class TestAgentDiscoveryService:
 
         assert len(agent.endpoints) == 2
 
-    def test_agent_info_with_single_capability(self):  # noqa: F811
+    def test_agent_info_with_single_capability(self):
         """Test agent info with single capability"""
         now = datetime.now(UTC)
         agent = AgentInfo(
@@ -637,7 +637,7 @@ class TestAgentDiscoveryService:
 
         assert len(agent.capabilities) == 1
 
-    def test_agent_info_with_single_service(self):  # noqa: F811
+    def test_agent_info_with_single_service(self):
         """Test agent info with single service"""
         now = datetime.now(UTC)
         agent = AgentInfo(
@@ -654,7 +654,7 @@ class TestAgentDiscoveryService:
 
         assert len(agent.services) == 1
 
-    def test_agent_info_with_numeric_agent_id(self):  # noqa: F811
+    def test_agent_info_with_numeric_agent_id__dup2(self):
         """Test agent info with numeric characters in agent_id"""
         now = datetime.now(UTC)
         agent = AgentInfo(
@@ -671,7 +671,7 @@ class TestAgentDiscoveryService:
 
         assert "123" in agent.agent_id
 
-    def test_agent_info_with_hyphen_in_agent_id(self):  # noqa: F811
+    def test_agent_info_with_hyphen_in_agent_id__dup1(self):
         """Test agent info with hyphen in agent_id"""
         now = datetime.now(UTC)
         agent = AgentInfo(
@@ -688,7 +688,7 @@ class TestAgentDiscoveryService:
 
         assert "-" in agent.agent_id
 
-    def test_agent_info_with_special_characters_in_agent_id(self):  # noqa: F811
+    def test_agent_info_with_special_characters_in_agent_id__dup2(self):
         """Test agent info with special characters in agent_id"""
         now = datetime.now(UTC)
         agent = AgentInfo(
@@ -707,7 +707,7 @@ class TestAgentDiscoveryService:
         assert "#" in agent.agent_id
         assert "$" in agent.agent_id
 
-    def test_agent_info_with_underscore_in_agent_id(self):  # noqa: F811
+    def test_agent_info_with_underscore_in_agent_id__dup2(self):
         """Test agent info with underscore in agent_id"""
         now = datetime.now(UTC)
         agent = AgentInfo(
@@ -724,7 +724,7 @@ class TestAgentDiscoveryService:
 
         assert "_" in agent.agent_id
 
-    def test_agent_info_with_empty_agent_id(self):  # noqa: F811
+    def test_agent_info_with_empty_agent_id(self):
         """Test agent info with empty agent_id (edge case)"""
         now = datetime.now(UTC)
         agent = AgentInfo(
@@ -741,7 +741,7 @@ class TestAgentDiscoveryService:
 
         assert agent.agent_id == ""
 
-    def test_agent_info_with_single_character_agent_id(self):  # noqa: F811
+    def test_agent_info_with_single_character_agent_id(self):
         """Test agent info with single character agent_id"""
         now = datetime.now(UTC)
         agent = AgentInfo(
@@ -758,7 +758,7 @@ class TestAgentDiscoveryService:
 
         assert len(agent.agent_id) == 1
 
-    def test_agent_info_with_mixed_case_agent_id(self):  # noqa: F811
+    def test_agent_info_with_mixed_case_agent_id(self):
         """Test agent info with mixed case agent_id"""
         now = datetime.now(UTC)
         agent = AgentInfo(
@@ -776,7 +776,7 @@ class TestAgentDiscoveryService:
         assert "Agent" in agent.agent_id
         assert "ID" in agent.agent_id
 
-    def test_agent_info_with_numeric_agent_id(self):  # noqa: F811
+    def test_agent_info_with_numeric_agent_id(self):
         """Test agent info with numeric agent_id (edge case)"""
         now = datetime.now(UTC)
         agent = AgentInfo(
@@ -793,7 +793,7 @@ class TestAgentDiscoveryService:
 
         assert agent.agent_id == "123"
 
-    def test_agent_info_with_hyphen_in_agent_id(self):  # noqa: F811
+    def test_agent_info_with_hyphen_in_agent_id(self):
         """Test agent info with hyphen in agent_id"""
         now = datetime.now(UTC)
         agent = AgentInfo(
@@ -810,7 +810,7 @@ class TestAgentDiscoveryService:
 
         assert "-" in agent.agent_id
 
-    def test_agent_info_with_dot_in_agent_id(self):  # noqa: F811
+    def test_agent_info_with_dot_in_agent_id(self):
         """Test agent info with dot in agent_id"""
         now = datetime.now(UTC)
         agent = AgentInfo(
@@ -827,7 +827,7 @@ class TestAgentDiscoveryService:
 
         assert "." in agent.agent_id
 
-    def test_agent_info_with_special_characters_in_agent_id(self):  # noqa: F811
+    def test_agent_info_with_special_characters_in_agent_id(self):
         """Test agent info with various special characters in agent_id"""
         now = datetime.now(UTC)
         agent = AgentInfo(
@@ -846,7 +846,7 @@ class TestAgentDiscoveryService:
         assert "#" in agent.agent_id
         assert "$" in agent.agent_id
 
-    def test_agent_info_with_spaces_in_agent_id(self):  # noqa: F811
+    def test_agent_info_with_spaces_in_agent_id(self):
         """Test agent info with spaces in agent_id (edge case)"""
         now = datetime.now(UTC)
         agent = AgentInfo(
@@ -863,7 +863,7 @@ class TestAgentDiscoveryService:
 
         assert " " in agent.agent_id
 
-    def test_agent_info_with_underscore_in_agent_id(self):  # noqa: F811
+    def test_agent_info_with_underscore_in_agent_id(self):
         """Test agent info with underscore in agent_id"""
         now = datetime.now(UTC)
         agent = AgentInfo(
@@ -880,7 +880,7 @@ class TestAgentDiscoveryService:
 
         assert "_" in agent.agent_id
 
-    def test_agent_info_with_pipe_in_agent_id(self):  # noqa: F811
+    def test_agent_info_with_pipe_in_agent_id__dup1(self):
         """Test agent info with pipe in agent_id"""
         now = datetime.now(UTC)
         agent = AgentInfo(
@@ -897,7 +897,7 @@ class TestAgentDiscoveryService:
 
         assert "|" in agent.agent_id
 
-    def test_agent_info_with_colon_in_agent_id(self):  # noqa: F811
+    def test_agent_info_with_colon_in_agent_id__dup1(self):
         """Test agent info with colon in agent_id"""
         now = datetime.now(UTC)
         agent = AgentInfo(
@@ -914,7 +914,7 @@ class TestAgentDiscoveryService:
 
         assert ":" in agent.agent_id
 
-    def test_agent_info_with_semicolon_in_agent_id(self):  # noqa: F811
+    def test_agent_info_with_semicolon_in_agent_id__dup1(self):
         """Test agent info with semicolon in agent_id"""
         now = datetime.now(UTC)
         agent = AgentInfo(
@@ -931,7 +931,7 @@ class TestAgentDiscoveryService:
 
         assert ";" in agent.agent_id
 
-    def test_agent_info_with_equals_in_agent_id(self):  # noqa: F811
+    def test_agent_info_with_equals_in_agent_id__dup1(self):
         """Test agent info with equals in agent_id"""
         now = datetime.now(UTC)
         agent = AgentInfo(
@@ -948,7 +948,7 @@ class TestAgentDiscoveryService:
 
         assert "=" in agent.agent_id
 
-    def test_agent_info_with_plus_in_agent_id(self):  # noqa: F811
+    def test_agent_info_with_plus_in_agent_id__dup1(self):
         """Test agent info with plus in agent_id"""
         now = datetime.now(UTC)
         agent = AgentInfo(
@@ -965,7 +965,7 @@ class TestAgentDiscoveryService:
 
         assert "+" in agent.agent_id
 
-    def test_agent_info_with_slash_in_agent_id(self):  # noqa: F811
+    def test_agent_info_with_slash_in_agent_id(self):
         """Test agent info with slash in agent_id"""
         now = datetime.now(UTC)
         agent = AgentInfo(
@@ -982,7 +982,7 @@ class TestAgentDiscoveryService:
 
         assert "/" in agent.agent_id
 
-    def test_agent_info_with_backslash_in_agent_id(self):  # noqa: F811
+    def test_agent_info_with_backslash_in_agent_id(self):
         """Test agent info with backslash in agent_id"""
         now = datetime.now(UTC)
         agent = AgentInfo(
@@ -999,7 +999,7 @@ class TestAgentDiscoveryService:
 
         assert "\\" in agent.agent_id
 
-    def test_agent_info_with_bracket_in_agent_id(self):  # noqa: F811
+    def test_agent_info_with_bracket_in_agent_id__dup1(self):
         """Test agent info with bracket in agent_id"""
         now = datetime.now(UTC)
         agent = AgentInfo(
@@ -1017,7 +1017,7 @@ class TestAgentDiscoveryService:
         assert "[" in agent.agent_id
         assert "]" in agent.agent_id
 
-    def test_agent_info_with_parenthesis_in_agent_id(self):  # noqa: F811
+    def test_agent_info_with_parenthesis_in_agent_id(self):
         """Test agent info with parenthesis in agent_id"""
         now = datetime.now(UTC)
         agent = AgentInfo(
@@ -1035,7 +1035,7 @@ class TestAgentDiscoveryService:
         assert "(" in agent.agent_id
         assert ")" in agent.agent_id
 
-    def test_agent_info_with_curly_bracket_in_agent_id(self):  # noqa: F811
+    def test_agent_info_with_curly_bracket_in_agent_id(self):
         """Test agent info with curly bracket in agent_id"""
         now = datetime.now(UTC)
         agent = AgentInfo(
@@ -1053,7 +1053,7 @@ class TestAgentDiscoveryService:
         assert "{" in agent.agent_id
         assert "}" in agent.agent_id
 
-    def test_agent_info_with_angle_bracket_in_agent_id(self):  # noqa: F811
+    def test_agent_info_with_angle_bracket_in_agent_id(self):
         """Test agent info with angle bracket in agent_id"""
         now = datetime.now(UTC)
         agent = AgentInfo(
@@ -1071,7 +1071,7 @@ class TestAgentDiscoveryService:
         assert "<" in agent.agent_id
         assert ">" in agent.agent_id
 
-    def test_agent_info_with_dollar_in_agent_id(self):  # noqa: F811
+    def test_agent_info_with_dollar_in_agent_id(self):
         """Test agent info with dollar in agent_id"""
         now = datetime.now(UTC)
         agent = AgentInfo(
@@ -1088,7 +1088,7 @@ class TestAgentDiscoveryService:
 
         assert "$" in agent.agent_id
 
-    def test_agent_info_with_at_in_agent_id(self):  # noqa: F811
+    def test_agent_info_with_at_in_agent_id(self):
         """Test agent info with at in agent_id"""
         now = datetime.now(UTC)
         agent = AgentInfo(
@@ -1105,7 +1105,7 @@ class TestAgentDiscoveryService:
 
         assert "@" in agent.agent_id
 
-    def test_agent_info_with_percent_in_agent_id(self):  # noqa: F811
+    def test_agent_info_with_percent_in_agent_id(self):
         """Test agent info with percent in agent_id"""
         now = datetime.now(UTC)
         agent = AgentInfo(
@@ -1122,7 +1122,7 @@ class TestAgentDiscoveryService:
 
         assert "%" in agent.agent_id
 
-    def test_agent_info_with_ampersand_in_agent_id(self):  # noqa: F811
+    def test_agent_info_with_ampersand_in_agent_id(self):
         """Test agent info with ampersand in agent_id"""
         now = datetime.now(UTC)
         agent = AgentInfo(
@@ -1139,7 +1139,7 @@ class TestAgentDiscoveryService:
 
         assert "&" in agent.agent_id
 
-    def test_agent_info_with_hash_in_agent_id(self):  # noqa: F811
+    def test_agent_info_with_hash_in_agent_id(self):
         """Test agent info with hash in agent_id"""
         now = datetime.now(UTC)
         agent = AgentInfo(
@@ -1156,7 +1156,7 @@ class TestAgentDiscoveryService:
 
         assert "#" in agent.agent_id
 
-    def test_agent_info_with_exclamation_in_agent_id(self):  # noqa: F811
+    def test_agent_info_with_exclamation_in_agent_id(self):
         """Test agent info with exclamation in agent_id"""
         now = datetime.now(UTC)
         agent = AgentInfo(
@@ -1173,7 +1173,7 @@ class TestAgentDiscoveryService:
 
         assert "!" in agent.agent_id
 
-    def test_agent_info_with_asterisk_in_agent_id(self):  # noqa: F811
+    def test_agent_info_with_asterisk_in_agent_id(self):
         """Test agent info with asterisk in agent_id"""
         now = datetime.now(UTC)
         agent = AgentInfo(
@@ -1190,7 +1190,7 @@ class TestAgentDiscoveryService:
 
         assert "*" in agent.agent_id
 
-    def test_agent_info_with_plus_in_agent_id(self):  # noqa: F811
+    def test_agent_info_with_plus_in_agent_id(self):
         """Test agent info with plus in agent_id"""
         now = datetime.now(UTC)
         agent = AgentInfo(
@@ -1207,7 +1207,7 @@ class TestAgentDiscoveryService:
 
         assert "+" in agent.agent_id
 
-    def test_agent_info_with_equals_in_agent_id(self):  # noqa: F811
+    def test_agent_info_with_equals_in_agent_id(self):
         """Test agent info with equals in agent_id"""
         now = datetime.now(UTC)
         agent = AgentInfo(
@@ -1224,7 +1224,7 @@ class TestAgentDiscoveryService:
 
         assert "=" in agent.agent_id
 
-    def test_agent_info_with_bracket_in_agent_id(self):  # noqa: F811
+    def test_agent_info_with_bracket_in_agent_id(self):
         """Test agent info with bracket in agent_id"""
         now = datetime.now(UTC)
         agent = AgentInfo(
@@ -1241,7 +1241,7 @@ class TestAgentDiscoveryService:
 
         assert "[" in agent.agent_id
 
-    def test_agent_info_with_curly_brace_in_agent_id(self):  # noqa: F811
+    def test_agent_info_with_curly_brace_in_agent_id(self):
         """Test agent info with curly brace in agent_id"""
         now = datetime.now(UTC)
         agent = AgentInfo(
@@ -1258,7 +1258,7 @@ class TestAgentDiscoveryService:
 
         assert "{" in agent.agent_id
 
-    def test_agent_info_with_pipe_in_agent_id(self):  # noqa: F811
+    def test_agent_info_with_pipe_in_agent_id(self):
         """Test agent info with pipe in agent_id"""
         now = datetime.now(UTC)
         agent = AgentInfo(
@@ -1275,7 +1275,7 @@ class TestAgentDiscoveryService:
 
         assert "|" in agent.agent_id
 
-    def test_agent_info_with_colon_in_agent_id(self):  # noqa: F811
+    def test_agent_info_with_colon_in_agent_id(self):
         """Test agent info with colon in agent_id"""
         now = datetime.now(UTC)
         agent = AgentInfo(
@@ -1292,7 +1292,7 @@ class TestAgentDiscoveryService:
 
         assert ":" in agent.agent_id
 
-    def test_agent_info_with_semicolon_in_agent_id(self):  # noqa: F811
+    def test_agent_info_with_semicolon_in_agent_id(self):
         """Test agent info with semicolon in agent_id"""
         now = datetime.now(UTC)
         agent = AgentInfo(
@@ -1309,7 +1309,7 @@ class TestAgentDiscoveryService:
 
         assert ";" in agent.agent_id
 
-    def test_agent_info_with_comma_in_agent_id(self):  # noqa: F811
+    def test_agent_info_with_comma_in_agent_id(self):
         """Test agent info with comma in agent_id"""
         now = datetime.now(UTC)
         agent = AgentInfo(
