@@ -8,7 +8,8 @@ import os
 import shutil
 import socket
 import tempfile
-from collections.abc import Iterable, Iterator
+import time
+from collections.abc import Callable, Iterable, Iterator
 from datetime import UTC, datetime
 from ipaddress import ip_address
 from pathlib import Path
@@ -19,6 +20,7 @@ from fastapi import HTTPException, Request, Response
 from fastapi.responses import StreamingResponse
 from sqlalchemy import func
 from sqlalchemy import select as sa_select
+from sqlalchemy.exc import OperationalError
 from sqlmodel import Session, col, delete, select
 
 from aitbc.rate_limiting import rate_limit
@@ -548,14 +550,16 @@ def _import_chain_data(import_data: dict[str, Any]) -> dict[str, Any]:
     # rebuilt in bounded batches after the wipe; validation itself must not
     # retain a parallel object graph for the whole chain.
     _validate_import_records(unique_blocks, accounts, transactions, chain_id)
-    return _apply_chain_import(
-        chain_id,
-        unique_blocks,
-        accounts,
-        transactions,
-        import_data.get("chain_parameters") or [],
-        import_data.get("parameter_history") or [],
-        has_accounts=bool(accounts),
+    return _apply_chain_import_with_lock_retry(
+        lambda: _apply_chain_import(
+            chain_id,
+            unique_blocks,
+            accounts,
+            transactions,
+            import_data.get("chain_parameters") or [],
+            import_data.get("parameter_history") or [],
+            has_accounts=bool(accounts),
+        )
     )
 
 
@@ -637,6 +641,49 @@ def _apply_chain_import(
             "chain_id": chain_id,
             "message": f"Successfully imported {imported_blocks} blocks",
         }
+
+
+# #4174 FORCE-SYNC-IMPORT-SQLITE-LOCK-TAIL-1: the wipe+insert above runs as
+# one write transaction for the whole import (~150s on a 20k-block chain).
+# A live node keeps committing gossip-imported blocks meanwhile, and WAL's
+# single-writer rule plus a stale read snapshot surface as an instant
+# "database is locked" (SQLITE_BUSY_SNAPSHOT) that the per-connection
+# busy_timeout cannot absorb — the same failure class as #2261. The import
+# is an idempotent wipe+insert, so retry the whole apply on a fresh session
+# with linear backoff before giving up.
+_IMPORT_LOCK_ATTEMPTS = 3
+_IMPORT_LOCK_BACKOFF_S = 0.5
+
+
+def _is_sqlite_lock_error(exc: BaseException) -> bool:
+    """True for sqlite 'database is locked' through SQLAlchemy wrapping."""
+    orig = getattr(exc, "orig", None) or exc
+    text = f"{orig} {exc}".lower()
+    return "database is locked" in text or "database table is locked" in text
+
+
+def _apply_chain_import_with_lock_retry(apply: Callable[[], dict[str, Any]]) -> dict[str, Any]:
+    """Run ``apply`` retrying sqlite lock errors with linear backoff.
+
+    ``apply`` is a thunk so each attempt reopens single-use row sources
+    (the streamed import's ``_iter_jsonl`` files) on a fresh session —
+    the failed attempt's read snapshot is poisoned, same as #2261.
+    """
+    for attempt in range(_IMPORT_LOCK_ATTEMPTS):
+        try:
+            return apply()
+        except OperationalError as exc:
+            if attempt == _IMPORT_LOCK_ATTEMPTS - 1 or not _is_sqlite_lock_error(exc):
+                raise
+            delay = _IMPORT_LOCK_BACKOFF_S * (attempt + 1)
+            _logger.warning(
+                "chain import hit a sqlite lock (attempt %d/%d); retrying in %.1fs",
+                attempt + 1,
+                _IMPORT_LOCK_ATTEMPTS,
+                delay,
+            )
+            time.sleep(delay)
+    raise AssertionError("unreachable")
 
 
 # ---------------------------------------------------------------------------
@@ -789,14 +836,16 @@ def _import_streamed_chain(spool_dir: Path) -> dict[str, Any]:
     )
     shipped_params = list(_iter_jsonl(params_path))
     shipped_history = list(_iter_jsonl(history_path))
-    return _apply_chain_import(
-        chain_id,
-        unique_blocks,
-        _iter_jsonl(accounts_path),
-        _iter_jsonl(transactions_path),
-        shipped_params,
-        shipped_history,
-        has_accounts=_jsonl_has_rows(accounts_path),
+    return _apply_chain_import_with_lock_retry(
+        lambda: _apply_chain_import(
+            chain_id,
+            unique_blocks,
+            _iter_jsonl(accounts_path),
+            _iter_jsonl(transactions_path),
+            shipped_params,
+            shipped_history,
+            has_accounts=_jsonl_has_rows(accounts_path),
+        )
     )
 
 
