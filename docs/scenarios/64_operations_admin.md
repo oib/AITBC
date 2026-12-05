@@ -47,8 +47,10 @@ replaces it.
 
 - `operations agent` — a flat agent registry (`register`, `list`,
   `deregister`, `message`)
-- `operations ai` — job submit/status/cancel with a wallet
 - `operations governance` — proposal, vote, stake, execute, get-proposal
+
+(The `operations ai` subgroup was removed entirely — AI jobs live under
+`aitbc ai submit` / `aitbc ai status` / `aitbc ai cancel`.)
 
 ---
 
@@ -80,25 +82,7 @@ aitbc operations agent message    --agent 0x<agent-address> --message 'hello' --
 `agent message` signs and submits an on-chain message — a real transaction.
 Modern replacement: `aitbc agent` / `aitbc agent-msg`.
 
-### 2. AI jobs
-
-```bash
-aitbc operations ai status                  # all jobs
-aitbc operations ai status --job-id job-123
-```
-
-**Writes — need the operator's line:**
-
-```bash
-aitbc operations ai submit-job --wallet-name default --job-type inference \
-    --prompt 'hello' --payment 1.0 --model ollama
-aitbc operations ai cancel --job-id job-123
-```
-
-`--payment` is a decimal AIT amount; modern replacement: `aitbc ai submit` /
-`aitbc ai cancel`.
-
-### 3. Governance (deprecated surface)
+### 2. Governance (deprecated surface)
 
 ```bash
 aitbc operations governance get-proposal --proposal-id prop-1
@@ -131,7 +115,7 @@ broken — tracked as #2378. Per-leaf reality on hub + node2:
 | `operations agent list` | **401** — hits `/v1/agents/discover` with no credentials; the endpoint now requires signed `X-Agent-*` auth (same family as #2363). Dead unless the deprecated surface gains auth. |
 | `operations agent register` | **422** — posts `{agent_id, status}` but the registry requires the full schema (name, chain_id, endpoint, capabilities, wallet identity). Dead leaf. |
 | `operations agent deregister` / `message` | unplayed — `message` is an on-chain write (operator line); `deregister` untested this sweep. |
-| `operations ai status` / `cancel` / `submit-job` | **404** — targets `{agent_coordinator_url}/v1/jobs…`, but the agent-coordinator does not serve job routes (AI jobs live on coordinator-api). Wrong-service dead leaves. |
+| `operations ai *` | **removed** — the whole `ai` subgroup was deleted; the leaves no longer parse. AI jobs live on coordinator-api via `aitbc ai submit` / `status` / `cancel`. |
 | `operations governance get-proposal` / `proposal` / `vote` / `stake` / `execute` / `delegate` | **404** on hub + node2 — the `/rpc/governance/*` paths are absent on the current node RPC. Dead leaves. |
 | `operations governance voting-power` | **live** — the only confirmed-working read on the surface. |
 
@@ -145,8 +129,7 @@ groups for everything else.
 
 | Step | Spend |
 |---|---|
-| `agent list`, `ai status`, `get-proposal`, `voting-power` | 0 AIT |
-| `ai submit-job` | `--payment` AIT — not played |
+| `agent list`, `get-proposal`, `voting-power` | 0 AIT |
 | `governance stake` | `--amount` locked — not played |
 | `agent message`, `proposal`, `vote`, `execute`, `delegate` | chain fee — not played |
 
@@ -155,7 +138,7 @@ groups for everything else.
 ## Verification
 
 - Each legacy leaf's output matches the corresponding modern group
-  (`operations ai status` ≈ `aitbc ai jobs`).
+  (`operations agent list` ≈ `aitbc agent list`).
 - Deprecated commands still parse — the group must not break until removal.
 
 ## Troubleshooting
