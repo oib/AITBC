@@ -144,14 +144,16 @@ contract AgentDAOBondClaim3595Test is Test {
         assertEq(token.balanceOf(address(dao)), 0);
     }
 
-    // Pin 6 (validator rework): the execute-before-owner-ruling ordering.
-    // A challenged proposal that passes must NOT settle the proposer bond
-    // while the challenge is unresolved — execution is blocked until the
-    // owner rules or the timeout treats it as rejected, and every bond
-    // settles exactly once.
-    function test_ExecuteBlockedUntilChallengeResolvedOrTimeout() public {
-        // EOA target so the timelock call succeeds; args are needed
-        // verbatim to schedule the identical batch below.
+    // Pin 6 (reworked #4217): the unresolved-challenge hold no longer
+    // blocks queue/execute past the challenge window — the freeze ends at
+    // challengeEnd, matching the guard's documented intent (the old
+    // _expireUnresolvedChallenge held execution for challengeEnd + 30
+    // days, ~day 33, and resolveChallenge is timelock-owned so the early
+    // exit needed a second challengeable proposal). The 30-day resolution
+    // hold now applies only to bond settlement: execute defers the
+    // proposer-bond refund while the challenge is unresolved, and every
+    // bond still settles exactly once.
+    function test_QueueExecuteAllowedAfterChallengeWindowBondDeferred() public {
         address[] memory t = new address[](1);
         t[0] = address(0xBEEF);
         uint256[] memory v = new uint256[](1);
@@ -163,48 +165,84 @@ contract AgentDAOBondClaim3595Test is Test {
         vm.stopPrank();
         _challenge(pid);
 
-        // Pass the vote on the timestamp clock (#3586): challengeEnd =
-        // snapshot.timestamp + 86400 + 172800 = ~T+259200, so warp past
-        // it (still inside the 604800s voting period) to lift the freeze,
-        // vote, then warp past the deadline -> Succeeded.
+        // challengeEnd = snapshot + 86400 + 172800 ≈ T+259200 (day 3).
+        // Warp just past it — still inside the 604800s voting period —
+        // and voting resumes: the freeze lifted at the window lapse, not
+        // at challengeEnd + 30 days.
         vm.warp(block.timestamp + 300_000);
         vm.prank(voter);
         dao.castVote(pid, 1);
         vm.prank(challenger);
         dao.castVote(pid, 1); // 6000 >= 4% quorum of 102000
-        vm.warp(block.timestamp + 450_000); // past votingPeriod -> Succeeded
+        vm.warp(block.timestamp + 450_000); // past votingPeriod -> Succeeded (~day 8)
         assertEq(uint256(dao.state(pid)), uint256(IGovernor.ProposalState.Succeeded));
 
-        // Schedule the identical batch directly on the timelock — the
-        // same op queue() would create (salt = bytes20(dao) ^ descHash).
+        // Queue + execute succeed with the challenge still unresolved —
+        // previously both reverted "Challenge unresolved" until ~day 33.
         bytes32 descHash = keccak256(bytes("exec challenge"));
-        // delay=0 schedules at the current timestamp — warp first so the
-        // stored timestamp isn't 1 (TimelockController's DONE_TIMESTAMP
-        // sentinel, which would read the op as already Done).
         vm.warp(block.timestamp + 1);
-        timelock.scheduleBatch(t, v, c, bytes32(0), bytes20(address(dao)) ^ descHash, 0);
-
-        // Within the resolution timeout (challengeEnd + 2592000s):
-        // execute is blocked BEFORE the proposer bond can settle.
-        vm.expectRevert("Challenge unresolved");
-        dao.execute(pid);
-
-        // Past the timeout: the challenge is treated as rejected —
-        // challenger bond slashed to proposer, proposal bond refunded,
-        // proposal executes, and no later ruling can pay twice.
-        // (~T+750010 now; deadline ~T+2851200.)
-        vm.warp(block.timestamp + 2_200_000);
+        dao.queue(t, v, c, descHash);
+        assertEq(uint256(dao.state(pid)), uint256(IGovernor.ProposalState.Queued));
         dao.execute(pid);
         assertEq(uint256(dao.state(pid)), uint256(IGovernor.ProposalState.Executed));
-        assertEq(token.balanceOf(voter), 5_000e18); // 3000 + 1000 slash + 1000 refund
-        assertEq(token.balanceOf(challenger), 1_000e18); // bond slashed, kept 1000
-        assertEq(token.balanceOf(address(dao)), 0);
 
+        // The proposer bond was NOT refunded at execute — both bonds stay
+        // parked for the resolution path so an upheld ruling can still
+        // award challengerBond + proposalBond.
+        assertEq(token.balanceOf(voter), 3_000e18);
+        assertEq(token.balanceOf(challenger), 1_000e18);
+        assertEq(token.balanceOf(address(dao)), 2_000e18);
+
+        // Within the resolution timeout claimBond still holds.
+        vm.expectRevert("Challenge unresolved");
+        dao.claimBond(pid);
+
+        // Owner upholds inside the window: challenger takes both bonds,
+        // exactly once — the deferred refund never double-pays.
         vm.prank(address(timelock)); // #3601: owner is the timelock
-        vm.expectRevert("Already resolved");
         dao.resolveChallenge(pid, true);
+        assertEq(token.balanceOf(challenger), 3_000e18); // 1000 + 2000 award
+        assertEq(token.balanceOf(voter), 3_000e18); // bond forfeit
+        assertEq(token.balanceOf(address(dao)), 0);
         vm.expectRevert("Bond already settled");
         dao.claimBond(pid);
+    }
+
+    // Pin 6b (#4217): same window-lapse execution, but the owner never
+    // rules — the timeout still treats the challenge as rejected on the
+    // bond path, and the deferred bonds settle exactly once.
+    function test_ExecuteAllowedThenTimeoutSettlesBondsAsRejected() public {
+        address[] memory t = new address[](1);
+        t[0] = address(0xBEEF);
+        uint256[] memory v = new uint256[](1);
+        bytes[] memory c = new bytes[](1);
+        c[0] = "";
+        vm.startPrank(voter);
+        token.approve(address(dao), 1000e18);
+        uint256 pid = dao.propose(t, v, c, "exec challenge timeout", AgentDAO.ProposalType.PARAMETER_CHANGE);
+        vm.stopPrank();
+        _challenge(pid);
+
+        vm.warp(block.timestamp + 300_000);
+        vm.prank(voter);
+        dao.castVote(pid, 1);
+        vm.prank(challenger);
+        dao.castVote(pid, 1);
+        vm.warp(block.timestamp + 450_000); // Succeeded
+        bytes32 descHash = keccak256(bytes("exec challenge timeout"));
+        vm.warp(block.timestamp + 1);
+        dao.queue(t, v, c, descHash);
+        dao.execute(pid);
+        assertEq(uint256(dao.state(pid)), uint256(IGovernor.ProposalState.Executed));
+        // Bonds deferred at execute: voter 3000, challenger 1000, dao 2000.
+        assertEq(token.balanceOf(address(dao)), 2_000e18);
+
+        // Past challengeEnd + 2592000s: claimBond treats the unresolved
+        // challenge as rejected — slash to proposer + proposal bond back.
+        vm.warp(block.timestamp + 2_200_000);
+        dao.claimBond(pid);
+        assertEq(token.balanceOf(voter), 5_000e18); // 3000 + 1000 slash + 1000 bond
+        assertEq(token.balanceOf(challenger), 1_000e18);
         assertEq(token.balanceOf(address(dao)), 0);
     }
 
