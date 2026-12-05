@@ -67,8 +67,12 @@ from fastapi import Depends, FastAPI, HTTPException, Request  # noqa: E402
 from fastapi.responses import JSONResponse, Response, StreamingResponse  # noqa: E402
 
 from aitbc.aitbc_logging import configure_logging, get_logger  # noqa: E402
-from aitbc.health_checks import create_simple_health_response  # noqa: E402
-from aitbc.shop_gate import MARKET_VERIFY_URL, report_request_billing, require_job_access  # noqa: E402
+from aitbc.shop_gate import (  # noqa: E402
+    MARKET_VERIFY_URL,
+    billing_signing_ready,
+    report_request_billing,
+    require_job_access,
+)
 
 configure_logging(level="INFO", service_name="ollama-gate", to_file=True)
 logger = get_logger(__name__)
@@ -177,9 +181,50 @@ async def _lifespan(app: FastAPI) -> AsyncIterator[None]:
 app = FastAPI(title="AITBC Ollama Gate", version="1.0.0", lifespan=_lifespan)
 
 
+# /health probes the ollama backend with this budget — short enough that a
+# wedged backend cannot stall the probe, long enough for a local hop.
+_HEALTH_BACKEND_TIMEOUT = 2.0
+
+
 @app.get("/health")
-async def health() -> dict[str, Any]:
-    return create_simple_health_response("ollama-gate", market_verify_url=MARKET_VERIFY_URL)
+async def health() -> Response:
+    """Real readiness, not a static green (#4044).
+
+    Probes the ollama backend, reports free concurrency slots and whether
+    this host can sign billing reports at all, and answers 503 when any of
+    them is degraded — a dead ollama, an unsigned-billing gate, or a fully
+    leaked slot pool must not show healthy while every paid call fails.
+    """
+    degraded: list[str] = []
+    backend_up = False
+    if _client is None:
+        degraded.append("backend client not initialized")
+    else:
+        try:
+            upstream = await _client.get("/api/version", timeout=_HEALTH_BACKEND_TIMEOUT)
+            backend_up = upstream.status_code < 500
+        except httpx.HTTPError:
+            backend_up = False
+    if not backend_up:
+        degraded.append("ollama backend unreachable")
+    free_slots = _inflight._value
+    if free_slots <= 0:
+        degraded.append("all inference slots busy")
+    signing_ready = billing_signing_ready()
+    if not signing_ready:
+        degraded.append("billing signing not configured")
+    return JSONResponse(
+        status_code=503 if degraded else 200,
+        content={
+            "status": "healthy" if not degraded else "degraded",
+            "service": "ollama-gate",
+            "backend": "up" if backend_up else "down",
+            "inflight_free_slots": free_slots,
+            "inflight_max": _MAX_CONCURRENT,
+            "billing_signing": "ready" if signing_ready else "unconfigured",
+            "market_verify_url": MARKET_VERIFY_URL,
+        },
+    )
 
 
 @app.get("/api/version")
@@ -333,10 +378,19 @@ async def _proxy_gated(request: Request, path: str, job: dict[str, Any], release
         logger.info("ollama-gate policy reject on %s: %s", path, message)
         release()
         return JSONResponse(status_code=status_code, content={"error": message})
-    upstream = await _client.send(
-        _client.build_request("POST", path, content=body, headers={"content-type": "application/json"}),
-        stream=True,
-    )
+    try:
+        upstream = await _client.send(
+            _client.build_request("POST", path, content=body, headers={"content-type": "application/json"}),
+            stream=True,
+        )
+    except httpx.ConnectError:
+        # #4044: backend connect failures are a bad gateway, not a gate bug —
+        # the old path let them escape as a bare 500 "internal gate error".
+        release()
+        return _error(502, "ollama backend unreachable")
+    except httpx.TimeoutException:
+        release()
+        return _error(504, "ollama backend timed out")
     headers = {k: v for k, v in upstream.headers.items() if k.lower() not in _HOP_BY_HOP}
 
     # #2365/#4041: every *served* call must end with a billing report — the
