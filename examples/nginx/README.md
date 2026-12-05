@@ -17,8 +17,12 @@ Internet → EDGE HOST :443 (TLS terminator, plain pass-through)
 | `nginx-shop-proxy.conf.example` | edge host | `MARKET_ROLE=shop` (GPU provider: ollama/whisper/ffmpeg/hermes) |
 | `nginx-customer-proxy.conf.example` | edge host | `MARKET_ROLE=customer` follower |
 
-`setup.sh` / `update.sh` pick the proxy example automatically from the role
-configured in `aitbc-frontend.env` (`FRONTEND_NGINX_MODE`).
+`setup.sh` does not install anything automatically — at the end of a run it
+prints a hint naming the proxy example for this node's role, chosen from
+`BLOCKCHAIN_MODE` / `MARKET_ROLE` / `HARDWARE_PROFILE` in
+`blockchain.env`/`node.env` (hub → `nginx-hub-proxy`, shop+gpu →
+`nginx-shop-proxy`, otherwise `nginx-customer-proxy`). `update.sh` only
+points at this directory. Pick the row above that matches your role.
 
 ## Edge (host) proxy rules
 
@@ -34,7 +38,7 @@ configured in `aitbc-frontend.env` (`FRONTEND_NGINX_MODE`).
    shop's `/ollama/` + `/api/` (600 s) is verified live.
 3. **Forward the real client IP** — `X-Real-IP` + `X-Forwarded-For`. Inside
    the container, `set_real_ip_from <edge bridge IP>` + `real_ip_header
-   X-Forwarded-For` restores it for logs and per-IP rate limits. The
+   X-Real-IP` restores it for logs and per-IP rate limits. The
    container must trust ONLY its own edge's bridge IP.
 4. **The edge is a dumb pipe** — route auth, exposure decisions and static
    files live in the container's nginx. Do not duplicate per-path routing at

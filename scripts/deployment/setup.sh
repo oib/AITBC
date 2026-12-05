@@ -2233,7 +2233,7 @@ main() {
     echo "  Container config (install inside this container):"
     echo "    cp ${AITBC_ROOT}/examples/nginx/$_container_conf /etc/nginx/sites-available/aitbc"
     echo "    ln -sf /etc/nginx/sites-available/aitbc /etc/nginx/sites-enabled/aitbc"
-    echo "    # Edit: replace YOUR_DOMAIN and CONTAINER_GATEWAY_IP"
+    echo "    # Edit: set_real_ip_from <edge bridge IPs> — see the header comment"
     echo ""
     echo "  Host reverse proxy (install on the HOST machine, NOT in this container):"
     echo "    # From the host, copy from the container or repo:"
