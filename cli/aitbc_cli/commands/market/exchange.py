@@ -311,6 +311,26 @@ def _treasury_transfer_tx(
     return tx_hash
 
 
+def _record_mint_tx_hash(client: AITBCHTTPClient, deposit_id: str, tx_hash: str) -> None:
+    """Best-effort early ``ait_tx_hash`` write (#4215).
+
+    The hash used to reach the deposit row only at ``/complete`` — a crash
+    between submit and complete left a verified row naming no payment.
+    Recording it as soon as the transfer is admitted lets a resume adopt
+    the row's own hash without re-deriving it from chain history. A failed
+    write must not abort the mint: the transfer is already admitted and
+    the (now exhaustive) dedup scan still covers the resume.
+    """
+    try:
+        resp = client.post(f"/v1/exchange/deposits/{deposit_id}/tx-hash", json={"tx_hash": tx_hash})
+    # Best-effort write: a failure must not abort an already-admitted transfer.
+    except Exception as e:  # noqa: BLE001
+        warning(f"Mint tx hash not recorded on the deposit row ({e}); the dedup scan still covers resume")
+        return
+    if not (isinstance(resp, dict) and resp.get("success")):
+        warning(f"Mint tx hash record refused ({resp}); the dedup scan still covers resume")
+
+
 def _complete_mint(client: AITBCHTTPClient, deposit_id: str, tx_hash) -> None:
     complete_response = client.post(f"/v1/exchange/deposits/{deposit_id}/complete", json={"tx_hash": tx_hash})
     if complete_response.get("success"):
@@ -343,23 +363,67 @@ def _mint_chain_get(path: str, blockchain_rpc_url: str):
     return resp.json()
 
 
+_MINT_SEALED_PAGE_SIZE = 100
+# 50 pages = 5 000 treasury TRANSFERs of history. Past that the scan cannot
+# prove there is no earlier payment, so it refuses rather than risk a second
+# mint for the same deposit.
+_MINT_SEALED_MAX_PAGES = 50
+
+
+def _mint_sealed_tx_hash(deposit_id: str, sender: str, chain_id, blockchain_rpc_url: str) -> str | None:
+    """tx_hash of this deposit's confirmed sealed mint transfer, or None.
+
+    Pages the sender's TRANSFER history newest-first with ``before_id`` —
+    the newest-100 window used to miss an earlier payment once 100+ later
+    treasury transfers existed, and the client-side ``deposit_id`` filter
+    cannot see past the page (#4215). Only ``confirmed`` rows carrying a
+    ``block_height`` count: a proposer-recorded ``rejected`` row is not a
+    payment — adopting it used to wedge the deposit at 'verified' forever,
+    so the resume now signs a fresh transfer with a new nonce (#4214).
+    """
+    before_id: int | None = None
+    for _ in range(_MINT_SEALED_MAX_PAGES):
+        query = f"?transaction_type=TRANSFER&sender={sender}&limit={_MINT_SEALED_PAGE_SIZE}"
+        if chain_id:
+            query += f"&chain_id={chain_id}"
+        if before_id is not None:
+            query += f"&before_id={before_id}"
+        rows = _mint_chain_get(f"/rpc/transactions{query}", blockchain_rpc_url)
+        rows = rows if isinstance(rows, list) else []
+        lowest_id: int | None = None
+        for tx in rows:
+            if not isinstance(tx, dict):
+                continue
+            tx_id = tx.get("transaction_id")
+            if isinstance(tx_id, int):
+                lowest_id = tx_id if lowest_id is None else min(lowest_id, tx_id)
+            if tx.get("status") != "confirmed" or tx.get("block_height") is None:
+                continue
+            payload = tx.get("payload") or {}
+            if payload.get("deposit_id") == deposit_id and tx.get("tx_hash"):
+                return str(tx["tx_hash"])
+        if len(rows) < _MINT_SEALED_PAGE_SIZE or lowest_id is None:
+            return None
+        before_id = lowest_id
+    error(
+        f"Mint dedup scan for deposit {deposit_id} exceeded {_MINT_SEALED_MAX_PAGES} pages "
+        f"({_MINT_SEALED_MAX_PAGES * _MINT_SEALED_PAGE_SIZE} treasury transfers) without "
+        "reaching chain history — refusing to risk a second payment"
+    )
+    raise click.Abort()
+
+
 def _mint_tx_queries(deposit_id: str, sender: str, chain_id, blockchain_rpc_url: str) -> tuple[str | None, bool]:
     """``(sealed mint tx_hash | None, pending mint tx seen)`` for ``deposit_id``.
 
-    Scans the sealed transaction table first, then the proposer mempool, both
-        filtered client-side on ``payload.deposit_id`` — the binding the transfer
-        itself carries (#2545/#2546).
+    Scans the sealed transaction table first (paged, confirmed-only), then
+        the proposer mempool, both filtered client-side on
+        ``payload.deposit_id`` — the binding the transfer itself carries
+        (#2545/#2546).
     """
-    query = f"?transaction_type=TRANSFER&sender={sender}&limit=100"
-    if chain_id:
-        query += f"&chain_id={chain_id}"
-    sealed = _mint_chain_get(f"/rpc/transactions{query}", blockchain_rpc_url)
-    for tx in sealed if isinstance(sealed, list) else []:
-        if not isinstance(tx, dict):
-            continue
-        payload = tx.get("payload") or {}
-        if payload.get("deposit_id") == deposit_id and tx.get("tx_hash"):
-            return str(tx["tx_hash"]), True
+    sealed_hash = _mint_sealed_tx_hash(deposit_id, sender, chain_id, blockchain_rpc_url)
+    if sealed_hash:
+        return sealed_hash, True
 
     mempool_query = f"?limit=500{('&chain_id=' + str(chain_id)) if chain_id else ''}"
     mempool = _mint_chain_get(f"/rpc/mempool{mempool_query}", blockchain_rpc_url)
@@ -523,6 +587,7 @@ def mint_ait(ctx, deposit_id: str):
 
         _verify_deposit(client, deposit_id, deposit["status"])
         tx_hash = _transfer_ait(config, deposit, deposit_amount_ait, recipient)
+        _record_mint_tx_hash(client, deposit_id, tx_hash)
         _wait_tx_sealed(tx_hash, config)
         _complete_mint(client, deposit_id, tx_hash)
         success(f"Transferred {deposit_amount_ait:.2f} AIT to {recipient} (tx: {tx_hash[:16]}...)")
