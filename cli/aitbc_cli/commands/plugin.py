@@ -157,7 +157,7 @@ def list_plugins(ctx, plugins_dir: str | None):
 
   aitbc plugin load --name mybrand --plugins-dir /opt/aitbc/plugins""",
 )
-@click.option("--name", "name", required=True, help="Wallet name.")
+@click.option("--name", "name", required=True, help="Plugin name.")
 @click.option(
     "--plugins-dir",
     default=None,
@@ -168,7 +168,15 @@ def list_plugins(ctx, plugins_dir: str | None):
 def load_plugin(ctx, name: str, plugins_dir: str | None):
     """Load and display a brand plugin by name."""
     pm = PluginManager(plugins_dir or os.getenv("AITBC_PLUGINS_DIR", "/opt/aitbc/plugins"))
-    loaded = pm.load(name)
+    try:
+        loaded = pm.load(name)
+    except (OSError, ValueError, TypeError, ImportError, SyntaxError) as e:
+        # #4140: a missing plugin, a traversal name, or a plugin file that
+        # fails to import/parse used to surface as a raw Python traceback —
+        # the same class #428 fixed for `brand show`. Report it as a clean
+        # CLI error naming the exception; other plugin-code failures still
+        # traceback (a plugin bug is worth the detail).
+        abort(ctx, f"Failed to load plugin {name!r}: {type(e).__name__}: {e}")
     result = {
         "name": loaded.name,
         "identity_method": loaded.identity_method,

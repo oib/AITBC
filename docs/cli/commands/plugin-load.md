@@ -14,7 +14,7 @@ aitbc plugin load [OPTIONS]
 
 | Option | Type | Default | Required | Description |
 |---|---|---|---|---|
-| `--name` | text | — | yes | Wallet name. |
+| `--name` | text | — | yes | Plugin name. |
 | `--plugins-dir` | text | — | no | Directory containing .py brand plugins |
 
 ## Examples
