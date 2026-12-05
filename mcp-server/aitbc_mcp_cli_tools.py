@@ -499,7 +499,7 @@ def list_my_market_offers(
     ] = None,
 ) -> str:
     """List software offers published by the local wallet/node."""
-    return _aitbc_cli_read_tool(role, host, "market", "list", options={"sort": sort, "mine": True})
+    return _aitbc_cli_read_tool(role, host, "market", "list", options={"sort": sort, "mine": None})
 
 
 # ---------------------------------------------------------------------------
