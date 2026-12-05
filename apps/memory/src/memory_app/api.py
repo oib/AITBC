@@ -20,20 +20,47 @@ router = APIRouter(tags=["memory"])
 store = MemoryStore()
 
 
-def _key_owner_map() -> dict[str, str]:
-    """Parse MEMORY_API_KEY_OWNERS (JSON ``{"<key>": "<owner>"}``)."""
-    raw = settings.memory_api_key_owners
+# AUDIT-MM-OWNER-MAP-ENTRIES-UNVALIDATED-1 (#4082): the map used to be
+# re-parsed per request and every bad shape degraded to ``{}`` — an empty
+# owner let the caller name any owner, an empty key matched a request with
+# no X-API-Key header, and malformed JSON looked like "no keys" (open under
+# MEMORY_OPEN_MODE) while the startup log blamed missing configuration.
+# The map is now validated once, cached per raw value, and a bad shape
+# raises — startup refuses to boot and the request path fails closed.
+_owner_map_cache: tuple[str | None, dict[str, str]] | None = None
+
+
+def _parse_key_owner_map(raw: str | None) -> dict[str, str]:
+    """Parse and validate MEMORY_API_KEY_OWNERS (JSON ``{"<key>": "<owner>"}``).
+
+    Raises ValueError on any malformed shape: non-JSON, non-object, or an
+    entry whose key or owner is not a non-empty string.
+    """
     if not raw:
         return {}
     try:
         parsed = json.loads(raw)
-    except ValueError:
-        logging.getLogger(__name__).error("MEMORY_API_KEY_OWNERS is not valid JSON — ignoring")
-        return {}
+    except ValueError as e:
+        raise ValueError("MEMORY_API_KEY_OWNERS is not valid JSON") from e
     if not isinstance(parsed, dict):
-        logging.getLogger(__name__).error("MEMORY_API_KEY_OWNERS must be a JSON object — ignoring")
-        return {}
-    return {str(k): str(v) for k, v in parsed.items()}
+        raise ValueError("MEMORY_API_KEY_OWNERS must be a JSON object")
+    owners: dict[str, str] = {}
+    for key, owner in parsed.items():
+        if not isinstance(key, str) or not key.strip():
+            raise ValueError("MEMORY_API_KEY_OWNERS keys must be non-empty strings")
+        if not isinstance(owner, str) or not owner.strip():
+            raise ValueError(f"MEMORY_API_KEY_OWNERS owner for key {key!r} must be a non-empty string")
+        owners[key] = owner
+    return owners
+
+
+def _key_owner_map() -> dict[str, str]:
+    """Validated owner map, parsed once per distinct raw config value."""
+    global _owner_map_cache
+    raw = settings.memory_api_key_owners
+    if _owner_map_cache is None or _owner_map_cache[0] != raw:
+        _owner_map_cache = (raw, _parse_key_owner_map(raw))
+    return _owner_map_cache[1]
 
 
 def _auth_configured() -> bool:
@@ -53,7 +80,14 @@ async def require_api_key(request: Request) -> str | None:
     that entry's owner (#2801). Either way the caller-supplied owner is
     ignored once authenticated — cross-tenant read/delete is impossible.
     """
-    owners = _key_owner_map()
+    try:
+        owners = _key_owner_map()
+    except ValueError as e:
+        # Startup validation (#4082) refuses a malformed map, so reaching
+        # this means the process is running misconfigured anyway — fail
+        # closed rather than degrading to open mode.
+        logging.getLogger(__name__).error("%s", e)
+        raise HTTPException(status_code=503, detail="memory auth is misconfigured") from e
     if not settings.memory_api_key and not owners:
         # #3029: open mode is no longer the silent default — it requires
         # the explicit MEMORY_OPEN_MODE opt-in. Unconfigured + not opted
@@ -117,7 +151,7 @@ async def health(request: Request) -> dict[str, Any]:
 @rate_limit(rate=100, per=60)
 async def store_blob(request: Request, body: StoreRequest, identity: str | None = Depends(require_api_key)) -> dict[str, Any]:
     """Store a content-addressed blob."""
-    owner = identity or body.owner
+    owner = identity if identity is not None else body.owner
 
     # Reject on the encoded length before decoding so an oversize body never
     # materialises as bytes (base64 inflates by ~4/3 plus padding).
@@ -167,7 +201,7 @@ async def retrieve_blob(
     (#2801) — the caller cannot assert another tenant's name.
     """
     try:
-        data, blob = store.retrieve_blob(content_address, identity or owner)
+        data, blob = store.retrieve_blob(content_address, identity if identity is not None else owner)
         return {
             "content_address": blob.content_address,
             "owner": blob.owner,
@@ -199,7 +233,7 @@ async def delete_blob(
     Authenticated callers are bound to their key's owner identity (#2801).
     """
     try:
-        store.delete_blob(content_address, identity or owner)
+        store.delete_blob(content_address, identity if identity is not None else owner)
     except KeyError as e:
         raise HTTPException(status_code=404, detail=str(e)) from e
     except BlobPermissionError as e:
