@@ -1834,3 +1834,52 @@ class TestHelpInvocationBypass:
             )
         assert "error" not in result
         assert "--help" in str(result["command"])
+
+    @pytest.mark.parametrize("sibling", ["type", "memo"])
+    def test_help_option_key_after_bare_option_still_requires_confirm(self, sibling):
+        """#4148: ``{"type": None, "help": None}`` emits ``--type --help`` —
+        a value-taking ``--type`` swallows ``--help`` as its value and the
+        command body runs, so the confirm gate must fire."""
+        result = json.loads(
+            mcp_server.run_aitbc_cli(
+                group="ai",
+                subcommand="submit",
+                options={sibling: None, "help": None},
+                host="node0",
+                dry_run=False,
+                confirm=False,
+            )
+        )
+        assert result.get("error") == "Confirmation required"
+
+    def test_help_option_key_with_group_option_still_requires_confirm(self):
+        """#4148: the lone-token rule spans every option map — a ``help`` key
+        alongside group_options is not exempt either."""
+        result = json.loads(
+            mcp_server.run_aitbc_cli(
+                group="ai",
+                subcommand="submit",
+                options={"help": None},
+                group_options={"type": None},
+                host="node0",
+                dry_run=False,
+                confirm=False,
+            )
+        )
+        assert result.get("error") == "Confirmation required"
+
+    def test_help_option_key_with_args_still_requires_confirm(self):
+        """#4148: ``args`` non-empty means ``--help`` is not the lone token —
+        a trailing bare option inside args could still swallow it."""
+        result = json.loads(
+            mcp_server.run_aitbc_cli(
+                group="ai",
+                subcommand="submit",
+                args=["positional"],
+                options={"help": None},
+                host="node0",
+                dry_run=False,
+                confirm=False,
+            )
+        )
+        assert result.get("error") == "Confirmation required"

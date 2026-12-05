@@ -480,14 +480,20 @@ def _is_help_invocation(
     help token is safe to exempt; anything else must carry ``confirm``.
     Option *values* render as ``--key=value`` — a value of ``--help`` is
     just data (e.g. ``--prompt=--help`` still submits the prompt).
+
+    #4148: the same swallow applies between option keys — ``None``/``""``
+    values render as bare ``--key`` tokens, so ``{"type": None, "help":
+    None}`` emits ``--type --help`` and a value-taking ``--type`` consumes
+    ``--help`` as its value, running the body with no confirm. The ``help``
+    key is therefore exempt only as the lone emitted token: the sole
+    option across every map and no ``args``.
     """
     if args in (["--help"], ["-h"]):
         return True
-    for mapping in option_maps:
-        for key, value in (mapping or {}).items():
-            if key == "help" and value in (None, ""):
-                return True
-    return False
+    if args:
+        return False
+    emitted = [(key, value) for mapping in option_maps for key, value in (mapping or {}).items()]
+    return len(emitted) == 1 and emitted[0][0] == "help" and emitted[0][1] in (None, "")
 
 
 @mcp.tool(annotations=ToolAnnotations(read_only_hint=True))
