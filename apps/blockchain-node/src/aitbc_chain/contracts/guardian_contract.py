@@ -70,10 +70,12 @@ class GuardianContract:
     """
 
     # #3911: spending_history was loaded wholesale and appended forever —
-    # unbounded RAM per contract. The period-limit checks only ever need the
-    # current hour/day/week, and get_operation_history returns the newest
-    # records, so retaining the newest MAX records preserves every behavior
+    # unbounded RAM per contract. get_operation_history returns the newest
+    # records, so retaining the newest MAX records preserves that behavior
     # while bounding memory. ISO-8601 UTC timestamps sort lexically.
+    # #4206: this cap bounds only the record list — the period-limit checks
+    # read period_spend running totals, so evicted rows can never
+    # undercount an in-window spend.
     MAX_SPENDING_HISTORY_RECORDS = 5000
 
     def __init__(self, agent_address: str, config: GuardianConfig, storage_path: str | None = None):
@@ -150,6 +152,19 @@ class GuardianContract:
                     paused BOOLEAN DEFAULT 0,
                     emergency_mode BOOLEAN DEFAULT 0,
                     last_updated DATETIME DEFAULT CURRENT_TIMESTAMP
+                )
+            """)
+
+            # #4206: running per-period spend totals. The hour/day/week
+            # limit checks read these instead of scanning spending_history,
+            # so the MAX_SPENDING_HISTORY_RECORDS cap on the record list
+            # can never undercount an in-window spend.
+            conn.execute("""
+                CREATE TABLE IF NOT EXISTS period_spend (
+                    period_type TEXT NOT NULL,
+                    period_key TEXT NOT NULL,
+                    total INTEGER NOT NULL DEFAULT 0,
+                    PRIMARY KEY (period_type, period_key)
                 )
             """)
 
@@ -290,22 +305,37 @@ class GuardianContract:
         else:
             raise ValueError(f"Invalid period: {period}")
 
+    def _record_period_spend(self, amount: int, timestamp: datetime) -> None:
+        """Add a completed spend to the running hour/day/week totals (#4206).
+
+        Called once per executed (completed) transaction — the same set of
+        records the old history scan filtered on ``status == "completed"``.
+        """
+        with sqlite3.connect(self.db_path) as conn:
+            for period in ("hour", "day", "week"):
+                conn.execute(
+                    "INSERT INTO period_spend (period_type, period_key, total) VALUES (?, ?, ?) "
+                    "ON CONFLICT(period_type, period_key) DO UPDATE SET total = total + excluded.total",
+                    (period, self._get_period_key(timestamp, period), amount),
+                )
+            conn.commit()
+
     def _get_spent_in_period(self, period: str, timestamp: datetime | None = None) -> int:
-        """Calculate total spent in given period"""
+        """Total completed spend in the period containing ``timestamp``.
+
+        Reads the running totals written at execute time — exact no matter
+        how many raw ``spending_history`` records the #3911 cap has evicted
+        (#4206)."""
         if timestamp is None:
             timestamp = datetime.now(UTC)
 
         period_key = self._get_period_key(timestamp, period)
-
-        total = 0
-        for record in self.spending_history:
-            record_time = datetime.fromisoformat(record["timestamp"])
-            record_period = self._get_period_key(record_time, period)
-
-            if record_period == period_key and record["status"] == "completed":
-                total += record["amount"]
-
-        return total
+        with sqlite3.connect(self.db_path) as conn:
+            row = conn.execute(
+                "SELECT total FROM period_spend WHERE period_type = ? AND period_key = ?",
+                (period, period_key),
+            ).fetchone()
+        return int(row[0]) if row else 0
 
     def _check_spending_limits(self, amount: int, timestamp: datetime | None = None) -> tuple[bool, str]:
         """Check if amount exceeds spending limits"""
@@ -457,6 +487,7 @@ class GuardianContract:
 
         # CRITICAL SECURITY FIX: Save to persistent storage
         self._save_spending_record(record)
+        self._record_period_spend(record["amount"], datetime.fromisoformat(record["timestamp"]))
         self.spending_history.append(record)
         self._enforce_spending_history_cap()
         self.nonce += 1
