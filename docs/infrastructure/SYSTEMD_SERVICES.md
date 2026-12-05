@@ -56,7 +56,7 @@ On the hub an additional `aitbc-blockchain-p2p.service` may run the gossip relay
 | `aitbc-load-secrets.service` | One-shot load of keystore secrets |
 | `aitbc-backup.service` | Scheduled backup script |
 | `aitbc-recovery.service` | One-shot recovery / systemd link setup |
-| `aitbc-monitoring.service` | Monitoring and log aggregation |
+| `aitbc-monitoring.service` | Service health probes and host metrics (`:8002`, loopback) |
 
 ## Common commands
 
