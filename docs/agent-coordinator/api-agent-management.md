@@ -255,7 +255,13 @@ Update the status and load metrics of an agent.
 **Parameters:**
 
 - `status` (required): New agent status (active, inactive, busy, stale)
-- `load_metrics` (optional): Object containing load metrics
+- `load_metrics` (optional): Object containing load metrics. `cpu_usage` and
+  `memory_usage` are **fractions in `[0, 1]`** (e.g. `0.42` = 42% loaded).
+  Percent spellings use the explicit `cpu_usage_pct` / `memory_usage_pct`
+  keys (e.g. `cpu_usage_pct: 0.5` = 0.5% loaded) — a bare `0.5` is always
+  read as a fraction, never guessed as a percent. For backward
+  compatibility a canonical-key value above `1.0` is still read as a
+  percent.
 
 **Response (200 OK):**
 

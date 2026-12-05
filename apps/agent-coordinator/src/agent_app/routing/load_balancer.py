@@ -110,12 +110,17 @@ def _same_address(a: str, b: str) -> bool:
 
 
 def _usage_fraction(value: Any) -> float:
-    """#3483: normalize a reported usage metric to a ``[0, 1]`` fraction.
+    """#3483/#4225: clamp a canonical-unit usage value to a ``[0, 1]`` fraction.
 
-    Agents report host metrics through ``PUT /agents/{id}/status`` as a
-    free-form ``dict[str, float]`` — some send fractions (``0.42``), some
-    percentages (``42.0``). Values above 1.0 are treated as percent so both
-    spellings land in the one unit every consumer assumes.
+    The ``load_metrics`` contract for ``cpu_usage``/``memory_usage`` is a
+    fraction in ``[0, 1]`` — values at or below 1.0 are ALWAYS fractions;
+    magnitude is never used to guess a percent spelling because ``0.5`` is
+    genuinely ambiguous (50 % loaded vs 0.5 % loaded) and guessing it
+    inverts RESOURCE_BASED ranking for sub-1 % reporters. Percent
+    spellings belong in the explicit ``*_pct`` keys — see
+    :func:`_reported_usage_fraction`. The single retained tolerance: a
+    value above 1.0 cannot be a valid fraction, so it is read as percent
+    for backward compatibility with pre-#4225 reporters.
     """
     try:
         number = float(value)
@@ -124,6 +129,25 @@ def _usage_fraction(value: Any) -> float:
     if number > 1.0:
         number /= 100.0
     return max(0.0, min(1.0, number))
+
+
+def _reported_usage_fraction(reported: dict[str, Any], key: str) -> float:
+    """#4225: resolve one usage metric honoring its declared unit.
+
+    ``key`` (``cpu_usage``/``memory_usage``) carries the documented
+    fraction unit; ``key + "_pct"`` carries the same metric as a percent
+    in ``[0, 100]`` — the explicit unit field that makes a sub-1 % report
+    unambiguous. The canonical key wins when both are present.
+    """
+    if key in reported:
+        return _usage_fraction(reported[key])
+    raw = reported.get(f"{key}_pct")
+    if raw is None:
+        return 0.0
+    try:
+        return max(0.0, min(1.0, float(raw) / 100.0))
+    except (TypeError, ValueError):
+        return 0.0
 
 
 class LoadBalancingStrategy(StrEnum):
@@ -652,7 +676,7 @@ class LoadBalancer:
         The balancer keeps ownership of the task counters
         (pending/completed/failed) and ``avg_response_time``; only the
         host-resource fields are synced. Values are normalized to the
-        ``[0, 1]`` fraction unit via ``_usage_fraction``.
+        ``[0, 1]`` fraction unit via ``_reported_usage_fraction`` (#4225).
         """
         registered = set(self.registry.agents)
         for stale_id in [agent_id for agent_id in self.agent_metrics if agent_id not in registered]:
@@ -663,8 +687,8 @@ class LoadBalancer:
         for agent_info in agents:
             reported = agent_info.load_metrics or {}
             metrics = self.agent_metrics.setdefault(agent_info.agent_id, LoadMetrics())
-            metrics.cpu_usage = _usage_fraction(reported.get("cpu_usage", 0.0))
-            metrics.memory_usage = _usage_fraction(reported.get("memory_usage", 0.0))
+            metrics.cpu_usage = _reported_usage_fraction(reported, "cpu_usage")
+            metrics.memory_usage = _reported_usage_fraction(reported, "memory_usage")
             metrics.last_updated = now
 
     async def _find_eligible_agents(

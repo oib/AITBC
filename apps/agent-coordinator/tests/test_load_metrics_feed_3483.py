@@ -24,6 +24,7 @@ from agent_app.routing.load_balancer import (  # noqa: E402
     LoadBalancer,
     LoadBalancingStrategy,
     LoadMetrics,
+    _reported_usage_fraction,
     _usage_fraction,
 )
 
@@ -65,6 +66,55 @@ def test_usage_fraction_normalizes_percent_and_fraction():
     assert _usage_fraction("abc") == 0.0
     assert _usage_fraction(None) == 0.0
     assert _usage_fraction(-5.0) == 0.0
+
+
+# --- #4225: declared-unit resolution ----------------------------------------
+
+
+def test_reported_usage_fraction_reads_canonical_key_as_fraction():
+    """The documented unit: ``cpu_usage``/``memory_usage`` are [0, 1]
+    fractions — a sub-1 value is NEVER reinterpreted as a percent."""
+    assert _reported_usage_fraction({"cpu_usage": 0.5}, "cpu_usage") == pytest.approx(0.5)
+    assert _reported_usage_fraction({"memory_usage": 0.05}, "memory_usage") == pytest.approx(0.05)
+
+
+def test_reported_usage_fraction_reads_pct_key_as_percent():
+    """``*_pct`` keys carry the explicit percent unit — this is how a
+    sub-1 % report stays sub-1 % instead of inverting to 50 %."""
+    assert _reported_usage_fraction({"cpu_usage_pct": 0.5}, "cpu_usage") == pytest.approx(0.005)
+    assert _reported_usage_fraction({"memory_usage_pct": 42.5}, "memory_usage") == pytest.approx(0.425)
+    assert _reported_usage_fraction({"cpu_usage_pct": 150.0}, "cpu_usage") == pytest.approx(1.0)  # clamped
+    assert _reported_usage_fraction({"cpu_usage_pct": "abc"}, "cpu_usage") == 0.0
+
+
+def test_reported_usage_fraction_canonical_key_wins_over_pct():
+    reported = {"cpu_usage": 0.3, "cpu_usage_pct": 90.0}
+    assert _reported_usage_fraction(reported, "cpu_usage") == pytest.approx(0.3)
+
+
+def test_reported_usage_fraction_missing_keys_is_zero():
+    assert _reported_usage_fraction({}, "cpu_usage") == 0.0
+    assert _reported_usage_fraction({"gpu_temp": 55.0}, "cpu_usage") == 0.0
+
+
+@pytest.mark.asyncio
+async def test_sync_sub_percent_report_does_not_invert_ranking(balancer, registry):
+    """The reported bug: an almost-idle percent reporter (0.5 %) ranked as
+    50 % loaded — behind a 30 % agent — and RESOURCE_BASED picked the
+    busier one. With the declared ``*_pct`` unit the idle agent wins."""
+    _add_agent(registry, "percent-idle", {"cpu_usage_pct": 0.5, "memory_usage_pct": 0.5})
+    _add_agent(registry, "fraction-busy", {"cpu_usage": 0.3, "memory_usage": 0.3})
+
+    agents = await registry.discover_agents({"status": AgentStatus.ACTIVE})
+    balancer._sync_agent_metrics(agents)
+
+    assert balancer.agent_metrics["percent-idle"].cpu_usage == pytest.approx(0.005)
+    assert balancer.agent_metrics["fraction-busy"].cpu_usage == pytest.approx(0.3)
+
+    balancer.agent_weights["percent-idle"] = AgentWeight(agent_id="percent-idle", performance_score=1.0)
+    balancer.agent_weights["fraction-busy"] = AgentWeight(agent_id="fraction-busy", performance_score=1.0)
+    selected = balancer._resource_based_selection(["percent-idle", "fraction-busy"])
+    assert selected == "percent-idle"
 
 
 # --- registry -> balancer feed ---------------------------------------------
