@@ -22,6 +22,7 @@ import time
 import uuid
 from pathlib import Path
 from typing import Any
+from collections.abc import Sequence
 
 import click
 import httpx
@@ -160,6 +161,124 @@ def _sign_governance_tx(
     }
     tx["signature"] = _sign_transaction({"private_key": private_key}, tx)
     return tx
+
+
+def _get_proposal_record(client: AITBCHTTPClient, proposal_id: str) -> dict:
+    """Fetch the proposal record the cross-chain signed txs must mirror (#4182)."""
+    try:
+        proposal = client.get(f"/v1/governance/proposals/{proposal_id}")
+    except _OPS_ERRORS as e:
+        raise click.ClickException(f"cannot fetch proposal {proposal_id}: {e}") from e
+    if not isinstance(proposal, dict):
+        raise click.ClickException(f"proposal {proposal_id} not found")
+    return proposal
+
+
+def _cross_chain_signing_context(
+    ctx: click.Context,
+    client: AITBCHTTPClient,
+    proposal_id: str,
+    signer_address: str,
+) -> tuple[dict, AITBCHTTPClient, str]:
+    """Shared setup for propagate/execute-cross-chain signed-tx building.
+
+    Returns ``(proposal, node_rpc_client, hub_chain_id)``. Refuses early when
+    the signing wallet is not the proposal's proposer — the service binds
+    caller == proposer_id (#1178) and every signed tx claims that identity.
+    """
+    proposal = _get_proposal_record(client, proposal_id)
+    proposer_id = str(proposal.get("proposer_id") or "")
+    if proposer_id and proposer_id.lower() != signer_address.lower():
+        raise click.ClickException(f"--wallet address {signer_address} does not match proposal proposer_id {proposer_id}")
+    http_client, hub_chain_id = _governance_rpc(ctx)
+    return proposal, http_client, hub_chain_id
+
+
+def _proposal_actor(proposal: dict, signer_address: str) -> str:
+    """The address the signed txs claim — the record's proposer_id verbatim
+    (payload compares are case-sensitive in ``_verify_cross_chain_payload``)."""
+    return str(proposal.get("proposer_id") or "") or signer_address
+
+
+def _propagate_signed_txs(
+    ctx: click.Context,
+    client: AITBCHTTPClient,
+    proposal_id: str,
+    chains: Sequence[str],
+    signer_address: str,
+    private_key: str,
+) -> dict[str, dict]:
+    """Build one client-signed GOVERNANCE_PROPOSE tx per target chain (#4182).
+
+    The service requires ``signed_txs[chain_id]`` whose payload mirrors the
+    proposal's own fields verbatim (``_verify_cross_chain_payload``) plus an
+    ``execution_payload`` object for v13 node admission. The execution intent
+    comes from the proposal's *sealed* payload on the hub chain — the same
+    source execute-cross-chain later binds against.
+    """
+    proposal, http_client, hub_chain_id = _cross_chain_signing_context(ctx, client, proposal_id, signer_address)
+    actor = _proposal_actor(proposal, signer_address)
+    hub_chain = str(proposal.get("chain_id") or "") or hub_chain_id
+    exec_payload = _get_sealed_execution_payload(http_client, proposal_id, hub_chain)
+    parameters = proposal.get("proposal_value")
+    parameters = parameters if isinstance(parameters, dict) else {}
+    signed_txs: dict[str, dict] = {}
+    for chain_id in chains:
+        payload = {
+            "proposal_id": proposal_id,
+            "proposer": actor,
+            "title": proposal.get("title"),
+            "description": proposal.get("description"),
+            "proposal_type": proposal.get("proposal_type"),
+            "parameters": parameters,
+            "execution_payload": exec_payload,
+        }
+        signed_txs[chain_id] = _sign_governance_tx(
+            http_client, chain_id, private_key, signer_address, "GOVERNANCE_PROPOSE", payload
+        )
+    return signed_txs
+
+
+def _execute_cross_chain_signed_txs(
+    ctx: click.Context,
+    client: AITBCHTTPClient,
+    proposal_id: str,
+    signer_address: str,
+    private_key: str,
+) -> dict[str, dict]:
+    """Build one client-signed GOVERNANCE_EXECUTE tx per pending target chain.
+
+    Targets come from ``proposal_value.target_chains`` (service default: the
+    hub chain). Each tx's ``execution_payload`` must equal the payload sealed
+    at PROPOSE *on that chain* — chains without a sealed proposal are skipped
+    here and land in the service's ``failed[]`` like any other submit error.
+    """
+    proposal, http_client, hub_chain_id = _cross_chain_signing_context(ctx, client, proposal_id, signer_address)
+    actor = _proposal_actor(proposal, signer_address)
+    parameters = proposal.get("proposal_value")
+    parameters = parameters if isinstance(parameters, dict) else {}
+    raw_targets = parameters.get("target_chains")
+    # builtins.*: the module-level ``def list`` command shadows the builtin.
+    if isinstance(raw_targets, (builtins.list, builtins.tuple)):
+        chains = [str(c).strip() for c in raw_targets if isinstance(c, str) and str(c).strip()]
+    else:
+        chains = [str(proposal.get("chain_id") or "") or hub_chain_id]
+    signed_txs: dict[str, dict] = {}
+    for chain_id in chains:
+        try:
+            sealed = _get_sealed_execution_payload(http_client, proposal_id, chain_id)
+        except click.ClickException as e:
+            click.echo(f"warning: skipping {chain_id}: {e}", err=True)
+            continue
+        payload = {
+            "proposal_id": proposal_id,
+            "executor": actor,
+            "execution_payload": sealed,
+        }
+        signed_txs[chain_id] = _sign_governance_tx(
+            http_client, chain_id, private_key, signer_address, "GOVERNANCE_EXECUTE", payload
+        )
+    return signed_txs
 
 
 def _wallet_signer(
@@ -887,6 +1006,10 @@ def propagate(
             signer_address, private_key = signer
             body["caller_address"] = signer_address
             body["timestamp"] = time.time()
+            # #4182: the service relays only client-signed per-chain txs —
+            # build them before signing the call envelope so the signature
+            # covers signed_txs too.
+            body["signed_txs"] = _propagate_signed_txs(ctx, client, proposal_id, chains, signer_address, private_key)
             body["signature"] = _sign_body(private_key, {k: v for k, v in body.items() if k != "signature"})
         result = client.post(
             f"/v1/governance/proposals/{proposal_id}/propagate",
@@ -980,6 +1103,9 @@ def execute_cross_chain(
             signer_address, private_key = signer
             body["caller_address"] = signer_address
             body["timestamp"] = time.time()
+            # #4182: same signed_txs contract as propagate — one client-signed
+            # GOVERNANCE_EXECUTE per pending target chain.
+            body["signed_txs"] = _execute_cross_chain_signed_txs(ctx, client, proposal_id, signer_address, private_key)
             body["signature"] = _sign_body(private_key, {k: v for k, v in body.items() if k != "signature"})
         result = client.post(f"/v1/governance/proposals/{proposal_id}/execute-cross-chain", json=body)
         output(result, resolve_output_format(ctx, format))
