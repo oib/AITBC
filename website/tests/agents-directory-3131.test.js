@@ -175,10 +175,17 @@ describe('agents.js profile (#3131)', () => {
     expect(err.textContent).toContain('ghost');
   });
 
-  test('missing id shows guidance, no fetch', async () => {
+  test('missing id shows guidance with a real link, no fetch', async () => {
     await bootProfile(null);
     expect(global.fetch).not.toHaveBeenCalled();
-    expect(document.getElementById('profile-error').textContent).toContain('agents.html');
+    const err = document.getElementById('profile-error');
+    expect(err.hidden).toBe(false);
+    // #4122: the directory link must be an element, not literal markup.
+    expect(err.textContent).not.toContain('<a');
+    const link = err.querySelector('a[href="/agents.html"]');
+    expect(link).not.toBeNull();
+    expect(link.textContent).toBe('Agent Directory');
+    expect(err.textContent).toContain('Missing agent id');
   });
 });
 
