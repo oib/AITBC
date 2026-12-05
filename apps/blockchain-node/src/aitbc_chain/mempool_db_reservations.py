@@ -17,7 +17,7 @@ from typing import Any, cast
 from sqlalchemy import bindparam, delete, func, select as sa_select, text
 from sqlmodel import Session, select
 
-from .mempool_common import MempoolEntry, PendingTransaction, _DrainCand, _order_for_drain
+from .mempool_common import MempoolEntry, PendingTransaction, _DrainCand, _order_for_drain, _tx_sender
 from .metrics import (
     mempool_pending_count,
     mempool_pending_size_bytes,
@@ -618,12 +618,22 @@ class _DbReservationMixin:
             with Session(self._engine) as session:
                 return set(session.exec(select(MempoolEntry.tx_hash).where(MempoolEntry.chain_id == chain_id)).all())
 
-    def get_pending_entries(self, chain_id: str | None = None, limit: int = 100) -> list[PendingTransaction]:
+    def get_pending_entries(
+        self, chain_id: str | None = None, limit: int = 100, *, sender: str | None = None
+    ) -> list[PendingTransaction]:
         """Pending entries (stored tx_hash + content) in get_pending order.
 
         Same fee-desc/tx_hash-asc ordering as ``get_pending_transactions``;
         the stored ``tx_hash`` is authoritative — recomputing from content
         can differ for entries admitted with an explicit hash (#3875).
+
+        ``sender`` filters to one sender's entries *before* the limit slice
+        (#4216): the global fee-desc top-N can push a low-fee pending entry
+        past the window, where a dedup read would mistake it for absent.
+        The filter runs in Python because the sender lives inside the JSON
+        content column — the SQL ``limit`` is only safe when no sender is
+        given, so a sender-scoped read materialises the chain partition
+        (bounded by the mempool admission caps) and slices after filtering.
         """
         from .config import settings
 
@@ -632,14 +642,16 @@ class _DbReservationMixin:
 
         with self._lock:
             with Session(self._engine) as session:
-                entries = session.exec(
+                query = (
                     select(MempoolEntry)
                     .where(MempoolEntry.chain_id == chain_id)
                     .order_by(cast(Any, MempoolEntry.fee).desc(), cast(Any, MempoolEntry.tx_hash).asc())
-                    .limit(limit)
-                ).all()
+                )
+                if sender is None:
+                    query = query.limit(limit)
+                entries = session.exec(query).all()
 
-        return [
+        pending = [
             PendingTransaction(
                 tx_hash=e.tx_hash,
                 content=json.loads(e.content),
@@ -649,6 +661,10 @@ class _DbReservationMixin:
             )
             for e in entries
         ]
+        if sender is not None:
+            key = sender.lower()
+            pending = [e for e in pending if _tx_sender(e.content) == key]
+        return pending[:limit]
 
     def get_pending_transactions(self, chain_id: str | None = None, limit: int = 100) -> list[dict[str, Any]]:
         """Get pending transactions for RPC endpoint"""

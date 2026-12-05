@@ -374,12 +374,18 @@ class InMemoryMempool:
                 removed += 1
         return removed
 
-    def get_pending_entries(self, chain_id: str | None = None, limit: int = 100) -> list[PendingTransaction]:
+    def get_pending_entries(
+        self, chain_id: str | None = None, limit: int = 100, *, sender: str | None = None
+    ) -> list[PendingTransaction]:
         """Pending entries (stored tx_hash + content) in get_pending order.
 
         Same fee-desc/tx_hash-asc ordering as ``get_pending_transactions``;
         the stored ``tx_hash`` is authoritative — recomputing from content
         can differ for entries admitted with an explicit hash (#3875).
+
+        ``sender`` filters to one sender's entries *before* the limit slice
+        (#4216): the global fee-desc top-N can push a low-fee pending entry
+        past the window, where a dedup read would mistake it for absent.
         """
         from .config import settings
 
@@ -389,6 +395,9 @@ class InMemoryMempool:
         with self._lock:
             # Get transactions sorted by fee (highest first) and tx_hash (deterministic tiebreaker)
             sorted_txs = sorted(self._get_chain_transactions(chain_id).values(), key=lambda t: (-t.fee, t.tx_hash))
+            if sender:
+                key = sender.lower()
+                sorted_txs = [t for t in sorted_txs if _tx_sender(t.content) == key]
             return sorted_txs[:limit]
 
     def get_pending_transactions(self, chain_id: str | None = None, limit: int = 100) -> list[dict[str, Any]]:

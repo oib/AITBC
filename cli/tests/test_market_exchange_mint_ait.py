@@ -461,3 +461,58 @@ def test_sealed_scan_pages_past_newer_transfers(harness, monkeypatch):
     # The older sealed payment was adopted — no second transfer signed.
     assert not _posts(harness)
     assert _WalletClient.complete_body == {"tx_hash": SEALED_TX}
+
+# --- #4216: sender-scoped mempool read; full window = cannot tell --------
+
+
+def test_dedup_mempool_read_is_sender_scoped(harness):
+    """The dedup probe must ask for the treasury's own pending entries —
+    the global fee-desc top-N can hide a low-fee pending mint past the
+    window."""
+    res = _run()
+    assert res.exit_code == 0, res.output
+    mempool_gets = [u for u in harness.gets if "/mempool" in u]
+    assert mempool_gets, "expected a /rpc/mempool dedup probe"
+    assert all(f"sender={TREASURY}" in u for u in mempool_gets)
+
+
+def test_full_mempool_window_without_match_aborts(harness, monkeypatch):
+    """A listing that came back exactly at the limit with no match cannot
+    prove no earlier transfer is pending — abort, never sign a second
+    payment."""
+    crowded = [{"from": f"0xother{i}", "payload": {}} for i in range(ex._MINT_MEMPOOL_LIMIT)]
+    orig_get = harness.get
+
+    def routed(url, **kw):
+        if "/rpc/mempool" in url:
+            return httpx.Response(200, json={"success": True, "transactions": crowded, "count": len(crowded)})
+        return orig_get(url)
+
+    monkeypatch.setattr(httpx, "get", routed)
+    res = _run()
+    assert res.exit_code != 0
+    assert "beyond the window" in res.output
+    assert not _posts(harness)
+
+
+def test_pending_prior_transfer_still_wins_over_truncated_listing(harness, monkeypatch):
+    """A match inside the window is still adopted even when the listing
+    is at the limit — truncation only matters when nothing matched."""
+    crowded = [{"from": f"0xother{i}", "payload": {}} for i in range(ex._MINT_MEMPOOL_LIMIT - 1)]
+    crowded.append({"from": TREASURY, "payload": {"deposit_id": DEPOSIT_ID}})
+    orig_get = harness.get
+
+    def routed(url, **kw):
+        if "/rpc/transactions" in url:
+            return httpx.Response(200, json=[])
+        if "/rpc/mempool" in url:
+            return httpx.Response(200, json={"success": True, "transactions": crowded, "count": len(crowded)})
+        return orig_get(url)
+
+    monkeypatch.setattr(httpx, "get", routed)
+    monkeypatch.setattr(ex, "_MINT_SEAL_TIMEOUT_SECONDS", 0.0)
+    monkeypatch.setattr(ex, "_MINT_SEAL_POLL_SECONDS", 0.0)
+    res = _run()
+    assert res.exit_code != 0
+    assert "still pending" in res.output
+    assert not _posts(harness)

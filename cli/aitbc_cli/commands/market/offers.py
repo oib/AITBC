@@ -1460,13 +1460,28 @@ def _repair_identical_offer_registration(
         )
 
 
-def _mempool_has_pending_offer(hub_url, wallet_address, service_type, model_or_variant, gpu_uuid) -> bool:
-    """True when a matching unconfirmed offer is already queued — avoids same-block duplicates."""
+_OFFER_MEMPOOL_LIMIT = 500
+
+
+def _mempool_has_pending_offer(hub_url, wallet_address, service_type, model_or_variant, gpu_uuid) -> bool | None:
+    """``True`` pending match, ``False`` none seen, ``None`` cannot tell.
+
+    The mempool read is sender-scoped (``sender=``) so the fee-desc top-N
+    cannot push this wallet's low-fee pending offer past the window
+    (#4216). ``None`` means the listing came back exactly at the limit
+    with no match — a duplicate may exist beyond it, so the caller must
+    abort/retry rather than publish. Probe failures keep the historical
+    fail-open ``False``: the dedup guard is best-effort, the window was
+    the audited hole.
+    """
     try:
-        result = AITBCHTTPClient(base_url=hub_url, timeout=10).get("/rpc/mempool?limit=100")
+        result = AITBCHTTPClient(base_url=hub_url, timeout=10).get(
+            f"/rpc/mempool?limit={_OFFER_MEMPOOL_LIMIT}&sender={wallet_address}"
+        )
         if not (result and isinstance(result, dict)):
             return False
-        for tx in result.get("transactions", []):
+        txs = result.get("transactions") or []
+        for tx in txs:
             if tx.get("from") != wallet_address or tx.get("type") != "GPU_MARKET":
                 continue
             payload = tx.get("payload") or {}
@@ -1482,6 +1497,8 @@ def _mempool_has_pending_offer(hub_url, wallet_address, service_type, model_or_v
                     f"(tx_hash: {tx.get('tx_hash', 'unknown')}); skipping to avoid duplicate"
                 )
                 return True
+        if len(txs) >= _OFFER_MEMPOOL_LIMIT:
+            return None
     except _OFFERS_ERRORS:
         logger.debug("Could not query mempool for pending offers", exc_info=True)
     return False
@@ -1703,7 +1720,15 @@ def offer(
                 ipfs_port=ipfs_port,
             )
             return
-        if _mempool_has_pending_offer(hub_url, wallet_address, service_type, model_or_variant, gpu["gpu_uuid"]):
+        pending_offer = _mempool_has_pending_offer(hub_url, wallet_address, service_type, model_or_variant, gpu["gpu_uuid"])
+        if pending_offer is None:
+            error(
+                f"Mempool listing for {wallet_address} came back at its {_OFFER_MEMPOOL_LIMIT}-entry "
+                "limit without a match — a pending offer may exist beyond the window; "
+                "retry the publish rather than risk a duplicate listing"
+            )
+            raise click.Abort()
+        if pending_offer:
             return
 
         offer_data = {

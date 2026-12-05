@@ -412,9 +412,11 @@ def list_miners_route(
 
 @router.get("/pending", summary="Get pending transactions")
 @rate_limit(rate=100, per=60)
-def get_pending_transactions_route(request: Request, chain_id: str | None = None, limit: int = 100) -> dict[str, Any]:
+def get_pending_transactions_route(
+    request: Request, chain_id: str | None = None, limit: int = 100, sender: str | None = None
+) -> dict[str, Any]:
     """Get pending transactions from mempool (alias for /mempool)"""
     # #2633: delegate to the /mempool handler so the alias gets the same
     # limit clamp, chain_id defaulting, and sealed-tx eviction — it used to
     # call the raw mempool and skip all three.
-    return cast("dict[str, Any]", get_mempool_route(request, chain_id=chain_id, limit=limit))
+    return cast("dict[str, Any]", get_mempool_route(request, chain_id=chain_id, limit=limit, sender=sender))

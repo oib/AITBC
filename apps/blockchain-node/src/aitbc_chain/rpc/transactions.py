@@ -893,6 +893,7 @@ def get_mempool(
     limit: int = 100,
     *,
     nonce_view: bool = False,
+    sender: str | None = None,
 ) -> dict[str, Any]:
     """Get pending transactions from mempool
 
@@ -901,11 +902,20 @@ def get_mempool(
     a confirmed seal) do not occupy their nonce slot, so a retry can sign
     the freed nonce instead of sliding into the future. The default view is
     unchanged for every existing caller.
+
+    ``sender`` scopes the listing to one sender's pending entries (#4216):
+    the fee-desc top-N can push a low-fee entry past ``limit``, where a
+    dedup read would mistake it for absent. The filter applies before the
+    limit slice inside the mempool; it only affects the standard listing —
+    ``nonce_view`` keeps its own contract. Older nodes ignore the query
+    param, so callers must still treat a full-window no-match as
+    "cannot tell".
     """
     from ..mempool import get_mempool
 
     # A negative limit used to slice every entry but the last (#1057).
     limit = max(1, min(limit, 500))
+    sender_key = sender.strip().lower() if isinstance(sender, str) and sender.strip() else None
 
     try:
         mempool = get_mempool()
@@ -930,9 +940,15 @@ def get_mempool(
         # _drop_sealed_pending hashes each body once either way.
         get_entries = getattr(mempool, "get_pending_entries", None)
         if get_entries is not None:
-            pending_entries = get_entries(chain_id=chain_id or None, limit=limit)
+            pending_entries = get_entries(chain_id=chain_id or None, limit=limit, sender=sender_key)
         else:
             pending_entries = mempool.get_pending_transactions(chain_id=chain_id or None, limit=limit)
+            if sender_key is not None:
+                # Mempool doubles without the sender kwarg: post-filter is
+                # the best a top-N-only backend can do.
+                pending_entries = [
+                    tx for tx in pending_entries if str(tx.get("from") or tx.get("sender") or "").lower() == sender_key
+                ]
         pending_txs = _drop_sealed_pending(chain_id or None, mempool, pending_entries)
 
         return {"success": True, "transactions": pending_txs, "count": len(pending_txs)}

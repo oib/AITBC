@@ -384,6 +384,7 @@ def get_mempool_api_route(
     chain_id: str | None = None,
     limit: int = 100,
     nonce_view: bool = False,
+    sender: str | None = None,
 ) -> dict[str, Any]:
     """Get pending transactions from mempool.
 
@@ -393,11 +394,14 @@ def get_mempool_api_route(
     response carries ``nonce_view_complete`` so callers can tell a classified
     empty slot from an unclassifiable one. Legacy callers see the unchanged
     listing.
+
+    ``sender`` scopes the listing to one sender's pending entries (#4216)
+    so a low-fee entry cannot hide behind the global fee-desc top-N.
     """
     # Import locally to avoid circular dependency
     from ..transactions import get_mempool
 
-    return get_mempool(request, chain_id, limit, nonce_view=nonce_view)  # type: ignore[no-any-return]
+    return get_mempool(request, chain_id, limit, nonce_view=nonce_view, sender=sender)  # type: ignore[no-any-return]
 
 
 @router.post("/transactions/market", summary="Submit market transaction")
