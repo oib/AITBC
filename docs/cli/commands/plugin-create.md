@@ -16,7 +16,7 @@ aitbc plugin create [OPTIONS]
 |---|---|---|---|---|
 | `--type` | text | `brand` | no | Plugin type (metadata only) |
 | `--name` | text | — | yes | Plugin name |
-| `--output` | text | `.` | no | Output directory |
+| `--output` | text | — | no | Output directory (default: the PluginManager plugins dir — AITBC_PLUGINS_DIR or /opt/aitbc/plugins) |
 
 ## Examples
 
