@@ -88,10 +88,11 @@ customer opens a dispute instead of accepting the escrow release.
 ```bash
 aitbc dispute file \
   --agreement-id 12 \
-  --respondent 0xab0797Ae... \
+  --respondent <respondent_address> \
   --dispute-type Performance \
   --reason "job never returned a result" \
-  --evidence-hash 0x9f2c...
+  --evidence-hash <evidence_hash> \
+  --wallet my-wallet --password-file /path/to/wallet.pw
 ```
 
 `--agreement-id` is the AIPowerRental `agreementCounter` id (see
@@ -107,7 +108,7 @@ the on-chain enum values — `Performance`, `Payment`, `ServiceQuality`,
 ```bash
 aitbc dispute active              # table of open disputes
 aitbc dispute get 42              # one dispute with evidence and votes
-aitbc dispute user 0xYourAddress  # disputes an address is party to
+aitbc dispute user <your_address>  # disputes an address is party to
 ```
 
 `active` answered `{"success": true, "disputes": [], "count": 0}` live on the
@@ -116,8 +117,9 @@ fleet — an empty list is the honest "no open disputes" response.
 ### 3. Attach evidence
 
 ```bash
-aitbc dispute evidence add --dispute-id 42 --evidence-hash 0x9f2c... \
-  --evidence-type transcript --description "coordinator job log"
+aitbc dispute evidence add --dispute-id 42 --evidence-hash <evidence_hash> \
+  --evidence-type transcript --description "coordinator job log" \
+  --wallet my-wallet --password-file /path/to/wallet.pw
 aitbc dispute evidence list 42
 ```
 
@@ -132,7 +134,7 @@ aitbc dispute evidence list 42
 > arbitrator**; plurality resolves when all have voted.
 
 ```bash
-aitbc dispute vote 42 --vote plaintiff \
+aitbc dispute vote --dispute-id 42 --vote plaintiff \
   --wallet default --password-file /path/to/arb.pw \
   --reasoning "no result delivered within the SLA window"
 aitbc dispute votes 42
@@ -182,12 +184,12 @@ aitbc dispute arbitrator list
 Lists disputes assigned to an arbitrator.
 
 ```bash
-aitbc dispute arbitrator queue 0xArbitrator
+aitbc dispute arbitrator queue <arbitrator_address>
 ```
 
 ### 8. Authorize an arbitrator
 
-`aitbc dispute arbitrator authorize 0xArbitrator` is grants arbitration rights — an operator/signature-gated action.
+`aitbc dispute arbitrator authorize <arbitrator_address>` is grants arbitration rights — an operator/signature-gated action.
 
 ### 9. Verify dispute evidence
 
