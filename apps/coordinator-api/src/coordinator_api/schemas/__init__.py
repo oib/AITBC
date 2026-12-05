@@ -24,6 +24,12 @@ brand_symbol = str(getattr(_brand, "token_symbol", _brand))
 # that can never secure escrow.
 ALLOWED_PAYMENT_CURRENCIES = ("AITBC", "ETH", "USDT")
 
+# The active brand's token_symbol names the chain's native token on a
+# white-label deploy, so it settles alongside the base currencies — without
+# this a priced job defaults to e.g. HMS/DEMO and is refused at submit
+# (#4138). Computed once at import, same as brand_symbol above.
+SETTLEABLE_PAYMENT_CURRENCIES = frozenset({c.upper() for c in ALLOWED_PAYMENT_CURRENCIES} | {brand_symbol.upper()})
+
 
 # Payment schemas
 class JobPaymentCreate(BaseModel):
@@ -31,7 +37,11 @@ class JobPaymentCreate(BaseModel):
 
     job_id: str = Field(..., min_length=1, max_length=128, description="Job identifier")
     amount: Decimal = Field(..., gt=Decimal("0"), le=Decimal("1000000"), description=f"Payment amount in {brand_symbol}")
-    currency: str = Field(default=brand_symbol, description="Payment currency")
+    currency: str = Field(
+        default=brand_symbol,
+        validate_default=True,
+        description="Payment currency",
+    )
     payment_method: str = Field(default="aitbc_token", description="Payment method")
     escrow_timeout_seconds: int = Field(default=3600, ge=300, le=86400, description="Escrow timeout in seconds")
     buyer_address: str | None = Field(default=None, description="Customer wallet address for escrow")
@@ -95,8 +105,8 @@ class JobPaymentCreate(BaseModel):
     @classmethod
     def validate_currency(cls, v: str) -> str:
         """Validate currency code"""
-        if v.upper() not in ALLOWED_PAYMENT_CURRENCIES:
-            raise ValueError(f"Currency must be one of: {list(ALLOWED_PAYMENT_CURRENCIES)}")
+        if v.upper() not in SETTLEABLE_PAYMENT_CURRENCIES:
+            raise ValueError(f"Currency must be one of: {sorted(SETTLEABLE_PAYMENT_CURRENCIES)}")
         return v.upper()
 
 
@@ -376,8 +386,8 @@ class JobCreate(BaseModel):
         forever (G4: only ``escrowed`` dispatches). Fail at submit instead.
         """
         if self.payment_amount is not None and self.payment_amount > 0:
-            if self.payment_currency.upper() not in ALLOWED_PAYMENT_CURRENCIES:
-                raise ValueError(f"payment_currency must be one of: {list(ALLOWED_PAYMENT_CURRENCIES)}")
+            if self.payment_currency.upper() not in SETTLEABLE_PAYMENT_CURRENCIES:
+                raise ValueError(f"payment_currency must be one of: {sorted(SETTLEABLE_PAYMENT_CURRENCIES)}")
         return self
 
 
