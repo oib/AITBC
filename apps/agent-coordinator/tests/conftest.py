@@ -44,8 +44,10 @@ os.environ.setdefault("API_KEY_STORAGE_PATH", os.path.join(tempfile.mkdtemp(pref
 os.environ.setdefault("AGENT_DB_PATH", os.path.join(tempfile.mkdtemp(prefix="test-agentdb-"), "agent.db"))
 os.environ.setdefault("AITBC_DATA_DIR", tempfile.mkdtemp(prefix="test-datadir-"))
 # #1523: agent endpoints now pass the fleet SSRF guard — test fixtures use
-# loopback/unresolvable agent URLs, allowlisted here via the operator escape.
-os.environ.setdefault("AITBC_OUTBOUND_URL_ALLOWED_TARGETS", "localhost,localhost:8001,agent-1:9000,127.0.0.1")
+# loopback/unresolvable agent URLs, allowlisted via the operator escape.
+# #4072: set per-test by the _ssrf_test_allowlist fixture below — a
+# process-global env var here leaked into every suite collected after this
+# one in the same pytest process.
 
 pytest.importorskip("fastapi", reason="agent-coordinator app dependencies not installed")
 
@@ -168,6 +170,21 @@ def record_claiming_coin_request(
     if outcome == "claimed":
         return rid, False
     return None, False
+
+
+@pytest.fixture(autouse=True)
+def _ssrf_test_allowlist(monkeypatch):
+    """Scope the #1523 SSRF test allowlist to this suite's tests.
+
+    ``url_safety`` reads the env var per call, so a function-scoped
+    monkeypatch covers every request this suite makes while leaving the
+    variable untouched for unrelated suites in a combined run (#4072).
+    """
+    if "AITBC_OUTBOUND_URL_ALLOWED_TARGETS" not in os.environ:
+        monkeypatch.setenv(
+            "AITBC_OUTBOUND_URL_ALLOWED_TARGETS",
+            "localhost,localhost:8001,agent-1:9000,127.0.0.1",
+        )
 
 
 @pytest.fixture(autouse=True)
