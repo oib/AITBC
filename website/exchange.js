@@ -353,6 +353,16 @@ function showConnectedAccount(account) {
     updateExchangeStep();
 }
 
+// Exact ETH decimal → wei hex (no '0x'). Extra digits past 18 decimals are
+// sub-wei dust and truncate, matching the old Math.floor semantics.
+// Returns null for anything that is not a plain decimal.
+function ethToWeiHex(amount) {
+    const m = /^(\d+)(?:\.(\d+))?$/.exec(String(amount).trim());
+    if (!m) return null;
+    const frac = (m[2] || '').padEnd(18, '0').slice(0, 18);
+    return (BigInt(m[1]) * 1000000000000000000n + BigInt(frac)).toString(16);
+}
+
 async function sendBridgeTransaction() {
     const errEl = document.getElementById('deposit-error');
     // #4113: Buy with no connected account must say so, not silently return.
@@ -379,13 +389,21 @@ async function sendBridgeTransaction() {
 
     const { instructions, estimate } = lastEstimate;
     const ethAmount = estimate.eth_amount;
-    // Convert ETH to wei (hex string)
-    const weiValue = BigInt(Math.floor(ethAmount * 1e18)).toString(16);
+    // #4115: exact decimal→wei — a float multiply sends e.g. 1.1 ETH as
+    // 128 wei over the quote. Split at the dot and pad to 18 digits.
+    const weiHex = ethToWeiHex(ethAmount);
+    if (weiHex === null) {
+        if (errEl) {
+            errEl.hidden = false;
+            errEl.textContent = 'The quoted ETH amount could not be converted — calculate the deposit again.';
+        }
+        return;
+    }
 
     const txParams = {
         from: connectedAccount,
         to: instructions.send_eth_to,
-        value: '0x' + weiValue,
+        value: '0x' + weiHex,
         data: instructions.transaction_data_hex,
     };
 
