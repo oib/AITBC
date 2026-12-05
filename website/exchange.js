@@ -334,22 +334,36 @@ async function connectWallet() {
 
 function showConnectedAccount(account) {
     const span = document.getElementById('connected-account');
-    if (span && account) {
-        span.textContent = `${account.slice(0, 6)}...${account.slice(-4)}`;
-        span.setAttribute('aria-label', account);
-        const copyAccountBtn = document.getElementById('copy-account-btn');
-        if (copyAccountBtn) copyAccountBtn.dataset.copy = account;
+    const copyAccountBtn = document.getElementById('copy-account-btn');
+    if (span) {
+        span.textContent = account ? `${account.slice(0, 6)}...${account.slice(-4)}` : '';
+        if (account) {
+            span.setAttribute('aria-label', account);
+        } else {
+            span.removeAttribute('aria-label');
+        }
     }
+    // #4113: a disconnect must not leave a stale address on the copy button.
+    if (copyAccountBtn) copyAccountBtn.dataset.copy = account || '';
     const buyBtn = document.getElementById('buy-with-eth-btn');
-    if (buyBtn && lastEstimate) {
-        buyBtn.hidden = false;
-    }
+    if (buyBtn) buyBtn.hidden = !(account && lastEstimate);
+    // Re-offer the connect row after a disconnect.
+    const connectRow = document.getElementById('wallet-connect-row');
+    if (connectRow && !account && window.ethereum) connectRow.hidden = false;
     updateExchangeStep();
 }
 
 async function sendBridgeTransaction() {
-    if (!window.ethereum || !connectedAccount || !lastEstimate) return;
     const errEl = document.getElementById('deposit-error');
+    // #4113: Buy with no connected account must say so, not silently return.
+    if (!connectedAccount) {
+        if (errEl) {
+            errEl.hidden = false;
+            errEl.textContent = 'Connect your wallet to buy with ETH.';
+        }
+        return;
+    }
+    if (!window.ethereum || !lastEstimate) return;
     if (errEl) errEl.hidden = true;
 
     // #4112: never broadcast to the deposit address from the wrong chain.
