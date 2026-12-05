@@ -339,8 +339,11 @@ class MemoryStore:
                     # disclose who contributed the content first.
                     owner=owner,
                     size=existing["size"],
-                    tags=existing["tags"],
-                    created_at=existing["created_at"],
+                    # #4081: tags/created_at are first-storer metadata too —
+                    # the response answers the caller's own submission and
+                    # admission time, never the committed record's.
+                    tags=tags or {},
+                    created_at=now,
                 )
         # #2910: owner + serialized tags are heap-resident too — count them
         # toward the store's byte bound or ~40MB of metadata hangs off a
@@ -397,7 +400,14 @@ class MemoryStore:
 
     def retrieve_blob(self, content_address: str, owner: str | None = None) -> tuple[bytes, ContentAddressedBlob]:
         """Retrieve the original bytes and descriptor for a stored blob."""
-        record = self._get_record(content_address, owner)
+        try:
+            record = self._get_record(content_address, owner)
+        except BlobPermissionError:
+            # #4081: a non-owner must not distinguish "exists but not
+            # yours" (403) from "never existed" (404) — answer exactly
+            # like a miss. delete_blob keeps its 403: it is an explicit
+            # owner-scoped mutation, not a read oracle.
+            raise KeyError(f"Blob not found: {content_address}") from None
         data = record["stored_data"]
         if record["encrypted"] and self._fernet:
             data = self._fernet.decrypt(data)

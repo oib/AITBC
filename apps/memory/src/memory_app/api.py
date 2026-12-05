@@ -151,6 +151,27 @@ async def require_api_key(request: Request) -> str | None:
     raise HTTPException(status_code=401, detail="invalid or missing api key")
 
 
+def _optional_identity(request: Request) -> str | None:
+    """Authenticated owner for detail-bearing endpoints, or None (#4081).
+
+    Never raises: /health must stay up for probes even when auth is
+    misconfigured or the caller presents no/bad key — it just answers
+    status-only. Uses the same byte-compare as ``require_api_key`` and
+    deliberately does not consume the auth-failure limiter.
+    """
+    try:
+        token_bytes = request.headers.get("x-api-key", "").encode("utf-8", "surrogateescape")
+        if settings.memory_api_key and hmac.compare_digest(token_bytes, settings.memory_api_key.encode("utf-8")):
+            return "shared"
+        for key, owner in _key_owner_map().items():
+            if hmac.compare_digest(token_bytes, key.encode("utf-8")):
+                return owner
+    except (TypeError, ValueError):
+        # Malformed owner map or non-ASCII token bytes — status-only.
+        return None
+    return None
+
+
 class StoreRequest(BaseModel):
     """Payload for storing a blob."""
 
@@ -185,8 +206,15 @@ class RetrieveResponse(BaseModel):
 
 @router.get("/health")
 async def health(request: Request) -> dict[str, Any]:
-    """Service health check."""
-    return store.health()
+    """Service health check.
+
+    #4081: live global blob/byte counts are store-fill disclosure — an
+    unauthenticated caller gets status only. An authenticated caller
+    gets the full payload.
+    """
+    if _optional_identity(request) is not None:
+        return store.health()
+    return {"status": "healthy"}
 
 
 @router.post("/store", response_model=StoreResponse, status_code=201)

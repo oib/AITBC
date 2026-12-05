@@ -56,13 +56,12 @@ def test_metadata_counts_toward_total_bytes() -> None:
         },
     )
     assert resp.status_code == 201
-    health = client.get("/v1/health").json()
-    # The shared store holds other tests' blobs too; assert the delta
-    # accounting by checking the record itself.
+    # #4081: /health answers status-only to unauthenticated callers, so
+    # assert the accounting on the store's own counter instead.
     cid = resp.json()["content_address"]
     record = api_module.store._store[cid]
     assert record["accounted_bytes"] > record["size"]
-    assert health["stored_bytes"] >= record["accounted_bytes"]
+    assert api_module.store._total_bytes >= record["accounted_bytes"]
 
 
 @pytest.mark.unit

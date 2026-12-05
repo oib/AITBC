@@ -33,11 +33,11 @@ def test_retrieve_requires_owner() -> None:
 
 @pytest.mark.unit
 def test_retrieve_rejects_non_owner() -> None:
-    """A caller presenting a different owner gets 403, not the blob."""
+    """A caller presenting a different owner gets a plain 404 miss (#4081)."""
     client = TestClient(app)
     body = _store(client, "res-owner-b", b"residual auth blob 2")
     resp = client.get(f"/v1/retrieve/{body['content_address']}", params={"owner": "res-intruder"})
-    assert resp.status_code == 403
+    assert resp.status_code == 404
     ok = client.get(f"/v1/retrieve/{body['content_address']}", params={"owner": "res-owner-b"})
     assert ok.status_code == 200
     assert base64.b64decode(ok.json()["data"]) == b"residual auth blob 2"
@@ -183,13 +183,13 @@ def test_byte_cap_still_507s_when_nothing_can_be_evicted(monkeypatch: pytest.Mon
 
 @pytest.mark.unit
 def test_retrieve_owner_scoping_denies_foreign_and_allows_owner() -> None:
-    """#2177 pin: a foreign owner gets 403 (existence not leaked as 200);
+    """#2177 pin: a foreign owner gets 404 exactly like a miss (#4081);
     the storing owner still retrieves the blob."""
     client = TestClient(app)
     body = _store(client, "b2177-owner-d", b"owner scoped blob")
     cid = body["content_address"]
     foreign = client.get(f"/v1/retrieve/{cid}", params={"owner": "b2177-intruder"})
-    assert foreign.status_code == 403
+    assert foreign.status_code == 404
     owner = client.get(f"/v1/retrieve/{cid}", params={"owner": "b2177-owner-d"})
     assert owner.status_code == 200
     assert base64.b64decode(owner.json()["data"]) == b"owner scoped blob"
