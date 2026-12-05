@@ -67,7 +67,7 @@ Set once:
 
 ```bash
 export API_KEY="<user-tier MARKET_API_KEY>"   # only needed if env resolution doesn't already pick it up
-BUYER=$(aitbc wallet info --wallet <buyer> --output json | jq -r .address)
+BUYER=$(aitbc --output json wallet info --name <buyer> | jq -r .address)
 ```
 
 The market service URL and API key resolve from the node config; pass
