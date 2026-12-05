@@ -27,17 +27,6 @@ from memory_app.main import app  # noqa: E402
 _QUOTA_OWNERS = {"quota-a-4080", "quota-b-4080"}
 
 
-@pytest.fixture(autouse=True)
-def _clean_store():
-    """The store is shared across the suite — quota math needs a
-    deterministic heap, so drop everything before and after each test."""
-    for cid in list(api_module.store._store):
-        api_module.store._drop(cid)
-    yield
-    for cid in list(api_module.store._store):
-        api_module.store._drop(cid)
-
-
 @pytest.fixture
 def keyed(monkeypatch):
     monkeypatch.setattr(settings, "memory_api_key", None)

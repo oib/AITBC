@@ -2,7 +2,24 @@
 
 import pytest
 
+from memory_app import api as api_module
 from memory_app.config import settings
+from memory_app.service import MemoryStore
+
+
+@pytest.fixture(autouse=True)
+def _fresh_api_store(monkeypatch: pytest.MonkeyPatch) -> MemoryStore:
+    """#4090: every test gets a fresh process store.
+
+    The API handlers resolve ``api_module.store`` at call time, so
+    swapping the module attribute isolates each test — the name-based
+    cleanup helpers the suite used to carry (drop every cid owned by
+    ``<prefix>-*`` before/after each test) are gone. Unit tests that
+    construct their own ``MemoryStore`` are unaffected.
+    """
+    store = MemoryStore()
+    monkeypatch.setattr(api_module, "store", store)
+    return store
 
 
 @pytest.fixture(autouse=True)

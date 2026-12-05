@@ -24,20 +24,8 @@ _SRC = str(Path(__file__).resolve().parents[1] / "src")
 if _SRC not in sys.path:
     sys.path.insert(0, _SRC)
 
-from memory_app import api as api_module  # noqa: E402
 from memory_app.config import settings  # noqa: E402
 from memory_app.main import app  # noqa: E402
-
-_ORACLE_OWNERS = {"oracle-a-4081", "oracle-b-4081"}
-
-
-@pytest.fixture(autouse=True)
-def _clean_store():
-    for cid in list(api_module.store._store):
-        api_module.store._drop(cid)
-    yield
-    for cid in list(api_module.store._store):
-        api_module.store._drop(cid)
 
 
 @pytest.fixture
