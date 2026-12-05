@@ -43,6 +43,12 @@ class BridgeTransferProofMixin(BridgeBase):
         proof for this transfer.
         """
         source_chain = source_chain or str(getattr(settings, "chain_id", "") or "")
+        # The /bridge/proof route defaults an unset block_hash to 32 zero
+        # bytes — a sentinel, not a locator. Normalize it to "" so the
+        # tx-row/CCT-hint locators still run and the unsealed-lock guard
+        # below is not bypassed by a truthy placeholder (#4038).
+        if block_hash and not block_hash.removeprefix("0x").strip("0"):
+            block_hash = ""
         with self._session_for(source_chain) as session:
             # #1940 F5: resolve the source through the shared locator
             # precedence — explicit block_hash, caller block_height, the
@@ -61,19 +67,7 @@ class BridgeTransferProofMixin(BridgeBase):
                 raise ValueError(f"Transfer not found: {transfer_id}")
 
             # Prefer the block that recorded the lock transaction.
-            lock_tx = session.exec(
-                select(Transaction).where(
-                    Transaction.chain_id == source_chain,
-                    Transaction.tx_hash == (record.source_tx_hash or transfer_id),
-                )
-            ).first()
-            if lock_tx and lock_tx.block_height:
-                block_height = lock_tx.block_height
-            elif lock_tx is not None and not block_hash:
-                # The lock exists but is not sealed into a block yet — a proof
-                # built now would anchor to the wrong block. Report the real
-                # state instead of falling back to the default height.
-                raise ValueError(f"Lock transaction {record.source_tx_hash or transfer_id} is not sealed in a block yet")
+            block_height = self._legacy_lock_block_height(session, source_chain, record, block_height, block_hash)
 
             block = session.exec(
                 select(Block).where(
@@ -193,6 +187,41 @@ class BridgeTransferProofMixin(BridgeBase):
                 raise ValueError(f"Lock not found for transfer_id {transfer_id} in explicitly located block {block.height}")
             return (None, None)
         return (block, matches[0])
+
+    def _legacy_lock_block_height(
+        self,
+        session: Any,
+        source_chain: str,
+        record: CrossChainTransfer,
+        block_height: int,
+        block_hash: str,
+    ) -> int:
+        """Resolve the block height anchoring this transfer's lock (legacy path).
+
+        Prefers the sealed height recorded on the lock transaction row.
+        Refuses when the row is absent (#4038 — the old fall-through kept
+        the caller's default height and silently anchored genesis, emitting
+        an empty-proof rejection every relayer pass) and when the lock
+        exists but is not sealed while no explicit ``block_hash`` locator
+        was supplied.
+        """
+        lock_tx = session.exec(
+            select(Transaction).where(
+                Transaction.chain_id == source_chain,
+                Transaction.tx_hash == (record.source_tx_hash or record.transfer_id),
+            )
+        ).first()
+        lock_ref = record.source_tx_hash or record.transfer_id
+        if lock_tx is None:
+            raise ValueError(f"Lock transaction {lock_ref} not found in {source_chain} transaction store")
+        if lock_tx.block_height:
+            return int(lock_tx.block_height)
+        if not block_hash:
+            # The lock exists but is not sealed into a block yet — a proof
+            # built now would anchor to the wrong block. Report the real
+            # state instead of falling back to the default height.
+            raise ValueError(f"Lock transaction {lock_ref} is not sealed in a block yet")
+        return block_height
 
     def _resolve_proof_lock_source(
         self,
