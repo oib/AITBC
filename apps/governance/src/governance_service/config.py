@@ -9,13 +9,16 @@ All fields are env-var overridable with the ``GOVERNANCE_`` prefix.
 """
 
 from __future__ import annotations
+
+import os
+
 from aitbc.constants import BLOCKCHAIN_RPC_URL
 
 from functools import lru_cache
 
 from aitbc_shared.core.config import ServiceSettings
 
-from pydantic import Field
+from pydantic import Field, model_validator
 from pydantic_settings import SettingsConfigDict
 
 
@@ -35,6 +38,24 @@ class Settings(ServiceSettings):
     # GOVERNANCE_API_KEY in the service env file; read routes stay open.
     api_key: str | None = Field(default=None)
     auth_enabled: bool = Field(default=True)
+
+    @model_validator(mode="after")
+    def _guard_auth_disabled(self) -> Settings:
+        """#4060: ``GOVERNANCE_AUTH_ENABLED=false`` drops the write-surface
+        API-key barrier — it must be a deliberate two-line decision (plus
+        ``GOVERNANCE_ALLOW_AUTH_DISABLED``), never a single stray env var.
+        Same guard as ``WALLET_ALLOW_AUTH_DISABLED`` (#3305)."""
+        if not self.auth_enabled and os.getenv("GOVERNANCE_ALLOW_AUTH_DISABLED", "").strip().lower() not in (
+            "1",
+            "true",
+            "yes",
+            "on",
+        ):
+            raise ValueError(
+                "GOVERNANCE_AUTH_ENABLED=false requires GOVERNANCE_ALLOW_AUTH_DISABLED=1 — "
+                "auth-off is refused by default so one env line cannot open the write-surface barrier (#4060)"
+            )
+        return self
 
     # #3257: the fleet ran five unrelated governance DBs — one per host —
     # so a vote cast on a follower landed in a database the canonical
