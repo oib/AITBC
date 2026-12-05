@@ -335,7 +335,11 @@ FORCE_READ_ONLY_PATHS: set[tuple[str, ...]] = {
     ("system", "env-names"),
     ("exchange", "verify"),
     ("wallet", "bridge", "float"),
-    ("eth", "transfers"),
+    # NOT ("eth", "transfers"): `aitbc eth transfers` appends rows to a
+    # caller-named JSONL log (default ~/.aitbc/eth-transfers.jsonl, parent
+    # dirs created) — a read_only_hint tool would let any caller have the
+    # node write arbitrary paths with no confirm gate (#4178). It falls
+    # through to safeguarded (dry_run/confirm) instead.
     ("explorer", "block"),
     ("explorer", "transaction"),
     ("explorer", "chain-head"),
@@ -1160,15 +1164,24 @@ def _render_call_block(spec: dict[str, Any], read_only: bool) -> list[str]:
     return lines
 
 
+# Commands whose CLI reaches public/open-world endpoints (e.g. the public
+# Sepolia JSON-RPC and Blockscout explorer). Their tools get
+# ``open_world_hint=True`` — the closed-world hint would be a lie (#4178).
+OPEN_WORLD_HINT_PATHS: set[tuple[str, ...]] = {
+    ("eth", "transfers"),
+}
+
+
 def render_function(spec: dict[str, Any], mode: str) -> list[str]:
     path = spec["path"]
     func_name = path_to_func_name(path)
     read_only = spec["mode"] == "read_only"
+    open_world = path in OPEN_WORLD_HINT_PATHS
 
     if read_only:
-        lines = ["@mcp.tool(annotations=ToolAnnotations(read_only_hint=True, open_world_hint=False))"]
+        lines = [f"@mcp.tool(annotations=ToolAnnotations(read_only_hint=True, open_world_hint={open_world}))"]
     else:
-        lines = ["@mcp.tool(annotations=ToolAnnotations(destructive_hint=True, open_world_hint=False))"]
+        lines = [f"@mcp.tool(annotations=ToolAnnotations(destructive_hint=True, open_world_hint={open_world}))"]
 
     lines += _render_signature(spec, func_name, read_only)
     lines += _render_options_block(spec)

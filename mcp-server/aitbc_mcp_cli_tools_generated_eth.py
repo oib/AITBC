@@ -13,13 +13,18 @@ from pydantic import Field
 
 from aitbc_mcp_server import (
     NodeRole,
-    _aitbc_cli_read_tool,
+    _build_aitbc_cli_command,
+    _build_dry_run,
     _collect_options,
+    _execution_context,
+    _host_for_role,
+    _json,
+    _run_aitbc_cli,
     mcp,
 )
 
 
-@mcp.tool(annotations=ToolAnnotations(read_only_hint=True, open_world_hint=False))
+@mcp.tool(annotations=ToolAnnotations(destructive_hint=True, open_world_hint=True))
 def aitbc_eth_transfers(
     addresses: Annotated[list[str] | None, Field(description="Positional argument: addresses")] = None,
     address: Annotated[list[str] | None, Field(description="Address or wallet label (repeatable)")] = None,
@@ -27,23 +32,54 @@ def aitbc_eth_transfers(
     as_json: Annotated[bool | None, Field(description="Emit the new rows as JSON")] = None,
     log_path: Annotated[str | dict[str, Any] | None, Field(description="JSONL transfer log")] = None,
     no_log: Annotated[bool | None, Field(description="Print only; do not read or write the log")] = None,
+    rpc_url: Annotated[str | dict[str, Any] | None, Field(description="Sepolia JSON-RPC endpoint")] = None,
+    explorer_url: Annotated[str | None, Field(description="Blockscout-compatible explorer base URL")] = None,
     role: Annotated[NodeRole | None, Field(description="Node role to query.")] = None,
     host: Annotated[str | None, Field(description="Override the host for this call.")] = None,
     timeout: Annotated[int, Field(description="Timeout in seconds.", ge=5, le=600)] = 120,
+    dry_run: Annotated[bool, Field(description="Show the command without executing it.")] = True,
+    confirm: Annotated[bool, Field(description="Confirm the action.")] = False,
 ) -> str:
     """Fetch ETH transfers for the fleet's Sepolia wallets and append new rows to a JSONL log."""
     options: dict[str, Any] = _collect_options(
         locals(),
         flags={"as_json": "json", "no_log": "no-log"},
-        values={"address": "address", "since": "since", "log_path": "log"},
+        values={
+            "address": "address",
+            "since": "since",
+            "log_path": "log",
+            "rpc_url": "rpc-url",
+            "explorer_url": "explorer-url",
+        },
     )
     args = addresses or []
-    return _aitbc_cli_read_tool(
-        role,
-        host,
+    target = _host_for_role(role, host)
+    command = _build_aitbc_cli_command(
         "eth",
         subcommand=["transfers"],
         args=args,
         options=options,
-        timeout=timeout,
+        output_format="json",
+    )
+    if dry_run:
+        return _json(_build_dry_run("Set dry_run=false to execute.", command, host=target))
+    if not confirm:
+        return _json(
+            {
+                "error": "Confirmation required",
+                **_execution_context(target),
+                "command": command,
+                "note": "This command may mutate state. Pass dry_run=false and confirm=true to execute.",
+            }
+        )
+    return _json(
+        _run_aitbc_cli(
+            target,
+            "eth",
+            subcommand=["transfers"],
+            args=args,
+            options=options,
+            output_format="json",
+            timeout=timeout,
+        )
     )
