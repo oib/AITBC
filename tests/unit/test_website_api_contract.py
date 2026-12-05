@@ -870,8 +870,14 @@ class TestMessagingRateLimit(unittest.TestCase):
 
     @classmethod
     def setUpClass(cls) -> None:
-        cls.raw = NGINX_CONF.read_text(encoding="utf-8")
-        cls.locs, _ = parse_nginx(cls.raw)
+        # #4144 moved the http-context zone declarations out of the vhost
+        # example into examples/nginx/conf.d/*.conf — the deployed http
+        # context is the union of both, so scan the concatenation.
+        conf_d = NGINX_CONF.parent / "conf.d"
+        cls.raw = NGINX_CONF.read_text(encoding="utf-8") + "".join(
+            f.read_text(encoding="utf-8") for f in sorted(conf_d.glob("*.conf"))
+        )
+        cls.locs, _ = parse_nginx(NGINX_CONF.read_text(encoding="utf-8"))
 
     def test_messaging_zone_is_declared(self) -> None:
         # The zone line is commented in the example (it ships as a conf.d
