@@ -47,9 +47,9 @@ async function loadBlock() {
         let data;
         let resp;
         if (height) {
-            resp = await fetch(`${EXPLORER_API_URL}/api/blocks/${height}`);
+            resp = await fetch(`${EXPLORER_API_URL}/api/blocks/${encodeURIComponent(height)}`);
         } else {
-            resp = await fetch(`${EXPLORER_API_URL}/api/blocks/by-hash/${hash}`);
+            resp = await fetch(`${EXPLORER_API_URL}/api/blocks/by-hash/${encodeURIComponent(hash)}`);
         }
         // A failed reply is not "not found" — only a 404 or a proven
         // body without a block is.

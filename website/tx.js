@@ -53,7 +53,7 @@ async function loadTransaction() {
 
     document.getElementById('loading').hidden = false;
     try {
-        const resp = await fetch(`${EXPLORER_API_URL}/api/transactions/${hash}`);
+        const resp = await fetch(`${EXPLORER_API_URL}/api/transactions/${encodeURIComponent(hash)}`);
         // A failed reply is not "not found" — only a 404 or a proven
         // non-transaction reply falls through to the block-hash probe.
         if (!resp.ok && resp.status !== 404) {
@@ -76,7 +76,7 @@ async function loadTransaction() {
 
         if (!data) {
             // 404 — not a tx hash; try as block hash and redirect if found
-            const blockResp = await fetch(`${EXPLORER_API_URL}/api/blocks/by-hash/${hash}`);
+            const blockResp = await fetch(`${EXPLORER_API_URL}/api/blocks/by-hash/${encodeURIComponent(hash)}`);
             if (!blockResp.ok && blockResp.status !== 404) {
                 throw new Error(`Transaction could not be loaded (HTTP ${blockResp.status}). This is not a "not found".`);
             }
