@@ -8,7 +8,6 @@ on follower nodes that legitimately have no treasury wallet.
 
 import json
 import sqlite3
-from pathlib import Path
 
 import pytest
 from click.testing import CliRunner

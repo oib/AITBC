@@ -9,7 +9,6 @@ printed raw. The filter now uses the shared ``_field_name_denied`` table
 
 from pathlib import Path
 
-import pytest
 
 from aitbc_cli.commands import system as system_mod
 

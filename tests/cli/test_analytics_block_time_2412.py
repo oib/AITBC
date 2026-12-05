@@ -21,23 +21,23 @@ from aitbc_cli.core.node_client import NodeClient
 
 
 def _metrics(**overrides) -> ChainMetrics:
-    base = dict(
-        chain_id="bc-2",
-        node_id="n0",
-        timestamp=datetime.now(),
-        block_height=100,
-        tps=0.0,
-        avg_block_time=0.0,
-        gas_price=0,
-        memory_usage_mb=0.0,
-        disk_usage_mb=0.0,
-        active_nodes=0,
-        client_count=0,
-        miner_count=0,
-        agent_count=0,
-        network_in_mb=0.0,
-        network_out_mb=0.0,
-    )
+    base = {
+        "chain_id": "bc-2",
+        "node_id": "n0",
+        "timestamp": datetime.now(),
+        "block_height": 100,
+        "tps": 0.0,
+        "avg_block_time": 0.0,
+        "gas_price": 0,
+        "memory_usage_mb": 0.0,
+        "disk_usage_mb": 0.0,
+        "active_nodes": 0,
+        "client_count": 0,
+        "miner_count": 0,
+        "agent_count": 0,
+        "network_in_mb": 0.0,
+        "network_out_mb": 0.0,
+    }
     base.update(overrides)
     return ChainMetrics(**base)
 
@@ -68,7 +68,7 @@ async def test_rpc_head_stats_enriched_from_public_routes(monkeypatch):
         if path.endswith("/head"):
             return httpx.Response(200, json={"height": 100, "timestamp": _ts(0)})
         if path.endswith("/blocks-range"):
-            range_params.update({k: v for k, v in req.url.params.items()})
+            range_params.update(dict(req.url.params.items()))
             return httpx.Response(200, json={"success": True, "blocks": blocks, "count": len(blocks)})
         if path.endswith("/network-info"):
             return httpx.Response(200, json={"validators": [{"address": f"0x{i}"} for i in range(4)]})

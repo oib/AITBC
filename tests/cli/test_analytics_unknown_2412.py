@@ -36,23 +36,23 @@ from aitbc_cli.core.config import MultiChainConfig, NodeConfig
 
 
 def _metrics(**overrides) -> ChainMetrics:
-    base = dict(
-        chain_id="bc-2",
-        node_id="n0",
-        timestamp=datetime.now(),
-        block_height=100,
-        tps=0.0,
-        avg_block_time=60.0,
-        gas_price=0,
-        memory_usage_mb=None,
-        disk_usage_mb=None,
-        active_nodes=None,
-        client_count=None,
-        miner_count=None,
-        agent_count=None,
-        network_in_mb=None,
-        network_out_mb=None,
-    )
+    base = {
+        "chain_id": "bc-2",
+        "node_id": "n0",
+        "timestamp": datetime.now(),
+        "block_height": 100,
+        "tps": 0.0,
+        "avg_block_time": 60.0,
+        "gas_price": 0,
+        "memory_usage_mb": None,
+        "disk_usage_mb": None,
+        "active_nodes": None,
+        "client_count": None,
+        "miner_count": None,
+        "agent_count": None,
+        "network_in_mb": None,
+        "network_out_mb": None,
+    }
     base.update(overrides)
     return ChainMetrics(**base)
 
