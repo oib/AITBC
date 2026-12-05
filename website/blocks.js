@@ -137,12 +137,15 @@ document.addEventListener('DOMContentLoaded', function() {
             }
             const maxHeight = headData.height;
             const exportCount = prompt(`Blockchain height: ${maxHeight}\n\nHow many recent blocks to export? (max 1000)`, '100');
+            // #4116: Cancel returns null — abort instead of exporting 100.
+            if (exportCount === null) return;
             const count = Math.min(parseInt(exportCount) || 100, 1000);
             if (count <= 0) {
                 alert('Invalid block count');
                 return;
             }
             const format = prompt('Export format: "csv" or "json"?', 'csv');
+            if (format === null) return;
             if (format !== 'csv' && format !== 'json') {
                 alert('Invalid format');
                 return;
@@ -176,14 +179,20 @@ document.addEventListener('DOMContentLoaded', function() {
             }
             if (format === 'csv') {
                 const headers = ['Height', 'Hash', 'Validator', 'Transaction Count', 'Timestamp'];
-                const rows = blocks.map(block => [block.height, block.hash, block.validator, block.txCount, block.timestamp]);
+                // The API names the field `proposer` (explorer.js block card);
+                // `validator` stays as a fallback for older payloads (#4116).
+                const rows = blocks.map(block => [block.height, block.hash, block.proposer || block.validator, block.txCount, block.timestamp]);
                 const csvContent = [headers.join(','), ...rows.map(row => row.join(','))].join('\n');
                 downloadFile(csvContent, 'latest_blocks.csv', 'text/csv');
             } else {
                 const jsonContent = JSON.stringify(blocks, null, 2);
                 downloadFile(jsonContent, 'latest_blocks.json', 'application/json');
             }
-            alert(`Exported ${blocks.length} blocks`);
+            // #4116: a partial file is still written, but the confirmation
+            // names the failed reads instead of claiming a clean export.
+            alert(failedReads
+                ? `Exported ${blocks.length} blocks — ${failedReads} block read${failedReads === 1 ? '' : 's'} failed, file is partial`
+                : `Exported ${blocks.length} blocks`);
         } catch (error) {
             console.error('Error exporting blockchain:', error);
             alert('Error exporting blockchain');
