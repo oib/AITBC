@@ -24317,7 +24317,7 @@
           "grants"
         ],
         "summary": "Disburse Grant",
-        "description": "Disburse funds for a grant or milestone.",
+        "description": "Disburse funds for a grant milestone via a treasury-signed TRANSFER.\n\n#4171: the milestone is reserved (APPROVED -> DISBURSING) and the grant\nheadroom claimed *before* the chain submit; the milestone only flips\nPAID after the transfer seals. A submitted-but-unsealed transfer keeps\nthe DISBURSING reservation with its tx hash in ``evidence.disbursement``\n\u2014 reconcile on-chain before any retry.",
         "operationId": "disburse_grant_v1_grants__grant_id__disburse_post",
         "parameters": [
           {
@@ -24368,7 +24368,13 @@
             }
           },
           "501": {
-            "description": "Disbursement is not wired to a payout yet (#2677)"
+            "description": "Grant treasury payout is not configured"
+          },
+          "502": {
+            "description": "The on-chain payout submit failed"
+          },
+          "504": {
+            "description": "Payout submitted but not sealed within the wait window"
           },
           "422": {
             "description": "Validation Error",
@@ -24376,6 +24382,36 @@
               "application/json": {
                 "schema": {
                   "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "milestone_id is required for on-chain disbursement \u2014 grant-level payouts have no reservation row / Grantee has no registered wallet address",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Grant not found",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "Conflict",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
                 }
               }
             }
@@ -44411,6 +44447,7 @@
           "submitted",
           "approved",
           "rejected",
+          "disbursing",
           "paid"
         ],
         "title": "MilestoneStatus",

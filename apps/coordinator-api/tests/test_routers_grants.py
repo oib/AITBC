@@ -132,9 +132,9 @@ class TestGrantLifecycle:
         gid = created["id"]
         # process may be permissioned; disburse is AdminDep
         resp = client.post(f"{BASE}/{gid}/disburse", json={"amount": "1"}, headers=_admin())
-        # #2677: the route answers 501 — the service only moves DB counters
-        # and no payout path exists yet, so it must not claim one happened.
-        assert resp.status_code == 501
+        # #4171: on-chain disbursement is milestone-keyed — a bare amount is
+        # refused before any payout leg runs, and nothing is recorded.
+        assert resp.status_code == 400
         detail = client.get(f"{BASE}/{gid}", headers=_headers()).json()
         assert detail["status"] != "completed"
         assert Decimal(detail["disbursed_amount"]) == 0
