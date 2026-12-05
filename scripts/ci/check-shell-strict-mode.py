@@ -102,6 +102,9 @@ SKIP_SETTINGS: dict[str, tuple[str, ...]] = {
     "scripts/deployment/deploy.sh": ("set -u", "set -o pipefail"),
     # Sourced helpers should not flip the caller's shell options.
     "scripts/utils/agent_followup.sh": ("set -e", "set -u", "set -o pipefail"),
+    # #4094: sourced by update.sh/setup.sh/deploy.sh — strict mode here would
+    # leak -e/-u/pipefail into callers that manage their own error handling.
+    "scripts/deployment/git-update-guard.sh": ("set -e", "set -u", "set -o pipefail"),
     # Bash/zsh completion scripts are sourced by the shell's completion system;
     # strict mode in them would leak into the user's interactive shell.
     "cli/completion/aitbc_completion.sh": ("set -e", "set -u", "set -o pipefail"),

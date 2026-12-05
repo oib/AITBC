@@ -72,6 +72,13 @@ INSTALL_PROFILES_SCRIPT="$AITBC_ROOT/scripts/deployment/install-profiles.sh"
 RUN_MIGRATIONS_SCRIPT="$AITBC_ROOT/scripts/deployment/run-migrations.sh"
 SYSTEMD_ENV_SCRIPT="$AITBC_ROOT/scripts/utils/systemd-env.sh"
 
+# DEPLOY-FETCH-UNSIGNED-HTTP-1 (#4094): shared plaintext-http refusal and
+# commit-signature verification for every git fetch/merge this script runs.
+# Sourced so tests can drive do_git_pull without executing main.
+_GIT_UPDATE_GUARD="$(cd "$(dirname "${BASH_SOURCE[0]:-$0}")" && pwd)/git-update-guard.sh"
+# shellcheck source=git-update-guard.sh
+. "$_GIT_UPDATE_GUARD"
+
 # Public mirror. The canonical Gitea URL is operator-private and is not
 # published in the repo: resolve it per run via --gitea <url>,
 # AITBC_GITEA_REMOTE, or the repo's own `gitea`/`origin` remotes. A
@@ -237,6 +244,13 @@ parse_args() {
             exit 2
             ;;
     esac
+
+    # #4094: plaintext http fetches of code later executed as root are a
+    # MITM → RCE path. Refuse unless deliberately overridden.
+    if ! aitbc_git_check_transport "$effective_url" "git remote '$GIT_REMOTE'"; then
+        error "Set AITBC_ALLOW_INSECURE_HTTP=1 to override (not recommended)"
+        exit 2
+    fi
 }
 
 # ----------------------------------------------------------------------------
@@ -431,6 +445,16 @@ do_git_pull() {
     if ! git fetch "$GIT_REMOTE" main 2>/dev/null; then
         error "git fetch failed (network issue or bad remote: $GIT_REMOTE)"
         error "Check the URL or override with --gitea, --remote <url>, or AITBC_GIT_REMOTE env var"
+        return 1
+    fi
+
+    # #4094: verify incoming commit signatures before merging FETCH_HEAD.
+    # warn (default) annotates unsigned/untrusted heads; require fails closed.
+    if ! aitbc_git_verify_range "$AITBC_ROOT" "$prev_head" FETCH_HEAD "product update"; then
+        error "incoming commits failed signature verification (AITBC_UPDATE_SIGVERIFY=require)"
+        if [ "${stashed:-}" = "true" ]; then
+            warning "Your stashed changes are preserved: git stash list"
+        fi
         return 1
     fi
 
@@ -1245,8 +1269,22 @@ update_ops_checkout() {
         */*) ops_remote="${upstream%%/*}" ;;
     esac
 
+    local ops_remote_url
+    ops_remote_url=$(git -C "$AITBC_OPS_ROOT" remote get-url "$ops_remote" 2>/dev/null || true)
+    if [ -n "$ops_remote_url" ] && ! aitbc_git_check_transport "$ops_remote_url" "aitbc-ops remote '$ops_remote'"; then
+        warning "aitbc-ops remote uses plaintext http — ops checkout left unchanged (set AITBC_ALLOW_INSECURE_HTTP=1 to override)"
+        return 0
+    fi
+
     if ! git -C "$AITBC_OPS_ROOT" fetch "$ops_remote" >/dev/null 2>&1; then
         warning "git fetch $ops_remote failed in $AITBC_OPS_ROOT — ops checkout left unchanged"
+        return 0
+    fi
+
+    local ops_old
+    ops_old=$(git -C "$AITBC_OPS_ROOT" rev-parse HEAD)
+    if ! aitbc_git_verify_range "$AITBC_OPS_ROOT" "$ops_old" "$upstream" "aitbc-ops update"; then
+        warning "aitbc-ops incoming commits failed signature verification — checkout left unchanged"
         return 0
     fi
 
