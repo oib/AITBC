@@ -86,7 +86,7 @@ compliance-aware job submission, and plugin discovery.
 
 - `aitbc brand show` returns brand fields (`name`, `token_symbol`, etc.).
 - `aitbc plugin list` returns the plugin names under `plugins_dir`.
-- `aitbc plugin load --name <name>` returns the plugin's `brand` and `roles`.
+- `aitbc plugin load --name <name>` returns the plugin's `brand`.
 - `aitbc plugin create` writes a `.py` file that `plugin list` and `plugin load`
   can use immediately.
 - With `AITBC_ACTIVE_PLUGIN=mybrand`, the brand fields come from the plugin.

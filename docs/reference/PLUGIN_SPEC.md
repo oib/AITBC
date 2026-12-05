@@ -15,11 +15,10 @@ The current plugin system is a small set of Python modules that provide brand-sp
 
 ### Plugin file contract
 
-A brand plugin module must export:
+A brand plugin module must export exactly one name:
 
 ```python
 from aitbc_agent_core.branding import BrandSettings
-from aitbc_agent_core.roles import Role
 
 brand = BrandSettings(
     name="...",
@@ -30,18 +29,21 @@ brand = BrandSettings(
     wallet_name="...",
     explorer_name="...",
 )
-
-roles = {
-    Role.PROVIDER: "...",
-    Role.CONSUMER: "...",
-    Role.VALIDATOR: "...",
-    Role.ARBITER: "...",
-}
-
-identity_method = "did:..."
 ```
 
-`roles` keys may be `Role` enum values or their string values. `identity_method` is optional and defaults to `did:aitbc`.
+`brand` is the only contract field. The loader (`PluginManager.load`) returns
+`LoadedPlugin(name, brand)`; `aitbc plugin load` prints the same.
+
+**Removed fields (#4142):** earlier revisions of this contract also asked for
+`roles` and `identity_method`, but nothing consumed either — services take
+only `brand` via `get_active_brand()`, and the two shipped plugins gave role
+values opposite meanings (a display label in `hermes`, an identifier in
+`whitelabel_demo`). Both fields were removed from the contract, the shipped
+plugins, the `plugin create` skeleton, and `aitbc plugin load` output. A
+plugin file that still exports `roles` or `identity_method` loads without
+error — the attributes are ignored. If a real consumer for role display names
+or a per-brand DID method lands, re-add the field to this contract *with* its
+semantics defined here first.
 
 ### Loading
 
@@ -59,7 +61,7 @@ plugin = pm.load("whitelabel_demo")
 
 - `aitbc brand show` — display the active brand.
 - `aitbc plugin list` — list `.py` files in `AITBC_PLUGINS_DIR` (defaults to `/opt/aitbc/plugins`).
-- `aitbc plugin load <name>` — load and display a plugin's brand and roles.
+- `aitbc plugin load <name>` — load and display a plugin's brand.
 - `aitbc plugin create --name <name>` — write a skeleton brand plugin.
 
 ### Notes
