@@ -97,11 +97,16 @@ curl -s http://localhost:8203/health
 
 ### Dashboard Flow
 
-The web dashboard at `the monitoring service JSON endpoints (`apps/monitoring-service` — `/dashboard`, `/dashboard/metrics`); no `website/dashboards/` exists` consumes:
+There is no hosted dashboard UI (`website/dashboards/` does not exist).
+The monitoring service (`apps/monitoring-service`) serves JSON snapshots
+on loopback `:8002` instead:
 
-- `GET /metrics` for live JSON metrics
-- `GET /health` for API health-state checks
-- `GET /prometheus` for Prometheus-compatible scraping
+- `GET /dashboard` — overall status plus a per-service health probe
+  (`healthy` / `degraded` / `unhealthy` / `absent`) for every service
+  whose systemd unit is installed on the host
+- `GET /dashboard/summary` — compact per-service status with `last_check`
+- `GET /dashboard/metrics` — host CPU, memory, disk and network snapshot
+- `GET /health` — service liveness
 
 ## Alerting
 
@@ -152,15 +157,14 @@ curl -s http://localhost:8202/metrics
 ### Verify Dashboard Access
 
 ```bash
-# Open the metrics dashboard in a browser
-# File location: the monitoring service JSON endpoints (`apps/monitoring-service` — `/dashboard`, `/dashboard/metrics`); no `website/dashboards/` exists
+# The monitoring service answers JSON snapshots on loopback :8002
+curl -s http://localhost:8002/health
+curl -s http://localhost:8002/dashboard | jq .overall_status
+curl -s http://localhost:8002/dashboard/metrics | jq .system
 ```
 
-The dashboard polls:
-
-- `GET /metrics` for live JSON metrics
-- `GET /health` for API health-state checks
-- `GET /prometheus` for Prometheus-compatible scraping
+It serves neither `/metrics` nor `/prometheus` — those live on the
+coordinator (`:8203`) and the blockchain RPC (`:8202`) shown above.
 
 ## Troubleshooting
 

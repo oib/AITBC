@@ -73,7 +73,7 @@ way the internal tier does. The blockchain node metrics exporter (added
 
 | Service | Port | Bind | Unit | Notes |
 |---------|------|------|------|-------|
-| Monitoring Service | 8002 | `127.0.0.1` | `aitbc-monitoring.service` | Metrics collection |
+| Monitoring Service | 8002 | `127.0.0.1` | `aitbc-monitoring.service` | Service health probes + host metrics (JSON snapshots) |
 | AI Engine | 8005 | `127.0.0.1` | `aitbc-ai.service` | `apps/ai-engine` examples job service; experimental |
 | Hermes Agent | 8270 | `127.0.0.1` | `aitbc-hermes-agent.service` | Pinned in unit via `HERMES_BIND_HOST` |
 | Blockchain Node Metrics | 9009 | `127.0.0.1` | `aitbc-blockchain-node.service` | `/metrics` from the chain main process; `AITBC_NODE_METRICS_HOST` pins the bind (`127.0.0.1` fleet-wide, Prometheus scrapes locally), `AITBC_NODE_METRICS_PORT` sets the port |
