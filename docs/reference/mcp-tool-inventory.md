@@ -879,7 +879,7 @@
 | `build_liquidity_deposit` | mcp-server/aitbc_mcp_liquidity_tools.py | rpc | `POST /rpc/liquidity/build-deposit` |
 | `build_liquidity_withdraw` | mcp-server/aitbc_mcp_liquidity_tools.py | rpc | `POST /rpc/liquidity/build-withdraw` |
 | `get_liquidity_pool` | mcp-server/aitbc_mcp_liquidity_tools.py | rpc | `GET /rpc/liquidity/pools/{pool_id}` |
-| `get_liquidity_stakes` | mcp-server/aitbc_mcp_liquidity_tools.py | rpc | `blockchain-rpc:<dynamic>` |
+| `get_liquidity_stakes` | mcp-server/aitbc_mcp_liquidity_tools.py | rpc | `GET /rpc/liquidity/stakes/{address}` |
 | `list_liquidity_pools` | mcp-server/aitbc_mcp_liquidity_tools.py | rpc | `GET /rpc/liquidity/pools` |
 | `create_performance_bond` | mcp-server/aitbc_mcp_mutating_tools.py | cli | `aitbc bond create` |
 | `delegate_governance_votes` | mcp-server/aitbc_mcp_mutating_tools.py | cli | `aitbc governance profile delegate` |
