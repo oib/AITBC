@@ -23,7 +23,13 @@ from agent_app.services import coin_request_policy
 
 
 def _db(tmp_path, grants=()):
-    """An agent coin-requests DB with `grants` (amount, created_at) APPROVED rows."""
+    """An agent coin-requests DB with `grants` APPROVED rows.
+
+    Each grant is ``(amount, created_at)`` or ``(amount, created_at,
+    transaction_hash)`` — the hash defaults to a settled ``"0x"`` marker;
+    pass ``None`` for an unpaid row (#4223). ``expires_at`` is created+24h,
+    matching what the writers actually store.
+    """
     db = tmp_path / "agent.db"
     conn = sqlite3.connect(db)
     conn.execute(
@@ -31,10 +37,13 @@ def _db(tmp_path, grants=()):
         "wallet_address TEXT, status TEXT, approval_mode TEXT, approved_by TEXT, approved_at TEXT, "
         "created_at TEXT, expires_at TEXT, transaction_hash TEXT, audit_log TEXT)"
     )
-    for i, (amount, created) in enumerate(grants):
+    for i, grant in enumerate(grants):
+        amount, created = grant[0], grant[1]
+        txhash = grant[2] if len(grant) > 2 else "0x"
+        expires = (datetime.fromisoformat(created) + timedelta(hours=24)).isoformat()
         conn.execute(
             "INSERT INTO coin_requests VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)",
-            (f"g{i}", "s", "r", amount, "w", "APPROVED", "automatic", "t", created, created, created, "0x", "{}"),
+            (f"g{i}", "s", "r", amount, "w", "APPROVED", "automatic", "t", created, created, expires, txhash, "{}"),
         )
     conn.commit()
     conn.close()
@@ -114,6 +123,89 @@ def test_first_grant_parked_when_budget_exhausted(monkeypatch, tmp_path):
 def test_old_grants_outside_the_window_do_not_trip(monkeypatch, tmp_path):
     old = (datetime.now(UTC).replace(tzinfo=None) - timedelta(hours=48)).isoformat()
     db = _db(tmp_path, grants=[(coin_request_policy.auto_budget_per_day() * 2, old)])
+    monkeypatch.setenv("AGENT_DB_PATH", str(db))
+    monkeypatch.setenv("HERMES_DB_PATH", str(db))
+    fake_tx = _signable(monkeypatch)
+    monkeypatch.setattr(
+        agent_stream,
+        "_get_approval_strategy",
+        lambda: (MagicMock(approve=lambda req: {"approved": True, "reason": "auto"}), "automatic"),
+    )
+
+    result = asyncio.run(
+        agent_stream.request_coins_handler(
+            _msg("agent-1", json.dumps({"amount": 1, "wallet_address": "0xw"})), _cm(), MagicMock()
+        )
+    )
+    assert result["action"] == "coins_transferred"
+    fake_tx.generate_signed_transaction.assert_called_once()
+
+
+def test_unpaid_register_approvals_do_not_consume_the_budget(monkeypatch, tmp_path):
+    """#4223: approved automatic rows with no transaction_hash — unpaid
+    /register approvals — must not exhaust the WS first-grant budget."""
+    now = datetime.now(UTC).replace(tzinfo=None)
+    db = _db(
+        tmp_path,
+        grants=[
+            # Enough unpaid approvals to blow both budgets if they counted.
+            (coin_request_policy.auto_budget_per_hour(), now.isoformat(), None),
+            (coin_request_policy.auto_budget_per_day(), now.isoformat(), None),
+        ],
+    )
+    monkeypatch.setenv("AGENT_DB_PATH", str(db))
+    monkeypatch.setenv("HERMES_DB_PATH", str(db))
+    fake_tx = _signable(monkeypatch)
+    monkeypatch.setattr(
+        agent_stream,
+        "_get_approval_strategy",
+        lambda: (MagicMock(approve=lambda req: {"approved": True, "reason": "auto"}), "automatic"),
+    )
+
+    result = asyncio.run(
+        agent_stream.request_coins_handler(
+            _msg("agent-1", json.dumps({"amount": 1, "wallet_address": "0xw"})), _cm(), MagicMock()
+        )
+    )
+    assert result["action"] == "coins_transferred"
+    fake_tx.generate_signed_transaction.assert_called_once()
+
+
+def test_expired_paid_grants_do_not_consume_the_budget(monkeypatch, tmp_path):
+    """#4223: the shared predicate also carries the unexpired check — a paid
+    grant past its expires_at no longer blocks the window."""
+    now = datetime.now(UTC).replace(tzinfo=None)
+    # created 2h ago — inside the daily window — but expires_at already
+    # passed, so the shared predicate must not count it.
+    recent_created = (now - timedelta(hours=2)).isoformat()
+    db = tmp_path / "agent.db"
+    conn = sqlite3.connect(db)
+    conn.execute(
+        "CREATE TABLE coin_requests (id TEXT, sender TEXT, recipient TEXT, amount INTEGER, "
+        "wallet_address TEXT, status TEXT, approval_mode TEXT, approved_by TEXT, approved_at TEXT, "
+        "created_at TEXT, expires_at TEXT, transaction_hash TEXT, audit_log TEXT)"
+    )
+    expired_at = (now - timedelta(hours=1)).isoformat()
+    conn.execute(
+        "INSERT INTO coin_requests VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)",
+        (
+            "g-exp",
+            "s",
+            "r",
+            coin_request_policy.auto_budget_per_day(),
+            "w",
+            "APPROVED",
+            "automatic",
+            "t",
+            recent_created,
+            recent_created,
+            expired_at,
+            "0x",
+            "{}",
+        ),
+    )
+    conn.commit()
+    conn.close()
     monkeypatch.setenv("AGENT_DB_PATH", str(db))
     monkeypatch.setenv("HERMES_DB_PATH", str(db))
     fake_tx = _signable(monkeypatch)
