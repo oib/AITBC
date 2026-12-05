@@ -426,3 +426,26 @@ class TestGuardianContract:
         pending_ids = [op["operation_id"] for op in pending]
         assert result1["operation_id"] in pending_ids
         assert result2["operation_id"] in pending_ids
+
+    def test_state_survives_reinstantiation(
+        self, agent_address: str, guardian_config: GuardianConfig, temp_storage_dir: Path
+    ) -> None:
+        """#4205: a second instance on the same storage must reload the
+        persisted nonce/paused/emergency_mode — __init__ used to overwrite
+        the loaded values with defaults, reviving a paused,
+        emergency-locked contract with nonce 0."""
+        first = GuardianContract(agent_address=agent_address, config=guardian_config, storage_path=str(temp_storage_dir))
+        init_result = first.initiate_transaction(to_address=RECIPIENT_ADDRESS, amount=500, data="nonce move")
+        first.execute_transaction(init_result["operation_id"], "0xsignature")
+        assert first.nonce == 1
+        first.emergency_pause("0xguardian1")
+        assert first.paused is True and first.emergency_mode is True
+
+        second = GuardianContract(agent_address=agent_address, config=guardian_config, storage_path=str(temp_storage_dir))
+
+        assert second.paused is True
+        assert second.emergency_mode is True
+        assert second.nonce == 1
+        rejected = second.initiate_transaction(to_address=RECIPIENT_ADDRESS, amount=500, data="post-reload")
+        assert rejected["status"] == "rejected"
+        assert "paused" in rejected["reason"].lower() or "emergency" in rejected["reason"].lower()

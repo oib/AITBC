@@ -93,18 +93,21 @@ class GuardianContract:
         # Initialize persistent storage
         self._init_storage()
 
-        # Load state from storage
-        self._load_state()
-
-        # In-memory cache for performance (synced with storage)
+        # In-memory cache for performance (synced with storage). The
+        # defaults must be assigned BEFORE _load_state(): it overlays the
+        # persisted nonce/paused/emergency_mode on top of them — assigning
+        # them after the load used to silently reset a paused,
+        # emergency-locked contract back to live with nonce 0 (#4205).
         self.spending_history: list[dict[str, Any]] = []
         self.pending_operations: dict[str, dict[str, Any]] = {}
         self.paused = False
         self.emergency_mode = False
 
-        # Contract state
+        # Contract state — _load_state() replaces the defaults above with
+        # the persisted values when a contract_state row exists.
         self.nonce = 0
         self.guardian_approvals: dict[str, bool] = {}
+        self._load_state()
 
         # Load data from persistent storage
         self._load_spending_history()
@@ -161,7 +164,11 @@ class GuardianContract:
             row = cursor.fetchone()
 
             if row:
-                self.nonce, self.paused, self.emergency_mode = row
+                # sqlite BOOLEAN columns come back as 0/1 ints — normalize
+                # so paused/emergency_mode stay real bools like the defaults.
+                self.nonce = int(row[0])
+                self.paused = bool(row[1])
+                self.emergency_mode = bool(row[2])
             else:
                 # Initialize state for new contract
                 conn.execute(
