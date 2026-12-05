@@ -17,6 +17,7 @@ against real /etc, /run, or systemd.
 from __future__ import annotations
 
 import os
+import re
 import stat
 import subprocess
 from pathlib import Path
@@ -56,7 +57,12 @@ def test_configure_environment_writes_only_under_overrides(tmp_path):
     """
     result = _run(script)
     assert result.returncode == 0, result.stdout + result.stderr
-    assert (etc / "node.env").read_text() == "NODE_ENV=test\n"
+    node_env = (etc / "node.env").read_text()
+    assert "NODE_ENV=test" in node_env
+    # #4147: missing NODE_ID/P2P_NODE_ID are generated — validate-env.sh
+    # requires them and refuses the shared literals.
+    assert re.search(r"^NODE_ID=node-[0-9a-f]{32}$", node_env, re.M)
+    assert re.search(r"^P2P_NODE_ID=node-[0-9a-f]{32}$", node_env, re.M)
     assert "CHAIN_ID=x" in (etc / "blockchain.env").read_text()
     assert (secrets / ".env").exists()
 
