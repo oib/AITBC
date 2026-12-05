@@ -5,7 +5,7 @@ from fastapi import FastAPI
 from aitbc.middleware import RequestValidationMiddleware
 from aitbc.aitbc_logging import configure_logging, get_logger
 
-from .api import _auth_configured, _key_owner_map, router
+from .api import _auth_configured, router, validate_auth_settings
 from .config import settings
 
 configure_logging(level=settings.log_level, service_name="memory", to_file=True)
@@ -29,13 +29,13 @@ app.add_middleware(RequestValidationMiddleware, max_request_size=_MAX_REQUEST_BY
 async def startup() -> None:
     """Log service start."""
     logger.info("%s starting on %s:%s", settings.service_name, settings.app_host, settings.app_port)
-    # #4082: validate MEMORY_API_KEY_OWNERS once at boot — a malformed map
-    # (bad JSON, non-object, empty key or owner) refuses to start rather
-    # than silently degrading to "no keys" and reading as open mode.
+    # #4082/#4083: validate all key material once at boot — a malformed
+    # owner map or an unusable shared key refuses to start rather than
+    # silently degrading or failing every request.
     try:
-        _key_owner_map()
+        validate_auth_settings()
     except ValueError as e:
-        raise RuntimeError(f"invalid MEMORY_API_KEY_OWNERS: {e}") from e
+        raise RuntimeError(f"invalid memory auth configuration: {e}") from e
     # #3029: surface the auth posture at boot — open mode is a deliberate
     # single-tenant choice, and unconfigured-without-opt-in refuses every
     # authenticated route, which an operator needs to see immediately.
