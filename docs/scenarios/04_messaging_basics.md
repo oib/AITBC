@@ -597,7 +597,9 @@ After completing this scenario, you should be able to:
 
 ## Validation
 
-Verify that messaging is working end-to-end:
+Verify that messaging is working end-to-end. The deterministic simulated
+fallback described in earlier revisions is gone — `messaging send` dry-runs
+by default and only posts with `--confirm`:
 
 ```bash
 # Check Agent Coordinator is reachable (signed discover on live fleets)
@@ -613,28 +615,28 @@ aitbc agent-msg ping --agent hub-coordinator --timeout 10 \
 # Send a test message and verify it appears in receive
 aitbc agent-msg send "validation test" \
   --from-agent $AGENT_ID \
-  --to-agent hub-coordinator
-aitbc agent-msg receive --from-agent $AGENT_ID --limit 5
+  --to-agent hub-coordinator \
+  --wallet my-agent-wallet --password-file /path/to/wallet.pw
+aitbc agent-msg receive --from-agent $AGENT_ID --limit 5 \
+  --wallet my-agent-wallet --password-file /path/to/wallet.pw
 
-# Verify on-chain messaging
+# Verify on-chain messaging — dry run first (signs nothing, no password needed)
 aitbc messaging send \
-  --recipient 0xd90b2fA74c7cf03cfA9F2354E49E259A162A12F8 \
+  --wallet my-wallet \
   --topic general \
   --message "validation"
-aitbc messaging list
 
-# Verify deterministic simulated fallback (RPC does not need to be reachable)
-# Running the command twice should print the same message_id and timestamp
+# Post for real: signs once and submits (password via --password-file or
+# --password-stdin), then waits for the post to be indexed
 aitbc messaging send \
-  --recipient 0xd90b2fA74c7cf03cfA9F2354E49E259A162A12F8 \
+  --wallet my-wallet \
   --topic general \
-  --message "determinism check" \
-  --rpc-url http://127.0.0.1:1
-aitbc messaging send \
-  --recipient 0xd90b2fA74c7cf03cfA9F2354E49E259A162A12F8 \
-  --topic general \
-  --message "determinism check" \
-  --rpc-url http://127.0.0.1:1
+  --message "validation" \
+  --confirm \
+  --password-file /path/to/wallet.pw
+
+# Confirm the post is listed
+aitbc messaging list --topic general --query validation
 ```
 
 ---
