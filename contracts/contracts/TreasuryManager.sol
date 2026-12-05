@@ -450,9 +450,13 @@ contract TreasuryManager is ITreasuryManager, Ownable, ReentrancyGuard, Pausable
 
     /**
      * @dev #3607: cancel an allocation and release its unvested remainder.
-     * The remainder leaves the reserve (freeing it for emergencyWithdraw)
-     * and returns to the category's available budget. Already-released
-     * amounts are untouched; the allocation becomes terminal.
+     * #4221: only the UNVESTED part returns to the category's available
+     * budget — the vested-but-unreleased part is paid to the recipient
+     * here, because cancel marks the allocation terminal and "keep it
+     * reserved" would trap it with no release path. The old code freed
+     * totalAmount - releasedAmount wholesale, forfeiting already-vested
+     * funds to the owner. Already-released amounts are untouched; the
+     * allocation becomes terminal.
      */
     function cancelAllocation(uint256 allocationId)
         external
@@ -469,18 +473,33 @@ contract TreasuryManager is ITreasuryManager, Ownable, ReentrancyGuard, Pausable
             revert AllocationCompletedError(allocationId);
         }
 
+        // releasedAmount <= vestedAmount always holds: releases only pay
+        // out up to the vested amount and vesting never shrinks.
+        uint256 vestedAmount = calculateVestedAmount(allocation);
+        uint256 vestedUnreleased = vestedAmount - allocation.releasedAmount;
+        uint256 unvestedRemainder = allocation.totalAmount - vestedAmount;
         uint256 remaining = allocation.totalAmount - allocation.releasedAmount;
 
         // Saturating like releaseVestedFunds: a governanceSweep may
-        // already have consumed part of the reserve.
+        // already have consumed part of the reserve. The whole remainder
+        // leaves allocation control — the unvested part becomes free
+        // treasury balance, the vested part is paid out below.
         uint256 reserved = reservedByToken[address(treasuryToken)];
         reservedByToken[address(treasuryToken)] = remaining >= reserved ? 0 : reserved - remaining;
-        budgetCategories[allocation.category].allocatedAmount -= remaining;
+        // Only the unvested part returns to the category's available
+        // budget; the vested payout counts as spent like a release.
+        budgetCategories[allocation.category].allocatedAmount -= unvestedRemainder;
+        budgetCategories[allocation.category].spentAmount += vestedUnreleased;
 
+        allocation.releasedAmount += vestedUnreleased;
         allocation.isActive = false;
         allocation.isCompleted = true;
 
-        emit AllocationCancelled(allocationId, remaining);
+        if (vestedUnreleased > 0) {
+            treasuryToken.safeTransfer(allocation.recipient, vestedUnreleased);
+            emit FundsReleased(allocationId, allocation.recipient, vestedUnreleased);
+        }
+        emit AllocationCancelled(allocationId, unvestedRemainder);
     }
 
     /**
