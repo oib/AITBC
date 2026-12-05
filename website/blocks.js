@@ -125,6 +125,67 @@ document.addEventListener('DOMContentLoaded', function() {
         renderReadState(container, 'live');
     }
 
+    // Auto-refresh (#4117): fetch only the newest page and prepend blocks
+    // not already on screen. A full reset every 30 s used to wipe the rows
+    // Load more added and reset blocksOffset, losing the reader's place.
+    // Heights already displayed (data-height on each card) are skipped, so
+    // blocksOffset stays the count of blocks held and Load more continues
+    // after them.
+    async function refreshHead() {
+        const limit = 10;
+        const endpoint = skipEmptyBlocks
+            ? `${EXPLORER_API_URL}/api/blocks/non-empty?chain_id=${currentChain}&limit=${limit}&offset=0`
+            : `${EXPLORER_API_URL}/api/blocks/latest?chain_id=${currentChain}&limit=${limit}&offset=0`;
+
+        const container = document.getElementById('blocks-container');
+        const r = await readJson(endpoint);
+        const blocks = r.ok && r.data && Array.isArray(r.data.blocks) ? r.data.blocks : null;
+        if (blocks === null) {
+            const reason = r.ok ? 'reply was not the expected shape' : (r.err || `HTTP ${r.status}`);
+            const feedStatus = document.getElementById('sr-announcer');
+            if (feedStatus) feedStatus.textContent = `Blocks failed to load: ${reason}`;
+            if (!container.querySelector('.block-item')) {
+                // Nothing on screen to preserve — a full reload is correct.
+                loadLatestBlocks(true);
+                return;
+            }
+            if (blocksLastGoodAt) {
+                renderReadState(container, 'stale', `Stale, last read ${ageAgo(blocksLastGoodAt)} — could not refresh (${reason})`, () => refreshHead());
+            } else {
+                renderReadState(container, 'failed', `Blocks could not be loaded. (${reason})`, () => refreshHead());
+            }
+            return;
+        }
+        if (!container.querySelector('.block-item')) {
+            // Empty or error state — nothing to merge into.
+            loadLatestBlocks(true);
+            return;
+        }
+        const shown = new Set([...container.querySelectorAll('.block-item')].map(el => el.dataset.height));
+        const fresh = blocks.filter(b => !shown.has(String(b.height)));
+        try {
+            if (fresh.length) {
+                container.insertAdjacentHTML('afterbegin', fresh.map(renderBlockCard).join(''));
+                applyTxCompositionStyles(container);
+                blocksOffset += fresh.length;
+                const feedStatus = document.getElementById('sr-announcer');
+                const topHash = fresh[0] && fresh[0].hash;
+                if (feedStatus && topHash && topHash !== window.__lastAnnouncedBlock) {
+                    window.__lastAnnouncedBlock = topHash;
+                    feedStatus.textContent = `Blocks updated — latest height ${fresh[0].height}`;
+                }
+            }
+            // A successful read marks last-good even when nothing is new.
+            blocksLastGoodAt = Date.now();
+            renderReadState(container, 'live');
+        } catch (e) {
+            const reason = `display error: ${e.message}`;
+            const feedStatus = document.getElementById('sr-announcer');
+            if (feedStatus) feedStatus.textContent = `Blocks failed to load: ${reason}`;
+            renderReadState(container, 'stale', `Stale, last read ${ageAgo(blocksLastGoodAt)} — could not refresh (${reason})`, () => refreshHead());
+        }
+    }
+
     async function exportBlockchain() {
         try {
             const headResponse = await fetch(`${EXPLORER_API_URL}/api/chain/head?chain_id=${currentChain}`);
@@ -235,6 +296,6 @@ document.addEventListener('DOMContentLoaded', function() {
     // Initial load
     loadLatestBlocks(true);
 
-    // Auto-refresh every 30 seconds
-    setInterval(() => loadLatestBlocks(true), 30000);
+    // Auto-refresh every 30 seconds — head-only merge, keeps Load more rows.
+    setInterval(() => refreshHead(), 30000);
 });
