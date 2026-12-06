@@ -1,2 +1,3 @@
 scripts/services/gpu/gpu_miner_host.py: docs/deployment/debian-miner-installation.md
+tests/ci/test_gitattributes_eol.py: docs/sop/ORCHESTRATOR_SOP_CHANGELOG.md
 tests/conftest.py: docs/testing/README.md
