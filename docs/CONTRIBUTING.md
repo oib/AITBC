@@ -25,13 +25,15 @@ Create a feature branch from `main`:
 git checkout -b AITBC-<number>-<short-description>
 ```
 
-Use [Conventional Commits](https://www.conventionalcommits.org/) with an optional ticket reference:
+Use [Conventional Commits](https://www.conventionalcommits.org/) with the ledger issue reference inline when the change tracks one:
 
 ```text
-type(scope): short description [ABS-XXX]
+type(scope): #<issue> short description
 ```
 
-Example: `docs(reference): link ports to SERVICE_PORTS.md [ABS-123]`
+Example: `fix(wallet): #4230 probe pending mints via /rpc/mempool?nonce_view=true`
+
+Commits that land on `main` carry `Refs #<issue>` in the body so the issue ledger links the change (#4277 removed the dead `.github/scripts/check-commit-format.sh`, which enforced a `[ABS-XXX]` SAFe format no commit has ever used).
 
 Keep the commit history linear. Rebase onto `main` before pushing:
 
