@@ -1035,6 +1035,8 @@ class TestSettlementPhase:
 
     def test_all_values(self) -> None:
         assert SettlementPhase.NONE == "none"
+        assert SettlementPhase.ESCROW_CREATING == "escrow_creating"
+        assert SettlementPhase.SETTLING == "settling"
         assert SettlementPhase.ESCROW_CREATED == "escrow_created"
         assert SettlementPhase.ESCROW_LOCKED == "escrow_locked"
         assert SettlementPhase.LOCK_VERIFIED == "lock_verified"
@@ -1044,7 +1046,7 @@ class TestSettlementPhase:
         assert SettlementPhase.DISPUTED == "disputed"
 
     def test_count(self) -> None:
-        assert len(list(SettlementPhase)) == 9
+        assert len(list(SettlementPhase)) == 10
 
 
 class TestInterChainTradeDataSettlement:
