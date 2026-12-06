@@ -11,10 +11,12 @@ _MAX_MINER_CONCURRENCY = 64
 from typing import Any
 from uuid import uuid4
 
+from sqlalchemy import func
 from sqlmodel import Session, select
 
-from ..domain import Miner, resolve_provider_kind
+from ..domain import Job, Miner, effective_concurrency, resolve_provider_kind
 from ...payments.provider_binding import WALLET_CAPABILITY_KEY
+from ....custom_types import JobState
 from ....schemas import AssignedJob, MinerHeartbeat, MinerRegister
 from .jobs import JobService
 
@@ -66,8 +68,13 @@ class MinerService:
         miner = self.session.get(Miner, miner_id)
         if miner is None:
             raise KeyError("miner not registered")
-        miner.inflight = payload.inflight
         miner.status = payload.status
+        # #4301: inflight is server truth, not a client self-report — recount
+        # the miner's RUNNING jobs. A heartbeat claiming inflight=0 while
+        # holding assignments previously bypassed the concurrency gate; the
+        # recount also heals slots leaked by jobs that expired without
+        # reaching release().
+        miner.inflight = self._running_job_count(miner_id)
         metadata = dict(payload.metadata)
         if payload.architecture is not None:
             metadata["architecture"] = payload.architecture
@@ -86,7 +93,7 @@ class MinerService:
         miner = self.session.get(Miner, miner_id)
         if miner is None:
             raise KeyError("miner not registered")
-        if miner.concurrency and miner.inflight >= miner.concurrency:
+        if miner.inflight >= effective_concurrency(miner):
             return None
 
         job_service = JobService(self.session)
@@ -122,6 +129,13 @@ class MinerService:
                 miner.last_receipt_id = receipt_id
             self.session.add(miner)
             self.session.commit()
+
+    def _running_job_count(self, miner_id: str) -> int:
+        """Count the miner's RUNNING jobs — the server-side slot occupancy."""
+        stmt = (
+            select(func.count()).select_from(Job).where(Job.assigned_miner_id == miner_id, Job.state == JobState.running.value)
+        )
+        return int(self.session.execute(stmt).scalar_one())
 
     def get(self, miner_id: str) -> Miner:
         miner = self.session.get(Miner, miner_id)

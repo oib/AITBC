@@ -77,6 +77,27 @@ class Miner(SQLModel, table=True):
     last_receipt_id: str | None = Field(default=None, index=True)
 
 
+# MINER-CAPACITY-SELFREPORT-1 (#4301): MinerRegister.concurrency is a
+# self-report with no verification binding — a miner can advertise slots it
+# does not have and pull jobs it cannot run. Until the miner has job-success
+# telemetry (completed jobs), the schedulable cap ramps with verified
+# completions instead of trusting the declaration outright.
+_UNPROVEN_MINER_CONCURRENCY_FLOOR = 2
+
+
+def effective_concurrency(miner: Miner) -> int:
+    """Schedulable slot cap for ``miner`` — declared concurrency ramped by
+    verifiable completions (#4301).
+
+    ``min(declared, max(floor, jobs_completed))``: an unproven miner gets at
+    most the floor regardless of its claim; each completed job raises the
+    cap by one until the declared value binds.
+    """
+    declared = miner.concurrency or 1
+    proven = miner.jobs_completed or 0
+    return min(declared, max(_UNPROVEN_MINER_CONCURRENCY_FLOOR, proven))
+
+
 __all__ = [
     "PROVIDER_KINDS",
     "PROVIDER_KIND_COMPUTE_GPU",
@@ -84,5 +105,6 @@ __all__ = [
     "PROVIDER_KIND_SOFTWARE_SERVICE",
     "Miner",
     "derive_provider_kind",
+    "effective_concurrency",
     "resolve_provider_kind",
 ]

@@ -469,7 +469,10 @@ class MinerRegister(BaseModel):
 
 class MinerHeartbeat(BaseModel):
     inflight: int = 0
-    status: str = "ONLINE"
+    # #4301: only the two states the fleet actually uses — an arbitrary
+    # status string previously let a miner write values no consumer filters
+    # on (every ONLINE check is an equality match).
+    status: Literal["ONLINE", "OFFLINE"] = "ONLINE"
     metadata: dict[str, Any] = Field(default_factory=dict)
     architecture: str | None = None
     edge_optimized: bool | None = None
