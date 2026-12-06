@@ -294,7 +294,14 @@ class AggregatedPriceFeed:
             return None
 
     def set_manual_price(self, pair: str, price: Decimal, confidence: float = 1.0) -> PriceData:
-        """Set a manual price (admin override)"""
+        """Set a manual price entry (admin).
+
+        Writes a ``manual``-source entry into the same bounded cache the
+        automated feeds use (#4343): it is served for up to
+        ``max_age_seconds`` (300s default), after which upstream fetches
+        resume and may replace it — and it is lost on restart. It is a
+        short-lived admin cache entry, not a persistent feed override.
+        """
         # #2819: confidence propagates to every feed consumer — reject
         # non-finite or out-of-range values instead of storing them.
         if isinstance(confidence, bool) or not isinstance(confidence, (int, float)) or not math.isfinite(confidence):
@@ -368,7 +375,8 @@ class OracleService:
         return {pair: data.to_dict() for pair, data in prices.items()}
 
     async def set_price(self, pair: str, price: Decimal, confidence: float = 1.0, source: str = "manual") -> dict[str, Any]:
-        """Set price manually (admin function)"""
+        """Set a manual price entry (admin) — a ~300s cache entry, not a
+        persistent override; see ``AggregatedPriceFeed.set_manual_price`` (#4343)."""
         data = self.feed.set_manual_price(pair, price, confidence)
         # Copy-on-read to avoid race condition during iteration
         async with self._lock:
