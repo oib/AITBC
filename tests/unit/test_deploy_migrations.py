@@ -313,11 +313,22 @@ def test_update_sh_no_longer_carries_its_own_copy():
     assert not executed, f"update.sh still runs alembic itself: {executed}"
 
 
-# The one deliberate exception: aitbc-coordinator-api.service carries
-# ExecStartPre=alembic upgrade head (c9b3d0c8ac, bounded by 4fe54ff5bc). It migrates the
-# coordinator's own coordinator.db, not the shared chain SQLite the guard protects, and a
-# failed migration is meant to fail the start.
-_ALLOWED_ALEMBIC_UNIT = "apps/coordinator-api/aitbc-coordinator-api.service"
+# The deliberate exceptions — each migrates its own per-app database, not the
+# shared chain SQLite the guard protects, and a failed migration is meant to
+# fail the start (same fail-closed ExecStartPre shape):
+#   - aitbc-coordinator-api.service — own coordinator.db (c9b3d0c8ac,
+#     bounded by 4fe54ff5bc).
+#   - aitbc-edge.service — own edge DB; added cbf0d1bdd7 (#1813) after a
+#     long-lived edge DB silently drifted from the models.
+#   - aitbc-gpu.service — own GPU DB; added with #3230 when init_db stopped
+#     calling create_all (schema is Alembic's job).
+_ALLOWED_ALEMBIC_UNITS = frozenset(
+    {
+        "apps/coordinator-api/aitbc-coordinator-api.service",
+        "apps/edge/aitbc-edge.service",
+        "apps/gpu/aitbc-gpu.service",
+    }
+)
 
 
 def _units_invoking_alembic(root: Path) -> list[Path]:
@@ -325,7 +336,7 @@ def _units_invoking_alembic(root: Path) -> list[Path]:
     return [
         unit.relative_to(root)
         for unit in (root / "apps").rglob("*.service")
-        if "alembic" in unit.read_text() and unit.relative_to(root).as_posix() != _ALLOWED_ALEMBIC_UNIT
+        if "alembic" in unit.read_text() and unit.relative_to(root).as_posix() not in _ALLOWED_ALEMBIC_UNITS
     ]
 
 
@@ -338,16 +349,18 @@ def test_no_unit_gained_an_execstartpre_migration():
     go through batch_alter_table(recreate="always"), which a unit cannot do safely to its own
     running siblings. Migrations are a deploy step, with the services stopped.
 
-    The guard protects units that SHARE one database; aitbc-coordinator-api.service is the
-    one deliberate exception (own coordinator.db, fail-closed ExecStartPre —
-    c9b3d0c8ac / 4fe54ff5bc).
+    The guard protects units that SHARE one database; the allow-listed units
+    (coordinator-api, edge, gpu) each migrate their own per-app database with
+    a fail-closed ExecStartPre — deliberate exceptions, not the pattern this
+    guard exists to stop.
     """
     offenders = _units_invoking_alembic(REPO_ROOT)
     assert not offenders, f"units invoking alembic: {offenders}"
 
 
 def test_the_allowlist_does_not_switch_the_sweep_off(tmp_path):
-    """The exception is one unit, not the check: a second alembic unit is still reported."""
+    """The allow-list is three named units, not the check: any other alembic
+    unit is still reported."""
     unit = tmp_path / "apps" / "fake-app" / "fake-app.service"
     unit.parent.mkdir(parents=True)
     unit.write_text("[Service]\nExecStartPre=/usr/bin/alembic upgrade head\n")
