@@ -254,12 +254,14 @@ class Location:
     allowed_methods: set[str] = field(default_factory=set)  # empty = all
     static_root: str | None = None  # alias/root target
     is_prefix: bool = False
+    rewrites: list[tuple[str, str]] = field(default_factory=list)  # (regex, replacement) 'break' rewrites, in order
 
 
 _LOC_RE = re.compile(r"\blocation\s+(=|~\*?|\^~)?\s*(?:\"([^\"]+)\"|(\S+))\s*\{")
 _PROXY_RE = re.compile(r"proxy_pass\s+https?://([^/;\s]+)(/[^;]*)?;")
 _LIMIT_RE = re.compile(r"limit_except\s+([A-Z ]+?)\s*\{")
 _RETURN_RE = re.compile(r"\breturn\s+(\d{3})")
+_REWRITE_RE = re.compile(r"\brewrite\s+(\S+)\s+(\S+)\s+break\s*;")
 
 
 def _brace_block(text: str, start: int) -> str:
@@ -313,6 +315,7 @@ def parse_nginx(text: str) -> tuple[list[Location], str | None]:
         am = re.search(r"\b(?:alias|root)\s+([^;]+);", body)
         if am:
             loc.static_root = am.group(1).strip()
+        loc.rewrites = _REWRITE_RE.findall(body)
         locs.append(loc)
     return locs, server_root
 
@@ -376,8 +379,21 @@ def nginx_match(path: str, locs: list[Location]) -> Location | None:
     return best
 
 
+def _apply_rewrites(rewrites: list[tuple[str, str]], path: str) -> str:
+    """Apply `rewrite <re> <repl> break;` directives in order (#4246).
+
+    nginx `$N` backreferences become Python ``\\g<N>``; a directive whose
+    regex does not match leaves the URI unchanged.
+    """
+    for pattern, repl in rewrites:
+        repl_py = re.sub(r"\$(\d+)", lambda m: rf"\g<{m.group(1)}>", repl)
+        path = re.sub(pattern, repl_py, path, count=1)
+    return path
+
+
 def upstream_path(loc: Location, path: str) -> str:
-    """Apply proxy_pass URI rewriting to produce the path the app sees."""
+    """Apply rewrite-break + proxy_pass URI rewriting -> app-visible path."""
+    path = _apply_rewrites(loc.rewrites, path)
     if loc.proxy_uri is None:
         return path
     uri = loc.proxy_uri
@@ -993,6 +1009,32 @@ class TestMessagingRateLimit(unittest.TestCase):
         # be limited — guards against adding a variant that bypasses the zone.
         bad = [lc.pattern for lc in self.locs if "messaging" in lc.pattern and "limit_req zone=messaging_rpc" not in lc.body]
         self.assertEqual([], bad, "messaging location bypasses messaging_rpc zone:\n" + "\n".join(bad))
+
+
+class TestRewriteBreak(unittest.TestCase):
+    """#4246: `rewrite <re> <repl> break;` rewrites the URI before the
+    proxy_pass URI logic — the explorer-api location strips
+    `/explorer-api` so the app sees `/api/...`, not the public path."""
+
+    @classmethod
+    def setUpClass(cls) -> None:
+        cls.locs, _ = parse_nginx(NGINX_CONF.read_text(encoding="utf-8"))
+
+    def _explorer_loc(self) -> Location:
+        return next(lc for lc in self.locs if "explorer-api" in lc.pattern and "alerts" in lc.pattern)
+
+    def test_parse_captures_rewrite_break(self) -> None:
+        loc = self._explorer_loc()
+        self.assertIn((r"^/explorer-api(/.*)$", r"$1"), loc.rewrites)
+
+    def test_upstream_path_strips_prefix(self) -> None:
+        loc = self._explorer_loc()
+        self.assertEqual("/api/alerts", upstream_path(loc, "/explorer-api/api/alerts"))
+        self.assertEqual("/api/journal/recent", upstream_path(loc, "/explorer-api/api/journal/recent"))
+
+    def test_unmatched_rewrite_leaves_path(self) -> None:
+        locs, _ = parse_nginx("server { location ~ ^/x(/.*)$ { rewrite ^/x(/.*)$ $1 break; proxy_pass http://up; } }")
+        self.assertEqual("/other", upstream_path(locs[0], "/other"))
 
 
 if __name__ == "__main__":
