@@ -212,6 +212,7 @@ Live validation of the product path (paid job + `ESCROW_RELEASE` + shop offer) i
 | 91 | [Mesh Resilience & Alert Contract](./91_mesh_resilience.md) | Sandbox control-plane play: mesh switching, service parity, alert fire/resolve lifecycle, forked-follower recovery | `sandbox-power.sh`, incus, explorer alerts API |
 | 92 | [Fault-Injection & Recovery Drills](./92_fault_injection_drills.md) | Chaos lane on drill mesh: service kill, container stop, env crash-loop, unscraped-service boundary, optional quorum loss — each mapped to its alert | `sandbox-power.sh`, incus, `systemctl`, explorer alerts API |
 | 93 | [Cross-Mesh Parity Audit](./93_cross_mesh_parity.md) | Same probes on all four meshes → parity matrix; detects hidden state dependence and fixture gaps; every break mints a finding | `sandbox-power.sh`, incus, wallet/alerts/explorer APIs |
+| 94 | [Fresh-Genesis Bootstrap Audit](./94_fresh_genesis_bootstrap.md) | Genesis provenance, allocation↔validator-set consistency, early-height edge cases, first-wallet lifecycle, time-locks from t=0, fresh-chain perf baseline on drill2 | `sandbox-power.sh`, incus, chain RPC, wallet service |
 
 ---
 
