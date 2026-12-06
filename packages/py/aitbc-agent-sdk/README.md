@@ -309,7 +309,6 @@ agent = ComputeConsumer.create(
     capabilities={"compute_type": "inference"},
     coordinator_url="http://custom-coordinator:8107",
 )
-agent.coordinator_url = "http://custom-coordinator:8107"
 
 consumer = ComputeConsumer.create(
     name="MyConsumer",
