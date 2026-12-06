@@ -188,5 +188,5 @@ openapi-check:
 version-check:
 	$(PYTHON) scripts/ci/check-version-consistency.py
 
-ci: lint-strict c901-ratchet except-ratchet coverage-ratchet critical-path-tests module-size-ratchet no-float-money noqa-comments bandit typecheck test-required test-suite-parity test-collection live-dry-run openapi-check version-check
+ci: lint-strict c901-ratchet except-ratchet coverage-ratchet critical-path-tests module-size-ratchet no-float-money noqa-comments bandit typecheck test-required test-shell test-suite-parity test-collection live-dry-run openapi-check version-check
 ci: lint-strict c901-ratchet except-ratchet critical-path-tests no-float-money noqa-comments bandit typecheck test-required test-suite-parity test-collection live-dry-run openapi-check version-check
