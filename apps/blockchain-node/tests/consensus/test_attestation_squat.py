@@ -25,7 +25,7 @@ from aitbc_chain.consensus import remote_attestation as ra_module
 from aitbc_chain.consensus.remote_attestation import RemoteAttestationService
 from aitbc_chain.metrics import metrics_registry
 
-from tests.consensus.test_attestation_lock import (
+from .test_attestation_lock import (
     _keys,
     _schedule,
     _signed_request,

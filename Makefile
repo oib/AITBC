@@ -10,7 +10,7 @@ PYTHON ?= $(shell \
 	elif [ -x ./venv/bin/python ]; then echo ./venv/bin/python; \
 	else command -v python3; fi)
 
-.PHONY: help lint lint-strict lint-report c901-ratchet except-ratchet coverage-ratchet critical-path-tests module-size-ratchet no-float-money noqa-comments bandit typecheck test test-smoke test-shell test-integration test-e2e test-apps test-cli test-governance test-migrations-slow test-required test-nightly test-suite-parity live-dry-run readiness openapi openapi-check version-check ci
+.PHONY: help lint lint-strict lint-report c901-ratchet except-ratchet coverage-ratchet critical-path-tests module-size-ratchet no-float-money noqa-comments bandit typecheck test test-smoke test-shell test-integration test-e2e test-apps test-cli test-governance test-migrations-slow test-required test-nightly test-suite-parity test-collection live-dry-run readiness openapi openapi-check version-check ci
 
 help:
 	@echo "make lint            ruff over the repo, fail on any finding (the CI lint gate)"
@@ -35,6 +35,7 @@ help:
 	@echo "make test-required   the required PR gate: every fast-classified suite, one pytest run"
 	@echo "make test-nightly    the scheduled sweep: fast + nightly suites, manual dirs excluded"
 	@echo "make test-suite-parity  fail if a testpaths entry is classified for no gate"
+	@echo "make test-collection  collect-only pass over the required gate from the repo root"
 	@echo "make test-migrations-slow  the ~15 min whole-chain alembic downgrade/upgrade sweep"
 	@echo "make openapi         regenerate docs/api/*-openapi.json from the running apps"
 	@echo "make openapi-check   fail if the committed specs differ from what the apps produce"
@@ -163,6 +164,12 @@ test-nightly:
 test-suite-parity:
 	$(PYTHON) scripts/ci/check_test_suite_parity.py
 
+# Collect-only pass over the required gate's args from the repo root —
+# catches rootdir-dependent imports (``from tests.x import``) that run fine
+# from an app directory but error under ``make test-required`` (#4237).
+test-collection:
+	$(PYTHON) scripts/ci/check_test_collection.py
+
 # docs/api/ is generated, not written. Regenerate rather than editing a spec by hand.
 openapi:
 	$(PYTHON) scripts/extract_openapi_specs.py
@@ -181,5 +188,5 @@ openapi-check:
 version-check:
 	$(PYTHON) scripts/ci/check-version-consistency.py
 
-ci: lint-strict c901-ratchet except-ratchet coverage-ratchet critical-path-tests module-size-ratchet no-float-money noqa-comments bandit typecheck test-required test-suite-parity live-dry-run openapi-check version-check
-ci: lint-strict c901-ratchet except-ratchet critical-path-tests no-float-money noqa-comments bandit typecheck test-required test-suite-parity live-dry-run openapi-check version-check
+ci: lint-strict c901-ratchet except-ratchet coverage-ratchet critical-path-tests module-size-ratchet no-float-money noqa-comments bandit typecheck test-required test-suite-parity test-collection live-dry-run openapi-check version-check
+ci: lint-strict c901-ratchet except-ratchet critical-path-tests no-float-money noqa-comments bandit typecheck test-required test-suite-parity test-collection live-dry-run openapi-check version-check

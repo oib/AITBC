@@ -37,7 +37,7 @@ from agent_app.routers import messages as messages_router  # noqa: E402
 from agent_app.routing.agent_discovery import AgentRegistry  # noqa: E402
 from agent_app.services import nonce_store  # noqa: E402
 
-from tests.test_agent_message_signatures import (  # noqa: E402
+from .test_agent_message_signatures import (  # noqa: E402
     ACCOUNT,
     _issue_nonce,
     _registration_fields,
