@@ -6,6 +6,8 @@ Implements end-to-end message encryption using agent public/private keys
 import json
 import os
 import re
+import time
+from collections import OrderedDict
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from typing import Any
@@ -39,6 +41,38 @@ _OPS_ERRORS = (
     ImportError,
     RuntimeError,
 )
+
+# CRYPTO-MSG-SIG-REPLAY-1 (#4300, residual of #1551): the signature must bind
+# every security-relevant field, not just the ciphertext — previously a
+# captured blob replayed verbatim (or with swapped sender_id/timestamp/nonce)
+# still verified. The signed preimage now covers sender_id, timestamp, nonce
+# and ciphertext; decrypt_message additionally enforces a freshness window
+# and a bounded seen-(sender, recipient, nonce) cache. The encrypt option was
+# removed in #3429 so this module is dormant — the binding hardens it for any
+# revival rather than gating a live rollout.
+MESSAGE_FRESHNESS_SECONDS = 300.0
+_SEEN_MESSAGE_LIMIT = 4096
+_SIGNATURE_DOMAIN = b"aitbc-msgsig-v1"
+
+
+def _signature_payload(sender_id: str, timestamp: datetime, nonce: bytes, ciphertext: bytes) -> bytes:
+    """Canonical bytes the RSA-PSS signature covers."""
+    return b"\x00".join(
+        [
+            _SIGNATURE_DOMAIN,
+            sender_id.encode("utf-8"),
+            timestamp.isoformat().encode("utf-8"),
+            nonce,
+            ciphertext,
+        ]
+    )
+
+
+def _message_age_seconds(timestamp: datetime) -> float:
+    """Age of a message timestamp in seconds; naive values are treated as UTC."""
+    if timestamp.tzinfo is None:
+        timestamp = timestamp.replace(tzinfo=UTC)
+    return (datetime.now(UTC) - timestamp).total_seconds()
 
 
 @dataclass
@@ -130,6 +164,9 @@ class MessageEncryptor:
             keys_dir = str(DATA_DIR / "agent_keys")
         self.keys_dir = keys_dir
         self.key_pairs: dict[str, AgentKeyPair] = {}
+        # (sender_id, recipient_id, nonce) -> expiry epoch; populated only
+        # after a signature verifies, so unauthenticated blobs cannot poison it.
+        self._seen_messages: OrderedDict[tuple[str, str, bytes], float] = OrderedDict()
         os.makedirs(keys_dir, mode=448, exist_ok=True)
         self._load_keys()
 
@@ -208,11 +245,19 @@ class MessageEncryptor:
             )
             if not isinstance(sender_private_key, RSAPrivateKey):
                 raise TypeError(f"Signing only supported for RSA keys, got {type(sender_private_key)}")
+            timestamp = datetime.now(UTC)
             signature = sender_private_key.sign(
-                ciphertext, padding.PSS(mgf=padding.MGF1(hashes.SHA256()), salt_length=padding.PSS.MAX_LENGTH), hashes.SHA256()
+                _signature_payload(sender_id, timestamp, nonce, ciphertext),
+                padding.PSS(mgf=padding.MGF1(hashes.SHA256()), salt_length=padding.PSS.MAX_LENGTH),
+                hashes.SHA256(),
             )
             encrypted_msg = EncryptedMessage(
-                ciphertext=ciphertext, session_key=encrypted_session_key, nonce=nonce, signature=signature, sender_id=sender_id
+                ciphertext=ciphertext,
+                session_key=encrypted_session_key,
+                nonce=nonce,
+                signature=signature,
+                sender_id=sender_id,
+                timestamp=timestamp,
             )
             logger.info("Encrypted message from %s to %s", sender_id, recipient_id)
             return encrypted_msg
@@ -229,6 +274,12 @@ class MessageEncryptor:
             recipient_private_key_bytes = self.key_pairs[recipient_id].private_key
             if recipient_private_key_bytes is None:
                 logger.error("No private key for recipient %s", recipient_id)
+                return None
+            # #4300: freshness is checked before the expensive RSA/AES work.
+            # The timestamp is inside the signed preimage, so an attacker
+            # cannot freshen a replayed blob — only the original sender's
+            # clock decides.
+            if not self._timestamp_fresh(encrypted_msg):
                 return None
             recipient_private_key = serialization.load_pem_private_key(
                 recipient_private_key_bytes, password=None, backend=default_backend()
@@ -257,13 +308,19 @@ class MessageEncryptor:
             try:
                 sender_public_key.verify(
                     encrypted_msg.signature,
-                    encrypted_msg.ciphertext,
+                    _signature_payload(
+                        encrypted_msg.sender_id, encrypted_msg.timestamp, encrypted_msg.nonce, encrypted_msg.ciphertext
+                    ),
                     padding.PSS(mgf=padding.MGF1(hashes.SHA256()), salt_length=padding.PSS.MAX_LENGTH),
                     hashes.SHA256(),
                 )
                 logger.info("Signature verified for message from %s", encrypted_msg.sender_id)
             except InvalidSignature as e:
                 logger.warning("Signature verification failed: %s", e)
+                return None
+            # #4300: replay guard — call only after the signature verifies so
+            # unauthenticated blobs cannot poison the cache.
+            if self._is_replay(encrypted_msg.sender_id, recipient_id, encrypted_msg.nonce):
                 return None
             message: dict[str, Any] = json.loads(message_json.decode("utf-8"))
             logger.info("Decrypted message from %s to %s", encrypted_msg.sender_id, recipient_id)
@@ -284,7 +341,9 @@ class MessageEncryptor:
                 raise TypeError(f"Signature verification only supported for RSA keys, got {type(sender_public_key)}")
             sender_public_key.verify(
                 encrypted_msg.signature,
-                encrypted_msg.ciphertext,
+                _signature_payload(
+                    encrypted_msg.sender_id, encrypted_msg.timestamp, encrypted_msg.nonce, encrypted_msg.ciphertext
+                ),
                 padding.PSS(mgf=padding.MGF1(hashes.SHA256()), salt_length=padding.PSS.MAX_LENGTH),
                 hashes.SHA256(),
             )
@@ -293,6 +352,39 @@ class MessageEncryptor:
         except _OPS_ERRORS as e:
             logger.warning("Signature verification failed: %s", e)
             return False
+
+    def _timestamp_fresh(self, encrypted_msg: EncryptedMessage) -> bool:
+        """#4300: reject stale/future-dated blobs before the RSA/AES work."""
+        if abs(_message_age_seconds(encrypted_msg.timestamp)) > MESSAGE_FRESHNESS_SECONDS:
+            logger.warning("Rejecting stale or future-dated message from %s", encrypted_msg.sender_id)
+            return False
+        return True
+
+    def _is_replay(self, sender_id: str, recipient_id: str, nonce: bytes) -> bool:
+        """#4300: seen-(sender, recipient, nonce) check; records on first sight.
+
+        Entries live for the freshness window; the cache is per-process, so a
+        restart re-opens replay only for blobs still inside the window.
+        """
+        now = time.time()
+        replay_key = (sender_id, recipient_id, nonce)
+        seen_expiry = self._seen_messages.get(replay_key)
+        if seen_expiry is not None and seen_expiry > now:
+            logger.warning("Rejecting replayed message from %s", sender_id)
+            return True
+        if len(self._seen_messages) >= _SEEN_MESSAGE_LIMIT:
+            self._evict_seen_messages(now)
+        self._seen_messages[replay_key] = now + MESSAGE_FRESHNESS_SECONDS
+        self._seen_messages.move_to_end(replay_key)
+        return False
+
+    def _evict_seen_messages(self, now: float) -> None:
+        """Drop expired replay-cache entries, then oldest-first overflow."""
+        expired = [key for key, expiry in self._seen_messages.items() if expiry <= now]
+        for key in expired:
+            del self._seen_messages[key]
+        while len(self._seen_messages) >= _SEEN_MESSAGE_LIMIT:
+            self._seen_messages.popitem(last=False)
 
     def rotate_key_pair(self, agent_id: str) -> AgentKeyPair | None:
         """Rotate key pair for an agent"""
