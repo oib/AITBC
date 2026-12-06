@@ -64,6 +64,7 @@ def monitor_env(tmp_path, monkeypatch):
     # confirmation-depth gate has its own pins below.
     monkeypatch.setenv("BRIDGE_CONFIRMATIONS", "0")
     monkeypatch.setattr(monitor, "_LAST_SCANNED_BLOCK", None)
+    monkeypatch.setattr(monitor, "_LAST_WINDOW_START", None)
     monkeypatch.setattr(monitor, "ETH_RPC_URL", "http://test-rpc")
     monkeypatch.setattr(monitor, "SharedHttpClient", FakeClient)
 
@@ -505,6 +506,95 @@ class TestProcessTransactionOutcomes:
         assert monitor._LAST_SCANNED_BLOCK == 100
         assert bridge_db.get_deposit_scan_cursor() == 100
         assert bridge_db.get_deposit_by_tx_hash(tx["hash"]) is None
+
+    @pytest.mark.asyncio
+    async def test_fresh_watcher_error_holds_window_start(self, monitor_env, monkeypatch):
+        """#4235: brand-new watcher (no memory or persisted cursor) whose
+        first-poll deposit errors must hold the WINDOW START — not None.
+        Holding None deleted the persisted cursor, so the next poll
+        re-bootstrapped at the new head and the lookback window slid off
+        the errored deposit forever."""
+        from wallet_app.bridge import bridge_db
+
+        monitor = self._wire_poll(monitor_env, monkeypatch)
+        # Truly fresh: no memory cursor, empty scratch DB -> no persisted.
+        assert monitor._LAST_SCANNED_BLOCK is None
+        assert bridge_db.get_deposit_scan_cursor() is None
+        tx = self._tx("0x" + "a" * 64)
+
+        async def _scan(address):
+            # The real scan advanced the cursor to the window end and
+            # recorded the owed window start (block 96 this poll).
+            monitor._LAST_SCANNED_BLOCK = 200
+            monitor._LAST_WINDOW_START = 96
+            bridge_db.set_deposit_scan_cursor(200)
+            return [tx]
+
+        async def _no_price(amount_eth):
+            return None
+
+        async def _no_mint(*a, **kw):
+            return None
+
+        monkeypatch.setattr(monitor, "get_eth_transactions", _scan)
+        monkeypatch.setattr(monitor, "calculate_ait_amount", _no_price)
+        monkeypatch.setattr(monitor, "_maybe_auto_mint", _no_mint)
+
+        summary = await monitor.poll_once()
+
+        assert summary["cursor_held"] is True
+        # The hold is the block BEFORE the window start — the errored
+        # range stays owed, in memory and persisted.
+        assert monitor._LAST_SCANNED_BLOCK == 95
+        assert bridge_db.get_deposit_scan_cursor() == 95
+        # Next poll's window start reaches back over block 96 (margin 2).
+        assert monitor._scan_window_start(confirmed_head=202, lookback=5, reorg_margin=2) == 94
+
+    @pytest.mark.asyncio
+    async def test_fresh_watcher_hold_then_successful_rescan_records(self, monitor_env, monkeypatch):
+        """#4235 end-to-end: after the hold, the next poll rescans the
+        window and the previously-errored deposit ledgers 'pending'."""
+        from wallet_app.bridge import bridge_db
+
+        monitor = self._wire_poll(monitor_env, monkeypatch)
+        tx = self._tx("0x" + "b" * 64, input="0x" + "22" * 20)
+
+        price_calls = []
+
+        async def _price(amount_eth):
+            price_calls.append(amount_eth)
+            if len(price_calls) == 1:
+                return None  # first poll: price-feed outage
+            from decimal import Decimal as D
+
+            return D("100")
+
+        minted = []
+
+        async def _scan(address):
+            monitor._LAST_SCANNED_BLOCK = 200
+            if monitor._LAST_WINDOW_START is None:
+                monitor._LAST_WINDOW_START = 96
+            bridge_db.set_deposit_scan_cursor(200)
+            return [tx]
+
+        async def _mint(deposit_id, recipient, amount_ait):
+            minted.append(deposit_id)
+
+        monkeypatch.setattr(monitor, "get_eth_transactions", _scan)
+        monkeypatch.setattr(monitor, "calculate_ait_amount", _price)
+        monkeypatch.setattr(monitor, "_maybe_auto_mint", _mint)
+
+        first = await monitor.poll_once()
+        assert first["cursor_held"] is True
+        assert bridge_db.get_deposit_by_tx_hash(tx["hash"]) is None
+
+        second = await monitor.poll_once()
+        assert second["cursor_held"] is False
+        assert second["recorded"] == 1
+        row = bridge_db.get_deposit_by_tx_hash(tx["hash"])
+        assert row is not None and row["status"] == "pending"
+        assert len(minted) == 1
 
     @pytest.mark.asyncio
     async def test_unresolvable_recipient_records_failed_row(self, monitor_env, monkeypatch):
