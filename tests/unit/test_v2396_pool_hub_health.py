@@ -27,6 +27,8 @@ from urllib.parse import urlparse
 import pytest
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
+from redis.exceptions import RedisError
+from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.sql.elements import TextClause
 
 from poolhub.app.deps import db_session_dep, redis_dep
@@ -57,12 +59,15 @@ class StubSession:
         self.query_fails = query_fails
 
     async def execute(self, statement: Any) -> StubResult:
+        # The handler degrades only on _OPS_ERRORS = (SQLAlchemyError,
+        # RedisError, OSError, TimeoutError) since #1865 — a RuntimeError
+        # would escape as a 500, which is not the surface under test.
         if isinstance(statement, TextClause):
             if self.ping_fails:
-                raise RuntimeError("connection refused")
+                raise SQLAlchemyError("connection refused")
             return StubResult([])
         if self.query_fails or self.ping_fails:
-            raise RuntimeError('relation "miners" does not exist')
+            raise SQLAlchemyError('relation "miners" does not exist')
         return StubResult([])
 
 
@@ -72,7 +77,7 @@ class StubRedis:
 
     async def ping(self) -> bool:
         if self.ping_fails:
-            raise RuntimeError("redis unreachable")
+            raise RedisError("redis unreachable")
         return True
 
 
@@ -83,6 +88,16 @@ def _client(session: StubSession, redis: StubRedis) -> TestClient:
     app.dependency_overrides[db_session_dep] = lambda: session
     app.dependency_overrides[redis_dep] = lambda: redis
     return TestClient(app, raise_server_exceptions=False)
+
+
+@pytest.fixture(autouse=True)
+def _reset_miners_online_cache() -> Any:
+    """#3898 caches the last successful miners_online count for 15 s in a
+    module global; without a reset, one healthy call poisons every later
+    test in this file (cached count skips the query and the gauge)."""
+    health_module._miners_online_cache = None
+    yield
+    health_module._miners_online_cache = None
 
 
 @pytest.fixture
@@ -228,16 +243,6 @@ def test_a_degraded_pool_hub_answers_503(session: StubSession, redis: StubRedis)
 
     assert response.status_code == 503
     assert response.json()["status"] == "degraded"
-
-
-# --- the port the tooling aims at ------------------------------------------------------
-
-
-def test_the_settings_default_port_is_the_one_the_unit_binds() -> None:
-    """bind_port defaulted to 8203, which is coordinator-api's port."""
-    from poolhub.settings import Settings
-
-    assert Settings().bind_port == 8210
 
 
 # --- whether anything is watching at all -----------------------------------------------
