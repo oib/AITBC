@@ -89,11 +89,9 @@ def test_baseline_freezes_existing_backlog():
         cwd=REPO_ROOT,
     )
     assert proc.returncode == 0, proc.stdout + proc.stderr
+    # The baseline file must exist; it is allowed to be empty — an empty
+    # baseline is the goal state now that the backlog is cleared (#4256).
     assert BASELINE.is_file()
-    # And a new violation anywhere is caught: simulate by checking the gate
-    # reports per-file counts (spot-check one baselined file is listed).
-    text = BASELINE.read_text()
-    assert "apps/bridge-monitor/src/bridge_monitor/admin.py" in text
 
 
 def test_pre_push_hook_wired():
