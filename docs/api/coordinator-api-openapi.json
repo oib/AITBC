@@ -8932,7 +8932,7 @@
           "oracle"
         ],
         "summary": "Set price (admin)",
-        "description": "Set price for a trading pair (admin function).\n\nThis overrides automated price feeds.",
+        "description": "Set a manual-source price entry for a trading pair (admin function).\n\nThis is a bounded cache entry, not a persistent override (#4343): the\nfeed serves it for up to 300 seconds (``max_age_seconds``), after\nwhich automated feeds resume \u2014 and if upstream cannot produce a price\nthe pair answers as missing rather than serving the stale manual\nvalue. The entry is in-memory only and is lost on restart.",
         "operationId": "set_price_v1_oracle_price_post",
         "parameters": [
           {

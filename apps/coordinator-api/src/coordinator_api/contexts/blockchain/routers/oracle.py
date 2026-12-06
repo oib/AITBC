@@ -76,7 +76,6 @@ async def get_price(request: Request, pair: str) -> dict[str, Any]:
         price = await oracle.get_price(pair)
 
         if not price:
-            # Try to get from manual cache
             raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=f"Price not available for {pair}")
 
         return price
@@ -112,9 +111,13 @@ async def get_all_prices(request: Request) -> dict[str, Any]:
 @rate_limit(rate=30, per=60)
 async def set_price(request: Request, req: SetPriceRequest, user: AdminDep) -> dict[str, Any]:
     """
-    Set price for a trading pair (admin function).
+    Set a manual-source price entry for a trading pair (admin function).
 
-    This overrides automated price feeds.
+    This is a bounded cache entry, not a persistent override (#4343): the
+    feed serves it for up to 300 seconds (``max_age_seconds``), after
+    which automated feeds resume — and if upstream cannot produce a price
+    the pair answers as missing rather than serving the stale manual
+    value. The entry is in-memory only and is lost on restart.
     """
     try:
         oracle = get_oracle_service()
