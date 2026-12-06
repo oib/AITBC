@@ -65,10 +65,14 @@ def test_every_referenced_zone_is_defined_by_a_shipped_snippet():
 
 
 def test_installer_places_snippets_before_the_site(tmp_path):
-    etc = tmp_path / "etc"
-    (etc / "nginx/sites-available").mkdir(parents=True)
-    (etc / "nginx/sites-enabled").mkdir(parents=True)
-    conf_d = etc / "nginx/conf.d"
+    # The scratch root must not contain an `/etc/` path component: the
+    # installer's `*/etc/*` rule then picks `sudo -n` and the test only
+    # passes as root (#4240). `sysroot` keeps the nginx/ layout without
+    # tripping it.
+    sysroot = tmp_path / "sysroot"
+    (sysroot / "nginx/sites-available").mkdir(parents=True)
+    (sysroot / "nginx/sites-enabled").mkdir(parents=True)
+    conf_d = sysroot / "nginx/conf.d"
     conf_d.mkdir(parents=True)
 
     stub = tmp_path / "nginx"
@@ -78,8 +82,8 @@ def test_installer_places_snippets_before_the_site(tmp_path):
     env = dict(os.environ)
     env.update(
         {
-            "NGINX_SITES_AVAILABLE": str(etc / "nginx/sites-available/aitbc"),
-            "NGINX_SITES_ENABLED": str(etc / "nginx/sites-enabled/aitbc"),
+            "NGINX_SITES_AVAILABLE": str(sysroot / "nginx/sites-available/aitbc"),
+            "NGINX_SITES_ENABLED": str(sysroot / "nginx/sites-enabled/aitbc"),
             "NGINX_OVERRIDE": str(conf_d / "aitbc-hostname.conf"),
             "NGINX_CONF_D": str(conf_d),
             "NGINX_BIN": str(stub),
